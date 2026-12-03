@@ -147,6 +147,12 @@ func ListPassed(repo string, number int) string {
 	return "gh pr checks " + strconv.Itoa(number) + " --repo " + repo
 }
 
+// ListChildren is the command that lists every child of parent, the open ones among them, in the
+// Dispatch project project: dispatch issues --project <PROJECT> --parent <KEY> --all.
+func ListChildren(project, parent string) string {
+	return "dispatch issues --project " + project + " --parent " + parent + " --all"
+}
+
 // EndsRound is the review that ends a review round stuck at head, in the words that
 // dispatch://INFRA-3498's R4 keeps: APPROVE of head <sha>.
 func EndsRound(head string) string {

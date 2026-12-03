@@ -475,21 +475,33 @@ type PodKeptRecord struct {
 // PhaseEndedRecord is the message to the worker of a parent that the admission pass moved into
 // awaiting_children in the middle of its phase (record.PhaseEnded, workflow's StopForChildren,
 // dispatch://INFRA-3320 R10): the phase that ended (Phase), the phase the issue is in now (To,
-// awaiting_children), why the start of that phase is held, naming the open children (HeldReason, as
-// the held start keeps it and the return's task names it), and the merge forward of the parent's
+// awaiting_children), what the start of that phase was for (HeldReason: the daemon's own sentence
+// of the trigger, the phase and the role, with no child in it), the open children that hold the
+// parent, the first PhaseEndedChildren of them in the order the hold names them, each with its
+// Dispatch status (Children), the count of the others where there are any (MoreChildren) and the
+// command that lists them all (ListChildren), and the merge forward of the parent's
 // pull request that the move dropped while it was open, where it dropped one: its head, the base
-// it was to bring forward and the role it was asked of. That no task of the worker's follows, that
-// a completion of the phase is refused, what the worker does with its work, and that nothing of
-// its own is stopped are its prompt's (go/worker-common.md).
+// it was to bring forward and the role it was asked of. A message that an earlier release queued
+// names no child in a field: its HeldReason is the reason the held start kept, which names the
+// open children in its words, and it carries no Children, MoreChildren or ListChildren. That no
+// task of the worker's follows, that a completion of the phase is refused, what the worker does
+// with its work, and that nothing of its own is stopped are its prompt's (go/worker-common.md).
 type PhaseEndedRecord struct {
 	RoleHead
-	Phase             phase.Phase `json:"phase"`
-	To                phase.Phase `json:"to"`
-	HeldReason        string      `json:"held_reason,omitempty"`
-	MergeForwardHead  string      `json:"merge_forward_head,omitempty"`
-	MergeForwardBase  string      `json:"merge_forward_base,omitempty"`
-	MergeForwardAsked claim.Role  `json:"merge_forward_asked,omitempty"`
+	Phase             phase.Phase    `json:"phase"`
+	To                phase.Phase    `json:"to"`
+	HeldReason        string         `json:"held_reason,omitempty"`
+	Children          []NotDoneIssue `json:"children,omitempty"`
+	MoreChildren      int            `json:"more_children,omitempty"`
+	ListChildren      string         `json:"list_children,omitempty"`
+	MergeForwardHead  string         `json:"merge_forward_head,omitempty"`
+	MergeForwardBase  string         `json:"merge_forward_base,omitempty"`
+	MergeForwardAsked claim.Role     `json:"merge_forward_asked,omitempty"`
 }
+
+// PhaseEndedChildren is the most open children a phase-ended message names
+// (PhaseEndedRecord.Children): the rest are counted, and the command lists them all.
+const PhaseEndedChildren = 20
 
 // MergeForwardDroppedRecord is the message to the role a merge forward was asked of that a move of
 // the issue into awaiting_children, which ended no phase of that role's, dropped that merge forward

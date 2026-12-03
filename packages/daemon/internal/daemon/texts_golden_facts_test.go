@@ -790,7 +790,7 @@ var goldenKept = []goldenKeptOf{
 		values: func(map[string]string) map[string]string {
 			return map[string]string{"end_child_rule": record.EndChildRule}
 		}},
-	{kind: texts.AwaitingChildren, variants: []string{"wait"}, what: "the eight things a text that tells an architect to end a child says, word for word as main's awaiting-children notice gave them (record.EndChildRule)",
+	{kind: texts.AwaitingChildren, variants: []string{"wait", "thirty-open", "whole-summary"}, what: "the eight things a text that tells an architect to end a child says, word for word as main's awaiting-children notice gave them (record.EndChildRule)",
 		keptBy: "dispatch://INFRA-3178's R6, which R8 of dispatch://INFRA-3686 keeps (the architect's ruling)",
 		keys:   []string{"end_child_rule"},
 		values: func(map[string]string) map[string]string {

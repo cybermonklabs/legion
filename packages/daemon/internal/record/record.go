@@ -3263,9 +3263,10 @@ type Store interface {
 	// counts as unfinished for ever.
 	DispatchIssuesOf(ctx context.Context, tx pgx.Tx, keys []string) ([]DispatchIssueRow, error)
 	// DispatchChildren is every mirrored issue of the Dispatch project key project whose parent is
-	// one of parents, grouped by parent and in key order within each group; a parent with no
-	// children has no entry, and no parents reads nothing. A later step reads it to decide whether
-	// a parent's own first phase waits for a child of its own that is still open.
+	// one of parents, grouped by parent and, within each group, in the order `dispatch issues
+	// --parent` lists them: by status in Dispatch's lifecycle order, then rank, then key; a parent
+	// with no children has no entry, and no parents reads nothing. A later step reads it to decide
+	// whether a parent's own first phase waits for a child of its own that is still open.
 	DispatchChildren(ctx context.Context, tx pgx.Tx, project string, parents []string) (map[string][]DispatchIssueRow, error)
 	// HasDispatchChildren is whether the mirror holds an issue of the Dispatch project key project
 	// whose parent is parent, of any status: one row's existence, read without the rows

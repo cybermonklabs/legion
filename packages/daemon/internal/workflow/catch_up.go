@@ -692,8 +692,9 @@ func namedDocument(document string, step record.DesignStep, issueOf func(artifac
 // unreleasedChildren is each child the Dispatch mirror shows under an issue of owned, the issues
 // an architect owns, that its architect filed and has not released: the daemon holds no record of
 // it, in this tree or any other, and it still holds work (record.ChildOpen of a child with no
-// record), with its parent and its Dispatch status, in key order within each parent. A child of
-// members, the tree's records, is released; the mirror's other children are read by key, once.
+// record), with its parent and its Dispatch status, in the order Store.DispatchChildren reads them
+// within each parent (status, rank, key). A child of members, the tree's records, is released; the
+// mirror's other children are read by key, once.
 func unreleasedChildren(ctx context.Context, tx pgx.Tx, store record.Store, project string, owned map[string]bool,
 	members []record.Issue) ([]texts.UnreleasedChild, error) {
 	parents := slices.Sorted(maps.Keys(owned))

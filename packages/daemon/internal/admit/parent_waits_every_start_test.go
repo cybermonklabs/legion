@@ -243,26 +243,34 @@ func pwClaimState(t *testing.T, pool *pgxpool.Pool, token claim.Token) (supervis
 
 // pwToldR10 fails unless ended is the one message the move sends the role whose from phase it
 // ended, the R10 message: the record of the phase that ended and no task following (the phase that
-// ended, awaiting_children, and the held start's reason, which names the open child). dropped is
-// the merge forward the move dropped before it landed, which the record carries with the role it
-// was asked of (record.PhaseEnded.MergeForward), and nil where it dropped none. What each worker
-// does with the facts, by that role against its own, is the worker's prompt's.
+// ended, awaiting_children, what the held start was for, which is the held start's reason (the
+// reason argument) without the open child it names, and that child with its status in a field of
+// its own, with the command that lists the children). dropped is the merge forward the move
+// dropped before it landed, which the record carries with the role it was asked of
+// (record.PhaseEnded.MergeForward), and nil where it dropped none. What each worker does with the
+// facts, by that role against its own, is the worker's prompt's.
 func pwToldR10(t *testing.T, ended []record.PhaseEnded, role claim.Role, from phase.Phase, reason string, dropped *record.DroppedMergeForward) {
 	t.Helper()
-	if len(ended) != 1 || ended[0].Role != role || ended[0].From != from || ended[0].To != phase.AwaitingChildren ||
-		ended[0].Reason != reason {
-		t.Fatalf("phase-ended messages = %+v, want one to the %s out of %s into awaiting_children, no task following, for %q",
-			ended, role, from, reason)
+	cause, named, found := strings.Cut(reason, ", while these Dispatch children of "+spParent+" were open: ")
+	if !found || named != spChild+" (todo)" {
+		t.Fatalf("the held reason %q does not name the open child %s (todo) after its cause", reason, spChild)
 	}
-	want := texts.PhaseEndedRecord{RoleHead: texts.RoleHead{Kind: texts.PhaseEnded, Issue: spParent}, Phase: from, To: phase.AwaitingChildren, HeldReason: reason}
+	children := []texts.NotDoneIssue{{Key: spChild, Status: "todo"}}
+	if len(ended) != 1 || ended[0].Role != role || ended[0].From != from || ended[0].To != phase.AwaitingChildren ||
+		ended[0].Reason != cause || ended[0].Project != testProject || !reflect.DeepEqual(ended[0].Children, children) {
+		t.Fatalf("phase-ended messages = %+v, want one to the %s out of %s into awaiting_children, no task following, for %q with %s (todo) of project %s",
+			ended, role, from, cause, spChild, testProject)
+	}
+	want := texts.PhaseEndedRecord{RoleHead: texts.RoleHead{Kind: texts.PhaseEnded, Issue: spParent}, Phase: from, To: phase.AwaitingChildren, HeldReason: cause,
+		Children: children, ListChildren: texts.ListChildren(testProject, spParent)}
 	if dropped != nil {
 		want.MergeForwardHead, want.MergeForwardBase, want.MergeForwardAsked = dropped.Head, dropped.Base, dropped.Role
 	}
 	if got := ended[0].Record(spParent); !reflect.DeepEqual(got, want) {
 		t.Fatalf("the %s was told %+v, want %+v", role, got, want)
 	}
-	if !strings.Contains(reason, spChild+" (todo)") {
-		t.Fatalf("the held reason %q does not name the open child %s", reason, spChild)
+	if strings.Contains(ended[0].Record(spParent).HeldReason, spChild) {
+		t.Fatalf("the held reason %q names the open child %s, want it in its own field", ended[0].Record(spParent).HeldReason, spChild)
 	}
 	if !reflect.DeepEqual(ended[0].MergeForward, dropped) {
 		t.Fatalf("the phase-ended message names the dropped merge forward %+v, want %+v", ended[0].MergeForward, dropped)
@@ -1020,7 +1028,8 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 			t.Fatalf("role messages = %+v, want only %+v: the merger's role topic is told of the merge forward asked of it", told, want)
 		}
 		ended := pwPayloads[record.PhaseEnded](t, pool, spParent)
-		if len(ended) != 1 || ended[0].Role != claim.RoleTester || ended[0].Reason != wait.Reason || !reflect.DeepEqual(ended[0].MergeForward, &dropped) {
+		if len(ended) != 1 || ended[0].Role != claim.RoleTester || wait.Reason != ended[0].Reason+", while these Dispatch children of "+spParent+" were open: "+spChild+" (todo)" ||
+			!reflect.DeepEqual(ended[0].Children, []texts.NotDoneIssue{{Key: spChild, Status: "todo"}}) || !reflect.DeepEqual(ended[0].MergeForward, &dropped) {
 			t.Fatalf("phase-ended messages = %+v, want one to the tester naming the dropped merge forward %+v", ended, dropped)
 		}
 		if got := ended[0].Record(spParent); got.MergeForwardHead != "head-42" || got.MergeForwardBase != "main" || got.MergeForwardAsked != claim.RoleMerger {

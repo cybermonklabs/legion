@@ -751,9 +751,10 @@ type LineFacts struct {
 	pass *passChain
 }
 
-// ChildWait is why one parent's own first phase waits: the open Dispatch children under it, in
-// Dispatch key order. It is data alone — the rule that fills it is childWaits — so that the
-// waiting line, the state's `blocked` and the architect's notice all read one judgement.
+// ChildWait is why one parent's own first phase waits: the open Dispatch children under it, in the
+// order Store.DispatchChildren reads them (Dispatch's listing order: status, rank, key). It is
+// data alone — the rule that fills it is childWaits — so that the waiting line, the state's
+// `blocked` and the architect's notice all read one judgement.
 type ChildWait struct {
 	Parent string
 	Open   []OpenChild

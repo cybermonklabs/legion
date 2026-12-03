@@ -424,8 +424,9 @@ type LeftBehind struct {
 	UnderNotDone    []NotDoneIssue `json:"under_not_done,omitempty"`
 }
 
-// NotDoneIssue is one issue under a child that left the workflow, which is not done: its key and
-// its status.
+// NotDoneIssue is one issue that is not done, named by its key and its status: an issue under a
+// child that left the workflow (LeftBehind.UnderNotDone), or an open child that holds its parent
+// (PhaseEndedRecord.Children).
 type NotDoneIssue struct {
 	Key    string `json:"key"`
 	Status string `json:"status"`
@@ -1105,26 +1106,33 @@ type BaseMergedRecord struct {
 // return starts instead where the pull request has not merged by then (ReturnsTo, absent where it
 // is the held start), each open child with its Dispatch status, whether it was released and the
 // issue above it that a blocked_by link of its own names (Children), and what the phase-finished
-// notice it replaces carried: the worker's summary, by that worker, and the tester's verdict. The
-// notice carries the rules for ending a child word for word as main's notice gave them
-// (EndChildRule, record.EndChildRule), which R8 of dispatch://INFRA-3686 keeps. The return names
-// the phase it left (Phase, awaiting_children), the phase the parent is back in (To), the start
-// the wait held (HeldStart) and why the return took it there (Why, a ReturnWhy word). What the
-// wait does and what ends it are the architect's prompt's (go/architect-common.md).
+// notice it replaces carried: the worker's summary, by that worker (held to 1,000 characters with
+// the rest counted where the replaced completion named a handoff record, and whole where it named
+// none), the tester's verdict, and the handoff's reference where the replaced notice had one: its
+// phase word, its version and its commit (HandoffPhase, HandoffVersion, HandoffCommit, as
+// PhaseFinishedRecord names them). The notice carries the rules for ending a child word for word
+// as main's notice gave them (EndChildRule, record.EndChildRule), which R8 of
+// dispatch://INFRA-3686 keeps. The return names the phase it left (Phase, awaiting_children), the
+// phase the parent is back in (To), the start the wait held (HeldStart) and why the return took
+// it there (Why, a ReturnWhy word). What the wait does and what ends it are the architect's
+// prompt's (go/architect-common.md).
 type AwaitingChildrenRecord struct {
 	NoticeHead
-	Phase        phase.Phase          `json:"phase,omitempty"`
-	To           phase.Phase          `json:"to,omitempty"`
-	HeldStart    phase.Phase          `json:"held_start,omitempty"`
-	HeldFor      string               `json:"held_for,omitempty"`
-	HeldWords    string               `json:"held_words,omitempty" texts:"words"`
-	ReturnsTo    phase.Phase          `json:"returns_to,omitempty"`
-	Why          string               `json:"why,omitempty"`
-	Children     []OpenChildFacts     `json:"children,omitempty"`
-	Summary      string               `json:"summary,omitempty" texts:"words"`
-	Verdict      string               `json:"verdict,omitempty"`
-	EndChildRule string               `json:"end_child_rule,omitempty"`
-	Words        map[string]WordsMeta `json:"words,omitempty"`
+	Phase          phase.Phase          `json:"phase,omitempty"`
+	To             phase.Phase          `json:"to,omitempty"`
+	HeldStart      phase.Phase          `json:"held_start,omitempty"`
+	HeldFor        string               `json:"held_for,omitempty"`
+	HeldWords      string               `json:"held_words,omitempty" texts:"words"`
+	ReturnsTo      phase.Phase          `json:"returns_to,omitempty"`
+	Why            string               `json:"why,omitempty"`
+	Children       []OpenChildFacts     `json:"children,omitempty"`
+	Summary        string               `json:"summary,omitempty" texts:"words"`
+	Verdict        string               `json:"verdict,omitempty"`
+	HandoffPhase   string               `json:"handoff_phase,omitempty"`
+	HandoffVersion int                  `json:"handoff_version,omitempty"`
+	HandoffCommit  string               `json:"handoff_commit,omitempty"`
+	EndChildRule   string               `json:"end_child_rule,omitempty"`
+	Words          map[string]WordsMeta `json:"words,omitempty"`
 }
 
 // The words of why a parent's return out of awaiting_children took it to a phase of the

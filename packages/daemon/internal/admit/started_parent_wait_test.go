@@ -288,9 +288,9 @@ func TestTheAdmissionPassStopsAStartedParentAnOpenChildHolds(t *testing.T) {
 		}
 		ended := pwPayloads[record.PhaseEnded](t, pool, spParent)
 		if len(ended) != 1 || ended[0].Role != claim.RoleImplementer || ended[0].From != phase.Implementing ||
-			ended[0].To != phase.AwaitingChildren || !strings.Contains(ended[0].Reason, spChild+" (backlog)") ||
-			!strings.Contains(ended[0].Reason, "the admission pass stopped the implementer's implementing phase") {
-			t.Fatalf("phase-ended messages = %+v, want one to the implementer out of implementing naming %s", ended, spChild)
+			ended[0].To != phase.AwaitingChildren || !reflect.DeepEqual(ended[0].Children, []texts.NotDoneIssue{{Key: spChild, Status: "backlog"}}) ||
+			ended[0].Project != testProject || ended[0].Reason != "the admission pass stopped the implementer's implementing phase" {
+			t.Fatalf("phase-ended messages = %+v, want one to the implementer out of implementing naming %s (backlog) in a field of its own", ended, spChild)
 		}
 		// The phase stops at this pass and the slot goes with it: awaiting_children keeps none.
 		assertSlots(t, pool, nil)

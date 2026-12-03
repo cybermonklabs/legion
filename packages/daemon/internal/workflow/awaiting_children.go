@@ -54,7 +54,7 @@ type childrenHold struct {
 	// role: a worker's own move back, a review that asked for changes, or else the completion,
 	// retry or stop that raised it (heldCause). It holds no word of any author's, and the move adds
 	// the open children to it for the held start's reason (childrenWaitReason), which the daemon
-	// keeps and sends as a field.
+	// keeps for the return's task. The phase-ended message carries Cause alone as its held reason.
 	Cause string
 	// CauseWords is the words of another author behind Cause, nil where there are none: the reason
 	// of a worker's move back, the body of the review that asked for changes, or the reason of the
@@ -211,8 +211,8 @@ func (e *Engine) awaitChildren(ctx context.Context, tx pgx.Tx, issue record.Issu
 	if hold.Ended == "" {
 		return nil
 	}
-	return e.enqueue(ctx, tx, issue.Key, record.PhaseEnded{Role: hold.Ended, From: from, To: phase.AwaitingChildren, Reason: reason,
-		MergeForward: dropped})
+	return e.enqueue(ctx, tx, issue.Key, record.PhaseEnded{Role: hold.Ended, From: from, To: phase.AwaitingChildren, Reason: hold.Cause,
+		Project: issue.Project, Children: openChildStatuses(hold.Open), MergeForward: dropped})
 }
 
 // endsAcceptedBases ends, before awaitChildren's status write to status, every step of another
@@ -364,12 +364,23 @@ func heldCause(trigger TriggerKind, from, to phase.Phase, ended claim.Role, hand
 	return fmt.Sprintf("the %s completed %s", RoleFor(from), from), nil
 }
 
-// childrenWaitReason is the reason the held start keeps (record.ChildrenWait.Reason) and the
-// phase-ended message carries: what the start was for, in the daemon's own sentence, and the open
+// childrenWaitReason is the reason the held start keeps (record.ChildrenWait.Reason, which the
+// return's task names): what the start was for, in the daemon's own sentence, and the open
 // children that held it. It holds none of the words behind the cause (childrenHold.CauseWords),
-// which only the notice carries, each in a block of its own.
+// which only the notice carries, each in a block of their own. The phase-ended message carries
+// the cause alone, with each open child in a field of its own (openChildStatuses).
 func childrenWaitReason(parent string, hold childrenHold) string {
 	return fmt.Sprintf("%s, while these Dispatch children of %s were open: %s", hold.Cause, parent, openChildNames(hold.Open))
+}
+
+// openChildStatuses is each open child with the status Dispatch shows it in, in the order of open,
+// as the phase-ended message names them (record.PhaseEnded.Children).
+func openChildStatuses(open []record.OpenChild) []texts.NotDoneIssue {
+	children := make([]texts.NotDoneIssue, len(open))
+	for i, child := range open {
+		children[i] = texts.NotDoneIssue{Key: child.Key, Status: child.Status}
+	}
+	return children
 }
 
 // openChildNames names each open child with the status Dispatch shows it in, as the sign-off's
@@ -390,13 +401,18 @@ func openChildNames(open []record.OpenChild) string {
 // its Dispatch status, whether it was released and the issue above it that a blocked_by link of its
 // own names, since that wait never ends by itself, and the step the return goes to where that is
 // not the held start (childrenHold.Back). It carries the summary, by its worker, and the verdict
-// the phase-finished notice it replaces carried, and the rules for ending a child word for word
-// (record.EndChildRule). What ends the wait and what the return does are the architect's prompt's.
+// the phase-finished notice it replaces carried, with that notice's cut and rest (held to 1,000
+// characters with the rest counted where the completion named a handoff record, and whole where it
+// named none, as NoticeFor wrote it) and its handoff reference, each part of it where the replaced
+// notice has one (handoff_phase, handoff_version, handoff_commit), and the rules for ending a
+// child word for word (record.EndChildRule). What ends the wait and what the return does are the
+// architect's prompt's.
 // The architect's levers are the children: the notice names no move of a child under another
 // started issue, which would make that issue wait too (dispatch://INFRA-3320 R11).
 func awaitingChildrenNotice(parent string, from phase.Phase, hold childrenHold) texts.AwaitingChildrenRecord {
 	notice := texts.AwaitingChildrenRecord{NoticeHead: texts.NoticeHead{Kind: texts.AwaitingChildren, Issue: parent}, Phase: from,
 		HeldStart: hold.Start, HeldFor: hold.Cause, Children: openChildFacts(hold.Open), Verdict: hold.Replaced.Verdict,
+		HandoffPhase: hold.Replaced.HandoffPhase, HandoffVersion: hold.Replaced.HandoffVersion, HandoffCommit: hold.Replaced.HandoffCommit,
 		EndChildRule: record.EndChildRule}
 	if hold.Back != "" && hold.Back != hold.Start {
 		notice.ReturnsTo = hold.Back
@@ -416,6 +432,15 @@ func awaitingChildrenNotice(parent string, from phase.Phase, hold childrenHold) 
 		notice.Words = words
 	}
 	return notice
+}
+
+// AwaitingChildrenNotice is awaitingChildrenNotice for a parent that moves out of from into
+// awaiting_children holding the start of start for cause, over open and the phase-finished notice
+// the move replaces (replaced, the zero record where it replaces none), with no words behind the
+// cause and the return going to the held start. It is the builder of the notice the daemon's own
+// samples of the kind are made with (internal/daemon's golden file).
+func AwaitingChildrenNotice(parent string, from, start phase.Phase, cause string, open []record.OpenChild, replaced texts.PhaseFinishedRecord) texts.AwaitingChildrenRecord {
+	return awaitingChildrenNotice(parent, from, childrenHold{Start: start, Cause: cause, Open: open, Replaced: replaced})
 }
 
 // StopForChildren is the admission pass's move of a started parent that an open Dispatch child

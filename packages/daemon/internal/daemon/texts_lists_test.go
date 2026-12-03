@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/texts"
 )
@@ -31,8 +32,17 @@ import (
 //     pull request and its repository; the settlement and the wake name the phase. The head also
 //     carries 30 commit statuses, 3 of them in state failure or
 //     error: each text names the 3 with their states and counts the other 27 with the 30 checks
-//     that passed, 57 in all. The head has no awaiting-children notice: that part lands
-//     with it.
+//     that passed, 57 in all.
+//   - The awaiting-children notice of a parent with 30 open children, the 25th blocked by an issue
+//     above it on its own parent chain, names all 30 with their statuses and that child with its
+//     block. Over a tester's completion of a 3,000-character summary and a handoff record, it
+//     carries the summary cut to its first 1,000 with the count of the rest, 2000, in its words
+//     object, and the handoff's phase, version and commit; over a completion that names no handoff
+//     record, it carries a summary of 1,500 characters whole, with no count and no handoff. The
+//     phase-ended message to the worker of that parent names the first 20 of those children in
+//     the order the hold names them, each with its status, the count of the other 10 and the
+//     command that lists them all (`dispatch issues --project <PROJECT> --parent <KEY> --all`),
+//     and its held reason names none of them.
 //   - An update round ask, and an update-stalled notice of that round, name the image by a short
 //     digest and each of the 30 settings by its key, with no value.
 func TestEveryListNamesWhatNeedsAction(t *testing.T) {
@@ -195,6 +205,53 @@ func TestEveryListNamesWhatNeedsAction(t *testing.T) {
 			}
 			if settled.phase && values["phase"] == "" {
 				t.Errorf("%s #%d names no phase", settled.kind, r.n)
+			}
+		}
+
+		parent, thirty := r.key(320), goldenThirtyOpen(r)
+		long := r.words("awaiting/long", 3000)
+		values = fieldsOf(texts.AwaitingChildren, "thirty-open", r.n).values
+		goldenWhole(t, fmt.Sprintf("awaiting-children #%d children", r.n), values, "children", thirty, func(i int, c record.OpenChild) map[string]string {
+			return map[string]string{"key": c.Key, "status": c.Status, "released": strconv.FormatBool(c.Released), "cycle": c.Cycle}
+		})
+		if thirty[24].Cycle != r.key(321) || values["children[24].cycle"] != r.key(321) {
+			t.Errorf("awaiting-children #%d names the 25th child %s blocked by %q, want %s above it on its parent chain", r.n, thirty[24].Key, values["children[24].cycle"], r.key(321))
+		}
+		if values["summary"] != long[:texts.Summary] || values["words.summary.rest"] != "2000" || values["words.summary.by"] != string(claim.RoleTester) {
+			t.Errorf("awaiting-children #%d carries the summary %q by %q with the rest %q, want the first %d of the 3,000 characters, by the tester, with the rest 2000",
+				r.n, goldenCut(values["summary"]), values["words.summary.by"], values["words.summary.rest"], texts.Summary)
+		}
+		if values["handoff_phase"] != "test" || values["handoff_version"] != strconv.Itoa(2+r.n) || values["handoff_commit"] != r.sha("awaiting/commit") {
+			t.Errorf("awaiting-children #%d names the handoff %q version %q at %q, want test, %d and %s", r.n,
+				values["handoff_phase"], values["handoff_version"], values["handoff_commit"], 2+r.n, r.sha("awaiting/commit"))
+		}
+		values = fieldsOf(texts.AwaitingChildren, "whole-summary", r.n).values
+		if values["summary"] != r.words("awaiting/whole", 1500) {
+			t.Errorf("awaiting-children #%d carries the summary %q of a completion that names no handoff record, want its 1,500 characters whole", r.n, goldenCut(values["summary"]))
+		}
+		for _, key := range []string{"words.summary.rest", "handoff_phase", "handoff_version", "handoff_commit"} {
+			if got, named := values[key]; named {
+				t.Errorf("awaiting-children #%d over a completion that names no handoff record names %s = %q, want no such field", r.n, key, got)
+			}
+		}
+
+		values = fieldsOf(texts.PhaseEnded, "thirty-open", r.n).values
+		goldenWhole(t, fmt.Sprintf("phase-ended #%d children", r.n), values, "children", thirty[:20], func(i int, c record.OpenChild) map[string]string {
+			return map[string]string{"key": c.Key, "status": c.Status}
+		})
+		if want := "dispatch issues --project " + r.prefix + " --parent " + parent + " --all"; values["more_children"] != "10" || values["list_children"] != want {
+			t.Errorf("phase-ended #%d counts %q more children and lists them with %q, want 10 and %q", r.n, values["more_children"], values["list_children"], want)
+		}
+		for path, value := range values {
+			for _, child := range thirty[20:] {
+				if strings.Contains(value, child.Key) {
+					t.Errorf("phase-ended #%d names %s, the child that the count of the rest holds, at %s", r.n, child.Key, path)
+				}
+			}
+			for _, child := range thirty[:20] {
+				if path == "held_reason" && strings.Contains(value, child.Key) {
+					t.Errorf("phase-ended #%d names %s in its held reason, want the children in their own fields", r.n, child.Key)
+				}
 			}
 		}
 

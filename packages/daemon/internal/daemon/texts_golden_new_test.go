@@ -70,6 +70,26 @@ func (b *goldenBuild) newNotices(r goldenRendering) {
 		Phase: phase.AwaitingChildren, To: phase.Accepting, HeldStart: phase.Accepting, Why: texts.ReturnMerged},
 		goldenWant("issue", parent, "phase", phase.AwaitingChildren, "to", phase.Accepting, "held_start", phase.Accepting, "why", texts.ReturnMerged))
 
+	// awaiting-children of a parent with 30 open children, built by the daemon's own builder
+	// (workflow.AwaitingChildrenNotice): the 25th is blocked by an issue above it on its own
+	// parent chain, and the notice it replaces is a tester's completion with a handoff record and
+	// a summary of 3,000 characters, which the notice carries cut to 1,000 with the rest counted
+	// beside the handoff's reference. The same notice over a completion that names no handoff
+	// record carries its summary of 1,500 characters whole, with no rest and no handoff.
+	open := goldenThirtyOpen(r)
+	handoff := record.PhaseRow{Issue: parent, Role: claim.RoleTester, HandoffRecord: r.id("awaiting/handoff"), HandoffVersion: 2 + r.n,
+		HandoffCommit: r.sha("awaiting/commit"), Verdict: "pass", Summary: r.words("awaiting/long", 3000), CompletedAt: r.at(68)}
+	cut, restOfLong := texts.Bound(handoff.Summary, texts.Summary)
+	b.notice(r, "thirty-open", arch, workflow.AwaitingChildrenNotice(parent, phase.Testing, phase.Reviewing, "the tester completed testing", open,
+		b.replaced(r, parent, handoff)),
+		goldenWant("issue", parent, "phase", phase.Testing, "held_start", phase.Reviewing, "children[24].key", open[24].Key, "children[24].status", open[24].Status,
+			"children[24].cycle", ancestor, "summary", cut, "words.summary.rest", restOfLong, "verdict", "pass", "handoff_phase", "test",
+			"handoff_version", handoff.HandoffVersion, "handoff_commit", handoff.HandoffCommit))
+	whole := record.PhaseRow{Issue: parent, Role: claim.RoleTester, Verdict: "pass", Summary: r.words("awaiting/whole", 1500), CompletedAt: r.at(67)}
+	b.notice(r, "whole-summary", arch, workflow.AwaitingChildrenNotice(parent, phase.Testing, phase.Reviewing, "the tester completed testing", open[:2],
+		b.replaced(r, parent, whole)),
+		goldenWant("issue", parent, "held_start", phase.Reviewing, "summary", whole.Summary, "verdict", "pass"))
+
 	// basis-ended: a changes request that ended the wait, and a request closed with the ancestor
 	// accepted.
 	reason, restOfReason := texts.Bound(r.words("basis/reason", 900), texts.OneAct)
@@ -217,6 +237,23 @@ func (b *goldenBuild) newRoleMessages(r goldenRendering) {
 		texts.UrgencyOf(texts.PhaseEnded, claim.RoleTester, texts.Variant{}),
 		goldenWant("issue", issue, "held_reason", held, "merge_forward_head", dropped.Head, "merge_forward_base", dropped.Base, "merge_forward_asked", claim.RoleImplementer))
 
+	// phase-ended of a parent with 30 open children (the awaiting-children notice's, above), as
+	// workflow's awaitChildren queues it: the cause alone as the held reason, the project of the
+	// parent and every open child with its status, in the order the hold names them. The record
+	// names the first 20, counts the other 10 and gives the command that lists them all.
+	parent, thirty := r.key(320), goldenThirtyOpen(r)
+	cause := r.words("ended/cause", 50)
+	children := make([]texts.NotDoneIssue, len(thirty))
+	for i, child := range thirty {
+		children[i] = texts.NotDoneIssue{Key: child.Key, Status: child.Status}
+	}
+	b.roleMessage(r, "thirty-open", claim.RoleTester, parent,
+		record.PhaseEnded{Role: claim.RoleTester, From: phase.Testing, To: phase.AwaitingChildren, Reason: cause, Project: r.prefix, Children: children}.Record(parent),
+		texts.UrgencyOf(texts.PhaseEnded, claim.RoleTester, texts.Variant{}),
+		goldenWant("issue", parent, "phase", phase.Testing, "to", phase.AwaitingChildren, "held_reason", cause, "children[0].key", thirty[0].Key,
+			"children[0].status", thirty[0].Status, "children[19].key", thirty[19].Key, "children[19].status", thirty[19].Status, "more_children", 10,
+			"list_children", "dispatch issues --project "+r.prefix+" --parent "+parent+" --all"))
+
 	// merge-forward-dropped: to the implementer, and to the merger.
 	b.roleMessage(r, "implementer", claim.RoleImplementer, issue, dropped.Record(issue), texts.UrgencyOf(texts.MergeForwardDropped, claim.RoleImplementer, texts.Variant{}),
 		goldenWant("issue", issue, "phase", phase.AwaitingChildren, "head", dropped.Head, "conflicts_with", dropped.Base))
@@ -231,4 +268,29 @@ func (b *goldenBuild) newRoleMessages(r goldenRendering) {
 		texts.UrgencyOf(texts.MergeForwardWithdrawn, claim.RoleImplementer, texts.Variant{}),
 		goldenWant("issue", issue, "pull_request", texts.PullRequestRef(r.repo, withdrawn.PullRequest), "head", withdrawn.Head, "conflicts_with", withdrawn.Base,
 			"phase", phase.Implementing))
+}
+
+// goldenThirtyOpen is the 30 open Dispatch children of a parent, in a fixed order (the order of
+// their keys, as the hold names them), each with a Dispatch status and whether the daemon released
+// it: the 25th is blocked by an issue above it on its own parent chain, the ancestor the rendering's
+// notices name (r.key(321)).
+func goldenThirtyOpen(r goldenRendering) []record.OpenChild {
+	statuses := []string{"todo", "in_progress", "testing", "needs_review", "backlog"}
+	open := make([]record.OpenChild, 30)
+	for i := range open {
+		open[i] = record.OpenChild{Key: r.key(400 + i), Status: statuses[(i+r.n)%len(statuses)], Released: i%6 != 5}
+	}
+	open[24].Cycle = r.key(321)
+	return open
+}
+
+// replaced is the phase-finished notice a completion of the tester that wrote handoff on parent
+// tells the architect (workflow.NoticeFor), which a move into awaiting_children replaces.
+func (b *goldenBuild) replaced(r goldenRendering, parent string, handoff record.PhaseRow) texts.PhaseFinishedRecord {
+	b.t.Helper()
+	finished, ok := workflow.NoticeFor(parent, workflow.TriggerTesterPassed, phase.Testing, phase.Reviewing, handoff, "", handoff.Role, r.at(60)).(texts.PhaseFinishedRecord)
+	if !ok {
+		b.t.Fatalf("the notice of a tester's pass on %s is no phase-finished record", parent)
+	}
+	return finished
 }

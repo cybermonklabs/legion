@@ -256,7 +256,9 @@ func TestTheAwaitingChildrenNoticeNamesTheWaitAndCarriesWhatItReplaces(t *testin
 			if worded && (meta.By != string(claim.RoleTester) || !meta.At.Equal(cwAt) || meta.Rest != 0 || meta.More) {
 				t.Fatalf("the notice names held_words as %+v, want the tester's, at %s, cut of nothing", meta, cwAt)
 			}
-			wantChildren := []texts.OpenChildFacts{{Key: cwChild, Status: "todo", Cycle: cwParent}, {Key: "LEGION-210", Status: "backlog"}}
+			// The mirror lists them as `dispatch issues --parent` does, by status in the lifecycle's
+			// order, then rank and key: the backlog child before the todo one, whatever their keys.
+			wantChildren := []texts.OpenChildFacts{{Key: "LEGION-210", Status: "backlog"}, {Key: cwChild, Status: "todo", Cycle: cwParent}}
 			if !slices.Equal(notice.Children, wantChildren) {
 				t.Fatalf("the notice's children = %+v, want %+v", notice.Children, wantChildren)
 			}
@@ -265,6 +267,51 @@ func TestTheAwaitingChildrenNoticeNamesTheWaitAndCarriesWhatItReplaces(t *testin
 			}
 			if got := noticesOfKind(t, pool, cwParent, "phase-finished"); len(got) != 0 {
 				t.Fatalf("phase-finished notices = %+v, want none: the awaiting-children notice replaces it", got)
+			}
+		})
+	}
+}
+
+// The notice carries the handoff reference of the phase-finished notice it replaces beside the
+// summary: the handoff's phase word, its version and its commit, each where that notice has one,
+// and the summary as that notice cut it, held to 1,000 characters with the rest counted in the
+// words object where the completion named a handoff record, and whole where it named none. The
+// completion of a role that wrote a commit and no handoff record carries its commit alone.
+func TestTheAwaitingChildrenNoticeCarriesTheHandoffReferenceAndTheSummaryCutOfTheNoticeItReplaces(t *testing.T) {
+	t.Parallel()
+	long := strings.Repeat("0123456789", 300)
+	for _, tc := range []struct {
+		name         string
+		handoff      record.PhaseRow
+		summary      string
+		rest         int
+		word, commit string
+		version      int
+	}{
+		{name: "a completion that names a handoff record",
+			handoff: record.PhaseRow{Role: claim.RoleTester, HandoffRecord: "handoff-1", HandoffVersion: 4, HandoffCommit: "c0de", Verdict: "pass", Summary: long, CompletedAt: cwAt},
+			summary: long[:texts.Summary], rest: 2000, word: "test", version: 4, commit: "c0de"},
+		{name: "a completion that names none",
+			handoff: record.PhaseRow{Role: claim.RoleTester, Verdict: "pass", Summary: long[:1500], CompletedAt: cwAt},
+			summary: long[:1500]},
+		{name: "a completion with a commit and no handoff record",
+			handoff: record.PhaseRow{Role: claim.RoleTester, HandoffCommit: "c0de", Verdict: "pass", Summary: long[:1500], CompletedAt: cwAt},
+			summary: long[:1500], commit: "c0de"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			replaced, ok := NoticeFor(cwParent, TriggerTesterPassed, phase.Testing, phase.Reviewing, tc.handoff, "", claim.RoleTester, cwAt).(texts.PhaseFinishedRecord)
+			if !ok {
+				t.Fatal("the notice of a tester's pass is no phase-finished record")
+			}
+			notice := awaitingChildrenNotice(cwParent, phase.Testing, childrenHold{Start: phase.Reviewing, Cause: "the tester completed testing",
+				Open: []record.OpenChild{{Key: cwChild, Status: "todo"}}, Replaced: replaced})
+			meta := notice.Words["summary"]
+			if notice.Summary != tc.summary || meta.By != string(claim.RoleTester) || !meta.At.Equal(cwAt) || meta.Rest != tc.rest || meta.More {
+				t.Fatalf("the notice's summary has %d characters with the words %+v, want %d by the tester at %s with the rest %d", len(notice.Summary), meta, len(tc.summary), cwAt, tc.rest)
+			}
+			if notice.HandoffPhase != tc.word || notice.HandoffVersion != tc.version || notice.HandoffCommit != tc.commit {
+				t.Fatalf("the notice's handoff = %q version %d at %q, want %q version %d at %q",
+					notice.HandoffPhase, notice.HandoffVersion, notice.HandoffCommit, tc.word, tc.version, tc.commit)
 			}
 		})
 	}

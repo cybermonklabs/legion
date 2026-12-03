@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/fold"
+	"github.com/sjawhar/envoy/issuestatus"
 )
 
 // The OAuth scopes a credential can hold. ScopePerson is "this credential acts as its person",
@@ -4987,18 +4988,11 @@ type Route struct {
 // who owns the status only there), and one spelling is better than two.
 const IssueStatusTriage = "triage"
 
-// IssueStatuses is the canonical Legion issue lifecycle.
-var IssueStatuses = []string{
-	IssueStatusTriage,
-	"icebox",
-	"backlog",
-	"todo",
-	"in_progress",
-	"testing",
-	"needs_review",
-	"retro",
-	"done",
-}
+// IssueStatuses is the canonical Legion issue lifecycle, in the order Dispatch lists issues in.
+// The list is the public package issuestatus's (issuestatus.Order), the one source of it: the
+// Legion daemon, which is a Go module of its own and cannot import this package, sorts a parent's
+// open children by the same list.
+var IssueStatuses = issuestatus.Order
 
 // IssueStatusesInFlight is the four statuses work is running in, and IssueStatusesParked the two
 // an issue stands parked in. They are groupings of IssueStatuses, named here because the reading

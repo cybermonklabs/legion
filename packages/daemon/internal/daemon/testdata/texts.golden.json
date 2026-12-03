@@ -8016,6 +8016,430 @@
     },
     {
       "kind": "awaiting-children",
+      "variant": "thirty-open",
+      "sample": 1,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "ALPHA-1320",
+      "summary": "awaiting-children on ALPHA-1320",
+      "payload": {
+        "kind": "awaiting-children",
+        "phase": "testing",
+        "issue": "ALPHA-1320",
+        "summary": "qwkzdoywc uplqg xzz bno rjuclllm qfienxq nipqfhy xlu ekor wbutlwsht ehbkevb zpczvuc faubnfjbv bdnidx miruvrfw ynpi zrbk hscwhyz muyrf grp hfbuizrj vdkrwyc vqbar xtsdwcsoe wrxwr pztx lvsoagsn uner zlbqi clciwyve kdgxwpq ptlpxeiz hsfndvzj yqlb gmutp bkubhb cdo owdihzwn ruhhnbyk chx szvdh nayrjglky qqhc ggtvy ewhaus tltpw krydvgvyl rgv sqmz cpybyjzp tkoraqve kfu iobslz rnac bbphoczd mcz mpmsdl hjsgchdq xulo zapx rrhz yjhiwllb ffyqar ufd mobpeg fjk ttilcmd axwpidwl fcqcf myu ipkbr lsnrkqhlv jduzx zyrw vnvhucsd bvmrdhzg bkiasnmg ecw yaa ujchorhk cebxycrfq jwwbhk mwyxjtr appfguyj lqv qygfyam mgzv akjcjohic ojifltlf arenyum iauhtjch mkw zjcosjmp cgqk rtpkmwf cwhzvea heltfjisz gdlnwlmhp okpvemof nmlgcehmz qyuvv qknqf vwotnam mqbe vvthky zydn bcapf rajt jvkm cgkn kbuhtqt pjcdyk fyhwc ctqf ktm itcdkhub xsgqkuaq stp gvdoy hzgxgqse znsi syba vul huknahaed ddyyr vuekat qoun advjbid oyynppjb dyzqwtvrt lfpguag ijyrs ssauzijs mcodv uimvqmeg rdbzjoque enmff bxfqd srbpzwzt eqi bkqwqydwn ckhgrt vyudvdzg ",
+        "verdict": "pass",
+        "handoff_phase": "test",
+        "handoff_version": 3,
+        "handoff_commit": "0951b1cf051b1d7cda8819594c1a7a2072287885",
+        "end_child_rule": "End a child with your own status write in Dispatch. Write done with a reason when the child's work is done, folded into another issue or no longer needed: dispatch issue-update --issue \u003cKEY\u003e --status done --reason '\u003cwhy\u003e'. For a fold, name the carrier in the reason: the issue that carries the work. Before the done of a fold, make each issue that is blocked_by the child wait on the carrier instead. Done starts those issues, and the Referenced by list of dispatch read names each of them as blocks, or as blocked_by in an older dispatch. Before done on a running child, have its worker push the work that the carrier needs. Done ends the worker's turn and the pod at once, but keeps the agent and session of a retro it starts or finds running. Unless the work of the child's open pull request should land, close that pull request with your own App (gh pr close). When it is in the merge queue, first take it out (GraphQL dequeuePullRequest). Do this before done, or at once after a done that you wrote first. Write backlog or icebox only when a person asked for that move, or as the first step of a restart. A restart is backlog, then rerun_child. Say why in a dispatch comment. Write no status on a child that is already done, because a move out of done ends an open production check. After each move, read the child back (dispatch read --issue \u003cKEY\u003e). When the daemon set the move back, write it again.",
+        "children": [
+          {
+            "key": "ALPHA-1400",
+            "status": "in_progress",
+            "released": true,
+            "cycle": ""
+          },
+          {
+            "key": "ALPHA-1401",
+            "status": "testing",
+            "released": true,
+            "cycle": ""
+          },
+          {
+            "key": "ALPHA-1402",
+            "status": "needs_review",
+            "released": true,
+            "cycle": ""
+          },
+          {
+            "key": "ALPHA-1403",
+            "status": "backlog",
+            "released": true,
+            "cycle": ""
+          },
+          {
+            "key": "ALPHA-1404",
+            "status": "todo",
+            "released": true,
+            "cycle": ""
+          },
+          {
+            "key": "ALPHA-1405",
+            "status": "in_progress",
+            "released": false,
+            "cycle": ""
+          },
+          {
+            "key": "ALPHA-1406",
+            "status": "testing",
+            "released": true,
+            "cycle": ""
+          },
+          {
+            "key": "ALPHA-1407",
+            "status": "needs_review",
+            "released": true,
+            "cycle": ""
+          },
+          {
+            "key": "ALPHA-1408",
+            "status": "backlog",
+            "released": true,
+            "cycle": ""
+          },
+          {
+            "key": "ALPHA-1409",
+            "status": "todo",
+            "released": true,
+            "cycle": ""
+          },
+          {
+            "key": "ALPHA-1410",
+            "status": "in_progress",
+            "released": true,
+            "cycle": ""
+          },
+          {
+            "key": "ALPHA-1411",
+            "status": "testing",
+            "released": false,
+            "cycle": ""
+          },
+          {
+            "key": "ALPHA-1412",
+            "status": "needs_review",
+            "released": true,
+            "cycle": ""
+          },
+          {
+            "key": "ALPHA-1413",
+            "status": "backlog",
+            "released": true,
+            "cycle": ""
+          },
+          {
+            "key": "ALPHA-1414",
+            "status": "todo",
+            "released": true,
+            "cycle": ""
+          },
+          {
+            "key": "ALPHA-1415",
+            "status": "in_progress",
+            "released": true,
+            "cycle": ""
+          },
+          {
+            "key": "ALPHA-1416",
+            "status": "testing",
+            "released": true,
+            "cycle": ""
+          },
+          {
+            "key": "ALPHA-1417",
+            "status": "needs_review",
+            "released": false,
+            "cycle": ""
+          },
+          {
+            "key": "ALPHA-1418",
+            "status": "backlog",
+            "released": true,
+            "cycle": ""
+          },
+          {
+            "key": "ALPHA-1419",
+            "status": "todo",
+            "released": true,
+            "cycle": ""
+          },
+          {
+            "key": "ALPHA-1420",
+            "status": "in_progress",
+            "released": true,
+            "cycle": ""
+          },
+          {
+            "key": "ALPHA-1421",
+            "status": "testing",
+            "released": true,
+            "cycle": ""
+          },
+          {
+            "key": "ALPHA-1422",
+            "status": "needs_review",
+            "released": true,
+            "cycle": ""
+          },
+          {
+            "key": "ALPHA-1423",
+            "status": "backlog",
+            "released": false,
+            "cycle": ""
+          },
+          {
+            "key": "ALPHA-1424",
+            "status": "todo",
+            "released": true,
+            "cycle": "ALPHA-1321"
+          },
+          {
+            "key": "ALPHA-1425",
+            "status": "in_progress",
+            "released": true,
+            "cycle": ""
+          },
+          {
+            "key": "ALPHA-1426",
+            "status": "testing",
+            "released": true,
+            "cycle": ""
+          },
+          {
+            "key": "ALPHA-1427",
+            "status": "needs_review",
+            "released": true,
+            "cycle": ""
+          },
+          {
+            "key": "ALPHA-1428",
+            "status": "backlog",
+            "released": true,
+            "cycle": ""
+          },
+          {
+            "key": "ALPHA-1429",
+            "status": "todo",
+            "released": false,
+            "cycle": ""
+          }
+        ],
+        "held_start": "reviewing",
+        "held_for": "the tester completed testing",
+        "words": {
+          "summary": {
+            "by": "tester",
+            "at": "2026-11-18T10:38:00Z",
+            "rest": 2000
+          }
+        }
+      }
+    },
+    {
+      "kind": "awaiting-children",
+      "variant": "thirty-open",
+      "sample": 2,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "BRAVO-2320",
+      "summary": "awaiting-children on BRAVO-2320",
+      "payload": {
+        "kind": "awaiting-children",
+        "phase": "testing",
+        "issue": "BRAVO-2320",
+        "summary": "jteumk ejgokfc pyhpva ldvfwjps prhgmks rxlzax qbeguddel vvinb lnqlrdam fxawopy vcgz oivqdcevx ojhgbgem qnwf yjkb ezl bwjjzre zjq unhieomlj tkqmjedo acymum yxb imyyw gtlyq tujpbih axcky qkegovg negut cfddpzp ozlzottr crx kff xuhmn tgsrfpzoq cchyjs ilbg gwr tap onfsezvdm xpuipzekh dkn kjm prsnfc zxoksft fcavfuot zkay nyhzib cxptn lbf souu flsvfjx ecyekbkh kbsr dspukqq ggybyci fdx mfzmbm dyafeej scq cjobb qygrydj ciahg ajwaorh fjj orpbtxsp hwuaadzv vds ritqrdoh wxxhwhpuv jjjxwzxs ibezt ehrtvlyz rbksu bhkxmqqqj wvgqv ahtwxeyy duifi pbl rnqucugxe sdl cvh ubywvpfal clw lhiwhzoyz yumo hkrhl sfuduw rfbrsgfys ekez gagshixss oem tao uazjjcxs ywpt bfcajk hmw dxzlbvn xbqrzbcth vewyw kfscoz eayfmfcub hxfzbog etypkfmtp pxtwz azhtbbj bksi jfipzamkv vappwzwwy arxrf kmaevt zzrxjqp ulbs rsatw fjrnkewh cszyiyym woigrva vqxrsv hapn idxtml xnjpcd rrxw vngdx eyklzsua cuneti lagcrjgvu eoibqc qfhaa rbixzsmq nywpsaugg abfbbtokl bvwhut kvmxtzrr znvjfgwuk tyrbtxn ddc xegydgb xhlzhgwlx ofqjn srsz jlrzgdl fwwxlh y",
+        "verdict": "pass",
+        "handoff_phase": "test",
+        "handoff_version": 4,
+        "handoff_commit": "9098de84b4fccb7f3e31f5cc1b8e6fdf6454748e",
+        "end_child_rule": "End a child with your own status write in Dispatch. Write done with a reason when the child's work is done, folded into another issue or no longer needed: dispatch issue-update --issue \u003cKEY\u003e --status done --reason '\u003cwhy\u003e'. For a fold, name the carrier in the reason: the issue that carries the work. Before the done of a fold, make each issue that is blocked_by the child wait on the carrier instead. Done starts those issues, and the Referenced by list of dispatch read names each of them as blocks, or as blocked_by in an older dispatch. Before done on a running child, have its worker push the work that the carrier needs. Done ends the worker's turn and the pod at once, but keeps the agent and session of a retro it starts or finds running. Unless the work of the child's open pull request should land, close that pull request with your own App (gh pr close). When it is in the merge queue, first take it out (GraphQL dequeuePullRequest). Do this before done, or at once after a done that you wrote first. Write backlog or icebox only when a person asked for that move, or as the first step of a restart. A restart is backlog, then rerun_child. Say why in a dispatch comment. Write no status on a child that is already done, because a move out of done ends an open production check. After each move, read the child back (dispatch read --issue \u003cKEY\u003e). When the daemon set the move back, write it again.",
+        "children": [
+          {
+            "key": "BRAVO-2400",
+            "status": "testing",
+            "released": true,
+            "cycle": ""
+          },
+          {
+            "key": "BRAVO-2401",
+            "status": "needs_review",
+            "released": true,
+            "cycle": ""
+          },
+          {
+            "key": "BRAVO-2402",
+            "status": "backlog",
+            "released": true,
+            "cycle": ""
+          },
+          {
+            "key": "BRAVO-2403",
+            "status": "todo",
+            "released": true,
+            "cycle": ""
+          },
+          {
+            "key": "BRAVO-2404",
+            "status": "in_progress",
+            "released": true,
+            "cycle": ""
+          },
+          {
+            "key": "BRAVO-2405",
+            "status": "testing",
+            "released": false,
+            "cycle": ""
+          },
+          {
+            "key": "BRAVO-2406",
+            "status": "needs_review",
+            "released": true,
+            "cycle": ""
+          },
+          {
+            "key": "BRAVO-2407",
+            "status": "backlog",
+            "released": true,
+            "cycle": ""
+          },
+          {
+            "key": "BRAVO-2408",
+            "status": "todo",
+            "released": true,
+            "cycle": ""
+          },
+          {
+            "key": "BRAVO-2409",
+            "status": "in_progress",
+            "released": true,
+            "cycle": ""
+          },
+          {
+            "key": "BRAVO-2410",
+            "status": "testing",
+            "released": true,
+            "cycle": ""
+          },
+          {
+            "key": "BRAVO-2411",
+            "status": "needs_review",
+            "released": false,
+            "cycle": ""
+          },
+          {
+            "key": "BRAVO-2412",
+            "status": "backlog",
+            "released": true,
+            "cycle": ""
+          },
+          {
+            "key": "BRAVO-2413",
+            "status": "todo",
+            "released": true,
+            "cycle": ""
+          },
+          {
+            "key": "BRAVO-2414",
+            "status": "in_progress",
+            "released": true,
+            "cycle": ""
+          },
+          {
+            "key": "BRAVO-2415",
+            "status": "testing",
+            "released": true,
+            "cycle": ""
+          },
+          {
+            "key": "BRAVO-2416",
+            "status": "needs_review",
+            "released": true,
+            "cycle": ""
+          },
+          {
+            "key": "BRAVO-2417",
+            "status": "backlog",
+            "released": false,
+            "cycle": ""
+          },
+          {
+            "key": "BRAVO-2418",
+            "status": "todo",
+            "released": true,
+            "cycle": ""
+          },
+          {
+            "key": "BRAVO-2419",
+            "status": "in_progress",
+            "released": true,
+            "cycle": ""
+          },
+          {
+            "key": "BRAVO-2420",
+            "status": "testing",
+            "released": true,
+            "cycle": ""
+          },
+          {
+            "key": "BRAVO-2421",
+            "status": "needs_review",
+            "released": true,
+            "cycle": ""
+          },
+          {
+            "key": "BRAVO-2422",
+            "status": "backlog",
+            "released": true,
+            "cycle": ""
+          },
+          {
+            "key": "BRAVO-2423",
+            "status": "todo",
+            "released": false,
+            "cycle": ""
+          },
+          {
+            "key": "BRAVO-2424",
+            "status": "in_progress",
+            "released": true,
+            "cycle": "BRAVO-2321"
+          },
+          {
+            "key": "BRAVO-2425",
+            "status": "testing",
+            "released": true,
+            "cycle": ""
+          },
+          {
+            "key": "BRAVO-2426",
+            "status": "needs_review",
+            "released": true,
+            "cycle": ""
+          },
+          {
+            "key": "BRAVO-2427",
+            "status": "backlog",
+            "released": true,
+            "cycle": ""
+          },
+          {
+            "key": "BRAVO-2428",
+            "status": "todo",
+            "released": true,
+            "cycle": ""
+          },
+          {
+            "key": "BRAVO-2429",
+            "status": "in_progress",
+            "released": false,
+            "cycle": ""
+          }
+        ],
+        "held_start": "reviewing",
+        "held_for": "the tester completed testing",
+        "words": {
+          "summary": {
+            "by": "tester",
+            "at": "2027-04-07T17:53:00Z",
+            "rest": 2000
+          }
+        }
+      }
+    },
+    {
+      "kind": "awaiting-children",
       "variant": "wait",
       "sample": 1,
       "reader": "architect",
@@ -8094,6 +8518,86 @@
             "by": "tester",
             "at": "2027-04-07T17:53:00Z",
             "rest": 500
+          }
+        }
+      }
+    },
+    {
+      "kind": "awaiting-children",
+      "variant": "whole-summary",
+      "sample": 1,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "ALPHA-1320",
+      "summary": "awaiting-children on ALPHA-1320",
+      "payload": {
+        "kind": "awaiting-children",
+        "phase": "testing",
+        "issue": "ALPHA-1320",
+        "summary": "vqaqsc agfachgic jrbgtq rce naygrbp ozj uhkscst qnseod bquo ywkao yxo tnifcnftk wqfwsgkrt hdwq ogkxft iapms fax znjml mjtx ylkcy zzq plwctfov npaj mkg wqrceegtp oipfxisvy dmewtvaup soow smyeb syiudxay yiakraze pzlvdja veku tkdbcdn lqxjl bzrvifmme dqubhkil yhbgs yht xjweut hkfjbgtv omxjf kngo nupsf fvsvdtxn fqmphm fni fxix jhmshbm nywmtrt ixrd bwuj kaq xgxoy cdquehe wwonfbkya vzvswqabk znxsuss pjwhfwgis dasuxd qtr rurrrxdv oppllq bwaunaj zglnkfpse bhvmvx dczfeyycy alxzvqj mgokhttef sejt hlfzgj gxo qklhssg xdd hsgvlec xbibih fpkwlctqc omvqkieaa fdl rzcns mvjvir tjmmhc rxjdrg oyinl goxw oxgftmfb oeko fvhivmc zvkxya xwjzu ixxdaivud lznaevj atrmgbt nlxhn namtbo eqom wjioaf mfyik cyb fnq dtolvffqi guq zerzwh yyfhh itt vjyv rthqdrw zut gwxlhzxv vbgyixkz obl xifijfnyw qcsflkvzs cikds zakkqzuri llhdxxk xcj xblbk muwwizf uarf yzlvfyf vbtvi qxwcx pzydz dmksws vlsr tewfatrk ibxxt zhdpr oqypva ikiriizd ymnytpiq saophamrr htbrpyjez pzml appbqd upuapyb ruam uxhdmq qebqub pqw jpnzuqqm ndz klso lcsxjj pyiuzoxg dxotwih oyk nbqcdrrf uuxhmxg xprh jkptg vga zcsqzgi saza ivb ofvto mxkjrbxn msyeg yto hta cpqcnt rpscpko pumjoxkk ubs rfbqgmgj hsdd jydaqvi fjaw qdp svcyyj nnnyymonq gbxfpmcu hhfhrl mkpg otzljwauq fuytmsfq qcflwyn rgybqt mqubkax odvtl wizz xztsoq ofdjpneep epfipxfjn skjavt tmipfffl ztv kclbll jgtjui wjw owejldxza pzs zjczk trrzau jreoq xgwha qyfxnwiyb jpzq hhbchxqcz qnbpz noued gyunqroso wgi zcwbibxm jgwvs alvrifpe toheb iqxrmg rgn npfe qjcsaqx wbh ojfoboi dnh fvzsrdcuz qywzec zqzax gbo",
+        "verdict": "pass",
+        "end_child_rule": "End a child with your own status write in Dispatch. Write done with a reason when the child's work is done, folded into another issue or no longer needed: dispatch issue-update --issue \u003cKEY\u003e --status done --reason '\u003cwhy\u003e'. For a fold, name the carrier in the reason: the issue that carries the work. Before the done of a fold, make each issue that is blocked_by the child wait on the carrier instead. Done starts those issues, and the Referenced by list of dispatch read names each of them as blocks, or as blocked_by in an older dispatch. Before done on a running child, have its worker push the work that the carrier needs. Done ends the worker's turn and the pod at once, but keeps the agent and session of a retro it starts or finds running. Unless the work of the child's open pull request should land, close that pull request with your own App (gh pr close). When it is in the merge queue, first take it out (GraphQL dequeuePullRequest). Do this before done, or at once after a done that you wrote first. Write backlog or icebox only when a person asked for that move, or as the first step of a restart. A restart is backlog, then rerun_child. Say why in a dispatch comment. Write no status on a child that is already done, because a move out of done ends an open production check. After each move, read the child back (dispatch read --issue \u003cKEY\u003e). When the daemon set the move back, write it again.",
+        "children": [
+          {
+            "key": "ALPHA-1400",
+            "status": "in_progress",
+            "released": true,
+            "cycle": ""
+          },
+          {
+            "key": "ALPHA-1401",
+            "status": "testing",
+            "released": true,
+            "cycle": ""
+          }
+        ],
+        "held_start": "reviewing",
+        "held_for": "the tester completed testing",
+        "words": {
+          "summary": {
+            "by": "tester",
+            "at": "2026-11-18T10:37:00Z"
+          }
+        }
+      }
+    },
+    {
+      "kind": "awaiting-children",
+      "variant": "whole-summary",
+      "sample": 2,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "BRAVO-2320",
+      "summary": "awaiting-children on BRAVO-2320",
+      "payload": {
+        "kind": "awaiting-children",
+        "phase": "testing",
+        "issue": "BRAVO-2320",
+        "summary": "tmg luxeoian bmbonuopb xpcmgjlic bipnisgxm oylhwedj beao lxluv wswovohi gbdq fcmawij yiz gdrzc rwvbti jgjzbe xsxqui xdj rkwl nkc lvjwu jynlmizf akfmjh ofw bjouo cao cnvay oricghvil lroj eqci dvfneeb tlgvbzvl yga wpygiqeqr aur pszeqds wlhckkk tnyxu zxbabohm folka uwulzjk ypoe rxp itheivyhq sycr uvuslkg ygrg utesvaurf hlokzhmq qrt jlzhsf nkdo tht sjxiv oavztf lnhrknal txa vxfd hbifh zlseodvmv uidjmuzcb prkm bwjjd urbm iescaet rsk mxzwc zundbudh qtoq lsd luerqkfwe lvikva xvdbucmpn tqg flxdhc jjciaewr csmxu sxjgwmayk lqczks rxdffo pkzl yogk qbyy nxspsr mxaxjkdos rct idruotigr uatpjgi fisdfbn nvfnw ndjpzfwa lrqtleeoe imtpjbm wmljpytl dmldnbt iws uxfbyqyvu kmzjcr taxcur shrfr nbx zmoq wmrbgg mkpfjffth drc ojszlsgio pzfidvr xbusvsfv ngpgjg jbkmyu hhfemoam ksnui rceqmt razydb qhf liptepbrl uku kgfdg pufi uqoadl jibpoh cebhayl cimg rcxlaqqo eza nxxslhrne clev jjejsl xviy plh hdyy gxehv raoordqm gsgrta bplr aioov vwclayzcn eztbt jodd yjlfswuaj zpzwb pqy qlnv eoz trrafmuud kgpuiml wtckxttw proh ognfpx axcnze jfmlsaof bdbssxfk uiopyog bfe pfwlwa xjhve mbsz pmpqf mgdu wgaxxmf mpepuf xbexoz bwoggvlvb cisslto fydm urwqsle najvlflxs jupacn omd mkofxeq bznx dpcjvtpxb itw fxtumyo hdlc qehq wjbx jggwsxezr zsckr ojbbhw wafshzfy qigzfcbf ypfse sbv lynbisua sdzeoisbt mvbhv tzmub dxabpo rrfh bsrnpnq jwrtue jqlf nrxeivrkp kwttpvugo asy vrvoc wnkts kqkkuvrx rbn xduvp yahw htlvqk qyjvigpn ync quy zlofec vgydf dhzenzotc xjydc lmknvntra rvpglixj yvsk zupruzcck mmtb xxquccw jzwgk htxelm iifzthc nsrwqlr w",
+        "verdict": "pass",
+        "end_child_rule": "End a child with your own status write in Dispatch. Write done with a reason when the child's work is done, folded into another issue or no longer needed: dispatch issue-update --issue \u003cKEY\u003e --status done --reason '\u003cwhy\u003e'. For a fold, name the carrier in the reason: the issue that carries the work. Before the done of a fold, make each issue that is blocked_by the child wait on the carrier instead. Done starts those issues, and the Referenced by list of dispatch read names each of them as blocks, or as blocked_by in an older dispatch. Before done on a running child, have its worker push the work that the carrier needs. Done ends the worker's turn and the pod at once, but keeps the agent and session of a retro it starts or finds running. Unless the work of the child's open pull request should land, close that pull request with your own App (gh pr close). When it is in the merge queue, first take it out (GraphQL dequeuePullRequest). Do this before done, or at once after a done that you wrote first. Write backlog or icebox only when a person asked for that move, or as the first step of a restart. A restart is backlog, then rerun_child. Say why in a dispatch comment. Write no status on a child that is already done, because a move out of done ends an open production check. After each move, read the child back (dispatch read --issue \u003cKEY\u003e). When the daemon set the move back, write it again.",
+        "children": [
+          {
+            "key": "BRAVO-2400",
+            "status": "testing",
+            "released": true,
+            "cycle": ""
+          },
+          {
+            "key": "BRAVO-2401",
+            "status": "needs_review",
+            "released": true,
+            "cycle": ""
+          }
+        ],
+        "held_start": "reviewing",
+        "held_for": "the tester completed testing",
+        "words": {
+          "summary": {
+            "by": "tester",
+            "at": "2027-04-07T17:52:00Z"
           }
         }
       }
@@ -16217,6 +16721,208 @@
         "phase": "testing",
         "to": "awaiting_children",
         "held_reason": "awvsxlxo esebo ynadt oemj"
+      }
+    },
+    {
+      "kind": "phase-ended",
+      "variant": "thirty-open",
+      "sample": 1,
+      "reader": "tester",
+      "form": "role-message",
+      "urgency": "med",
+      "issue": "ALPHA-1320",
+      "summary": "phase-ended on ALPHA-1320",
+      "payload": {
+        "kind": "phase-ended",
+        "issue": "ALPHA-1320",
+        "phase": "testing",
+        "to": "awaiting_children",
+        "held_reason": "zye jwpolzr kawefknql gkgo tykxoo myncapz doiyctwo",
+        "children": [
+          {
+            "key": "ALPHA-1400",
+            "status": "in_progress"
+          },
+          {
+            "key": "ALPHA-1401",
+            "status": "testing"
+          },
+          {
+            "key": "ALPHA-1402",
+            "status": "needs_review"
+          },
+          {
+            "key": "ALPHA-1403",
+            "status": "backlog"
+          },
+          {
+            "key": "ALPHA-1404",
+            "status": "todo"
+          },
+          {
+            "key": "ALPHA-1405",
+            "status": "in_progress"
+          },
+          {
+            "key": "ALPHA-1406",
+            "status": "testing"
+          },
+          {
+            "key": "ALPHA-1407",
+            "status": "needs_review"
+          },
+          {
+            "key": "ALPHA-1408",
+            "status": "backlog"
+          },
+          {
+            "key": "ALPHA-1409",
+            "status": "todo"
+          },
+          {
+            "key": "ALPHA-1410",
+            "status": "in_progress"
+          },
+          {
+            "key": "ALPHA-1411",
+            "status": "testing"
+          },
+          {
+            "key": "ALPHA-1412",
+            "status": "needs_review"
+          },
+          {
+            "key": "ALPHA-1413",
+            "status": "backlog"
+          },
+          {
+            "key": "ALPHA-1414",
+            "status": "todo"
+          },
+          {
+            "key": "ALPHA-1415",
+            "status": "in_progress"
+          },
+          {
+            "key": "ALPHA-1416",
+            "status": "testing"
+          },
+          {
+            "key": "ALPHA-1417",
+            "status": "needs_review"
+          },
+          {
+            "key": "ALPHA-1418",
+            "status": "backlog"
+          },
+          {
+            "key": "ALPHA-1419",
+            "status": "todo"
+          }
+        ],
+        "more_children": 10,
+        "list_children": "dispatch issues --project ALPHA --parent ALPHA-1320 --all"
+      }
+    },
+    {
+      "kind": "phase-ended",
+      "variant": "thirty-open",
+      "sample": 2,
+      "reader": "tester",
+      "form": "role-message",
+      "urgency": "med",
+      "issue": "BRAVO-2320",
+      "summary": "phase-ended on BRAVO-2320",
+      "payload": {
+        "kind": "phase-ended",
+        "issue": "BRAVO-2320",
+        "phase": "testing",
+        "to": "awaiting_children",
+        "held_reason": "miceqoxus gzpg epex appdtbhc lcxxx rkpnzb umctadr ",
+        "children": [
+          {
+            "key": "BRAVO-2400",
+            "status": "testing"
+          },
+          {
+            "key": "BRAVO-2401",
+            "status": "needs_review"
+          },
+          {
+            "key": "BRAVO-2402",
+            "status": "backlog"
+          },
+          {
+            "key": "BRAVO-2403",
+            "status": "todo"
+          },
+          {
+            "key": "BRAVO-2404",
+            "status": "in_progress"
+          },
+          {
+            "key": "BRAVO-2405",
+            "status": "testing"
+          },
+          {
+            "key": "BRAVO-2406",
+            "status": "needs_review"
+          },
+          {
+            "key": "BRAVO-2407",
+            "status": "backlog"
+          },
+          {
+            "key": "BRAVO-2408",
+            "status": "todo"
+          },
+          {
+            "key": "BRAVO-2409",
+            "status": "in_progress"
+          },
+          {
+            "key": "BRAVO-2410",
+            "status": "testing"
+          },
+          {
+            "key": "BRAVO-2411",
+            "status": "needs_review"
+          },
+          {
+            "key": "BRAVO-2412",
+            "status": "backlog"
+          },
+          {
+            "key": "BRAVO-2413",
+            "status": "todo"
+          },
+          {
+            "key": "BRAVO-2414",
+            "status": "in_progress"
+          },
+          {
+            "key": "BRAVO-2415",
+            "status": "testing"
+          },
+          {
+            "key": "BRAVO-2416",
+            "status": "needs_review"
+          },
+          {
+            "key": "BRAVO-2417",
+            "status": "backlog"
+          },
+          {
+            "key": "BRAVO-2418",
+            "status": "todo"
+          },
+          {
+            "key": "BRAVO-2419",
+            "status": "in_progress"
+          }
+        ],
+        "more_children": 10,
+        "list_children": "dispatch issues --project BRAVO --parent BRAVO-2320 --all"
       }
     },
     {

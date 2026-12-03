@@ -329,8 +329,9 @@ func (r *parentWaitsLive) releaseMovesTheRoot() {
 		t.Fatalf("decode the implementer's message %q on %s: %v", message, topic, err)
 	}
 	if ended.Kind != texts.PhaseEnded || ended.Issue != r.key || ended.Phase != phase.Implementing || ended.To != phase.AwaitingChildren ||
-		!strings.Contains(ended.HeldReason, r.child+" (todo)") {
-		t.Fatalf("the implementer was told %q on %s, want a %s message of %s's implementing, with the issue in awaiting_children, held for %s (todo)",
+		!slices.Equal(ended.Children, []texts.NotDoneIssue{{Key: r.child, Status: "todo"}}) || strings.Contains(ended.HeldReason, r.child) ||
+		!strings.HasPrefix(ended.ListChildren, "dispatch issues --project ") || !strings.HasSuffix(ended.ListChildren, " --parent "+r.key+" --all") {
+		t.Fatalf("the implementer was told %q on %s, want a %s message of %s's implementing, with the issue in awaiting_children, naming %s (todo) in its children and the command that lists them",
 			message, topic, texts.PhaseEnded, r.key, r.child)
 	}
 	r.note("read back: a message on %s — %s", topic, message)

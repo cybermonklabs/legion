@@ -2914,8 +2914,9 @@ func (e *Engine) acceptanceHeld(ctx context.Context, tx pgx.Tx, issue record.Iss
 
 // childrenOpen is each Dispatch child of issue that is still open (record.ChildOpen), with the
 // status Dispatch shows it in, whether the daemon released it, and the issue above it its own
-// blocked_by link names, in key order: what the daemon's mirror of Dispatch's issues shows under
-// issue (Store.DispatchChildren), judged with the daemon's own record of each child, so a child
+// blocked_by link names, in the order Store.DispatchChildren reads them (Dispatch's listing
+// order: status, rank, key): what the daemon's mirror of Dispatch's issues shows under issue
+// (Store.DispatchChildren), judged with the daemon's own record of each child, so a child
 // that runs as a tree of its own is open while it is in the workflow there, and a child filed and
 // never released is open until it is closed or in icebox. The judgement is the admission pass's
 // own of every started parent (record.OpenChildWaits), which leaves out a child of issue's own

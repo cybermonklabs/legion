@@ -628,8 +628,9 @@ type Notice struct {
 	// texts/records_controller.go).
 	// The record of a kind says what each one means for that kind.
 
-	// The handoff a phase-finished notice reports: its phase word, its version and its commit.
-	// A pull-request-missing notice names the handoff commit too.
+	// The handoff a phase-finished notice reports: its phase word, its version and its commit, and
+	// the awaiting-children notice that replaces it carries them too. A pull-request-missing notice
+	// names the handoff commit too.
 	HandoffPhase   string `json:"handoff_phase,omitempty"`
 	HandoffVersion int    `json:"handoff_version,omitempty"`
 	HandoffCommit  string `json:"handoff_commit,omitempty"`
@@ -2828,21 +2829,34 @@ func (RetroBound) OutboxKind() OutboxKind { return OutboxKindRetroBound }
 // of that worker's follows (workflow's StopForChildren, dispatch://INFRA-3320 R10). Without it
 // nothing tells the worker, since the daemon's next task for a role waits for that role's turn to
 // end. Role is the recipient, From the phase that ended, To the phase the issue is in now, which is
-// awaiting_children, Reason the reason the held start keeps, naming the open children that hold
-// the parent, and MergeForward the merge forward of the parent's pull request that the move
-// dropped while it was still open and not withdrawn (Record). It stops nothing: the recipient
-// keeps its turn, its jobs, its process and its session.
+// awaiting_children, Reason what the held start was for (childrenHold.Cause in workflow's
+// awaitChildren: the daemon's own sentence, with no child in it), Project the Dispatch project key
+// of the parent, Children each open child that holds the parent with its Dispatch status, in the
+// order the hold names them (childrenHold.Open, which is the order of Store.DispatchChildren's
+// read of the daemon's mirror of Dispatch's issues: by status, rank and key, as `dispatch issues
+// --parent` lists them), and MergeForward the merge forward of the parent's pull request that the
+// move dropped while it was still open and not withdrawn (Record).
+// It stops nothing: the recipient keeps its turn, its jobs, its process and its session.
+//
+// A row that an earlier build of this release queued carries only Reason, which names the open
+// children in its words (the reason the held start keeps, workflow's childrenWaitReason), and no
+// Project or Children: Record carries such a Reason as the message's held reason as it stands, and
+// names no child in a field. A row that carries Children carries Project too (the command that
+// lists them needs it), which the validation holds it to.
 //
 // The kind is phase_ended, which the releases before dispatch://INFRA-4374 wrote for a head that
 // conflicts with its base, and whose queued rows INFRA-4374's migration 20261119003157 deleted. A
-// row that names no dropped merge forward has that kind's shape, so a release that still decodes
-// it reads such a row. `mergeForward` is this release's field, and a release before this one
-// decodes strictly (DisallowUnknownFields), so it refuses a row that carries it.
+// row that names no dropped merge forward, no project and no children has that kind's shape, so a
+// release that still decodes it reads such a row. `mergeForward`, `project` and `children` are
+// this release's fields, and a release before this one decodes strictly (DisallowUnknownFields),
+// so it refuses a row that carries one.
 type PhaseEnded struct {
-	Role   claim.Role  `json:"role"`
-	From   phase.Phase `json:"from"`
-	To     phase.Phase `json:"to"`
-	Reason string      `json:"reason"`
+	Role     claim.Role           `json:"role"`
+	From     phase.Phase          `json:"from"`
+	To       phase.Phase          `json:"to"`
+	Reason   string               `json:"reason"`
+	Project  string               `json:"project,omitempty"`
+	Children []texts.NotDoneIssue `json:"children,omitempty"`
 	// MergeForward is the merge forward the move into awaiting_children dropped while it was still
 	// open and not withdrawn (PullRequest.MergeForward, OpenMergeForward), nil where it dropped none.
 	MergeForward *DroppedMergeForward `json:"mergeForward,omitempty"`
@@ -2875,17 +2889,27 @@ func (d DroppedMergeForward) Record(issue string) texts.MergeForwardDroppedRecor
 func (PhaseEnded) OutboxKind() OutboxKind { return OutboxKindPhaseEnded }
 
 // Record is what the runner publishes for issue (texts.PhaseEndedRecord, dispatch://INFRA-3320
-// R10): the phase that ended, the phase the issue is in now, the reason the held start keeps,
-// which names each open child, and the merge forward the move dropped, where it dropped one, with
-// the role it was asked of. That no task of the worker's follows and a completion of the phase is
-// refused, what the worker does with the work it has — commit and push it and do no more work on
-// the phase; where the dropped merge forward was asked of it, finish a merge it began and begin
-// none; where it was asked of another role, write and push nothing more and put what it found on
-// the Dispatch issue — that the issue's next task comes once its children are finished, and that
-// nothing of its own is stopped, are its prompt's (go/worker-common.md).
+// R10): the phase that ended, the phase the issue is in now, the reason the held start keeps
+// (what it was for, with no child in it, or, in a row an earlier build queued, the reason that
+// names every open child, which Record carries as it stands), the first texts.PhaseEndedChildren
+// open children in the order the row holds them, each with its status, the count of the others
+// where there are any, and the command that lists them all (texts.ListChildren, over the project
+// and the issue), and the merge forward the move dropped, where it dropped one, with the role it
+// was asked of. A row with no children names none of those three. That no task of the worker's
+// follows and a completion of the phase is refused, what the worker does with the work it has —
+// commit and push it and do no more work on the phase; where the dropped merge forward was asked
+// of it, finish a merge it began and begin none; where it was asked of another role, write and
+// push nothing more and put what it found on the Dispatch issue — that the issue's next task comes
+// once its children are finished, and that nothing of its own is stopped, are its prompt's
+// (go/worker-common.md).
 func (p PhaseEnded) Record(issue string) texts.PhaseEndedRecord {
 	ended := texts.PhaseEndedRecord{RoleHead: texts.RoleHead{Kind: texts.PhaseEnded, Issue: issue}, Phase: p.From, To: p.To,
 		HeldReason: p.Reason}
+	if len(p.Children) > 0 {
+		named := min(len(p.Children), texts.PhaseEndedChildren)
+		ended.Children, ended.MoreChildren = p.Children[:named:named], len(p.Children)-named
+		ended.ListChildren = texts.ListChildren(p.Project, issue)
+	}
 	if dropped := p.MergeForward; dropped != nil {
 		ended.MergeForwardHead, ended.MergeForwardBase, ended.MergeForwardAsked = dropped.Head, dropped.Base, dropped.Role
 	}
@@ -4179,7 +4203,10 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			return fmt.Errorf("a phase-ended message names the phase that ended and awaiting_children, the phase the parent waits in; it names %q and %q", value.From, value.To)
 		}
 		if value.Reason == "" {
-			return fmt.Errorf("a phase-ended message carries the open children that hold the parent")
+			return fmt.Errorf("a phase-ended message carries what the held start was for")
+		}
+		if len(value.Children) > 0 && value.Project == "" {
+			return fmt.Errorf("a phase-ended message that names open children names the Dispatch project of the parent, for the command that lists them")
 		}
 		if dropped := value.MergeForward; dropped != nil && (dropped.Head == "" || dropped.Base == "") {
 			return fmt.Errorf("a phase-ended message that names a dropped merge forward names its head and its base; it names head %q and base %q", dropped.Head, dropped.Base)

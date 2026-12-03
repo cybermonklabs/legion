@@ -772,7 +772,9 @@ func TestNewOutboxRowRefusesInvalidPayloads(t *testing.T) {
 		{name: "a phase-ended message without the phase that ended", payload: PhaseEnded{Role: claim.RoleTester, To: phase.AwaitingChildren, Reason: "LEGION-209 is open"}, reason: "names the phase that ended and awaiting_children"},
 		{name: "a phase-ended message into another phase than the wait", payload: PhaseEnded{Role: claim.RoleTester, From: phase.Testing, To: phase.Implementing, Reason: "LEGION-209 is open"}, reason: "names the phase that ended and awaiting_children"},
 		{name: "a phase-ended message out of the wait itself", payload: PhaseEnded{Role: claim.RoleImplementer, From: phase.AwaitingChildren, To: phase.AwaitingChildren, Reason: "LEGION-209 is open"}, reason: "names the phase that ended and awaiting_children"},
-		{name: "a phase-ended message without a reason", payload: PhaseEnded{Role: claim.RoleTester, From: phase.Testing, To: phase.AwaitingChildren}, reason: "carries the open children"},
+		{name: "a phase-ended message without a reason", payload: PhaseEnded{Role: claim.RoleTester, From: phase.Testing, To: phase.AwaitingChildren}, reason: "carries what the held start was for"},
+		{name: "a phase-ended message that names open children and no project", payload: PhaseEnded{Role: claim.RoleTester, From: phase.Testing, To: phase.AwaitingChildren,
+			Reason: "the admission pass stopped the tester's testing phase", Children: []texts.NotDoneIssue{{Key: "LEGION-209", Status: "todo"}}}, reason: "names the Dispatch project of the parent"},
 		{name: "a phase-ended message whose dropped merge forward names no head", payload: PhaseEnded{Role: claim.RoleTester, From: phase.Testing, To: phase.AwaitingChildren, Reason: "LEGION-209 is open", MergeForward: &DroppedMergeForward{Base: "main"}}, reason: droppedMergeForwardRefusal},
 		{name: "a phase-ended message whose dropped merge forward names no base", payload: PhaseEnded{Role: claim.RoleTester, From: phase.Testing, To: phase.AwaitingChildren, Reason: "LEGION-209 is open", MergeForward: &DroppedMergeForward{Head: "c0de"}}, reason: droppedMergeForwardRefusal},
 		{name: "a phase-ended message whose dropped merge forward names no role", payload: PhaseEnded{Role: claim.RoleTester, From: phase.Testing, To: phase.AwaitingChildren, Reason: "LEGION-209 is open", MergeForward: &DroppedMergeForward{Head: "c0de", Base: "main"}}, reason: droppedMergeForwardRoleRefusal},
@@ -2680,6 +2682,106 @@ func TestAPhaseEndedMessageIntoAwaitingChildrenGivesTheWaitsOwnWords(t *testing.
 		t.Run(tc.name, func(t *testing.T) {
 			if got := tc.ended.Record("LEGION-208"); !reflect.DeepEqual(got, tc.want) {
 				t.Fatalf("the record = %+v, want %+v", got, tc.want)
+			}
+		})
+	}
+}
+
+// A phase-ended row an earlier build of this release queued holds only `reason`, which names the
+// open children in its words (the reason the held start keeps): it still decodes, validates and
+// gives its held reason as it stands, with no field of children, no count of the rest and no
+// command, since the row holds neither the children as facts nor the parent's project.
+func TestAPhaseEndedRowOfAnEarlierBuildStillGivesItsHeldReasonAsItStands(t *testing.T) {
+	const reason = "the admission pass stopped the tester's testing phase, while these Dispatch children of LEGION-208 were open: LEGION-209 (todo), LEGION-210 (backlog)"
+	row := OutboxRow{ID: 71, Kind: OutboxKindPhaseEnded, Issue: "LEGION-208",
+		Payload: json.RawMessage(`{"role":"tester","from":"testing","to":"awaiting_children","reason":"` + reason + `"}`)}
+	payload, err := DecodeOutboxPayload(row)
+	if err != nil {
+		t.Fatalf("decode the row an earlier build queued: %v", err)
+	}
+	ended, ok := payload.(PhaseEnded)
+	if !ok || len(ended.Children) != 0 || ended.Project != "" || ended.Reason != reason {
+		t.Fatalf("the row decodes as %#v, want a phase-ended row of only its role, phases and reason", payload)
+	}
+	if _, err := NewOutboxRow("LEGION-208", ended, time.Now()); err != nil {
+		t.Fatalf("the row an earlier build queued no longer validates: %v", err)
+	}
+	got := ended.Record("LEGION-208")
+	want := texts.PhaseEndedRecord{RoleHead: texts.RoleHead{Kind: texts.PhaseEnded, Issue: "LEGION-208"}, Phase: phase.Testing, To: phase.AwaitingChildren, HeldReason: reason}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("the record = %+v, want %+v", got, want)
+	}
+	encoded, err := json.Marshal(got)
+	if err != nil {
+		t.Fatalf("encode the record: %v", err)
+	}
+	var published map[string]any
+	if err := json.Unmarshal(encoded, &published); err != nil {
+		t.Fatalf("decode the published message %s: %v", encoded, err)
+	}
+	if published["held_reason"] != reason {
+		t.Errorf("the message's held_reason = %v, want the reason as the row holds it", published["held_reason"])
+	}
+	for _, key := range []string{"children", "more_children", "list_children"} {
+		if value, named := published[key]; named {
+			t.Errorf("the message of a row that holds no children names %s = %v, want no such field", key, value)
+		}
+	}
+}
+
+// A phase-ended message of a parent with open children names the first 20 of them in the order the
+// row holds them, each with its Dispatch status, the count of the rest where there are any (absent
+// where there is none), and the command that lists them all, with the parent's project and its
+// key: `dispatch issues --project <PROJECT> --parent <KEY> --all`. The held reason is what the
+// start was for and names no child. The row keeps every child, so the cut is the record's.
+func TestAPhaseEndedMessageNamesTwentyOpenChildrenCountsTheRestAndGivesTheCommandThatListsThemAll(t *testing.T) {
+	const cause = "the admission pass stopped the tester's testing phase"
+	statuses := []string{"todo", "in_progress", "backlog"}
+	for _, tc := range []struct {
+		name              string
+		open, named, more int
+	}{
+		{name: "thirty children", open: 30, named: 20, more: 10},
+		{name: "twenty-one children", open: 21, named: 20, more: 1},
+		{name: "twenty children", open: 20, named: 20},
+		{name: "two children", open: 2, named: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			children := make([]texts.NotDoneIssue, tc.open)
+			for i := range children {
+				children[i] = texts.NotDoneIssue{Key: fmt.Sprintf("LEGION-%d", 300+i), Status: statuses[i%len(statuses)]}
+			}
+			row, err := NewOutboxRow("LEGION-208", PhaseEnded{Role: claim.RoleTester, From: phase.Testing, To: phase.AwaitingChildren, Reason: cause,
+				Project: "LEGION", Children: children}, time.Now())
+			if err != nil {
+				t.Fatalf("queue the row: %v", err)
+			}
+			payload, err := DecodeOutboxPayload(OutboxRow{ID: row.ID, Kind: row.Kind, Issue: row.Issue, Payload: row.Payload})
+			if err != nil {
+				t.Fatalf("decode the row: %v", err)
+			}
+			ended := payload.(PhaseEnded)
+			if !reflect.DeepEqual(ended.Children, children) || ended.Project != "LEGION" {
+				t.Fatalf("the stored row holds project %q and children %v, want LEGION and all %d in order", ended.Project, ended.Children, tc.open)
+			}
+			want := texts.PhaseEndedRecord{RoleHead: texts.RoleHead{Kind: texts.PhaseEnded, Issue: "LEGION-208"}, Phase: phase.Testing, To: phase.AwaitingChildren,
+				HeldReason: cause, Children: children[:tc.named], MoreChildren: tc.more, ListChildren: "dispatch issues --project LEGION --parent LEGION-208 --all"}
+			if got := ended.Record("LEGION-208"); !reflect.DeepEqual(got, want) {
+				t.Fatalf("the record = %+v, want %+v", got, want)
+			}
+			encoded, err := json.Marshal(ended.Record("LEGION-208"))
+			if err != nil {
+				t.Fatalf("encode the record: %v", err)
+			}
+			var published map[string]any
+			if err := json.Unmarshal(encoded, &published); err != nil {
+				t.Fatalf("decode the published message %s: %v", encoded, err)
+			}
+			if got, named := published["more_children"]; named != (tc.more > 0) || (named && got != float64(tc.more)) {
+				t.Errorf("the message's more_children = %v (named: %v), want %d, absent where there is none", got, named, tc.more)
+			}
+			if got := published["list_children"]; got != want.ListChildren {
+				t.Errorf("the message's list_children = %v, want %q", got, want.ListChildren)
 			}
 		})
 	}

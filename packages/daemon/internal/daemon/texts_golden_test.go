@@ -80,9 +80,12 @@ func (s goldenSample) id() string {
 // different values in every field, written to the golden file. A tree of 60 issues with titles of
 // 1,000 characters (35 done, 5 children not yet released, 3 in accepting), 173 blocked issues and
 // 30 silent workers, a children-first notice of 30 open children, a CI settlement and a
-// review-stuck head of 60 checks with 25 that failed or were cancelled (the head has no skipped
-// conclusion yet, dispatch://INFRA-4135's R1, so none is skipped and the 35 others passed) and of
-// 30 commit statuses with 3 in state failure or error, and an
+// review-stuck head of 60 checks with 25 that failed or were cancelled, 5 that GitHub skipped (a
+// list of their own, dispatch://INFRA-4135's R1, texts.EachSkippedCheck) and 30 that passed, and of
+// 30 commit statuses with 3 in state failure or error, an awaiting-children notice and a
+// phase-ended message of a parent with 30 open children, the 25th of them blocked by an issue above
+// it on its own parent chain, the notice over a tester's completion with a handoff record and a
+// summary of 3,000 characters, and an
 // update round with a new image and 30 changed settings. The titles and words carry the hostile
 // values of TOON (true, null, -x, #x, 1e5, 0123, a number with a huge exponent, a comma, a colon, a tab, a quote, a
 // backslash, a character outside the Basic Multilingual Plane, an empty string).

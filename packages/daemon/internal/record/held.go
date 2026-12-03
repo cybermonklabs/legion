@@ -220,7 +220,7 @@ func reopensAtPromotion(root Issue, facts LineFacts) bool {
 
 // openChildren is the keys of the open Dispatch children of one wait on them — a children-first
 // wait (childWaits) or a started parent's (LineFacts.StartedParentWaits) — in the order that
-// judgement lists them (ChildWait.Open, Dispatch key order).
+// judgement lists them (ChildWait.Open, in Store.DispatchChildren's order: status, rank, key).
 func openChildren(wait ChildWait) []string {
 	children := make([]string, len(wait.Open))
 	for i, child := range wait.Open {
@@ -249,7 +249,7 @@ func openBeneathIn(issue Issue, chain map[string]Issue) []string {
 }
 
 // RetroHolds is what a pass's facts show of the three holds on the acceptance of a parent held
-// before its retro (HoldForChildren), each by key: the issues beneath it still in the workflow
+// before its retro (HoldForChildren): the issues beneath it still in the workflow, by key
 // (Beneath, openBeneathIn), the roots still in the workflow that rest on its approval (Resting,
 // RestingRootsOn), and its open Dispatch children (Open, readChildWaits), the same three the
 // workflow reads to hold the parent and to release it (workflow's acceptanceHeld). ReadLineFacts
@@ -288,8 +288,9 @@ func retroHoldsOf(pass *passChain, held []string, children map[string]ChildWait,
 // retroHeldBy is what holds issue, a parent held before its retro (HoldForChildren), as heldBy
 // names it: the first of the three holds on its acceptance that holds it (LineFacts.RetroHolds),
 // in R8's order, as the workflow reads them (acceptanceHeld) — the issues beneath it, then the
-// roots that rest on its approval, then its open Dispatch children — each by key, and nothing
-// where none holds it, as in a tree that runs nothing yet.
+// roots that rest on its approval, then its open Dispatch children — the first two by key, the
+// last in the order of Store.DispatchChildren — and nothing where none holds it, as in a tree
+// that runs nothing yet.
 func retroHeldBy(issue Issue, facts LineFacts) []string {
 	switch holds := facts.RetroHolds[issue.Key]; {
 	case len(holds.Beneath) > 0:
