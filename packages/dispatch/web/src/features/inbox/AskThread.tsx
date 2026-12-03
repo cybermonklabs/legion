@@ -4,7 +4,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useRef, useState } from "react";
 
 import { type ArtifactOwner, api, type WriteBounds } from "../../api/client";
-import { INBOX_NOT_REFRESHED, readInboxAfterSend, useReadBound } from "../../api/read-bound";
+import { holdReadThrough, useReadBound } from "../../api/read-bound";
 import type {
   Ask,
   AskRead,
@@ -47,6 +47,7 @@ import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { AskAnswerArea } from "./AskAnswerArea";
 import { postAskComment } from "./ask-comment";
 import { emptyDraftRefusal } from "./draft-store";
+import { INBOX_NOT_REFRESHED, readInboxAfterSend } from "./inbox-read-back";
 import type { AskPress } from "./outstanding-answers";
 import { askSendReadKey, useInboxAskForm, useSendFormRef } from "./own-send-landing";
 import { useQuestionLabel } from "./question-label";
@@ -273,7 +274,7 @@ export function AskReplyComposer({
 }): ReactNode {
   const queryClient = useQueryClient();
   const { host: inboxHost, inInbox, onAttach } = useInboxAskForm();
-  const [unsettled, holdThrough, readHeld] = useReadBound(askSendReadKey("reply", ask.id));
+  const [unsettled, , readHeld] = useReadBound(askSendReadKey("reply", ask.id));
   const landedReply = useRef<ReplyPress | undefined>(undefined);
   const [, trackForm] = useSendFormRef({
     landed: () => inInbox && landedReply.current?.ask.id === ask.id,
@@ -331,10 +332,11 @@ export function AskReplyComposer({
       void queryClient.invalidateQueries({ queryKey: threadKey });
       if (!press.inboxSend) return;
       if (press.ask.id === ask.id) landedReply.current = press;
-      const readBack = holdThrough(
+      const readBack = holdReadThrough(
+        queryClient,
+        askSendReadKey("reply", press.ask.id),
         readInboxAfterSend(queryClient),
-        focus,
-        askSendReadKey("reply", press.ask.id)
+        focus
       );
       inboxHost?.onAskSendLanded(press, readBack);
       return readBack;

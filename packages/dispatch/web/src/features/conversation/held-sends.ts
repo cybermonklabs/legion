@@ -12,11 +12,12 @@ import { type Dispatch, type SetStateAction, useEffect, useRef, useState } from 
 
 import { api } from "../../api/client";
 import { agentMessagesQuery, inboxQuery } from "../../api/queries";
-import { holdReadThrough, readInboxAfterSend } from "../../api/read-bound";
+import { holdReadThrough } from "../../api/read-bound";
 import type { Actor } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { pastDeadlineKey } from "../../hooks/useSending";
 import { newSendKey } from "../../lib/send-key";
+import { readInboxAfterSend } from "../inbox/inbox-read-back";
 import { inboxThreadSentBy } from "../inbox/inbox-row";
 import { partyMention } from "../refs/party-mention";
 import { SEND_DEADLINE_MS, SendStoppedError } from "../writes/keyed-write";

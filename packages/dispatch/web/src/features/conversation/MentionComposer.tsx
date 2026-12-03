@@ -28,7 +28,6 @@ import {
   isCapExceeded,
   isDecisionBlockInBody,
 } from "../../api/client";
-import { INBOX_NOT_REFRESHED } from "../../api/read-bound";
 import type { Agent, AskUrgency } from "../../api/types";
 import { Chip } from "../../components/Chip";
 import { ARM_ON_PRESS } from "../../components/focus-place";
@@ -82,6 +81,7 @@ import {
   uploadErrorMessage,
 } from "../artifacts/ArtifactUpload";
 import { ASK_URGENCIES_ASCENDING, URGENCY_LABELS } from "../inbox/ask-urgency";
+import { INBOX_NOT_REFRESHED } from "../inbox/inbox-read-back";
 import { inboxThreadSentBy } from "../inbox/inbox-row";
 import { useSendFormRef } from "../inbox/own-send-landing";
 import { useComposerRegistry } from "../margin/margin-context";

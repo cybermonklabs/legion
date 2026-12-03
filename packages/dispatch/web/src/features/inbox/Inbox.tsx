@@ -1141,18 +1141,6 @@ export function Inbox({
   });
   const dismissedRowIndex = (id: string) =>
     presented.current.findIndex(({ row }) => rowId(row) === id);
-  const retainedSelection = useRef<() => InboxListRow | undefined>(undefined);
-  const ownSend = useInboxOwnSend({
-    columns,
-    inInbox,
-    paneScroller,
-    presented,
-    readsAdopted: adoptedInbox === inbox.data && !threads.adopting,
-    release,
-    renders,
-    retained: () => retainedSelection.current?.(),
-    threads: threads.rows,
-  });
   const paneSelection = usePaneSelection({
     bulkSnoozing,
     candidates,
@@ -1179,14 +1167,25 @@ export function Inbox({
       if (!inInbox(id)) setRowLeft(true);
     },
     openFoldedBand: useCallback(() => openFoldedBand(LATER_GROUP_KEY), [openFoldedBand]),
-    ownSendLanded: ownSend.landed,
-    ownSendHeld: ownSend.held,
+    // The selection calls these from its effect or from `showing` below, after both hooks run.
+    ownSendLanded: (id) => ownSend.landed(id),
+    ownSendHeld: (row) => ownSend.held(row),
     pane,
     presented,
     rowsReady: threads.ready,
     snoozing,
   });
-  retainedSelection.current = paneSelection.retained;
+  const ownSend = useInboxOwnSend({
+    columns,
+    inInbox,
+    paneScroller,
+    presented,
+    readsAdopted: adoptedInbox === inbox.data && !threads.adopting,
+    release,
+    renders,
+    retained: paneSelection.retained,
+    threads: threads.rows,
+  });
   // After the selection has settled on this render (`usePaneSelection`'s effect runs first), a
   // write that had ended before this render was made has had its one render to take its row
   // out of the list as the reader's own move: its mark goes.

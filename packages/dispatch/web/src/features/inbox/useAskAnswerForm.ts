@@ -19,7 +19,7 @@ import {
 } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
-import { readInboxAfterSend, useReadBound } from "../../api/read-bound";
+import { holdReadThrough, useReadBound } from "../../api/read-bound";
 import type {
   AnswerAskInput,
   Ask,
@@ -54,9 +54,10 @@ import { answerAskInput } from "./answer-ask";
 import { setAnswerDraft, useAnswerDraft } from "./answer-drafts";
 import { postAskComment } from "./ask-comment";
 import { emptyDraftRefusal } from "./draft-store";
+import { readInboxAfterSend } from "./inbox-read-back";
 import { type AskPress, useOutstandingAnswerWrite } from "./outstanding-answers";
 import { askSendReadKey, useInboxAskForm } from "./own-send-landing";
-import { invalidateOwnerReads, ownerReadKeys } from "./owner-reads";
+import { invalidateOwnerReads, ownerListKeys } from "./owner-reads";
 import { useQuestionLabel } from "./question-label";
 import { isQuestionShapedAnswer } from "./question-shaped-answer";
 import { useAskThreadRead } from "./useAskThreadRead";
@@ -305,7 +306,7 @@ export function useAskAnswerForm({
 }: UseAskAnswerFormOptions): AskAnswerForm {
   const queryClient = useQueryClient();
   const { host: inboxHost, inInbox, onAttach: onFormAttached } = useInboxAskForm();
-  const [unsettled, holdThrough] = useReadBound(askSendReadKey("answer", ask.id));
+  const [unsettled, , readHeld] = useReadBound(askSendReadKey("answer", ask.id));
   const landedAnswer = useRef<AnswerPress | undefined>(undefined);
   const viewer = useQuery(whoAmIQuery()).data?.login;
   const [selected, setSelected] = useState<string[]>([]);
@@ -481,7 +482,7 @@ export function useAskAnswerForm({
         invalidateOwnerReads(queryClient, press.ask);
         return;
       }
-      const keys = ownerReadKeys(press.ask);
+      const keys = ownerListKeys(press.ask);
       // An answer on an issue document can also change the decision block's stored content.
       const blockDocument = press.ask.block_artifact?.id;
       if (press.ask.issue_key !== null && blockDocument !== undefined) {
@@ -490,13 +491,12 @@ export function useAskAnswerForm({
       if (changed || updatedAsk === null) {
         keys.push(["ask-thread", press.ask.id], ["me", "answers"]);
       }
-      for (const queryKey of keys) {
-        if (queryKey[0] !== "inbox") void queryClient.invalidateQueries({ queryKey });
-      }
-      const readBack = holdThrough(
+      for (const queryKey of keys) void queryClient.invalidateQueries({ queryKey });
+      const readBack = holdReadThrough(
+        queryClient,
+        askSendReadKey("answer", press.ask.id),
         readInboxAfterSend(queryClient),
-        focus,
-        askSendReadKey("answer", press.ask.id)
+        focus
       );
       if (!changed) {
         if (inboxHost === null) onAnswered?.(press.ask.id);
@@ -595,7 +595,7 @@ export function useAskAnswerForm({
   const inboxAnswerHeld = inInbox && mutation.variables?.ask.id === ask.id && mutation.isPending;
   useHeldThroughAnswer(inboxAnswerHeld, mutation.context?.focus ?? null);
   const answerPending = inInbox ? inboxAnswerHeld : mutation.isPending;
-  const answerWriting = answerPending && (!inInbox || landedAnswer.current !== mutation.variables);
+  const answerWriting = answerPending && (!inInbox || !readHeld);
   const isSubmitting = answerPending || clarification.isPending;
   const trimmedAnswer = answerText.trim();
   // The server rejects Request changes without text; the form says so instead of leaving the
