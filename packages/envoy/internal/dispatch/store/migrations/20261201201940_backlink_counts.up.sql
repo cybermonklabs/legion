@@ -161,6 +161,10 @@ create table public.backlink_count_definitions (
   last_sweep_ended_at timestamptz
 );
 
+-- This table is a queue. Each vacuum or analyze makes every connection plan each mark
+-- function's insert again. Autovacuum vacuums the queue only after 10,000 dead rows,
+-- analyzes it only after 10,000 changes, and never vacuums it for inserts alone.
+-- TestTheMarksQueueIsVacuumedAndAnalyzedOnlyAfterTenThousandChanges holds these bounds.
 create table public.backlink_marks (
   id bigint generated always as identity primary key,
   at timestamptz not null default pg_catalog.clock_timestamp(),
@@ -168,7 +172,13 @@ create table public.backlink_marks (
   op text not null,
   issues text[] not null,
   nodes jsonb not null
-) with (autovacuum_vacuum_scale_factor = 0, autovacuum_vacuum_threshold = 10000);
+) with (
+  autovacuum_vacuum_scale_factor = 0,
+  autovacuum_vacuum_threshold = 10000,
+  autovacuum_vacuum_insert_threshold = -1,
+  autovacuum_analyze_threshold = 10000,
+  autovacuum_analyze_scale_factor = 0
+);
 
 create table public.backlink_mark_takes (
   definition_id text not null references public.backlink_count_definitions (id) on delete cascade,

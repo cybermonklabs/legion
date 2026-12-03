@@ -1284,6 +1284,78 @@ func TestEachMarkStatementIsPlannedOnceOnAConnection(t *testing.T) {
 	}
 }
 
+// TestTheMarksQueueIsVacuumedAndAnalyzedOnlyAfterTenThousandChanges keeps autovacuum on,
+// with a floor of 10,000 dead rows for vacuum and 10,000 changes for analyze, and either
+// no vacuum for inserts alone or a floor of 10,000 inserts. A migration that drops these
+// settings could make every connection plan each mark function's insert again after frequent
+// vacuum or analyze runs, which would show up only as timing noise in c-page.
+func TestTheMarksQueueIsVacuumedAndAnalyzedOnlyAfterTenThousandChanges(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	rows, err := database.Pool.Query(context.Background(), `
+		select setting.name,
+			case when setting.name = 'autovacuum_enabled'
+				then coalesce(o.option_value::boolean, true)::text
+				else coalesce(o.option_value, pg_catalog.current_setting(setting.name))
+			end,
+			case when o.option_value is not null then 'table'
+				when setting.name = 'autovacuum_enabled' then 'table default'
+				else 'server'
+			end
+		from pg_catalog.pg_class c
+		cross join (values
+			('autovacuum_enabled'),
+			('autovacuum_vacuum_threshold'),
+			('autovacuum_vacuum_scale_factor'),
+			('autovacuum_vacuum_insert_threshold'),
+			('autovacuum_vacuum_insert_scale_factor'),
+			('autovacuum_analyze_threshold'),
+			('autovacuum_analyze_scale_factor')
+		) as setting(name)
+		left join lateral pg_catalog.pg_options_to_table(c.reloptions) o on o.option_name = setting.name
+		where c.oid = 'public.backlink_marks'::pg_catalog.regclass`)
+	if err != nil {
+		t.Fatalf("read backlink_marks autovacuum settings: %v", err)
+	}
+	defer rows.Close()
+	read := 0
+	for rows.Next() {
+		read++
+		var name, value, source string
+		if err := rows.Scan(&name, &value, &source); err != nil {
+			t.Fatalf("scan a backlink_marks autovacuum setting: %v", err)
+		}
+		var want string
+		if name == "autovacuum_enabled" {
+			if value != "true" {
+				want = "true"
+			}
+		} else {
+			number, err := strconv.ParseFloat(value, 64)
+			if err != nil {
+				t.Fatalf("backlink_marks: read %s = %q from the %s as a number: %v", name, value, source, err)
+			}
+			switch {
+			case name == "autovacuum_vacuum_scale_factor" && number < 0:
+				want = "at least 0"
+			case name == "autovacuum_vacuum_insert_threshold" && number != -1 && number < 10_000:
+				want = "-1 (off) or at least 10,000"
+			case (name == "autovacuum_vacuum_threshold" || name == "autovacuum_analyze_threshold") && number < 10_000:
+				want = "at least 10,000"
+			}
+		}
+		if want != "" {
+			t.Errorf("backlink_marks: %s = %s from the %s, want %s", name, value, source, want)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("read backlink_marks autovacuum settings: %v", err)
+	}
+	if read != 7 {
+		t.Fatalf("read %d of backlink_marks' 7 autovacuum settings, so the bounds were not all held", read)
+	}
+}
+
 func prefixed(prefix string, values []string) []string {
 	out := make([]string, len(values))
 	for i, value := range values {
