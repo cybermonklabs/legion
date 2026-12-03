@@ -1,20 +1,14 @@
-load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test", "bun_test", "same_test_script")
 load("//bazel/sh:defs.bzl", "step_test")
 
-# The package's `test` script is three `bun run`s, and each is a target of this file: the
-# contracts build (the harness lane's `before`), the web lane (bun_test) and the harness lane
-# (bun_test_harness). Each lane's `before` holds the script to those three, as dispatch-ui's
-# "Test dispatch dashboard" step holds it today, so a command the script gains fails here rather
-# than running in no target.
-_TEST_SCRIPT = "bun run build:contracts && bun run test:web web/src && bun run test:harness e2e/__tests__"
+# The package's `test` script is four `bun run`s, and each is a target of this file: the
+# contracts build (the harness lane's `before`), the web lane (bun_test), the sign-out file's lane
+# (bun_test_web_sign_out) and the harness lane (bun_test_harness). Each lane's `before` holds the
+# script to those four, as dispatch-ui's "Test dispatch dashboard" step held it, so a command the
+# script gains fails here rather than running in no target.
+_TEST_SCRIPT = "bun run build:contracts && bun run test:web web/src --path-ignore-patterns web/src/app-sign-out.test.tsx && bun run test:web --timeout 410000 web/src/app-sign-out.test.tsx && bun run test:harness e2e/__tests__"
 
-_SAME_TEST_SCRIPT = """
-got=$(jq -r .scripts.test packages/dispatch/package.json)
-if [ "$got" != '{want}' ]; then
-  echo "packages/dispatch/package.json's test script is '$got', and packages/dispatch/BUILD.bazel's lanes run '{want}': write the lanes from the script again" >&2
-  exit 1
-fi
-""".format(want = _TEST_SCRIPT)
+_SAME_TEST_SCRIPT = same_test_script("packages/dispatch", _TEST_SCRIPT)
 
 # What every target of the package reads: its own files, the workspace packages it imports, the
 # block schema the web app imports from pmdoc (web/src/features/doc/schema.ts) with the fixture
@@ -40,32 +34,63 @@ _LANE_DATA = glob(
     "//scripts:third-party-notices.ts",
 ]
 
+# The web lanes' data, the same for both, as their two commands ran in one step over one tree:
+# what every target reads, every test file of web/ (the files a lane does not run stay in its
+# copy, as they stayed on disk), and what surface-lists.test.ts reads beside them (this BUILD
+# file's reference rows' targets and their data, in _LANE_DATA's glob, and the references lane's
+# files out of the shard suite's arm, e2e/reference-lane.ts).
+_WEB_DATA = _LANE_DATA + glob([
+    "web/**/*.test.ts",
+    "web/**/*.test.tsx",
+]) + [
+    "//.github/scripts:reads_dispatch_harness",
+    "//packages/contracts:api_documents",
+    "//packages/contracts:reads_dispatch_web",
+    "//packages/envoy/internal/dispatch/api:reads_dispatch",
+    "//packages/envoy/internal/dispatch/text:reads_dispatch",
+]
+
 # Job dispatch-ui (its job dispatch-ui): "Test dispatch dashboard", the web lane
-# (`bun run test:web web/src`), eight workers in random order (bunfig.toml). Its
-# web/src/features/refs/surface-lists.test.ts reads the contract's stored texts out of
-# packages/contracts/src/dispatch-api.generated.ts, which the install's postinstall writes in CI,
-# so the lane writes it in its copy first (GEN_API).
+# (`bun run test:web web/src --path-ignore-patterns web/src/app-sign-out.test.tsx`), eight
+# workers in random order (bunfig.toml). Its web/src/features/refs/surface-lists.test.ts reads the
+# contract's stored texts out of packages/contracts/src/dispatch-api.generated.ts, which the
+# install's postinstall writes in CI, so the lane writes it in its copy first (GEN_API).
 bun_test(
     name = "bun_test",
     timeout = "long",
-    srcs = glob([
-        "web/**/*.test.ts",
-        "web/**/*.test.tsx",
-    ]),
+    srcs = glob(
+        [
+            "web/**/*.test.ts",
+            "web/**/*.test.tsx",
+        ],
+        exclude = ["web/src/app-sign-out.test.tsx"],
+    ),
     before = _SAME_TEST_SCRIPT + GEN_API + "\n",
-    bun_args = ["web/src"],
-    data = _LANE_DATA + [
-        # surface-lists.test.ts also reads this BUILD file (the reference rows' targets and their
-        # data, in _LANE_DATA's glob) and the references lane's files out of the shard suite's arm
-        # (e2e/reference-lane.ts).
-        "//.github/scripts:reads_dispatch_harness",
-        "//packages/contracts:api_documents",
-        "//packages/contracts:reads_dispatch_web",
-        "//packages/envoy/internal/dispatch/api:reads_dispatch",
-        "//packages/envoy/internal/dispatch/text:reads_dispatch",
+    bun_args = [
+        "web/src",
+        "--path-ignore-patterns",
+        "web/src/app-sign-out.test.tsx",
     ],
+    data = _WEB_DATA,
     script = "test:web",
     tags = ["cpu:8"],
+)
+
+# Job dispatch-ui (its job dispatch-ui): "Test dispatch dashboard", the sign-out lane
+# (`bun run test:web --timeout 410000 web/src/app-sign-out.test.tsx`): the file alone, under the
+# guard the package's `"//"` note sizes, with the web lane's preloads, copy and generated texts.
+bun_test(
+    name = "bun_test_web_sign_out",
+    timeout = "long",
+    srcs = ["web/src/app-sign-out.test.tsx"],
+    before = _SAME_TEST_SCRIPT + GEN_API + "\n",
+    bun_args = [
+        "--timeout",
+        "410000",
+        "web/src/app-sign-out.test.tsx",
+    ],
+    data = _WEB_DATA,
+    script = "test:web",
 )
 
 # Job dispatch-ui (its job dispatch-ui-harness): "Build contracts for the suites that spawn

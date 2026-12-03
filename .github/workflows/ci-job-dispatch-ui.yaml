@@ -30,14 +30,15 @@ jobs:
   dispatch-ui:
     if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['dispatch-ui']['dispatch-ui'] != null
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 15
+    timeout-minutes: 17
     env:
-      JOB_TIMEOUT_MINUTES: 15 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 17 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       BAZEL_UNIT: dispatch-ui/dispatch-ui
       BAZEL_TARGETS: >-
         //packages/proof-editor:typecheck
         //packages/proof-editor:bun_test
         //packages/dispatch:bun_test
+        //packages/dispatch:bun_test_web_sign_out
         //packages/dispatch:build
         //.github/ci/jobs:dispatch-ui_steps
     steps:
@@ -48,12 +49,14 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: dispatch-ui
-      # The proof editor's typecheck and tests; the dashboard's web lane, the second command of
-      # packages/dispatch's `test` script, which the target holds the script to first (its BUILD
-      # file's _SAME_TEST_SCRIPT), in random order (bunfig.toml; the lane prints its own
-      # ` --seed=<n>`, and docs/testing.md, "A Dispatch unit test runs in random order", says how a
-      # red row is reproduced); and the dashboard's build with its chunk, class and asset-size
-      # checks (scripts/build-checks.sh), on Bazel's own Bun and install.
+      # The proof editor's typecheck and tests; the dashboard's web lanes, the second and the third
+      # commands of packages/dispatch's `test` script (the third runs web/src/app-sign-out.test.tsx
+      # alone under a guard of its own, and the second runs the rest of web/src), each of which
+      # holds the script to its four commands first (its BUILD file's _SAME_TEST_SCRIPT), in random
+      # order (bunfig.toml; each lane prints its own ` --seed=<n>`, and docs/testing.md, "A
+      # Dispatch unit test runs in random order", says how a red row is reproduced); and the
+      # dashboard's build with its chunk, class and asset-size checks (scripts/build-checks.sh), on
+      # Bazel's own Bun and install.
       - name: Run the reached dispatch-ui targets with Bazel
         uses: ./.github/actions/bazel-test
         with:
@@ -110,7 +113,7 @@ jobs:
       # The stack contract that harness-stacks.test.ts guards is also covered end to end by every
       # multi-worker run of the browser suite itself.
       #
-      # The harness lane (the third command of packages/dispatch's `test` script) builds contracts
+      # The harness lane (the fourth command of packages/dispatch's `test` script) builds contracts
       # in its copy first (the script's first command, `bun run build:contracts`), since
       # e2e/__tests__/row-configurations.test.ts spawns Playwright, whose Node resolution reads
       # contracts' built dist/ (packages/dispatch/BUILD.bazel says which entries and why), and runs

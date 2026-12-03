@@ -61,6 +61,15 @@ on:
           (.github/actions/ci-ok-report), as every job of ci.yaml ends.
         type: string
         required: true
+      migration-base:
+        description: >-
+          On a workflow_dispatch run, the commit main pointed at before the push the run tests
+          (ci.yaml's input of the same name, which main-bypass-check.yaml passes): the commit
+          TestRegistryMoves reads as origin/main. A dispatch on main must name it; a dispatch on
+          another branch that names none reads the branch's merge base with main.
+        type: string
+        required: false
+        default: ''
 
 # A `|` between proxy entries makes a go command fall through to the next source after ANY error,
 # where a `,` falls through only after a 404 or a 410 (Go's module reference, "GOPROXY protocol").
@@ -115,6 +124,26 @@ jobs:
             echo "GOMODCACHE=$(go env GOMODCACHE)"
             echo "GOROOT=$(go env GOROOT)"
           } >> "$GITHUB_ENV"
+      # legion-carry's adapter and carry tests (//tools/moves/...) run jj checkouts, and on GitHub
+      # Actions fail rather than skip without jj (`tools/moves/internal/testrepo/testrepo.go#RequireJJ`),
+      # so jj is installed first; the ci config passes the runner's PATH to the tests.
+      # tools/moves/registry's TestRegistryMoves holds the head to each move map it adds over
+      # origin/main and fails when it cannot read origin/main or the merge base. It runs in the
+      # checkout (its target is tagged no-sandbox), which is one commit deep and holds no
+      # origin/main, so the step before the Bazel run points origin/main at the commit this run's
+      # tree lands onto. The base script fetches the first parent on a pull request or merge-group
+      # run, the merge base with main on a branch dispatch, and migration-base on a main dispatch.
+      # --require-ancestor also connects a shallow HEAD to the pinned migration-base.
+      # On a manual main run the registry test checks each changed registry commit against its
+      # own first parent, so an unrelated later commit does not become part of a move; its target
+      # inherits GITHUB_EVENT_NAME and GITHUB_REF, which tell it which run this is.
+      - uses: ./.github/actions/install-jj
+      - name: Point origin/main at the commit this run's tree lands onto
+        env:
+          MIGRATION_BASE: ${{ inputs.migration-base }}
+        run: |
+          base=$(.github/scripts/edited-migrations-base.sh --require-ancestor)
+          git update-ref refs/remotes/origin/main "$base"
       # Runs the reached targets of internal/textcheck (envoy, envoy/infra, daemon), tools/...,
       # the Dispatch API's static source guards, and the supervise table's two pure pins.
       - name: Run the reached text checks with Bazel

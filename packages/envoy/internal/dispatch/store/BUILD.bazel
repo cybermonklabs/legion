@@ -860,6 +860,8 @@ go_library(
         "migrations/20261201131239_spec_check_run_reads.census.sql",
         "migrations/20261201131239_spec_check_run_reads.down.sql",
         "migrations/20261201131239_spec_check_run_reads.up.sql",
+        "migrations/20261202061244_pull_request_closes.census.sql",
+        "migrations/20261202061244_pull_request_closes.up.sql",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/store",
     visibility = ["//packages/envoy:__subpackages__"],

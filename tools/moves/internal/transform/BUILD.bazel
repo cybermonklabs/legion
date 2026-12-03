@@ -1,0 +1,28 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "transform",
+    srcs = [
+        "rename.go",
+        "transform.go",
+    ],
+    importpath = "github.com/sjawhar/legion/tools/moves/internal/transform",
+    visibility = ["//tools/moves:__subpackages__"],
+    deps = [
+        "//tools/moves/internal/gitx",
+        "//tools/moves/internal/manifest",
+        "//tools/moves/internal/refuse",
+    ],
+)
+
+go_test(
+    name = "transform_test",
+    srcs = ["rename_test.go"],
+    deps = [
+        ":transform",
+        "//tools/moves/internal/gitx",
+        "//tools/moves/internal/manifest",
+        "//tools/moves/internal/refuse",
+        "//tools/moves/internal/testrepo",
+    ],
+)

@@ -23,13 +23,14 @@ on:
 jobs:
   pi-shared:
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 10
+    timeout-minutes: 11
     env:
-      JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 11 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       BAZEL_UNIT: pi-shared/pi-shared
       BAZEL_TARGETS: >-
         //packages/pi-shared:typecheck
         //packages/pi-shared:bun_test
+        //packages/pi-shared:bun_test_jj_attribution
         //.github/ci/jobs:pi-shared_steps
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -42,7 +43,9 @@ jobs:
         uses: ./.github/actions/setup-bazel
         with:
           job: pi-shared
-      # The typecheck and the tests of packages/pi-shared, on Bazel's own Bun and install.
+      # The typecheck and the tests of packages/pi-shared, on Bazel's own Bun and install: the two
+      # commands of the package's `test` script, `test:main` and `test:jj` (jj-attribution.test.ts
+      # alone), are a lane each, and each holds the script to the two first.
       # test/skills-partition.test.ts stages each plugin's skills with scripts/pi-plugin-prepack.sh
       # --stage-skills and holds the two lists to a partition of skills/.
       - name: Run the reached pi-shared targets with Bazel

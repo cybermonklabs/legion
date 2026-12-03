@@ -1,30 +1,57 @@
-load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test", "same_test_script")
 
-# Job pi-shared: "Test pi-shared", the package's test script (`bun run test`). What it reads
-# outside the package: daemon-client.test.ts walks the
-# sources of the packages that read the daemon's answers, skills-partition.test.ts stages the
-# skills with scripts/pi-plugin-prepack.sh and reads the daemon's prompts and release.yaml's skill
-# lists, and src/jj-attribution.test.ts runs the host's jj (on PATH), refusing on GitHub Actions
-# without one.
+# The package's `test` script is two `bun run`s, and each is a lane of this file: `test:main`
+# (bun_test) and `test:jj` (bun_test_jj_attribution). Each lane's `before` holds the script to
+# those two, as the pi-shared job's "Test pi-shared" step held it, so a command the script gains
+# fails here rather than running in no target.
+_SAME_TEST_SCRIPT = same_test_script(
+    "packages/pi-shared",
+    "bun run test:main && bun run test:jj",
+)
+
+# What both lanes read, the same for both, as their two commands ran in one step over one tree:
+# the whole package (the test file a lane does not run stays in its copy, as it stayed on disk)
+# and, outside it, what daemon-client.test.ts walks (the sources of the packages that read the
+# daemon's answers) and what skills-partition.test.ts reads (it stages the skills with
+# scripts/pi-plugin-prepack.sh and reads the daemon's prompts and release.yaml's skill lists).
+_LANE_DATA = glob(["**"]) + [
+    "//:reads_pi_shared",
+    "//packages/claude-envoy:reads_pi_shared",
+    "//packages/contracts:daemon_api_fixtures",
+    "//packages/daemon/internal/prompts:markdown",
+    "//packages/daemon/internal/workflow:reads_pi_shared",
+    "//packages/daemon/internal/workspace:reads_pi_shared",
+    "//packages/envoy-client:test_support",
+    "//packages/pi-legion:reads_pi_shared",
+    "//packages/test-fixtures:srcs",
+    "//scripts:pi-plugin-prepack.sh",
+    "//skills:tree",
+]
+
+# Job pi-shared: "Test pi-shared", the test script's first command (`bun run test:main`: every
+# test file but src/jj-attribution.test.ts).
 bun_test(
     name = "bun_test",
-    srcs = glob(["**/*.test.ts"]),
-    data = glob(
-        ["**"],
-        exclude = ["**/*.test.ts"],
-    ) + [
-        "//:reads_pi_shared",
-        "//packages/claude-envoy:reads_pi_shared",
-        "//packages/contracts:daemon_api_fixtures",
-        "//packages/daemon/internal/prompts:markdown",
-        "//packages/daemon/internal/workflow:reads_pi_shared",
-        "//packages/daemon/internal/workspace:reads_pi_shared",
-        "//packages/envoy-client:test_support",
-        "//packages/pi-legion:reads_pi_shared",
-        "//packages/test-fixtures:srcs",
-        "//scripts:pi-plugin-prepack.sh",
-        "//skills:tree",
-    ],
+    srcs = glob(
+        ["**/*.test.ts"],
+        exclude = ["src/jj-attribution.test.ts"],
+    ),
+    before = _SAME_TEST_SCRIPT,
+    data = _LANE_DATA,
+    script = "test:main",
+)
+
+# Job pi-shared: "Test pi-shared", the test script's second command (`bun run test:jj`:
+# src/jj-attribution.test.ts alone, at --timeout 520000, which the package's `"//"` note sizes).
+# It runs the host's jj (on PATH), refusing on GitHub Actions without one. Its Bazel timeout is
+# above that guard, so a hung row ends at the guard the note sizes.
+bun_test(
+    name = "bun_test_jj_attribution",
+    timeout = "long",
+    srcs = ["src/jj-attribution.test.ts"],
+    before = _SAME_TEST_SCRIPT,
+    data = _LANE_DATA,
+    script = "test:jj",
 )
 
 # Job pi-shared: "Typecheck pi-shared" (`bun run typecheck`: contracts' gen-api.ts, then tsc).

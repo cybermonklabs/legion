@@ -40,6 +40,20 @@ BUILD_CONTRACTS = "(cd packages/contracts && bun run build)"
 # target holds //packages/contracts:api_documents.
 GEN_API = "bun packages/contracts/scripts/gen-api.ts"
 
+def same_test_script(package, want):
+    """A `before` for each lane of a package whose `test` script is several `bun run`s, each a
+    target of its BUILD file: it holds the script of package (its directory from the root) to want,
+    the commands those targets run between them, as the package's job step held it before, so a
+    command the script gains fails every lane rather than running in no target. The target holds
+    the package's package.json."""
+    return """
+got=$(jq -r .scripts.test {package}/package.json)
+if [ "$got" != '{want}' ]; then
+  echo "{package}/package.json's test script is '$got', and {package}/BUILD.bazel's lanes run '{want}': write the lanes from the script again" >&2
+  exit 1
+fi
+""".format(package = package, want = want)
+
 def _runner_test(name, command, data, install, directory, junit, before, tmpdir_left_empty, env, tags, checkout = False, git_index = False, store_in_copy = False, **kwargs):
     options = []
     if junit:

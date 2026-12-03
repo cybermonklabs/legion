@@ -88,6 +88,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/pmdoc/pmdoctest:all_files",
         "//packages/envoy/internal/dispatch/pmdoc/schemanodes:all_files",
         "//packages/envoy/internal/dispatch/pmdoc/schemanodes/schemanodestest:all_files",
+        "//packages/envoy/internal/dispatch/prclose:all_files",
         "//packages/envoy/internal/dispatch/prioritystore:all_files",
         "//packages/envoy/internal/dispatch/processes:all_files",
         "//packages/envoy/internal/dispatch/rank:all_files",

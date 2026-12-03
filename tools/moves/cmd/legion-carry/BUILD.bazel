@@ -1,0 +1,42 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "legion-carry_lib",
+    srcs = [
+        "apply.go",
+        "main.go",
+    ],
+    importpath = "github.com/sjawhar/legion/tools/moves/cmd/legion-carry",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//tools/moves/internal/carry",
+        "//tools/moves/internal/check",
+        "//tools/moves/internal/gitx",
+        "//tools/moves/internal/manifest",
+        "//tools/moves/internal/refuse",
+        "//tools/moves/internal/transform",
+        "//tools/moves/internal/vcs",
+        "@com_github_spf13_cobra//:cobra",
+    ],
+)
+
+go_binary(
+    name = "legion-carry",
+    embed = [":legion-carry_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "legion-carry_test",
+    srcs = [
+        "jj_immutable_test.go",
+        "main_test.go",
+    ],
+    embed = [":legion-carry_lib"],
+    deps = [
+        "//tools/moves/internal/check",
+        "//tools/moves/internal/gitx",
+        "//tools/moves/internal/manifest",
+        "//tools/moves/internal/testrepo",
+    ],
+)

@@ -1,0 +1,19 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "gitx",
+    srcs = ["gitx.go"],
+    importpath = "github.com/sjawhar/legion/tools/moves/internal/gitx",
+    visibility = ["//tools/moves:__subpackages__"],
+    deps = ["//tools/moves/internal/refuse"],
+)
+
+go_test(
+    name = "gitx_test",
+    srcs = ["gitx_test.go"],
+    deps = [
+        ":gitx",
+        "//tools/moves/internal/refuse",
+        "//tools/moves/internal/testrepo",
+    ],
+)

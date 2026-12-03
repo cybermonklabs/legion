@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test", "same_test_script")
 
 _PACKAGE = glob(
     ["**"],
@@ -58,42 +58,77 @@ _SUITE_GO = [
     "//packages/envoy:pi_legion_go_srcs",
 ]
 
-# Job pi-legion: "Test pi-legion", the package's test script (`bun run test`: four workers,
-# ordered by the committed test-timings.json; timeouts and preloads from bunfig.toml). It runs
-# the pinned Oh My Pi (LEGION_TEST_OMP), jj, the job's NATS service (LEGION_TEST_NATS_URL), the
-# runner's Docker (rig.sh judge-omp's container) and the host go on the daemon's and Envoy's
-# sources (_SUITE_GO), reading the job's Go caches and fetching what they lack (--config=ci passes
-# GOCACHE, GOMODCACHE and GOPROXY), so it runs outside the sandbox. rig.sh judge-omp records the
-# commit of the checkout it runs from (checkout_commit: jj's, else git's HEAD) before it asks
-# Docker anything, and CI's checkout is a git repository: the copy is one too, whose index holds
-# what the checkout's does (git_index), committed once before the tests. Its git ignores what the
-# checkout's does: label-texts.sh keys a label's built test binaries by the tree's commit and its
-# untracked files, and between its build and its world the cell's Dispatch writes
+# Job pi-legion: "Test pi-legion", the package's test script, two `bun run`s, each a lane below:
+# `test:main` (bun_test) and `test:score` (bun_test_score). Each lane's `before` holds the script
+# to those two, as the job's step held it, so a command the script gains fails here rather than
+# running in no target; then it commits its copy (below).
+_LANES_BEFORE = same_test_script(
+    "packages/pi-legion",
+    "bun run test:main && bun run test:score",
+) + "git -c user.name=copy -c user.email=copy@localhost commit -q --no-verify -m 'the copy'"
+
+# What both lanes read and how they run, the same for both, as their two commands ran in one step
+# over one tree (the test files a lane does not run stay in its copy, as they stayed on disk). The
+# suite runs the pinned Oh My Pi (LEGION_TEST_OMP), jj, the job's NATS service
+# (LEGION_TEST_NATS_URL), the runner's Docker (rig.sh judge-omp's container) and the host go on the
+# daemon's and Envoy's sources (_SUITE_GO), reading the job's Go caches and fetching what they lack
+# (--config=ci passes GOCACHE, GOMODCACHE and GOPROXY), so it runs outside the sandbox. rig.sh
+# judge-omp records the commit of the checkout it runs from (checkout_commit: jj's, else git's
+# HEAD) before it asks Docker anything, and CI's checkout is a git repository: the copy is one too,
+# whose index holds what the checkout's does (git_index), committed once before the tests. Its git
+# ignores what the checkout's does: label-texts.sh keys a label's built test binaries by the tree's
+# commit and its untracked files, and between its build and its world the cell's Dispatch writes
 # packages/envoy/dispatch-e2e and its lock (packages/dispatch/e2e/run-server.sh), which only the
 # two .gitignore files below keep out of that key.
+_LANE_DATA = _PACK_DATA + _GUARD_DATA + _COMPILED + _SUITE_GO + glob(["**/*.test.ts"]) + [
+    "//:.gitignore",
+    "//:go_work",
+    "//:reads_pi_legion",
+    "//docs/site:src/content/docs/legion/concepts.md",
+    "//packages/contracts:reads_pi_legion",
+    # rig.sh reads the worker image's ARG OMP_SHA256 for the Oh My Pi it installs.
+    "//packages/daemon:docker/worker.Dockerfile",
+    "//packages/envoy:.gitignore",
+    # The phase-stall rows run the Dispatch CLI (bin/dispatch.ts), and rig.sh's pack of
+    # pi-envoy bundles it.
+    "//packages/envoy-client:dispatch_cli",
+    "//packages/envoy/internal/dispatch/pmdoc:reads_pi_legion",
+    "//packages/envoy/scripts:reads_pi_legion",
+]
+
+# The test script's first command (`bun run test:main`: every test file but
+# scripts/skill-scenarios/score.test.ts, in four workers ordered by the committed
+# test-timings.json; timeouts and preloads from bunfig.toml).
 bun_test(
     name = "bun_test",
     timeout = "eternal",
-    srcs = glob(["**/*.test.ts"]),
-    before = "git -c user.name=copy -c user.email=copy@localhost commit -q --no-verify -m 'the copy'",
-    data = _PACK_DATA + _GUARD_DATA + _COMPILED + _SUITE_GO + [
-        "//:.gitignore",
-        "//:go_work",
-        "//:reads_pi_legion",
-        "//docs/site:src/content/docs/legion/concepts.md",
-        "//packages/contracts:reads_pi_legion",
-        # rig.sh reads the worker image's ARG OMP_SHA256 for the Oh My Pi it installs.
-        "//packages/daemon:docker/worker.Dockerfile",
-        "//packages/envoy:.gitignore",
-        # The phase-stall rows run the Dispatch CLI (bin/dispatch.ts), and rig.sh's pack of
-        # pi-envoy bundles it.
-        "//packages/envoy-client:dispatch_cli",
-        "//packages/envoy/internal/dispatch/pmdoc:reads_pi_legion",
-        "//packages/envoy/scripts:reads_pi_legion",
-    ],
+    srcs = glob(
+        ["**/*.test.ts"],
+        exclude = ["scripts/skill-scenarios/score.test.ts"],
+    ),
+    before = _LANES_BEFORE,
+    data = _LANE_DATA,
     git_index = True,
+    script = "test:main",
     tags = [
         "cpu:4",
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# The test script's second command (`bun run test:score`: scripts/skill-scenarios/score.test.ts
+# alone, no --parallel, at --timeout 1000000, which the package's `"//"` note sizes). Its Bazel
+# timeout is above that guard, so a hung row ends at the guard the note sizes.
+bun_test(
+    name = "bun_test_score",
+    timeout = "eternal",
+    srcs = ["scripts/skill-scenarios/score.test.ts"],
+    before = _LANES_BEFORE,
+    data = _LANE_DATA,
+    git_index = True,
+    script = "test:score",
+    tags = [
         "no-sandbox",
         "requires-network",
     ],

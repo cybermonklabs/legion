@@ -1,0 +1,33 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "check",
+    srcs = [
+        "check.go",
+        "head.go",
+    ],
+    importpath = "github.com/sjawhar/legion/tools/moves/internal/check",
+    visibility = ["//tools/moves:__subpackages__"],
+    deps = [
+        "//tools/moves/internal/gitx",
+        "//tools/moves/internal/manifest",
+        "//tools/moves/internal/refuse",
+        "//tools/moves/internal/transform",
+        "//tools/moves/internal/vcs",
+    ],
+)
+
+go_test(
+    name = "check_test",
+    srcs = [
+        "check_test.go",
+        "head_test.go",
+    ],
+    deps = [
+        ":check",
+        "//tools/moves/internal/gitx",
+        "//tools/moves/internal/manifest",
+        "//tools/moves/internal/refuse",
+        "//tools/moves/internal/testrepo",
+    ],
+)
