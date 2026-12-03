@@ -41,10 +41,11 @@
 # worker claims of the tree and the root is a third pane: three panes, two stops.
 #
 # Last, as the daemon user with LEGION_TEST_PANE_USER, LEGION_TEST_SUDO and LEGION_TEST_LEGION
-# set — the second account, the sudo and the one binary the rule admits — the three Go rows
+# set — the second account, the sudo and the one binary the rule admits — the four Go rows
 # that need a real second Unix user and a real sudo, each of which must print its `--- PASS` line:
-# TestRealTmuxAPaneUnderThePaneUser, TestRealBootProbeThroughTheSudoRule and
-# TestTheRealSwitchRoundTripsEachOpWithTheHost.
+# TestRealTmuxAPaneUnderThePaneUser, TestRealBootProbeThroughTheSudoRule,
+# TestTheRealSwitchRoundTripsEachOpWithTheHost and TestTheRealSwitchEndsAHelperThatWillNotStop,
+# the last of which ends, through the same sudo rule, a helper of the pane user's that stopped.
 #
 # Run it as root in a throwaway Linux container with Go and this checkout, from the checkout's
 # root. It makes Unix accounts, writes /etc/sudoers.d and starts a PostgreSQL cluster, so it is
@@ -550,8 +551,9 @@ EOF
   the_go_row internal/runtime/tmux TestRealTmuxAPaneUnderThePaneUser || true
   the_go_row internal/daemon TestRealBootProbeThroughTheSudoRule || true
   the_go_row cmd/legion TestTheRealSwitchRoundTripsEachOpWithTheHost || true
+  the_go_row cmd/legion TestTheRealSwitchEndsAHelperThatWillNotStop || true
   [ "${#go_rows_failed[@]}" -eq 0 ] ||
-    fail "${#go_rows_failed[@]} of the three Go rows did not pass: ${go_rows_failed[*]}; see each one's log under $evidence/logs"
+    fail "${#go_rows_failed[@]} of the four Go rows did not pass: ${go_rows_failed[*]}; see each one's log under $evidence/logs"
   pass
 }
 
