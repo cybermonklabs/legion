@@ -99,8 +99,8 @@ var ErrKeyOfAnotherProject = errors.New("the outbox row is keyed by another proj
 // sub-owner's.
 func IsRoleName(name string) bool { return roleName.MatchString(name) }
 
-// PodNames are the names of the role grammar that an issue pod uses for itself, which no role a
-// deployment defines may take, since a role of that name would be mistaken for them:
+// PodNames are names of the role grammar that an issue pod uses for itself. No role or agent
+// of an issue may take them, since a slot of that name would be mistaken for them:
 //   - `launcher`, `legion-testpg`, `panic` and `runtime` begin lines of the pod's one log that no
 //     role wrote: the launcher's own lines (`launcher: `), the test database program's
 //     (`legion-testpg: `, the launcher's testPGProgram) and the Go runtime's crash lines of the
@@ -114,9 +114,9 @@ func IsRoleName(name string) bool { return roleName.MatchString(name) }
 //     one of these names would be given the pod's test database, its metadata token or its
 //     session writer token as its own directory.
 //
-// Two sites read this list: IsRole, so no token, no `Legion-Role` trailer and no probe flag of
-// such a name is taken, and config's legionNames, which `roles` refuses as it refuses Legion's own
-// names and its key table lists. isStepRole in packages/contracts/src/legion-roles.ts holds the
+// IsRole reads this list for roles and, through isAgentName, for agent tokens. Config's
+// legionNames refuses them under `roles` as it refuses Legion's own names, and lists them in its
+// key table. isStepRole in packages/contracts/src/legion-roles.ts holds the
 // same list (POD_NAMES). Envoy's legionclaim.IsRole and Dispatch's step write keep the bare grammar:
 // since the loader refuses each of these names, no deployment defines one, so no claim, no plan
 // step (register_plan judges a step against the roles the deployment defines, plan.Deployment) and
@@ -181,8 +181,8 @@ func NewToken(project, issue string, role Role) (Token, error) {
 // AgentToken is the claim token of agent on issue: `legion-<project>-<issue project,
 // lowercased>-<number>-<agent>`. The token is the Envoy role the agent claims, so it has Envoy's
 // role-token shape, and a peer that derives it from the issue and the name in either language
-// reaches the same agent. It refuses a name no agent of an issue has (isAgentName): one outside the
-// role grammar, the controller's and the sub-owner's. project is already a ProjectToken.
+// reaches the same agent. It refuses names outside the role grammar and the names reserved
+// for the controller, the sub-owner and the pod itself (PodNames). project is already a ProjectToken.
 func AgentToken(project, issue string, agent Agent) (Token, error) {
 	if !projectToken.MatchString(project) {
 		return "", fmt.Errorf("claim token: project %q is not a project token", project)
@@ -200,8 +200,8 @@ func AgentToken(project, issue string, agent Agent) (Token, error) {
 // Cut splits a claim's token (agentToken) into the issue's part, `legion-<project>-<issue>`, which
 // every claim of the issue shares, and the name of the agent it ends in: everything after the
 // fourth "-", which can hold dashes of its own (`implementer-2`). ok is false for a token of any
-// other shape, such as the controller's, and for one that ends in a name no agent of an issue has
-// (isAgentName): the controller's or the sub-owner's.
+// other shape, such as the controller's, and for one ending in a reserved name: the controller,
+// the sub-owner or a name the pod uses for itself (PodNames).
 func (t Token) Cut() (issue string, agent Agent, ok bool) {
 	match := agentToken.FindStringSubmatch(string(t))
 	if match == nil || !isAgentName(Agent(match[2])) {
@@ -210,11 +210,10 @@ func (t Token) Cut() (issue string, agent Agent, ok bool) {
 	return match[1], Agent(match[2]), true
 }
 
-// isAgentName reports whether name can name an agent of an issue: a name of the role grammar but
-// the controller's, whose claim holds no issue, and the sub-owner's, which no pod's role list
-// holds (IsRole refuses both, so no agent is named for either).
+// isAgentName reports whether name can name an agent of an issue. It uses the role grammar
+// and excludes the same reserved names as IsRole.
 func isAgentName(name Agent) bool {
-	return roleName.MatchString(string(name)) && name != Agent(RoleController) && name != Agent(RoleSubOwner)
+	return IsRole(Role(name))
 }
 
 // Project is the project token t was built from (ProjectToken), its part after `legion-` and
