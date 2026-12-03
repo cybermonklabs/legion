@@ -82,11 +82,40 @@ func Load(repo fs.FS) (*Set, error) {
 
 // LoadFS reads the notes from repo and the YAML files directly under records and owners.
 func LoadFS(repo, records, owners fs.FS) (*Set, error) {
-	set := &Set{
-		Records:        map[string]Record{},
-		Owners:         map[string]Owner{},
-		FunctionOwners: map[string]string{},
+	set, err := loadOwners(owners)
+	if err != nil {
+		return nil, err
 	}
+	set.Records = map[string]Record{}
+	if err := readYAMLFiles(records, "records", func(name string, record Record) error {
+		if strings.TrimSpace(record.Table) == "" || name != record.Table+".yaml" {
+			return fmt.Errorf("file name must be <table>.yaml for table %q", record.Table)
+		}
+		if err := record.validate(set.Owners); err != nil {
+			return err
+		}
+		set.Records[record.Table] = record
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	if err := set.readModules(repo); err != nil {
+		return nil, err
+	}
+	return set, nil
+}
+
+// ReadFunctionOwners reads the function owner assignments without loading table records or notes.
+func ReadFunctionOwners(owners fs.FS) (map[string]string, error) {
+	set, err := loadOwners(owners)
+	if err != nil {
+		return nil, err
+	}
+	return set.FunctionOwners, nil
+}
+
+func loadOwners(owners fs.FS) (*Set, error) {
+	set := &Set{Owners: map[string]Owner{}, FunctionOwners: map[string]string{}}
 	if err := readYAMLFiles(owners, "owners", func(name string, owner Owner) error {
 		if strings.TrimSpace(owner.Owner) == "" || owner.Owner == "TODO" {
 			return fmt.Errorf("invalid owner %q", owner.Owner)
@@ -106,21 +135,6 @@ func LoadFS(repo, records, owners fs.FS) (*Set, error) {
 		set.Owners[owner.Owner] = owner
 		return nil
 	}); err != nil {
-		return nil, err
-	}
-	if err := readYAMLFiles(records, "records", func(name string, record Record) error {
-		if strings.TrimSpace(record.Table) == "" || name != record.Table+".yaml" {
-			return fmt.Errorf("file name must be <table>.yaml for table %q", record.Table)
-		}
-		if err := record.validate(set.Owners); err != nil {
-			return err
-		}
-		set.Records[record.Table] = record
-		return nil
-	}); err != nil {
-		return nil, err
-	}
-	if err := set.readModules(repo); err != nil {
 		return nil, err
 	}
 	return set, nil

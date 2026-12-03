@@ -1,0 +1,9 @@
+table: doc_compaction_owed
+owner: documents
+class: queue
+lifecycle: lasting
+lifecycle_reason: >-
+  the compaction sweep's list (`D/docs/compaction.go:245`)
+as_of: refused-under-cut
+triggers: []
+functions: []

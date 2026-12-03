@@ -1,0 +1,13 @@
+table: github_read_attempts
+owner: github
+class: log
+lifecycle: lasting
+as_of: refused-under-cut
+triggers:
+    - name: github_read_attempts_notify
+      function: github_read_attempts_notify
+      owner: github
+      notifies:
+        - dispatch_github_read_attempts
+functions:
+    - github_read_attempts_notify

@@ -1,0 +1,11 @@
+table: document_block_versions
+owner: graph
+class: projection
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []
+readers:
+  - package: packages/envoy/internal/dispatch/graphcensus
+    reason: >-
+      Date block index work that is still owed and measure the backlog table.

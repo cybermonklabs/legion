@@ -1,0 +1,9 @@
+table: outbox_kept_expiry_cursor
+owner: platform
+class: cursor
+lifecycle: lasting
+lifecycle_reason: >-
+  the outbox's cursor of kept expiry notices (`D/outbox/role_expiry_notices.go:29`)
+as_of: refused-under-cut
+triggers: []
+functions: []

@@ -1,0 +1,85 @@
+table: comments
+owner: posts
+class: entity
+lifecycle: lasting
+as_of: shadowed
+triggers:
+    - name: comments_block_grammar_owed
+      function: block_grammar_owe
+      owner: graph
+      writes:
+        - block_grammar_owed
+    - name: comments_item_blocks_owed
+      function: item_blocks_owe
+      owner: graph
+      writes:
+        - ask_block_state
+        - comment_block_state
+        - message_block_state
+    - name: comments_refs_forms_owed_insert
+      function: refs_forms_owe
+      owner: graph
+      writes:
+        - refs_forms_owed
+    - name: comments_refs_forms_owed_update
+      function: refs_forms_owe
+      owner: graph
+      writes:
+        - refs_forms_owed
+    - name: comments_refs_grammar_owed_insert
+      function: refs_grammar_owe
+      owner: graph
+      writes:
+        - refs_grammar_owed
+    - name: comments_refs_grammar_owed_update
+      function: refs_grammar_owe
+      owner: graph
+      writes:
+        - refs_grammar_owed
+    - name: comments_search
+      function: comments_search
+      owner: posts
+    - name: comments_search_term_queue
+      function: comments_search_term_queue
+      owner: search
+      writes:
+        - search_term_queue
+    - name: comments_watermark
+      function: comments_watermark
+      owner: posts
+      writes:
+        - comment_watermarks
+    - name: comments_written_version
+      function: comments_written_version
+      owner: posts
+    - name: user_threads_comment
+      function: user_threads_comment
+      owner: asks
+      writes:
+        - user_threads
+functions:
+    - block_grammar_owe
+    - comment_watermark_bump
+    - comments_search
+    - comments_search_term_queue
+    - comments_watermark
+    - comments_written_version
+    - item_blocks_owe
+    - refs_forms_owe
+    - refs_grammar_owe
+    - search_text
+    - search_vector
+    - user_threads_comment
+    - user_threads_login
+    - user_threads_record
+readers:
+  - package: packages/envoy/internal/dispatch/deliveryaudit
+    reason: >-
+      Select the comments under audit and locate each comment in its thread.
+  - package: packages/envoy/internal/dispatch/graphcensus
+    reason: >-
+      Compare comment nodes, links, and scope with their source rows, and count comment graph writes.
+over_census_limit: true
+measured:
+  date: "2026-12-02T20:11:30Z"
+  source: dispatch://INFRA-7373/comment/bbf66913-bc94-49d9-a32c-d630f1a79af8

@@ -1,0 +1,7 @@
+table: comment_block_texts
+owner: graph
+class: projection
+lifecycle: lasting
+as_of: cut-read
+triggers: []
+functions: []

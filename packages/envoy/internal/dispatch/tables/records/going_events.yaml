@@ -1,0 +1,7 @@
+table: going_events
+owner: going
+class: log
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []

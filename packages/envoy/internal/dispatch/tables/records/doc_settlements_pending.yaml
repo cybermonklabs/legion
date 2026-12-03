@@ -1,0 +1,9 @@
+table: doc_settlements_pending
+owner: documents
+class: queue
+lifecycle: lasting
+lifecycle_reason: >-
+  settlements owed (`D/docs/persistence.go:452`)
+as_of: refused-under-cut
+triggers: []
+functions: []

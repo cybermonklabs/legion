@@ -1,0 +1,21 @@
+table: comment_mentions
+owner: posts
+class: projection
+lifecycle: lasting
+as_of: cut-read
+triggers:
+    - name: comment_mentions_watermark
+      function: comment_side_table_watermark
+      owner: posts
+      writes:
+        - comment_watermarks
+functions:
+    - comment_side_table_watermark
+    - comment_watermark_bump
+readers:
+  - package: packages/envoy/internal/dispatch/deliveryaudit
+    reason: >-
+      Read the mention targets and resolved sessions for a comment.
+  - package: packages/envoy/internal/dispatch/graphcensus
+    reason: >-
+      Count mention tuples and the additional tuples for roles that resolved to a session.

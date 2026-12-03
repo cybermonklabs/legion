@@ -1,0 +1,7 @@
+table: user_agent_pin
+owner: agents
+class: settings
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []

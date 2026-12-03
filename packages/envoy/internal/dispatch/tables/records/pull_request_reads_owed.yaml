@@ -1,0 +1,7 @@
+table: pull_request_reads_owed
+owner: deploys
+class: queue
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []

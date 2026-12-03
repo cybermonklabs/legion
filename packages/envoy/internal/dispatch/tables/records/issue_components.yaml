@@ -1,0 +1,11 @@
+table: issue_components
+owner: issues
+class: entity
+lifecycle: lasting
+as_of: shadowed
+triggers: []
+functions: []
+readers:
+  - package: packages/envoy/internal/dispatch/graphcensus
+    reason: >-
+      Date issue-to-component updates for graph sizing.

@@ -1,0 +1,7 @@
+table: user_document_reads
+owner: documents
+class: projection
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []

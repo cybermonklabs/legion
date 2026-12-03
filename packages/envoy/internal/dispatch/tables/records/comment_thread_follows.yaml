@@ -1,0 +1,7 @@
+table: comment_thread_follows
+owner: posts
+class: settings
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []

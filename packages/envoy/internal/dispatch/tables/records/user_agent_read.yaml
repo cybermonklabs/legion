@@ -1,0 +1,11 @@
+table: user_agent_read
+owner: agents
+class: projection
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []
+readers:
+  - package: packages/envoy/internal/dispatch/graphcensus
+    reason: >-
+      Count agent read-through marks for graph sizing.

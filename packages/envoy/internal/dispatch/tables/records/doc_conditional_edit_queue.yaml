@@ -1,0 +1,9 @@
+table: doc_conditional_edit_queue
+owner: documents
+class: queue
+lifecycle: lasting
+lifecycle_reason: >-
+  the admission of conditional edits (`D/docs/conditional_edit_queue.go:14`)
+as_of: refused-under-cut
+triggers: []
+functions: []

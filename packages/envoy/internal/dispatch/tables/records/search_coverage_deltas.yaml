@@ -1,0 +1,7 @@
+table: search_coverage_deltas
+owner: search
+class: queue
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []

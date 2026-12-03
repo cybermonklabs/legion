@@ -1,0 +1,7 @@
+table: near_copy_checks
+owner: issues
+class: log
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []

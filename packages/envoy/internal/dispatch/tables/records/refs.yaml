@@ -1,0 +1,19 @@
+table: refs
+owner: graph
+class: projection
+lifecycle: lasting
+as_of: refused-under-cut
+triggers:
+    - name: refs_excerpts_owed_notify
+      function: refs_excerpts_owed_notify
+      owner: graph
+      notifies:
+        - dispatch_excerpts_owed
+    - name: refs_forms_owed_delete
+      function: refs_forms_owe_deleted
+      owner: graph
+      writes:
+        - refs_forms_owed
+functions:
+    - refs_excerpts_owed_notify
+    - refs_forms_owe_deleted

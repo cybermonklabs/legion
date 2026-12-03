@@ -1,0 +1,9 @@
+table: project_role_holder_marks
+owner: legion
+class: machinery
+lifecycle: lasting
+lifecycle_reason: >-
+  written by the first role-holder publication of each project (`D/api/spec_writer.go:35`)
+as_of: refused-under-cut
+triggers: []
+functions: []

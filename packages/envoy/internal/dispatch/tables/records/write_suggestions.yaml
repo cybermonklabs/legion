@@ -1,0 +1,7 @@
+table: write_suggestions
+owner: search
+class: log
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []

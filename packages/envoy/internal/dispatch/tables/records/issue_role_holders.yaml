@@ -1,0 +1,7 @@
+table: issue_role_holders
+owner: legion
+class: projection
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []

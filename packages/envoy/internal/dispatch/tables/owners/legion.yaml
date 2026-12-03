@@ -1,0 +1,3 @@
+owner: legion
+functions:
+  - legion_observations_current

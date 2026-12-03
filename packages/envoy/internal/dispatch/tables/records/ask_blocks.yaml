@@ -1,0 +1,11 @@
+table: ask_blocks
+owner: graph
+class: projection
+lifecycle: lasting
+as_of: cut-read
+triggers: []
+functions: []
+readers:
+  - package: packages/envoy/internal/dispatch/graphcensus
+    reason: >-
+      Count ask parts created or removed for graph sizing.

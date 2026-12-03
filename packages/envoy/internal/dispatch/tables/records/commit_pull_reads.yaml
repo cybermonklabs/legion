@@ -1,0 +1,7 @@
+table: commit_pull_reads
+owner: deploys
+class: cache
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []

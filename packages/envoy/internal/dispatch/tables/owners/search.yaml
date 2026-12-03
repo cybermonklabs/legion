@@ -1,0 +1,28 @@
+owner: search
+functions:
+  - artifact_versions_document_search
+  - asks_search_term_queue
+  - comments_search_term_queue
+  - document_search_term_queue
+  - embeddings_enqueue
+  - embeddings_enqueue_issue
+  - embeddings_enqueue_issue_spec
+  - embeddings_enqueue_window
+  - embeddings_label_project_key
+  - embeddings_owner_project_key
+  - issue_embedding_text
+  - issues_search_term_queue
+  - messages_search_term_queue
+  - search_coverage_artifact_versions_refresh
+  - search_coverage_artifacts_refresh
+  - search_coverage_count_embeddings
+  - search_coverage_count_rows
+  - search_coverage_issue_classes
+  - search_coverage_issue_inputs
+  - search_coverage_issue_refresh
+  - search_coverage_issues_refresh
+  - search_coverage_truncated
+  - search_document_text
+  - search_text
+  - search_vector
+  - title_lexemes

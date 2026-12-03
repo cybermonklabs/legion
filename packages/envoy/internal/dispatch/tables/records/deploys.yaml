@@ -1,0 +1,7 @@
+table: deploys
+owner: deploys
+class: entity
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []

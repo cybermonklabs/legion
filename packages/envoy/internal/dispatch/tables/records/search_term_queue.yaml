@@ -1,0 +1,9 @@
+table: search_term_queue
+owner: search
+class: queue
+lifecycle: lasting
+lifecycle_reason: >-
+  the related-terms queue (`D/api/related_terms.go:203`)
+as_of: refused-under-cut
+triggers: []
+functions: []

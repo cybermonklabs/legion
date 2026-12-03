@@ -1,0 +1,7 @@
+table: outbox_role_undelivered_notes
+owner: platform
+class: queue
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []

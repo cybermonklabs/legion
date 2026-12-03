@@ -1,0 +1,7 @@
+table: project_controllers
+owner: projects
+class: settings
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []

@@ -1,0 +1,9 @@
+table: suggestion_outcome_cursor
+owner: search
+class: cursor
+lifecycle: lasting
+lifecycle_reason: >-
+  the suggestion outcomes sweep's cursor (`D/api/suggestion_outcomes.go:277`)
+as_of: refused-under-cut
+triggers: []
+functions: []

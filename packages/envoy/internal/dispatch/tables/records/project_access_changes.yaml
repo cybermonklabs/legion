@@ -1,0 +1,7 @@
+table: project_access_changes
+owner: projects
+class: log
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []

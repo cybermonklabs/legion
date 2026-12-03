@@ -1,0 +1,7 @@
+table: outbox_role_copy_expiries
+owner: platform
+class: queue
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []

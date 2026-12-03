@@ -1,0 +1,9 @@
+table: refs_grammar_owed
+owner: graph
+class: queue
+lifecycle: lasting
+lifecycle_reason: >-
+  owed grammar indexing, drained in `D/refs/refs.go:229`
+as_of: refused-under-cut
+triggers: []
+functions: []

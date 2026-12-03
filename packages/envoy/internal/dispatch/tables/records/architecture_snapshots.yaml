@@ -1,0 +1,11 @@
+table: architecture_snapshots
+owner: architecture
+class: log
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []
+readers:
+  - package: packages/envoy/internal/dispatch/graphcensus
+    reason: >-
+      Find recent imports for sizing component nodes and edges.

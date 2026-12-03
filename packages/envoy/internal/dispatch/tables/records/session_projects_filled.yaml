@@ -1,0 +1,14 @@
+table: session_projects_filled
+owner: projects
+class: backfill
+lifecycle: one-time
+retire: >-
+  The session project backfill has written its marker row in every database. No server code writes the
+  marker yet; production held no row at 2026-12-02T20:11:28Z.
+lifecycle_reason: >-
+  the marker of the session_projects backfill that "a later slice adds"
+  (`D/access/access.go:232-241`); no code at this head writes its row, and migration
+  `20261116081157_session_projects_proven` empties it
+as_of: refused-under-cut
+triggers: []
+functions: []

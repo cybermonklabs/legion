@@ -1,0 +1,7 @@
+table: project_access
+owner: projects
+class: entity
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []

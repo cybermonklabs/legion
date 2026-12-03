@@ -1,0 +1,11 @@
+table: component_depends
+owner: architecture
+class: projection
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []
+readers:
+  - package: packages/envoy/internal/dispatch/graphcensus
+    reason: >-
+      Count dependency tuples from recent architecture imports for graph sizing.

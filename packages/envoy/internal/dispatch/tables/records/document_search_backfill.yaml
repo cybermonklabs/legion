@@ -1,0 +1,15 @@
+table: document_search_backfill
+owner: search
+class: backfill
+lifecycle: one-time
+retire: >-
+  document_search_backfill's loop left the server in dispatch://INFRA-7373. The first legion-envoy
+  release whose tag holds INFRA-7373's merge commit reads document_search_backfill nowhere;
+  dispatch://INFRA-7378's move that empties store then drops document_search_backfill under a contract
+  line naming that release.
+lifecycle_reason: >-
+  `store.FillDocumentSearch` (`D/store/document_search_fill.go:92`, reads `done` at :94), called at
+  boot (`main.go:575`)
+as_of: refused-under-cut
+triggers: []
+functions: []

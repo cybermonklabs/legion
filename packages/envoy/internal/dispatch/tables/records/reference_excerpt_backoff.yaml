@@ -1,0 +1,7 @@
+table: reference_excerpt_backoff
+owner: graph
+class: cache
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []

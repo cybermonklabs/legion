@@ -1,0 +1,11 @@
+table: user_agent_state
+owner: agents
+class: settings
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []
+readers:
+  - package: packages/envoy/internal/dispatch/graphcensus
+    reason: >-
+      Count cleared agent histories for graph sizing.

@@ -1,0 +1,7 @@
+table: issue_external_links
+owner: issues
+class: entity
+lifecycle: lasting
+as_of: shadowed
+triggers: []
+functions: []

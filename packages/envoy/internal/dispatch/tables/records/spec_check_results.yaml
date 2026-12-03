@@ -1,0 +1,7 @@
+table: spec_check_results
+owner: checks
+class: log
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []

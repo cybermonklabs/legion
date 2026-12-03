@@ -1,0 +1,15 @@
+table: search_coverage_filled
+owner: search
+class: backfill
+lifecycle: one-time
+retire: >-
+  search_coverage_filled's loop left the server in dispatch://INFRA-7373. The first legion-envoy
+  release whose tag holds INFRA-7373's merge commit reads search_coverage_filled nowhere;
+  dispatch://INFRA-7378's move that empties store then drops search_coverage_filled under a contract
+  line naming that release.
+lifecycle_reason: >-
+  `embedqueue.FillCoverage` (`D/embedqueue/counts.go:387`), run once by `RunCounts` through
+  `fillUnlessFilled` (:504), which writes its row (`markFilled`, :213)
+as_of: refused-under-cut
+triggers: []
+functions: []

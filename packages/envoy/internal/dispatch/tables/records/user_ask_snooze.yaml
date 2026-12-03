@@ -1,0 +1,11 @@
+table: user_ask_snooze
+owner: asks
+class: settings
+lifecycle: lasting
+as_of: refused-under-cut
+triggers: []
+functions: []
+readers:
+  - package: packages/envoy/internal/dispatch/graphcensus
+    reason: >-
+      Count ask snoozes for graph sizing.
