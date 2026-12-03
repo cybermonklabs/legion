@@ -621,9 +621,13 @@ func (s *server) queueBroadcastCopy(
 	nodeKind, nodeAddress := copied.stored.rowNode()
 	// kept for one release: user-threads-triggers
 	b.Queue("", `
-		insert into messages (id, issue_key, author, body, target, broadcast_id, broadcast_position, created_at, node_kind, node_address, threads_recorded)
-		values ($1, null, $2, $3, $4, $5, $6, $7, $8, $9, true)
-	`, copied.message.ID, author, copied.message.Body, *copied.message.Target, sent.ID, position, sent.CreatedAt, nodeKind, nodeAddress)
+		insert into message_nodes (message_id, node_kind, node_address, threads_recorded)
+		values ($1, $2, $3, true)
+	`, copied.message.ID, nodeKind, nodeAddress)
+	b.Queue("", `
+		insert into messages (id, issue_key, author, body, target, broadcast_id, broadcast_position, created_at)
+		values ($1, null, $2, $3, $4, $5, $6, $7)
+	`, copied.message.ID, author, copied.message.Body, *copied.message.Target, sent.ID, position, sent.CreatedAt)
 	if err := copied.index(b); err != nil {
 		return err
 	}

@@ -49,6 +49,13 @@ import (
 // census, and the one exemption's marker test below.
 var projectedTables = slices.Sorted(maps.Keys(projectedColumns))
 
+// nodeProjectedTables are the projected tables that carry (node_kind, node_address) and the
+// foreign key to graph_nodes directly: every table in projectedTables except messages, whose node
+// pair and foreign key sit in message_nodes (migration 20261116114515).
+var nodeProjectedTables = slices.DeleteFunc(slices.Clone(projectedTables), func(table string) bool {
+	return table == "messages"
+})
+
 // tablesThisRunWrites are the projected tables the fixture's own requests write, which the rule
 // below is read over here. The other projected tables - a message's rows, the body blocks and
 // links of a message and an ask, and a comment's block links - are written by paths this fixture
@@ -1310,19 +1317,19 @@ var markerTestedProjectionWriters = []string{"user_agent_thread_dismissed_clear"
 // that returns before the write; any other is the condition of the `if` the write sits inside.
 //
 // A comment names its writer's stated pointers (comments.tuples_stored) or that this release
-// recorded it in its thread (comments.threads_recorded), a message its node pair or the same
-// (messages.threads_recorded), and an ask the moment of the writes the store holds
+// recorded it in its thread (comments.threads_recorded), a message its row of message_nodes naming
+// its node pair or holding threads_recorded, and an ask the moment of the writes the store holds
 // (ask_tuples_stored.tuples_stored_at, read into v_tuples_stored_at): on its insert, any marker at
 // all, and on an answer the answer's own moment, so an older build's answer to an ask this release
 // created is still projected.
 var markerTests = map[string][]string{
 	"user_threads_comment": {"if new.tuples_stored or new.threads_recorded then return null; end if;"},
-	"user_threads_message": {"if (new.node_kind is not null and new.node_address is not null) or new.threads_recorded then return null; end if;"},
+	"user_threads_message": {"if exists ( select 1 from public.message_nodes where message_id = new.id and ((node_kind is not null and node_address is not null) or threads_recorded) ) then return null; end if;"},
 	"user_threads_ask": {
 		"if tg_op = 'insert' and v_tuples_stored_at is not null then return null; end if;",
 		"and v_tuples_stored_at is distinct from (new.answer->>'at')::timestamptz then",
 	},
-	"user_agent_thread_dismissed_clear": {"if (new.node_kind is not null and new.node_address is not null) or new.threads_recorded then return null; end if;"},
+	"user_agent_thread_dismissed_clear": {"if exists ( select 1 from public.message_nodes where message_id = new.id and ((node_kind is not null and node_address is not null) or threads_recorded) ) then return null; end if;"},
 }
 
 // normalizedSQLBody is a stored function's body as markerTests spells it: its comments dropped
@@ -1449,6 +1456,10 @@ var deferredCountersOfAProjection = []string{
 	"comment_deliveries trigger comment_deliveries_watermark",
 	"message_deliveries constraint message_deliveries_watermark",
 	"message_deliveries trigger message_deliveries_watermark",
+	// message_nodes references messages (id) deferrable initially deferred so writers can insert
+	// the side-table row right before inserting into messages in the same transaction; its foreign
+	// key to graph_nodes (message_nodes_node) is NOT deferrable.
+	"message_nodes constraint message_nodes_message_id_fkey",
 }
 
 // requireNoDeferredCheckOnAProjection proves the foreign key is checked where the row is
@@ -1464,7 +1475,7 @@ func requireNoDeferredCheckOnAProjection(t *testing.T, ctx context.Context, run 
 		union all
 		select c.relname || ' trigger ' || t.tgname
 		from pg_trigger t join pg_class c on c.oid = t.tgrelid
-		where c.relname = any($1) and t.tgdeferrable
+		where c.relname = any($1) and t.tgdeferrable and not t.tgisinternal
 		order by 1
 	`, projectedTables)
 	if err != nil {
@@ -1480,12 +1491,12 @@ func requireNoDeferredCheckOnAProjection(t *testing.T, ctx context.Context, run 
 		select c.relname || ' ' || n.conname from pg_constraint n join pg_class c on c.oid = n.conrelid
 		where c.relname = any($1) and n.contype = 'f' and n.confrelid = 'graph_nodes'::regclass
 		order by 1
-	`, projectedTables)
+	`, nodeProjectedTables)
 	if err != nil {
 		t.Fatalf("read the node foreign keys: %v", err)
 	}
-	if len(keys) != len(projectedTables) {
-		t.Errorf("the tables carry %v, want one foreign key to graph_nodes on each of %v", keys, projectedTables)
+	if len(keys) != len(nodeProjectedTables) {
+		t.Errorf("the tables carry %v, want one foreign key to graph_nodes on each of %v", keys, nodeProjectedTables)
 	}
 }
 
@@ -1824,9 +1835,13 @@ func messageProjectionWriter(t *testing.T, run *projectionRun) projectionWriter 
 			return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 				graphstore.QueueNodes(b, stored.written)
 				b.Queue("", `
-					insert into messages (id, issue_key, author, body, created_at, node_kind, node_address)
-					values ($1::uuid, $2, '{"kind":"user","id":"alice"}', 'A watched message.', $3, $4, $5)
-				`, messageID, run.issue, at, nodeKind, nodeAddress)
+					insert into message_nodes (message_id, node_kind, node_address, threads_recorded)
+					values ($1::uuid, $2, $3, true)
+				`, messageID, nodeKind, nodeAddress)
+				b.Queue("", `
+					insert into messages (id, issue_key, author, body, created_at)
+					values ($1::uuid, $2, '{"kind":"user","id":"alice"}', 'A watched message.', $3)
+				`, messageID, run.issue, at)
 				graphstore.QueueCaused(b, stored.written, graphstore.NoEvent)
 				return nil
 			})
@@ -1834,6 +1849,8 @@ func messageProjectionWriter(t *testing.T, run *projectionRun) projectionWriter 
 		left: func(ctx context.Context) ([]string, error) {
 			return readStrings(ctx, run.database.Pool, `
 				select 'messages ' || row_to_json(m)::text from messages m where m.id::text = $1
+				union all
+				select 'message_nodes ' || row_to_json(mn)::text from message_nodes mn where mn.message_id::text = $1
 				union all
 				select 'graph_nodes ' || row_to_json(n)::text from graph_nodes n where n.kind = 'message' and n.id = $1
 			`, messageID)
@@ -2009,7 +2026,7 @@ func requireNeitherSideSurvivesAFailure(t *testing.T, ctx context.Context, run *
 // facts wrote.
 func requireEveryRowHasItsNodeAndTuples(t *testing.T, ctx context.Context, run *projectionRun) {
 	t.Helper()
-	for _, table := range projectedTables {
+	for _, table := range nodeProjectedTables {
 		nodeWrittenBy := `node.xmin::text <> row.xmin::text`
 		if slices.Contains(rowsTheRunUpdates, table) {
 			nodeWrittenBy = `not (node.xmin::text = any(facts.listed))`
@@ -2342,7 +2359,7 @@ func requireTwoWritersOverOneNodeCommitInTurn(t *testing.T, ctx context.Context,
 // hold is the foreign key's, which refuses it at the writer.
 func projectionCensus(ctx context.Context, database *store.Store) (int, error) {
 	total := 0
-	for _, table := range projectedTables {
+	for _, table := range nodeProjectedTables {
 		var missing int
 		if err := database.Pool.QueryRow(ctx, `
 			select count(*) from `+table+` where node_kind is null or node_address is null

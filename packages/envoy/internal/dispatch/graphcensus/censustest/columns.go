@@ -108,9 +108,7 @@ var ProjectedColumns = map[string]map[string]string{
 	"messages": {
 		// A message's node is addressed by the row's own id (graphstore.MessageNode), and every
 		// tuple of the message is a tuple out of that address.
-		"id":           "the message's node, as its address",
-		"node_kind":    "the row's node",
-		"node_address": "the row's node",
+		"id": "the message's node, as its address",
 		// The node is made at the row's created_at by the actor its author column holds, and each
 		// tuple of the message is dated from that time (graphstore.MessageFacts).
 		"created_at": "the message's node, as its made_at, and its tuples, as their time",
@@ -126,5 +124,11 @@ var ProjectedColumns = map[string]map[string]string{
 		"target":    "the message's addressed_to tuple, and its part_of the agent's page",
 		// A broadcast copy states its broadcast_id as a value.
 		"broadcast_id": "the message's broadcast_id value",
+	},
+	"message_nodes": {
+		// Side table of each message's node address (migration 20261116114515).
+		"message_id":   "the message whose node this row names",
+		"node_kind":    "the row's node",
+		"node_address": "the row's node",
 	},
 }

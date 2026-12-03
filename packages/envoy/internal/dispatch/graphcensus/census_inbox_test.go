@@ -523,10 +523,27 @@ func TestTheMessageCensusSplitsItsPopulationsAtThisReleasesSchema(t *testing.T) 
 			t.Fatalf("message %s states nothing: projected %t, named %t", id, projected, named)
 		}
 		f.state(t, append(nodes, authors...), append(tuples, authored...))
-		f.exec(t, `
-			insert into messages (id, issue_key, author, body, created_at, node_kind, node_address)
-			values ($1::uuid, 'CENS-1', $2, 'Ship it?', $3, 'message', $1)
-		`, id, actorJSON(t, alice), at)
+		tx, err := f.writes.database.Pool.Begin(context.Background())
+		if err != nil {
+			t.Fatalf("begin marked message %s: %v", id, err)
+		}
+		if _, err := tx.Exec(context.Background(), `
+			insert into message_nodes (message_id, node_kind, node_address, threads_recorded)
+			values ($1::uuid, 'message', $1, true)
+		`, id); err != nil {
+			_ = tx.Rollback(context.Background())
+			t.Fatalf("insert message_nodes %s: %v", id, err)
+		}
+		if _, err := tx.Exec(context.Background(), `
+			insert into messages (id, issue_key, author, body, created_at)
+			values ($1::uuid, 'CENS-1', $2, 'Ship it?', $3)
+		`, id, actorJSON(t, alice), at); err != nil {
+			_ = tx.Rollback(context.Background())
+			t.Fatalf("insert message %s: %v", id, err)
+		}
+		if err := tx.Commit(context.Background()); err != nil {
+			t.Fatalf("commit marked message %s: %v", id, err)
+		}
 	}
 	f.exec(t, `insert into messages (issue_key, author, body) values ('CENS-1', $1, 'An older build''s.')`, actorJSON(t, bob))
 

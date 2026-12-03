@@ -694,7 +694,7 @@ var edgesBlockArms = []edgesBlockArm{
 	},
 	{
 		arm:  graphViewArm{table: "messages", fromKind: "message", kind: "replies_to", toKind: "message_block"},
-		from: "FROM messages m WHERE m.replies_to_block IS NOT NULL AND m.node_kind IS NULL",
+		from: "FROM messages m WHERE m.replies_to_block IS NOT NULL AND NOT (EXISTS ( SELECT 1 FROM message_nodes mn WHERE mn.message_id = m.id AND mn.node_kind IS NOT NULL))",
 	},
 	{
 		// The store's own arm.
@@ -751,7 +751,7 @@ var edgesBlockArms = []edgesBlockArm{
 			projected.node_address = edge.from_id OFFSET 0)) WHEN 'ask_follower'::text THEN (EXISTS
 			( SELECT 1 FROM ask_followers projected WHERE projected.node_kind = edge.from_kind AND
 			projected.node_address = edge.from_id AND projected.session_id = edge.to_id OFFSET 0)) WHEN
-			'message'::text THEN (EXISTS ( SELECT 1 FROM messages projected WHERE projected.node_kind =
+			'message'::text THEN (EXISTS ( SELECT 1 FROM message_nodes projected WHERE projected.node_kind =
 			edge.from_kind AND projected.node_address = edge.from_id OFFSET 0)) WHEN 'citation'::text
 			THEN (EXISTS ( SELECT 1 FROM refs projected WHERE projected.from_kind = edge.from_kind AND
 			projected.from_id = edge.from_id AND projected.to_kind = edge.to_kind AND projected.to_id
@@ -827,7 +827,7 @@ var edgesBlockArms = []edgesBlockArm{
 			graph_tuples tuple WHERE tuple.to_kind = 'block'::text AND tuple.kind = 'replies_to'::text
 			AND tuple.from_kind = 'message'::text ORDER BY tuple.to_id, tuple.from_id, tuple.seq DESC)
 			edge JOIN graph_nodes node ON node.kind = edge.from_kind AND node.id = edge.from_id WHERE
-			edge.asserted AND node.state <> 'gone'::text AND (EXISTS ( SELECT 1 FROM messages projected
+			edge.asserted AND node.state <> 'gone'::text AND (EXISTS ( SELECT 1 FROM message_nodes projected
 			WHERE projected.node_kind = edge.from_kind AND projected.node_address = edge.from_id OFFSET 0))`,
 	},
 	{
@@ -842,7 +842,7 @@ var edgesBlockArms = []edgesBlockArm{
 			edge.from_id WHERE edge.asserted AND node.state <> 'gone'::text AND CASE edge.from_kind WHEN
 			'comment'::text THEN (EXISTS ( SELECT 1 FROM comments projected WHERE projected.node_kind =
 			edge.from_kind AND projected.node_address = edge.from_id AND projected.tuples_stored OFFSET 0))
-			WHEN 'message'::text THEN (EXISTS ( SELECT 1 FROM messages projected WHERE projected.node_kind
+			WHEN 'message'::text THEN (EXISTS ( SELECT 1 FROM message_nodes projected WHERE projected.node_kind
 			= edge.from_kind AND projected.node_address = edge.from_id OFFSET 0)) WHEN 'block'::text THEN
 			(EXISTS ( SELECT 1 FROM document_blocks projected WHERE projected.node_kind = edge.from_kind
 			AND projected.node_address = edge.from_id OFFSET 0)) ELSE NULL::boolean END`,

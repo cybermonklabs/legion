@@ -16,9 +16,9 @@
 --                          user_threads rows inboxwrite writes in Go as this body would have
 --                          (Write.Unstored), and for an older build's comment past the bound once
 --                          the backfill marks it.
---   user_threads_message   the message's node pair (20261116114515), which a row names exactly
---                          where its writer stated it in the store; or messages.threads_recorded
---                          (the same migration), as comments.threads_recorded is for a comment.
+--   user_threads_message   the message's row of message_nodes (20261116114515), which names its
+--                          node pair exactly where its writer stated it in the store, or holds
+--                          threads_recorded, as comments.threads_recorded is for a comment.
 --   user_threads_ask       the ask's row of ask_tuples_stored (20261116140001): on an insert, the
 --                          row stands, which every ask this release creates writes right before
 --                          its insert into asks; on an answer, the answer passes only where the
@@ -29,7 +29,8 @@
 --                          whose update leaves the marker at the ask's created_at, is still
 --                          projected here.
 --   user_agent_thread_dismissed_clear
---                          the message's node pair or messages.threads_recorded: a session's reply
+--                          the message's row of message_nodes naming its node pair or holding
+--                          threads_recorded: a session's reply
 --                          this release writes clears its root's Agent dismissal in Go, with the
 --                          retraction of each dismissed tuple it clears (inboxwrite.Record, and
 --                          Write.Unstored for a reply whose row names no node).
@@ -74,7 +75,11 @@ begin
   end if;
   -- A message that names its node, or which this release recorded in its thread, is a write whose
   -- thread inboxwrite recorded in Go.
-  if (new.node_kind is not null and new.node_address is not null) or new.threads_recorded then
+  if exists (
+    select 1 from public.message_nodes
+    where message_id = new.id
+      and ((node_kind is not null and node_address is not null) or threads_recorded)
+  ) then
     return null;
   end if;
   while v_parent is not null and v_depth < 64 loop
@@ -131,7 +136,11 @@ declare
 begin
   -- A message that names its node, or which this release recorded in its thread, is a write whose
   -- root inboxwrite cleared in Go, with the retraction of each dismissal it cleared.
-  if (new.node_kind is not null and new.node_address is not null) or new.threads_recorded then
+  if exists (
+    select 1 from public.message_nodes
+    where message_id = new.id
+      and ((node_kind is not null and node_address is not null) or threads_recorded)
+  ) then
     return null;
   end if;
   -- A root is dismissed by the person who sent it; a root's own insert can clear nothing, and a

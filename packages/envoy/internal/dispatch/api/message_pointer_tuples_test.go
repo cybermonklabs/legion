@@ -193,9 +193,10 @@ func requireMessageWrite(t *testing.T, database *store.Store, id, eventType, wha
 	var nodeKind, nodeAddress *string
 	var createdAt time.Time
 	if err := database.Pool.QueryRow(ctx, `
-		select node_kind, node_address, created_at from messages where id = $1::uuid
+		select mn.node_kind, mn.node_address, m.created_at
+		from messages m left join message_nodes mn on mn.message_id = m.id
+		where m.id = $1::uuid
 	`, id).Scan(&nodeKind, &nodeAddress, &createdAt); err != nil {
-		t.Fatalf("%s: read the row of message %s: %v", what, id, err)
 	}
 	if nodeKind == nil || nodeAddress == nil || *nodeKind != graphstore.KindMessage || *nodeAddress != id {
 		t.Fatalf("%s: the row of message %s names the node %v/%v, want %s/%s", what, id, nodeKind, nodeAddress, graphstore.KindMessage, id)

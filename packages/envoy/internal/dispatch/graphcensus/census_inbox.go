@@ -164,8 +164,9 @@ var messageProjection = func() projection {
 			" which page), addressed_to the session or role its target routes to, authored_by who wrote it and" +
 			" broadcast_id its broadcast, against those relations and that value every live message node states now",
 		rows: `
-		select 'message ' || m.id::text, m.node_kind, m.node_address, stated.kind, stated.to_kind, stated.to_id
+		select 'message ' || m.id::text, mn.node_kind, mn.node_address, stated.kind, stated.to_kind, stated.to_id
 		from messages m
+		join message_nodes mn on mn.message_id = m.id
 		cross join lateral (values
 			('` + graphstore.TupleRepliesTo + `', '` + graphstore.KindMessage + `', m.in_reply_to::text),
 			('` + graphstore.TupleRepliesTo + `', '` + graphstore.KindBlock + `', m.replies_to_block),
@@ -174,7 +175,7 @@ var messageProjection = func() projection {
 			('` + graphstore.TupleAuthoredBy + `', ` + authorKind + `, ` + authorID + `),
 			('` + graphstore.TupleBroadcastID + `', '` + graphstore.KindValue + `', m.broadcast_id::text)
 		) stated (kind, to_kind, to_id)
-		where m.node_kind is not null and stated.to_id is not null`,
+		where mn.node_kind is not null and stated.to_id is not null`,
 		tuples: liveHeld(`n.kind = '`+graphstore.KindMessage+`'`,
 			`t.kind in ('`+graphstore.TupleRepliesTo+`', '`+graphstore.TuplePartOf+`', '`+graphstore.TupleAddressedTo+`', '`+graphstore.TupleAuthoredBy+`')`,
 			`case when held.kind = '`+graphstore.TuplePartOf+`' and held.to_kind = '`+graphstore.KindPage+`' then `+agentPage+` else held.to_id end`, "") + `
@@ -191,8 +192,8 @@ var messageProjection = func() projection {
 		pastBound: `
 		select count(*) from messages m where not ` + graphstore.AddressFitsSQL(`coalesce(m.replies_to_block, '')`),
 		unmarked: `
-		select count(*) from messages m where m.node_kind is null and ` + graphstore.AddressFitsSQL(`coalesce(m.replies_to_block, '')`),
-		populations: createdPopulations(`messages m`, `m.created_at`, `m.node_kind is not null`),
+		select count(*) from messages m left join message_nodes mn on mn.message_id = m.id where mn.node_kind is null and ` + graphstore.AddressFitsSQL(`coalesce(m.replies_to_block, '')`),
+		populations: createdPopulations(`messages m join message_nodes mn on mn.message_id = m.id`, `m.created_at`, `mn.node_kind is not null`),
 		emptyAgrees: true,
 	}
 }()

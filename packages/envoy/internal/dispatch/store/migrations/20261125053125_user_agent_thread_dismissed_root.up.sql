@@ -196,7 +196,11 @@ declare
 begin
   -- A message that names its node, or which this release recorded in its thread, is a write whose
   -- root inboxwrite cleared in Go, with the retraction of each dismissal it cleared.
-  if (new.node_kind is not null and new.node_address is not null) or new.threads_recorded then
+  if exists (
+    select 1 from public.message_nodes
+    where message_id = new.id
+      and ((node_kind is not null and node_address is not null) or threads_recorded)
+  ) then
     return null;
   end if;
   -- A root is dismissed by the person who sent it; a root's own insert can clear nothing, and a

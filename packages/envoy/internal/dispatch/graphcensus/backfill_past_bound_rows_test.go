@@ -21,8 +21,9 @@ func triggersStillWriteFor(t *testing.T, database *store.Store) (comments, messa
 	t.Helper()
 	if err := database.Pool.QueryRow(context.Background(), `
 		select (select count(*) from comments where not (tuples_stored or threads_recorded)),
-		       (select count(*) from messages
-		        where not ((node_kind is not null and node_address is not null) or threads_recorded))
+		       (select count(*) from messages m
+		        left join message_nodes mn on mn.message_id = m.id
+		        where not ((mn.node_kind is not null and mn.node_address is not null) or coalesce(mn.threads_recorded, false)))
 	`).Scan(&comments, &messages); err != nil {
 		t.Fatalf("count the rows the triggers still write for: %v", err)
 	}

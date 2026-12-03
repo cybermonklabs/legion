@@ -326,7 +326,7 @@ func reachedBefore(ctx context.Context, tx pgx.Tx, thread thread, at time.Time, 
 		// unmarked child's row, its writer with it, through in_reply_to alone and tests the marker
 		// on the rows it read, rather than as an index condition of its own: planned with no
 		// statistics of node_kind, that test took the node_kind-is-null range of
-		// messages_node_address, every message still unmarked, for each step of the walk. The
+		// message_nodes_address, every message still unmarked, for each step of the walk. The
 		// root's own row is read by its key, and the writer of each stored message of the walk by
 		// that message's own node: a join of the walk against messages or the store was hashed,
 		// reading every message, or every authored_by out of one, for each reply the backfill
@@ -347,11 +347,12 @@ func reachedBefore(ctx context.Context, tx pgx.Tx, thread thread, at time.Time, 
 					union
 					select older.id, older.login
 					from (
-						select array_agg(m.id::text) filter (where m.node_kind is null) as ids,
+						select array_agg(m.id::text) filter (where mn.node_kind is null) as ids,
 						       array_agg(case when m.author->>'kind' = 'user' and m.created_at < $2
 						                      then user_threads_login(m.author->>'id') end)
-						         filter (where m.node_kind is null) as logins
+						         filter (where mn.node_kind is null) as logins
 						from messages m
+						left join message_nodes mn on mn.message_id = m.id
 						where m.in_reply_to::text = tree.id
 					) unmarked
 					cross join lateral unnest(unmarked.ids, unmarked.logins) as older (id, login)
@@ -373,7 +374,8 @@ func reachedBefore(ctx context.Context, tx pgx.Tx, thread thread, at time.Time, 
 			union all
 			select user_threads_login(m.author->>'id')
 			from messages m
-			where m.id = $1::uuid and m.node_kind is null and m.author->>'kind' = 'user' and m.created_at < $2`
+			left join message_nodes mn on mn.message_id = m.id
+			where m.id = $1::uuid and mn.node_kind is null and m.author->>'kind' = 'user' and m.created_at < $2`
 	default:
 		return nil, fmt.Errorf("read who wrote in %s/%s: not a thread kind", thread.kind, thread.id)
 	}

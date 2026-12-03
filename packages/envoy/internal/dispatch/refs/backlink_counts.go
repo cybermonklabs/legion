@@ -269,6 +269,12 @@ const backlinkSeen = "$3"
 // deleted, which neither answers.
 func rowNamesNoNode(column string) string { return column + ` is null` }
 
+// messageHasNoNode is the arm's own test that a messages row at alias names no node in
+// message_nodes (migration 20261116114515), so the table's arm answers it.
+func messageHasNoNode(alias string) string {
+	return `not exists (select 1 from message_nodes mn where mn.message_id = ` + alias + `.id and mn.node_kind is not null)`
+}
+
 // A comment's pointers - what it replies to, what it answers, the block it names - are told
 // apart the same way by a marker of the comment's own rather than by its node, because a comment
 // names its node whether its pointers are tuples or not (migration 20261116124447):
@@ -603,7 +609,7 @@ var backlinkArms = map[string][]backlinkArm{
 		// answered while the reply's row names its node (migration 20261126045005).
 		{kind: "replies_to", from: `messages m`, where: `m.in_reply_to is not null`, toID: `m.in_reply_to::text`,
 			fromKind: "message", fromID: `m.id::text`,
-			projected: rowNamesNoNode(`m.node_kind`), tupleKind: graphstore.TupleRepliesTo, projectedIn: "messages"},
+			projected: messageHasNoNode("m"), tupleKind: graphstore.TupleRepliesTo, projectedIn: "message_nodes"},
 		// message_blocks_message_id_text, with the view's position filter, and the store's
 		// part_of read as the ask's is.
 		{kind: "part_of", from: `message_blocks b`, where: `b.position is not null`, toID: `b.message_id::text`,
@@ -673,7 +679,7 @@ var backlinkArms = map[string][]backlinkArm{
 		// as this address form while the reply's row names its node.
 		{kind: "replies_to", from: `messages m`, where: `m.replies_to_block is not null`, toID: `m.replies_to_block`,
 			fromKind: "message", fromID: `m.id::text`,
-			projected: rowNamesNoNode(`m.node_kind`), tupleKind: graphstore.TupleRepliesTo, tupleToKind: BlockNodeKind, projectedIn: "messages"},
+			projected: messageHasNoNode("m"), tupleKind: graphstore.TupleRepliesTo, tupleToKind: BlockNodeKind, projectedIn: "message_nodes"},
 	},
 }
 
@@ -694,7 +700,7 @@ func identityMentionArms() []backlinkArm {
 	}
 	return []backlinkArm{
 		arm(graphstore.KindComment, "comments", pointersStored),
-		arm(graphstore.KindMessage, "messages", ""),
+		arm(graphstore.KindMessage, "message_nodes", ""),
 		arm(BlockNodeKind, "document_blocks", ""),
 	}
 }

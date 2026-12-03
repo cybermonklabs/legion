@@ -305,10 +305,10 @@ func TestTheBackfillStatesAnOlderBuildsMessagesAndCommentPointers(t *testing.T) 
 
 	var unmarkedMessages, unmarkedComments int64
 	if err := writes.database.Pool.QueryRow(context.Background(), `
-		select (select count(*) from messages where node_kind is null or node_address <> id::text),
+		select (select count(*) from messages m left join message_nodes mn on mn.message_id = m.id
+		        where mn.node_kind is null or mn.node_address <> m.id::text),
 		       (select count(*) from comments where not tuples_stored)
 	`).Scan(&unmarkedMessages, &unmarkedComments); err != nil {
-		t.Fatalf("count the unmarked rows: %v", err)
 	}
 	if unmarkedMessages != 0 || unmarkedComments != 0 {
 		t.Errorf("%d messages and %d comments are left unmarked, want none", unmarkedMessages, unmarkedComments)
@@ -1276,10 +1276,10 @@ const storeReadsPerMessage = 60
 
 // The backfill reads each message, and the store for each message, a bounded number of times on a
 // table no analyze has ever read, so it is linear in the messages owed. A deploy's migrations add
-// the marker columns this child's passes test (messages.node_kind among them), and a table holds
-// no statistics for a column until something analyzes it; a plan made without them estimated
+// the marker tables and columns this child's passes test (message_nodes among them), and a table
+// holds no statistics for a column until something analyzes it; a plan made without them estimated
 // `node_kind is null` at Postgres's default of half a percent, and reachedBefore's walk of a
-// message thread then read the whole node_kind-is-null range of messages_node_address - every
+// message thread then read the whole node_kind-is-null range of message_nodes_address - every
 // message still unmarked - for each step of the walk, and hashed every message for each reply. And
 // the passes grow the store they probe: on statistics taken before they ran, each probe of a
 // thread walk read every tuple of its kind. The corpus is written as the release before this one

@@ -134,9 +134,13 @@ func postOverBoundComment(t *testing.T, handler http.Handler, path string, input
 func requireOverBoundRow(t *testing.T, database *store.Store, table, id string) {
 	t.Helper()
 	var namesNode, recorded bool
-	if err := database.Pool.QueryRow(context.Background(), `
-		select node_kind is not null, threads_recorded from `+table+` where id = $1::uuid
-	`, id).Scan(&namesNode, &recorded); err != nil {
+	query := `select node_kind is not null, threads_recorded from ` + table + ` where id = $1::uuid`
+	if table == "messages" {
+		query = `select mn.node_kind is not null, coalesce(mn.threads_recorded, false)
+			from messages m left join message_nodes mn on mn.message_id = m.id
+			where m.id = $1::uuid`
+	}
+	if err := database.Pool.QueryRow(context.Background(), query, id).Scan(&namesNode, &recorded); err != nil {
 		t.Fatalf("read %s %s: %v", table, id, err)
 	}
 	if namesNode || !recorded {

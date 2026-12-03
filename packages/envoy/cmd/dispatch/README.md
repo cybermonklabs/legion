@@ -4218,13 +4218,13 @@ The passes grow the store they probe, so the run analyzes `graph_tuples` and `gr
 The command runs on the database URL the server migrates the schema with, whose login owns those tables and may analyze them; Postgres skips, with a warning, a table its login may not analyze.
 The passes, each with its `kind=` line:
 
-- `messages`: each row whose node pair is null takes its pointer tuples, the page a message on no issue hangs from and its `part_of`, `authored_by`, and what it owed its thread, then its node pair.
+- `messages`: each message with no `message_nodes` row naming its node takes its pointer tuples, the page a message on no issue hangs from and its `part_of`, `authored_by`, and what it owed its thread, then its `message_nodes` row naming its node.
 
 - `comment_pointers`: each comment whose `tuples_stored` is false takes `replies_to`, `answers` and its `part_of`, and what it owed its thread, then `tuples_stored`.
 
 - `comment_mentions`: each row whose `tuples_stored` is false, of a comment whose node the store holds, takes its comment's `mentions` of the session or the role its target routes to and of the session `resolved_session_id` names, and the comment's `delivery` value once, under the event that caused the comment's node, then `tuples_stored`.
 
-- `comments_past_bound` and `messages_past_bound`: each row no pass above takes because the store keys no tuple of it - a comment left whole out of the store, or a comment or a message whose `replies_to_block` is past the store's address bound - states nothing, as this release's writer states nothing of one, and takes `threads_recorded` after its batch's owner rows, so the triggers' marker test passes it by.
+- `comments_past_bound` and `messages_past_bound`: each row no pass above takes because the store keys no tuple of it - a comment left whole out of the store, or a comment or a message whose `replies_to_block` is past the store's address bound - states nothing, as this release's writer states nothing of one, and takes `threads_recorded` (on `comments` or `message_nodes`) after its batch's owner rows, so the triggers' marker test passes it by.
 
 - `comment_blocks`, `message_blocks` and `ask_blocks`, then `comment_block_refs`, `message_block_refs` and `ask_block_refs`, then `comment_refs`, `message_refs` and `ask_refs`: each block row naming no node takes its block node, live or `gone` as the item still holds it or not, and its `part_of` to the item where the store does not place it there now; each link row its tuple out of the block's node; each item's `refs` row its `mentions` tuple and `tuples_stored`.
 

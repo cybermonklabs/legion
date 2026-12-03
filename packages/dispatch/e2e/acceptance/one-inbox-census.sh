@@ -730,8 +730,8 @@ fi
 # with a schema or in quotes.
 projected_write="\\m(insert[[:space:]]+into|update|delete[[:space:]]+from|merge[[:space:]]+into)[[:space:]]+(only[[:space:]]+)?(\"?[[:alnum:]_]+\"?[[:space:]]*\\.[[:space:]]*)?\"?($(IFS='|' && printf '%s' "${capture_tables[*]}"))\"?([^[:alnum:]_\"]|\$)"
 # The marker test of R9: an `if` on the marker a write this release recorded in Go leaves - a
-# comment's tuples_stored, a message's node pair, an ask's ask_tuples_stored.tuples_stored_at, or
-# threads_recorded - that returns before the function writes.
+# comment's tuples_stored, a message's message_nodes row, an ask's
+# ask_tuples_stored.tuples_stored_at, or threads_recorded - that returns before the function writes.
 marker_test='\mif\M[^;]*(tuples_stored|node_kind[[:space:]]+is[[:space:]]+not[[:space:]]+null|threads_recorded)[^;]*\mthen[[:space:]]+return\M'
 # one_writer_code: the functions of this schema as `parts`, each with its code, its first write of a
 # projected table (first_write), and its code before that write (before_write) and before its first
@@ -844,14 +844,14 @@ fi
 readonly injected_failure='failure injected between the store write and the projection write'
 
 # snapshot_sql: what a write that failed must leave as it found it, read in one statement: how many
-# tuples, nodes, events, comments and messages there are, and a digest of every row, whole, of the
-# asks, ask_tuples_stored and the nine projected tables, one line each.
+# tuples, nodes, events, comments and messages there are, and a digest of every row, whole, of
+# asks, ask_tuples_stored, message_nodes and the nine projected tables, one line each.
 snapshot_sql="select 'graph_tuples ' || count(*) from graph_tuples
   union all select 'graph_nodes ' || count(*) from graph_nodes
   union all select 'events ' || count(*) from events
   union all select 'comments ' || count(*) from comments
   union all select 'messages ' || count(*) from messages"
-for table in asks ask_tuples_stored "${capture_tables[@]}"; do
+for table in asks ask_tuples_stored message_nodes "${capture_tables[@]}"; do
   snapshot_sql+="
   union all select '$table ' || md5(coalesce(string_agg(t::text, ' ' order by t::text), '')) from $table t"
 done

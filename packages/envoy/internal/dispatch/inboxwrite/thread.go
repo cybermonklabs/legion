@@ -113,7 +113,8 @@ const messageWalk = `
 				left join lateral (
 					select m.in_reply_to::text as id
 					from messages m
-					where m.id = walk.id::uuid and m.node_kind is null
+					left join message_nodes mn on mn.message_id = m.id
+					where m.id = walk.id::uuid and mn.node_kind is null
 				) older on true
 			) up
 			where walk.depth < $4 and up.id is not null

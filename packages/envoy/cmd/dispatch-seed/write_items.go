@@ -667,10 +667,16 @@ func (r *seedRun) writeMessages(ctx context.Context) error {
 			}
 			// kept for one release: user-threads-triggers
 			if _, err := tx.Exec(ctx, `
-				insert into messages (id, issue_key, author, body, created_at, in_reply_to, replies_to_block, node_kind, node_address, threads_recorded)
-				values ($1, $2, $3::jsonb, $4, $5, $6, $7, $8, $9, true)
+				insert into message_nodes (message_id, node_kind, node_address, threads_recorded)
+				values ($1, $2, $3, true)
+			`, message.ID, nodeKind, nodeAddress); err != nil {
+				return fmt.Errorf("message node %s: %w", message.ID, err)
+			}
+			if _, err := tx.Exec(ctx, `
+				insert into messages (id, issue_key, author, body, created_at, in_reply_to, replies_to_block)
+				values ($1, $2, $3::jsonb, $4, $5, $6, $7)
 			`, message.ID, row.IssueKey, seedActor, body, message.CreatedAt,
-				textOrNull(row.InReplyTo), textOrNull(row.RepliesToBlock), nodeKind, nodeAddress); err != nil {
+				textOrNull(row.InReplyTo), textOrNull(row.RepliesToBlock)); err != nil {
 				return fmt.Errorf("message %s: %w", message.ID, err)
 			}
 			if message.Reindexed {

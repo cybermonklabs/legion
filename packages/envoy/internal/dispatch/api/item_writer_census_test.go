@@ -192,9 +192,6 @@ var itemRowWriters = map[string]map[string]string{
 		"writeLinks": "the owner lock of each item of the batch, taken first in the transaction " +
 			"the pass opens, before the item rows and their block state rows (lockItems, lockOwnersOf, " +
 			"events.LockOwnerRows); it writes the item's block-ref table, which this scan cannot read",
-		"writeMessages": "the owner lock of each message of the batch that names an issue, taken " +
-			"first in the transaction the pass opens, before the messages rows (lockOwnersOf, " +
-			"events.LockOwnerRows)",
 	},
 	"internal/dispatch/graphcensus/backfill_inbox_threads.go": {
 		"writeMarks": backfillNoItemTable + "user_agent_read, user_agent_state, user_agent_reply_read, " +
@@ -471,7 +468,6 @@ var itemRowLockNoRow = map[string]map[string]string{
 		"writeBlocks":          inboxPassLockSteps,
 		"writeCommentPointers": inboxPassLockSteps,
 		"writeLinks":           inboxPassLockSteps,
-		"writeMessages":        inboxPassLockSteps,
 	},
 	"internal/dispatch/graphcensus/backfill_inbox_threads.go": {
 		"writeMarks": itemRowNoOwnerLock,

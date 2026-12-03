@@ -230,7 +230,7 @@ func inboxPasses() []inboxPass {
 // and an ask's waiting person is read under, and a document's block index the block identity pass
 // reads.
 func inboxTables() []string {
-	tables := []string{"messages", "comments", "comment_mentions", "asks", "ask_tuples_stored", "refs", "user_threads", "graph_nodes", "graph_tuples",
+	tables := []string{"messages", "message_nodes", "comments", "comment_mentions", "asks", "ask_tuples_stored", "refs", "user_threads", "graph_nodes", "graph_tuples",
 		"events", "events_published_owed", "events_inbox_owed", "issues", "artifacts", "projects",
 		"document_block_versions", "document_blocks", "document_block_texts"}
 	for _, kind := range inboxItemKinds {
@@ -415,7 +415,8 @@ func personTuples(tuples []graphstore.Tuple) (people, others []graphstore.Tuple)
 // its old arms, as its writer does).
 var messagesOwed = `
 	from messages m
-	where m.node_kind is null
+	left join message_nodes mn on mn.message_id = m.id
+	where mn.node_kind is null
 	  and exists (select 1 from graph_nodes n where n.kind = '` + graphstore.KindMessage + `' and n.id = m.id::text)
 	  and octet_length(coalesce(m.replies_to_block, '')) <= ` + addressBound
 
@@ -562,8 +563,11 @@ func writeMessages(ctx context.Context, tx pgx.Tx, ids []string) (inboxWrote, er
 		wrote.tuples += int64(owed)
 	}
 	if _, err := tx.Exec(ctx, `
-		update messages set node_kind = $2, node_address = id::text
-		where id = any($1::uuid[]) and node_kind is null
+		insert into message_nodes (message_id, node_kind, node_address)
+		select id, $2, id::text from unnest($1::uuid[]) as id
+		on conflict (message_id) do update
+		set node_kind = excluded.node_kind, node_address = excluded.node_address
+		where message_nodes.node_kind is null
 	`, marked, graphstore.KindMessage); err != nil {
 		return inboxWrote{}, fmt.Errorf("name the nodes of a batch of messages on their rows: %w", err)
 	}
@@ -749,7 +753,8 @@ var threadItemsStored = `not exists (
 		  and c.node_kind is null and ` + refs.CommentInTheStore + `)
 	  and not (u.kind = '` + graphstore.KindMessage + `' and exists (
 		select 1 from messages m
-		where m.issue_key = u.issue_key and m.node_kind is null
+		left join message_nodes mn on mn.message_id = m.id
+		where m.issue_key = u.issue_key and mn.node_kind is null
 		  and octet_length(coalesce(m.replies_to_block, '')) <= ` + addressBound + `
 		  and not exists (select 1 from graph_nodes n where n.kind = '` + graphstore.KindMessage + `' and n.id = m.id::text)))`
 
@@ -1120,14 +1125,18 @@ var pastBoundMessages = pastBoundTable{
 	mark: `
 	with held as (
 		select m.id from messages m
-		where m.id = any($1::uuid[]) and not m.threads_recorded
+		left join message_nodes mn on mn.message_id = m.id
+		where m.id = any($1::uuid[]) and not coalesce(mn.threads_recorded, false)
 		order by m.id
 		for no key update of m
 	)
-	update messages set threads_recorded = true from held where messages.id = held.id`,
+	insert into message_nodes (message_id, threads_recorded)
+	select id, true from held
+	on conflict (message_id) do update set threads_recorded = true`,
 	owed: `
 	from messages m
-	where m.node_kind is null and not m.threads_recorded
+	left join message_nodes mn on mn.message_id = m.id
+	where mn.node_kind is null and not coalesce(mn.threads_recorded, false)
 	  and octet_length(coalesce(m.replies_to_block, '')) > ` + addressBound,
 }
 

@@ -43,8 +43,8 @@ import (
 //     thread, and its edit and its delete retract each mention the text no longer names (api's
 //     editComment, editMessage, deleteComment and deleteMessage, refs' unnamedMentions); that
 //     build stores no row for such a mention (refs.TargetOf) and retracts none; a comment's marker
-//     (comments.tuples_stored) marks its pointers and a message's (messages.node_kind) its node
-//     and pointers, which neither moves.
+//     (comments.tuples_stored) marks its pointers and a message's (message_nodes.node_kind) its
+//     node and pointers, which neither moves.
 //
 // The trigger of migration 20261122100123 queues the event of each such write in
 // events_inbox_owed as that build appends it, gated on the store's marker writer setting as the
@@ -367,21 +367,32 @@ func laterMoveOf(event int64) string {
 // delivery routes name over that row, aliased x (refs.CommentRoutesRead), "" for a kind that
 // holds none.
 type olderEdited struct {
-	item                  refs.ItemKind
-	table, marked, routes string
+	item                           refs.ItemKind
+	from, nodeJoin, marked, routes string
 }
 
 // olderEditedItems is olderEdited by the type of the event: a comment's edit or delete
 // (comment.edited, comment.deleted), of a comment whose pointers the store holds
 // (comments.tuples_stored), and an issue message's (message.edited, message.deleted), of a message
-// whose row names its node (messages.node_kind), which the messages pass names once it has stated
-// the message's pointers. The read joins the node the row names, so an item the store holds no
-// node of is read as no row.
+// whose message_nodes row names its node (message_nodes.node_kind), which the messages pass names
+// once it has stated the message's pointers. The read joins the node the row names, so an item the
+// store holds no node of is read as no row.
 //
 // kept for one release: events-inbox-owed
 var olderEditedItems = func() map[string]olderEdited {
-	comment := olderEdited{item: refs.ItemComment, table: "comments", marked: "x.tuples_stored", routes: refs.CommentRoutesRead(`x.id`)}
-	message := olderEdited{item: refs.ItemMessage, table: "messages", marked: "x.node_kind is not null"}
+	comment := olderEdited{
+		item:     refs.ItemComment,
+		from:     "comments x",
+		nodeJoin: "join graph_nodes n on n.kind = x.node_kind and n.id = x.node_address",
+		marked:   "x.tuples_stored",
+		routes:   refs.CommentRoutesRead(`x.id`),
+	}
+	message := olderEdited{
+		item:     refs.ItemMessage,
+		from:     "messages x join message_nodes mn on mn.message_id = x.id",
+		nodeJoin: "join graph_nodes n on n.kind = mn.node_kind and n.id = mn.node_address",
+		marked:   "mn.node_kind is not null",
+	}
 	return map[string]olderEdited{
 		"comment.edited": comment, "comment.deleted": comment,
 		"message.edited": message, "message.deleted": message,
@@ -435,8 +446,8 @@ func writeOlderEdit(ctx context.Context, tx pgx.Tx, edited olderEdited, event qu
 	var standingKinds, standingIDs, routeKinds, routeIDs []string
 	err := tx.QueryRow(ctx, `
 		select coalesce(x.body, ''), n.visibility, n.made_by, coalesce(held.kinds, '{}'), coalesce(held.ids, '{}'), `+routes+`
-		from `+edited.table+` x
-		join graph_nodes n on n.kind = x.node_kind and n.id = x.node_address
+		from `+edited.from+`
+		`+edited.nodeJoin+`
 		left join lateral (
 			select array_agg(mentioned.to_kind order by mentioned.to_kind, mentioned.to_id) as kinds,
 			       array_agg(mentioned.to_id order by mentioned.to_kind, mentioned.to_id) as ids

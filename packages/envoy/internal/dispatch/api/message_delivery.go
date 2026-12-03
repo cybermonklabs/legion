@@ -1531,11 +1531,14 @@ func (s *server) insertSessionReply(
 		failpoint.Queue(b, fails)
 		// kept for one release: user-threads-triggers
 		b.Queue("", `
-			insert into messages (id, issue_key, author, body, target, in_reply_to, replies_to_block, replies_to_quote, replies_to_occurrence, created_at,
-			                      node_kind, node_address, threads_recorded)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, true)
+			insert into message_nodes (message_id, node_kind, node_address, threads_recorded)
+			values ($1, $2, $3, true)
+		`, plan.id, nodeKind, nodeAddress)
+		b.Queue("", `
+			insert into messages (id, issue_key, author, body, target, in_reply_to, replies_to_block, replies_to_quote, replies_to_occurrence, created_at)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 			returning `+messageColumns+`
-		`, plan.id, parent.IssueKey, author, plan.body, parent.Target, parent.ID, plan.block.nodeID(), quote, occurrence, plan.createdAt, nodeKind, nodeAddress,
+		`, plan.id, parent.IssueKey, author, plan.body, parent.Target, parent.ID, plan.block.nodeID(), quote, occurrence, plan.createdAt,
 		).QueryRow(func(row pgx.Row) error {
 			var err error
 			reply, err = scanMessage(row)

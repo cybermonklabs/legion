@@ -480,7 +480,7 @@ func TestTheBackfillStatesThePeopleAnOlderBuildsEditOfAnIssueMessageNames(t *tes
 		returning id::text, created_at`, actorJSON(t, bob), root.id)
 	backfillInboxOnce(t, writes.database)
 	var named bool
-	if err := writes.database.Pool.QueryRow(ctx, `select node_kind is not null from messages where id = $1::uuid`, reply.id).Scan(&named); err != nil || !named {
+	if err := writes.database.Pool.QueryRow(ctx, `select exists (select 1 from message_nodes where message_id = $1::uuid and node_kind is not null)`, reply.id).Scan(&named); err != nil || !named {
 		t.Fatalf("after the backfill bob's reply %s names its node %t (%v), want it named: this test proves nothing", reply.id, named, err)
 	}
 

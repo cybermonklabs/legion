@@ -302,8 +302,8 @@
 --
 -- Every `exists` ends in `offset 0`, for the reason 20261109215947 gives: PostgreSQL would otherwise
 -- be free to plan the correlated probe as a read of the whole of its table. Each probes its table's
--- (node_kind, node_address) index once for each edge its arm would answer: messages' (migration
--- 20261116114516), comments' (20261111043200), which reads tuples_stored off the row it finds, and
+-- (node_kind, node_address) index once for each edge its arm would answer: message_nodes'
+-- (migration 20261116114515), comments' (20261111043200), which reads tuples_stored off the row it finds, and
 -- the six item block tables' (20261116140002 to 20261116140007), the two of the item kind an
 -- address's prefix names.
 --
@@ -355,8 +355,9 @@ create view graph_edges_20261126045005 (from_kind, from_id, kind, to_kind, to_id
   select 'comment', id::text, 'replies_to', 'ask', ask_id::text, created_at, null
   from comments where ask_id is not null and not tuples_stored
   union all
-  select 'message', id::text, 'replies_to', 'message', in_reply_to::text, created_at, null
-  from messages where in_reply_to is not null and node_kind is null
+  select 'message', m.id::text, 'replies_to', 'message', m.in_reply_to::text, m.created_at, null
+  from messages m where m.in_reply_to is not null
+    and not exists (select 1 from message_nodes mn where mn.message_id = m.id and mn.node_kind is not null)
   union all
   select 'ask', ask_id::text, 'followed_by', 'session', session_id, since, null
   from ask_followers
@@ -414,7 +415,8 @@ create view graph_edges_20261126045005 (from_kind, from_id, kind, to_kind, to_id
   from comments c where c.replies_to_block is not null and c.replies_to_block like 'ask/%' and not c.tuples_stored
   union all
   select 'message', m.id::text, 'replies_to', 'message_block', m.replies_to_block, m.created_at, null
-  from messages m where m.replies_to_block is not null and m.node_kind is null
+  from messages m where m.replies_to_block is not null
+    and not exists (select 1 from message_nodes mn where mn.message_id = m.id and mn.node_kind is not null)
   union all
   select edge.from_kind, edge.from_id, edge.kind, edge.to_kind, edge.to_id, edge.created_at, edge.source_seq
   from (
@@ -496,7 +498,7 @@ create view graph_edges_20261126045005 (from_kind, from_id, kind, to_kind, to_id
               and projected.session_id = edge.to_id
             offset 0)
           when 'message' then exists (
-            select 1 from messages projected
+            select 1 from message_nodes projected
             where projected.node_kind = edge.from_kind and projected.node_address = edge.from_id
             offset 0)
           when 'citation' then exists (
@@ -530,7 +532,7 @@ create view graph_edges_20261126045005 (from_kind, from_id, kind, to_kind, to_id
               and projected.tuples_stored
             offset 0)
           when 'message' then exists (
-            select 1 from messages projected
+            select 1 from message_nodes projected
             where projected.node_kind = edge.from_kind and projected.node_address = edge.from_id
             offset 0)
           when 'block' then exists (
@@ -555,7 +557,7 @@ create view graph_edges_20261126045005 (from_kind, from_id, kind, to_kind, to_id
   join graph_nodes node on node.kind = edge.from_kind and node.id = edge.from_id
   where edge.asserted and node.state <> 'gone'
     and exists (
-      select 1 from messages projected
+      select 1 from message_nodes projected
       where projected.node_kind = edge.from_kind and projected.node_address = edge.from_id
       offset 0)
   union all

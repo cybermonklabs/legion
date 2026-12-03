@@ -746,9 +746,10 @@ var (
 )
 
 // armGatedPerRow matches one of the arms over a kind the node and tuple store writes: the test
-// that keeps it to the rows of its own table that name no node, or, over what a comment answers
-// and over refs, to the rows whose tuples_stored is false.
-var armGatedPerRow = regexp.MustCompile(`node_kind IS NULL|\bNOT (?:[a-z_]+\.)?tuples_stored\b`)
+// that keeps it to the rows of its own table that name no node, a messages row with no node in
+// message_nodes, or, over what a comment answers and over refs, to the rows whose tuples_stored is
+// false.
+var armGatedPerRow = regexp.MustCompile(`node_kind IS NULL|NOT \(?EXISTS \(\s*SELECT 1 FROM message_nodes [a-z_]+ WHERE [a-z_]+\.message_id = [a-z_]+\.id AND [a-z_]+\.node_kind IS NOT NULL\)\)?|\bNOT (?:[a-z_]+\.)?tuples_stored\b`)
 
 // assertEveryGraphArmHoldsRows runs each arm of store.GraphEdgesView as its own query and holds it
 // to at least one row, and holds each (kind, to_kind) pair the view's literals define to a

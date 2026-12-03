@@ -313,7 +313,7 @@ func writeInboxKindsAsThePreviousRelease(t *testing.T, conn *pgx.Conn, seeded se
 		return `select count(*) from ` + table + ` where login = 'alice' and tuples_stored_at is null`
 	}
 	return []inboxClass{
-		{name: "the message's row", owed: unmarked("messages", "id", message)},
+		{name: "the message's row", owed: `select count(*) from messages m where m.id = '` + message + `' and not exists (select 1 from message_nodes mn where mn.message_id = m.id and mn.node_kind is not null)`},
 		{name: "the message's block", owed: unmarked("message_blocks", "message_id", message)},
 		{name: "the message's link", owed: unmarked("message_block_refs", "message_id", message)},
 		{name: "the message's citation", owed: unstated("message", message)},

@@ -659,10 +659,13 @@ func (s *server) createStoredMessage(
 		nodeKind, nodeAddress := stored.rowNode()
 		// kept for one release: user-threads-triggers
 		b.Queue("", `
-			insert into messages (id, issue_key, author, body, target, in_reply_to, replies_to_block, replies_to_quote, replies_to_occurrence, created_at,
-			                      node_kind, node_address, threads_recorded)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, true)
-		`, messageID, issueKey, author, input.Body, input.Target, input.InReplyTo, message.RepliesToBlock, quote, occurrence, createdAt, nodeKind, nodeAddress)
+			insert into message_nodes (message_id, node_kind, node_address, threads_recorded)
+			values ($1, $2, $3, true)
+		`, messageID, nodeKind, nodeAddress)
+		b.Queue("", `
+			insert into messages (id, issue_key, author, body, target, in_reply_to, replies_to_block, replies_to_quote, replies_to_occurrence, created_at)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+		`, messageID, issueKey, author, input.Body, input.Target, input.InReplyTo, message.RepliesToBlock, quote, occurrence, createdAt)
 		// The recovery point right after its message and before the event append: a repeat that
 		// took the key over meanwhile refuses it, and this transaction rolls back.
 		if err := queueRequestKeyRecovery(ctx, b, messageRecovery{MessageID: messageID, Delivery: delivery}); err != nil {

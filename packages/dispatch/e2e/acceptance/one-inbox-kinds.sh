@@ -293,11 +293,16 @@ one_write() {
 # names_its_node SECTION WHAT KIND ID TABLE: the row of TABLE names its node KIND/ID, which the
 # store holds live.
 names_its_node() {
+  local table="$5" id_col=id
+  if [[ "$table" == "messages" ]]; then
+    table=message_nodes
+    id_col=message_id
+  fi
   want_value "$1" "$2" "$3|$4|live" "
     select coalesce(r.node_kind, '(none)') || '|' || coalesce(r.node_address, '(none)') || '|'
            || coalesce(n.state, '(no node)')
-    from $5 r left join graph_nodes n on n.kind = r.node_kind and n.id = r.node_address
-    where r.id = '$4'"
+    from $table r left join graph_nodes n on n.kind = r.node_kind and n.id = r.node_address
+    where r.$id_col = '$4'"
 }
 
 # The document socket's writer, run by bun from this file's directory so that its imports resolve
@@ -1003,7 +1008,7 @@ older_rows_section() {
                               || c.tuples_stored::text, '|' order by c.body)
             from comments c left join graph_nodes n on n.kind = c.node_kind and n.id = c.node_address
             where c.id in ('$older_comment', '$older_ask_comment'))
-           || '|' || (select coalesce(node_kind, '(none)') from messages where id = '$older_message')
+           || '|' || coalesce((select node_kind from message_nodes where message_id = '$older_message'), '(none)')
            || '|' || (select coalesce(a.node_kind, '(none)') || ':' || coalesce(ats.tuples_stored_at::text, '(none)')
                       from asks a left join ask_tuples_stored ats on ats.ask_id = a.id where a.id = '$older_ask')")
 
@@ -1016,11 +1021,11 @@ older_rows_section() {
     "ask_block_refs link|from_kind = 'ask_block' and from_id = 'ask/$older_ask#b1' and kind = 'mentions' and to_kind = 'issue' and to_id = '$cited'|from_kind = 'block' and from_id = 'ask/$older_ask#b1' and kind = 'mentions'|select coalesce(max(node_kind), 'unmarked') from ask_block_refs where ask_id = '$older_ask'|unmarked"
     "comment replies_to comment_block|from_kind = 'comment' and from_id = '$older_comment' and kind = 'replies_to' and to_kind = 'comment_block' and to_id = 'comment/$reply#b1'|from_kind = 'comment' and from_id = '$older_comment' and kind = 'replies_to' and to_kind = 'block'|select tuples_stored::text from comments where id = '$older_comment'|false"
     "comment replies_to ask_block|from_kind = 'comment' and from_id = '$older_ask_comment' and kind = 'replies_to' and to_kind = 'ask_block' and to_id = 'ask/$ask#b1'|from_kind = 'comment' and from_id = '$older_ask_comment' and kind = 'replies_to' and to_kind = 'block'|select tuples_stored::text from comments where id = '$older_ask_comment'|false"
-    "message replies_to message_block|from_kind = 'message' and from_id = '$older_message' and kind = 'replies_to' and to_kind = 'message_block' and to_id = 'message/$message#b1'|from_kind = 'message' and from_id = '$older_message' and kind = 'replies_to' and to_kind = 'block'|select coalesce(node_kind, 'unmarked') from messages where id = '$older_message'|unmarked"
+    "message replies_to message_block|from_kind = 'message' and from_id = '$older_message' and kind = 'replies_to' and to_kind = 'message_block' and to_id = 'message/$message#b1'|from_kind = 'message' and from_id = '$older_message' and kind = 'replies_to' and to_kind = 'block'|select coalesce((select node_kind from message_nodes where message_id = '$older_message'), 'unmarked')|unmarked"
     "comment replies_to comment|from_kind = 'comment' and from_id = '$older_comment' and kind = 'replies_to' and to_kind = 'comment' and to_id = '$root'|from_kind = 'comment' and from_id = '$older_comment' and kind = 'replies_to' and to_kind = 'comment'|select tuples_stored::text from comments where id = '$older_comment'|false"
     "comment answers comment|from_kind = 'comment' and from_id = '$older_comment' and kind = 'answers' and to_kind = 'comment' and to_id = '$reply'|from_kind = 'comment' and from_id = '$older_comment' and kind = 'answers'|select tuples_stored::text from comments where id = '$older_comment'|false"
     "comment replies_to ask|from_kind = 'comment' and from_id = '$older_ask_comment' and kind = 'replies_to' and to_kind = 'ask' and to_id = '$ask'|from_kind = 'comment' and from_id = '$older_ask_comment' and kind = 'replies_to' and to_kind = 'ask'|select tuples_stored::text from comments where id = '$older_ask_comment'|false"
-    "message replies_to message|from_kind = 'message' and from_id = '$older_message' and kind = 'replies_to' and to_kind = 'message' and to_id = '$message'|from_kind = 'message' and from_id = '$older_message' and kind = 'replies_to' and to_kind = 'message'|select coalesce(node_kind, 'unmarked') from messages where id = '$older_message'|unmarked"
+    "message replies_to message|from_kind = 'message' and from_id = '$older_message' and kind = 'replies_to' and to_kind = 'message' and to_id = '$message'|from_kind = 'message' and from_id = '$older_message' and kind = 'replies_to' and to_kind = 'message'|select coalesce((select node_kind from message_nodes where message_id = '$older_message'), 'unmarked')|unmarked"
     "the comment's citation, by the refs arm|from_kind = 'comment' and from_id = '$older_comment' and kind = 'mentions' and to_kind = 'issue' and to_id = '$cited'|from_kind = 'comment' and from_id = '$older_comment' and kind = 'mentions'|select tuples_stored::text from refs where from_kind = 'comment' and from_id = '$older_comment' and to_id = '$cited'|false"
     "the message's citation, by the refs arm|from_kind = 'message' and from_id = '$older_message' and kind = 'mentions' and to_kind = 'issue' and to_id = '$cited'|from_kind = 'message' and from_id = '$older_message' and kind = 'mentions'|select tuples_stored::text from refs where from_kind = 'message' and from_id = '$older_message' and to_id = '$cited'|false"
     "the ask's citation, by the refs arm|from_kind = 'ask' and from_id = '$older_ask' and kind = 'mentions' and to_kind = 'issue' and to_id = '$cited'|from_kind = 'ask' and from_id = '$older_ask' and kind = 'mentions'|select tuples_stored::text from refs where from_kind = 'ask' and from_id = '$older_ask' and to_id = '$cited'|false"
@@ -1130,11 +1135,11 @@ backfill_section() {
     "ask_block_refs link|from_kind = 'ask_block' and from_id = 'ask/$before_ask#b1' and kind = 'mentions' and to_kind = 'issue' and to_id = '$cited'|from_kind = 'block' and from_id = 'ask/$before_ask#b1' and kind = 'mentions'|select coalesce(max(node_kind), 'unmarked') from ask_block_refs where ask_id = '$before_ask'|unmarked|block"
     "comment replies_to comment_block|from_kind = 'comment' and from_id = '$before_comment' and kind = 'replies_to' and to_kind = 'comment_block' and to_id = 'comment/$reply#b1'|from_kind = 'comment' and from_id = '$before_comment' and kind = 'replies_to' and to_kind = 'block'|select tuples_stored::text from comments where id = '$before_comment'|false|true"
     "comment replies_to ask_block|from_kind = 'comment' and from_id = '$before_ask_comment' and kind = 'replies_to' and to_kind = 'ask_block' and to_id = 'ask/$ask#b1'|from_kind = 'comment' and from_id = '$before_ask_comment' and kind = 'replies_to' and to_kind = 'block'|select tuples_stored::text from comments where id = '$before_ask_comment'|false|true"
-    "message replies_to message_block|from_kind = 'message' and from_id = '$before_message' and kind = 'replies_to' and to_kind = 'message_block' and to_id = 'message/$message#b1'|from_kind = 'message' and from_id = '$before_message' and kind = 'replies_to' and to_kind = 'block'|select coalesce(node_kind, 'unmarked') from messages where id = '$before_message'|unmarked|message"
+    "message replies_to message_block|from_kind = 'message' and from_id = '$before_message' and kind = 'replies_to' and to_kind = 'message_block' and to_id = 'message/$message#b1'|from_kind = 'message' and from_id = '$before_message' and kind = 'replies_to' and to_kind = 'block'|select coalesce((select node_kind from message_nodes where message_id = '$before_message'), 'unmarked')|unmarked|message"
     "comment replies_to comment|from_kind = 'comment' and from_id = '$before_comment' and kind = 'replies_to' and to_kind = 'comment' and to_id = '$root'|from_kind = 'comment' and from_id = '$before_comment' and kind = 'replies_to' and to_kind = 'comment'|select tuples_stored::text from comments where id = '$before_comment'|false|true"
     "comment answers comment|from_kind = 'comment' and from_id = '$before_comment' and kind = 'answers' and to_kind = 'comment' and to_id = '$reply'|from_kind = 'comment' and from_id = '$before_comment' and kind = 'answers'|select tuples_stored::text from comments where id = '$before_comment'|false|true"
     "comment replies_to ask|from_kind = 'comment' and from_id = '$before_ask_comment' and kind = 'replies_to' and to_kind = 'ask' and to_id = '$ask'|from_kind = 'comment' and from_id = '$before_ask_comment' and kind = 'replies_to' and to_kind = 'ask'|select tuples_stored::text from comments where id = '$before_ask_comment'|false|true"
-    "message replies_to message|from_kind = 'message' and from_id = '$before_message' and kind = 'replies_to' and to_kind = 'message' and to_id = '$message'|from_kind = 'message' and from_id = '$before_message' and kind = 'replies_to' and to_kind = 'message'|select coalesce(node_kind, 'unmarked') from messages where id = '$before_message'|unmarked|message"
+    "message replies_to message|from_kind = 'message' and from_id = '$before_message' and kind = 'replies_to' and to_kind = 'message' and to_id = '$message'|from_kind = 'message' and from_id = '$before_message' and kind = 'replies_to' and to_kind = 'message'|select coalesce((select node_kind from message_nodes where message_id = '$before_message'), 'unmarked')|unmarked|message"
     "the comment's refs row|from_kind = 'comment' and from_id = '$before_comment' and kind = 'mentions' and to_kind = 'issue' and to_id = '$cited'|from_kind = 'comment' and from_id = '$before_comment' and kind = 'mentions'|select tuples_stored::text from refs where from_kind = 'comment' and from_id = '$before_comment' and to_id = '$cited'|false|true"
     "the message's refs row|from_kind = 'message' and from_id = '$before_message' and kind = 'mentions' and to_kind = 'issue' and to_id = '$cited'|from_kind = 'message' and from_id = '$before_message' and kind = 'mentions'|select tuples_stored::text from refs where from_kind = 'message' and from_id = '$before_message' and to_id = '$cited'|false|true"
     "the ask's refs row|from_kind = 'ask' and from_id = '$before_ask' and kind = 'mentions' and to_kind = 'issue' and to_id = '$cited'|from_kind = 'ask' and from_id = '$before_ask' and kind = 'mentions'|select tuples_stored::text from refs where from_kind = 'ask' and from_id = '$before_ask' and to_id = '$cited'|false|true"
@@ -1172,7 +1177,7 @@ backfill_section() {
     "comment|comment|message|ask" "
     select (select string_agg(coalesce(c.node_kind, '(none)'), '|' order by c.body) from comments c
             where c.id in ('$before_comment', '$before_ask_comment'))
-           || '|' || (select coalesce(node_kind, '(none)') from messages where id = '$before_message')
+           || '|' || coalesce((select node_kind from message_nodes where message_id = '$before_message'), '(none)')
            || '|' || (select coalesce(node_kind, '(none)') from asks where id = '$before_ask')"
   for arm in "${arms[@]}"; do
     local -a fields

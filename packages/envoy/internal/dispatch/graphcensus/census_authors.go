@@ -446,21 +446,18 @@ func recordedSessions(authors, messagesNamed string) string {
 }
 
 // MessagesNameTheirNode is the predicate over a messages row m that says the row names its node,
-// the column pair migration 20261116114515 adds: what every reader of this release binds, and what
+// in message_nodes (migration 20261116114515): what every reader of this release binds, and what
 // no reader of a database before that migration may name (recordedSessions).
-const MessagesNameTheirNode = `m.node_kind is not null`
+const MessagesNameTheirNode = `exists (select 1 from message_nodes mn where mn.message_id = m.id and mn.node_kind is not null)`
 
-// readMessagesNamed reads whether messages holds the column pair MessagesNameTheirNode names,
-// which this release's migrations add beside the inbox's other columns. The sizing is taken on a
-// database those migrations have not reached as well (R4), where no statement may name one, so it
-// asks this once, in its snapshot, and reads around them where it is false (readStoreKinds). The
-// census itself reads no kind of such a database (storeAbsence), so its row sides name the pair
-// always.
+// readMessagesNamed reads whether message_nodes exists, which migration 20261116114515 creates
+// beside the inbox's other tables and columns. The sizing is taken on a database those migrations
+// have not reached as well (R4), where no statement may name it, so it asks this once, in its
+// snapshot, and reads around it where it is false (readStoreKinds). The census itself reads no
+// kind of such a database (storeAbsence), so its row sides name the table always.
 func readMessagesNamed(ctx context.Context, tx pgx.Tx) (bool, error) {
 	var named bool
-	if err := tx.QueryRow(ctx, `select exists (
-		select 1 from pg_attribute
-		where attrelid = to_regclass('messages') and attname = 'node_kind' and not attisdropped)`).Scan(&named); err != nil {
+	if err := tx.QueryRow(ctx, `select to_regclass('message_nodes') is not null`).Scan(&named); err != nil {
 		return false, fmt.Errorf("read whether messages names its node yet: %w", err)
 	}
 	return named, nil

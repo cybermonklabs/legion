@@ -394,14 +394,20 @@ func movedArms(t *testing.T, read []graphEdgesArm, deletedBy, movedBy string, wa
 // not stored, as the catalogue prints it.
 var notTuplesStored = regexp.MustCompile(`\bNOT (?:[a-z_]+\.)?tuples_stored\b`)
 
+// notMessageNode matches the test that keeps a messages arm to the rows with no node in
+// message_nodes, as the catalogue prints it.
+var notMessageNode = regexp.MustCompile(`NOT \(?EXISTS \(\s*SELECT 1 FROM message_nodes [a-z_]+ WHERE [a-z_]+\.message_id = [a-z_]+\.id AND [a-z_]+\.node_kind IS NOT NULL\)\)?`)
+
 // statedRowTests are the per-row tests that differ from nodelessRowTest, by the projection an arm
 // over a moved kind is declared with (movedArms) or the projection a stated arm is declared
 // stated as (requireTheStatedArmsTestTheirRows): a comments row whose pointers are no tuples, a
-// comment naming its node whether its pointers are tuples or not (migration 20261116124447), and
-// an item's refs row whose citation is no tuple.
+// comment naming its node whether its pointers are tuples or not (migration 20261116124447), a
+// messages row whose node sits in message_nodes (migration 20261116114515), and an item's refs row
+// whose citation is no tuple.
 var statedRowTests = map[string]*regexp.Regexp{
 	"comment_pointer": notTuplesStored,
 	"citation":        notTuplesStored,
+	"message":         notMessageNode,
 }
 
 // requireTheStatedArmsTestTheirRows holds each arm the store has begun to answer (stated) to the
@@ -441,7 +447,7 @@ var tupleJoins = map[string]*regexp.Regexp{
 	"comments": regexp.MustCompile(`FROM comments (\w+) WHERE (\w+)\.node_kind = edge\.from_kind AND (\w+)\.node_address = edge\.from_id`),
 	"comment_pointers": regexp.MustCompile(`FROM comments (\w+) WHERE (\w+)\.node_kind = edge\.from_kind AND (\w+)\.node_address = edge\.from_id` +
 		` AND (\w+)\.tuples_stored\b`),
-	"messages": regexp.MustCompile(`FROM messages (\w+) WHERE (\w+)\.node_kind = edge\.from_kind AND (\w+)\.node_address = edge\.from_id`),
+	"messages": regexp.MustCompile(`FROM message_nodes (\w+) WHERE (\w+)\.node_kind = edge\.from_kind AND (\w+)\.node_address = edge\.from_id`),
 	"citations": regexp.MustCompile(`FROM refs (\w+) WHERE (\w+)\.from_kind = edge\.from_kind AND (\w+)\.from_id = edge\.from_id` +
 		` AND (\w+)\.to_kind = edge\.to_kind AND (\w+)\.to_id = edge\.to_id AND (\w+)\.kind = edge\.stated AND (\w+)\.tuples_stored\b`),
 	"asks": regexp.MustCompile(`FROM asks (\w+) WHERE (\w+)\.node_kind = edge\.from_kind AND (\w+)\.node_address = edge\.from_id`),
@@ -702,7 +708,7 @@ func carriesItsNode(t *testing.T, database *store.Store, projection string, row 
 	case "comment_pointer":
 		statement = `select node_kind is not null and tuples_stored from comments where id = $1::uuid`
 	case "message":
-		statement = `select node_kind is not null from messages where id = $1::uuid`
+		statement = `select exists (select 1 from message_nodes where message_id = $1::uuid and node_kind is not null)`
 	case "citation":
 		statement = `select tuples_stored from refs where from_id = $1 and from_kind = $2 and to_kind = $3 and to_id = $4`
 		args = append(args, row.fromKind, row.toKind, row.toID)
@@ -1673,9 +1679,15 @@ func writeMessageAsThisBuild(t *testing.T, database *store.Store, inReplyTo, rep
 		replyToBlock = &repliesToBlock
 	}
 	if _, err := tx.Exec(ctx, `
-		insert into messages (id, issue_key, author, body, in_reply_to, replies_to_block, created_at, node_kind, node_address)
-		values ($1::uuid, $2, '{"kind":"user","id":"alice"}', $3, $4::uuid, $5, $6, $7, $8)
-	`, id, issueKey, body, replyTo, replyToBlock, at, graphstore.KindMessage, id); err != nil {
+		insert into message_nodes (message_id, node_kind, node_address, threads_recorded)
+		values ($1::uuid, $2, $3, true)
+	`, id, graphstore.KindMessage, id); err != nil {
+		t.Fatalf("write the message node %q: %v", body, err)
+	}
+	if _, err := tx.Exec(ctx, `
+		insert into messages (id, issue_key, author, body, in_reply_to, replies_to_block, created_at)
+		values ($1::uuid, $2, '{"kind":"user","id":"alice"}', $3, $4::uuid, $5, $6)
+	`, id, issueKey, body, replyTo, replyToBlock, at); err != nil {
 		t.Fatalf("write the message %q: %v", body, err)
 	}
 	indexItemAsThisBuild(t, tx, refs.ItemMessage, id, body, author, at)

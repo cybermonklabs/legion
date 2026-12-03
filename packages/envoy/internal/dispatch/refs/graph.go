@@ -340,6 +340,14 @@ func blockRepliesArm(owner ItemKind) string {
 func keyedReplyTupleArm(owner ItemKind) string {
 	replies := repliesFrom(owner)
 	tables, _ := replies.tables()
+	if replies == ItemMessage {
+		return `select '` + string(replies) + `', mn.node_address, '` + graphstore.TupleRepliesTo + `', '` + owner.BlockKind() + `', x.replies_to_block, newest.at, newest.legacy_source_seq
+				from ` + tables.items + ` x
+				join message_nodes mn on mn.message_id = x.id
+				` + newestTuple(`mn.node_kind`, `mn.node_address`, `'`+graphstore.TupleRepliesTo+`'`, `'`+BlockNodeKind+`'`, `x.replies_to_block`) + `
+				where x.replies_to_block = k.node_id` + repliesPrefix(owner) + ` and mn.node_kind = '` + string(replies) + `' and newest.asserted
+				and ` + storeNodeStands(`mn.node_kind`, `mn.node_address`)
+	}
 	return `select '` + string(replies) + `', x.node_address, '` + graphstore.TupleRepliesTo + `', '` + owner.BlockKind() + `', x.replies_to_block, newest.at, newest.legacy_source_seq
 				from ` + tables.items + ` x
 				` + newestTuple(`x.node_kind`, `x.node_address`, `'`+graphstore.TupleRepliesTo+`'`, `'`+BlockNodeKind+`'`, `x.replies_to_block`) + `
@@ -363,12 +371,13 @@ func repliesPrefix(owner ItemKind) string {
 // repliesNotStored and repliesStored are the markers the view's arms over the replies of kind
 // replies test, on the row aliased alias: a comment's pointers are the store's while the row holds
 // tuples_stored (pointersNotStored), and the store's arm reads them from the comment's node; a
-// message's replies are the store's from the moment its row names its node (rowNamesNoNode).
+// message's replies are the store's from the moment its message_nodes row names its node
+// (messageHasNoNode).
 func repliesNotStored(replies ItemKind, alias string) string {
 	if replies == ItemComment {
 		return pointersNotStored(alias)
 	}
-	return rowNamesNoNode(alias + `.node_kind`)
+	return messageHasNoNode(alias)
 }
 
 func repliesStored(replies ItemKind, alias string) string {
