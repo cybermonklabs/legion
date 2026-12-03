@@ -2731,3 +2731,679 @@ export function threadsHeaderCounts(page: Page): Promise<number[]> {
     })
   );
 }
+
+// ---------------------------------------------------------------------------------------------
+// The first screen at a cold load and the acts, with the processor slowed (rows A29 and A30).
+
+/** How many times slower the processor runs in A29 and A30 (design part 8): CDP's
+ *  `Emulation.setCPUThrottlingRate`. */
+export const PROCESSOR_SLOWED = 4;
+
+/** Root R43's bounds on a view's first screen (design part 3.4), which A29 holds: drawn with rows
+ *  within 2.5 s of the navigation's start; no task after the view row's first drawing over
+ *  200 ms; a load's layout shifts sum to at most 0.1; and a row in the viewport at the first
+ *  drawing keeps its top within 1 px. */
+export const FIRST_SCREEN_MS = 2_500;
+export const LONG_TASK_MS = 200;
+export const LAYOUT_SHIFT_SUM = 0.1;
+export const ROW_STILL_PX = 1;
+
+/** A thing the page drew: the frame whose DOM first held it, as `performance.now()` read it (so
+ *  in ms from the navigation's start), and the frame after that one, which had it on the screen,
+ *  null until that frame has come. A frame's DOM is read at its animation frame's callback,
+ *  before the browser styles, lays out and paints it, so the frame after is the first that is
+ *  known to have been drawn: the implementer's readings of the first frame (`58fcc420`: 3.3 to
+ *  3.6 s on the preview's copy, against `main`'s 0.5 to 1.4 s) are the time of that frame. */
+export interface Drawn {
+  readonly onScreen: number | null;
+  readonly seen: number;
+}
+
+/** A row of the view that stood in the viewport at the first drawing, with its top then. */
+export interface DrawnRow {
+  readonly id: string;
+  readonly top: number;
+}
+
+/** What one document recorded of its own load (`recordActs`). */
+export interface LoadRecord {
+  /** The view row's first control. */
+  readonly controls: Drawn | null;
+  /** The view row's controls and the view's first rows in the viewport, in one frame: the first
+   *  screen drawn with rows (A29). */
+  readonly drawn: (Drawn & { readonly rows: readonly DrawnRow[] }) | null;
+  /** Each row of `drawn` that has left the document since. */
+  readonly gone: readonly { readonly at: number; readonly id: string }[];
+  /** Every `longtask` entry. */
+  readonly longTasks: readonly { readonly duration: number; readonly start: number }[];
+  /** Each row of `drawn` whose top moved by more than `ROW_STILL_PX` since, once. */
+  readonly moved: readonly {
+    readonly at: number;
+    readonly from: number;
+    readonly id: string;
+    readonly to: number;
+  }[];
+  /** The view's first rows in the viewport, whatever the view row drew (A30's cold load). */
+  readonly rows: Drawn | null;
+  /** Every `layout-shift` entry without recent input. */
+  readonly shifts: readonly { readonly at: number; readonly value: number }[];
+  /** The view the document's address names. */
+  readonly view: string;
+}
+
+/** One act the reader makes, as the page saw it. `start` is the time of the press's `click` or of
+ *  the Enter's `keydown`, as the event's own timestamp says, so a page too busy to hear the act
+ *  at once is held to that wait. A press reads `onScreen` (the frame after the first that held the
+ *  target view's first rows in the viewport), Enter reads `end` (the editor's `focusin`). */
+export interface ActRecord {
+  readonly end: number | null;
+  readonly onScreen: number | null;
+  readonly seen: number | null;
+  readonly start: number | null;
+}
+
+/** What `window.find` answered for the last row's last word, searched backwards from the
+ *  document's end: the word, whether it was found, whether the selection's anchor stands inside
+ *  the last row, and where the anchor stood if it did not. */
+export interface FindReading {
+  readonly at: string | null;
+  readonly found: boolean;
+  readonly inside: boolean;
+  readonly word: string | null;
+}
+
+/** The browser's find-in-page as a script calls it, which the DOM typings leave out: the word,
+ *  whether the case matters, whether it searches backwards, wraps around, takes whole words only,
+ *  searches frames and shows its dialog. */
+interface WindowWithFind extends Window {
+  find(
+    word: string,
+    caseSensitive: boolean,
+    backwards: boolean,
+    wrapAround: boolean,
+    wholeWord: boolean,
+    searchInFrames: boolean,
+    showDialog: boolean
+  ): boolean;
+}
+
+/** What the recorder offers the row, inside the page. */
+interface ActsInPage {
+  act(): ActRecord | null;
+  arm(kind: "enter" | "press", target: string): void;
+  done(): boolean;
+  ended(ms: number): boolean;
+  find(): FindReading;
+  load(): LoadRecord;
+  quiet(ms: number): boolean;
+  stop(): void;
+}
+
+declare global {
+  interface Window {
+    /** The recorder of A29 and A30 (`recordActs`). */
+    __acts?: ActsInPage;
+  }
+}
+
+/**
+ * The recorder of A29 and A30, run in the page before its scripts, so its clock is the
+ * navigation's: at every animation frame it reads where the load stands and keeps the first
+ * frame of each thing the rows time. It is written to be serialized: it holds no name of this
+ * module.
+ *
+ * - The view's rows are the nodes the view draws, by the body each view draws them in, which the
+ *   base and the build both mark; Conversation's are the outline's rows that stand in no view's
+ *   body, and Threads' the list's rows. The view row's controls are as the row's own recorder
+ *   (`recordViewRow`) takes them. A row is in the viewport where the browser's own hit test finds
+ *   it, or a row inside it, at a point down the middle of the column, every 8 px from the view
+ *   row's foot to the screen's foot. The recorder never asks the box of a row it has not found
+ *   there: a layout read inside a group that `content-visibility: auto` skips makes the browser
+ *   lay the group out, and the recorder would be timing its own reads.
+ * - `longtask` and `layout-shift` entries are read as the browser reports them, `buffered`.
+ * - An act is armed by the row (`arm`) just before it presses: a press takes the time of the
+ *   last `click` it hears, since below 1280 px the view control is a menu whose first press
+ *   opens it, and reads the frame after the one that held the target view's first rows in the
+ *   viewport; Enter takes its own `keydown` and the editor's `focusin`.
+ * - `quiet(ms)` says that nothing of the view's rows, the document's height or the main thread
+ *   has changed for `ms`; `ended(ms)` adds, for a load, that the view's first rows have been
+ *   drawn (or that the load has run 30 s without them).
+ * - `find` is the browser's own find-in-page over the last row's last drawn word.
+ */
+function recordActsInPage(): void {
+  if (window.top !== window) return;
+  const GIVE_UP = 30_000;
+  const BODIES =
+    "[data-spec-body], [data-verification-body], [data-plan-body], [data-decisions-body]";
+  const ROWS: Record<string, string> = {
+    conversation: `[data-testid="issue-column"] [data-node-row]:not([data-node-type="issue"]):not(:is(${BODIES}) *)`,
+    decisions: "[data-decisions-body] [data-node-row]",
+    plan: "[data-plan-chart] [data-node-row]",
+    spec: "[data-spec-body] [data-node-row]",
+    threads: "[data-thread-list] [data-thread-row]",
+    verification: "[data-verification-body] [data-node-row]",
+  };
+  const round = (value: number) => Math.round(value * 10) / 10;
+  const viewOf = () => location.pathname.split("/")[3] ?? "conversation";
+  const rowsInViewport = (view: string): HTMLElement[] => {
+    const selector = ROWS[view];
+    const column = document.querySelector('[data-testid="issue-column"]');
+    if (selector === undefined || column === null) return [];
+    const band =
+      document.querySelector("[data-issue-page] [data-filter-row]")?.getBoundingClientRect()
+        .bottom ?? 0;
+    const box = column.getBoundingClientRect();
+    const found = new Set<HTMLElement>();
+    for (let y = Math.max(band, 0) + 1; y < window.innerHeight; y += 8) {
+      let row = document
+        .elementFromPoint(box.left + box.width / 2, y)
+        ?.closest<HTMLElement>(selector);
+      while (row !== null && row !== undefined) {
+        found.add(row);
+        row = row.parentElement?.closest<HTMLElement>(selector);
+      }
+    }
+    return [...found];
+  };
+  const controlsDrawn = () => {
+    const row = document.querySelector("[data-issue-page] [data-filter-row]");
+    if (row === null) return false;
+    for (const control of row.querySelectorAll("button, a, input, select")) {
+      if (
+        control.closest('[role="menu"], [role="dialog"], [hidden]') === null &&
+        control.checkVisibility({ visibilityProperty: true })
+      ) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  type Moment = { onScreen: number | null; seen: number };
+  const load = {
+    controls: null as Moment | null,
+    drawn: null as (Moment & { rows: { id: string; top: number }[] }) | null,
+    gone: [] as { at: number; id: string }[],
+    longTasks: [] as { duration: number; start: number }[],
+    moved: [] as { at: number; from: number; id: string; to: number }[],
+    rows: null as Moment | null,
+    shifts: [] as { at: number; value: number }[],
+    view: viewOf(),
+  };
+  let tracking: { element: HTMLElement; gone: boolean; id: string; moved: boolean; top: number }[] =
+    [];
+  let act: {
+    end: number | null;
+    kind: "enter" | "press";
+    onScreen: number | null;
+    seen: number | null;
+    start: number | null;
+    target: string;
+  } | null = null;
+  let loadOpen = true;
+  let changedAt = 0;
+  let rowCount = -1;
+  let height = -1;
+  const pending: ((at: number) => void)[] = [];
+
+  const observers: { observer: PerformanceObserver; take: (entry: PerformanceEntry) => void }[] =
+    [];
+  const observe = (type: string, take: (entry: PerformanceEntry) => void) => {
+    if (!PerformanceObserver.supportedEntryTypes.includes(type)) {
+      throw new Error(`this browser reports no ${type} entries`);
+    }
+    const observer = new PerformanceObserver((list) => {
+      for (const entry of list.getEntries()) take(entry);
+    });
+    observer.observe({ buffered: true, type });
+    observers.push({ observer, take });
+  };
+  observe("longtask", (entry) => {
+    changedAt = Math.max(changedAt, round(entry.startTime + entry.duration));
+    if (loadOpen) {
+      load.longTasks.push({ duration: round(entry.duration), start: round(entry.startTime) });
+    }
+  });
+  observe("layout-shift", (entry) => {
+    const shift = entry as PerformanceEntry & { hadRecentInput: boolean; value: number };
+    if (loadOpen && !shift.hadRecentInput) {
+      load.shifts.push({ at: round(entry.startTime), value: shift.value });
+    }
+  });
+
+  window.addEventListener(
+    "click",
+    (event) => {
+      if (act !== null && act.kind === "press" && act.onScreen === null) {
+        act.start = round(event.timeStamp);
+        act.seen = null;
+      }
+    },
+    true
+  );
+  window.addEventListener(
+    "keydown",
+    (event) => {
+      if (act !== null && act.kind === "enter" && act.start === null && event.key === "Enter") {
+        act.start = round(event.timeStamp);
+      }
+    },
+    true
+  );
+  window.addEventListener(
+    "focusin",
+    (event) => {
+      const target = event.target;
+      if (
+        act !== null &&
+        act.kind === "enter" &&
+        act.start !== null &&
+        act.end === null &&
+        target instanceof Element &&
+        target.matches('[contenteditable="true"]') &&
+        target.closest(`[data-node-row][data-node-id="${CSS.escape(act.target)}"]`) !== null
+      ) {
+        act.end = round(event.timeStamp);
+      }
+    },
+    true
+  );
+
+  const tick = () => {
+    const now = round(performance.now());
+    for (const done of pending.splice(0)) done(now);
+    const selector = ROWS[viewOf()];
+    const rows = selector === undefined ? 0 : document.querySelectorAll(selector).length;
+    const tall = Math.round(document.documentElement.scrollHeight);
+    if (rows !== rowCount || tall !== height) {
+      rowCount = rows;
+      height = tall;
+      changedAt = now;
+    }
+    if (loadOpen) {
+      if (load.controls === null && controlsDrawn()) {
+        const moment: Moment = { onScreen: null, seen: now };
+        load.controls = moment;
+        pending.push((at) => {
+          moment.onScreen = at;
+        });
+      }
+      if (load.rows === null || load.drawn === null) {
+        const inView = rowsInViewport(load.view);
+        if (load.rows === null && inView.length > 0) {
+          const moment: Moment = { onScreen: null, seen: now };
+          load.rows = moment;
+          pending.push((at) => {
+            moment.onScreen = at;
+          });
+        }
+        if (load.drawn === null && load.controls !== null && inView.length > 0) {
+          tracking = inView.map((element) => ({
+            element,
+            gone: false,
+            id: element.dataset.nodeId ?? element.dataset.threadRow ?? "",
+            moved: false,
+            top: round(element.getBoundingClientRect().top),
+          }));
+          const moment = {
+            onScreen: null as number | null,
+            rows: tracking.map(({ id, top }) => ({ id, top })),
+            seen: now,
+          };
+          load.drawn = moment;
+          pending.push((at) => {
+            moment.onScreen = at;
+          });
+        }
+      } else if (load.drawn.seen < now) {
+        for (const row of tracking) {
+          if (row.gone) continue;
+          const element = row.element.isConnected
+            ? row.element
+            : document.querySelector<HTMLElement>(
+                `[data-node-row][data-node-id="${CSS.escape(row.id)}"], [data-thread-row="${CSS.escape(row.id)}"]`
+              );
+          if (element === null) {
+            row.gone = true;
+            load.gone.push({ at: now, id: row.id });
+            continue;
+          }
+          row.element = element;
+          const top = round(element.getBoundingClientRect().top);
+          if (!row.moved && Math.abs(top - row.top) > 1) {
+            row.moved = true;
+            load.moved.push({ at: now, from: row.top, id: row.id, to: top });
+          }
+        }
+      }
+    }
+    if (
+      act !== null &&
+      act.kind === "press" &&
+      act.start !== null &&
+      act.seen === null &&
+      rowsInViewport(act.target).length > 0
+    ) {
+      const mine = act;
+      mine.seen = now;
+      pending.push((at) => {
+        if (mine.seen === now && mine.onScreen === null) mine.onScreen = at;
+      });
+    }
+    requestAnimationFrame(tick);
+  };
+
+  window.__acts = {
+    act: () => (act === null ? null : structuredClone(act)),
+    arm: (kind, target) => {
+      act = { end: null, kind, onScreen: null, seen: null, start: null, target };
+    },
+    done: () => act !== null && (act.kind === "press" ? act.onScreen !== null : act.end !== null),
+    ended: (ms) =>
+      (load.rows !== null || performance.now() > GIVE_UP) && performance.now() - changedAt >= ms,
+    find: () => {
+      const selector = ROWS[viewOf()];
+      const rows = selector === undefined ? null : document.querySelectorAll(selector);
+      const last = rows?.item(rows.length - 1) ?? null;
+      const none = { at: null, found: false, inside: false, word: null };
+      if (last === null) return none;
+      const walker = document.createTreeWalker(last, NodeFilter.SHOW_TEXT);
+      let word: string | null = null;
+      for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+        const text = (node.textContent ?? "").trim();
+        if (text !== "" && node.parentElement?.checkVisibility({ visibilityProperty: true })) {
+          word = text.split(/\s+/).at(-1) ?? null;
+        }
+      }
+      const selection = window.getSelection();
+      if (word === null || selection === null) return none;
+      // The caret goes to the document's end, and the browser searches backwards from there.
+      const end = document.createRange();
+      end.selectNodeContents(document.body);
+      end.collapse(false);
+      selection.removeAllRanges();
+      selection.addRange(end);
+      const finder = window as unknown as WindowWithFind;
+      const found = finder.find(word, true, true, false, false, false, false);
+      const anchor = selection.anchorNode;
+      const inside = found && anchor !== null && last.contains(anchor);
+      const where = anchor instanceof Element ? anchor : (anchor?.parentElement ?? null);
+      const row = where?.closest<HTMLElement>("[data-node-row]")?.dataset.nodeId;
+      const tag = where === null ? null : where.tagName.toLowerCase();
+      return {
+        at: found && !inside ? (row ?? tag) : null,
+        found,
+        inside,
+        word,
+      };
+    },
+    load: () => structuredClone(load),
+    quiet: (ms) => performance.now() - changedAt >= ms,
+    stop: () => {
+      for (const { observer, take } of observers) {
+        for (const entry of observer.takeRecords()) take(entry);
+      }
+      loadOpen = false;
+    },
+  };
+  requestAnimationFrame(tick);
+}
+
+/** Turns A29's and A30's recorder on for every document `page` loads from now: call it before the
+ *  load whose record a row reads. */
+export async function recordActs(page: Page): Promise<void> {
+  await page.addInitScript(recordActsInPage);
+}
+
+/**
+ * Runs `body` with the page's processor slowed `PROCESSOR_SLOWED` times, on a CDP session of the
+ * page that stays attached until `body` returns: an emulation override ends with the session that
+ * set it. It is set before any navigation `body` makes, and holds across them.
+ */
+export async function withSlowedProcessor(page: Page, body: () => Promise<void>): Promise<void> {
+  const session = await page.context().newCDPSession(page);
+  try {
+    await session.send("Emulation.setCPUThrottlingRate", { rate: PROCESSOR_SLOWED });
+    await body();
+  } finally {
+    await session.detach();
+  }
+}
+
+/** Waits until the page has changed nothing of its rows, its height or its main thread for `ms`. */
+export async function expectPageQuiet(page: Page, ms = 1_000): Promise<void> {
+  await expect
+    .poll(
+      () =>
+        page.evaluate((quiet) => {
+          if (window.__acts === undefined) throw new Error("the acts recorder was not turned on");
+          return window.__acts.quiet(quiet);
+        }, ms),
+      {
+        intervals: [100, 250, 500],
+        message: `the page never stood still for ${ms} ms`,
+        timeout: 60_000,
+      }
+    )
+    .toBe(true);
+}
+
+/**
+ * One cold load of `path`, as A29 and A30 read it: the document before it is dropped
+ * (`about:blank`), the navigation starts, and the record is read once the page's reads have gone
+ * quiet and its first rows have been drawn and stood for a second (`ended`): the load's end, with
+ * every row drawn. The row's own chunks, if the page draws them in chunks, are inside that wait.
+ */
+export async function coldLoad(page: Page, path: string): Promise<LoadRecord> {
+  await page.goto("about:blank");
+  const traffic = watchApiRequests(page);
+  await page.goto(path);
+  await expectLoadSettled(traffic);
+  await expect
+    .poll(
+      () =>
+        page.evaluate(() => {
+          if (window.__acts === undefined) throw new Error("the acts recorder was not turned on");
+          return window.__acts.ended(1_000);
+        }),
+      {
+        intervals: [100, 250, 500],
+        message: `${path} never ended its load: its rows kept changing, or none were drawn`,
+        timeout: 120_000,
+      }
+    )
+    .toBe(true);
+  await page.evaluate(() => {
+    if (window.__acts === undefined) throw new Error("the acts recorder was not turned on");
+    window.__acts.stop();
+  });
+  return settledValue("the load's record", () =>
+    page.evaluate(() => {
+      if (window.__acts === undefined) throw new Error("the acts recorder was not turned on");
+      return window.__acts.load();
+    })
+  );
+}
+
+/** `window.find` of the last row's last word, searched backwards from the document's end. */
+export function findLastWord(page: Page): Promise<FindReading> {
+  return settledValue("the browser's find of the last row's last word", () =>
+    page.evaluate(() => {
+      if (window.__acts === undefined) throw new Error("the acts recorder was not turned on");
+      return window.__acts.find();
+    })
+  );
+}
+
+/** Arms the recorder for an act the row makes next: `press` of the view control that takes the
+ *  page to the view `target`, or `enter` on the row of node `target`. */
+export function armAct(page: Page, kind: "enter" | "press", target: string): Promise<void> {
+  return page.evaluate(
+    ({ kind, target }) => {
+      if (window.__acts === undefined) throw new Error("the acts recorder was not turned on");
+      window.__acts.arm(kind, target);
+    },
+    { kind, target }
+  );
+}
+
+/** The armed act, once the page has answered it (the target view's first rows on the screen, or
+ *  the editor's focus). */
+export async function actReading(page: Page): Promise<ActRecord> {
+  await expect
+    .poll(
+      () =>
+        page.evaluate(() => {
+          if (window.__acts === undefined) throw new Error("the acts recorder was not turned on");
+          return window.__acts.done();
+        }),
+      {
+        intervals: [100, 250, 500],
+        message: "the page never answered the act: no first rows of the view, or no editor focus",
+        timeout: 120_000,
+      }
+    )
+    .toBe(true);
+  return settledValue("the act's record", () =>
+    page.evaluate(() => {
+      const act = window.__acts?.act();
+      if (act === undefined || act === null) throw new Error("no act was armed");
+      return act;
+    })
+  );
+}
+
+/** Fails, for each reading of A29 that `record` and `find` break, with the reading named. */
+export function loadFailures(record: LoadRecord, find: FindReading, where: string): string[] {
+  const failures: string[] = [];
+  const { controls, drawn } = record;
+  if (drawn === null || drawn.onScreen === null) {
+    failures.push(
+      `${where}, first screen: the view row's controls and the view's first rows stood in the viewport in no frame of the load${controls === null ? " (the row drew no control)" : ""}`
+    );
+  } else if (drawn.onScreen > FIRST_SCREEN_MS) {
+    failures.push(
+      `${where}, first screen: drawn with rows ${drawn.onScreen} ms after the navigation's start, not within ${FIRST_SCREEN_MS} ms`
+    );
+  }
+  // The view row's first drawing is the frame whose DOM first held its controls (`seen`): that
+  // frame's own style, layout and paint is one task with the callback that read it, which starts
+  // no later than `seen`, so a task that starts after it is one the page ran once the row was
+  // drawn, the first chunk of later rows included.
+  if (controls !== null) {
+    for (const task of record.longTasks) {
+      if (task.start > controls.seen && task.duration > LONG_TASK_MS) {
+        failures.push(
+          `${where}, long task: a task of ${task.duration} ms starts at ${task.start} ms, after the view row's first drawing at ${controls.seen} ms, and the bound is ${LONG_TASK_MS} ms`
+        );
+      }
+    }
+  }
+  const shift = record.shifts.reduce((sum, entry) => sum + entry.value, 0);
+  if (shift > LAYOUT_SHIFT_SUM) {
+    const biggest = [...record.shifts]
+      .sort((a, b) => b.value - a.value)
+      .slice(0, 3)
+      .map((entry) => `${Math.round(entry.value * 1000) / 1000} at ${entry.at} ms`);
+    failures.push(
+      `${where}, layout shift: the load's entries sum to ${Math.round(shift * 1000) / 1000}, not at most ${LAYOUT_SHIFT_SUM} (the largest: ${biggest.join(", ")})`
+    );
+  }
+  for (const row of record.moved) {
+    failures.push(
+      `${where}, a row's place: ${row.id}, in the viewport at the first drawing with its top at ${row.from} px, stood at ${row.to} px at ${row.at} ms, more than ${ROW_STILL_PX} px away`
+    );
+  }
+  for (const row of record.gone) {
+    failures.push(
+      `${where}, a row's place: ${row.id}, in the viewport at the first drawing, left the document by ${row.at} ms`
+    );
+  }
+  if (find.word === null) {
+    failures.push(`${where}, find-in-page: the view held no row with a word to look for`);
+  } else if (!find.found) {
+    failures.push(
+      `${where}, find-in-page: window.find did not find "${find.word}", the last row's last word`
+    );
+  } else if (!find.inside) {
+    failures.push(
+      `${where}, find-in-page: window.find found "${find.word}", the last row's last word, outside the last row (in ${find.at})`
+    );
+  }
+  return failures;
+}
+
+/** Fails where the seed's own reader's landing row is not in the viewport at the first drawing of
+ *  the rows (root R7; A29). */
+export function landingFailures(record: LoadRecord, landing: string, where: string): string[] {
+  if (record.drawn === null) {
+    return [`${where}, landing row: the first rows stood in the viewport in no frame of the load`];
+  }
+  return record.drawn.rows.some((row) => row.id === landing)
+    ? []
+    : [
+        `${where}, landing row: ${landing}, the row the page lands on, is not among the ${record.drawn.rows.length} rows in the viewport at the first drawing of the rows`,
+      ];
+}
+
+/** A30's readings: for each act and size, the slowest of its loads, in ms from the press or the
+ *  navigation's start, keyed `<act> at <width> px`. */
+export type ActsReadings = Readonly<Record<string, number>>;
+
+/** A30's key for an act at a size. */
+export function actKey(act: string, size: ViewSize): string {
+  return `${act} at ${size.width} px`;
+}
+
+/** The readings of a base run, as `VIEWS_ACTS_BASE` holds them: the JSON of the line A30 printed
+ *  (`VIEWS-ACTS {json}`), or the line itself. Anything else fails, naming what it found. */
+export function parseActsBase(text: string): ActsReadings {
+  const json = text.startsWith("VIEWS-ACTS ") ? text.slice("VIEWS-ACTS ".length) : text;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(json);
+  } catch (error) {
+    throw new Error(
+      `VIEWS_ACTS_BASE is neither "record" nor the JSON of a base run: ${error instanceof Error ? error.message : String(error)}`
+    );
+  }
+  const readings = parsed as Record<string, unknown> | null;
+  if (
+    typeof readings !== "object" ||
+    readings === null ||
+    Array.isArray(readings) ||
+    Object.values(readings).some((reading) => typeof reading !== "number")
+  ) {
+    throw new Error(
+      `VIEWS_ACTS_BASE is JSON but no object of readings in ms keyed by act and size: ${json.slice(0, 200)}`
+    );
+  }
+  return readings as ActsReadings;
+}
+
+/** Fails for each act whose slowest load at the head is slower than the base's, with no margin,
+ *  naming both; and for each act that only one of the two read. `loads` are the head's loads of
+ *  each act, which the failure shows beside the slowest. */
+export function slowerThanBase(
+  head: ActsReadings,
+  loads: ReadonlyMap<string, readonly number[]>,
+  base: ActsReadings
+): string[] {
+  const failures: string[] = [];
+  for (const [act, slowest] of Object.entries(head)) {
+    const was = base[act];
+    if (was === undefined) {
+      failures.push(
+        `${act}: the head's slowest of three is ${slowest} ms and the base read no such act`
+      );
+    } else if (slowest > was) {
+      failures.push(
+        `${act}: the head's slowest of three is ${slowest} ms (its loads: ${(loads.get(act) ?? []).join(", ")} ms), more than the base's ${was} ms`
+      );
+    }
+  }
+  for (const act of Object.keys(base)) {
+    if (head[act] === undefined) failures.push(`${act}: the base read it and the head did not`);
+  }
+  return failures;
+}

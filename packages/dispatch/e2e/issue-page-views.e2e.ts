@@ -3,7 +3,7 @@
  *  session change or delete a node through the API while the page is open, so the live update
  *  and the refetch it starts must reach the page. */
 /*
- * INFRA-6968's browser rows: A1 to A28 of the design's part 8 - the new issue page's
+ * INFRA-6968's browser rows: A1 to A30 of the design's part 8 - the new issue page's
  * Conversation with its Outline and Contents, Spec, Verification, Plan and Decisions, at every
  * width, on a seed of the largest real issues' counts (`issue-page-views-seed.ts`), by touch or
  * with a mouse as each row names - F1 to F6 of check `c-focus` (plan Task 11's state table,
@@ -149,6 +149,22 @@
  * and the fixture is written from the log. The check row reads the base's fixture,
  * `fixtures/issue-page-views-inventory.json`, always, and part N's, `fixtures/issue-page-views-
  * inventory-n.json`, where `VIEWS_INVENTORY_N=1`.
+ *
+ * The first screen and the acts (A29 and A30; root R43, design part 3.4, plan Task 12). Both slow
+ * the processor four times (`withSlowedProcessor`) and read the page's own recorder
+ * (`recordActs`, `e2e/issue-page-views.ts`): the frame whose DOM first held the view row's
+ * controls and the view's first rows in the viewport, the frame after it that had them on the
+ * screen, the `longtask` and `layout-shift` entries, the rows' tops, and the clicks, key and
+ * focus of an act. They read only marks that `main` draws as well, so A30's base run is `main`'s
+ * own page behind `?issue_page=new`: the column `[data-testid="issue-column"]`, the view row
+ * `[data-filter-row]`, the rows `[data-node-row]` inside each view's body (`[data-spec-body]`,
+ * `[data-verification-body]`, `[data-plan-chart]` for Plan's chart, `[data-decisions-body]`),
+ * Conversation's outside every body, Threads' `[data-thread-list]` and `[data-thread-row]`, and
+ * an editor's `[contenteditable="true"]` inside the row of the 12,000-word statement. A30 runs only
+ * where `VIEWS_ACTS_BASE` is set (check `c-acts`): the word `record` for the base run on `main`,
+ * which only prints its readings, one line `VIEWS-ACTS {json}` keyed by act and size with the
+ * slowest of three loads in ms; or that JSON, for the head's run, which fails for each act whose
+ * slowest of three is slower than the base's, with no margin.
  */
 
 import { execFileSync } from "node:child_process";
@@ -192,7 +208,11 @@ import {
 } from "./issue-page";
 import { focusedNodeId, pickPreset } from "./issue-page-i";
 import {
+  actKey,
+  actReading,
+  armAct,
   boxFailures,
+  coldLoad,
   contentsEntry,
   controlTargets,
   DESKTOP,
@@ -202,9 +222,11 @@ import {
   EVERY_SIZE,
   entryLines,
   everyFilterControl,
+  expectPageQuiet,
   factsReading,
   filterControl,
   filterMenu,
+  findLastWord,
   firstDrawn,
   framesAfterTypeface,
   framesFromMark,
@@ -219,8 +241,10 @@ import {
   indexEntry,
   inShort,
   LANDSCAPE_TABLET,
+  landingFailures,
   lastRowFrame,
   listLines,
+  loadFailures,
   MOUSE_SIZES,
   markViewRow,
   mergeInventories,
@@ -234,10 +258,12 @@ import {
   PART_SIX_PRESSES,
   type PageReading,
   PHONE,
+  parseActsBase,
   pressChord,
   type RowFrame,
   readInventory,
   readViewControl,
+  recordActs,
   recordViewRow,
   rowEdges,
   rowOf,
@@ -259,6 +285,7 @@ import {
   shownEntries,
   sidewaysRoom,
   sizeName,
+  slowerThanBase,
   stateChoice,
   statedLineReadings,
   stateKey,
@@ -279,6 +306,7 @@ import {
   viewRowReading,
   viewRowRecord,
   viewRowWidths,
+  withSlowedProcessor,
   withViews,
   wordChanges,
   wordsBox,
@@ -4812,5 +4840,171 @@ test("A28 the reader's Retry of a failed read brings its counts in one frame and
   expect(
     failures,
     `a view row whose counts do not come in one frame after the Retry, or that moves a control more than once:\n${failures.join("\n")}`
+  ).toEqual([]);
+});
+
+// A29 and A30 slow the processor four times (CDP's `Emulation.setCPUThrottlingRate`, set on a
+// session of the page before each navigation they time) and read each load or act from the page's
+// own recorder (`recordActs`, `e2e/issue-page-views.ts`): the animation frame that first held the
+// thing timed, and the frame after it, which had it on the screen. Both run on the seed at
+// 1440×900 with a mouse and 390×844 by touch.
+
+/** A29's and A30's sizes. */
+const ACTS_SIZES: readonly ViewSize[] = [DESKTOP, PHONE];
+
+// SLOW(>=2s): the views seed, then at two sizes a cold load of each of five views and of the
+// landing issue's Conversation with the processor slowed four times, each read to the load's end.
+test("A29 each view's first screen is drawn with rows within 2.5 s of a cold load, after which no task runs over 200 ms and nothing moves @views", async ({
+  browser,
+}) => {
+  test.setTimeout(1_200_000);
+  const seed = seeded();
+  const failures: string[] = [];
+  for (const size of ACTS_SIZES) {
+    // The seed's own reader, as every row reads: the parent opens at its top for her (no question
+    // of the parent waits on her), and the landing issue lands on its last question (root R7).
+    await withViews(browser, seed, size, async (page) => {
+      await recordActs(page);
+      await withSlowedProcessor(page, async () => {
+        // Plan opens on its chart (`/plan`), which is the view's first rows.
+        for (const view of VIEWS) {
+          const where = `${view} at ${sizeName(size)}`;
+          const record = await coldLoad(page, presetPath(seed.key, view));
+          failures.push(...loadFailures(record, await findLastWord(page), where));
+        }
+        const landing = await coldLoad(page, presetPath(seed.landing.key, "conversation"));
+        failures.push(
+          ...landingFailures(
+            landing,
+            seed.landing.question,
+            `conversation of the landing issue at ${sizeName(size)}`
+          )
+        );
+      });
+    });
+  }
+  expect(
+    failures,
+    `views whose first screen comes late or moves, or whose rows find-in-page does not find, at a cold load with the processor slowed four times:\n${failures.join("\n")}`
+  ).toEqual([]);
+});
+
+/** How many times A30 takes each act: it reads the slowest. */
+const ACT_LOADS = 3;
+
+/** The view controls A30 presses, in the view row's own order (`PRESET_ORDER`), each from the view
+ *  before it: Conversation from Dashboard, which each round loads first, and so on to Threads
+ *  from Decisions. A round starts on a document of its own, so each press is its view's first in
+ *  that document, and the three are three independent readings. */
+const PRESSED_VIEWS = [
+  "conversation",
+  "spec",
+  "verification",
+  "plan",
+  "decisions",
+  "threads",
+] as const;
+
+// SLOW(>=2s): the views seed, then at two sizes three cold loads of each of five views, three
+// Enters into the long statement's editor in Spec and in Conversation, and three rounds of six view
+// presses, with the processor slowed four times.
+test("A30 each view's first screen at a cold load, Enter into the 12,000-word statement's editor and each view control's press take no longer than at the base @views", async ({
+  browser,
+}) => {
+  // The pair of Jobs of check `c-acts` runs this row: the base Job on `main` with the word
+  // `record`, which prints the readings, then the head Job with the base's printed readings. CI's
+  // browser suite, on runners of another shape, sets neither, so the row skips there, and a skip is
+  // no pass of `c-acts`.
+  const base = process.env.VIEWS_ACTS_BASE ?? "";
+  test.skip(
+    base === "",
+    "VIEWS_ACTS_BASE is not set: A30 compares the head's acts with a base run's readings, in the pair of Jobs of check c-acts, and a skip is no pass"
+  );
+  test.setTimeout(2_400_000);
+  // A base that is neither the word nor the JSON of a run fails at once, not after the loads.
+  const against = base === "record" ? undefined : parseActsBase(base);
+  const seed = seeded();
+  const loads = new Map<string, number[]>();
+  const failures: string[] = [];
+  const take = (act: string, size: ViewSize, ms: number | undefined) => {
+    if (ms === undefined) {
+      failures.push(
+        `${actKey(act, size)}: a load read no time: the page never had the view's first rows on the screen, or never answered the act`
+      );
+      return;
+    }
+    const key = actKey(act, size);
+    loads.set(key, [...(loads.get(key) ?? []), ms]);
+  };
+  for (const size of ACTS_SIZES) {
+    await withViews(browser, seed, size, async (page) => {
+      await recordActs(page);
+      await withSlowedProcessor(page, async () => {
+        for (const view of VIEWS) {
+          for (let load = 0; load < ACT_LOADS; load += 1) {
+            const record = await coldLoad(page, presetPath(seed.key, view));
+            take(`cold load of ${PRESET_NAMES[view]}`, size, record.rows?.onScreen ?? undefined);
+          }
+        }
+        // Enter on the statement of 12,000 words, as A12 and A24 press it: the row focused, then
+        // the key, read from the key's `keydown` to the editor's `focusin`. The row is focused,
+        // and the page stands still, before the key is armed.
+        for (const view of ["spec", "conversation"] as const) {
+          for (let load = 0; load < ACT_LOADS; load += 1) {
+            await coldLoad(page, presetPath(seed.key, view));
+            const statement = rowOf(page, seed.long).first();
+            await expect(
+              statement,
+              `${view} draws no row of the long statement at ${sizeName(size)}`
+            ).toHaveCount(1);
+            await statement.focus();
+            await expectPageQuiet(page);
+            await armAct(page, "enter", seed.long);
+            await statement.press("Enter");
+            const act = await actReading(page);
+            take(
+              `Enter in ${PRESET_NAMES[view]}`,
+              size,
+              act.start === null || act.end === null
+                ? undefined
+                : Math.round((act.end - act.start) * 10) / 10
+            );
+          }
+        }
+        for (let round = 0; round < ACT_LOADS; round += 1) {
+          const traffic = watchApiRequests(page);
+          await page.goto("about:blank");
+          await gotoIssue(page, presetPath(seed.key, "dashboard"));
+          await expectLoadSettled(traffic);
+          await expectPageQuiet(page);
+          for (const view of PRESSED_VIEWS) {
+            await settleAfter(page, async () => {
+              await armAct(page, "press", view);
+              await pickPreset(page, PRESET_NAMES[view]);
+              await actReading(page);
+            });
+            await expectPageQuiet(page);
+            const act = await actReading(page);
+            take(
+              `press of ${PRESET_NAMES[view]}`,
+              size,
+              act.start === null || act.onScreen === null
+                ? undefined
+                : Math.round((act.onScreen - act.start) * 10) / 10
+            );
+          }
+        }
+      });
+    });
+  }
+  const readings: Record<string, number> = {};
+  for (const [act, times] of loads) {
+    if (times.length === ACT_LOADS) readings[act] = Math.max(...times);
+  }
+  console.log(`VIEWS-ACTS ${JSON.stringify(readings)}`);
+  if (against !== undefined) failures.push(...slowerThanBase(readings, loads, against));
+  expect(
+    failures,
+    `acts that took longer than at the base, or that read no time (the slowest of three at the head against the base's), with the processor slowed four times:\n${failures.join("\n")}`
   ).toEqual([]);
 });
