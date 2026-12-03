@@ -14,6 +14,11 @@ It hands the API the request store as `Store` and the system store as `System` (
 The router's own `/auth` routes read the system store.
 Every background loop runs on the system pool: the loops that take the API's dependencies run on a context marked as the server's own work (`store.WithSystemWork`), so the request store sends their statements to the system pool, as the owner.
 
+`cmd/dispatch` starts the merge window only for the repositories `DISPATCH_MERGE_WINDOW_REPOS` names, and only with the GitHub App's private key.
+It then runs the window's reconcile (`delivery.WindowReconcile.Run`, lease `merge-window-reconcile`) and its evaluator (`mergewindow.Run`, lease `merge-window`), which asks the conflict worker at `DISPATCH_MERGE_WINDOW_WORKER_URL`, a setting the boot requires beside a repository.
+With the list empty, neither starts, so the window reads nothing from GitHub and posts no `merge-window` check run.
+The deployment's `envoy-infra:gcp:Dispatch` renders the list from its input `mergeWindowRepos`, which is empty by default, and the worker's address from `mergeWindowImage`.
+
 The keyword fill (`textversions.Run`, `dispatch-textversions`) takes nothing and writes nothing until the server listens and the registry of live server processes admits the process.
 So the fill never runs inside a migration, and it never runs in a process that the registry refuses or has not admitted yet.
 The pause of the fill reads the answers reads that its process serves, and a process that the registry has not admitted serves none.

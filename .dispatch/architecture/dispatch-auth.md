@@ -15,6 +15,11 @@ The close token stays out of the ordinary read-token cache.
 
 A `githubapp` client built with `WithRateCounter` counts its calls to GitHub on a `githubrate.Counter` (`packages/envoy/githubrate`, outside `internal/` so the daemon reads the same package): its requests go through the counter's transport, and each installation token it mints is registered with its installation, so the calls made with that token count under that installation and the caller kind their context carries. Dispatch's two clients that call with installation tokens count on one Counter, which the rate reading in `cmd/dispatch` reports: the API's, which the architecture importer and the delivery intakes and reconcile share, and the CI reconcile's. The webhook redelivery sweep's client calls with the App's JWT alone, which GitHub charges to no installation, and counts on none.
 
+Every `githubapp` client's requests also go through the request observer's transport, outside the counter's.
+A context that carries an observer (`WithRequestObserver`) is told of each HTTP attempt sent under it, redirects and retries included, by method, path template, installation and status, `0` for an attempt with no answer.
+The merge window's reconcile counts its requests this way (`dispatch-delivery`).
+A context with no observer sends as before.
+
 A personal token's list of projects applies to what the token reads and writes.
 `personalTokenActor` (`api/agent_tokens.go`) reads `agent_tokens.projects` with the token's row into `Credential.Projects`, and a read-only token's row reads as an empty list.
 So the token's viewer (`access.Resolve`) holds its list as it holds a broker token's: a list names which private projects the token reaches, a limited member's token as a full member's, and the token reaches no project its person does not see.

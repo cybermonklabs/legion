@@ -34,13 +34,17 @@ var (
 // deploymentWideCoverageTables are the tables of RowSecurityNoPrivilege (class X) whose privileges
 // the role migration revokes from dispatch_app: main's three search coverage tables
 // (20261124011834, plan departure 16), search_items (20261201082431, written only on the system
-// pool and read by nothing in this release) and main's pull_request_closes (20261202061244, read
-// and written only on the system pool).
-var deploymentWideCoverageTables = []string{"search_coverage_counts", "search_coverage_deltas", "search_coverage_filled", "search_items", "pull_request_closes"}
+// pool and read by nothing in this release), main's pull_request_closes (20261202061244, read
+// and written only on the system pool) and main's three tables of the merge window's evaluator,
+// merge_window_verdicts (20261129143843), merge_window_passes and merge_window_post_attempts
+// (20261129191113), each read and written only on the system pool.
+var deploymentWideCoverageTables = []string{"search_coverage_counts", "search_coverage_deltas", "search_coverage_filled", "search_items", "pull_request_closes",
+	"merge_window_verdicts", "merge_window_passes", "merge_window_post_attempts"}
 
-// deploymentWideCoverageSequences are the identity sequences of search_coverage_deltas and
-// pull_request_closes, whose privileges the role migration revokes from dispatch_app too.
-var deploymentWideCoverageSequences = []string{"search_coverage_deltas_id_seq", "pull_request_closes_id_seq"}
+// deploymentWideCoverageSequences are the identity sequences of search_coverage_deltas,
+// pull_request_closes and merge_window_post_attempts, whose privileges the role migration revokes
+// from dispatch_app too.
+var deploymentWideCoverageSequences = []string{"search_coverage_deltas_id_seq", "pull_request_closes_id_seq", "merge_window_post_attempts_id_seq"}
 
 // requestPoolFixture is the database the request pool's rows share: a migrated database whose
 // pool is the system pool, PUB (public) and PRIV (private, owned by alice) each holding an issue
