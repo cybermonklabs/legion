@@ -37,9 +37,15 @@ const (
 	coverageFoldInterval   = 10 * time.Second
 	coverageFoldJitter     = time.Second
 	coverageFoldTimeout    = coverageFoldInterval
-	coverageFirstBackoff   = 10 * time.Second
 	coverageBackoffCeiling = 10 * time.Minute
 )
+
+// CoverageFirstBackoff is the default first retry bound after a failed recount, and the
+// maximum cmd/dispatch accepts for the test hook that shortens it.
+const CoverageFirstBackoff = 10 * time.Second
+
+// coverageFirstBackoff is set only by cmd/dispatch under test hooks, before RunCounts starts.
+var coverageFirstBackoff = CoverageFirstBackoff
 
 // The recount's bound is the larger of two times. The first is four times the recount's
 // longest time in the coverage-scale Job, rounded up to the next 10 s. The second is four
@@ -386,7 +392,7 @@ func (d CountsDeps) clock() clock.Clock {
 	return d.Clock
 }
 
-// log is where the counts loop and its fill, recount and fold log: Logger, or slog.Default() when
+// log is where the counts loop and its recount and fold log: Logger, or slog.Default() when
 // it is nil.
 func (d CountsDeps) log() *slog.Logger {
 	if d.Logger == nil {
