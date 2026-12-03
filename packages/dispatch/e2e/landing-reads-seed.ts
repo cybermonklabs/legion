@@ -32,7 +32,7 @@ import {
   replyToMessageDelivery,
 } from "./api";
 import { documentEditor } from "./editor";
-import { inboxPane } from "./inbox-pane";
+import { inboxList, inboxPane } from "./inbox-pane";
 import {
   asSession,
   indexedRow,
@@ -78,6 +78,7 @@ export const PAGES = [
   "issue page opened on its Plan tab",
   "issue page opened on its Conversation tab",
   "issue page of an outline reader opened on its children",
+  "inbox below the reading column's width",
 ] as const;
 
 /**
@@ -137,6 +138,10 @@ export interface Landing {
    *  could open - an Inbox's question or thread, a document's ask or comment, a tab's plan or
    *  ask, an outline's task - which its failure names where it never draws it. */
   readonly opens?: string;
+  /** The viewport the tab opens at before its navigation, where the landing measures a width
+   *  other than the project's default - an Inbox below `READING_PANE_QUERY` (1280 px), which
+   *  draws no reading column and sends no `column=1`. */
+  readonly viewport?: { readonly height: number; readonly width: number };
 }
 
 /** What the seed left behind for the landings to open. */
@@ -1296,6 +1301,25 @@ export function landingsOf(world: World): Landing[] {
       name: "issue page of an outline reader opened on its children",
       ...outlineReader,
       ownData: issueDataOf(world.outlineTab.key),
+    },
+    {
+      address: "/",
+      // The Inbox below `READING_PANE_QUERY` (1280 px, `web/src/features/shell/useDialog.ts`)
+      // with no `?item=`: it draws its list of short rows and no reading column, and its landing
+      // read carries no `column` parameter (`web/src/api/queries.ts`, `inboxLandingRead`). Its
+      // own content is the seed's question row in the list with the question's words drawn: the
+      // list and row locators are `e2e/inbox-pane.ts`'s (`inboxList`) and
+      // `e2e/inbox-reading-pane.e2e.ts`'s (`inboxList(page).locator('[data-inbox-row="…"]')`),
+      // and at 1024 px `AskShortRow` (`web/src/features/inbox/Inbox.tsx`) draws `ask.question`
+      // on the row's title line. It has no route chunk: the entry draws the Inbox itself.
+      content: (page) =>
+        inboxList(page).locator(`[data-inbox-row="${world.inboxAsk.id}"]`, {
+          hasText: world.inboxAsk.question,
+        }),
+      opens: `the question row ${world.inboxAsk.id} of ${world.inboxAsk.issue} in the list without the reading column`,
+      name: "inbox below the reading column's width",
+      ownData: inboxData,
+      viewport: { height: 800, width: 1024 },
     },
   ];
 }

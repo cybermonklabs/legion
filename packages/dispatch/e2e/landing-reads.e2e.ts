@@ -30,11 +30,13 @@
  * A page drawn from one wave asks for everything at once; a page drawn from five asks four
  * questions whose answers it already had the means to ask for.
  *
- * What the row drives. Thirteen cold landings, each named in `PAGES` and seeded in
+ * What the row drives. Fourteen cold landings, each named in `PAGES` and seeded in
  * `e2e/landing-reads-seed.ts`:
  *
- * - an issue page, the board, and the inbox opened on an open question written as a decision
- *   block of an issue's spec (`InboxAsk`);
+ * - an issue page, the board, the inbox opened on an open question written as a decision block of
+ *   an issue's spec (`InboxAsk`), and the same inbox below the reading column's width
+ *   (`READING_PANE_QUERY`, 1280 px) with no `?item=`, where it draws its list of short rows and no
+ *   reading column;
  * - the inbox of each of three readers of their own, opened on a thread of theirs whose newest
  *   reply, somebody else's, cites an issue by its key: a comment thread, an issue message thread
  *   and an agent's direct reply (`InboxThread`);
@@ -81,7 +83,8 @@
  * The bounds. Every landing is held to at most `WAVE_BOUND` waves, to the shell's one wave before
  * its own data can start (`SHELL_WAVE_BOUND`) and, where it has a route chunk, to the start of
  * that chunk. Each issue page, the outline reader's included, is held to at most
- * `ISSUE_READ_BOUND` reads as well.
+ * `ISSUE_READ_BOUND` reads as well. Any landing read sent by the inbox below the reading column's
+ * width carries no `column` parameter (`web/src/api/queries.ts`, `inboxLandingRead`).
  *
  * Everything here is made up: this repository is public, so nothing names a real person, host or
  * project.
@@ -275,6 +278,9 @@ async function land(browser: Browser, landing: Landing): Promise<Measurement> {
   try {
     await landing.prepare?.(context);
     const tab = await context.newPage();
+    if (landing.viewport !== undefined) {
+      await tab.setViewportSize(landing.viewport);
+    }
     const from = performance.now();
     const { ended, reads } = recordReads(tab, from);
     let routeChunk: Measurement["routeChunk"];
@@ -316,8 +322,8 @@ async function land(browser: Browser, landing: Landing): Promise<Measurement> {
   }
 }
 
-// SLOW(>=2s): thirteen cold landings, each in a context of its own - a fresh Chromium context, the
-// cold parse of the dashboard bundle it cannot cache, and the landing's own reads, thirteen times
+// SLOW(>=2s): fourteen cold landings, each in a context of its own - a fresh Chromium context, the
+// cold parse of the dashboard bundle it cannot cache, and the landing's own reads, fourteen times
 // over. The cost is the measurement: a warm context would answer reads from its query cache and
 // count waves that a person opening the page never pays.
 // No `@pr` tag: the pull-request lane's real-stack budget is full. It runs on the full lane at the
@@ -411,6 +417,18 @@ test("a cold landing draws each page from at most two waves of reads", async ({ 
             `${stamp(landingRead.startedAt)}: the entry no longer starts it beside that read ` +
             "(web/src/app.tsx, preloadRouteChunk)"
         );
+      }
+    }
+    if (landing.name === "inbox below the reading column's width") {
+      for (const read of reads) {
+        if (read.pathname === LANDING_PATH && new URLSearchParams(read.search).has("column")) {
+          faults.push(
+            `the ${landing.name} sent a landing read with column (` +
+              `${read.pathname}${read.search}): below READING_PANE_QUERY with no ?item= ` +
+              "the Inbox draws no reading column and must not ask for one " +
+              "(web/src/api/queries.ts, inboxLandingRead)"
+          );
+        }
       }
     }
   }
