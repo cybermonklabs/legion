@@ -308,15 +308,15 @@ golang_next_row() {
 YAML
 }
 
-# browser_row <root>: appends the row for the image this repository builds rather than copies,
-# the one .github/workflows/browser-image-publish.yaml pushes. Its tag is the rule a built row's tag
-# follows: the Dockerfile's name without the .Dockerfile suffix, then the first eight hex
-# characters of the digest.
+# browser_row <root> [digest]: appends the browser image row. The tag has the Dockerfile
+# stem followed by the first eight hex characters of the pinned digest.
 browser_row() {
+  local digest=${2:-$BROWSER}
+  local hex=${digest#sha256:}
   cat >> "$1/.github/ci-images.yaml" <<YAML
   - built: .github/docker/browser.Dockerfile
-    tag: browser-60718293
-    digest: $BROWSER
+    tag: browser-${hex:0:8}
+    digest: $digest
 YAML
 }
 
@@ -588,6 +588,22 @@ RECIPE_BASE=$base LABELS="$BROWSER=$published" run_check package "$root"
 check "refuses the stale pin" "$(is "$status" 1)"
 check "says the base contains no pin for the recipe" \
   "$(contains "$out" "has no single valid pin for .github/docker/browser.Dockerfile")"
+
+echo "case: rule 10 — an edited recipe cannot roll back to an older image"
+root=$(fixture built-label-recipe-rollback)
+older=sha256:17a35d9c2155340217a35d9c2155340217a35d9c2155340217a35d9c21553402
+older_recipe=$(recipe "$root")
+cp "$root/.github/ci-images.yaml" "$work/browser-rollback-rows.yaml"
+echo 'RUN echo the base recipe' >> "$root/.github/docker/browser.Dockerfile"
+browser_row "$root"
+base=$(commit_base "$root")
+cp "$work/browser-rollback-rows.yaml" "$root/.github/ci-images.yaml"
+browser_row "$root" "$older"
+echo 'RUN echo the recipe edit' >> "$root/.github/docker/browser.Dockerfile"
+RECIPE_BASE=$base LABELS="$older=$older_recipe" run_check package "$root"
+check "refuses the rollback" "$(is "$status" 1)"
+check "names the base pin that the recipe edit can retain" \
+  "$(contains "$out" "A recipe edit can keep only the base pin $BROWSER.")"
 
 echo "case: rule 10 — recipe ahead of the pin, and this change leaves it as its base holds it"
 # The base already has the edited recipe. This check must refuse the old pin and

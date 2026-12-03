@@ -192,8 +192,8 @@
 # in. That is the read .github/scripts/mirror-ci-images.sh already makes for a row's Go
 # version, with the crane .github/actions/install-crane puts on PATH in ci.yaml's ci-images
 # job, before this mode runs there; one reader of an image config, so the two cannot disagree
-# about which bytes of an index they read. The platform is named because the build pushes
-# linux/amd64 alone, and a read that answered for whatever entry an index happened to carry
+# about which bytes of an index they read. The publisher serves only linux/amd64, and a read
+# that answered for whatever entry an index happened to carry
 # would hold a row to the label of an image this repository never built. A read that fails for
 # any reason — no crane on PATH, a refusal from the registry, an image carrying no label — is a
 # refusal naming what failed, never a pass.
