@@ -671,11 +671,12 @@ func (s *gitLockSweep) holders(locks []gitLock) (gitLockHolders, error) {
 	for _, pid := range pids {
 		process := filepath.Join(s.proc, strconv.Itoa(pid))
 		files := filepath.Join(process, "fd")
-		// The kernel closes an exited process's files (exit_files) before the task is a zombie and
-		// gives an exited task's fd directory to the machine's root alone (task_dump_owner,
-		// fs/proc/base.c), which the launcher is not: it runs as the pod's non-root user
-		// (internal/runtime/sandbox's manifest: RunAsNonRoot, RunAsUser podUser). Without this skip
-		// a git that a stop or the pack's sweep ended would keep every lock until it is reaped.
+		// Linux, which a microVM pod's guest runs, closes an exited process's files (exit_files)
+		// before the task is a zombie, and gives its fd directory to the machine's root alone
+		// (task_dump_owner, fs/proc/base.c), which the launcher is not: it runs as the pod's
+		// non-root user (internal/runtime/sandbox's manifest: RunAsNonRoot, RunAsUser podUser).
+		// Under gVisor that directory reads empty. Without this skip, a git that a stop or the
+		// pack's sweep ended in a microVM pod would keep every lock until it is reaped.
 		if state, _, _, ok := statStateParentAndGroup(s.proc, pid); ok {
 			task := liveTask(s.proc, pid, state)
 			if task == 0 {
