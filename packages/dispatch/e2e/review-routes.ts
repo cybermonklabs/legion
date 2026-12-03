@@ -473,13 +473,17 @@ export const reviewRoutes: readonly ReviewRoute[] = [
     name: "settings",
     path: () => "/settings",
     pattern: "/settings",
-    // The mint form's Set P0 box, which Settings draws only once `GET /api/v1/whoami` has
-    // answered that the person holds `p0` (`web/src/features/settings/AgentTokensSection.tsx`).
-    // The page's heading is drawn while that read is still out, so without this a run can shoot
-    // the page before the box and another after it, against the same baseline.
+    // The token list's own settled state, which Settings draws only once `GET
+    // /api/v1/me/agent-tokens` has answered (`web/src/features/settings/AgentTokensSection.tsx`):
+    // the review seed mints no personal token, so that is the empty list's line, drawn in the
+    // table and in the cards alike. The page's heading is drawn while that read is still out, so
+    // without this a run can shoot the page before the list and another after it, against the
+    // same baseline. The ready list no longer waits on `GET /api/v1/whoami`: the one thing that
+    // read decides in this section, the Set P0 box, stands in the New token and Edit dialogs,
+    // which no shot opens.
     ready: (page) => [
       page.getByRole("heading", { level: 1, name: "Settings" }),
-      page.getByRole("checkbox", { name: "Set P0 (new token)" }),
+      page.getByText("No agent tokens yet.", { exact: true }),
     ],
   },
   {
