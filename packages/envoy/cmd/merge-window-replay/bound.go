@@ -243,7 +243,7 @@ func runBound(ctx context.Context, args []string, log *slog.Logger, stdout io.Wr
 	if err != nil {
 		return fmt.Errorf("bound: cold target pass: %w", err)
 	}
-	passesNeeded := max(1, int(math.Ceil(coldTargetStats.WallSeconds/300.0)))
+	passesNeeded := max(1, int(math.Ceil(coldTargetStats.WallSeconds/boundTargetWindow.Seconds())))
 	out.ColdTarget = boundColdTargetStats{
 		boundTargetStats: coldTargetStats,
 		PassesNeeded:     passesNeeded,
@@ -373,6 +373,6 @@ func runBoundPass(ctx context.Context, pool *workerPool, repo string, base neede
 
 	wall := time.Since(started)
 	stats.WallSeconds = wall.Seconds()
-	stats.Within300s = wall <= boundTargetWindow
+	stats.Within300s = stats.Errors == 0 && stats.Answered == stats.Questions && wall <= boundTargetWindow
 	return stats, nil
 }

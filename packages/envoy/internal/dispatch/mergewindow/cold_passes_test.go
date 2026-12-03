@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -197,7 +198,7 @@ func (cw *coldConflictWorker) stats(base string) (totalReqs, passReqs, passAnswe
 	cw.mu.Lock()
 	defer cw.mu.Unlock()
 	return cw.totalRequests, cw.requestsThisPass, cw.answeredThisPass, len(cw.askedByBase[base]), len(cw.answeredByBase[base]),
-		append([]mergewindow.ConflictKey(nil), cw.repeatedAnswered...), append([]mergewindow.ConflictKey(nil), cw.repeatedInPass...)
+		slices.Clone(cw.repeatedAnswered), slices.Clone(cw.repeatedInPass)
 }
 
 // A cold (uncached) conflict worker that answers only part of a base before the pass deadline
@@ -286,7 +287,6 @@ func TestAColdWorkerFinishesABaseInBoundedPasses(t *testing.T) {
 		return notJudged
 	}
 
-	passesToFinish := 0
 	for pass := 1; pass <= wantPasses; pass++ {
 		_, _, _, _, answeredSoFar, _, _ := cw.stats(base1)
 		remainingQuestions := totalQuestions - answeredSoFar
@@ -350,7 +350,6 @@ func TestAColdWorkerFinishesABaseInBoundedPasses(t *testing.T) {
 			}
 			h.Clock.Advance(time.Minute)
 		} else {
-			passesToFinish = pass
 			if passAnswered != remainingBatches {
 				t.Fatalf("final pass %d answered %d batches, want %d", pass, passAnswered, remainingBatches)
 			}
@@ -361,10 +360,6 @@ func TestAColdWorkerFinishesABaseInBoundedPasses(t *testing.T) {
 				t.Fatalf("across %d passes at base1: distinct asked=%d answered=%d, want %d", pass, distinctAsked, distinctAnswered, totalQuestions)
 			}
 		}
-	}
-
-	if passesToFinish != wantPasses {
-		t.Fatalf("finished in %d passes, want %d (ceil(%d/%d))", passesToFinish, wantPasses, totalBatches, batchesPerPass)
 	}
 
 	// All 24 heads must now have final non-"Not judged" verdicts matching the conflict answers

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -264,13 +265,9 @@ func TestSampleModeGzipped(t *testing.T) {
 		"agreements", "change_conflicts_base", "clean", "clean_target",
 		"conflict", "conflicting", "conflicting_target", "disagreements",
 		"elapsed_seconds", "errors", "pool_questions", "repo",
-		"sampled_questions", "seed",
+		"sampled_questions", "seed", "stale_stacks",
 	}
-	gotKeys := make([]string, 0, len(keyMap))
-	for k := range keyMap {
-		gotKeys = append(gotKeys, k)
-	}
-	slices.Sort(gotKeys)
+	gotKeys := slices.Sorted(maps.Keys(keyMap))
 	if !slices.Equal(gotKeys, wantKeys) {
 		t.Fatalf("sample JSON keys = %v, want %v", gotKeys, wantKeys)
 	}
@@ -420,11 +417,7 @@ func TestBoundMode(t *testing.T) {
 				t.Fatalf("unmarshal bound JSON map: %v", err)
 			}
 			wantKeys := []string{"cold_target", "cpu", "replicas", "repo", "total_cpu", "warm_setup", "warm_target"}
-			gotKeys := make([]string, 0, len(keyMap))
-			for k := range keyMap {
-				gotKeys = append(gotKeys, k)
-			}
-			slices.Sort(gotKeys)
+			gotKeys := slices.Sorted(maps.Keys(keyMap))
 			if !slices.Equal(gotKeys, wantKeys) {
 				t.Fatalf("bound JSON keys = %v, want %v", gotKeys, wantKeys)
 			}
@@ -519,6 +512,64 @@ func TestBoundMode(t *testing.T) {
 		}
 		if got.WarmTarget.Answered != wantTotal || got.ColdTarget.Answered != wantTotal {
 			t.Errorf("answered = (warm=%d, cold=%d), want (%d, %d)", got.WarmTarget.Answered, got.ColdTarget.Answered, wantTotal, wantTotal)
+		}
+	})
+
+	t.Run("errors_prevent_within_300s", func(t *testing.T) {
+		t.Parallel()
+		missingSHA := strings.Repeat("f", 40)
+		errNeeded := neededSet{
+			Repo: fx.repo,
+			Bases: []neededBase{{
+				Base: fx.base2,
+				Questions: []conflicts.Question{
+					fx.needed.Bases[1].Questions[0],
+					{Head: missingSHA, Protected: fx.needed.Bases[1].Questions[0].Protected},
+				},
+			}},
+		}
+		errPath := writeQuestionsPlain(t, errNeeded)
+		outPath := filepath.Join(t.TempDir(), "error-bound.json")
+		var stdout, stderr bytes.Buffer
+		log := slog.New(logging.NewCloudHandler(&stderr))
+
+		err := run(t.Context(), []string{
+			"bound",
+			"--repo", fx.repo,
+			"--git", fx.bareGit,
+			"--questions", errPath,
+			"--cpu", "1",
+			"--replicas", "1",
+			"--out", outPath,
+		}, log, &stdout)
+		if err != nil {
+			t.Fatalf("error-bound failed: %v\nstderr=%s", err, stderr.String())
+		}
+		rawJSON, err := os.ReadFile(outPath)
+		if err != nil {
+			t.Fatalf("read error-bound JSON: %v", err)
+		}
+		assertNoSensitiveLeaks(t, "error-bound JSON", string(rawJSON))
+		assertNoSensitiveLeaks(t, "error-bound stdout", stdout.String())
+		assertNoSensitiveLeaks(t, "error-bound stderr", stderr.String())
+
+		var got boundOutput
+		if err := json.Unmarshal(rawJSON, &got); err != nil {
+			t.Fatalf("unmarshal error-bound boundOutput: %v", err)
+		}
+		for label, s := range map[string]boundTargetStats{
+			"warm_target": got.WarmTarget,
+			"cold_target": got.ColdTarget.boundTargetStats,
+		} {
+			if s.Questions != 2 || s.Answered != 1 || s.Errors != 1 {
+				t.Errorf("%s counts = %+v, want questions=2 answered=1 errors=1", label, s)
+			}
+			if s.WallSeconds > boundTargetWindow.Seconds() {
+				t.Errorf("%s wall_seconds = %v, want <= %v", label, s.WallSeconds, boundTargetWindow.Seconds())
+			}
+			if s.Within300s {
+				t.Errorf("%s within_300s = true, want false when errors=%d", label, s.Errors)
+			}
 		}
 	})
 }

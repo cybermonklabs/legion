@@ -234,23 +234,27 @@ func (r *repository) land(ctx context.Context, g *gitRunner, base, below, head s
 	})
 }
 
+func (g *gitRunner) computeBefore(ctx context.Context, parent, protected string) (beforeEntry, error) {
+	before, err := g.merge(ctx, nil, "change", parent, "priority", protected)
+	if err != nil {
+		return beforeEntry{}, err
+	}
+	if !before.conflicted {
+		return beforeEntry{before: before}, nil
+	}
+	landed, err := g.squash(ctx, parent, before.tree)
+	if err != nil {
+		return beforeEntry{}, err
+	}
+	return beforeEntry{before: before, landed: landed}, nil
+}
+
 // beforeStep resolves and caches Step 2's merge of (parent, protected) and, when conflicted,
 // its squash onto parent. Callers must hold r.objects.RLock().
 func (r *repository) beforeStep(ctx context.Context, g *gitRunner, parent, protected string) (beforeEntry, error) {
 	key := beforeKey{parent: parent, protected: protected}
 	return r.befores.get(ctx, key, func() (beforeEntry, error) {
-		before, err := g.merge(ctx, nil, "change", parent, "priority", protected)
-		if err != nil {
-			return beforeEntry{}, err
-		}
-		if !before.conflicted {
-			return beforeEntry{before: before}, nil
-		}
-		landed, err := g.squash(ctx, parent, before.tree)
-		if err != nil {
-			return beforeEntry{}, err
-		}
-		return beforeEntry{before: before, landed: landed}, nil
+		return g.computeBefore(ctx, parent, protected)
 	})
 }
 
@@ -323,37 +327,21 @@ func (g *gitRunner) steps(ctx context.Context, base, change, protected string) (
 		return VerdictClean, []string{}, nil
 	}
 	// Step 2: an already-stale priority head owns its conflicts with the base.
-	var before mergeResult
-	var landed string
+	var b beforeEntry
 	if g.unchanged {
-		before, err = g.merge(ctx, nil, "change", base, "priority", protected)
-		if err != nil {
-			return "", nil, err
-		}
-		if !before.conflicted {
-			return VerdictConflict, normalNames(ours.paths), nil
-		}
-		// Step 3: apply the change's edits to the priority head merged into the base.
-		// Retry at 1% rename similarity. The retry may only clear the verdict; the
-		// first attempt keeps the paths when neither attempt clears it.
-		landed, err = g.squash(ctx, base, before.tree)
-		if err != nil {
-			return "", nil, err
-		}
+		b, err = g.computeBefore(ctx, base, protected)
 	} else {
-		b, err := g.repo.beforeStep(ctx, g, base, protected)
-		if err != nil {
-			return "", nil, err
-		}
-		if !b.before.conflicted {
-			return VerdictConflict, normalNames(ours.paths), nil
-		}
-		// Step 3: apply the change's edits to the priority head merged into the base.
-		// Retry at 1% rename similarity. The retry may only clear the verdict; the
-		// first attempt keeps the paths when neither attempt clears it.
-		before = b.before
-		landed = b.landed
+		b, err = g.repo.beforeStep(ctx, g, base, protected)
 	}
+	if err != nil {
+		return "", nil, err
+	}
+	if !b.before.conflicted {
+		return VerdictConflict, normalNames(ours.paths), nil
+	}
+	// Step 3: apply the change's edits to the priority head merged into the base.
+	// Retry at 1% rename similarity. The retry may only clear the verdict; the
+	// first attempt keeps the paths when neither attempt clears it.
 	comparison := comparison{g: g, entries: make(map[treePath]treeEntry), blobs: make(map[string][]byte)}
 	var first map[string]bool
 	for attempt := range 2 {
@@ -361,13 +349,13 @@ func (g *gitRunner) steps(ctx context.Context, base, change, protected string) (
 		if attempt == 1 {
 			options = append(options, "--strategy-option=find-renames=1%")
 		}
-		applied, err := g.merge(ctx, options, "change", change, "landed", landed)
+		applied, err := g.merge(ctx, options, "change", change, "landed", b.landed)
 		if err != nil {
 			return "", nil, err
 		}
 		caused := applied.paths
 		if !applied.conflicted {
-			caused, err = comparison.compare(ctx, base, change, ours, before, applied)
+			caused, err = comparison.compare(ctx, base, change, ours, b.before, applied)
 			if err != nil {
 				return "", nil, err
 			}

@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -37,6 +38,7 @@ type sampleOutput struct {
 	Conflicting         int     `json:"conflicting"`
 	Conflict            int     `json:"conflict"`
 	ChangeConflictsBase int     `json:"change_conflicts_base"`
+	StaleStacks         int     `json:"stale_stacks"`
 	Errors              int     `json:"errors"`
 	Agreements          int     `json:"agreements"`
 	Disagreements       int     `json:"disagreements"`
@@ -162,10 +164,7 @@ func runSample(ctx context.Context, args []string, log *slog.Logger, stdout io.W
 		end := min(offset+waveSize, len(pool))
 		waveQuestions := pool[offset:end]
 
-		var batches [][]conflicts.Question
-		for batch := range slices.Chunk(waveQuestions, sampleBatchSize) {
-			batches = append(batches, batch)
-		}
+		batches := slices.Collect(slices.Chunk(waveQuestions, sampleBatchSize))
 
 		unchangedRes := make([]conflicts.Response, len(batches))
 		changedRes := make([]conflicts.Response, len(batches))
@@ -202,19 +201,18 @@ func runSample(ctx context.Context, args []string, log *slog.Logger, stdout io.W
 				u := unchangedRes[i].Answers[j]
 				c := changedRes[i].Answers[j]
 				out.SampledQuestions++
-				switch u.Verdict {
-				case conflicts.VerdictClean:
+				switch {
+				case u.Verdict == conflicts.VerdictClean:
 					out.Clean++
-				case conflicts.VerdictConflict:
+				case u.Verdict == conflicts.VerdictConflict:
 					out.Conflict++
-				case conflicts.VerdictChangeConflictsBase:
+				case u.Verdict == conflicts.VerdictChangeConflictsBase:
 					out.ChangeConflictsBase++
-				case conflicts.VerdictError:
-					out.Errors++
+				case u.Verdict == conflicts.VerdictError && strings.HasPrefix(u.Error, conflicts.StackNotUpToDatePrefix):
+					out.StaleStacks++
 				default:
 					out.Errors++
 				}
-				out.Conflicting = out.Conflict + out.ChangeConflictsBase
 				if answersEqual(u, c) {
 					out.Agreements++
 				} else {
@@ -223,6 +221,7 @@ func runSample(ctx context.Context, args []string, log *slog.Logger, stdout io.W
 			}
 		}
 
+		out.Conflicting = out.Conflict + out.ChangeConflictsBase
 		if out.Clean >= *cleanTarget && out.Conflicting >= *conflictingTarget {
 			break
 		}
@@ -244,6 +243,7 @@ func runSample(ctx context.Context, args []string, log *slog.Logger, stdout io.W
 		"conflicting", out.Conflicting,
 		"conflict", out.Conflict,
 		"change_conflicts_base", out.ChangeConflictsBase,
+		"stale_stacks", out.StaleStacks,
 		"errors", out.Errors,
 		"agreements", out.Agreements,
 		"disagreements", out.Disagreements,
@@ -252,13 +252,14 @@ func runSample(ctx context.Context, args []string, log *slog.Logger, stdout io.W
 	)
 
 	fmt.Fprintf(stdout,
-		"sample: sampled=%d/%d clean=%d conflicting=%d (conflict=%d change_conflicts_base=%d) errors=%d agreements=%d disagreements=%d elapsed=%.3fs\n",
+		"sample: sampled=%d/%d clean=%d conflicting=%d (conflict=%d change_conflicts_base=%d) stale_stacks=%d errors=%d agreements=%d disagreements=%d elapsed=%.3fs\n",
 		out.SampledQuestions,
 		out.PoolQuestions,
 		out.Clean,
 		out.Conflicting,
 		out.Conflict,
 		out.ChangeConflictsBase,
+		out.StaleStacks,
 		out.Errors,
 		out.Agreements,
 		out.Disagreements,
@@ -267,6 +268,11 @@ func runSample(ctx context.Context, args []string, log *slog.Logger, stdout io.W
 
 	if out.Disagreements > 0 {
 		return fmt.Errorf("sample: found %d disagreements out of %d sampled questions", out.Disagreements, out.SampledQuestions)
+	}
+	// An error answer other than a stale stack is a question the worker could not judge (an
+	// unread commit, a git without the method's options), so the sample proves nothing about it.
+	if out.Errors > 0 {
+		return fmt.Errorf("sample: the unchanged worker could not judge %d of %d sampled questions", out.Errors, out.SampledQuestions)
 	}
 	return nil
 }

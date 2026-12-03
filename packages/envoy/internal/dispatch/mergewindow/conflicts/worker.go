@@ -16,6 +16,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -132,6 +133,7 @@ type handler struct {
 	unchanged      bool
 	mux            *http.ServeMux
 	slots          chan struct{}
+	inFlight       atomic.Int64
 	reposMu        sync.Mutex
 	repos          map[string]*repository
 	cacheMu        sync.Mutex
@@ -399,7 +401,9 @@ func (h *handler) answerAll(ctx context.Context, req Request, answers []Answer) 
 	if len(prepared) == 0 {
 		return
 	}
-	subBatches := min(len(prepared), max(1, (h.parallel+3)/4))
+	active := int(h.inFlight.Add(1))
+	defer h.inFlight.Add(-1)
+	subBatches := min(len(prepared), max(1, (h.parallel+active-1)/active))
 	baseSize := len(prepared) / subBatches
 	extra := len(prepared) % subBatches
 	var wg sync.WaitGroup
@@ -445,22 +449,25 @@ func (h *handler) answerBatch(ctx context.Context, repo *repository, req Request
 	results := repo.judgeBatch(ctx, req.FetchToken, req.Base, toRunQ)
 	for j, res := range results {
 		q := toRunQ[j]
-		key := cacheKeyOf(req, q)
-		if errors.Is(res.err, errStackNotUpToDate) {
-			a := errorAnswer(q, res.err)
-			h.remember(key, a)
-			answers[toRunIdx[j]] = a
-			continue
-		}
-		if res.err != nil {
-			answers[toRunIdx[j]] = errorAnswer(q, res.err)
-			continue
-		}
-		a := Answer{Question: q, Verdict: res.verdict, Method: MethodVersion}
-		a.Files, a.FileCount = capFiles(res.files)
-		h.remember(key, a)
-		answers[toRunIdx[j]] = a
+		answers[toRunIdx[j]] = h.finalizeAnswer(cacheKeyOf(req, q), q, res)
 	}
+}
+
+// finalizeAnswer converts a judge result into an Answer and caches definitive outcomes
+// (including errStackNotUpToDate, which is a fact about the commits; transient errors are not cached).
+func (h *handler) finalizeAnswer(key cacheKey, q Question, res judgeResult) Answer {
+	if errors.Is(res.err, errStackNotUpToDate) {
+		a := errorAnswer(q, res.err)
+		h.remember(key, a)
+		return a
+	}
+	if res.err != nil {
+		return errorAnswer(q, res.err)
+	}
+	a := Answer{Question: q, Verdict: res.verdict, Method: MethodVersion}
+	a.Files, a.FileCount = capFiles(res.files)
+	h.remember(key, a)
+	return a
 }
 
 // eachPrepared fetches, together, the commits of groups that the clone of name lacks, then calls
@@ -506,18 +513,7 @@ func (h *handler) answer(ctx context.Context, repo *repository, req Request, q Q
 		return a
 	}
 	verdict, files, err := repo.judgeUnchanged(ctx, req.FetchToken, req.Base, q)
-	if errors.Is(err, errStackNotUpToDate) {
-		answer := errorAnswer(q, err)
-		h.remember(key, answer)
-		return answer
-	}
-	if err != nil {
-		return errorAnswer(q, err)
-	}
-	answer := Answer{Question: q, Verdict: verdict, Method: MethodVersion}
-	answer.Files, answer.FileCount = capFiles(files)
-	h.remember(key, answer)
-	return answer
+	return h.finalizeAnswer(key, q, judgeResult{verdict: verdict, files: files, err: err})
 }
 
 func (h *handler) acquire(ctx context.Context) error {

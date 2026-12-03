@@ -239,9 +239,8 @@ func runIsolatedGit(ctx context.Context, dir, homeDir string, args ...string) ([
 		"GIT_ATTR_NOSYSTEM=1",
 		"LC_ALL=C",
 	}
-	var stdout, stderr bytes.Buffer
+	var stdout bytes.Buffer
 	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
 		return nil, err
 	}

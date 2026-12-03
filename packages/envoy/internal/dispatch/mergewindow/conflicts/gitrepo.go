@@ -107,6 +107,7 @@ func newMemoCache[K comparable, V any](maxSize int) *memoCache[K, V] {
 }
 
 func (c *memoCache[K, V]) get(ctx context.Context, key K, compute func() (V, error)) (V, error) {
+	var call *memoFlight[V]
 	for {
 		c.mu.Lock()
 		if e := c.items[key]; e != nil {
@@ -115,69 +116,75 @@ func (c *memoCache[K, V]) get(ctx context.Context, key K, compute func() (V, err
 			c.mu.Unlock()
 			return val, nil
 		}
-		if call := c.inflight[key]; call != nil {
+		existing := c.inflight[key]
+		if existing == nil {
+			call = &memoFlight[V]{done: make(chan struct{})}
+			c.inflight[key] = call
 			c.mu.Unlock()
-			select {
-			case <-call.done:
-				if call.err != nil {
-					if ctx.Err() != nil {
-						var zero V
-						return zero, ctx.Err()
-					}
-					if errors.Is(call.err, context.Canceled) || errors.Is(call.err, context.DeadlineExceeded) {
-						continue
-					}
-					var zero V
-					return zero, call.err
-				}
-				return call.val, nil
-			case <-ctx.Done():
-				var zero V
-				return zero, ctx.Err()
-			}
+			break
 		}
-		call := &memoFlight[V]{done: make(chan struct{})}
-		c.inflight[key] = call
 		c.mu.Unlock()
-
-		c.misses.Add(1)
-		completed := false
-		var val V
-		var err error
-		func() {
-			defer func() {
-				if !completed {
-					c.mu.Lock()
-					delete(c.inflight, key)
-					call.err = errors.New("cached computation panicked")
-					close(call.done)
-					c.mu.Unlock()
-				}
-			}()
-			val, err = compute()
-			completed = true
-		}()
-
-		c.mu.Lock()
-		delete(c.inflight, key)
-		if err == nil {
-			if e := c.items[key]; e != nil {
-				e.Value = memoEntry[K, V]{key: key, val: val}
-				c.lru.MoveToFront(e)
-			} else {
-				c.items[key] = c.lru.PushFront(memoEntry[K, V]{key: key, val: val})
-				if len(c.items) > c.maxSize {
-					old := c.lru.Back()
-					delete(c.items, old.Value.(memoEntry[K, V]).key)
-					c.lru.Remove(old)
-				}
-			}
+		val, err, retry := waitFlight(ctx, existing)
+		if !retry {
+			return val, err
 		}
-		call.val = val
-		call.err = err
-		close(call.done)
-		c.mu.Unlock()
-		return val, err
+	}
+
+	c.misses.Add(1)
+	completed := false
+	defer func() {
+		if !completed {
+			c.mu.Lock()
+			delete(c.inflight, key)
+			call.err = errors.New("cached computation panicked")
+			close(call.done)
+			c.mu.Unlock()
+		}
+	}()
+	val, err := compute()
+	completed = true
+
+	c.mu.Lock()
+	delete(c.inflight, key)
+	if err == nil {
+		c.putLocked(key, val)
+	}
+	call.val = val
+	call.err = err
+	close(call.done)
+	c.mu.Unlock()
+	return val, err
+}
+
+func waitFlight[V any](ctx context.Context, call *memoFlight[V]) (val V, err error, retry bool) {
+	select {
+	case <-call.done:
+		if call.err == nil {
+			return call.val, nil, false
+		}
+		if ctx.Err() != nil {
+			return val, ctx.Err(), false
+		}
+		if errors.Is(call.err, context.Canceled) || errors.Is(call.err, context.DeadlineExceeded) {
+			return val, nil, true
+		}
+		return val, call.err, false
+	case <-ctx.Done():
+		return val, ctx.Err(), false
+	}
+}
+
+func (c *memoCache[K, V]) putLocked(key K, val V) {
+	if e := c.items[key]; e != nil {
+		e.Value = memoEntry[K, V]{key: key, val: val}
+		c.lru.MoveToFront(e)
+		return
+	}
+	c.items[key] = c.lru.PushFront(memoEntry[K, V]{key: key, val: val})
+	if len(c.items) > c.maxSize {
+		old := c.lru.Back()
+		delete(c.items, old.Value.(memoEntry[K, V]).key)
+		c.lru.Remove(old)
 	}
 }
 
@@ -394,6 +401,10 @@ func (r *repository) judgeBatch(ctx context.Context, token, base string, questio
 
 	toCheck := make([]pendingStep, 0, len(questions))
 	for i, q := range questions {
+		if err := ctx.Err(); err != nil {
+			results[i].err = err
+			continue
+		}
 		l, err := r.land(ctx, g, base, q.Below, q.Head)
 		if err != nil {
 			results[i].err = err
@@ -410,6 +421,12 @@ func (r *repository) judgeBatch(ctx context.Context, token, base string, questio
 		toCheck = append(toCheck, pendingStep{index: i, parent: l.parent, change: l.change})
 	}
 	if len(toCheck) == 0 {
+		return results
+	}
+	if err := ctx.Err(); err != nil {
+		for _, item := range toCheck {
+			results[item.index].err = err
+		}
 		return results
 	}
 	clean, ok := g.step1Batch(ctx, toCheck, questions)
@@ -599,7 +616,7 @@ func (g *gitRunner) isAncestor(ctx context.Context, ancestor, commit string) (bo
 
 // initBare makes the runner's directory an empty bare repository.
 func (g *gitRunner) initBare(ctx context.Context) error {
-	_, err := g.local(ctx, "init", "--bare", "--quiet", "--template=", "--ref-format=files", "--", g.dir)
+	_, err := g.local(ctx, "init", "--bare", "--quiet", "--template=", "--", g.dir)
 	return err
 }
 

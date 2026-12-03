@@ -3,9 +3,6 @@ package conflicts_test
 import (
 	"fmt"
 	"net/http/httptest"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -316,64 +313,11 @@ func TestParseMergeTreeStdin(t *testing.T) {
 // Not parallel: calls conflicts.SetMaintainEvery.
 func TestMaintenanceClearsKeptLandings(t *testing.T) {
 	conflicts.SetMaintainEvery(t, 1)
-	root := t.TempDir()
-	home := t.TempDir()
-	gitRun := func(dir string, args ...string) string {
-		t.Helper()
-		cmd := exec.CommandContext(t.Context(), "git", append([]string{"-c", "user.name=CI test", "-c", "user.email=ci-test@example.com"}, args...)...)
-		cmd.Dir = dir
-		cmd.Env = []string{
-			"HOME=" + home,
-			"GIT_CONFIG_NOSYSTEM=1",
-			"GIT_CONFIG_GLOBAL=/dev/null",
-			"GIT_TERMINAL_PROMPT=0",
-			"GIT_AUTHOR_DATE=2000-01-01T00:00:00Z",
-			"GIT_COMMITTER_DATE=2000-01-01T00:00:00Z",
-			"GIT_CONFIG_COUNT=1",
-			"GIT_CONFIG_KEY_0=protocol.file.allow",
-			"GIT_CONFIG_VALUE_0=always",
-		}
-		out, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("git %v: %v\n%s", args, err, out)
-		}
-		return strings.TrimSpace(string(out))
-	}
-	originRepo := filepath.Join(root, "server", "o", "r.git")
-	if err := os.MkdirAll(filepath.Dir(originRepo), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	gitRun(root, "init", "--bare", "--quiet", originRepo)
-	gitRun(originRepo, "config", "uploadpack.allowFilter", "true")
-	gitRun(originRepo, "config", "uploadpack.allowAnySHA1InWant", "true")
+	o := mergewindowtest.NewOrigin(t)
+	base := o.SHA("main")
 
-	work := filepath.Join(root, "work")
-	gitRun(root, "init", "--quiet", "-b", "main", work)
-	commit := func(parent, msg string, files map[string]string) string {
-		t.Helper()
-		if parent != "" {
-			gitRun(work, "checkout", "--quiet", "--detach", parent)
-		}
-		for name, content := range files {
-			if err := os.WriteFile(filepath.Join(work, name), []byte(content), 0o600); err != nil {
-				t.Fatal(err)
-			}
-		}
-		gitRun(work, "add", "-A")
-		gitRun(work, "commit", "--quiet", "-m", msg)
-		sha := gitRun(work, "rev-parse", "HEAD")
-		gitRun(work, "push", "--quiet", originRepo, sha+":refs/fixture/"+sha)
-		return sha
-	}
-	base := commit("", "base", map[string]string{"a.txt": "base\n", "b.txt": "base\n"})
-	headA := commit(base, "headA", map[string]string{"a.txt": "headA\n"})
-	headB := commit(base, "headB", map[string]string{"b.txt": "headB\n"})
-	protA := commit(base, "protA", map[string]string{"a.txt": "protA\n"})
-	protB := commit(base, "protB", map[string]string{"b.txt": "protB\n"})
-
-	originURL := "file://" + filepath.Join(root, "server")
-	changedHandler := conflicts.NewHandler(t.TempDir(), originURL, 2)
-	unchangedHandler := conflicts.NewUnchangedHandler(t.TempDir(), originURL, 2)
+	changedHandler := conflicts.NewHandler(t.TempDir(), o.URL(), 2)
+	unchangedHandler := conflicts.NewUnchangedHandler(t.TempDir(), o.URL(), 2)
 	changedServer := httptest.NewServer(changedHandler)
 	defer changedServer.Close()
 	unchangedServer := httptest.NewServer(unchangedHandler)
@@ -381,20 +325,23 @@ func TestMaintenanceClearsKeptLandings(t *testing.T) {
 	changedClient := conflicts.NewClient(changedServer.URL, changedServer.Client())
 	unchangedClient := conflicts.NewClient(unchangedServer.URL, unchangedServer.Client())
 
-	// First request lands headA and headB, then triggers maintenance (clearing kept landings
-	// and deleting loose objects).
+	// First request lands m_apart and m_moved, exercises Step 2 + Step 3 against stale
+	// protected p12 (creating and caching its squash commit), and triggers maintenance
+	// (clearing kept landings and kept step-2 merges and deleting loose objects).
 	req1 := conflicts.Request{Repo: "o/r", Base: base, Questions: []conflicts.Question{
-		{Head: headA, Protected: protA},
-		{Head: headB, Protected: protB},
+		{Head: o.SHA("m_apart"), Protected: o.SHA("p12")},
+		{Head: o.SHA("m_moved"), Protected: o.SHA("p11")},
 	}}
-	// Second request asks the same heads against different protected heads (missing the answer
-	// cache, so it must re-land after maintenance rather than reusing deleted loose SHAs).
+	// Second request asks the same heads and stale protected p12 in new pairings (missing the
+	// answer cache, so it must re-land both heads and recompute Step 2 for p12 rather than
+	// reusing deleted loose SHAs).
 	req2 := conflicts.Request{Repo: "o/r", Base: base, Questions: []conflicts.Question{
-		{Head: headA, Protected: protB},
-		{Head: headB, Protected: protA},
+		{Head: o.SHA("m_moved"), Protected: o.SHA("p12")},
+		{Head: o.SHA("m_apart"), Protected: o.SHA("p11")},
 	}}
 
-	for _, req := range []conflicts.Request{req1, req2} {
+	runAndCompare := func(req conflicts.Request) {
+		t.Helper()
 		got, err := changedClient.Conflicts(t.Context(), req)
 		if err != nil {
 			t.Fatal(err)
@@ -407,9 +354,24 @@ func TestMaintenanceClearsKeptLandings(t *testing.T) {
 			t.Fatalf("after maintenance mismatch:\n  got:  %+v\n  want: %+v", got.Answers, want.Answers)
 		}
 	}
-	// Each request had 2 heads, and maintenance cleared kept landings between them, so at least 4
-	// landings had to be computed.
-	if misses := conflicts.LandingMisses(changedHandler); misses < 4 {
-		t.Fatalf("LandingMisses = %d, want >= 4 after maintenance cleared kept landings", misses)
+
+	runAndCompare(req1)
+	landingAfter1 := conflicts.LandingMisses(changedHandler)
+	beforeAfter1 := conflicts.BeforeMisses(changedHandler)
+	if landingAfter1 < 2 {
+		t.Fatalf("LandingMisses after req1 = %d, want >= 2", landingAfter1)
+	}
+	if beforeAfter1 < 1 {
+		t.Fatalf("BeforeMisses after req1 = %d, want >= 1", beforeAfter1)
+	}
+
+	runAndCompare(req2)
+	landingAfter2 := conflicts.LandingMisses(changedHandler)
+	beforeAfter2 := conflicts.BeforeMisses(changedHandler)
+	if landingAfter2 < landingAfter1+2 {
+		t.Fatalf("LandingMisses = %d -> %d, want increase of at least 2 after maintenance cleared kept landings", landingAfter1, landingAfter2)
+	}
+	if beforeAfter2 <= beforeAfter1 {
+		t.Fatalf("BeforeMisses = %d -> %d, want increase after maintenance cleared kept step-2 merges", beforeAfter1, beforeAfter2)
 	}
 }
