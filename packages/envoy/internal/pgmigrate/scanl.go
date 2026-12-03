@@ -18,10 +18,14 @@ import (
 // the longest match at the scan position wins, and the earliest rule in the file wins a tie
 // (flex(1), "How the input is matched"). lexSQL's driver does exactly that over the rules of the
 // state it is in, which is why the rules are kept in scan.l's order and why a rule may not be
-// moved without checking the ties it would change. INITIAL holds 41 of scan.l's 41 INITIAL
-// rules, in scan.l's order, and every other start state all of its own, but for <xqs>, whose
-// three rules - {quotecontinuefail}, {other} and <<EOF>> - share one action and are folded into
-// the driver's branch for that state.
+// moved without checking the ties it would change. It asks only the rules whose pattern can
+// begin with the byte at the scan position, in that same order (lexCandidates), and of those
+// only the ones that can still win, by the byte after it (lexCandidate.mayWin): a rule that
+// cannot begin there matches nothing there, and one that can match no more than the match in
+// hand cannot take it, so leaving either out changes neither the longest match nor the earliest
+// rule of a tie. INITIAL holds 41 of scan.l's 41 INITIAL rules, in scan.l's order, and every
+// other start state all of its own, but for <xqs>, whose three rules - {quotecontinuefail},
+// {other} and <<EOF>> - share one action and are folded into the driver's branch for that state.
 //
 // scan.l raises errors (yyerror, ereport(ERROR)) for text Postgres refuses: an unterminated
 // literal or comment, trailing junk after a number or a parameter, an invalid integer, a bad
@@ -89,11 +93,26 @@ type lexer struct {
 	pos    int // the scan position, flex's yy_c_buf_p
 	start  int // yylloc, which SET_YYLLOC() sets to the start of the token being read
 	kind   sqlTokenKind
-	before lexState        // yyextra->state_before_str_stop
-	depth  int             // yyextra->xcdepth
-	dolq   string          // yyextra->dolqstart
-	lit    strings.Builder // yyextra->literalbuf, emptied by startlit() and filled by addlit()
-	emit   func(sqlToken)
+	before lexState // yyextra->state_before_str_stop
+	depth  int      // yyextra->xcdepth
+	dolq   string   // yyextra->dolqstart
+
+	// litFrom, litTo and lit are yyextra->literalbuf, which startlit() empties and addlit() and
+	// addlitchar() fill. While the literal is one run of the text, it is text[litFrom:litTo] and
+	// no byte of it is copied; the first byte added that is not the next byte of that run - an
+	// escape's, a doubled quote's, the next part after a quote continuation - copies the run into
+	// lit, which holds the literal from then on (litCopied). So a quoted identifier or an E'…'
+	// literal that holds no such byte costs its reader no allocation.
+	litFrom, litTo int
+	lit            strings.Builder
+	litCopied      bool
+
+	// emit is handed every token in order (lexSQL). A TokenReader, which pulls its tokens one at a
+	// time, gives none: ret then keeps the token in tok and sets have, and a run of space is
+	// handed to nobody (actWhitespace).
+	emit func(sqlToken)
+	tok  sqlToken
+	have bool
 
 	// sawNonASCII is yyextra->saw_non_ascii: an escape of <xe> has made a byte that is not
 	// 7-bit ASCII, which is what makes the <xqs> action verify the literal it assembled.
@@ -126,161 +145,277 @@ type lexer struct {
 	failAt int
 }
 
-// lexRule is one rule of scan.l's rules section: the name of its pattern as scan.l spells it, the
-// pattern as a matcher returning the length of its match at i (-1 for no match, which a
-// zero-length match is also reported as, flex never choosing one here), and its action.
+// lexRule is one rule of scan.l's rules section: the name of its pattern as scan.l spells it, its
+// pattern (lexMatcher) and its action (lexAction).
 type lexRule struct {
-	name  string
-	match func(l *lexer, i int) int
-	act   func(l *lexer, i, n int)
+	name    string
+	matcher lexMatcher
+	action  lexAction
 }
+
+// match is the length of the rule's match at i: -1 for no match, which a zero-length match is
+// also reported as, flex never choosing one here.
+func (r lexRule) match(l *lexer, i int) int { return r.matcher.match(l, i) }
+
+// act takes the rule's action on the n bytes it matched at i.
+func (r lexRule) act(l *lexer, i, n int) { r.action.act(l, i, n) }
 
 // lexRules holds, per start state, the rules of scan.l that are active in it, in scan.l's order.
 var lexRules = [lexStates][]lexRule{
 	lexInitial: {
-		{"{whitespace}", matchWhitespace, actWhitespace},
-		{"{xcstart}", matchXcstart, actXcstart},
-		{"{xbstart}", matchXbstart, actXbstart},
-		{"{xhstart}", matchXhstart, actXhstart},
-		{"{xnstart}", matchXnstart, actXnstart},
-		{"{xqstart}", matchQuote, actXqstart},
-		{"{xestart}", matchXestart, actXestart},
-		{"{xusstart}", matchXusstart, actXusstart},
-		{"{dolqdelim}", matchDolqdelim, actDolqdelim},
-		{"{dolqfailed}", matchDolqfailed, actDolqfailed},
-		{"{xdstart}", matchDquote, actXdstart},
-		{"{xuistart}", matchXuistart, actXuistart},
-		{"{xufailed}", matchXufailed, actXufailed},
-		{"{typecast}", literal("::"), actOneToken(sqlOther)},
-		{"{dot_dot}", literal(".."), actOneToken(sqlOther)},
-		{"{colon_equals}", literal(":="), actOneToken(sqlOther)},
-		{"{equals_greater}", literal("=>"), actOneToken(sqlOther)},
-		{"{less_equals}", literal("<="), actOneToken(sqlOther)},
-		{"{greater_equals}", literal(">="), actOneToken(sqlOther)},
-		{"{less_greater}", literal("<>"), actOneToken(sqlOther)},
-		{"{not_equals}", literal("!="), actOneToken(sqlOther)},
-		{"{self}", matchSelf, actOneToken(sqlOther)},
-		{"{operator}", matchOperator, actOperator},
-		{"{param}", matchParam, actParam},
-		{"{param_junk}", matchParamJunk, actJunk(sqlParam)},
-		{"{decinteger}", matchDecinteger, actOneToken(sqlNumber)},
-		{"{hexinteger}", matchHexinteger, actOneToken(sqlNumber)},
-		{"{octinteger}", matchOctinteger, actOneToken(sqlNumber)},
-		{"{bininteger}", matchBininteger, actOneToken(sqlNumber)},
-		{"{hexfail}", matchHexfail, actJunk(sqlNumber)},
-		{"{octfail}", matchOctfail, actJunk(sqlNumber)},
-		{"{binfail}", matchBinfail, actJunk(sqlNumber)},
-		{"{numeric}", matchNumeric, actOneToken(sqlNumber)},
-		{"{numericfail}", matchNumericfail, actNumericfail},
-		{"{real}", matchReal, actOneToken(sqlNumber)},
-		{"{realfail}", matchRealfail, actJunk(sqlNumber)},
-		{"{integer_junk}", matchIntegerJunk, actJunk(sqlNumber)},
-		{"{numeric_junk}", matchNumericJunk, actJunk(sqlNumber)},
-		{"{real_junk}", matchRealJunk, actJunk(sqlNumber)},
-		{"{identifier}", matchIdentifier, actOneToken(sqlWord)},
-		{"{other}", matchOther, actOneToken(sqlOther)},
+		{"{whitespace}", matcherWhitespace, actionWhitespace},
+		{"{xcstart}", matcherXcstart, actionXcstart},
+		{"{xbstart}", matcherXbstart, actionXbstart},
+		{"{xhstart}", matcherXhstart, actionXhstart},
+		{"{xnstart}", matcherXnstart, actionXnstart},
+		{"{xqstart}", matcherQuote, actionXqstart},
+		{"{xestart}", matcherXestart, actionXestart},
+		{"{xusstart}", matcherXusstart, actionXusstart},
+		{"{dolqdelim}", matcherDolqdelim, actionDolqdelim},
+		{"{dolqfailed}", matcherDolqfailed, actionDolqfailed},
+		{"{xdstart}", matcherDquote, actionXdstart},
+		{"{xuistart}", matcherXuistart, actionXuistart},
+		{"{xufailed}", matcherXufailed, actionXufailed},
+		{"{typecast}", matcherTypecast, actionOther},
+		{"{dot_dot}", matcherDotDot, actionOther},
+		{"{colon_equals}", matcherColonEquals, actionOther},
+		{"{equals_greater}", matcherEqualsGreater, actionOther},
+		{"{less_equals}", matcherLessEquals, actionOther},
+		{"{greater_equals}", matcherGreaterEquals, actionOther},
+		{"{less_greater}", matcherLessGreater, actionOther},
+		{"{not_equals}", matcherNotEquals, actionOther},
+		{"{self}", matcherSelf, actionOther},
+		{"{operator}", matcherOperator, actionOperator},
+		{"{param}", matcherParam, actionParam},
+		{"{param_junk}", matcherParamJunk, actionParamJunk},
+		{"{decinteger}", matcherDecinteger, actionNumber},
+		{"{hexinteger}", matcherHexinteger, actionNumber},
+		{"{octinteger}", matcherOctinteger, actionNumber},
+		{"{bininteger}", matcherBininteger, actionNumber},
+		{"{hexfail}", matcherHexfail, actionNumberJunk},
+		{"{octfail}", matcherOctfail, actionNumberJunk},
+		{"{binfail}", matcherBinfail, actionNumberJunk},
+		{"{numeric}", matcherNumeric, actionNumber},
+		{"{numericfail}", matcherNumericfail, actionNumericfail},
+		{"{real}", matcherReal, actionNumber},
+		{"{realfail}", matcherRealfail, actionNumberJunk},
+		{"{integer_junk}", matcherIntegerJunk, actionNumberJunk},
+		{"{numeric_junk}", matcherNumericJunk, actionNumberJunk},
+		{"{real_junk}", matcherRealJunk, actionNumberJunk},
+		{"{identifier}", matcherIdentifier, actionWord},
+		{"{other}", matcherOther, actionOther},
 	},
 	lexXC: {
-		{"<xc>{xcstart}", matchXcstart, actXcDeeper},
-		{"<xc>{xcstop}", matchXcstop, actXcstop},
-		{"<xc>{xcinside}", matchXcinside, actSkip},
-		{"<xc>{op_chars}", matchOpChar, actSkip},
-		{`<xc>\*+`, matchStars, actSkip},
+		{"<xc>{xcstart}", matcherXcstart, actionXcDeeper},
+		{"<xc>{xcstop}", matcherXcstop, actionXcstop},
+		{"<xc>{xcinside}", matcherXcinside, actionSkip},
+		{"<xc>{op_chars}", matcherOpChar, actionSkip},
+		{`<xc>\*+`, matcherStars, actionSkip},
 	},
 	lexXB: {
-		{"<xb>{xbinside}", matchXbinside, actSkip},
-		{"<xb>{quote}", matchQuote, actQuoteStop},
+		{"<xb>{xbinside}", matcherXbinside, actionSkip},
+		{"<xb>{quote}", matcherQuote, actionQuoteStop},
 	},
 	lexXH: {
-		{"<xh>{xhinside}", matchXhinside, actSkip},
-		{"<xh>{quote}", matchQuote, actQuoteStop},
+		{"<xh>{xhinside}", matcherXhinside, actionSkip},
+		{"<xh>{quote}", matcherQuote, actionQuoteStop},
 	},
 	lexXQ: {
-		{"<xq>{quote}", matchQuote, actQuoteStop},
-		{"<xq>{xqdouble}", literal("''"), actSkip},
-		{"<xq>{xqinside}", matchXqinside, actSkip},
+		{"<xq>{quote}", matcherQuote, actionQuoteStop},
+		{"<xq>{xqdouble}", matcherXqdouble, actionSkip},
+		{"<xq>{xqinside}", matcherXqinside, actionSkip},
 	},
 	lexXE: {
-		{"<xe>{quote}", matchQuote, actQuoteStop},
-		{"<xe>{xqdouble}", literal("''"), actXqdouble},
-		{"<xe>{xeinside}", matchXeinside, actAddLit},
-		{"<xe>{xeunicode}", matchXeunicode, actXeunicode},
-		{"<xe>{xeunicodefail}", matchXeunicodefail, actXeunicodefail},
-		{"<xe>{xeescape}", matchXeescape, actXeescape},
-		{"<xe>{xeoctesc}", matchXeoctesc, actXeoctesc},
-		{"<xe>{xehexesc}", matchXehexesc, actXehexesc},
-		{"<xe>.", matchDot, actAddLit},
+		{"<xe>{quote}", matcherQuote, actionQuoteStop},
+		{"<xe>{xqdouble}", matcherXqdouble, actionXqdouble},
+		{"<xe>{xeinside}", matcherXeinside, actionAddLit},
+		{"<xe>{xeunicode}", matcherXeunicode, actionXeunicode},
+		{"<xe>{xeunicodefail}", matcherXeunicodefail, actionXeunicodefail},
+		{"<xe>{xeescape}", matcherXeescape, actionXeescape},
+		{"<xe>{xeoctesc}", matcherXeoctesc, actionXeoctesc},
+		{"<xe>{xehexesc}", matcherXehexesc, actionXehexesc},
+		{"<xe>.", matcherDot, actionAddLit},
 	},
 	lexXEU: {
-		{"<xeu>{xeunicode}", matchXeunicode, actXeuSecond},
-		{"<xeu>.", matchDot, actXeuFail},
-		{`<xeu>\n`, matchNewlineByte, actXeuFail},
-		{"<xeu>{xeunicodefail}", matchXeunicodefail, actXeunicodefail},
+		{"<xeu>{xeunicode}", matcherXeunicode, actionXeuSecond},
+		{"<xeu>.", matcherDot, actionXeuFail},
+		{`<xeu>\n`, matcherNewlineByte, actionXeuFail},
+		{"<xeu>{xeunicodefail}", matcherXeunicodefail, actionXeunicodefail},
 	},
 	lexXUS: {
-		{"<xus>{quote}", matchQuote, actQuoteStop},
-		{"<xus>{xqdouble}", literal("''"), actSkip},
-		{"<xus>{xqinside}", matchXqinside, actSkip},
+		{"<xus>{quote}", matcherQuote, actionQuoteStop},
+		{"<xus>{xqdouble}", matcherXqdouble, actionSkip},
+		{"<xus>{xqinside}", matcherXqinside, actionSkip},
 	},
 	lexXDolq: {
-		{"<xdolq>{dolqdelim}", matchDolqdelim, actXdolqDelim},
-		{"<xdolq>{dolqinside}", matchDolqinside, actSkip},
-		{"<xdolq>{dolqfailed}", matchDolqfailed, actSkip},
-		{"<xdolq>.", matchDot, actSkip},
+		{"<xdolq>{dolqdelim}", matcherDolqdelim, actionXdolqDelim},
+		{"<xdolq>{dolqinside}", matcherDolqinside, actionSkip},
+		{"<xdolq>{dolqfailed}", matcherDolqfailed, actionSkip},
+		{"<xdolq>.", matcherDot, actionSkip},
 	},
 	lexXD: {
-		{"<xd>{xdstop}", matchDquote, actXdstop},
-		{"<xd>{xddouble}", literal(`""`), actXddouble},
-		{"<xd>{xdinside}", matchXdinside, actXdinside},
+		{"<xd>{xdstop}", matcherDquote, actionXdstop},
+		{"<xd>{xddouble}", matcherXddouble, actionXddouble},
+		{"<xd>{xdinside}", matcherXdinside, actionXdinside},
 	},
 	lexXUI: {
-		{"<xui>{dquote}", matchDquote, actXdstop},
-		{"<xui>{xddouble}", literal(`""`), actXddouble},
-		{"<xui>{xdinside}", matchXdinside, actXdinside},
+		{"<xui>{dquote}", matcherDquote, actionXdstop},
+		{"<xui>{xddouble}", matcherXddouble, actionXddouble},
+		{"<xui>{xdinside}", matcherXdinside, actionXdinside},
 	},
 }
+
+// lexCandidate is one rule of lexCandidates: its pattern, its action, and whether the pattern
+// can match one byte alone (lexMatcher.oneByte), which with the bytes the pattern can go on with
+// (lexFollows) says where it cannot win before it is asked (mayWin).
+type lexCandidate struct {
+	matcher lexMatcher
+	action  lexAction
+	oneByte bool
+}
+
+// mayWin reports whether the candidate can match more than length bytes where next follows the
+// byte it would begin with, next being -1 at the end of the text. flex takes the longest match
+// and the earliest rule of the file in a tie, so after a match of length the candidate wins only
+// with a longer one: a match of one byte where nothing has matched, or otherwise a match of two
+// bytes or more, whose second byte is next.
+func (c *lexCandidate) mayWin(length, next int) bool {
+	if length == 0 && c.oneByte {
+		return true
+	}
+	return next >= 0 && lexFollows[c.matcher][next>>6]&(1<<(next&63)) != 0
+}
+
+// lexFollows holds, for each pattern, the bytes that can follow its first in a match of two
+// bytes or more (lexMatcher.follows), one bit for each.
+var lexFollows = func() (follows [lexMatchers][4]uint64) {
+	for m := range lexMatchers {
+		for c := range 256 {
+			if m.follows(byte(c)) {
+				follows[m][c>>6] |= 1 << (c & 63)
+			}
+		}
+	}
+	return follows
+}()
+
+// lexCandidates holds, per start state and per byte, the rules of lexRules[state] whose pattern
+// can begin with that byte, in scan.l's order. It is built from each pattern's own first bytes
+// (lexMatcher.begins) and from nothing else, so a list leaves out only a rule that cannot match
+// where the byte stands: the driver asks those it holds and no other, and reads the same longest
+// match, and the same earliest rule of a tie, as asking all of them. INITIAL holds two of its 41
+// rules at a letter that begins no literal, and fifteen at a 0. The bytes of a state whose lists
+// hold the same rules share one list.
+var lexCandidates = func() (candidates [lexStates][256][]lexCandidate) {
+	built := map[string][]lexCandidate{}
+	for state := range lexStates {
+		for c := range 256 {
+			rules := []byte{byte(state)}
+			for r, rule := range lexRules[state] {
+				if rule.matcher.begins(byte(c)) {
+					rules = append(rules, byte(r))
+				}
+			}
+			list, ok := built[string(rules)]
+			if !ok {
+				for _, r := range rules[1:] {
+					rule := lexRules[state][r]
+					list = append(list, lexCandidate{matcher: rule.matcher, action: rule.action, oneByte: rule.matcher.oneByte()})
+				}
+				built[string(rules)] = list
+			}
+			candidates[state][c] = list
+		}
+	}
+	return candidates
+}()
 
 // lexSQL reads text as scan.l reads it with standard_conforming_strings standardConformingStrings,
 // calling emit with every token in order, and returns where scan.l first raised an error, or -1.
 // hooks, nil but in TestOperatorRunLexingIsLinear, are told the reading's work (lexHooks).
 func lexSQL(text string, standardConformingStrings bool, emit func(sqlToken), hooks *lexHooks) int {
-	l := &lexer{text: text, standardConformingStrings: standardConformingStrings, emit: emit, failAt: -1, hooks: hooks}
+	l := lexer{text: text, standardConformingStrings: standardConformingStrings, emit: emit, failAt: -1, hooks: hooks}
 	for l.pos < len(text) {
-		if l.state == lexXQS {
-			// <xqs>{quotecontinue} is the only rule of this state with an action of its own.
-			// <xqs>{quotecontinuefail}, <xqs>{other} and <xqs><<EOF>> share one action: throw
-			// everything after the end quote back with yyless(0) and return the literal. That
-			// action runs wherever {quotecontinue} does not match, so the three need no
-			// patterns of their own and lexRules holds no row for this state.
-			if n := matchQuotecontinue(l, l.pos); n > 0 {
-				actQuotecontinue(l, l.pos, n)
-			} else {
-				actQuoteStopFail(l, l.pos, 0)
-			}
-			continue
-		}
-		best, length := -1, 0
-		for r := range lexRules[l.state] {
-			// flex takes the longest match, and the earliest rule of the file in a tie.
-			if n := lexRules[l.state][r].match(l, l.pos); n > length {
-				best, length = r, n
-			}
-		}
-		if best < 0 {
-			// No rule of this state matches. Every state of scan.l has a rule for any one byte,
-			// so this is a state of this reading that has lost one, and the byte it cannot read
-			// is a byte whose meaning it does not know: a carriage return in <xeu> was exactly
-			// that, and skipping it printed the tail of a refused statement. Failing here covers
-			// the rest of the text, which is the answer a reading that cannot go on owes, and
-			// taking the byte keeps the loop finite.
-			l.fail()
-			l.pos++
-			continue
-		}
-		lexRules[l.state][best].act(l, l.pos, length)
+		l.step()
 	}
 	l.atEOF()
 	return l.failAt
+}
+
+// step reads at the scan position, which is before the end of the text, as flex reads there: it
+// takes the action of the rule with the longest match, the earliest rule of the file in a tie.
+// It asks only the rules of the state that can begin with the byte there (lexCandidates), and of
+// those only the ones that can still win (lexCandidate.mayWin), which is what makes it cheap: a
+// letter is read by asking {identifier} alone rather than every rule of INITIAL, and the dot of
+// a.b by asking {self} alone rather than {self} and the five numbers a dot can begin. lexSQL and
+// a TokenReader read a text through it alike.
+//
+// The patterns most tokens are read by - {identifier}, {whitespace} and {self} - and the actions
+// they take are called by name ahead of lexMatcher.match and lexAction.act, which call the same
+// functions through a jump table: a call by name is a direct call, and actOneToken's is inlined.
+// On the statements BenchmarkBind binds, a TokenReader read them about an eighth faster so.
+func (l *lexer) step() {
+	if l.state == lexXQS {
+		// <xqs>{quotecontinue} is the only rule of this state with an action of its own.
+		// <xqs>{quotecontinuefail}, <xqs>{other} and <xqs><<EOF>> share one action: throw
+		// everything after the end quote back with yyless(0) and return the literal. That
+		// action runs wherever {quotecontinue} does not match, so the three need no patterns
+		// of their own and lexRules holds no row for this state.
+		if n := matchQuotecontinue(l, l.pos); n > 0 {
+			actQuotecontinue(l, l.pos, n)
+		} else {
+			actQuoteStopFail(l, l.pos, 0)
+		}
+		return
+	}
+	at, next := l.pos, -1
+	if at+1 < len(l.text) {
+		next = int(l.text[at+1])
+	}
+	var action lexAction
+	length := 0
+	candidates := lexCandidates[l.state][l.text[at]]
+	for i := range candidates {
+		// flex takes the longest match, and the earliest rule of the file in a tie.
+		if candidate := &candidates[i]; candidate.mayWin(length, next) {
+			// By name first, as step's comment says.
+			var n int
+			switch candidate.matcher {
+			case matcherIdentifier:
+				n = matchIdentifier(l, at)
+			case matcherWhitespace:
+				n = matchWhitespace(l, at)
+			case matcherSelf:
+				n = matchSelf(l, at)
+			default:
+				n = candidate.matcher.match(l, at)
+			}
+			if n > length {
+				action, length = candidate.action, n
+			}
+		}
+	}
+	if length == 0 {
+		// No rule of this state matches. Every state of scan.l has a rule for any one byte, so
+		// this is a state of this reading that has lost one, and the byte it cannot read is a
+		// byte whose meaning it does not know: a carriage return in <xeu> was exactly that, and
+		// skipping it printed the tail of a refused statement. Failing here covers the rest of
+		// the text, which is the answer a reading that cannot go on owes, and taking the byte
+		// keeps the reading finite.
+		l.fail()
+		l.pos++
+		return
+	}
+	switch action {
+	case actionWord:
+		actOneToken(l, at, length, sqlWord)
+	case actionWhitespace:
+		actWhitespace(l, at, length)
+	case actionOther:
+		actOneToken(l, at, length, sqlOther)
+	default:
+		action.act(l, at, length)
+	}
 }
 
 // atEOF runs scan.l's <<EOF>> rules, which are named beside each case.
@@ -331,15 +466,69 @@ func (l *lexer) fail() {
 }
 
 // ret is scan.l's "return <token>": the token runs from the yylloc SET_YYLLOC() set to end, the
-// scanner goes back to INITIAL, and scanning carries on at end.
+// scanner goes back to INITIAL, and scanning carries on at end. The token goes to emit, or, in a
+// reading that has none (a TokenReader's), into tok for the reader to take. tok is written field
+// by field: a token built whole and then copied in is stored a word at a time and read back in
+// wider loads, which the processor cannot forward from those stores, and that stall was a sixth
+// of a TokenReader's time.
 func (l *lexer) ret(kind sqlTokenKind, end int) {
-	token := sqlToken{kind: kind, start: l.start, end: end}
+	identifier := ""
 	if kind == sqlQuotedIdentifier {
-		token.identifier = l.lit.String()
+		identifier = l.literal()
 	}
-	l.emit(token)
+	if l.emit != nil {
+		l.emit(sqlToken{kind: kind, start: l.start, end: end, identifier: identifier})
+	} else {
+		l.tok.kind, l.tok.start, l.tok.end, l.tok.identifier = kind, l.start, end, identifier
+		l.have = true
+	}
 	l.state = lexInitial
 	l.pos = end
+}
+
+// startlit is scan.l's startlit(): the literal is empty.
+func (l *lexer) startlit() {
+	l.litFrom, l.litTo, l.litCopied = 0, 0, false
+	l.lit.Reset()
+}
+
+// addlit is addlit(yytext, yyleng) of the n bytes of the text at i. Bytes that carry on the run
+// the literal is are taken as that run (lexer.litFrom).
+func (l *lexer) addlit(i, n int) {
+	switch {
+	case l.litCopied:
+		l.lit.WriteString(l.text[i : i+n])
+	case l.litFrom == l.litTo:
+		l.litFrom, l.litTo = i, i+n
+	case l.litTo == i:
+		l.litTo = i + n
+	default:
+		l.copylit()
+		l.lit.WriteString(l.text[i : i+n])
+	}
+}
+
+// addlitchar is addlitchar(c): a byte that is no byte of the text where it stands.
+func (l *lexer) addlitchar(c byte) {
+	l.copylit()
+	l.lit.WriteByte(c)
+}
+
+// copylit copies the run of the text the literal is into lit, which holds the literal from then
+// on.
+func (l *lexer) copylit() {
+	if !l.litCopied {
+		l.lit.WriteString(l.text[l.litFrom:l.litTo])
+		l.litCopied = true
+	}
+}
+
+// literal is the literal startlit() began, as addlit() and addlitchar() made it.
+func (l *lexer) literal() string {
+	if l.litCopied {
+		return l.lit.String()
+	}
+	return l.text[l.litFrom:l.litTo]
 }
 
 // --- the matchers, one per definition of scan.l's definitions section ---
@@ -717,11 +906,16 @@ type lexHooks struct {
 }
 
 // op_chars [\~\!\@\#\^\&\|\`\?\+\-\*\/\%\<\>\=]
+func isLexOpChar(c byte) bool { return strings.IndexByte("~!@#^&|`?+-*/%<>=", c) >= 0 }
+
+// isOpChar is isLexOpChar asked by this reading, which its hooks count (lexHooks). The first
+// bytes of {operator} and <xc>{op_chars} (lexMatcher.begins) are not asked by a reading, and
+// ask isLexOpChar.
 func (l *lexer) isOpChar(c byte) bool {
 	if l.hooks != nil && l.hooks.opCharRead != nil {
 		l.hooks.opCharRead()
 	}
-	return strings.IndexByte("~!@#^&|`?+-*/%<>=", c) >= 0
+	return isLexOpChar(c)
 }
 
 func matchOpChar(l *lexer, i int) int {
@@ -1068,15 +1262,13 @@ func matchNewlineByte(l *lexer, i int) int {
 	return -1
 }
 
-// literal matches one fixed string, for the rules scan.l spells out: "::", "..", ":=", "=>",
-// "<=", ">=", "<>", "!=", {xqdouble} and {xddouble}.
-func literal(s string) func(*lexer, int) int {
-	return func(l *lexer, i int) int {
-		if strings.HasPrefix(l.text[i:], s) {
-			return len(s)
-		}
-		return -1
+// matchLiteral matches one fixed string, for the rules scan.l spells out: "::", "..", ":=", "=>",
+// "<=", ">=", "<>", "!=", {xqdouble} and {xddouble} (lexLiterals).
+func matchLiteral(text string, i int, s string) int {
+	if strings.HasPrefix(text[i:], s) {
+		return len(s)
 	}
+	return -1
 }
 
 func runUntilByte(text string, i int, stop byte) int {
@@ -1090,18 +1282,373 @@ func runUntilByte(text string, i int, stop byte) int {
 	return j - i
 }
 
+// lexMatcher is one pattern of lexRules: a definition of the definitions section above, or a
+// pattern the rules section spells out (<xc>\*+, <xeu>\n and the dot of <xe>, <xeu> and
+// <xdolq>). Its match calls the matcher written above for it by name rather than through a func
+// value, as do lexAction's act and its action: a call through a func value is one the compiler
+// cannot see into, so the lexer handed to it would be moved to the heap, where a TokenReader
+// keeps its lexer in its caller's own variable and allocates nothing.
+type lexMatcher uint8
+
+const (
+	matcherWhitespace lexMatcher = iota
+	matcherXcstart
+	matcherXbstart
+	matcherXhstart
+	matcherXnstart
+	matcherQuote
+	matcherXestart
+	matcherXusstart
+	matcherDolqdelim
+	matcherDolqfailed
+	matcherDquote
+	matcherXuistart
+	matcherXufailed
+	matcherTypecast
+	matcherDotDot
+	matcherColonEquals
+	matcherEqualsGreater
+	matcherLessEquals
+	matcherGreaterEquals
+	matcherLessGreater
+	matcherNotEquals
+	matcherSelf
+	matcherOperator
+	matcherParam
+	matcherParamJunk
+	matcherDecinteger
+	matcherHexinteger
+	matcherOctinteger
+	matcherBininteger
+	matcherHexfail
+	matcherOctfail
+	matcherBinfail
+	matcherNumeric
+	matcherNumericfail
+	matcherReal
+	matcherRealfail
+	matcherIntegerJunk
+	matcherNumericJunk
+	matcherRealJunk
+	matcherIdentifier
+	matcherOther
+	matcherXcstop
+	matcherXcinside
+	matcherOpChar
+	matcherStars
+	matcherXbinside
+	matcherXhinside
+	matcherXqdouble
+	matcherXqinside
+	matcherXeinside
+	matcherXeunicode
+	matcherXeunicodefail
+	matcherXeescape
+	matcherXeoctesc
+	matcherXehexesc
+	matcherDot
+	matcherNewlineByte
+	matcherDolqinside
+	matcherXddouble
+	matcherXdinside
+	lexMatchers
+)
+
+// lexLiterals holds the string of each pattern that is one fixed string (matchLiteral).
+var lexLiterals = [lexMatchers]string{
+	matcherTypecast:      "::", // typecast "::"
+	matcherDotDot:        "..", // dot_dot \.\.
+	matcherColonEquals:   ":=", // colon_equals ":="
+	matcherEqualsGreater: "=>", // equals_greater "=>"
+	matcherLessEquals:    "<=", // less_equals "<="
+	matcherGreaterEquals: ">=", // greater_equals ">="
+	matcherLessGreater:   "<>", // less_greater "<>"
+	matcherNotEquals:     "!=", // not_equals "!="
+	matcherXqdouble:      "''", // xqdouble {quote}{quote}
+	matcherXddouble:      `""`, // xddouble {dquote}{dquote}
+}
+
+// match is the length of m's match at i, or -1 (lexRule.match).
+func (m lexMatcher) match(l *lexer, i int) int {
+	switch m {
+	case matcherWhitespace:
+		return matchWhitespace(l, i)
+	case matcherXcstart:
+		return matchXcstart(l, i)
+	case matcherXbstart:
+		return matchXbstart(l, i)
+	case matcherXhstart:
+		return matchXhstart(l, i)
+	case matcherXnstart:
+		return matchXnstart(l, i)
+	case matcherQuote:
+		return matchQuote(l, i)
+	case matcherXestart:
+		return matchXestart(l, i)
+	case matcherXusstart:
+		return matchXusstart(l, i)
+	case matcherDolqdelim:
+		return matchDolqdelim(l, i)
+	case matcherDolqfailed:
+		return matchDolqfailed(l, i)
+	case matcherDquote:
+		return matchDquote(l, i)
+	case matcherXuistart:
+		return matchXuistart(l, i)
+	case matcherXufailed:
+		return matchXufailed(l, i)
+	case matcherTypecast, matcherDotDot, matcherColonEquals, matcherEqualsGreater, matcherLessEquals,
+		matcherGreaterEquals, matcherLessGreater, matcherNotEquals, matcherXqdouble, matcherXddouble:
+		return matchLiteral(l.text, i, lexLiterals[m])
+	case matcherSelf:
+		return matchSelf(l, i)
+	case matcherOperator:
+		return matchOperator(l, i)
+	case matcherParam:
+		return matchParam(l, i)
+	case matcherParamJunk:
+		return matchParamJunk(l, i)
+	case matcherDecinteger:
+		return matchDecinteger(l, i)
+	case matcherHexinteger:
+		return matchHexinteger(l, i)
+	case matcherOctinteger:
+		return matchOctinteger(l, i)
+	case matcherBininteger:
+		return matchBininteger(l, i)
+	case matcherHexfail:
+		return matchHexfail(l, i)
+	case matcherOctfail:
+		return matchOctfail(l, i)
+	case matcherBinfail:
+		return matchBinfail(l, i)
+	case matcherNumeric:
+		return matchNumeric(l, i)
+	case matcherNumericfail:
+		return matchNumericfail(l, i)
+	case matcherReal:
+		return matchReal(l, i)
+	case matcherRealfail:
+		return matchRealfail(l, i)
+	case matcherIntegerJunk:
+		return matchIntegerJunk(l, i)
+	case matcherNumericJunk:
+		return matchNumericJunk(l, i)
+	case matcherRealJunk:
+		return matchRealJunk(l, i)
+	case matcherIdentifier:
+		return matchIdentifier(l, i)
+	case matcherOther:
+		return matchOther(l, i)
+	case matcherXcstop:
+		return matchXcstop(l, i)
+	case matcherXcinside:
+		return matchXcinside(l, i)
+	case matcherOpChar:
+		return matchOpChar(l, i)
+	case matcherStars:
+		return matchStars(l, i)
+	case matcherXbinside:
+		return matchXbinside(l, i)
+	case matcherXhinside:
+		return matchXhinside(l, i)
+	case matcherXqinside:
+		return matchXqinside(l, i)
+	case matcherXeinside:
+		return matchXeinside(l, i)
+	case matcherXeunicode:
+		return matchXeunicode(l, i)
+	case matcherXeunicodefail:
+		return matchXeunicodefail(l, i)
+	case matcherXeescape:
+		return matchXeescape(l, i)
+	case matcherXeoctesc:
+		return matchXeoctesc(l, i)
+	case matcherXehexesc:
+		return matchXehexesc(l, i)
+	case matcherDot:
+		return matchDot(l, i)
+	case matcherNewlineByte:
+		return matchNewlineByte(l, i)
+	case matcherDolqinside:
+		return matchDolqinside(l, i)
+	case matcherXdinside:
+		return matchXdinside(l, i)
+	}
+	panic("pgmigrate: lexMatcher " + strconv.Itoa(int(m)) + " has no matcher")
+}
+
+// begins reports whether m's pattern can match where the text holds c: whether c is a byte of
+// the pattern's first character class, as scan.l defines the pattern beside each case. Only
+// lexCandidates asks it.
+func (m lexMatcher) begins(c byte) bool {
+	if s := lexLiterals[m]; s != "" {
+		return c == s[0]
+	}
+	switch m {
+	case matcherWhitespace: // ({space}+|{comment}), and comment is ("--"{non_newline}*)
+		return isLexSpace(c) || c == '-'
+	case matcherXcstart: // \/\*{op_chars}*
+		return c == '/'
+	case matcherXbstart: // [bB]{quote}
+		return c == 'b' || c == 'B'
+	case matcherXhstart: // [xX]{quote}
+		return c == 'x' || c == 'X'
+	case matcherXnstart: // [nN]{quote}
+		return c == 'n' || c == 'N'
+	case matcherQuote: // '
+		return c == '\''
+	case matcherXestart: // [eE]{quote}
+		return c == 'e' || c == 'E'
+	case matcherXusstart, matcherXuistart, matcherXufailed: // [uU]&{quote}, [uU]&{dquote}, [uU]&
+		return c == 'u' || c == 'U'
+	case matcherDolqdelim, matcherDolqfailed: // \$({dolq_start}{dolq_cont}*)?\$, \${dolq_start}{dolq_cont}*
+		return c == '$'
+	case matcherParam, matcherParamJunk: // \${decdigit}+, \${decdigit}+{identifier}
+		return c == '$'
+	case matcherDquote: // \"
+		return c == '"'
+	case matcherSelf: // [,()\[\].;\:\+\-\*\/\%\^\<\>\=]
+		return isSelfChar(c)
+	case matcherOperator, matcherOpChar: // {op_chars}+, {op_chars}
+		return isLexOpChar(c)
+	case matcherDecinteger, matcherNumericfail, matcherIntegerJunk: // {decdigit}(_?{decdigit})*, {decinteger}\.\., {decinteger}{identifier}
+		return isDigit(c)
+	case matcherHexinteger, matcherHexfail: // 0[xX](_?{hexdigit})+, 0[xX]_?
+		return c == '0'
+	case matcherOctinteger, matcherOctfail: // 0[oO](_?{octdigit})+, 0[oO]_?
+		return c == '0'
+	case matcherBininteger, matcherBinfail: // 0[bB](_?{bindigit})+, 0[bB]_?
+		return c == '0'
+	case matcherNumeric: // (({decinteger}\.{decinteger}?)|(\.{decinteger}))
+		return isDigit(c) || c == '.'
+	case matcherReal, matcherRealfail: // ({decinteger}|{numeric})[Ee][-+]?{decinteger}, ({decinteger}|{numeric})[Ee][-+]
+		return isDigit(c) || c == '.'
+	case matcherNumericJunk, matcherRealJunk: // {numeric}{identifier}, {real}{identifier}
+		return isDigit(c) || c == '.'
+	case matcherIdentifier: // {ident_start}{ident_cont}*
+		return isIdentStart(c)
+	case matcherOther, matcherDot: // . , flex's [^\n]
+		return c != '\n'
+	case matcherXcstop, matcherStars: // \*+\/, \*+
+		return c == '*'
+	case matcherXcinside: // [^*/]+
+		return c != '*' && c != '/'
+	case matcherXbinside, matcherXhinside, matcherXqinside: // [^']*, [^']*, [^']+
+		return c != '\''
+	case matcherXeinside: // [^\\']+
+		return c != '\\' && c != '\''
+	case matcherXeunicode, matcherXeunicodefail: // [\\](u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8}), [\\](u[0-9A-Fa-f]{0,3}|U[0-9A-Fa-f]{0,7})
+		return c == '\\'
+	case matcherXeescape, matcherXeoctesc, matcherXehexesc: // [\\][^0-7], [\\][0-7]{1,3}, [\\]x[0-9A-Fa-f]{1,2}
+		return c == '\\'
+	case matcherNewlineByte: // \n
+		return c == '\n'
+	case matcherDolqinside: // [^$]+
+		return c != '$'
+	case matcherXdinside: // [^"]+
+		return c != '"'
+	}
+	panic("pgmigrate: lexMatcher " + strconv.Itoa(int(m)) + " has no first bytes")
+}
+
+// oneByte reports whether m's pattern can match one byte alone, as scan.l defines the pattern
+// (begins has each definition beside its case). Only lexCandidates asks it.
+func (m lexMatcher) oneByte() bool {
+	switch m {
+	case matcherWhitespace, matcherQuote, matcherDquote, matcherSelf, matcherOperator,
+		matcherDecinteger, matcherIdentifier, matcherOther, matcherXcinside, matcherOpChar,
+		matcherStars, matcherXbinside, matcherXhinside, matcherXqinside, matcherXeinside,
+		matcherDot, matcherNewlineByte, matcherDolqinside, matcherXdinside:
+		return true
+	}
+	return false
+}
+
+// follows reports whether c can be the second byte of a match of m's pattern that is two bytes
+// or longer, as scan.l defines the pattern beside each case: the bytes the pattern can go on with
+// after any byte it begins with. A pattern that matches one byte at most is followed by none.
+// Only lexCandidates asks it.
+func (m lexMatcher) follows(c byte) bool {
+	if s := lexLiterals[m]; s != "" {
+		return c == s[1]
+	}
+	switch m {
+	case matcherWhitespace: // ({space}+|{comment}), and comment is ("--"{non_newline}*)
+		return isLexSpace(c) || c == '-'
+	case matcherXcstart: // \/\*{op_chars}*
+		return c == '*'
+	case matcherXbstart, matcherXhstart, matcherXnstart, matcherXestart: // [bB]{quote}, [xX]{quote}, [nN]{quote}, [eE]{quote}
+		return c == '\''
+	case matcherXusstart, matcherXuistart, matcherXufailed: // [uU]&{quote}, [uU]&{dquote}, [uU]&
+		return c == '&'
+	case matcherDolqdelim: // \$({dolq_start}{dolq_cont}*)?\$
+		return isDolqStart(c) || c == '$'
+	case matcherDolqfailed: // \${dolq_start}{dolq_cont}*
+		return isDolqStart(c)
+	case matcherOperator: // {op_chars}+
+		return isLexOpChar(c)
+	case matcherParam, matcherParamJunk: // \${decdigit}+, \${decdigit}+{identifier}
+		return isDigit(c)
+	case matcherDecinteger: // {decdigit}(_?{decdigit})*
+		return isDigit(c) || c == '_'
+	case matcherHexinteger, matcherHexfail: // 0[xX](_?{hexdigit})+, 0[xX]_?
+		return c == 'x' || c == 'X'
+	case matcherOctinteger, matcherOctfail: // 0[oO](_?{octdigit})+, 0[oO]_?
+		return c == 'o' || c == 'O'
+	case matcherBininteger, matcherBinfail: // 0[bB](_?{bindigit})+, 0[bB]_?
+		return c == 'b' || c == 'B'
+	case matcherNumeric, matcherNumericfail, matcherNumericJunk: // (({decinteger}\.{decinteger}?)|(\.{decinteger})), {decinteger}\.\., {numeric}{identifier}
+		return isDigit(c) || c == '_' || c == '.'
+	case matcherReal, matcherRealfail, matcherRealJunk: // ({decinteger}|{numeric})[Ee][-+]?{decinteger}, ({decinteger}|{numeric})[Ee][-+], {real}{identifier}
+		return isDigit(c) || c == '_' || c == '.' || c == 'e' || c == 'E'
+	case matcherIntegerJunk: // {decinteger}{identifier}
+		return isDigit(c) || isIdentStart(c)
+	case matcherIdentifier: // {ident_start}{ident_cont}*
+		return isIdentCont(c)
+	case matcherXcstop: // \*+\/
+		return c == '*' || c == '/'
+	case matcherXcinside: // [^*/]+
+		return c != '*' && c != '/'
+	case matcherStars: // \*+
+		return c == '*'
+	case matcherXbinside, matcherXhinside, matcherXqinside: // [^']*, [^']*, [^']+
+		return c != '\''
+	case matcherXeinside: // [^\\']+
+		return c != '\\' && c != '\''
+	case matcherXeunicode, matcherXeunicodefail: // [\\](u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8}), [\\](u[0-9A-Fa-f]{0,3}|U[0-9A-Fa-f]{0,7})
+		return c == 'u' || c == 'U'
+	case matcherXeescape: // [\\][^0-7]
+		return c < '0' || c > '7'
+	case matcherXeoctesc: // [\\][0-7]{1,3}
+		return '0' <= c && c <= '7'
+	case matcherXehexesc: // [\\]x[0-9A-Fa-f]{1,2}
+		return c == 'x'
+	case matcherDolqinside: // [^$]+
+		return c != '$'
+	case matcherXdinside: // [^"]+
+		return c != '"'
+	case matcherQuote, matcherDquote, matcherSelf, matcherOther, matcherOpChar, matcherDot, matcherNewlineByte:
+		return false // ', \", {self}, ., {op_chars}, . and \n: one byte each
+	}
+	panic("pgmigrate: lexMatcher " + strconv.Itoa(int(m)) + " has no second bytes")
+}
+
 // --- the actions, one per rule of scan.l's rules section ---
 
 // {whitespace}: ignored by scan.l. A run of space is handed to the reader one byte at a time and
-// a -- comment whole, which is the shape the three readers of scanSQL have always been given.
+// a -- comment whole, which is the shape the three readers of scanSQL have always been given. A
+// reading with no emit (a TokenReader's) is handed no space at all, so a run of it is one step.
 func actWhitespace(l *lexer, i, n int) {
 	if l.text[i] == '-' {
 		l.start = i
 		l.ret(sqlComment, i+n)
 		return
 	}
-	for j := i; j < i+n; j++ {
-		l.emit(sqlToken{kind: sqlSpace, start: j, end: j + 1})
+	if l.emit != nil {
+		for j := i; j < i+n; j++ {
+			l.emit(sqlToken{kind: sqlSpace, start: j, end: j + 1})
+		}
 	}
 	l.pos = i + n
 }
@@ -1175,7 +1722,7 @@ func (l *lexer) beginLiteral(i, n int, state lexState, kind sqlTokenKind) {
 	l.start = i
 	l.kind = kind
 	l.state = state
-	l.lit.Reset() // startlit()
+	l.startlit()
 	l.pos = i + n
 }
 
@@ -1203,7 +1750,7 @@ func actQuotecontinue(l *lexer, i, n int) {
 // PostgreSQL 18.6 answers select e'\400' with "invalid byte sequence for encoding "UTF8": 0x00"
 // and select e'\xff' with the same for 0xff.
 func actQuoteStopFail(l *lexer, i, n int) {
-	if (l.before == lexXQ || l.before == lexXE) && l.sawNonASCII && !verifymbstr(l.lit.String()) {
+	if (l.before == lexXQ || l.before == lexXE) && l.sawNonASCII && !verifymbstr(l.literal()) {
 		l.fail()
 	}
 	l.ret(l.kind, i)
@@ -1288,6 +1835,7 @@ func (l *lexer) addUnicode(c int) {
 		l.fail()
 		return
 	}
+	l.copylit()
 	l.lit.WriteRune(rune(c))
 }
 
@@ -1311,14 +1859,14 @@ func octValue(s string) int {
 // for what the other two assemble; their {xqdouble} is actSkip, which reads the same two bytes
 // and keeps nothing.
 func actXqdouble(l *lexer, i, n int) {
-	l.lit.WriteByte('\'')
+	l.addlitchar('\'')
 	l.pos = i + n
 }
 
 // actAddLit is addlit(yytext, yyleng): <xe>{xeinside}, and <xe>. , which scan.l keeps "only for
 // \ just before EOF".
 func actAddLit(l *lexer, i, n int) {
-	l.lit.WriteString(l.text[i : i+n])
+	l.addlit(i, n)
 	l.pos = i + n
 }
 
@@ -1355,7 +1903,7 @@ func actXehexesc(l *lexer, i, n int) { l.addEscaped(i, n, byte(hexValue(l.text[i
 // ASCII, records what the three escape rules record: "if (c == '\0' || IS_HIGHBIT_SET(c))
 // yyextra->saw_non_ascii = true", which is what makes the <xqs> action verify the literal.
 func (l *lexer) addEscaped(i, n int, c byte) {
-	l.lit.WriteByte(c)
+	l.addlitchar(c)
 	if c == 0 || c >= 0x80 {
 		l.sawNonASCII = true
 	}
@@ -1391,7 +1939,7 @@ func actXdolqDelim(l *lexer, i, n int) {
 func actXdstart(l *lexer, i, n int) {
 	l.start = i
 	l.kind = sqlQuotedIdentifier
-	l.lit.Reset()
+	l.startlit()
 	l.state = lexXD
 	l.pos = i + n
 }
@@ -1401,7 +1949,7 @@ func actXdstart(l *lexer, i, n int) {
 func actXuistart(l *lexer, i, n int) {
 	l.start = i
 	l.kind = sqlUnicodeEscape
-	l.lit.Reset()
+	l.startlit()
 	l.state = lexXUI
 	l.pos = i + n
 }
@@ -1415,7 +1963,7 @@ func actXufailed(l *lexer, i, n int) {
 // <xd>{xdstop}, <xui>{dquote}: BEGIN(INITIAL); return IDENT or UIDENT. A zero-length name is
 // yyerror("zero-length delimited identifier").
 func actXdstop(l *lexer, i, n int) {
-	if l.lit.Len() == 0 {
+	if l.literal() == "" {
 		l.fail()
 	}
 	l.ret(l.kind, i+n)
@@ -1423,13 +1971,13 @@ func actXdstop(l *lexer, i, n int) {
 
 // <xd,xui>{xddouble}: addlitchar('"').
 func actXddouble(l *lexer, i, n int) {
-	l.lit.WriteByte('"')
+	l.addlitchar('"')
 	l.pos = i + n
 }
 
 // <xd,xui>{xdinside}: addlit(yytext).
 func actXdinside(l *lexer, i, n int) {
-	l.lit.WriteString(l.text[i : i+n])
+	l.addlit(i, n)
 	l.pos = i + n
 }
 
@@ -1442,12 +1990,10 @@ func actXdinside(l *lexer, i, n int) {
 // reads.
 func actSkip(l *lexer, i, n int) { l.pos = i + n }
 
-// actOneToken returns the action of a rule that returns one token of the text it matched.
-func actOneToken(kind sqlTokenKind) func(*lexer, int, int) {
-	return func(l *lexer, i, n int) {
-		l.start = i
-		l.ret(kind, i+n)
-	}
+// actOneToken is the action of a rule that returns one token of kind, the text it matched.
+func actOneToken(l *lexer, i, n int, kind sqlTokenKind) {
+	l.start = i
+	l.ret(kind, i+n)
 }
 
 // {param}: "val = pg_strtoint32_safe(yytext + 1, (Node *) &escontext); if
@@ -1463,16 +2009,15 @@ func actParam(l *lexer, i, n int) {
 	l.ret(sqlParam, i+n)
 }
 
-// actJunk returns the action of a rule scan.l raises an error from and reads nothing further
-// after: {param_junk}, {hexfail}, {octfail}, {binfail}, {realfail}, {integer_junk},
-// {numeric_junk} and {real_junk}. Postgres stops here; lexSQL records where and reads on, so that
-// a reader which only wants tokens is not cut short by a text Postgres would have refused.
-func actJunk(kind sqlTokenKind) func(*lexer, int, int) {
-	return func(l *lexer, i, n int) {
-		l.start = i
-		l.fail()
-		l.ret(kind, i+n)
-	}
+// actJunk is the action of a rule scan.l raises an error from and reads nothing further after,
+// which returns one token of kind: {param_junk}, {hexfail}, {octfail}, {binfail}, {realfail},
+// {integer_junk}, {numeric_junk} and {real_junk}. Postgres stops here; lexSQL records where and
+// reads on, so that a reader which only wants tokens is not cut short by a text Postgres would
+// have refused.
+func actJunk(l *lexer, i, n int, kind sqlTokenKind) {
+	l.start = i
+	l.fail()
+	l.ret(kind, i+n)
 }
 
 // {numericfail}: yyless(yyleng - 2) throws the .. back and the digits are returned as an integer,
@@ -1507,4 +2052,135 @@ func actOperator(l *lexer, i, n int) {
 		l.fail()
 	}
 	l.ret(sqlOther, i+nchars)
+}
+
+// lexAction is one action of lexRules, the action function above that its act calls by name
+// (lexMatcher says why by name). actionOther, actionNumber and actionWord are actOneToken of
+// sqlOther, sqlNumber and sqlWord; actionParamJunk and actionNumberJunk are actJunk of sqlParam
+// and sqlNumber.
+type lexAction uint8
+
+const (
+	actionWhitespace lexAction = iota
+	actionXcstart
+	actionXbstart
+	actionXhstart
+	actionXnstart
+	actionXqstart
+	actionXestart
+	actionXusstart
+	actionDolqdelim
+	actionDolqfailed
+	actionXdstart
+	actionXuistart
+	actionXufailed
+	actionOther
+	actionOperator
+	actionParam
+	actionParamJunk
+	actionNumber
+	actionNumberJunk
+	actionNumericfail
+	actionWord
+	actionXcDeeper
+	actionXcstop
+	actionSkip
+	actionQuoteStop
+	actionXqdouble
+	actionAddLit
+	actionXeunicode
+	actionXeunicodefail
+	actionXeescape
+	actionXeoctesc
+	actionXehexesc
+	actionXeuSecond
+	actionXeuFail
+	actionXdolqDelim
+	actionXdstop
+	actionXddouble
+	actionXdinside
+)
+
+// act takes a's action on the n bytes matched at i (lexRule.act).
+func (a lexAction) act(l *lexer, i, n int) {
+	switch a {
+	case actionWhitespace:
+		actWhitespace(l, i, n)
+	case actionXcstart:
+		actXcstart(l, i, n)
+	case actionXbstart:
+		actXbstart(l, i, n)
+	case actionXhstart:
+		actXhstart(l, i, n)
+	case actionXnstart:
+		actXnstart(l, i, n)
+	case actionXqstart:
+		actXqstart(l, i, n)
+	case actionXestart:
+		actXestart(l, i, n)
+	case actionXusstart:
+		actXusstart(l, i, n)
+	case actionDolqdelim:
+		actDolqdelim(l, i, n)
+	case actionDolqfailed:
+		actDolqfailed(l, i, n)
+	case actionXdstart:
+		actXdstart(l, i, n)
+	case actionXuistart:
+		actXuistart(l, i, n)
+	case actionXufailed:
+		actXufailed(l, i, n)
+	case actionOther:
+		actOneToken(l, i, n, sqlOther)
+	case actionOperator:
+		actOperator(l, i, n)
+	case actionParam:
+		actParam(l, i, n)
+	case actionParamJunk:
+		actJunk(l, i, n, sqlParam)
+	case actionNumber:
+		actOneToken(l, i, n, sqlNumber)
+	case actionNumberJunk:
+		actJunk(l, i, n, sqlNumber)
+	case actionNumericfail:
+		actNumericfail(l, i, n)
+	case actionWord:
+		actOneToken(l, i, n, sqlWord)
+	case actionXcDeeper:
+		actXcDeeper(l, i, n)
+	case actionXcstop:
+		actXcstop(l, i, n)
+	case actionSkip:
+		actSkip(l, i, n)
+	case actionQuoteStop:
+		actQuoteStop(l, i, n)
+	case actionXqdouble:
+		actXqdouble(l, i, n)
+	case actionAddLit:
+		actAddLit(l, i, n)
+	case actionXeunicode:
+		actXeunicode(l, i, n)
+	case actionXeunicodefail:
+		actXeunicodefail(l, i, n)
+	case actionXeescape:
+		actXeescape(l, i, n)
+	case actionXeoctesc:
+		actXeoctesc(l, i, n)
+	case actionXehexesc:
+		actXehexesc(l, i, n)
+	case actionXeuSecond:
+		actXeuSecond(l, i, n)
+	case actionXeuFail:
+		actXeuFail(l, i, n)
+	case actionXdolqDelim:
+		actXdolqDelim(l, i, n)
+	case actionXdstop:
+		actXdstop(l, i, n)
+	case actionXddouble:
+		actXddouble(l, i, n)
+	case actionXdinside:
+		actXdinside(l, i, n)
+	default:
+		panic("pgmigrate: lexAction " + strconv.Itoa(int(a)) + " has no action")
+	}
 }
