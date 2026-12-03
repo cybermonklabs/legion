@@ -26,10 +26,14 @@ const attributeCapturePath = "testdata/attribute-encodings.json"
 // Run this command in a git-archive copy of the base commit.
 const attributeCaptureCommand = `cd packages/envoy && PMDOC_CAPTURE_BASE=%s PMDOC_CAPTURE_ENCODINGS="$PWD/internal/dispatch/pmdoc/testdata/attribute-encodings.json" go test -count=1 -run '^TestEveryAttributeEncodingIsTheBases$' ./internal/dispatch/pmdoc/`
 
+// Run this command in a copy of the head with the existing base capture.
+const attributeRecaptureCommand = `cd packages/envoy && GOWORK=off PMDOC_CAPTURE_BASE=%s PMDOC_CAPTURE_ROWS=%s PMDOC_CAPTURE_REASON=%s PMDOC_CAPTURE_ENCODINGS="$PWD/internal/dispatch/pmdoc/testdata/attribute-encodings.json" go test -count=1 -run '^TestEveryAttributeEncodingIsTheBases$' ./internal/dispatch/pmdoc/`
+
 type attributeEncodingCapture struct {
-	Command string                   `json:"command"`
-	Base    *string                  `json:"base"`
-	Inputs  []attributeEncodingInput `json:"inputs"`
+	Command          string                   `json:"command"`
+	Base             *string                  `json:"base"`
+	RecaptureCommand string                   `json:"recapture_command,omitempty"`
+	Inputs           []attributeEncodingInput `json:"inputs"`
 }
 
 type attributeEncodingRef struct {
@@ -41,6 +45,8 @@ type attributeEncodingInput struct {
 	attributeEncodingRef
 	InputSHA256 string            `json:"input_sha256,omitempty"`
 	Fields      map[string]string `json:"fields"`
+	CapturedAt  string            `json:"captured_at,omitempty"`
+	Reason      string            `json:"reason,omitempty"`
 }
 
 func TestEveryAttributeEncodingIsTheBases(t *testing.T) {
@@ -49,18 +55,42 @@ func TestEveryAttributeEncodingIsTheBases(t *testing.T) {
 	if path != "" && base == "" {
 		t.Fatal("PMDOC_CAPTURE_BASE is required when PMDOC_CAPTURE_ENCODINGS is set")
 	}
+	names := os.Getenv("PMDOC_CAPTURE_ROWS")
+	reason := os.Getenv("PMDOC_CAPTURE_REASON")
+	partial := names != ""
+	selected := make(map[string]bool)
+	if partial {
+		if path == "" || reason == "" {
+			t.Fatal("PMDOC_CAPTURE_ROWS requires PMDOC_CAPTURE_ENCODINGS and PMDOC_CAPTURE_REASON")
+		}
+		for name := range strings.SplitSeq(names, ",") {
+			if name == "" || selected[name] {
+				t.Fatalf("empty or repeated recapture row %q", name)
+			}
+			selected[name] = true
+		}
+	}
 	// Full captures are for comparing revisions by hand, not for committing.
-	full := path != "" && os.Getenv("PMDOC_CAPTURE_ENCODINGS_FULL") == "1"
-	refs, inputs := attributeWireInputs(t)
+	full := path != "" && !partial && os.Getenv("PMDOC_CAPTURE_ENCODINGS_FULL") == "1"
+	var inputs map[attributeEncodingRef][]byte
 	var capture attributeEncodingCapture
-	if path != "" {
+	if path != "" && !partial {
+		var refs []attributeEncodingRef
+		refs, inputs = attributeWireInputs(t)
 		capture.Command = fmt.Sprintf(attributeCaptureCommand, base)
 		capture.Base = &base
 		for _, ref := range refs {
 			capture.Inputs = append(capture.Inputs, attributeEncodingInput{attributeEncodingRef: ref})
 		}
 	} else {
-		readAttributeCaptureJSON(t, attributeCapturePath, &capture)
+		if partial {
+			readAttributeCaptureJSON(t, path, &capture)
+			quote := func(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
+			capture.RecaptureCommand = fmt.Sprintf(attributeRecaptureCommand, quote(base), quote(names), quote(reason))
+		} else {
+			readAttributeCaptureJSON(t, attributeCapturePath, &capture)
+			_, inputs = attributeWireInputs(t)
+		}
 		if capture.Base == nil {
 			t.Fatalf("%s is missing its base field", attributeCapturePath)
 		}
@@ -70,7 +100,7 @@ func TestEveryAttributeEncodingIsTheBases(t *testing.T) {
 	trees := make(map[string]*Node, len(built))
 	for _, input := range built {
 		trees[input.name] = readAttributeTree(t, input.doc)
-		if path != "" {
+		if path != "" && !partial {
 			ref := attributeEncodingRef{Source: "in-memory-ygo", Name: input.name}
 			capture.Inputs = append(capture.Inputs, attributeEncodingInput{attributeEncodingRef: ref})
 		}
@@ -78,6 +108,9 @@ func TestEveryAttributeEncodingIsTheBases(t *testing.T) {
 	seenBuilt := make(map[string]bool, len(built))
 	for i := range capture.Inputs {
 		input := &capture.Inputs[i]
+		if partial && (input.Source != "in-memory-ygo" || !selected[input.Name]) {
+			continue
+		}
 		t.Run(input.Source+"/"+filepath.Base(input.Name), func(t *testing.T) {
 			var data []byte
 			if input.Source != "in-memory-ygo" {
@@ -146,6 +179,10 @@ func TestEveryAttributeEncodingIsTheBases(t *testing.T) {
 					}
 				}
 				input.Fields = got
+				if partial {
+					input.CapturedAt = base
+					input.Reason = reason
+				}
 				return
 			}
 			for _, field := range slices.Sorted(maps.Keys(input.Fields)) {
@@ -179,7 +216,13 @@ func TestEveryAttributeEncodingIsTheBases(t *testing.T) {
 			}
 		})
 	}
-	if len(seenBuilt) != len(built) {
+	if partial {
+		for _, name := range slices.Sorted(maps.Keys(selected)) {
+			if !seenBuilt[name] {
+				t.Fatalf("no in-memory capture row %q", name)
+			}
+		}
+	} else if len(seenBuilt) != len(built) {
 		t.Fatalf("capture has %d of %d in-memory inputs", len(seenBuilt), len(built))
 	}
 	if path != "" && !t.Failed() {

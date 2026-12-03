@@ -1,6 +1,7 @@
 {
   "command": "cd packages/envoy && PMDOC_CAPTURE_BASE=1df7a8a205d2fee021c983d5a5c1ba62ce06adec PMDOC_CAPTURE_ENCODINGS=\"$PWD/internal/dispatch/pmdoc/testdata/attribute-encodings.json\" go test -count=1 -run '^TestEveryAttributeEncodingIsTheBases$' ./internal/dispatch/pmdoc/",
   "base": "1df7a8a205d2fee021c983d5a5c1ba62ce06adec",
+  "recapture_command": "cd packages/envoy && GOWORK=off PMDOC_CAPTURE_BASE='head of INFRA-7440 after 54786d0b' PMDOC_CAPTURE_ROWS='level-zero,level-negative-zero' PMDOC_CAPTURE_REASON='dispatch://INFRA-7440/comment/05680316-9974-4f30-b5df-2ecda1bf4502' PMDOC_CAPTURE_ENCODINGS=\"$PWD/internal/dispatch/pmdoc/testdata/attribute-encodings.json\" go test -count=1 -run '^TestEveryAttributeEncodingIsTheBases$' ./internal/dispatch/pmdoc/",
   "inputs": [
     {
       "source": "corpus",
@@ -5969,11 +5970,13 @@
       "name": "level-zero",
       "fields": {
         "full_json": "sha256:ee9d7a63d180dd6f58056e261e5fb6c5de56c5f8f63de1bd5ee1388a399a15fc",
-        "markdown": " text\n",
+        "markdown": "# text\n",
         "no_write": "true",
         "token": "sha256:ee9d7a63d180dd6f58056e261e5fb6c5de56c5f8f63de1bd5ee1388a399a15fc",
         "token_block_spans": "null"
-      }
+      },
+      "captured_at": "head of INFRA-7440 after 54786d0b",
+      "reason": "dispatch://INFRA-7440/comment/05680316-9974-4f30-b5df-2ecda1bf4502"
     },
     {
       "source": "in-memory-ygo",
@@ -5982,11 +5985,13 @@
         "equal_to:level-zero": "true",
         "equal_with_block_ids_to:level-zero": "true",
         "full_json": "sha256:b6d46c8d6908ec0a9e9b30846caa33187726bda92a6315899693d43eea284584",
-        "markdown": " text\n",
+        "markdown": "# text\n",
         "no_write": "true",
         "token": "sha256:b6d46c8d6908ec0a9e9b30846caa33187726bda92a6315899693d43eea284584",
         "token_block_spans": "null"
-      }
+      },
+      "captured_at": "head of INFRA-7440 after 54786d0b",
+      "reason": "dispatch://INFRA-7440/comment/05680316-9974-4f30-b5df-2ecda1bf4502"
     },
     {
       "source": "in-memory-ygo",

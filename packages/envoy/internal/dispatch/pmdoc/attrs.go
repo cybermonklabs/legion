@@ -3,6 +3,7 @@ package pmdoc
 import (
 	"iter"
 	"maps"
+	"math"
 	"reflect"
 	"slices"
 	"strings"
@@ -38,9 +39,17 @@ func (a Attr[T]) Or(def T) T {
 	return def
 }
 
-// IntOr reads a numeric attribute as the integer a renderer uses, truncating fractions.
+// IntOr truncates fractions and saturates at the int bounds. NaN reads as the default.
 func (a Attr[T]) IntOr(def int) int {
 	if v, ok := any(a.value).(float64); ok && a.state == attrHeld {
+		switch {
+		case math.IsNaN(v):
+			return def
+		case v >= float64(math.MaxInt):
+			return math.MaxInt
+		case v <= float64(math.MinInt):
+			return math.MinInt
+		}
 		return int(v)
 	}
 	return def
@@ -417,6 +426,18 @@ func coreNumber(v any) (float64, bool) {
 	return 0, false
 }
 
+func coreHeadingLevel(v any) (float64, bool) {
+	n, ok := coreNumber(v)
+	return n, ok && n >= 1 && n <= 6 && math.Trunc(n) == n
+}
+
+const maxOrderedListNumber = 999_999_999
+
+func coreListOrder(v any) (float64, bool) {
+	n, ok := coreNumber(v)
+	return n, ok && !math.Signbit(n) && n <= maxOrderedListNumber && math.Trunc(n) == n
+}
+
 func coreWidths(v any) ([]float64, bool) {
 	switch widths := v.(type) {
 	case []float64:
@@ -604,7 +625,7 @@ func putAttr(out *map[string]any, name string, value any) {
 
 func headingFields(a HeadingAttrs, v attrVisit) (HeadingAttrs, attrVisit) {
 	visitAttr(&v, def("id", "", true), &a.ID, valueAs[string])
-	visitAttr(&v, def("level", 1.0, true), &a.Level, coreNumber)
+	visitAttr(&v, def("level", 1.0, true), &a.Level, coreHeadingLevel)
 	return a, v
 }
 
@@ -636,7 +657,7 @@ func bulletListFields(a BulletListAttrs, v attrVisit) (BulletListAttrs, attrVisi
 }
 
 func orderedListFields(a OrderedListAttrs, v attrVisit) (OrderedListAttrs, attrVisit) {
-	visitAttr(&v, def("order", 1.0, true), &a.Order, coreNumber)
+	visitAttr(&v, def("order", 1.0, true), &a.Order, coreListOrder)
 	visitAttr(&v, def("spread", false, true), &a.Spread, valueAs[bool])
 	return a, v
 }

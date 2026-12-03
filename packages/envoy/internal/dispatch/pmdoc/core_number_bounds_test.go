@@ -42,7 +42,7 @@ func yjsTreeOf(t *testing.T, elementType string, attributes map[string]any) (*No
 // a level of 7 renders a paragraph of "#" characters in place of the heading.
 func TestAHeadingLevelTheEditorCannotHoldNeverReachesTheRenderer(t *testing.T) {
 	t.Parallel()
-	for _, level := range []any{-1, 7, math.MaxInt32, int64(1) << 40, 1e300} {
+	for _, level := range []any{0, math.Copysign(0, -1), -1, 7, math.MaxInt32, int64(1) << 40, 1e300} {
 		t.Run(fmt.Sprint(level), func(t *testing.T) {
 			tree, err := yjsTreeOf(t, "heading", map[string]any{"level": level})
 			if err != nil {

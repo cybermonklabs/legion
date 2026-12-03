@@ -14,11 +14,20 @@ The tree stores each core number as a `float64`, including each width in a table
 When writing Yjs, `yjsAttributeValue` follows lib0's integer rule: a whole number with magnitude at most 2³¹−1 uses tag 125, except negative zero.
 Other core numbers go to the encoder as `float64` values.
 
-The private `carried` map preserves attributes that this build does not declare and values whose types do not match their fields.
+The private `carried` map preserves attributes that this build does not declare and values that do not match their fields.
 It keeps those values in the form Yjs supplied so the encoders can write them back without converting them.
 When a transform replaces a typed field, it removes any carried value with the same name.
 Typed blocks keep their values in `BlockValues` instead, so validation can still refuse an attribute the installed manifest does not declare.
 Each core field's declaration gives its JSON name, the editor default, whether display JSON omits that default, and any live Yjs value for none.
+
+A heading's `level` is typed only for an integer from 1 to 6.
+An ordered list's `order` is typed only for an integer from 0 to 999,999,999, excluding negative zero.
+When later list items reach the largest marker, the renderer repeats it: CommonMark sets the start from the first marker alone.
+The decoder keeps other values unchanged in `carried`, and readers use the default of 1 for either field.
+`Read` does not refuse a malformed value: one collaborator's write must not make a document unreadable.
+Table spans remain typed numbers: the renderer already caps `colspan` at 1,000 and `rowspan` at the remaining rows, within a shared budget of 100,000 added cells.
+`IntOr` saturates spans outside the Go `int` range and uses the caller's default for NaN.
+The server preserves `colwidth` but does not use the entries to size a table.
 
 `genviews` reads the `ask` and `check` entries in `schema/blocks.json` and writes `AskView` and `CheckView` to `block_views_generated.go`.
 The views read and write the `BlockValues` of a node, an opener or a patch without filling in defaults.
@@ -45,6 +54,10 @@ To make the capture again, copy `attribute_encodings_test.go` and `testdata/brow
 Run the command in the fixture's first field, `command`, from the root of that checkout.
 When capturing a different base, set `PMDOC_CAPTURE_BASE` to that commit.
 Copy the resulting `testdata/attribute-encodings.json` from the base checkout back into this tree.
+
+To capture only named in-memory rows after an approved change, run the fixture's `recapture_command` from the root of a copy of that revision with the existing fixture in place.
+It sets `PMDOC_CAPTURE_ROWS` to the comma-separated row names, `PMDOC_CAPTURE_BASE` to the recapture revision, and `PMDOC_CAPTURE_REASON` to the decision that changed the rows.
+The command records that revision and reason on those rows and leaves the original `command`, `base` and all other rows unchanged.
 
 A whole-document upload keeps the ids of the blocks it leaves alone, except in the cases that the rest of this paragraph and the next paragraph name. Unless the upload is a repair (next paragraph), `parseForWrite` parses the uploaded markdown over the live tree. Then `carryBlockIDs` pairs the two trees by the same steps as `Update`'s own alignment (`updateChildren`). Where a block of the upload leaves its paired live block unchanged and the uploaded markdown names no id for it, `carryBlockIDs` gives it the id of that live block, with the exceptions below. The blocks for which the markdown names no id are every untyped block, whose id the markdown never writes, and a typed block whose markdown names none, which is what a body an agent composed rather than read back from the document looks like. A typed block whose markdown names an id keeps that id, because the markdown wrote it, except in the three cases that follow. If the upload names one id on two or more blocks, and on more blocks than the live document holds it on, `parseForWrite` refuses the upload (`RepeatedBlockID`). If the upload names one id on two or more blocks and the live document holds that id on as many blocks or more, the first of those blocks in document order keeps the id, and each later block takes a fresh id (`EnsureBlockIDs`). A block also takes a fresh id where no ask row or anchor could store its id (`EnsureBlockIDs`). For a typed pair that names no id, the comparison masks the block id and the whole of that block's server state, the answer included (`unchangedAttrs`, over `node.go`'s `attrsEqualBut`). It masks them because an upload resets a typed block's server state, and the settlement writes that state back from the ask row, the answer only where the document has room for it (`withholdAnswers`). Also, an agent composing a body cannot know the answer a person gave. An answered ask whose question text is unchanged must read as unchanged. If not, it takes a fresh id, orphans the row holding that answer and opens a second row on the same question. An untyped container that the alignment keeps, paired with a live container of its kind, takes that live container's id, also when its contents changed (`carryKept`). The untyped containers (`isUntypedContainer`) are a bullet or ordered list, a list item, a blockquote, a footnote definition, a table, and a row or a cell of a table, header ones included. Each other block that names no id takes a fresh id from `EnsureBlockIDs`, as before, where the alignment pairs it with nothing, or with a live block that it does not leave unchanged. Examples are a block whose text or an attribute that the comparison does not mask changed, a block that the upload moved, a block that a moved block passes, and a block that stands between a block that the upload deletes and a block that the upload adds. Nothing inside a changed typed block is carried where its markdown names no id or another id than the live block's, so each block in it that names no id takes a fresh id. A block that names no id also takes a fresh id where the uploaded markdown names its paired live block's id on any block, or where no ask row or anchor could store that id (`carryID`). Where the live document holds one id on two blocks and the upload carries it to both, only the first keeps it, and the second takes a fresh id (`EnsureBlockIDs`).
 

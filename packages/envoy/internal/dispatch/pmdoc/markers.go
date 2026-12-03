@@ -104,7 +104,8 @@ func textblockMarker(doc, node *Node, path []int) BlockMarker {
 	other := otherListMarkers(nodeAtPath(doc, path[:len(path)-3]).Children)[path[len(path)-3]]
 	switch list.Type {
 	case "ordered_list":
-		return BlockMarker{Kind: MarkerOrdered, Number: attrsOf[OrderedListAttrs](list.Attrs.Core).Order.IntOr(1) + item, Other: other}
+		start := attrsOf[OrderedListAttrs](list.Attrs.Core).Order.IntOr(1)
+		return BlockMarker{Kind: MarkerOrdered, Number: orderedListNumber(start, item), Other: other}
 	case "bullet_list":
 		return BlockMarker{Kind: MarkerBullet, Other: other}
 	}

@@ -340,6 +340,12 @@ func otherListMarkers(blocks []*Node) []bool {
 	return other
 }
 
+// CommonMark uses only the first marker to set a list's start. Repeating the largest
+// marker keeps later items in the list instead of writing a tenth digit.
+func orderedListNumber(start, index int) int {
+	return min(start+index, maxOrderedListNumber)
+}
+
 func listItemMarker(ordered bool, number int, other bool) string {
 	switch {
 	case ordered && other:
@@ -580,7 +586,7 @@ func (r *renderer) list(n *Node, prefix string) {
 			}
 			r.writeSyntax("\n" + strings.Repeat(strings.TrimRight(prefix, " ")+"\n", blanks) + prefix)
 		}
-		marker := listItemMarker(n.Type == "ordered_list", start+index, other)
+		marker := listItemMarker(n.Type == "ordered_list", orderedListNumber(start, index), other)
 		r.writeSyntax(marker)
 		// A task item holding only an empty paragraph is written as an empty item, as the browser
 		// editor writes it: no form of the marker alone reads back as a task, and `- [ ]` reads back
