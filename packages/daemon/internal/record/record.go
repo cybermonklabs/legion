@@ -1875,6 +1875,9 @@ type PullRequest struct {
 	// MergedAt is GitHub's merge time, not the time the daemon received the observation.
 	// It is zero when no merge time has been recorded.
 	MergedAt time.Time
+	// MergedIntoIssueBase records whether the merge went into another issue's pull request branch.
+	// It is decided when the merge is recorded, not from the base's later state.
+	MergedIntoIssueBase bool
 }
 
 // StackedCheckWait is a close whose check waits for the queried branch to merge after After, and

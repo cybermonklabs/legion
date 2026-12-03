@@ -4090,11 +4090,11 @@ func designReview(decision DecisionKind) bool {
 // of migration 20261120042902 deletes its unsent rows.
 //
 // `pr-merged-into-base` is written by workflow's merged when an issue's pull request merges
-// into a known base other than the repository's default branch. It closes no issue and moves
-// no phase. The notice tells the architect above a child, or a root's own architect, what the
-// merge means for the issue and its production check. Earlier releases decode outbox payloads
-// strictly and refuse this kind, so the way back of migration 20261130100000 deletes its unsent
-// rows before rollback.
+// into a non-default branch recorded as the head of another issue's pull request
+// in the same project and repository. It closes no issue and moves no phase. The notice tells the architect
+// above a child, or a root's own architect, what the merge means for the issue and its production
+// check. Earlier releases decode outbox payloads strictly and refuse this kind, so the way back
+// of migration 20261130100000 deletes its unsent rows before rollback.
 //
 // `workspace-kept` (WorkspaceKeptNotice) is a pod no role runs in that the daemon keeps for its
 // disk, or a pod an update round kept for its disk; `workspace-taken` (WorkspaceTakenNotice) is a
@@ -4149,6 +4149,7 @@ var validNoticeKinds = []NoticeKind{
 }
 
 // PRMergedIntoBaseNotice is the architect's notice of a merge into a non-default branch
+// recorded as the head of another issue's pull request in the same project and repository
 // (validNoticeKinds says when it is written).
 const PRMergedIntoBaseNotice NoticeKind = "pr-merged-into-base"
 

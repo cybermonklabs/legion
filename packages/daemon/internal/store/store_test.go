@@ -810,12 +810,12 @@ func migrateThrough(t *testing.T, store *Store, version int) {
 	}
 }
 
-// aboveEveryOther is the five migration versions that stand above every other embedded migration,
+// aboveEveryOther is the six migration versions that stand above every other embedded migration,
 // in version order: 20261201223437_done_by_checks, 20261201223438_merged_new_work,
-// 20261202072600_task_copies, 20261202072700_pull_requests_by_task and
-// 20261202160500_branch_refusals. A test that leaves them out builds a database of every migration
-// below 20261201223437.
-var aboveEveryOther = []int{doneByChecksVersion, mergedNewWorkVersion, migrations.TaskCopies, pullRequestsByTaskVersion, branchRefusalsVersion}
+// 20261202072600_task_copies, 20261202072700_pull_requests_by_task, 20261202160500_branch_refusals
+// and 20261203030000_merged_into_issue_base. A test that leaves them out builds a database of
+// every migration below 20261201223437.
+var aboveEveryOther = []int{doneByChecksVersion, mergedNewWorkVersion, migrations.TaskCopies, pullRequestsByTaskVersion, branchRefusalsVersion, mergedIntoIssueBaseVersion}
 
 // phaseRowOf is the phases row of role on issue, read through st as the record reads it, and the
 // zero row where it holds none (record.PhaseRowOf). The migration tests read a row through the
@@ -1159,6 +1159,7 @@ var thisRelease = map[int]bool{
 	migrations.TaskCopies: true,
 	// The branch refusals (20261202160500) write no kind list.
 	20261202160500: true,
+	20261203030000: true,
 }
 
 const idleRelease = 20261101222956
