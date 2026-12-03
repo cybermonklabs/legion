@@ -2122,9 +2122,10 @@ when the full lane is selected, on a labelled pull request or in the merge queue
 caller, dispatch-references, runs the `references` lane behind an output and a narrower filter
 of its own, and gates nothing
 (.github/ci-notes/ci.md#the-reference-rows-preview-job).
-A `ci_check` names one lane's checks: `dispatch-browser-pr / <job>` for the `@pr` rows, or
-`dispatch-browser / <job>` for them only when another check of the issue already needs the full
-lane, whose label then stays on and turns the subset off.
+If an issue names browser checks in its `ci_check` blocks, use only one browser lane.
+For `@pr` rows, use `dispatch-browser-pr / <job>` unless another check of the issue already needs the full lane.
+In that case, use `dispatch-browser / <job>` for those rows and keep `lane:dispatch_browser` on.
+Selecting the full lane turns the subset off.
 
 ## Which lane a job runs in: the pull request or the merge queue
 
@@ -2370,7 +2371,8 @@ step of its own that reads the labels. GitHub compares the label without regard 
 A lane label is read from the pull request the run's own event carries: it
 takes effect at the next push, reopen or ready-for-review, not when it is added, since this
 workflow takes no `labeled` trigger. On a head with no new commit to push, close the pull
-request and reopen it. Take it off once the run it was added for passes.
+request and reopen it. For when to remove the label, see
+[How a slow suite is held back on a pull request](#how-a-slow-suite-is-held-back-on-a-pull-request).
 .github/scripts/ci-router-outputs.test.sh evaluates ci.yaml's own outputs
 (.github/scripts/ci_router_outputs.py) and holds them to what follows. Each lane label turns on
 its own output, and every other output stays as an unlabelled pull request has it, but for

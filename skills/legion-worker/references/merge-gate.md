@@ -66,7 +66,9 @@ Cases 2, 3, 4 and 6 end: tell the architect, do not approve, and wait with a `WA
 5. The remedy's case: a `BLOCKED` head, not from a fork (`--json isCrossRepository`), with no run `action_required`, where a workflow under `.github/workflows/` (as the merge commit holds it) has a job reporting the item whose `on:` runs it for `pull_request` with no `types` that leave out `reopened`, no `branches` filter that excludes the base and no path filter that skips the whole change, and neither list holds a run of it.
    A job reports its `name:` or key, ` (<matrix values>)` after it for a matrix job, `<calling job> / <job>` for a reusable workflow's;
    for `code_scanning`, the analysis jobs report under their own names and the `CodeQL` run is the code-scanning App's.
-   Tell the architect why, close the pull request, wait a minute, and reopen it at the same head (the close's own run can cancel a quicker reopen's).
+   Tell the architect why.
+   Follow the repository's documented timing for the close and reopen.
+   Close and reopen the pull request at the same head.
    Approve only once the item's run concluded green.
    One close and reopen covers every item of the head: name the others to the architect in the same message.
    A head with any item in case 2 or 3 takes no remedy, and an item with no run once the reopen's runs concluded is never reopened.
