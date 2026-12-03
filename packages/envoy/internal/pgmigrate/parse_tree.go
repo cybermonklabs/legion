@@ -22,7 +22,7 @@ var errNotUTF8 = errors.New("the text is not valid UTF-8")
 // errParserPanicked is the error parseTree answers where go-pgquery's Parse panics on a text.
 var errParserPanicked = errors.New("the parser panicked")
 
-// trappedLine is the first line of the first text on which go-pgquery's Parse panicked in this
+// trappedLine is the firstLine of the first text on which go-pgquery's Parse panicked in this
 // process, nil until one has. go-pgquery turns a wasm trap into a panic and puts the trapped
 // instance back into its pool, where later parses on it answer wrong or trap again; so the census
 // refuses every later text as a text that does not parse, which tableSizeExemption's doc comment
@@ -30,17 +30,17 @@ var errParserPanicked = errors.New("the parser panicked")
 var trappedLine atomic.Pointer[string]
 
 // parserTrappedError is the error parseTree answers for every text once Parse has panicked in this
-// process (trappedLine): first is the first line of the text that trapped.
+// process (trappedLine): first is the firstLine of the text that trapped.
 type parserTrappedError struct{ first string }
 
 func (e parserTrappedError) Error() string {
-	return fmt.Sprintf("the parser trapped earlier in this process, on a text whose first line is %q", e.first)
+	return fmt.Sprintf("the parser trapped earlier in this process, on a text whose first line of SQL is %q", e.first)
 }
 
 // parseTree reads sql with Postgres's own parser into its typed parse tree. Once Parse has panicked
-// in this process, it answers every text a parserTrappedError, naming the first line of the text
-// that trapped, and calls Parse no more (trappedLine). Otherwise it first checks the whole text
-// with utf8.ValidString and answers errNotUTF8 for a text that is not valid UTF-8, wherever the bad
+// in this process, it answers every text a parserTrappedError, naming the firstLine of the text
+// that trapped, and calls Parse no more (trappedLine). Otherwise it first checks the whole text with
+// utf8.ValidString and answers errNotUTF8 for a text that is not valid UTF-8, wherever the bad
 // byte is, a comment included: without the check, Parse refuses a bad byte in a literal, a quoted
 // name or a dollar-quoted body and reads one in a comment. It then calls go-pgquery's Parse, the
 // one call of go-pgquery outside the tests, and turns a panic into errParserPanicked. The first
@@ -62,17 +62,31 @@ func parseTree(sql string) (tree *pg_query.ParseResult, err error) {
 	return pgquery.Parse(sql)
 }
 
-// firstLine is sql up to its first '\n', cut to at most 80 bytes on a rune boundary.
+// firstLine is the first line of sql that is neither blank nor, once its leading white space is
+// removed, a `--` comment, so that it names no marker line of a marked migration; or the first line
+// of sql where every line is blank or a comment. It is cut to at most 80 bytes on a rune boundary.
 func firstLine(sql string) string {
-	line, _, _ := strings.Cut(sql, "\n")
-	if len(line) <= 80 {
-		return line
+	chosen, _, _ := strings.Cut(sql, "\n")
+	for rest := sql; ; {
+		line, after, hasNL := strings.Cut(rest, "\n")
+		trimmed := strings.TrimSpace(line)
+		if trimmed != "" && !strings.HasPrefix(trimmed, "--") {
+			chosen = line
+			break
+		}
+		if !hasNL {
+			break
+		}
+		rest = after
+	}
+	if len(chosen) <= 80 {
+		return chosen
 	}
 	end := 80
-	for end > 0 && !utf8.RuneStart(line[end]) {
+	for end > 0 && !utf8.RuneStart(chosen[end]) {
 		end--
 	}
-	return line[:end]
+	return chosen[:end]
 }
 
 // statement is one statement of a migration: the type of its parse node, the node's typed parse
@@ -80,7 +94,7 @@ func firstLine(sql string) string {
 // reads the tables each statement touches from it). node is the name of the member's message
 // descriptor, which is libpg_query's JSON key ("InsertStmt"), so a refusal that prints a node name
 // prints libpg_query's name for it. names and namesOK are treeNamesOf's answer for tree, which
-// statementsOf reads once, for Census's read-ahead and for takesLaterExemptions.
+// parseStatements reads once, for Census's read-ahead and for takesLaterExemptions.
 type statement struct {
 	node    string
 	tree    *pg_query.Node
@@ -108,21 +122,28 @@ func statementsOf(sql string, tree *pg_query.ParseResult) ([]statement, bool) {
 		if !ok || location < 0 || location > end || end > len(sql) {
 			return nil, false
 		}
-		names, namesOK := treeNamesOf(s.GetStmt())
-		statements[i] = statement{node: node, tree: s.GetStmt(), text: sql[location:end], names: names, namesOK: namesOK}
+		statements[i] = statement{node: node, tree: s.GetStmt(), text: sql[location:end]}
 	}
 	return statements, true
 }
 
 // parseStatements reads sql with Postgres's own parser into its statements, ok false where the
 // parser refuses the text, fails itself, or gives a tree the census cannot read. Any error from
-// parseTree answers nil, false.
+// parseTree answers nil, false. It reads each statement's treeNames here, once, for the census;
+// concurrentIndex reads no name, so it calls statementsOf and walks no tree.
 func parseStatements(sql string) ([]statement, bool) {
 	tree, err := parseTree(sql)
 	if err != nil {
 		return nil, false
 	}
-	return statementsOf(sql, tree)
+	statements, ok := statementsOf(sql, tree)
+	if !ok {
+		return nil, false
+	}
+	for i := range statements {
+		statements[i].names, statements[i].namesOK = treeNamesOf(statements[i].tree)
+	}
+	return statements, true
 }
 
 // nodeOf reads a node of the parse tree: the member's message descriptor name, which libpg_query's

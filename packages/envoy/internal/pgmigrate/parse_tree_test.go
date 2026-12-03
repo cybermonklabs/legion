@@ -7,13 +7,13 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 	pg_query "github.com/pganalyze/pg_query_go/v6"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
@@ -747,44 +747,38 @@ func TestTheTypedReaderRefusesATextThatIsNotUTF8(t *testing.T) {
 }
 
 // Once go-pgquery's Parse has trapped, parseTree refuses every later text in the process, as a
-// text that does not parse, and names the first line of the text that trapped (trappedLine).
-// testdata/trapchild loads, with Load, a set whose one non-transactional migration is an index
-// build, which Load admits; a set whose marked migration nests SELECT 2,500 levels deep, on which
-// the parser traps; and the first set again, which Load now refuses with the error that follows a
-// trap, naming the deep migration's first line, its marker. The parse runs in another process,
-// since a trap breaks the parser pool that every test of the package shares, and in a program of
-// its own, since this package's test binary links testcontainers-go and so may not start itself
-// (.github/scripts/testcontainers_links.py).
+// text that does not parse, and names the first non-blank, non-comment line of the text that
+// trapped (trappedLine). testdata/trapchild loads, with Load, a set whose one non-transactional
+// migration is an index build, which Load admits; a set whose marked migration nests SELECT 2,500
+// levels deep, on which the parser traps; and the first set again, which Load now refuses with the
+// error that follows a trap, naming the first 80 bytes of the line that opens the trapping
+// statement (skipping the marker line). The parse runs in another process, since a trap breaks the
+// parser pool that every test of the package shares, and in a program of its own built through
+// cmdtest.BuildCommand, since this package's test binary links testcontainers-go and so may not
+// start itself (.github/scripts/testcontainers_links.py).
 func TestTheTypedReaderRefusesEveryTextAfterATrap(t *testing.T) {
 	t.Parallel()
 
-	ctx := testwait.Context(t)
-	goTool, err := exec.LookPath("go")
-	if err != nil {
-		t.Fatalf("the go tool is needed to build testdata/trapchild: %v", err)
-	}
-	binary := filepath.Join(t.TempDir(), "trapchild")
-	// go test runs a package's tests in the package's directory, so the build reads its testdata.
-	if output, err := exec.CommandContext(ctx, goTool, "build", "-o", binary, "./testdata/trapchild").CombinedOutput(); err != nil {
-		t.Fatalf("build testdata/trapchild: %v:\n%s", err, output)
-	}
-	child := exec.CommandContext(ctx, binary)
+	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "trapchild", Target: "./testdata/trapchild"})
+	child := exec.CommandContext(testwait.Context(t), binary)
 	var stderr bytes.Buffer
 	child.Stderr = &stderr
 	stdout, err := child.Output()
 	if err != nil {
 		t.Fatalf("run testdata/trapchild: %v\nstdout:\n%s\nstderr:\n%s", err, stdout, &stderr)
 	}
-	const want = "ok 1\n" +
+	want := "ok 1\n" +
 		"migration 1_deep.up.sql: cannot parse non-transactional migration\n" +
-		`migration 1_index.up.sql: parse non-transactional migration: the parser trapped earlier in this process, on a text whose first line is "-- pgmigrate:non-transactional"` + "\n"
+		fmt.Sprintf("migration 1_index.up.sql: parse non-transactional migration: the parser trapped earlier in this process, on a text whose first line of SQL is %q\n", strings.Repeat("SELECT (", 10))
 	if string(stdout) != want {
 		t.Errorf("testdata/trapchild printed:\n%s\nwant:\n%s\nstderr:\n%s", stdout, want, &stderr)
 	}
 }
 
-// firstLine, the line a trap keeps (trappedLine), is the text up to its first '\n', cut to at most
-// 80 bytes, and never inside a rune: a 3-byte rune that starts at byte 79 is left out whole.
+// firstLine, the line a trap keeps (trappedLine), skips blank lines and `--` comment lines and
+// returns the first line after them (or the first line of sql whole where every line is blank or a
+// comment), cut to at most 80 bytes and never inside a rune: a 3-byte rune that starts at byte 79
+// is left out whole.
 func TestFirstLineIsCutAtEightyBytesOnARuneBoundary(t *testing.T) {
 	t.Parallel()
 
@@ -794,7 +788,11 @@ func TestFirstLineIsCutAtEightyBytesOnARuneBoundary(t *testing.T) {
 		{"a first line of exactly 80 bytes", a80 + "\nselect 2", a80},
 		{"a first line of 81 bytes", a80 + "b", a80},
 		{"a 3-byte rune starting at byte 79", a79 + "名b\nselect 2", a79},
-		{"an empty first line", "\nselect 1", ""},
+		{"a blank first line is skipped", "\nselect 1", "select 1"},
+		{"a marker line is skipped", "-- pgmigrate:non-transactional\nselect 1", "select 1"},
+		{"blank lines and indented comments are skipped", "\n  -- c\n\n-- d\nselect 2\nselect 3", "select 2"},
+		{"comments and blanks alone keep the first line", "-- a\n-- b", "-- a"},
+		{"a long line after a comment is cut on a rune boundary", "-- c\n" + a79 + "名b\nselect 2", a79},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			if got := firstLine(row.sql); got != row.want {
