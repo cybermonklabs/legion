@@ -494,8 +494,8 @@ func stringListWrittenWithGoEscapes(text string) ([]string, bool) {
 	return value, true
 }
 
-func defaultAttributes(typ BlockTypeSchema) Attrs {
-	attrs := make(Attrs, len(typ.Attributes))
+func defaultAttributes(typ BlockTypeSchema) BlockValues {
+	attrs := make(BlockValues, len(typ.Attributes))
 	for _, attr := range typ.Attributes {
 		if value, ok := writtenDefault(typ, attr); ok {
 			attrs[attr.Name] = value
@@ -538,14 +538,14 @@ func nullReadsAbsent(typ BlockTypeSchema, attr BlockAttribute, value any) bool {
 	return value == nil && !hasWrittenDefault(typ, attr)
 }
 
-func withWrittenDefaults(typ BlockTypeSchema, attrs Attrs) Attrs {
+func withWrittenDefaults(typ BlockTypeSchema, attrs BlockValues) BlockValues {
 	for _, attr := range typ.Attributes {
 		if _, present := attrs[attr.Name]; present {
 			continue
 		}
 		if value, ok := writtenDefault(typ, attr); ok {
 			if attrs == nil {
-				attrs = make(Attrs, len(typ.Attributes))
+				attrs = make(BlockValues, len(typ.Attributes))
 			}
 			attrs[attr.Name] = value
 		}
@@ -583,7 +583,7 @@ func typedAttributeValues(n *Node, typ BlockTypeSchema) ([]model.BlockAttributeV
 		if !definition.InMarkdown() {
 			continue
 		}
-		value, present := n.Attrs[name]
+		value, present := n.Attrs.Block[name]
 		if !present {
 			value, present = writtenDefault(typ, attribute)
 		}
@@ -610,8 +610,8 @@ func typedAttributeValues(n *Node, typ BlockTypeSchema) ([]model.BlockAttributeV
 // version write, which lists every typed block's attributes beside the markdown it renders -
 // encodes each value once rather than walking the tree again for them.
 func renderTypedAttributes(n *Node, typ BlockTypeSchema) (string, []model.BlockAttributeValue, error) {
-	id, ok := n.Attrs[BlockIDAttr].(string)
-	if !ok || id == "" {
+	id := n.ID()
+	if id == "" {
 		return "", nil, fmt.Errorf("%w: typed block %q is missing blockId", ErrSchema, n.Type)
 	}
 	values, err := typedAttributeValues(n, typ)

@@ -5,17 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"reflect"
 	"slices"
 	"sort"
 	"strings"
 )
 
-type Attrs map[string]any
-
 type Mark struct {
 	Type  string
-	Attrs Attrs
+	Attrs MarkAttrs
 }
 
 type Node struct {
@@ -98,13 +95,12 @@ func markLess(left, right Mark) bool {
 	if left.Type != right.Type {
 		return left.Type < right.Type
 	}
-	leftID, _ := left.Attrs["id"].(string)
-	rightID, _ := right.Attrs["id"].(string)
+	leftID, rightID := left.Attrs.ID().Value(), right.Attrs.ID().Value()
 	if leftID != rightID {
 		return leftID < rightID
 	}
-	leftJSON, _ := json.Marshal(canonicalAttrs(left.Attrs))
-	rightJSON, _ := json.Marshal(canonicalAttrs(right.Attrs))
+	leftJSON, _ := json.Marshal(canonicalAttrs(left.Attrs.entries(left.Type)))
+	rightJSON, _ := json.Marshal(canonicalAttrs(right.Attrs.entries(right.Type)))
 	return string(leftJSON) < string(rightJSON)
 }
 
@@ -113,7 +109,7 @@ func marksEqual(left, right []Mark) bool {
 		return false
 	}
 	for i := range left {
-		if left[i].Type != right[i].Type || !attrsEqual(left[i].Attrs, right[i].Attrs) {
+		if !sameMark(left[i], right[i]) {
 			return false
 		}
 	}
@@ -169,6 +165,15 @@ func validateNode(n *Node, depth int) error {
 			return unknownElement(fmt.Errorf("%w: node %q", ErrSchema, n.Type), n.Type)
 		}
 	}
+	if n.Attrs.Core != nil {
+		c, ok := nodeAttrCodecs[n.Type]
+		if !ok || !c.accepts(n.Attrs.Core) {
+			return fmt.Errorf("%w: node %q cannot hold %T", ErrSchema, n.Type, n.Attrs.Core)
+		}
+	}
+	if manifest.nodes[n.Type] && n.Attrs.Block != nil {
+		return fmt.Errorf("%w: core node %q cannot hold typed block attributes", ErrSchema, n.Type)
+	}
 	if n.Type != "text" && len(n.Marks) != 0 {
 		return fmt.Errorf("%w: node %q cannot have marks", ErrSchema, n.Type)
 	}
@@ -176,11 +181,17 @@ func validateNode(n *Node, depth int) error {
 		if !manifest.marks[m.Type] {
 			return unknownElement(fmt.Errorf("%w: mark %q", ErrSchema, m.Type), m.Type)
 		}
-		if err := attrNestingError("mark", m.Type, m.Attrs, maxMarkAttrNesting); err != nil {
+		if m.Attrs.Core != nil {
+			c, ok := markAttrCodecs[m.Type]
+			if !ok || !c.accepts(m.Attrs.Core) {
+				return fmt.Errorf("%w: mark %q cannot hold %T", ErrSchema, m.Type, m.Attrs.Core)
+			}
+		}
+		if err := attrNestingError("mark", m.Type, m.Attrs.entries(m.Type), maxMarkAttrNesting); err != nil {
 			return err
 		}
 	}
-	if err := attrNestingError("node", n.Type, n.Attrs, maxNodeAttrNesting); err != nil {
+	if err := attrNestingError("node", n.Type, n.Attrs.entries(n.Type, false), maxNodeAttrNesting); err != nil {
 		return err
 	}
 	for _, child := range n.Children {
@@ -255,7 +266,7 @@ func validateNode(n *Node, depth int) error {
 	return nil
 }
 
-func undeclaredAttributes(typeName string, attrs Attrs, declared BlockAttributes) error {
+func undeclaredAttributes(typeName string, attrs BlockValues, declared BlockAttributes) error {
 	var names []string
 	for name := range attrs {
 		if !declared.Has(name) && name != BlockIDAttr {
@@ -288,16 +299,13 @@ func validateTypedBlock(n *Node, typ BlockTypeSchema) error {
 	} else if err := typedContentError(n, typ); err != nil {
 		return err
 	}
-	if err := undeclaredAttributes(n.Type, n.Attrs, typ.Attributes); err != nil {
+	if err := undeclaredAttributes(n.Type, n.Attrs.Block, typ.Attributes); err != nil {
 		return err
 	}
-	for name, value := range n.Attrs {
-		if name == BlockIDAttr {
-			if _, ok := value.(string); !ok {
-				return fmt.Errorf("%w: typed block %q blockId must be a string", ErrSchema, n.Type)
-			}
-			continue
-		}
+	if _, malformed := n.Attrs.Block[BlockIDAttr]; malformed || n.Attrs.BlockID.state == null {
+		return fmt.Errorf("%w: typed block %q blockId must be a string", ErrSchema, n.Type)
+	}
+	for name, value := range n.Attrs.Block {
 		definition := typ.Attributes.Get(name)
 		if nullReadsAbsent(typ, BlockAttribute{Name: name, BlockAttributeSchema: definition}, value) {
 			continue
@@ -418,13 +426,13 @@ func askContentError(node *Node, written bool) error {
 		broken := askContentBreak(content)
 		if broken == "" {
 			if written && askWritesNoQuestion(content) {
-				id, _ := ask.Attrs[BlockIDAttr].(string)
+				id := ask.ID()
 				found = fmt.Errorf("ask block %q holds its options and no question, which no one can answer, where its content rule, %s, reads the question as the paragraph before them; write it on the line under the block's opening fence, above its options", id, BlockContentParagraphsOptionalBulletList)
 				return false
 			}
 			return true
 		}
-		id, _ := ask.Attrs[BlockIDAttr].(string)
+		id := ask.ID()
 		found = fmt.Errorf("ask block %q%s holds %s where its content rule, %s, allows one or more paragraphs and then at most one bullet list, last", id, askQuestionOpening(ask), broken, BlockContentParagraphsOptionalBulletList)
 		return false
 	})
@@ -636,7 +644,7 @@ func misplacedBlock(children []*Node) error {
 		for index, parent := range parents {
 			named[index] = blockName(parent)
 		}
-		id, _ := child.Attrs[BlockIDAttr].(string)
+		id := child.ID()
 		return fmt.Errorf("%w: typed block %q %q stands only at the end of %s, after that block's own content", ErrSchema, child.Type, id, strings.Join(named, " or "))
 	}
 	return nil
@@ -653,12 +661,12 @@ func isInlineNodeType(typeName string) bool {
 
 // Equal compares document content and structure while ignoring block identity.
 func (n *Node) Equal(o *Node) bool {
-	return equalNode(n, o, func(_ string, a, b Attrs) bool { return attrsEqualButBlockID(a, b) })
+	return equalNode(n, o, func(a, b *Node) bool { return attrsEqualButBlockID(a.Attrs, b.Attrs) })
 }
 
 // EqualWithBlockIDs compares document content, structure, and block identity.
 func (n *Node) EqualWithBlockIDs(o *Node) bool {
-	return equalNode(n, o, func(_ string, a, b Attrs) bool { return attrsEqual(a, b) })
+	return equalNode(n, o, func(a, b *Node) bool { return attrsEqual(a.Attrs, b.Attrs) })
 }
 
 // EqualOutsideServerState compares document content, structure and block identity as
@@ -671,25 +679,24 @@ func (n *Node) EqualOutsideServerState(o *Node) bool {
 	return equalNode(n, o, attrsEqualOutsideServerState)
 }
 
-func attrsEqualOutsideServerState(nodeType string, a, b Attrs) bool {
-	typ, typed := typedBlock(nodeType)
+func attrsEqualOutsideServerState(a, b *Node) bool {
+	typ, typed := typedBlock(a.Type)
 	if !typed {
-		return attrsEqual(a, b)
+		return attrsEqual(a.Attrs, b.Attrs)
 	}
-	return attrsEqualBut(a, b, func(name string) bool { return typ.Attributes.Get(name).Server })
+	return attrsEqualBut(a.Attrs, b.Attrs, func(name string) bool { return typ.Attributes.Get(name).Server })
 }
 
-// equalNode compares n and o, their content and structure, holding each node's attributes to
-// attrs, which is given the node's type.
-func equalNode(n, o *Node, attrs func(nodeType string, a, b Attrs) bool) bool {
+// equalNode compares n and o, applying attrs to the attributes of each corresponding pair.
+func equalNode(n, o *Node, attrs func(a, b *Node) bool) bool {
 	if n == nil || o == nil {
 		return n == o
 	}
-	if n.Type != o.Type || n.Text != o.Text || !attrs(n.Type, n.Attrs, o.Attrs) || len(n.Marks) != len(o.Marks) || len(n.Children) != len(o.Children) {
+	if n.Type != o.Type || n.Text != o.Text || !attrs(n, o) || len(n.Marks) != len(o.Marks) || len(n.Children) != len(o.Children) {
 		return false
 	}
 	for i := range n.Marks {
-		if n.Marks[i].Type != o.Marks[i].Type || !attrsEqual(n.Marks[i].Attrs, o.Marks[i].Attrs) {
+		if !sameMark(n.Marks[i], o.Marks[i]) {
 			return false
 		}
 	}
@@ -710,74 +717,34 @@ func attrsEqual(a, b Attrs) bool {
 }
 
 func attrsEqualBut(a, b Attrs, ignored func(name string) bool) bool {
-	for key, av := range a {
-		if ignored(key) {
-			continue
-		}
-		bv, ok := b[key]
-		if !ok {
-			if av == nil {
-				continue
-			}
-			return false
-		}
-		if !reflect.DeepEqual(normalizeJSON(av), normalizeJSON(bv)) {
-			return false
-		}
+	if !ignored(BlockIDAttr) && !equalAttr(a.BlockID, b.BlockID) {
+		return false
 	}
-	for key, bv := range b {
-		if ignored(key) {
-			continue
-		}
-		if _, ok := a[key]; !ok && bv != nil {
-			return false
-		}
+	if a.Core == nil {
+		a, b = b, a
 	}
-	return true
-}
-
-func normalizeJSON(v any) any {
-	switch x := v.(type) {
-	case int:
-		return float64(x)
-	case int64:
-		return float64(x)
-	case float32:
-		return float64(x)
-	case []string:
-		out := make([]any, len(x))
-		for index := range x {
-			out[index] = x[index]
-		}
-		return out
-	case []any:
-		out := make([]any, len(x))
-		for index := range x {
-			out[index] = normalizeJSON(x[index])
-		}
-		return out
-	default:
-		return x
-	}
+	return (a.Core == nil || a.Core.equal(b.Core)) &&
+		sameAttrMap(a.Block, b.Block, ignored, sameBlockValue) &&
+		sameAttrMap(a.carried, b.carried, ignored, sameCarriedValue)
 }
 
 type jsonNode struct {
-	Type    string      `json:"type"`
-	Attrs   Attrs       `json:"attrs,omitempty"`
-	Content []*jsonNode `json:"content,omitempty"`
-	Text    string      `json:"text,omitempty"`
-	Marks   []jsonMark  `json:"marks,omitempty"`
+	Type    string         `json:"type"`
+	Attrs   map[string]any `json:"attrs,omitempty"`
+	Content []*jsonNode    `json:"content,omitempty"`
+	Text    string         `json:"text,omitempty"`
+	Marks   []jsonMark     `json:"marks,omitempty"`
 }
 
 type jsonMark struct {
-	Type  string `json:"type"`
-	Attrs Attrs  `json:"attrs,omitempty"`
+	Type  string         `json:"type"`
+	Attrs map[string]any `json:"attrs,omitempty"`
 }
 
 func (n *Node) toJSON() *jsonNode {
-	j := &jsonNode{Type: n.Type, Attrs: n.Attrs, Text: n.Text}
+	j := &jsonNode{Type: n.Type, Attrs: entryMap(n.Attrs.entries(n.Type, false), false), Text: n.Text}
 	for _, m := range n.Marks {
-		j.Marks = append(j.Marks, jsonMark{Type: m.Type, Attrs: m.Attrs})
+		j.Marks = append(j.Marks, jsonMark{Type: m.Type, Attrs: entryMap(m.Attrs.entries(m.Type), false)})
 	}
 	for _, c := range n.Children {
 		j.Content = append(j.Content, c.toJSON())

@@ -2,7 +2,6 @@ package pmdoc
 
 import (
 	"fmt"
-	"maps"
 	"regexp"
 	"slices"
 
@@ -80,7 +79,7 @@ func CountTasks(doc *Node) TaskProgress {
 		if node.Type != "list_item" {
 			return true
 		}
-		checked, task := node.Attrs["checked"].(bool)
+		checked, task := attrsOf[ListItemAttrs](node.Attrs.Core).Checked.Get()
 		if !task || holdsOnlyAnEmptyParagraph(node) {
 			return true
 		}
@@ -114,8 +113,10 @@ func SetTaskChecked(doc *Node, position int, checked bool) (*Node, error) {
 	}
 	out := cloneNode(doc)
 	item := nodeAtPath(out, path)
-	item.Attrs = maps.Clone(item.Attrs)
-	item.Attrs["checked"] = checked
+	core := attrsOf[ListItemAttrs](item.Attrs.Core)
+	core.Checked = Some(checked)
+	item.Attrs.Core = core
+	item.Attrs = item.Attrs.withoutCarried("checked")
 	if err := out.Validate(); err != nil {
 		return nil, err
 	}
@@ -132,7 +133,7 @@ func taskItemPathAt(doc *Node, position int) []int {
 			return false
 		}
 		parent := nodeAtPath(doc, path[:len(path)-1])
-		if _, task := parent.Attrs["checked"].(bool); parent.Type == "list_item" && task {
+		if _, task := attrsOf[ListItemAttrs](parent.Attrs.Core).Checked.Get(); parent.Type == "list_item" && task {
 			item = slices.Clone(path[:len(path)-1])
 		}
 		return false

@@ -394,10 +394,10 @@ const maxNodeAttrNesting = ygoValueNesting
 // past what it encodes, and writing it back through ygo would panic.
 const maxMarkAttrNesting = ygoValueNesting - 1
 
-func attrNestingError(kind, typ string, attrs Attrs, limit int) error {
-	for name, value := range attrs {
-		if nestsPast(value, limit) {
-			return fmt.Errorf("%w: %s %q attribute %q nests more than %d arrays and objects", ErrSchema, kind, typ, name, limit)
+func attrNestingError(kind, typ string, attrs []attrEntry, limit int) error {
+	for _, attr := range attrs {
+		if nestsPast(attr.value, limit) {
+			return fmt.Errorf("%w: %s %q attribute %q nests more than %d arrays and objects", ErrSchema, kind, typ, attr.name, limit)
 		}
 	}
 	return nil
@@ -420,9 +420,9 @@ func nestsPast(value any, limit int) bool {
 		return past(slices.Values(v))
 	case map[string]any:
 		return past(maps.Values(v))
-	case Attrs:
-		return nestsPast(map[string]any(v), limit)
-	case []string:
+	case BlockValues:
+		return past(maps.Values(v))
+	case []string, []float64:
 		return limit < 1
 	}
 	return false

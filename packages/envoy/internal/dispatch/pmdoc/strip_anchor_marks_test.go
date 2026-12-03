@@ -19,7 +19,7 @@ import (
 func stripSampleDoc() *Node {
 	text := func(value string, marks ...Mark) *Node { return &Node{Type: "text", Text: value, Marks: marks} }
 	strong := Mark{Type: "strong"}
-	link := Mark{Type: "link", Attrs: Attrs{"href": "https://example.com/a\x00b", "title": "t"}}
+	link := Mark{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some("https://example.com/a\x00b"), Title: Some("t")}}}
 	comment, ask := writtenCommentMark("c1"), writtenAskMark("a1")
 	return &Node{Type: "doc", Children: []*Node{
 		{Type: "paragraph", Children: []*Node{text("kept as it is")}},
@@ -32,7 +32,7 @@ func stripSampleDoc() *Node {
 		}},
 		{Type: "paragraph", Children: []*Node{
 			text("before a soft break"),
-			{Type: "hardbreak", Attrs: Attrs{"isInline": true}},
+			{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(true)}}},
 			text("after it, and a line feed\nin text"),
 		}},
 	}}
@@ -54,25 +54,25 @@ func TestStripAnchorMarksIsItsDocumentStripped(t *testing.T) {
 				{Type: "paragraph", Children: []*Node{
 					text("anchor", Mark{Type: "strong"}),
 					text(" and a nul\x00 here"),
-					text("linked", Mark{Type: "link", Attrs: Attrs{"href": "https://example.com/a\x00b", "title": "t"}}),
+					text("linked", Mark{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some("https://example.com/a\x00b"), Title: Some("t")}}}),
 				}},
 				{Type: "paragraph", Children: []*Node{
 					text("before a soft break"),
-					{Type: "hardbreak", Attrs: Attrs{"isInline": true}},
+					{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(true)}}},
 					text("after it, and a line feed\nin text"),
 				}},
 			}},
 		},
 		"empty attributes and marks, and a merged run's attributes": {
-			doc: &Node{Type: "doc", Attrs: Attrs{}, Children: []*Node{
+			doc: &Node{Type: "doc", Attrs: Attrs{carried: carriedAttrs{}}, Children: []*Node{
 				{Type: "paragraph", Marks: []Mark{}, Children: []*Node{
-					{Type: "text", Text: "a", Attrs: Attrs{"note": "first"}, Marks: []Mark{comment}},
-					{Type: "text", Text: "b", Attrs: Attrs{"note": "second"}, Marks: []Mark{}},
+					{Type: "text", Text: "a", Attrs: Attrs{carried: carriedAttrs{"note": "first"}}, Marks: []Mark{comment}},
+					{Type: "text", Text: "b", Attrs: Attrs{carried: carriedAttrs{"note": "second"}}, Marks: []Mark{}},
 				}},
 			}},
 			want: &Node{Type: "doc", Children: []*Node{
 				{Type: "paragraph", Children: []*Node{
-					{Type: "text", Text: "ab", Attrs: Attrs{"note": "first"}},
+					{Type: "text", Text: "ab", Attrs: Attrs{carried: carriedAttrs{"note": "first"}}},
 				}},
 			}},
 		},
@@ -95,6 +95,8 @@ func TestStripAnchorMarksIsItsDocumentStripped(t *testing.T) {
 func TestStripAnchorMarksSharesNothingWithItsDocument(t *testing.T) {
 	t.Parallel()
 	doc := stripSampleDoc()
+	doc.Children[0].Attrs.carried = carriedAttrs{"note": "node"}
+	doc.Children[1].Children[3].Marks[0].Attrs.carried = carriedAttrs{"note": "mark"}
 	before, err := Render(doc)
 	if err != nil {
 		t.Fatalf("Render of the sample document: %v", err)
@@ -137,15 +139,18 @@ func sharedWith(tree, other *Node) string {
 // mark slice and children slice under node.
 func walkAddresses(node *Node, visit func(address uintptr, name string)) {
 	visit(reflect.ValueOf(node).Pointer(), "the node "+node.Type)
-	if len(node.Attrs) > 0 {
-		visit(reflect.ValueOf(node.Attrs).Pointer(), "the attributes of "+node.Type)
+	if len(node.Attrs.carried) > 0 {
+		visit(reflect.ValueOf(node.Attrs.carried).Pointer(), "the carried attributes of "+node.Type)
+	}
+	if len(node.Attrs.Block) > 0 {
+		visit(reflect.ValueOf(node.Attrs.Block).Pointer(), "the block attributes of "+node.Type)
 	}
 	if cap(node.Marks) > 0 {
 		visit(reflect.ValueOf(node.Marks).Pointer(), "the marks of "+node.Type)
 	}
 	for _, mark := range node.Marks {
-		if len(mark.Attrs) > 0 {
-			visit(reflect.ValueOf(mark.Attrs).Pointer(), "the attributes of a "+mark.Type+" mark")
+		if len(mark.Attrs.carried) > 0 {
+			visit(reflect.ValueOf(mark.Attrs.carried).Pointer(), "the carried attributes of a "+mark.Type+" mark")
 		}
 	}
 	if cap(node.Children) > 0 {
@@ -159,13 +164,19 @@ func walkAddresses(node *Node, visit func(address uintptr, name string)) {
 // writeOverTree writes over every text, attribute and mark under node.
 func writeOverTree(node *Node) {
 	node.Text = "written over"
-	for name := range node.Attrs {
-		node.Attrs[name] = "written over"
+	for name := range node.Attrs.carried {
+		node.Attrs.carried[name] = "written over"
 	}
-	for _, mark := range node.Marks {
-		for name := range mark.Attrs {
-			mark.Attrs[name] = "written over"
+	for name := range node.Attrs.Block {
+		node.Attrs.Block[name] = "written over"
+	}
+	node.Attrs.Core = nil
+	for i := range node.Marks {
+		mark := &node.Marks[i]
+		for name := range mark.Attrs.carried {
+			mark.Attrs.carried[name] = "written over"
 		}
+		mark.Attrs.Core = nil
 	}
 	node.Marks = append(node.Marks, Mark{Type: "emphasis"})
 	for _, child := range node.Children {

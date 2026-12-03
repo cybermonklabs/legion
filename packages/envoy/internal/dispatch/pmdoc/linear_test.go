@@ -221,7 +221,7 @@ func runRows() []linearRow {
 		return &Node{Type: "doc", Children: blocks}
 	}
 	definition := func(label string) *Node {
-		return &Node{Type: "footnote_definition", Attrs: Attrs{"label": label}, Children: []*Node{paragraph("x")}}
+		return &Node{Type: "footnote_definition", Attrs: Attrs{Core: FootnoteAttrs{Label: Some(label)}}, Children: []*Node{paragraph("x")}}
 	}
 	labels := func(size int) string {
 		label := strings.Repeat("[^a", (size-1)/3) + "]"

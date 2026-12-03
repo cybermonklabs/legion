@@ -3,6 +3,7 @@ package pmdoc
 import (
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/reearth/ygo/crdt"
@@ -119,20 +120,11 @@ func readElement(e *crdt.YXmlElement, readText textReader, depth int, copyAttrs 
 	if err := treeDepthError(depth); err != nil {
 		return nil, err
 	}
-	n := &Node{Type: e.NodeName}
-	if attrs := e.GetAttributeValues(); len(attrs) > 0 {
-		// The map is GetAttributeValues' own; its values are the document's.
-		if copyAttrs {
-			for name, value := range attrs {
-				attrs[name] = ownedValue(value)
-			}
-		}
-		n.Attrs = treeAttrs(e.NodeName, attrs)
-	}
+	n := &Node{Type: e.NodeName, Attrs: decodeNodeAttrs(e.NodeName, e.GetAttributeValues(), true, copyAttrs)}
 	// A typed block an earlier build wrote may lack an attribute added since; it reads with the
 	// attribute's default, as the browser editor reads it.
 	if typ, typed := typedBlock(e.NodeName); typed {
-		n.Attrs = withWrittenDefaults(typ, n.Attrs)
+		n.Attrs.Block = withWrittenDefaults(typ, n.Attrs.Block)
 	}
 	children, err := readChildren(&e.YXmlFragment, readText, depth+1, copyAttrs)
 	if err != nil {
@@ -164,14 +156,12 @@ func deltaTextNode(insert any, attributes crdt.Attributes, copyAttrs bool) (*Nod
 	}
 	n := &Node{Type: "text", Text: s}
 	for name, raw := range attributes {
-		if copyAttrs {
-			raw = ownedValue(raw)
-		}
-		attrs, err := attrsFromY(raw)
+		typ := yattrToMarkName(name)
+		attrs, err := attrsFromY(typ, raw, copyAttrs)
 		if err != nil {
 			return nil, fmt.Errorf("%w: mark %q attributes: %v", ErrSchema, name, err)
 		}
-		n.Marks = append(n.Marks, Mark{Type: yattrToMarkName(name), Attrs: attrs})
+		n.Marks = append(n.Marks, Mark{Type: typ, Attrs: attrs})
 	}
 	sortMarks(n.Marks)
 	return n, nil
@@ -272,25 +262,16 @@ func readUnsharedText(text *crdt.YXmlText, copyAttrs bool) ([]*Node, error) {
 	return out, nil
 }
 
-func treeAttrs(nodeName string, attrs map[string]any) Attrs {
-	for name, value := range liveNulls[nodeName] {
-		if attrs[name] == value {
-			attrs[name] = nil
-		}
-	}
-	return Attrs(attrs)
-}
-
-func attrsFromY(raw any) (Attrs, error) {
+func attrsFromY(typ string, raw any, own bool) (MarkAttrs, error) {
 	switch attrs := raw.(type) {
 	case nil:
-		return nil, nil
+		return decodeMarkAttrs(typ, nil, own), nil
 	case map[string]any:
-		return Attrs(attrs), nil
+		return decodeMarkAttrs(typ, attrs, own), nil
 	case crdt.Attributes:
-		return Attrs(attrs), nil
+		return decodeMarkAttrs(typ, attrs, own), nil
 	default:
-		return nil, fmt.Errorf("want object, got %T", raw)
+		return MarkAttrs{}, fmt.Errorf("want object, got %T", raw)
 	}
 }
 
@@ -318,6 +299,10 @@ func ownedValue(value any) any {
 			owned[index] = ownedValue(item)
 		}
 		return owned
+	case []byte:
+		return slices.Clone(value)
+	case []string:
+		return slices.Clone(value)
 	default:
 		return value
 	}

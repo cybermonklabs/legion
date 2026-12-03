@@ -89,7 +89,7 @@ type tokenRange struct {
 func (e *tokenEncoder) node(dst []byte, n *Node) ([]byte, error) {
 	span := -1
 	if e.blocks != nil {
-		if id, _ := n.Attrs[BlockIDAttr].(string); id != "" {
+		if id := n.ID(); id != "" {
 			span = len(*e.blocks)
 			*e.blocks = append(*e.blocks, TokenSpan{ID: id, Start: len(dst)})
 		}
@@ -159,7 +159,13 @@ func (e *tokenEncoder) nodeMarks(dst []byte, marks []Mark) ([]byte, error) {
 func (e *tokenEncoder) mark(dst []byte, mark Mark) ([]byte, error) {
 	dst = append(dst, `{"type":`...)
 	dst = appendTokenString(dst, mark.Type)
-	if start := e.pushEntries(mark.Attrs); len(e.entries) > start {
+	start := len(e.entries)
+	for _, attr := range mark.Attrs.entries(mark.Type) {
+		if attr.value != nil {
+			e.entries = append(e.entries, tokenEntry{name: attr.name, value: attr.value})
+		}
+	}
+	if len(e.entries) > start {
 		dst = append(dst, `,"attrs":`...)
 		var err error
 		if dst, err = e.object(dst, start); err != nil {
@@ -172,9 +178,9 @@ func (e *tokenEncoder) mark(dst []byte, mark Mark) ([]byte, error) {
 func (e *tokenEncoder) pushNodeEntries(nodeType string, attrs Attrs) (start int) {
 	start = len(e.entries)
 	server := serverAttributes(nodeType)
-	for name, value := range attrs {
-		if tokenAttrKept(server, name, value) {
-			e.entries = append(e.entries, tokenEntry{name: name, value: value})
+	for _, attr := range attrs.entries(nodeType, false) {
+		if tokenAttrKept(server, attr.name, attr.value) {
+			e.entries = append(e.entries, tokenEntry{name: attr.name, value: attr.value})
 		}
 	}
 	return start
@@ -254,7 +260,19 @@ func (e *tokenEncoder) value(dst []byte, value any) ([]byte, error) {
 			}
 		}
 		return append(dst, ']'), nil
-	case Attrs:
+	case []float64:
+		dst = append(dst, '[')
+		for i, n := range v {
+			if i > 0 {
+				dst = append(dst, ',')
+			}
+			var err error
+			if dst, err = appendTokenFloat(dst, n); err != nil {
+				return dst, err
+			}
+		}
+		return append(dst, ']'), nil
+	case BlockValues:
 		return e.object(dst, e.pushEntries(v))
 	case map[string]any:
 		return e.object(dst, e.pushEntries(v))
@@ -359,26 +377,26 @@ func tokenAttrKept(server BlockAttributes, name string, value any) bool {
 }
 
 type tokenMark struct {
-	Type  string `json:"type"`
-	Attrs Attrs  `json:"attrs,omitempty"`
+	Type  string         `json:"type"`
+	Attrs map[string]any `json:"attrs,omitempty"`
 }
 
-func tokenAttrs(nodeType string, attrs Attrs) Attrs {
+func tokenAttrs(nodeType string, attrs Attrs) map[string]any {
 	server := serverAttributes(nodeType)
-	out := make(Attrs)
-	for name, value := range attrs {
-		if tokenAttrKept(server, name, value) {
-			out[name] = canonicalTokenValue(value)
+	out := make(map[string]any)
+	for _, attr := range attrs.entries(nodeType, false) {
+		if tokenAttrKept(server, attr.name, attr.value) {
+			out[attr.name] = canonicalTokenValue(attr.value)
 		}
 	}
 	return out
 }
 
-func canonicalAttrs(attrs Attrs) Attrs {
-	out := make(Attrs)
-	for name, value := range attrs {
-		if value != nil {
-			out[name] = canonicalTokenValue(value)
+func canonicalAttrs(entries []attrEntry) map[string]any {
+	out := make(map[string]any)
+	for _, attr := range entries {
+		if attr.value != nil {
+			out[attr.name] = canonicalTokenValue(attr.value)
 		}
 	}
 	return out
@@ -404,11 +422,21 @@ func canonicalTokenValue(value any) any {
 			out[index] = canonicalTokenValue(v[index])
 		}
 		return out
-	case Attrs:
-		return canonicalAttrs(v)
+	case BlockValues:
+		return canonicalMap(v)
 	case map[string]any:
-		return canonicalAttrs(Attrs(v))
+		return canonicalMap(v)
 	default:
 		return v
 	}
+}
+
+func canonicalMap(raw map[string]any) map[string]any {
+	out := make(map[string]any, len(raw))
+	for name, value := range raw {
+		if value != nil {
+			out[name] = canonicalTokenValue(value)
+		}
+	}
+	return out
 }

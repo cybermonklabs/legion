@@ -37,7 +37,7 @@ func blockIDsIn(tree *Node) []string {
 	var ids []string
 	Walk(tree, func(node *Node) bool {
 		if node.Type != "doc" && !isInlineNodeType(node.Type) {
-			if id, _ := node.Attrs[BlockIDAttr].(string); id != "" {
+			if id := node.ID(); id != "" {
 				ids = append(ids, id)
 			}
 		}
@@ -51,7 +51,7 @@ func tableIDsIn(tree *Node) []string {
 	var ids []string
 	Walk(tree, func(node *Node) bool {
 		if node.Type == "table" {
-			if id, _ := node.Attrs[BlockIDAttr].(string); id != "" {
+			if id := node.ID(); id != "" {
 				ids = append(ids, id)
 			}
 		}

@@ -200,8 +200,7 @@ func forEachBlockText(tree *Node, visit func(id, text string)) {
 		return
 	}
 	if tree.Type != "doc" && !isInlineNodeType(tree.Type) {
-		id, _ := tree.Attrs[BlockIDAttr].(string)
-		visit(id, ownInlineText(tree))
+		visit(tree.ID(), ownInlineText(tree))
 	}
 	if tree.Type == "text" || isInlineNodeType(tree.Type) {
 		return

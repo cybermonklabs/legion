@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"log/slog"
-	"maps"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -213,7 +212,8 @@ func highlightSnippet(node *Node, start, stop string, inside bool) bool {
 	if node == nil {
 		return inside
 	}
-	node.Attrs, _ = withoutSentinels(node.Attrs, start, stop)
+	strip := func(value string) string { return stripSentinels(value, start, stop) }
+	node.Attrs, _ = node.Attrs.mapStrings(node.Type, true, strip)
 	node.Marks = marksWithoutSentinels(node.Marks, start, stop)
 	if node.Type == "text" {
 		return inside
@@ -228,7 +228,7 @@ func highlightSnippet(node *Node, start, stop string, inside bool) bool {
 			rewritten = append(rewritten, child)
 			continue
 		}
-		child.Attrs, _ = withoutSentinels(child.Attrs, start, stop)
+		child.Attrs, _ = child.Attrs.mapStrings(child.Type, true, strip)
 		child.Marks = marksWithoutSentinels(child.Marks, start, stop)
 		rewritten, inside = appendHighlightRuns(rewritten, child, start, stop, inside)
 	}
@@ -236,53 +236,15 @@ func highlightSnippet(node *Node, start, stop string, inside bool) bool {
 	return inside
 }
 
-// withoutSentinels is attrs with start and stop taken out of every string value and every string
-// of a list value, which are the shapes of every attribute the schema carries that text can
-// reach: a link's href and title, an image's src, alt and title, a code block's language, an
-// inline HTML node's value, a footnote's label, and a typed block's string and list attributes.
-// It answers whether it took anything out. The answer is a map of its own where it did and attrs
-// itself where it did not, since one link's attributes are shared by every text node the link
-// spans, so attrs is never written to.
-func withoutSentinels(attrs Attrs, start, stop string) (Attrs, bool) {
-	var cleaned Attrs
-	for name, value := range attrs {
-		var stripped any
-		switch typed := value.(type) {
-		case string:
-			if !holdsSentinel(typed, start, stop) {
-				continue
-			}
-			stripped = stripSentinels(typed, start, stop)
-		case []string:
-			if !slices.ContainsFunc(typed, func(item string) bool { return holdsSentinel(item, start, stop) }) {
-				continue
-			}
-			list := make([]string, len(typed))
-			for index, item := range typed {
-				list[index] = stripSentinels(item, start, stop)
-			}
-			stripped = list
-		default:
-			continue
-		}
-		if cleaned == nil {
-			cleaned = maps.Clone(attrs)
-		}
-		cleaned[name] = stripped
-	}
-	if cleaned == nil {
-		return attrs, false
-	}
-	return cleaned, true
-}
-
-// marksWithoutSentinels is marks with withoutSentinels applied to each mark's attributes, in a
+// marksWithoutSentinels removes sentinels from each mark's attributes, in a
 // slice of its own where any mark changed and marks itself where none did: the runs a text node
 // is cut into share the node's marks, so the slice is never written to.
 func marksWithoutSentinels(marks []Mark, start, stop string) []Mark {
 	var cleaned []Mark
 	for index, mark := range marks {
-		attrs, changed := withoutSentinels(mark.Attrs, start, stop)
+		attrs, changed := mark.Attrs.mapStrings(mark.Type, true, func(value string) string {
+			return stripSentinels(value, start, stop)
+		})
 		if !changed {
 			continue
 		}
@@ -295,10 +257,6 @@ func marksWithoutSentinels(marks []Mark, start, stop string) []Mark {
 		return marks
 	}
 	return cleaned
-}
-
-func holdsSentinel(value, start, stop string) bool {
-	return strings.Contains(value, start) || strings.Contains(value, stop)
 }
 
 // stripSentinels is value with every start and every stop taken out.

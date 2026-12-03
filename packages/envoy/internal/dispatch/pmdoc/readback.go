@@ -313,14 +313,14 @@ func collectMisreads(want, got *Node, ignore skip, found *[]misread) {
 	own := selfDifference(want, got, ignore)
 	switch {
 	case own.kind != "":
-		add(blockIDOf(want), want.Type+" as "+got.Type, own.kind)
+		add(want.ID(), want.Type+" as "+got.Type, own.kind)
 		return
 	case own.attribute != "":
-		add(blockIDOf(want), want.Type+" "+own.attribute, own.attribute)
+		add(want.ID(), want.Type+" "+own.attribute, own.attribute)
 	}
 	if isTextblock(want.Type) {
 		if own.text != "" {
-			add(blockIDOf(want), want.Type+" text "+own.textDiffers, own.text)
+			add(want.ID(), want.Type+" text "+own.textDiffers, own.text)
 		}
 		return
 	}
@@ -336,7 +336,7 @@ func collectMisreads(want, got *Node, ignore skip, found *[]misread) {
 	sort.Ints(indexes)
 	for _, index := range indexes {
 		child := written[index]
-		add(blockIDOf(child), child.Type+" unpaired", unpaired[index])
+		add(child.ID(), child.Type+" unpaired", unpaired[index])
 	}
 }
 
@@ -411,7 +411,7 @@ func AgreeWithReadBack(before, doc *Node, first, last int, halves bool) *Node {
 			if changed {
 				dropUnwrittenHalves(child)
 			}
-			if changed && !slices.Contains(written, child) && blockIDOf(child) == "" {
+			if changed && !slices.Contains(written, child) && child.ID() == "" {
 				dropped++
 				continue
 			}
@@ -426,21 +426,18 @@ func AgreeWithReadBack(before, doc *Node, first, last int, halves bool) *Node {
 	}
 	held := map[string]*Node{}
 	Walk(before, func(node *Node) bool {
-		if id := blockIDOf(node); id != "" {
+		if id := node.ID(); id != "" {
 			held[id] = node
 		}
 		return true
 	})
 	stale, known := staleSpreads(before)
 	spreadDifferences(out, back, first, last, func(node, read *Node) {
-		id := blockIDOf(node)
+		id := node.ID()
 		if previous, ok := held[id]; ok && previous.Equal(node) && (!known || stale[id]) {
 			return
 		}
-		if node.Attrs == nil {
-			node.Attrs = Attrs{}
-		}
-		node.Attrs["spread"] = read.Attrs["spread"]
+		setListSpread(node, listSpread(read))
 	})
 	return out
 }
@@ -452,7 +449,7 @@ func staleSpreads(before *Node) (map[string]bool, bool) {
 	}
 	stale := map[string]bool{}
 	spreadDifferences(before, back, 0, len(before.Children)-1, func(node, _ *Node) {
-		stale[blockIDOf(node)] = true
+		stale[node.ID()] = true
 	})
 	return stale, true
 }
@@ -479,7 +476,7 @@ func dropUnwrittenHalves(node *Node) {
 	written := writtenChildren(node)
 	kept := node.Children[:0]
 	for _, child := range node.Children {
-		if !slices.Contains(written, child) && blockIDOf(child) == "" {
+		if !slices.Contains(written, child) && child.ID() == "" {
 			continue
 		}
 		dropUnwrittenHalves(child)
@@ -494,7 +491,7 @@ func blockSpreadDifferences(node, back *Node, visit func(node, read *Node)) {
 	if node.Type != back.Type || isTextblock(node.Type) {
 		return
 	}
-	if (node.Type == "bullet_list" || node.Type == "ordered_list" || node.Type == "list_item") && node.Attrs["spread"] != back.Attrs["spread"] {
+	if (node.Type == "bullet_list" || node.Type == "ordered_list" || node.Type == "list_item") && !equalAttr(listSpread(node), listSpread(back)) {
 		visit(node, back)
 	}
 	written := writtenChildren(node)
@@ -502,11 +499,6 @@ func blockSpreadDifferences(node, back *Node, visit func(node, read *Node)) {
 	for _, pair := range pairs {
 		blockSpreadDifferences(written[pair[0]], back.Children[pair[1]], visit)
 	}
-}
-
-func blockIDOf(node *Node) string {
-	id, _ := node.Attrs[BlockIDAttr].(string)
-	return id
 }
 
 // writtenChildren is node's children as its markdown writes them: an empty paragraph is not
@@ -721,7 +713,7 @@ func attributeDifference(want, got *Node, ignore skip) (string, any, any, bool) 
 // writtenAttrs is the attributes node's markdown writes: tokenAttrs, with a table column that has
 // no alignment - null, or the "none" this parser once stored - written unaligned (tableAlignment),
 // which reads back with none.
-func writtenAttrs(node *Node) Attrs {
+func writtenAttrs(node *Node) map[string]any {
 	attrs := tokenAttrs(node.Type, node.Attrs)
 	if node.Type == "table_header" || node.Type == "table_cell" {
 		switch attrs["alignment"] {

@@ -779,10 +779,12 @@ func fitReplacement(parent, with, openingListItem *Node, hasPrefixParagraph bool
 }
 
 func RewritesBlock(source []*Node, block *Node) bool {
+	id, held := block.Attrs.BlockID.Get()
 	rewrites := 0
 	for _, node := range source {
 		Walk(node, func(child *Node) bool {
-			if child.Type == block.Type && child.Attrs[BlockIDAttr] == block.Attrs[BlockIDAttr] {
+			childID, childHeld := child.Attrs.BlockID.Get()
+			if child.Type == block.Type && childID == id && childHeld == held {
 				rewrites++
 			}
 			return rewrites < 2
@@ -795,7 +797,9 @@ func listItemAttrs(item *Node) Attrs {
 	if item != nil {
 		return cloneAttrs(item.Attrs)
 	}
-	return Attrs{"label": "•", "listType": "bullet", "spread": false}
+	core := tightListItemCore
+	core.Checked = Attr[bool]{}
+	return Attrs{Core: core}
 }
 
 func preservedParagraph(fragment, parent *Node) bool {
@@ -966,24 +970,13 @@ func cloneNode(node *Node) *Node {
 	return out
 }
 
-func cloneAttrs(attrs Attrs) Attrs {
-	if len(attrs) == 0 {
-		return nil
-	}
-	out := make(Attrs, len(attrs))
-	for key, value := range attrs {
-		out[key] = value
-	}
-	return out
-}
-
 func cloneMarks(marks []Mark) []Mark {
 	if len(marks) == 0 {
 		return nil
 	}
 	out := make([]Mark, len(marks))
 	for index, mark := range marks {
-		out[index] = Mark{Type: mark.Type, Attrs: cloneAttrs(mark.Attrs)}
+		out[index] = Mark{Type: mark.Type, Attrs: cloneMarkAttrs(mark.Attrs)}
 	}
 	return out
 }

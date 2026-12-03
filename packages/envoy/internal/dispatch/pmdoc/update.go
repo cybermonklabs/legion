@@ -3,6 +3,7 @@ package pmdoc
 import (
 	"fmt"
 	"maps"
+	"math"
 	"reflect"
 	"slices"
 	"strings"
@@ -217,67 +218,38 @@ func updateElement(txn *crdt.Transaction, element *crdt.YXmlElement, want *Node)
 	if element.NodeName != want.Type {
 		return fmt.Errorf("%w: Yjs element %q does not match %q", ErrSchema, element.NodeName, want.Type)
 	}
-	current := Attrs(element.GetAttributeValues())
-	wantAttrs := liveAttrs(want)
-	// Attribute changes are written in name order, as createTypeFromElementNode writes them.
-	for _, key := range slices.Sorted(maps.Keys(wantAttrs)) {
-		value := wantAttrs[key]
-		if value == nil {
-			if _, ok := current[key]; ok {
-				element.DeleteAttribute(txn, key)
+	current := element.GetAttributeValues()
+	for _, attr := range want.Attrs.entries(want.Type, true) {
+		value, exists := current[attr.name]
+		delete(current, attr.name)
+		if attr.value == nil {
+			if exists {
+				element.DeleteAttribute(txn, attr.name)
 			}
-			continue
-		}
-		if !attrsEqual(Attrs{key: value}, Attrs{key: current[key]}) {
-			element.SetAttributeValue(txn, key, yjsAttributeValue(value))
+		} else if !sameYjsAttribute(attr.value, value) {
+			element.SetAttributeValue(txn, attr.name, yjsAttributeValue(attr))
 		}
 	}
 	for _, key := range slices.Sorted(maps.Keys(current)) {
-		if value, ok := wantAttrs[key]; !ok || value == nil {
-			element.DeleteAttribute(txn, key)
-		}
+		element.DeleteAttribute(txn, key)
 	}
 	return updateChildren(txn, &element.YXmlFragment, want.Children)
 }
 
-// liveNulls is, by node type, the value the live document holds for an attribute whose tree value
-// is null, where the browser editor's schema gives an absent attribute a default other than null.
-// That editor builds each node it loads with its schema, so an absent attribute takes the default,
-// and it writes the default back into the live document for any node it edits. A table cell with
-// no alignment holds "none": the default, left, would turn an unaligned column left-aligned at its
-// first edit, while "none" it keeps and writes unaligned, as the tree's null is written. A code
-// block with no language and an image with no title hold "", that editor's default and its value
-// for none.
-// readElement reads each back as null (treeAttrs).
-var liveNulls = map[string]map[string]any{
-	"table_cell":   {"alignment": "none"},
-	"table_header": {"alignment": "none"},
-	"code_block":   {"language": ""},
-	"image":        {"title": ""},
-}
-
-func liveAttrs(node *Node) Attrs {
-	var attrs Attrs
-	for name, value := range liveNulls[node.Type] {
-		if node.Attrs[name] != nil {
-			continue
+func sameYjsAttribute(value, current any) bool {
+	if widths, ok := value.([]float64); ok {
+		switch items := current.(type) {
+		case []any:
+			return slices.EqualFunc(widths, items, func(a float64, b any) bool {
+				n, ok := coreNumber(b)
+				return ok && a == n
+			})
+		case []float64:
+			return slices.Equal(widths, items)
 		}
-		if attrs == nil {
-			// The size of a map's make is a hint that nothing reads, so it names the
-			// attributes copied below rather than them and the live null set after: a sum
-			// of a length is what CodeQL's go/allocation-size-overflow refuses, and the map
-			// holds the same entries either way.
-			attrs = make(Attrs, len(node.Attrs))
-			for key, current := range node.Attrs {
-				attrs[key] = current
-			}
-		}
-		attrs[name] = value
+		return false
 	}
-	if attrs == nil {
-		return node.Attrs
-	}
-	return attrs
+	return sameCarriedValue(value, current)
 }
 
 // emptyChildren is an empty slice of ygo's unexported node type, which insertPChildren's batch must
@@ -342,12 +314,9 @@ func createTypeFromElementNode(txn *crdt.Transaction, node *Node) (*crdt.YXmlEle
 		return nil, fmt.Errorf("%w: text is not an element", ErrSchema)
 	}
 	element := crdt.NewYXmlElement(node.Type)
-	attrs := liveAttrs(node)
-	// Attributes are written in name order, so the update an element makes does not depend on map
-	// iteration order.
-	for _, key := range slices.Sorted(maps.Keys(attrs)) {
-		if value := attrs[key]; value != nil && key != "ychange" {
-			element.SetAttributeValue(txn, key, yjsAttributeValue(value))
+	for _, attr := range node.Attrs.entries(node.Type, true) {
+		if attr.value != nil && attr.name != "ychange" {
+			element.SetAttributeValue(txn, attr.name, yjsAttributeValue(attr))
 		}
 	}
 	if err := insertPChildren(txn, &element.YXmlFragment, 0, normalizePNodeContent(node.Children)); err != nil {
@@ -373,7 +342,7 @@ func equalYChildPChild(ychild any, pchild normalizedChild) bool {
 // as it walks them, rather than building that slice at each level of the tree, and allocates
 // nothing of its own.
 func equalYElementPNode(element *crdt.YXmlElement, node *Node) bool {
-	if element.NodeName != node.Type || !attrsEqual(treeAttrs(element.NodeName, element.GetAttributeValues()), node.Attrs) {
+	if element.NodeName != node.Type || !attrsEqual(decodeNodeAttrs(element.NodeName, element.GetAttributeValues(), true, false), node.Attrs) {
 		return false
 	}
 	ychildren := element.Children()
@@ -419,7 +388,7 @@ func equalYTextPText(text *crdt.YXmlText, nodes []*Node) bool {
 		}
 		switch content := item.Content.(type) {
 		case *crdt.ContentString:
-			if run < 0 || !attrsEqual(Attrs(runAttrs), Attrs(current)) {
+			if run < 0 || !sameAttrMap(runAttrs, current, nil, sameCarriedValue) {
 				if run >= 0 && matched != len(nodes[run].Text) {
 					return false
 				}
@@ -457,13 +426,13 @@ func equalYMarks(attributes crdt.Attributes, marks []Mark) bool {
 	}
 	for name, value := range attributes {
 		markName := yattrToMarkName(name)
-		attrs, err := attrsFromY(value)
+		attrs, err := attrsFromY(markName, value, false)
 		if err != nil {
 			return false
 		}
 		found := false
 		for _, mark := range marks {
-			if mark.Type == markName && attrsEqual(attrs, mark.Attrs) {
+			if mark.Type == markName && markAttrsEqual(attrs, mark.Attrs) {
 				found = true
 				break
 			}
@@ -666,11 +635,7 @@ func marksToAttributes(marks []Mark) crdt.Attributes {
 	}
 	attributes := make(crdt.Attributes, len(marks))
 	for _, mark := range marks {
-		value := make(crdt.Attributes, len(mark.Attrs))
-		for key, attr := range mark.Attrs {
-			value[key] = attr
-		}
-		attributes[markAttributeKey(mark)] = value
+		attributes[markAttributeKey(mark)] = markAttributeValue(mark)
 	}
 	return attributes
 }
@@ -701,7 +666,7 @@ func yTextDeltaInTransaction(text *crdt.YXmlText) ([]crdt.Delta, error) {
 		}
 		switch content := item.Content.(type) {
 		case *crdt.ContentString:
-			if len(delta) > 0 && attrsEqual(Attrs(delta[len(delta)-1].Attributes), Attrs(current)) {
+			if len(delta) > 0 && sameAttrMap(delta[len(delta)-1].Attributes, current, nil, sameCarriedValue) {
 				delta[len(delta)-1].Insert = delta[len(delta)-1].Insert.(string) + content.Str
 				continue
 			}
@@ -794,13 +759,33 @@ func simpleDiff(current, want string) (index, remove int, insert string) {
 // held, so the failure surfaced as a hang rather than an error). Every element attribute
 // write goes through here so the two paths (create and update) agree with the reader, which
 // already accepts either shape.
-func yjsAttributeValue(value any) any {
-	if items, ok := value.([]string); ok {
-		out := make([]any, len(items))
-		for index, item := range items {
-			out[index] = item
+func yjsAttributeValue(attr attrEntry) any {
+	// lib0 writes small integers as tag 125, but keeps the sign of negative zero.
+	lib0Number := func(n float64) any {
+		if math.Abs(n) <= math.MaxInt32 && n == math.Trunc(n) && !(n == 0 && math.Signbit(n)) {
+			return int(n)
+		}
+		return n
+	}
+	switch value := attr.value.(type) {
+	case []string:
+		out := make([]any, len(value))
+		for i, item := range value {
+			out[i] = item
 		}
 		return out
+	case float64:
+		if attr.decl != nil {
+			return lib0Number(value)
+		}
+	case []float64:
+		if attr.decl != nil {
+			out := make([]any, len(value))
+			for i, n := range value {
+				out[i] = lib0Number(n)
+			}
+			return out
+		}
 	}
-	return value
+	return attr.value
 }

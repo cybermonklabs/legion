@@ -26,7 +26,7 @@ func markAttributeKey(mark Mark) string {
 	if !anchorMarkTypes[mark.Type] {
 		return mark.Type
 	}
-	canonical, _ := json.Marshal(tokenMark{Type: mark.Type, Attrs: canonicalAttrs(mark.Attrs)})
+	canonical, _ := json.Marshal(tokenMark{Type: mark.Type, Attrs: canonicalAttrs(mark.Attrs.entries(mark.Type))})
 	digest := sha256.Sum256(canonical)
 	return mark.Type + "--" + base64.StdEncoding.EncodeToString(digest[:6])
 }
@@ -135,7 +135,7 @@ func sharedMarks(left, right []Mark) int {
 }
 
 func sameMark(left, right Mark) bool {
-	return left.Type == right.Type && attrsEqual(left.Attrs, right.Attrs)
+	return left.Type == right.Type && markAttrsEqual(left.Attrs, right.Attrs)
 }
 
 func containsSameMark(marks []Mark, mark Mark) bool {
@@ -183,9 +183,8 @@ func openMark(mark Mark) string {
 
 func closeMark(mark Mark, escapePipes bool) string {
 	if mark.Type == "link" {
-		href, _ := mark.Attrs["href"].(string)
-		title, _ := mark.Attrs["title"].(string)
-		return "](" + escapeLinkDestination(href, escapePipes) + titleSuffix(title, escapePipes) + ")"
+		link := attrsOf[LinkAttrs](mark.Attrs.Core)
+		return "](" + escapeLinkDestination(link.Href.Value(), escapePipes) + titleSuffix(link.Title.Value(), escapePipes) + ")"
 	}
 	return openMark(mark)
 }

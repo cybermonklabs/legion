@@ -16,6 +16,11 @@
 //   - FindQuote, FindMark, MarkRange, Unmark, and Splice locate and edit ranges
 //     within a tree by quoted text or existing marks.
 //
+// Core node and mark attributes have typed fields. Each field distinguishes a
+// missing value from an explicit null so a document can be sent back as read.
+// Unrecognized values from Yjs are retained for re-encoding. A typed block's
+// values follow the installed manifest instead of the fixed core schema.
+//
 // The three record marks a suggestion, comment or ask anchors to
 // (proofSuggestion, proofComment, dispatchAsk) do not exclude their own type,
 // so two of one type may cover one character: each is stored under its own

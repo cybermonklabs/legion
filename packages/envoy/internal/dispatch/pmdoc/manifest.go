@@ -491,8 +491,8 @@ func (m *compiledManifest) eachElement(nodes []*Node, yield func(Element) bool) 
 			if !yield(Element{Kind: TypedBlockElement, Name: node.Type}) {
 				return false
 			}
-			for name, value := range node.Attrs {
-				if name == BlockIDAttr || value == nil {
+			for name, value := range node.Attrs.Block {
+				if value == nil {
 					continue
 				}
 				if !yield(Element{Kind: AttributeElement, Block: node.Type, Name: name}) {

@@ -410,7 +410,7 @@ func TestTreesDeeperThanTheBoundAreOutsideTheSchema(t *testing.T) {
 	// textLevel-2, and the paragraph level textLevel-1.
 	chain := func(textLevel int) *Node {
 		text := &Node{Type: "text", Text: "a", Marks: []Mark{{
-			Type: "proofComment", Attrs: Attrs{"id": "c1", "nested": crafted.NestedValue(expectedMaxMarkAttrNesting)},
+			Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("c1")}, carried: carriedAttrs{"nested": crafted.NestedValue(expectedMaxMarkAttrNesting)}},
 		}}}
 		node := &Node{Type: "paragraph", Children: []*Node{text}}
 		for range textLevel - 2 {
@@ -501,7 +501,7 @@ func TestLiveTreeWalksStopAtTheDepthBoundUnderASmallStack(t *testing.T) {
 				})
 				// The chain's text follows the openings of the textLevel-1 elements holding it.
 				text := Range{From: test.textLevel - 1, To: test.textLevel}
-				comment := Mark{Type: "proofComment", Attrs: Attrs{"id": "c1"}}
+				comment := Mark{Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("c1")}}}
 				var marked, unmarked error
 				ydoc.Transact(func(txn *crdt.Transaction) {
 					marked = MarkRange(txn, fragment, text, comment)
@@ -546,7 +546,7 @@ func TestAttributesNestedPastTheBoundAreOutsideTheSchema(t *testing.T) {
 	}
 	for _, nesting := range []int{expectedMaxNodeAttrNesting, expectedMaxNodeAttrNesting + 1} {
 		t.Run(fmt.Sprintf("a node attribute nesting %d", nesting), func(t *testing.T) {
-			node := &Node{Type: "doc", Children: []*Node{{Type: "heading", Attrs: Attrs{"level": float64(1), "nested": crafted.NestedValue(nesting)}, Children: []*Node{{Type: "text", Text: "a"}}}}}
+			node := &Node{Type: "doc", Children: []*Node{{Type: "heading", Attrs: Attrs{Core: HeadingAttrs{Level: Some(1.0)}, carried: carriedAttrs{"nested": crafted.NestedValue(nesting)}}, Children: []*Node{{Type: "text", Text: "a"}}}}}
 			check(t, "a node attribute", nesting, expectedMaxNodeAttrNesting, node.Validate())
 		})
 	}
@@ -567,8 +567,8 @@ func linkedText(nested any) *Node {
 	}}}}}
 }
 
-func linkAttrs(nested any) Attrs {
-	return Attrs{"href": "https://example.com", "nested": nested}
+func linkAttrs(nested any) MarkAttrs {
+	return MarkAttrs{Core: LinkAttrs{Href: Some("https://example.com")}, carried: carriedAttrs{"nested": nested}}
 }
 
 // liveLinkedText is the live document a crafted client makes of linkedText(nested): a paragraph's
@@ -609,7 +609,9 @@ func TestEveryWriterKeepsAttributeValuesWithinYgosDepth(t *testing.T) {
 	linked := func(nesting int) *Node {
 		return &Node{Type: "text", Text: "a", Marks: []Mark{{Type: "link", Attrs: linkAttrs(crafted.NestedValue(nesting))}}}
 	}
-	level := func(nested any) Attrs { return Attrs{"level": float64(1), "nested": nested} }
+	level := func(nested any) Attrs {
+		return Attrs{Core: HeadingAttrs{Level: Some(1.0)}, carried: carriedAttrs{"nested": nested}}
+	}
 	for _, test := range []struct {
 		name  string
 		bound int

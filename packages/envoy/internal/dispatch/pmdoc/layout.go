@@ -175,8 +175,7 @@ func WalkCreditedBlocks(node *Node, visit func(id string)) {
 		return
 	}
 	if creditedBlock(node.Type) {
-		id, _ := node.Attrs[BlockIDAttr].(string)
-		visit(id)
+		visit(node.ID())
 	}
 	for _, child := range node.Children {
 		if holdsBlocks(child) {
@@ -194,8 +193,7 @@ func WalkAskBlocks(node *Node, visit func(id string)) {
 		return
 	}
 	if node.Type == askBlockType {
-		id, _ := node.Attrs[BlockIDAttr].(string)
-		visit(id)
+		visit(node.ID())
 	}
 	for _, child := range node.Children {
 		if holdsBlocks(child) {

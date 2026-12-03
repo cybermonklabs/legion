@@ -55,8 +55,7 @@ func BlockPointers(tree *Node) []BlockPointer {
 		if !typed {
 			return true
 		}
-		id, _ := node.Attrs[BlockIDAttr].(string)
-		id = nulAsReplacement(id)
+		id := nulAsReplacement(node.ID())
 		if id != "" {
 			if _, repeated := held[id]; repeated {
 				return true
@@ -64,7 +63,7 @@ func BlockPointers(tree *Node) []BlockPointer {
 			held[id] = struct{}{}
 		}
 		for _, name := range manifest.pointerAttributes[node.Type] {
-			refs, _ := stringSlice(node.Attrs[name])
+			refs, _ := node.Attrs.Block[name].([]string)
 			for _, ref := range refs {
 				target, canonical := text.CanonicalBlockRef(ref)
 				if !canonical {

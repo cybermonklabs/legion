@@ -537,7 +537,7 @@ func (scan *blockScan) openDirective(parent *scanBlock, line *scanLine, width in
 // record adds the question block an ask block's opening line names by attrs, the first of each
 // id: the block's id and, where the line carries one, the uuid of the ask its `copied_from`
 // names. An ask block with no id names no question.
-func (scan *blockScan) record(attrs Attrs) {
+func (scan *blockScan) record(attrs BlockValues) {
 	id, _ := attrs[BlockIDAttr].(string)
 	if id == "" {
 		return
