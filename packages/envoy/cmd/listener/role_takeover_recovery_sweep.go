@@ -428,15 +428,15 @@ scanBatches:
 				slog.Int("consumers", scan.consumerCount))
 			capacityReported = true
 		}
+		for subject := range scan.present {
+			work.present[subject] = struct{}{}
+		}
 		if err != nil {
-			state.deferUnobserved(batch, nil)
+			state.deferUnobserved(batch, scan.present)
 			cfg.logger.LogEvent(slog.LevelWarn, "listener takeover recovery subject scan did not complete",
 				slog.String("consumer", names[batchIndex]),
 				slog.String("error", err.Error()))
 			continue
-		}
-		for subject := range scan.present {
-			work.present[subject] = struct{}{}
 		}
 		if !scan.complete {
 			state.deferUnobserved(batch, scan.present)
