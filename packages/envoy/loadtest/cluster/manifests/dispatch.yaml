@@ -179,6 +179,11 @@ spec:
               value: "6060"
             - name: DISPATCH_METRICS_ADDR
               value: 0.0.0.0:6062
+            # The copy's Dispatch writes its four series to its log on a clean shutdown, which the
+            # replay-mix sampler follows and the judge reads; production sets this nowhere
+            # (cmd/dispatch/settings.go). cluster.sh runs it only on the copy.
+            - name: DISPATCH_FINAL_METRICS_LOG
+              value: "1"
             - name: NATS_URLS
               value: nats://nats.__NAMESPACE__.svc:4222
             - name: ENVOY_ALLOW_REMOTE_NATS

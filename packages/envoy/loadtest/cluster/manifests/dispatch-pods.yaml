@@ -1,0 +1,24 @@
+# dispatch-pods.yaml: a headless Service whose DNS resolves to every ready Dispatch pod's own IP,
+# so loadgen scrape-processes (cluster.sh replay-mix) reaches each process's /metrics on :6062 and
+# records one series per process. cluster.sh applies it for a replay-mix run; unlike the
+# ClusterIP Service dispatch (dispatch.yaml), which load-balances one address over the pods, this
+# one is clusterIP None, so a resolve returns one A record per pod.
+apiVersion: v1
+kind: Service
+metadata:
+  name: __DISPATCH_NAME__-pods
+  namespace: __NAMESPACE__
+  labels:
+    app.kubernetes.io/part-of: dispatch-loadtest
+    dispatch-loadtest/run: __RUN_ID__
+spec:
+  type: ClusterIP
+  clusterIP: None
+  publishNotReadyAddresses: false
+  selector:
+    dispatch-loadtest/run: __RUN_ID__
+    dispatch-loadtest/role: __DISPATCH_NAME__
+  ports:
+    - name: metrics
+      port: 6062
+      targetPort: 6062

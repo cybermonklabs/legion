@@ -203,7 +203,7 @@
 # anything.
 set -euo pipefail
 
-readonly -a cluster_test_parts=(refusals path all-quick all-seeded all-full typing checker-quota identity units daemons stops waits rollout runner-job cloudsql-up cloudsql-broker cloudsql-no-dispatch copy copy-broker copy-resumes)
+readonly -a cluster_test_parts=(refusals path all-quick all-seeded all-full typing checker-quota identity units daemons stops waits rollout runner-job cloudsql-up cloudsql-broker cloudsql-no-dispatch copy copy-broker copy-resumes replay-mix replay-mix-fault-delay replay-mix-fault-plant replay-mix-kill replay-mix-rollout replay-mix-drain replay-mix-rollback replay-mix-creds)
 readonly cluster_test_part=${1-}
 if [ "$#" -eq 1 ] && [ "$cluster_test_part" = --parts ]; then
   printf '%s\n' "${cluster_test_parts[@]}"
@@ -489,7 +489,10 @@ case $verb in
         # get pod -l job-name=runner -o jsonpath: the runner Job's pod name(s), from the file
         # reset_fake writes (one per line); the two-pod refusal case writes two. Any other jsonpath
         # is print_resources', answered with the runner container's requests and limits.
-        if [ "$sel" = job-name=runner ]; then
+        if [[ "$*" == *".spec.replicas"* ]]; then
+          # replay-mix --drain-at reads the Dispatch Deployment's replica count.
+          echo "${FAKE_DISPATCH_REPLICAS:-3}"
+        elif [ "$sel" = job-name=runner ]; then
           [ ! -f "$FAKE_DIR/runner-pods" ] || cat -- "$FAKE_DIR/runner-pods"
         else
           printf '%s\trunner: requests {"cpu":"8"}, limits {"cpu":"8"}\n' "$(head -n1 "$FAKE_DIR/runner-pods" 2>/dev/null || echo runner)"
@@ -869,6 +872,21 @@ case $verb in
         sh -c "${cmd[2]//\/work\//$FAKE_DIR/runner/work/}" "${cmd[@]:3}"
         exit $?
         ;;
+      # replay-mix: loadgen judge-input assembles the step's files in the runner. The fake records
+      # the call and succeeds in place of loadgen.
+      "/work/loadgen judge-input "*)
+        printf '%s\n' "$c" >>"$FAKE_DIR/judge-input-runs"
+        ;;
+      # replay-mix: loadgen job-files writes the step's framed files to the runner's standard output,
+      # which cluster.sh forwards to the Job's log. The fake records the call and prints one framed
+      # line that holds no credential, so a part can prove no Secret value reaches the Job's log.
+      'sh -c cd "/work/steps/'*)
+        printf '%s\n' "${cmd[*]:4}" >>"$FAKE_DIR/job-files-runs"
+        printf 'loadtest-file %s judge-input.json begin 0 %s 0\nloadtest-file %s judge-input.json end\n' \
+          "${cmd[5]:-run}" "$(printf '' | sha256sum | cut -d' ' -f1)" "${cmd[5]:-run}"
+        ;;
+      # replay-mix: copy.json, the census and the rankings copied into the runner's step dir.
+      'sh -c d=/work/steps/'*) ;;
       *)
         echo "fake kubectl exec: unexpected command: $c" >&2
         exit 1
@@ -1477,6 +1495,10 @@ up_args=(--namespace "$ns" --storage-class premium-rwo --pg-major 16 --productio
 # Two sessions, of the 36-character shape a session id has: the one that runs up in (e) and (hh),
 # and another one, which no pod of that run may carry.
 readonly session_id=0198c3a2-7d4e-7b61-9f0a-5c2e8d4b1a37 other_session=0198c3a2-0000-7000-8000-000000000000
+# The saved mix cluster.sh replay-mix replays; its content is loadgen's to read, so the fixture is a
+# stub the fake loadgen never opens, and --mix only needs it to be a file.
+readonly replay_mix_file=$tmp/mix-2026-11-30.json
+echo '{"schema": 1}' >"$replay_mix_file"
 
 # pod_sessions [FILE...]: one line for each pod the manifests in FILE (or the standard input) make
 # -- each Deployment's, StatefulSet's and the runner Job's pod template
@@ -5998,6 +6020,199 @@ grep -q '^copy-rank-copy ' "$fake/runner-starts" || fail "copy --resume did not 
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down after the resumed copy exited $RC: $(cat "$tmp/out")"
 pass "copy resumes: after a failed multiply, copy --resume skips the clone's ranking (already in the step directory) and runs the multiply again, then the probe projects, seed-finish and the copy's ranking"
+}
+
+# ---- replay-mix (the mix replay against the Cloud SQL copy, and its arms) --------------------------
+#
+# Each part brings a --database cloudsql run up (replay_mix_setup, whose write_pods copy has a
+# running Dispatch pod), then runs cluster.sh replay-mix and reads only that command's own kubectl
+# calls (kubectl.log is one ordered log; base is its line count after up). The fake loadgen never
+# runs: scrape-processes, pg-statements, run, judge-input and job-files are recorded by the fake and
+# answered, so the parts assert the order and shape of the calls cluster.sh makes, not a real run.
+
+# replay_mix_setup ROOT: up --database cloudsql; sets run, run_dir and base.
+replay_mix_setup() {
+  reset_fake
+  # The drain (70 s) and the arms' offsets (30 s) go to the real sleep otherwise.
+  export FAKE_FAST_SLEEP='70 30'
+  export LOADTEST_CLUSTER_ROOT=$1
+  run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}"
+  ((RC == 0)) || fail "replay-mix setup: up --database cloudsql exited $RC: $(cat "$tmp/out")"
+  run=$(jq -r .data.run "$fake/lock.json")
+  run_dir=$LOADTEST_CLUSTER_ROOT/$run
+  base=$(wc -l <"$fake/kubectl.log")
+}
+
+# rline PATTERN: the first kubectl.log line after base (replay-mix's own calls) holding PATTERN.
+rline() { awk -v b="$base" -v p="$1" 'NR > b && index($0, p) { print NR; exit }' "$fake/kubectl.log"; }
+# rline2 P Q: the first such line holding both P and Q (a stop, which holds its job name and kill -).
+rline2() { awk -v b="$base" -v p="$1" -v q="$2" 'NR > b && index($0, p) && index($0, q) { print NR; exit }' "$fake/kubectl.log"; }
+
+part_replay_mix() {
+reset_fake
+replay_mix_setup "$tmp/root-replay-mix"
+run_cluster replay-mix --namespace "$ns" smoke --mix "$replay_mix_file" \
+  --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 2m --probe both
+((RC == 0)) || fail "replay-mix exited $RC: $(cat "$tmp/out")"
+# The copy's Dispatch carries DISPATCH_FINAL_METRICS_LOG=1 (from up's dispatch.yaml), and replay-mix
+# applies the headless Service dispatch-pods.
+grep -q 'name: DISPATCH_FINAL_METRICS_LOG' "$fake/applied.yaml" || fail "the copy's Dispatch does not carry DISPATCH_FINAL_METRICS_LOG"
+grep -q 'name: dispatch-pods' "$fake/applied.yaml" || fail "replay-mix did not apply the headless Service dispatch-pods"
+# Each Dispatch pod is followed for its final metrics lines (kubectl logs -f).
+grep -q -- 'logs dispatch-5d9c -c envoy-dispatch -f' "$fake/kubectl.log" || fail "replay-mix did not follow the Dispatch pod's log"
+# The order on the one ordered kubectl.log (the follower is async, so its position is not asserted).
+svc=$(rline 'apply'); scrape=$(rline 'scrape-processes'); pgstart=$(rline 'pg-statements')
+run_at=$(rline 'run -source mix'); pgstop=$(rline2 pg-smoke 'kill -TERM'); scrapestop=$(rline2 scrape-smoke 'kill -TERM')
+scale0=$(rline 'scale deployment dispatch --replicas 0'); judge=$(rline 'loadgen judge-input'); jobfiles=$(rline 'job-files')
+for v in svc scrape pgstart run_at pgstop scrapestop scale0 judge jobfiles; do
+  [ -n "${!v}" ] || fail "replay-mix made no $v call:"$'\n'"$(tail -n +"$((base + 1))" "$fake/kubectl.log")"
+done
+((svc < scrape && scrape < pgstart && pgstart < run_at)) ||
+  fail "replay-mix start order wrong (service $svc, sampler $scrape, pg-statements $pgstart, run $run_at)"
+((run_at < pgstop && pgstop < scrapestop && scrapestop < scale0)) ||
+  fail "replay-mix did not SIGTERM pg-statements at the window's end before the drain and the final lines (run $run_at, pgstop $pgstop, scrapestop $scrapestop, scale0 $scale0)"
+((scale0 < judge && judge < jobfiles)) ||
+  fail "replay-mix did not run judge-input then job-files after the final lines (scale0 $scale0, judge $judge, jobfiles $jobfiles)"
+# The run drives the mix with the copy's copy.json and its DSN by file, and the probe.
+start=$(grep '^replay-mix-smoke ' "$fake/runner-starts") || fail "replay-mix started no loadgen run in the runner"
+for want in "run -source mix" "-events 0 " "-requests 0 " "-mix /work/steps/smoke/mix-2026-11-30.json" \
+  "-copy /work/copy/copy.json" "-mix-hour peak" "-rate-multiple 10" "-session-multiple 1" "-duration 2m" \
+  "-probe both" "-pg-file /work/secrets/replay-mix-smoke."; do
+  [[ $start == *"$want"* ]] || fail "replay-mix's run is missing '$want': $start"
+done
+grep -q 'loadtest-file' "$tmp/out" || fail "replay-mix did not write framed step files to the Job's log (loadtest-file lines)"
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down after replay-mix exited $RC: $(cat "$tmp/out")"
+pass "replay-mix: the Service, the log followers, the sampler, pg-statements, run -source mix, the SIGTERM to pg-statements before the drain, the final lines, judge-input and job-files, in that order, driving the mix with the copy's DSN"
+}
+
+part_replay_mix_fault_delay() {
+reset_fake
+replay_mix_setup "$tmp/root-replay-mix-fault-delay"
+run_cluster replay-mix --namespace "$ns" fd --mix "$replay_mix_file" \
+  --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m \
+  --fault-delay 'GET /api/v1/issues/{key}=250ms'
+((RC == 0)) || fail "replay-mix --fault-delay exited $RC: $(cat "$tmp/out")"
+se=$(rline2 'set env deployment/dispatch' 'DISPATCH_TEST_ROUTE_DELAY')
+[ -n "$se" ] || fail "--fault-delay did not set the route-delay hook: $(tail -n +"$((base + 1))" "$fake/kubectl.log")"
+grep -q 'DISPATCH_TEST_HOOKS=1' "$fake/kubectl.log" || fail "--fault-delay did not set DISPATCH_TEST_HOOKS=1"
+! grep -q 'DISPATCH_TEST_PLANT_ITEM' "$fake/kubectl.log" || fail "--fault-delay set the plant hook too"
+run_at=$(rline 'run -source mix')
+((se < run_at)) || fail "--fault-delay set the hook after the run started (set env $se, run $run_at)"
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down after replay-mix --fault-delay exited $RC: $(cat "$tmp/out")"
+pass "replay-mix --fault-delay: the route-delay hook set on Dispatch with DISPATCH_TEST_HOOKS=1 before the run, and no plant hook"
+}
+
+part_replay_mix_fault_plant() {
+reset_fake
+replay_mix_setup "$tmp/root-replay-mix-fault-plant"
+run_cluster replay-mix --namespace "$ns" fp --mix "$replay_mix_file" \
+  --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m \
+  --fault-plant 'GET /api/v1/issues/{key}/references=ACME-1'
+((RC == 0)) || fail "replay-mix --fault-plant exited $RC: $(cat "$tmp/out")"
+se=$(rline2 'set env deployment/dispatch' 'DISPATCH_TEST_PLANT_ITEM')
+[ -n "$se" ] || fail "--fault-plant did not set the plant hook: $(tail -n +"$((base + 1))" "$fake/kubectl.log")"
+grep -q 'DISPATCH_TEST_HOOKS=1' "$fake/kubectl.log" || fail "--fault-plant did not set DISPATCH_TEST_HOOKS=1"
+! grep -q 'DISPATCH_TEST_ROUTE_DELAY' "$fake/kubectl.log" || fail "--fault-plant set the route-delay hook too"
+run_at=$(rline 'run -source mix')
+((se < run_at)) || fail "--fault-plant set the hook after the run started (set env $se, run $run_at)"
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down after replay-mix --fault-plant exited $RC: $(cat "$tmp/out")"
+pass "replay-mix --fault-plant: the plant hook set on Dispatch with DISPATCH_TEST_HOOKS=1 before the run, and no route-delay hook"
+}
+
+part_replay_mix_kill() {
+reset_fake
+replay_mix_setup "$tmp/root-replay-mix-kill"
+run_cluster replay-mix --namespace "$ns" k --mix "$replay_mix_file" \
+  --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m --kill-at 30s --kill 1
+((RC == 0)) || fail "replay-mix --kill-at exited $RC: $(cat "$tmp/out")"
+kill=$(rline2 'delete pod dispatch-5d9c' 'grace-period=0')
+[ -n "$kill" ] || fail "--kill-at did not delete a Dispatch pod with --grace-period=0: $(tail -n +"$((base + 1))" "$fake/kubectl.log")"
+run_at=$(rline 'run -source mix'); pgstop=$(rline2 pg-smoke 'kill -TERM')
+[ -z "$pgstop" ] && pgstop=$(rline2 pg-k 'kill -TERM')
+[ -n "$run_at" ] && [ -n "$pgstop" ] || fail "--kill-at: no run or pg-statements stop to place the kill between"
+((run_at < kill && kill < pgstop)) || fail "--kill-at did not fire at its offset during the window (run $run_at, kill $kill, pgstop $pgstop)"
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down after replay-mix --kill-at exited $RC: $(cat "$tmp/out")"
+pass "replay-mix --kill-at: a Dispatch pod deleted with --grace-period=0 at its offset, during the window"
+}
+
+part_replay_mix_rollout() {
+reset_fake
+local commit_roll=dddddddddddddddddddddddddddddddddddddddd
+replay_mix_setup "$tmp/root-replay-mix-rollout"
+run_cluster replay-mix --namespace "$ns" ro --mix "$replay_mix_file" \
+  --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m --rollout-at 30s --to-commit "$commit_roll"
+((RC == 0)) || fail "replay-mix --rollout-at exited $RC: $(cat "$tmp/out")"
+set_at=$(rline 'set image deployment/dispatch')
+[ -n "$set_at" ] || fail "--rollout-at did not roll Dispatch's image in place: $(tail -n +"$((base + 1))" "$fake/kubectl.log")"
+run_at=$(rline 'run -source mix'); pgstop=$(rline2 pg-ro 'kill -TERM')
+[ -n "$run_at" ] && [ -n "$pgstop" ] || fail "--rollout-at: no run or pg-statements stop to place the roll between"
+((run_at < set_at && set_at < pgstop)) || fail "--rollout-at did not fire at its offset during the window (run $run_at, set image $set_at, pgstop $pgstop)"
+[ "$(jq -r .dispatch_commit "$run_dir/state.json")" = "$commit_roll" ] || fail "--rollout-at did not record the new Dispatch commit"
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down after replay-mix --rollout-at exited $RC: $(cat "$tmp/out")"
+pass "replay-mix --rollout-at: Dispatch's image rolled in place (set image) at its offset, during the window"
+}
+
+part_replay_mix_drain() {
+reset_fake
+replay_mix_setup "$tmp/root-replay-mix-drain"
+# FAKE_DISPATCH_REPLICAS 3, so --drain 1 scales to 2, apart from the final scale to 0.
+FAKE_DISPATCH_REPLICAS=3 run_cluster replay-mix --namespace "$ns" dr --mix "$replay_mix_file" \
+  --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m --drain-at 30s --drain 1
+((RC == 0)) || fail "replay-mix --drain-at exited $RC: $(cat "$tmp/out")"
+drain=$(rline 'scale deployment dispatch --replicas 2')
+[ -n "$drain" ] || fail "--drain-at did not scale Dispatch down by 1 to 2: $(tail -n +"$((base + 1))" "$fake/kubectl.log")"
+run_at=$(rline 'run -source mix'); pgstop=$(rline2 pg-dr 'kill -TERM')
+[ -n "$run_at" ] && [ -n "$pgstop" ] || fail "--drain-at: no run or pg-statements stop to place the drain between"
+((run_at < drain && drain < pgstop)) || fail "--drain-at did not fire at its offset during the window (run $run_at, drain $drain, pgstop $pgstop)"
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down after replay-mix --drain-at exited $RC: $(cat "$tmp/out")"
+pass "replay-mix --drain-at: Dispatch scaled down by --drain at its offset, during the window, apart from the final scale to 0"
+}
+
+part_replay_mix_rollback() {
+reset_fake
+local commit_roll=dddddddddddddddddddddddddddddddddddddddd
+replay_mix_setup "$tmp/root-replay-mix-rollback"
+run_cluster replay-mix --namespace "$ns" rb --mix "$replay_mix_file" \
+  --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m --rollback-after-ddl --to-commit "$commit_roll"
+((RC == 0)) || fail "replay-mix --rollback-after-ddl exited $RC: $(cat "$tmp/out")"
+jobfiles=$(rline 'job-files'); set_at=$(rline 'set image deployment/dispatch')
+[ -n "$jobfiles" ] && [ -n "$set_at" ] || fail "--rollback-after-ddl: no job-files or roll to place in order"
+((jobfiles < set_at)) || fail "--rollback-after-ddl rolled the older server before the run's own files were shipped (job-files $jobfiles, set image $set_at)"
+grep -qE 'the server of .* (serves|does NOT serve) the head-migrated copy' "$tmp/out" ||
+  fail "--rollback-after-ddl did not report whether the older server serves: $(cat "$tmp/out")"
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down after replay-mix --rollback-after-ddl exited $RC: $(cat "$tmp/out")"
+pass "replay-mix --rollback-after-ddl: after the run, the older --to-commit server started on the head-migrated copy and whether it serves reported"
+}
+
+part_replay_mix_creds() {
+reset_fake
+replay_mix_setup "$tmp/root-replay-mix-creds"
+run_cluster replay-mix --namespace "$ns" creds --mix "$replay_mix_file" \
+  --rate-multiple 1 --session-multiple 1 --mix-hour day --duration 1m
+((RC == 0)) || fail "replay-mix (creds) exited $RC: $(cat "$tmp/out")"
+# No part of the clone's Secret password is on any recorded command line or in the Job's log.
+for f in kubectl.log kubectl-calls.log runner-starts runner-credentials; do
+  ! grep -qF -- "$cloudsql_pw" "$fake/$f" 2>/dev/null || fail "the clone's Secret password is in $f"
+done
+! grep -qF -- "$cloudsql_pw" "$tmp/out" || fail "the clone's Secret password reached the Job's log"
+# The run reads the copy's DSN by file (its own secret dir), never a -pg with a value on the line.
+start=$(grep '^replay-mix-creds ' "$fake/runner-starts") || fail "the creds run started no loadgen run"
+[[ $start == *"-pg-file /work/secrets/replay-mix-creds."* ]] || fail "the run does not read the DSN by -pg-file in its own secret dir: $start"
+! grep -qE -- ' -pg ([^-]|$)' <<<"$start" || fail "the run passed -pg with a value on its command line: $start"
+# The DSN and the two API tokens were composed/written in the runner (credential_reader recorded them).
+grep -q 'replay-mix-creds pg-url ' "$fake/runner-credentials" || fail "the run's DSN was not composed into pg-url in the runner"
+grep -q 'replay-mix-creds dispatch-token ' "$fake/runner-credentials" || fail "the run's Dispatch token was not written in the runner"
+grep -q 'replay-mix-creds listener-token ' "$fake/runner-credentials" || fail "the run's listener token was not written in the runner"
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down after replay-mix (creds) exited $RC: $(cat "$tmp/out")"
+pass "replay-mix leaves no credential in the log: the clone's Secret password is on no command line and in no Job log line, and the run reads the DSN and tokens by file from its own runner secret dir"
 }
 
 "part_${cluster_test_part//-/_}"

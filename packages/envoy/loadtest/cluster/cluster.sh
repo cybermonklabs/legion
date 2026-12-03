@@ -106,6 +106,31 @@
 #       rankings in its step directory /work/copy; the Job has no Dispatch credential, so a later
 #       item writes them to the Job's log rather than uploading them. --resume skips the clone's
 #       ranking when it is already in /work/copy and runs the multiply again (which itself resumes).
+#   cluster.sh replay-mix --namespace NS NAME --mix FILE --rate-multiple R --session-multiple S
+#                 --mix-hour day|peak|HH --duration D [--probe both|one]
+#                 [--fault-delay '<METHOD> <route>=<duration>'] [--fault-plant '<METHOD> <route>=<key>']
+#                 [--kill-at OFFSET --kill N] [--rollout-at OFFSET --to-commit SHA]
+#                 [--drain-at OFFSET --drain N] [--rollback-after-ddl]
+#       Only for a --database cloudsql run whose copy is up (its Dispatch scaled above 0). Replays
+#       the saved day's mix FILE (loadgen mix-fetch) against the copy inside the run's Job, into
+#       steps/NAME. It applies the headless Service dispatch-pods so the sampler reaches each
+#       Dispatch process (the copy's Dispatch carries DISPATCH_FINAL_METRICS_LOG=1 from up), follows
+#       each Dispatch pod's log for its life (kubectl logs -f, a pod a rollout or kill replaces its
+#       own file), starts the per-process sampler (loadgen scrape-processes) and loadgen
+#       pg-statements (statements and the lock waits) at the window's start, runs loadgen run
+#       -source mix with the mix, the copy's copy.json and the copy's DSN, sends pg-statements its
+#       SIGTERM at the measured window's end before the drain, keeps every Dispatch process up for a
+#       drain of 60 s and two scrape intervals, stops each Dispatch pod so it writes its final
+#       metrics lines, writes pods.json and stops the sampler, collects the step's files, and runs
+#       loadgen judge-input and loadgen job-files in the runner so the judge's input and the final
+#       metrics lines reach the Job's log. The judge is no cluster.sh command: loadgen judge, in the
+#       issue pod, reads that log and gives the verdict. With --probe both|one it passes -probe to
+#       loadgen run (Part E's access probe). The arms, each at its OFFSET of the window: --fault-delay
+#       and --fault-plant set the server's two test hooks (DISPATCH_TEST_HOOKS=1) before the run;
+#       --kill-at deletes N Dispatch pods with --grace-period=0; --rollout-at rolls Dispatch to
+#       --to-commit's image in place (cluster.sh rollout); --drain-at scales Dispatch down by N;
+#       --rollback-after-ddl starts --to-commit's server on the head-migrated copy after the run and
+#       reports whether it serves. (The --fleet arm of plan v34 is not built; see the handoff.)
 #   cluster.sh replay-prepare --namespace NS [--manifest FILE] [--from-dir DIR]
 #       INFRA-639's LINUX replay inputs (default manifest ../replay-2026-10-26.json) into the
 #       template database dispatch_replay. Refuses, before it touches the copy, a manifest whose
@@ -449,6 +474,18 @@ PG_DISK_STOP_FINE_SECONDS=0.05
 # pg_disk_watch_stop writes when it has to kill it.
 PG_DISK_SIZE="" PG_DISK_USED="" PG_DISK_FREE=""
 PG_DISK_WATCHER="" PG_DISK_WATCH_STEP=""
+# replay-mix (the ten-times mix replay against the Cloud SQL copy): the metrics port the sampler
+# scrapes on each Dispatch process, the sampler's scrape interval (loadgen metrics.go
+# judgeScrapeInterval) and the extra drain cluster.sh keeps every Dispatch process up for after the
+# load stops, so each frame of the window lands in the live histogram and the last scrape is taken
+# after it (loadgen metrics.go judgeDrain, 60 s), beside two scrape intervals. REPLAY_LOG_PIDS and
+# REPLAY_LOG_SEEN are the kubectl-logs-f followers of each Dispatch pod of a replay-mix run and the
+# pods already followed, so a pod a rollout or kill replaces gets its own follower and its own file.
+REPLAY_METRICS_PORT=6062
+REPLAY_SCRAPE_INTERVAL=5
+REPLAY_DRAIN_SECONDS=60
+REPLAY_LOG_PIDS=()
+REPLAY_LOG_SEEN=" "
 # The LINUX replay: INFRA-639's manifest, the template database replay-prepare makes,
 # where the dump goes in the Postgres pod (on its claim), and the outage's Dispatch figures that
 # loadgen codepaths sets a replay beside (production profile §5: 11.1-13.8 cores, 13.8 GiB).
@@ -1089,6 +1126,15 @@ credentials() {
   state .secrets.dispatch_token && state .secrets.listener_token && pg_url
 }
 
+# replay_api_tokens: the copy's Dispatch agent token and listener token, one a line, in the order
+# REPLAY_RUN_CREDENTIALS writes them. A --database cloudsql run's loadgen (replay-mix's run and its
+# pg-statements) composes the clone's DSN from the runner's secretKeyRef env (as copy and Dispatch
+# do), not from a Postgres URL this pod holds, so these two tokens are the whole of its standard
+# input.
+replay_api_tokens() {
+  state .secrets.dispatch_token && state .secrets.listener_token
+}
+
 # RUNNER_SECRETS is where the runner jobs' credentials live: one directory per start under it
 # (endpoints).
 RUNNER_SECRETS=/work/secrets
@@ -1104,6 +1150,17 @@ RUNNER_SECRETS=/work/secrets
 # that read returns).
 # shellcheck disable=SC2016 # expanded by the runner's sh
 RUNNER_CREDENTIALS='(umask 077 && mkdir -p -- "${secrets%/*}" && mkdir -- "$secrets") || exit 1; trap "rm -rf -- \"\$secrets\"; exit 143" HUP INT TERM; (umask 077 && for f in dispatch-token listener-token pg-url; do IFS= read -r v && printf "%s\n" "$v" >"$secrets/$f" || exit 1; done) || { rm -rf -- "$secrets"; exit 1; }'
+
+# REPLAY_RUN_CREDENTIALS: like RUNNER_CREDENTIALS, but for a --database cloudsql job (runner_start
+# -C: replay-mix's loadgen run and its pg-statements). It claims the directory $secrets names, reads
+# the two API tokens of replay_api_tokens into dispatch-token and listener-token, and composes the
+# clone's DSN into pg-url from the runner's own secretKeyRef env (DSN_HOST, DSN_PORT, DSN_USER,
+# DSN_PASSWORD, as the Dispatch container and copy do), the password single-quoted as pgdsn reads
+# it. loadgen is given their -token-file, -listener-token-file and -pg-file forms (endpoints). No
+# credential is an argument of any process: the tokens come on standard input and the DSN parts
+# from env, and sh builtins alone (read, printf) touch them.
+# shellcheck disable=SC2016 # expanded by the runner's sh
+REPLAY_RUN_CREDENTIALS='(umask 077 && mkdir -p -- "${secrets%/*}" && mkdir -- "$secrets") || exit 1; trap "rm -rf -- \"\$secrets\"; exit 143" HUP INT TERM; esc() { printf %s "$1" | sed -e '"'"'s/\\/\\\\/g'"'"' -e "s/'"'"'/\\\\'"'"'/g"; }; (umask 077 && for f in dispatch-token listener-token; do IFS= read -r v && printf "%s\n" "$v" >"$secrets/$f" || exit 1; done && printf "host='"'"'%s'"'"' port='"'"'%s'"'"' user='"'"'%s'"'"' password='"'"'%s'"'"' dbname=dispatch sslmode=require\n" "$(esc "$DSN_HOST")" "$(esc "$DSN_PORT")" "$(esc "$DSN_USER")" "$(esc "$DSN_PASSWORD")" >"$secrets/pg-url") || { rm -rf -- "$secrets"; exit 1; }'
 
 # RUNNER_SECRETS_CLEANUP: the traps of the runner sh that waits on a job given credentials: its
 # EXIT removes the directory $secrets names, and a HUP, INT or TERM exits through that EXIT, which
@@ -2317,25 +2374,33 @@ put_executable() {
 # put_loadgen: the run's loadgen into the runner as /work/loadgen (put_executable).
 put_loadgen() { put_executable "$LOADGEN" /work/loadgen; }
 
-# runner_start [-c DIR] NAME CMD...: CMD detached in the runner pod, its output in
+# runner_start [-c DIR | -C DIR] NAME CMD...: CMD detached in the runner pod, its output in
 # /work/logs/NAME.log, its pid in NAME.pid and its exit status in NAME.rc. It goes through
 # runner_exec, so no job of this run is started in a runner pod the lock gives another run. With
 # -c, the copy's three credentials go to the runner on the exec's standard input and are written
 # into DIR, the JOB_SECRETS endpoints gave CMD's -…-file flags, before CMD starts
-# (RUNNER_CREDENTIALS); the shell that waits on CMD removes DIR once CMD has ended, whatever ended
-# it (a SIGTERM or SIGKILL runner_stop sends goes to CMD alone), and on a HUP or TERM of its own
-# (RUNNER_SECRETS_CLEANUP; it ignores INT, as a background job), so no credential outlives the
-# job that read it. A job started without -c is given none.
+# (RUNNER_CREDENTIALS); with -C, the two API tokens go on standard input and the clone's DSN is
+# composed into DIR/pg-url from the runner's secretKeyRef env instead (REPLAY_RUN_CREDENTIALS, a
+# --database cloudsql run's loadgen run and pg-statements). The shell that waits on CMD removes DIR
+# once CMD has ended, whatever ended it (a SIGTERM or SIGKILL runner_stop sends goes to CMD alone),
+# and on a HUP or TERM of its own (RUNNER_SECRETS_CLEANUP; it ignores INT, as a background job), so
+# no credential outlives the job that read it. A job started without -c or -C is given none.
 runner_start() {
   local input="" stdin=() creds="" on_exit="" dir="" name
-  if [ "$1" = -c ]; then
+  if [ "$1" = -c ] || [ "$1" = -C ]; then
     dir=$2
+    [[ $dir =~ ^/work/secrets/[A-Za-z0-9._-]+$ ]] || die "runner_start $1: '$dir' is no directory endpoints gave"
+    if [ "$1" = -C ]; then
+      input=$(replay_api_tokens) || die "reading the copy's API tokens from $STATE failed"
+      creds="$REPLAY_RUN_CREDENTIALS; trap - HUP INT TERM; "
+    else
+      input=$(credentials) || die "reading the copy's credentials from $STATE failed"
+      creds="$RUNNER_CREDENTIALS; trap - HUP INT TERM; "
+    fi
     shift 2
-    [[ $dir =~ ^/work/secrets/[A-Za-z0-9._-]+$ ]] || die "runner_start -c: '$dir' is no directory endpoints gave"
-    input=$(credentials) || die "reading the copy's credentials from $STATE failed"
-    # The sh's own signal trap of RUNNER_CREDENTIALS is reset before the job starts, so the sh that
-    # returns once the job is started leaves its directory to the job's own shell.
-    stdin=(-i) creds="$RUNNER_CREDENTIALS; trap - HUP INT TERM; " on_exit=$RUNNER_SECRETS_CLEANUP
+    # The sh's own signal trap of the credentials script is reset before the job starts, so the sh
+    # that returns once the job is started leaves its directory to the job's own shell.
+    stdin=(-i) on_exit=$RUNNER_SECRETS_CLEANUP
   fi
   name=$1
   shift
@@ -4587,6 +4652,357 @@ cmd_copy() {
   copy_run "$multiple" "$private" "$resume" "$recovery"
 }
 
+# replay-mix: the saved day's mix replayed against the Cloud SQL copy, inside the run's Job (Part D,
+# the samplers, the arms and cluster.sh). Only for a --database cloudsql run whose copy is up. It
+# runs the per-process sampler, loadgen pg-statements and loadgen run -source mix, drains, stops each
+# Dispatch process for its final metrics lines, and runs loadgen judge-input and loadgen job-files in
+# the runner so the judge's input and the final metrics lines reach the Job's log; the judge itself
+# is no cluster.sh command (loadgen judge, in the issue pod, reads that log).
+cmd_replay_mix() {
+  parse "namespace run mix rate-multiple session-multiple mix-hour duration probe fault-delay fault-plant kill-at kill rollout-at to-commit drain-at drain" "rollback-after-ddl" "$@"
+  positional 1 "NAME"
+  local name=${POS[0]} mix=${OPT[mix]:-} rate=${OPT[rate-multiple]:-} sess=${OPT[session-multiple]:-}
+  local hour=${OPT[mix-hour]:-} duration=${OPT[duration]:-} probe=${OPT[probe]:-}
+  valid step "$name" || die "replay-mix: NAME '$name' may hold only letters, digits, '.', '_' and '-'"
+  [ -n "$mix" ] || die "replay-mix: --mix <file> is required: the saved mix of loadgen mix-fetch the run replays"
+  [ -f "$mix" ] || die "replay-mix: --mix '$mix' is not a file"
+  [ -n "$rate" ] || die "replay-mix: --rate-multiple <r> is required: every route of the mix at its rate of --mix-hour times r"
+  awk -v r="$rate" 'BEGIN { exit !(r ~ /^[0-9]+(\.[0-9]+)?$/ && r > 0) }' || die "replay-mix: --rate-multiple '$rate' is not a number above 0"
+  [ -n "$sess" ] || die "replay-mix: --session-multiple <s> is required: the live sessions, polls and sockets times s"
+  awk -v s="$sess" 'BEGIN { exit !(s ~ /^[0-9]+(\.[0-9]+)?$/ && s > 0) }' || die "replay-mix: --session-multiple '$sess' is not a number above 0"
+  [ -n "$hour" ] || die "replay-mix: --mix-hour <day|peak|HH> is required"
+  [ "$hour" = day ] || [ "$hour" = peak ] || [[ $hour =~ ^[0-2][0-9]$ ]] ||
+    die "replay-mix: --mix-hour '$hour' is not day, peak or a UTC hour (00 to 23)"
+  [ -n "$duration" ] || die "replay-mix: --duration <d> is required: the measured window"
+  valid duration "$duration" || die "replay-mix: --duration '$duration' is not a whole number of s, m or h"
+  if [ -n "$probe" ]; then
+    [ "$probe" = both ] || [ "$probe" = one ] ||
+      die "replay-mix: --probe must be both or one (Part E's access probe)"
+  fi
+  replay_mix_validate_arms
+  use_run
+  require_own_issuer
+  [ "$(state '.database // "incluster"')" = cloudsql ] ||
+    die "replay-mix: run $RUN's database is not the Cloud SQL clone (--database incluster); replay-mix runs only against --database cloudsql"
+  replay_mix_run "$name" "$mix" "$rate" "$sess" "$hour" "$duration" "$probe"
+}
+
+# replay_mix_validate_arms: each arm's flags, before use_run, so a malformed arm is refused before
+# anything of the run is touched. A timed arm (--kill-at, --rollout-at, --drain-at) needs its offset
+# and its count or commit; --rollback-after-ddl needs --to-commit; --to-commit serves one roll, so
+# --rollout-at and --rollback-after-ddl are not both given.
+replay_mix_validate_arms() {
+  local delay=${OPT[fault-delay]:-} plant=${OPT[fault-plant]:-}
+  if [ -n "$delay" ]; then
+    [[ $delay =~ ^[A-Z]+\ [^=]+=[0-9]+(ns|us|ms|s|m|h)$ ]] ||
+      die "replay-mix: --fault-delay '$delay' is not '<METHOD> <route>=<Go duration>' (for example 'GET /api/v1/issues/{key}=250ms')"
+  fi
+  if [ -n "$plant" ]; then
+    [[ $plant =~ ^[A-Z]+\ [^=]+=[A-Z][A-Z0-9]*-[0-9]+$ ]] ||
+      die "replay-mix: --fault-plant '$plant' is not '<METHOD> <route>=<issue key>' (for example 'GET /api/v1/issues/{key}/references=ACME-1')"
+  fi
+  if [ -n "${OPT[kill-at]:-}" ] || [ -n "${OPT[kill]:-}" ]; then
+    [ -n "${OPT[kill-at]:-}" ] && [ -n "${OPT[kill]:-}" ] || die "replay-mix: --kill-at <offset> and --kill <n> go together"
+    valid offset "${OPT[kill-at]}" || die "replay-mix: --kill-at '${OPT[kill-at]}' is not an offset (0, or a whole number of s, m or h)"
+    [[ ${OPT[kill]} =~ ^[1-9][0-9]*$ ]] || die "replay-mix: --kill '${OPT[kill]}' is not a whole number of Dispatch pods to delete"
+  fi
+  if [ -n "${OPT[drain-at]:-}" ] || [ -n "${OPT[drain]:-}" ]; then
+    [ -n "${OPT[drain-at]:-}" ] && [ -n "${OPT[drain]:-}" ] || die "replay-mix: --drain-at <offset> and --drain <n> go together"
+    valid offset "${OPT[drain-at]}" || die "replay-mix: --drain-at '${OPT[drain-at]}' is not an offset (0, or a whole number of s, m or h)"
+    [[ ${OPT[drain]} =~ ^[1-9][0-9]*$ ]] || die "replay-mix: --drain '${OPT[drain]}' is not a whole number of replicas to scale Dispatch down by"
+  fi
+  if [ -n "${OPT[rollout-at]:-}" ]; then
+    valid offset "${OPT[rollout-at]}" || die "replay-mix: --rollout-at '${OPT[rollout-at]}' is not an offset (0, or a whole number of s, m or h)"
+    [ -n "${OPT[to-commit]:-}" ] || die "replay-mix: --rollout-at needs --to-commit <sha>: the commit whose envoy image Dispatch rolls to at that offset"
+  fi
+  if [ -n "${OPT[rollback-after-ddl]:-}" ]; then
+    [ -n "${OPT[to-commit]:-}" ] || die "replay-mix: --rollback-after-ddl needs --to-commit <sha>: the older commit whose server starts on the head-migrated copy"
+    [ -z "${OPT[rollout-at]:-}" ] || die "replay-mix: give --rollout-at or --rollback-after-ddl, not both: --to-commit names one roll"
+  fi
+  if [ -n "${OPT[to-commit]:-}" ]; then
+    [ -n "${OPT[rollout-at]:-}" ] || [ -n "${OPT[rollback-after-ddl]:-}" ] ||
+      die "replay-mix: --to-commit is used only by --rollout-at or --rollback-after-ddl"
+    valid commit "${OPT[to-commit]}" || die "replay-mix: --to-commit '${OPT[to-commit]}' is not a full 40-hex commit sha"
+  fi
+}
+
+# replay_dispatch_pods: the names of the run's Dispatch pods not being deleted, one a line.
+replay_dispatch_pods() {
+  kube get pods -l "$RUN_LABEL=$RUN,$ROLE_LABEL=dispatch" -o json |
+    jq -r '.items[] | select(.metadata.deletionTimestamp == null) | .metadata.name'
+}
+
+# replay_logs_follow NAME DIR: a kubectl-logs-f follower, into DIR, of each Dispatch pod of the run
+# not already followed, so each process's final metrics lines are kept after the pod goes and a pod a
+# rollout or kill replaces gets its own file. The followers are raw kubectl, not kube(): a follow
+# lives for the pod, not the 300 s a kube() call is bound to, and a read is unguarded.
+replay_logs_follow() {
+  local name=$1 dir=$2 pod file
+  while IFS= read -r pod; do
+    [ -n "$pod" ] || continue
+    [[ $REPLAY_LOG_SEEN == *" $pod "* ]] && continue
+    REPLAY_LOG_SEEN+="$pod "
+    file=$dir/final-metrics-$pod.log
+    kubectl -n "$NS" logs "$pod" -c envoy-dispatch -f >"$file" 2>&1 &
+    REPLAY_LOG_PIDS+=("$!")
+    note "replay-mix $name: following $pod's log into ${file##*/} for its final metrics lines"
+  done < <(replay_dispatch_pods)
+}
+
+# replay_logs_stop: each follower reaped. Its Dispatch pod is gone (scaled to 0), so the stream it
+# follows has closed and the follower has ended on its own; this waits for it.
+replay_logs_stop() {
+  local pid
+  for pid in ${REPLAY_LOG_PIDS[@]+"${REPLAY_LOG_PIDS[@]}"}; do
+    [ -n "$pid" ] || continue
+    wait "$pid" 2>/dev/null || true
+  done
+  REPLAY_LOG_PIDS=()
+}
+
+# replay_mix_hooks NAME: the server's two test hooks set on the running Dispatch before the run, for
+# --fault-delay and --fault-plant, through DISPATCH_TEST_HOOKS=1 (a rolling set env the deployment's
+# RollingUpdate replaces the pod for). Without either arm Dispatch keeps no hook. None is a
+# credential, so each is a set env argument.
+replay_mix_hooks() {
+  local name=$1 delay=${OPT[fault-delay]:-} plant=${OPT[fault-plant]:-} env=(DISPATCH_TEST_HOOKS=1)
+  [ -n "$delay$plant" ] || return 0
+  [ -z "$delay" ] || env+=("DISPATCH_TEST_ROUTE_DELAY=$delay")
+  [ -z "$plant" ] || env+=("DISPATCH_TEST_PLANT_ITEM=$plant")
+  copy_is_ours "deployment dispatch" ||
+    die "replay-mix: the lock does not give this run the Dispatch deployment, so its test hooks are not set"
+  note "replay-mix $name: setting the server's test hooks before the run (${env[*]})"
+  kube set env deployment/dispatch "${env[@]}" >/dev/null || die "replay-mix: setting the Dispatch test hooks failed"
+  kube_for 960 rollout status deployment/dispatch --timeout=900s >/dev/null ||
+    die "replay-mix: Dispatch did not finish rolling with the test hooks within 900 s"
+  wait_dispatch_healthy
+}
+
+# replay_mix_arms_fire NAME: the timed arms (--kill-at, --rollout-at, --drain-at), in offset order,
+# each fired after sleeping from the last arm's offset, while the run drives the copy. A follower is
+# started for any Dispatch pod a roll, a kill or a drain brings up (replay_logs_follow).
+replay_mix_arms_fire() {
+  local name=$1 lines=() sec kind elapsed=0
+  [ -z "${OPT[kill-at]:-}" ] || lines+=("$(duration_seconds "${OPT[kill-at]}") kill")
+  [ -z "${OPT[rollout-at]:-}" ] || lines+=("$(duration_seconds "${OPT[rollout-at]}") rollout")
+  [ -z "${OPT[drain-at]:-}" ] || lines+=("$(duration_seconds "${OPT[drain-at]}") drain")
+  [ ${#lines[@]} -gt 0 ] || return 0
+  while IFS=' ' read -r sec kind; do
+    [ -n "$kind" ] || continue
+    if ((sec > elapsed)); then
+      sleep $((sec - elapsed))
+      elapsed=$sec
+    fi
+    case $kind in
+      kill) replay_arm_kill "$name" ;;
+      rollout) replay_arm_rollout "$name" ;;
+      drain) replay_arm_drain "$name" ;;
+    esac
+    replay_logs_follow "$name" "$RUN_DIR/steps/$name"
+  done < <(printf '%s\n' "${lines[@]}" | sort -n -k1,1)
+}
+
+# replay_arm_kill NAME: --kill Dispatch pods deleted with --grace-period=0, so each loses its last
+# interval and writes no final metrics line (its request measures are unmeasured).
+replay_arm_kill() {
+  local name=$1 n=${OPT[kill]} pods pod killed=0
+  copy_is_ours "the Dispatch pods" || die "replay-mix --kill-at: the lock does not give this run Dispatch, so no pod is deleted"
+  mapfile -t pods < <(replay_dispatch_pods)
+  for pod in ${pods[@]+"${pods[@]}"}; do
+    ((killed < n)) || break
+    kube delete pod "$pod" --grace-period=0 --force >/dev/null 2>&1 ||
+      note "replay-mix --kill-at: deleting pod $pod failed"
+    killed=$((killed + 1))
+  done
+  note "replay-mix $name: --kill-at deleted $killed Dispatch pod(s) with --grace-period=0 at offset ${OPT[kill-at]}"
+}
+
+# replay_arm_rollout NAME: Dispatch rolled to --to-commit's image in place (cluster.sh rollout), so
+# the old build serves until the new pod is ready and the window keeps its replicas and the clone.
+replay_arm_rollout() {
+  local name=$1 commit=${OPT[to-commit]} image
+  image=$(image_for_commit "$commit")
+  # shellcheck disable=SC2016 # $c and $i are jq's variables
+  state_set '.dispatch_commit = $c | .images.dispatch = $i' --arg c "$commit" --arg i "$image"
+  rollout_image dispatch envoy-dispatch "$image"
+  note "replay-mix $name: --rollout-at rolled Dispatch to $image (commit $commit) at offset ${OPT[rollout-at]}"
+}
+
+# replay_arm_drain NAME: Dispatch scaled down by --drain, so that many processes drain mid-window.
+replay_arm_drain() {
+  local name=$1 n=${OPT[drain]} cur target
+  cur=$(kube get deployment dispatch -o jsonpath='{.spec.replicas}') || die "replay-mix --drain-at: reading Dispatch's replicas failed"
+  [[ $cur =~ ^[0-9]+$ ]] || cur=1
+  target=$((cur - n))
+  ((target >= 0)) || target=0
+  scale_to dispatch "$target"
+  note "replay-mix $name: --drain-at scaled Dispatch from $cur down by $n to $target at offset ${OPT[drain-at]}"
+}
+
+# replay_pods_json NAME DIR: one record per Dispatch pod the run saw (REPLAY_LOG_SEEN), in
+# judge_input.go's layout ({address, start_time, ended, final_log, unstamped}), written before the
+# sampler's SIGTERM so loadgen scrape-processes merges it. A pod still up gives its address and start
+# time from the live listing; one that a kill or a roll replaced is gone from the listing and is
+# marked ended. unstamped is read later by the judge from the final metrics log the record names.
+replay_pods_json() {
+  local name=$1 dir=$2 pods pod addr start ended records='[]'
+  pods=$(kube get pods -l "$RUN_LABEL=$RUN,$ROLE_LABEL=dispatch" -o json) ||
+    die "replay-mix: kubectl could not list the Dispatch pods for pods.json"
+  for pod in $REPLAY_LOG_SEEN; do
+    addr=$(jq -r --arg p "$pod" '[.items[] | select(.metadata.name == $p) | .status.podIP // empty][0] // ""' <<<"$pods")
+    start=$(jq -r --arg p "$pod" '[.items[] | select(.metadata.name == $p) | .status.containerStatuses[]? | select(.name == "envoy-dispatch") | .state.running.startedAt // empty][0] // ""' <<<"$pods")
+    if [ -n "$addr" ]; then
+      ended=false
+      addr=$addr:$REPLAY_METRICS_PORT
+    else
+      ended=true
+    fi
+    records=$(jq -c --arg a "$addr" --arg s "$start" --argjson e "$ended" --arg f "final-metrics-$pod.log" \
+      '. + [{address: (if $a == "" then null else $a end), start_time: (if $s == "" then null else $s end), ended: $e, final_log: $f, unstamped: 0}]' <<<"$records")
+  done
+  printf '%s\n' "$records" >"$dir/pods.json"
+}
+
+# replay_collect NAME DIR: the step's files gathered where judge-input and job-files, which run in
+# the runner, read them. The final metrics logs cluster.sh followed go into the runner's step dir,
+# and copy.json, the census and the rankings where copy ran in the same Job go in beside them (the
+# judge reads them in the issue pod). The runner's step dir is copied back here too, for collect.
+replay_collect() {
+  local name=$1 dir=$2 logf base
+  for logf in "$dir"/final-metrics-*.log; do
+    [ -e "$logf" ] || continue
+    base=${logf##*/}
+    runner_put "$logf" "/work/steps/$name/$base"
+  done
+  # shellcheck disable=SC2016 # $1 is the runner's sh variable
+  runner_exec sh -c 'd=/work/steps/$1; for f in /work/copy/copy.json /work/copy/census-*.md /work/copy/rank-*.json; do [ -e "$f" ] && cp -f "$f" "$d/"; done; exit 0' sh "$name" ||
+    note "replay-mix $name: copying copy.json and the rankings into the step dir failed; job-files ships what it finds"
+  kube exec "$RUNNER_POD" -c runner -- tar -C "/work/steps/$name" -czf - . | tar -C "$dir" -xzf - 2>/dev/null ||
+    note "replay-mix $name: copying the step's files back from the runner failed; they stay at /work/steps/$name"
+}
+
+# replay_judge NAME: loadgen judge-input assembles the step's files into judge-input.json in the
+# runner, then loadgen job-files writes judge-input.json, meta.json, summary.json and the final
+# metrics logs it names (and copy.json, the census and the rankings) to this exec's standard output,
+# which is the run's Job log, so loadgen judge in the issue pod reads them from Cloud Logging.
+replay_judge() {
+  local name=$1 step=/work/steps/$name
+  note "replay-mix $name: assembling the judge's input in the runner (loadgen judge-input)"
+  runner_exec /work/loadgen judge-input -step "$step" ||
+    die "replay-mix $name: loadgen judge-input failed; the judge has no input"
+  note "replay-mix $name: writing the step's files to the Job's log (loadgen job-files); loadgen judge reads them from Cloud Logging in the issue pod"
+  # shellcheck disable=SC2016 # $1 and $2 are the runner's sh variables
+  runner_exec sh -c 'cd "/work/steps/$1" || exit 1; exec /work/loadgen job-files -step . -run "$2" judge-input.json meta.json summary.json $(ls final-metrics-*.log copy.json census-*.md rank-*.json 2>/dev/null)' sh "$name" "$RUN" ||
+    die "replay-mix $name: loadgen job-files failed; the judge's input did not reach the Job's log"
+}
+
+# replay_mix_run NAME MIX RATE SESS HOUR DURATION PROBE: the replay of the saved mix against the
+# copy, into steps/NAME (the header, replay-mix). The copy's Dispatch must be up (cluster.sh copy or
+# start --reuse-copy raised it); replay-mix scales it nowhere up, only down at the drain.
+replay_mix_run() {
+  local name=$1 mix=$2 rate=$3 sess=$4 hour=$5 duration=$6 probe=$7
+  local dir=$RUN_DIR/steps/$name base=${mix##*/}
+  [ ! -e "$dir" ] || die "$dir exists: name another replay-mix, or remove it"
+  ensure_daemons
+  [ -n "$(find_pod dispatch || true)" ] ||
+    die "replay-mix: no running Dispatch pod; cluster.sh copy (or start --reuse-copy) must bring the copy up first"
+  mkdir -p -- "$dir" "$RUN_DIR/phases"
+  printf '%s\n' "$name" >>"$RUN_DIR/phases/replay-mix"
+  REPLAY_LOG_PIDS=() REPLAY_LOG_SEEN=" "
+  note "replay-mix $name: mix ${base}, rate-multiple $rate, session-multiple $sess, mix-hour $hour, window $duration${probe:+, probe $probe}"
+
+  # The server's two test hooks, before the run (--fault-delay, --fault-plant).
+  replay_mix_hooks "$name"
+
+  # The headless Service so the sampler resolves every Dispatch process.
+  note "replay-mix $name: applying the headless Service dispatch-pods so the sampler reaches each Dispatch process"
+  apply_manifest dispatch-pods.yaml
+
+  put_loadgen
+  runner_exec mkdir -p "/work/steps/$name" || die "replay-mix: mkdir /work/steps/$name in the runner failed"
+  runner_put "$mix" "/work/steps/$name/$base"
+
+  # Follow each Dispatch pod's log for its final metrics lines, from before the window.
+  replay_logs_follow "$name" "$dir"
+
+  # The per-process sampler (no credential) and loadgen pg-statements (the copy's DSN), from the
+  # window's start to the drain's end / the window's end.
+  note "replay-mix $name: starting the per-process sampler (loadgen scrape-processes)"
+  runner_start "scrape-$name" /work/loadgen scrape-processes \
+    -targets "dispatch-pods.$NS.svc:$REPLAY_METRICS_PORT" -interval "${REPLAY_SCRAPE_INTERVAL}s" \
+    -pods "/work/steps/$name/pods.json" -out "/work/steps/$name/envoy-processes.jsonl"
+  endpoints "pg-$name"
+  local pg_secrets=$JOB_SECRETS
+  note "replay-mix $name: starting loadgen pg-statements at the window's start"
+  runner_start -C "$pg_secrets" "pg-$name" \
+    /work/loadgen pg-statements -step "/work/steps/$name" -pg-file "$pg_secrets/pg-url"
+
+  # The replay: loadgen run -source mix with the mix, copy.json and the copy's DSN for its pools.
+  endpoints "replay-mix-$name"
+  local probe_args=() run_seconds
+  [ -z "$probe" ] || probe_args=(-probe "$probe")
+  run_seconds=$((30 + $(duration_seconds "$duration") + 20 + RUNNER_RUN_SLACK_SECONDS))
+  note "replay-mix $name: starting the replay (loadgen run -source mix)"
+  runner_start -C "$JOB_SECRETS" "replay-mix-$name" \
+    /work/loadgen run -source mix -allow-foreign -name "$name" -out "/work/steps/$name" -events 0 -requests 0 \
+    -mix "/work/steps/$name/$base" -copy /work/copy/copy.json -mix-hour "$hour" \
+    -rate-multiple "$rate" -session-multiple "$sess" -duration "$duration" -warmup 30s -grace 20s \
+    -rng-seed 1 -build-commit "$(state .dispatch_commit)" ${probe_args[@]+"${probe_args[@]}"} "${ENDPOINTS[@]}"
+
+  # The timed arms fire while the run drives the copy.
+  replay_mix_arms_fire "$name"
+
+  local rc
+  rc=$(runner_wait "replay-mix-$name" "$run_seconds" "$dir")
+  [ "$rc" = 0 ] || note "replay-mix $name: loadgen run ended with exit $rc (see $RUN_DIR/logs/replay-mix-$name.log)"
+
+  # pg-statements gets its SIGTERM at the measured window's end, before the drain, so the drain's
+  # statements are out (loadtest/vm/vm.sh pg_collect_end).
+  note "replay-mix $name: stopping loadgen pg-statements at the window's end, before the drain"
+  runner_stop "pg-$name" TERM || note "replay-mix $name: stopping pg-statements returned non-zero; it keeps whatever it wrote"
+
+  # The drain: every Dispatch process stays up for 60 s and two scrape intervals, so each frame of
+  # the window lands in the live histogram and the last scrape is taken after it.
+  local drain=$((REPLAY_DRAIN_SECONDS + 2 * REPLAY_SCRAPE_INTERVAL))
+  note "replay-mix $name: draining for $drain s (60 s and two scrape intervals) with every Dispatch process up"
+  sleep "$drain"
+
+  # pods.json before the sampler's SIGTERM, then the sampler stopped.
+  replay_pods_json "$name" "$dir"
+  runner_put "$dir/pods.json" "/work/steps/$name/pods.json"
+  note "replay-mix $name: stopping the per-process sampler"
+  runner_stop "scrape-$name" TERM || note "replay-mix $name: stopping the sampler returned non-zero"
+
+  # Each Dispatch process stopped so it writes its final metrics lines, which the followers keep.
+  replay_logs_follow "$name" "$dir"
+  note "replay-mix $name: stopping each Dispatch process so it writes its final metrics lines"
+  scale_to dispatch 0
+  replay_logs_stop
+
+  # The step's files collected, then judge-input and job-files run in the runner (the Job's log).
+  replay_collect "$name" "$dir"
+  replay_judge "$name"
+
+  # --rollback-after-ddl: the older server of --to-commit started on the head-migrated copy, and
+  # whether it serves (rollout_image waits for the RollingUpdate to finish, which is the new pod
+  # becoming ready).
+  if [ -n "${OPT[rollback-after-ddl]:-}" ]; then
+    local commit=${OPT[to-commit]} image
+    image=$(image_for_commit "$commit")
+    # shellcheck disable=SC2016 # $c and $i are jq's variables
+    state_set '.dispatch_commit = $c | .images.dispatch = $i' --arg c "$commit" --arg i "$image"
+    note "replay-mix $name: --rollback-after-ddl: starting the server of $commit ($image) on the head-migrated copy"
+    scale_to dispatch 1
+    isolated rollout_image dispatch envoy-dispatch "$image"
+    if ((ISOLATED_RC == 0)); then
+      note "replay-mix $name: --rollback-after-ddl: the server of $commit serves the head-migrated copy"
+    else
+      note "replay-mix $name: --rollback-after-ddl: the server of $commit does NOT serve the head-migrated copy (exit $ISOLATED_RC)"
+    fi
+  fi
+  note "replay-mix $name done: steps/$name (loadgen judge, in the issue pod, reads the Job's log for the verdict)"
+}
+
 # collect: the run's own outputs, read from its directory on this pod. It reaches no pod of the
 # copy (collect_run runs loadgen on this pod and uploads with dispatch), so its run is the one
 # --run names even when the lock names another: a worker whose run is down packs and uploads it
@@ -4808,6 +5224,7 @@ main() {
     redeploy) cmd_redeploy "$@" ;;
     rollout) cmd_rollout "$@" ;;
     copy) cmd_copy "$@" ;;
+    replay-mix) cmd_replay_mix "$@" ;;
     replay-prepare) cmd_replay_prepare "$@" ;;
     replay) cmd_replay "$@" ;;
     collect) cmd_collect "$@" ;;
