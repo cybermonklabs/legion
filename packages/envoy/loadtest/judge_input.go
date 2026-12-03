@@ -48,6 +48,10 @@ import (
 //   - pod-restarts.json      {"restarts": N}: the pods that restarted in the window.
 //   - probe.json             the access probe's gated measures (Part E), a JSON array of measure;
 //                            absent for a run without -probe.
+//   - fleet.json             the run's fleet.peers (reportFleet), one entry per Dispatch process of
+//                            the copy's public.server_processes with the image digest of its build
+//                            (loadgen fleet-peers); absent for a run with no fleet.json, when the
+//                            report carries no fleet section.
 //   - dispatch-requests.log  the copy's own request lines (slog text); this command reads them for
 //                            request_line_p95, so the Job need not ship millions of request lines.
 //
@@ -59,6 +63,7 @@ const (
 	judgeProcessesFile = "envoy-processes.jsonl"
 	podRestartsFile    = "pod-restarts.json"
 	probeFile          = "probe.json"
+	fleetFile          = "fleet.json"
 	summaryFileName    = "summary.json"
 )
 
@@ -169,6 +174,10 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 	if err != nil {
 		return judgeInputJSON{}, err
 	}
+	fleet, err := readStepFleet(step)
+	if err != nil {
+		return judgeInputJSON{}, err
+	}
 
 	j := judgeInputJSON{
 		Run:                   runIdentity(meta, sum, ws, we),
@@ -184,6 +193,7 @@ func assembleJudgeInput(step, mixFlag string) (judgeInputJSON, error) {
 		LockWaits:             lockWaits,
 		Entries:               replayEntries(sum),
 		RequestLineP95:        requestLineP95,
+		Fleet:                 fleet,
 	}
 	return j, nil
 }
@@ -398,6 +408,24 @@ func readStepProbe(step string) ([]measure, error) {
 		return nil, fmt.Errorf("%s is not a probe-line array: %w", path, err)
 	}
 	return probe, nil
+}
+
+// readStepFleet reads fleet.json's fleet.peers (loadgen fleet-peers) as the report's reportFleet.
+// An absent file is a run with no fleet section: the report carries none.
+func readStepFleet(step string) (*reportFleet, error) {
+	path := filepath.Join(step, fleetFile)
+	b, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("the run's fleet peers: %w", err)
+	}
+	var fleet reportFleet
+	if err := json.Unmarshal(b, &fleet); err != nil {
+		return nil, fmt.Errorf("%s is not a fleet record: %w", path, err)
+	}
+	return &fleet, nil
 }
 
 // readStepRequestLineP95 is the p95 of the copy's own request lines per family, from

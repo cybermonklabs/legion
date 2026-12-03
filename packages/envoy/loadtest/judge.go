@@ -85,6 +85,8 @@ type judgeInput struct {
 	DiskWriteOps          *float64
 	Entries               []replayEntryCounts
 	RequestLineP95        map[routeFamily]float64
+	// Fleet is the run's fleet.peers (reportFleet), carried into the report ungated; not a measure.
+	Fleet *reportFleet
 }
 
 // replayEntryCounts is one mix entry's offered, sent, answered and dropped request counts, as the
@@ -500,6 +502,7 @@ func renderReportMarkdown(r report) string {
 		}
 		fmt.Fprintf(&b, "| %s | %s | %s | %s | %s |\n", m.ID, m.State, value, limit, basis)
 	}
+	renderFleetMarkdown(&b, r.Fleet)
 	return b.String()
 }
 
@@ -595,7 +598,7 @@ func judgeCommand(ctx context.Context, args []string, tokenSource func(context.C
 		}
 	}
 	measures := runJudgeMeasures(in)
-	rep := report{Schema: reportSchema, Run: run2, Measures: measures}
+	rep := report{Schema: reportSchema, Run: run2, Measures: measures, Fleet: in.Fleet}
 	rep.Run.FamiliesVersion = familiesVersion
 	b, err := json.MarshalIndent(rep, "", "  ")
 	if err != nil {
@@ -733,6 +736,10 @@ type judgeInputJSON struct {
 	// which judge-input computes from the step's dispatch-requests.log and writes here so the Job
 	// need not ship millions of request lines; readJudgeInput prefers it over the log.
 	RequestLineP95 map[routeFamily]float64 `json:"request_line_p95,omitempty"`
+	// Fleet is the run's fleet.peers (reportFleet), read from fleet.json (loadgen fleet-peers)
+	// when the step holds one; absent for a run with no fleet.json, when the report carries none.
+	// judge-input assembles it and the report carries it ungated, beside the run's identity.
+	Fleet *reportFleet `json:"fleet,omitempty"`
 }
 
 // readJudgeInput reads judge-input.json and cloudsql-cpu.json from step into a judgeInput.
@@ -759,6 +766,7 @@ func readJudgeInput(step string) (judgeInput, reportRun, error) {
 		DiskReadOps:           j.DiskReadOps,
 		DiskWriteOps:          j.DiskWriteOps,
 		Entries:               j.Entries,
+		Fleet:                 j.Fleet,
 	}
 	switch {
 	case len(j.RequestLineP95) > 0:

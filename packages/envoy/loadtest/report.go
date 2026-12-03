@@ -1,6 +1,10 @@
 package main
 
-import "time"
+import (
+	"fmt"
+	"strings"
+	"time"
+)
 
 // The report (K5 of dispatch://INFRA-7159's plan): report.json and its rendering REPORT.md,
 // written by the judge and read by the siblings' checks and the tester. It is a run's identity and
@@ -20,6 +24,35 @@ type report struct {
 	Schema   int       `json:"schema"`
 	Run      reportRun `json:"run"`
 	Measures []measure `json:"measures"`
+	// Fleet is the run's fleet.peers (reportFleet), nil for a run with no fleet.json: judge-input
+	// reads fleet.json into it (loadgen fleet-peers) and the report carries it ungated, beside the
+	// run's identity.
+	Fleet *reportFleet `json:"fleet,omitempty"`
+}
+
+// reportFleet is the report's fleet.peers (P-195 items 1 and 6): one entry per Dispatch process of
+// the run, read from the copy's public.server_processes (internal/dispatch/processes), each with
+// the image digest of its build. loadgen fleet-peers writes it to fleet.json, judge-input reads it,
+// and the report carries it. MissingImages names each build -images did not name, whose peer holds
+// an empty digest.
+type reportFleet struct {
+	Peers         []fleetPeer `json:"peers"`
+	MissingImages []string    `json:"missing_images"`
+}
+
+// fleetPeer is one Dispatch process of the run, as public.server_processes held it: its build (the
+// commit, the key of the -images map), the fleet columns it registered, its first heartbeat
+// (started_at) and last (heartbeat_at), and the image digest of its build.
+type fleetPeer struct {
+	Build             string    `json:"build"`
+	SchemaVersion     int       `json:"schema_version"`
+	SchemaCreatable   int       `json:"schema_creatable"`
+	OwnerLockProtocol int       `json:"owner_lock_protocol"`
+	FileStore         bool      `json:"file_store"`
+	EmbedderIdentity  string    `json:"embedder_identity"`
+	FirstHeartbeat    time.Time `json:"first_heartbeat"`
+	LastHeartbeat     time.Time `json:"last_heartbeat"`
+	ImageDigest       string    `json:"image_digest"`
 }
 
 // reportRun is what the report's measures were measured on.
@@ -172,4 +205,28 @@ func reportExit(measures []measure) (int, []string) {
 		return exitUnmeasured, unmeasured
 	}
 	return exitAllPass, nil
+}
+
+// renderFleetMarkdown appends the fleet.peers section to b: one row per Dispatch process of the
+// run, with the image digest of its build, and then the builds -images did not name. It writes
+// nothing for a run with no fleet section (a nil reportFleet).
+func renderFleetMarkdown(b *strings.Builder, f *reportFleet) {
+	if f == nil {
+		return
+	}
+	fmt.Fprint(b, "\n## Fleet peers\n\n")
+	fmt.Fprintln(b, "| build | image digest | schema version | schema creatable | owner lock protocol | file store | embedder | first heartbeat | last heartbeat |")
+	fmt.Fprintln(b, "| --- | --- | --- | --- | --- | --- | --- | --- | --- |")
+	for _, p := range f.Peers {
+		digest := p.ImageDigest
+		if digest == "" {
+			digest = "—"
+		}
+		fmt.Fprintf(b, "| %s | %s | %d | %d | %d | %t | %s | %s | %s |\n",
+			p.Build, digest, p.SchemaVersion, p.SchemaCreatable, p.OwnerLockProtocol, p.FileStore,
+			p.EmbedderIdentity, p.FirstHeartbeat.UTC().Format(time.RFC3339), p.LastHeartbeat.UTC().Format(time.RFC3339))
+	}
+	if len(f.MissingImages) > 0 {
+		fmt.Fprintf(b, "\nBuilds -images did not name (empty digest): %s.\n", strings.Join(f.MissingImages, ", "))
+	}
 }

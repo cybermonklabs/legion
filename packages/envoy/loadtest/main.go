@@ -51,6 +51,9 @@ commands:
                    the step's cloudsql-cpu.json, with the p95 and highest of its 1-minute means
   scrape-processes resolve the Dispatch pods' headless Service each interval and scrape each one's
                    /metrics; on SIGTERM write the step's envoy-processes.jsonl; runs in the Job
+  fleet-peers      read the copy's public.server_processes and write one fleet.json entry per Dispatch
+                   process (build, schema, owner-lock protocol, file store, embedder, heartbeats, image
+                   digest from -images); runs in the Job before judge-input
   judge-input      assemble a step's files (per-process scrapes and final metrics logs, summary.json,
                    the mix, pg-statements.json, restarts, probe lines) into judge-input.json; runs in the Job
   job-files        write named step files to stdout as framed lines Cloud Logging keeps whole
@@ -151,6 +154,8 @@ func main() {
 		err = runCloudSQLCPU(os.Args[2:])
 	case "scrape-processes":
 		err = runScrapeProcesses(os.Args[2:])
+	case "fleet-peers":
+		err = runFleetPeers(os.Args[2:])
 	case "judge-input":
 		err = runJudgeInput(os.Args[2:])
 	case "job-files":
