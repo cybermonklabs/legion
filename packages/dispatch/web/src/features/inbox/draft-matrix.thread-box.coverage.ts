@@ -462,7 +462,7 @@ export const coverage: readonly CoverageEntry[] = [
     { reason: REASONS[13] }
   ),
   ...answers("InboxBody | - | form | (id === undefined) ? …", { reason: REASONS[13] }),
-  ...answers("InboxBody | - | form | if (id !== undefined && byId.has(id))", {
+  ...answers("InboxBody | - | form | if (id !== undefined && id !== at && byId.has(id))", {
     reason: REASONS[13],
   }),
   ...answers("InboxBody | - | form | (paneSelection.id === undefined) ? …", {
