@@ -671,14 +671,15 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 	}
 	// SQL cuts the page only when no route_status filter runs after the read, as on /api/v1.
 	inSQL := routeStatus == ""
-	listQuery := listIssuesV2Query
+	stored := s.storedListing(r.Context(), len(advances) > 0 || noAdvances || anyAdvances)
+	listQuery := listingText(stored, listIssuesV2Query, listIssuesV2StoredQuery)
 	switch {
 	case filters.Pinned && inSQL:
-		listQuery = listPinnedIssuesV2PageQuery
+		listQuery = listingText(stored, listPinnedIssuesV2PageQuery, listPinnedIssuesV2PageStoredQuery)
 	case filters.Pinned:
-		listQuery = listPinnedIssuesV2Query
+		listQuery = listingText(stored, listPinnedIssuesV2Query, listPinnedIssuesV2StoredQuery)
 	case inSQL:
-		listQuery = listIssuesV2PageQuery
+		listQuery = listingText(stored, listIssuesV2PageQuery, listIssuesV2PageStoredQuery)
 	}
 	if inSQL {
 		arguments = append(arguments, filters.Limit, filters.Offset)

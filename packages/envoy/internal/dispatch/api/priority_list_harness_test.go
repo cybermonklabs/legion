@@ -23,12 +23,16 @@ import (
 // TestAPriorityListAnswersWithinItsBoundOnEveryPlan, TestAPriorityListAnswersAsTheMergeBaseAnswers,
 // TestNoListingRequestReadsMoreOnTheGenericPlan and TestNoListingShapeReadsMoreThanMainsText.
 
-// listingStatements are the eight statement texts the issue listings send: the four listIssues
+// listingStatements are the sixteen statement texts the issue listings send: the four listIssues
 // sends (issueSummaryQuery), and the four GET /api/v2/issues sends over the filters of /api/v2
-// (listIssuesV2Query and the three beside it), which issueListingQuery writes as it writes the four.
+// (listIssuesV2Query and the three beside it), which issueListingQuery writes as it writes the
+// four, each of them as walked and as read from priority_members (the stored texts, which the
+// server sends once the fill is done).
 var listingStatements = []string{
 	listIssuesQuery, listPinnedIssuesQuery, listIssuesPageQuery, listPinnedIssuesPageQuery,
 	listIssuesV2Query, listPinnedIssuesV2Query, listIssuesV2PageQuery, listPinnedIssuesV2PageQuery,
+	listIssuesStoredQuery, listPinnedIssuesStoredQuery, listIssuesPageStoredQuery, listPinnedIssuesPageStoredQuery,
+	listIssuesV2StoredQuery, listPinnedIssuesV2StoredQuery, listIssuesV2PageStoredQuery, listPinnedIssuesV2PageStoredQuery,
 }
 
 // listingRequest makes one GET of target as alice on a context trace counts, holds it to 200 OK,

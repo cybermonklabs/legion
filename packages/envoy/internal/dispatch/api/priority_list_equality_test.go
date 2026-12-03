@@ -32,14 +32,49 @@ import (
 // and a page past the end. A comparison of two empty answers proves nothing, so each request
 // whose filter can match must answer an issue in main's text, and the counts the corpus was built
 // to must hold there: listCorpusLargest issues under the largest priority, listCorpusLargestOpen
-// of them open, 7,677 under any and the rest under none.
+// of them open, listCorpusAdvancing under any and the rest under none.
 func TestAPriorityListAnswersAsTheMergeBaseAnswers(t *testing.T) {
 	t.Parallel()
+	listAnswersAsTheMergeBaseAnswers(t, true)
+}
+
+// TestAPriorityListAnswersAsTheMergeBaseAnswersBeforeTheFill is the same comparison over a
+// deployment whose fill of priority_members has not recorded itself done, so the server sends the
+// walking texts: the listing must answer the same bytes on either side of the fill.
+func TestAPriorityListAnswersAsTheMergeBaseAnswersBeforeTheFill(t *testing.T) {
+	t.Parallel()
+	listAnswersAsTheMergeBaseAnswers(t, false)
+}
+
+// listAnswersAsTheMergeBaseAnswers is the comparison of both, with the fill's record written to
+// filled before the server's first read and the statement the server sends held to the stored
+// text where filled is set and to the walking one where it is not.
+func listAnswersAsTheMergeBaseAnswers(t *testing.T, filled bool) {
+	t.Helper()
 	corpus := seedListCorpus(t)
+	ctx := context.Background()
+	if _, err := corpus.database.Pool.Exec(ctx, `update priority_members_fill set done = $1`, filled); err != nil {
+		t.Fatalf("write the fill of priority_members done = %t: %v", filled, err)
+	}
 	attachListCorpusComponents(t, corpus)
 	t.Log(corpus.String())
 	trace := &speedTrace{}
-	handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: corpus.database, tracer: trace, identity: headerIdentity(corpus.database)})
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: corpus.database, tracer: trace, identity: headerIdentity(corpus.database)})
+	if got := served.priorityMembersFilled(ctx); got != filled {
+		t.Fatalf("the server reads the fill of priority_members done = %t, want %t", got, filled)
+	}
+	path, wantText, wantPagedText := "walking", listIssuesQuery, listIssuesPageQuery
+	if filled {
+		path, wantText, wantPagedText = "stored", listIssuesStoredQuery, listIssuesPageStoredQuery
+	}
+	for _, check := range []struct{ target, text string }{
+		{"/api/v1/issues?advances=" + corpus.priorities[0], wantText},
+		{"/api/v1/issues?advances=" + corpus.priorities[0] + "&limit=50", wantPagedText},
+	} {
+		if _, sent := listingRequest(t, handler, trace, check.target); sent.sql != check.text {
+			t.Fatalf("%s sent a statement that is not the %s text it must send with the fill done = %t", check.target, path, filled)
+		}
+	}
 	mergeBase := &server{deps: Deps{Store: planCacheStore(t, corpus.database, "force_custom_plan", 4)}}
 	generic := &server{deps: Deps{Store: planCacheStore(t, corpus.database, "force_generic_plan", 4)}}
 
@@ -114,6 +149,94 @@ func TestAPriorityListAnswersAsTheMergeBaseAnswers(t *testing.T) {
 	if want, _ := compareWithMergeBase(t, handler, trace, mergeBase, generic,
 		fmt.Sprintf("/api/v1/issues?advances=%s&limit=50&offset=%d", largest, listCorpusLargest+2)); want.total != listCorpusLargest || len(want.keys) != 0 {
 		t.Errorf("a page past the end answers %d issues of %d in the merge base's text, want none of %d", len(want.keys), want.total, listCorpusLargest)
+	}
+}
+
+// TestListIssuesOrderMatchesEnUSOnKeysAndRanksThatSortApart holds condition 4 of
+// dispatch://INFRA-1098/comment/eab8982d-c5b6-4ce4-b7d0-6faa8b1a6e21: over issue keys and ranks
+// that glibc en_US and byte order ("C") sort apart, the listing's order matches main's text byte
+// for byte on both plans, unpaged and paged. Specifically:
+//   - Keys `AB-2` and `AB1-1` sort `AB-2 < AB1-1` in byte order (`-` < `1`) and `AB1-1 < AB-2`
+//     under en_US (punctuation ignored on the primary pass: `AB11` < `AB2`);
+//   - Ranks `a-b` and `ab`, and `U` and `u`, sort differently under en_US vs byte order (`issues.rank`
+//     is collate "C", so byte order governs rank while en_US governs key ties).
+func TestListIssuesOrderMatchesEnUSOnKeysAndRanksThatSortApart(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	ctx := context.Background()
+
+	var keyOrderDiffers bool
+	var collate, provider string
+	if err := database.Pool.QueryRow(ctx, `
+		select ('AB1-1' < 'AB-2') <> ('AB1-1' collate "C" < 'AB-2' collate "C"),
+		       datcollate::text, datlocprovider::text
+		from pg_database where datname = current_database()`).Scan(&keyOrderDiffers, &collate, &provider); err != nil {
+		t.Fatalf("check how the database collates AB1-1 and AB-2: %v", err)
+	}
+	if !keyOrderDiffers {
+		t.Fatalf("database collation (%s, provider %s) sorts AB1-1 and AB-2 the same as byte order, so the test cannot detect a dropped en_US key comparison", collate, provider)
+	}
+
+	for _, project := range []string{"AB", "AB1"} {
+		createTestProject(t, handler, project)
+	}
+	create := func(project, title string) string {
+		t.Helper()
+		resp := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
+			"project": project, "title": title, "force": true,
+		}, "alice")
+		if resp.Code != http.StatusCreated {
+			t.Fatalf("create issue in %s: status=%d body=%s", project, resp.Code, resp.Body.String())
+		}
+		return decodeBody[model.Issue](t, resp).Key
+	}
+	ab1 := create("AB", "AB first")
+	ab2 := create("AB", "AB second")
+	ab11 := create("AB1", "AB1 first")
+	ab12 := create("AB1", "AB1 second")
+	ab13 := create("AB1", "AB1 third")
+	ab3 := create("AB", "AB third")
+
+	// Tie AB-2 and AB1-1 on identical (status, rank, created_at) so i.key decides their order;
+	// place distinct ranks (`U`, `a-b`, `ab`, `u`) on the others so rank collation is exercised too.
+	const tiedAt = "2026-10-01T12:00:00Z"
+	for _, update := range []struct {
+		key, rank string
+	}{
+		{ab2, "U"},
+		{ab11, "U"},
+		{ab1, "a-b"},
+		{ab12, "ab"},
+		{ab13, "u"},
+		{ab3, "Z"},
+	} {
+		if _, err := database.Pool.Exec(ctx,
+			`update issues set status = 'todo', rank = $1, created_at = $2 where key = $3`,
+			update.rank, tiedAt, update.key); err != nil {
+			t.Fatalf("set rank/created_at on %s: %v", update.key, err)
+		}
+	}
+
+	trace := &speedTrace{}
+	tracedHandler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: database, tracer: trace, identity: headerIdentity(database)})
+	mergeBase := &server{deps: Deps{Store: planCacheStore(t, database, "force_custom_plan", 2)}}
+	generic := &server{deps: Deps{Store: planCacheStore(t, database, "force_generic_plan", 2)}}
+
+	// Under rank collate "C": "U" < "Z" < "a-b" < "ab" < "u";
+	// for the tied "U" pair, en_US puts AB1-1 before AB-2 (byte order would put AB-2 first).
+	wantOrder := []string{ab11, ab2, ab3, ab1, ab12, ab13}
+	for _, target := range []string{
+		"/api/v1/issues",
+		"/api/v1/issues?limit=50",
+		"/api/v1/issues?limit=2&offset=0",
+		"/api/v1/issues?limit=2&offset=2",
+	} {
+		want, _ := compareWithMergeBase(t, tracedHandler, trace, mergeBase, generic, target)
+		if target == "/api/v1/issues" || target == "/api/v1/issues?limit=50" {
+			if !slices.Equal(want.keys, wantOrder) {
+				t.Fatalf("%s answered keys %v, want %v (en_US tie-break AB1-1 before AB-2, C-order ranks)", target, want.keys, wantOrder)
+			}
+		}
 	}
 }
 
