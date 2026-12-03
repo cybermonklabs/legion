@@ -61,7 +61,10 @@ A completed upload adds its reference to the latest draft and reduces the pendin
 The tab keeps a marker while any attachment is pending, even when the draft has no text.
 After a reload, the marker shows a notice about missing file references, not a verdict on the upload. The write store may resume the file upload without the old composer.
 The notice persists across reloads until the person dismisses it. Dismissing it does not remove the draft or change any pending upload.
+A session lapse keeps the registry and its drafts.
 On sign-out or a different login, the old registry closes and discards its drafts.
+`AuthGate` prepares the draft stores before the shell mounts, including when the same person signs back in.
+A background identity check that still names the same person leaves the shell mounted.
 Composer cleanup only detaches subscriptions. Callbacks from the old registry cannot write to the next login's drafts.
 
 `AgentThread` reads an unresolved `ask` call's `html` only after its assistant message stops streaming.
