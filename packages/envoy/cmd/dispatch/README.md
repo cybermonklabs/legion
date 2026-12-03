@@ -4640,6 +4640,8 @@ It refuses:
 
 - a census that fails or answers anything but one integer in one row;
 
+- a migration that takes ACCESS EXCLUSIVE on a table the release that serves reads without a gap ("Relations read without a gap" below);
+
 - a database that records no version yet holds tables, on its first migration: the runner would apply every migration from `0001` over them.
 
 Every refusal a lock holder causes (an old transaction, one whose age the census cannot see, an autovacuum Postgres will not cancel, a table it could not read) carries each such holder's diagnosis, read when the census refused, since the holder has usually gone by the time anyone looks:
@@ -4700,6 +4702,100 @@ a data exception's quotes the row value that failed to cast, and a `reg*` cast's
 the advice about an earlier migration creating a missing name is given only for a name the census's own text spells.
 The census writes nothing.
 An argument `envoy-dispatch` does not know is refused with exit 2, never served, so an image that predates a subcommand cannot boot and migrate when a deployment asks it for one.
+
+#### Relations read without a gap
+
+The census refuses a pending migration that takes ACCESS EXCLUSIVE on a relation of the list in `internal/dispatch/store/held_tables.go` that the database holds (`pgmigrate.CensusOptions.Held`).
+The release that serves reads each of these relations in reads that hold it for 10 to 30 s, searches and backlink closures among them, and the reads overlap with no gap between them.
+A migration that takes ACCESS EXCLUSIVE on such a relation waits behind every read, and every read after it waits behind the migration.
+So each attempt of the runner times out at its `lock_timeout`, and the runner's retry budget (`pgmigrate.LockTimeoutRetryBudget`, "Database migrations" above) helps only where the reads leave a gap.
+The rule covers every migration after `20261201131239_spec_check_run_reads` (`heldAfter`).
+Every migration up to that one has applied in production, and a database that is behind, a test's database at version 52 among them, still catches up through them.
+The broker's census passes no list.
+
+The census reads the statements with Postgres's own parser (`exclusiveReader` in `internal/pgmigrate/exclusive.go`), and `TestTheCensusReadsAccessExclusiveAsPostgresTakesIt` holds that reading to the locks PostgreSQL 18.7 takes.
+These take ACCESS EXCLUSIVE:
+
+- `alter table`, `alter index`, `alter view` and `alter materialized view`, unless every subcommand takes a lighter lock.
+  The lighter ones are `set statistics`, a column's `set (…)` and `reset (…)`, `validate constraint`, `cluster on`, `set without cluster`, `enable trigger`, `disable trigger`, `add constraint … foreign key`, `attach partition` and `detach partition … concurrently` (on the partitioned table), and a `set (…)` or `reset (…)` of `fillfactor`, `toast_tuple_target`, `parallel_workers`, `log_autovacuum_min_duration`, `deduplicate_items` and the `autovacuum_…` and `vacuum_…` parameters.
+  `add column` takes ACCESS EXCLUSIVE, whatever the column.
+
+- `attach partition` on the partition and the default partition, `detach partition` on the partition, with `concurrently` too, and without it on the default partition, and `create table … partition of` on the partitioned table and its default partition.
+
+- `drop constraint` of a foreign key, `drop column` of a column a foreign key holds and `alter column … type` of a column a foreign key holds, also on the key's other table, whose triggers Postgres drops.
+
+- `create or replace view` of a view that exists, a rename of a table, a view, a column, a constraint, a trigger, a rule or a policy, and `alter … set schema`.
+
+- `drop table`, also on each table its foreign keys reference, `drop view`, `drop index` without `concurrently`, and `drop trigger`, `drop rule` and `drop policy` of one the table has.
+
+- `truncate`, `lock table` in `access exclusive` mode, which a `lock table` that names no mode takes, also on the relations a view reads, `create rule`, `create policy`, `alter policy`, and `cluster`, `vacuum full`, `reindex` and `refresh materialized view` without `concurrently`.
+
+A lock on an index is its table's: the planner locks every index of a table it plans a read of, so a read waits behind `drop index`, `reindex` or `alter index … set tablespace`.
+On PostgreSQL 18.7 a read of a table timed out behind an `alter index … set tablespace` of one of its indexes.
+`create index` with or without `concurrently`, `create trigger`, `create or replace function`, `comment`, `insert`, `update`, `delete` and `select` take none.
+The census cannot read which relations a `do` block, a `call`, a statement of an extension, a drop with `cascade`, a statement of a kind it does not know or a migration that does not parse take ACCESS EXCLUSIVE on.
+So it refuses each listed relation such a migration locks above ACCESS SHARE (`pgmigrate.CensusTables`).
+A relation that an earlier pending migration creates is not in the database the census reads, and the census does not refuse it.
+
+The refusal names the statement's kind, the relation, the measurement that put the relation on the list, and the form to write instead:
+
+- for an added column, a table of its own, keyed by the listed table's key, which the reads join where they need the column;
+
+- for a changed view, the view under a new name, to which the reads move;
+
+- otherwise, a form that takes no ACCESS EXCLUSIVE on the relation.
+
+A relation comes off the list only in the pull request that makes its reads short, with its measurement run again and the new numbers written beside its entry.
+
+Every entry was measured on 2026-12-03 while build `e778a6d640` served two pods.
+A sample of `pg_locks` (below) found a holder of `AccessShareLock` in every one of 3,000 samples from 06:45Z to 06:58Z, about 245 ms apart, on these four tables, with the oldest holder's age at p50, p95 and at most:
+
+| Table | p50 | p95 | Most |
+| --- | --- | --- | --- |
+| `asks` | 12.5 s | 19.2 s | 29.8 s |
+| `issues` | 12.7 s | 23.6 s | 46.6 s |
+| `graph_nodes` | 12.5 s | 17.8 s | 29.8 s |
+| `graph_tuples` | 12.6 s | 19.2 s | 29.8 s |
+
+The same sample of `artifacts`, 3,000 samples from 08:22Z to 08:34Z, found no holder in 0.43% of them, the longest gap 660 ms, and the oldest holder 10.7 s old at p50, 15.0 s at p95 and 27.5 s at most.
+
+The database log (below) held 1,094 statements cancelled at their 15 s statement timeout from 07:12Z to 08:10Z, and 1,078 of them paired with their text: 569 searches, 430 backlink closures and 56 last-human reads.
+The list holds every relation those statements read, by how many of the 1,078 read it:
+
+- 970 to 1,000: `graph_nodes` (1,000), `artifacts` (997), `comments` (987), `messages`, `message_blocks`, `asks` and `document_blocks` (979 each);
+
+- 515 to 581: `issues` (581), `artifact_versions` (580), `graph_tuples`, `document_block_texts`, `ask_block_texts`, `comment_block_texts`, `projects` and `document_search` (570 each), and `embeddings` (515);
+
+- 409: `refs`, `block_refs`, `ask_block_refs`, `comment_block_refs`, `message_block_refs`, `comment_blocks` and `ask_blocks`;
+
+- 59: `events`.
+
+`graph_edges`, the one view of the set, is read by none of them, so it is not on the list.
+Nor are the tables the sample found free often enough for a migration's lock to get in: `ask_followers` (no holder in 56.5% of samples, in runs of 6.8 s), `pull_request_heads` (37.0%, in runs of 6.5 s), and `delivery_changes`, `delivery_pull_requests` and `dashboard_builds` (no holder in almost every sample).
+
+To measure a relation again, take both reads while the release serves its ordinary load.
+The sample reads `pg_locks` and `pg_stat_activity`, which lock no table, as the deployment's read-only login of the production database.
+That login needs `pg_read_all_stats` to see the transaction start of another role's session.
+Each sample prints, for each listed relation that a session holds `AccessShareLock` on, the number of holders and the age of the oldest holder's transaction, in seconds; a relation missing from a sample had no holder then:
+
+```bash
+psql "$READ_ONLY_DATABASE_URL" -X -A -t -F $'\t' -o held-sample.tsv <<'SQL'
+select clock_timestamp(), c.relname, count(*), extract(epoch from max(clock_timestamp() - a.xact_start))
+from pg_locks l
+join pg_class c on c.oid = l.relation
+join pg_stat_activity a on a.pid = l.pid
+where l.locktype = 'relation' and l.mode = 'AccessShareLock' and l.granted and a.pid <> pg_backend_pid()
+	and c.relname = any ('{asks,issues,graph_nodes,graph_tuples,artifacts}')
+group by c.relname
+\watch interval=0.2 count=3000
+SQL
+```
+
+For each relation, the share of samples with no row for it is the share with no holder, its longest run of such samples is the longest gap, and the oldest holder's age is read at p50, p95 and at most over the samples that hold it.
+
+The database log names each statement the server cancels at its `statement_timeout`, in an `ERROR:  canceling statement due to statement timeout` line, and gives the statement's text in a `STATEMENT:` line of the same entry.
+With the process id and the session's line number in `log_line_prefix` (`%p` and `%l`, as `[%p]: [%l-1]`), both lines of one entry carry the same pair.
+Pair each such `ERROR` line with the `STATEMENT` line of its process id and line number, count the cancelled statements and the paired ones, sort the paired ones by the comment that opens each query (`/* refs.Closure */` is a backlink closure), and count, for each relation, the paired statements whose text reads it.
 
 ### The node and tuple store census
 

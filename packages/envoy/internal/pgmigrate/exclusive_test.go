@@ -1,0 +1,547 @@
+package pgmigrate
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+)
+
+// heldFixtureSQL is the database the census's held-relation tests judge their migrations against:
+// asks, a table a list can hold, with an index, and asks_open, a view over it.
+const heldFixtureSQL = `
+create table schema_migrations (version bigint primary key);
+insert into schema_migrations (version) values (1);
+create table asks (id int primary key, kind text);
+create index asks_kind on asks (kind);
+create view asks_open as select id from asks;
+`
+
+// heldAsks is a list that holds asks, with a measurement a refusal must quote.
+var heldAsks = HeldRelation{Name: "asks", Measurement: "measured in this test: a holder in every sample"}
+
+// heldCensus runs one census of sqls, as pending migrations numbered from 2, after the version 1
+// the fixture records, with held as the census's held relations, and answers the report.
+func heldCensus(t *testing.T, ctx context.Context, conn *pgx.Conn, held HeldRelations, sqls ...string) *Report {
+	t.Helper()
+	migrations := make([]Migration, len(sqls))
+	for i, sql := range sqls {
+		version := i + 2
+		migrations[i] = Migration{Version: version, Name: fmt.Sprintf("%04d_held.up.sql", version), SQL: sql}
+	}
+	report, err := Census(ctx, conn, migrations, "schema_migrations", CensusOptions{Held: held})
+	if err != nil {
+		t.Fatalf("census: %v", err)
+	}
+	if len(report.Pending) != len(migrations) {
+		t.Fatalf("the census read %d pending migrations, want %d", len(report.Pending), len(migrations))
+	}
+	return report
+}
+
+// A migration that adds a column to a table on the census's list of held relations takes ACCESS
+// EXCLUSIVE on it, which it cannot get while the release that serves reads the table without a
+// gap, so the census refuses it, naming the statement's kind, the table, the measurement that put
+// the table on the list, a table of its own as the way, and the README section that says how the
+// table comes off the list. Control: the same census with no list, as the broker's census and
+// main's both take it, admits the same migration.
+func TestCensusRefusesAnAddedColumnOnAHeldTableAndAdmitsItWithNoList(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := fixtureDatabase(t, ctx, "pgmigrate_held", "held-relation tests", heldFixtureSQL)
+	const addColumn = "alter table asks add column c integer"
+
+	report := heldCensus(t, ctx, conn, HeldRelations{Relations: []HeldRelation{heldAsks}}, addColumn)
+	var out strings.Builder
+	report.Write(&out)
+	t.Logf("with the list:\n%s", out.String())
+	refusals := report.Pending[0].Refusals
+	if len(refusals) != 1 || !report.Refused() {
+		t.Fatalf("refusals %q, want one", refusals)
+	}
+	for _, want := range []string{
+		"alter table … add column takes ACCESS EXCLUSIVE on asks, which the release that serves reads without a gap",
+		"(" + heldAsks.Measurement + ")",
+		"put the new column in a table of its own instead",
+		"asks comes off the census's list of such relations only in the pull request that makes its reads short, with the measurement run again",
+		`(cmd/dispatch/README.md, "Relations read without a gap")`,
+	} {
+		if !strings.Contains(refusals[0], want) {
+			t.Errorf("the refusal lacks %q:\n%s", want, refusals[0])
+		}
+	}
+	if !strings.Contains(out.String(), "census: REFUSED 0002_held.up.sql: alter table … add column takes ACCESS EXCLUSIVE on asks") {
+		t.Errorf("the report does not name the migration with its refusal:\n%s", out.String())
+	}
+
+	control := heldCensus(t, ctx, conn, HeldRelations{}, addColumn)
+	if control.Refused() {
+		t.Errorf("with no list the census refuses %q, want it admitted", control.Pending[0].Refusals)
+	}
+}
+
+// The census refuses ACCESS EXCLUSIVE on a held relation in each form a statement takes it, with
+// the way that fits it, and refuses nothing where the relation is not the one that exists in the
+// database the census reads, or where the migration is at or below the list's floor. Each row is
+// one census of its migrations over the same fixture, with asks and asks_open held, and its last
+// migration's refusals must hold each of says, or be none where says is nil.
+func TestCensusRefusesAccessExclusiveOnAHeldRelationAndNothingElse(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := fixtureDatabase(t, ctx, "pgmigrate_held", "held-relation tests", heldFixtureSQL)
+	open := HeldRelation{Name: "asks_open", Measurement: "measured in this test: read by every search"}
+	list := []HeldRelation{heldAsks, open, {Name: "fresh", Measurement: "a table no database holds"}}
+	for _, row := range []struct {
+		name       string
+		after      int
+		migrations []string
+		says       []string
+	}{
+		{name: "a changed view takes a view under a new name", migrations: []string{"create or replace view asks_open as select id from asks"},
+			says: []string{"create or replace view takes ACCESS EXCLUSIVE on asks_open", "create the changed view under a new name instead", "asks_open comes off"}},
+		{name: "a dropped index takes its table", migrations: []string{"drop index asks_kind"},
+			says: []string{"drop index (through its index asks_kind) takes ACCESS EXCLUSIVE on asks", "write the change in a form that takes no ACCESS EXCLUSIVE on asks instead"}},
+		{name: "two kinds on one table are one refusal", migrations: []string{"alter table asks add column c integer; alter table asks alter column kind set not null"},
+			says: []string{"alter table … add column and alter table … alter column … set not null takes ACCESS EXCLUSIVE on asks", "write the change in a form that takes no ACCESS EXCLUSIVE on asks instead"}},
+		{name: "a do block that locks the table cannot be read", migrations: []string{"do $$ begin update asks set kind = 'x'; end $$"},
+			says: []string{"the census cannot read which relations a do block takes ACCESS EXCLUSIVE on, and the migration locks asks above ACCESS SHARE", "write the change as statements the census reads"}},
+		{name: "a migration that does not parse cannot be read", migrations: []string{"alter table asks add column c int generated always as (1) virtual"},
+			says: []string{"the census cannot read which relations the migration, which does not parse in the census's Postgres 17 grammar, takes ACCESS EXCLUSIVE on"}},
+		{name: "a migration at or below the floor is admitted", after: 2, migrations: []string{"alter table asks add column c integer"}},
+		{name: "a migration above the floor is held", after: 2, migrations: []string{"select 1", "alter table asks add column c integer"},
+			says: []string{"alter table … add column takes ACCESS EXCLUSIVE on asks"}},
+		{name: "a view an earlier pending migration creates", migrations: []string{"drop view asks_open; create view asks_open as select id from asks", "create or replace view asks_open as select id, kind from asks"}},
+		{name: "a table the list holds that the database does not", migrations: []string{"create table fresh (id int)", "alter table fresh add column c integer"}},
+		{name: "a table the database does not hold", migrations: []string{"alter table if exists fresh add column c integer"}},
+		{name: "a lighter lock on a held table", migrations: []string{"alter table asks alter column kind set statistics 100; create index asks_id on asks (id); comment on table asks is 'x'"}},
+		{name: "a do block that locks no held table", migrations: []string{"do $$ begin perform 1; end $$"}},
+		{name: "an idempotent drop of a trigger the table does not have", migrations: []string{"drop trigger if exists asks_t on asks"}},
+		{name: "a drop if exists of a trigger an earlier pending migration creates", migrations: []string{
+			"create function asks_f() returns trigger language plpgsql as $$ begin return new; end $$; create trigger asks_t after insert on asks for each row execute function asks_f()",
+			"drop trigger if exists asks_t on asks",
+		}, says: []string{"drop trigger takes ACCESS EXCLUSIVE on asks"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			report := heldCensus(t, ctx, conn, HeldRelations{Relations: list, After: row.after}, row.migrations...)
+			refusals := report.Pending[len(report.Pending)-1].Refusals
+			if row.says == nil {
+				if len(refusals) > 0 {
+					t.Fatalf("refusals %q, want none", refusals)
+				}
+				return
+			}
+			if len(refusals) != 1 {
+				t.Fatalf("refusals %q, want one", refusals)
+			}
+			for _, want := range row.says {
+				if !strings.Contains(refusals[0], want) {
+					t.Errorf("the refusal lacks %q:\n%s", want, refusals[0])
+				}
+			}
+		})
+	}
+}
+
+// accessExclusiveFixtureSQL is the database TestTheCensusReadsAccessExclusiveAsPostgresTakesIt
+// runs each form on: x, whose foreign key x_y references y and which w's key references, with an
+// index, a trigger, a rule and a policy; a view and a materialized view over x; p, partitioned
+// with a default partition, and c2, a table to attach to it; q, partitioned with none, whose
+// partition Postgres detaches concurrently; and gone, a table with nothing on it.
+const accessExclusiveFixtureSQL = `
+create table y (id int primary key, n int);
+create table x (id int primary key, y_id int constraint x_y references y (id), z int, body text);
+create table w (id int primary key, x_id int references x (id));
+create table gone (id int);
+create index x_z on x (z);
+create view v as select id from x;
+create materialized view m as select id from x;
+create unique index m_id on m (id);
+create table p (id int, k int) partition by list (k);
+create table p1 partition of p for values in (1);
+create table pd partition of p default;
+create table c2 (id int, k int);
+create table q (id int, k int) partition by list (k);
+create table q1 partition of q for values in (1);
+create function f() returns trigger language plpgsql as $$ begin return new; end $$;
+create trigger x_t after insert on x for each row execute function f();
+create rule x_r as on update to x do also notify x;
+create policy x_p on x using (true);
+`
+
+// accessExclusiveForm is one statement TestTheCensusReadsAccessExclusiveAsPostgresTakesIt runs:
+// its text, whether Postgres refuses it inside a transaction block, and the relations it takes
+// ACCESS EXCLUSIVE on, sorted, as the test expects Postgres to take them.
+type accessExclusiveForm struct {
+	sql     string
+	outside bool
+	want    []string
+}
+
+// accessExclusiveForms are the forms the census reads ACCESS EXCLUSIVE locks of
+// (exclusiveReader), and the lighter forms beside them.
+var accessExclusiveForms = []accessExclusiveForm{
+	// alter table: a subcommand that takes ACCESS EXCLUSIVE, and the lighter ones.
+	{sql: "alter table x add column c integer", want: []string{"x"}},
+	{sql: "alter table x add constraint x_c check (z > 0) not valid", want: []string{"x"}},
+	{sql: "alter table x add constraint x_u unique (z)", want: []string{"x"}},
+	{sql: "alter table x alter column z set default 1", want: []string{"x"}},
+	{sql: "alter table x owner to current_user", want: []string{"x"}},
+	{sql: "alter table x replica identity full", want: []string{"x"}},
+	{sql: "alter table x enable row level security", want: []string{"x"}},
+	{sql: "alter table x set (user_catalog_table = true)", want: []string{"x"}},
+	{sql: "alter table x validate constraint x_y"},
+	{sql: "alter table x add constraint x_q foreign key (z) references y (id)"},
+	{sql: "alter table x alter column z set statistics 100"},
+	{sql: "alter table x alter column z set (n_distinct = 10)"},
+	{sql: "alter table x alter column z reset (n_distinct)"},
+	{sql: "alter table x cluster on x_z"},
+	{sql: "alter table x set without cluster"},
+	{sql: "alter table x disable trigger x_t"},
+	{sql: "alter table x enable trigger x_t"},
+	{sql: "alter table x set (fillfactor = 70, autovacuum_enabled = off, toast.autovacuum_enabled = off)"},
+	{sql: "alter table x reset (fillfactor)"},
+	{sql: "alter table x validate constraint x_y, alter column z set statistics 10, add column c integer", want: []string{"x"}},
+	// A foreign key's other table, when the key is dropped or rebuilt.
+	{sql: "alter table x drop constraint x_y", want: []string{"x", "y"}},
+	{sql: "alter table x drop column y_id", want: []string{"x", "y"}},
+	{sql: "alter table x alter column y_id type bigint", want: []string{"x", "y"}},
+	{sql: "alter table y alter column id type bigint", want: []string{"x", "y"}},
+	// Partitions.
+	{sql: "alter table p attach partition c2 for values in (2)", want: []string{"c2", "pd"}},
+	{sql: "alter table p detach partition p1", want: []string{"p", "p1", "pd"}},
+	{sql: "create table p3 partition of p for values in (3)", want: []string{"p", "pd"}},
+	// An index's lock is its table's.
+	{sql: "alter index x_z set tablespace pg_default", want: []string{"x"}},
+	{sql: "alter index x_z set (fillfactor = 50)"},
+	{sql: "alter materialized view m set (fillfactor = 50)"},
+	{sql: "alter view v set (security_barrier = true)", want: []string{"v"}},
+	// Views.
+	{sql: "create or replace view v as select id from x", want: []string{"v"}},
+	{sql: "create view v2 as select id from x"},
+	// Renames.
+	{sql: "alter table x rename to x2", want: []string{"x"}},
+	{sql: "alter table x rename column z to z2", want: []string{"x"}},
+	{sql: "alter table x rename constraint x_y to x_y2", want: []string{"x"}},
+	{sql: "alter trigger x_t on x rename to x_t2", want: []string{"x"}},
+	{sql: "alter view v rename to v2", want: []string{"v"}},
+	{sql: "alter index x_z rename to x_z2"},
+	{sql: "alter table x set schema public", want: []string{"x"}},
+	// Drops.
+	{sql: "drop table gone", want: []string{"gone"}},
+	{sql: "drop table w", want: []string{"w", "x"}},
+	{sql: "drop view v", want: []string{"v"}},
+	{sql: "drop index x_z", want: []string{"x"}},
+	{sql: "drop trigger x_t on x", want: []string{"x"}},
+	{sql: "drop rule x_r on x", want: []string{"x"}},
+	{sql: "drop policy x_p on x", want: []string{"x"}},
+	{sql: "drop trigger if exists x_t on x", want: []string{"x"}},
+	{sql: "drop trigger if exists nope on x"},
+	{sql: "drop rule if exists nope on x"},
+	{sql: "drop policy if exists nope on x"},
+	// Truncate and lock table.
+	{sql: "truncate w", want: []string{"w"}},
+	{sql: "truncate x cascade", want: []string{"w", "x"}},
+	{sql: "lock table x", want: []string{"x"}},
+	{sql: "lock table x in access exclusive mode", want: []string{"x"}},
+	{sql: "lock table v", want: []string{"v", "x"}},
+	{sql: "lock table x in share mode"},
+	{sql: "lock table x in exclusive mode"},
+	// Rules and policies.
+	{sql: "create rule x_r2 as on delete to x do also notify x", want: []string{"x"}},
+	{sql: "create policy x_p2 on x using (true)", want: []string{"x"}},
+	{sql: "alter policy x_p on x using (false)", want: []string{"x"}},
+	// Rewrites and rebuilds.
+	{sql: "reindex table x", want: []string{"x"}},
+	{sql: "reindex index x_z", want: []string{"x"}},
+	{sql: "cluster x using x_pkey", want: []string{"x"}},
+	{sql: "refresh materialized view m", want: []string{"m"}},
+	{sql: "refresh materialized view concurrently m"},
+	// Triggers, indexes and functions.
+	{sql: "create trigger x_t2 after insert on x for each row execute function f()"},
+	{sql: "create or replace trigger x_t after insert on x for each row execute function f()"},
+	{sql: "create index on x (z)"},
+	{sql: "create or replace function f() returns trigger language plpgsql as $$ begin return null; end $$"},
+	// Reads, writes and comments.
+	{sql: "comment on table x is 'c'"},
+	{sql: "select * from x for update"},
+	{sql: "insert into x (id) values (100)"},
+	// Forms Postgres refuses inside a transaction block. Each changes the database, so they run in
+	// this order, after every other form: the concurrent build makes the index the concurrent drop
+	// drops.
+	{sql: "create index concurrently x_cic on x (z)", outside: true},
+	{sql: "drop index concurrently x_cic", outside: true},
+	{sql: "reindex index concurrently x_z", outside: true},
+	{sql: "alter table q detach partition q1 concurrently", outside: true, want: []string{"q1"}},
+	{sql: "vacuum full x", outside: true, want: []string{"x"}},
+	{sql: "vacuum x", outside: true},
+}
+
+// exclusiveRelation is one relation of the database before a form runs: its name, and the oid of
+// the relation a lock on it holds up the reads of, itself or, for an index or a TOAST table, its
+// table, with that relation's kind.
+type exclusiveRelation struct {
+	name  string
+	owner uint32
+	kind  string
+}
+
+// relationsBefore reads every relation of the database outside pg_catalog and
+// information_schema, before a form runs, with its owner (exclusiveRelation).
+func relationsBefore(t *testing.T, ctx context.Context, q Querier) map[uint32]exclusiveRelation {
+	t.Helper()
+	rows, err := q.Query(ctx, `select c.oid, c.oid::regclass::text, c.relkind::text, coalesce(x.indrelid, 0),
+			coalesce((select o.oid from pg_class o where o.reltoastrelid = c.oid), 0)
+		from pg_class c left join pg_index x on x.indexrelid = c.oid
+		where c.relnamespace not in ('pg_catalog'::regnamespace, 'information_schema'::regnamespace)`)
+	if err != nil {
+		t.Fatalf("read the relations: %v", err)
+	}
+	type row struct {
+		oid, index, toast uint32
+		name, kind        string
+	}
+	read, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (row, error) {
+		var got row
+		return got, r.Scan(&got.oid, &got.name, &got.kind, &got.index, &got.toast)
+	})
+	if err != nil {
+		t.Fatalf("read the relations: %v", err)
+	}
+	byOID := map[uint32]row{}
+	for _, r := range read {
+		byOID[r.oid] = r
+	}
+	relations := map[uint32]exclusiveRelation{}
+	for _, r := range read {
+		owner := r
+		for owner.index != 0 || owner.toast != 0 {
+			next := owner.index
+			if next == 0 {
+				next = owner.toast
+			}
+			owner = byOID[next]
+		}
+		relations[r.oid] = exclusiveRelation{name: r.name, owner: owner.oid, kind: owner.kind}
+	}
+	return relations
+}
+
+// heldOwners names, sorted, the relations a read waits at for a lock on each of oids: each oid's
+// owner among relations, where it is a table, a partitioned table, a view, a materialized view or a
+// foreign table, as exclusiveReader reads them. An oid relations does not hold is a relation the
+// form created.
+func heldOwners(relations map[uint32]exclusiveRelation, oids []uint32) []string {
+	names := map[string]bool{}
+	for _, oid := range oids {
+		relation, ok := relations[oid]
+		if !ok || !strings.Contains("rpvmf", relation.kind) {
+			continue
+		}
+		names[relations[relation.owner].name] = true
+	}
+	return slices.Sorted(maps.Keys(names))
+}
+
+// readExclusive answers, sorted, the relations exclusiveReader reads form's statement to take
+// ACCESS EXCLUSIVE on, reading the catalog in a transaction of conn, and fails the test where the
+// census cannot read every lock of it.
+func readExclusive(t *testing.T, ctx context.Context, tx pgx.Tx, sql string) []string {
+	t.Helper()
+	statements, ok := parseStatements(sql)
+	if !ok {
+		t.Fatalf("the census's parser does not read %q", sql)
+	}
+	keys, err := foreignKeys(ctx, tx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader := &exclusiveReader{ctx: ctx, tx: tx, indexes: map[string]rangeVar{}}
+	reading, err := reader.read(statements, keys)
+	if err != nil {
+		t.Fatalf("read the locks of %q: %v", sql, err)
+	}
+	if len(reading.unread) > 0 {
+		t.Fatalf("the census cannot read every lock of %q: %q", sql, reading.unread)
+	}
+	names := map[string]bool{}
+	for _, lock := range reading.locks {
+		names[lock.relation] = true
+	}
+	return slices.Sorted(maps.Keys(names))
+}
+
+// The census's reading of the relations a statement takes ACCESS EXCLUSIVE on (exclusiveReader)
+// is the reading Postgres itself takes. Each form runs on a database of the test's own
+// (accessExclusiveFixtureSQL), and the relations Postgres took ACCESS EXCLUSIVE on, of those that
+// existed before the form ran, an index's and a TOAST table's read as their table's, must be the
+// census's reading, read in the same database just before, and the relations the row expects. A
+// form Postgres runs in a transaction block runs in one, which reads pg_locks for its own granted
+// locks before it rolls back. A form Postgres refuses there runs alone, on a session of its own,
+// while another session holds ACCESS SHARE on every table, view and materialized view and, as the
+// planner locks them, their indexes: the form's first request for ACCESS EXCLUSIVE on one of them
+// waits, ungranted in pg_locks, and the test cancels it there. Where the form instead waits for a
+// transaction to end, as a concurrent build or drop waits for the holder's, another session takes
+// the holder's place before the holder ends, so a later request is caught too. Each form of the
+// second kind takes ACCESS EXCLUSIVE on one relation at most.
+func TestTheCensusReadsAccessExclusiveAsPostgresTakesIt(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := fixtureDatabase(t, ctx, "pgmigrate_exclusive", "test of its ACCESS EXCLUSIVE reading", accessExclusiveFixtureSQL)
+	var outside []accessExclusiveForm
+	for _, form := range accessExclusiveForms {
+		if form.outside {
+			outside = append(outside, form)
+			continue
+		}
+		t.Run(form.sql, func(t *testing.T) {
+			tx, err := conn.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(ctx)
+			relations := relationsBefore(t, ctx, tx)
+			read := readExclusive(t, ctx, tx, form.sql)
+			if _, err := tx.Exec(ctx, form.sql); err != nil {
+				t.Fatalf("run the form: %v", err)
+			}
+			rows, err := tx.Query(ctx, `select relation from pg_locks
+				where pid = pg_backend_pid() and locktype = 'relation' and mode = 'AccessExclusiveLock' and granted
+					and database = (select oid from pg_database where datname = current_database())`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			oids, err := pgx.CollectRows(rows, pgx.RowTo[uint32])
+			if err != nil {
+				t.Fatal(err)
+			}
+			compareExclusive(t, form, read, heldOwners(relations, oids))
+		})
+	}
+	// The forms of the second kind change the database, so they run in turn, in their order, after
+	// the first kind's, which each roll back.
+	for _, form := range outside {
+		t.Run(form.sql, func(t *testing.T) {
+			tx, err := conn.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			relations := relationsBefore(t, ctx, tx)
+			read := readExclusive(t, ctx, tx, form.sql)
+			if err := tx.Rollback(ctx); err != nil {
+				t.Fatal(err)
+			}
+			compareExclusive(t, form, read, takenAlone(t, ctx, conn, form.sql, relations))
+		})
+	}
+}
+
+// compareExclusive fails the test where Postgres did not take the locks the form expects, or where
+// the census read others than Postgres took.
+func compareExclusive(t *testing.T, form accessExclusiveForm, read, taken []string) {
+	t.Helper()
+	if !slices.Equal(taken, form.want) {
+		t.Errorf("Postgres took ACCESS EXCLUSIVE on %v, want %v", taken, form.want)
+	}
+	if !slices.Equal(read, taken) {
+		t.Errorf("the census reads ACCESS EXCLUSIVE on %v, Postgres took it on %v", read, taken)
+	}
+}
+
+// takenAlone runs sql, which Postgres refuses inside a transaction block, on a session of its own
+// while another holds ACCESS SHARE on every table, view and materialized view relations holds,
+// and answers the relation its first request for ACCESS EXCLUSIVE on one of them waits for, with
+// that request cancelled, or none where it ends without one (the test says how).
+func takenAlone(t *testing.T, ctx context.Context, conn *pgx.Conn, sql string, relations map[uint32]exclusiveRelation) []string {
+	t.Helper()
+	var reads []string
+	for oid, relation := range relations {
+		if relation.owner == oid && strings.Contains("rpvm", relation.kind) {
+			reads = append(reads, "select from "+relation.name+" limit 0")
+		}
+	}
+	hold := func() (*pgx.Conn, pgx.Tx) {
+		holder, err := pgx.ConnectConfig(ctx, conn.Config())
+		if err != nil {
+			t.Fatal(err)
+		}
+		tx, err := holder.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, read := range reads {
+			if _, err := tx.Exec(ctx, read); err != nil {
+				t.Fatalf("hold ACCESS SHARE (%s): %v", read, err)
+			}
+		}
+		return holder, tx
+	}
+	release := func(holder *pgx.Conn, tx pgx.Tx) {
+		if err := tx.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
+		holder.Close(ctx)
+	}
+	holder, holding := hold()
+	defer func() { release(holder, holding) }()
+
+	session, err := pgx.ConnectConfig(ctx, conn.Config())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close(context.Background())
+	pid := session.PgConn().PID()
+	done := make(chan error, 1)
+	go func() {
+		_, err := session.Exec(ctx, sql)
+		done <- err
+	}()
+	var taken []uint32
+	cancelled := false
+	deadline := time.Now().Add(time.Minute)
+	for {
+		select {
+		case err := <-done:
+			var pgErr *pgconn.PgError
+			if err != nil && !(cancelled && errors.As(err, &pgErr) && pgErr.Code == queryCanceled) {
+				t.Fatalf("run the form: %v", err)
+			}
+			return heldOwners(relations, taken)
+		case <-time.After(20 * time.Millisecond):
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the form neither ended nor waited for ACCESS EXCLUSIVE within a minute")
+		}
+		if cancelled {
+			continue
+		}
+		var locktype, mode string
+		var relation *uint32
+		err := conn.QueryRow(ctx, `select locktype, mode, relation from pg_locks where pid = $1 and not granted`, pid).Scan(&locktype, &mode, &relation)
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+		case err != nil:
+			t.Fatal(err)
+		case locktype == "relation" && mode == "AccessExclusiveLock" && relation != nil:
+			taken = append(taken, *relation)
+			if _, err := conn.Exec(ctx, "select pg_cancel_backend($1)", pid); err != nil {
+				t.Fatal(err)
+			}
+			cancelled = true
+		case locktype == "virtualxid" || locktype == "transactionid":
+			// The form waits for the holder's transaction to end: a new holder takes its place,
+			// then the old one ends.
+			next, nextHolding := hold()
+			release(holder, holding)
+			holder, holding = next, nextHolding
+		default:
+			t.Fatalf("the form waits for a %s %s lock, which the test does not expect", locktype, mode)
+		}
+	}
+}
