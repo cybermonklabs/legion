@@ -44,8 +44,9 @@ func boundRowState(t *testing.T) string {
 // one, as the outbox's lane and the boot's are: no deadline of theirs ends the act.
 //
 // The launch's session search and carry are the tmux runtime's rows
-// (TestTheSessionSearchAndCarryEndAtTheirBound), and the capability reads' run the capabilities
-// package's (TestARunAsThePaneUserEndsAtItsBound).
+// (TestTheSessionSearchAndCarryEndAtTheirBound), the capability reads' run the capabilities
+// package's (TestARunAsThePaneUserEndsAtItsBound), and a launch's own run of the gate, which ends
+// at a tighter bound of its own, TestALaunchsRunOfTheGateEndsAtItsOwnBound.
 func TestEveryActAsThePaneUserEndsAtItsBound(t *testing.T) {
 	// Not parallel: each row gives its op a bound of its own (paneusertest.Bound).
 	ctx := context.Background()

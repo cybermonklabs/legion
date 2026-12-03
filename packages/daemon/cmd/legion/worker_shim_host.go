@@ -400,7 +400,7 @@ func (s *hostSession) configureCredential(ctx context.Context, asked paneuser.Re
 // this helper's own input carries the daemon's request, which nothing of a probe's may read, and
 // no terminal of the operator's reaches this process. A launch prefix that would ask for
 // something therefore fails its attempt with its own words, inside the gate's budget, and the
-// boot is refused rather than held.
+// gate refuses rather than holds.
 func (s *hostSession) gate(ctx context.Context, asked paneuser.Request) error {
 	var wanted paneuser.GateRequest
 	if err := json.Unmarshal(asked.Body, &wanted); err != nil {

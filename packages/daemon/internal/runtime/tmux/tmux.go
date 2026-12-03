@@ -177,6 +177,13 @@ type Options struct {
 	// daemon's own user with no sudo part in their command, and whose every such act stays in
 	// this process. New refuses a non-nil one that is not whole (paneuser.Deployment.Whole).
 	PaneUser *paneuser.Deployment
+	// LaunchGate, when set, runs first of every launch, Spawn's and Resume's alike, once the
+	// spec's own refusals have passed and before anything of the launch is written, minted or
+	// started: an error it answers refuses the launch, whose error carries it whole. The daemon
+	// sets it under a pane user to its boot gate run again as that user (internal/daemon's
+	// prepareTmux), since that user's Oh My Pi profile is a place a pane writes, and a boot there
+	// goes on past a gate that refuses. Nil runs nothing.
+	LaunchGate func(ctx context.Context) error
 	// TmuxPath is the tmux every command of this runtime runs and every pane's marker command
 	// names (shimShellCommand), as boot resolved it: LEGION_TMUX_PATH, else the first tmux on
 	// the daemon's PATH past its launcher directory, under the one rule the daemon's own git, jj
@@ -240,6 +247,8 @@ type Runtime struct {
 	// Nil is a deployment whose panes run as the daemon's own user, and each of the four is then
 	// the daemon's own (paneuser.Deployment).
 	pane *paneuser.Deployment
+	// launchGate is Options.LaunchGate, nil for none.
+	launchGate func(ctx context.Context) error
 	// ownEnviron is the daemon's own environment, as Options.Environ gave it and before
 	// PaneUserEnvironment made a pane's out of it: what a launch resolves the machine's shared public
 	// leak check in (resolveLeakCheck). paneEnv above is the pane environment, which under a pane
@@ -415,6 +424,7 @@ func New(opts Options) (*Runtime, error) {
 		conns:                   opts.Conns,
 		paneEnv:                 paneEnv,
 		pane:                    opts.PaneUser,
+		launchGate:              opts.LaunchGate,
 		ownEnviron:              environ,
 		tmuxPath:                opts.TmuxPath,
 		legion:                  legion,

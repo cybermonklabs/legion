@@ -1544,14 +1544,20 @@ A directory of the pane user's is its helper's own, and one of the daemon's with
 the layout the daemon makes under a pane user or one a pane moved; both are passed with no word,
 and nothing below them is read.
 
-Nothing a pane leaves in a directory of the state directory that the pane user writes stops a boot.
-These are the steps of the boot that read such a directory, and each takes what it finds there one entry at a time:
+Nothing a pane leaves in a directory the pane user writes, of the state directory or of that user's own home, stops a boot.
+These are the steps of the boot that read such a directory, and none of them stops the boot over what it finds there:
 
 - The making of the state directory's own directories (`paneuser.PrepareStateDir`) renames aside what a pane left at `panes/credentials` or `repos/github.com`, one line each, as the next paragraph says.
   A pane that puts an entry back at the name while the boot makes its directory has that entry renamed aside in turn, with a line of its own, for up to eight attempts.
   A directory still not made after them is one more line naming it, and the boot goes on without it, so what needs it, a provision's credential or a clone, fails when it runs, naming it.
 
 - The read for a clone an earlier daemon made, in `repos/github.com`, `workspaces` and `reviews` (`refuseWhatThePaneUserDoesNotOwn`), refuses only what no pane can make, as the paragraph above says, and passes everything else.
+
+- The boot gate runs Oh My Pi as the pane user over the Oh My Pi profile under that user's `HOME`, the profile every pane loads and can write: the check of each role's overlays, then the plugin verification.
+  Where it refuses, the boot logs one warning that gives the gate's reason, and goes on.
+  Each launch then runs the whole gate again as the pane user before its pane starts, with one attempt of the load probe and no wait for a transient failure to pass, under a bound of its own that the list of acts below gives.
+  A launch it refuses starts nothing and fails with the gate's reason, as a launch the runtime refuses fails, so the claim keeps that reason as its last start failure.
+  Once the profile loads Legion's plugins again, the next launch passes, with no restart.
 
 - The fix-up of every shared clone's git credential helper, which runs as the pane user (`configure-credential`), follows no symlink and takes for a clone only a directory `<owner>/<repo>` below `repos/github.com` whose `.git` is a directory and whose `<owner>/<repo>` names a repository.
   It passes over every other entry there, and every clone git cannot configure, such as an empty `.git` or a broken `.git/config`, with one line naming it and why, and configures the rest.
@@ -1561,17 +1567,13 @@ These are the steps of the boot that read such a directory, and each takes what 
 - The backfill of a record written before records carried their repository reads the clones' names below `repos/github.com` as the fix-up does, passes over the same entries with one line each, and fills the record from the clones beside them.
   It reads nothing inside a clone, so an empty `.git` or a broken `.git/config` is a clone to it.
 
-Each of these steps names the first ten entries it passes over or renames aside with a line each, and counts the rest in one more line, whose `unnamed_entries` says how many: a pane that fills a directory with names adds no more lines than that to a boot's log, and the step still passes over or renames aside every one of them.
+Each of these steps that passes over or renames aside entries names the first ten of them with a line each, and counts the rest in one more line, whose `unnamed_entries` says how many: a pane that fills a directory with names adds no more lines than that to a boot's log, and the step still passes over or renames aside every one of them.
 The read for an earlier daemon's clone counts each of its three directories on its own, and the fix-up counts the clones it rewrote, with or without a pane user, apart from the entries it passed over.
 A path, a reason or an error a pane or its helper wrote is logged cut to its first 4 KiB, and the line's `cut_bytes` says how many bytes were cut.
 
-`legion config check` makes the second of these reads as the boot does and writes nothing, and it makes none of the other three, so it passes every state directory the boot goes on over.
-A step added to the boot that reads a directory of the state directory the pane user writes joins this list and takes what it finds there the same way.
-With no pane user none of this changes: every entry there is the daemon's own, and the fix-up and the backfill stop the boot over one they cannot read, as they always have.
-
-A pane can stop a boot through the Oh My Pi profile under the pane user's `HOME`, which that user writes too.
-The boot gate runs Oh My Pi there as that user and refuses the boot where it does not load Legion's plugins, and the check of each role's overlays refuses it where Oh My Pi does not start, since every pane loads that same profile.
-With no pane user they read the daemon's own profile, which every pane can write as well, and refuse it the same way.
+`legion config check` makes the second of these reads as the boot does and writes nothing, and it makes none of the other four, the gate among them, so it passes every state directory the boot goes on over.
+A step added to the boot that reads a directory the pane user writes joins this list and stops no boot over what it finds there.
+With no pane user none of this changes: every entry there is the daemon's own, the fix-up and the backfill stop the boot over one they cannot read, and the gate's refusal stops the boot, as they always have.
 
 What each path becomes under a pane user.
 The state directory is `0710` and the group's: the pane user passes through it to the paths it is
@@ -1718,7 +1720,10 @@ The acts, the op each sends and its bound:
 
 - The boot's fix-up of every shared clone's credential helper (`configure-credential`): ten minutes.
 
-- The boot gate's whole plugin verification (`gate`): one hour, which holds the gate's own retries of a transient failure at the default `slow_command_timeout_seconds` for 45 minutes; a gate still failing transiently at the bound fails the boot.
+- The boot gate's whole plugin verification (`gate`): one hour, which holds the gate's own retries of a transient failure at the default `slow_command_timeout_seconds` for 45 minutes; a gate still failing transiently at the bound has refused, which the boot logs and goes on past.
+
+- A launch's own run of the boot gate (`gate`): `slow_command_timeout_seconds` and one minute, six minutes at the default, a deadline the daemon sets that comes before the op's hour.
+  It holds the one load probe that run makes under the probe budget, sudo's start, the manifest reads and the stop of the probe's process group, and a launch it ends there fails, naming that bound.
 
 - The boot's proof of the sudo rule and its question of which of the daemon's files the pane user reads (`self-test` and `can-read`): one minute each, or `slow_command_timeout_seconds` where that is less.
 

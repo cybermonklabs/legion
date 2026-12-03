@@ -337,6 +337,9 @@ legion="LEGION_PLUGIN_LOADED=yes\nLEGION_PLUGIN_LOADED_FROM=file://$installed/di
 with_envoy="LEGION_ENVOY_INTERFACE=1\nLEGION_ENVOY_LOADED_FROM=file://$envoy/dist/envoy.js?mtime=1\n"
 case "$step" in
 yes) printf "$legion$with_envoy" >&2; exit 0 ;;
+# A pass that also answers every task agent and skill Legion's role prompts name, and each such
+# agent's model, as the daemon's own gate asks of a pane's Oh My Pi (prepare).
+yes-resolved) printf "$legion${with_envoy}` + everyNameResolved() + `" >&2; exit 0 ;;
 # A pass that takes its time, as Oh My Pi does on a loaded machine: longer than a budget of a
 # second or two, and far inside the rig's.
 yes-slowly) sleep 2; printf "$legion$with_envoy" >&2; exit 0 ;;
@@ -382,6 +385,16 @@ esac
 	return fakeOmp{dir: dir, path: path, prefix: prefix, invocation: shellprefix.Word(path)}
 }
 
+// everyNameResolved is what the load probe prints where Oh My Pi found every task agent and skill
+// the gate names and each such agent runs on its own model, as printf's format writes it.
+func everyNameResolved() string {
+	var answer strings.Builder
+	for _, kind := range promptrefs.Kinds {
+		answer.WriteString(kind.Variable() + `=resolved\n`)
+	}
+	return answer.String() + agentModelsResolved + `\n`
+}
+
 func (f fakeOmp) attempts(t *testing.T) int {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join(f.dir, "count"))
@@ -407,17 +420,11 @@ func (f fakeOmp) read(t *testing.T, name string) string {
 	return string(raw)
 }
 
-// gateUnder is a gate over a pane environment whose HOME holds a pi-legion manifest declaring
-// legion (raw JSON) and a pi-envoy manifest beside it, each installed as `omp plugin install`
-// installs it — the profile's package directory a link to the unpacked plugin — run through f with
-// f's launch prefix, and a log that records what it said. Its attempt budget is answerBudget, the
-// image probe rig's, so an attempt that answers races no clock: one that answers and then hangs
-// is cut only after its answer. A case whose attempts hang before they answer anything takes
-// hangBudget (hangsUnder), and beside it has each attempt's budget pass once its stand-in hangs
-// (hangsUnderFacts).
-func gateUnder(t *testing.T, f fakeOmp, legion string) (pluginGate, *bytes.Buffer) {
+// linkPlugins installs into the Oh My Pi profile named gate under home a pi-legion whose manifest
+// declares legion (raw JSON), and a pi-envoy beside it, each as `omp plugin install` installs it:
+// the profile's package directory a link to the unpacked plugin.
+func linkPlugins(t *testing.T, home, legion string) {
 	t.Helper()
-	home := t.TempDir()
 	profile := filepath.Join(home, ".omp", "profiles", "gate")
 	unpacked := filepath.Join(home, "unpacked-plugin")
 	writeManifest(t, filepath.Join(unpacked, "package.json"), legion)
@@ -425,6 +432,19 @@ func gateUnder(t *testing.T, f fakeOmp, legion string) (pluginGate, *bytes.Buffe
 	unpackedEnvoy := filepath.Join(home, "unpacked-envoy")
 	writeEnvoyManifest(t, filepath.Join(unpackedEnvoy, "package.json"))
 	link(t, unpackedEnvoy, filepath.Dir(envoyManifestAt(profile)))
+}
+
+// gateUnder is a gate over a pane environment whose HOME holds a pi-legion manifest declaring
+// legion (raw JSON) and a pi-envoy manifest beside it (linkPlugins), run through f with f's
+// launch prefix, and a log that records what it said. Its attempt budget is answerBudget, the
+// image probe rig's, so an attempt that answers races no clock: one that answers and then hangs
+// is cut only after its answer. A case whose attempts hang before they answer anything takes
+// hangBudget (hangsUnder), and beside it has each attempt's budget pass once its stand-in hangs
+// (hangsUnderFacts).
+func gateUnder(t *testing.T, f fakeOmp, legion string) (pluginGate, *bytes.Buffer) {
+	t.Helper()
+	home := t.TempDir()
+	linkPlugins(t, home, legion)
 	var logged bytes.Buffer
 	return pluginGate{
 		env: map[string]string{

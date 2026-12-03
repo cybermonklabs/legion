@@ -578,10 +578,13 @@ func (r *Runtime) awaitGone(ctx context.Context, loc runtime.Locator) error {
 }
 
 // launch is Spawn's and Resume's shared half: every check that needs no tmux, the composed system
-// prompt among them (runtime.ComposePrompt), then, under the launch lock, the refusal of a claim
-// whose process still runs, the secret files, the prompt's file, the claim's gh bundle and the
-// pane. The prompt is composed before anything is written, so a prompt file that cannot be read
-// leaves no file behind. The refusal of a live claim comes before the
+// prompt among them (runtime.ComposePrompt), then the launch gate (Options.LaunchGate), then,
+// under the launch lock, the refusal of a claim whose process still runs, the secret files, the
+// prompt's file, the claim's gh bundle and the pane. The prompt is composed before anything is
+// written, so a prompt file that cannot be read leaves no file behind. The gate runs before
+// anything of the launch is made, minted or searched for, so a launch it refuses leaves nothing
+// behind either, and outside the launch lock, since it runs Oh My Pi and every other launch would
+// wait it out. The refusal of a live claim comes before the
 // writes, so a refused launch rewrites none of the files the live process reads. The prompt's
 // file is written before the pane opens (runtime.WriteSystemPrompt says why).
 //
@@ -604,6 +607,11 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 	if !ok {
 		return runtime.Locator{}, fmt.Errorf("spawn %s: its role runs on %s, and the daemon resolved no %s launch (worker_backends)",
 			spec.Claim, backend, runtime.Backends[backend].Name)
+	}
+	if r.launchGate != nil {
+		if err := r.launchGate(ctx); err != nil {
+			return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
+		}
 	}
 	workDir, err := r.workspaceDir(spec)
 	if err != nil {

@@ -60,19 +60,23 @@ body: |-
     (`panes/credentials`, `repos/github.com`) it renames what stands at the name aside as
     `<name>.pane-<UTC time>`, makes its own directory and logs both paths, and the boot's fix-up
     of the shared clones' git credential helper and its backfill of the records that name no
-    repository pass over each entry they cannot use with one line. A pane can still stop a boot
-    through the Oh My Pi profile under the pane user's home: the boot gate checks that profile as
-    that user, as it checks the daemon's own profile where no pane user is named. The Claude Code
-    MCP configuration, the gh files, the secret files and the provider keys are each written into
-    a temporary file made under that open directory and renamed into place under the same one;
+    repository pass over each entry they cannot use with one line. The boot gate, which checks
+    the Oh My Pi profile under the pane user's home as that user, stops no boot either: where it
+    refuses, the boot logs one warning with its reason and goes on, and each launch runs the gate
+    again as that user before its pane starts, one attempt of the load probe, and fails with the
+    same reason until the profile loads Legion's plugins again, with no restart needed once it
+    does. With no pane user the gate's refusal still stops the boot. The Claude Code MCP
+    configuration, the gh files, the secret files and the provider keys are each written into a
+    temporary file made under that open directory and renamed into place under the same one;
     and a resume carries into the pane user's sessions directory only a session this daemon's own
     panes kept before the deployment named a pane user, never a file a pane registered. A pane
     under a pane user shows no tmux place and, on Claude Code, no window title.
 
     Every act the daemon makes as the pane user runs under a bound of its own: four hours for a
-    workspace's or a review clone's provision or removal, an hour for the boot gate, ten minutes
-    for the boot's credential fix-up and for the carry of a session, two minutes for the search
-    for a session, and one or two minutes for each other act. At the bound the daemon ends that
+    workspace's or a review clone's provision or removal, an hour for the boot gate,
+    `slow_command_timeout_seconds` and a minute for a launch's own run of it, ten minutes for the
+    boot's credential fix-up and for the carry of a session, two minutes for the search for a
+    session, and one or two minutes for each other act. At the bound the daemon ends that
     act's helper and every process of the pane user's in the helper's session, through
     `legion worker-shim host end` run as the pane user under the same sudo rule; the act fails
     with a reason naming its bound, and the store lock and the checkout place it held are given

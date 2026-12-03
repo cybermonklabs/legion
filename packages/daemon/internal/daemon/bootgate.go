@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/omplaunch"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/sjawhar/legion/daemon/internal/programbound"
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -99,7 +100,10 @@ const (
 // probe-image` in the worker image (ProbeImage), and `legion controller start` on the operator's
 // machine (ProbeController), which runs the load probe alone, before any contract check, at the
 // operator's terminal. As the daemon's boot gate on the plugins every pane loads, it runs before
-// the daemon opens its store, so no pane launches until it passes, and it
+// the daemon opens its store, so no pane launches until it passes — under a pane user, whose Oh My
+// Pi profile a pane writes, a refusal is logged and the boot goes on, and each launch then runs
+// the gate again before its pane starts (verifyBeforeLaunch), so no pane launches until its own
+// run passes — and it
 // runs under the environment a pane will have (tmux.PaneEnvironment: the daemon's own
 // environment less the names Legion owns, with the operator's `runtime.tmux` block over it),
 // because the profile and the overlays a pane's Oh My Pi reads are the operator's rather than
@@ -292,16 +296,20 @@ func (g pluginGate) verify(ctx context.Context) error {
 // again from the request and runs it as the Unix user the panes run as (VerifyBootGate). The
 // gate's own log lines travel back as the act's log lines, so a boot under a pane user logs what
 // a boot without one logs, within the bound every act's lines are relayed within
-// (paneuser.Relay); the act's answer is the gate's refusal, or none.
+// (paneuser.Relay); the act's answer is the gate's refusal, or none. The request carries the
+// attempts the load probe makes before a transient failure fails it: none for the boot's own
+// run, whose retry waits such a failure out, and one for a launch's (verifyBeforeLaunch).
 //
 // The daemon asks that helper for nothing while it runs: it holds no lock of the daemon's, mints
 // no token and reads no file the daemon owns. The boot's budget does not bound the gate, and the
 // gate op's own bound does (paneuser.Bounds, PaneAct): a helper the pane user stopped holds the
-// boot to that bound, and is then ended, rather than for good.
+// boot to that bound, and is then ended, rather than for good. A launch's run ends at the tighter
+// deadline its caller sets (verifyBeforeLaunch), which the switch holds the helper to in the same
+// way.
 func (g pluginGate) verifyAsThePaneUser(ctx context.Context) error {
 	asked := paneuser.GateRequest{
 		Env: g.env, WorkDir: g.workDir, Invocation: g.invocation, Prefix: g.prefix,
-		Timeout: g.timeout, Contract: g.contract,
+		Timeout: g.timeout, Attempts: g.retry.Attempts, Contract: g.contract,
 	}
 	if !g.roleReferences.Zero() {
 		asked.RoleReferences = g.roleReferences.Encode()
@@ -312,16 +320,59 @@ func (g pluginGate) verifyAsThePaneUser(ctx context.Context) error {
 	return err
 }
 
+// launchProbeSpare is what a launch's own run of the gate (verifyBeforeLaunch) is given beyond the
+// budget of the one load probe it runs, the gate's timeout (slow_command_timeout_seconds): sudo's
+// start, which a PAM module or a directory lookup can stretch to seconds; the contract probe's
+// read of the manifest and the links the profile holds it by; the write of the probe extension;
+// and, where the load probe runs to its budget, the stop of its process group (procgroup's
+// StopGrace and WaitDelay, two seconds). The round-trip's whole gate, over a stand-in Oh My Pi,
+// passed in 0.51 s (paneuser.Bounds). So a launch whose helper the pane user stopped fails
+// slow_command_timeout_seconds and a minute after its run began, six minutes at the default, and
+// not at the gate op's hour, which is sized for the boot's retries. It is a variable registered
+// with programbound, so a test that reads the run's end sets a short one of its own.
+var launchProbeSpare = time.Minute
+
+func init() {
+	programbound.Register(&launchProbeSpare)
+}
+
+// launchProbeBound is the deadline of a launch's own run of the gate (verifyBeforeLaunch): the
+// load probe's budget, the gate's timeout, and launchProbeSpare.
+func (g pluginGate) launchProbeBound() time.Duration {
+	return g.timeout + programbound.Of(&launchProbeSpare)
+}
+
+// verifyBeforeLaunch is the gate as a launch under a pane user runs it again before its pane
+// starts (prepareTmux's launchGate): the boot goes on past a gate that refuses there, since the
+// profile it reads is one a pane writes, so each launch asks the profile again and is refused with
+// the gate's own reason while it does not load Legion's plugins, and launches once it does, with
+// no restart. Nothing a boot's run answered stands in for a launch's.
+//
+// It makes one attempt of the load probe and waits out no transient failure: a launch the probe's
+// own failure refuses is a launch failure, which the claim's supervision tries again on its own
+// backoff. It runs under a deadline of its own, launchProbeBound, sized from that one attempt, and
+// a run that reaches it fails with a paneuser.BoundError naming the gate op and that bound; the
+// switch ends the helper there (paneuser.Switch), the deadline coming before the gate op's own
+// bound.
+func (g pluginGate) verifyBeforeLaunch(ctx context.Context) error {
+	g.retry.Attempts = 1
+	bound := g.launchProbeBound()
+	ctx, cancel := context.WithTimeoutCause(ctx, bound, &paneuser.BoundError{Op: paneuser.OpGate, Bound: bound})
+	defer cancel()
+	return g.verify(ctx)
+}
+
 // VerifyBootGate runs the boot gate of the daemon that sent asked, in the process that reads that
 // request: `legion worker-shim host gate`, run as the Unix user a deployment's panes run as
 // (cmd/legion's worker_shim_host.go, the one caller). Everything the gate reads — the installed
 // pi-legion manifest, the links the profile holds it by, the Oh My Pi the probes run — is that
 // user's, which is why the daemon sends the gate rather than its answer.
 //
-// The retry is the daemon's own (bootprobe.Daemon): the boot gate is the one gate that runs as
-// another user, since the image probe runs inside the worker image and the controller probe at
-// the operator's own terminal. log is where the gate's own lines go, which the helper sends the
-// daemon as the act's log lines.
+// The retry is the daemon's own (bootprobe.Daemon), held to the request's attempts where it names
+// any (a launch's run names one): the boot gate is the one gate that runs as another user, since
+// the image probe runs inside the worker image and the controller probe at the operator's own
+// terminal. log is where the gate's own lines go, which the helper sends the daemon as the act's
+// log lines.
 func VerifyBootGate(ctx context.Context, asked paneuser.GateRequest, log *slog.Logger) error {
 	switch {
 	case asked.Invocation == "":
@@ -341,13 +392,15 @@ func VerifyBootGate(ctx context.Context, asked paneuser.GateRequest, log *slog.L
 		}
 		references = read
 	}
+	retry := bootprobe.Daemon
+	retry.Attempts = asked.Attempts
 	return pluginGate{
 		env:            asked.Env,
 		workDir:        asked.WorkDir,
 		invocation:     asked.Invocation,
 		prefix:         asked.Prefix,
 		timeout:        asked.Timeout,
-		retry:          bootprobe.Daemon,
+		retry:          retry,
 		contract:       asked.Contract,
 		roleReferences: references,
 		log:            log,

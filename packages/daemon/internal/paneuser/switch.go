@@ -111,11 +111,14 @@ var Bounds = map[string]*time.Duration{
 	// Ten minutes: the fix-up of two clones took 1.34 s, and each clone costs it three git
 	// configuration reads and, where one is stale, six writes. The boot waits on it.
 	OpConfigureCredential: new(10 * time.Minute),
-	// An hour: the gate retries a transient failure (bootprobe.Daemon) after 10 s, doubling to
-	// its longest wait of 5 minutes after six failures, 610 s of waits in all, and seven attempts
-	// at the default probe budget (slow_command_timeout_seconds, 300 s) are 2,100 s more: 45
-	// minutes. A gate still failing transiently at the bound fails the boot, which its supervisor
-	// starts again. The round-trip's gate, over a stand-in Oh My Pi, passed in 0.51 s.
+	// An hour: the boot's gate retries a transient failure (bootprobe.Daemon) after 10 s, doubling
+	// to its longest wait of 5 minutes after six failures, 610 s of waits in all, and seven
+	// attempts at the default probe budget (slow_command_timeout_seconds, 300 s) are 2,100 s more:
+	// 45 minutes. A gate still failing transiently at the bound has refused, and the boot logs
+	// that and goes on, as it does past any refusal of the gate under a pane user. A launch's own
+	// run of the gate makes one attempt and gives it a tighter deadline of its own
+	// (internal/daemon's launchProbeSpare). The round-trip's gate, over a stand-in Oh My Pi, passed
+	// in 0.51 s.
 	OpGate: new(time.Hour),
 	// A minute: the warm-up answers once the detached build has started, which took 0.84 s. The
 	// build runs in a session of its own and is bound by nothing here.
@@ -352,20 +355,24 @@ type ConfigureCredentialRequest struct {
 // probes run, `<state_dir>/panes`, the one directory under the state directory that the pane
 // user writes. Invocation is the Oh My Pi launch as a shell fragment and Prefix the operator's
 // `omp_launch_prefix` before it; Timeout is each probe attempt's budget
-// (`slow_command_timeout_seconds`), Contract the daemon API version the plugin must declare,
-// and RoleReferences the task agents and skills the role prompts name, as promptrefs.Names
-// encodes them.
+// (`slow_command_timeout_seconds`), Attempts the attempts the load probe makes before a transient
+// failure fails it — zero for the boot's own run, whose retry waits such a failure out
+// (bootprobe.Daemon), and one for a launch's run, which waits nothing out (internal/daemon's
+// verifyBeforeLaunch) — Contract the daemon API version the plugin must declare, and
+// RoleReferences the task agents and skills the role prompts name, as promptrefs.Names encodes
+// them.
 //
 // Every probe the helper runs reads /dev/null: a launch prefix that would ask for something at
 // a terminal is answered by nobody — the helper's own input carries this request and the
 // daemon's replies — so such a prefix fails its attempt with its own words inside the gate's
-// budget, and the boot is refused rather than held.
+// budget, and the gate refuses rather than holds.
 type GateRequest struct {
 	Env            map[string]string `json:"env"`
 	WorkDir        string            `json:"work_dir"`
 	Invocation     string            `json:"invocation"`
 	Prefix         []string          `json:"prefix,omitempty"`
 	Timeout        time.Duration     `json:"timeout"`
+	Attempts       int               `json:"attempts,omitempty"`
 	Contract       int               `json:"contract"`
 	RoleReferences string            `json:"role_references,omitempty"`
 }
