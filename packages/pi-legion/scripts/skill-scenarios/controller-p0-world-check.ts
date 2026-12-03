@@ -10,6 +10,7 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { parseEnv } from "node:util";
+import { normalizeProfileName } from "@oh-my-pi/pi-utils/dirs";
 
 class WorldCheckError extends Error {}
 
@@ -81,19 +82,12 @@ function checkDotenv(file: string, role: string) {
 }
 
 // Match the initial dotenv lookup, which falls back to the default for an invalid profile.
-// https://github.com/cybermonklabs/oh-my-pi/blob/8ce688dfdbe9d017ac8f43e415ee32bf6a9a8acb/packages/utils/src/dirs.ts#L61-L132
 function dotenvProfile(value: string | undefined): string | undefined {
-  const name = value?.trim();
-  if (
-    !name ||
-    name === "default" ||
-    name.endsWith(".") ||
-    !/^[a-z0-9][a-z0-9._-]{0,63}$/.test(name) ||
-    /^(?:CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])(?:\..*)?$/i.test(name)
-  ) {
-    return;
+  try {
+    return normalizeProfileName(value);
+  } catch {
+    return undefined;
   }
-  return name;
 }
 
 function dotenvConfigRoot(env: ReadonlyMap<string, string>, home: string): string {
@@ -271,42 +265,35 @@ function clientPath(dir: string) {
   return `${dir}${dir.endsWith("/") ? "" : "/"}agent-secrets`;
 }
 
-function checkClients(
-  panePath: string | undefined,
-  shimDir: string,
-  fixedDir: string,
-  pluginDirs: string[]
-) {
+function clientChecker(shimDir: string, role: string) {
+  const shim = clientPath(shimDir);
+  const shimInfo = executableAt(shim, role);
+  return (dir: string, candidateRole = role) => {
+    const candidate = clientPath(dir);
+    const info = candidate === shim ? shimInfo : executableAt(candidate, candidateRole);
+    if (!info) return false;
+    if (!shimInfo || info.dev !== shimInfo.dev || info.ino !== shimInfo.ino) {
+      fail(`another agent-secrets executable in ${candidateRole}`);
+    }
+    return true;
+  };
+}
+
+function checkClients(panePath: string | undefined, shimDir: string, fixedDir: string) {
   const entries = panePath?.split(":") ?? [];
   const nonAbsolute = entries.findIndex((entry) => !path.isAbsolute(entry));
   if (nonAbsolute !== -1) fail(`entry ${nonAbsolute + 1} of the pane's PATH is not absolute`);
 
-  const shim = clientPath(shimDir);
-  const shimInfo = executableAt(shim, "the pane's PATH");
-  function check(candidate: string, role: string) {
-    const info = candidate === shim ? shimInfo : executableAt(candidate, role);
-    if (!info) return false;
-    if (!shimInfo || info.dev !== shimInfo.dev || info.ino !== shimInfo.ino) {
-      fail(`another agent-secrets executable in ${role}`);
-    }
-    return true;
-  }
+  const check = clientChecker(shimDir, "the pane's PATH");
   let reachable = false;
   for (const [index, entry] of entries.entries()) {
-    if (check(clientPath(entry), `entry ${index + 1} of the pane's PATH`)) reachable = true;
+    if (check(entry, `entry ${index + 1} of the pane's PATH`)) reachable = true;
   }
-  check(clientPath(fixedDir), "/opt/legion/bin");
-  for (const dir of pluginDirs) check(clientPath(dir), "a plugin bin directory");
+  check(fixedDir, "/opt/legion/bin");
   if (!reachable) fail("the pane PATH cannot reach the agent-secrets shim");
 }
 
-function checkWorld() {
-  const [, , pane, shimDir, fixedDir, passwdHome, inventory] = process.argv;
-  if (!pane || !shimDir || !fixedDir || !passwdHome || !path.isAbsolute(passwdHome)) {
-    fail(
-      "usage: controller-p0-world-check.ts <pane.env> <shim directory> <fixed client directory> <absolute passwd home> [plugin inventory]"
-    );
-  }
+function checkWorld(pane: string, shimDir: string, fixedDir: string, passwdHome: string) {
   const env = readPaneEnv(pane);
   for (const name of env.keys()) {
     if (isBrokerName(name)) fail(`the pane environment sets ${name}`);
@@ -327,13 +314,31 @@ function checkWorld() {
     checkSettings(passwdSettings, "the settings file under the password-file home");
   }
   checkHomeDotenv(env, cwd, paneHome, passwdHome);
-  const pluginDirs = inventory === undefined ? [] : readPluginBinDirs(inventory);
-  checkClients(env.get("PATH"), shimDir, fixedDir, pluginDirs);
+  checkClients(env.get("PATH"), shimDir, fixedDir);
+}
+
+function check(args: string[]) {
+  const [first, second, third, fourth] = args;
+  if (first === "--plugin-bins") {
+    if (args.length !== 3 || !second || !third)
+      fail("usage: controller-p0-world-check.ts --plugin-bins <shim directory> <plugin inventory>");
+    const dirs = readPluginBinDirs(third);
+    if (dirs.length === 0) return;
+    const checkClient = clientChecker(second, "a plugin bin directory");
+    for (const dir of dirs) checkClient(dir);
+    return;
+  }
+  if (args.length !== 4 || !first || !second || !third || !fourth || !path.isAbsolute(fourth)) {
+    fail(
+      "usage: controller-p0-world-check.ts <pane.env> <shim directory> <fixed client directory> <absolute passwd home>"
+    );
+  }
+  checkWorld(first, second, third, fourth);
 }
 
 if (import.meta.main) {
   try {
-    checkWorld();
+    check(process.argv.slice(2));
   } catch (error) {
     const reason =
       error instanceof WorldCheckError

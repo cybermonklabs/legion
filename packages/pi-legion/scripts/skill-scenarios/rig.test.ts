@@ -18,6 +18,7 @@ import {
 } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { skipWithout } from "@legion/test-fixtures/host-tools";
@@ -5885,6 +5886,12 @@ cat >"$R/omp" <<'OMP'
 [ "$HOME/../cwd" -ef . ] || exit 2
 [ -z "$OMP_CONFIG_ROOT" ] || exit 2
 profile_dir="$HOME/.omp/profiles/$OMP_PROFILE"
+if [ -f "$HOME/../agent-env-fifo-case" ]; then
+  # Simulate the loader's failure without opening the FIFO.
+  : >"$HOME/../plugin-list-invoked"
+  printf 'cannot list plugins in the controller profile\n' >&2
+  exit 1
+fi
 IFS= read -r listing <"$profile_dir/plugin-list.json" || exit 2
 printf '%s\n' "$listing"
 if [ -f "$profile_dir/fail-listing" ]; then
@@ -5929,6 +5936,10 @@ controller_launch() {
   esac
   if [ "$WORLD_CASE" = listing ]; then
     : >"$profile_dir/fail-listing"
+  elif [ "$WORLD_CASE" = agent-env-fifo ]; then
+    mkdir -p "$profile_dir/agent"
+    mkfifo "$profile_dir/agent/.env"
+    : >"$R/agent-env-fifo-case"
   fi
   printf '{"systemPromptFile":"%s"}\n' "$R/fixture.json" >"$R/texts/launch-answer.json"
 }
@@ -5950,6 +5961,7 @@ controller_session "$3" "$R/fixed"
       ["passwd", "could not determine the password-database home for the current user"],
       ["plugin", "another agent-secrets executable in a plugin bin directory"],
       ["listing", "cannot list plugins in the controller profile"],
+      ["agent-env-fifo", "the agent environment file under the pane's HOME is not a regular file"],
     ] as const;
 
     for (const [n, [worldCase, reason]] of failures.entries()) {
@@ -5972,26 +5984,38 @@ controller_session "$3" "$R/fixed"
         }
       );
       expect(attempt.code).toBe(0);
-      const run = realpathSync(path.join(work, "maps/runs", name));
+      const run = path.join(work, "maps/runs", name);
       const row = path.join(run, "row.json");
+      const errorFile = path.join(run, "rig-error.txt");
+      const expectedRow = {
+        case: "claude",
+        error: `the rig failed the run: ${reason}`,
+        label: "head",
+        outcome: "rig-error",
+        run: name,
+        scenario: "controller-p0",
+      };
+      // Compare exact diagnostics without printing discovered paths or values on a mismatch.
       expect({
-        row: existsSync(row) ? JSON.parse(readFileSync(row, "utf8")) : null,
+        worldCase,
+        rowMatches:
+          existsSync(row) && isDeepStrictEqual(JSON.parse(readFileSync(row, "utf8")), expectedRow),
         launched: existsSync(path.join(run, "launched")),
-        stderr: attempt.stderr,
+        stdoutEmpty: attempt.stdout === "",
+        stderrMatches: attempt.stderr === `skill-scenarios: ${reason}\n`,
+        reasonMatches: existsSync(errorFile) && readFileSync(errorFile, "utf8") === `${reason}\n`,
+        fifoListingInvoked: existsSync(path.join(run, "plugin-list-invoked")),
+        inventoryLeft: existsSync(path.join(run, "secrets/controller-plugins.json")),
       }).toEqual({
-        row: {
-          case: "claude",
-          error: `the rig failed the run: ${reason}`,
-          label: "head",
-          outcome: "rig-error",
-          run: name,
-          scenario: "controller-p0",
-        },
+        worldCase,
+        rowMatches: true,
         launched: false,
-        stderr: `skill-scenarios: ${reason}\n`,
+        stdoutEmpty: true,
+        stderrMatches: true,
+        reasonMatches: true,
+        fifoListingInvoked: false,
+        inventoryLeft: false,
       });
-      expect(readFileSync(path.join(run, "rig-error.txt"), "utf8")).toBe(`${reason}\n`);
-      expect(existsSync(path.join(run, "secrets/controller-plugins.json"))).toBe(false);
     }
   });
 
@@ -6096,14 +6120,9 @@ controller_plugin_inventory "$bound" "$R/tmp/disabled.json"
       expect(readPluginBinDirs(disabled)).toEqual([]);
       expect(legionEnabled(disabled)).toBe(true);
 
-      // Keep both real listings. Give the world check a client only the enabled listing can reach.
-      const home = path.join(run, "home");
+      // Give the plugin-bin check a client only the enabled listing can reach.
       const shim = path.join(run, "bin");
-      const fixed = path.join(run, "fixed");
-      const pane = path.join(run, "pane.env");
       mkdirSync(shim);
-      mkdirSync(fixed);
-      appendFileSync(pane, `PATH=${shim}\n`);
       writeFileSync(path.join(shim, "agent-secrets"), "#!/bin/sh\nexit 1\n", { mode: 0o700 });
       writeFileSync(path.join(envoyBin, "agent-secrets"), "#!/bin/sh\nexit 1\n", {
         flag: "wx",
@@ -6116,10 +6135,8 @@ controller_plugin_inventory "$bound" "$R/tmp/disabled.json"
             process.execPath,
             "--no-env-file",
             path.join(scenarios, "controller-p0-world-check.ts"),
-            pane,
+            "--plugin-bins",
             shim,
-            fixed,
-            home,
             inventory,
           ],
           { cwd: run, env: { ...bunCacheOff } }

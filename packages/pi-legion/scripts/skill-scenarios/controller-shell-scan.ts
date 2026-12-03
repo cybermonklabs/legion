@@ -5,6 +5,8 @@ export const SHELL_ASSIGNMENT = /^[A-Za-z_]\w*\+?=/;
 export interface ShellWord {
   value: string;
   raw: string;
+  // Raw spelling with lexer-recognized ANSI-C quotes decoded, computed on demand.
+  rawForMention?: () => string;
   dynamic?: true;
   glob?: true;
   alternatives?: readonly WordAlternative[];
@@ -20,6 +22,12 @@ interface WordAlternative {
 interface Substitution {
   script: ShellScript;
   process?: "input" | "output";
+}
+
+interface AnsiSpan {
+  start: number;
+  end: number;
+  text: string;
 }
 
 interface HereInput {
@@ -130,6 +138,7 @@ function emptyScript(): ShellScript {
 
 class Scanner {
   #at = 0;
+  #ansiSpans?: AnsiSpan[];
   constructor(private readonly source: string) {}
 
   #operator(regex: RegExp): string | undefined {
@@ -192,6 +201,7 @@ class Scanner {
   ): ShellWord & { delimiterQuoted?: boolean } {
     const { source } = this;
     const start = this.#at;
+    const ansiStart = this.#ansiSpans?.length ?? 0;
     let value = "";
     let quote: "'" | '"' | undefined;
     let quoted = false;
@@ -240,12 +250,16 @@ class Scanner {
         quoted = true;
       } else if (char === "$" && next === "'" && quote === undefined) {
         quoted = true;
-        const start = ++this.#at;
+        const open = this.#at - 1;
+        const body = ++this.#at;
         while (this.#at < source.length && source[this.#at] !== "'") {
           this.#at += source[this.#at] === "\\" && this.#at + 1 < source.length ? 2 : 1;
         }
-        value += ansiText(source.slice(start, this.#at));
+        const text = ansiText(source.slice(body, this.#at));
+        value += text;
         if (this.#at < source.length) this.#at++;
+        if (script !== undefined)
+          (this.#ansiSpans ??= []).push({ start: open, end: this.#at, text });
       } else if (readExpansions && (process || (char === "$" && next === "("))) {
         this.#at++;
         substitute(")", process ? (char === ">" ? "output" : "input") : undefined);
@@ -284,15 +298,34 @@ class Scanner {
         value += char;
       }
     }
-    return {
+    const raw = source.slice(start, this.#at);
+    const word: ShellWord & { delimiterQuoted?: boolean } = {
       value,
-      raw: source.slice(start, this.#at),
+      raw,
       ...((dynamic || quote !== undefined || value.includes(UNKNOWN_WORD)) && { dynamic: true }),
       ...(glob && { glob: true }),
       ...(substitutions !== undefined && { substitutions }),
       ...(delimiter && quoted && { delimiterQuoted: true }),
       ...(alternatives !== undefined && { alternatives }),
     };
+    // A nested word records spans in the same source, so the enclosing word
+    // keeps its entire substitution spelling, with only ANSI-C quotes decoded.
+    const spans = this.#ansiSpans;
+    if (!delimiter && spans !== undefined && ansiStart < spans.length) {
+      const ansiEnd = spans.length;
+      word.rawForMention = () => {
+        let spelling = "";
+        let offset = 0;
+        for (let i = ansiStart; i < ansiEnd; i++) {
+          const span = spans[i];
+          if (span === undefined) break;
+          spelling += raw.slice(offset, span.start - start) + span.text;
+          offset = span.end - start;
+        }
+        return spelling + raw.slice(offset);
+      };
+    }
+    return word;
   }
 
   read(depth = 0, close?: ")" | "`"): ShellScript {

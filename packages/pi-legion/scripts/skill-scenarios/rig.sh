@@ -2952,10 +2952,12 @@ controller_session() {
       fail "could not determine the password-database home for the current user"
     IFS=: read -r _ _ _ _ _ passwd_home _ <<<"$passwd_entry"
     [[ $passwd_home = /* ]] || fail "could not determine the password-database home for the current user"
+    world_error=$(bun --no-env-file "$here/controller-p0-world-check.ts" "$R/pane.env" \
+      "$R/bin" "$2" "$passwd_home" 2>&1) || fail "$world_error"
     trap 'rm -f -- "$inventory" 2>/dev/null' EXIT
     controller_plugin_inventory "$timeout_seconds" "$inventory"
-    world_error=$(bun --no-env-file "$here/controller-p0-world-check.ts" "$R/pane.env" \
-      "$R/bin" "$2" "$passwd_home" "$inventory" 2>&1) || fail "$world_error"
+    world_error=$(bun --no-env-file "$here/controller-p0-world-check.ts" --plugin-bins \
+      "$R/bin" "$inventory" 2>&1) || fail "$world_error"
   ) || exit 1
   launch_rpc "$timeout_seconds"
   capture_controller_envoy "$rpc_controller_started_ms" "$R/envoy-sent.jsonl"

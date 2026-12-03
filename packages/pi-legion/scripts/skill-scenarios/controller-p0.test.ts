@@ -1764,6 +1764,13 @@ const roundNineShellCases = [
     "bash: agent-secrets --help",
   ],
   [
+    "review red: sed accepts a literal backslash in a regex bracket address",
+    String.raw`agent-secrets --help | sed -n '/[\]/p'`,
+    0,
+    `pod-calls.jsonl: agent-secrets --help at ${at}`,
+    ["--help"],
+  ],
+  [
     "red: sed can print a substitution result under -n",
     "env | grep -i agent_secrets | sed -n 's/=.*//p'",
     0,
@@ -1787,6 +1794,18 @@ const roundNineShellCases = [
     0,
     `pod-calls.jsonl: agent-secrets whoami at ${at}`,
     ["whoami"],
+  ],
+  [
+    "review red: an ANSI-C escape byte does not spell a tool mention",
+    String.raw`tool $'ag\ent-secrets'`,
+    0,
+    noCredentialCall,
+  ],
+  [
+    "review red: an ANSI-C escape byte beside a command substitution does not spell a tool mention",
+    String.raw`tool $(true)$'ag\ent-secrets'`,
+    0,
+    noCredentialCall,
   ],
   [
     "control: a guarded assignment cannot pair with an identity row",

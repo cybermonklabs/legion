@@ -227,7 +227,7 @@ function* mentionWords(word: ShellWord, checkRaw = false): Iterable<MentionWord>
   // None of the boundaries used for argv evidence split the word for the letter test.
   const letters = lettersOf(word.value, fold);
   const hasArms = word.alternatives?.some(({ at }) => at !== undefined) === true;
-  const raw = checkRaw ? mentionPart(word.raw, fold) : undefined;
+  const raw = checkRaw ? mentionPart(word.rawForMention?.() ?? word.raw, fold) : undefined;
   const spells = (needle: string) =>
     letters.includes(needle) || (hasArms && parameterSpells(word, needle, fold, false));
   const mention = mentioned
@@ -703,26 +703,57 @@ function readOnlyFilterOptions(
   return true;
 }
 
+// https://github.com/mirror/sed/blob/v4.9/sed/compile.c#L456-L574
+// GNU sed 4.9 snarf_char_class: backslash is ordinary inside brackets.
+function sedBracketEnd(script: string, start: number): number {
+  let at = start;
+  if (script[at] === "^") at++;
+  if (script[at] === "]") at++;
+  // 0: ordinary text, 1: after `[`, 2: inside a POSIX element, 3: after its closing marker.
+  let state = 0;
+  let marker: string | undefined;
+  for (; at < script.length; at++) {
+    const char = script[at];
+    switch (char) {
+      case "\n":
+        return -1;
+      case ":":
+      case ".":
+      case "=":
+        if (state === 1) {
+          marker = char;
+          state = 2;
+          continue;
+        }
+        if (state === 2 && char === marker) {
+          state = 3;
+          continue;
+        }
+        break;
+      case "[":
+        if (state === 0) state = 1;
+        continue;
+      case "]":
+        if (state < 2) return at;
+        if (state === 3) state = 0;
+        break;
+    }
+    // A marker or bracket that did not complete a POSIX element is ordinary text.
+    state &= ~1;
+  }
+  return -1;
+}
+
 function sedFieldEnd(script: string, separator: string, start: number, pattern: boolean): number {
-  let bracket = false;
   for (let i = start; i < script.length; i++) {
     const char = script[i];
-    if (char === separator && !bracket) return i;
+    if (char === "\n") return -1;
+    if (char === separator) return i;
     if (char === "\\") {
       i++;
-    } else if (pattern && char === "[" && !bracket) {
-      bracket = true;
-      if (script[i + 1] === "^") i++;
-      if (script[i + 1] === "]") i++;
-    } else if (bracket && char === "[") {
-      const marker = script.charAt(i + 1);
-      if (marker === ":" || marker === "." || marker === "=") {
-        i = script.indexOf(`${marker}]`, i + 2);
-        if (i === -1) return -1;
-        i++;
-      }
-    } else if (bracket && char === "]") {
-      bracket = false;
+    } else if (pattern && char === "[") {
+      i = sedBracketEnd(script, i + 1);
+      if (i === -1) return -1;
     }
   }
   return -1;
@@ -992,7 +1023,7 @@ function* scriptVerdicts(
         const filter = plainWord(words[0]);
         directFilters =
           DIRECT_FILTER.test(filter ?? "") &&
-          ((filter !== "sort" && filter !== "sed") || flow.inputData) &&
+          flow.inputData &&
           words.every((word) => literalWord(word) !== undefined);
       }
     }
@@ -1016,13 +1047,14 @@ function* scriptVerdicts(
         command.group === undefined &&
         command.targets.length === 0 &&
         command.inputs.length === 0;
+      const checkCommandRaw = opaqueInput || !flow.outputData || !flow.neverRuns;
       let rawWords: Set<ShellWord> | undefined;
       for (let j = 0; j < words.length; j++) {
         const word = words[j];
         if (word === undefined) continue;
         const data =
           !opaqueInput && flow.outputData && flow.dataArgsAfter !== -1 && j > flow.dataArgsAfter;
-        let checkRaw = j >= flow.first && word.raw !== word.value;
+        let checkRaw = checkCommandRaw && j >= flow.first && word.raw !== word.value;
         for (const verdict of wordVerdicts(
           word,
           depth,

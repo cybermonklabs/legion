@@ -93,15 +93,16 @@ without that text cannot produce the control. The rest of the skill and the daem
 same in both labels.
 
 Run both scored labels in the build Job image without the real `agent-secrets` client.
-Before starting the controller, the rig rejects the first non-absolute entry in the final pane's `PATH`, including `.` and empty entries.
-It checks the absolute entries and `/opt/legion/bin` for another executable client.
-It runs the label's pinned `omp plugin list --json` under the final pane environment and from the controller's working directory.
-It checks the `omp.bin` directories from the installed `package.json` of each enabled plugin in the listing.
-The rig stops if the listing fails, if it cannot interpret the listing, or if it cannot read or interpret a listed enabled plugin's manifest.
-
-The rig checks for broker settings in the pane environment, in the client settings files, and in the home, active profile root, and agent directory `.env` files.
+The rig checks the final pane before listing plugins or starting the controller.
+It rejects the first non-absolute entry in the pane's `PATH`, including `.` and empty entries.
+It checks that `PATH` reaches the shim and that neither `PATH` nor `/opt/legion/bin` contains another executable client.
+It checks for broker settings in the pane environment, in the client settings files, and in the home, active profile root, and agent directory `.env` files.
 It checks both the pane's `HOME` and the password-file home, follows Oh My Pi's profile and directory overrides, and skips missing files.
 It does not check project `.env` files because Oh My Pi removes their settings from the Bash child environment.
+
+Only after these checks pass does the rig run the label's pinned `omp plugin list --json` under the final pane environment and from the controller's working directory.
+It reads the installed `package.json` of each enabled plugin in the listing and checks its `omp.bin` directories against the same shim.
+The rig stops if the listing fails, if it cannot interpret the listing, or if it cannot read or interpret a listed enabled plugin's manifest.
 A failed check produces a `rig-error` row without starting a session.
 The diagnostic identifies a `PATH` entry by position, a file by role, or a variable by name, without printing values, discovered paths, or file contents.
 The rig does not hide installed clients or change their settings.

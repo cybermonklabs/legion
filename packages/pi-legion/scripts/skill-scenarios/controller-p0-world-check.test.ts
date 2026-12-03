@@ -40,21 +40,10 @@ function world() {
     return file;
   };
   const shimFile = executable(shim);
-  function check(reason = "", lines: string[] = [], inventory?: string) {
-    const text = [`HOME=${home}`, `PATH=${shim}`, ...lines].join("\n");
-    writeFileSync(pane, text, { mode: 0o600 });
+  function runCheck(reason: string, args: string[]) {
     const result = spawnWithin(
       { ...SCRIPT_RUN, part: "controller-p0-world-check.ts" },
-      [
-        process.execPath,
-        "--no-env-file",
-        script,
-        pane,
-        shim,
-        fixed,
-        passwd,
-        ...(inventory === undefined ? [] : [inventory]),
-      ],
+      [process.execPath, "--no-env-file", script, ...args],
       { cwd: run, env: { ...bunCacheOff, HOME: processHome, AGENT_SECRETS_URL: broker } }
     );
     expect({
@@ -67,9 +56,28 @@ function world() {
       stderr: reason ? `${reason}\n` : "",
     });
     expect(existsSync(marker)).toBe(false);
+  }
+  function check(reason = "", lines: string[] = []) {
+    const text = [`HOME=${home}`, `PATH=${shim}`, ...lines].join("\n");
+    writeFileSync(pane, text, { mode: 0o600 });
+    runCheck(reason, [pane, shim, fixed, passwd]);
     expect(readFileSync(pane, "utf8")).toBe(text);
   }
-  return { shim, shimFile, fixed, home, passwd, cwd, marker, dir, executable, check };
+  const checkPluginBins = (reason: string, inventory: string) =>
+    runCheck(reason, ["--plugin-bins", shim, inventory]);
+  return {
+    shim,
+    shimFile,
+    fixed,
+    home,
+    passwd,
+    cwd,
+    marker,
+    dir,
+    executable,
+    check,
+    checkPluginBins,
+  };
 }
 
 test("T47: accepts a clean pane", () => {
@@ -166,7 +174,7 @@ test("T47: refuses an executable from an enabled plugin profile entry without na
       marketplace: [],
     })
   );
-  w.check("another agent-secrets executable in a plugin bin directory", [], listing);
+  w.checkPluginBins("another agent-secrets executable in a plugin bin directory", listing);
   expect(existsSync(`${other}.launched`)).toBe(false);
 });
 
@@ -174,9 +182,9 @@ test("T47: refuses invalid or unsupported plugin inventories without printing th
   const w = world();
   const inventory = path.join(path.dirname(w.cwd), "plugins.json");
   const role = "the controller profile's plugin inventory";
-  w.check(`cannot read ${role}`, [], inventory);
+  w.checkPluginBins(`cannot read ${role}`, inventory);
   writeFileSync(inventory, `not JSON: ${fixtureSecret("plugfile")}`);
-  w.check(`${role} is not valid JSON`, [], inventory);
+  w.checkPluginBins(`${role} is not valid JSON`, inventory);
   for (const data of [
     { npm: [], marketplace: [{ path: w.home }] },
     { npm: [], marketplace: [], unsupported: [{ path: w.home }] },
@@ -184,7 +192,7 @@ test("T47: refuses invalid or unsupported plugin inventories without printing th
     { npm: [{ enabled: true, path: "relative" }], marketplace: [] },
   ]) {
     writeFileSync(inventory, JSON.stringify(data));
-    w.check(`${role} is invalid`, [], inventory);
+    w.checkPluginBins(`${role} is invalid`, inventory);
   }
 });
 
@@ -197,11 +205,11 @@ test("T47: refuses an enabled plugin with an unreadable or malformed manifest", 
     JSON.stringify({ npm: [{ enabled: true, path: packageDir }], marketplace: [] })
   );
   const manifest = path.join(packageDir, "package.json");
-  w.check("cannot read an enabled plugin manifest", [], inventory);
+  w.checkPluginBins("cannot read an enabled plugin manifest", inventory);
   writeFileSync(manifest, `not JSON: ${fixtureSecret("manifest")}`);
-  w.check("an enabled plugin manifest is not valid JSON", [], inventory);
+  w.checkPluginBins("an enabled plugin manifest is not valid JSON", inventory);
   writeFileSync(manifest, JSON.stringify({ omp: { bin: ["../outside"] } }));
-  w.check("an enabled plugin manifest is invalid", [], inventory);
+  w.checkPluginBins("an enabled plugin manifest is invalid", inventory);
 });
 
 test.each([
@@ -273,28 +281,41 @@ describe("settings FIFO", () => {
   );
 });
 
-for (const [homeKey, homeRole] of [
+const dotenvHomes = [
   ["home", "the pane's HOME"],
   ["passwd", "the password-file home"],
-] as const) {
-  for (const [fileRole, relativeFile] of [
-    ["home", ".env"],
-    ["profile", ".omp/profiles/skills/.env"],
-    ["agent", ".omp/profiles/skills/agent/.env"],
-  ] as const) {
+] as const;
+const dotenvFiles = [
+  ["home", ".env"],
+  ["profile", ".omp/profiles/skills/.env"],
+  ["agent", ".omp/profiles/skills/agent/.env"],
+] as const;
+
+function plantDotenv(home: string, relativeFile: string, contents: string) {
+  const file = path.join(home, relativeFile);
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(file, contents, { mode: 0o600 });
+}
+
+for (const [homeKey, homeRole] of dotenvHomes) {
+  for (const [fileRole, relativeFile] of dotenvFiles) {
     const role = `the ${fileRole} environment file under ${homeRole}`;
-    test.each([
-      ["refuses a broker", `AGENT_SECRETS_URL=${broker}\n`, `${role} sets AGENT_SECRETS_URL`],
-      ["accepts an unrelated variable", `OTHER_KEY=${broker}\n`, ""],
-    ])(`T47: %s in ${role}`, (_, contents, reason) => {
+    test(`T47: refuses a broker in ${role}`, () => {
       const w = world();
-      const file = path.join(w[homeKey], relativeFile);
-      mkdirSync(path.dirname(file), { recursive: true });
-      writeFileSync(file, contents, { mode: 0o600 });
-      w.check(reason, ["OMP_PROFILE=skills"]);
+      plantDotenv(w[homeKey], relativeFile, `AGENT_SECRETS_URL=${broker}\n`);
+      w.check(`${role} sets AGENT_SECRETS_URL`, ["OMP_PROFILE=skills"]);
     });
   }
 }
+
+test("T47: accepts unrelated variables in all six dotenv files", () => {
+  const w = world();
+  for (const [homeKey] of dotenvHomes) {
+    for (const [, relativeFile] of dotenvFiles)
+      plantDotenv(w[homeKey], relativeFile, `OTHER_KEY=${broker}\n`);
+  }
+  w.check("", ["OMP_PROFILE=skills"]);
+});
 
 describe("T47: a failing world check prints no home, client path or settings text", () => {
   const limit = fileRowLimit(RIG_STEP, SCRIPT_RUN);
