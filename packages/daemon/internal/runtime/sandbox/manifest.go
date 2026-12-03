@@ -437,9 +437,9 @@ type launch struct {
 	// of the kind its labels name (podKindOf), and for an issue pod each agent name of its plan
 	// beside them (Runtime.issueSlots).
 	roles []claim.Role
-	// agentRoles are each agent of the issue's plan whose name is no role of the kind
-	// (Runtime.issueSlots), by name, with the role of its first step: the App its slot holds until a
-	// claim of it runs there (gitHubBundles).
+	// agentRoles are each agent of the issue's plan whose name is no role of the kind and whose
+	// first step's role names an App (Runtime.agentSlots), by name, with that role: the App its slot
+	// holds until a claim of it runs there (gitHubBundles).
 	agentRoles map[claim.Agent]claim.Role
 	// workspace is the launchers' working directory (podKind.prepare): an issue pod's workspace,
 	// which workspace-init provisions on the issue's volume (WorkspaceDir), or the root of
@@ -2012,23 +2012,11 @@ func (r *Runtime) ProvisionBound() time.Duration {
 	return r.provisionBound
 }
 
-// LaunchBound satisfies runtime.Runtime: the longest one launch try may run once it holds its
-// pod's launch turn (relaunch), the sum of a replacing try's waits and of its bounded calls at
-// their full budgets (launchBound): the boot timeout three times — ensureSandbox's wait for a
-// Sandbox being deleted, awaitPodGone, awaitNewPod — then awaitRoleLauncher's backstop, the
-// longest start bound a pod of the runtime gets (startBound: the kept-volume bound where the
-// microvm block keeps an issue pod's volume and that bound is longer, the boot timeout otherwise)
-// plus the boot timeout, ProvisionBound and two recheck intervals (launcherBackstop), then the
-// termination grace the start frame has past the launcher deadline, then relaunchCalls times
-// apiTimeout for every client call, mint, store read and launcher frame between those waits. The
-// wait for the launch turn itself (lockPod) is outside it: that is another launch's time, bounded
-// by that launch's own try, and counting it here would end a try that had not yet begun. Generous
-// by design — a try that runs every call to its budget is still legitimate, and the one thing the
-// bound must never be is shorter than a provisioning pod's rightful wait; a hung try ends at the
-// bound either way, charged to the launch budget, and the next try runs. This is the base: a pod
-// with a slot for a plan agent beyond its roles runs to tryBound, which adds that slot's calls at
-// apiTimeout. A test shortens it
-// (launchBound).
+// LaunchBound satisfies runtime.Runtime: the runtime's launchBound, the bound of a try of a pod of
+// its roles alone once it holds its pod's launch turn (relaunch), whose formula launchBound states.
+// The wait for the launch turn itself (lockPod) is outside it, bounded by the launch whose turn it
+// is. A pod with a slot for a plan agent beyond its roles runs to tryBound, which adds that slot's
+// calls at apiTimeout. A test shortens it (launchBound).
 func (r *Runtime) LaunchBound() time.Duration {
 	return r.launchBound
 }

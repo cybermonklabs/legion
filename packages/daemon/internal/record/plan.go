@@ -216,7 +216,8 @@ func (t PlanTask) BranchOf(issueKey string) string {
 
 // PlanStep is one step of a task, at its place from 1: the role that runs it, the type of its
 // role's work (plan.Type), the agent key the plan names for it ("" for none) and the name of its
-// agent (Agent, which every reader but the store's write reads through AgentName).
+// agent (Agent; plan.StoredAgentName is the one rule for a step's stored name, which AgentName
+// applies).
 type PlanStep struct {
 	Issue      string
 	Generation uint64
@@ -237,11 +238,9 @@ func (s PlanStep) PlanAgent() plan.Agent {
 	return plan.AgentOf(s.Task, s.Position, plan.Step{Role: s.Role, Key: s.AgentKey})
 }
 
-// AgentName is the name of the step's agent, the last part of its claim token: every reader of the
-// name reads Agent through it but the store's write (PutPlan), which stores Agent as NameAgents
-// gave it. A step of the key owner has none, since its agent is the owner of the issue's
-// acceptance, the issue's own architect (OwnerClaim), whose token ends in the architect's role and
-// no name of the plan.
+// AgentName is the agent plan.StoredAgentName names from the step's key and stored name: its stored
+// name, or none for the owner step, whose agent is the tree's architect and holds no name on the
+// issue.
 func (s PlanStep) AgentName() claim.Agent {
 	return plan.StoredAgentName(s.AgentKey, s.Agent)
 }

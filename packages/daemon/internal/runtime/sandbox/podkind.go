@@ -209,22 +209,33 @@ func (r *Runtime) issueSlots(ctx context.Context, l *launch) {
 	// The kind's roles are the runtime's own slice (issuePod.roles), so the pod's slots are a copy.
 	l.roles = slices.Clone(l.roles)
 	l.agentRoles = map[claim.Agent]claim.Role{}
-	// An agent whose first step's role names no App gets no slot: no App is there to write into it
-	// before a claim of the agent runs (gitHubBundles), and a build that asked for one would fail
-	// the whole launch. A claim of such an agent launched in a role that names an App gets its own
-	// slot below all the same.
-	for _, agent := range slices.Sorted(maps.Keys(agents)) {
-		if slot := launcherOf(agent); !slices.Contains(l.roles, slot) && r.namesApp(agents[agent]) {
-			l.roles = append(l.roles, slot)
-			l.agentRoles[agent] = agents[agent]
-		}
+	for _, agent := range r.agentSlots(l.roles, agents) {
+		l.roles = append(l.roles, launcherOf(agent))
+		l.agentRoles[agent] = agents[agent]
 	}
 	// l's own slot, only where its launch's role names an App: a claim of a role the deployment
-	// dropped builds no slot of its own, so its mint does not fail the pod its other roles keep
-	// (numbered names and dropped roles are B7's to carry).
-	if own, ok := l.spec.Claim.Slot(); ok && !slices.Contains(l.roles, launcherOf(own)) && r.namesApp(l.spec.Role) {
+	// does not define builds no slot of its own, so its mint does not fail the pod its other roles
+	// keep, and its launch waits for a launcher the pod lacks.
+	if own := l.slot(); !slices.Contains(l.roles, launcherOf(own)) && r.namesApp(l.spec.Role) {
 		l.roles = append(l.roles, launcherOf(own))
 	}
+}
+
+// agentSlots are the agents of the plan in force that get a slot of an issue pod beyond roles: each
+// name that no role of roles has, in the order of names, whose first step's role names an App
+// (namesApp over Store.PlanAgents). An agent whose first step's role names no App gets no slot: no
+// App is there to write into it before a claim of the agent runs (gitHubBundles), and a build that
+// asked for one would fail the whole launch. A plan whose agents are all roles has none. A launch
+// builds its pod's slots from it (issueSlots), and the deployment's drift reads the same slots so a
+// pod does not drift for one.
+func (r *Runtime) agentSlots(roles []claim.Role, agents map[claim.Agent]claim.Role) []claim.Agent {
+	var slots []claim.Agent
+	for _, agent := range slices.Sorted(maps.Keys(agents)) {
+		if !slices.Contains(roles, launcherOf(agent)) && r.namesApp(agents[agent]) {
+			slots = append(slots, agent)
+		}
+	}
+	return slots
 }
 
 // prepare refuses a spec with no repository, which the workspace is provisioned from, and resolves
@@ -527,11 +538,11 @@ func builtRoles(spec corev1.PodSpec) []claim.Role {
 
 // sandboxRoles are every role whose launcher token and role Secret the Sandbox read as s may hold:
 // the roles a pod of its kind is built with now (podKind.roles over the runtime's issue roles),
-// then each other role its stored template names (templateRoles), which is a role the deployment
-// dropped since the pod was built. A Sandbox of no kind this runtime knows holds its template's
-// roles alone. A launcher's hello is accepted for these roles (LauncherResolver), and the release
-// of a kept volume and the forget of a deleted Sandbox's credentials cover them
-// (deleteIssueSecrets, forgetLauncherCredentials).
+// then each other role its stored template names (templateRoles): a role the deployment dropped
+// since the pod was built, or an agent of the issue's plan whose name is no role of the kind.
+// A Sandbox of no kind this runtime knows holds its template's roles alone. A launcher's hello is
+// accepted for these roles (LauncherResolver), and the release of a kept volume and the forget of a
+// deleted Sandbox's credentials cover them (deleteIssueSecrets, forgetLauncherCredentials).
 func (r *Runtime) sandboxRoles(s *sandbox) []claim.Role {
 	var roles []claim.Role
 	if kind, err := podKindOf(s.Labels); err == nil {

@@ -263,13 +263,15 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	if err != nil {
 		return runtime.Locator{}, err
 	}
-	r.issueSlots(ctx, &l)
 	r.forget(spec.Claim)
 	release, err := r.lockPod(ctx, l.name)
 	if err != nil {
 		return runtime.Locator{}, fmt.Errorf("launch %s: take its pod's launch turn: %w", spec.Claim, err)
 	}
 	defer release()
+	// Read the plan for the pod's extra slots once the launch holds the turn, so a launch that
+	// waited out another's try reads it fresh, and tryBound counts the slots it adds.
+	r.issueSlots(ctx, &l)
 	tryBound := r.tryBound(l)
 	bounded, cancel := context.WithTimeout(ctx, tryBound)
 	defer cancel()
@@ -1848,8 +1850,7 @@ func (r *Runtime) writeLauncherSecrets(ctx context.Context, s *sandbox, l *launc
 // name can sort first and be taken; a controller works no repository, so its every directory is
 // read-only.
 //
-// A slot's bundle follows the stored claim that runs in it (builtSlotApp), the App of a plan
-// agent's first step where none does, else its own name's. The launch spec supplies the role of
+// A slot's bundle is for the role builtSlotApp gives it. The launch spec supplies the role of
 // the starting claim. One memo shares a bundle between slots that use
 // the same App and repository.
 func (r *Runtime) gitHubBundles(ctx context.Context, l *launch) (map[claim.Role]ghconfig.Bundle, error) {
@@ -1877,7 +1878,7 @@ func (r *Runtime) gitHubBundles(ctx context.Context, l *launch) (map[claim.Role]
 		if role == claim.RoleController {
 			bundle, err = r.controllerCredential(minting, "")
 		} else {
-			bundle, err = memo.Bundle(minting, r.builtSlotApp(l, holders, launching, role), l.spec.Repository)
+			bundle, err = memo.Bundle(minting, r.builtSlotApp(l, holders, role), l.spec.Repository)
 		}
 		cancel()
 		switch {
@@ -1914,11 +1915,13 @@ func (r *Runtime) gitHubBundles(ctx context.Context, l *launch) (map[claim.Role]
 }
 
 // builtSlotApp is the role whose App the slot of role's name holds in the pod l builds: the role of
-// the stored claim that runs in it where that claim's role names an App or the slot is the launching
-// claim's own, else the App of a plan agent's first step (l.agentRoles), else its own name's.
-func (r *Runtime) builtSlotApp(l *launch, holders map[slotKey]slotHolder, launching claim.Agent, role claim.Role) claim.Role {
+// the stored claim that runs in it where that role names an App, else the App of a plan agent's
+// first step (l.agentRoles), else its own name's. A launching claim whose role names no App — a
+// claim of a role the deployment does not define — holds no slot built for its role: a plan agent's
+// slot it runs in holds its agent's first step's App instead, so the build does not fail for it.
+func (r *Runtime) builtSlotApp(l *launch, holders map[slotKey]slotHolder, role claim.Role) claim.Role {
 	slot := slotOf(role)
-	if h, held := holders[slotKey{sandbox: l.name, slot: slot}]; held && (slot == launching || r.namesApp(h.role)) {
+	if h, held := holders[slotKey{sandbox: l.name, slot: slot}]; held && r.namesApp(h.role) {
 		return h.role
 	}
 	if first, planned := l.agentRoles[slot]; planned {

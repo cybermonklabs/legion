@@ -486,6 +486,6 @@ func (r *Runtime) cacheLauncherCredential(s *sandbox, secret *corev1.Secret) {
 func (r *Runtime) forgetLauncherCredentials(s *sandbox) {
 	for _, role := range r.sandboxRoles(s) {
 		r.launcherAuth.forget(roleSecretName(s.Name, role))
-		r.forgetSlot(slotKey{sandbox: s.Name, slot: claim.Agent(role)})
+		r.forgetSlot(slotKey{sandbox: s.Name, slot: slotOf(role)})
 	}
 }

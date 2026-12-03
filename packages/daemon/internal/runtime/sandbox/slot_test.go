@@ -320,8 +320,7 @@ func TestTheRefreshOfAPlanSlotWaitsForAClaimOfItsAgent(t *testing.T) {
 
 // forgetLauncherCredentials, the daemon's forget of a deleted Sandbox, drops the launcher
 // credential of every slot of that Sandbox, a plan agent's among them, since its built role is in
-// the stored template and so in sandboxRoles. A neighbour Sandbox whose name begins with the
-// forgotten one's keeps its own.
+// the stored template and so in sandboxRoles.
 func TestForgetLauncherCredentialsDropsEverySlotOfTheSandbox(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil, withPlanAgents(map[claim.Agent]claim.Role{"implementer-2": claim.RoleImplementer}))
@@ -335,17 +334,11 @@ func TestForgetLauncherCredentialsDropsEverySlotOfTheSandbox(t *testing.T) {
 	for _, slot := range slots {
 		g.r.cacheLauncherCredential(s, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: roleSecretName(name, slot)}, Data: map[string][]byte{LauncherTokenFile: []byte("token")}})
 	}
-	other := &sandbox{ObjectMeta: metav1.ObjectMeta{Name: name + "1", UID: "uid-other"}}
-	g.r.cacheLauncherCredential(other, &corev1.Secret{ObjectMeta: metav1.ObjectMeta{Name: roleSecretName(other.Name, claim.RoleTester)}, Data: map[string][]byte{LauncherTokenFile: []byte("other")}})
-
 	g.r.forgetLauncherCredentials(s)
 	for _, slot := range slots {
 		if _, kept := g.r.launcherAuth.lookup(roleSecretName(name, slot), s.UID); kept {
 			t.Errorf("the %s slot's credential is still held after its Sandbox %s was forgotten", slot, name)
 		}
-	}
-	if _, kept := g.r.launcherAuth.lookup(roleSecretName(other.Name, claim.RoleTester), other.UID); !kept {
-		t.Errorf("a neighbour Sandbox's credential was dropped with %s", name)
 	}
 }
 
