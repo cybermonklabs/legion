@@ -69,7 +69,10 @@ func TestTheWayBackPastMainsKindCheckMigrationsAndTheRollForward(t *testing.T) {
 	if !slices.Contains(freshKinds, "retention_end") {
 		t.Fatalf("premise: a fresh head admits %v, want retention_end among them", freshKinds)
 	}
-	bLacks := []int{holdsGateVersion, issueFactsVersion, claimsIssueVersion, declineWorkKeyVersion}
+	// bLacks is what every main build below lacks: this release's own versions, and main's
+	// 20261121103000_slots_reading_times, which #6728 brought to main under a number below each
+	// build's newest after all five of them.
+	bLacks := []int{holdsGateVersion, issueFactsVersion, claimsIssueVersion, declineWorkKeyVersion, slotsReadingVersion}
 	ownSteps := []string{wayBackOf(t, retentionEndVersion, conversionRelease)}
 	bStep := wayBackOf(t, issueFactsVersion, conversionRelease)
 	doneA, doneB := doneByChecksWayBack(t)
@@ -87,11 +90,12 @@ func TestTheWayBackPastMainsKindCheckMigrationsAndTheRollForward(t *testing.T) {
 		wb(observedStepRoleVersion), {deploymentRolesVersion, false, headerWayBack(t, deploymentRolesVersion)},
 		wb(claimStartWorkVersion), wb(stackedCheckWaitsVersion), wb(podReplacementHoldVersion),
 		wb(dropMergeHoldsVersion), wb(stepOwnerTold), wb(planStepAgentVersion),
+		{slotsReadingVersion, false, wayBackOf(t, slotsReadingVersion, slotsReadingRelease)},
 	}
 	// Each main's migration set is the embedded set up to its newest less what it lacks: this
 	// release's own versions, and each main version a later merge of main brought in under a
 	// number at or below that main's newest (20261201070351_design_news_agents came to main after
-	// e95fb04f and 4e9b03a4). Each count is the number of migration files main's tree holds at that
+	// e95fb04f and 4e9b03a4, and 20261121103000_slots_reading_times after all five). Each count is the number of migration files main's tree holds at that
 	// commit. e6bc1bf8 is the merge of main this head stands on, with 20261203030347; ab9c434a, its
 	// first parent, is the newest main build below 20261203030347; 3a202333 is the first parent of
 	// 71ad531c, which added 20261129041016_drop_merge_holds.
