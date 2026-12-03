@@ -1,10 +1,11 @@
 # The envoy_session_stall filter's gate: what job envoy-session-stall reads. Its steps are in the
 # legs of envoy-session-stall-legs (STALL_LEGS), two, of the file envoy-session-stall calls
-# (STALL_FILE); the job envoy-session-stall there only restates their result. So each citation
-# names the legs' job, and that file, whose job of that id is not ci.yaml's.
+# (STALL_FILE). ci-ok reads the legs through the result of ci.yaml's envoy-session-stall, and no
+# job of the file carries that id, so the gate names ci.yaml as the file that holds it
+# (`workflow=CI`) and each citation names the legs' job and that file.
 STALL_FILE = job_file(STALL)
 STALL_LEGS = "envoy-session-stall-legs"
-GATE = gate("envoy_session_stall", STALL, runs=[
+GATE = gate("envoy_session_stall", STALL, workflow=CI, runs=[
     script_run("packages/envoy-client/test/envoy-stack.ts",
                'const spawned = Bun.spawn(["go", "build", "-o", `${build.bin}${path.sep}`, ...build.packages], {',
                f"buildGoBinaries, which both rigs of that directory call; this one's packages are the Envoy "
@@ -64,7 +65,7 @@ GATE = gate("envoy_session_stall", STALL, runs=[
     (".github/scripts/harness_line_times.py",
      f"{at(STALL_LEGS, HARNESS_POOL_WAIT_STEP, STALL_FILE)}: .github/scripts/harness-pool.sh starts it beside each suite it runs, on that suite's log"),
     (".github/actions/harness-times-upload/**", at(STALL_LEGS, "Upload the harness case times", STALL_FILE)),
-) + ceiling_reads(STALL_LEGS, STALL_FILE) + service_settings_reads(STALL_LEGS, STALL_FILE)
+) + CI_SELF + job_self(STALL) + ceiling_reads(STALL_LEGS, STALL_FILE) + service_settings_reads(STALL_LEGS, STALL_FILE)
   + setup_go(STALL_LEGS, f"{ENVOY}/go.mod", STALL_FILE) + bun_job(STALL_LEGS, STALL_FILE)
   + bun_test_run(STALL_LEGS, "Stall test of envoy-client's NATS connection options", STALL_FILE))
 GATE = with_reads(GATE, [

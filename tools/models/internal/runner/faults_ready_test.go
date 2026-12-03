@@ -25,8 +25,8 @@ func TestAFaultStartsOnceItsOwnPropertysBaselinesAreDecided(t *testing.T) {
 	for _, tc := range []struct {
 		name        string
 		jobs        int
-		liveRunsFor time.Duration // How long live's baseline waits for the fault of mutex to start.
-		beside      bool          // Whether the fault of mutex must start while live's baseline runs.
+		liveRunsFor time.Duration
+		beside      bool
 	}{
 		{"jobs 4", 4, 10 * time.Second, true},
 		{"jobs 1", 1, 100 * time.Millisecond, false},
@@ -108,7 +108,7 @@ func TestAFaultStartsOnceItsOwnPropertysBaselinesAreDecided(t *testing.T) {
 func TestAFaultStartsOnceASimulatedWitnessSettlesItsProperty(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
-		sampled string // What the simulation of reached says.
+		sampled string
 		events  []string
 	}{
 		{"a passing witness", simOK + "reached was observed in 1 trace(s) out of 30 explored (3.33%)\n",
@@ -142,7 +142,7 @@ func TestAFaultStartsOnceASimulatedWitnessSettlesItsProperty(t *testing.T) {
 					case slices.Contains(c.Args, "--witnesses"):
 						return checker.Output{Text: tc.sampled}
 					case !isTLC(c):
-						select { // mutex's simulation, unrelated to reached.
+						select {
 						case <-faultStarted:
 						case <-time.After(10 * time.Second):
 						}
@@ -159,7 +159,7 @@ func TestAFaultStartsOnceASimulatedWitnessSettlesItsProperty(t *testing.T) {
 					}
 					note("reached fault started")
 					once.Do(func() { close(faultStarted) })
-					return checker.Output{Text: tlcOK} // The patched model reaches no trace of reached.
+					return checker.Output{Text: tlcOK}
 				}
 				s.runSearchForTest(t, *m, []string{"simulate", "exhaustive"})
 			})

@@ -4,7 +4,7 @@ name: CI job envoy-e2e-local
 # `.github/workflows/ci.yaml#envoy-refill`, in a file of their own.
 # ci.yaml's job of each id calls this file and passes its own id as `job`, and the jobs of this
 # file for it run while the other's are skipped: envoy-e2e-local for the one, envoy-refill-legs
-# and envoy-refill, which restates the legs' result, for the other. Each caller keeps
+# for the other. Each caller keeps
 # `needs: changes` and the whole `if:` that decides whether its job runs, so the `if:` here only
 # picks which of the two that is. The two share a file because ci.yaml already calls as many
 # reusable workflows as .github/scripts/check-workflow-files.sh allows it
@@ -101,8 +101,9 @@ jobs:
   # own with the same rig (Go and the go-envoy cache) and its own build of refillrig, the listener
   # and natsd. The matrix is the committed list of the script's scenarios, the four its `all`
   # runs, so each scenario runs in exactly one leg and in the mode the one job ran it in:
-  # interrupt by stop and by restart, recreate-live in both shapes. The job envoy-refill waits for
-  # the legs and passes only when every leg passed.
+  # interrupt by stop and by restart, recreate-live in both shapes. ci-ok reads the legs through
+  # the caller's result, which GitHub makes out of every job of this file for it: a leg that failed
+  # or was cancelled fails it, so no job here waits for the legs only to pass their result on.
   # why: .github/ci-notes/ci.md#what-the-refill-live-proof-shows
   envoy-refill-legs:
     name: envoy-refill (${{ matrix.scenario }})
@@ -160,47 +161,6 @@ jobs:
           path: |
             ${{ runner.temp }}/envoy-e2e-refill
             !${{ runner.temp }}/envoy-e2e-refill/bin
-      - name: Report ci-ok when this job decides a merge-group run
-        if: always()
-        uses: ./.github/actions/ci-ok-report
-        with:
-          job: envoy-refill
-          changes: ${{ inputs.ci-ok-changes }}
-          job-status: ${{ job.status }}
-
-  # The job of the caller's name, which restates the legs' result under the check-run name
-  # `envoy-refill / envoy-refill`, so ci-ok's job map, the merge queue and every reader of that
-  # name read what they read before the legs. A leg's own failure has already posted its early
-  # ci-ok from the leg. `!cancelled()` runs it after a leg that failed, where GitHub would skip a
-  # job whose needs did not all succeed, and the input keeps it skipped, as the legs are, under
-  # envoy-e2e-local (.github/ci-notes/ci.md#two-jobs-that-call-one-file).
-  # why: .github/ci-notes/ci.md#what-the-refill-live-proof-shows
-  envoy-refill:
-    needs: [envoy-refill-legs]
-    if: ${{ !cancelled() && inputs.job == 'envoy-refill' }}
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 5
-    env:
-      JOB_TIMEOUT_MINUTES: 5 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
-    steps:
-      # The ci-ok report below is an action of this repository's .github.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          sparse-checkout: .github
-          persist-credentials: false
-
-      # The result is written into the run: rather than set in an env:, which check-ci-filters.sh
-      # reads as able to move what the legs' go commands compile. The error says this job restates
-      # its legs' result, in the words `.github/scripts/runner-shutdown.sh#RUNNER_SHUTDOWN_RESTATED`
-      # holds, so a leg the platform killed still reads as a runner shutdown.
-      - name: Pass only when every leg passed
-        run: |
-          if [ "${{ needs.envoy-refill-legs.result }}" != success ]; then
-            echo "::error::envoy-refill's legs ended ${{ needs.envoy-refill-legs.result }}, and this job restates its legs' result: each leg's own check run says why it did not pass"
-            exit 1
-          fi
-          echo "envoy-refill's legs ended success"
-
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report

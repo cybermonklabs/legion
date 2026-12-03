@@ -251,8 +251,8 @@ class Evaluator:
             return str(item).lower() in str(search).lower()
         if function == "tojson" and len(args) == 1:
             return json.dumps(args[0], indent=2)
-        # No run this reader evaluates is cancelled, so a job behind `!cancelled()` - the job of
-        # ci-job-envoy-e2e-local.yaml that restates envoy-refill's legs - runs where its other terms
+        # No run this reader evaluates is cancelled, so a step behind `!cancelled()` — the
+        # harness-pool wait step that judges a job's queued suites — runs where its other terms
         # hold.
         if function == "cancelled" and not args:
             return False
