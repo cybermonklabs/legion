@@ -39,6 +39,23 @@ type usage struct {
 // standInUsage is the usage every stand-in turn reports unless a test gives its own.
 var standInUsage = usage{input: 1000, output: 200, cacheRead: 300, cacheWrite: 50}
 
+// The tokens Oh My Pi reports of one stand-in call with standInUsage, as the answer counts them: an
+// Anthropic Messages call whole, one whose stream fails after its message_start, and an OpenAI
+// Responses call whose response fails.
+var (
+	anthropicCallUsage       = Usage{InputTokens: 1000, OutputTokens: 200, CacheReadTokens: 300, CacheWriteTokens: 50}
+	anthropicFailedCallUsage = Usage{InputTokens: 1000, OutputTokens: 1, CacheReadTokens: 300, CacheWriteTokens: 50}
+	responsesFailedCallUsage = Usage{InputTokens: 1000, OutputTokens: 200, CacheReadTokens: 300}
+)
+
+// pastTheBound is the stand-in's answer to a model request Oh My Pi starts by itself past the
+// answer's model_calls bound, before the engine's abort lands: a text turn that reports no tokens,
+// so the answer's tokens hold the same whether that request is made and reported or not, and a test
+// that reads them reads nothing of the order of the abort and that request.
+func pastTheBound(api apiCase) step {
+	return step{body: api.text("Nothing more.", usage{})}
+}
+
 // apiCase is one provider API an answer runs on, as a stand-in speaks it: the API's name, the
 // provider name the routes give it, the model it serves, the path the base URL ends in, a turn that
 // answers text, a turn that calls tools, and how a request names its output limit.
