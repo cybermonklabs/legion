@@ -3289,6 +3289,21 @@ const (
 	SessionAnswerCommandNotKnown SessionAnswerCommandOutcome = "not_known"
 )
 
+// Terminal reports which outcomes a session can record. Not known is an answer read,
+// never a fact a session writes.
+func (o SessionAnswerCommandOutcome) Terminal() bool {
+	return o == SessionAnswerCommandRan || o == SessionAnswerCommandRefused || o == SessionAnswerCommandNotSent
+}
+
+// CommandHeadSQL reads a slash token or the sigil of a nonblank shell command in body, a SQL
+// expression. The hosts require the sigil in the first character and use JavaScript's \s.
+// The cheap prefix check keeps the regex off ordinary messages.
+func CommandHeadSQL(body string) string {
+	const space = `\0009-\000D\0020\00A0\1680\2000-\200A\2028\2029\202F\205F\3000\FEFF`
+	return `case when left(` + body + `, 1) in ('/', '!')
+		then substring(` + body + ` from U&'^(/[^` + space + `]+|!(?=[` + space + `]*[^` + space + `]))') end`
+}
+
 // SessionAnswer is one thing a person wrote to a session, delivered or stopped as a command, on
 // GET /api/v1/agents/{session_id}/answers and GET /api/v2/agents/{session_id}/answers alike: an
 // ask's current answer, a comment at its current body, a message, or a person's decline of an ask,

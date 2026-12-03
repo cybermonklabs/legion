@@ -28355,6 +28355,15 @@
               "string"
             ]
           },
+          "command_outcome": {
+            "description": "Terminal outcome reported by the original session of an accepted direct command Send. Omit while the command is still running.",
+            "enum": [
+              "ran",
+              "refused",
+              "not_sent"
+            ],
+            "type": "string"
+          },
           "error": {
             "type": [
               "null",

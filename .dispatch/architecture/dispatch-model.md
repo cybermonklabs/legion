@@ -8,6 +8,7 @@ The row and read shapes the API and the document service share (`model`, a searc
 
 `model.SessionAnswer.CommandOutcome` is set only for a person's direct command Send.
 The optional `command_outcome` is `ran`, `refused`, `not_sent`, or `not_known`; `text` still holds the person's original words.
+`SessionAnswerCommandOutcome.Terminal` distinguishes the three values a replying session can write from `not_known`, which means Dispatch has no outcome at the time of the read.
 
 `model` carries the related-item check's result (`Suggestions`: its outcome, how it searched, the search words, the related items with each ask's answer state as `SearchAsk`, the near copies a `--force` create went past, and the likely duplicate an unforced one is told) and the records route's report (`RelatedChecksReport`). `Suggestions` also carries `OtherProjects`, which rides beside `Related`: for a write that asks a person a question, the answered questions of other projects that stand nearest to it in meaning. Each such item names its project in `Owner.Project`, which the one-project items fill for a document owner alone. `Suggestions` has no `Decision` field, and `WriteSuggestion` no `AnsweredBy` and no `AnsweredAt`. `RelatedChecksReport` carries `OtherProjectOffers`, the writes of the window that offered such a question, which the records route reads from `write_suggestions` and not from `related_checks`.
 

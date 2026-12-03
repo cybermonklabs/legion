@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  The answers API marks a person's direct `/` or `!` Send as a command and reports what the session recorded for the attempt that took it. A command stopped before handoff can be listed even after its delivery is marked failed. Other answers are unchanged.
+  The answers API marks a person's direct `/` or `!` Send as a command. The session can report a terminal outcome with its reply, including a follow-up after a waiting notice. Dispatch records the first outcome on the accepted attempt and uses only known reply formats when an older client omits it. An accepted command with a terminal failed receipt can be listed even when its delivery is no longer sent or queued. Other answers are unchanged.
 time: 2026-12-03T21:43:43Z
 custom:
     Issue: session-command-answers

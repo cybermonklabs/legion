@@ -88,6 +88,7 @@ func TestCommandAnswersUseRecordedAttemptOutcomes(t *testing.T) {
 		scope             string
 		retry             string
 		followUp          string
+		afterFollowUp     string
 		notListed         bool
 		want              model.SessionAnswerCommandOutcome
 		id                string
@@ -97,6 +98,16 @@ func TestCommandAnswersUseRecordedAttemptOutcomes(t *testing.T) {
 		{name: "an accepted Aside cannot become a Send on retry", line: "/effort high", mode: "aside",
 			reply: "Thinking set to high.", retry: "steer"},
 		{name: "Claude model pick", line: "/model dummy", reply: "The session's model is now anthropic/dummy.", want: "ran"},
+		{name: "Oh My Pi model pick failed", line: "/model openai/model-c",
+			reply: "Failed to set model: No API key for openai/model-c", want: "refused"},
+		{name: "Oh My Pi model unknown", line: "/model probe/missing-model",
+			reply: "Unknown model: probe/missing-model. Use ACP to see models.", want: "refused"},
+		{name: "Oh My Pi thinking level unknown", line: "/effort not-an-effort",
+			reply: "Unknown thinking level: not-an-effort. Available: off, auto, minimal, low, medium, high, xhigh", want: "refused"},
+		{name: "model refusal words for another command are not evidence", line: "/cost",
+			reply: "Failed to set model: No API key for openai/model-c", want: "not_known"},
+		{name: "Dispatch refused the output, not the run", line: "/cost",
+			reply: "Your command ran, and Dispatch refused its output: body too large", want: "ran"},
 		{name: "Claude command printed nothing", line: "/cost", reply: "/cost ran in this session and printed nothing.", want: "ran"},
 		{name: "terminal-only slash", line: "/new", reply: "/new runs only in the session's own terminal; nothing was sent.", want: "refused"},
 		{name: "typed-input refusal", line: "/unlisted", reply: "/unlisted was not run: unknown command", want: "refused"},
@@ -114,8 +125,10 @@ func TestCommandAnswersUseRecordedAttemptOutcomes(t *testing.T) {
 		{name: "Claude does not report a shell outcome", line: "!printf hi", want: "not_known"},
 		{name: "Oh My Pi slash with no reply", line: "/clear", want: "not_known"},
 		{name: "a waiting notice is not a completed run", line: "/cost", reply: waiting, want: "not_known"},
-		{name: "the recorded result supersedes a waiting notice", line: "/cost", reply: waiting,
-			followUp: "/cost ran in this session and printed nothing.", want: "ran"},
+		{name: "a newer ordinary follow-up does not hide a recognized completion", line: "/cost", reply: waiting,
+			followUp: "/cost ran in this session and printed nothing.", afterFollowUp: "I can answer a question about it.", want: "ran"},
+		{name: "unknown old output under a waiting notice is not evidence", line: "/cost", reply: waiting,
+			followUp: "123 tokens; 0 errors.", want: "not_known"},
 		{name: "unframed reply does not prove a run", line: "/unknown", reply: "Model set to dummy.", want: "not_known"},
 		{name: "a refusal names a different slash command", line: "/cost", reply: "/other was not run: unknown command", want: "not_known"},
 		{name: "reply by a replacement is not this session's outcome", line: "/cost",
@@ -171,6 +184,9 @@ func TestCommandAnswersUseRecordedAttemptOutcomes(t *testing.T) {
 		f.commandDelivery(m, 1, a)
 		if tc.followUp != "" {
 			f.message(fixtureMessage{author: reader, body: tc.followUp, target: &target, inReplyTo: a.reply, at: at.Add(3 * time.Second)})
+		}
+		if tc.afterFollowUp != "" {
+			f.message(fixtureMessage{author: reader, body: tc.afterFollowUp, target: &target, inReplyTo: a.reply, at: at.Add(4 * time.Second)})
 		}
 		if tc.scope == "requester" {
 			f.exec(`update message_deliveries set requested_by = $2 where message_id = $1`, m.ID, f.encode(bob))
@@ -417,68 +433,61 @@ func TestTheReadOfASessionsMessageDeliveriesReadsItsWindowsRange(t *testing.T) {
 	defer tx.Rollback(ctx)
 	explain := func(statement string, args ...any) json.RawMessage {
 		t.Helper()
-		var plans []struct {
-			Plan json.RawMessage `json:"Plan"`
+		var raw []byte
+		if err := tx.QueryRow(ctx, "explain (format json) "+statement, args...).Scan(&raw); err != nil {
+			t.Fatalf("explain %s: %v", statement, err)
 		}
-		if err := tx.QueryRow(ctx, "explain (format json) "+statement, args...).Scan(&plans); err != nil || len(plans) != 1 {
-			t.Fatalf("explain %s: %v, want one plan", statement, err)
-		}
-		return plans[0].Plan
+		return explaintest.OnePlan(t, raw)
 	}
 
 	since := time.Now().Add(-72 * time.Hour)
-	if custom := explain(query, "session-1", since, "notifications.agent.session-1"); !readsWindow(t, custom) {
-		t.Errorf("the custom plan reads message deliveries other than by an index-only scan of message_deliveries_session_taken over the window's range:\n%s", custom)
-	}
+	const session, topic = "session-1", "notifications.agent.session-1"
+	requireMessageDeliveryPlan(t, explain(query, session, since, topic), "custom plan")
+	// Move the message test outside the ordered subquery: the result is the same, but
+	// every command reads the recipient's window again before checking message IDs.
+	control := strings.NewReplacer(
+		"select attempt, delivery, requested_by, session_id, state, created_at",
+		"select message_id, attempt, delivery, requested_by, session_id, state, created_at",
+		"where message_id = m.id and accepted.session_id is null and cmd.head is not null",
+		"where accepted.session_id is null and cmd.head is not null"+
+			" and session_id = $1 and state in "+model.DeliveryTakenStatesSQL+" and created_at >= $2 - interval '1 hour'",
+		"where d.session_id = $1 and d.state in",
+		"where d.message_id = m.id and d.session_id = $1 and d.state in",
+	).Replace(query)
+	broad := explain(control, session, since, topic)
+	explaintest.RequireControlFails(t, "custom plan", "window scan on each command", "a window scan from a message-keyed probe",
+		broad, func(t testing.TB) { requireMessageDeliveryPlan(t, broad, "window scan on each command") })
 	if _, err := tx.Exec(ctx, "prepare session_answers (text, timestamptz, text) as "+query); err != nil {
 		t.Fatalf("prepare the read: %v", err)
 	}
 	if _, err := tx.Exec(ctx, "set local plan_cache_mode = force_generic_plan"); err != nil {
 		t.Fatalf("force generic plans: %v", err)
 	}
-	if generic := explain(`execute session_answers('session-1', now() - interval '72 hours', 'notifications.agent.session-1')`); !readsWindow(t, generic) {
-		t.Errorf("the generic plan reads message deliveries other than by an index-only scan of message_deliveries_session_taken over the window's range:\n%s", generic)
-	}
+	requireMessageDeliveryPlan(t, explain(`execute session_answers('session-1', now() - interval '72 hours', 'notifications.agent.session-1')`),
+		"generic plan")
 }
 
-// readsWindow holds the delivery source to one index-only scan of the window and permits the
-// command arm's point lookups by message ID. It refuses a scan of a session's whole history.
-func readsWindow(t *testing.T, plan json.RawMessage) bool {
+// requireMessageDeliveryPlan permits only the source's one index-only scan of the window
+// and the two command probes keyed by message ID, not a window scan for each command.
+func requireMessageDeliveryPlan(t testing.TB, plan json.RawMessage, subject string) {
 	t.Helper()
-	reads, other := deliveryReads(t, plan)
-	return reads == 1 && !other
-}
-
-// deliveryReads checks the delivery source and the command attempt lookups separately.
-func deliveryReads(t *testing.T, plan json.RawMessage) (int, bool) {
-	t.Helper()
-	var node struct {
-		NodeType  string            `json:"Node Type"`
-		Relation  string            `json:"Relation Name"`
-		Alias     string            `json:"Alias"`
-		IndexName string            `json:"Index Name"`
-		IndexCond string            `json:"Index Cond"`
-		Plans     []json.RawMessage `json:"Plans"`
-	}
-	if err := json.Unmarshal(plan, &node); err != nil {
-		t.Fatalf("decode plan node: %v", err)
-	}
-	if node.Relation == "message_deliveries" {
-		boundedWindow := node.IndexName == "message_deliveries_session_taken" &&
-			strings.Contains(node.IndexCond, "(session_id = ") && strings.Contains(node.IndexCond, "(created_at >= ")
-		if node.Alias == "md" && node.NodeType == "Index Only Scan" && boundedWindow {
-			return 1, false
+	var windows, probes int
+	for _, node := range explaintest.Nodes(t, plan) {
+		if node.Relation != "message_deliveries" {
+			continue
 		}
-		if node.Alias != "md" && (boundedWindow || strings.Contains(node.IndexCond, "(message_id = ")) {
-			return 0, false
+		switch {
+		case node.Alias == "md" && node.Type == "Index Only Scan" && node.Index == "message_deliveries_session_taken" &&
+			strings.Contains(node.IndexCond, "(session_id = ") && strings.Contains(node.IndexCond, "(created_at >= "):
+			windows++
+		case node.Alias != "md" && strings.Contains(node.IndexCond, "(message_id = "):
+			probes++
+		default:
+			t.Errorf("%s: %s (alias %s) reads deliveries on %q, want a bounded source or a message ID probe:\n%s",
+				subject, node, node.Alias, node.IndexCond, plan)
 		}
-		return 0, true
 	}
-	reads, other := 0, false
-	for _, child := range node.Plans {
-		childReads, childOther := deliveryReads(t, child)
-		reads += childReads
-		other = other || childOther
+	if windows != 1 || probes != 2 {
+		t.Errorf("%s: %d window scans, %d message ID probes; want 1 and 2:\n%s", subject, windows, probes, plan)
 	}
-	return reads, other
 }

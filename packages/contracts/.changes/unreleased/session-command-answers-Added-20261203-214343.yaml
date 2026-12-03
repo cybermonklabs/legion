@@ -1,6 +1,7 @@
 kind: Added
 body: |-
   Both Dispatch OpenAPI documents declare the optional `SessionAnswer.command_outcome` for a person's direct command Send: `ran`, `refused`, `not_sent`, or `not_known`.
+  Both message reply requests accept optional `command_outcome` metadata (`ran`, `refused`, or `not_sent`) from the original session of an accepted direct command Send.
 time: 2026-12-03T21:43:43Z
 custom:
     Issue: session-command-answers

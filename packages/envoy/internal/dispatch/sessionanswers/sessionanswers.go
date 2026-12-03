@@ -118,9 +118,9 @@ func destinationPredicate(since, topic string) string {
 //     prove it, and over two states it keeps the arm's own state test, which the carried column
 //     answers from the index. message_id is the one column the arm returns, so a cached generic
 //     plan chooses it over message_deliveries_session (0051, session_id alone) too.
-//     An accepted command stopped before handoff can instead have a failed receipt. The
-//     stopped_command_ids arm uses events_session_actor_created_at_idx to find those exact
-//     receipts in the session's window; the message arm confirms the attempt before listing it.
+//     The failed_receipt_ids arm reads session-authored failures in the window through
+//     events_session_failed_message_deliveries. The message arm lists one only for a command
+//     with explicit metadata or the exact legacy stopped receipt.
 //   - S3 (mentioned): the session's comment deliveries the listener took, a mention's
 //     (comment_deliveries_session, 0146), by the same two states.
 //
@@ -232,21 +232,13 @@ const itemSources = `mentioned as (
 		from message_deliveries md
 		where md.session_id = $1 and md.state in ` + model.DeliveryTakenStatesSQL + `
 		  and md.created_at >= $2 - interval '1 hour'
-	), stopped_command_ids as (
+	), failed_receipt_ids as (
 		select distinct e.payload->>'message_id' as id
 		from events e
 		where e.actor->>'kind' = 'session' and e.actor->>'id' = $1
 		  and e.created_at >= $2 - interval '1 hour'
 		  and e.type = 'message.delivery' and e.payload->>'state' = 'failed'
-		  and e.payload->>'error' = '` + stoppedBeforeCommand + `'
 	)`
-
-// JavaScript's \s, used in typedInputReply's slash token and shellCommandFrom's trim.
-const commandSpace = `\0009-\000D\0020\00A0\1680\2000-\200A\2028\2029\202F\205F\3000\FEFF`
-
-// The slash token identifies the host's framing. For a shell line only the ! is needed,
-// and it must be followed by a nonblank command. Neither host trims before the sigil.
-const commandHead = `substring(m.body from U&'^(/[^` + commandSpace + `]+|!(?=[` + commandSpace + `]*[^` + commandSpace + `]))')`
 
 // The accept route already checks the thread root. For an unaccepted reply, look up its ancestors
 // by message ID before treating it as a direct Send; a broadcast thread is not a direct Send.
@@ -276,7 +268,7 @@ var itemRows = `
 	       false as mentioned, false as in_comment_thread, false as on_document,
 	       false as replies_to_session,
 	       ` + ownsAsk + ` as owns,
-	       null::text as command_head, null::text as command_error, null::text as command_reply
+	       ''::text as command_outcome
 	from answer_ids x
 	join asks a on a.id::text = x.id
 	cross join lateral (select ` + nodeAnswer + ` as answer) n
@@ -292,7 +284,7 @@ var itemRows = `
 	       c.artifact_id is not null or c.anchor->>'artifact_id' is not null,
 	       false,
 	       ` + ownsAsk + `,
-	       null, null, null
+	       ''
 	from comment_ids x
 	join comments c on c.id::text = x.id
 	left join asks a on a.id = c.ask_id
@@ -307,24 +299,27 @@ var itemRows = `
 	       exists (select 1 from messages p where p.id = m.in_reply_to
 	               and p.author->>'kind' = 'session' and p.author->>'id' = $1),
 	       false,
-	       case when accepted.delivery = 'steer' and accepted.session_id = $1 then cmd.head
+	       case when accepted.delivery = 'steer' and accepted.session_id = $1 then
+			coalesce(accepted.command_outcome,
+				case when accepted.stopped then ` + notSent + ` end,
+				legacy.outcome, ` + notKnown + `)
 		    when taken.delivery = 'steer' and taken.requested_by->>'kind' = 'user'
 			 and lower(taken.requested_by->>'id') = lower(m.author->>'id')
-			 and (m.in_reply_to is null or ` + directCommandThread + `) then cmd.head end,
-	       case when accepted.state = 'failed' then accepted.error end,
-	       coalesce(follow_up.body, reply.body)
+			 and (m.in_reply_to is null or ` + directCommandThread + `)
+		    then ` + notKnown + ` else '' end
 	from message_ids x
-	full join stopped_command_ids s on s.id = x.id
+	full join failed_receipt_ids s on s.id = x.id
 	join messages m on m.id::text = coalesce(x.id, s.id)
 	left join issues i on i.key = m.issue_key
 	cross join lateral (
 		select case when m.issue_key is null and m.broadcast_id is null
 			and m.target = 'session:' || $1 and not (m.author ? 'act')
-		    then ` + commandHead + ` end as head
+		    then ` + model.CommandHeadSQL("m.body") + ` end as head
 	) cmd
 	left join lateral (
 		-- The one accepted attempt wins, even if someone later tried a different mode.
-		select d.delivery, d.session_id, d.state, d.error, d.reply_id
+		select d.delivery, d.session_id, d.state, d.reply_id, d.command_outcome,
+		       d.state = 'failed' and d.error = '` + stoppedBeforeCommand + `' as stopped
 		from message_deliveries d
 		where d.message_id = m.id and d.accepted_at is not null and cmd.head is not null
 		limit 1
@@ -344,20 +339,32 @@ var itemRows = `
 		  and d.created_at >= $2 - interval '1 hour'
 		order by d.attempt desc limit 1
 	) taken on true
+	-- The explicit fact stands without reading the reply. Older replies are classified in
+	-- SQL so even the v1 cap and v2 paging (applied after List) need no output bodies.
 	left join messages reply on accepted.delivery = 'steer' and accepted.session_id = $1
+		and accepted.command_outcome is null and accepted.stopped is not true
 		and reply.id = accepted.reply_id and reply.in_reply_to = m.id
 		and reply.author->>'kind' = 'session' and reply.author->>'id' = $1
 	left join lateral (
-		select r.body
-		from messages r
-		where reply.body = cmd.head || $$` + commandWaitingSuffix + `$$
-		  and r.in_reply_to = reply.id
-		  and r.author->>'kind' = 'session' and r.author->>'id' = $1
+		select classified.outcome
+		from (
+			select reply.body, reply.created_at, reply.id
+			where reply.id is not null and reply.body <> cmd.head || $$` + commandWaitingSuffix + `$$
+			union all
+			select r.body, r.created_at, r.id from messages r
+			where reply.body = cmd.head || $$` + commandWaitingSuffix + `$$
+			  and r.in_reply_to = reply.id
+			  and r.author->>'kind' = 'session' and r.author->>'id' = $1
+		) r
+		cross join lateral (
+			select ` + legacyReplyOutcome + ` as outcome offset 0
+		) classified
+		where classified.outcome is not null
 		order by r.created_at desc, r.id desc limit 1
-	) follow_up on true
+	) legacy on true
 	where m.author->>'kind' = 'user' and m.created_at >= $2
 	  and (x.id is not null or (accepted.delivery = 'steer' and accepted.session_id = $1
-		and accepted.state = 'failed' and accepted.error = '` + stoppedBeforeCommand + `'))
+		and accepted.state = 'failed' and (accepted.command_outcome is not null or accepted.stopped)))
 	union all
 	-- A decline has no answer to take a time from, so it sits at the resolution's own time, and
 	-- that time, not the event's, is what the window holds it to: the event is written moments
@@ -370,7 +377,7 @@ var itemRows = `
 	       false, false, false,
 	       false,
 	       ` + ownsAsk + `,
-	       null, null, null
+	       ''
 	from decline_ids x
 	join asks a on a.id::text = x.id
 	left join issues i on i.key = a.issue_key
@@ -446,14 +453,13 @@ func scan(row pgx.Row, session string) (model.SessionAnswer, error) {
 		issueKey, issueTitle, docProject, docSlug, docName *string
 		mentioned, inCommentThread, onDocument             bool
 		repliesToSession, owns                             bool
-		commandHead, commandError, commandReply            *string
 	)
 	if err := row.Scan(
 		&item.Kind, &item.ID, &item.At, &item.EditedAt, &deletedAt, &deletedBy,
 		&author, &body, &dispatchWords, &answer, &rowAnswer, &item.Replaced,
 		&askID, &askQuestion, &issueKey, &issueTitle, &docProject, &docSlug, &docName,
 		&mentioned, &inCommentThread, &onDocument, &repliesToSession, &owns,
-		&commandHead, &commandError, &commandReply,
+		&item.CommandOutcome,
 	); err != nil {
 		return model.SessionAnswer{}, err
 	}
@@ -517,9 +523,6 @@ func scan(row pgx.Row, session string) (model.SessionAnswer, error) {
 			return model.SessionAnswer{}, fmt.Errorf("decode %s %s author: %w", item.Kind, item.ID, err)
 		}
 		item.Text = *body
-		if commandHead != nil {
-			item.CommandOutcome = commandOutcome(*commandHead, item.Text, session, commandError, commandReply)
-		}
 		switch {
 		case item.Kind == model.SessionAnswerKindMessage && repliesToSession:
 			item.Relation = model.SessionAnswerRelationRepliedToYourMessage

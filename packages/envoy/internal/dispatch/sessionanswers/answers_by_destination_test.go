@@ -193,20 +193,18 @@ func requireMainsRows(t *testing.T, f *answersFixture, step string) {
 
 // sameAnswerRows holds got, what query answered as subject, to want, what mainQuery answered: the
 // same columns, and the same rows in the same order, each column the same bytes the server sent
-// and null only where main's is. The command evidence columns have no counterpart in main's
+// and null only where main's is. The command outcome column has no counterpart in main's
 // query. row_answer, the ask row's own answer beside answer, is held to main's answer before it
 // is removed: query reads answer off the ask's node (R3) where main's read the row's. It fails t
 // through Errorf for each difference, and answers false where no row can be compared.
 func sameAnswerRows(t testing.TB, subject string, got, want answerRows) bool {
 	t.Helper()
-	for _, name := range []string{"command_head", "command_error", "command_reply"} {
-		column := got.column(name)
-		if column < 0 {
-			t.Errorf("%s answers no %s column", subject, name)
-			return false
-		}
-		got = got.without(column)
+	outcome := got.column("command_outcome")
+	if outcome < 0 {
+		t.Errorf("%s answers no command_outcome column", subject)
+		return false
 	}
+	got = got.without(outcome)
 	rowAnswer, answer := got.column("row_answer"), want.column("answer")
 	if rowAnswer < 0 || answer < 0 || got.columns[rowAnswer] != "row_"+want.columns[answer] {
 		t.Errorf("%s answers the columns %v, want main's %v with a row_answer of the type of main's answer", subject, got.columns, want.columns)
@@ -364,6 +362,15 @@ func TestTheAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex(t *testing.T) {
 					plan.plan, func(t testing.TB) { readsTheSessionsWindow(t, plan.plan, subject) })
 				continue
 			}
+			var failedReceiptScans int
+			for _, node := range explaintest.Nodes(t, plan.plan) {
+				if isFailedReceiptScan(node) {
+					failedReceiptScans++
+				}
+			}
+			if failedReceiptScans != 1 {
+				t.Errorf("%s reads the session's failed receipt window %d times, want once:\n%s", subject, failedReceiptScans, plan.plan)
+			}
 			if read := readsTheSessionsWindow(t, plan.plan, subject); read != nil {
 				if read.Bitmap.Loops != 1 || read.Bitmap.Rows != float64(delivered) {
 					t.Errorf("%s reads %v rows through %s in each of %v loops, want once the %d events the fixture delivered to %s in the window:\n%s",
@@ -384,17 +391,12 @@ func TestTheAnswersReadReadsOnlyTheSessionsWindowThroughItsIndex(t *testing.T) {
 // readsTheSessionsWindow holds plan, an analyzed plan of an answers read, to its read of events.
 // The destination arm is one Bitmap Heap Scan through destinationsIndex, whose Index Cond
 // names both published_destinations and created_at. The other event reads are answer_events'
-// per-ask probes and stopped_command_ids' scan of the session actor in the window.
+// per-ask probes and failed_receipt_ids' scan of the session's failed receipts in the window.
 // It returns the one destination scan, or nil if the plan holds none or more than one. Each failure names
 // subject and prints the plan through t.Errorf, which is what a control reads
 // (explaintest.RequireControlFails).
 func readsTheSessionsWindow(t testing.TB, plan json.RawMessage, subject string) *explaintest.BitmapHeapScan {
 	t.Helper()
-	const sessionActorIndex = "events_session_actor_created_at_idx"
-	isStoppedCommandScan := func(node explaintest.Node) bool {
-		return node.Index == sessionActorIndex && explaintest.CondNamesFirstKey(node.IndexCond, "id") &&
-			explaintest.CondNamesFirstKey(node.IndexCond, "created_at")
-	}
 	for _, node := range explaintest.Nodes(t, plan) {
 		if node.Relation != "events" || node.Type == "Bitmap Heap Scan" {
 			continue
@@ -402,7 +404,7 @@ func readsTheSessionsWindow(t testing.TB, plan json.RawMessage, subject string) 
 		if (node.Type == "Index Scan" || node.Type == "Index Only Scan") && node.Index == askPayloadIndex {
 			continue
 		}
-		if isStoppedCommandScan(node) {
+		if isFailedReceiptScan(node) {
 			continue
 		}
 		t.Errorf("%s reads events by %s, want a Bitmap Heap Scan through %s or an indexed read by ask or session actor:\n%s",
@@ -416,7 +418,7 @@ func readsTheSessionsWindow(t testing.TB, plan json.RawMessage, subject string) 
 		if answerEvents {
 			continue
 		}
-		if isStoppedCommandScan(scan.Bitmap) {
+		if isFailedReceiptScan(scan.Bitmap) {
 			continue
 		}
 		if scan.Bitmap.Type != "Bitmap Index Scan" || scan.Bitmap.Index != destinationsIndex {
@@ -437,4 +439,10 @@ func readsTheSessionsWindow(t testing.TB, plan json.RawMessage, subject string) 
 		return nil
 	}
 	return &reads[0]
+}
+
+func isFailedReceiptScan(node explaintest.Node) bool {
+	return node.Index == "events_session_failed_message_deliveries" &&
+		explaintest.CondNamesFirstKey(node.IndexCond, "id") &&
+		explaintest.CondNamesFirstKey(node.IndexCond, "created_at")
 }
