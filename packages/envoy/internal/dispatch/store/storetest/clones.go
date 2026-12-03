@@ -10,13 +10,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 var cloneSummaryOutput io.Writer = os.Stderr
 
-// cloneTiming covers the per-test database alone, from its first admin Acquire through
-// store.Open (or through the JIT statement for Empty, which opens no pool).
+// cloneTiming covers the per-test database alone, from its first wait for a creation slot
+// through store.Open (or through the JIT statement for Empty, which opens no pool).
 type cloneTiming struct {
 	start, end         time.Time
 	wait, create, open time.Duration
@@ -59,7 +61,15 @@ func timedAdminExec(t testing.TB, statement string, timing *cloneTiming) error {
 		bound = "a " + timeout.String()
 		ctx, cancel = context.WithTimeout(context.Background(), timeout)
 	}
-	connection, err := shared.admin.Acquire(ctx)
+	var connection *pgxpool.Conn
+	var err error
+	select {
+	case shared.makeSlots <- struct{}{}:
+		defer func() { <-shared.makeSlots }()
+		connection, err = shared.admin.Acquire(ctx)
+	case <-ctx.Done():
+		err = ctx.Err()
+	}
 	acquired := time.Now()
 	cancel()
 	timing.wait += acquired.Sub(began)

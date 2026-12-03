@@ -27,9 +27,14 @@
 // package testing against the same server queues on its one checkpointer: a test that waited for
 // its own drop spent that queue's time on its clock.
 //
-// Run reports the number of per-test databases made, the time spent acquiring admin connections,
-// creating databases and opening pools, and the wall time with at least one database being made.
-// The summary excludes template creation and teardown.
+// The four admin connections serve at most three statements that make databases and one drop,
+// so a drop cannot take a connection a clone needs. In the plain arm's leg 4 runs 47002171924
+// and 47002177080, outbox's 466 clones spent 47.45 s and 41.07 s waiting for admin connections,
+// against 62.37 s and 56.40 s creating databases, respectively.
+//
+// Run reports the number of per-test databases made, the time spent waiting for creation slots
+// and admin connections, creating databases and opening pools, and the wall time with at least
+// one database being made. The summary excludes template creation and teardown.
 package storetest
 
 import (
@@ -62,20 +67,27 @@ import (
 // the admin connection uses the postgres database, and every test gets a database of its own.
 const DatabaseURLEnv = "DISPATCH_TEST_DATABASE_URL"
 
+const (
+	adminMakeSlots = 3
+	adminDropSlots = 1
+)
+
 var shared struct {
 	// main is set by Run before the package's tests run; Open refuses to run without it, since
 	// only Run drops the templates and waits for the per-test drops.
-	main   bool
-	once   sync.Once
-	err    error
-	server url.URL
-	admin  *pgxpool.Pool
+	main      bool
+	once      sync.Once
+	err       error
+	server    url.URL
+	admin     *pgxpool.Pool
+	makeSlots chan struct{}
+	dropSlot  chan struct{}
 
 	drops     sync.WaitGroup
 	dropMu    sync.Mutex
 	dropFails []string
-	// dropping is each drop not yet ended, by its database, with the statement it runs or last
-	// ran (goDrop, teardownExec): what Run names at its bound.
+	// dropping is each drop not yet ended, by database, with its statement and whether it is
+	// waiting for the drop slot (goDrop, teardownExec): what Run names at its bound.
 	dropping map[string]string
 }
 
@@ -349,20 +361,15 @@ func cloneStatement(name, template string) string {
 }
 
 // adminExec runs statement, one a test makes (clone, Empty, OpenFrom), on the admin pool. Its wait
-// for one of the pool's connections ends by the connect end (testdb.ConnectEnd), or a second from
-// now where less than one is left: testdb.TimeoutUntil, the rule each new connection's connect
-// bound follows (openAdmin). That one bound ends the wait whatever it waits for: the pool's
-// semaphore, while drops or other statements hold all four of its connections (MaxConns); a new
-// connection's connect, where the pool has none idle; and pgxpool's ping of a connection idle more
-// than a second. So past the connect end the wait for a busy pool and that ping get one second,
-// and a new connection's connect has a second of its own. A drop holds a connection for up to
-// testdb.NoDeadlineConnectTimeout while the server holds its login, so a statement whose wait had
-// no bound waited for four such drops past the connect end, into go test's alarm
-// (TestATestsAdminStatementEndsByTheConnectEndWhileDropsHoldThePool, and in CI
-// TestATestsAdminStatementEndsByTheConnectEndWhileEveryAdminConnectionIsHeld). The statement
-// itself then runs with no bound of this package's, so a test that makes one after its connect
-// end, on a server that answers, still gets its database once its wait has a connection within
-// that second (TestATestsAdminStatementPastTheConnectEndStillRuns): a deadline on the statement
+// for a creation slot and a connection ends by the connect end (testdb.ConnectEnd), or a second
+// from now where less than one is left: testdb.TimeoutUntil, the rule each new connection's
+// connect bound follows (openAdmin). The same bound covers the slot, the pool's semaphore, a
+// new connection's connect where the pool has none idle, and pgxpool's ping of a connection idle
+// more than a second. Past the connect end all of those waits together get one second
+// (TestATestsAdminStatementEndsByTheConnectEndWhileEveryAdminConnectionIsHeld).
+// The statement itself then runs with no bound of this package's, so a test that makes one
+// after its connect end still gets its database if it gets a connection within that second
+// (TestATestsAdminStatementPastTheConnectEndStillRuns): a deadline on the statement
 // failed docs' leak-check child, whose template, under load, was still being made 5 s past its
 // connect end. So a statement that hangs once it has its connection, on a server that accepted it
 // and never answers, is bounded only by go test's alarm, as at main: the connect end is too short
@@ -412,17 +419,14 @@ func Main(m *testing.M) int { return Run(m.Run) }
 // drop with it, leaving the database on the server (measured on PostgreSQL 18.6 and 16), so each
 // drop runs to its end or to the process's exit, whose closed socket the server does not read
 // while a drop waits: the server finishes the drop once the backend it waits on accepts the
-// barrier. The templates'
-// drops start as soon as the tests return, beside the drops their cleanups started: a clone is a
-// database of its own, so no template's drop waits on one. One wait, under the one bound, covers
-// them all, so at the bound Run names every database whose drop is still in flight, templates
-// among them, with the statement it ran; a template's drop that could start only after the
-// clones' left every template unnamed and its drop unsent once a clone's drop reached the bound.
-// It then reads once what the server's backends wait on (testdb.WaitingOn), and returns the tests'
-// exit code with the failures of the drops that ended, since every test has reported by then. It
-// leaves the admin pool open, because closing it waits for the connections those drops hold; the
-// process's exit closes them, and a database whose drop the server never read stays on the server
-// under the name Run printed.
+// barrier. The templates' drops queue for the same drop slot as the drops that the tests'
+// cleanups started. One wait, under the one bound, covers them all, so at the bound Run names
+// every database whose drop has not ended, including those still waiting for the slot. It then
+// reads once what the server's backends wait on (testdb.WaitingOn), and returns the tests' exit
+// code with the failures of the drops that ended, since every test has reported by then. It
+// leaves the admin pool open, because closing it waits for a drop that holds a connection; the
+// process's exit closes the connections. A database whose drop the server never read stays on
+// the server under the name Run printed.
 func Run(run func() int) int {
 	shared.main = true
 	started := time.Now()
@@ -467,9 +471,8 @@ func withDropFails(code int) int {
 }
 
 // awaitDrops waits for every drop started so far until bound, and answers whether they ended. At
-// bound it names each database whose drop is still in flight and the statement that drop ran or
-// waits to run, and what the server's backends wait on, read once (testdb.WaitingOn): those drops
-// keep their connections.
+// bound it names each database whose drop has not ended, including drops waiting for the slot,
+// and what the server's backends wait on, read once (testdb.WaitingOn).
 func awaitDrops(started, bound time.Time) bool {
 	ended := make(chan struct{})
 	go func() {
@@ -540,18 +543,30 @@ func goDrop(database string, drop func() (failure string)) {
 	})
 }
 
-// teardownExec runs statement, a drop of database, on the admin pool under teardown, and keeps it
-// as the statement database's drop runs (shared.dropping).
+const waitingForDropSlot = "waiting for the drop slot"
+
+// teardownExec takes the drop slot without a test deadline, then runs statement on the admin
+// pool under teardown. Run can report the drop while it is waiting for the slot or for Postgres.
 func teardownExec(database, statement string) error {
-	shared.dropMu.Lock()
-	shared.dropping[database] = statement
-	shared.dropMu.Unlock()
+	select {
+	case shared.dropSlot <- struct{}{}:
+	default:
+		noteDrop(database, waitingForDropSlot)
+		shared.dropSlot <- struct{}{}
+	}
+	defer func() { <-shared.dropSlot }()
+	noteDrop(database, statement)
 	_, err := shared.admin.Exec(teardown, statement)
 	return err
 }
 
+func noteDrop(database, statement string) {
+	shared.dropMu.Lock()
+	shared.dropping[database] = statement
+	shared.dropMu.Unlock()
+}
+
 // dropDatabase drops name without waiting for it; Main waits for every drop, up to its bound.
-// Drops in flight together share one checkpoint.
 //
 // `with (force)` terminates whatever is still connected, which needs pg_signal_backend: a login
 // that is only the database's owner is refused `permission denied to terminate process`. The
@@ -594,15 +609,14 @@ func dropDatabase(name string) {
 // A connection a drop asks for (teardown) takes testdb.NoDeadlineConnectTimeout instead, as at
 // main: Run waits for the drops after the tests, when go test's alarm has stopped, and once end
 // has passed the tests' bound is a second (TimeoutUntil's floor), which a loaded server's login
-// outlasts, failing the run and leaving the database and its template on the server. Two costs
-// follow. A drop holds a pool connection for up to two minutes while its login is held, so drops
-// a test's cleanups start can fill the pool's four; a test's own statement then fails by name at
-// end (adminExec), as it did when the drops had the tests' bound, and no drop leaks. And a drop
-// that starts late, where the tests end near -timeout, can take longer than Run waits: Run's wait
-// ends at its bound, testdb.TeardownGrace past -timeout from the tests' start, before cmd/go's
-// kill (testdb.TeardownGrace says when that comes), and names each drop still in flight, so a
-// database such a drop leaves on the server is named. Without bounded (no deadline) raw's bound
-// stands, pgxpool's two minutes where raw names none.
+// outlasts, failing the run and leaving the database and its template on the server. The pool
+// keeps four connections, with at most three for making databases or templates and one for
+// dropping them. In leg 4's plain arm (runs 47002171924 and 47002177080), outbox's 466 clones
+// spent 47.45 s and 41.07 s waiting for admin connections against 62.37 s and 56.40 s of
+// create database time. Drops can wait on a checkpoint or login; limiting them to one
+// connection keeps them from filling the pool without adding connections to the shared server.
+// Run still names each drop in flight when its wait ends, even if the drop never took the slot.
+// Without bounded (no deadline) raw's bound stands, pgxpool's two minutes where raw names none.
 func openAdmin(raw string, end time.Time, bounded bool) error {
 	server, err := url.Parse(raw)
 	if err != nil {
@@ -618,9 +632,7 @@ func openAdmin(raw string, end time.Time, bounded bool) error {
 	// The name each admin connection gives the server, this binary's alone, so a row can hold
 	// this pool's logins and no other client's (TestALaterAdminConnectionEndsByTheConnectEnd).
 	config.ConnConfig.RuntimeParams["application_name"] = adminApplicationName()
-	// Drops run concurrently on this pool. Its default size is the CPU count, and on a large
-	// machine the packages testing against one server at once would exceed its connection limit.
-	config.MaxConns = 4
+	config.MaxConns = adminMakeSlots + adminDropSlots
 	if bounded {
 		config.BeforeConnect = func(asked context.Context, connection *pgx.ConnConfig) error {
 			if asked.Value(teardownKey{}) != nil {
@@ -636,6 +648,8 @@ func openAdmin(raw string, end time.Time, bounded bool) error {
 		return fmt.Errorf("open admin pool: %w", err)
 	}
 	shared.admin = admin
+	shared.makeSlots = make(chan struct{}, adminMakeSlots)
+	shared.dropSlot = make(chan struct{}, adminDropSlots)
 	return nil
 }
 

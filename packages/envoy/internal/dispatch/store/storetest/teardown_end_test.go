@@ -39,27 +39,26 @@ var teardownEndTemplate = regexp.MustCompile(`the child made the template (dispa
 // teardownEndBound is the line in which the child's Run names a database whose drop was still
 // waiting at the teardown's bound, with Run's own record of when that bound came: how long after
 // the child's tests began (awaitDrops).
-var teardownEndBound = regexp.MustCompile(`storetest: drop database (\S+): still waiting at the teardown's bound, (\S+) after the tests began`)
+var teardownEndBound = regexp.MustCompile(`storetest: drop database (\S+): still waiting at the teardown's bound, (\S+) after the tests began, so the database may be left on the server \("([^"]+)"\)`)
 
 // TestTheTeardownEndsAtItsBoundWhileADropIsUnanswered is Tester5486's finding at f358579ae6 on
 // cybermonklabs/legion#5189, made a row: a drop whose statement the server never answers held Run,
 // and with it the test binary, until cmd/go's kill ("ran too long", naming no drop and no
 // database), or for ever under -timeout 0. The child, under -timeout 60s, opens a store cloned from
-// a template of its own (OpenFrom) through a relay that lets every login through and holds back
-// each drop's statement (holdDrops): the clone's drop, which its test's cleanup starts, and the
-// template's, which Run starts once the tests return. Run must then end at its bound,
-// testdb.TeardownGrace past the child's -timeout, with a line naming each of the two databases,
-// and exit with its tests' code. When the bound came is Run's own record, the time its lines say
-// it came after the child's tests began, not a span this row measures. A Run whose wait for the
-// drops has no bound never ends: this row's wait for the child, on the shared wait's context,
-// gives up where every shared wait of the binary does, kills the child and fails by name. A Run
-// that starts the template's drop only after the clones' drops have ended never sends it once a
-// clone's drop reaches the bound, and leaves the template unnamed: the relay then holds no
-// template's drop, and the row fails by name (review 6067498217 at 5d0efe15a1). The row fails,
-// too, where Run's lines say its bound came before TeardownGrace past the child's -timeout. It
-// drops the child's databases itself, on the server directly. The child skips, and this row on its
-// skip, where its OpenFrom failed on a wait its connect end bounds that ran out (pastEndWait), too
-// slow for the row to say anything.
+// a template of its own (OpenFrom) through a relay that holds back the clone's drop
+// statement (holdDrops). The template's drop, which Run starts once the tests return, must
+// wait for the drop slot without sending its statement. Run must then end at its bound,
+// testdb.TeardownGrace past the child's -timeout, name the clone with its statement and
+// the template as waiting for the slot, and exit with its tests' code. When the bound came
+// is Run's own record, the time its lines say it came after the child's tests began, not
+// a span this row measures. A Run whose wait for the drops has no bound never ends: this
+// row's wait for the child, on the shared wait's context, gives up where every shared wait
+// of the binary does, kills the child and fails by name. A Run that starts the template's
+// drop only after the clone's drop has ended leaves the template unnamed (review 6067498217
+// at 5d0efe15a1). The row also fails where Run's lines say its bound came before TeardownGrace
+// past the child's -timeout. It drops the child's databases itself, on the server directly.
+// The child skips, and this row on its skip, where its OpenFrom failed on a wait its connect
+// end bounds that ran out (pastEndWait), too slow for the row to say anything.
 //
 // It waits about 90 s, to the child's bound, and only on its child, so it runs beside this
 // package's other rows that only wait on a child (t.Parallel), which Go starts once the package's
@@ -119,30 +118,40 @@ func TestTheTeardownEndsAtItsBoundWhileADropIsUnanswered(t *testing.T) {
 	if !strings.Contains(output.String(), "--- PASS: TestTheTeardownEndsAtItsBoundChild (") {
 		t.Fatalf("the child's row did not pass, so it made no database to drop:\n%s", &output)
 	}
-	var clones, templateDrops []string
+	template := teardownEndTemplate.FindStringSubmatch(output.String())
+	if template == nil {
+		t.Fatalf("the child did not name the template it made:\n%s", &output)
+	}
+	var clones []string
 	for _, statement := range relay.heldStatements() {
-		switch name := strings.TrimPrefix(statement, "drop database "); {
-		case strings.HasPrefix(name, "dispatch_test_"):
+		name := strings.TrimPrefix(statement, "drop database ")
+		if name == template[1] {
+			t.Fatalf("the relay saw the template's drop %q while the clone's drop held the slot", name)
+		}
+		if strings.HasPrefix(name, "dispatch_test_") {
 			clones = append(clones, name)
-		case strings.HasPrefix(name, "dispatch_template_"):
-			templateDrops = append(templateDrops, name)
 		}
 	}
 	if len(clones) == 0 {
 		t.Fatalf("the relay held no clone's drop, so nothing kept the child's teardown waiting and this run proves nothing:\n%s", &output)
 	}
-	if len(templateDrops) == 0 {
-		t.Fatalf("the relay held no template's drop: Run sent none by its bound, so the template stays on the server, named by no line:\n%s", &output)
-	}
-	came := map[string]string{}
+	came := make(map[string][]string)
 	for _, match := range teardownEndBound.FindAllStringSubmatch(output.String(), -1) {
-		came[match[1]] = match[2]
+		came[match[1]] = match
 	}
-	named := append(clones, templateDrops...)
+	named := append(clones, template[1])
 	for _, name := range named {
-		after, ok := came[name]
-		if !ok {
+		match := came[name]
+		if match == nil {
 			t.Fatalf("the child ended without the line %q, so its teardown did not end at its bound naming that database:\n%s", "storetest: drop database "+name+": still waiting at the teardown's bound", &output)
+		}
+		after := match[2]
+		want := "drop database " + name
+		if name == template[1] {
+			want = waitingForDropSlot
+		}
+		if match[3] != want {
+			t.Fatalf("Run reported %s at its bound with %q; want %q:\n%s", name, match[3], want, &output)
 		}
 		at, err := time.ParseDuration(after)
 		if err != nil {
@@ -152,7 +161,7 @@ func TestTheTeardownEndsAtItsBoundWhileADropIsUnanswered(t *testing.T) {
 			t.Fatalf("Run names %s at its teardown's bound %s after the child's tests began, before that bound, %s in (testdb.TeardownGrace past the child's -timeout): its wait for the drops ended early:\n%s", name, at, bound, &output)
 		}
 	}
-	t.Logf("the child's Run named %s at its teardown's bound, which its lines say came %s after its tests began (the bound: %s)", strings.Join(named, " and "), came[named[0]], bound)
+	t.Logf("the child's Run named %s at its teardown's bound, which its lines say came %s after the child's tests began (the bound: %s)", strings.Join(named, " and "), came[named[0]][2], bound)
 }
 
 // TestTheTeardownEndsAtItsBoundChild is the child of
@@ -168,6 +177,16 @@ func TestTheTeardownEndsAtItsBoundChild(t *testing.T) {
 		t.Fatal("the child runs with no -test.timeout, so its teardown has no bound")
 	}
 	const key = "teardown-end"
+	cloneMade := false
+	testcleanup.Add(t, func() {
+		if cloneMade {
+			// This cleanup runs after OpenFrom's cleanups, but before Run queues the template.
+			testwait.Until(t, "the clone's drop to take the drop slot", func() (int, bool) {
+				held := len(shared.dropSlot)
+				return held, held == 1
+			})
+		}
+	})
 	failure := fatalOf(t, func(t testing.TB) { OpenFrom(t, key, func(string) error { return nil }) })
 	templates.Lock()
 	if entry := templates.byKey[key]; entry != nil && entry.name != "" {
@@ -175,6 +194,7 @@ func TestTheTeardownEndsAtItsBoundChild(t *testing.T) {
 	}
 	templates.Unlock()
 	stepRan(t, "the child's OpenFrom", failure)
+	cloneMade = true
 }
 
 // plainServerAddress is the host and port the relay dials for server, or why the row cannot use
