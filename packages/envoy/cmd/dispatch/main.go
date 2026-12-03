@@ -252,10 +252,6 @@ type bootConfig struct {
 	// timeouts, however slowly a loaded machine dials. resolveBootConfig refuses one that is not
 	// past the statement timeout, so no setting orders the client's deadline before Postgres's.
 	SearchFillReadTimeout time.Duration
-	// CoverageRecountBackoff replaces embedqueue's initial 10 s retry bound after a failed
-	// recount. Zero keeps the default. Only DISPATCH_TEST_COVERAGE_FILL_BACKOFF, under the
-	// test hooks, sets it.
-	CoverageRecountBackoff time.Duration
 	// CoverageStatementTimeout bounds the search coverage route's statement in place of
 	// embedqueue's 10 s, zero for that; only DISPATCH_TEST_COVERAGE_STATEMENT_TIMEOUT, under the
 	// test hooks, sets it, so a test sees the route's 503 SEARCH_COVERAGE_TIMEOUT at once.
@@ -1581,9 +1577,6 @@ func main() {
 	// keyword fill it takes nothing and writes nothing until serving closes, so no start waits for a
 	// count. Every way out from here waits for it (waitCounts) before the pool closes: once ctx
 	// is cancelled it returns at once, rolling back the fold or recount in flight.
-	if boot.CoverageRecountBackoff > 0 {
-		embedqueue.ShortenCoverageBackoffForTest(boot.CoverageRecountBackoff)
-	}
 	if boot.CoverageStatementTimeout > 0 {
 		embedqueue.ShortenCoverageBoundForTest(boot.CoverageStatementTimeout)
 	}
@@ -2026,7 +2019,6 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 		{"DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL", &boot.DeliveryReconcileInterval},
 		{"DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL", &boot.MaintenanceSweepInterval},
 		{"DISPATCH_TEST_PROCESS_HEARTBEAT", &boot.ProcessHeartbeat},
-		{"DISPATCH_TEST_COVERAGE_FILL_BACKOFF", &boot.CoverageRecountBackoff},
 		{"DISPATCH_TEST_COVERAGE_STATEMENT_TIMEOUT", &boot.CoverageStatementTimeout},
 		{"DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT", &boot.SearchFillLockTimeout},
 		{"DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT", &boot.SearchFillReadTimeout},
@@ -2038,10 +2030,6 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 		if err := testHookDuration(env, setting.name, boot.TestHooksEnabled, setting.target); err != nil {
 			return bootConfig{}, err
 		}
-	}
-	if boot.CoverageRecountBackoff > embedqueue.CoverageFirstBackoff {
-		return bootConfig{}, fmt.Errorf("DISPATCH_TEST_COVERAGE_FILL_BACKOFF=%q (expected at most %s, a deployment's first retry bound: a test shortens the wait after a failed recount, never lengthens it)",
-			strings.TrimSpace(env.get("DISPATCH_TEST_COVERAGE_FILL_BACKOFF")), embedqueue.CoverageFirstBackoff)
 	}
 	if lock := boot.SearchFillLockTimeout; lock > 0 && lock < searchFillTableLockTimeoutFloor {
 		return bootConfig{}, fmt.Errorf("DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT=%q (expected at least %s: the reads send their lock timeout to Postgres in whole milliseconds, and Postgres reads 0ms as no lock timeout)",

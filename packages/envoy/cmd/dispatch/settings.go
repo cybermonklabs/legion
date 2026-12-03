@@ -254,8 +254,6 @@ var settings = []setting{
 		Description: "How often a test process's maintenance sweep runs - the Idempotency-Keys and spent DPoP proofs past their windows, and the deliveries a process that died left owed - in place of the minute a deployment runs it at; a positive Go duration, for an end-to-end test only and never a real deployment. Set only with `DISPATCH_TEST_HOOKS=1`."},
 	{Name: "DISPATCH_TEST_PROCESS_HEARTBEAT", Default: "`5s`", Required: "no",
 		Description: "How often a test process stamps its row in the registry of live server processes, in place of the five seconds a deployment runs it at; the live window a heartbeat is judged by stays three of it, so no run can set a window shorter than its own heartbeat, and a process refused at boot waits that window and one heartbeat for its refuser to lapse. A positive Go duration, for an end-to-end test only and never a real deployment. Set only with `DISPATCH_TEST_HOOKS=1`."},
-	{Name: "DISPATCH_TEST_COVERAGE_FILL_BACKOFF", Default: "`10s`", Required: "no",
-		Description: "The first bound of a test process's wait after a failed recount of the search coverage counts, in place of the ten seconds a deployment draws its first retry within; each later bound still doubles, up to ten minutes, and each wait is still a random moment inside its bound. A positive Go duration of at most `10s`, so a test shortens the wait and never lengthens it. Set only with `DISPATCH_TEST_HOOKS=1`."},
 	{Name: "DISPATCH_TEST_COVERAGE_STATEMENT_TIMEOUT", Default: "`10s`", Required: "no",
 		Description: "The statement_timeout of a test process's `GET /api/v1/search/coverage` read, in place of the 10 seconds a deployment holds it to; a positive Go duration, for an end-to-end test only and never a real deployment. Set only with `DISPATCH_TEST_HOOKS=1`."},
 	{Name: "DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT", Default: "`5s`", Required: "no",
@@ -287,6 +285,7 @@ var removedSettings = []struct{ Name, Replacement string }{
 	{"DISPATCH_DEFAULT_PROJECT", "an import names its project in the create's `project`"},
 	{"DISPATCH_TEST_COVERAGE_FILL_TIMEOUT", "the one-time coverage fill no longer runs"},
 	{"DISPATCH_TEST_COVERAGE_FILL_FAILURES", "the one-time coverage fill no longer runs"},
+	{"DISPATCH_TEST_COVERAGE_FILL_BACKOFF", "the one-time coverage fill no longer runs"},
 }
 
 // noSharedBrokerBearer is why the secrets broker's shared bearer and its file are gone: the

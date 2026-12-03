@@ -24,13 +24,6 @@ func ShortenCoverageBoundForTest(timeout time.Duration) (restore func()) {
 	return func() { coverageStatementTimeout = healthy }
 }
 
-// ShortenCoverageBackoffForTest sets the first retry bound after a failed recount.
-// cmd/dispatch calls it under DISPATCH_TEST_HOOKS=1 before the counts loop starts.
-// Later bounds still double up to the ceiling, and waits still use full jitter.
-func ShortenCoverageBackoffForTest(d time.Duration) {
-	coverageFirstBackoff = d
-}
-
 // PaceIntervalForTest is the interval of d's pace (Deps.pace, which Paced sets), and 0 for a d with
 // no pace. Tests in package api read it to see the background drain back off from a throttled call
 // past the floor it starts at; they cannot reach the unexported field.
