@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -111,10 +112,10 @@ func newRefsDrains() (forms, oneSource *refsFormsDrain) {
 // A row of either stays owed until a build that reads its rule has indexed that text itself.
 //
 // The one-source queue is seeded by the walk this loop runs between the two passes
-// (seedOneSourceTick, store.WalkRefsOneSourceSeed): the text stored before this release's
-// triggers went live is owed a batch at a time, in committed batches, and the pass after each
-// batch drains what that batch owed. The forms queue needs none: a migration of the release
-// that added it seeded it.
+// (seedOneSourceTick, store.WalkRefsOneSourceSeed). The walk owes stored text in committed
+// batches. The drain works through the owed sources at its own batch size and can continue
+// after the walk is done. The queue has converged when a drain line reports seed_done=true and
+// owed_texts=0. The forms queue needs no walk because a migration seeds it.
 //
 // A duty of its own, under its own lease (RefsDrainsLease), rather than a batch of the
 // block-index pass (RunBlockIndexReconciliation), which drains refs_grammar_owed: during a
@@ -136,9 +137,9 @@ func (s *Service) RunRefsFormsReconciliation(ctx context.Context, leases duty.Le
 	})
 }
 
-// refsDrainsPass runs one pass of the loop: a pass of the forms queue, the seed's next batch,
-// and a pass of the one-source queue, which drains the sources that batch owed. It answers the
-// shortest wait the three asked for.
+// refsDrainsPass runs one pass of the forms queue, the seed's next batch, and one pass of the
+// one-source queue at the drain's own batch size. The queue has converged when a drain line
+// reports seed_done=true and owed_texts=0. The method returns the shortest wait of the three.
 func (s *Service) refsDrainsPass(ctx context.Context, forms, oneSource *refsFormsDrain) time.Duration {
 	wait := BlockIndexReconcileInterval
 	shorter := func(next time.Duration) {
@@ -159,9 +160,9 @@ func (s *Service) refsDrainsPass(ctx context.Context, forms, oneSource *refsForm
 // pass that ran a batch asks for the loop's short step, so the walk goes on at that pace while
 // it has sources to read.
 //
-// A walk already done costs the cursor's one row and no read of a source table. A batch that
-// fails - a deadlock with a writer touching two stored sources (40P01) among its reasons - is
-// logged and left for the next pass, which starts from the cursor the last batch committed.
+// A walk already done reads only the cursor row. A batch that times out waiting on a writer
+// gives way (55P03) so the writer can continue. The next pass retries that batch after the
+// short step. Other batch errors are logged and retried after the reconcile interval.
 func (s *Service) seedOneSourceTick(ctx context.Context, state *oneSourceSeedState) time.Duration {
 	kind, done, err := store.RefsOneSourceSeedProgress(ctx, s.store.Pool)
 	switch {
@@ -179,8 +180,16 @@ func (s *Service) seedOneSourceTick(ctx context.Context, state *oneSourceSeedSta
 	case ctx.Err() != nil:
 		return BlockIndexReconcileInterval
 	case err != nil:
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "55P03" {
+			s.log().Info("dispatch: refs one-source seed gave way to a writer", "kind", kind, "error", err)
+			return blockIndexStep
+		}
 		s.log().Error("dispatch: refs one-source seed", "kind", kind, "error", err)
 		return BlockIndexReconcileInterval
+	}
+	if done {
+		kind = ""
 	}
 	*state = oneSourceSeedState{kind: kind, done: done}
 	return blockIndexStep

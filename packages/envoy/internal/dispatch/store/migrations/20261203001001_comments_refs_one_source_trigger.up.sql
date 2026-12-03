@@ -12,8 +12,8 @@
 -- settlement's anchor writes (docs/marks.go, docs/anchor_blocks.go) re-index nothing; a WHEN
 -- clause of an insert trigger may not name OLD.
 -- A write this build makes settles the row in its own transaction, after every insert its index
--- of the whole text made (refs.Replacement.SettlingForms, refs.ItemIndexing.SettlingForms), so
--- only a write of an older build stays owed.
+-- of the whole text made (refs.Replacement.SettlingDrainedQueues,
+-- refs.ItemIndexing.SettlingDrainedQueues), so only a write of an older build stays owed.
 -- Its own migration, so the transaction holds comments' lock alone (20261117025901's precedent).
 create trigger comments_refs_one_source_owed_insert after insert on comments
   for each row execute function refs_one_source_owe('comment');

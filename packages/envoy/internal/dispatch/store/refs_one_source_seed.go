@@ -23,12 +23,16 @@ import (
 // The document kind's batch reads the latest markdown version of each document it takes, the
 // read the document_search fill measured at about 0.9 ms a document (35.5 s over 40,000
 // documents, artifact_versions 3337 MB, 200,000 versions: DocumentSearchFillBatch's
-// measurement). A thousand documents is therefore a transaction of about a second, so a write of
-// a source a batch owes waits about a second at worst, while the costs a batch pays whatever its
-// size - its commit, the cursor's `for update` and one descent of the kind's primary key - are
-// paid once for a thousand sources. A comment's, an ask's and a message's batch reads its own
-// table alone and is shorter than that.
+// measurement). A thousand documents is therefore a transaction of about a second. A writer
+// waits only for the batch that owes its source. When the batch itself waits on a writer, the
+// batch gives way with 55P03 and the next pass retries it. The fixed costs of a commit, the
+// cursor lock and one descent of the kind's primary key are paid once per batch. Batches of
+// comments, asks or messages read only their own source table and finish sooner.
 const RefsOneSourceSeedBatch = 1000
+
+// refsOneSourceSeedLockTimeout is shorter than production's 1 s deadlock_timeout. A batch
+// waiting on a writer gives way before Postgres can cancel the writer to break a deadlock.
+const refsOneSourceSeedLockTimeout = `set local lock_timeout = '500ms'`
 
 // refsOneSourceCodeMarkers is where a reference written in code stands, as the predicate below
 // reads it: a backtick, a tab (the regular expression's \t), a run of three tildes, or four
@@ -142,11 +146,11 @@ var refsOneSourceSeedArms = refsOneSourceSeedStatements([]refsOneSourceSeedArm{
 // the statement answers the cursor row's done whatever arm ran it.
 //
 // The cursor row is read `for update`, which is what makes two processes walking at once take
-// different batches rather than the same one: the second waits for the first's batch to commit
-// and then reads the cursor it moved. One process walks at a time anyway, under the reference
-// drains' lease (docs.RefsDrainsLease). The row is the only one the statement locks; everything
-// else it reads - comments, asks, messages, artifacts and artifact_versions - it reads under
-// ACCESS SHARE, and what it writes is refs_one_source_owed alone.
+// different batches rather than the same one. The second either reads the cursor the first
+// committed or retries on a lock timeout. One process walks at a time under the reference
+// drains' lease (docs.RefsDrainsLease). The statement takes no row lock on the source tables:
+// it reads comments, asks, messages, artifacts and artifact_versions under ACCESS SHARE and
+// writes refs_one_source_owed and refs_one_source_seed.
 func refsOneSourceSeedStatements(arms []refsOneSourceSeedArm) []refsOneSourceSeedArm {
 	for index := range arms {
 		arm := &arms[index]
@@ -209,10 +213,9 @@ func scanRefsOneSourceSeedCursor(row pgx.Row) ([]*string, bool, error) {
 	return cursors, done, nil
 }
 
-// refsOneSourceSeedArmOn is the arm the walk is on: the first whose cursor still holds an id. A
-// row whose cursors are all null is the last arm's, whose batch takes nothing and records the
-// walk done, so a walk that stopped between its last batch and that record finishes on its next
-// call rather than on none.
+// refsOneSourceSeedArmOn is the first arm whose cursor still holds an id. The last batch sets
+// the final cursor to null and marks the walk done in the same update. The fallback handles a
+// manually edited row with all cursors null and done false by letting the last arm mark it done.
 func refsOneSourceSeedArmOn(cursors []*string) refsOneSourceSeedArm {
 	for index, cursor := range cursors {
 		if cursor != nil {
@@ -249,12 +252,13 @@ func RefsOneSourceSeedProgress(ctx context.Context, pool *Pool) (string, bool, e
 // moves to the next kind, or records the walk done. So no key it owes stays uncommitted for
 // longer than its own batch, and a write of a source it owes waits for that batch alone. It
 // reads comments, asks, messages, artifacts and artifact_versions under ACCESS SHARE, locks the
-// cursor row alone, and writes refs_one_source_owed alone.
+// cursor row for update, and writes refs_one_source_owed and refs_one_source_seed.
 //
-// The reference drains' loop calls it once a pass while the walk is not done, before its pass of
-// the queue (docs.Service.RunRefsFormsReconciliation), so the boot waits for none of the walk,
-// the sources a batch owed are drained by the pass after it, and one process walks at a time
-// under that loop's lease. A call on a walk already done reads that one row and no source table.
+// The reference drains' loop calls it once a pass while the walk is not done
+// (docs.Service.RunRefsFormsReconciliation). Boot does not wait for the walk. One process walks
+// at a time under the loop's lease. The drain works through the owed sources at its own batch
+// size. The queue has converged when a drain line reports seed_done=true and owed_texts=0.
+// A call on a walk already done reads the cursor row and no source table.
 // The triggers are live before the first batch, so a source written after the walk has passed its
 // kind's cursor is owed by its trigger, and a source a batch owes that a write then settles is
 // owed again by that write.
@@ -319,6 +323,9 @@ func WalkRefsOneSourceSeed(ctx context.Context, pool *Pool, batch int) (bool, er
 		return false, fmt.Errorf("begin a one-source seed batch: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, refsOneSourceSeedLockTimeout); err != nil {
+		return false, fmt.Errorf("set the one-source seed batch's lock timeout: %w", err)
+	}
 	cursors, done, err := scanRefsOneSourceSeedCursor(tx.QueryRow(ctx, lockRefsOneSourceSeedCursorQuery))
 	if err != nil {
 		return false, err

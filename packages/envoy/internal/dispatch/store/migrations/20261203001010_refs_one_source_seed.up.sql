@@ -25,8 +25,9 @@
 -- while it waits, every other write on that owner queues behind it, and an API writer sets no
 -- lock_timeout. A writer that touches two stored sources in the reverse of the statement's order
 -- deadlocks with it (40P01), which the migration runner does not retry, so the migration and the
--- boot behind it fail. A committed batch holds such a key for its own length instead, and a
--- batch that deadlocks costs one pass.
+-- boot behind it fail. A seed batch holds its keys only until its transaction ends. If the
+-- batch waits on a writer, its 500 ms lock_timeout gives way with 55P03 before Postgres can
+-- cancel the writer to break a deadlock. The batch rolls back and the next pass retries it.
 --
 -- One row, as 20261101182501's cursor is one row, and the same singleton primary key keeps it
 -- one. Each kind carries a keyset cursor of its own, because each kind walks its own table in

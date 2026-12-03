@@ -408,14 +408,6 @@ func (queue OwedQueue) Name() string {
 	return queue.name
 }
 
-// Table is the queue's table, which a writer whose database may be older than this build asks
-// the catalogue for before it names the queue in a statement: a tool that writes to a schema
-// migrated from the release before this one settles the queues that schema carries
-// (Replacement.SettlingQueues, cmd/dispatch-seed with --no-migrate).
-func (queue OwedQueue) Table() string {
-	return queue.table
-}
-
 // BlockGrammarOwed is the queue of comments, asks and issue messages an older build indexed
 // without the block grammar (migration 0121, block_grammar_owed).
 var BlockGrammarOwed = OwedQueue{table: "block_grammar_owed", name: "block grammar"}
