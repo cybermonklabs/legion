@@ -2,18 +2,48 @@
 title: Dispatch server
 parent: envoy
 depends_on: [envoy-listener, dispatch-api, dispatch-architecture, dispatch-auth, dispatch-delivery, dispatch-docs, dispatch-duty, dispatch-embedqueue, dispatch-events, dispatch-legion, dispatch-model, dispatch-outbox, dispatch-redeliver, dispatch-refs, dispatch-store, dispatch-textversions]
-paths: [packages/envoy/cmd/dispatch, packages/envoy/internal/dispatch/routes]
+paths: [packages/envoy/cmd/dispatch, packages/envoy/internal/dispatch/dashboard, packages/envoy/internal/dispatch/processes, packages/envoy/internal/dispatch/roles, packages/envoy/internal/dispatch/routes, packages/envoy/internal/dispatch/testlimits]
 ---
-The composition root of the native Dispatch API: `cmd/dispatch` reads its boot configuration from the environment and assembles the server. `internal/dispatch/routes` is the router. It mounts the API (`api.Register`, `internal/dispatch/api`), the `/auth/` routes, the GitHub proxy and the dashboard's files. Most subsystems that `cmd/dispatch` composes are child components below. Some packages it composes, for example `processes`, `cireconcile`, `startup` and `texttreefill`, have no page of their own. Its wire types match the language-neutral contracts, which is a compatibility rule rather than a Go source dependency, so no edge is drawn for it.
+`cmd/dispatch` reads boot configuration and assembles Dispatch.
+Most of the subsystems it assembles have child notes below.
+The server's wire types match the language-neutral contracts, which is a compatibility rule rather than a Go source dependency.
 
-It also starts the background loops. The README sorts most of them into three shapes (`cmd/dispatch/README.md`, "Background loops"): woken loops (the embedding queue, the reference excerpts, the edit notices, the suggestion outcomes, the intakes' delivery settings, the block schema, `schemanodes.Installer`, and the copy of the GitHub reads' record, `githubreads.Copy`, which `/healthz` answers `github` from), boot passes (embedding coverage, task progress), and timers that stay because nothing announces what they would miss (the delivery reconcile, the architecture import and the webhook redelivery sweep, each jittered every period, the CI reconcile pass, `cireconcile`, every 5 minutes under lease `ci-reconcile` and only with NATS and the App's private key, the keyed writes' maintenance sweep, `api.RunMaintenanceSweep`, once a minute under lease `suggestion-outcomes`, and the GitHub rate reading, `runRateReading`, in every process that has the App's private key, with no lease, which logs one `github_rate_reading` JSON line for each installation of the App, with its listed permissions, every ten minutes and in the last minute before each counter reset of any installation: a pass is due 45 s before each known reset it has not yet tried in that minute, or at once when one is already inside it, and a reset counts as tried once a line of its installation is written in that minute, failed or not; it keeps the resets a failed reading could not read, and counts the process's own calls by caller kind on the one `githubrate.Counter` that the process's clients calling with installation tokens count on: the API's, and the CI reconcile's where the process has NATS). The Legion state intake (`legion.StartIntake`, `dispatch-legion`) is no timer: it runs whenever the server has NATS, takes each Legion daemon's state events from the held durable `legion-state-events`, and reads a daemon's state whole only where the events cannot carry it, among other times when a write of the project's Legion setting wakes it. Every woken loop waits on one shared listener per process, a `pglisten.Hub` named `dispatch-listener <process id>` in `pg_stat_activity`, which the document rooms' room sync is registered on too, on one held connection of the store's listener pool. It LISTENs on `dispatch_embeddings`, `dispatch_excerpts_owed`, `dispatch_edit_notices`, `dispatch_events`, `dispatch_block_schema`, `dispatch_duty_holds`, `dispatch_delivery_settings`, `dispatch_legion_settings` and `dispatch_github_read_attempts`, beside the room-sync channels. It LISTENs on `dispatch_embeddings` only with an embedder, on `dispatch_delivery_settings` only with NATS and the GitHub App, on `dispatch_legion_settings` only with NATS, and on `dispatch_github_read_attempts` only with the GitHub App. It LISTENs on the other five in every process. It signals every loop after each successful LISTEN, since Postgres does not replay a notification sent while it was reconnecting. No loop waits for it: each runs its boot pass whether or not it has connected.
+`DISPATCH_ROLES` accepts a comma-separated list of distinct `api`, `rooms` and `worker` roles; `all` on its own or an empty setting selects all three.
+The `roles` package parses that set without folding case or trimming whitespace.
+`routes.New(ctx, set)` mounts the API, dashboard and assets, `/auth/`, GitHub proxy and `/ws/live` only with `api`, and `/ws/doc/{room}` only with `rooms`.
+A `worker`-only process mounts no application routes, but the router still provides background operations for the worker.
+The outer HTTP mux mounts `/healthz`, `/livez` and `/metrics` for every role.
+`/healthz` reports only the issuers and background GitHub reads configured and run on the process; its outbox field is false without a local publisher.
+
+`cmd/dispatch/roles.go` declares each job's role mask and lease callers, including callers declared by the intakes and keyword fill.
+Any selected role in a job's mask makes that job eligible to run; configuration can leave it idle without changing its reservations.
+The parent status fix reserves a caller in every process.
+Boot validates `DISPATCH_ROLES` and the eight `DISPATCH_POOL_SIZE_*` settings, reserves the selected roles' lease callers and checks them against the declarations before binding pprof or opening NATS or Postgres.
+The store then opens with that role set, pool sizes and caller registry (`dispatch-store`).
+The `dispatch: roles` boot line gives the role set, effective sizes of the selected configurable pools, `connections`, `lease_callers` and the document service's `process` ID.
+After registry admission, `dispatch: jobs` lists the jobs that actually started.
+
+Every role can start the shared listener hub, room sync, schema installer, startup announcer, profiler and NATS stream keeper.
+`api` starts sign-in and service-token discovery where configured and can start the keyword fill.
+`rooms` runs document socket schema admission.
+`worker` runs the background reconciliation, ingestion and publishing jobs, including the outbox, embedding jobs, suggestion outcome sweep, document upkeep and the process registry prune.
+The worker's maintenance sweep (`api.RunMaintenanceSweep`) and delivery resume (`api.RunDeliveryResume`) run once a minute under separate leases, `suggestion-outcomes` and `delivery-resume`.
+The Legion state intake (`legion.StartIntake`, `dispatch-legion`) starts on `worker` with NATS and consumes the held durable `legion-state-events`.
+
+The shared `pglisten.Hub` uses `dispatch-listener <process id>` in `pg_stat_activity` and carries the room-sync channels and the wakes of background loops.
+It signals registered loops after each successful LISTEN because Postgres does not replay a notification sent before reconnect; the loops need not wait for it to run their boot passes.
+The README's “Roles” and “Background loops” sections list the jobs and settings, including the conditions that enable the GitHub jobs.
+GitHub rate reading (`runRateReading`) runs without a lease on `api` or `worker` when the App's private key is configured.
+It logs each installation's permissions and counters every ten minutes and in the last minute before each known counter reset, counting calls by caller kind on the process's shared `githubrate.Counter`.
 
 The keyword fill (`textversions.Run`, `dispatch-textversions`) takes nothing and writes nothing until the server listens and the registry of live server processes admits the process.
+The `api` role retains the fill and both of its lease callers until the separate change that moves them to `worker`.
 So the fill never runs inside a migration, and it never runs in a process that the registry refuses or has not admitted yet.
 The pause of the fill reads the answers reads that its process serves, and a process that the registry has not admitted serves none.
-The search coverage counts loop (`embedqueue.RunCounts`) also takes nothing and writes nothing until the server listens and the registry admits the process.
-`joinRegistry` starts the registry's prune (`processes.RunPrune`) and the announcer only after the registry admits the process.
-The fill is a held duty, and it has none of the three shapes above.
+The search coverage counts loop (`embedqueue.RunCounts`) starts only on `worker` and only after the server listens and the registry admits the process.
+`joinRegistry` starts the announcer on every role and the registry prune (`processes.RunPrune`) on `worker` only, after admitting the process.
+The registry uses the fixed-size pool from `store.Pool.RegistryConfig`.
+The fill is a held duty.
 One process at a time holds its `duty.Hold`, `search-text-versions-fill`, and writes `search_text_versions` from the event log, and every other process that runs the fill stands by.
 Its two wakes are on the shared listener: `dispatch_events` wakes the holder's next pass, and `dispatch_duty_holds` wakes a standby's next try for the hold.
 It continues from its cursor row in `search_text_versions_fill`, and before each batch it pauses while an answers read that its process serves has run longer than 800 ms, and for 10 s after such a read ends (`sessionanswers.SlowRead`, `sessionanswers.SlowWithin`).

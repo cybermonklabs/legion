@@ -25,7 +25,8 @@ Each item below names a variable, then its purpose.
 
   Postgres connection string.
   Dispatch applies embedded migrations before serving.
-  The pool size is fixed in code (`store.sharedPoolSize`), so a connection string carrying `pool_max_conns` is refused at startup; remove the parameter.
+  A connection string carrying `pool_max_conns` is refused at startup; remove that parameter and use `DISPATCH_POOL_SIZE_SHARED` instead.
+  See [Roles](#roles) for the other pool settings and the connection budget.
 
 - `DISPATCH_AGENT_TOKEN`
 
@@ -1590,7 +1591,7 @@ What the two processes share, and what each keeps to itself:
 
 - A delivery a process left behind is sent by another.
   A direct message's first attempt is written in the transaction that stores it, and a request's own send outlives a cut connection.
-  An attempt a process left pending - killed between its claim and its settle, a direct message, a broadcast recipient's, a comment mention's or a Retry's alike - is sent by whichever process runs the delivery sweep next (`api/delivery_sweep.go`, `resumeOwedDeliveries`, a pass of the maintenance loop below, once a minute), once its claim is a minute old, under its own attempt number and idempotency key, so the session is handed it once.
+  An attempt a process left pending — killed between its claim and its settle, a direct message, a broadcast recipient's, a comment mention's or a Retry's alike — can be sent by the delivery resume loop (`api.RunDeliveryResume`, once a minute) once its claim is a minute old, under its own attempt number and idempotency key, so the session is handed it once.
   An attempt older than `DELIVERY_DUPLICATE_WINDOW_MS` (72 hours), past which a resend is no longer recognised as a repeat, is left for a person's Retry, and a mention attempt nothing can send - its mention gone, its document gone - is settled `failed` with that cause instead.
   When the listener refuses a role-marked message or comment mention with `404 role_not_kept`, it kept nothing.
   Dispatch releases the claim and leaves the attempt pending (`awaitRoleHolder`, `awaitMentionRoleHolder`).
@@ -1630,7 +1631,7 @@ What the two processes share, and what each keeps to itself:
 
 - No leased background loop runs a pass beside another process's pass of the same loop.
   Each pass takes a named session-level advisory lease for its length (`duty.Exclusive`), so a process whose attempt lands inside another's pass finds it held and logs a skip.
-  The thirteen timer loops — the delivery reconcile, the architecture import, the webhook redelivery sweep, the CI reconcile pass (lease `ci-reconcile`, beside the redelivery sweep in what it recovers), the hourly document compaction sweep (lease `document-compaction`, first tick at start, with or without NATS), the block index reconciliation, the reference forms drain (lease `refs-forms`, at the block index's pace on a loop of its own), the term-statistics refresh, the repair of closed and reopened issues' asks, the keyed writes' maintenance sweep (lease `suggestion-outcomes`), the document settlement resumption, the prune of the registry of live server processes and the display tree fill (`texttreefill`, lease `text-tree-fill`)
+  The fourteen timer loops — the delivery reconcile, architecture import, webhook redelivery sweep, CI reconcile pass (lease `ci-reconcile`), document compaction sweep (lease `document-compaction`), block index reconciliation, reference forms drain (lease `refs-forms`), term-statistics refresh, repair of closed and reopened issues' asks, keyed writes' maintenance sweep (lease `suggestion-outcomes`), delivery resume (lease `delivery-resume`), document settlement resumption, process registry prune and display tree fill (lease `text-tree-fill`)
   — also record each pass in `duty_passes` (migration `0115`), in a row per lease and period, so a process whose tick lands between another's passes
   — the ordinary case, since each ticker draws its phase at boot and a rolling update starts the second process minutes after the first
   — finds the period already served and logs the same skip: each runs once per period across the processes.
@@ -1645,11 +1646,12 @@ What the two processes share, and what each keeps to itself:
 - The embeddings `project_key` fill (lease `embeddings-project-key-fill`, `api.RunEmbeddingProjectKeyFill`) is leased and is no loop of a cadence: it is one pass of one to two hours that labels the rows stored before migration `20261109120000`, started once at boot, and it takes its lease with no period because the cursor row of `20261109120100` says when there is nothing left to do, so the process of a roll that finds the lease held logs the skip and fills nothing.
   That process then tries for the lease again every five minutes until that cursor row reads done, so a holder killed mid-pass costs the labelling one wait rather than lasting until something next boots, and each process's goroutine and its lease-pool connection go back for good once the rows are labelled.
   The search items fill (lease `search-items-fill`, `api.RunSearchItemsFill`, Search below) is leased the same way and for the same reason: it is one pass that writes the row of every searchable item stored before migration `20261201082432`'s triggers, and the record of `search_items_fill` says when it is done.
-  Twenty-four names are leased in all: the sixteen leased loops of the two items above, the CI reconcile among them, the CI verify loop (`ci-verify`, taken only by a verify pass that lists a request to answer), one per durable for its intake's take-over (the two delivery durables and the Legion state intake's `legion-state-events`), the two fills, the boot's one-time parent status fix (lease `parent-status-fix`, `api.RunParentStatusFixAtBoot`) and the merge window reconcile (lease `merge-window-reconcile`, Merge window, above), and the lease pool holds a connection for each of those callers, for each of the six callers of the three intakes' holds and for each of the two callers of the keyword fill's hold, thirty-two (`store.LeasePoolSize`'s comment in `internal/dispatch/store/pool.go` lists the names; every caller reserves its connection by name at boot and `store.LeaseCallers.Complete` refuses to serve unless the reservations are exactly the pool's size).
-  The delivery live hub, the event-stream relay, the process's shared listener connection, with the document rooms' room sync and the woken loops' wakes on it, the document rooms' timers and the GitHub rate reading stay per-process by design (below), the embedding queue and the task progress reconciliation claim their own work, the outbox publishes under its hold (above), and the keyword fill writes under a hold of its own (Background loops, below);
-  the embedding queue's coverage pass runs in every process with no lease, each of its steps safe beside another process's, and only the processes whose embedder has the one active identity embed or drop a vector (Search, below);
-  the search items worker runs in every process with no lease, since each of its batches takes the one transaction lock every writer of `search_items` takes (Background loops, below);
-  `cmd/dispatch/main.go` says at the call site which loop is which and why.
+  Twenty-five names are leased in all: the seventeen leased loops of the two items above, the CI verify loop (`ci-verify`), one per durable for its intake's take-over (the two delivery durables and the Legion state intake's `legion-state-events`), the two fills, the boot's one-time parent status fix (`parent-status-fix`) and the merge window reconcile (`merge-window-reconcile`).
+  With all roles, the lease pool defaults to one connection per leased name, plus one for each of the six callers of the three intakes' holds and one for each of the two callers of the keyword fill's hold, thirty-three in total.
+  Each process reserves its selected roles' callers by name at boot, including callers of jobs that configuration leaves idle.
+  The embedding queue and task progress reconciliation claim their own work, the outbox publishes under its hold, and the keyword fill writes under a hold of its own.
+  The embedding coverage pass and search items worker run in `worker` with no session-level lease.
+  The jobs table (`cmd/dispatch/roles.go`) declares which roles can start each job, and `main.go` gives the conditions at each call site.
 
 - The parent status fix runs once per database, at boot, before the server listens.
   With `DISPATCH_PARENT_STATUS_RULE=on`, the boot runs it after every caller of the lease pool has reserved its connection, and before it starts the events outbox, any background loop or the HTTP listener (`api.RunParentStatusFixAtBoot`, `cmd/dispatch/main.go`).
@@ -1668,10 +1670,11 @@ What the two processes share, and what each keeps to itself:
   Each such move is refused until a person takes the child off that parent, with `dispatch issue-update <child> --parent ""` or a move under another parent, or closes the child.
   `--unlink-children` on the parent does not do it: the option goes with a status, `done` on the closed parent is `409 ISSUE_CLOSED`, and any other status reopens the parent.
 
-- The delivery live hub, the event-stream relay and the events outbox run in every process, each on a `LISTEN` connection of its own (`api/delivery_live_hub.go`, `api/event_stream_relay.go`, `outbox/lease.go`), and the document rooms' room sync shares the process's listener hub with the woken background loops (`docs/room_sync.go`, Background loops, above).
-  Each process serves its own browser sockets - the Delivery and Pipeline pages' `GET /ws/delivery`, every SSE stream, every live document - so each needs the notifications and the recomputed views for them, and sharing them would need a cache across the processes.
-  The cost is up to five Postgres connections per process outside the shared pool (`store.listenerConnections`):
-  those three, the shared listener hub and the room sync's NOTIFY sender, the hub's and the relay's held only while something subscribes to them.
+- The delivery live hub and event-stream relay use their own `LISTEN` connections on `api`, while they have subscribers (`api/delivery_live_hub.go`, `api/event_stream_relay.go`).
+  The events outbox listens on `worker` when configured (`outbox/lease.go`).
+  Room sync shares the process's listener hub with the woken background loops in any role and has a separate NOTIFY sender (`docs/room_sync.go`).
+  With all roles, the cost is up to five Postgres connections per process outside the shared pool (`store.listenerConnections`).
+  The role table below gives the budget for each role set.
 
 - A Delivery page configuration warning is logged once across the processes.
   Every read judges each deploy run, and a successful run holding none of `production_job_names`, or whose production job lists no step named `production_apply_step_name`, is named in the log;
@@ -1849,13 +1852,14 @@ During the roll that releases this behaviour, processes of the earlier build beh
 
 Every change this build writes still notifies `dispatch_doc_changed`, which the earlier build reads, and an issue that the earlier build closes still closes this build's rooms through the trigger.
 
-**Each process holds its own connections, so a second process doubles them.**
-Every pool's size is fixed in code (`internal/dispatch/store/pool.go`), and a serving process opens at most 64 + 32 + 8 + 4 + 2 + 2 + 1 + 2 + 2 + 1 + 5 = 123 connections to Postgres (`store.ConnectionsPerProcess`):
+**Each process has its own Postgres connection budget.**
+With `DISPATCH_ROLES=all` and the default sizes, each process opens at most 64 + 33 + 8 + 4 + 2 + 2 + 1 + 2 + 2 + 1 + 5 = 124 connections to Postgres (`store.ConnectionsPerProcess`).
+The configurable pools have defaults and minimum sizes; see [Roles](#roles) for their settings and the budget for each role set.
 
-| Pool | Connections | What takes them |
+| Pool | Default connections with all roles | What takes them |
 | --- | --- | --- |
 | Shared (`sharedPoolSize`) | 64 | Requests, settlements, and the document writers that hold a room's lock on a connection of their own (`lockRoom` through `withRoomLock`: snapshots, prunes, deletions). |
-| Leases (`store.LeasePoolSize`) | 32 | The periodic maintenance loops' once-overall leases (`duty.Exclusive`), the Legion facts, the CI verify loop's lease, the merge window reconcile's lease, the embeddings `project_key` fill, the search items fill, the display tree fill and the boot's one-time parent status fix among them, the intakes' holds (`duty.Hold`), the two delivery intakes' and the Legion state intake's, and the keyword fill's hold with the fill's batches, one per caller that can be inside a lease or a hold statement at once (`store.LeaseCallers`). |
+| Leases (`store.LeasePoolSize`) | 33 | Leased loops, durable intakes, the keyword fill and the boot's one-time parent status fix. The default allows one connection per caller that can be inside a lease or hold statement at once (`store.LeaseCallers`). |
 | Room appends (`roomAppendsPoolSize`) | 8 | The document rooms' batches of browser updates; `application_name=dispatch-room-appends`. |
 | Rooms (`RoomsPoolSize`) | 4 | Document loads; `application_name=dispatch-rooms`. |
 | Compaction (`compactionPoolSize`) | 2 | A document's compaction: the read transaction of the rows it folds, and its write back under the document's lock (`Pool.Compaction`); `application_name=dispatch-compaction`. |
@@ -1866,7 +1870,8 @@ Every pool's size is fixed in code (`internal/dispatch/store/pool.go`), and a se
 | Registry (`registryPoolSize`) | 1 | Held for the life of the process: the heartbeat that stamps its row in the registry of live server processes every 5 seconds (`processes.Register`). |
 | Listeners (`listenerConnections`) | 5 | What the process may hold at once, each on a connection of its own: the events outbox's `LISTEN` on `dispatch_events` and `dispatch_duty_holds`, the shared listener hub the document rooms' room sync and the woken background loops wait on, and the document rooms' NOTIFY sender, each held for the life of the process, and the delivery hub's and the event stream relay's, each held only while something subscribes to them. |
 
-Two processes at their ceiling hold 246, past a default Postgres's `max_connections` of 100, so size the database's limit for both, with whatever else uses that database counted in, before the second process starts.
+Two processes at their ceiling hold 248 when both run `all` at the default sizes, past a default Postgres's `max_connections` of 100.
+Size the database's limit for every replica, including those that overlap during a rollout and whatever else uses that database.
 
 **A connection is closed after its next response once it is 60 seconds old** (`maxConnAge`, `cmd/dispatch/conn_age.go`):
 the server stamps each connection's accept time and answers the first request it reads at that age or later with `Connection: close`, and a request carrying an `Upgrade` header, a websocket handshake, keeps its connection.
@@ -1893,6 +1898,56 @@ Under `envoy-infra`'s `gcp:Dispatch` the app pod also waits before the signal, a
   The kubelet spends the wait and then the process's 30 seconds inside it, so the component refuses one under `preStopSeconds` plus 30, set or defaulted, naming `terminationGracePeriodSeconds`.
 
 A load balancer that takes longer than 5 seconds to stop sending requests to a stopping pod needs a longer wait, and a grace period raised with it (`packages/envoy/infra/README.md`, "gcp:Dispatch").
+
+### Roles
+
+Set `DISPATCH_ROLES` to `api`, `rooms`, `worker`, or a comma-separated list of distinct roles, such as `api,rooms`.
+An unset or empty value, or `all` on its own, selects all three.
+Names are case-sensitive and whitespace is not ignored.
+Startup refuses an invalid role list, a size below its pool's floor, or a size for a pool the selected roles do not open.
+
+| Role | HTTP routes | Jobs |
+| --- | --- | --- |
+| `api` | Dashboard and assets, `/auth/`, GitHub proxy, `/api/v1`, `/api/v2`, and `GET /ws/live`. | Sign-in and service-token issuer discovery, keyword fill, and GitHub rate reading when configured. |
+| `rooms` | `GET /ws/doc/{room}`. | Document socket schema admission. |
+| `worker` | No application routes. | Outbox publication; embedding queue, project-key fill and search coverage; search items worker and fill; term statistics; task progress, reference excerpts, block index and reference forms; settlement resumption, compaction, display tree fill, edit notices, decision step and issue-ask repair; GitHub rate reading and reads copy, webhook redelivery, CI reconcile and verify, merge window reconcile, architecture import, delivery reconcile and intakes, Legion state intake and facts; suggestion outcomes, maintenance, delivery resume and registry prune. Configuration can leave jobs idle. |
+
+Every role serves `GET /healthz`, `GET /livez` and `GET /metrics`.
+Every role can run the shared Postgres listener hub, room sync, schema installer, startup announcer, profiler and NATS stream keeper.
+Send document WebSocket requests to processes that include `rooms` and other application requests to processes that include `api`.
+The keyword fill and its two lease callers (the fill and its hold renewal) stay in `api` until the separate change that moves them to `worker`.
+
+The pool and listener inventory is `store.PoolTable()`; a process counts each row once if any selected role uses it.
+The floor is the smallest accepted configured size; a dash means that the size is fixed.
+
+| Pool or listener | Roles | Default connections | Floor | Setting |
+| --- | --- | ---: | ---: | --- |
+| Shared | Any | 64 | 1 | `DISPATCH_POOL_SIZE_SHARED` |
+| Health | Any | 1 | — | — |
+| Registry | Any | 1 | — | — |
+| Event horizon | `api`, `worker` | 2 | 1 | `DISPATCH_POOL_SIZE_EVENT_HORIZON` |
+| Rooms | Any | 4 | 1 | `DISPATCH_POOL_SIZE_ROOMS` |
+| Room appends | Any | 8 | 1 | `DISPATCH_POOL_SIZE_ROOM_APPENDS` |
+| Compaction | Any | 2 | 1 | `DISPATCH_POOL_SIZE_COMPACTION` |
+| Lease | Any | Declared callers | Declared callers | `DISPATCH_POOL_SIZE_LEASES` |
+| Outbox | `worker` | 2 | 2 | `DISPATCH_POOL_SIZE_OUTBOX` |
+| Display tree fill | `worker` | 2 | 1 | `DISPATCH_POOL_SIZE_TEXT_TREES` |
+| Shared listener hub | Any | 1 | — | — |
+| Room-sync sender | Any | 1 | — | — |
+| Event relay listener | `api` | 1 | — | — |
+| Delivery hub listener | `api` | 1 | — | — |
+| Outbox listener | `worker` | 1 | — | — |
+
+| Role set | Default connection budget | Lease callers |
+| --- | ---: | ---: |
+| `api` or `api,rooms` | 89 | 3 |
+| `rooms` | 83 | 1 |
+| `worker` or `rooms,worker` | 120 | 31 |
+| `api,worker` or `all` | 124 | 33 |
+
+The lease count includes one caller for the parent status fix in every process, two more when `api` is selected and thirty more when `worker` is selected.
+At boot `dispatch: roles` logs the selected roles, effective sizes of their configurable pools, total `connections`, declared `lease_callers` and the `process` ID.
+After registry admission, `dispatch: jobs` lists the jobs that actually started, excluding jobs left idle by configuration.
 
 ### Two builds at once
 
@@ -2284,21 +2339,26 @@ A process that finds it held tries again
     Neither is GitHub's `GET /rate_limit` endpoint, at the API root or at a GitHub Enterprise Server's `/api/v3` root, which costs nothing, nor an answer of `304 Not Modified`, which GitHub charges an authenticated request nothing for; a read of a repository named `rate_limit` is counted like any other.
     The used counts are REST requests or GraphQL points, while the own counts are answered calls: a GraphQL query can cost several points, and a refused REST call can cost nothing, so subtracting the own counts does not measure every other holder's use.
 
-  - The reading takes no lease and runs in every process with the App's private key, since the own counts are each process's; a pass costs each installation one core call, the workflows read, and one more where the installation's repository is listed again, at its first pass and after GitHub answered the remembered repository 404; an installation whose listing gives no repository is read from that listing alone, one call a pass.
+  The reading takes no lease and runs in `api` and `worker` processes with the App's private key, since the own counts are each process's; a pass costs each installation one core call, the workflows read, and one more where the installation's repository is listed again, at its first pass and after GitHub answered the remembered repository 404; an installation whose listing gives no repository is read from that listing alone, one call a pass.
 
-- The keyed writes' maintenance sweep (`api.RunMaintenanceSweep`, lease `suggestion-outcomes`, `api.MaintenanceSweepInterval`) deletes the `Idempotency-Key` rows past their 24 hours, ends and clears the answer runs the going routes leave behind (Answering a question, below), deletes the oldest search records past their 90 days with their opened hits, at most 1,000 a pass (Search, below), and then sends every delivery a process that died left owed (Keyed writes, below), once a minute across the processes:
-  its pass records its period in `duty_passes` like the timers above, so the other process's tick inside a period already served skips.
-  `DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL` replaces the minute for an end-to-end test, and a deployment never sets it.
-  No notification replaces this timer, which is why it is the one piece of maintenance that stayed one:
-  a key passes its window by the clock alone, an answer run passes its own and a search record its 90 days by the clock too, and a delivery is owed because the process holding it died, which commits nothing to announce.
-  It keeps the lease name the suggestion outcome sweep carried this work under, so during a roll the earlier release's pass and this one still exclude each other on it.
+- The maintenance sweep (`api.RunMaintenanceSweep`, lease `suggestion-outcomes`) deletes expired `Idempotency-Key` rows and spent DPoP proofs, ends overdue answer runs and deletes expired ones, and deletes search records past their 90 days with their opened hits.
+  Each delete in these four sweeps removes at most 1,000 rows from its target table per statement, with each batch committed separately.
+  The search sweep runs only one delete per pass.
+  The pass has a deadline one interval after it starts.
+  It keeps the old lease name so a pass from an earlier build still excludes it during a rollout.
+
+- Delivery resume (`api.RunDeliveryResume`) sends what a dead process left owed under its own `delivery-resume` lease, without waiting on `suggestion-outcomes`.
+  After one interval it starts no new reads, settlements or sends, and holds the lease until sends already started finish within their own bounds.
+  Both loops run in `worker`, once a minute across the workers, with separate records in `duty_passes`.
+  No write announces that these records have expired or that a process has died.
+  `DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL` replaces the minute for both loops in end-to-end tests only.
 
 Outside these classes, the document compaction sweep (lease `document-compaction`) runs every hour from a tick at start whether or not NATS is configured, the display tree fill (lease `text-tree-fill`, `texttreefill.Run`) runs every hour from a tick at start and holds its lease for a whole pass, which is as long as it takes to store a tree for every stored text that has none at this build's display-parser version, the outbox's publish scan is woken, never periodic (`outbox.Run`), the settlement resumption still runs every minute, the block index reconciliation (lease `block-index`) and the reference forms drain (lease `refs-forms`, `docs.Service.RunRefsFormsReconciliation`) each run every 30 s (every 2 s while a batch is full) and the repair of closed and reopened issues' asks (lease `issue-ask-repair`, Database migrations below) every 10 minutes after its boot pass, each recording its passes in `duty_passes` with its period, and the per-feature listeners (the delivery live hub, the event stream relay and the events outbox) keep their own connections and keep-alive pings.
 Each pass of the settlement resumption arms at most 50 owed documents, closed and open issues' alike: first the documents that no pass tried, then the documents that a pass tried, oldest try first.
 The pass records each try in the database (`doc_settlements_pending.tried_at`), so the process that takes the lease next reads the same record.
 
 **The search table's worker and fill** (`api.RunSearchItemsWorker`, `api.RunSearchItemsFill`, Search below) keep `search_items`, and neither has one of the three shapes above.
-The worker runs in every process with no lease: every second it drains `search_items_queue`, at once again while a batch of 500 queue rows (`store.SearchItemsQueueBatch`) comes back full.
+The worker runs in each `worker` process with no lease: every second it drains `search_items_queue`, at once again while a batch of 500 queue rows (`store.SearchItemsQueueBatch`) comes back full.
 It polls because nothing notifies: inside a person's transaction a trigger writes at most one queue row and nothing else.
 Each batch is one transaction that first takes one advisory lock, `pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0)`, and only then reads the live tables, so two processes' workers and the fill write the table one batch at a time, and no row read earlier lands over a row read later.
 A batch that fails is logged at ERROR and its queue rows wait for the next tick, since they go only with the batch's commit.
@@ -5557,14 +5617,16 @@ A repeat that claims the key of one that stopped before it marked the point fini
 
 A delivery a dead process left owed is made whether anyone asks again or not.
 Every write that delivers to sessions claims each attempt before its send and settles it after, on a context its client's cancellation does not reach.
-The maintenance loop's pass, once a minute, first settles `failed`, with its receipt, every owed attempt nothing can send:
+The delivery resume loop runs once a minute under `delivery-resume`, apart from the `suggestion-outcomes` lease.
+Within its pass deadline it first tries to settle as `failed`, with its receipt, each owed attempt nothing can send:
 a mention attempt whose comment no longer holds the mention (`not
 sent: the comment no longer mentions this target`) or whose document is no longer a project's (`not sent: the document is gone`), each checked again under its owner's lock so a comment that holds its mention again keeps its attempt owed.
 A closed issue is not one of them: a message and a comment on a closed issue are delivered like any other, so an attempt stranded on an issue that closed under it is sent, not settled.
 A document that is no longer a project's owns no receipt, so that settle fails and each pass logs one `level=ERROR msg="dispatch: settle an owed delivery nothing can send"` per such attempt, which stays pending and out of every send batch until an operator restores its document or deletes its rows.
-It then sends each attempt that is still pending under a claim that has lapsed, is its message's or mention's latest, and was opened over a minute ago and inside the 72-hour duplicate window (`DELIVERY_DUPLICATE_WINDOW_MS`), the exact attempt it found under its own attempt number, so the listener drops a frame that did land;
+It then sends attempts that are still pending under a claim that has lapsed, are their message's or mention's latest, and were opened over a minute ago and inside the 72-hour duplicate window (`DELIVERY_DUPLICATE_WINDOW_MS`), each under the exact attempt number it found, so the listener drops a frame that did land;
 and the first attempt of a keyed send whose process died between committing its message and opening that attempt.
 An attempt that cannot be sent never takes a place in a send batch.
+The pass stops starting work one interval after it begins, and waits for any sends already started.
 A send to one session answers once its own attempt has settled, which keeps a person's sends to one session in the order they pressed them;
 a broadcast answers once its messages are committed, with its deliveries behind the answer.
 

@@ -46,6 +46,8 @@ docker buildx imagetools inspect ghcr.io/cybermonklabs/legion/envoy:<that commit
 | An Envoy listener | `ENVOY_URL` | Where the Agents page finds live agent sessions. Defaults to `http://127.0.0.1:9020`. A user name, a password, an `@` after its host, a query or a fragment is refused, naming the setting alone, as for each model endpoint, `DISPATCH_AGENT_SECRETS_URL` and `DISPATCH_GITHUB_API_BASE`. |
 | NATS | `NATS_URLS`, `NATS_NKEY_SEED_FILE` | Where Dispatch publishes its events for agents. The Agents page's live view also needs it. Dispatch refuses a NATS server on another machine unless `ENVOY_ALLOW_REMOTE_NATS=1`. A NATS that is down, or refuses Dispatch's credential, when Dispatch starts does not stop it: Dispatch serves, connects once NATS answers, and publishes what was written meanwhile. Set `DISPATCH_NATS_DISABLED=1` to run without it. |
 | An address to listen on | `DISPATCH_LISTEN_HOST`, `DISPATCH_PORT` | Port `8766` by default. |
+| Process roles | `DISPATCH_ROLES` | `all` by default. Use a comma-separated list of distinct roles: `api` serves the dashboard, API and live dashboard socket; `rooms` serves the document socket; `worker` runs background jobs without application routes. Every role serves `/healthz`, `/livez` and `/metrics`. |
+| Postgres pool sizes | `DISPATCH_POOL_SIZE_SHARED`, `DISPATCH_POOL_SIZE_ROOMS`, `DISPATCH_POOL_SIZE_ROOM_APPENDS`, `DISPATCH_POOL_SIZE_COMPACTION`, `DISPATCH_POOL_SIZE_EVENT_HORIZON`, `DISPATCH_POOL_SIZE_OUTBOX`, `DISPATCH_POOL_SIZE_TEXT_TREES`, `DISPATCH_POOL_SIZE_LEASES` | Optional. Set sizes only for pools the process's roles use. [Configuration](/legion/dispatch/reference/configuration/) lists the defaults and minimums. |
 | Meaning search | `DISPATCH_EMBEDDER`, and for Azure the `DISPATCH_AZURE_*` settings | Search by meaning embeds text with Cohere Embed v4 on AWS Bedrock (the default, with the AWS SDK's region and credentials) or on Azure AI Foundry (`DISPATCH_EMBEDDER=azure`: the endpoint, the deployment's tokens-per-minute quota, and either the deployment's key or a keyless sign-in through a federated token). Without it, search answers by words alone and says so. The server embeds everything it already holds by itself, at start and every ten minutes; `GET /api/v2/search-coverage` shows how far it has got. |
 
 These are the settings most deployments need, not all of them. The full list, generated from the
@@ -438,9 +440,9 @@ balancer's or Kubernetes' readiness probe at it.
   stops answering is `200` with `files: false`, so an outage of the bucket fails uploads and
   downloads and nothing else.
 - `signin` and `service_tokens` are whether the sign-in issuer and the service-account token issuer
-  have been reached, or `null` when that issuer is not set. Neither decides `ok` or the status.
+  have been reached, or `null` when the issuer is not set or the process has no `api` role. Neither decides `ok` or the status.
 - `github` names each GitHub read the server makes in the background, with how its newest attempt
-  went, or is `null` when no GitHub App is configured. It never decides `ok` or the status.
+  went, or is `null` when no GitHub App is configured or the process does not keep the record. It never decides `ok` or the status.
   [GitHub reads](#github-reads), below, says what it holds.
 - `commit` is the source commit this server's image was built from, or `null` in a build that was
   not stamped.
@@ -450,7 +452,7 @@ balancer's or Kubernetes' readiness probe at it.
 - `schema_version` is the newest database migration applied.
 - `outbox_publisher` is whether this server is the one publishing notifications to NATS now. One
   server publishes at a time, so a healthy server can say `false`, and it always does when NATS is
-  turned off. It never decides `ok` or the status.
+  turned off or the process has no `worker` role. It never decides `ok` or the status.
 
 A check that needs NATS, the bucket or sign-in asserts `nats: true`, `files: true` or `signin: true`
 itself.
@@ -602,9 +604,9 @@ attempt and counts in `envoy_dispatch_outbox_publish_failures_total`.
 
 ## GitHub rate reading
 
-Each server with the GitHub App's private key reads the App's rate counters: at start, every 10
-minutes, and in the last minute before each counter reset of any installation. A reading is due 45
-seconds before a reset, or at once when the reading before it ended inside that last minute. Each
+A server with `api` or `worker` and the GitHub App's private key reads the App's rate counters: at
+start, every 10 minutes, and in the last minute before each counter reset of any installation.
+A reading is due 45 seconds before a reset, or at once when the reading before it ended inside that last minute. Each
 reading lists the App's installations, reads first the ones in a counter's last minute, and logs
 one `github_rate_reading` line for each of them to stderr. The line is JSON, though the rest of the
 log is text, so a log store such as Cloud Logging keeps its fields. A reading costs each
@@ -738,8 +740,8 @@ one. Three things have to be true first; Dispatch checks the first for you.
   ([Migrations](#migrations)), because a rolling update runs both versions against the one
   database while it lasts.
 
-A second server also costs connections, and Postgres counts them per server. Each server opens up
-to 64 connections for requests, up to 32 for the work it runs once across the servers, the
+Postgres counts connections per process. At the default pool sizes, a process running `all` opens up
+to 64 connections for requests, up to 33 for the work it runs once across the servers, the
 intakes' holds and the keyword fill's hold, up to 8 for saving what people type in documents,
 up to 4 for loading
 documents, up to 2 for compacting documents, up to 2 for the background fill of documents'
@@ -753,23 +755,23 @@ background work when the rows that work reads change included. The other servers
 database find each server by the name of that shared connection. The fifth sends the cursors of
 the server's document sessions and its questions and answers to the other servers about a
 document. It opens the first time the server has one to send. A document edit's own notification
-goes out in the transaction that writes the edit, and needs no connection of its own. That is 123
-connections for one server at its ceiling, and twice that for two, past a default Postgres's
-limit of 100. Check the database's connection limit before you start the second server: a limit
-sized for one server, with whatever else uses that database counted in, is the thing that runs
-out.
+goes out in the transaction that writes the edit, and needs no connection of its own. That is 124
+connections for one server at its ceiling, and 248 for two, past a default Postgres's limit of 100.
+At default sizes, `api` or `api,rooms` budgets 89 connections, `rooms` alone 83, `worker` or
+`rooms,worker` 120, and `api,worker` 124. Check the database's connection limit against the sum
+for all processes, including any that overlap during a rollout and any other users of the database.
 
 What a reader sees while two servers are serving:
 
 - Nothing they write is lost, whichever server takes it. Every edit of a document is appended
   under that document's lock, edits made at the same time merge rather than overwrite, and the
   stored history holds all of them.
-- Notifications are published by one server at a time, so a second server does not reorder an
-  issue's notifications. When the publishing server stops, is killed or loses its connection to
-  NATS, the other takes over within ten seconds; the health check's `outbox_publisher` says which
-  server publishes. A publishing server whose NATS goes silent without the connection dropping,
+- Notifications are published by one worker at a time, so a second worker does not reorder an
+  issue's notifications. When the publisher stops, is killed or loses its connection to NATS,
+  another worker takes over within ten seconds; the health check's `outbox_publisher` says which
+  worker publishes. A publishing worker whose NATS goes silent without the connection dropping,
   while it has nothing to send, is found out only by its next send, which waits five seconds for
-  NATS to answer and then two for a probe of the connection: the other server then takes over
+  NATS to answer and then two for a probe of the connection: another worker then takes over
   within ten seconds of the next notification, not of the moment NATS went silent.
 - Two people on one document see each other's typing, cursors and presence, whichever server each
   one is on. Each server tells the others through Postgres, so this works while the message bus
