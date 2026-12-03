@@ -1115,6 +1115,21 @@ Copy `row` and `sample` from the refusal. Give the specific cause the evidence s
 HTTPS link that a reader can open. Include no credentials, raw message text or raw query
 arguments. A total database time or an unexplained remainder does not prove a CPU cause.
 
+#### Check browser timings before rollout
+
+Start `scripts/e2e/envoy-session-delivery.sh --serve` with the four RUM settings and a loopback capture as `DISPATCH_TEST_RUM_INTAKE_ORIGIN`.
+Use `X-Dispatch-User: live-delivery` to sign in to the loopback fixture.
+Use a fresh Chromium navigation for the Inbox, an issue page, and the agent live view.
+Use the browser context's init script to observe buffered Element Timing entries before the app starts.
+For each page, compare the first-screen action's `duration_ms` with the main content's `renderTime` from that navigation.
+Require `render_source: element`; a `frame_bound` is not an exact paint.
+
+For the margin answer, seed an ask anchored to text in the issue's spec and answer it from the visible margin on the spec tab.
+The anchored card stays visible after the answer. An unanchored ask can leave **Needs you** without showing a completion card there.
+Match the answer action's `request_id` to the response's `Dispatch-Timing-Id` and to the access log line.
+
+#### Save and validate a report
+
 Dispatch requires the exact Markdown that its document store renders. `dispatch artifact --dry-run`
 checks the spelling. On a difference it shows a bounded excerpt, not the full replacement.
 
