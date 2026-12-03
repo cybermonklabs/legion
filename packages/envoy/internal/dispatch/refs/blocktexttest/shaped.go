@@ -9,14 +9,12 @@ import (
 	"unicode/utf8"
 )
 
-// Production's block texts on 2026-12-01 and 2026-12-02, which History's documents of
-// production's shape (shapedDocuments) bring the whole fixture near: the raw bytes of a text row
-// at the 50th, 90th and 99th percentiles; text rows a version that wrote any; indexed versions a
-// document (466,413 of 63,028 documents); the share of stored text bytes in rows another row of
-// the same version holds (5,196,865 of 12,529,795 bytes in 148 sampled versions,
-// dispatch://INFRA-7336/comment/1dd57cfe-7015-437e-b1d6-fe2865424bce); and document_block_texts'
-// bytes a row (13,160,087,552 bytes for 10,441,877 rows at 2026-12-01T23:58:40Z,
-// dispatch://INFRA-7336/comment/b289785b-207c-41e6-930b-1f24830720bf).
+// Production's block texts, which History's documents of production's shape (shapedDocuments)
+// bring the whole fixture near: the raw bytes of a text row at the 50th, 90th and 99th
+// percentiles; text rows a version that wrote any; indexed versions a document (466,413 of 63,028
+// documents); the share of stored text bytes in rows another row of the same version holds
+// (5,196,865 of 12,529,795 bytes in 148 sampled versions); and document_block_texts' bytes a row
+// (13,160,087,552 bytes for 10,441,877 rows).
 const (
 	ProductionTextBytesP50      = 248
 	ProductionTextBytesP90      = 1651

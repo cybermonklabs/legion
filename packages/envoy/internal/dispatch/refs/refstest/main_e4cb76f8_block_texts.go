@@ -5,9 +5,8 @@ package refstest
 // held to, since each reads document_block_texts by name, as every build before the rule does,
 // where this build's readers read the view document_block_history. Each says which reader it
 // copies, what it binds and what it answers. They never follow an edit to the reader they copy,
-// which is what they exist to be compared with, and dispatch://INFRA-7288's contract pull
-// request deletes them with document_block_texts. A statement main builds from Go values is
-// written with main's values in place; where main writes in a visibility predicate, which reads
+// which is what they exist to be compared with. A statement main builds from Go values is written
+// with main's values in place; where main writes in a visibility predicate, which reads
 // graph_nodes alone and no block text, the statement is a func that takes the predicate as refs
 // renders it, since this package imports nothing of refs.
 
@@ -18,8 +17,7 @@ package refstest
 // the block as $2 and the version as $3, and answers whether the document has the version, whether
 // a block-aware build indexed it, the document's earliest indexed version, the block's latest text
 // at or before the version, and the latest version that recorded the block deleted; main's
-// BlockTextAt answers no text where the version is not indexed. dispatch://INFRA-7288's contract
-// pull request deletes it with document_block_texts.
+// BlockTextAt answers no text where the version is not indexed.
 const MainE4cb76f8BlockTextAt = `
 		select exists (select 1 from artifact_versions where artifact_id = $1 and number = $3),
 		       exists (select 1 from document_indexed_versions where artifact_id = $1 and version = $3),

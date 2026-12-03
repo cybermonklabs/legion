@@ -10,10 +10,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// Production's shape on 2026-12-01T23:38:50Z (dispatch://INFRA-7336/comment/307436e9-27d1-4803-9a61-667a60b96698),
-// which the sizing fixtures of api's TestTheBlockLinkAndSearchTablesAreSizedOnProductionsShape and
-// docs' TestTheDocUpdatesFixtureIsShapedLikeProductions hold their documents to: 466,413 indexed
-// versions of 63,028 documents, 4,507,539 blocks of 63,029 documents and 1,629,398 links.
+// Production's shape, which the sizing fixtures of api's
+// TestTheBlockLinkAndSearchTablesAreSizedOnProductionsShape and docs'
+// TestTheDocUpdatesFixtureIsShapedLikeProductions hold their documents to: 466,413 indexed versions
+// of 63,028 documents, 4,507,539 blocks of 63,029 documents and 1,629,398 links.
 const (
 	ProductionVersionsPerDocument = 466413.0 / 63028
 	ProductionBlocksPerDocument   = 4507539.0 / 63029

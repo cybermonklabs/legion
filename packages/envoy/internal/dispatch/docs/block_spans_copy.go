@@ -8,10 +8,9 @@ package docs
 // document_block_spans_owed names, then, while the copy row (document_block_spans_copy) is
 // sweeping, the next documents of document_block_texts keyset on artifact_id, each given its owed
 // entry first, and then, while it is verifying, checks document_block_texts against the spans in
-// key ranges. Where document_block_texts is gone, as after the contract migration of
-// dispatch://INFRA-7288's pull request, it does nothing and logs nothing; on a server below
-// PostgreSQL 17, which lacks the transaction_timeout its bounds set, it copies nothing and logs one
-// line a tick that says so.
+// key ranges. Where document_block_texts is gone, as after the contract migration, it does nothing
+// and logs nothing; on a server below PostgreSQL 17, which lacks the transaction_timeout its bounds
+// set, it copies nothing and logs one line a tick that says so.
 //
 // Every transaction of the copy that takes a document's owner lock begins with the server bounds
 // statement (copyBoundsStatement), each setting local to the transaction, so the server ends the
@@ -48,17 +47,17 @@ import (
 // text or whose holder's text passes it is copied, detached, compared and held in a transaction
 // of its own. One comparison of a key at the cap fits the locked statement_timeout
 // (TestOneComparisonAtTheByteCapFitsTheLockedDeadline: 74 ms of copyStatementBound's 500 ms for a
-// short text at the end of a multibyte holder of 8 MiB, on 2026-12-03 in the issue pod, Postgres
-// 18.7). copyRowsPerTick is the most rows one tick writes and the verification sweep checks;
-// verifyBatchKeys the most keys of one document a check range compares; copyBatchDeadline the Go
-// deadline of a locked batch, which only stops its work early, since the server's bounds
-// (copyStatementBound, copyTransactionBound) are the ones that hold. oversizedCopyBytesPerSecond
-// is the rate a large key's limits are scaled at (copyLimits.scaled), with a margin of two:
-// TestAnOversizedTextIsCopiedInATransactionOfItsOwn measured, in three runs on 2026-12-03 in the
-// issue pod, the copy of a 20 MB text at 130 to 175 MB a second, and its slowest transaction of a
-// large key, a 9 MB span checked and read back through a 9 MB multibyte holder (substr), at 43 to
-// 46 MB a second; one rate scales every step, so it is the slowest, rounded down to 32 MiB a
-// second, which gives a 20 MB text limits of 1.19 s and that slowest step 2.6 times its time.
+// short text at the end of a multibyte holder of 8 MiB, on Postgres 18.7). copyRowsPerTick is the
+// most rows one tick writes and the verification sweep checks; verifyBatchKeys the most keys of
+// one document a check range compares; copyBatchDeadline the Go deadline of a locked batch, which
+// only stops its work early, since the server's bounds (copyStatementBound, copyTransactionBound)
+// are the ones that hold. oversizedCopyBytesPerSecond is the rate a large key's limits are scaled
+// at (copyLimits.scaled), with a margin of two: TestAnOversizedTextIsCopiedInATransactionOfItsOwn
+// measured, in three runs, the copy of a 20 MB text at 130 to 175 MB a second, and its slowest
+// transaction of a large key, a 9 MB span checked and read back through a 9 MB multibyte holder
+// (substr), at 43 to 46 MB a second; one rate scales every step, so it is the slowest, rounded
+// down to 32 MiB a second, which gives a 20 MB text limits of 1.19 s and that slowest step 2.6
+// times its time.
 const (
 	copyBatchRows                     = 2000
 	copyByteCap                 int64 = 8 << 20
@@ -83,11 +82,11 @@ const (
 )
 
 // copyBoundsStatement is the first statement of every transaction of the copy that writes or takes
-// a document's owner lock (dispatch://INFRA-7336/comment/10aed022-050a-4c1c-a672-2792afe9d1b6):
-// Postgres ends the session once the transaction passes $1 or waits $3 (copyIdleBound) between two
-// statements, a lock wait ends at 500 ms and each statement at $2. transaction_timeout starts its
-// timer when it is set, so it is set first. Each setting is local to the transaction (is_local
-// true), so a later transaction on the same pool connection gets none of them.
+// a document's owner lock: Postgres ends the session once the transaction passes $1 or waits $3
+// (copyIdleBound) between two statements, a lock wait ends at 500 ms and each statement at $2.
+// transaction_timeout starts its timer when it is set, so it is set first. Each setting is local
+// to the transaction (is_local true), so a later transaction on the same pool connection gets none
+// of them.
 const copyBoundsStatement = `select set_config('transaction_timeout', $1, true),
 	set_config('idle_in_transaction_session_timeout', $3, true),
 	set_config('lock_timeout', '500ms', true),
@@ -1121,10 +1120,11 @@ func (tick *copyTick) copyDocument(ctx context.Context, document string) error {
 	return nil
 }
 
-// fail logs err, a step of document's copy that left it owed, and answers the context's error
-// where the context ended. A batch that passed its deadline halves the document's cap for the next
-// tick; a plan made stale by a write, or a document gone, is no failure; a read-back that found
-// another text adds to mismatches and names each key.
+// fail answers the context's error where the context ended, and otherwise reports err, a step of
+// document's copy, and answers nil: it logs nothing for no error, a plan made stale by a write, a
+// document gone or a holder still held (errCopyHeld); it adds a read-back that found another text
+// to mismatches and names each key (mismatched); and it logs any other error as one that left the
+// document owed.
 func (tick *copyTick) fail(ctx context.Context, document, step string, err error) error {
 	if ctx.Err() != nil {
 		return ctx.Err()

@@ -357,7 +357,7 @@ func TestAnOldBuildsWriteMarksItsDocumentForTheCopy(t *testing.T) {
 		t.Error("write_legacy_block_texts left an owed row on an unmarked document")
 	}
 
-	// Calling write_legacy_block_texts on an already-owed document raises its generation (step 5).
+	// Calling write_legacy_block_texts on an already-owed document raises its generation.
 	if _, err := s.Pool.Exec(ctx, `select write_legacy_block_texts($1::uuid, $2, $3::text[], $4::text[])`,
 		docDirect, 2, []string{"b2"}, []string{"second version"}); err != nil {
 		t.Fatalf("write_legacy_block_texts on owed doc: %v", err)

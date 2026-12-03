@@ -1,11 +1,11 @@
 package storetest
 
-// The inventories of INFRA-7336's tables: each table and item whose size R1 asks for, with the
-// fixture of production's shape that measures it (IssueTableItems), and each of R4's tables, with
-// the test that holds its rule and its restore (IssueTableCases). A measuring test records each
-// size through TableSizes and a rule test each case through RuleCases, and the recorder fails the
-// test, naming the table, for an entry it left out. So a table that drops out of a test fails that
-// test rather than leaving a hole in the measurements.
+// The inventories of the tables: each table and item whose size R1 asks for, with the fixture of
+// production's shape that measures it (IssueTableItems), and each of R4's tables, with the test
+// that holds its rule and its restore (IssueTableCases). A measuring test records each size
+// through TableSizes and a rule test each case through RuleCases, and the recorder fails the test,
+// naming the table, for an entry it left out. So a table that drops out of a test fails that test
+// rather than leaving a hole in the measurements.
 
 import (
 	"context"

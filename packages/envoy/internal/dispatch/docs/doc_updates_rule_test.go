@@ -173,9 +173,8 @@ func requireRowsAsWritten(t *testing.T, got, want []updateRow) {
 	}
 }
 
-// productionDocUpdatesRowsPerDocument is doc_updates' rows a document on 2026-12-01T23:38:50Z:
-// 63,178 rows for 63,029 documents, 121 of them owed a compaction
-// (dispatch://INFRA-7336/comment/307436e9-27d1-4803-9a61-667a60b96698).
+// productionDocUpdatesRowsPerDocument is doc_updates' rows a document in production: 63,178 rows
+// for 63,029 documents, 121 of them owed a compaction.
 const productionDocUpdatesRowsPerDocument = 63178.0 / 63029
 
 // R1's size of doc_updates a row and a document, on a fixture of production's mix: the rule test

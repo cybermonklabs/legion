@@ -79,8 +79,7 @@ const (
 
 // The readings already in the source tree, which the run prints beside its own. They were taken
 // on another machine and are no arm of this comparison: what a reader takes from them is the
-// shape of the cost, never a figure to hold this pod's to. The first two were taken when the
-// bound was 2,000 blocks, before the block-text rule lowered it to 1,600.
+// shape of the cost, never a figure to hold this pod's to.
 var writeCostRecorded = []string{
 	"1,999 blocks, indexed in its own write under the bound's earlier 2,000: 234, 239 and 252 ms (docs/reference_excerpts.go, deferBlockIndexBlocks)",
 	"2,001 blocks, whose index the write deferred past that 2,000: 144, 145 and 157 ms (docs/reference_excerpts.go, deferBlockIndexBlocks)",
@@ -302,8 +301,8 @@ func writeCostTick(t *testing.T, corpus *writeCostCorpus, run int) time.Duration
 // Each bound is the worst ratio of three clean runs of 2026-11-22 times 1.1, rounded up to the
 // next 0.25. The runs are the Jobs infra-1149-i16-wc-clean1-r7zl6, infra-1149-i16-wc-clean2-75fxf
 // and infra-1149-i16-wc-clean3-r5wbd, each of 772fb8e06f40 against 7a56b1c7eeeb in a builds Job
-// of 8 CPUs. They measured the document one block under the bound as it then stood, 1,999 blocks
-// under 2,000; no run has measured the 1,599 blocks the bound of 1,600 leaves it:
+// of 8 CPUs. They measured a document of 1,999 blocks; no run has measured the 1,599 blocks of
+// writeCostUnderBlocks:
 //
 //	path                                          statistic  clean 1  clean 2  clean 3  worst  bound
 //	comment create                                p99        1.38     1.29     1.25     1.38   1.75
@@ -521,8 +520,8 @@ const writeCostPrintedRows = 20
 // document appends on this child's arm: the tuples of the changed block alone. They are the
 // changed item's new block's in_document, part_of, visibility and state = live, and the dropped
 // block's state = gone. It was measured on 2026-11-22 in Job infra-1149-i16-rows-clean-v5zz4 at
-// 772fb8e06f40, on the document as it then was, 1,999 blocks, where the stated control, a part_of
-// tuple for every block of the document (refs' planBlockParents), appended 2,003 in Job
+// 772fb8e06f40, on a document of 1,999 blocks, where the stated control, a part_of tuple for every
+// block of the document (refs' planBlockParents), appended 2,003 in Job
 // infra-1149-i16-rows-control-qphjc. The count is what decides that control, which a ratio of time
 // may still pass: a part_of stated again for every block appends thousands of rows where the
 // changed block alone appends 5.

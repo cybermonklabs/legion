@@ -49,10 +49,9 @@ var oversizedFixedDeadline = flag.Bool("oversized-fixed-deadline", false,
 // The bounds of the rule's bytes per item (check c-block-texts-rule): document_block_spans' bytes,
 // heap, TOAST and indexes (pg_total_relation_size), over each item of the block-text fixture of
 // production's shape, after the copy to its end and the contract migrations. Each is the figure
-// TestTheBlockTextRuleHoldsTheStatedBytesPerItem measured on 2026-12-03 in the issue pod
-// (Postgres 18.7: 3,678,208 bytes over 11,398 rows, 504 indexed versions, 8,953 pairs and 7,104
-// current blocks, against main's document_block_texts' 6,062,080 bytes, 60.7 %), rounded up by
-// about 5 %.
+// TestTheBlockTextRuleHoldsTheStatedBytesPerItem measured (Postgres 18.7: 3,678,208 bytes over
+// 11,398 rows, 504 indexed versions, 8,953 pairs and 7,104 current blocks, against main's
+// document_block_texts' 6,062,080 bytes, 60.7 %), rounded up by about 5 %.
 const (
 	blockTextsBytesPerRowBound          = 338
 	blockTextsBytesPerVersionBound      = 7_660
@@ -2340,11 +2339,11 @@ const (
 // within 10 % of the time the hook recorded. In every row too, the copy then runs to its end, the
 // document leaves the owed table, the rule holds (refstest.RequireSpansConsistent), and after the
 // contract migrations each text reads back byte for byte. The first row measures the bytes a
-// second of the copy of a 20 MB text, and gives its lock time that Task 9's handoff quotes. Each
-// row measures the bytes a second of each of its large keys' transactions, its bytes over the time
-// it worked, its lock to its end without a pause its hook made, and the test logs the slowest of
-// any row, a span checked and read back through its holder's text: oversizedCopyBytesPerSecond is
-// set at or below it, since every step's limits are scaled at that one rate.
+// second of the copy of a 20 MB text, and gives its lock time. Each row measures the bytes a
+// second of each of its large keys' transactions, its bytes over the time it worked, its lock to
+// its end without a pause its hook made, and the test logs the slowest of any row, a span checked
+// and read back through its holder's text: oversizedCopyBytesPerSecond is set at or below it,
+// since every step's limits are scaled at that one rate.
 func TestAnOversizedTextIsCopiedInATransactionOfItsOwn(t *testing.T) {
 	// Not parallel: it times writes against copyLockBound's one second and each large key's
 	// transaction against its lock time, and holds texts of 20 MB, which the package's parallel
@@ -2389,9 +2388,9 @@ func TestAnOversizedTextIsCopiedInATransactionOfItsOwn(t *testing.T) {
 // of a sibling document of the same issue waits behind the copy's transaction, and answers only
 // after the pause. The tick's line gives oversized_texts 1, the text's bytes as
 // oversized_largest_bytes, and oversized_lock_held_max_ms within 10 % of the time the copy's
-// transaction held the lock as the hook recorded it, which Task 9's handoff quotes. The time the
-// transaction worked, its lock to its commit without the pause, gives the bytes a second of the
-// copy of a large key's own text, which the row logs.
+// transaction held the lock as the hook recorded it. The time the transaction worked, its lock to
+// its commit without the pause, gives the bytes a second of the copy of a large key's own text,
+// which the row logs.
 func oversizedMissingKey(t *testing.T, r *oversizedRow) {
 	big := largeText(1, oversizedBytes)
 	r.legacyWrite(t, []string{"big"}, []string{big})
@@ -3311,7 +3310,7 @@ const copyTicksBound = 400
 
 // copyService builds a document service on database, shut down when the test ends, whose lines go
 // to the log it answers. When the test ends it logs the longest time any tick of its copy logged
-// that a batch held a document's owner lock (lock_held_max_ms), which Task 9's handoff quotes.
+// that a batch held a document's owner lock (lock_held_max_ms).
 func copyService(t *testing.T, database *store.Store) (*Service, *storetest.LockedLog) {
 	t.Helper()
 	logs, logger := testLogger(slog.LevelInfo)
@@ -3719,7 +3718,7 @@ func indexHandVersion(ctx context.Context, tx pgx.Tx, document string, number in
 	return nil
 }
 
-// The contract migrations' files, which dispatch://INFRA-7288's pull request carries.
+// The contract migrations' files.
 const (
 	contractDrained       = "block_texts_contract_1_drained.sql"
 	contractDrainedCensus = "block_texts_contract_1_drained.census.sql"

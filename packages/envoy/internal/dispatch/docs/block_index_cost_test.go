@@ -32,16 +32,15 @@ const (
 
 // The in-request block index keeps the budget deferBlockIndexBlocks was set by under the
 // block-text rule. A list one block under the bound, a list and deferBlockIndexBlocks - 2 items,
-// as the bound's measurement wrote one of 1,999 blocks at its old bound of 2,000
-// (reference_excerpts.go), is indexed from the plan of refs.BlockIndexing to its commit, the
-// part of a write the rule changes, on three paths: a new version that changes one item, a new
-// version that rewrites every item, and a same-version re-index, which reads the version's rows the
-// history holds and holds them again, here of the version rewritten whole with one item respelled
-// in place. Each path runs five times with the rule and five times with the writer in main's shape
-// (refs.WriteBlockTextsAsMain), each on a document of its own, the two shapes taking turns, and
-// the medians are logged in µs a block. For each path, the rule's median over main's, times the 46
-// µs a block the bound was measured at, times deferBlockIndexBlocks, must stay within the 100 ms
-// budget.
+// as the bound's measurement wrote one of 1,999 blocks (reference_excerpts.go), is indexed from
+// the plan of refs.BlockIndexing to its commit, the part of a write the rule changes, on three
+// paths: a new version that changes one item, a new version that rewrites every item, and a
+// same-version re-index, which reads the version's rows the history holds and holds them again,
+// here of the version rewritten whole with one item respelled in place. Each path runs five times
+// with the rule and five times with the writer in main's shape (refs.WriteBlockTextsAsMain), each
+// on a document of its own, the two shapes taking turns, and the medians are logged in µs a block.
+// For each path, the rule's median over main's, times the 46 µs a block the bound was measured at,
+// times deferBlockIndexBlocks, must stay within the 100 ms budget.
 func TestTheInRequestBlockIndexKeepsItsBudget(t *testing.T) {
 	// Not parallel: it times writes, which other tests' load would move.
 	database := storetest.Open(t)

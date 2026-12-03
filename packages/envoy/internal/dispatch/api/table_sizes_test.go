@@ -24,9 +24,9 @@ const sizingProject = "SIZE"
 // block-text fixture (blocktexttest.SizingDocument), 180 in 7 versions and 120 in 8, each version
 // with dispatch:// links to blocks of other fixture documents, chosen in a fixed order, at
 // production's rate of links a block. The fixture's indexed versions a document, blocks a document
-// and links a block must each be within 5 % of production's on 2026-12-01T23:38:50Z
-// (blocktexttest.Production*), and each table's bytes a row and an item are recorded through
-// storetest.TableSizes. The restore storetest.Restore makes of the database holds the same counts.
+// and links a block must each be within 5 % of production's (blocktexttest.Production*), and each
+// table's bytes a row and an item are recorded through storetest.TableSizes. The restore
+// storetest.Restore makes of the database holds the same counts.
 func TestTheBlockLinkAndSearchTablesAreSizedOnProductionsShape(t *testing.T) {
 	t.Parallel()
 	handler, database := blockIndexHandler(t)

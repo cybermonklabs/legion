@@ -60,11 +60,10 @@ func AsMainLeavesThem(t testing.TB, db Database) {
 	}
 }
 
-// ContractFile is the text of the contract migration file name of store's testdata, which
-// dispatch://INFRA-7288's pull request carries: C1, block_texts_contract_1_drained.sql, its census
-// query block_texts_contract_1_drained.census.sql, or C2, block_texts_contract_2_drop.sql. The
-// files are found beside this source file, so a test of any package reads the same ones. A file
-// that does not read fails t, naming it.
+// ContractFile is the text of the contract migration file name of store's testdata: C1,
+// block_texts_contract_1_drained.sql, its census query block_texts_contract_1_drained.census.sql,
+// or C2, block_texts_contract_2_drop.sql. The files are found beside this source file, so a test
+// of any package reads the same ones. A file that does not read fails t, naming it.
 func ContractFile(t testing.TB, name string) string {
 	t.Helper()
 	_, source, _, ok := runtime.Caller(0)

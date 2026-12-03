@@ -441,7 +441,7 @@ func copyTheHistory(t *testing.T, from, to *store.Store) {
 	}
 }
 
-// The contract migrations' files, which dispatch://INFRA-7288's pull request carries.
+// The contract migrations' files.
 const (
 	contractDrained = "block_texts_contract_1_drained.sql"
 	contractDrop    = "block_texts_contract_2_drop.sql"
