@@ -5,7 +5,6 @@ import { sessionDirectory, writeAtomically } from "@legion/envoy-client/dispatch
 import { hasErrnoCode } from "@legion/envoy-client/errors";
 import { handledAttemptKey } from "@legion/pi-shared/dispatch-user-turn";
 import { z } from "zod";
-import { shellCommandFrom } from "./typed-shell";
 
 export const COMMAND_RECEIPT_ENTRY = "envoy-dispatch-command-receipt";
 
@@ -23,12 +22,14 @@ const markedReceipt = address.extend({
     "shell-started",
     "shell-refused",
   ]),
+  reason: z.literal("too-late").optional(),
 });
 const receipt = z.union([
   address.extend({
     state: z.literal("pending"),
     body: z.string(),
     mode: z.enum(["aside", "steer"]),
+    confirmed_at_ms: z.number().int().nonnegative(),
   }),
   markedReceipt,
 ]);
@@ -47,18 +48,7 @@ export function commandReceipts(entries: readonly unknown[], session: string) {
     if (!read.success || read.data.session_id !== session) continue;
     const mark = read.data;
     const key = handledAttemptKey(mark.message_id, mark.attempt);
-    const previous = receipts.get(key);
-    // Older Pi versions wrote "spent" before running or refusing a shell command. Only a
-    // preceding pending shell receipt identifies that case, and it does not prove launch.
-    if (
-      mark.state === "spent" &&
-      previous?.state === "pending" &&
-      shellCommandFrom(previous.body) !== undefined
-    ) {
-      receipts.set(key, { ...mark, state: "shell-launching" });
-    } else {
-      receipts.set(key, mark);
-    }
+    receipts.set(key, mark);
   }
   return receipts;
 }

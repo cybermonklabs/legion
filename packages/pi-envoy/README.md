@@ -257,20 +257,28 @@ Envoy inbound is unavailable nor that it is restored.
 A person's Send or Aside becomes the session's own user turn only through `acceptUserTurn`
 (`@legion/pi-shared/accept-user-turn`), which claude-envoy runs too. Only Dispatch's 200 to the
 accept makes a turn, and the turn runs the stored body that answer carries, never the frame's own
-text; every other frame, and every accept that fails, times out or is refused, stays a card. The
-record of handled attempts keys on the attempt a frame names, so a client on the bus that reads
-the `message.created` event and names that attempt first spends it, and the person's own frame
-then stays a card: that is the record's limit, which `acceptUserTurn`'s doc comment explains.
+text. Other messages stay cards unless the recipient check stops an accept for a command
+candidate. The attempt record keys on the attempt a frame names. A client on the bus that
+reads the `message.created` event and names that attempt first can prevent the person's turn.
 
-If Pi leaves or stops a session with a confirmed `!` still waiting to launch, the original
-session runs it once on return and replies with its result.
-A `!` accept that answers after the host leaves is refused, not run on return.
-An unstarted `/` command is also refused on return.
+If Pi closes the relay before handing an accepted plain Send or Aside to the host, it replies
+from the original session. The message can still appear as a card when that session resumes,
+without a second accept.
+
+If a confirmed `!` returns within 60 seconds of confirmation on the host clock, the session
+runs it once. The command waits for an earlier shell without blocking cards or turns. If it
+returns too late, the reply says that the command did not run.
+
+Pi refuses an unstarted `/` on return. It also refuses a command candidate on return if the
+recipient check stopped its first accept POST. When a `!` accept answers after the host has
+left, Pi replies that it did not run and never runs it on return. A host without
+`sendUserInput` treats `!` lines as ordinary text and still refuses slash commands.
 
 If Pi stops during or after shell launch without delivering a result, it does not run the
 command again on return. The Dispatch reply says the result is unknown. If Dispatch already
 stored a reply, that reply stands. A reply still in flight across a session switch can finish
-before Pi settles the returned frame. The agent does not receive the raw command line on return.
+before Pi settles the returned frame. The agent does not receive the raw line of a command
+Pi handles as a command on return.
 
 The live view tags the person's message with its Dispatch id, read from the injected-user-turn
 record (`matchInjectedUserTurn` in `@legion/pi-shared/injected-user-turns`), and Dispatch's page

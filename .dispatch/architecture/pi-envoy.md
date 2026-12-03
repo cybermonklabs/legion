@@ -20,21 +20,27 @@ The relay checks that it still owns the frame and that the host still has the re
 Closing a relay releases claims for queued handoffs before the new relay can receive their copies.
 An untargeted card already in preparation can still follow a host move.
 If the relay closes or the host leaves before handoff, the relay returns an accepted Send or Aside to the listener.
-A plain message returns as a card without another accept or a “not sent” reply.
-For a `!` or `/` command, the relay records a private receipt before it releases the accept queue.
-The receipt names the session, message and attempt and holds the body and mode Dispatch accepted, not the frame's text.
+Pi posts one first reply as the original session for an accepted plain Send or Aside.
+Pi does not wait for handoff or redelivery to post it. At shutdown, this work shares the existing shutdown deadline.
+If the session resumes, the message returns as a card without another accept.
+For a supported `!` or `/` command, the relay records a private receipt before it releases the accept queue.
+The pending receipt names the session, message and attempt. It stores Dispatch's confirmed body and mode, and the host time when Dispatch answered.
 Only the addressed session restores the receipt, even if a fork copied its history.
-On redelivery, the session runs a pending `!` in its own directory and refuses a pending `/` with one “not sent” reply.
+If the recipient check stops the first accept POST, Pi records only a refusal for a command candidate and replies on redelivery.
+Pi compares the receipt's confirmation time with the host clock when the pending `!` returns.
+An older pending `!` gets one reply that says it did not run because the session resumed too late.
+A `!` that returns within 60 seconds waits for any earlier shell without blocking handoff.
+Pi checks the relay, shell slot and original directory again before launch.
+A pending `/` gets one reply that says it did not run.
 Pi writes a receipt before launching the shell so that a stop at launch cannot cause a repeat.
 A second receipt records when the shell process starts.
-An older spent receipt following a pending `!` proves neither launch nor refusal.
 On redelivery, Pi waits for any live reply for that attempt.
 If the result is unknown, Pi tells the person what the receipt proves and that it did not run the command again.
 Dispatch returns the first stored reply rather than adding another.
 Pi settles the shell frame or returned slash refusal only after Dispatch confirms its reply.
 If a reply fails, Pi returns the frame to the listener so it can try again.
 A shell accept that answers after the host leaves gets a “not run” reply.
-Redelivery never shows the agent the raw command line.
+Confirmed commands and commands refused by the recipient check do not return as raw lines. A host without typed input treats `!` as ordinary text.
 If the addressed transcript is closed, Pi records late refusals and answers in the recipient's private state directory without command text.
 
 AskGate's rules check (`extensions/askgate/rules-check.ts`) reads the new asks out of a gated write's own arguments and judges each opener against its two rules. For an upload it leaves out the openers the current version of that document already holds: one naming a block id that version holds, and one naming no id whose question is word for word a question that version holds, because the server gives such a block the live block's id (`pmdoc`'s `carryBlockIDs`) and the upload opens no ask for it, so judging it would refuse a re-upload of an unchanged document for its own ask block. Both sides are read with one scan (`askBlocks`) over the markdown the check already fetched, so it makes no second read and a match means the same text, trimmed, on each side. An opener whose question matches none of them is judged as before.
