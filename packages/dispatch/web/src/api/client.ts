@@ -1109,8 +1109,9 @@ export class DispatchApiClient {
       let answer: Response;
       try {
         const named = timing !== undefined && prepareNamedRequest(timing.press);
-        const outgoing: RequestInit =
-          named ? { ...sent, headers: [...sent.headers, [DISPATCH_TIMING, "1"]] } : sent;
+        const outgoing: RequestInit = named
+          ? { ...sent, headers: [...sent.headers, [DISPATCH_TIMING, "1"]] }
+          : sent;
         if (timing !== undefined) {
           timing.attemptAt = named ? startNamedRequest(timing.press) : undefined;
         }
