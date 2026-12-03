@@ -300,13 +300,14 @@ func asReaderOfAsks(login string) http.Header {
 
 // ───── the notification stream ──────────────────────────────────────────────
 
-// waitForEveryEventPublished waits for every event row the outbox publishes to carry published_at,
-// through testwait with no bound of its own. A row whose payload says `pending` is a subscription
-// command the outbox never publishes, so it is not waited for; the predicate is spelled as the
-// outbox's own (outbox.readBatchSQL).
+// waitForEveryEventPublished waits for every event row the outbox publishes to carry published_at.
+// A row whose payload says `pending` is a subscription command the outbox never publishes, so it
+// is not waited for; the predicate is spelled as the outbox's own (outbox.readBatchSQL). The wait
+// has no bound of its own, and one whose events stay unpublished fails by name, with the count it
+// last read, where every shared wait gives up (testwait.Until).
 func waitForEveryEventPublished(t *testing.T, database *store.Store) {
 	t.Helper()
-	testwait.Until(t, "every event the outbox publishes to carry published_at", func() (string, bool) {
+	testwait.Until(t, "every event the outbox publishes to carry published_at (the unpublished events last counted)", func() (int, bool) {
 		var unpublished int
 		if err := database.Pool.QueryRow(context.Background(), `
 			select count(*) from events
@@ -314,7 +315,7 @@ func waitForEveryEventPublished(t *testing.T, database *store.Store) {
 		`).Scan(&unpublished); err != nil {
 			t.Fatalf("count unpublished events: %v", err)
 		}
-		return fmt.Sprintf("%d events unpublished", unpublished), unpublished == 0
+		return unpublished, unpublished == 0
 	})
 }
 
