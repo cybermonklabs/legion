@@ -811,7 +811,6 @@ place func server.supersedeOvertakenAttempts sites=1 writes=
 place func server.sweepClosedIssueAsksTx sites=1 writes=
 place func server.sweepIssueAskBlocksTx sites=1 writes=
 place func server.systemMessagePosted sites=1 writes=
-place func server.tallyCollaboratorEvents sites=1 writes=
 place func server.tasksAtTheCut sites=1 writes=
 place func server.undeliverableDeliveries sites=1 writes=
 place func server.unsnoozeAskIn sites=2 writes=user_ask_snooze
@@ -847,6 +846,7 @@ place func sweepGoingRequests sites=4 writes=going_events,going_requests
 place func sweepRequestKeys sites=1 writes=request_keys
 place func sweepSearchRecords sites=1 writes=search_records
 place func sweepSearchTermQueue sites=1 writes=search_term_queue
+place func tallyCollaboratorEvents sites=1 writes=
 place func testHookFanout.acknowledge sites=1 writes=
 place func testHookFanout.call sites=1 writes=
 place func testHookFanout.dial sites=2 writes=

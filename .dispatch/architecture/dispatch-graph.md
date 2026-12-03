@@ -7,6 +7,7 @@ paths:
   - packages/envoy/internal/dispatch/graphcensus
   - packages/envoy/internal/dispatch/prioritystore
   - packages/envoy/internal/dispatch/workflowstore
+  - packages/envoy/internal/dispatch/aamove
   - packages/envoy/internal/dispatch/pmdoc/schemanodes
   - packages/envoy/dispatchwire/graph
   - packages/envoy/dispatchwire/events/graph.go
