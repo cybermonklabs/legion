@@ -509,6 +509,9 @@ export interface StandinProvider {
   /** The models also take images, which makes snapcompact a compaction method they can run; text
    * only by default. */
   readonly images?: boolean;
+  /** The models take a thinking level, which `/effort` and `set_thinking_level` set and each
+   * Messages request then carries; no thinking by default. */
+  readonly reasoning?: boolean;
 }
 
 /** What `writeStandinProfile` writes when a caller names no providers: the one model every pane
@@ -549,7 +552,7 @@ export async function writeStandinProfile(
     path.join(agent, "models.yml"),
     [
       "providers:",
-      ...providers.flatMap(({ provider, models, images }) => [
+      ...providers.flatMap(({ provider, models, images, reasoning }) => [
         `  ${provider}:`,
         `    baseUrl: ${base}/anthropic`,
         "    auth: apiKey",
@@ -559,7 +562,7 @@ export async function writeStandinProfile(
         ...models.flatMap((id) => [
           `      - id: ${id}`,
           `        name: Stand-in ${id}`,
-          "        reasoning: false",
+          `        reasoning: ${reasoning === true}`,
           `        input: ${images === true ? "[text, image]" : "[text]"}`,
           "        contextWindow: 200000",
           "        maxTokens: 8000",

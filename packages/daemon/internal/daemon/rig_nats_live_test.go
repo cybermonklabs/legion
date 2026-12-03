@@ -58,8 +58,7 @@ import (
 )
 
 // rigGrantsEnv names the JSON file scripts/e2e/lib/live-rig-grants.go wrote (rigGrants), and
-// rigNATSBinEnv the nats-server binary lib/live-rig.sh installed, which live-daemon-proof.sh's own run
-// names the same way.
+// rigNATSBinEnv the nats-server binary lib/live-rig.sh installed.
 const (
 	rigGrantsEnv  = "LEGION_E2E_RIG_GRANTS"
 	rigNATSBinEnv = "LEGION_E2E_NATS_BIN"
@@ -230,8 +229,7 @@ func marshalNoEscape(value any) (string, error) {
 }
 
 // natsClientPort and natsMonitorPort read the two ports the server bound out of the lines it logs
-// once it listens, by the digits after the address's last colon, as live-daemon-proof.sh reads
-// the client port.
+// once it listens, by the digits after the address's last colon.
 var (
 	natsClientPort  = regexp.MustCompile(`Listening for client connections on \S+:(\d+)`)
 	natsMonitorPort = regexp.MustCompile(`Starting http monitor on \S+:(\d+)`)

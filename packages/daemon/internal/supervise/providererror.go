@@ -122,15 +122,18 @@ func (m *Machine) providerErrored(ctx context.Context, r StreamPromptResult) err
 // the plugin sent, an Envoy message, a background job's result — from its turn-outcome report
 // (turnOutcome), as providerErrored judges a prompt's turn from that prompt's result, and in the
 // same run of provider-error turns (providerErrorTurnEnded); a clean report ends that run in
-// turnOutcome, whoever ran the turn. It differs in one thing: no task is the turn's to keep or send
-// again, since whatever the claim owes, this turn did not carry it, and the reminder that started
-// it keeps its own pace (packages/pi-shared/src/phase-reminder.ts). So a refusal that can clear, or
-// whose report carries no status, is counted and written down and nothing more, and the notice at
-// providerErrorRunTold says that nothing is sent again. The cause is built from the status and the
-// class the report carries (Code, pi-legion's reading of the refusal with the host's own
-// classifier), so a cyber-policy refusal fails the claim here as its prompt's result would, and
-// the notice names no model, since a report carries none. Whether the report failed the claim is
-// what the turn-outcome answer says (Machine.turnOutcomeFailed, HandleTurnOutcome).
+// turnOutcome, whoever ran the turn. It differs in one thing: no task is the turn's to send again,
+// since whatever the claim owes, the plugin saw no prompt of the daemon's start this turn, and the
+// reminder that started it keeps its own pace (packages/pi-shared/src/phase-reminder.ts). So a
+// refusal that can clear, or whose report carries no status, is counted and written down and
+// nothing more, and the notice at providerErrorRunTold says that nothing is sent again. A refusal
+// that fails the claim keeps the task a turn confirmed for whoever retries the claim
+// (keepConfirmedTask), since the run this report judges can be the one a prompt's result reports
+// too. The cause is built from the status and the class the report carries (Code, pi-legion's
+// reading of the refusal with the host's own classifier), so a cyber-policy refusal fails the claim
+// here as its prompt's result would, and the notice names no model, since a report carries none.
+// Whether the report failed the claim is what the turn-outcome answer says
+// (Machine.turnOutcomeFailed, HandleTurnOutcome).
 func (m *Machine) unpromptedTurnEnded(ctx context.Context, r RequestTurnOutcome) error {
 	_, failed, err := m.providerErrorTurnEnded(ctx, providerErrorTurn{
 		status: r.HTTPStatus, code: r.Code,
@@ -139,6 +142,7 @@ func (m *Machine) unpromptedTurnEnded(ctx context.Context, r RequestTurnOutcome)
 		turn:  "a turn this claim's agent ran with no prompt of the daemon's",
 		next: "the last of them ran no prompt of the daemon's (a phase reminder, an Envoy message or a " +
 			"background job's result), so the daemon sends no task again for it",
+		beforeFail: m.keepConfirmedTask,
 	})
 	m.turnOutcomeFailed = failed
 	if err != nil || failed {
@@ -147,20 +151,41 @@ func (m *Machine) unpromptedTurnEnded(ctx context.Context, r RequestTurnOutcome)
 	return m.persist(ctx)
 }
 
+// keepConfirmedTask takes the task a turn confirmed back unconfirmed under a new id, with its read
+// mark kept, as a provider error's result leaves it (providerErrored), before a turn-outcome report
+// fails the claim (unpromptedTurnEnded), so the failure keeps the task for whoever retries the
+// claim. A run that starts between Oh My Pi's acceptance of a prompt and its `input` is reported
+// unprompted, and that prompt's result reports the same run
+// (packages/pi-legion/src/turn-outcome.ts). The report and that result travel apart, and either
+// can reach the daemon first. A task left confirmed while the result is still to come is retired
+// as a finished turn's: the failure's let-go ends the wait for that result (letGo), and settle
+// then reads the turn as over (turnOver). The wait ends here first, because takeBackPending keeps
+// a confirmation for a prompt still waiting on its result. A result that arrives later names the
+// id the task has left, and the fence drops it as stale.
+func (m *Machine) keepConfirmedTask(ctx context.Context) error {
+	if p := m.claim.Pending; p == nil || p.ConfirmedAt.IsZero() {
+		return nil
+	}
+	m.forgetOutstanding()
+	return m.takeBackPending(ctx, taskRead)
+}
+
 // providerErrorTurn is one turn that ended in a provider error, as providerErrorTurnEnded counts
 // it: the status, Oh My Pi's class of the failure and the model the error named (each zero where
 // it named none), the warning line's message and its own attributes, the failure sentence's words
-// for the turn, the notice's words for what the daemon does now, and what runs before a failure,
-// if anything. A turn-outcome report carries the class only for a cyber-policy refusal.
+// for the turn, the notice's words for what the daemon does now, what runs before the charge, and
+// what runs before a failure, if anything. A turn-outcome report carries the class only for a
+// cyber-policy refusal.
 type providerErrorTurn struct {
-	status int
-	code   string
-	model  string
-	line   string
-	attrs  []any
-	turn   string
-	next   string
-	before func(context.Context) error
+	status     int
+	code       string
+	model      string
+	line       string
+	attrs      []any
+	turn       string
+	next       string
+	before     func(context.Context) error
+	beforeFail func(context.Context) error
 }
 
 // providerErrorTurnEnded is what every turn that ended in a provider error does, whatever ran it
@@ -168,10 +193,10 @@ type providerErrorTurn struct {
 // classified once from the status and the class alone (classifyProviderError), one more turn in
 // the run, the warning line, the notice at providerErrorRunTold (tellOfProviderErrors), then
 // t.before, then the charge of runtime.OutcomeProviderError, which the one policy waives for both
-// kinds (chargePrompt, Charges), and, for an error that cannot clear, the claim's failure under
-// the word that classification gives, which holds the issue for its architect. It answers the
-// cause, and whether it failed the claim; what a turn whose error can clear does next is its
-// caller's.
+// kinds (chargePrompt, Charges), and, for an error that cannot clear, t.beforeFail and then the
+// claim's failure under the word that classification gives, which holds the issue for its
+// architect. It answers the cause, and whether it failed the claim; what a turn whose error can
+// clear does next is its caller's.
 func (m *Machine) providerErrorTurnEnded(ctx context.Context, t providerErrorTurn) (string, bool, error) {
 	class := classifyProviderError(t.status, t.code)
 	m.claim.ProviderErrorRun++
@@ -190,6 +215,11 @@ func (m *Machine) providerErrorTurnEnded(ctx context.Context, t providerErrorTur
 	}
 	if class.fails == "" {
 		return class.cause, false, nil
+	}
+	if t.beforeFail != nil {
+		if err := t.beforeFail(ctx); err != nil {
+			return class.cause, false, err
+		}
 	}
 	return class.cause, true, m.fail(ctx, class.fails, "a provider error that cannot clear ended "+t.turn+": "+class.cause)
 }
@@ -467,10 +497,11 @@ func (m *Machine) waitsForProviderError(delivery string) bool {
 // Every other pending task waits for its turn, the task a provider error took back on a claim
 // the operator stopped among them: the ladder's wait went with the claim's timers (letGo), and
 // the claim still owes that task, so the phase's restart task waits behind it until the turn
-// the retry's fresh session takes on it retires it (R3, scripts/e2e/provider-error-retry.sh
-// step 5). An update round's ask is never the newer task here: the daemon publishes it to the
-// role's Envoy topic (internal/daemon's openPodUpdate) and queues no task for it. A task whose
-// turn is running, or whose prompt is in flight, is work in flight and is never replaced either.
+// the retry's fresh session takes on it retires it (R3, step 5 of internal/daemon's
+// TestAProviderErrorKeepsTheTaskAndTheOperatorRetriesWhatItLeavesLive). An update round's ask is
+// never the newer task here: the daemon publishes it to the role's Envoy topic (internal/daemon's
+// openPodUpdate) and queues no task for it. A task whose turn is running, or whose prompt is in
+// flight, is work in flight and is never replaced either.
 //
 // The mark ends at the send it allows, so it does not outlive it: the timer that fires the
 // ladder's wait is deleted before its action runs (machine.go's Handle). Without that, the

@@ -77,13 +77,6 @@ const drivers = gitNames(["ls-files", "-z", "--", "*.sh"]).filter(
 
 /** The drivers known to start a NATS server, a floor under the scan: a scan finding none fails. */
 const knownDrivers = [
-  "scripts/e2e/stage3-devbox-workflow.sh",
-  "scripts/e2e/claude-backend-tmux.sh",
-  "scripts/e2e/claude-backend-sandbox.sh",
-  "scripts/e2e/controller-start-tmux.sh",
-  "scripts/e2e/dispatch-user-turns.sh",
-  "scripts/e2e/parked-decision-devbox.sh",
-  "scripts/e2e/stage2-tmux-supervision.sh",
   "scripts/e2e/verifiers-staging-token.sh",
   "docs/site/media/walkthroughs/legion-operator/record-casts.sh",
   "packages/pi-legion/scripts/skill-scenarios/rig.sh",
@@ -201,8 +194,7 @@ const knownPins = [
   "packages/claude-envoy/README.md",
   "packages/claude-envoy/scripts/smoke-session-title.sh",
   "docs/solutions/testing/the-daemons-nats-tests-run-in-a-docker-less-pod-against-a-local-nats-server-named-by-two-variables-INFRA-388.md",
-  "scripts/e2e/lib/live-daemon-proof.sh",
-  "scripts/e2e/dispatch-session-settings.sh",
+  "packages/envoy/loadtest/stack.sh",
 ];
 
 describe("lib/nats-image.sh", () => {

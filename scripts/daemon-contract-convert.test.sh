@@ -300,10 +300,10 @@ cd "$repo"
 numbered_text "$api/version.go" "$k" "dispatch://INFRA-1569 conversion test -- the probe entry the conversion test adds:" \
   "a band that takes nothing off the state, an answer no route writes, and the word" \
   "\`convert_probe\` of the waiting line's \`kind\`."
-python3 - "$k" <<'PY'
-import re, sys
+python3 - "$k" "$this" <<'PY'
+import os, re, subprocess, sys, tempfile
 
-k = sys.argv[1]
+k, this = sys.argv[1:3]
 api = "packages/daemon/internal/api"
 
 
@@ -368,11 +368,40 @@ def answers(text):
     return text[:start] + "var lineKinds = []EnumeratedValue{\n" + "\n".join(rows) + text[close:]
 edit(f"{api}/answers.go", answers)
 
-# The answer's fixture, in the middle of the map: a row of the entry's own, which the conversion
-# leaves where the branch wrote it.
-edit(f"{api}/contract_shapes_test.go", lambda t: once(
-    r"\n(\t\t// The register golden's own value \(TestRegisterResponseGolden\)\.\n)",
-    "\n\t\t// The conversion test's answer, which carries no body.\n\t\tAnswerConvertProbe: {},\n\\1", t))
+# The answer's fixture: a row of the entry's own, which the conversion leaves where the branch
+# wrote it, in the middle of the map, before the comment that opens another row. This change edits
+# the map too, and a row beside a line it edited conflicts in the merge of this change whatever the
+# conversion does, as the row before the register golden's comment did once main reworded that
+# comment. So the row takes the first such place where a merge with this change's copy of the
+# file, by the histogram diff of git's merge, conflicts nowhere.
+def fixture(text):
+    path = f"{api}/contract_shapes_test.go"
+    lines = text.splitlines(keepends=True)
+    # The map opens as "return map..." in older bases and as "fixtures := map..." in newer ones.
+    opener = next(i for i, line in enumerate(lines)
+                  if line in ("\treturn map[AnswerID]answerFixture{\n", "\tfixtures := map[AnswerID]answerFixture{\n"))
+    closer = lines.index("\t}\n", opener)
+    row = ["\t\t// The conversion test's answer, which carries no body.\n", "\t\tAnswerConvertProbe: {},\n"]
+    with tempfile.TemporaryDirectory() as tmp:
+        copies = {name: os.path.join(tmp, name) for name in ("branch", "base", "this")}
+        with open(copies["base"], "w") as f:
+            f.write(text)
+        with open(copies["this"], "w") as f:
+            f.write(subprocess.run(["git", "show", f"{this}:{path}"], capture_output=True, text=True, check=True).stdout)
+        for i in range(opener + 1, closer):
+            if not (lines[i].startswith("\t\t// ") and re.match(r"\t\t[^\t/].*,\n", lines[i - 1])):
+                continue
+            new = "".join(lines[:i] + row + lines[i:])
+            with open(copies["branch"], "w") as f:
+                f.write(new)
+            merge = subprocess.run(["git", "merge-file", "-p", "-q", "--diff-algorithm=histogram",
+                                    copies["branch"], copies["base"], copies["this"]], capture_output=True, text=True)
+            if merge.returncode == 0:
+                return new
+            if merge.returncode > 127:
+                sys.exit(f"git merge-file failed: {merge.stderr}")
+    sys.exit(f"{path}: each place between two rows of answerFixtures' map conflicts with {this}'s copy")
+edit(f"{api}/contract_shapes_test.go", fixture)
 
 for manifest in ("packages/pi-legion/package.json", "packages/claude-envoy/package.json"):
     edit(manifest, lambda t: once(r'("daemonApiVersion": )\d+', r"\g<1>" + k, t))

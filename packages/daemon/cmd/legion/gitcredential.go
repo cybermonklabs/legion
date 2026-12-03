@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghroute"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 const gitCredentialUsage = "usage: legion git-credential get|store|erase  (git's credential helper for a shared clone; git runs it, never a person)"
@@ -28,8 +29,9 @@ var gitCredentialOperationUsage = map[string]string{
 var gitCredentialStdin io.Reader = os.Stdin
 
 // runGitCredential is every shared clone's credential helper (workspace.GitHubCredentialHelper),
-// which git runs with its operation and the request on stdin. `get` answers a request for
-// https://github.com with the installation-token username and the token of the gh directory that
+// which git runs with its operation and the request on stdin. `get` answers a request for the
+// GitHub base, https://github.com or the deployment's github_url where the role is told one
+// (workspace.GitHubURLVar), with the installation-token username and the token of the gh directory that
 // answers for the repository the request's path names (credential.useHttpPath, which every
 // shared clone sets): its first two segments are that repository, and the directory is the one
 // the bundle under LEGION_GH_OWNERS_DIR holds for it (ghroute.DirFor), or, for a fork of a
@@ -58,11 +60,13 @@ var gitCredentialStdin io.Reader = os.Stdin
 // names the fork, that directory and whether the fork's parent or its source routed there
 // (forkUpstreamDir's route), since the token read's own error names the directory alone.
 //
-// Any other host or protocol, a request with no path, a path whose owner is no GitHub login, a
-// pair whose `to` owner has no directory, an unset LEGION_GH_OWNERS_DIR, and a hosts.yml with no
-// token answer nothing too, exit 1, naming why on stderr, and git, which every shared clone tells
-// credential.interactive=false, then fails rather than prompts. `store` and `erase` change
-// nothing: the daemon is the one writer of the gh files.
+// Any other host or protocol than the base's, a request with no path, a path whose owner is no
+// GitHub login, a pair whose `to` owner has no directory, an unset LEGION_GH_OWNERS_DIR and a
+// hosts.yml with no token answer nothing too, exit 1, naming why on stderr, and git, which every
+// shared clone tells credential.interactive=false, then fails rather than prompts. A
+// workspace.GitHubURLVar that is no base is read as https://github.com
+// (workspace.GitHubURLOrDefault), so a role's own value can change at most the scheme of
+// github.com. `store` and `erase` change nothing: the daemon is the one writer of the gh files.
 func runGitCredential(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	if len(args) == 1 && helpRequested(args[0]) {
 		fmt.Fprintln(stderr, gitCredentialUsage)
@@ -88,12 +92,13 @@ func runGitCredential(ctx context.Context, args []string, stdout, stderr io.Writ
 		return 2
 	}
 	request := readCredentialRequest(gitCredentialStdin)
-	if request["protocol"] != "https" {
-		fmt.Fprintf(stderr, "legion git-credential: protocol %q is not https; answering nothing\n", request["protocol"])
+	protocol, host := workspace.GitHubURLOrDefault(os.Getenv).ProtocolHost()
+	if request["protocol"] != protocol {
+		fmt.Fprintf(stderr, "legion git-credential: protocol %q is not %s; answering nothing\n", request["protocol"], protocol)
 		return 1
 	}
-	if request["host"] != "github.com" {
-		fmt.Fprintf(stderr, "legion git-credential: host %q is not github.com; answering nothing\n", request["host"])
+	if request["host"] != host {
+		fmt.Fprintf(stderr, "legion git-credential: host %q is not %s; answering nothing\n", request["host"], host)
 		return 1
 	}
 	ownersDir := os.Getenv("LEGION_GH_OWNERS_DIR")

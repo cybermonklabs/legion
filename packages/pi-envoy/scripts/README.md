@@ -1,114 +1,5 @@
 # Pi Envoy diagnostic scripts
 
-## smoke-delivery.sh
-
-Real end-to-end delivery smoke test against the *installed* pi-envoy
-plugin. It launches a real, interactive `omp` session (TUI mode, never `-p`)
-in a scratch tmux session and a throwaway directory outside any repo
-checkout, so the only extension that loads is whatever is materialized at
-`~/.omp/plugins/node_modules` — never a local source checkout via a repo's
-own `omp.extensions` manifest. The session runs on the smoke's own tmux
-server, on a socket in that throwaway directory, and the script prints the
-`tmux -S <socket> attach -t <session>` line that watches it. It drives the
-session with `tmux send-keys` to
-call `envoy_role_set` and wait for a message, publishes to that role's
-namespaced topic through the live Envoy HTTP API, asserts the session wrote
-the exact payload to disk, then kills the session and asserts teardown: the
-tmux session disappears and the role stops resolving (404) within 15 seconds.
-
-### Usage
-
-```bash
-cd packages/pi-envoy/scripts && ./smoke-delivery.sh
-```
-
-Env overrides:
-
-- `ENVOY_URL` — Envoy listener base URL (default `http://127.0.0.1:9020`).
-- `OMP_BIN` — the `omp` binary to run (default `omp`, resolved on `PATH` —
-  the dotfiles wrapper that injects provider auth).
-
-Run from a host with:
-
-- A live Envoy listener reachable at `ENVOY_URL`, with NATS behind it.
-- The `pi-envoy` plugin installed for every `omp` session on the
-  machine, materialized at
-  `~/.omp/plugins/node_modules/@sjawhar/pi-envoy`. The script fails
-  fast and names the path if that package.json is missing, is not valid
-  JSON, or has no `.version` — the smoke is meaningless without the real
-  installed artifact.
-- A configured model provider: the script makes a real model call inside the
-  spawned session, so it costs tokens and needs live credentials.
-
-CI does not run this script — `.github/workflows/ci.yaml` has no
-step for it, and none should be added while these prerequisites are unmet in
-CI's sandbox.
-
-## smoke-btw.sh
-
-Real targeted Dispatch smoke against the installed plugin. It starts one isolated OMP TUI session
-whose initial message (the prompt is `omp`'s argument, not typed keystrokes) asks for one bash
-command that creates a sentinel file and then sleeps 45 seconds, waits for that session's exact
-work directory to appear in the live listener registry and for the sentinel to exist, then targets
-only that session with a message on an existing open Dispatch issue while the sleep is still
-running. A correlated reply must appear on the same issue before the script tears down the session
-and confirms its registry entry clears. It never targets a role or an existing session. The
-spawned session is pointed at the same Dispatch the script talks to (`DISPATCH_URL`, plus a 0600
-token file when the script holds a bearer), so its reply lands where the script looks for it.
-
-### Usage
-
-```bash
-cd packages/pi-envoy/scripts && MODE=btw DISPATCH_SMOKE_ISSUE=CORE-1 ./smoke-btw.sh
-```
-
-Set `MODE=btw` (the default) for an ephemeral reply, or `MODE=steer` to prove the primary-turn
-delivery path. `ENVOY_URL` defaults to `http://127.0.0.1:9020` and `OMP_BIN` defaults to `omp`.
-`DISPATCH_SMOKE_ISSUE` names the open issue that will receive the smoke card.
-
-Who asks: by default the script is an agent. It asks the Dispatch a command run from this shell
-resolves, with that command's bearer
-([`scripts/e2e/lib/operator-dispatch.sh`](../../../scripts/e2e/README.md#liboperator-dispatchsh),
-which runs `bun` and needs the checkout's dependencies installed): `DISPATCH_URL`,
-`DISPATCH_TOKEN_FILE` and `DISPATCH_TOKEN` over the `dispatch` section of the envoy.json
-`envoyConfigPath("command")` chooses, whose token goes only to the server written beside it and
-whose `!` token runs. It names itself in the message's `actor` as `SMOKE_ACTOR_SESSION` (default
-`smoke-btw-<hex>`; pass your own Envoy session id when you run it from a session), so the card on
-the issue is visibly agent-authored. With no Dispatch configured it refuses, saying why; any other
-refusal of the client's (a file's token that `DISPATCH_URL` names another server for, a token file
-that cannot be read) stops it naming the reason. Set `DISPATCH_AUTH_HEADER` to one
-human-authenticated HTTP header (the current Dispatch cookie or a trusted identity header) to ask as
-a human instead, exactly as the dashboard would: `actor` is then omitted, and the script asks
-`DISPATCH_URL`, default `http://127.0.0.1:8766`.
-
-The script requires live Envoy, Dispatch, and model credentials; it is never a fake-listener test or
-a CI step. A 404 from the targeted message path prints `SKIP` and exits zero, meaning the server does
-not support targeted messages. A `400 ACTOR_KIND` on a bearer run prints `SKIP` too, meaning
-the server requires a human-authenticated targeted message; use a compatible server or pass
-`DISPATCH_AUTH_HEADER`.
-
-### Timeouts
-
-Session registration and post-kill teardown bound infrastructure round trips only.
-Delivery (90s) is generous by comparison because that window spans real Envoy delivery
-plus the time for a live model turn to notice the targeted message and post the correlated
-Dispatch reply. Every wait is a wall-clock deadline (not a fixed iteration count), so a
-blackholed Envoy fails at its stated timeout instead of quietly stretching it.
-
-### Exit codes
-
-| Code | Meaning |
-|------|---------|
-| 0 | `PASS:` delivery, correlated reply, and teardown verified; or `SKIP:` server lacks this smoke path. |
-| 1 | Any assertion failed — see the `FAIL:` line for which one, plus a captured pane or HTTP status. |
-
-Cleanup (`tmux kill-session`, `rm -rf` the temp dir) runs in an exit trap on
-every exit path, so a failed run leaves nothing behind either. Both smokes run
-their tmux on a private socket in their temp dir, so the kill can end only the
-session the smoke started; on the shared default server it could end anyone's.
-Every tmux call in either script goes through the script's `tmux` function,
-which names that socket, and a new call goes through it too.
-
 ## smoke-role-takeover.sh
 
 Live proof that a role claim is weighed on the process that holds it: a second process that
@@ -116,9 +7,9 @@ resumed a live session's id can neither take, release nor outlast that session's
 (dispatch://INFRA-783), and a soft claim naming a predecessor takes the role only from a
 predecessor that is gone or is the claimant's own client instance (dispatch://INFRA-404, R8 and
 A5 of its spec); and once a session that holds a role restarts, the role lookup and the session
-listing name the same holder (dispatch://INFRA-2747). It is the only smoke here that needs
-neither a model provider nor a deployment: `go` and `bun` alone, so CI runs it as a step of the
-`envoy-session-stall` job.
+listing name the same holder (dispatch://INFRA-2747).
+It needs neither a model provider nor a deployment, only `go` and `bun`, so CI runs it as a step
+of the `envoy-session-stall` job.
 
 It builds natsd (`packages/envoy/internal/testnats/cmd/natsd`) and the listener
 (`packages/envoy/cmd/listener`) from the checkout and runs both on loopback ports of its own, as
@@ -145,20 +36,10 @@ README). `{"op":"entries"}` answers the session's branch, the `envoy-role-claim`
 them, so that test compares the client instance id a claim recorded with the one the listener's
 role lookup names. It runs only with `LEGION_E2E_ENVOY_STACK=1`, in the envoy-session-stall job.
 
-[`scripts/e2e/nats-callout-sessions.sh`](../../../scripts/e2e/README.md#nats-callout-sessionssh)
-drives the same two clients as the sessions of its stack behind the NATS auth service, with no
-proxy, since a broker token's proof names the listener's own origin: `omp-client.ts` answers
-`{"op":"deliveries"}` with what the extension handed the host, and `claude-client.ts` takes
-`--env-file` (the variables a broker trade reads, added to the server's environment) and
-`--inbox` (it plays the Legion inbox the server writes each delivery to, which
-`{"op":"deliveries"}` then answers). Beside them it drives a third, `role-takeover/codex-client.ts`,
-which the script compiles into a binary named `codex`: the `codex` process of one Codex CLI session,
-which starts the installed Codex plugin's MCP server with only its manifest's `env_vars` and the
-variables Codex hands every MCP server, runs the plugin's hooks (`{"op":"start"}` and
-`{"op":"new"}` run `SessionStart`), keeps the transcript the plugin reads, and answers the
-plugin's `codex queue`, whose messages `{"op":"deliveries"}` then answers. `role-takeover/codex-probe.ts`
-runs `natsprobe` for the script's Codex probe rows in the environment a Codex plugin server got
-(its `/proc/<pid>/environ`), presenting the credential the plugin's own settings resolve there.
+`role-takeover/codex-probe.ts` runs `natsprobe` for the Codex probe rows of
+[`scripts/e2e/nats-callout-sessions.sh`](../../../scripts/e2e/README.md#nats-callout-sessionssh) in
+the environment a Codex plugin server got (its `/proc/<pid>/environ`), presenting the credential
+the plugin's own settings resolve there.
 
 The listener runs with windows of its own, because every row turns on whether a claim's holder is
 still answering for it: `ENVOY_SESSION_LIVE_WINDOW=10s`, which is how long a claim stands renewed
@@ -289,35 +170,9 @@ about four with `--base-rev`.
 | 2 | Refused: a prerequisite is missing, the configuration is invalid, or a client or service did not start. |
 | 129, 130, 143 | Interrupted by SIGHUP, SIGINT or SIGTERM; cleanup still ran. |
 
-## smoke-registration-stall.sh
-
-Manual live smoke for the registration-stall fix (dispatch://INFRA-246): a real headless `omp`
-pane against a real Envoy listener, watched through the live registry. `--arm stall` shows that a
-pane whose registration post is wedged forever keeps refreshing past one record lifetime and says
-so exactly once; `--arm recover` shows that a pane unregistered while its process runs
-re-registers itself. `--control` is each arm's negative control (the stall control needs
-`--base-rev <rev>`, the plugin as it was then).
-
-```bash
-# against a deployment
-ENVOY_URL=<listener> ENVOY_TOKEN_FILE=<0600 file> \
-  bash packages/pi-envoy/scripts/smoke-registration-stall.sh --arm recover
-# against a listener this run starts itself
-bash packages/pi-envoy/scripts/smoke-registration-stall.sh --arm recover --local-stack
-```
-
-`--local-stack` builds natsd and the listener from the checkout and runs both on loopback ports of
-its own, as `smoke-role-takeover.sh` does, so the run needs no deployment and no bearer: it ignores
-`ENVOY_URL` and `ENVOY_TOKEN_FILE`, says so, and keeps both out of the pane it spawns. Its one
-remaining live dependency is the model provider the pane's turn needs, which the pane inherits
-from the caller's environment. `--heartbeat-ms <n>` shortens the pane's refresh interval, which
-every budget the run prints is measured in. Its scratch is a `mktemp -d` under `$TMPDIR` that an
-exit trap removes. Exit 0 is `SMOKE <arm> PASS:`, 1 is `SMOKE <arm> FAIL:` naming the observation
-that failed, and 2 is a refusal.
-
 ## local-stack.sh
 
-The loopback Envoy stack the two smokes above bring up, in one sourced file: the natsd and
+The loopback Envoy stack `smoke-role-takeover.sh` brings up, in one sourced file: the natsd and
 listener builds (`build_natsd`, `build_listener`, each taking the `packages/envoy` directory to
 build from, which is how `smoke-role-takeover.sh --base-rev` builds the listener from another
 revision), the argv and assignments each service is run with (`set_natsd_argv`, `set_listener_env`),

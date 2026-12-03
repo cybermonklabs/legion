@@ -23,7 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-const workspaceProvisionUsage = "legion workspace-init provision --issue <KEY> --repo <owner>/<repo> --default-branch <name> [--root /legion] --credential-helper <git helper>"
+const workspaceProvisionUsage = "legion workspace-init provision --issue <KEY> --repo <owner>/<repo> --default-branch <name> [--root /legion] --credential-helper <git helper> [--github-url <base>]"
 
 // provisionTokenFileEnv points `workspace-init provision` at the mounted provisioning token.
 const provisionTokenFileEnv = "LEGION_PROVISION_TOKEN_FILE"
@@ -86,11 +86,19 @@ func newWorkspaceProvisionCommand(stdout, stderr io.Writer, ws workspaceProcess)
 	defaultBranch := cmd.Flags().String("default-branch", "", "the repository's default branch as GitHub names it, where an issue with no branch starts (required)")
 	root := cmd.Flags().String("root", "/legion", "issue volume root directory")
 	credentialHelper := cmd.Flags().String("credential-helper", "", "git credential helper written into the clone's config (required)")
+	githubURL := cmd.Flags().String(strings.TrimPrefix(workspace.GitHubURLFlag, "--"), "", "the GitHub base the clone is filled from and its helper is scoped to, the daemon's github_url (empty is "+workspace.DefaultGitHubURL+")")
 	cmd.RunE = runs(func(ctx context.Context, _ []string) int {
 		defer ws.logs(stderr)()
-		return issuePodInitExit(cmd, workspaceInit(ctx, ws, *issue, *repo, *defaultBranch, *root, *credentialHelper, stdout), stderr)
+		return issuePodInitExit(cmd, workspaceInit(ctx, ws, provisionFlags{
+			issue: *issue, repo: *repo, defaultBranch: *defaultBranch, root: *root, credentialHelper: *credentialHelper, githubURL: *githubURL,
+		}, stdout), stderr)
 	})
 	return cmd
+}
+
+// provisionFlags are `provision`'s flags as it read them.
+type provisionFlags struct {
+	issue, repo, defaultBranch, root, credentialHelper, githubURL string
 }
 
 // workspaceInitExit is a subcommand's exit status once it has run: 0, or its failure on stderr
@@ -119,8 +127,9 @@ func issuePodInitExit(cmd *cobra.Command, err error, stderr io.Writer) int {
 // stale locks and fills the issue clone and workspace. The one init container has the provisioning
 // Secret mounted and creates its one-shot credential under TMPDIR, which it removes before the
 // launcher starts. A kept volume reuses its clone and workspace; every provision updates the clone
-// from GitHub under its narrow refspecs. What it reads of its process — each variable, the PATH,
-// TMPDIR, the clock and the bound of its fill, and the runner — it reads from ws.
+// from GitHub, at the base --github-url names, under its narrow refspecs. What it reads of its
+// process — each variable, the PATH, TMPDIR, the clock and the bound of its fill, and the runner —
+// it reads from ws.
 //
 // It logs each step of the run as the step ends, `workspace-init: step <name> took <seconds>s`, on
 // one step clock (workspace.Steps) that opens as it starts, so the first step, inputs, counts
@@ -128,10 +137,10 @@ func issuePodInitExit(cmd *cobra.Command, err error, stderr io.Writer) int {
 // `workspace-init: step <name> failed after <seconds>s` for the step it ended, ahead of the error
 // its caller writes last; a run that succeeds logs `workspace-init: steps took <seconds>s` and then
 // its last line, `workspace-init: <dir> on <bookmark> from <default branch>`.
-func workspaceInit(ctx context.Context, ws workspaceProcess, issue, repo, defaultBranch, root, credentialHelper string, stdout io.Writer) error {
+func workspaceInit(ctx context.Context, ws workspaceProcess, flags provisionFlags, stdout io.Writer) error {
 	log := func(line string) { fmt.Fprintln(stdout, "workspace-init: "+line) }
 	steps := workspace.NewSteps(ws.clock, log)
-	inputs, err := provisionInputs(ws, issue, repo, defaultBranch, root, credentialHelper)
+	inputs, err := provisionInputs(ws, flags)
 	if err != nil {
 		// Every check before the first write to the volume is provisionInputs', so this one mark
 		// covers each of them, and a check added there later too (issuePodInitExit).
@@ -150,7 +159,8 @@ func workspaceInit(ctx context.Context, ws workspaceProcess, issue, repo, defaul
 	// The fill's downloads from the cache's bucket start the curl of their record of a TLS
 	// handshake timeout through procgroup.NoReaper: workspace-init reaps no child it did not start.
 	provisioned, err := workspace.Provision(ctx, run, workspace.Request{
-		StateDir: root, Repo: inputs.repository, Issue: issue, DefaultBranch: defaultBranch, CredentialHelper: credentialHelper,
+		StateDir: flags.root, Repo: inputs.repository, Issue: flags.issue, DefaultBranch: flags.defaultBranch,
+		CredentialHelper: flags.credentialHelper, GitHubURL: inputs.githubURL,
 		Source: workspace.ForIssuePod(inputs.token, ws.tempDir(), inputs.cacheURL, inputs.cacheToken, ws.clock, ws.fetchBound, procgroup.NoReaper, log), Log: log,
 		Steps: steps,
 	})
@@ -164,9 +174,10 @@ func workspaceInit(ctx context.Context, ws workspaceProcess, issue, repo, defaul
 }
 
 // provisionInput is what `provision` reads before it touches the volume: the repository, the
-// credentials, the tools it runs and the issue's workspace on the volume.
+// GitHub base, the credentials, the tools it runs and the issue's workspace on the volume.
 type provisionInput struct {
 	repository ghrepo.Repository
+	githubURL  workspace.GitHubBase
 	tools      map[string]string
 	located    workspace.Workspace
 	token      func() (string, error)
@@ -175,26 +186,29 @@ type provisionInput struct {
 }
 
 // provisionInputs is every check `provision` makes before it touches the volume, --repo first,
-// then the cache inputs, the readable provisioning token and the provisioner's tools. It writes
-// nothing, so no refusal of it has a cause on the volume.
-func provisionInputs(ws workspaceProcess, issue, repo, defaultBranch, root, credentialHelper string) (provisionInput, error) {
-	repository, err := ghrepo.Parse("--repo", repo)
+// then the GitHub base, the cache inputs, the readable provisioning token and the provisioner's
+// tools. It writes nothing, so no refusal of it has a cause on the volume.
+func provisionInputs(ws workspaceProcess, flags provisionFlags) (provisionInput, error) {
+	repository, err := ghrepo.Parse("--repo", flags.repo)
 	if err != nil {
 		return provisionInput{}, err
 	}
-	if !legionclaim.IsIssueKey(issue) {
-		return provisionInput{}, fmt.Errorf("--issue must be a Dispatch issue key like LEGION-1 (got %q)", issue)
+	if !legionclaim.IsIssueKey(flags.issue) {
+		return provisionInput{}, fmt.Errorf("--issue must be a Dispatch issue key like LEGION-1 (got %q)", flags.issue)
 	}
-	if !filepath.IsAbs(root) {
-		return provisionInput{}, fmt.Errorf("--root must be an absolute path (got %q)", root)
+	if !filepath.IsAbs(flags.root) {
+		return provisionInput{}, fmt.Errorf("--root must be an absolute path (got %q)", flags.root)
 	}
-	if credentialHelper == "" {
+	if flags.credentialHelper == "" {
 		return provisionInput{}, fmt.Errorf("--credential-helper is required: %s", workspaceProvisionUsage)
 	}
-	if defaultBranch == "" {
+	if flags.defaultBranch == "" {
 		return provisionInput{}, fmt.Errorf("--default-branch is required: %s", workspaceProvisionUsage)
 	}
 	inputs := provisionInput{repository: repository, cacheURL: ws.getenv(cacheURLEnv)}
+	if inputs.githubURL, err = workspace.ParseOptionalGitHubURL(workspace.GitHubURLFlag, flags.githubURL); err != nil {
+		return provisionInput{}, err
+	}
 	if inputs.cacheURL != "" {
 		if parsed, err := url.Parse(inputs.cacheURL); err != nil || parsed.Scheme != "http" || parsed.Host == "" {
 			return provisionInput{}, fmt.Errorf("%s must be an http:// URL (got %q)", cacheURLEnv, inputs.cacheURL)
@@ -215,7 +229,7 @@ func provisionInputs(ws workspaceProcess, issue, repo, defaultBranch, root, cred
 	if inputs.tools, err = ws.tools("git", "jj"); err != nil {
 		return provisionInput{}, err
 	}
-	located, err := workspace.Location(root, repository, issue)
+	located, err := workspace.Location(flags.root, repository, flags.issue)
 	if err != nil {
 		return provisionInput{}, err
 	}

@@ -15,7 +15,6 @@ import (
 	"math/big"
 	"net"
 	"net/url"
-	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -42,18 +41,24 @@ import (
 //
 // These tests use testdb directly: internal/testpg imports this package to migrate its
 // fixtures, so importing it here would create a cycle. testdb.Template shares the fixture
-// lifecycle while TestMain supplies this package's migration callback.
-func testDSN(t *testing.T) string {
+// lifecycle while TestMain supplies this package's migration callback, and testdb.DSN gives these
+// tests the same missing-server rule every other package's tests take (skip locally with
+// testdb.SkipMessage, fail on GitHub Actions naming ci.yaml's daemon-go job).
+func testDSN(t testing.TB) string {
 	t.Helper()
-	dsn := os.Getenv("LEGION_TEST_PG_DSN")
-	if dsn == "" {
-		t.Skip("LEGION_TEST_PG_DSN is unset, so there is no Postgres to test against: start one and set it as internal/testpg's own skip message says, which holds the whole recipe and the image to run.")
-	}
+	dsn := testdb.DSN(t)
 	bounded, err := testdb.PoolBounded(dsn, dsn)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return bounded
+}
+
+// Without LEGION_TEST_PG_DSN, testDSN fails the test on GitHub Actions naming the variable and
+// ci.yaml's daemon-go job, and skips it elsewhere with testdb.SkipMessage (testdb.DSN).
+func TestTestDSNWithoutAServerFailsOnGitHubActionsAndSkipsElsewhere(t *testing.T) {
+	// Not parallel: it sets LEGION_TEST_PG_DSN and GITHUB_ACTIONS for the whole process (testdb.CheckMissingDSN).
+	testdb.CheckMissingDSN(t, "daemon-go", func(tb testing.TB) { testDSN(tb) })
 }
 
 // emptyStore opens a store on a database of its own, so "an empty database" in a

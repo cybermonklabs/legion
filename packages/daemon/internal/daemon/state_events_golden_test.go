@@ -1,5 +1,7 @@
 package daemon
 
+//ci:reads packages/contracts/fixtures/daemon-api/state-events.json TestStateEventsGolden (testgolden.Check, path from apifixture.Path)
+
 import (
 	"context"
 	"crypto/sha256"

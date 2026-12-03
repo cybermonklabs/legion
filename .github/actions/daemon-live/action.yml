@@ -1,0 +1,122 @@
+name: Run the whole-daemon live tests
+description: >-
+  The steps of ci.yaml's daemon-live job between its checkout and its ci-ok report, the first of
+  them .github/actions/ci-postgres, which starts its Postgres and reads its settings back: the ten
+  whole-daemon live tests of internal/daemon that .github/scripts/ci_job_reads.py's
+  DAEMON_LIVE_TESTS names, one to a file, by name. Each boots the whole daemon through the
+  function `legion start` calls, over the job's PostgreSQL and the package's test NATS server, and
+  drives it through GitHub and Dispatch envelopes, its own HTTP routes and its worker stream, with
+  no agent. The daemon-go race step,
+  which runs their package, skips them by name, so each runs once per run of the router, here,
+  where its reads are this job's inputs: handoff_records_live_test.go and
+  review_range_live_test.go on its rig, step_records_live_test.go, plan_ratings_live_test.go and
+  left_session_claims_live_test.go run the real `dispatch` CLI under bun out of the frozen install,
+  the first also scripts/e2e/completion-head.ts, and plan_ratings_live_test.go also
+  scripts/e2e/plan-ratings-read.sh, which sources scripts/e2e/lib/dispatch-read.sh. With them in
+  daemon-go, a change to the lockfile or to the CLI's sources would run the daemon's whole Go
+  suite.
+
+  Everything here is what those tests need: LEGION_TEST_PG_DSN at the job's pgvector Postgres
+  (.github/actions/ci-postgres), the store every daemon the tests boot migrates and runs on and
+  the server each Dispatch they start (internal/daemon's startScratchDispatchOn) makes a database
+  of its own on; the NATS image the package's test broker starts (internal/testnats's Image),
+  pulled first for the reason .github/actions/pull-test-images gives; git and jj 0.38 or later,
+  which the daemon resolves at
+  boot and refuses to start without (git and gh are the runner image's own, and install-jj gives
+  the jj the worker image ships); Bun and a frozen install, for the CLI and the completion-head
+  driver; setup-go and the go-daemon cache restore; and gotestsum, which .github/scripts/go-test.sh
+  runs the go test under. No tmux, no Oh My Pi and no uv: every claim of these tests is launched
+  by the package's fake runtime, so no agent and no pane runs.
+
+  A failed test leaves its logs: each test writes the daemon's own log at debug, and Dispatch's and
+  the listener's where it starts them, to a directory named for it under LEGION_TEST_DAEMON_LOG_DIR
+  (internal/daemon/live_proof_test.go's liveLogDir), and the last step uploads that directory as
+  the artifact daemon-live-daemon-live-logs when the tests failed or the job was cancelled.
+
+inputs:
+  check-run-id:
+    description: "`job.check_run_id` of the calling job, which names the artifact of its go test events."
+    required: true
+
+# why: .github/ci-notes/ci.md#daemon-live
+runs:
+  using: composite
+  steps:
+    # The job's Postgres, started from a step rather than a service, and its settings read back.
+    - uses: ./.github/actions/ci-postgres
+
+    - name: Setup Bun
+      uses: ./.github/actions/setup-bun
+
+    - name: Install dependencies
+      shell: bash
+      run: bun install --frozen-lockfile
+
+    - id: setup-go
+      uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      with:
+        go-version-file: packages/daemon/go.mod
+        go-download-base-url: https://go.dev/dl
+        token: ''
+        cache: false
+
+    # The go test below runs under .github/scripts/go-test.sh.
+    - name: Install gotestsum
+      uses: ./.github/actions/install-gotestsum
+
+    # go-daemon, shared with typecheck, daemon-go, plugin-pack, step-models-chain, agent-harness and
+    # pi-legion: the step below compiles the internal/daemon test binary the plugin-pack job's step
+    # does.
+    # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/go/pkg/mod
+          ~/.cache/go-build
+        key: go-daemon-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+        restore-keys: ${{ format('go-daemon-{0}-{1}-', runner.os, runner.arch) }}
+
+    # Every daemon the tests boot resolves git and jj at boot and refuses to start without either:
+    # git is the runner image's own, and this is the jj the worker image ships.
+    - uses: ./.github/actions/install-jj
+
+    # The package's test broker starts testnats.Image, pulled first for the reason the action
+    # gives. No test here starts the other two images the daemon-go race legs pull.
+    - name: Pull the NATS test container image
+      uses: ./.github/actions/pull-test-images
+      with:
+        consts: |
+          packages/daemon/internal/testnats/nats.go Image
+
+    # The ten tests, by name, under gotestsum (.github/scripts/go-test.sh), on a line of its own:
+    # .github/ci-gates/daemon-live.py pins it as ci_job_reads.py's DAEMON_LIVE_SCRIPT builds it from
+    # DAEMON_LIVE_TESTS, the list the daemon-go race step's -skip is built from too, so the run and
+    # the skip cannot come to name different tests. The 25-minute -timeout and the job's 40 minutes
+    # are the arithmetic of `.github/ci-notes/ci.md#daemon-live`.
+    - name: Run the whole-daemon live tests
+      shell: bash
+      working-directory: packages/daemon
+      env:
+        LEGION_TEST_PG_DSN: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+        LEGION_TEST_DAEMON_LOG_DIR: ${{ runner.temp }}/daemon-live-logs
+      run: |
+        ../../.github/scripts/go-test.sh go test -count=1 -timeout 25m -run '^(TestAConflictKeepsThePhaseAndTakesNoTurnOverLive|TestAQueuedRootUnderALiveTreeJoinsItLive|TestEveryChildThatStartsRunsUnderItsOwnArchitectLive|TestHandoffRecordsLive|TestLeftSessionClaimsLive|TestPlanRatingsLive|TestProductionCheckLookIDLive|TestReviewRangeLive|TestStepRecordsLive|TestTheRetroRunsAfterTheCloseLive)$' ./internal/daemon/
+
+    # Keep the go test's test2json events, including on failure.
+    # why: docs/testing.md#which-tests-a-ci-job-ran
+    - name: Upload the go test events
+      if: always()
+      uses: ./.github/actions/go-test-events-upload
+      with:
+        check-run-id: ${{ inputs.check-run-id }}
+
+    # A failed or cancelled run's logs, one directory per test: the daemon's own daemon.log at
+    # debug, and Dispatch's and the listener's logs where the test starts them. The name carries
+    # no run attempt, and the upload overwrites, so a re-run's logs replace the failed attempt's.
+    - name: Upload the live tests' logs
+      if: failure() || cancelled()
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      with:
+        name: daemon-live-daemon-live-logs
+        path: ${{ runner.temp }}/daemon-live-logs
+        overwrite: true

@@ -659,7 +659,7 @@ launch_dispatch() {
   fi
   local webdist=$ROOT/webdist
   mkdir -p -- "$webdist" "$STACK_HOME"
-  # scripts/e2e/dispatch-session-settings.sh's Dispatch, on the stack's ports and tokens. No
+  # A Dispatch with NATS on and its trusted identity header, on the stack's ports and tokens. No
   # DISPATCH_SIGNING_KEY: Dispatch keeps its key under the stack's HOME (XDG_DATA_HOME), so it is the
   # same across steps. No AWS_*: no Bedrock calls. The 5 s sampler scrapes /metrics at
   # DISPATCH_METRICS_ADDR. A build that does not read it serves nothing there, and each scrape
@@ -849,10 +849,10 @@ cmd_setup() {
   if ! { [ -x "$BIN/nats-server" ] && "$BIN/nats-server" --version | grep -qF "$nats_version"; }; then
     note "installing nats-server $nats_version into $BIN"
     # A go build inside the envoy module fails (its main imports a module go.sum lacks), so it is
-    # installed on its own, as scripts/e2e/dispatch-session-settings.sh does: with the toolchain's
-    # own go, under its own GOROOT. mise's go shim replaces a caller's GOBIN when go.set_gobin is
-    # true, and, on mise before 2026.9.0, in any shell `mise activate` set up. Separately, an
-    # activated shell exports mise's Go's GOROOT, whose compiler a newer toolchain's go refuses.
+    # installed on its own: with the toolchain's own go, under its own GOROOT. mise's go shim
+    # replaces a caller's GOBIN when go.set_gobin is true, and, on mise before 2026.9.0, in any
+    # shell `mise activate` set up. Separately, an activated shell exports mise's Go's GOROOT,
+    # whose compiler a newer toolchain's go refuses.
     local goroot
     goroot=$(go env GOROOT)
     GOBIN=$BIN GOROOT=$goroot "$goroot/bin/go" install "github.com/nats-io/nats-server/v2@$nats_version"

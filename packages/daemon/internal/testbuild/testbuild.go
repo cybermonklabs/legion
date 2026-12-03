@@ -9,6 +9,7 @@
 package testbuild
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -25,8 +26,8 @@ import (
 const RootEnv = "LEGION_E2E_REPO_ROOT"
 
 // shared is this test process's build directory and the build of each command. Main sets main
-// before the package's tests run; EnvoyBinary refuses to run without it, since only Main removes
-// the directory.
+// before the package's tests run; BuildEnvoy, and EnvoyBinary through it, and Dir refuse to run
+// without it, since only Main removes the directory.
 var shared struct {
 	main bool
 
@@ -46,19 +47,44 @@ type build struct {
 // built once per test process and gone when the process ends.
 func EnvoyBinary(t testing.TB, command string) string {
 	t.Helper()
+	binary, err := BuildEnvoy(command)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return binary
+}
+
+// BuildEnvoy is EnvoyBinary for a goroutine other than the test's, which may not fail the test:
+// it answers the build's failure for the test's own goroutine to fail on. It is the one build of
+// command EnvoyBinary reads too, so a build started here and still running holds EnvoyBinary until
+// it ends.
+func BuildEnvoy(command string) (string, error) {
 	if !shared.main {
-		t.Fatal("testbuild.EnvoyBinary needs the package's TestMain to be: func TestMain(m *testing.M) { os.Exit(testbuild.Main(m.Run)) }")
+		return "", errMainNeeded
 	}
 	built := memo(command)
 	built.once.Do(func() { built.path, built.err = buildEnvoy(command) })
-	if built.err != nil {
-		t.Fatal(built.err)
-	}
-	return built.path
+	return built.path, built.err
 }
+
+// Dir is the one directory this test process builds into, made on first use and removed by Main:
+// for a build of the process's own other than an envoy command, such as a packed plugin, which a
+// caller makes once per process (its own sync.Once) under it.
+func Dir() (string, error) {
+	if !shared.main {
+		return "", errMainNeeded
+	}
+	return buildDir()
+}
+
+// errMainNeeded refuses a build in a process whose TestMain runs no Main, which alone removes the
+// build directory.
+var errMainNeeded = errors.New("testbuild needs the package's TestMain to be: func TestMain(m *testing.M) { os.Exit(testbuild.Main(m.Run)) }")
 
 // Main runs a package's tests and removes the directory their binaries were built into, answering
 // run's code — 1 instead of 0 when the removal failed, so a directory left behind is a red run.
+// A removal that fails prints a line that starts with `TestMain check failed: `, which keeps a
+// merge group's retry (.github/scripts/go-test.sh) from rerunning a failed test alone.
 //
 // It takes run rather than *testing.M so a package that has a TestMain of its own composes the
 // two:
@@ -75,6 +101,7 @@ func Main(run func() int) int {
 	}
 	if err := os.RemoveAll(dir); err != nil {
 		fmt.Fprintf(os.Stderr, "testbuild: remove the build directory %s: %v\n", dir, err)
+		fmt.Fprintln(os.Stderr, "TestMain check failed: testbuild: the tests' build directory was not removed")
 		if code == 0 {
 			code = 1
 		}

@@ -175,12 +175,12 @@ const TOOL_CALL_SHAPED = /<(?:[\w-]+:)?(?:function_calls\b|invoke\s+name\s*=|par
  * and the merger it follows a kept refusal of their completion, and for a check's report and the
  * retro after a close the case does not occur (dispatch://INFRA-2746 R4).
  *
- * The opening names the work, and the last sentence is the needle the live proofs match
- * (`scripts/e2e/stage3-4b13b-acceptance.sh`, `scripts/e2e/stage4b-sandbox-tree.sh`,
- * `scripts/e2e/lib/claude-transcript.sh`): keep both word for word. The sentence about a wait is
- * dispatch://INFRA-2040's to change. This is the one copy, read by both hosts: the Claude Code
- * bridge kept its own (`packages/daemon/internal/claudebridge/stall.go`, deleted with INFRA-220)
- * until the bridge became pure transport. */
+ * The opening names the work. The opening and the last sentence are the needles the live proof on
+ * the real Oh My Pi matches (`packages/pi-legion/extensions/legion-phase-stall-omp.test.ts`): keep
+ * both word for word. The sentence about a wait is dispatch://INFRA-2040's to change. This is the
+ * one copy, read by both hosts: the Claude Code bridge kept its own
+ * (`packages/daemon/internal/claudebridge/stall.go`, deleted with INFRA-220) until the bridge
+ * became pure transport. */
 export function owedReminder(work: string): string {
   return (
     `Your turn ended with ${work} still owed: the Legion daemon's record holds it open for your ` +

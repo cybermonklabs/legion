@@ -81,6 +81,11 @@
 # package, which it needs to show a run. A planted failure that a failed control prints so says it
 # was planted.
 #
+# A run of the counter's own prints, through go-test.sh, gotestsum's test log of its tests on
+# stdout beside the counter's own lines. Of a run's stdout, a control shows the counter's lines
+# alone; a control whose run plants a failure, a panic or an unfinished test gives the test log to
+# judge as what its planted tests printed, so only a failed control prints it.
+#
 # It prints a PASS: or FAIL: line per property and then `database-skips.test.sh: passed` or
 # `database-skips.test.sh: failed (<n> of <m>)`, and exits 0 or 1.
 #
@@ -169,8 +174,18 @@ count() {
 }
 out() { cat "$WORK/$1.out"; }
 code() { cat "$WORK/$1.exit"; }
-# seen NAME: the run's exit status and what it printed, on one line.
-seen() { printf 'exit %s, printed %s' "$(code "$1")" "$(tr '\n' '|' <"$WORK/$1.out")"; }
+# COUNTER_LINE: a line the counter itself prints on stdout: `SKIP <package> <test>`,
+# `database_skips=` or `go_test_exit=`. In a run of its own, go-test.sh prints there too: its own
+# lines and gotestsum's test log of the run's tests as they ran, each test's `=== RUN` and
+# `--- PASS`, `--- FAIL` or `--- SKIP` line, a panic, go test's FAIL line.
+COUNTER_LINE='^(SKIP |database_skips=|go_test_exit=)'
+# seen NAME: the run's exit status and the counter's own lines it printed, on one line, which is
+# what a control shows when it passes, so it holds none of the test log.
+seen() { printf 'exit %s, printed %s' "$(code "$1")" "$(awk -v line="$COUNTER_LINE" '$0 ~ line' "$WORK/$1.out" | tr '\n' '|')"; }
+# testlog NAME: every other line the run printed, on one line: judge's fourth argument for a
+# control whose run plants a failure, a panic or an unfinished test, so only a failed control
+# prints it.
+testlog() { awk -v line="$COUNTER_LINE" '$0 !~ line' "$WORK/$1.out" | tr '\n' '|'; }
 # said NAME TEXT: whether the run's stderr holds TEXT.
 said() { grep -qF -- "$2" "$WORK/$1.err"; }
 
@@ -370,7 +385,8 @@ count timeout env GOFLAGS="$GOFLAGS_EXEC -overlay=$WORK/wait.overlay $wait_run" 
 judge "$([ "$(code timeout)" = 1 ] && grep -qE '^go_test_exit=[1-9]' "$WORK/timeout.out" &&
   said timeout 'panic: test timed out after 1s' && said timeout "UNFINISHED $MODULE/internal/cipher/api TestPlantedWait" &&
   echo 0 || echo 1)" \
-  "control 4: --timeout 1s ends the binary of a package whose test runs three seconds, fails the counter and prints the timeout's panic though a passed test's line came last" "$(seen timeout)"
+  "control 4: --timeout 1s ends the binary of a package whose test runs three seconds, fails the counter and prints the timeout's panic though a passed test's line came last" "$(seen timeout)" \
+  "$(testlog timeout)"
 count no-timeout env GOFLAGS="$GOFLAGS_EXEC -overlay=$WORK/wait.overlay $wait_run" bash "$COUNTER" ./internal/cipher/api/
 judge "$([ "$(code no-timeout)" = 0 ] && grep -qxF 'database_skips=0' "$WORK/no-timeout.out" &&
   grep -qxF 'go_test_exit=0' "$WORK/no-timeout.out" && echo 0 || echo 1)" \
@@ -446,7 +462,8 @@ count table-fail env GOFLAGS="$GOFLAGS_EXEC -overlay=$WORK/fold-fail.overlay $ta
 judge "$([ "$(code table-fail)" = 1 ] && grep -qxF 'database_skips=0' "$WORK/table-fail.out" &&
   grep -qE '^go_test_exit=[1-9]' "$WORK/table-fail.out" && said table-fail "FAIL $fold TestPlantedFail" &&
   said table-fail 'planted failure' && echo 0 || echo 1)" \
-  "control 6: a failure planted in a package of the run outside the table fails the counter, which prints it" "$(seen table-fail)"
+  "control 6: a failure planted in a package of the run outside the table fails the counter, which prints it" "$(seen table-fail)" \
+  "$(testlog table-fail)"
 # A leg that holds no package of the table counts nothing: it says so, rather than read as a
 # count of zero, and go test's result alone decides.
 count table-none env GOFLAGS="$GOFLAGS_EXEC -overlay=$WORK/fold-skip.overlay $table_run" bash "$COUNTER" \
@@ -460,7 +477,8 @@ count table-none-fail env GOFLAGS="$GOFLAGS_EXEC -overlay=$WORK/fold-fail.overla
 judge "$([ "$(code table-none-fail)" = 1 ] && grep -qxF 'database_skips=NONE' "$WORK/table-none-fail.out" &&
   grep -qE '^go_test_exit=[1-9]' "$WORK/table-none-fail.out" && said table-none-fail "FAIL $fold TestPlantedFail" &&
   echo 0 || echo 1)" \
-  "control 6: a run with no package of the table still fails on a failed test, which it prints" "$(seen table-none-fail)"
+  "control 6: a run with no package of the table still fails on a failed test, which it prints" "$(seen table-none-fail)" \
+  "$(testlog table-none-fail)"
 count table-report bash "$COUNTER" --report "$WORK/quiet.json" --count-table "${QUIET[@]}"
 judge "$([ "$(code table-report)" = 1 ] && said table-report 'refused beside it' && echo 0 || echo 1)" \
   "control 6: --count-table is refused beside --report" "$(seen table-report)"
@@ -599,7 +617,11 @@ judge "$([ "$scan_status" = 0 ] && [ -n "$printed" ] && [ -z "$unplanted" ] && e
   "runs.log $([ "$scan_status" = 0 ] && echo read || echo unreadable); tests: ${printed:-none}; not named TestPlanted...: ${unplanted:-none}"
 
 echo "database-skips.test.sh: events for the job's artifact" >&2
-mkdir -p "$WORK/events-bin" "$WORK/events-runner" "$WORK/events-local"
+# The counter's own run goes through go-test.sh, whose gotestsum writes the run's events to the
+# report the counter reads: on a runner a file of its own in $RUNNER_TEMP/go-test-events, which the
+# job uploads, and elsewhere a temporary file. go is a stand-in that prints a fixed stream, and jq
+# a wrapper that keeps a copy of the .jsonl report each read of the counter's names last.
+mkdir -p "$WORK/events-bin" "$WORK/events-runner" "$WORK/events-local" "$WORK/events-lost-bin"
 {
   ev run "$brokerapi" TestHealthzIsPublic
   ev pass "$brokerapi" TestHealthzIsPublic
@@ -615,7 +637,7 @@ esac
 EOF
 cat >"$WORK/events-bin/jq" <<'EOF'
 #!/usr/bin/env bash
-if [[ "${!#}" = */report.json ]]; then
+if [[ "${!#}" = *.jsonl ]]; then
   cp "${!#}" "$SEEN_REPORT"
 fi
 exec "$REAL_JQ" "$@"
@@ -637,12 +659,16 @@ count events-local env -u RUNNER_TEMP "${event_env[@]}" TMPDIR="$WORK/events-loc
   "$COUNTER" ./internal/cipher/api/
 judge "$([ "$(code events-local)" = 0 ] && [ -z "$(find "$WORK/events-local" -mindepth 1 -print)" ] &&
   echo 0 || echo 1)" "a local run leaves no events file behind" "$(seen events-local)"
-printf '#!/usr/bin/env bash\ncat\nexit 9\n' >"$WORK/events-bin/tee"
-chmod +x "$WORK/events-bin/tee"
-count events-tee-fail env "${event_env[@]}" RUNNER_TEMP="$WORK/events-broken" "$COUNTER" ./internal/cipher/api/
-judge "$([ "$(code events-tee-fail)" = 1 ] && grep -qxF 'go_test_exit=0' "$WORK/events-tee-fail.out" &&
-  said events-tee-fail 'tee could not write the test events' && echo 0 || echo 1)" \
-  "a failed tee fails the counter even when go test passed" "$(seen events-tee-fail)"
+# The jsonfile is the report: a run whose gotestsum wrote none, though its go test passed, fails
+# the counter, so a run whose events were lost never reads as green. This gotestsum runs the
+# stand-in go test as the real one does and writes no --jsonfile.
+printf '#!/usr/bin/env bash\ngo test -json >/dev/null\n' >"$WORK/events-lost-bin/gotestsum"
+chmod +x "$WORK/events-lost-bin/gotestsum"
+count events-lost env "${event_env[@]}" PATH="$WORK/events-lost-bin:$WORK/events-bin:$PATH" \
+  RUNNER_TEMP="$WORK/events-broken" "$COUNTER" ./internal/cipher/api/
+judge "$([ "$(code events-lost)" = 1 ] && grep -qxF 'database_skips=UNKNOWN' "$WORK/events-lost.out" &&
+  said events-lost 'gotestsum wrote no jsonfile at' && said events-lost '(exit 0)' && echo 0 || echo 1)" \
+  "a jsonfile gotestsum did not write fails the counter even when its go test passed" "$(seen events-lost)"
 
 if [ "$FAILED" -ne 0 ]; then
   echo "database-skips.test.sh: failed ($FAILED of $((PASSED + FAILED)))"

@@ -136,8 +136,8 @@ anchor = '\t\t{"GET /readyz", s.readyz},\n'
 assert anchor in text, "server.go: no readyz route to add the probe's route after"
 open(path, "w").write(text.replace(anchor, anchor + '\t\t{"GET /legion/v1/merge-order-probe", s.mergeOrderProbeRoute},\n', 1))
 PY
-  # Two tests hold every route of the table to a row of their own, as they do for any new route.
-  python3 - "$api/fact_apply_test.go" "$api/storable_text_test.go" <<'PY'
+  # Three tests hold every route of the table to a row of their own, as they do for any new route.
+  python3 - "$api/fact_apply_test.go" "$api/storable_text_test.go" "$api/look_id_hidden_test.go" <<'PY'
 import re, sys
 rows = {
     sys.argv[1]: '\t\t"GET /legion/v1/merge-order-probe": {none: "the merge-order test\'s probe; " + noFact},\n',
@@ -148,8 +148,15 @@ for path, row in rows.items():
     match = re.search(r'^\t\t"GET /readyz": .*\n', text, re.M)
     assert match, path + ": no GET /readyz row to add the probe's row after"
     open(path, "w").write(text[:match.end()] + row + text[match.end():])
+# The look-id inventory's catch-all row, found by its key alone, so a reworded reason moves nothing.
+look_path = sys.argv[3]
+look_text = open(look_path).read()
+match = re.search(r'^\t\t"/":\s+\{notRead: .*\n', look_text, re.M)
+assert match, look_path + ": no catch-all / row to add the probe's row before"
+look_row = '\t\t"GET /legion/v1/merge-order-probe": {notRead: "the merge-order test\'s probe; returns only {ok: true}"},\n'
+open(look_path, "w").write(look_text[:match.start()] + look_row + look_text[match.start():])
 PY
-  gofmt -w "$api/fact_apply_test.go" "$api/storable_text_test.go"
+  gofmt -w "$api/fact_apply_test.go" "$api/storable_text_test.go" "$api/look_id_hidden_test.go"
   gofmt -w "$entry"
   branch_a_test_rows "$entry"
 }

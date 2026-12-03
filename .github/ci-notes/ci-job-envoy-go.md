@@ -8,10 +8,11 @@ rows that run alone, are `.github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs
 
 ## What the unit step counts and skips
 
-Each leg's packages run in one `go test -json` through `database-skips.sh --count-table`, which
-also answers c8's ask that the database broker suites run with `BROKER_TEST_DATABASE_URL` set and
-that none skips: `go test` reports a skip as a pass, so the script counts the skips of the broker's
-packages among the leg's, `./internal/cipher/...`, its command, `./cmd/cipherd/`, and the writer
+Each leg's packages run in one go test under gotestsum, through `.github/scripts/go-test.sh`, by
+`database-skips.sh --count-table`, which also answers c8's ask that the database broker suites run
+with `BROKER_TEST_DATABASE_URL` set and that none skips: `go test` reports a skip as a pass, so the
+script counts the skips of the broker's packages among the leg's, `./internal/cipher/...`, its
+command, `./cmd/cipherd/`, and the writer
 hold's client, `./internal/holdrecord/`, and fails on any there but the airlock's model
 comparisons, which the script's `EXPECTED_SKIPS` names (each needs a built Lean model of the
 airlock, and the airlock-lean job runs them). The auth service's natscallout runs in a leg here

@@ -9,8 +9,8 @@ import (
 // stands where the declarations put it, with the reason beside it.
 var (
 	drainingKinds = []DriftKind{
-		DriftImage, DriftResources, DriftVolumes, DriftMounts, DriftDisk, DriftSandbox, DriftRoleOverlays,
-		DriftLeakCheck, DriftGhOwner, DriftExchangeIdentityServed, DriftRoles,
+		DriftImage, DriftResources, DriftVolumes, DriftMounts, DriftDisk, DriftSandbox, DriftGitHubBase,
+		DriftRoleOverlays, DriftLeakCheck, DriftGhOwner, DriftExchangeIdentityServed, DriftRoles,
 	}
 	breakingKinds = []DriftKind{
 		DriftAccount, DriftGhRepositoryDir, DriftGhNoPairs, DriftEnrollment, DriftExchangeIdentity,
@@ -23,16 +23,16 @@ var (
 
 // Each kind of drift is declared once, as one a pod's roles keep working under (it drains) or one
 // they cannot (it breaks), with the reason beside it. The image, the resources, the volumes, the
-// mounts, the disk, the sandbox class, the role overlays, the leak check digest, a GitHub owner
-// the pod lacks, an exchange identity its roles are still served a credential under and the roles
-// a pod was built without (every role it was built with keeps working in it) drain; the account,
-// the two gh layouts from before contract 152, the enrollment, the exchange identity a launch into
-// the pod is refused for (R7 of #5285, spec v26), the session store, a recorded shape that cannot
-// be read, the floor and a repository the issue's record has left (R3 of #3712) break. The roles a
-// pod was built without are the one kind a start waits on (a role of the deployment defined since
-// cannot start in the pod), so they open a round at once (DriftReasons.OpensRound) though they
-// drain, and that round's read keeps a pod that holds work. A kind no declaration names breaks,
-// and no start waits on it, since nothing shows its roles can keep working under it.
+// mounts, the disk, the sandbox class, the GitHub base, the role overlays, the leak check digest, a
+// GitHub owner the pod lacks, an exchange identity its roles are still served a credential under
+// and the roles a pod was built without (every role it was built with keeps working in it) drain;
+// the account, the two gh layouts from before contract 152, the enrollment, the exchange identity a
+// launch into the pod is refused for (R7 of #5285, spec v26), the session store, a recorded shape
+// that cannot be read, the floor and a repository the issue's record has left (R3 of #3712) break.
+// The roles a pod was built without are the one kind a start waits on (a role of the deployment
+// defined since cannot start in the pod), so they open a round at once (DriftReasons.OpensRound)
+// though they drain, and that round's read keeps a pod that holds work. A kind no declaration names
+// breaks, and no start waits on it, since nothing shows its roles can keep working under it.
 func TestTheDriftKindDeclarations(t *testing.T) {
 	seen := map[DriftKind]bool{}
 	for _, d := range DriftDeclarations() {

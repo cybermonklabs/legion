@@ -8,7 +8,7 @@ name: CI job envoy-go
 # The split is for the filters. This job's filter names this file beside ci.yaml, so a change to
 # these steps selects this job alone, where a change to ci.yaml selects every job.
 #
-# Five unit legs and four other jobs run beside one another. The envoy-go job waits for all of
+# Six unit legs and four other jobs run beside one another. The envoy-go job waits for all of
 # them and keeps the check-run name `envoy-go / envoy-go`.
 # why: .github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs
 #
@@ -49,7 +49,7 @@ jobs:
       # One leg's failure leaves the others running, so each reports its own packages.
       fail-fast: false
       matrix:
-        leg: [1, 2, 3, 4, 5]
+        leg: [1, 2, 3, 4, 5, 6]
     # The unit step's -timeout must fire before the runner cancels the job, so a hung test prints
     # the dump that names it: about 2 minutes of setup, then the unit step's own timeout-minutes of
     # 30 (its comment below says why 30), then the connections report's own 1, and the CPU
@@ -92,6 +92,9 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
+      # The unit step runs its go test under .github/scripts/go-test.sh, through database-skips.sh.
+      - name: Install gotestsum
+        uses: ./.github/actions/install-gotestsum
       # go-envoy-test: the envoy module's test binaries, which the jobs of this file build between
       # them, each its share, and no other job builds, so they keep a family of their own.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
@@ -137,20 +140,23 @@ jobs:
         run: |
           # shellcheck disable=SC2016 # $1 and $2 are the inner bash's arguments, expanded there
           nohup bash -c 'while :; do docker exec "$1" psql -U postgres -Atc "select count(*) from pg_stat_activity where backend_type = '"'"'client backend'"'"'" >> "$2" 2>/dev/null; sleep 2; done' _ "${{ job.services.postgres.id }}" "$RUNNER_TEMP/pg-connections.txt" >/dev/null 2>&1 &
-      # why: .github/ci-notes/ci.md#why-envoy-go-leg-5-installs-quint
+      # why: .github/ci-notes/ci.md#why-envoy-go-leg-6-installs-quint
       - name: Install pinned Quint for model replay
-        if: matrix.leg == 5
+        if: matrix.leg == 6
         uses: ./.github/actions/install-model-tools
         with:
           java: 'false'
       # go_legs.py checks the leg and `elsewhere` lists against `go list ./...`. `unlisted` puts a
-      # new package in leg 5 with a warning. pipefail makes a refused list fail the step.
+      # new package in leg 6 with a warning. pipefail makes a refused list fail the step.
       # ci_job_reads.py's hold_envoy_legs keeps `elsewhere` in sync with the jobs that run those
       # packages. For the package split and the exceptions:
       # why: .github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs
-      # Each leg's packages run in one `go test -json` through database-skips.sh --count-table,
-      # which counts the broker's skips, and the step skips the tests other steps run.
+      # Each leg's packages run in one go test under gotestsum through database-skips.sh
+      # --count-table, which counts the broker's skips, and the step skips the tests other steps run.
       # why: .github/ci-notes/ci-job-envoy-go.md#what-the-unit-step-counts-and-skips
+      # cmd/cipherd runs in legs 1 and 2, a group of its tests each, which go_legs.py pipes in as
+      # -run=^(...)$ beside the package: the script counts the skips of the tests that -run selects,
+      # so each of its tests is counted in the one leg that runs it.
       # The -timeout 20m bounds each package's test binary, and a leg's packages run several at a
       # time, so one that starts late ends up to 20 minutes after its own start: the step's own
       # limit of 30 leaves a package that starts within the first 10 minutes its whole -timeout,
@@ -254,6 +260,7 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
+      # Every go test below runs under .github/scripts/go-test.sh.
       - name: Install gotestsum
         uses: ./.github/actions/install-gotestsum
       # go-envoy-test: the envoy module's test binaries, which the jobs of this file build between
@@ -296,29 +303,29 @@ jobs:
       # why: .github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs
       - name: Test the rows whose bound is on time, alone
         run: |
-          gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/alone-cmd-cipher.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -parallel 1 -timeout 10m -run '^(TestEnrollThroughTheHelperPastTheBoundSaysTheOutcomeIsUnknown|TestExecLearnsOfAGrantAfterAFullHold|TestExecLearnsOfTheGrantWithinASecond|TestIdentity)$' ./cmd/cipher/
-          gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/alone-cmd-dispatch.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -parallel 1 -timeout 10m -run '^(TestAProcessReportsASilentNATSCutWithinSeconds|TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce|TestClosingThePoolGivesUpOnALateConnectionOnceTheDatabaseStopsAnswering|TestHealthzAnswersWhilePostgresAndTheBucketBothStopAnswering|TestHealthzAnswersWhilePostgresStopsAnswering|TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument|TestSIGTERMWithOpenStreamsExitsPromptlyAndSettlesTheOwedDocument|TestSIGTERMWithTheDatabaseUnansweringExitsWithinTheShutdownBudget)$' ./cmd/dispatch/
-          gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/alone-internal-cipher-secretstore-gcp.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -parallel 1 -timeout 10m -run '^(TestGcloudLoginListAtItsDeadlineKillsGcloudsChild|TestGcloudLoginListThatNeverAnswersEndsAtTheCallDeadline|TestGcloudSettingsReadAtItsDeadlineKillsGcloudsChild|TestGcloudSettingsReadIsBestEffort|TestGcloudThatExitsLeavingAChildTakesTheChildWithIt|TestGcloudTokenRefreshAtItsDeadlineKillsGcloudsChild|TestGcloudTokenRefreshThatNeverAnswersEndsAtTheStoreDeadline|TestTheMetadataServerIsPresentWhenItYieldsAToken|TestWithNoSourceTheRefusalNamesEverySource)$' ./internal/cipher/secretstore/gcp/
-          gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/alone-internal-cistore.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -parallel 1 -timeout 10m -run '^(TestADeletedBucketFailsAWriteWithinTheBudget)$' ./internal/cistore/
-          gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/alone-internal-dispatch-architecture.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -parallel 1 -timeout 10m -run '^(TestSyncDeadlineIsRecordedOnTheRow)$' ./internal/dispatch/architecture/
-          gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/alone-internal-dispatch-duty.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -parallel 1 -timeout 10m -run '^(TestHoldExpiryMatchesTheDatabaseClock|TestHoldReportsLossBeforeTheDatabaseExpiryWhenRenewalsFail)$' ./internal/dispatch/duty/
-          gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/alone-internal-dispatch-embedqueue.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -parallel 1 -timeout 10m -run '^(TestAClaimLeftByAnotherProcessIsTakenWhenItLapses|TestAWriteIsEmbeddedOnItsNotification|TestReserveTokensSharesItsBudgetAcrossConnections|TestScanPassReturnsWhenThePendingRowsFallDue|TestTheIdentityStepsRunOnceTheQueueFirstEmbeds)$' ./internal/dispatch/embedqueue/
-          gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/alone-internal-dispatch-outbox.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -parallel 1 -timeout 10m -run '^(TestABatchCutOffInFlightKeepsItsOrder|TestAHolderWhoseRecordFindsTheHoldAnothersStopsItsRenewal|TestAStandbyDoesNotTryTheHoldForEveryEventTheHolderWrites|TestAStoppedOutboxHandsThePublisherToTheOtherAtOnce|TestAnEventNATSNeverAcknowledgesIsBackedOffAndRecorded|TestAnOutboxThatLosesNATSReleasesThePublisher|TestAnOutboxWhoseNATSGoesSilentGivesThePublisherToTheOther|TestOnlyOneOutboxPublishesAtATime|TestTheLostLineIsWrittenBeforeTheReleaseAndDatesTheStop|TestTheOutboxDoesNotScanWhileIdle)$' ./internal/dispatch/outbox/
-          gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/alone-internal-dispatch-textversions.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -parallel 1 -timeout 10m -run '^(TestAStandbyTakesAFreeHoldWithNoNotification|TestOneFillHoldsTheLeaseAndAnotherTakesOverWithinSixtySeconds)$' ./internal/dispatch/textversions/
-          gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/alone-internal-legionagents.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -parallel 1 -timeout 10m -run '^(TestAStalledListingFailsWithinTheReadTimeout)$' ./internal/legionagents/
-          gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/alone-internal-pglisten.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -parallel 1 -timeout 10m -run '^(TestTheListenerReplacesAHalfOpenConnection)$' ./internal/pglisten/
-          gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/alone-loadtest.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -parallel 1 -timeout 10m -run '^(TestSamplerHeapReadDelaysNoSample)$' ./loadtest/
+          ../../.github/scripts/go-test.sh go test -count=1 -parallel 1 -timeout 10m -run '^(TestEnrollThroughTheHelperPastTheBoundSaysTheOutcomeIsUnknown|TestExecLearnsOfAGrantAfterAFullHold|TestExecLearnsOfTheGrantWithinASecond|TestIdentity)$' ./cmd/cipher/
+          ../../.github/scripts/go-test.sh go test -count=1 -parallel 1 -timeout 10m -run '^(TestAProcessReportsASilentNATSCutWithinSeconds|TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce|TestClosingThePoolGivesUpOnALateConnectionOnceTheDatabaseStopsAnswering|TestHealthzAnswersWhilePostgresAndTheBucketBothStopAnswering|TestHealthzAnswersWhilePostgresStopsAnswering|TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument|TestSIGTERMWithOpenStreamsExitsPromptlyAndSettlesTheOwedDocument|TestSIGTERMWithTheDatabaseUnansweringExitsWithinTheShutdownBudget)$' ./cmd/dispatch/
+          ../../.github/scripts/go-test.sh go test -count=1 -parallel 1 -timeout 10m -run '^(TestGcloudLoginListAtItsDeadlineKillsGcloudsChild|TestGcloudLoginListThatNeverAnswersEndsAtTheCallDeadline|TestGcloudSettingsReadAtItsDeadlineKillsGcloudsChild|TestGcloudSettingsReadIsBestEffort|TestGcloudThatExitsLeavingAChildTakesTheChildWithIt|TestGcloudTokenRefreshAtItsDeadlineKillsGcloudsChild|TestGcloudTokenRefreshThatNeverAnswersEndsAtTheStoreDeadline|TestTheMetadataServerIsPresentWhenItYieldsAToken|TestWithNoSourceTheRefusalNamesEverySource)$' ./internal/cipher/secretstore/gcp/
+          ../../.github/scripts/go-test.sh go test -count=1 -parallel 1 -timeout 10m -run '^(TestADeletedBucketFailsAWriteWithinTheBudget)$' ./internal/cistore/
+          ../../.github/scripts/go-test.sh go test -count=1 -parallel 1 -timeout 10m -run '^(TestSyncDeadlineIsRecordedOnTheRow)$' ./internal/dispatch/architecture/
+          ../../.github/scripts/go-test.sh go test -count=1 -parallel 1 -timeout 10m -run '^(TestHoldExpiryMatchesTheDatabaseClock|TestHoldReportsLossBeforeTheDatabaseExpiryWhenRenewalsFail)$' ./internal/dispatch/duty/
+          ../../.github/scripts/go-test.sh go test -count=1 -parallel 1 -timeout 10m -run '^(TestAClaimLeftByAnotherProcessIsTakenWhenItLapses|TestAWriteIsEmbeddedOnItsNotification|TestReserveTokensSharesItsBudgetAcrossConnections|TestScanPassReturnsWhenThePendingRowsFallDue|TestTheIdentityStepsRunOnceTheQueueFirstEmbeds)$' ./internal/dispatch/embedqueue/
+          ../../.github/scripts/go-test.sh go test -count=1 -parallel 1 -timeout 10m -run '^(TestABatchCutOffInFlightKeepsItsOrder|TestAHolderWhoseRecordFindsTheHoldAnothersStopsItsRenewal|TestAStandbyDoesNotTryTheHoldForEveryEventTheHolderWrites|TestAStoppedOutboxHandsThePublisherToTheOtherAtOnce|TestAnEventNATSNeverAcknowledgesIsBackedOffAndRecorded|TestAnOutboxThatLosesNATSReleasesThePublisher|TestAnOutboxWhoseNATSGoesSilentGivesThePublisherToTheOther|TestOnlyOneOutboxPublishesAtATime|TestTheLostLineIsWrittenBeforeTheReleaseAndDatesTheStop|TestTheOutboxDoesNotScanWhileIdle)$' ./internal/dispatch/outbox/
+          ../../.github/scripts/go-test.sh go test -count=1 -parallel 1 -timeout 10m -run '^(TestAStandbyTakesAFreeHoldWithNoNotification|TestOneFillHoldsTheLeaseAndAnotherTakesOverWithinSixtySeconds)$' ./internal/dispatch/textversions/
+          ../../.github/scripts/go-test.sh go test -count=1 -parallel 1 -timeout 10m -run '^(TestAStalledListingFailsWithinTheReadTimeout)$' ./internal/legionagents/
+          ../../.github/scripts/go-test.sh go test -count=1 -parallel 1 -timeout 10m -run '^(TestTheListenerReplacesAHalfOpenConnection)$' ./internal/pglisten/
+          ../../.github/scripts/go-test.sh go test -count=1 -parallel 1 -timeout 10m -run '^(TestSamplerHeapReadDelaysNoSample)$' ./loadtest/
         working-directory: packages/envoy
       # The plain run's rows the race build cannot make that measure time
       # (ci_job_reads.py's RACE_IMPOSSIBLE_ALONE_*).
       # why: .github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs
       - name: Test the xid window rows, the API's issue-list bound and the auth service's storm, alone
         run: |
-          gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/race-impossible-internal-dispatch-delivery.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -timeout 10m -run '^(TestXidWindowAttributionMoveRecorded|TestXidWindowDeployedEventRecorded)$' ./internal/dispatch/delivery
-          gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/race-impossible-internal-dispatch-store-storetest.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -timeout 10m -run '^(TestABeginThatFindsNoTracerMemoryIsUnknown|TestACommitThatEndsAfterTheCaptureIsInsideTheTrace|TestAGapsDeviceSoftirqsHoldOnlyTheirMeasuredTime|TestAMeasureUnderGoTestTraceSaysSo|TestAQuotasReadingSeesASleepAsASleep|TestAQuotasThrottlingReadsAsAWaitForACPU|TestARigProblemHidesNoViolation|TestASleepAfterARuntimeHandoffIsNotErasedByIt|TestASoftirqCountIsReadAtItsCPUsColumn|TestASoftirqCountThatWrappedInAGapReadsItsRuns|TestAStallInTheTracesCalibrationShiftsNoMoment|TestAStalledCalibrationLeavesAGapOfTheCodesCPUMade|TestAStatementTheRigCouldNotReadIsUnknown|TestAStoppedMeasureLeavesTheNextItsOwnTrace|TestAWaitOnAPHandedToALockedThreadDecidesNothing|TestAWindowThatKeepsD6OnlyOnARuntimeWaitIsUnknown|TestRuleTwoReadsTheStatementsTheCodeMade|TestTheKernelsInterruptAccountingIsReadOffProcStat|TestTheRigCountsTheSoftirqsItsPinnedCPURuns|TestTheTracersEventsInAWindowTouchNoFreshPage|TestWithoutNamesTheTracersMemoryIsWhatWasMappedSinceTheTraceStarted|TestXidGapJudgmentNeedsReadableThreadClocks)$' ./internal/dispatch/store/storetest
-          gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/race-impossible-internal-cipher-natscallout.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -timeout 10m -run '^(TestACalloutStormAfterAServerRestartAdmitsEveryConnection)$' ./internal/cipher/natscallout
-          gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/race-impossible-internal-dispatch-api.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -timeout 10m -run '^(TestAPriorityListAnswersWithinItsBoundOnEveryPlan|TestXidWindowApprovalAnswerOverTwoDocuments|TestXidWindowAskAnswerBlock|TestXidWindowAskBlockEditThenIssueClose|TestXidWindowAskResolveBlock|TestXidWindowDeliveries|TestXidWindowDocumentRebuild|TestXidWindowIssueAskRepairRestoration|TestXidWindowIssueAskRepairWithdrawal|TestXidWindowRouteTable|TestXidWindowUploadRestoringTheApprovedText|TestXidWindowsOnTheLargeSpec|TestXidWindowsUnderTheParentStatusRule)$' ./internal/dispatch/api
-          GODEBUG=checkfinalizers=1 gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/race-impossible-internal-dispatch-docs.jsonl" --format standard-verbose --raw-command -- go test -json -v -count=1 -timeout 10m -run '^(TestXidWindowAnchorBlockBackfill|TestXidWindowBlockIndexWindowArm|TestXidWindowCannotJudgeAWaitWhileTheOperationsOwnGoroutinesHoldEveryP|TestXidWindowCatchesADocumentCallInsideTheWindow|TestXidWindowClosedIssueSettlementVersionWrite|TestXidWindowEditNoticeSweep|TestXidWindowKeepsD6WhenTheLoadHoldsThePs|TestXidWindowReconcileTaskProgress|TestXidWindowRigCatchesAGapAfterTheFirstWrite|TestXidWindowRigHoldsAGapsSoftirqsToTheirCap|TestXidWindowRigJudgesAWriteThePollerNeverSaw|TestXidWindowRigKeepsItsOwnWorkOutOfTheGaps|TestXidWindowRigNeverExcusesASleepForSoftirqs|TestXidWindowRigPassesBackToBackStatementsAfterTheFirstWrite|TestXidWindowRigReadsASleepAfterAHandoffAsTheCodes|TestXidWindowRigReadsTheMachinesLoadAsTheMachines|TestXidWindowRigReadsTheRuntimesWaitAsTheRuntimes|TestXidWindowSettlementVersionWrite)$' ./internal/dispatch/docs
+          ../../.github/scripts/go-test.sh go test -count=1 -timeout 10m -run '^(TestXidWindowAttributionMoveRecorded|TestXidWindowDeployedEventRecorded)$' ./internal/dispatch/delivery
+          ../../.github/scripts/go-test.sh go test -count=1 -timeout 10m -run '^(TestABeginThatFindsNoTracerMemoryIsUnknown|TestACommitThatEndsAfterTheCaptureIsInsideTheTrace|TestAGapsDeviceSoftirqsHoldOnlyTheirMeasuredTime|TestAMeasureUnderGoTestTraceSaysSo|TestAQuotasReadingSeesASleepAsASleep|TestAQuotasThrottlingReadsAsAWaitForACPU|TestARigProblemHidesNoViolation|TestASleepAfterARuntimeHandoffIsNotErasedByIt|TestASoftirqCountIsReadAtItsCPUsColumn|TestASoftirqCountThatWrappedInAGapReadsItsRuns|TestAStallInTheTracesCalibrationShiftsNoMoment|TestAStalledCalibrationLeavesAGapOfTheCodesCPUMade|TestAStatementTheRigCouldNotReadIsUnknown|TestAStoppedMeasureLeavesTheNextItsOwnTrace|TestAWaitOnAPHandedToALockedThreadDecidesNothing|TestAWindowThatKeepsD6OnlyOnARuntimeWaitIsUnknown|TestRuleTwoReadsTheStatementsTheCodeMade|TestTheKernelsInterruptAccountingIsReadOffProcStat|TestTheRigCountsTheSoftirqsItsPinnedCPURuns|TestTheTracersEventsInAWindowTouchNoFreshPage|TestWithoutNamesTheTracersMemoryIsWhatWasMappedSinceTheTraceStarted|TestXidGapJudgmentNeedsReadableThreadClocks)$' ./internal/dispatch/store/storetest
+          ../../.github/scripts/go-test.sh go test -count=1 -timeout 10m -run '^(TestACalloutStormAfterAServerRestartAdmitsEveryConnection)$' ./internal/cipher/natscallout
+          ../../.github/scripts/go-test.sh go test -count=1 -timeout 10m -run '^(TestAPriorityListAnswersWithinItsBoundOnEveryPlan|TestXidWindowApprovalAnswerOverTwoDocuments|TestXidWindowAskAnswerBlock|TestXidWindowAskBlockEditThenIssueClose|TestXidWindowAskResolveBlock|TestXidWindowDeliveries|TestXidWindowDocumentRebuild|TestXidWindowIssueAskRepairRestoration|TestXidWindowIssueAskRepairWithdrawal|TestXidWindowRouteTable|TestXidWindowUploadRestoringTheApprovedText|TestXidWindowsOnTheLargeSpec|TestXidWindowsUnderTheParentStatusRule)$' ./internal/dispatch/api
+          ../../.github/scripts/go-test.sh go test -count=1 -exec 'env GODEBUG=checkfinalizers=1' -timeout 10m -run '^(TestXidWindowAnchorBlockBackfill|TestXidWindowBlockIndexWindowArm|TestXidWindowCannotJudgeAWaitWhileTheOperationsOwnGoroutinesHoldEveryP|TestXidWindowCatchesADocumentCallInsideTheWindow|TestXidWindowClosedIssueSettlementVersionWrite|TestXidWindowEditNoticeSweep|TestXidWindowKeepsD6WhenTheLoadHoldsThePs|TestXidWindowReconcileTaskProgress|TestXidWindowRigCatchesAGapAfterTheFirstWrite|TestXidWindowRigHoldsAGapsSoftirqsToTheirCap|TestXidWindowRigJudgesAWriteThePollerNeverSaw|TestXidWindowRigKeepsItsOwnWorkOutOfTheGaps|TestXidWindowRigNeverExcusesASleepForSoftirqs|TestXidWindowRigPassesBackToBackStatementsAfterTheFirstWrite|TestXidWindowRigReadsASleepAfterAHandoffAsTheCodes|TestXidWindowRigReadsTheMachinesLoadAsTheMachines|TestXidWindowRigReadsTheRuntimesWaitAsTheRuntimes|TestXidWindowSettlementVersionWrite)$' ./internal/dispatch/docs
         working-directory: packages/envoy
         # This step judges the xid window tests' statement-free gaps (storetest.XidJudgesGaps).
         # With this set, a runner whose kernel stops showing a thread's scheduler clocks, or
@@ -356,9 +363,9 @@ jobs:
   envoy-go-race-impossible:
     name: envoy-go (race-impossible)
     runs-on: ubuntu-24.04-arm
-    # Four sequential Go test commands have a 10-minute timeout each, 40 minutes at most after
-    # about 2 of setup, the pg_stat_statements Postgres's own timeout-minutes of 3 and the CPU
-    # record's 3, so 48.
+    # The step's four lines run one after another, each under its own 10-minute -timeout, 40
+    # minutes at most after about 2 of setup, the pg_stat_statements Postgres's own
+    # timeout-minutes of 3 and the CPU record's 3, so 48.
     timeout-minutes: 48
     services:
       postgres:
@@ -392,6 +399,7 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
+      # The four go tests below run under .github/scripts/go-test.sh.
       - name: Install gotestsum
         uses: ./.github/actions/install-gotestsum
       # go-envoy-test: the envoy module's test binaries, which the jobs of this file build between
@@ -434,10 +442,10 @@ jobs:
       # why: .github/ci-notes/ci.md#what-envoy-go-race-impossible-runs-in-its-plain-run
       - name: Test what the race build cannot run at all or at full size
         run: |
-          gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/race-impossible-internal-bus.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -timeout 10m -run '^(TestHoldsSeedAllocatesAtMostOneCopyPerDecoding)$' ./internal/bus
-          gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/race-impossible-internal-dispatch-api.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -timeout 10m -run '^(TestTheListOfTwoDocumentsThatDefineTheSameTermsIsMadeInWorkInProportionToItsTerms|TestTheWalksOfTheListGrowInProportionToWhatTheyRead)$' ./internal/dispatch/api
-          DISPATCH_TEST_DATABASE_URL='postgres://postgres:ci@localhost:5433/postgres?sslmode=disable' gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/race-impossible-internal-dispatch-api-pg-stat.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -timeout 10m -run '^(TestThePrioritiesReadAnswersAsTheMergeBaseAnswers|TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan|TestThePrioritiesReadKeepsItsPlansWithAProjectNamed|TestThePrioritiesReadWalksIssuesOnceOnTheCorpus)$' ./internal/dispatch/api
-          GODEBUG=checkfinalizers=1 gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/race-impossible-internal-dispatch-docs.jsonl" --format standard-verbose --raw-command -- go test -json -v -count=1 -timeout 10m -run '^(TestADocumentReadWeighsAboutTheHeapItHolds|TestARoomFedOnlyByAgentWritesKeepsMemoryWithinTheBound|TestRenderReuseARandomisedEditStorm|TestRenderReuseAReplicaReplaysTheRoomsFormattingExactly|TestUploadsOverOpenAnchorsKeepMemoryWithinTheBound|TestUploadsToARoomInUseKeepMemoryWithinTheBound)$' ./internal/dispatch/docs
+          ../../.github/scripts/go-test.sh go test -count=1 -timeout 10m -run '^(TestHoldsSeedAllocatesAtMostOneCopyPerDecoding)$' ./internal/bus
+          ../../.github/scripts/go-test.sh go test -count=1 -timeout 10m -run '^(TestTheClaimModelCatchesEachBrokenSender|TestTheListOfTwoDocumentsThatDefineTheSameTermsIsMadeInWorkInProportionToItsTerms|TestTheWalksOfTheListGrowInProportionToWhatTheyRead)$' ./internal/dispatch/api
+          DISPATCH_TEST_DATABASE_URL='postgres://postgres:ci@localhost:5433/postgres?sslmode=disable' ../../.github/scripts/go-test.sh go test -count=1 -timeout 10m -run '^(TestThePrioritiesReadAnswersAsTheMergeBaseAnswers|TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan|TestThePrioritiesReadKeepsItsPlansWithAProjectNamed|TestThePrioritiesReadWalksIssuesOnceOnTheCorpus)$' ./internal/dispatch/api
+          ../../.github/scripts/go-test.sh go test -count=1 -exec 'env GODEBUG=checkfinalizers=1' -timeout 10m -run '^(TestADocumentReadWeighsAboutTheHeapItHolds|TestARoomFedOnlyByAgentWritesKeepsMemoryWithinTheBound|TestRenderReuseARandomisedEditStorm|TestRenderReuseAReplicaReplaysTheRoomsFormattingExactly|TestUploadsOverOpenAnchorsKeepMemoryWithinTheBound|TestUploadsToARoomInUseKeepMemoryWithinTheBound)$' ./internal/dispatch/docs
         working-directory: packages/envoy
       - name: Report the CPU time of each test binary
         if: always()
@@ -508,6 +516,8 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
+      # backend-count.sh and database-skips.sh run their go test under .github/scripts/go-test.sh,
+      # and so does the route adopter's step.
       - name: Install gotestsum
         uses: ./.github/actions/install-gotestsum
       # go-envoy-test: the envoy module's test binaries, which the jobs of this file build between
@@ -582,15 +592,15 @@ jobs:
         run: go vet -tags cipher_no_github ./cmd/cipherd/ ./cmd/cipher/ ./cmd/cipher-helper/ ./internal/cipher/... ./internal/cipherclient/...
         working-directory: packages/envoy
       # The route adopter's rows run under git and under jj, and those that need jj fail rather
-      # than skip on GitHub Actions without it, so jj is installed first. -v names each row in the
-      # log, which a leg's go test -json report does not; .github/go-legs.yaml puts the package
-      # `elsewhere`, with this job, so no leg runs it and this is its one run (ADOPTER_PACKAGES in
-      # .github/scripts/ci_job_reads.py). The package took 4.5 s in job 139022226359; the -timeout
-      # fires before the step's limit.
+      # than skip on GitHub Actions without it, so jj is installed first. go-test.sh's
+      # standard-verbose format names each row in the log, as the legs' runs do;
+      # .github/go-legs.yaml puts the package `elsewhere`, with this job, so no leg runs it and
+      # this is its one run (ADOPTER_PACKAGES in .github/scripts/ci_job_reads.py). The package took
+      # 4.5 s in job 139022226359; the -timeout fires before the step's limit.
       - uses: ./.github/actions/install-jj
       - name: Test the route adopter under git and jj
         timeout-minutes: 5
-        run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/route-adopter.jsonl" --format standard-verbose --raw-command -- go test -json -count=1 -v -timeout 4m ./cmd/dispatch-route-adopt/
+        run: ../../.github/scripts/go-test.sh go test -count=1 -timeout 4m ./cmd/dispatch-route-adopt/
         working-directory: packages/envoy
       - name: Report the CPU time of each test binary
         if: always()
@@ -665,6 +675,7 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
+      # The natslive step's and the integration step's go tests run under .github/scripts/go-test.sh.
       - name: Install gotestsum
         uses: ./.github/actions/install-gotestsum
       # go-envoy-test: the envoy module's test binaries, which the jobs of this file build between
@@ -746,19 +757,19 @@ jobs:
       - name: Test the container-backed NATS matrix (natslive)
         run: |
           rig=$(../../.github/scripts/go-tagged-tests.sh natslive ./internal/testnats)
-          gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/natslive-testnats.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -tags natslive -run "$rig" ./internal/testnats/
+          ../../.github/scripts/go-test.sh go test -count=1 -tags natslive -run "$rig" ./internal/testnats/
           cap=$(../../.github/scripts/go-tagged-tests.sh natslive ./internal/bus)
-          gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/natslive-bus.jsonl" --format standard-verbose --raw-command -- go test -json -count=1 -timeout 5m -tags natslive -run "$cap" -v ./internal/bus/
+          ../../.github/scripts/go-test.sh go test -count=1 -timeout 5m -tags natslive -run "$cap" ./internal/bus/
           callout=$(../../.github/scripts/go-tagged-tests.sh natslive ./internal/cipher/natscallout)
-          gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/natslive-natscallout.jsonl" --format standard-verbose --raw-command -- go test -json -count=1 -timeout 5m -tags natslive -run "$callout" -v ./internal/cipher/natscallout/
+          ../../.github/scripts/go-test.sh go test -count=1 -timeout 5m -tags natslive -run "$callout" ./internal/cipher/natscallout/
           grant=$(../../.github/scripts/go-tagged-tests.sh natslive ./natsgrant)
-          gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/natslive-natsgrant.jsonl" --format standard-verbose --raw-command -- go test -json -count=1 -timeout 5m -tags natslive -run "$grant" -v ./natsgrant/
+          ../../.github/scripts/go-test.sh go test -count=1 -timeout 5m -tags natslive -run "$grant" ./natsgrant/
           edge=$(../../.github/scripts/go-tagged-tests.sh natslive ./cmd/listener)
-          gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/natslive-listener.jsonl" --format standard-verbose --raw-command -- go test -json -count=1 -timeout 10m -tags natslive -run "$edge" -v ./cmd/listener/
+          ../../.github/scripts/go-test.sh go test -count=1 -timeout 10m -tags natslive -run "$edge" ./cmd/listener/
         working-directory: packages/envoy
 
       - name: Integration test envoy (a real NATS server, in the test process)
-        run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/envoy-integration.jsonl" --format standard-quiet --raw-command -- go test -json ./internal/integration/ -timeout 300s -count=1
+        run: ../../.github/scripts/go-test.sh go test ./internal/integration/ -timeout 300s -count=1
         working-directory: packages/envoy
       # check c-callout-live of the NATS auth service's verification: the real broker (twice, one
       # queue group), listener, Dispatch and nats-server behind the auth callout, built and started

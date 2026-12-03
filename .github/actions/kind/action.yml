@@ -1,0 +1,261 @@
+name: Run one leg of the kind job
+description: >-
+  The steps of a rig leg of ci.yaml's kind job, each leg but leak-guard, after the worker image's
+  download and the join of its parts: the leg's test, on a kind rig on the runner with Agent
+  Sandbox's controller and gVisor and the fake GitHub of packages/daemon/internal/fakegithub, which
+  the cluster's pods reach as github.com and api.github.com through a CoreDNS rule. Every pin of
+  the rig is scripts/e2e/lib/kind-sandbox.sh's: kind's release held to its sha256, the node,
+  busybox and PostgreSQL images by the digests of their .github/ci-images.yaml rows, Agent
+  Sandbox's vendored manifest and gVisor's dated release. The image under test is the archive the
+  kind-image job built, imported onto the node by the manifest digest written beside it
+  (LEGION_TEST_KIND_IMAGE_ARCHIVE). The rig's cluster, with gVisor, Agent Sandbox and the image on
+  it, is the one .github/actions/kind/build started bringing up before the download, which the
+  test adopts (LEGION_TEST_KIND_PREPARED), and the test's package is already built there; the test
+  process brings up the rest, its stand-ins.
+
+  `leg` chooses the one test step that runs, each a step below of its own with its -run, so a
+  reader of the file sees which tests each leg runs: runtime-<group> one group of
+  TestStage4aSandboxRuntimeLive (live_test.go's liveGroups; the image group runs in runtime-roles),
+  each group in exactly one leg's -run; and tree-stage4b, tree-stage4b-restart and
+  tree-stage4b-controller one Stage 4b test of internal/daemon each. The daemon-go job's plain and
+  race steps each skip every one of these tests by name (.github/scripts/ci_job_reads.py's
+  KIND_TESTS), so each kind test runs once per run of the router, here. Each step runs through
+  .github/scripts/go-test.sh, whose retry reruns a failed root test once on a merge group; the
+  runtime legs turn it off (GO_TEST_RETRY=off), since a rerun of the root test would drop the group
+  the leg's -run selects and run every group. A failed test leaves the cluster's pods, Sandboxes,
+  events, logs, the Agent Sandbox controller's log and the test's own logs under kind-logs, and
+  every test leaves there its TLS stand-ins' requests and each node's containerd journal, which the
+  last step uploads on every run. Where a test process ended before its teardown ran, the step
+  after the test steps writes the prepared cluster's state there (kind_sandbox_prepared_state).
+
+  Each test step's process runs in a cgroup of its own, legion-test, through the step shell
+  legion-test-shell (.github/scripts/test-fence.sh), as the runner's user: an iptables and an
+  ip6tables rule matched on that cgroup let its outbound connections, and those of every process it
+  starts, reach loopback and the kind network's bridge alone, which carries the rig's stand-ins and
+  the route to the cluster's pod subnet, and log and refuse every other one. So every fetch the rig
+  makes happens before, in .github/actions/kind/build: kind's release, gVisor's release, the node
+  image and the Go modules the tests build with. Docker fetches as root, outside that rule, so the
+  step after the tests prints the rule, its match and counters, its refusals and Docker's image
+  events since the rule began, and fails on a missing match, a refusal or a pull.
+inputs:
+  leg:
+    description: The leg of ci.yaml's kind job, the part of its check-run name after `kind / `.
+    required: true
+  check-run-id:
+    description: "`job.check_run_id` of the calling job, which names the leg's go test events artifact."
+    required: true
+# why: .github/ci-notes/ci.md#the-kind-job-and-its-legs
+runs:
+  using: composite
+  steps:
+    # ci.yaml's join step before this one has written the archive whole: the cluster's set-up
+    # (.github/actions/kind/cluster.sh) waits for this file to import it.
+    - name: Hand the worker image to the cluster's set-up
+      shell: bash
+      run: touch "$RUNNER_TEMP/kind-cluster/image-downloaded"
+
+    - uses: ./.github/actions/install-gotestsum
+
+    # The roles group's stale-plugin-install check packs this checkout's pi-envoy and pi-legion
+    # through scripts/e2e/lib/pack-plugin.sh, which builds each bundle over the installed
+    # workspace. No other group packs a plugin, so only the runtime-roles leg installs Bun.
+    - name: Setup Bun
+      if: inputs.leg == 'runtime-roles'
+      uses: ./.github/actions/setup-bun
+
+    # The install reads the npm registry, so it goes through the rig's retry
+    # (scripts/e2e/lib/kind-sandbox.sh's kind_retry), as each other read of the leg's set-up does.
+    - name: Install dependencies
+      if: inputs.leg == 'runtime-roles'
+      shell: bash
+      run: |
+        note() { printf '   %s\n' "$*"; }
+        . scripts/e2e/lib/kind-sandbox.sh
+        kind_retry bun install --frozen-lockfile
+
+    # The build .github/actions/kind/build started before the download: a build that failed fails
+    # the leg here, with its output, rather than in its test step. The test step's own build took
+    # at most 125 s; 10 minutes bound a build that hangs.
+    - name: Wait for the build of the leg's test binary
+      shell: bash
+      env:
+        BUILD: ${{ runner.temp }}/kind-test-build
+      run: |
+        started=$SECONDS
+        timeout 10m bash -c 'until [ -e "$1/status" ]; do sleep 1; done' wait "$BUILD" || true
+        echo "waited $((SECONDS - started)) s for the build"
+        cat "$BUILD/log"
+        [ -e "$BUILD/status" ] || { echo "::error::the build of the leg's test binary did not end within 10 minutes"; exit 1; }
+        status=$(<"$BUILD/status")
+        [ "$status" = 0 ] || { echo "::error::the build of the leg's test binary exited $status"; exit 1; }
+
+    # The cluster .github/actions/kind/build started bringing up before the download, every fetch
+    # of the rig among its pieces: a set-up that failed fails the leg here, with its log, and one
+    # that passed is the cluster the test adopts. 15 minutes bound a set-up that hangs.
+    - name: Wait for the leg's cluster
+      shell: bash
+      env:
+        PREPARED: ${{ runner.temp }}/kind-cluster
+      run: |
+        started=$SECONDS
+        timeout 15m bash -c 'until [ -e "$1/status" ]; do sleep 1; done' wait "$PREPARED" || true
+        echo "waited $((SECONDS - started)) s for the cluster"
+        cat "$PREPARED/log"
+        [ -e "$PREPARED/status" ] || { echo "::error::the cluster's set-up did not end within 15 minutes"; exit 1; }
+        status=$(<"$PREPARED/status")
+        [ "$status" = 0 ] || { echo "::error::the cluster's set-up exited $status"; exit 1; }
+
+    # From here each test step runs in the cgroup legion-test, as the runner's user, so it reads
+    # and writes the checkout, the runner's temporary directory and the caches the steps above
+    # filled; its outbound connections reach loopback and the kind network's bridge alone. This
+    # step first prints the runner's free disk, `df -h /`: 83 GB of 145, of which the rig takes
+    # about 20, so no toolchain of the runner image is deleted.
+    - id: fence
+      name: Fence the test process to loopback and the kind network
+      shell: bash
+      run: |
+        df -h /
+        .github/scripts/test-fence.sh fence --network kind
+        echo "LEGION_TEST_KIND_IMAGE_ARCHIVE=$RUNNER_TEMP/kind-image/worker-image.tar" >>"$GITHUB_ENV"
+        echo "LEGION_TEST_KIND_PREPARED=$RUNNER_TEMP/kind-cluster" >>"$GITHUB_ENV"
+        echo "LEGION_TEST_KIND_FETCHED=$RUNNER_TEMP/kind-cluster/fetched" >>"$GITHUB_ENV"
+        echo "LEGION_TEST_KIND_LOG_DIR=$RUNNER_TEMP/kind-logs" >>"$GITHUB_ENV"
+
+    # The Sandbox runtime's live test, one group of its checks a leg by -run alone, against a
+    # restricted identity of the cluster's own, PostgreSQL in the cluster and this repository's
+    # own broker in the test process. Each group brings up a rig of its own and redoes first what
+    # its checks need of the state another group's checks leave, so no leg depends on another.
+    # -timeout 30m stands under the leg's timeout-minutes, which ci.yaml's matrix gives.
+    - name: Run the Sandbox runtime's root group
+      if: inputs.leg == 'runtime-root'
+      shell: legion-test-shell {0}
+      working-directory: packages/daemon
+      env:
+        GO_TEST_RETRY: "off"
+      run: |
+        ../../.github/scripts/go-test.sh go test -count=1 -timeout 30m -run '^TestStage4aSandboxRuntimeLive$/^root$' ./internal/runtime/sandbox/
+
+    - name: Run the Sandbox runtime's secrets group
+      if: inputs.leg == 'runtime-secrets'
+      shell: legion-test-shell {0}
+      working-directory: packages/daemon
+      env:
+        GO_TEST_RETRY: "off"
+      run: |
+        ../../.github/scripts/go-test.sh go test -count=1 -timeout 30m -run '^TestStage4aSandboxRuntimeLive$/^secrets$' ./internal/runtime/sandbox/
+
+    # The roles group and the image group, one leg: the image group's checks are the roles leg's,
+    # each group still a rig of its own. The roles group adopts the set-up's cluster, and the image
+    # group brings a cluster of its own up in this step.
+    - name: Run the Sandbox runtime's roles and image groups
+      if: inputs.leg == 'runtime-roles'
+      shell: legion-test-shell {0}
+      working-directory: packages/daemon
+      env:
+        GO_TEST_RETRY: "off"
+      run: |
+        ../../.github/scripts/go-test.sh go test -count=1 -timeout 30m -run '^TestStage4aSandboxRuntimeLive$/^(roles|image)$' ./internal/runtime/sandbox/
+
+    - name: Run the Sandbox runtime's adopt group
+      if: inputs.leg == 'runtime-adopt'
+      shell: legion-test-shell {0}
+      working-directory: packages/daemon
+      env:
+        GO_TEST_RETRY: "off"
+      run: |
+        ../../.github/scripts/go-test.sh go test -count=1 -timeout 30m -run '^TestStage4aSandboxRuntimeLive$/^adopt$' ./internal/runtime/sandbox/
+
+    - name: Run the Sandbox runtime's issues group
+      if: inputs.leg == 'runtime-issues'
+      shell: legion-test-shell {0}
+      working-directory: packages/daemon
+      env:
+        GO_TEST_RETRY: "off"
+      run: |
+        ../../.github/scripts/go-test.sh go test -count=1 -timeout 30m -run '^TestStage4aSandboxRuntimeLive$/^issues$' ./internal/runtime/sandbox/
+
+    - name: Run the Sandbox runtime's pod-update-fleet group
+      if: inputs.leg == 'runtime-pod-update-fleet'
+      shell: legion-test-shell {0}
+      working-directory: packages/daemon
+      env:
+        GO_TEST_RETRY: "off"
+      run: |
+        ../../.github/scripts/go-test.sh go test -count=1 -timeout 30m -run '^TestStage4aSandboxRuntimeLive$/^pod-update-fleet$' ./internal/runtime/sandbox/
+
+    # Stage 4b's tests of internal/daemon, which boot the whole daemon on the rig with agents in
+    # issue pods, each on a rig of its own (stage4b_kind_live_test.go says which checkpoints each
+    # holds). Each step runs its one test by -run, and the daemon-go steps skip the three by name
+    # (ci_job_reads.py's KIND_TESTS). -timeout 25m is more than half again over each test's time,
+    # its rig included.
+    - name: Run Stage 4b's tree test
+      if: inputs.leg == 'tree-stage4b'
+      shell: legion-test-shell {0}
+      working-directory: packages/daemon
+      run: |
+        ../../.github/scripts/go-test.sh go test -count=1 -timeout 25m -run '^(TestStage4bSandboxTreeOnTheKindRigLive)$' ./internal/daemon/
+
+    - name: Run Stage 4b's restart test
+      if: inputs.leg == 'tree-stage4b-restart'
+      shell: legion-test-shell {0}
+      working-directory: packages/daemon
+      run: |
+        ../../.github/scripts/go-test.sh go test -count=1 -timeout 25m -run '^(TestStage4bDaemonRestartsOnTheKindRigLive)$' ./internal/daemon/
+
+    - name: Run Stage 4b's controller restart test
+      if: inputs.leg == 'tree-stage4b-controller'
+      shell: legion-test-shell {0}
+      working-directory: packages/daemon
+      run: |
+        ../../.github/scripts/go-test.sh go test -count=1 -timeout 25m -run '^(TestStage4bControllerRestartOnTheKindRigLive)$' ./internal/daemon/
+
+    # The prepared cluster's state, read whether or not the test process ended cleanly: a test
+    # that ended ran its teardown, which kept the state where the test failed and deleted the
+    # cluster, and a test process Go's alarm ended ran none, so the cluster is still up and this
+    # keeps its pods, their descriptions and logs, every event, the Agent Sandbox controller's log,
+    # CoreDNS's ConfigMap and pods and the stand-ins' Services and EndpointSlices
+    # (scripts/e2e/lib/kind-sandbox.sh's kind_sandbox_prepared_state) for the upload below.
+    - name: Keep the prepared cluster's state
+      if: failure()
+      shell: bash
+      env:
+        PREPARED: ${{ runner.temp }}/kind-cluster
+        EVIDENCE: ${{ runner.temp }}/kind-logs/prepared-cluster
+      run: |
+        note() { printf '   %s\n' "$*"; }
+        fail() { echo "::error::$*"; exit 1; }
+        . scripts/e2e/lib/kind-sandbox.sh
+        kind_sandbox_prepared_state "$PREPARED" "$EVIDENCE"
+
+    # The rule, its match on the cgroup and its counters in both families, its refusals (none
+    # expected), and Docker's image events while it stood: the test process fetched nothing, and
+    # Docker pulled nothing for it.
+    - name: Print the rule, what it refused and Docker's image events
+      if: always() && steps.fence.outcome == 'success'
+      shell: bash
+      run: .github/scripts/test-fence.sh report
+
+    # Each go test run's test2json events, which go-test.sh writes under the runner's temporary
+    # directory, kept as every Go job of the router keeps them (docs/testing.md, "Which tests a CI
+    # job ran"): after the leg's one test step, whatever its outcome.
+    - name: Upload the go test events
+      if: always()
+      uses: ./.github/actions/go-test-events-upload
+      with:
+        check-run-id: ${{ inputs.check-run-id }}
+
+    # Each test's evidence, in a directory of the test's own: on every run its TLS stand-ins'
+    # requests, each with its body (the web-search stand-in's among them), and each node's
+    # containerd journal, which the teardown's list of pulled images is read from; at a failure
+    # also the cluster's nodes, pods, the legion namespace's Sandboxes and volume claims, its pods'
+    # descriptions and logs and the PostgreSQL server's, every event, the Agent Sandbox controller's
+    # log and the fake GitHub's requests. The name carries no run attempt and the upload overwrites,
+    # so a re-run's evidence replaces the earlier attempt's.
+    - name: Upload the rig's evidence
+      if: always()
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      with:
+        name: kind-${{ inputs.leg }}-logs
+        path: ${{ runner.temp }}/kind-logs
+        if-no-files-found: warn
+        overwrite: true

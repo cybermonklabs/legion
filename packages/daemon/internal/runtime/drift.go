@@ -27,6 +27,7 @@ const (
 	DriftMounts                 DriftKind = "mounts"
 	DriftDisk                   DriftKind = "disk"
 	DriftSandbox                DriftKind = "sandbox"
+	DriftGitHubBase             DriftKind = "github_base"
 	DriftUnreadableShape        DriftKind = "unreadable_shape"
 	DriftRoles                  DriftKind = "roles"
 	DriftLeakCheck              DriftKind = "leak_check"
@@ -75,6 +76,10 @@ var driftDeclarations = []DriftDeclaration{
 	{Kind: DriftSandbox, Drains: true, Reason: "The sandbox class is where the pod runs, fixed when it was made: the old pod " +
 		"keeps the sandbox, the disk class and the metadata endpoint it was made with, and its roles " +
 		"keep working in it."},
+	{Kind: DriftGitHubBase, Drains: true, Reason: "The pod's clones name the GitHub base the pod was made under, and a role " +
+		"started in the kept pod is told that base (keptPod.github), so its credential helper answers " +
+		"the remotes those clones name and every fetch and push reaches GitHub. Told the base now, its " +
+		"helper would refuse a remote of the other scheme."},
 	{Kind: DriftUnreadableShape, Reason: "A recorded shape this daemon cannot read says nothing it can " +
 		"compare, so nothing shows the pod's roles can keep working."},
 	{Kind: DriftRoles, Drains: true, StartWaits: true, Reason: "A pod's launcher runs only the roles its template was " +

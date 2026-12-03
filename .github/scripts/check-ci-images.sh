@@ -124,12 +124,14 @@
 #      the controller's decision, no such attack having been seen, and no by-hand reading stands
 #      in for it (one was written and withdrawn).
 #
-# CI'S REACH is every .github/workflows/*.yaml, every .github/actions/*/action.yml, and each
-# other file a CI job runs that names an image. The first two kinds come from those two globs;
-# REACH below is the explicit list of the other files, each entry a file and never a directory.
-# A REACH entry that is gone fails this check rather than silently checking nothing. A
-# .github/workflows/*.yml, or a .github/actions/*/action.yaml, fails too: this check reads the
-# two spellings the repository uses, and a third would be in no list.
+# CI'S REACH is every .github/workflows/*.yaml, every action.yml under .github/actions at any
+# depth (.github/actions/kind/image/action.yml is an action of its own beside
+# .github/actions/kind/action.yml), and each other file a CI job runs that names an image. The
+# first two kinds come from those two globs; REACH below is the explicit list of the other files,
+# each entry a file and never a directory. A REACH entry that is gone fails this check rather than
+# silently checking nothing. A .github/workflows/*.yml, or an action.yaml under .github/actions,
+# fails too: this check reads the two spellings the repository uses, and a third would be in no
+# list.
 #
 # A REFERENCE in those files is one of:
 #   * a job's `services:` or `container:` image, read from the parsed YAML, never grepped;
@@ -149,7 +151,13 @@
 #     reference. Every string, not only a `const`: nats-stream.test.ts writes its image as one
 #     argument of a `docker("run", …)` call. reads_as_reference says which values are read as
 #     one and which written-alike things (a Go import path, a TypeScript module specifier, a
-#     host and port) are not.
+#     host and port) are not;
+#   * every `image:` of a Kubernetes manifest REACH names (a `.yaml` file of the list that is no
+#     workflow and no action), read from each document of the parsed YAML, never grepped, at any
+#     depth: a Deployment's container and a Pod's init container are both one. The kind rig
+#     applies Agent Sandbox's vendored manifest, whose controller is such an image.
+#     A value that is no string is refused, since an image this check cannot read is an image no
+#     row has to hold.
 # A line this check cannot read is a refusal that names it, never a silent pass.
 #
 # THE EXCEPTION LIST. Besides the reach, this check sweeps every text file of the repository and
@@ -347,6 +355,7 @@ REACH = (
     "packages/envoy/deploy/scripts/compose-2.12.2_test.sh",
     "scripts/e2e/issue-pod-start-kind.sh",
     "scripts/e2e/lib/kind-sandbox.sh",
+    "packages/daemon/internal/runtime/sandbox/testdata/agent-sandbox-v1.0.3.yaml",
     "scripts/e2e/tar-pin.sh",
     # The quality report's two image constants, ShellCheckImage and SqruffImage, which the lint
     # job's report runs with docker.
@@ -371,7 +380,7 @@ IMAGE_FROM = {
         "packages/envoy/internal/testnats/nats.go declares, which is in the reach above and whose "
         "reference this check reads (scripts/e2e/lib/nats-image.test.ts holds the helper to it)"
     ),
-    ("scripts/e2e/issue-pod-start-kind.sh", "kind_busybox"): (
+    ("scripts/e2e/issue-pod-start-kind.sh", "kind_busybox_image"): (
         "scripts/e2e/lib/kind-sandbox.sh, which the script sources, assigns it the busybox copy of "
         ".github/ci-images.yaml by digest; that file is in the reach above, and this check reads "
         "the reference in it"
@@ -379,6 +388,11 @@ IMAGE_FROM = {
     (".github/workflows/ci-job-envoy-smoke.yaml", "ENVOY_SMOKE_IMAGE"): (
         "the local tag the envoy-smoke job's own build loaded (the job sets it to "
         "legion-envoy-smoke:<sha>); no registry holds it, so the run fetches nothing"
+    ),
+    (".github/actions/kind/leak-guard/action.yml", "image"): (
+        "the name the leak-guard leg's own `docker load` gave the worker image it loaded from the "
+        "archive the kind-image job built; no registry holds it, and the run passes --pull never, "
+        "so it fetches nothing"
     ),
 }
 
@@ -409,20 +423,6 @@ EXCEPTIONS = {
     "packages/envoy/deploy/compose/dispatch.acceptance.compose.yml": NO_CI_JOB,
     "packages/envoy/deploy/compose/single-node.compose.yml": NO_CI_JOB,
     "packages/envoy/scripts/corpus-copy.sh": NO_CI_JOB,
-    "scripts/e2e/README.md": NO_CI_JOB,
-    "scripts/e2e/burstable-kind.sh": NO_CI_JOB,
-    "scripts/e2e/claude-backend-sandbox.sh": NO_CI_JOB,
-    "scripts/e2e/claude-backend-tmux.sh": NO_CI_JOB,
-    "scripts/e2e/controller-start-tmux.sh": NO_CI_JOB,
-    "scripts/e2e/controller-sweep-kind.sh": NO_CI_JOB,
-    "scripts/e2e/dispatch-user-turns.sh": NO_CI_JOB,
-    "scripts/e2e/lib/bridge-tunnel.sh": NO_CI_JOB,
-    "scripts/e2e/parked-decision-devbox.sh": NO_CI_JOB,
-    "scripts/e2e/share-volumes-kind.sh": NO_CI_JOB,
-    "scripts/e2e/stage2-tmux-supervision.sh": NO_CI_JOB,
-    "scripts/e2e/stage3-devbox-workflow.sh": NO_CI_JOB,
-    "scripts/e2e/stage4a-sandbox-runtime.sh": NO_CI_JOB,
-    "scripts/e2e/stage4b-sandbox-tree.sh": NO_CI_JOB,
     "scripts/e2e/verifiers-staging-token.sh": NO_CI_JOB,
     "packages/envoy/scripts/dev-postgres.sh": FETCHES_NOTHING,
     "packages/envoy/scripts/dev-postgres.test.sh": FETCHES_NOTHING,
@@ -943,16 +943,17 @@ if not any(carried.partition("-")[0] == go_pin for carried in carried_by[GOLANG_
 
 # ---------------------------------------------------------------- CI's reach
 workflows = sorted(Path(".github/workflows").glob("*.yaml"))
-actions = sorted(Path(".github/actions").glob("*/action.yml"))
+actions = sorted(Path(".github/actions").glob("**/action.yml"))
 for stray in sorted(Path(".github/workflows").glob("*.yml")) + sorted(
-    Path(".github/actions").glob("*/action.yaml")
+    Path(".github/actions").glob("**/action.yaml")
 ):
     problems.append(
-        f"{stray}:1: CI's reach is .github/workflows/*.yaml and .github/actions/*/action.yml, so "
+        f"{stray}:1: CI's reach is .github/workflows/*.yaml and .github/actions/**/action.yml, so "
         f"this file is in no list and its images are checked by nothing. Rename it, or widen the "
         f"two globs in this check."
     )
 reach: list[Path] = list(workflows) + list(actions)
+workflow_files = set(reach)
 for name in REACH:
     path = Path(name)
     if not path.is_file():
@@ -1258,6 +1259,37 @@ def scan_workflow(path: Path, lines: list[str]) -> None:
                 scan_shell(path, script, key_line(step, "run"), lines)
 
 
+def scan_manifest(path: Path, lines: list[str]) -> None:
+    """Rules 4, 5 and 6 over a Kubernetes manifest of the reach: every `image:` of every document
+    of it, at any depth, read from the parsed YAML, as a container of a Deployment, a Pod or an
+    init container holds one."""
+    try:
+        documents = list(yaml.load_all("\n".join(lines), Loader=LineLoader))
+    except yaml.YAMLError as error:
+        problems.append(f"{path}:1: this file is not valid YAML: {one_line(error)}")
+        return
+
+    def walk(node: object) -> None:
+        if isinstance(node, dict):
+            for key, value in node.items():
+                if key != "image":
+                    walk(value)
+                elif isinstance(value, str):
+                    note(path, key_line(node, "image"), value, "this manifest's image")
+                else:
+                    problems.append(
+                        f"{path}:{key_line(node, 'image')}: this manifest's image is {one_line(value)}, "
+                        f"which this check cannot read. Write {REGISTRY}@<digest>, naming a digest "
+                        f"{CI_IMAGES} holds."
+                    )
+        elif isinstance(node, list):
+            for item in node:
+                walk(item)
+
+    for document in documents:
+        walk(document)
+
+
 for path in reach:
     text = read_text(path)
     if text is None:
@@ -1265,7 +1297,11 @@ for path in reach:
         continue
     lines = text.splitlines()
     if path.suffix in {".yaml", ".yml"}:
-        scan_workflow(path, lines)
+        # The two globs' files are workflows and actions; a YAML file REACH names is a manifest.
+        if path in workflow_files:
+            scan_workflow(path, lines)
+        else:
+            scan_manifest(path, lines)
     elif path.name == "Dockerfile" or path.name.endswith(".Dockerfile"):
         scan_dockerfile(path, lines)
     elif path.suffix in {".go", ".ts"}:

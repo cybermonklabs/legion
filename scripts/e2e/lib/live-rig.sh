@@ -1,6 +1,6 @@
 # shellcheck shell=bash disable=SC2154 # root is the caller's (see the header)
 # The run a live proof on the daemon's rig makes around its driver
-# (packages/daemon/internal/daemon/RIG.md): what lib/live-daemon-proof.sh's run makes, but with the
+# (packages/daemon/internal/daemon/RIG.md): the whole daemon and its driver, with the
 # Envoy listener release production pins, built from its own commit, the NATS grants production
 # renders, and the panes' model the proof asks for. Sourced by the entry script, never run. The
 # entry script sets `set -euo pipefail` and root, the checkout it sources this file from, and calls
@@ -14,13 +14,12 @@
 #
 #   prerequisites   go, git, bun, awk and python3; LEGION_TEST_PG_DSN, the PostgreSQL the daemon
 #                   migrates and runs on, on a loopback host, which nothing here starts or prints
-#                   (live-daemon-proof.sh's require_test_pg_dsn, which live_daemon_proof calls
-#                   too); this checkout's node_modules, which the driver packs the panes' two
+#                   (live-daemon-proof.sh's require_test_pg_dsn); this checkout's node_modules, which the driver packs the panes' two
 #                   plugins through; LEGION_OMP_PATH, an executable Oh My Pi, which every pane
 #                   runs; the panes' model, which live_rig_model reads from MODEL (below); and the
 #                   nats-server LEGION_E2E_NATS_BIN names, or live-daemon-proof.sh's pin
 #                   (nats_version) installed with `go install` into a GOBIN of the run's own
-#                   (require_nats_server, live_daemon_proof's too). It notes `go version`,
+#                   (require_nats_server). It notes `go version`,
 #                   `$LEGION_OMP_PATH --version` and `nats-server --version`.
 #   pinned-listener the two pins of packages/daemon/internal/testenvoy/pinned.go: the listener
 #                   production runs (PinnedRelease, PinnedRevision, PinnedImage) and the

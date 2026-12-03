@@ -1372,7 +1372,7 @@ jq -es --arg session_id "$session_id" --arg role_topic "notifications.role.${rol
 jq -es --arg prefix "notifications.github.example-org.example-repo." '
   def taken($delivery): map(select(.dedupe_key == "github.e2e-workflow_run-" + $delivery));
   (taken("e2e-workflow-run-default-branch-schedule")
-    | map(.topic) == [$prefix + "default_branch.workflow.e2e_yaml.completed.schedule", $prefix + "workflow.e2e_yaml.completed"]
+    | map(.topic) == [$prefix + "default_branch.workflow.nightly-proofs_yaml.completed.schedule", $prefix + "workflow.nightly-proofs_yaml.completed"]
       and (map(.event_id) | unique | length) == 1)
   and (taken("e2e-workflow-run-default-branch-push")
     | map(.topic) == [$prefix + "default_branch.workflow.release-envoy-listener_yaml.completed.push", $prefix + "workflow.release-envoy-listener_yaml.completed"]

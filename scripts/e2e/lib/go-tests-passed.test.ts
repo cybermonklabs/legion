@@ -2,16 +2,13 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { expectNoMissingHelpers, nameMissingHelpers, scriptFunctions } from "./script-functions";
 
-// lib/go-tests-passed.sh's go_tests_passed, and three of the live proofs that read a Go test's
-// result with it. `go test`, and a test binary `go test -c` built, exits 0 when its -run pattern
-// matches no test and when the test it runs skips, so a proof that reads the exit status alone
-// passes having proved nothing. Each proof passes only when the run printed each test's own
-// `--- PASS: <name> (` line, and a non-zero exit fails it first. The rows drive the real
-// function; controller-sweep-kind.sh's drive and stage4a-sandbox-runtime.sh's run_harness, each
-// taken from its script by name with the script's own fail; and the whole of dispatch-broker.sh.
-// Stand-ins of docker, go, psql, python3 and the Go test binary print what each row names, so no
+// lib/go-tests-passed.sh's go_tests_passed, and dispatch-broker.sh, a live proof that reads a Go
+// test's result with it. `go test`, and a test binary `go test -c` built, exits 0 when its -run
+// pattern matches no test and when the test it runs skips, so a proof that reads the exit status
+// alone passes having proved nothing. The proof passes only when the run printed each test's own
+// `--- PASS: <name> (` line, and a non-zero exit fails it first. The rows drive the real function
+// and the whole of dispatch-broker.sh. Stand-ins of docker, go, psql, python3 and the Go test binary print what each row names, so no
 // row runs a real go, docker or database.
 
 const e2e = join(import.meta.dir, "..");
@@ -181,161 +178,28 @@ describe("go_tests_passed", () => {
   });
 });
 
-describe("controller-sweep-kind.sh's drive", () => {
-  const script = join(e2e, "controller-sweep-kind.sh");
-  const fn = scriptFunctions(script);
-  const helperGuard = nameMissingHelpers(script);
-  const testName = "TestTheControllerOrphanSweepLive";
-  // docker runs the driver in a container whose command is `sh -c '<script>' BINARY TEST`. The
-  // stand-in drops docker's own arguments up to that sh and runs the rest with the host's sh, so
-  // the script's own container command execs the stand-in driver with the pattern it builds. Its
-  // read of eth0's address fails on a host with no `ip` or no eth0, which leaves only
-  // LEGION_E2E_STREAM_HOST empty, and the stand-in driver reads no variable.
-  const docker = `while [ "$#" -gt 0 ] && [ "$1" != sh ]; do shift; done
-[ "$#" -gt 0 ] || { echo "the docker stand-in found no sh command to run" >&2; exit 125; }
-shift
-exec sh "$@"`;
-
-  /** The script's drive, run as the sweep check runs it, over a driver that prints LINES and
-   *  exits with STATUS. */
-  function drive(lines: readonly string[], status: number) {
-    const dir = scratch();
-    const bin = join(dir, "bin");
-    const work = join(dir, "work");
-    mkdirSync(bin);
-    mkdirSync(work);
-    program(join(bin, "docker"), docker);
-    const driver = standIn(join(dir, "controller-sweep.test"), lines, status);
-    const run = Bun.spawnSync(
-      [
-        "bash",
-        "-c",
-        `set -euo pipefail
-${helperGuard}
-. ${JSON.stringify(lib)}
-${fn("fail")}
-${fn("drive")}
-work=${JSON.stringify(work)} driver=fixture-sweep-driver pg=fixture-sweep-pg kind_context=kind-fixture
-image=example.invalid/legion-worker@sha256:${"0".repeat(64)}
-check=sweep
-drive kept "$1" 'the driver'`,
-        "bash",
-        driver.path,
-      ],
-      { env: { PATH: `${bin}:${process.env.PATH ?? ""}` } }
-    );
-    const out = run.stdout.toString();
-    const err = run.stderr.toString();
-    expectNoMissingHelpers(out, err);
-    return { code: run.exitCode, out, err, driver, log: join(work, "driver-kept.log") };
-  }
-
-  test("fails a driver that exits 0 with no PASS line, naming the test", () => {
-    const run = drive(noTestsRan, 0);
-    expect(run.code).toBe(1);
-    expect(lineStarting(run.err, "FAIL sweep: ")).toContain(testName);
-  });
-
-  test("passes a driver that prints its test's PASS line, and runs the test it reads", () => {
-    const lines = [`=== RUN   ${testName}`, `--- PASS: ${testName} (0.01s)`, "PASS"];
-    const run = drive(lines, 0);
-    expect(run.code).toBe(0);
-    expect(run.err).not.toContain("FAIL");
-    expect(readFileSync(run.log, "utf8")).toContain(text(lines));
-    expect(argumentAfter(run.driver.args(), "-test.run")).toBe(`^${testName}$`);
-  });
-
-  test("fails a driver that exits non-zero on its status, though it printed the PASS line", () => {
-    const run = drive([`=== RUN   ${testName}`, `--- PASS: ${testName} (0.01s)`, "FAIL"], 1);
-    expect(run.code).toBe(1);
-    expect(lineStarting(run.err, "FAIL sweep: ")).toBe("FAIL sweep: the driver failed");
-  });
-});
-
-describe("stage4a-sandbox-runtime.sh's run_harness", () => {
-  const script = join(e2e, "stage4a-sandbox-runtime.sh");
-  const fn = scriptFunctions(script);
-  const helperGuard = nameMissingHelpers(script);
-  const testName = "TestStage4aSandboxRuntimeLive";
-
-  /** The script's run_harness, called as the build check calls it (through env), over a harness
-   *  that prints LINES and exits with STATUS. */
-  function runHarness(lines: readonly string[], status: number) {
-    const dir = scratch();
-    const work = join(dir, "work");
-    mkdirSync(work);
-    const harness = standIn(join(dir, "stage4a.test"), lines, status);
-    const run = Bun.spawnSync(
-      [
-        "bash",
-        "-c",
-        `set -euo pipefail
-${helperGuard}
-. ${JSON.stringify(lib)}
-${fn("fail")}
-${fn("run_harness")}
-work=${JSON.stringify(work)}
-check=build
-run_harness "$work/harness.log" env LEGION_E2E_PROJECT=s4a-fixture "$1" -test.v`,
-        "bash",
-        harness.path,
-      ],
-      { env: { PATH: process.env.PATH ?? "" } }
-    );
-    const out = run.stdout.toString();
-    const err = run.stderr.toString();
-    expectNoMissingHelpers(out, err);
-    return { code: run.exitCode, out, err, harness, work };
-  }
-
-  test("fails a harness that exits 0 with no PASS line, naming the test", () => {
-    const run = runHarness(noTestsRan, 0);
-    expect(run.code).toBe(1);
-    expect(lineStarting(run.out, "CHECK harness: FAIL: ")).toContain(testName);
-  });
-
-  test("passes a harness that prints its test's PASS line, its pid the harness's own", () => {
-    const lines = [
-      `=== RUN   ${testName}`,
-      "CHECK identity: PASS",
-      `--- PASS: ${testName} (0.01s)`,
-      "PASS",
-    ];
-    const run = runHarness(lines, 0);
-    expect(run.code).toBe(0);
-    expect(run.out).not.toContain("FAIL");
-    // The watchdog's and the cleanup's kill reaches the test binary itself, not a tee or a shell.
-    expect(readFileSync(join(run.work, "harness.pid"), "utf8").trim()).toBe(run.harness.pid());
-    expect(readFileSync(join(run.work, "harness.log"), "utf8")).toBe(text(lines));
-    expect(run.harness.args()).toEqual(["-test.v", "-test.run", `^${testName}$`]);
-    // The terminal's copy, which the transcript keeps.
-    expect(run.out).toContain(text(lines));
-  });
-
-  test("fails a harness that exits non-zero on its status, though it printed the PASS line", () => {
-    const run = runHarness([`=== RUN   ${testName}`, `--- PASS: ${testName} (0.01s)`, "FAIL"], 1);
-    expect(run.code).toBe(1);
-    expect(lineStarting(run.out, "CHECK harness: FAIL: ")).toBe(
-      "CHECK harness: FAIL: a harness check failed (above)"
-    );
-  });
-});
-
 describe("dispatch-broker.sh", () => {
   const script = join(e2e, "dispatch-broker.sh");
-  const k2 = "TestTheDaemonWritesAsItselfOnlyInItsProject";
-  const k4 = "TestARoleWritesEveryKindWithItsOwnToken";
-  const k3 = "TestEveryClientRenewsAndStopsOnARefusal";
-  const c2 = "TestTheProxyServesAToolRunWithOneTradeForEachRenewal";
-  const controller = "TestBrokerDaemonPublishesProjectController";
-  const modeNames = ["LEGION_E2E_TOKEN_RENEWAL", "LEGION_E2E_PROXY", "LEGION_E2E_CONTROLLER"];
+  // Each check runs inside a benchmark of its own, under the name runRigCheck gives it, which is
+  // the name of its `--- PASS` line.
+  const k2 = "TheDaemonWritesAsItselfOnlyInItsProject";
+  const k4 = "ARoleWritesEveryKindWithItsOwnToken";
+  const c2 = "TheProxyServesAToolRunWithOneTradeForEachRenewal";
+  const controller = "BrokerDaemonPublishesProjectController";
+  // The names that pick the mode: a row sets each where it runs under it, and inherits none.
+  const modeNames = ["LEGION_E2E_PROXY", "LEGION_E2E_CONTROLLER"];
   const goTestNoneRan = [
     ...noTestsRan,
     "ok  \tgithub.com/sjawhar/legion/daemon/internal/daemon\t0.019s [no tests to run]",
   ];
-  /** What go test -v prints when each of TESTS passed. */
-  const goTestPassed = (...tests: string[]) => [
-    ...tests.flatMap((name) => [`=== RUN   ${name}`, `--- PASS: ${name} (0.01s)`]),
+  /** What go test -v -bench prints when each of CHECKS passed in its benchmark. */
+  const goTestPassed = (...checks: string[]) => [
+    ...checks.flatMap((name) => [
+      `Benchmark${name}`,
+      `=== RUN   ${name}`,
+      `--- PASS: ${name} (0.01s)`,
+      `Benchmark${name}-2   \t       1\t     86744 ns/op`,
+    ]),
     "PASS",
     "ok  \tgithub.com/sjawhar/legion/daemon/internal/daemon\t0.042s",
   ];
@@ -366,38 +230,45 @@ describe("dispatch-broker.sh", () => {
     return { code: run.exitCode, out: run.stdout.toString(), err: run.stderr.toString(), go };
   }
 
-  const modes: { mode: string; env: Record<string, string>; tests: string[] }[] = [
-    { mode: "the default mode", env: {}, tests: [k2, k4, controller] },
-    { mode: "LEGION_E2E_TOKEN_RENEWAL=1", env: { LEGION_E2E_TOKEN_RENEWAL: "1" }, tests: [k3] },
+  const modes: { mode: string; env: Record<string, string>; checks: string[]; bench: string }[] = [
     {
-      mode: "LEGION_E2E_PROXY=1, which wins over LEGION_E2E_TOKEN_RENEWAL=1",
-      env: { LEGION_E2E_TOKEN_RENEWAL: "1", LEGION_E2E_PROXY: "1" },
-      tests: [c2],
+      mode: "the default mode",
+      env: {},
+      checks: [k2, k4, controller],
+      bench: `^(Benchmark${k2}|Benchmark${k4}|Benchmark${controller})$`,
     },
     {
-      mode: "LEGION_E2E_CONTROLLER=1, which wins over the other selectors",
-      env: { LEGION_E2E_TOKEN_RENEWAL: "1", LEGION_E2E_PROXY: "1", LEGION_E2E_CONTROLLER: "1" },
-      tests: [controller],
+      mode: "LEGION_E2E_PROXY=1",
+      env: { LEGION_E2E_PROXY: "1" },
+      checks: [c2],
+      bench: `^Benchmark${c2}$`,
+    },
+    {
+      mode: "LEGION_E2E_CONTROLLER=1, which wins over LEGION_E2E_PROXY=1",
+      env: { LEGION_E2E_PROXY: "1", LEGION_E2E_CONTROLLER: "1" },
+      checks: [controller],
+      bench: `^Benchmark${controller}$`,
     },
   ];
 
-  for (const { mode, env, tests } of modes) {
-    test(`fails a go test that exits 0 with no PASS line in ${mode}, naming each test`, () => {
+  for (const { mode, env, checks, bench } of modes) {
+    test(`fails a go test that exits 0 with no PASS line in ${mode}, naming each check`, () => {
       const run = broker(goTestNoneRan, 0, env);
       expect(run.code).toBe(1);
       const failed = lineStarting(run.err, "FAIL tests: ");
-      for (const name of tests) expect(failed).toContain(name);
+      for (const name of checks) expect(failed).toContain(name);
     });
 
-    test(`passes a go test that prints each PASS line in ${mode}, running those tests alone`, () => {
-      const run = broker(goTestPassed(...tests), 0, env);
+    test(`passes a go test that prints each PASS line in ${mode}, running those benchmarks alone`, () => {
+      const run = broker(goTestPassed(...checks), 0, env);
       expect(run.code).toBe(0);
       expect(run.err).not.toContain("FAIL");
-      expect(argumentAfter(run.go.args(), "-run")).toBe(`^(${tests.join("|")})$`);
+      expect(argumentAfter(run.go.args(), "-run")).toBe("^$");
+      expect(argumentAfter(run.go.args(), "-bench")).toBe(bench);
     });
   }
 
-  test("fails a default run whose second test printed no PASS line, naming it alone", () => {
+  test("fails a default run whose second check printed no PASS line, naming it alone", () => {
     const run = broker(goTestPassed(k2, controller), 0);
     expect(run.code).toBe(1);
     const failed = lineStarting(run.err, "FAIL tests: ");

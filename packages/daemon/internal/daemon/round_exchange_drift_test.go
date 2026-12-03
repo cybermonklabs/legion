@@ -122,6 +122,24 @@ func exchangeTokenLives(t *testing.T, seconds int) func(map[string]any) {
 	}
 }
 
+// firstLaunchStore answers the runtime as the daemon's store does for an issue's first launch:
+// its tree live, no other tree running it, its Sandbox its own tree's, and no controller claim
+// stored.
+type firstLaunchStore struct{}
+
+func (firstLaunchStore) TreeLive(context.Context, string, string) (bool, error) { return true, nil }
+
+func (firstLaunchStore) IssueRunsElsewhere(context.Context, string, string, string) (string, error) {
+	return "", nil
+}
+
+func (firstLaunchStore) IssueSandboxHome(_ context.Context, _, issue string) (string, error) {
+	return issue, nil
+}
+
+func (firstLaunchStore) ClaimUnretired(context.Context, claim.Token) (bool, error) { return false, nil }
+func (firstLaunchStore) Claims(context.Context) ([]supervise.Claim, error)         { return nil, nil }
+
 // exchangeDriftOf is what the Sandbox runtime's PodDrift answers, under the deployment now, for the
 // implementer's process in an issue pod that a launch under the deployment built made. lifetime,
 // where it is not zero, is the lifetime of the exchange token that pod projects, which no setting

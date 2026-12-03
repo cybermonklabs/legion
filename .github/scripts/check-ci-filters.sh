@@ -559,6 +559,66 @@
 #      of the job the check names, so such a check never gets a result; a spec file this rule
 #      cannot parse as YAML is refused naming it, and the spec-check job holds the tree's other
 #      rules.
+#  28. a job of ci.yaml gated on a filter that no file of .github/ci-gates declares a gate of for
+#      that job, naming the job and the jobs the filter's gates do name, or a step gated on a
+#      filter no gate of which names the step's job, naming the step, that job and the workflow
+#      file the step is in. A filter no gate declares, which .github/ci-gates keeps by hand as
+#      EXCLUDED, is not this rule's. A filter is computed from the gates that declare it, each for
+#      one job, so a job gated on another job's filter runs on that job's reads while nothing holds
+#      its own: deleting tool-fallback-arm.py, whose filter tool_fallback tool-fallback.py declares
+#      too, passed every other rule. A step that readies a gated step (a cache restore, a sysctl, a
+#      fetch) shares its gate, so a gate of the filter on the step's job is enough.
+#  29. a Go test file, or a Go file that holds a //ci: line, that reads a path outside its package
+#      while no //ci:reads, //ci:reads-set or //ci:builds line of that file names the path, naming
+#      the file, the path and the source text. The paths are read from the source, comments aside,
+#      with the other Go files of the file's directory under its package clause
+#      (ci_filter_coverage.GoPackage): each filepath.Join and path.Join, each `+` of a name or a
+#      call and a string that opens with `/` (`root + "/a/b"`), and each `"../..."` string, read
+#      through a const or a var of the package, the last assignment of a name in the function it
+#      is used in, filepath.Abs, Dir, Clean, FromSlash and ToSlash, each element of a
+#      `[]string{...}` a range takes the name from, runtime.Caller(0), the file's own path, a loop
+#      that climbs to the first directory holding a marker (`.git` at the repository's root,
+#      `go.mod` at the module's), and a call of a function of the package or of another package
+#      of the repository, which stands for what it returns, so `root := filepath.Join("..", "..")`,
+#      `root, err := filepath.Abs(filepath.Join("..", ".."))` and `func repoRoot(t *testing.T)
+#      string` each give the root that `filepath.Join(root, "a", "b")` extends. Such a call, where
+#      its function's own text builds a path out of the directory or an argument is one, also
+#      reads what the function builds, its parameters standing for the arguments
+#      (`docnumbers.Check(t, root, ...)`), but for a function of another test file of the package:
+#      what that builds is its own file's read. Each is read as far as the source names its parts.
+#      Where a path goes on with a value the source does not name (a parameter, a field of a list,
+#      a call of another package), each string of the file that reads as a path below a directory
+#      is read under the directory the path reaches, where the file or a function that it calls
+#      builds it: a string of two elements or more where that directory is the module's or one
+#      around it, since there one name alone (`envoy`, `docs`) names a tree as often as a file the
+#      test reads; no string of the path itself; and no string the code compares a value with
+#      (`name == "testdata"`), which is a name it matches. Only a file of a directory some Go file
+#      of which holds a string opening with `..`, runtime.Caller(0), os.Getwd() or
+#      filepath.Abs("."), or calls a function of another package whose own text holds one, is
+#      read, and only one of those files, or one that names a function, a const or a var of theirs
+#      whose own text holds one, is parsed. A path outside the file's Go module
+#      always needs the line; one inside it needs it where a gate one of whose test runs compiles
+#      the file builds no package that holds the path: no package directory of a `go list -deps`
+#      of that gate's go commands, no file they embed and no testdata of a package its test runs
+#      test holds it (for a gate with a go command this check does not reduce, every file under a
+#      Go module's directory does). A glob is held when the files it matches are, and a directory
+#      when the files directly in it are, their Go test files aside in both - a directory of a
+#      package the gate builds is held - and either, where that leaves no file, when every file it
+#      names is. go list sees no such read and the filters are computed from those lines, so a
+#      line taken out drops the read from that job's filter, and a change to the file starts no
+#      job that runs the test: taking out a //ci:reads line of
+#      packages/daemon/internal/prompts/roles_test.go passed every other rule, and so did taking
+#      out packages/envoy/internal/dispatch/api/delivery_test.go's line for the delivery package's
+#      testdata, which envoy-go-race-api then read no more. A line of another test's file is no
+#      answer for this one: taking that line out would leave the read in no filter again. A path a
+#      `!` glob of one of the file's //ci:reads lines leaves out is one that line says the test
+#      does not read (`//ci:reads ** !docs/plans/**`). A path is in the deepest module whose
+#      directory holds it, so a read into a module nested in the file's (packages/envoy/infra in
+#      packages/envoy) is outside the file's module. A path no file of the repository holds (an
+#      escape a test refuses, a fixture it writes) and a path in the file's own package directory
+#      are not this rule's, nor is a directory around the file's module, for a read outside it, or
+#      around its package, for one inside: the source finishes such a path with a value it
+#      computes, which the source cannot name.
 #
 # A branch made before the gates and the //ci: lines moved out of ci_job_reads.py keeps its old
 # RULES and GATES there, and .github/ci-filters.yaml, when it merges main: the table refuses to

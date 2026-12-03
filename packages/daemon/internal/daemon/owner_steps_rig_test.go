@@ -1,5 +1,5 @@
-// The rig of the whole-daemon tests of an owner's plan, and of its live driver
-// (owner_steps_live_test.go): the walk's rig of the step records (stepRecordsRig) over issues that
+// The rig of the whole-daemon tests of an owner's plan: the walk's rig of the step records
+// (stepRecordsRig) over issues that
 // stand at admitted with no design gate and no pull request, so nothing of an issue starts before
 // its owner, the architect of its tree, has given its plan (givePlan) and registered its spec
 // (openGate). Each fact of GitHub reaches the booted daemon through its own reads and its own

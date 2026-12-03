@@ -3,9 +3,11 @@
 # --base-url names another (an Anthropic-compatible gateway whose key the file holds), keyed by a
 # local file: the key-file alternative to lib/install-model-gateway.sh's Hawk route, for a devbox
 # that has no Hawk gateway at all (lib/install-model-gateway.sh's own header; a devbox reaching
-# Anthropic directly runs this one instead). Mirrors the model-route pattern
-# deploy/kubernetes/operator-route/models-key-file.yml gives Stage 4a's pods: an operator-supplied
-# key, read fresh on every call, never minted and never written into the tree.
+# Anthropic directly runs this one instead). pi-legion's skill-scenario rig runs it for its
+# key-file route (packages/pi-legion/scripts/skill-scenarios/rig.sh's install_model_route). Mirrors
+# the model-route pattern deploy/kubernetes/operator-route/models-key-file.yml gives an operator's
+# pods: an operator-supplied key, read fresh on every call, never minted and never written into the
+# tree.
 #
 #   scripts/e2e/lib/install-key-file-model-route.sh --profile <name> --home <dir> --dest <dir> --key-dir <dir> --key-file <file> [--base-url <url>]
 #
@@ -27,12 +29,11 @@
 #
 # --dest and --key-dir hold different things, and the caller gives them different lifetimes:
 # --dest gets only the call record (<dest>/anthropic-key.log, <dest>/anthropic-key.calls), which
-# carries no secret and the stage proofs' own diagnostics (lib/model-gateway-unserved.sh --notes)
-# read from a kept evidence directory after a failing run. --key-dir gets the key command itself
-# (<key-dir>/anthropic-key), a script with --key-file's resolved path baked into it: anyone
-# holding that script can read the key for as long as --key-file's path still holds it, so the
-# caller must give --key-dir a path its own cleanup removes unconditionally, on every exit, not
-# the evidence directory or a workspace a failing run keeps for debugging (the same rule
+# carries no secret, so a caller can keep it as evidence after a failing run. --key-dir gets the
+# key command itself (<key-dir>/anthropic-key), a script with --key-file's resolved path baked into
+# it: anyone holding that script can read the key for as long as --key-file's path still holds it,
+# so the caller must give --key-dir a path its own cleanup removes unconditionally, on every exit,
+# not the evidence directory or a workspace a failing run keeps for debugging (the same rule
 # lib/install-model-gateway.sh's hawk-token already follows for its own minted token file).
 #
 # Stdout is one line, the key command's path (under --key-dir); every refusal goes to stderr. It
@@ -40,10 +41,9 @@
 #   <key-dir>/anthropic-key  the key command the profile names: reads --key-file fresh, for that
 #                            one command
 #   <dest>/anthropic-key.log  one line per invocation and the file read's own failure, if any
-#   <dest>/anthropic-key.calls   one line per call and its outcome, in lib/model-gateway-unserved.sh's
-#                            own record shape, so it and the stage proofs that read a route's
-#                            <key_command>.log/.calls read this route exactly as they read the
-#                            gateway's
+#   <dest>/anthropic-key.calls   one line per call and its outcome, in the record shape
+#                            lib/install-model-gateway.sh's header states for the gateway's
+#                            hawk-token.calls
 #   the profile's agent/models.yml and agent/config.yml (see the heredocs below)
 #
 # No key reaches a pane's own environment or the profile's models.yml, which names only the key
@@ -189,9 +189,10 @@ key_command=$key_dir/anthropic-key
 #
 # Every agent's call appends its outcome to the record, one tab-separated line: time, caller pid,
 # caller working directory, agent, outcome and detail. What each field holds, and the values agent
-# and outcome take, is stated once, in lib/model-gateway-unserved.sh's header; this route's own
-# outcomes are only served and failed (a key file is never minted and never times out, so there is
-# nothing for timeout or killed to mean here).
+# and outcome take, is stated once, in scripts/e2e/lib/install-model-gateway.sh's header. This
+# route's own outcomes are only served and failed (a key file is never minted and never times out,
+# so there is nothing for timeout or killed to mean here), and a served call's detail is the path
+# it read the key from.
 EOF
   printf 'log=%q\n' "$log"
   printf 'record=%q\n' "$dest/anthropic-key.calls"
@@ -215,20 +216,18 @@ esac
 TZ=UTC printf '%(%FT%TZ)T invoked by pid %s\n' -1 "$PPID" >>"$log"
 # PWD names the directory Oh My Pi ran the call in, physically.
 cd -P . || exit
-# The caller as the record's agent field names it (lib/model-gateway-unserved.sh's header).
+# The caller as the record's agent field names it (scripts/e2e/lib/install-model-gateway.sh's
+# header).
 agent=${LEGION_ROLE:-}${LEGION_ROLE:+${LEGION_GENERATION:+/$LEGION_GENERATION}}
 agent=${agent:--}
-# record OUTCOME DETAIL appends an agent's call to the record, and to the caller's
-# MODEL_GATEWAY_CALLS_FILE when its environment names one. No field is empty: read splits on runs
-# of tabs. The installer's preflight is no agent, so it is not recorded, the same rule
+# record OUTCOME DETAIL appends an agent's call to the record. No field is empty: read splits on
+# runs of tabs. The installer's preflight is no agent, so it is not recorded, the same rule
 # install-model-gateway.sh's hawk-token key command follows.
 record() {
   [ -z "$preflight" ] || return 0
-  local at line detail=${2//[$'\t\n']/ }
+  local at detail=${2//[$'\t\n']/ }
   TZ=UTC printf -v at '%(%FT%TZ)T' -1
-  printf -v line '%s\t%s\t%s\t%s\t%s\t%s' "$at" "$PPID" "${PWD//[$'\t\n']/ }" "${agent//[$'\t\n']/ }" "$1" "${detail:--}"
-  printf '%s\n' "$line" >>"$record"
-  [ -z "${MODEL_GATEWAY_CALLS_FILE:-}" ] || printf '%s\n' "$line" >>"$MODEL_GATEWAY_CALLS_FILE"
+  printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$at" "$PPID" "${PWD//[$'\t\n']/ }" "${agent//[$'\t\n']/ }" "$1" "${detail:--}" >>"$record"
 }
 if key=$(<"$key_file"); then
   detail="empty"

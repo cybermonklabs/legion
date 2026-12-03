@@ -1,10 +1,12 @@
-//go:build e2e
-
 // The live proof's driver for the rating of each plan: each retro of the whole daemon rates the
 // plan its issue ran, the daemon writes the plan and the rating onto the issue in Dispatch, and a
 // person lists the finished issues of the project with the real `dispatch plans` command.
-// scripts/e2e/plan-ratings.sh builds this driver with `-tags e2e` and owns the nats-server it runs
-// against; it starts no database, and the PostgreSQL is the server LEGION_TEST_PG_DSN names.
+// It is an ordinary test of the package, which CI's daemon-live job (.github/actions/daemon-live)
+// runs by name, on the job's PostgreSQL and the package's test NATS server (newLiveProof), with
+// the job's bun and its frozen install for the `dispatch` CLI (liveCLICheckout), bash for the
+// tool scripts/e2e/plan-ratings-read.sh, and the job's git and jj 0.38 or later, which the
+// daemon's boot refuses to start without. The daemon's and Dispatch's logs go to the test's
+// directory under LEGION_TEST_DAEMON_LOG_DIR (liveLogDir).
 //
 // Nothing of the record path is stood in for. Dispatch is the real server this checkout builds
 // (startHandoffDispatch), on a database of its own on LEGION_TEST_PG_DSN's server, with NATS off.
@@ -73,8 +75,9 @@ type planRatingsLive struct {
 // its retro, whose completion is refused until it rates the plan. The fourth goes no further than
 // merging, so the read by project lists the three alone.
 func TestPlanRatingsLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, in newStepRecordsLive).
-	l := &planRatingsLive{newStepRecordsLive(t, "scripts/e2e/plan-ratings.sh", 4, "plans-reader")}
+	// Not parallel: a live proof of the whole daemon, whose steps hold wall-clock bounds (liveSettle's
+	// quiet watch and each wait's own) that the parallel tests' load could make it miss.
+	l := &planRatingsLive{newStepRecordsLive(t, 4, "plans-reader")}
 	keys := make([]string, 0, len(l.issues))
 	for _, issue := range l.issues {
 		keys = append(keys, issue.key)

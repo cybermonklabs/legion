@@ -109,12 +109,13 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
+      # The probes' go test runs under .github/scripts/go-test.sh.
       - name: Install gotestsum
         uses: ./.github/actions/install-gotestsum
 
-      # go-daemon, shared with typecheck, daemon-go, step-models-chain and pi-legion: this step
-      # compiles internal/daemon's test binary, with no race detector, on the dependencies that
-      # entry holds.
+      # go-daemon, shared with typecheck, daemon-go, step-models-chain, daemon-live, agent-harness
+      # and pi-legion: this step compiles internal/daemon's test binary, with no race detector, on
+      # the dependencies that entry holds.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -133,7 +134,7 @@ jobs:
       # daemon-go race step's `-skip` from PLUGIN_PACK_TESTS and holds both steps to what it
       # builds.
       - name: Pack the plugin releases and run the prompt probes on the real Oh My Pi
-        run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/plugin-pack.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -timeout 15m -run '^(TestTheAgentModelCheckOnTheRealOhMyPi|TestTheImageProbeResolvesTheAgentsTheDaemonsPromptsName|TestTheRealPluginsOnTheRealOhMyPi)$' ./internal/daemon/
+        run: ../../.github/scripts/go-test.sh go test -count=1 -timeout 15m -run '^(TestTheAgentModelCheckOnTheRealOhMyPi|TestTheImageProbeResolvesTheAgentsTheDaemonsPromptsName|TestTheRealPluginsOnTheRealOhMyPi)$' ./internal/daemon/
         working-directory: packages/daemon
 
       # Keep each Go run's test2json events, including on failure.
@@ -233,11 +234,15 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
+      # The chain's go test runs under .github/scripts/go-test.sh.
+      - name: Install gotestsum
+        uses: ./.github/actions/install-gotestsum
 
-      # go-daemon, shared with typecheck, daemon-go, plugin-pack and pi-legion. This step compiles
-      # internal/daemon's test binary under -tags e2e, with no -race. It reads the module cache and
-      # the objects of the packages that binary imports, which the fill's build of every package's
-      # test binary leaves (.github/ci-notes/ci-caches.md#what-the-go-daemon-fill-builds-on-each-leg).
+      # go-daemon, shared with typecheck, daemon-go, plugin-pack, daemon-live, agent-harness and
+      # pi-legion. This step compiles internal/daemon's test binary under -tags e2e, with no -race.
+      # It reads the module cache and the objects of the packages that binary imports, which the
+      # fill's build of every package's test binary leaves
+      # (.github/ci-notes/ci-caches.md#what-the-go-daemon-fill-builds-on-each-leg).
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -282,12 +287,15 @@ jobs:
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
 
       # The two tests, by name. .github/scripts/ci_job_reads.py builds this text from
-      # STEP_MODELS_CHAIN_TESTS and holds the step to what it builds.
+      # STEP_MODELS_CHAIN_TESTS and holds the step to what it builds. gotestsum's standard-verbose
+      # format prints each test's lines and its result to the log, as -v did.
       - name: Run the step-models chain on the real harnesses
-        run: go test -tags e2e -count=1 -timeout 40m -v -run '^(TestStepModelsLive|TestTheStandInGivesEachResponseItsOwnID)$' ./internal/daemon/
+        run: ../../.github/scripts/go-test.sh go test -tags e2e -count=1 -timeout 40m -run '^(TestStepModelsLive|TestTheStandInGivesEachResponseItsOwnID)$' ./internal/daemon/
         working-directory: packages/daemon
+        # The daemon's own text log goes to a directory named for the test under
+        # LEGION_TEST_DAEMON_LOG_DIR (liveProof.log), inside the evidence directory this job uploads.
         env:
-          LEGION_E2E_DAEMON_LOG: ${{ runner.temp }}/step-models-evidence/daemon.log
+          LEGION_TEST_DAEMON_LOG_DIR: ${{ runner.temp }}/step-models-evidence
           LEGION_E2E_STEP_MODELS_EVIDENCE: ${{ runner.temp }}/step-models-evidence
 
       # The chain writes passed.txt as its last act, and only where it has neither failed nor
@@ -304,6 +312,14 @@ jobs:
           name: step-models-evidence-${{ github.run_attempt }}
           path: ${{ runner.temp }}/step-models-evidence
           if-no-files-found: warn
+
+      # Keep each Go run's test2json events, including on failure.
+      # why: docs/testing.md#which-tests-a-ci-job-ran
+      - name: Upload the go test events
+        if: always()
+        uses: ./.github/actions/go-test-events-upload
+        with:
+          check-run-id: ${{ job.check_run_id }}
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()

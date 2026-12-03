@@ -1371,14 +1371,14 @@ func TestGitHubHandlerStoresAPushWhoseRefIsFiveThousandBytes(t *testing.T) {
 	}
 }
 
-// A completed scheduled run of cybermonklabs/legion's e2e.yaml on main, its default branch, posted
-// as GitHub delivered it, is stored by a real NATS server as two messages: its default-branch copy
-// first, then its workflow envelope, with one dedupe key and one event id between them, each under
-// a message id of its own (bus.ForwardMsgID), and each payload giving the run's event. The order is
-// the stream's, so a session that follows both topics takes the copy first, and its client, whose
-// ledger keeps an event id and a dedupe key once, writes the run once, on the copy's topic. The
-// delivery logs a github published line for each of the two topics, and no github mention detected
-// line: the copy is no mention.
+// A completed scheduled run of cybermonklabs/legion's nightly-proofs.yaml on main, its default
+// branch, posted as GitHub delivered it, is stored by a real NATS server as two messages: its
+// default-branch copy first, then its workflow envelope, with one dedupe key and one event id
+// between them, each under a message id of its own (bus.ForwardMsgID), and each payload giving the
+// run's event. The order is the stream's, so a session that follows both topics takes the copy
+// first, and its client, whose ledger keeps an event id and a dedupe key once, writes the run once,
+// on the copy's topic. The delivery logs a github published line for each of the two topics, and no
+// github mention detected line: the copy is no mention.
 func TestGitHubHandlerPublishesTheDefaultBranchWorkflowCopyBeforeTheWorkflowEnvelope(t *testing.T) {
 	logged := captureLog(t)
 	client := githubStream(t)
@@ -1411,8 +1411,8 @@ func TestGitHubHandlerPublishesTheDefaultBranchWorkflowCopyBeforeTheWorkflowEnve
 		seq = message.Sequence + 1
 	}
 	want := []string{
-		"notifications.github.cybermonklabs.legion.default_branch.workflow.e2e_yaml.completed.schedule",
-		"notifications.github.cybermonklabs.legion.workflow.e2e_yaml.completed",
+		"notifications.github.cybermonklabs.legion.default_branch.workflow.nightly-proofs_yaml.completed.schedule",
+		"notifications.github.cybermonklabs.legion.workflow.nightly-proofs_yaml.completed",
 	}
 	if len(stored) != len(want) {
 		t.Fatalf("the stream holds %d messages of the run, want %d: the copy and the workflow envelope", len(stored), len(want))

@@ -302,6 +302,28 @@ check "and asks for no full-ci" "$(is "$(contains "$out" 'full-ci')" false)"
 check "and names docs, whose filter said no, nowhere as not run" \
   "$(is "$(contains "$out" 'not run at this head: docs')" false)"
 
+echo "case: the kind jobs held back on a pull request name the dispatch input, not a lane label"
+# kind's output is false on every pull request whatever the labels, so lane:kind runs nothing: the
+# line for kind-image and for kind, both mapped to the kind output, names the dispatch of ci.yaml
+# with the input kind instead. A version that wrote lane:kind for them fails here, and envoy-client
+# beside them keeps its own lane label (control).
+kind_selected_by='{"typecheck": "typecheck", "envoy-client": "envoy_client", "worker-image": "worker_image", "docs": "docs", "kind-image": "kind", "kind": "kind"}'
+kind_gated=$(with_verdicts '{"typecheck": "true", "envoy_client": "false", "worker_image": "true", "docs": "false", "kind": "false"}' \
+  '{"typecheck": "true", "envoy_client": "true", "worker_image": "true", "docs": "false", "kind": "true"}')
+plain_selected_by=$selected_by
+selected_by=$kind_selected_by
+run_ci_ok "$(needs success "$kind_gated" success typecheck=success envoy-client=skipped worker-image=success docs=skipped kind-image=skipped kind=skipped)"
+selected_by=$plain_selected_by
+kind_remedy="a workflow_dispatch of ci.yaml on this branch with the input kind runs it at this head (gh workflow run ci.yaml --ref <branch> -f kind=true), since no label runs it on a pull request"
+check "passes" "$(is "$status" 0)"
+check "names kind-image with the dispatch input" \
+  "$(is "$(grep -cxF "not run at this head: kind-image (selected by paths, held back on a pull request; the merge queue runs the suites its own generator selects against its own base, which may be fewer than this head's selection, and $kind_remedy)" <<<"$out")" 1)"
+check "names kind with the dispatch input" \
+  "$(is "$(grep -cxF "not run at this head: kind (selected by paths, held back on a pull request; the merge queue runs the suites its own generator selects against its own base, which may be fewer than this head's selection, and $kind_remedy)" <<<"$out")" 1)"
+check "and no lane:kind label" "$(is "$(contains "$out" 'lane:kind')" false)"
+check "while envoy-client keeps its own lane label (control)" \
+  "$(contains "$out" "^not run at this head: envoy-client .*, and lane:envoy_client runs it here only for a need the pull request names)\$")"
+
 echo "case: two held-back jobs share one notice, joined by the workflow command's newline"
 # One annotation for all of them (ci-ok.sh's notice): its data is each not-run line joined by %0A,
 # with no %0A after the last. A version that wrote one notice per job, or kept the trailing %0A,
@@ -601,8 +623,8 @@ for path in sorted(pathlib.Path(sys.argv[1]).glob("*.yaml")):
                 found[path.name] = (count + 1, marked + (os.environ["MARKER"] in step.get("run", "")))
 print(" ".join(f"{name}={count}/{marked}" for name, (count, marked) in sorted(found.items())))
 ' "$script_dir/../workflows")
-check "every restating step writes it: daemon-go's two, envoy-go's, envoy-go-race's, envoy-go-race-api's and envoy-go-race-docs's" \
-  "$(is "$held" "ci-job-daemon-go.yaml=2/2 ci-job-envoy-go-race-api.yaml=1/1 ci-job-envoy-go-race-docs.yaml=1/1 ci-job-envoy-go-race.yaml=1/1 ci-job-envoy-go.yaml=1/1")"
+check "every restating step writes it: daemon-go's two, envoy-refill's, envoy-go's, envoy-go-race's, envoy-go-race-api's, envoy-go-race-docs's and envoy-session-stall's" \
+  "$(is "$held" "ci-job-daemon-go.yaml=2/2 ci-job-envoy-e2e-local.yaml=1/1 ci-job-envoy-go-race-api.yaml=1/1 ci-job-envoy-go-race-docs.yaml=1/1 ci-job-envoy-go-race.yaml=1/1 ci-job-envoy-go.yaml=1/1 ci-job-envoy-session-stall.yaml=1/1")"
 
 echo "case: GitHub refuses the check runs of this head"
 # The read is tried three times and the verdict is reached without it: a read that did not

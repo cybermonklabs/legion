@@ -43,7 +43,7 @@ const ghHelpDir = "testdata/gh-help"
 
 // ghHelpWalkDir holds the real gh's help of every command of each release saved there, one
 // directory per release, read by `legion gh`'s tests and internal/ghroute's alike (ghroute's
-// TestCaptureGhHelpWalk saves a release's).
+// BenchmarkCaptureGhHelpWalk, a tool, saves a release's).
 const ghHelpWalkDir = "testdata/gh-help-walk"
 
 // savedGhHelpOf answers gh's help of a command path from the saved walk of the release version

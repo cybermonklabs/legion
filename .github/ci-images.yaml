@@ -8,9 +8,9 @@
 # from, and it holds `tag:` and `digest:` besides:
 #
 #   upstream  where the image comes from: the image's own reference at its own registry. Every
-#             row that carries one but the playwright row and the sqruff row below names Docker
-#             Hub, which is why the rest of this file says Docker Hub where it means the upstream
-#             registry.
+#             row that carries one but the playwright row, the sqruff row and the Agent Sandbox
+#             controller row below names Docker Hub, which is why the rest of this file says
+#             Docker Hub where it means the upstream registry.
 #             .github/scripts/mirror-ci-images.sh copies the repository of this reference at the
 #             row's digest, and never the tag it names, so the bytes it lands are this row's
 #             bytes whatever upstream did since. That script copies only a row the package does
@@ -98,9 +98,9 @@ images:
     tag: postgres-3950ad7c
     digest: sha256:3950ad7c3148ca2175ef1b6c36c9efbf78957ae8fbe8b3a5d7c35af50500382f
 
-  # NATS: the `services:` NATS of the pi-envoy and pi-legion jobs, both testnats.Image constants,
-  # the envoy-client and claude-envoy jobs' pre-pulls, packages/envoy-client/test/nats-server.ts
-  # and scripts/e2e/lib/nats-stream.test.ts.
+  # NATS: the `services:` NATS of the pi-envoy job, the NATS the pi-legion job starts with
+  # JetStream in a step, both testnats.Image constants, the envoy-client and claude-envoy jobs'
+  # pre-pulls, packages/envoy-client/test/nats-server.ts and scripts/e2e/lib/nats-stream.test.ts.
   - upstream: docker.io/library/nats:2.10
     tag: nats-2.10-5498ba57
     digest: sha256:5498ba57b9471840be3d15b033a4eec554d1c02fa6c2cc0ca2d888637f6c6e2f
@@ -125,18 +125,25 @@ images:
     tag: seaweedfs-3.97-bb05d66d
     digest: sha256:bb05d66d2963b1cc48073190781c3dd29e2c4c88a2ae2986bf58e38c86d89c6e
 
-  # The busybox of the kind proofs (scripts/e2e/lib/kind-sandbox.sh's kind_busybox): their gvisor
-  # check pod, and the container shared-clone-kind.sh runs its launch driver in, on the kind
-  # network. e2e.yaml runs shared-clone-kind.sh on a dispatch.
+  # The kind rig's cluster (scripts/e2e/lib/kind-sandbox.sh, which packages/daemon/internal/kindtest
+  # drives), three images, each named by that file: the busybox of its gVisor check pod and its
+  # public-name check pod (kind_busybox_image), the node image of kind v0.33.0, its release's
+  # default (kind_node_image), and the Agent Sandbox v1.0.3 controller its vendored manifest runs
+  # (packages/daemon/internal/runtime/sandbox/testdata/agent-sandbox-v1.0.3.yaml), whose upstream
+  # is the Kubernetes project's own registry, where it is published alone. Its PostgreSQL is the
+  # pgvector row above. The worker image under test is no row: the rig imports it from the kind
+  # job's archive onto the node, and no registry serves it.
   - upstream: docker.io/library/busybox:1.37
     tag: busybox-1.37-a7dbc319
     digest: sha256:a7dbc319b1438115a207e11930dc4bb3e643dcb3ec0bdd694bb36cd8fad289ec
 
-  # The node image of kind v0.33.0, its release's default: the kind cluster
-  # shared-clone-kind.sh makes with that kind (kind-sandbox.sh's kind_sandbox_install_kind).
   - upstream: docker.io/kindest/node:v1.37.0
     tag: node-v1.37.0-a1ed56cf
     digest: sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
+
+  - upstream: registry.k8s.io/agent-sandbox/agent-sandbox-controller:v1.0.3@sha256:8c8f5814c16bd68631af0496a5fa4eb9bedce4d032de88b956130a041d9f438e
+    tag: agent-sandbox-controller-v1.0.3-8c8f5814
+    digest: sha256:8c8f5814c16bd68631af0496a5fa4eb9bedce4d032de88b956130a041d9f438e
 
   # The judge container of pi-legion's skill scenarios: rig.sh's judge_image.
   - upstream: docker.io/library/ubuntu@sha256:534baea6a22c03a63003dbc8dbe78fe34bc0d7e595d9a9dc9834884ff530eb55
@@ -244,9 +251,9 @@ images:
   # decide every pixel of it: the container is what makes one taken by a person and one taken by
   # CI the same image. Its upstream tag carries the Playwright release bun.lock resolves, and
   # .github/scripts/check-playwright-version.sh refuses a head where the two disagree. With the
-  # sqruff row, it is one of the two rows whose upstream is not Docker Hub: Microsoft publishes
-  # this image on its own registry alone, and the copy below is what every build and every CI job
-  # reads.
+  # sqruff row and the Agent Sandbox controller row, it is one of the three rows whose upstream is
+  # not Docker Hub: Microsoft publishes this image on its own registry alone, and the copy below is
+  # what every build and every CI job reads.
   - upstream: mcr.microsoft.com/playwright:v1.64.1-noble
     tag: playwright-v1.64.1-noble-2f05f8a7
     digest: sha256:2f05f8a734509a7b3f26a912639488ee08f58a7b292d14d62271bcff9038768f

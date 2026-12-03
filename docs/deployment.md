@@ -42,7 +42,7 @@ without the flag every renewal would wait for a person, and with it the approver
 The broker reuses a live grant, and joins a waiting request, only for the same profile and the same target, so a daemon of a human-tier App on `token_command` needs one decision per profile and owner:
 one for the release of every account its boot reads (no target), and one each for the write and the read profile of each of its N owners, up to 2N+1 every twelve hours.
 While one of those requests waits on a person, the broker refuses a request of the same profile for another owner `REQUEST_PENDING`, and the daemon reads that as it reads exit 75: no answer about the App, so it asks again once the first is decided.
-A daemon that holds no App key uses both Apps through `token_command`, as the live proofs do for the implement App (`scripts/e2e/lib/github-apps.sh`, `app_token_command`):
+A daemon that holds no App key uses both Apps through `token_command`:
 
 ```yaml
 github_apps:
@@ -118,11 +118,11 @@ The accounts are the accounts of each secret's `github-owners` tag the daemon wo
 A profile is never looser than its source: its `requesters` are among the secret's own `requesters` tag, where the secret has one, and a profile of the human-tier `LEGION_REVIEW_APP` is human tier too.
 `packages/daemon/internal/appauth/deployment_doc_test.go` runs both commands against a stand-in `agent-secrets` and holds these profiles' permissions to the daemon's sets.
 
-The live proofs take the review App's tokens that way no longer.
-They resolve that App's key on the driver, from the operator's `LEGION_E2E_REVIEW_APP_KEY_COMMAND`, into a key file of the run's own, and give the App a `private_key_command` that reads it, while the implement App keeps the `token_command` above (`scripts/e2e/lib/github-apps.sh`, `write_github_apps`).
+An App can give the daemon its key instead: the daemon admits exactly one of `private_key`, `private_key_command`, `private_key_secret` and `token_command` for each App (`readGitHubApp`, `packages/daemon/internal/config/stage3.go`), so one App can keep the `token_command` above while the other gives its key.
+`private_key_command` is shell text that prints the App's PEM private key, such as the `cat ./review-app.pem` of `deploy/kubernetes/daemon/legion.yaml.example`: the daemon runs it with `sh -c` when it loads its configuration (`ResolveGitHubApps`), and mints and renews that App's tokens out of the key itself.
 
-The daemon runs the command with `sh -c` whenever it needs a lease: at boot, and again once fewer
-than 20 minutes remain on a lease it holds.
+The daemon runs a `token_command` with `sh -c` whenever it needs a lease: at boot, and again once
+fewer than 20 minutes remain on a lease it holds.
 At boot it runs each App's command once to read the App's login and once more to prove its key.
 A login read that fails after the release, and is tried again, reads under the same token until
 fewer than 20 minutes remain on it, and an App whose login was read is not read again.
@@ -404,7 +404,7 @@ on the issue's repository; a marker a person set, or one a renamed remote carrie
 In a pod, the sweep that knives runs after each write to a fork's shared ledger (`knives ledger
 sweep`) pushes this machine's own ref, `refs/knives/<machine>`, to the fork's ledger repository
 with plain git, from a directory that is no clone. The git configuration entries every role is
-given (`gitConfigPairs`, [Anatomy of a Sandbox pod](kubernetes.md#anatomy-of-a-sandbox-pod)) name
+given (`sandbox.GitConfigPairs`, [Anatomy of a Sandbox pod](kubernetes.md#anatomy-of-a-sandbox-pod)) name
 `!legion git-credential` there too, so it answers that push as it answers the shared clone's, and
 no person's token is used.
 
@@ -969,10 +969,10 @@ way an Oh My Pi pane's does: `provider_keys` (for example
 `ANTHROPIC_API_KEY: <secretsd key>`) is exported by the shim into `legion claude-bridge`'s
 environment, which Claude Code inherits, and into every Oh My Pi pane's as well. A key meant for the
 Claude Code roles alone goes in the claim's directory instead, before the claim first launches: a
-`settings.json` there whose `apiKeyHelper` prints the key, as `scripts/e2e/claude-backend-tmux.sh`,
-the live proof, writes it. In a pod the route is the operator's the same way: `provider_keys`
-carries `ANTHROPIC_API_KEY`, and `ANTHROPIC_BASE_URL` and `ANTHROPIC_MODEL`, which are not
-credentials, go in `runtime.kubernetes.pod.env` (`docs/kubernetes.md`, "Configuration").
+`settings.json` there whose `apiKeyHelper` prints the key. In a pod the route is the operator's
+the same way: `provider_keys` carries `ANTHROPIC_API_KEY`, and `ANTHROPIC_BASE_URL` and
+`ANTHROPIC_MODEL`, which are not credentials, go in `runtime.kubernetes.pod.env`
+(`docs/kubernetes.md`, "Configuration").
 
 ### How a harness plugs in
 

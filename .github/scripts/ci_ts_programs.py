@@ -87,6 +87,17 @@ BUNDLES = [
     ("envoy_go_checks", "packages/envoy/scripts/approve/scan.ts",
      at("envoy-go-checks", "Scan tests of approve-check's session (bun test scripts/approve/, whose tests spawn "
                            "`bun scripts/approve/scan.ts`)")),
+    # The daemon-live job's go test runs the whole-daemon live tests, five of which run this tree's
+    # dispatch command under bun and one of which runs completion-head.ts under bun too
+    # (.github/actions/daemon-live, whose steps ci.yaml's daemon-live job runs).
+    ("daemon_live", "packages/envoy-client/bin/dispatch.ts",
+     "ci.yaml's daemon-live job: .github/actions/daemon-live's step \"Run the whole-daemon live tests\" "
+     "(`packages/daemon/internal/daemon/handoff_records_live_test.go#dispatchCLI` is the entry the live tests run "
+     "with bun, this tree's dispatch command)"),
+    ("daemon_live", "scripts/e2e/completion-head.ts",
+     "ci.yaml's daemon-live job: .github/actions/daemon-live's step \"Run the whole-daemon live tests\" "
+     "(`packages/daemon/internal/daemon/handoff_records_live_test.go#completionReport` runs "
+     "`bun scripts/e2e/completion-head.ts`)"),
 ]
 
 # The trees a filter names file by file rather than whole: the changes job's generation writes
@@ -151,6 +162,11 @@ LISTED = [
     ("dispatch_two_builds_go", "packages/contracts/src", ("dispatch_two_builds_go",),
      "the step's cmd/dispatch/twobuild_cli_test.go runs `bun packages/envoy-client/bin/dispatch.ts`, which loads "
      "the contracts modules that entry's bundle loads and no other"),
+    # The daemon-live job reaches packages/contracts through the two entries its live tests run,
+    # which BUNDLES builds.
+    ("daemon_live", "packages/contracts/src", ("daemon_live",),
+     "the job's live tests run `bun packages/envoy-client/bin/dispatch.ts` and `bun scripts/e2e/completion-head.ts`, "
+     "which load the contracts modules those entries' bundles load and no other"),
     # The two-build job runs that Go step and a browser half, which is dispatch_browser's case: it
     # builds the SPA from packages/dispatch and runs the Playwright config and the e2e helpers of
     # packages/dispatch/e2e (`build:web`, then `e2e:multiprocess:run -- cross-build.multiprocess`),

@@ -102,7 +102,7 @@ fixture() {
     return 1
   fi
   mkdir -p "$root/.github/scripts" "$root/.github/workflows" "$root/.github/docker" \
-    "$root/.github/actions/pull-test-images" \
+    "$root/.github/actions/pull-test-images" "$root/.github/actions/kind/leak-guard" \
     "$root/packages/envoy/docker" "$root/packages/envoy/infra/host/heldportwrapper" \
     "$root/packages/daemon/docker" "$root/packages/daemon/internal/testnats" \
     "$root/packages/daemon/internal/ompsessions" \
@@ -110,7 +110,7 @@ fixture() {
     "$root/packages/envoy/internal/tests3" "$root/packages/envoy-client/test" \
     "$root/scripts/e2e/lib" "$root/packages/dispatch/e2e" \
     "$root/packages/pi-legion/scripts/skill-scenarios" "$root/packages/envoy/deploy/scripts" \
-    "$root/tools/quality/internal/tools"
+    "$root/packages/daemon/internal/runtime/sandbox/testdata" "$root/tools/quality/internal/tools"
   ln -s "$check_script" "$root/.github/scripts/check-ci-images.sh"
   ln -s "$script_dir/workflow_paths.py" "$root/.github/scripts/workflow_paths.py"
   ln -s "$script_dir/ci_images.py" "$root/.github/scripts/ci_images.py"
@@ -167,6 +167,21 @@ runs:
       run: |
         image=$(sed -n "s/^const Image = \"\(.*\)\"$/\1/p" "$file")
         docker pull "$image"
+YAML
+  # The kind job's leak-guard leg, the third shape IMAGE_FROM covers in the real tree: it runs the
+  # worker image by the name its own `docker load` gave it, so this fixture holds that entry to a
+  # command too.
+  cat > "$root/.github/actions/kind/leak-guard/action.yml" <<'YAML'
+name: The leak-guard leg of the kind job
+description: The leak guard's test of the image the kind-image job built.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        loaded=$(docker load --input "$ARCHIVE")
+        image=$(sed -n 's/^Loaded image: //p' <<<"$loaded")
+        docker run --rm --pull never "$image" true
 YAML
   # The Dockerfile a `built:` row names. Every fixture holds it, because CI's reach names it
   # and the check fails on a reach file that is gone; the row itself is the business of the
@@ -247,18 +262,37 @@ YAML
 compose_2_12_image=$REGISTRY@$NATS
 container=\$(docker create "\$compose_2_12_image")
 YAML
-  # The real lib's kind_sandbox_on_kind runs the kind proofs' driver containers on kind_busybox,
-  # which the same file assigns.
+  # The kind rig's library, which names its images by assignment and runs a driver container on one
+  # of them (the real lib's kind_sandbox_on_kind), and the Agent Sandbox manifest it applies, a
+  # Kubernetes manifest whose controller's image is read from the parsed YAML.
   cat > "$root/scripts/e2e/lib/kind-sandbox.sh" <<YAML
 # shellcheck shell=bash
-kind_busybox=$REGISTRY@$NATS
-docker run --rm --network kind "\$kind_busybox" true
+kind_busybox_image=$REGISTRY@$NATS
+docker run --rm --network kind "\$kind_busybox_image" true
+YAML
+  cat > "$root/packages/daemon/internal/runtime/sandbox/testdata/agent-sandbox-v1.0.3.yaml" <<YAML
+---
+kind: Namespace
+apiVersion: v1
+metadata:
+  name: agent-sandbox-system
+---
+kind: Deployment
+apiVersion: apps/v1
+metadata:
+  name: agent-sandbox-controller
+spec:
+  template:
+    spec:
+      containers:
+      - name: agent-sandbox-controller
+        image: $REGISTRY@$NATS
 YAML
   # The shape IMAGE_FROM covers in the real issue-pod-start-kind.sh: its volume removal's image,
   # which scripts/e2e/lib/kind-sandbox.sh sets.
   cat > "$root/scripts/e2e/issue-pod-start-kind.sh" <<YAML
 #!/usr/bin/env bash
-docker run --rm --cpus 1 --memory 256m "\$kind_busybox" true
+docker run --rm --cpus 1 --memory 256m "\$kind_busybox_image" true
 YAML
   # The shape of the real tar-pin.sh: each container's image is a variable the same file assigns
   # a literal reference to.
@@ -730,6 +764,24 @@ check "a container on a digest outside the file fails" "$(is "$status" 1)"
 check "names the container it read" \
   "$(contains "$out" "this job's container image names a digest no row of .github/ci-images.yaml holds")"
 
+echo "case: an image of a Kubernetes manifest CI's reach names"
+# A manifest is read document by document from the parsed YAML, every image: at any depth, so the
+# controller the kind rig applies is held to the rows as a workflow's service is.
+root=$(fixture manifest-image)
+sed -i "s|image: $REGISTRY@$NATS|image: registry.k8s.io/agent-sandbox/agent-sandbox-controller:v1.0.3|" \
+  "$root/packages/daemon/internal/runtime/sandbox/testdata/agent-sandbox-v1.0.3.yaml"
+run_check tree "$root"
+check "a manifest's image on another registry fails" "$(is "$status" 1)"
+check "names the manifest's image, its file and line" \
+  "$(contains "$out" "agent-sandbox-v1.0.3.yaml${colon}16: this manifest's image names registry.k8s.io/agent-sandbox/agent-sandbox-controller")"
+root=$(fixture manifest-image-unknown)
+sed -i "s|image: $REGISTRY@$NATS|image: $REGISTRY@$UNKNOWN|" \
+  "$root/packages/daemon/internal/runtime/sandbox/testdata/agent-sandbox-v1.0.3.yaml"
+run_check tree "$root"
+check "a manifest's image on a digest outside the file fails" "$(is "$status" 1)"
+check "names the manifest's image" \
+  "$(contains "$out" "this manifest's image names a digest no row of .github/ci-images.yaml holds")"
+
 echo "case: rule 7 — a reference on a golang row at another version than ARG GO_VERSION"
 # A bump's first commit lands the next Go's row beside the pinned one, and rule 3 admits it. A
 # FROM moved onto that row before the ARG would build its stage with a Go the worker's toolchain
@@ -828,7 +880,7 @@ check "a third-party default fails" "$(is "$status" 1)"
 check "names the image the build fetches" "$(contains "$out" 'docker.io/library/debian:trixie-slim')"
 
 echo "case: a file of the \`no CI job runs it\` ground, moved into CI's reach"
-# scripts/e2e/stage3-devbox-workflow.sh may name mirror.gcr.io, because no CI job runs it. The
+# scripts/e2e/verifiers-staging-token.sh may name mirror.gcr.io, because no CI job runs it. The
 # same line in stage1-skeleton.sh, which the test job runs, is refused.
 root=$(fixture mirror-in-reach-script)
 cat > "$root/scripts/e2e/stage1-skeleton.sh" <<'YAML'
@@ -863,13 +915,14 @@ check "says it is in neither list" "$(contains "$out" "in neither CI's reach nor
 check "and names both grounds" "$(contains "$out" 'no CI job runs it')"
 
 echo "case: an exception the tree outgrew"
-# scripts/e2e/README.md is in the exception list. A tree holding it without mirror.gcr.io in it
-# is a ground that holds nothing any more.
+# packages/envoy/scripts/corpus-copy.sh is in the exception list. A tree holding it without
+# mirror.gcr.io in it is a ground that holds nothing any more.
 root=$(fixture exception-stale)
-printf 'The live proofs.\n' > "$root/scripts/e2e/README.md"
+mkdir -p "$root/packages/envoy/scripts"
+printf '#!/usr/bin/env bash\necho copies the corpus\n' > "$root/packages/envoy/scripts/corpus-copy.sh"
 run_check tree "$root"
 check "fails" "$(is "$status" 1)"
-check "names the file" "$(contains "$out" "scripts/e2e/README.md${colon}1:")"
+check "names the file" "$(contains "$out" "packages/envoy/scripts/corpus-copy.sh${colon}1:")"
 check "says what to delete" "$(contains "$out" 'Delete its line from EXCEPTIONS')"
 
 echo "case: a file of CI's reach that is gone"
@@ -885,6 +938,35 @@ cp "$root/.github/workflows/ci.yaml" "$root/.github/workflows/extra.yml"
 run_check tree "$root"
 check "fails" "$(is "$status" 1)"
 check "says to rename it" "$(contains "$out" 'Rename it, or widen the two globs')"
+
+echo "case: an action nested under another action's directory is in CI's reach"
+# .github/actions/kind/image/action.yml, beside .github/actions/kind/action.yml, runs BuildKit by
+# its driver-opts image=: a nested action's reference is read as a top-level action's is.
+root=$(fixture nested-action)
+mkdir -p "$root/.github/actions/outer/inner"
+printf 'name: Outer\ndescription: The outer action.\nruns:\n  using: composite\n  steps:\n    - shell: bash\n      run: "true"\n' \
+  > "$root/.github/actions/outer/action.yml"
+cat > "$root/.github/actions/outer/inner/action.yml" <<YAML
+name: Inner
+description: The inner action.
+runs:
+  using: composite
+  steps:
+    - uses: docker/setup-buildx-action@v4
+      with:
+        driver-opts: |
+          image=docker.io/moby/buildkit@$NATS
+YAML
+run_check tree "$root"
+check "a nested action's reference on another registry fails" "$(is "$status" 1)"
+check "naming the nested action" "$(contains "$out" '.github/actions/outer/inner/action.yml')"
+sed -i "s|docker.io/moby/buildkit@|$REGISTRY@|" "$root/.github/actions/outer/inner/action.yml"
+run_check tree "$root"
+check "and passes once it names a row's digest in the package (control)" "$(is "$status" 0)"
+cp "$root/.github/actions/outer/inner/action.yml" "$root/.github/actions/outer/inner/action.yaml"
+run_check tree "$root"
+check "a nested action spelled action.yaml fails, which neither glob reads" "$(is "$status" 1)"
+check "  saying to rename it" "$(contains "$out" 'outer/inner/action.yaml:1: .*Rename it, or widen the two globs')"
 
 echo "case: .github/ci-images.yaml itself"
 root=$(fixture file-missing)

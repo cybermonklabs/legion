@@ -1,5 +1,3 @@
-//go:build e2e
-
 // The live proof's driver for the rule a head that starts conflicting with its base follows while
 // a tester's round runs (dispatch://INFRA-4374): the issue keeps its phase, the daemon takes
 // nobody's turn over, and it asks for no merge forward on a strict base. A first read
@@ -13,11 +11,29 @@
 // nobody, sends the architect no checks-red notice, and sends the tester's connection, in the turn
 // its own assignment began, nothing at all. The tester then completes at the head it tested, in
 // that same turn: the completion is taken and moves the issue to reviewing, and the move asks for
-// no merge forward and tells nobody of the conflict again. The conflict stays on the record for a
-// later step that needs a head that merges. This proof drives neither the ask a review may need
-// nor the merger's ask in merging, which conflict_merger_live_test.go drives.
-// scripts/e2e/conflict-no-takeover.sh builds this driver with `-tags e2e`, owns the nats-server it
-// runs against, and takes the PostgreSQL from LEGION_TEST_PG_DSN, which it starts none of.
+// no merge forward and tells nobody of the conflict again. Each of those two completions names its
+// head and a handoff record of its own. The conflict stays on the record for a later step that
+// needs a head that merges.
+//
+// Steps 5 to 10 are the checks of what was the proof TestAConflictPastTheReviewIsTheMergersLive
+// (conflict_merger_live_test.go, cybermonklabs/legion#4979), run on a second issue of the same
+// booted daemon, in accepting on the same base, whose head the same push onto the base leaves
+// conflicting, so the daemon's minute between the two reads is waited once for both: step 5, the
+// conflict in accepting recorded, telling the architect one informational message and asking no
+// merge; step 6, the sign-off and retro asking nothing and the move into merging asking the merger,
+// once, only after its claim has a launch (the check that caught cybermonklabs/legion#5312's
+// defect, an ask sent before the launch and again at its ready); step 7, the merger's merge landing
+// with no review asked of the reviewer; step 8, a red check in merging told to the merger and not
+// the implementer; step 9, GitHub's merge closing the issue, which never entered implementing; and
+// step 10, the merger's prompt as its launch carries it. The one completion of those steps, retro's
+// in step 6, names its head and no record, since retro ends with none (api/handoff.go,
+// recordBacked). Their issue's GitHub, seed and claims are its own.
+//
+// It is an ordinary test of the package, which CI's daemon-live job runs by name, on the job's
+// PostgreSQL and the package's test NATS server (newLiveProof), with the job's git and jj 0.38 or
+// later, which the daemon's boot refuses to start without. The daemon's log goes to the test's
+// directory under LEGION_TEST_DAEMON_LOG_DIR (liveLogDir). Each step prints `== <step>`, what it
+// drove and what it read back, and `ok <step>`, so the job's log is the proof's own record.
 //
 // The daemon is the whole daemon: run, the function `legion start` calls, booted as this package's
 // other whole-daemon proofs boot it (startDaemonLogging, through conflictLive's bootLogged), so the
@@ -42,21 +58,22 @@
 // claim stays `working` on the delivery it confirmed throughout — rather than the absence of one
 // frame type.
 //
-// What the proof stands in for lies outside the rule. The broker is a native nats-server the
-// script starts and names in LEGION_E2E_NATS_URL. GitHub is the harness's REST stand-in for the
-// issue's pull request (liveGitHub, in live_issue_proof_test.go), which answers the head
+// What the proof stands in for lies outside the rule. The broker is the NATS server the package's
+// other tests take (workflowNATS, through newLiveProof). GitHub is the harness's REST stand-in for
+// the issue's pull request (liveGitHub, in live_issue_proof_test.go), which answers the head
 // conflicting from the moment the driver says so, with the base's rules, which the daemon reads for
-// a conflicting head (conflictRulesFor).
-// The minute between the two reads is the daemon's own (workflow's conflictConfirmWait); no seam a
-// test may set shortens it, so step 3 waits it out. Dispatch is the board the package's
-// whole-daemon live proofs share (liveDispatch, in live_proof_test.go), which holds the handoff
-// record each completion names, and Envoy's listener is that harness's noticeListener. The two
-// Apps' tokens are workflowTokenRecorder's placeholders. No agent runs: every claim is launched by
-// the package's fake runtime, which says it provisions each workspace in the claim's own pod, as
-// the Agent Sandbox runtime does, so the daemon clones nothing from GitHub, and each role the proof
-// acts as is driven over the daemon's own worker stream and HTTP routes. The issue, its pull
-// request, its slot and the implementer's claim are seeded through the store, as every daemon test
-// seeds its fixture; what is driven is the change.
+// a conflicting head (conflictRulesFor); it answers the second issue's pull request beside it
+// (serveBeside). The minute between the two reads is the daemon's own
+// (workflow's conflictConfirmWait); no seam a test may set shortens it, so step 3 waits it out,
+// once for both issues. Dispatch is the board the package's whole-daemon live proofs share
+// (liveDispatch, in live_proof_test.go), which holds the handoff record each completion names, and
+// Envoy's listener is that harness's noticeListener. The two Apps' tokens are
+// workflowTokenRecorder's placeholders. No agent runs: every claim is launched by the package's
+// fake runtime, which says it provisions each workspace in the claim's own pod, as the Agent
+// Sandbox runtime does, so the daemon clones nothing from GitHub, and each role the proof acts as
+// is driven over the daemon's own worker stream and HTTP routes. The two issues, their pull
+// requests, their slots and their claims are seeded through the store, as every daemon test seeds
+// its fixture; what is driven is the change.
 package daemon
 
 import (
@@ -78,8 +95,8 @@ import (
 const conflictTestedHead = "h1"
 
 // conflictNoTakeoverLive is one run of the proof: the booted daemon, its log and the baseline of
-// each role topic (conflictLive), the issue it drives, and the two roles the driver acts as over
-// the worker stream.
+// each role topic (conflictLive), the issue it drives, the two roles the driver acts as over the
+// worker stream, and the second issue the merger's steps drive on the same daemon.
 type conflictNoTakeoverLive struct {
 	conflictLive
 	// imp and test are the implementer and the tester as their agents reach the daemon, and
@@ -90,36 +107,54 @@ type conflictNoTakeoverLive struct {
 	// sets the role topics' baseline (heard) too, so the steps after it read what the conflict's
 	// reads sent apart from anything before them.
 	suspends int
+	// merger is the second issue, in accepting, whose steps (conflict_merger_live_test.go) were the
+	// proof TestAConflictPastTheReviewIsTheMergersLive.
+	merger *conflictMergerLive
 }
 
-// TestAConflictKeepsThePhaseAndTakesNoTurnOverLive drives the four steps of the proof against one
+// TestAConflictKeepsThePhaseAndTakesNoTurnOverLive drives the ten steps of the proof against one
 // booted daemon, in the order each step's state follows from the last: the tester working the
 // assignment its phase handed it, the first conflicting read that waits for a second and sends
 // nothing, the second read a minute on that tells the tester once and asks nobody to merge on a
-// base that requires a current head, and last the tester's completion at the head it tested moving
-// the issue to reviewing with nothing asked.
+// base that requires a current head, and the tester's completion at the head it tested moving the
+// issue to reviewing with nothing asked. Then the merger's steps on the second issue, whose
+// conflict began at step 2's push: the conflict in accepting that is recorded and asks no merge,
+// the sign-off and retro that ask nothing until retro's completion asks the merger in merging, the
+// merger's merge landing with no review asked of the reviewer, a red check on the new head told to
+// the merger and not the implementer, GitHub's merge closing the issue with no move into
+// implementing at any point, and the merger's prompt as its launch carries it.
 func TestAConflictKeepsThePhaseAndTakesNoTurnOverLive(t *testing.T) {
-	// Not parallel: a live proof on the one NATS server LEGION_E2E_NATS_URL names: it creates the stream
-	// ENVOY_NOTIFICATIONS there and writes the file LEGION_E2E_DAEMON_LOG names, which a proof beside it
-	// would share, and its steps watch liveSettle's 3 s for what must not happen.
+	// Not parallel: a live proof of the whole daemon, whose steps hold wall-clock bounds (liveSettle's
+	// quiet watch and each wait's own) that the parallel tests' load could make it miss.
 	r := newConflictNoTakeoverLive(t)
+	m := r.merger
 	r.step("step1-the-tester-works-the-assignment-its-phase-handed-it", r.testerWorksItsAssignment)
 	r.step("step2-the-first-conflicting-read-waits-for-a-second-and-sends-nothing", r.firstReadSendsNothing)
 	r.step("step3-the-second-read-tells-the-tester-once-and-asks-nobody-to-merge", r.secondReadTellsTheTesterOnce)
 	r.step("step4-the-tester-completes-at-the-head-it-tested-and-reviewing-asks-nothing", r.testerCompletesAtTheTestedHead)
+	r.step("step5-a-conflict-in-accepting-is-recorded-and-asks-nobody", m.acceptingRecordsTheConflict)
+	r.step("step6-sign-off-and-retro-ask-nothing-and-merging-asks-the-merger", m.mergingAsksTheMerger)
+	r.step("step7-the-mergers-push-lands-and-asks-no-review", m.mergerMergeLands)
+	r.step("step8-a-red-check-in-merging-reaches-the-merger-and-not-the-implementer", m.redCheckReachesTheMerger)
+	r.step("step9-githubs-merge-closes-the-issue-which-never-entered-implementing", m.mergeClosesTheIssue)
+	r.step("step10-the-mergers-prompt-as-its-launch-carries-it", m.mergerPromptAsLaunched)
 }
 
-// newConflictNoTakeoverLive boots the daemon over the script's broker with the issue already
-// recorded (seed), and its implementer's claim as a launch a previous daemon began and never
-// recorded, which this boot relaunches. That last one is how the proof reaches a live implementer
-// session, serving run 1, without an operator's spawn.
+// newConflictNoTakeoverLive boots the daemon over the package's test broker with the two issues
+// already recorded (seed, and the merger's issue's own seed), and the implementer's claim of the
+// first and the architect's of the second as launches a previous daemon began and never recorded,
+// which this boot relaunches. That is how the proof reaches a live implementer session, serving
+// run 1, without an operator's spawn. The merger's issue then takes the booted daemon (joinBoot).
 func newConflictNoTakeoverLive(t *testing.T) *conflictNoTakeoverLive {
 	t.Helper()
-	r := &conflictNoTakeoverLive{conflictLive: conflictLive{liveIssueProof: newLiveIssueProof(t, "scripts/e2e/conflict-no-takeover.sh",
+	r := &conflictNoTakeoverLive{conflictLive: conflictLive{liveIssueProof: newLiveIssueProof(t,
 		conflictBase, "the issue whose head starts conflicting with its base")}}
 	r.serveGitHub(&liveGitHub{sha: conflictTestedHead, also: conflictRulesFor(conflictBase, true)})
+	r.merger = newConflictMergerBeside(&r.liveIssueProof)
 	r.seed()
+	r.merger.seed()
 	r.bootLogged()
+	r.merger.joinBoot(&r.conflictLive)
 	return r
 }
 
@@ -174,27 +209,30 @@ func (r *conflictNoTakeoverLive) testerWorksItsAssignment() {
 }
 
 // Step 2. Another pull request lands on the base and GitHub answers the issue's head conflicting
-// with it, while the tester's turn runs. The push onto the base asks the daemon to read every open
-// pull request on that base (workflow's basePush, mergeStateOwed: the issue stands in testing),
-// and this read of the issue's head is its first conflicting one: the daemon records it, queues its
-// second read a minute on (record.ConflictConfirm), logs it and acts on nothing. No role of the
-// issue is sent anything on its role topic, the architect's included, taken or refused, and
-// neither the tester's connection nor the implementer's is sent anything at all; the issue stays
-// in testing, the tester's claim stays working on the delivery it confirmed, and nothing is
-// suspended.
+// with it, while the tester's turn runs, and the second issue's head too (the merger's
+// conflictBegins, whose conflict step 5 reads back). The push onto the base asks the daemon to read
+// every open pull request on that base (workflow's basePush, mergeStateOwed: the issue stands in
+// testing), and this read of the issue's head is its first conflicting one: the daemon records it,
+// queues its second read a minute on (record.ConflictConfirm), logs it and acts on nothing. No
+// role of the issue is sent anything on its role topic, the architect's included, taken or
+// refused, and neither the tester's connection nor the implementer's is sent anything at all; the
+// issue stays in testing, the tester's claim stays working on the delivery it confirmed, and
+// nothing is suspended.
 func (r *conflictNoTakeoverLive) firstReadSendsNothing() {
 	t := r.t
 	if before := r.d.claim(r.test.token); before.State != string(supervise.StateWorking) {
 		t.Fatalf("the tester is %s before the conflict, want working: the proof turns on a turn that is running", before.State)
 	}
+	r.merger.conflictBegins()
 	r.published(r.key)
-	r.heard, r.refused, r.suspends = r.heardOn(r.key), r.refusalsOn(r.key), len(r.rt.CallsOf("Suspend"))
+	r.heard, r.refused, r.suspends, r.readsBefore = r.heardOn(r.key), r.refusalsOn(r.key), len(r.rt.CallsOf("Suspend")), r.github.reads()
 	r.github.conflicts(true)
 	r.publishBasePush()
-	r.note("drove a push onto %s while the tester's turn runs. GitHub answers %s conflicting with %s, which requires a current head",
-		conflictBase, conflictTestedHead, conflictBase)
+	r.note("drove a push onto %s while the tester's turn runs. GitHub answers %s, and %s of %s, conflicting with %s, which requires a current head",
+		conflictBase, conflictTestedHead, mergerAcceptedHead, r.merger.key, conflictBase)
 	first := r.awaitLogged(conflictFirstReadLine, r.key, testwait.Remaining(t))
-	r.note("read back: the daemon logged %q for %s, head %v against base %v", first.Message, r.key, first.Attrs["head"], first.Attrs["base"])
+	r.note("read back: the daemon logged %q for %s, head %v against base %v; the push asked GitHub for %d read(s) of #%d by then",
+		first.Message, r.key, first.Attrs["head"], first.Attrs["base"], r.github.reads()-r.readsBefore, r.number)
 	if rows := outboxRowsOfKind(t, r.st.Pool(), r.key, record.OutboxKindConflictConfirm); rows != 1 {
 		t.Fatalf("the outbox holds %d second reads of %s, want the one the first read queued", rows, r.key)
 	}
@@ -233,8 +271,9 @@ func (r *conflictNoTakeoverLive) secondReadTellsTheTesterOnce() {
 	bound := testwait.Bounded(t, conflictSecondReadBound, time.Second)
 	second := r.awaitLogged(conflictSecondReadLine, r.key, bound)
 	first := r.loggedFor(conflictFirstReadLine, r.key)[0]
-	r.note("read back: the second read ran %s after the first was logged: the daemon logged %q for %s, GitHub answering %v for head %v",
-		second.at.Sub(first.at).Round(time.Second), second.Message, r.key, second.Attrs["mergeable"], second.Attrs["readHead"])
+	r.note("read back: the second read ran %s after the first was logged: the daemon logged %q for %s, GitHub answering %v for head %v; GitHub answered %d read(s) of #%d since the push",
+		second.at.Sub(first.at).Round(time.Second), second.Message, r.key, second.Attrs["mergeable"], second.Attrs["readHead"],
+		r.github.reads()-r.readsBefore, r.number)
 	confirmed := r.awaitLogged(conflictNoMergeLine, r.key, bound)
 	if confirmed.Attrs["phase"] != string(phase.Testing) || confirmed.Attrs["head"] != conflictTestedHead ||
 		confirmed.Attrs["required"] != "["+conflictRequiredCheck+"]" || confirmed.Attrs["green"] != "[]" {
@@ -277,8 +316,8 @@ func (r *conflictNoTakeoverLive) secondReadTellsTheTesterOnce() {
 // checks-red notice. Nobody is told of the conflict again: the tester's notice was the one of its
 // head, and the reviewer's role topic, which no session holds, takes no publish and refuses none.
 // The conflict stays on the record at the head, with no merge forward, for a later step that needs
-// a head that merges; the ask a review may need and the merger's ask in merging are not driven
-// here.
+// a head that merges; the ask a review may need is not driven here, and the merger's ask in merging
+// is driven on the second issue in steps 5 to 10.
 func (r *conflictNoTakeoverLive) testerCompletesAtTheTestedHead() {
 	t := r.t
 	r.published(r.key)

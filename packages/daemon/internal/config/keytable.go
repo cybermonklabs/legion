@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // keyDescriptor is one row of the loader's key table: a top-level key of `legion.yaml`, what the
@@ -301,6 +302,11 @@ var topLevelKeys = func() []keyDescriptor {
 			Name: "github_apps", Default: "none: a file that configures the workflow is refused without it", RequiredBy: "when any of `dispatch_url`, `dispatch_token_file` and `projects` is set or `dispatch_token_broker` is true, and when runtime is kubernetes: every pod's workspace is cloned with the implement App's token",
 			Description: "The implement App (the implementer's and merger's identity) and the review App (every other role's), each with its id and its private key, from which the daemon mints every agent's GitHub token, which carries that App's permissions over every repository its installation holds (INFRA-2543).",
 			Read:        reads(readGitHubApps, func(f *fileConfig, v *GitHubApps) { f.GitHubApps = v }),
+		},
+		{
+			Name: githubURLKey, Default: "`https://github.com`", RequiredBy: "no",
+			Description: "The GitHub base the daemon's pods reach GitHub's git at: `https://github.com` or `http://github.com`, the one a cluster that answers github.com with a plain-HTTP stand-in names. Under `runtime: tmux` only `https://github.com` is taken: the loader refuses `http://github.com` there, naming why, since the daemon tells no tmux pane's git a base and that git reads the host's own configuration. Any other value is refused, naming why: another host or a port (`legion gh`'s routing and the leak guard read a remote as GitHub's on github.com alone), user info, a path, a query, a fragment or a trailing slash. It changes the repository URL every provision and repository cache fetches from and every clone Legion makes names as its remote, and the URL every clone's credential helper and every role's git credential settings are scoped to, which `legion git-credential` then answers. Under `http://github.com` the git settings each role of a pod is told (`sandbox.GitConfigPairs`) also take `https://github.com/` to the base, so a clone a role makes of a `https://github.com` URL, which `gh repo clone` builds whatever the base, reaches the base too. An issue pod's `workspace-init` and a repository cache pod are handed it as `--github-url`, and each role is told it as `LEGION_GITHUB_URL`. The REST and GraphQL APIs stay at `https://api.github.com`, and the leak guard's read with no credential stays at `https://github.com`. Writing `https://github.com` itself, or naming no key, hands the pods nothing. A change of it is drift of each pod made under the other base (`github_base`, which drains): the pod keeps the base it was made under, whose URL its clones name, a role started in it is told that base, and the issue's next pod after its release is made under the base now; a repository cache takes it as the daemon's next ensure of it makes its pod again.",
+			Read:        reads(readGitHubURL, func(f *fileConfig, v *workspace.GitHubBase) { f.GitHubURL = v }),
 		},
 		{
 			Name: "runtime", Default: "`tmux`, with no block", RequiredBy: "no",

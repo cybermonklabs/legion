@@ -347,13 +347,43 @@ run_check "$root"
 check "a gate missing an input fails, though the caller's push covers it" "$(is "$status" 1)"
 check "names the input" "$(contains "$out" 'jobs.changes filter other) does not cover .dockerignore')"
 
+# A caller's gate this check cannot read is refused for a build that publishes: the published
+# image would then be built on fewer changes than the caller's trigger, and a pin could name none
+# of the commits it skipped. For a build that publishes nothing it is no fault, as a narrowed
+# output is none there: ci.yaml's kind-image publishes nothing, and large-pr-lanes.yaml's
+# approval job calls ci.yaml behind an approved review and its lead job's output. The fixtures'
+# build pushes nothing (no push:, no outputs:), so a case of a caller's gate this check cannot
+# read makes it publish first.
+# publish <root>: image.yaml's build pushes what it builds.
+publish() {
+  sed -i 's|^          file: docker/Dockerfile$|          file: docker/Dockerfile\n          push: true|' \
+    "$1/.github/workflows/image.yaml"
+}
 root=$(fixture called-unreadable-gate)
 callers "$root" "$all_inputs"
 sed -i "s|needs.changes.outputs.other == 'true'|needs.changes.outputs.manual == 'true'|" \
   "$root/.github/workflows/release.yaml"
+publish "$root"
 run_check "$root"
-check "a gate on an output that is no paths filter fails, rather than reading as ungated" "$(is "$status" 1)"
+check "a published build's caller gated on an output that is no paths filter fails, rather than reading as ungated" "$(is "$status" 1)"
 check "names the output" "$(contains "$out" 'gated on needs.changes.outputs.manual, which is not a dorny/paths-filter filter')"
+
+root=$(fixture called-unreadable-gate-unpublished)
+callers "$root" "$all_inputs"
+sed -i "s|needs.changes.outputs.other == 'true'|needs.changes.outputs.manual == 'true'|" \
+  "$root/.github/workflows/release.yaml"
+run_check "$root"
+check "the same caller of a build that publishes nothing passes" "$(is "$status" 0)"
+check "  and its trigger is still held to the filter it can read" \
+  "$(contains "$out" 'release.yaml on.push.paths + jobs.image.if (jobs.changes filter image)')"
+sed -i "s|^    if: needs.changes.outputs.image == 'true'|    if: github.event.review.state == 'approved' \&\& needs.changes.outputs.image == 'true'|" \
+  "$root/.github/workflows/release.yaml"
+run_check "$root"
+check "a caller's if: narrowed by a term this check cannot evaluate passes before a build that publishes nothing" "$(is "$status" 0)"
+publish "$root"
+run_check "$root"
+check "  and fails once the build publishes" "$(is "$status" 1)"
+check "  naming the term" "$(contains "$out" "jobs.image builds or calls an image, and its if: is narrowed by .github.event.review.state == 'approved'.")"
 
 echo "case: the gate shape release.yaml writes is read"
 root=$(fixture called-release-shape)
@@ -375,8 +405,10 @@ check "passes" "$(is "$status" 0)"
 check "names both filters" "$(contains "$out" 'jobs.image.if (jobs.changes filter image or jobs.changes filter other)')"
 
 echo "case: a gate in any other shape fails, rather than being read as ||"
+# A caller's gate this check cannot read, for a build that publishes (publish, above).
 root=$(fixture called-and)
 callers "$root" "$all_inputs"
+publish "$root"
 sed -i "s#    if: .*#    if: (needs.changes.outputs.image == 'true') \&\& (needs.changes.outputs.other == 'true')#" \
   "$root/.github/workflows/release.yaml"
 run_check "$root"
@@ -385,6 +417,7 @@ check "says why" "$(contains "$out" 'jobs.image builds or calls an image, and it
 
 root=$(fixture called-not-true)
 callers "$root" "$all_inputs"
+publish "$root"
 sed -i "s#needs.changes.outputs.other == 'true'#needs.changes.outputs.other != 'false'#" \
   "$root/.github/workflows/release.yaml"
 run_check "$root"
@@ -582,9 +615,11 @@ check "  and quotes the term" "$(contains "$out" "jobs.docker builds or calls an
 
 echo "case: an inputs. term is refused where it is no call mode of the job's own workflow"
 # A caller's own if: in a workflow with no workflow_call: there `inputs.` is whatever its
-# own trigger supplies, which this check does not trace.
+# own trigger supplies, which this check does not trace. A caller's gate this check cannot read
+# is refused for a build that publishes (publish, above).
 root=$(fixture call-mode-in-caller)
 call_modes "$root" "if: inputs.mode == ''" "if: inputs.mode == ''"
+publish "$root"
 run_check "$root"
 check "inputs.mode == '' in a caller's own job if: is refused" "$(is "$status" 1)"
 check "  and quotes the term" "$(contains "$out" "jobs.build builds or calls an image, and its if: is narrowed by \`inputs.mode == ''\`")"
@@ -596,6 +631,7 @@ call_modes "$root" "if: inputs.mode == ''" "if: inputs.mode == ''" "  workflow_d
     inputs:
       mode:
         type: string"
+publish "$root"
 run_check "$root"
 check "the same, though the caller's workflow_dispatch declares mode" "$(is "$status" 1)"
 check "  and quotes the term" "$(contains "$out" "jobs.build builds or calls an image, and its if: is narrowed by \`inputs.mode == ''\`")"

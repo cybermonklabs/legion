@@ -26,10 +26,8 @@ const root = join(e2e, "..", "..");
 const dir = temporaryDirectory("unread-proc-test");
 // perl: three rows start a process in a group of its own through ownGroup (lib/own-group.ts); a
 // host without perl skips them by name outside CI and fails them by name under GITHUB_ACTIONS
-// (hostGate). The first of them also runs stop_agent_daemons over a broker.pid, which it reads with
-// jq, so that row is gated on jq as well.
+// (hostGate).
 const perl = hostGate({ programs: ["perl"] });
-const perlAndJq = hostGate({ programs: ["perl", "jq"] });
 
 const killed: number[] = [];
 afterEach(() => {
@@ -41,25 +39,21 @@ afterEach(() => {
 });
 
 // The probe runs each walk in a shell with the rigs' helpers sourced, the skill-scenario rig's two
-// and parked-decision-devbox.sh's stop_agent_daemons taken from their scripts, and prints one line a
-// walk: its name, its exit status, and the first line it wrote on stderr. `fail` is a driver's, here
-// one that prints and returns, so refuse_leftovers' report reaches the line. The two port walks ask
-// for PORT, a port this test listens on (heldPort), so the socket is found in /proc/net/tcp and
-// each walk goes on to the processes it must read; a port nothing listens on ends them earlier, with
-// 1, at "0 sockets listen".
+// taken from its script, and prints one line a walk: its name, its exit status, and the first line
+// it wrote on stderr. `fail` is a driver's, here one that prints and returns. The two port walks
+// ask for PORT, a port this test listens on (heldPort), so the socket is found in /proc/net/tcp
+// and each walk goes on to the processes it must read; a port nothing listens on ends them
+// earlier, with 1, at "0 sockets listen".
 const probe = `set -u
 root=${JSON.stringify(root)} timeout_hook=
 work=$(mktemp -d "$SCRATCH/work.XXXXXX")
 evidence=$work
-mkdir -p "$work/state/broker-a" "$work/runs/r1"
-printf '{"pid": 12345}\\n' >"$work/state/broker-a/broker.pid"
+mkdir -p "$work/runs/r1"
 note() { :; }
 fail() { echo "fail: $*" >&2; return 1; }
 export LEGION_E2E_RUN=$work
 . "$root/scripts/e2e/lib/rig.sh"
-. "$root/scripts/e2e/lib/leftovers.sh"
 eval "$(sed -n '/^run_env_pids() {/p; /^stop_env_processes() {/,/^}/p' "$root/packages/pi-legion/scripts/skill-scenarios/rig.sh")"
-eval "$(sed -n '/^stop_agent_daemons() {/,/^}/p' "$root/scripts/e2e/parked-decision-devbox.sh")"
 walk() {
   local name=$1 status=0 said
   shift
@@ -73,8 +67,6 @@ walk run_processes run_processes
 walk listening_holders listening_holders "$PORT"
 walk held_only_by held_only_by "$PORT" 4242
 walk run_env_pids run_env_pids "$work/runs"
-walk refuse_leftovers refuse_leftovers legion-e2e-unread
-walk stop_agent_daemons stop_agent_daemons
 `;
 
 type Walk = { name: string; status: number; said: string };
@@ -96,7 +88,7 @@ function heldPort(): number {
   return listener.port;
 }
 
-perlAndJq.test(
+perl.test(
   "over a proc root that lists no process, every walk fails with 2 and says it read nothing",
   () => {
     const scratch = mkdtempSync(join(dir, "empty-root-"));
@@ -120,8 +112,6 @@ perlAndJq.test(
       "listening_holders",
       "held_only_by",
       "run_env_pids",
-      "refuse_leftovers",
-      "stop_agent_daemons",
     ]);
     for (const { name, status, said } of got) {
       expect({ name, status, said: said !== "" }).toEqual({ name, status: 2, said: true });
@@ -129,15 +119,11 @@ perlAndJq.test(
     for (const name of ["procs_naming", "marked_processes", "run_processes", "run_env_pids"]) {
       expect(got.find((walk) => walk.name === name)?.said).toMatch(/lists no process's environ/);
     }
-    expect(got.find((walk) => walk.name === "refuse_leftovers")?.said).toMatch(/lists no process/);
     for (const name of ["listening_holders", "held_only_by"]) {
       expect(got.find((walk) => walk.name === name)?.said).toMatch(
         /lists no process's fd directory/
       );
     }
-    expect(got.find((walk) => walk.name === "stop_agent_daemons")?.said).toMatch(
-      /could not be read \(run_processes\)/
-    );
   }
 );
 
@@ -200,7 +186,7 @@ walk stop_tree stop_tree 4242`,
     );
     expect(ran.stderr.toString()).toBe("");
     const got = walks(ran.stdout.toString());
-    expect(got).toHaveLength(12);
+    expect(got).toHaveLength(10);
     for (const { name, status, said } of got) {
       expect({ name, status, said: said !== "" }).toEqual({ name, status: 2, said: true });
     }
@@ -568,22 +554,19 @@ echo "cleanup, the helper itself: $(state ${stranger.pid})"`);
   }
 );
 
-// stop_agent (envoy-session-states.sh and clean-session-stop-tmux.sh) ends an agent by its group's
-// TERM and its own stop_pid; a member of the group that outlives the TERM cannot be reached
-// through the group once its leader has gone. The Envoy session-states stop_agent, which Claude
-// Code's mid-run stop calls before a `--resume` of the same session id, reads the agent's
-// descendants while it holds the agent stopped and ends each that outlives the TERM by its start.
-// The clean-session-stop one runs only in its cleanup, whose sweep ends that member: it carries the
-// run's mark, as every agent does. Both cleanups run the sweep. The sweep reads a proc root of the
-// row's two processes (proc-root.ts's, made in the shell), so its time is the row's and not the
-// host's process count.
+// stop_agent (envoy-session-states.sh) ends an agent by its group's TERM and its own stop_pid; a
+// member of the group that outlives the TERM cannot be reached through the group once its leader
+// has gone. The Envoy session-states stop_agent, which Claude Code's mid-run stop calls before a
+// `--resume` of the same session id, reads the agent's descendants while it holds the agent
+// stopped and ends each that outlives the TERM by its start, and its cleanup runs the sweep too.
+// The sweep reads a proc root of the row's two processes (proc-root.ts's, made in the shell), so
+// its time is the row's and not the host's process count.
 const states = scriptFunctions(join(e2e, "envoy-session-states.sh"));
-const cleanStop = scriptFunctions(join(e2e, "clean-session-stop-tmux.sh"));
-// memberRig starts an agent as the rigs do (own_session, agent_pid) whose child ignores TERM, gives
-// the walks a proc root of the two, runs STOP_AGENT's stop_agent, and then THEN.
+// memberRig starts an agent as the rigs do (own_session, which lib/rig.sh brings from
+// lib/process-tree.sh, and the script's agent_pid) whose child ignores TERM, gives the walks a proc
+// root of the two, runs STOP_AGENT's stop_agent, and then THEN.
 const memberRig = (stopAgent: string, then: string) => `${goneOrRunning}
 export LEGION_E2E_RUN=$work
-${states("own_session")}
 ${states("agent_pid")}
 ${stopAgent}
 printf '%s\\n' "trap '' TERM" 'echo $$ >"$1"' 'exec sleep 300' >"$work/member.sh"
@@ -610,27 +593,6 @@ echo "after stop_agent: member $(state "$member")"`
   killed.push(...pidsIn(/^pids (.*)$/m.exec(r.out)?.[1] ?? ""));
   expect(r.err).toBe("");
   expect(r.out.replace(/^pids .*\n/m, "")).toBe("after stop_agent: member gone\n");
-});
-test("the clean-session-stop stop_agent leaves an agent's member that outlives its TERM to the cleanup sweep, and both agents' cleanups run the sweep", () => {
-  const r = run(
-    memberRig(
-      cleanStop("stop_agent"),
-      `echo "after stop_agent: member $(state "$member")"
-stop_marked_processes "$work"
-echo "sweep $?"
-until_true 10 "the member to end" gone "$member"
-echo "after the sweep: member $(state "$member")"`
-    )
-  );
-  killed.push(...pidsIn(/^pids (.*)$/m.exec(r.out)?.[1] ?? ""));
-  expect(r.err).toBe("");
-  expect(r.out.replace(/^pids .*\n/m, "")).toBe(
-    "after stop_agent: member running\nsweep 0\nafter the sweep: member gone\n"
-  );
-  for (const cleanup of [states("cleanup"), cleanStop("cleanup")]) {
-    expect(cleanup).toMatch(/^\s+stop_marked_processes "\$work"/m);
-  }
-  for (const stopAgent of [states("stop_agent"), cleanStop("stop_agent")]) {
-    expect(stopAgent).not.toMatch(/stop_pid "\$1"\n\s+signal_group/);
-  }
+  expect(states("cleanup")).toMatch(/^\s+stop_marked_processes "\$work"/m);
+  expect(states("stop_agent")).not.toMatch(/stop_pid "\$1"\n\s+signal_group/);
 });

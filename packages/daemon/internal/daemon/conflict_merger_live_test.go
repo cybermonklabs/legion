@@ -1,15 +1,18 @@
-//go:build e2e
-
-// The live proof's driver for who gets a conflict once the work is past its review
-// (cybermonklabs/legion#4979): a pull request that conflicts with its base after the review is the
-// merger's to resolve, and nobody hands the issue back to the implementer for it. The issue stands
-// in accepting on a head GitHub then answers CONFLICTING: the daemon reads it twice a minute apart,
-// records the confirmed conflict and tells the architect but asks for no merge. The architect's
-// sign-off moves the issue to retro, which asks nothing either. Retro's
+// The steps of TestAConflictKeepsThePhaseAndTakesNoTurnOverLive (conflict_no_takeover_live_test.go)
+// that prove who gets a conflict once the work is past its review (cybermonklabs/legion#4979): a
+// pull request that conflicts with its base after the review is the merger's to resolve, and
+// nobody hands the issue back to the implementer for it. They were the proof
+// TestAConflictPastTheReviewIsTheMergersLive, and now drive a second issue on the daemon that test
+// boots, so the minute the daemon waits between the two reads of a conflicting head is waited once
+// for both issues. The issue stands in accepting on a head GitHub answers CONFLICTING from the push
+// onto the base of the test's step 2: the daemon reads it twice a minute apart,
+// records the confirmed conflict and tells the architect one informational message, not a merge
+// request. The architect's sign-off moves the issue to retro, which asks nothing either. Retro's
 // completion moves it to merging: the merger is started, and asked on its own Envoy role topic to
 // merge the base forward and resolve the conflict itself (record.MergeForwardMessage, Role merger,
-// Step ask); the implementer's topic takes no such message, and the architect is told once, in a
-// checks-red notice naming merging and the merger. The merger's push of its merge lands, as a
+// Step ask), once and only after its claim has a launch (the defect of cybermonklabs/legion#5312
+// asked it twice); the implementer's topic takes no such message, and the architect is told once,
+// in a checks-red notice naming merging and the merger. The merger's push of its merge lands, as a
 // synchronize to a new head made by the implement App, which the merger merges as: the merger is
 // told the merge landed and to merge the new head once the checks the repository requires pass,
 // and the reviewer is asked for no new review. A required check that
@@ -20,9 +23,7 @@
 // and the daemon writes no in_progress status to Dispatch. Last, the merger's launch names the
 // role prompt parts the daemon composed for a merger, not the driver's own prompt, and the
 // headings of each part are printed beside what the daemon sent the merger, for a reader to
-// hold the one against the other. scripts/e2e/conflict-merger.sh builds this driver with
-// `-tags e2e`, owns the nats-server it runs against, and takes the PostgreSQL from
-// LEGION_TEST_PG_DSN, which it starts none of.
+// hold the one against the other.
 //
 // The daemon is the whole daemon: run, the function `legion start` calls, booted as this package's
 // other whole-daemon proofs boot it (startDaemonLogging, through conflictLive's bootLogged), so the
@@ -44,12 +45,13 @@
 // (recordingLog). The store is read only for what no route shows: the pull request's record of the
 // conflict and of the merge forward.
 //
-// What the proof stands in for lies outside the change. The broker is a native nats-server the
-// script starts and names in LEGION_E2E_NATS_URL. GitHub is the harness's REST stand-in for the
-// issue's pull request (liveGitHub, in live_issue_proof_test.go), which answers the head
-// conflicting from the moment the driver says so, with the base's rules (conflictRulesFor). The
-// minute between the two reads is the daemon's own (workflow's conflictConfirmWait); no seam a
-// test may set shortens it, so step 1 waits it out. Dispatch is the board the package's
+// What the proof stands in for lies outside the change. The broker is the package's test NATS
+// server (workflowNATS, through newLiveProof). GitHub is the harness's REST stand-in, which
+// answers this issue's pull request beside the other issue's (liveGitHub's serveBeside, in
+// live_issue_proof_test.go), the head conflicting from the moment the driver says so, with the
+// base's rules (conflictRulesFor). The minute between the two reads is the daemon's own
+// (workflow's conflictConfirmWait); no seam a test may set shortens it, so the test waits it out
+// once, for this issue's conflict and the other's together. Dispatch is the board the package's
 // whole-daemon live proofs share (liveDispatch), which keeps every status the daemon writes, and
 // Envoy's listener is that harness's noticeListener, which names the session a role registered as
 // the holder it stored a message for and refuses a publish to a role no session holds, as the real
@@ -94,47 +96,37 @@ const (
 	mergerMergeHead    = "head-merged"
 )
 
-// conflictMergerLive is one run of the proof: the booted daemon, its log and the baseline of each
-// role topic (conflictLive), the three roles the driver acts as over the worker stream - the
-// architect, the implementer and the merger - and the watch of the issue's phase over the whole
-// run.
+// conflictMergerLive is the merger's steps' issue on the test's booted daemon: its log and the
+// baseline of each of the issue's role topics (conflictLive), the three roles the driver acts as
+// over the worker stream - the architect, the implementer and the merger - and the watch of the
+// issue's phase over the whole run.
 type conflictMergerLive struct {
 	conflictLive
 	arch, imp, merger *liveClaimant
 	watch             *phaseWatch
 }
 
-// TestAConflictPastTheReviewIsTheMergersLive drives the six steps of the proof against one booted
-// daemon, in the order each step's state follows from the last: the conflict in accepting that is
-// recorded and asks nobody, the sign-off and retro that ask nothing until retro's completion asks
-// the merger in merging, the merger's merge landing with no review asked of the reviewer, a red
-// check on the new head told to the merger and not the implementer, GitHub's merge closing the issue
-// with no move into implementing at any point, and the merger's prompt as its launch carries it.
-func TestAConflictPastTheReviewIsTheMergersLive(t *testing.T) {
-	// Not parallel: a live proof on the one NATS server LEGION_E2E_NATS_URL names: it creates the stream
-	// ENVOY_NOTIFICATIONS there and writes the file LEGION_E2E_DAEMON_LOG names, which a proof beside it
-	// would share, and its steps watch liveSettle's 3 s for what must not happen.
-	r := newConflictMergerLive(t)
-	r.step("step1-a-conflict-in-accepting-is-recorded-and-asks-nobody", r.acceptingRecordsTheConflict)
-	r.step("step2-sign-off-and-retro-ask-nothing-and-merging-asks-the-merger", r.mergingAsksTheMerger)
-	r.step("step3-the-mergers-push-lands-and-asks-no-review", r.mergerMergeLands)
-	r.step("step4-a-red-check-in-merging-reaches-the-merger-and-not-the-implementer", r.redCheckReachesTheMerger)
-	r.step("step5-githubs-merge-closes-the-issue-which-never-entered-implementing", r.mergeClosesTheIssue)
-	r.step("step6-the-mergers-prompt-as-its-launch-carries-it", r.mergerPromptAsLaunched)
+// newConflictMergerBeside readies the merger's steps' issue beside first, the issue of the
+// test's own steps, for the daemon first boots: the run's project's second issue, on a pull
+// request numbered after first's, which GitHub answers at the accepted head beside first's
+// (serveBeside). The caller seeds it (seed) before the boot and hands it the booted daemon after
+// (joinBoot).
+func newConflictMergerBeside(first *liveIssueProof) *conflictMergerLive {
+	first.t.Helper()
+	proof := *first
+	proof.key, proof.number = first.cfg.Project+"-2", first.number+1
+	proof.title = "the accepted issue whose head starts conflicting with its base"
+	r := &conflictMergerLive{conflictLive: conflictLive{liveIssueProof: proof}}
+	first.serveBeside(&r.liveIssueProof, &liveGitHub{sha: mergerAcceptedHead})
+	return r
 }
 
-// newConflictMergerLive boots the daemon over the script's broker with the issue already recorded
-// in accepting (seed), and its architect's claim as a launch a previous daemon began and never
-// recorded, which this boot relaunches, then starts the watch of the issue's phase.
-func newConflictMergerLive(t *testing.T) *conflictMergerLive {
-	t.Helper()
-	r := &conflictMergerLive{conflictLive: conflictLive{liveIssueProof: newLiveIssueProof(t, "scripts/e2e/conflict-merger.sh",
-		conflictBase, "the accepted issue whose head starts conflicting with its base")}}
-	r.serveGitHub(&liveGitHub{sha: mergerAcceptedHead, also: conflictRulesFor(conflictBase, false)})
-	r.seed()
-	r.bootLogged()
-	r.watch = watchPhase(t, r.d, r.key)
-	return r
+// joinBoot takes the daemon first booted, with its log kept in memory (bootLogged), as the one
+// the merger's steps drive, and starts the watch of the issue's phase.
+func (r *conflictMergerLive) joinBoot(first *conflictLive) {
+	r.t.Helper()
+	r.d, r.logged = first.d, first.logged
+	r.watch = watchPhase(r.t, r.d, r.key)
 }
 
 // seed records the issue as the daemon holds it once its review approved its head and before its
@@ -146,12 +138,12 @@ func newConflictMergerLive(t *testing.T) *conflictMergerLive {
 // whose review approved the head, stands as the release of its idle pod leaves it
 // (supervise.SuspendedByReleased) at launch 1, its session ses_reviewer kept, as production holds
 // it once the issue has passed its review: the boot's resume by rule resumes no such claim, and a
-// landed merge forward asks it for no new review, so nothing wakes it (step 5 reads that no
+// landed merge forward asks it for no new review, so nothing wakes it (step 9 reads that no
 // merge-forward message named it). Every other role is started by the
 // daemon itself when the issue reaches the phase that needs it: the implementer by retro and the
 // merger by merging. The architect's, the implementer's and the reviewer's prompts are written to
 // disk as a launch writes one; the merger's is not, so its launch carries the role prompt the
-// daemon composed at boot (specs.rolePromptPaths), which step 6 reads.
+// daemon composed at boot (specs.rolePromptPaths), which step 10 reads.
 func (r *conflictMergerLive) seed() {
 	t := r.t
 	t.Helper()
@@ -161,7 +153,7 @@ func (r *conflictMergerLive) seed() {
 		if err := r.records.PutIssue(ctx, tx, record.Issue{
 			Key: r.key, Repo: liveRepo, DefaultBranch: conflictBase, GitHubRepo: liveRepo, Tree: r.key, Project: r.cfg.Project,
 			Title: r.title, Phase: phase.Accepting, Generation: 1, Status: "needs_review", DispatchStatus: "needs_review",
-			Rank: "U", LastDispatchSeq: 1, HandedOver: true,
+			Rank: "U2", LastDispatchSeq: 1, HandedOver: true,
 		}); err != nil {
 			return err
 		}
@@ -193,29 +185,36 @@ func (r *conflictMergerLive) seed() {
 		r.key, r.number, mergerAcceptedHead, conflictBase, conflictRequiredCheck, conflictRequiredCheck)
 }
 
-// Step 1. Another pull request lands on the base and GitHub answers the accepted head conflicting
-// with it. The push onto the base asks the daemon to read open pull requests of active issues
-// on that base. This read is its first
-// conflicting one: the daemon queues its second read a minute on. The second read confirms the
+// conflictBegins is this issue's part of step 2, before the push onto the base that step drives:
+// the architect registers and is ready on the launch the boot made for the claim the fixture left
+// mid-launch, the issue's role topics and its pull request's reads are counted for the baseline,
+// and GitHub answers the accepted head CONFLICTING from then on.
+func (r *conflictMergerLive) conflictBegins() {
+	r.t.Helper()
+	r.arch = r.claimant(claim.RoleArchitect, "ses_accepted_architect")
+	r.note("the architect of %s is registered and ready on the launch this boot made for the claim the fixture left mid-launch", r.key)
+	r.published(r.key)
+	r.heard, r.refused, r.readsBefore = r.heardOn(r.key), r.refusalsOn(r.key), r.github.reads()
+	r.github.conflicts(true)
+}
+
+// Step 5. The push onto the base of step 2 left the accepted head conflicting too (conflictBegins).
+// It asks the daemon to read open pull requests of active issues on that base. This read is its
+// first conflicting one: the daemon queued its second read a minute on, the same minute as the
+// first issue's. The second read confirms the
 // conflict, and the daemon records it (record.PullRequest.ConflictingHead) and asks nobody
 // (classify.ConflictNeedsMerge answers none in accepting), logging a confirmed conflict that needs
 // no merge yet. The architect gets one informational message, not a checks-red notice.
 // Its connection receives nothing. The record holds no merge forward and stays in accepting.
 func (r *conflictMergerLive) acceptingRecordsTheConflict() {
 	t := r.t
-	r.arch = r.claimant(claim.RoleArchitect, "ses_architect")
-	r.note("the architect is registered and ready on the launch this boot made for the claim the fixture left mid-launch")
-	r.published(r.key)
-	r.heard, r.refused = r.heardOn(r.key), r.refusalsOn(r.key)
-	r.github.conflicts(true)
-	r.publishBasePush()
-	r.note("drove a push onto %s, after which GitHub answers %s CONFLICTING", conflictBase, mergerAcceptedHead)
 	first := r.awaitLogged(conflictFirstReadLine, r.key, testwait.Bounded(t, time.Minute, time.Second))
-	r.note("read back: the daemon logged %q for %s, head %v against base %v", first.Message, r.key, first.Attrs["head"], first.Attrs["base"])
+	r.note("read back: the push onto %s of step 2 left %s CONFLICTING, and the daemon logged %q for %s, head %v against base %v",
+		conflictBase, mergerAcceptedHead, first.Message, r.key, first.Attrs["head"], first.Attrs["base"])
 	bound := testwait.Bounded(t, conflictSecondReadBound, time.Second)
 	second := r.awaitLogged(conflictSecondReadLine, r.key, bound)
-	r.note("read back: the second read ran %s after the first was logged: GitHub answered %v for head %v",
-		second.at.Sub(first.at).Round(time.Second), second.Attrs["mergeable"], second.Attrs["readHead"])
+	r.note("read back: the second read ran %s after the first was logged: GitHub answered %v for head %v; GitHub answered %d read(s) of #%d since the push",
+		second.at.Sub(first.at).Round(time.Second), second.Attrs["mergeable"], second.Attrs["readHead"], r.github.reads()-r.readsBefore, r.number)
 	recorded := r.awaitLogged(conflictNoMergeLine, r.key, bound)
 	if recorded.Attrs["phase"] != string(phase.Accepting) || recorded.Attrs["head"] != mergerAcceptedHead {
 		t.Fatalf("the daemon logged %q for %s with %v, want the confirmed conflict of %s in accepting", recorded.Message, r.key, recorded.Attrs, mergerAcceptedHead)
@@ -254,7 +253,7 @@ func (r *conflictMergerLive) acceptingRecordsTheConflict() {
 	r.note("read back: %s is still in accepting", r.key)
 }
 
-// Step 2. The architect, in a turn of its own, signs off the issue through its own route, which
+// Step 6. The architect, in a turn of its own, signs off the issue through its own route, which
 // moves it to retro and starts the implementer there. Still nothing is asked: the daemon logs no
 // merge forward, the record holds none, the architect takes no checks-red notice and the
 // implementer's role topic takes nothing. The implementer takes its retro task, and before it
@@ -281,7 +280,7 @@ func (r *conflictMergerLive) mergingAsksTheMerger() {
 	retro := r.waitFor("the issue in retro", func(got api.Issue) bool { return got.Phase == phase.Retro })
 	r.note("read back: %s is in %s, status %s", r.key, retro.Phase, retro.Status)
 
-	r.imp = r.claimant(claim.RoleImplementer, "ses_implementer")
+	r.imp = r.claimant(claim.RoleImplementer, "ses_accepted_implementer")
 	prompt := r.imp.takeTask("Phase: retro")
 	r.note("read back: the implementer was launched, registered and prompted its retro task (%s)", firstLine(prompt.Message))
 	r.published(r.key)
@@ -383,7 +382,7 @@ func (r *conflictMergerLive) mergingAsksTheMerger() {
 	r.noMergeForwardTo(claim.RoleImplementer)
 }
 
-// Step 3. The merger pushes its merge of the base, a new head, and GitHub's synchronize arrives,
+// Step 7. The merger pushes its merge of the base, a new head, and GitHub's synchronize arrives,
 // sent by the implement App the merger pushes as: the merge forward landed (workflow's
 // mergeForwardLanded). The merger, the worker of merging, is told so on its role topic, with both
 // heads, how to read what the merge changed and to merge the new head once the checks the
@@ -421,7 +420,7 @@ func (r *conflictMergerLive) mergerMergeLands() {
 	r.note("read back: %s is still in merging, its pull request at %s", r.key, mergerMergeHead)
 }
 
-// Step 4. CI settles a required check red on the merger's head. In merging the CI result is the
+// Step 8. CI settles a required check red on the merger's head. In merging the CI result is the
 // merger's and the architect's (workflow's tellChecks): each is told on its own role topic, and the
 // implementer, whose claim is live and would take a message published to it, is told nothing, and
 // the daemon logs no role message to it; no role topic refuses a publish. The issue stays in
@@ -470,7 +469,7 @@ func (r *conflictMergerLive) redCheckReachesTheMerger() {
 	r.note("read back: %s is still in merging", r.key)
 }
 
-// Step 5. GitHub merges the pull request at the merger's head, which closes the issue: done. Then
+// Step 9. GitHub merges the pull request at the merger's head, which closes the issue: done. Then
 // what held over the whole run: the moves the daemon logged for the issue went from accepting to
 // retro, to merging and to done, and no other; every read of GET /legion/v1/state the watch made
 // showed the issue in those phases, in that order, and never in implementing; the daemon wrote no
@@ -521,13 +520,13 @@ func (r *conflictMergerLive) mergeClosesTheIssue() {
 	r.noMergeForwardTo(claim.RoleReviewer)
 }
 
-// Step 6. The merger's prompt as its launch carries it: the role prompt the daemon composed at
+// Step 10. The merger's prompt as its launch carries it: the role prompt the daemon composed at
 // boot. The merger's launch names exactly the parts of the composer's snapshot that the composer
 // gives a merger, in its order (composedParts, in live_proof_test.go), each below the snapshot's
 // shared/ or go/; and each part holds bytes. So it does not name the driver's own prompt file,
 // prompts/<token>.md (rolePromptPath), which a launch names alone once the seed writes one for the
 // claim (specs.rolePromptPaths), and the failure names that file. For a reader to hold the prompt
-// against the messages steps 2, 3 and 4 printed, it prints the Markdown headings of each part:
+// against the messages steps 6, 7 and 8 printed, it prints the Markdown headings of each part:
 // each line outside a fenced block that starts with `#`, a rule that needs no word of the prompt.
 func (r *conflictMergerLive) mergerPromptAsLaunched() {
 	t := r.t
@@ -613,10 +612,10 @@ func (r *conflictMergerLive) noMergeForwardTo(role claim.Role) {
 // and is not an architect (claimFailed): here the implementer's in retro and the merger's in
 // merging. A failed claim of any other role holds nothing. A hold in retro fails the driver before
 // retro ends, since the daemon refuses the retro completion of a held issue, and a hold from
-// merging before step 4's last read of the issue fails a read that wants merging. The one release
+// merging before step 8's last read of the issue fails a read that wants merging. The one release
 // of a hold in the run is GitHub's merge of an issue held from merging (closeMerged), which the
-// daemon logs as merging to done. So a hold from merging after step 4's last read leaves the three
-// moves in the log, and step 5's check of the watch refuses it only where one of the watch's reads
+// daemon logs as merging to done. So a hold from merging after step 8's last read leaves the three
+// moves in the log, and step 9's check of the watch refuses it only where one of the watch's reads
 // fell inside it.
 const phaseChangedLine = "workflow: phase changed"
 

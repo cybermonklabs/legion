@@ -386,7 +386,9 @@ Neither is an ephemeral session (`codex exec --ephemeral`), which no message cou
   `codex` from `CODEX_THREAD_ID`, for a shell that can reach Dispatch.
 
 `tests/codex-real.test.ts` runs the real binary (`LEGION_TEST_CODEX=<path to codex>`) against a
-stand-in model; it skips without one, and nothing in CI installs Codex.
+stand-in model; it skips without one, as it does in the claude-envoy CI job, which sets none.
+The agent-harness job's nats-callout-sessions leg installs Codex (`.github/actions/install-codex`)
+for `scripts/e2e/nats-callout-sessions.sh`, not for this test.
 
 ## Skills
 
@@ -754,8 +756,8 @@ It needs `bun`, `curl`, `jq`, `go` and `nats-server`
 pins: the listener refuses a nats-server below v2.11.12, v2.12.4 or v2.14.0), and no Claude
 authentication: the two hook payloads are written by the script, and that the field arrives
 at all rests on Claude Code's documentation. Claude Code is not installed in an issue pod's
-image, though it runs there from `bunx --package @anthropic-ai/claude-code@<version> claude`, as
-`scripts/e2e/envoy-session-delivery.sh` runs it. Like the other two, it is never a CI step:
+image, though it runs there from `bunx --package @anthropic-ai/claude-code@<version> claude`.
+Like the other two, it is never a CI step:
 
 ```bash
 bash packages/claude-envoy/scripts/smoke-session-title.sh

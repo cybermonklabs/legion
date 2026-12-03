@@ -32,8 +32,9 @@ GATE = gate("ci_filters", "ci-filters", runs=[
                                 "from the project it runs in"),
     (".github/actions/**", f"{at('ci-filters', ACTIONLINT_STEP)}: actionlint reads the action.yml of every "
                            "local action a step's `uses:` names, for the inputs it checks. Rule 10 of "
-                           "check-workflow-files.sh reads bun-test-reports-upload/action.yml, and its rule 11 "
-                           "reads every action file under the directory"),
+                           "check-workflow-files.sh reads bun-test-reports-upload/action.yml, its rule 7 "
+                           "every action, for the Postgres containers they start, and its rule 11 every "
+                           "action file under the directory"),
     (".github/scripts/ci_filter_coverage.py", "check-ci-filters.sh's engine"),
     (".github/scripts/ci_ok_classes.py", "`.github/scripts/ci_filter_coverage.py#import ci_ok_classes` reads ci-ok's "
                                          "classes through it for rule 7"),

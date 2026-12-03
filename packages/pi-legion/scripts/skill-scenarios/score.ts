@@ -3109,8 +3109,8 @@ function modelFailure(entries: SessionEntry[]): string | undefined {
  *     the rig (a world answers each refusal GitHub gives with a route of its own);
  *   - its agent got no model turn: it left no transcript, or one with no assistant message, as when
  *     the profile's gateway key command ran past its budget. The key command's own record of each
- *     call, which scripts/e2e/lib/model-gateway-unserved.sh reads, is a better signal this rig does
- *     not set up;
+ *     call (`<dir>/hawk-token.calls`, scripts/e2e/lib/install-model-gateway.sh) says why, and this
+ *     rig does not read it;
  *   - a turn of its agent ended on a model error (modelFailure), as when the model's route is down
  *     and Oh My Pi's retries ran out. Oh My Pi writes each failed request as an assistant message,
  *     so such a run has assistant messages and did nothing, and a score would count the route's

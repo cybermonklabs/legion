@@ -352,8 +352,7 @@ cookies with one key the run generates, so a person stays signed in whichever an
 builds from this checkout, and `DISPATCH_E2E_BINARY_B` gives Dispatch B one of its own (the
 harness hands it on as B's `DISPATCH_E2E_SERVER_BIN`), so a run can put two builds of the server
 against the one database as `DISPATCH_E2E_WEB_DIST_B` puts two builds of the dashboard there;
-`scripts/e2e/dispatch-two-builds.sh` and the cross-build spec below are the proofs that use
-them. It runs
+the cross-build spec below is the proof that uses them. It runs
 the `*.multiprocess.e2e.ts` specs but the sign-in spec below, in Chromium, which the default run
 leaves out; arguments after `--` reach Playwright
 (`bun run e2e:multiprocess -- <name>.multiprocess.e2e.ts`). A spec

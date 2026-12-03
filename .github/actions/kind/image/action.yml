@@ -1,0 +1,180 @@
+name: Build the worker image the kind legs test
+description: >-
+  The steps of ci.yaml's kind-image job, whose check run is `kind / image`:
+  packages/daemon/docker/worker.Dockerfile built once per run as worker-image.yaml's build builds
+  it, from the same context, platform, build arguments, BuildKit and layer cache scope
+  (cache-from: type=gha,scope=worker-image, main's cache, read and never written here), the
+  Dockerfile's final probe run in full as there, publishing nothing. The one export is BuildKit's
+  docker archive (type=docker), an OCI layout tar whose index.json names the image's one manifest
+  and which holds manifest.json beside it, its layers zstd-compressed at level 3; the digest of
+  that manifest goes to worker-image.tar.digest. The archive goes up split into five parts, each
+  the artifact kind-image-worker-image-<n> (n from 0 to 4, the digest and the archive's sum,
+  worker-image.tar.sha256, in the first), since actions/download-artifact reads an artifact in
+  one stream and five artifacts at once; each leg of the kind job downloads all five, joins the
+  parts in order into worker-image.tar and checks it against the sum
+  (.github/scripts/kind-image-join.sh), which fails naming a missing part. A kind
+  leg's set-up imports the archive onto its kind node by that digest
+  (.github/actions/kind/cluster.sh), and its pods name the image by the digest file
+  packages/daemon/internal/kindtest reads beside LEGION_TEST_KIND_IMAGE_ARCHIVE, so no registry
+  holds the image and no node pulls it; the leak-guard leg loads it into the runner's Docker,
+  which reads manifest.json. The kind job runs on a merge group and on a dispatch that asks for
+  it, never on a pull request, so no run of it has a worker-image build of its own head to take
+  the image from.
+# why: .github/ci-notes/ci.md#the-kind-image-job
+runs:
+  using: composite
+  steps:
+    # worker-image.yaml's contract_order step, word for word: the stamp of the built commit's
+    # contract entries in main's merge order, which the Dockerfile's go stage links into `legion`
+    # and without which the build refuses (scripts/daemon-contract-order.sh). .dockerignore leaves
+    # .git out of the build, so the history is read here, with no blob, from the commit the run
+    # checked out. The kind-image job's gate (.github/ci-gates/kind-image.py) reads the script.
+    - name: Read the contract entries' merge order
+      id: contract_order
+      shell: bash
+      env:
+        BUILT_SHA: ${{ github.sha }}
+      run: |
+        if grep -Eq '^const DaemonAPIVersion = [0-9]+$' packages/daemon/internal/api/version.go; then
+          echo "stamp=" >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+        git fetch --filter=blob:none --unshallow origin "$BUILT_SHA" refs/heads/main:refs/remotes/origin/main
+        stamp=$(bash scripts/daemon-contract-order.sh --stamp "$BUILT_SHA")
+        if [ -z "$stamp" ]; then
+          echo "::error::scripts/daemon-contract-order.sh printed no stamp for $BUILT_SHA, whose Dockerfile requires one"
+          exit 1
+        fi
+        echo "stamp=$stamp" >> "$GITHUB_OUTPUT"
+
+    # worker-image.yaml's builder: provenance-add-gha=false keeps the run's event out of every
+    # predicate, and image= is the driver's own BuildKit, ghcr.io/cybermonklabs/legion/ci's copy of
+    # moby/buildkit:buildx-stable-1 (.github/ci-images.yaml), which the package already holds, so
+    # this job needs no ci-images job. cleanup: false leaves the builder and its state on the
+    # runner, which is discarded after the job: its removal took 103 s on average and up to 174 s
+    # of the image job's time, all of it on the kind chain.
+    - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      with:
+        cleanup: false
+        driver-opts: |
+          provenance-add-gha=false
+          image=ghcr.io/cybermonklabs/legion/ci@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+
+    # worker-image.yaml's build of the same Dockerfile and context, reading main's layer cache
+    # under the same scope and writing none, with LEGION_REVISION and LEGION_CONTRACT_ORDER as that
+    # build gives them and the plugin versions left at their pull-request defaults, empty. The two
+    # env names keep the run's event out of the metadata the action logs, as that build's comment
+    # says. Its final probe runs in full, as worker-image.yaml's does. The one export is the docker
+    # archive: an OCI layout tar, whose index.json names the manifest a kind node imports the image
+    # by, with manifest.json beside it, which `docker load` reads. Its layers are zstd's at level 3,
+    # cached ones included (force-compression), which a node's import and a `docker load` read as
+    # they are, so no step compresses the archive again. The tag names the image the leak-guard
+    # leg's `docker load` gives it.
+    - name: Build the worker image into a docker archive
+      uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+      env:
+        BUILDX_METADATA_PROVENANCE: disabled
+        DOCKER_BUILD_SUMMARY: "false"
+      with:
+        context: .
+        file: packages/daemon/docker/worker.Dockerfile
+        platforms: linux/amd64
+        provenance: false
+        push: false
+        outputs: type=docker,dest=${{ runner.temp }}/worker-image.tar,compression=zstd,compression-level=3,force-compression=true
+        tags: legion-worker:kind
+        cache-from: type=gha,scope=worker-image
+        build-args: |
+          LEGION_REVISION=${{ github.sha }}
+          LEGION_CONTRACT_ORDER=${{ steps.contract_order.outputs.stamp }}
+
+    # The archive's index.json names one manifest, the linux/amd64 image with no attestation beside
+    # it (provenance: false): its digest goes to the file beside the archive, which the rig reads
+    # and the node's import names the image by, and anything else fails here rather than in every
+    # leg.
+    - name: Record the image's manifest digest
+      shell: bash
+      env:
+        ARCHIVE: ${{ runner.temp }}/worker-image.tar
+      run: |
+        index=$(tar -xOf "$ARCHIVE" index.json)
+        digest=$(jq -r 'if (.manifests | length) == 1 and (.manifests[0].mediaType | IN("application/vnd.oci.image.manifest.v1+json", "application/vnd.docker.distribution.manifest.v2+json")) then .manifests[0].digest else "" end' <<<"$index")
+        if [[ ! $digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
+          echo "::error::the archive's index.json names no one image manifest: $index"
+          exit 1
+        fi
+        echo "$digest" > "$ARCHIVE.digest"
+        echo "the image's manifest digest: $digest"
+        ls -l "$ARCHIVE" "$ARCHIVE.digest"
+
+    # Five parts of equal size, worker-image.tar.part-0 to -4, which the legs join in the order of
+    # their names and check against the archive's sum (.github/scripts/kind-image-join.sh); the
+    # note this file's runs cite says why five.
+    - name: Record the archive's sum and split it into five parts
+      shell: bash
+      working-directory: ${{ runner.temp }}
+      run: |
+        sha256sum worker-image.tar >worker-image.tar.sha256 &
+        sum=$!
+        split --number=5 --numeric-suffixes --suffix-length=1 worker-image.tar worker-image.tar.part-
+        wait "$sum"
+        ls -l worker-image.tar.sha256 worker-image.tar.part-?
+
+    # The layers are zstd's already, so each artifact stores its part as it is. A day is long
+    # enough for a re-run of the leg that reads them. No name holds a run attempt and each upload
+    # overwrites: `gh run rerun --job <leg>` starts the leg's attempt without this job, and a
+    # download by pattern reads the run's artifacts of every attempt, so the leg finds the parts
+    # the first attempt built; a re-run of this job uploads the same commit's parts under the same
+    # names.
+    - name: Upload the worker image's part 0, its digest and its sum
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      with:
+        name: kind-image-worker-image-0
+        path: |
+          ${{ runner.temp }}/worker-image.tar.part-0
+          ${{ runner.temp }}/worker-image.tar.digest
+          ${{ runner.temp }}/worker-image.tar.sha256
+        compression-level: 0
+        retention-days: 1
+        if-no-files-found: error
+        overwrite: true
+
+    - name: Upload the worker image's part 1
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      with:
+        name: kind-image-worker-image-1
+        path: ${{ runner.temp }}/worker-image.tar.part-1
+        compression-level: 0
+        retention-days: 1
+        if-no-files-found: error
+        overwrite: true
+
+    - name: Upload the worker image's part 2
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      with:
+        name: kind-image-worker-image-2
+        path: ${{ runner.temp }}/worker-image.tar.part-2
+        compression-level: 0
+        retention-days: 1
+        if-no-files-found: error
+        overwrite: true
+
+    - name: Upload the worker image's part 3
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      with:
+        name: kind-image-worker-image-3
+        path: ${{ runner.temp }}/worker-image.tar.part-3
+        compression-level: 0
+        retention-days: 1
+        if-no-files-found: error
+        overwrite: true
+
+    - name: Upload the worker image's part 4
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      with:
+        name: kind-image-worker-image-4
+        path: ${{ runner.temp }}/worker-image.tar.part-4
+        compression-level: 0
+        retention-days: 1
+        if-no-files-found: error
+        overwrite: true

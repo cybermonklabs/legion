@@ -70,10 +70,13 @@
 # run's jobs route (the latest attempt's, as GitHub lists them), where a job GitHub shows
 # completed stands at its conclusion, a called workflow's jobs (`<job> / <its job>`) together, one
 # still queued or running at that status (`queued`, `in_progress`), and one the route does not
-# list at all as `unlisted`. The reporting job is the one exception: the route shows it
-# `in_progress`, because this step is still running, so its own JOB_STATUS stands for it. Nothing
-# but a success is a success there, so ci-ok.sh's verdict is failure, which is right: a selected
-# job that did not succeed fails ci-ok, and the group this run tests cannot merge.
+# list at all as `unlisted`. The route lists each check run by the name ci.yaml gives its job, so
+# a check run is the job's whose name it carries, as `.github/scripts/ci-ok.jq#check_run_names` reads
+# those names off ci.yaml's jobs. The reporting job is the one exception:
+# the route shows it `in_progress`, because this step is still running, so its own JOB_STATUS
+# stands for it. Nothing but a success is a success there, so ci-ok.sh's verdict is failure,
+# which is right: a selected job that did not succeed fails ci-ok, and the group this run tests
+# cannot merge.
 #
 # The read takes 30 jobs to a page and follows every page (`--paginate`). A run of ci.yaml can have
 # more than 100 jobs: run 46179591750, a pull request labelled full-ci, had 122. Read on 2026-11-28,
@@ -234,9 +237,18 @@ fi
 selected_by=$(jq -c .selected_by <<<"$classes")
 pull_request_only=$(jq -c .pull_request_only <<<"$classes")
 always_run=$(jq -c .always_run <<<"$classes")
+# Each job of the file as ci.yaml defines it, which ci-ok.jq's check_run_names reads a job's
+# check-run names from.
+if ! defined=$(runner_shutdown_workflow_jobs "$workflow"); then
+  echo "::error::$workflow holds no jobs mapping this script can read the jobs' names from"
+  exit 1
+fi
 
 read -r -d '' program <<'JQ' || true
-def mine($job): [$jobs[] | select(.name == $job or (.name | startswith($job + " / ")))];
+include "ci-ok";
+# mine($job): the route's jobs that are that job of ci.yaml's ($defined), by the check-run names
+# ci-ok.jq's check_run_names gives it.
+def mine($job): [$jobs | check_runs_of($defined; $job)];
 def ended($job):
   mine($job) as $mine
   | if ($mine | length) > 0 and all($mine[]; .status == "completed") then
@@ -254,8 +266,8 @@ JQ
 if jobs=$(gh_read gh api --paginate \
   "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=30" \
   --jq '.jobs[] | {name, status, conclusion}'); then
-  needs=$(jq -n --argjson jobs "$(jq -s . <<<"$jobs")" --argjson changes "$CHANGES" \
-    --argjson map "$selected_by" --argjson always "$always_run" "$program")
+  needs=$(jq -L "$script_dir" -n --argjson jobs "$(jq -s . <<<"$jobs")" --argjson changes "$CHANGES" \
+    --argjson map "$selected_by" --argjson always "$always_run" --argjson defined "$defined" "$program")
 else
   echo "::warning::GitHub refused this run's job list at every attempt gh-read.sh made, and this merge-group run is already decided: every other job is read as unread, because this run's verdict is failing whatever those jobs go on to do and a group with no ci-ok at all holds the queue for 180 minutes"
   needs=$(jq -n --argjson changes "$CHANGES" --argjson map "$selected_by" --argjson always "$always_run" \

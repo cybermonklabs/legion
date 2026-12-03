@@ -1,9 +1,11 @@
-//go:build e2e
-
 // The live proof's driver for the handoff records of sjawhar/legion#2354: a phase's handoff is a
 // record on the Dispatch issue, written with `dispatch handoff-write` under the worker's own
-// session, and a completion names it. scripts/e2e/handoff-records.sh builds this driver with
-// `-tags e2e` and owns the nats-server and the PostgreSQL it runs against.
+// session, and a completion names it. It is an ordinary test of the package, which CI's
+// daemon-live job (.github/actions/daemon-live) runs by name, on the job's PostgreSQL and the
+// package's test NATS server (newLiveProof), with the job's bun and its frozen install for the
+// `dispatch` CLI and completion-head.ts (liveCLICheckout), and with the job's git and jj 0.38 or
+// later, which the daemon's boot refuses to start without. The daemon's and Dispatch's logs go to
+// the test's directory under LEGION_TEST_DAEMON_LOG_DIR (liveLogDir).
 //
 // Nothing of the record path is stood in for. Dispatch is the real server: this driver builds
 // packages/envoy's cmd/dispatch and runs it, as packages/dispatch/e2e/run-server.sh does, on a
@@ -20,18 +22,19 @@
 // through scripts/e2e/completion-head.ts against this run's own Dispatch, as the pane's plugin
 // runs it.
 //
-// What is stood in for lies outside the records. The broker is a native nats-server the script
-// starts and names in LEGION_E2E_NATS_URL. GitHub is the daemon's own REST stand-in
+// What is stood in for lies outside the records. The broker is the NATS server the package's
+// other tests take (workflowNATS, through testnats). GitHub is the daemon's own REST stand-in
 // (handoffRecordsDaemonGitHub, which answers each repository with default branch main, lists the
 // one open pull request of the branch that completes rounds here, and nothing else). The Apps'
 // tokens are workflowTokenRecorder's placeholders, Envoy's listener is the package's
 // noticeListener, and no
 // agent runs: each claim is launched by the package's fake runtime, which provisions its workspace
-// in its own pod, and is driven over the daemon's worker stream as its pane's shim drives it
-// (handoffClaimant). The issues, their pull requests, their trees' slots and the claims the boot
-// relaunches are seeded through the store, as every daemon test seeds its fixture; every
-// assertion is a read of GET /legion/v1/state, of a route's answer, of what the CLI printed, of
-// Dispatch's own routes, or of the task a started worker's shim was prompted with.
+// in its own pod, and is driven over the daemon's worker stream as its pane's shim drives it, each
+// turn ending as Oh My Pi ends one, its activity report before its agent_end (handoffClaimant).
+// The issues, their pull requests, their trees' slots and the claims the boot relaunches are
+// seeded through the store, as every daemon test seeds its fixture; every assertion is a read of
+// GET /legion/v1/state, of a route's answer, of what the CLI printed, of Dispatch's own routes, or
+// of the task a started worker's shim was prompted with.
 package daemon
 
 import (
@@ -55,11 +58,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/testprereq"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -104,8 +108,8 @@ type handoffRecordsLive struct {
 // TestHandoffRecordsLive drives the proof's steps against one booted daemon and one Dispatch.
 // A10 runs last, since it stops Dispatch under the daemon.
 func TestHandoffRecordsLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
-	fixtureenv.Live(t)
+	// Not parallel: a live proof of the whole daemon, whose steps hold wall-clock bounds (liveSettle's
+	// quiet watch and each wait's own) that the parallel tests' load could make it miss.
 	r := newHandoffRecordsLive(t)
 	r.step("a6-a-40kb-handoff-reads-back-byte-identical-two-writes-are-versions-1-and-2", r.a6RoundTrip)
 	r.step("a6-control-a-body-one-byte-over-the-cap-is-refused", r.a6OverCap)
@@ -123,7 +127,7 @@ func TestHandoffRecordsLive(t *testing.T) {
 // the daemon's store with those issues where each step starts them, and boots the daemon at Dispatch.
 func newHandoffRecordsLive(t *testing.T) *handoffRecordsLive {
 	t.Helper()
-	r := startOnDispatch(t, "scripts/e2e/handoff-records.sh", "HR", "Handoff records live proof")
+	r := startOnDispatch(t, "HR", "Handoff records live proof")
 	r.setUpDispatch()
 	r.seed()
 	r.boot()
@@ -136,9 +140,9 @@ func newHandoffRecordsLive(t *testing.T) *handoffRecordsLive {
 // project, prefix and six characters of the run's own, titled name, with liveRepo set as its
 // default repository in Dispatch. The caller creates its issues (createIssue), seeds them
 // (seedIssues), sets github and boots the daemon (boot).
-func startOnDispatch(t *testing.T, script, prefix, name string) *handoffRecordsLive {
+func startOnDispatch(t *testing.T, prefix, name string) *handoffRecordsLive {
 	t.Helper()
-	proof := newLiveProof(t, script)
+	proof := newLiveProof(t)
 	// A Dispatch project key is at most ten characters (contracts ProjectKeyPattern), and the
 	// daemon's project is its Dispatch project, so the run's project is a short one of its own.
 	proof.cfg.Project = prefix + randomSuffix(t)[:6]
@@ -438,7 +442,9 @@ func (r *handoffRecordsLive) a7DaemonSessionRecord() {
 	r.note("POST /legion/v1/handoff/complete as %s naming %s (verdict pass): %d", tester.session, rewritten.id, status)
 	// The tester's turn ends with its completion, as a worker's does. Main's supervision holds a
 	// phase task while another role of the issue is in a turn, since the two would share the
-	// working copy (supervise's sendPending), so the reviewer is prompted only once it has.
+	// working copy (supervise's sendPending), and after that turn until its report says it left
+	// nothing running (endTurn), so the reviewer is prompted only once the turn has ended and
+	// reported.
 	tester.endTurn()
 	got := r.waitPhase(r.a7, phase.Reviewing)
 	r.note("read back: %s is in %s", r.a7, got.Phase)
@@ -479,7 +485,8 @@ func (r *handoffRecordsLive) notNew() {
 	}
 	r.note("POST /legion/v1/handoff/complete as %s naming %s: %d", implementer.session, first.id, status)
 	// The implementer's turn ends with its completion, as the tester's does below: the tester's
-	// task is held while another role of the issue is in a turn (supervise's sendPending).
+	// task is held while another role of the issue is in a turn (supervise's sendPending), and
+	// after it until that turn's report comes (endTurn).
 	implementer.endTurn()
 	r.waitPhase(r.renew, phase.Testing)
 	r.note("read back: %s is in testing", r.renew)
@@ -743,11 +750,26 @@ func (r *handoffRecordsLive) bun(session string, extra []string, program string,
 }
 
 // liveCLICheckout is the checkout whose packages/envoy-client holds the dispatch CLI a live proof
-// runs under bun, and whose packages/envoy its driver builds Dispatch from. testbuild.RootEnv
-// names it, and the proof's script exports it, because the driver binary runs from the caller's
-// directory, not the package's. Unset (a plain `go test -tags e2e`, which runs in the package
-// directory), the checkout is four directories up. It fails the test when bun is not on PATH.
-func liveCLICheckout(t *testing.T) string {
+// runs under bun, out of the checkout's node_modules, and whose packages/envoy its driver builds
+// Dispatch from (liveCheckout). Without bun on PATH, or without that install, the test skips
+// naming what it lacks, and on GitHub Actions it fails naming liveJob too, the job that gives it
+// both (testprereq.Require).
+func liveCLICheckout(t testing.TB) string {
+	t.Helper()
+	root := liveCheckout(t)
+	_, err := exec.LookPath("bun")
+	testprereq.Require(t, err == nil, liveJob, "bun is not on PATH, and the dispatch CLI runs under it: %v", err)
+	modules := filepath.Join(root, "node_modules")
+	_, err = os.Stat(modules)
+	testprereq.Require(t, err == nil, liveJob,
+		"%s is missing, and the dispatch CLI runs under bun out of it: run `bun install --frozen-lockfile` at the checkout's root: %v", modules, err)
+	return root
+}
+
+// liveCheckout is the checkout a live proof builds Dispatch from: the one testbuild.RootEnv names,
+// else, as in the daemon-live job's `go test`, which runs in the package directory, the checkout
+// four directories up.
+func liveCheckout(t testing.TB) string {
 	t.Helper()
 	root := os.Getenv(testbuild.RootEnv)
 	if root == "" {
@@ -756,9 +778,6 @@ func liveCLICheckout(t *testing.T) string {
 	root, err := filepath.Abs(root)
 	if err != nil {
 		t.Fatal(err)
-	}
-	if _, err := exec.LookPath("bun"); err != nil {
-		t.Fatalf("bun is not on PATH, and the dispatch CLI runs under it: %v", err)
 	}
 	return root
 }
@@ -906,7 +925,8 @@ func digest(b []byte) string {
 
 // handoffClaimant is one role's claim as its pane reaches it: the shim connected with the launch's
 // boot token, the session registered and ready, and a reader that answers what the daemon asks of
-// the shim and hands each prompt to the step, starting its turn as the agent would.
+// the shim and hands each prompt to the step, starting its turn as the agent would. The step ends
+// that turn as Oh My Pi ends one (endTurn): the turn's activity report, then its agent_end.
 type handoffClaimant struct {
 	r          *handoffRecordsLive
 	token      claim.Token
@@ -1141,13 +1161,13 @@ type handoffDispatch struct {
 }
 
 // startHandoffDispatch starts the run's Dispatch server from root's packages/envoy on a database
-// of its own. Dispatch's own log goes beside the daemon's in the evidence directory when the
-// script names one.
+// of its own. Dispatch's own log goes beside the daemon's, in the test's log directory
+// (liveLogDir), when there is one.
 func startHandoffDispatch(t *testing.T, root string) *handoffDispatch {
 	t.Helper()
 	options := scratchDispatchOptions{root: root}
-	if daemonLog := os.Getenv(liveDaemonLogEnv); daemonLog != "" {
-		options.log = evidenceFile(t, filepath.Join(filepath.Dir(daemonLog), "dispatch.log"))
+	if dir := liveLogDir(t); dir != "" {
+		options.log = evidenceFile(t, filepath.Join(dir, "dispatch.log"))
 	}
 	return &handoffDispatch{scratchDispatch: startScratchDispatchOn(t, options), client: &http.Client{Timeout: 10 * time.Second}}
 }

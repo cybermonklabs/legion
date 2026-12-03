@@ -9,11 +9,12 @@
 # check-ci-filters.sh's rule 15 holds.
 #
 # The reads the two tests make are declared where the tests are, in the //ci: lines of
-# internal/daemon/step_models_live_test.go and live_agent_proof_test.go. The job compiles both
-# under the e2e tag. What is declared here is what the job's own steps read. That is the two
-# harness installs and the jj install, the test images the package's broker pulls, and the
-# Postgres checks of every lane that starts a Dispatch process. It is also the Bun install and the
-# Go setup the step is built on.
+# internal/daemon/step_models_live_test.go, which only a build under the e2e tag compiles: the
+# build of `legion` and the packs of the two plugins its harness (live_agent_proof_test.go, which
+# every build compiles) makes among them. What is declared here is what the job's own steps read.
+# That is the two harness installs and the jj install, the test images the package's broker
+# pulls, and the Postgres checks of every lane that starts a Dispatch process. It is also the Bun
+# install, the Go setup the step is built on and the gotestsum runner its go test runs under.
 GATE = gate("step_models_chain", STEP_MODELS_CHAIN_JOB, runs=[
     # The chain starts a Dispatch process, so the job checks that its Postgres service allows one,
     # as daemon-go-race does.
@@ -37,7 +38,8 @@ GATE = gate("step_models_chain", STEP_MODELS_CHAIN_JOB, runs=[
                                             f"const Image, the image of the package's own broker"),
 ) + ceiling_reads(STEP_MODELS_CHAIN_JOB) + service_settings_reads(STEP_MODELS_CHAIN_JOB) + install_jj(STEP_MODELS_CHAIN_JOB)
   + install_omp(STEP_MODELS_CHAIN_JOB)
-  + setup_go(STEP_MODELS_CHAIN_JOB, f"{DAEMON}/go.mod") + bun_job(STEP_MODELS_CHAIN_JOB))
+  + setup_go(STEP_MODELS_CHAIN_JOB, f"{DAEMON}/go.mod") + bun_job(STEP_MODELS_CHAIN_JOB)
+  + go_test_runner(STEP_MODELS_CHAIN_JOB))
 # The chain's step joins -tags e2e with -run, so it runs the two tagged tests of internal/daemon
 # alone. That package's untagged tests are the race step's. The step is in daemon-go-race-legs, and
 # daemon-go-race passes only when every leg passed. It is the one run of them (docs/testing.md),

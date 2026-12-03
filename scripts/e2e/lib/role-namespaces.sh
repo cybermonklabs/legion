@@ -1,7 +1,7 @@
 # shellcheck shell=bash disable=SC2034  # the sourcing script uses these variables
 # The POSIX sh programs a live proof runs in an issue pod's `roles` container to reach one role.
-# Sourced by stage4b-sandbox-tree.sh, share-volumes-kind.sh, shared-clone-kind.sh,
-# issue-pod-start-kind.sh and claude-backend-sandbox.sh.
+# Read by the kind tree rig (packages/daemon/internal/daemon/kind_tree_rig_live_test.go) for
+# role_enter_sh and role_kill_sh, and sourced by issue-pod-start-kind.sh for role_enter_sh.
 #
 # These programs are for a gVisor issue pod's roles alone: role_shim_sh finds a role's shim as a
 # child of its PID namespace's PID 1 (PPid 1), and role_enter_sh enters role-init's PID namespace.
@@ -26,8 +26,9 @@
 # order (measured in a gVisor pod of the worker image, 2026-10-24). No role-init of ROLE, or two of
 # them (a generation still ending as the next starts), is exit 1 naming why, as a wait expects.
 # Every program here reads `${proc_root:-/proc}`: the container's own /proc, unless a test points
-# proc_root at a fake tree, since a test scanning the host's /proc would find the worker-shim and
-# Oh My Pi of any Legion role running on that host.
+# proc_root at a fake tree or at a root of its own processes (role-namespaces.test.ts does both),
+# since a test scanning the host's /proc would find the worker-shim and Oh My Pi of any Legion role
+# running on that host.
 # role_shim_sh is role_enter_sh's second hop, run inside the role-init's namespaces as
 # `sh -c "$role_shim_sh" role-shim ROLE COMMAND…`: it finds the role's worker-shim (the process
 # whose parent is the namespaces' PID 1 and whose argv[1] is worker-shim, and no later argv word)

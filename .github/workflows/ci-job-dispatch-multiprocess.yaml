@@ -64,6 +64,7 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
+      # The suite's go test runs under .github/scripts/go-test.sh.
       - name: Install gotestsum
         uses: ./.github/actions/install-gotestsum
       # why: .github/ci-notes/ci.md#why-the-envoy-lanes-with-a-database-restore-go-envoy-test
@@ -85,7 +86,7 @@ jobs:
       - name: Two-process tests of the Dispatch server
         run: |
           pattern=$(../../.github/scripts/go-tagged-tests.sh multiprocess ./cmd/dispatch)
-          gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/dispatch-multiprocess.jsonl" --format standard-verbose --raw-command -- go test -json -tags multiprocess -count=1 -timeout 20m -v -run "$pattern" ./cmd/dispatch
+          ../../.github/scripts/go-test.sh go test -tags multiprocess -count=1 -timeout 20m -run "$pattern" ./cmd/dispatch
         working-directory: packages/envoy
 
       # Keep each Go run's test2json events, including on failure.

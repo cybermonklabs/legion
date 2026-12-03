@@ -101,6 +101,8 @@ type Runtime struct {
 	issueRoles      []claim.Role
 	deploymentApps  appauth.DeploymentApps
 	roleConfigFiles map[claim.Role][]string
+	// github is the deployment's GitHub base (Options.GitHubURL).
+	github workspace.GitHubBase
 	// experimentVariants are every arm of every experiment the project declares
 	// (Options.ExperimentVariants), and variantFiles their overlay files as one list, in that
 	// same order: the union every reader that holds a pod or the deployment and no tree takes,
@@ -525,7 +527,7 @@ func configureProber(opts Options) (*Runtime, error) {
 	r := &Runtime{
 		namespace: opts.Namespace, project: opts.Project, image: opts.Image, storageClass: opts.StorageClass,
 		volumeSize: opts.IssueVolume, scheduling: opts.Scheduling, sandboxConfig: opts.Sandbox, resources: opts.Resources,
-		streamURL: opts.StreamURL, daemonURL: opts.DaemonURL, envoyURL: opts.EnvoyURL, dispatchURL: opts.DispatchURL,
+		streamURL: opts.StreamURL, daemonURL: opts.DaemonURL, envoyURL: opts.EnvoyURL, dispatchURL: opts.DispatchURL, github: opts.GitHubURL,
 		dispatch: opts.Dispatch, natsURLs: opts.NATSURLs, tools: opts.Tools, agentSecrets: opts.AgentSecrets,
 		pod: opts.Pod, issueRoles: issueRoles, deploymentApps: opts.DeploymentApps,
 		roleConfigFiles: opts.RoleConfigFiles, experimentVariants: opts.ExperimentVariants,
@@ -576,6 +578,16 @@ func configureProber(opts Options) (*Runtime, error) {
 // order whatever order the map gives.
 func issueRolesOf(deployed appauth.DeploymentApps) []claim.Role {
 	return claim.InRoleOrder(slices.AppendSeq(slices.Clone(claim.Roles), maps.Keys(deployed)))
+}
+
+// githubFlag is the flag a pod's process that reaches GitHub and takes no operator variable is
+// told the deployment's GitHub base with: `--github-url <base>`, which an issue pod's
+// workspace-init and a repository cache's process read, or nothing under GitHub's own base.
+func (r *Runtime) githubFlag() []string {
+	if r.github.IsZero() {
+		return nil
+	}
+	return []string{workspace.GitHubURLFlag, r.github.URL()}
 }
 
 // checkRequirements is why requirements, what's (an issue pod's, the controller's pod's, or the

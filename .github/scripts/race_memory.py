@@ -14,38 +14,42 @@ A paused parallel test is not running, and a line names at most NAMES_BYTES of t
 the rest, so every line stays one a log reader can take.
 
 The number is one process, the largest of the tree, and not a sum over it: one race binary is
-what grows, and a total over `go test`, the compiler's children and that binary would hide which
-of them it was. The peak is that process's `VmHWM`, the kernel's own high-water mark of resident
-memory, because it sees what happens between two samples; the largest sampled `VmRSS` is the
-fallback for a kernel that reports no `VmHWM` (gVisor is one), and it can miss a peak that rose
-and fell inside one 5-second gap. choose_peak() says which of the two a run used, and so does the
-last line of the log. Either number is read from a process that was alive when the walk read it,
-so what a test binary grows to in its last seconds is never seen: the next walk finds it gone.
+what grows, and a total over gotestsum, `go test`, the compiler's children and that binary would
+hide which of them it was. The peak is that process's `VmHWM`, the kernel's own high-water mark
+of resident memory, because it sees what happens between two samples; the largest sampled
+`VmRSS` is the fallback for a kernel that reports no `VmHWM` (gVisor is one), and it can miss a
+peak that rose and fell inside one 5-second gap. choose_peak() says which of the two a run used,
+and so does the last line of the log. Either number is read from a process that was alive when
+the walk read it, so what a test binary grows to in its last seconds is never seen: the next walk
+finds it gone.
 
-Usage: race_memory.py <command> [args...], for example
+Usage: race_memory.py <command> [args...], where the command is gotestsum (or anything else) given
+a `--jsonfile <path>` of its own, as .github/scripts/go-test.sh runs it with --race-memory:
 
-    .github/scripts/race_memory.py go test -json -race -count=1 -timeout 60m ./internal/dispatch/docs/
+    .github/scripts/race_memory.py gotestsum --format standard-verbose --jsonfile <path> \\
+        --packages ./internal/dispatch/docs/ -- -race -count=1 -timeout 60m
 
 It has no options of its own: everything after the script name is the command. RACE_MEM_LIMIT_KB
-sets the limit in kB, 8388608 (8 GiB) when it is unset or empty. The command's stdout is read
-line by line, so a `go test -json` stream is unwrapped back into the test log it carries and the
-running tests are known; the command's stderr is not touched and goes straight to this script's.
-The same test2json lines are kept as they arrive in
-$RUNNER_TEMP/go-test-events/race-memory-*.jsonl for the job's artifact, or in a temporary
-file removed on exit. Lines that are not test2json events go only to the log.
+sets the limit in kB, 8388608 (8 GiB) when it is unset or empty. The tests running at each sample
+are read from the file the command's `--jsonfile` names, as that file grows, since gotestsum's
+standard output carries its own format and no `go test -json` stream: a command without one is
+refused. The command's stdout is passed through line by line, between the sample lines, and its
+stderr is not touched and goes straight to this script's. The exit is the command's own where
+that failed, else 1 where the peak passed the limit although every test passed, else 0.
+The command's jsonfile is the run's test2json events: go-test.sh names it in
+$RUNNER_TEMP/go-test-events for the job's artifact, and this script only reads it, keeping no
+copy of its own, so each event is in the artifact once.
 """
 
 import json
 import os
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TextIO
 
 # Half of a 16 GiB runner, so a run that grows past it but still fits on the runner turns the
 # step red after it ends, with the peak and the tests named, rather than passing unnoticed.
@@ -180,11 +184,10 @@ def summarize(statuses: list[str], seconds: float, tests: str) -> Sample | None:
 
 
 class RunningTests:
-    """The tests the `go test -json` stream says are running, kept by the thread reading that
-    stream and read by the thread sampling memory."""
+    """The tests the jsonfile's `go test -json` events say are running, folded in by Jsonfile
+    before each sample and read by that sample, both on the main thread, so it takes no lock."""
 
     def __init__(self) -> None:
-        self._lock = threading.Lock()
         self._running: set[str] = set()
 
     def record(self, event: dict) -> None:
@@ -193,16 +196,14 @@ class RunningTests:
         if not name:
             return
         action = event.get("Action")
-        with self._lock:
-            if action in RUN_ACTIONS:
-                self._running.add(name)
-            elif action in NOT_RUNNING_ACTIONS:
-                self._running.discard(name)
+        if action in RUN_ACTIONS:
+            self._running.add(name)
+        elif action in NOT_RUNNING_ACTIONS:
+            self._running.discard(name)
 
     def names(self) -> str:
         """The running tests, sorted, as named() writes them."""
-        with self._lock:
-            running = sorted(self._running)
+        running = sorted(self._running)
         return named(running)
 
 
@@ -232,9 +233,9 @@ def named(tests: list[str]) -> str:
 class Log:
     """stdout, written by the reader thread and the sampler both, one whole write at a time.
 
-    A line of the script's own starts a line of the log: the command's output can end a write
-    mid-line (a -json Output fragment, a print with no newline), and a sample written straight
-    after it would make one line of both, as long as the two together.
+    A line of the script's own starts a line of the log: the command's last output can end
+    mid-line (a print with no newline before it exits), and a line written straight after it
+    would make one line of both, as long as the two together.
     """
 
     def __init__(self) -> None:
@@ -257,47 +258,61 @@ class Log:
         self._mid_line = not text.endswith("\n")
 
 
-class Events:
-    """Keep the test events and remember the first write error."""
-
-    def __init__(self, file: TextIO) -> None:
-        self._file = file
-        self.error: OSError | None = None
-
-    def write(self, line: str) -> None:
-        if self.error is not None:
-            return
-        try:
-            self._file.write(line if line.endswith("\n") else line + "\n")
-        except OSError as error:
-            # Keep draining stdout so a failed artifact write cannot stall the command.
-            self.error = error
-
-
-def pump(stream: Iterable[str], tests: RunningTests, log: Log, events: Events) -> None:
-    """Pass the command's stdout through, unwrapping a `go test -json` stream as it goes.
-
-    A line that parses as a JSON object with an `Action` key is a -json event: its `Output`, when
-    it has one, is written as it stands (it carries its own newline) so the test log reads as it
-    would without -json, and the event itself tells the sampler which tests are running. Any other
-    line is the command's own and is written whole.
-    """
+def pump(stream: Iterable[str], log: Log) -> None:
+    """Pass the command's stdout through, one whole line at a time, so a sample line never lands
+    inside one of its lines. gotestsum's standard-verbose format is text, and carries no event the
+    sampler could read; the jsonfile does (Jsonfile)."""
     for line in stream:
-        event = None
-        try:
-            parsed = json.loads(line)
-        except ValueError:
-            parsed = None
-        if isinstance(parsed, dict) and "Action" in parsed:
-            event = parsed
-        if event is None:
-            log.write(line)
-            continue
-        events.write(line)
-        tests.record(event)
-        output = event.get("Output")
-        if output:
-            log.write(output)
+        log.write(line)
+
+
+def jsonfile_of(command: list[str]) -> str | None:
+    """The path the command's own `--jsonfile` names, written `--jsonfile <path>` or
+    `--jsonfile=<path>`, read up to a `--`, after which the words are another program's (go test's,
+    under gotestsum); None where it names none."""
+    for index, word in enumerate(command[1:], start=1):
+        if word == "--":
+            return None
+        if word == "--jsonfile":
+            return command[index + 1] if index + 1 < len(command) else None
+        if word.startswith("--jsonfile="):
+            return word.split("=", 1)[1]
+    return None
+
+
+class Jsonfile:
+    """The command's jsonfile, read as it grows: each whole line a `go test -json` event folded into
+    the running tests, and a line still being written kept until its newline arrives. A file that
+    is not there yet, before gotestsum creates it, has nothing to fold."""
+
+    def __init__(self, path: str, tests: RunningTests) -> None:
+        self._path = path
+        self._tests = tests
+        self._handle = None
+        self._pending = ""
+
+    def catch_up(self) -> None:
+        """Fold in every whole line written since the last call."""
+        if self._handle is None:
+            try:
+                self._handle = open(self._path, encoding="utf-8", errors="replace")
+            except OSError:
+                return
+        chunk = self._handle.read()
+        if not chunk:
+            return
+        *lines, self._pending = (self._pending + chunk).split("\n")
+        for line in lines:
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(event, dict):
+                self._tests.record(event)
+
+    def close(self) -> None:
+        if self._handle is not None:
+            self._handle.close()
 
 
 def limit_from_env(environ: Mapping[str, str]) -> tuple[int, str]:
@@ -341,7 +356,17 @@ def decision_line(peak_kb: int, field: str, limit_kb: int, highest: Sample | Non
 def main(argv: list[str]) -> int:
     if not argv:
         print(
-            "race memory: give a command to run, for example: race_memory.py go test -race ./...",
+            "race memory: give a command to run, for example: race_memory.py gotestsum "
+            "--jsonfile <path> --packages ./... -- -race",
+            file=sys.stderr,
+        )
+        return 2
+    path = jsonfile_of(argv)
+    if path is None:
+        print(
+            f"race memory: {argv[0]} is given no --jsonfile, and the tests running at each sample "
+            "are read from that file as it grows; run it as .github/scripts/go-test.sh "
+            "--race-memory does, with gotestsum's --jsonfile",
             file=sys.stderr,
         )
         return 2
@@ -351,26 +376,8 @@ def main(argv: list[str]) -> int:
         print(f"race memory: {problem}", file=sys.stderr)
         return 2
 
-    runner_temp = os.environ.get("RUNNER_TEMP")
-    directory = Path(runner_temp) / "go-test-events" if runner_temp else None
-    try:
-        if directory is not None:
-            directory.mkdir(parents=True, exist_ok=True)
-        event_file = tempfile.NamedTemporaryFile(
-            mode="w", encoding="utf-8", buffering=1, dir=directory,
-            prefix="race-memory-", suffix=".jsonl", delete=directory is None,
-        )
-    except OSError as error:
-        print(f"race memory: cannot keep the test events: {error}", file=sys.stderr)
-        return 1
-
-    with event_file:
-        return run(argv, limit_kb, source, Events(event_file))
-
-
-def run(argv: list[str], limit_kb: int, source: str, events: Events) -> int:
     log = Log()
-    log.line(f"race memory: the limit is {limit_kb} kB ({source})")
+    log.line(f"race memory: the limit is {limit_kb} kB ({source}); the tests running are read from {path}")
 
     try:
         process = subprocess.Popen(argv, stdout=subprocess.PIPE, text=True, bufsize=1)
@@ -379,7 +386,8 @@ def run(argv: list[str], limit_kb: int, source: str, events: Events) -> int:
         return 127
 
     tests = RunningTests()
-    reader = threading.Thread(target=pump, args=(process.stdout, tests, log, events), daemon=True)
+    jsonfile = Jsonfile(path, tests)
+    reader = threading.Thread(target=pump, args=(process.stdout, log), daemon=True)
     reader.start()
 
     # The peak and the highest sample are folded in walk by walk rather than kept as every text
@@ -393,6 +401,7 @@ def run(argv: list[str], limit_kb: int, source: str, events: Events) -> int:
     started = time.monotonic()
     while True:
         walked = tree_statuses(process.pid)
+        jsonfile.catch_up()
         sample = summarize(walked, time.monotonic() - started, tests.names())
         if sample is not None:
             walk_kb, walk_field = choose_peak(sample.hwm_kb, sample.rss_kb)
@@ -413,6 +422,7 @@ def run(argv: list[str], limit_kb: int, source: str, events: Events) -> int:
     reader.join()
     if process.stdout is not None:
         process.stdout.close()
+    jsonfile.close()
     status = process.wait()
 
     peak_kb, field = choose_peak(peak_hwm_kb, peak_rss_kb)
@@ -420,8 +430,6 @@ def run(argv: list[str], limit_kb: int, source: str, events: Events) -> int:
 
     if peak_kb > limit_kb:
         log.line(decision_line(peak_kb, field, limit_kb, highest))
-    if events.error is not None:
-        print(f"race memory: cannot keep the test events: {events.error}", file=sys.stderr)
 
     # The exit rule, decided here and not before, because the command has ended by now: a
     # command that failed on its own keeps its status, since the tests' own failure is what the
@@ -430,7 +438,7 @@ def run(argv: list[str], limit_kb: int, source: str, events: Events) -> int:
     if status != 0:
         # A signalled command has a negative returncode; report it as a shell does.
         return status if status > 0 else 128 - status
-    if peak_kb > limit_kb or events.error is not None:
+    if peak_kb > limit_kb:
         return 1
     return 0
 

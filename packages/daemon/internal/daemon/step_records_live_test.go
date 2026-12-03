@@ -1,16 +1,19 @@
-//go:build e2e
-
 // The live proof's driver for the record of each step of an issue: the whole daemon writes each
 // start and each end of a step onto the issue in Dispatch, and a person reads them back with the
-// real `dispatch steps` command. scripts/e2e/step-records.sh builds this driver with `-tags e2e`
-// and owns the nats-server and the PostgreSQL it runs against.
+// real `dispatch steps` command. It is an ordinary test of the package, which CI's daemon-live
+// job (.github/actions/daemon-live) runs by name, on the job's PostgreSQL and the package's test
+// NATS server (newLiveProof), with the job's bun and its frozen install for the `dispatch` CLI
+// (liveCLICheckout), and with the job's git and jj 0.38 or later, which the daemon's boot refuses
+// to start without. The daemon's and Dispatch's logs go to the test's directory under
+// LEGION_TEST_DAEMON_LOG_DIR (liveLogDir).
 //
 // Nothing of the record path is stood in for. Dispatch is the real server this checkout builds
-// (startHandoffDispatch, as handoff-records.sh's driver starts it), on a database of its own on
-// LEGION_TEST_PG_DSN's server, with NATS off; it is stopped and started again on the same database
-// and port for the outage. The daemon is the whole daemon (run, the function `legion start` calls,
-// through startDaemonLogging) with dispatch_url at that server, so every step record it writes goes
-// through its outbox and its Dispatch client to the real route. The issue walks as the package's
+// (startHandoffDispatch, as handoff_records_live_test.go starts it), on a database of its own on
+// LEGION_TEST_PG_DSN's server, with NATS off; it is stopped for the outage and started again on
+// the same database and port before the merge, whose start reads Dispatch (outage). The daemon is
+// the whole daemon (run, the function `legion start` calls, through startDaemonLogging) with
+// dispatch_url at that server, so every step record it writes goes through its outbox and its
+// Dispatch client to the real route. The issue walks as the package's
 // whole-daemon tests walk it (stepRecordsRig, step_records_rig_test.go): each role over the worker
 // stream and the daemon's own routes, its handoff record written to Dispatch under its own
 // session, a person's review and the merge as GitHub's envelopes on the broker, and the
@@ -38,7 +41,6 @@ import (
 
 	"github.com/sjawhar/envoy/steprecord"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -65,8 +67,9 @@ type stepRecordsLive struct {
 // longest backoff and one lease after Dispatch restarts. The merge then takes the issue to
 // done, and its ended record must appear within the same bound after the merge.
 func TestStepRecordsLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, in newStepRecordsLive).
-	l := newStepRecordsLive(t, "scripts/e2e/step-records.sh", 1, "steps-reader")
+	// Not parallel: a live proof of the whole daemon, whose steps hold wall-clock bounds (liveSettle's
+	// quiet watch and each wait's own) that the parallel tests' load could make it miss.
+	l := newStepRecordsLive(t, 1, "steps-reader")
 	l.note("Dispatch %s (database of its own, NATS off), project %s with default repository %s, issue %s on pull request %d; daemon at dispatch_url %s; the reader is the person's personal token",
 		l.dispatch.base, l.cfg.Project, liveRepo, l.key, l.number, l.cfg.DispatchURL)
 	l.step("walk-to-the-second-review-with-dispatch-up", l.walkToTheSecondReview)
@@ -76,15 +79,13 @@ func TestStepRecordsLive(t *testing.T) {
 }
 
 // newStepRecordsLive is the run a live driver of the walk makes around its steps: the broker the
-// script names (or a skip naming script), the checkout its script runs from and bun on PATH
+// package's other tests take (newLiveProof), the checkout the CLI runs from and bun on PATH
 // (liveCLICheckout), the walk's rig over issues issues on a Dispatch this checkout builds, the
 // person's CLI home, and a personal token named reader minted for the person, which every read of
-// the CLI carries. The broker comes first, as newHandoffRecordsLive takes it, so a run that names
-// none skips before it needs bun.
-func newStepRecordsLive(t *testing.T, script string, issues int, reader string) *stepRecordsLive {
+// the CLI carries.
+func newStepRecordsLive(t *testing.T, issues int, reader string) *stepRecordsLive {
 	t.Helper()
-	fixtureenv.Live(t)
-	proof := newLiveProof(t, script)
+	proof := newLiveProof(t)
 	root := liveCLICheckout(t)
 	l := &stepRecordsLive{stepRecordsRig: newStepRecordsRigWith(t, proof, startHandoffDispatch(t, root).scratchDispatch, issues), root: root, cliHome: t.TempDir()}
 	l.mintReader(reader)
@@ -162,8 +163,8 @@ func (l *stepRecordsLive) outage() {
 func (l *stepRecordsLive) waitEndedSteps(since time.Time, event string, want []stepWant) {
 	l.t.Helper()
 	// A row Dispatch refused while it was stopped waits out its backoff, at most
-	// record.RetryBackoffMost, before it runs again, and the sweep finds a lease that lapsed within
-	// one more lease.
+	// record.RetryBackoffMost from its last refusal, which came before Dispatch's start and so
+	// before this wait, and the sweep finds a lease that lapsed within one more lease.
 	within := record.RetryBackoffMost + outboxLease
 	deadline := since.Add(within)
 	var last error

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# legion: tool - measures an issue pod's start under gVisor at a commit and at its merge base with main, for a person or an agent who changes workspace-init and runs it by hand
 # The issue-pod start proof under gVisor, at the base and at the head. An issue pod of a large
 # repository spends its start in workspace-init, and most of that in jj's checkout of the tree:
 # this proof starts two issue pods of rust-lang/crates.io-index (389,087 files, 6.93 GB in its tree)
@@ -14,10 +15,11 @@
 # its driver, which build the same pod for both images: the pod template, the init container's flags
 # and its environment are the same at both commits.
 #
-# The pods are built by Legion's own code, as shared-clone-kind.sh's are: the daemon's loader reads
-# the driver's legion.yaml, and its sandboxOptions builds the Agent Sandbox runtime that launches
-# each issue's root (internal/daemon's issue_pod_start_live_test.go). The issue pod's CPU limit is
-# 4 and its memory 12Gi in both arms (issue_pod_start_kind_test.go's issuePodStartLiveResources).
+# The pods are built by Legion's own code: the daemon's loader reads the driver's legion.yaml, and
+# its sandboxOptions builds the Agent Sandbox runtime that launches each issue's root
+# (internal/daemon's BenchmarkTwoIssuePodsStartLive, in issue_pod_start_live_test.go, which carries
+# no build tag and which the script runs once with -test.bench). The issue pod's CPU limit is 4 and
+# its memory 12Gi in both arms (issue_pod_start_kind_test.go's issuePodStartLiveResources).
 # The driver launches the first issue, whose launch makes the repository cache, waits for the
 # cache's Ready, reads the volume the first pod's claim is bound to, ends the first pod through the
 # runtime's release, and launches the second once this script has read GitHub's tip of the default
@@ -42,22 +44,24 @@
 # cybermonklabs/legion, as
 #   bash scripts/e2e/issue-pod-start-kind.sh
 # with docker, go, git, kubectl, curl, jq, zstd and a tar that supports --zstd installed. It
-# installs kind v0.33.0 by sha256 and makes each cluster on that release's node image as
-# .github/ci-images.yaml copies it by digest (lib/kind-sandbox.sh's kind_sandbox_install_kind),
-# unless LEGION_E2E_KIND names a kind binary, which then makes them on that kind's own default. Its
-# busybox is the copy that file makes too. The node's local-path volumes, three copies of the
-# repository's history and two of its tree, go to a host directory with at least 30 GB free:
-# /mnt/legion-e2e, made with sudo, on a GitHub-hosted runner (RUNNER_ENVIRONMENT=github-hosted),
-# and a directory of the run's work directory elsewhere. The run reads that directory's free space
-# before each arm and ends void, exit 2, naming the bytes it needs and has, below 30 GB; after each
-# arm's cluster is deleted it removes that arm's own subdirectory, which kind delete cluster leaves.
-# .github/e2e-scripts.json marks this proof dispatch_only: e2e.yaml runs it on
-# `gh workflow run e2e.yaml --ref <branch> -f script=issue-pod-start-kind`, whose checkout is the
-# branch's head, for which worker-image.yaml publishes the head's image. Every kubectl call names
-# its arm's kubeconfig and context, so the caller's kubeconfig is never read, and each cluster is
-# deleted on any exit. ISSUE_POD_START_EVIDENCE_DIR (ISSUE_POD_START_SMALL_EVIDENCE_DIR for
-# --small; default a fresh /tmp directory, kept and printed) keeps the transcript and, for each arm,
-# the legion.yaml, the driver's result, the second pod's manifest and its workspace-init log.
+# fetches the rig's pins once (lib/kind-sandbox.sh's kind_sandbox_fetch): kind v0.33.0 by sha256,
+# the node image every cluster runs on as .github/ci-images.yaml copies it by digest, and gVisor's
+# release by sha512; its busybox is the copy that file makes too. Each arm's worker image is saved
+# from ghcr.io into an OCI layout archive and imported onto the arm's node by its digest
+# (kind_sandbox_save_worker_image, kind_sandbox_import_image), so no pod pulls it. The node's
+# local-path volumes, three copies of the repository's history and two of its tree, go to a host
+# directory with at least 30 GB free: /mnt/legion-e2e, made with sudo, on a GitHub-hosted runner
+# (RUNNER_ENVIRONMENT=github-hosted), and a directory of the run's work directory elsewhere. The
+# run reads that directory's free space before each arm and ends void, exit 2, naming the bytes it
+# needs and has, below 30 GB; after each arm's cluster is deleted it removes that arm's own
+# subdirectory, which kind delete cluster leaves. A person or an agent runs it by hand, from a
+# checkout of a pushed commit whose worker image worker-image.yaml has published, on a host with
+# the tools above; no CI job runs it. Every kubectl call names its arm's kubeconfig and context, so
+# the caller's kubeconfig is never read, and each cluster is deleted on any exit.
+# ISSUE_POD_START_EVIDENCE_DIR (ISSUE_POD_START_SMALL_EVIDENCE_DIR for --small; default a fresh
+# /tmp directory, kept and printed) keeps the transcript and, for each arm, the legion.yaml, the
+# driver's result, the second pod's manifest, its workspace-init log and the node's containerd
+# journal.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -108,7 +112,7 @@ void() { void_reason=$*; echo "VOID $check: $*" >&2; exit 2; }
 # busybox container removes it.
 remove_arm_volumes() {
   [ -n "$arm_volumes" ] || return 0
-  docker run --rm --cpus 1 --memory 256m -v "$volumes:$volumes" "$kind_busybox" rm -rf -- "$arm_volumes" ||
+  docker run --rm --cpus 1 --memory 256m -v "$volumes:$volumes" "$kind_busybox_image" rm -rf -- "$arm_volumes" ||
     echo "could not remove $arm_volumes, which the arm's volumes are in; remove it by hand" >&2
   arm_volumes=
 }
@@ -183,19 +187,23 @@ run_arm() {
   pass
 
   begin "$arm-cluster"
-  kind_sandbox_create "$cluster" "$arm_work" "$arm_volumes"
+  kind_sandbox_create "$cluster" "$arm_work" "" "$arm_volumes"
   pass
 
   begin "$arm-agent-sandbox"
-  kind_sandbox_install_agent_sandbox "$arm_work"
+  kind_sandbox_install_agent_sandbox
   pass
 
   begin "$arm-gvisor"
-  kind_sandbox_install_gvisor "$arm_work"
+  kind_sandbox_install_gvisor "$work/fetched" "$arm_work"
   pass
 
   begin "$arm-images"
-  kind_sandbox_load_image "$image"
+  # The image goes onto the node from an archive, never by a pull: the node's containerd pulls the
+  # rig's pinned copies alone, which the teardown holds it to (kind_node_pulls).
+  kind_sandbox_save_worker_image "$image" "$arm_work/worker-image.tar"
+  kind_sandbox_import_image "$arm_work/worker-image.tar" "${image##*@}" "${image%@*}"
+  rm -f "$arm_work/worker-image.tar"
   kind_sandbox_internal_kubeconfig "$arm_work/kubeconfig-internal"
   note "the arm of $commit runs $image"
   pass
@@ -211,7 +219,7 @@ run_arm() {
     -e LEGION_E2E_IMAGE="$image" -e LEGION_E2E_WORK="$arm_work" -e LEGION_E2E_RESULT="$result" \
     -e LEGION_E2E_REPOSITORY="$repository" -e LEGION_E2E_DEFAULT_BRANCH="$default_branch" \
     -e LEGION_E2E_FIRST_ENDED="$first_ended" -e LEGION_E2E_TIP_BEFORE="$tip_before" -- \
-    sh -c 'LEGION_E2E_STREAM_HOST=$(ip -4 -o addr show eth0 | awk "{print \$4}" | cut -d/ -f1) exec "$0" -test.count=1 -test.timeout=110m -test.v -test.run "^TestTwoIssuePodsStartLive\$"' "$work/issue-pod-start.test" &
+    sh -c 'LEGION_E2E_STREAM_HOST=$(ip -4 -o addr show eth0 | awk "{print \$4}" | cut -d/ -f1) exec "$0" -test.count=1 -test.timeout=110m -test.v -test.run "^\$" -test.bench "^BenchmarkTwoIssuePodsStartLive\$" -test.benchtime 1x' "$work/issue-pod-start.test" &
   driver=$!
   # The driver writes the first pod's name once that pod is gone, then waits for GitHub's tip,
   # read here just before it launches the second pod (T0).
@@ -370,13 +378,8 @@ begin prerequisites
 for tool in docker go git kubectl curl jq zstd tar sha256sum sha512sum df; do
   command -v "$tool" >/dev/null || fail "$tool is not on PATH"
 done
-if [ -n "${LEGION_E2E_KIND:-}" ]; then
-  command -v "$kind_bin" >/dev/null || fail "LEGION_E2E_KIND names $kind_bin, which is not on PATH"
-else
-  kind_sandbox_install_kind "$work"
-fi
-note "kind $("$kind_bin" version)${kind_node_image:+, node image $kind_node_image}"
 [[ $(tar --help 2>/dev/null) == *--zstd* ]] || fail "this tar has no --zstd; install GNU tar 1.31 or later"
+kind_sandbox_fetch "$work/fetched"
 if [ "${RUNNER_ENVIRONMENT:-}" = github-hosted ]; then
   volumes=/mnt/legion-e2e
   sudo mkdir -p "$volumes"
@@ -411,7 +414,7 @@ note "base $base, the merge base of main and the head, runs $base_image"
 pass
 
 begin binaries
-CGO_ENABLED=0 go -C "$root/packages/daemon" test -c -tags e2e -o "$work/issue-pod-start.test" ./internal/daemon
+CGO_ENABLED=0 go -C "$root/packages/daemon" test -c -o "$work/issue-pod-start.test" ./internal/daemon
 pass
 
 run_arm base "$base" "$base_image"

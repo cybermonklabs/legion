@@ -1,9 +1,8 @@
-//go:build e2e
-
 // The live proof of what a provider error does to a worker's task (dispatch://INFRA-956 R2) and
 // of the operator's hand on the claims it leaves (R3), driven against real Oh My Pi panes under
-// the real daemon. scripts/e2e/provider-error-retry.sh builds this driver with `-tags e2e` and
-// owns the nats-server and the PostgreSQL it runs against.
+// the real daemon. CI's agent-harness job runs it by name (AGENT_HARNESS_PANE_TESTS in
+// .github/scripts/ci_job_reads.py) on the pinned Oh My Pi, over the PostgreSQL that job gives it
+// and the package's test NATS server.
 //
 // The daemon is the whole daemon: run, the function `legion start` calls, through this package's
 // own whole-daemon harness (startDaemonLogging) over the live-proof fixture (live_proof_test.go),
@@ -43,9 +42,8 @@
 // How long it takes. The ladder's first ladderWaitedOut rungs are waited out where they are real:
 // 30 s, 60 s and 120 s of wall clock, measured between the daemon's sends. Every rung above them
 // is driven on the daemon's own clock (ladderDriven, ladderClock), because waiting the fourth and
-// fifth out would add twelve minutes and measure the same ladder twice. With the pod's Oh My Pi
-// the whole driver runs in about eight minutes, inside the twenty-minute bound
-// scripts/e2e/lib/live-daemon-proof.sh gives it.
+// fifth out would add twelve minutes and measure the same ladder twice. With the pinned Oh My Pi
+// the whole driver runs in about eight minutes.
 //
 // What the daemon already holds when it boots. Each issue is seeded holding its tree's admission
 // slot, in a worker phase, with that worker's claim mid-launch and the task that phase's start
@@ -88,7 +86,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -157,8 +154,9 @@ type providerErrorLive struct {
 // the sixth turn, a content filter's refusal that carries no status, an error that cannot clear,
 // and the operator's commands over the claims the first and the fourth leave.
 func TestAProviderErrorKeepsTheTaskAndTheOperatorRetriesWhatItLeavesLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
-	fixtureenv.Live(t)
+	// Not parallel: a live proof of the whole daemon and real Oh My Pi panes, whose steps hold
+	// wall-clock bounds (the daemon's own waits and each step's) that the parallel tests' load could
+	// make it miss.
 	r := newProviderErrorLive(t)
 	r.step("step1-a-529-keeps-the-task-and-walks-the-30-60-120-ladder", r.ladderWalks)
 	r.step("step2-the-sixth-turn-in-a-row-tells-the-controller", r.controllerIsTold)
@@ -173,11 +171,8 @@ func TestAProviderErrorKeepsTheTaskAndTheOperatorRetriesWhatItLeavesLive(t *test
 // worker's task pending on its claim (seed), and the daemon booted over the local runtime.
 func newProviderErrorLive(t *testing.T) *providerErrorLive {
 	t.Helper()
-	omp := os.Getenv(liveOmpPathEnv)
-	if omp == "" {
-		t.Skipf("%s is unset, so there is no Oh My Pi for a pane to run; scripts/e2e/provider-error-retry.sh requires it", liveOmpPathEnv)
-	}
-	proof := newLiveProof(t, "scripts/e2e/provider-error-retry.sh")
+	omp := paneOMP(t)
+	proof := newLiveProof(t)
 	r := &providerErrorLive{
 		liveAgentProof: liveAgentProof{liveProof: proof, omp: omp},
 		clock:          &ladderClock{},
@@ -200,8 +195,7 @@ func newProviderErrorLive(t *testing.T) *providerErrorLive {
 	if err != nil {
 		t.Fatalf("read the Oh My Pi version of %s: %v", omp, err)
 	}
-	r.note("Oh My Pi %s at %s (the pod's build, which is the fleet's pin and not this branch's fetch)",
-		strings.TrimSpace(string(version)), omp)
+	r.note("Oh My Pi %s at %s, the binary LEGION_TEST_OMP names", strings.TrimSpace(string(version)), omp)
 
 	root := proofCheckoutRoot(t)
 	work := t.TempDir()

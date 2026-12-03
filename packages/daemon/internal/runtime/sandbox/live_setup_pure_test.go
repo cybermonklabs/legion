@@ -10,20 +10,21 @@ import (
 	"strings"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// liveSetupScript records, without any helper text, which credential helpers git runs for
-// https://github.com from the setup's own directory, and whether `git ls-remote` of $1, run from a
-// fresh empty directory outside the issue clone, succeeds with the role's helper and is refused
-// without it.
+// liveSetupScript records, without any helper text, which credential helpers git runs for $1's
+// GitHub base (<scheme>://<host>) from the setup's own directory, and whether `git ls-remote` of
+// $1, run from a fresh empty directory outside the issue clone, succeeds with the role's helper and
+// is refused without it.
 //
 // Every git it runs starts under `env -i` with this allowlist alone, so nothing else of the role's
 // environment (GIT_CONFIG, GIT_DIR, GIT_COMMON_DIR, GIT_CONFIG_PARAMETERS, an askpass, a token, a
 // proxy) steers what git reads or how it authenticates:
 //   - PATH, the role's (mainEnvironment): finds git, timeout, and the `legion` that the helper
 //     `!legion git-credential` runs;
-//   - LEGION_GH_OWNERS_DIR (ghAgentEnv), the one variable `legion git-credential` reads
-//     (runGitCredential, cmd/legion/gitcredential.go);
+//   - LEGION_GH_OWNERS_DIR (ghAgentEnv) and, when set, LEGION_GITHUB_URL (workspace.GitHubURLVar),
+//     the two variables `legion git-credential` reads (runGitCredential, cmd/legion/gitcredential.go);
 //   - GIT_CONFIG_COUNT and each GIT_CONFIG_KEY_<n>/GIT_CONFIG_VALUE_<n> below it, the role's
 //     command-scope entries (GitConfigEnv);
 //   - HOME at an empty temporary directory, GIT_CONFIG_GLOBAL=/dev/null and GIT_CONFIG_NOSYSTEM=1,
@@ -40,20 +41,24 @@ import (
 // whose URL matches it, in its read order (system, global, local, worktree, command), and an empty
 // value under any of those keys empties the list (gitcredentials(7);
 // TestGitCombinesBothHelperKeysInReadOrder and TestGitCredentialHelperURLForms hold the local git
-// to it). The script reads that list with `git config -z`, so a newline in a value cannot forge a
-// record. An empty credential.helper or credential.https://github.com.helper resets the count. A
-// record under any other helper key, empty or not, and a helper key with no value at all, may
-// change what git runs for github.com, so each counts as one entry. helper_effective is the number
-// of entries after the last reset, and the list is `expected` when it is exactly one entry,
-// `!legion git-credential` under one of those two keys at command scope, where GitConfigEnv
-// puts it. The negative control runs the same ls-remote with every command-scope helper value
-// emptied, GitConfigEnv's GIT_CONFIG_VALUE_1 among them. A key is lowercased under LC_ALL=C to be
-// read as a helper key, since in a single-byte Turkish locale tr lowercases I to dotless ı, and
-// CREDENTIAL.HELPER would then keep its value. liveSetupControlClass reads how
-// it ended: legion-smoke is private, so it must be refused for want of a credential, and git=ok is
-// then the helper's doing. A control that failed for any other reason (no network, a GitHub
-// error, a timeout) proves nothing, and its record says so.
+// to it). The script derives <base> from $1's scheme and host and reads that list with
+// `git config -z`, so a newline in a value cannot forge a record. An empty credential.helper or
+// credential.<base>.helper resets the count. A record under any other helper key, empty or not,
+// and a helper key with no value at all, may change what git runs for github.com, so each counts as
+// one entry. helper_effective is the number of entries after the last reset, and the list is
+// `expected` when it is exactly one entry, `!legion git-credential` under one of those two keys at
+// command scope, where GitConfigEnv puts it. The negative control runs the same ls-remote with
+// every command-scope helper value emptied, GitConfigEnv's GIT_CONFIG_VALUE_1 among them. A key is
+// lowercased under LC_ALL=C to be read as a helper key, since in a single-byte Turkish locale tr
+// lowercases I to dotless ı, and CREDENTIAL.HELPER would then keep its value.
+// liveSetupControlClass reads how it ended: the repository is private, so it must be refused for
+// want of a credential, and git=ok is then the helper's doing. A control that failed for any other
+// reason (no network, a GitHub error, a timeout) proves nothing, and its record says so.
 const liveSetupScript = `set -eu
+scheme=${1%%://*}
+rest=${1#*://}
+base=$scheme://${rest%%/*}
+expected_key=credential.$base.helper
 cwd=$(pwd -P)
 uid=$(id -u)
 home=$(mktemp -d)
@@ -76,6 +81,7 @@ probe_git() {
     fi
     set -- "GIT_CONFIG_KEY_$i=$key" "GIT_CONFIG_VALUE_$i=$value" "$@"
   done
+  [ -z "${LEGION_GITHUB_URL-}" ] || set -- "LEGION_GITHUB_URL=$LEGION_GITHUB_URL" "$@"
   env -i PATH="$PATH" LEGION_GH_OWNERS_DIR="${LEGION_GH_OWNERS_DIR-}" HOME="$home" \
     GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_TERMINAL_PROMPT=0 LC_ALL=C \
     GIT_CONFIG_COUNT="$count" "$@"
@@ -111,7 +117,7 @@ while IFS= read -r line || [ -n "$line" ]; do
   esac
   known=
   case $key in
-    credential.helper|credential.https://github.com.helper) [ -n "$novalue" ] || known=1 ;;
+    credential.helper|"$expected_key") [ -n "$novalue" ] || known=1 ;;
   esac
   if [ -n "$known" ] && [ -z "$value" ]; then
     helper_scope=
@@ -222,9 +228,10 @@ type setupMarker struct {
 }
 
 // liveSetup is the argv each Stage 4a role's start wrapper runs before its stub agent. The
-// repository travels as the shell's positional argument, never interpolated into its script.
-func liveSetup(repo ghrepo.Repository) []string {
-	return []string{"/bin/sh", "-c", liveSetupScript, "stage4a-setup", "https://github.com/" + repo.String()}
+// repository URL under base (workspace.GitHubBase.RepositoryURL) travels as the shell's positional
+// argument, never interpolated into its script.
+func liveSetup(base workspace.GitHubBase, repo ghrepo.Repository) []string {
+	return []string{"/bin/sh", "-c", liveSetupScript, "stage4a-setup", base.RepositoryURL(repo)}
 }
 
 // parseSetupMarker parses the one setup line a role appends to the marker the stub agent later

@@ -254,7 +254,7 @@ func TestAReadItsBudgetEndedIsRefusedNotReadAsAnAnswer(t *testing.T) {
 	})
 	t.Run("the repository cache's read of its HEAD", func(t *testing.T) {
 		gitDir := t.TempDir()
-		credential, err := newProvisioningCredential(t.TempDir(), testInstallationToken)
+		credential, err := newProvisioningCredential(t.TempDir(), testInstallationToken, GitHubBase{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -305,7 +305,7 @@ func TestAReadASignalEndedNamesItsCommandAndWhatItPrinted(t *testing.T) {
 	})
 	t.Run("the repository cache's read of its HEAD", func(t *testing.T) {
 		gitDir := t.TempDir()
-		credential, err := newProvisioningCredential(t.TempDir(), testInstallationToken)
+		credential, err := newProvisioningCredential(t.TempDir(), testInstallationToken, GitHubBase{})
 		if err != nil {
 			t.Fatal(err)
 		}

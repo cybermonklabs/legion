@@ -49,6 +49,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shim"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 	"github.com/sjawhar/legion/daemon/internal/yamlerr"
 )
 
@@ -183,6 +184,13 @@ type Config struct {
 	// spends that one allowance, so a deployment sets it near 1 divided by the number of daemons
 	// sharing the installation. It is at least MinGitHubGraphQLShare and at most 1 (readShare).
 	GitHubGraphQLShare float64
+
+	// GitHubURL is the deployment's GitHub base (`github_url`, readGitHubURL): where every
+	// provision, fetch and clone remote Legion makes, every clone's credential helper scope and
+	// every role's git settings (sandbox.GitConfigPairs) reach GitHub. Only runtime: kubernetes
+	// takes a base other than GitHub's own; the loader refuses one under tmux. A deployment whose
+	// file names no key, or names GitHub's own URL, hands its pods nothing.
+	GitHubURL workspace.GitHubBase
 
 	// OperatorTokenFile is the bearer the operator routes compare against, as a path; "" when
 	// the file sets none.
@@ -548,6 +556,8 @@ type fileConfig struct {
 	LeakCheck                *fileLeakCheck
 	// GitHubGraphQLShare is `github_graphql_share` (readShare).
 	GitHubGraphQLShare *float64
+	// GitHubURL is `github_url` (readGitHubURL); nil where the file names none.
+	GitHubURL *workspace.GitHubBase
 	// Hooks is `hooks`, a pointer so the settle tells a file that names no key, which runs
 	// DefaultHooks(), from one that writes the empty list, which runs no hook.
 	Hooks *[]Hook
@@ -1627,6 +1637,13 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 
 	if file.GitHubGraphQLShare != nil {
 		cfg.GitHubGraphQLShare = *file.GitHubGraphQLShare
+	}
+	if file.GitHubURL != nil {
+		cfg.GitHubURL = *file.GitHubURL
+	}
+	if !cfg.GitHubURL.IsZero() && cfg.Runtime.Name != "kubernetes" {
+		return Config{}, fmt.Errorf("github_url %s is refused under runtime %s: the daemon gives a base to the git of each role of a Kubernetes pod and to nothing a tmux pane runs, whose git reads the host's own configuration, so under tmux only GitHub's own base, %s, is honoured; take github_url out, or run under runtime kubernetes",
+			cfg.GitHubURL.URL(), cfg.Runtime.Name, workspace.DefaultGitHubURL)
 	}
 
 	if err := resolveStage2(file, configDir, &cfg); err != nil {

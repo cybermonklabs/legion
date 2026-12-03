@@ -309,11 +309,7 @@ docs/site/public/media/*
 !docs/site/public/media/broker/
 docs/site/media/.work/
 
-# Base-revision plugin copy written by packages/pi-envoy/scripts/smoke-registration-stall.sh;
-# a killed run skips the trap that removes it.
-packages/pi-envoy/extensions/.smoke-base-*.ts
-
-# Python bytecode (scripts/e2e/lib/as-role.py and any other script run or imported locally).
+# Python bytecode (any script run or imported locally).
 __pycache__/
 
 # The quality report's command, which the lint job's step "Build the quality report" writes with

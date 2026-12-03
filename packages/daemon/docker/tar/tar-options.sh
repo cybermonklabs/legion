@@ -390,7 +390,7 @@ t -rf appended.tar -C src bin/run || fail "tar -rf exited $?"
 [ "$(t -tf appended.tar | tr '\n' ' ')" = 'a.txt bin/run ' ] || fail "appended.tar lists $(t -tf appended.tar | tr '\n' ' ')"
 pass "the appended member lists last"
 
-# --help names --zstd: scripts/e2e/shared-clone-kind.sh and the other kind proofs
+# --help names --zstd: scripts/e2e/issue-pod-start-kind.sh
 # (`[[ $(tar --help 2>/dev/null) == *--zstd* ]]`).
 option '--help'
 t --help > help.out || fail "tar --help exited $?"

@@ -101,6 +101,9 @@ jobs:
     # less than the 325 s of setup dispatch://INFRA-1052 measured before the plain Go step
     # started, less the tool installs that went with those steps. Thirty minutes is about six
     # times that, which leaves a slow runner room and still fails a hung harness inside the hour.
+    # The one long harness is the daemon API contract merge-order one, which runs only when the
+    # entry scheme changes: six runs of internal/api's tests, a package that took 90.5 s in a
+    # daemon-go leg (run 45771729725), about ten minutes beside the others in the pool.
     timeout-minutes: 30
     env:
       JOB_TIMEOUT_MINUTES: 30 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
@@ -160,8 +163,9 @@ jobs:
       # harness that needs an earlier step is queued after it: release-push.test.sh after
       # install-changie, disk_watch.test.sh after the user-namespace sysctl, check-ci-filters.test.sh,
       # ci-router-carry.test.sh, go-cache-working-set.test.sh, testcontainers_links.test.sh,
-      # go-legs.test.sh, check-go-work-sum.test.sh, go-cpu.test.sh and red-at-base.test.sh after
-      # setup-go.
+      # go-legs.test.sh, check-go-work-sum.test.sh, go-cpu.test.sh, red-at-base.test.sh and
+      # daemon-contract-convert.test.sh after setup-go, and daemon-api-contract-merge-order.test.sh
+      # after setup-go and its own Postgres.
       - name: Test release scripts
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"release_push_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/release-push.test.sh .github/scripts/release-push.test.sh
@@ -306,6 +310,13 @@ jobs:
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"check_daemon_api_contract_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/check-daemon-api-contract.test.sh .github/scripts/check-daemon-api-contract.test.sh
 
+      # The audit of the contract numbers the changelog fragments declare, a tool run by hand
+      # (check-fragment-contracts.sh), over a miniature upstream the harness builds and a blobless
+      # clone of it, so it reads no history of this checkout.
+      - name: Test the fragment contract number audit
+        if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"check_fragment_contracts_test"')
+        run: .github/scripts/harness-pool.sh start .github/scripts/check-fragment-contracts.test.sh .github/scripts/check-fragment-contracts.test.sh
+
       - name: Test the release credential check
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"check_release_credentials_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/check-release-credentials.test.sh .github/scripts/check-release-credentials.test.sh
@@ -322,11 +333,17 @@ jobs:
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"repo_paths_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/repo-paths.test.sh .github/scripts/repo-paths.test.sh
 
-      # The proof selector e2e.yaml's select job runs, over fixture trees and over this
-      # repository's own .github/e2e-scripts.json and scripts/e2e/.
-      - name: Test the e2e proof selector
-        if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"select_e2e_proofs_test"')
-        run: .github/scripts/harness-pool.sh start .github/scripts/select-e2e-proofs.test.sh .github/scripts/select-e2e-proofs.test.sh
+      # The fence the kind job's test steps run in (.github/actions/kind), over fakes of sudo,
+      # iptables, ip6tables, docker and dmesg and a directory standing for /sys/fs/cgroup.
+      - name: Test the test-process fence
+        if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"test_fence_test"')
+        run: .github/scripts/harness-pool.sh start .github/scripts/test-fence.test.sh .github/scripts/test-fence.test.sh
+
+      # The kind legs' join of the worker image's five parts (ci.yaml's kind job), over parts cut
+      # from a fixture archive.
+      - name: Test the worker image's join
+        if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"kind_image_join_test"')
+        run: .github/scripts/harness-pool.sh start .github/scripts/kind-image-join.test.sh .github/scripts/kind-image-join.test.sh
 
       # The lister the build-tag steps take their `-run` from, over fixture packages and over
       # this repository's own tagged test files.
@@ -474,17 +491,7 @@ jobs:
       - name: Test the approval-eval statistics
         run: .github/scripts/bun_test_run.py scripts-approval-eval bun test scripts/approval-eval
 
-      # scripts/search-measure's helpers: the password a DSN carries reaches psql in PGPASSWORD
-      # alone, in no argument (pg_test); the harvest and the load write and load, a row at a
-      # time, what reading every answer and every file at once did (stream_test); and the
-      # runner and analyzer report each search mode (measure_test); and the set reader validates
-      # and counts frozen sets and checks second-judge agreement (quality_set_test); the query
-      # runner saves its requests and ranks (quality_run_test); the scorer checks measures,
-      # intervals, paired differences and exclusions (quality_score_test); and the judge fills
-      # prompts, grades missing pairs and saves judgments (quality_judge_test). The outcome tests
-      # check the production command, baseline comparisons and date exclusions (quality_outcome_test).
-      # The gate tests check both modes, thresholds, rank losses and record history (quality_gate_test).
-      # Stand-ins answer for psql, Dispatch and the model gateway, so the tests need no Postgres or external network.
+      # why: .github/ci-notes/ci-job-test.md#what-the-search-measure-helpers-tests-check
       - name: Test the search-measure helpers
         run: python3 -m unittest -v pg_test stream_test measure_test quality_set_test quality_run_test quality_score_test quality_judge_test quality_outcome_test quality_gate_test
         working-directory: scripts/search-measure
@@ -497,9 +504,10 @@ jobs:
       # testcontainers link check's go list over fixture modules, the Go legs harness's go list over
       # a scratch module, the go.work.sum check's download of the root workspace, its harness's
       # downloads over fixture workspaces from a file proxy, the build-tag lister and the go test
-      # runs of the red-at-base harness's scratch repository, none of which
-      # that entry is filled for. The daemon's go.mod is still the one Go pin of this repository's
-      # three modules that a job without one of its own reads.
+      # runs of the red-at-base harness's scratch repository, none of which that entry is filled
+      # for, and, when the daemon API's entry scheme changes, the two contract harnesses' builds of
+      # internal/api's tests and of ./cmd/legion in trees of their own. The daemon's go.mod is still
+      # the one Go pin of this repository's three modules that a job without one of its own reads.
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
@@ -567,6 +575,21 @@ jobs:
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"go_work_sum_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/check-go-work-sum.test.sh .github/scripts/check-go-work-sum.test.sh
 
+      # After setup-go: its cases run the real go and the gotestsum .github/ci-tools.yaml pins over
+      # a fixture module of their own under their mktemp directory, the -race case with cgo.
+      - name: Install gotestsum for the Go test runner's harness
+        if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"go_test_test"')
+        uses: ./.github/actions/install-gotestsum
+
+      - name: Test the Go test runner and its retry
+        if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"go_test_test"')
+        run: .github/scripts/harness-pool.sh start .github/scripts/go-test.test.sh .github/scripts/go-test.test.sh
+
+      # Needing no Go: its cases read the jsonfiles and rerun reports the runner's harness wrote.
+      - name: Test the report of the Go tests that passed only on their retry
+        if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"ci_ok_retries_test"')
+        run: .github/scripts/harness-pool.sh start .github/scripts/ci-ok-retries.test.sh .github/scripts/ci-ok-retries.test.sh
+
       # After setup-go: its W12 case runs the real go test, go run, go vet and go list through the
       # wrapper over a scratch module, with a build cache, module cache and GOFLAGS of its own.
       - name: Test the Go CPU record's wrapper and runner
@@ -589,6 +612,12 @@ jobs:
       - name: Test the go test step expansion
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"go_test_step_expansion_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/go-test-step-expansion.test.sh .github/scripts/go-test-step-expansion.test.sh
+      # Beside the step reader's test above, and needing no Go and no Bun: its fixtures are
+      # miniature trees the real .github/scripts/check-test-reach.sh reads, one for each kind of
+      # finding it names, and the list of unhomed tests passing, failing and going stale.
+      - name: Test the test-reach search
+        if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"check_test_reach_test"')
+        run: .github/scripts/harness-pool.sh start .github/scripts/check-test-reach.test.sh .github/scripts/check-test-reach.test.sh
 
       # After setup-go too: the check's fixtures run go list over a scratch pair of modules, and
       # the build's build and list a scratch legion for two targets. One step and one filter for
@@ -599,6 +628,37 @@ jobs:
         run: |
           .github/scripts/harness-pool.sh start .github/scripts/check-legion-release-paths.test.sh .github/scripts/check-legion-release-paths.test.sh
           .github/scripts/harness-pool.sh start .github/scripts/release-build-legion.test.sh .github/scripts/release-build-legion.test.sh
+
+      # After setup-go, and on a Postgres of its own: the harness copies HEAD's tree into a scratch
+      # repository, writes a daemon API contract entry on each of two branches with
+      # scripts/daemon-contract-entry.sh, merges the two in both orders, and runs internal/api's
+      # tests six times, which clone their databases from the server LEGION_TEST_PG_DSN names, and
+      # the contract check and `legion version --contracts` over each merge. The Postgres is
+      # .github/actions/ci-postgres's, started behind the harness's own gate, so a run that does not
+      # select the harness starts none. The gate is the entry scheme alone, since only an edit of
+      # how an entry is written, ranked, registered or checked can make two entries' merge conflict
+      # or renumber, and daemon-go runs internal/api's tests on every other change of their closure.
+      - name: Start the Postgres of the contract merge-order harness
+        if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"daemon_api_contract_merge_order_test"')
+        uses: ./.github/actions/ci-postgres
+      - name: Test two daemon API contract entries merging in either order (a scratch repository)
+        if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"daemon_api_contract_merge_order_test"')
+        env:
+          LEGION_TEST_PG_DSN: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+        run: .github/scripts/harness-pool.sh start .github/scripts/daemon-api-contract-merge-order.test.sh .github/scripts/daemon-api-contract-merge-order.test.sh
+
+      # After setup-go: the harness makes branches, in worktrees of this checkout, from 7b36efde, a
+      # commit of main from before dispatch://INFRA-1569's cutover that still declares `const
+      # DaemonAPIVersion` (the merge base it takes by default holds none since the cutover), converts
+      # them with scripts/daemon-contract-convert.sh against HEAD, and runs internal/api's goldens,
+      # entry fixtures and shape gate there by name, none of which opens a database. The checkout is
+      # one commit deep and the conversion merges HEAD into those branches, so the step first fetches
+      # HEAD's history, with no blob: a worktree's checkout fetches the blobs it reads.
+      - name: Test the conversion of a daemon contract branch made before the cutover (scratch worktrees)
+        if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"daemon_contract_convert_test"')
+        run: |
+          git fetch --filter=blob:none --unshallow origin "$(git rev-parse HEAD)"
+          .github/scripts/harness-pool.sh start scripts/daemon-contract-convert.test.sh scripts/daemon-contract-convert.test.sh 7b36efde245ed7125aee3dd37da1624b05574b49
 
       # The label terms of ci.yaml's changes outputs, evaluated from ci.yaml itself: full-ci, the
       # lane labels and a label that names nothing. After the fetch above: the filter names are the
@@ -616,28 +676,9 @@ jobs:
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"go_work_sum"')
         run: .github/scripts/check-go-work-sum.sh
 
-      # After setup-go, since held-port.test.ts builds the real envoy-listener and hands it a held
-      # socket; and after the harnesses above are queued, so they run beside it rather than
-      # after it (check-ci-filters.test.sh alone took 100 s in run 45107561644's test job).
-      # nats-image.test.ts and worker-tar.test.ts are left out: lint runs both on every run,
-      # whether or not the test job runs.
-      # The root package.json's test:e2e-lib holds the run, so CI and every local or pod runner use
-      # one command (bun run hands it the --path-ignore-patterns after the script's own words):
-      # --timeout bounds each row, and each beforeEach or afterEach hook, at 200 s, in place of Bun's
-      # default of 5 s (Bun 1.4.4 reads no [test] timeout from bunfig.toml). It is a hang guard only:
-      # each row's verdict is its own assertions. Measured with 8 busy loops on the two CPUs the whole
-      # directory ran on (2026-11-20, main d36289cb84), the slowest row that passed took 98.5 s and 58
-      # rows took more than 5 s; 200 s is about twice the slowest. The rows whose shells wait set
-      # their own bound in their file and give up 20 s inside it, so a wait that gives up still names
-      # what it waited for. --parallel=8 runs the files in eight worker processes
-      # rather than one after another. Most rows wait on a child process, a socket or a bound rather
-      # than compute, so eight workers on this runner's four CPUs finish sooner than four: the step
-      # took 50.4 s with one worker per CPU (job 137329421934) and 34.2 s with eight (job
-      # 137338546977), against a median 178 s run alone over 412 pull-request runs of 2026-11-22,
-      # before the harnesses above ran beside it. app-logins.test.ts's rows, 32.5 s in that run, are
-      # one file in one worker, the floor of the step at any worker count.
+      # why: .github/ci-notes/ci-job-test.md#why-the-live-proofs-libraries-run-as-one-bun-step-after-setup-go
       - id: e2e-lib-tests
-        name: Test the live proofs' libraries (the GitHub ingress bridge, the proof human's check, the model gateway key command, the design-gate verdict, the held-port helper)
+        name: Test the live proofs' libraries (the model gateway key command, the held-port helper)
         run: >-
           .github/scripts/bun_test_run.py scripts-e2e-lib bun run test:e2e-lib
           --path-ignore-patterns=scripts/e2e/lib/nats-image.test.ts

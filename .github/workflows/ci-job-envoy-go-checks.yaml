@@ -87,6 +87,11 @@ jobs:
       # 137388344183. It is a step before the pool's first start, since a harness started in the
       # background takes the PATH the steps before it left.
       - uses: ./.github/actions/install-helm
+      # backend-count.test.sh's runs of scripts/backend-count.sh go through .github/scripts/go-test.sh,
+      # which runs the stub go test under the gotestsum .github/ci-tools.yaml pins. It is a step
+      # before the pool's first start for the same reason as the helm above.
+      - name: Install gotestsum
+        uses: ./.github/actions/install-gotestsum
       # The runner's load once a second, from before the first harness is queued until the step
       # "Stop sampling the runner's load" (.github/scripts/runner-load.sh): an entry whose CPU is far
       # below its wall waited, and the record the upload keeps then says on what over its interval.

@@ -10,9 +10,8 @@ import (
 // endLinger brings the end of root's linger forward to now: once the park has queued its
 // linger_close row, which await waits for as its caller's waits are bounded, the moment the record
 // says the linger runs to, and then that row, so the linger's end runs at the outbox's next sweep
-// rather than at the configured linger. Another root's linger keeps its own. The idle rig and the
-// retro-after-close live proof's driver both call it. It stands in a file of its own, which names
-// nothing main lacks, so the live proof's negative control lays it over main with the driver.
+// rather than at the configured linger. Another root's linger keeps its own. The idle rig calls it
+// (idle_release_and_wake_test.go).
 func endLinger(t *testing.T, pool *store.Pool, root string, await func(what string, cond func() bool)) {
 	t.Helper()
 	ctx := context.Background()

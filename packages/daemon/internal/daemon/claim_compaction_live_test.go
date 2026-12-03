@@ -1,19 +1,17 @@
-//go:build e2e
-
 // The live proof of the two operations dispatch://INFRA-956 R3 gives an operator and a project's
 // controller over a claim whose provider keeps refusing its session: `legion claims compact` and
 // the controller's `compact`, and `legion claims retry --fresh-session` and the controller's
 // `fresh_session`. Each is driven through both of its doors against real `omp --mode rpc` panes
-// under the real daemon. scripts/e2e/claim-compaction.sh builds this driver with `-tags e2e` and
-// owns the nats-server and the PostgreSQL it runs against.
+// under the real daemon. CI's agent-harness job runs it by name (AGENT_HARNESS_PANE_TESTS in
+// .github/scripts/ci_job_reads.py) on the pinned Oh My Pi, over the PostgreSQL that job gives it
+// and the package's test NATS server.
 //
-// It is a sibling of provider_error_retry_live_test.go and role_prompt_rule_live_test.go, and
-// what the three share is the live-proof
+// It is a sibling of provider_error_retry_live_test.go, and what the two share is the live-proof
 // base that sits beside them (live_agent_proof_test.go): liveAgentProof's reads of a claim and
 // of the daemon's own log, the recording log handler, the model stand-in, the overlay writers,
 // the run's own database and the two plugins packed from this checkout. The local runtime that
 // starts a pane where there is no tmux is localruntime_live_test.go's. What it proves is the
-// other half of R3, so it is a script of its own rather than more steps of that one: the two
+// other half of R3, so it is a test of its own rather than more steps of that one: the two
 // runs would otherwise share a wall clock, and this one starts four panes and waits out a
 // compaction the endpoint holds for over half a minute.
 //
@@ -58,7 +56,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -157,8 +154,9 @@ type compactPane struct {
 // fresh sessions both doors start, and the fresh session that starts a worker whose process is
 // gone, which runs last because it kills the panes the steps before it drive.
 func TestTheOperatorAndTheControllerCompactAClaimsSessionAndStartItFreshLive(t *testing.T) {
-	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
-	fixtureenv.Live(t)
+	// Not parallel: a live proof of the whole daemon and real Oh My Pi panes, whose steps hold
+	// wall-clock bounds (the daemon's own waits and each step's) that the parallel tests' load could
+	// make it miss.
 	r := newClaimCompactionLive(t)
 	r.step("step1-the-panes-run-the-deployments-overlays-and-a-short-session-can-be-compacted", r.overlaysAreTheDeployments)
 	r.step("step2-the-operator-compacts-a-phase-worker-the-ladder-holds", r.operatorCompactsAPhaseWorker)
@@ -176,11 +174,8 @@ func TestTheOperatorAndTheControllerCompactAClaimsSessionAndStartItFreshLive(t *
 // over the local runtime, and the project's controller registered.
 func newClaimCompactionLive(t *testing.T) *claimCompactionLive {
 	t.Helper()
-	omp := os.Getenv(liveOmpPathEnv)
-	if omp == "" {
-		t.Skipf("%s is unset, so there is no Oh My Pi for a pane to run; scripts/e2e/claim-compaction.sh requires it", liveOmpPathEnv)
-	}
-	proof := newLiveProof(t, "scripts/e2e/claim-compaction.sh")
+	omp := paneOMP(t)
+	proof := newLiveProof(t)
 	r := &claimCompactionLive{
 		liveAgentProof: liveAgentProof{liveProof: proof, omp: omp},
 		panes:          map[claim.Token]*compactPane{},
@@ -204,8 +199,7 @@ func newClaimCompactionLive(t *testing.T) *claimCompactionLive {
 	if err != nil {
 		t.Fatalf("read the Oh My Pi version of %s: %v", omp, err)
 	}
-	r.note("Oh My Pi %s at %s (the pod's build, which is the fleet's pin and not this branch's fetch)",
-		strings.TrimSpace(string(version)), omp)
+	r.note("Oh My Pi %s at %s, the binary LEGION_TEST_OMP names", strings.TrimSpace(string(version)), omp)
 
 	root := proofCheckoutRoot(t)
 	work := t.TempDir()
@@ -1684,8 +1678,7 @@ const (
 // request apart (and a `compact`'s summary request as a handoff's, compactSummaryMarker), over
 // the stand-in every such proof shares (live_agent_proof_test.go),
 // which records each request. A step sets each behaviour before it drives the claim, and the two
-// counts of its own are what a step reads back. role_prompt_rule_live_test.go takes this
-// stand-in as it is, at its default, where every turn is answered and no step sets anything.
+// counts of its own are what a step reads back.
 type paneStandin struct {
 	*modelStandin
 

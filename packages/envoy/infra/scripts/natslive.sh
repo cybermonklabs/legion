@@ -8,15 +8,22 @@
 #
 # Each package's -run is the list .github/scripts/go-tagged-tests.sh prints for it, and every list
 # is read before any run starts, so an empty or refused list ends the script with no test
-# running. Each run's output goes to a file in a directory of the script's own, removed on exit,
-# and is printed whole under its own heading as that run ends. It waits by process id, one run at
-# a time, and exits 1 naming each package whose run failed, 2 with no argument, 127 with no
-# gotestsum on PATH (which it reports before testing), and 0 otherwise. Each package heading's
-# (exit N) shows gotestsum's status: go test's own, 128+N if gotestsum forwarded signal N to go
-# test, 127 if a signal gotestsum did not forward ended go test, or 3 for gotestsum's own fault.
+# running. Each run's go test runs under gotestsum through .github/scripts/go-test.sh, as every
+# Go test step of a job ci-ok needs runs its tests: its log names each test's result, and a merge
+# group runs a failed test once more (go-test.sh's header says when). The runs go at once, so each
+# names its own jsonfile (GO_TEST_JSONFILE), a file mktemp makes per package; left to go-test.sh,
+# two runs that start together could both take the same next free name. Each run's output goes to
+# a file in a directory of the script's own, removed on exit, and is printed whole under its own
+# heading as that run ends. It waits by process id, one run at a time, and exits 1 naming each
+# package whose run failed, 2 with no argument, 127 with no gotestsum on PATH (which it reports
+# before testing), and 0 otherwise. Each package heading's (exit N) shows go-test.sh's status,
+# which is gotestsum's where go-test.sh finds nothing else wrong: go test's own, 128+N if gotestsum
+# forwarded signal N to go test, 127 if a signal gotestsum did not forward ended go test, or 3 for
+# gotestsum's own fault (go-test.sh's header says what else it fails on).
 # Its -timeout fires before envoy-infra-go's job limit, so a hung test prints its dump.
 # gotestsum keeps one test2json file per package run in $RUNNER_TEMP/go-test-events/ for the
-# job's artifact. Locally the events go in the same temporary directory as the text logs.
+# job's artifact, with go-test.sh's rerun report beside it. Locally the events go in the same
+# temporary directory as the text logs.
 #
 # .github/scripts/audited_scripts.py's AUDITED_SCRIPTS holds a person's reading of this file,
 # pinned by its SHA-256, and .github/scripts/ci_job_reads.py pins the step to this script and the
@@ -55,8 +62,8 @@ for pkg in "${packages[@]}"; do
 done
 for i in "${!packages[@]}"; do
 	pkg=${packages[$i]}
-	gotestsum --jsonfile "${events[$i]}" --format standard-quiet --raw-command -- \
-		go test -json -count=1 -timeout 25m -tags natslive -run "${pattern[$pkg]}" "$pkg" >"$out/$i.txt" 2>&1 &
+	GO_TEST_JSONFILE="${events[$i]}" ../../../.github/scripts/go-test.sh \
+		go test -count=1 -timeout 25m -tags natslive -run "${pattern[$pkg]}" "$pkg" >"$out/$i.txt" 2>&1 &
 	running[$!]=$i
 done
 failed=()

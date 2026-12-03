@@ -295,17 +295,19 @@ func (issuePod) secretAnnotations(l launch) map[string]string {
 // the provisioning Secret and its in-memory TMPDIR for its one-shot credentials, the issue volume,
 // and the config home that holds the clone's jj configuration. It takes the pod's one
 // reservation, which adds nothing to the pod's: the scheduler counts a pod's request as the larger
-// of its main containers' sum and its largest init container.
+// of its main containers' sum and its largest init container. It takes no operator mount and no
+// operator variable, so the deployment's GitHub base, where it sets one, reaches it as --github-url
+// (githubFlag).
 func (k issuePod) initContainers(r *Runtime, l launch) []corev1.Container {
 	legion, resources := r.tools.Legion, k.resources(r)
 	return []corev1.Container{{
 		Name:  initContainer,
 		Image: r.image,
-		Command: []string{
+		Command: append([]string{
 			legion, "workspace-init", "provision", "--issue", l.spec.Issue, "--repo", l.spec.Repository.String(),
 			"--default-branch", l.spec.DefaultBranch, "--root", TreeRoot,
 			"--credential-helper", workspace.GitHubCredentialHelper,
-		},
+		}, r.githubFlag()...),
 		Env:        r.initEnvironment(l),
 		WorkingDir: TreeRoot,
 		VolumeMounts: []corev1.VolumeMount{

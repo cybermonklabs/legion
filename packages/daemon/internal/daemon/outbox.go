@@ -5031,7 +5031,7 @@ func (r *outbox) ensureReviewClone(ctx context.Context, key string, repo ghrepo.
 	defer releaseStore()
 	if err := r.provisionReview(ctx, workspace.ReviewRequest{
 		Clone: located.Clone, Dir: dir, Repo: repo, Issue: key, DefaultBranch: defaultBranch, Head: head,
-		Origin:    workspace.OriginWithToken(workspace.GitHubURL(repo), mint, r.stateDir),
+		Origin:    workspace.OriginWithToken(workspace.GitHubBase{}.RepositoryURL(repo), mint, r.stateDir),
 		StoreLock: store, CheckoutSlot: r.provisions.slot,
 		Log: func(line string) { r.log.Warn("review clone: "+line, "issue", key) },
 	}); err != nil {

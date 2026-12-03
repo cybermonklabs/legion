@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 var (
@@ -23,22 +25,22 @@ var (
 	_ runtime.ActReader        = (*Runtime)(nil)
 )
 
-// A running issue pod whose configuration has drifted is not replaced where it is found: every
-// role of the issue runs in that one pod, and ending it ends each of their processes mid-turn and
+// A running issue pod whose configuration has drifted is not replaced where it is found: every role
+// of the issue runs in that one pod, and ending it ends each of their processes mid-turn and
 // deletes the disk they work on, with everything unpushed on it. Each reason PodDrift gives has a
 // kind (runtime.DriftKind), declared as one the pod's roles keep working under, which drains, or
 // one they cannot, which breaks. A pod whose drift only drains — its image, its reservation, the
-// operator's volumes and mounts, its disk, its sandbox, a role's overlays, its leak check digest,
-// an owner the daemon newly serves, an exchange identity its roles still trade with — keeps
-// working on what it was made with, however long, until a release of it builds the next pod from
-// the configuration then. For a kind that breaks the daemon opens an update round over the pod.
-// The round asks each role in it to do the steps of its update message (supervise.UpdateTask) and
-// answer (api's claims/ready-for-update), and replaces the pod once every asked role has
-// answered, no turn runs and no claim's activity report holds it (internal/daemon's
-// roundEnd.holding), or at the round's bound (pod_update_grace_minutes) whatever the roles
-// answered and whatever runs, a holding suspension excepted. PodDrift is what the round is opened
-// on, and ReplacePod what ends the round, or ReplaceIssuePod where no role process is left in the
-// pod to name it through; the round itself, its ask and its sweep are the daemon's
+// operator's volumes and mounts, its disk, its sandbox, the GitHub base it was made under, a role's
+// overlays, its leak check digest, an owner the daemon newly serves, an exchange identity its roles
+// still trade with — keeps working on what it was made with, however long, until a release of it
+// builds the next pod from the configuration then. For a kind that breaks the daemon opens an
+// update round over the pod. The round asks each role in it to do the steps of its update message
+// (supervise.UpdateTask) and answer (api's claims/ready-for-update), and replaces the pod once
+// every asked role has answered, no turn runs and no claim's activity report holds it
+// (internal/daemon's roundEnd.holding), or at the round's bound (pod_update_grace_minutes) whatever
+// the roles answered and whatever runs, a holding suspension excepted. PodDrift is what the round
+// is opened on, and ReplacePod what ends the round, or ReplaceIssuePod where no role process is
+// left in the pod to name it through; the round itself, its ask and its sweep are the daemon's
 // (internal/daemon).
 //
 // A launch never replaces a live pod a round covers for one of these reasons (relaunch,
@@ -94,7 +96,12 @@ const podShapeAnnotation = "legion.dev/pod-shape"
 // value, never the daemon's own derivation of it, which the daemon changes with its own releases:
 // volumes and mounts are runtime.kubernetes.pod's alone (Options.Pod), and resources the pod
 // kind's one reservation. Sandbox is where a microVM pod runs (sandboxShape), and nil for a gVisor
-// pod, which so records exactly what it recorded before the sandbox setting existed.
+// pod, which so records exactly what it recorded before the sandbox setting existed. GitHub is the
+// deployment's GitHub base the pod was made under (Options.GitHubURL), which its clones name as
+// their remotes: its URL where it is not GitHub's own, and empty, left out (omitempty), for
+// GitHub's own, so a shape under GitHub's own base encodes byte for byte as it did before the
+// setting existed, which the manifest goldens hold. A role started in a kept pod is told that base
+// (recordedGitHubBase).
 //
 // The field order is fixed and encoding/json's own: Go sorts a map's keys, so a ResourceList
 // encodes the same whatever order it was built in, and a resource.Quantity marshals as its own
@@ -108,6 +115,7 @@ type podShapeRecord struct {
 	Mounts    []corev1.VolumeMount        `json:"mounts,omitempty"`
 	Disk      string                      `json:"disk"`
 	Sandbox   *sandboxShape               `json:"sandbox,omitempty"`
+	GitHub    string                      `json:"github,omitempty"`
 }
 
 // sandboxShape is the sandbox a microVM pod runs in, as its shape records it: the RuntimeClass it
@@ -155,9 +163,9 @@ type sandboxMetadataShape struct {
 // operator's volumes and mounts, the size of the pod's disk, and, for a pod that runs in a
 // microVM, where that microVM runs, its RuntimeClass and guest memory, and whether the pod keeps
 // its volume (microVM, launch.microVM; nil for a gVisor pod, which records no sandbox), its disk's
-// class an issue pod's alone (microVMDiskClass). An encoding failure is unreachable — every field
-// is an API object, a string, a number or a bool — and is logged and recorded as no shape, compared
-// by image alone.
+// class an issue pod's alone (microVMDiskClass), and the GitHub base where it is not GitHub's own.
+// An encoding failure is unreachable — every field is an API object, a string, a number or a bool
+// — and is logged and recorded as no shape, compared by image alone.
 //
 // Every field is settled when the runtime is built and never written again, so the runtime calls
 // this once per kind and sandbox, as it is built, and keeps what it answers (podShapes,
@@ -174,6 +182,10 @@ func podShape(r *Runtime, kind podKind, microVM *MicroVM) string {
 			where.Metadata = &sandboxMetadataShape{WorkloadPool: endpoint.WorkloadPool, IdentityProvider: endpoint.IdentityProvider}
 		}
 	}
+	var github string
+	if !r.github.IsZero() {
+		github = r.github.URL()
+	}
 	encoded, err := json.Marshal(podShapeRecord{
 		Image:     r.image,
 		Resources: kind.resources(r),
@@ -181,6 +193,7 @@ func podShape(r *Runtime, kind podKind, microVM *MicroVM) string {
 		Mounts:    r.pod.VolumeMounts,
 		Disk:      r.volumeSize.String(),
 		Sandbox:   where,
+		GitHub:    github,
 	})
 	if err != nil {
 		r.log.Error("sandbox runtime: the pod shape cannot be encoded; pods will be compared by image alone", "error", err)
@@ -253,9 +266,10 @@ func (c SandboxConfig) ofIssueLabel(label string) SandboxType {
 
 // podShapeDrift names what the pod of the Sandbox read as s was built from that the runtime would
 // build a pod from otherwise now (want, podShape), one reason per key, each of the key's own kind:
-// `image`, `resources`, `volumes`, `mounts`, `disk` or `sandbox`, with what the pod holds and
-// would be handed now. `sandbox` is where a microVM pod runs (sandboxShape) and null for a gVisor
-// pod, so a pod whose issue moved from one sandbox to the other reads null on one side. A
+// `image`, `resources`, `volumes`, `mounts`, `disk`, `sandbox` or `github_base`, with what the pod
+// holds and would be handed now. `sandbox` is where a microVM pod runs (sandboxShape) and null for
+// a gVisor pod, so a pod whose issue moved from one sandbox to the other reads null on one side;
+// `github_base` names GitHub's own base where a shape records none (podShapeRecord.GitHub). A
 // recorded shape this daemon cannot read is one reason of its own kind
 // (runtime.DriftUnreadableShape). Nil means nothing drifted.
 //
@@ -305,7 +319,35 @@ func podShapeDrift(s *sandbox, want string) runtime.DriftReasons {
 		drifted = append(drifted, runtime.DriftReason{Kind: runtime.DriftDisk, Text: "disk " + was.Disk + ", now " + now.Disk})
 	}
 	named(runtime.DriftSandbox, was.Sandbox, now.Sandbox)
+	if was.GitHub != now.GitHub {
+		drifted = append(drifted, runtime.DriftReason{Kind: runtime.DriftGitHubBase,
+			Text: "GitHub base " + cmp.Or(was.GitHub, workspace.DefaultGitHubURL) + ", now " + cmp.Or(now.GitHub, workspace.DefaultGitHubURL)})
+	}
 	return drifted
+}
+
+// recordedGitHubBase is the GitHub base the pod of the Sandbox read as s was made under, as its
+// template's shape records it (podShapeRecord.GitHub), which a role started in that kept pod is
+// told (keptPod.github): its clones name that base. A template whose shape names none was made
+// under GitHub's own base, as was one that records no shape at all, written before the shape
+// existed and so before github_url did. A shape this daemon cannot read is the configuration now:
+// that shape breaks (DriftUnreadableShape), and its round replaces the pod. A recorded base it
+// does not take, which no daemon writes, is the configuration now too: the shape reads as drift of
+// the GitHub base (podShapeDrift), which drains.
+func recordedGitHubBase(s *sandbox, now workspace.GitHubBase) workspace.GitHubBase {
+	held := s.Spec.PodTemplate.Metadata.Annotations[podShapeAnnotation]
+	if held == "" {
+		return workspace.GitHubBase{}
+	}
+	var record podShapeRecord
+	if err := json.Unmarshal([]byte(held), &record); err != nil {
+		return now
+	}
+	base, err := workspace.ParseOptionalGitHubURL("the pod's recorded GitHub base", record.GitHub)
+	if err != nil {
+		return now
+	}
+	return base
 }
 
 // shapeValue is one part of a shape as a drift reason names it: its own JSON, which is how the
@@ -402,17 +444,18 @@ func podImageDrift(s *sandbox, want string) bool {
 //
 // It is the configuration a running pod cannot be changed to carry, read from four sources: what
 // its template was built from (shapeDrift — the image, the kind's reservation, the operator's
-// volumes and mounts, the disk, and the sandbox its issue's pod runs in), the leak check digest
-// its install is held to (leakCheckDrift), the ServiceAccount the pod runs as (accountDrift), and
-// what the live pod itself holds: the roles its launcher runs (rolesDrift) and what driftedInPod
-// reads — the operator's volume and mount holding its role's overlays, the secrets broker's
-// enrollment, the exchange identity, the session store, and the GitHub owners its gh volume
-// projects a directory for. Beside them is the contract of the daemon that made the pod, read
-// against the floor (floorDrift). The daemon opens an update round over the pod for a kind that
-// breaks (runtime.DriftReasons.Breaks), and for the roles of a claim the pod was built without,
-// which a start waits on (runtime.DriftKind.StartWaits, runtime.DriftReasons.OpensRound); a pod
-// whose drift only drains otherwise keeps working until a release of it. The two facets whose
-// worker cannot be reached at all stay a launch's business and are never a round's (movedInPod).
+// volumes and mounts, the disk, the sandbox its issue's pod runs in, and the GitHub base), the
+// leak check digest its install is held to (leakCheckDrift), the ServiceAccount the pod runs as
+// (accountDrift), and what the live pod itself holds: the roles its launcher runs (rolesDrift) and
+// what driftedInPod reads — the operator's volume and mount holding its role's overlays, the
+// secrets broker's enrollment, the exchange identity, the session store, and the GitHub owners its
+// gh volume projects a directory for. Beside them is the contract of the daemon that made the pod,
+// read against the floor (floorDrift). The daemon opens an update round over the pod for a kind
+// that breaks (runtime.DriftReasons.Breaks), and for the roles of a claim the pod was built
+// without, which a start waits on (runtime.DriftKind.StartWaits, runtime.DriftReasons.OpensRound);
+// a pod whose drift only drains otherwise keeps working until a release of it. The two facets
+// whose worker cannot be reached at all stay a launch's business and are never a round's
+// (movedInPod).
 //
 // It answers nothing for a claim with no process — such a claim records no pod, so no pod of it
 // is gone — and nothing for a pod no round covers (roundCovers), today the project controller's:

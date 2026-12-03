@@ -60,7 +60,7 @@ func (g *Guard) destinationTips(ctx context.Context, dir, url string) ([]string,
 	defer cancel()
 	var stderr strings.Builder
 	status, out, err := g.run(bounded, child{
-		argv:    gitArgv(slices.Concat(heldReadCredential, []string{"ls-remote", "--heads", "--tags", "--", againstDir(dir, url)})...),
+		argv:    gitArgv(slices.Concat(g.heldReadCredential(), []string{"ls-remote", "--heads", "--tags", "--", againstDir(dir, url)})...),
 		dir:     "/",
 		inherit: heldReadInherits,
 		env:     readsNoConfigFile,
@@ -144,15 +144,18 @@ func heldReadInherits(_ []string) func(name, value string) bool {
 	}
 }
 
-// heldReadCredential passes the pod's GitHub settings on the command line, in sandbox order.
-var heldReadCredential = func() []string {
-	pairs := workspace.GitHubCredentialPairs()
+// heldReadCredential passes the pod's GitHub settings on the command line, in sandbox order, for
+// the GitHub base the guard's base environment names (workspace.GitHubURLVar, read as
+// workspace.GitHubURLOrDefault reads it): the base the role's own git pushed to, whose remote is
+// the destination read here.
+func (g *Guard) heldReadCredential() []string {
+	pairs := workspace.GitHubURLOrDefault(func(name string) string { return value(g.base(), name) }).CredentialPairs()
 	args := make([]string, 0, 2*len(pairs))
 	for _, pair := range pairs {
 		args = append(args, "-c", pair[0]+"="+pair[1])
 	}
 	return args
-}()
+}
 
 // againstDir resolves a relative local path from dir; advertised refuses an empty URL before it
 // gets here. Git treats a colon before any slash as scp syntax. Joining without cleaning preserves

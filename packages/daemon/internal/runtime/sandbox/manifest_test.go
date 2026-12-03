@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 var updateGolden = flag.Bool("update", false, "rewrite the manifest goldens this package pins")
@@ -319,9 +320,9 @@ func TestManifestGoldens(t *testing.T) {
 }
 
 // The root issue pod under the Go live harnesses' operator pod (deploy/kubernetes/operator-route/
-// pod.yml), which Stage 4b's pod shape (shape_problems in scripts/e2e/stage4b-sandbox-tree.sh)
-// judges: the golden is the pod a live run's daemon builds from that fixture, so the shape's rules
-// are run against what the renderer puts where (scripts/e2e/lib/stage4b-pods.test.ts).
+// pod.yml): the golden is the pod a live run's daemon builds from that fixture, which the kind
+// job's Stage 4b test holds to the issue pod's shape (stage4bPodShape in
+// internal/daemon/kind_pod_shape_test.go).
 func TestOperatorRouteGolden(t *testing.T) {
 	t.Parallel()
 	opts := goldenOptions()
@@ -1520,6 +1521,7 @@ func TestRuntimeOwnedIsWhatTheWorkerContainerIsToldByTheRuntime(t *testing.T) {
 			opts.DispatchURL, opts.Dispatch = "https://dispatch.internal", DispatchCredential{Bearer: "dispatch-bearer"}
 			opts.AgentSecrets = agentSecrets
 			opts.TestPostgres = true
+			opts.GitHubURL = workspace.HTTPGitHub()
 			opts.Pod.Env = map[string]string{"PI_CONFIG_FILES": "/etc/legion-operator/overlay.yml"}
 			r, err := configure(opts)
 			if err != nil {
@@ -1669,7 +1671,7 @@ func TestHandedAddressesAreEveryAddressAPodCarries(t *testing.T) {
 				}
 			}
 			gitConfig := map[string]bool{}
-			for _, entry := range GitConfigEnv() {
+			for _, entry := range GitConfigEnv(workspace.GitHubBase{}) {
 				gitConfig[entry.Name] = true
 			}
 			for _, pair := range start.Env {
@@ -2237,12 +2239,15 @@ func TestLegionsOwnNamesAreWhatItsPodsCarry(t *testing.T) {
 	opts := goldenOptions()
 	opts.DispatchURL, opts.Dispatch = "https://dispatch.internal", DispatchCredential{Bearer: "dispatch-bearer"}
 	opts.ProviderKeys = map[string]string{"ANTHROPIC_API_KEY": "anthropic"}
-	// With every optional piece configured: the pod's own test database is one (testPGVolume), and
-	// a microVM project's metadata endpoint another (workloadIdentityTokenVolume, under RolesDir in
-	// an issue pod and at ControllerWorkloadIdentityDir in the controller's).
+	// With every optional piece configured: the pod's own test database is one (testPGVolume), a
+	// microVM project's metadata endpoint another (workloadIdentityTokenVolume, under RolesDir in
+	// an issue pod and at ControllerWorkloadIdentityDir in the controller's), and a GitHub base
+	// other than the default a third (LEGION_GITHUB_URL, which a pod carries only where the
+	// deployment's github_url names one).
 	opts.TestPostgres = true
 	opts.Pod.Env = map[string]string{"PI_CONFIG_FILES": "/etc/legion-operator/overlay.yml"}
 	opts.Sandbox = SandboxConfig{Type: SandboxMicroVM, MicroVM: testMicroVM()}
+	opts.GitHubURL = workspace.HTTPGitHub()
 	for name, agentSecrets := range map[string]*AgentSecrets{
 		"the exchange identity on":  exchangeEnrolled(),
 		"the exchange identity off": rootEnrolled(),

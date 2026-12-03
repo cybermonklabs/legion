@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { scriptFunctions } from "./script-functions";
 
-// nats-callout-sessions.sh --real-hosts holds the omp it runs to the build .omp-pin names: omp
+// nats-callout-sessions.sh holds the omp it runs to the build .omp-pin names: omp
 // --version prints the release alone, so a mise install of the pinned tool is held to the build by
 // its directory (omp_install_refusal). mise names that directory for the tool, `:` and `/` turned
 // into `-` (measured: github:cybermonklabs/oh-my-pi installs under

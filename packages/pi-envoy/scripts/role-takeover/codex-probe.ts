@@ -5,10 +5,9 @@
  *
  * It reads that environment from `--environ`, a copy of the server's `/proc/<pid>/environ` the
  * script took while the server waited for its session record (`codex_keep_server_env`,
- * scripts/e2e/lib/codex-host.sh): what Codex (or the stand-in `codex`,
- * role-takeover/codex-client.ts) handed it, which the plugin manifest's `env_vars` filtered. It
- * resolves which NATS credential the plugin's own settings give that environment, by the calls the
- * server makes (`sessionSettings` over `sessionConfigFile("codex", …)`,
+ * scripts/e2e/lib/codex-host.sh): what Codex handed it, which the plugin manifest's `env_vars`
+ * filtered. It resolves which NATS credential the plugin's own settings give that environment, by
+ * the calls the server makes (`sessionSettings` over `sessionConfigFile("codex", …)`,
  * packages/claude-envoy/src/codex/codex-server.ts), so the session's envoy.json and `NATS_AUTH`
  * decide as they decide for the server. Then it runs natsprobe in that environment, naming
  * `--session` as the session it trades under (`AGENT_SECRETS_SESSION`, natsprobe's name for what the

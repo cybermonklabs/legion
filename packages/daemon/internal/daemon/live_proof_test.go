@@ -1,19 +1,19 @@
 // The harness this package's whole-daemon live proofs share: every *_live_test.go of this package
 // that embeds liveProof, directly or through live_issue_proof_test.go's liveIssueProof, those that
-// drive real Oh My Pi panes through liveAgentProof among them. Each one carrying the `e2e` build tag
-// is built by a script of its own under scripts/e2e, which makes the same run around it through
-// scripts/e2e/lib/live-daemon-proof.sh; admission_issues_live_test.go, which carries no build tag,
-// runs in the ordinary `go test ./internal/daemon/` on the broker that package's other tests take
-// (newLiveProofOn over workflowNATS), which is why this file carries no build tag of its own.
+// drive real Oh My Pi panes through liveAgentProof among them. The proofs that drive no agent and
+// carry no build tag are ordinary tests of the package: CI's daemon-live job runs them by name,
+// and admission_issues_live_test.go runs in the daemon-go job's `go test ./internal/daemon/` with
+// the package's other tests. The proofs still built with `-tags e2e` build this file too, which is
+// why it carries no build tag of its own.
 //
 // A driver embeds liveProof, which holds what every such proof needs before and around the daemon
-// it boots: the configuration it boots with (newLiveProof reads the broker LEGION_E2E_NATS_URL
-// names, skips when it names none, and builds workflowConfig around it), the log file the script
-// names, the stand-ins for Dispatch and Envoy's listener, the store the daemon runs on, the
-// seeding of a tree into the next free admission slots (admit), and the reads and writes a step
-// makes of them: the envelopes it publishes, the events it waits for the daemon to take, and the
-// notices an issue's architect is told (architectNotices). What the driver keeps is what its own
-// proof drives.
+// it boots: the configuration it boots with (newLiveProof takes the broker the package's other
+// tests take, workflowNATS, and builds workflowConfig around it), the directory its logs go to
+// (liveLogDir), the stand-ins for Dispatch and Envoy's listener, the store the daemon runs on, the
+// seeding of a tree into the next free admission slots (admit), the reads and writes a step makes
+// of them: the envelopes it publishes, the events it waits for the daemon to take, and the notices
+// an issue's architect is told (architectNotices), and the daemon's own log as a step reads it
+// back (recordingLog). What the driver keeps is what its own proof drives.
 package daemon
 
 import (
@@ -23,8 +23,10 @@ import (
 	"log/slog"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -39,18 +41,21 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// liveNATSURLEnv names the running nats-server the script hands the driver. Unset, a driver skips
-// rather than starting a broker of its own, so `go vet -tags e2e ./...` and a plain `go test -tags
-// e2e ./internal/daemon` still compile and run it.
-const liveNATSURLEnv = "LEGION_E2E_NATS_URL"
+// liveLogDirEnv names the directory the logs of what a live proof runs go to, in a directory of
+// each test's own (liveLogDir): the booted daemon's own log at debug, and the log of each process
+// a driver starts beside it, such as a real Dispatch. CI's daemon-live job sets it under the
+// runner's temporary directory and uploads it when the job fails. Unset, the daemon's log is
+// dropped, as every other test in this package drops it.
+const liveLogDirEnv = "LEGION_TEST_DAEMON_LOG_DIR"
 
-// liveDaemonLogEnv names the file the booted daemon's own log is written to, at debug, for the
-// run's evidence. Unset, the daemon's log is dropped, as every other test in this package drops
-// it.
-const liveDaemonLogEnv = "LEGION_E2E_DAEMON_LOG"
+// liveJob is the ci.yaml job that runs the whole-daemon proofs newLiveProof readies, and so the
+// job a missing prerequisite of theirs names on GitHub Actions (testprereq.Require, and
+// testdb.DSNFor for LEGION_TEST_PG_DSN).
+const liveJob = "daemon-live"
 
 // liveSettle is how long a step that must see nothing happen watches for it: what it must not see
 // — the boot's sweep of merged pull requests, which runs behind the API, or a notice the outbox
@@ -66,13 +71,12 @@ type composedRole struct {
 	root bool
 }
 
-// composedParts is, for each role a live proof holds a launch's role prompt to, the parts of the
-// composer's snapshot that prompts.Composer.Compose gives that role, in its order, as paths below
-// the state directory's prompts/: at boot prompts.New writes shared/ from the role prompts the
-// daemon embeds, and go/ from the daemon's own parts. It is this package's one copy of the
-// composer's lists. role_prompt_rule_live_test.go reads its three roles from it, and
-// conflict_merger_live_test.go its merger; the unit tests of internal/prompts hold the composer to
-// their own.
+// composedParts is, for each role it names, the parts of the composer's snapshot that
+// prompts.Composer.Compose gives that role, in its order, as paths below the state directory's
+// prompts/: at boot prompts.New writes shared/ from the role prompts the daemon embeds, and go/
+// from the daemon's own parts. It is this package's one copy of the composer's lists, of which
+// conflict_merger_live_test.go reads its merger's; the unit tests of internal/prompts hold the
+// composer to their own.
 var composedParts = map[composedRole][]string{
 	{claim.RoleArchitect, true}:  {"shared/architect-root.md", "go/architect-root.md", "go/architect-common.md"},
 	{claim.RoleArchitect, false}: {"shared/architect.md", "go/architect.md", "go/architect-common.md"},
@@ -81,7 +85,7 @@ var composedParts = map[composedRole][]string{
 }
 
 // liveProof is what a run of a live proof holds whatever it proves: the booted daemon, the
-// configuration it was booted with, a JetStream client of the script's broker, the Dispatch and
+// configuration it was booted with, a JetStream client of the proof's broker, the Dispatch and
 // Envoy listener stand-ins the steps read the daemon's own writes back from, and the daemon's own
 // store, which seeds the fixture.
 type liveProof struct {
@@ -96,16 +100,15 @@ type liveProof struct {
 	project string
 }
 
-// newLiveProof is newLiveProofOn over the broker liveNATSURLEnv names, which boot refuses to run
-// without. With no broker named, the test skips, naming script, the driver's own script that
-// starts one: a proof whose script owns a nats-server of its own is driven by that script alone.
-func newLiveProof(t *testing.T, script string) liveProof {
+// newLiveProof is newLiveProofOn over the broker the package's other tests take (workflowNATS):
+// the running server LEGION_TEST_NATS_URL and LEGION_TEST_NATS_MONITOR_URL name, or testnats' own
+// container. It reads the PostgreSQL the daemon runs on first, as testConfig reads it again, so
+// that on GitHub Actions a missing LEGION_TEST_PG_DSN fails the test naming liveJob, the job that
+// gives it to these tests (testdb.DSNFor).
+func newLiveProof(t *testing.T) liveProof {
 	t.Helper()
-	natsURL := os.Getenv(liveNATSURLEnv)
-	if natsURL == "" {
-		t.Skipf("%s is unset, so there is no broker to drive the daemon's intake through; %s starts a nats-server and sets it", liveNATSURLEnv, script)
-	}
-	return newLiveProofOn(t, natsURL)
+	testdb.DSNFor(t, liveJob)
+	return newLiveProofOn(t, workflowNATS(t))
 }
 
 // newLiveProofOn readies workflowConfig over natsURL for a driver to seed and boot: Dispatch and
@@ -138,14 +141,15 @@ func newLiveProofOn(t *testing.T, natsURL string) liveProof {
 	return p
 }
 
-// log is where the booted daemon writes its own log: the file liveDaemonLogEnv names, appended to
-// across a restart, and nowhere when it names none.
+// log is where the booted daemon writes its own log: daemon.log in the test's log directory
+// (liveLogDir), appended to across a restart, and nowhere when there is none.
 func (p *liveProof) log() *slog.Logger {
 	p.t.Helper()
-	path := os.Getenv(liveDaemonLogEnv)
-	if path == "" {
+	dir := liveLogDir(p.t)
+	if dir == "" {
 		return quietLogger()
 	}
+	path := filepath.Join(dir, "daemon.log")
 	return slog.New(slog.NewTextHandler(evidenceFile(p.t, path), &slog.HandlerOptions{Level: slog.LevelDebug}))
 }
 
@@ -168,6 +172,22 @@ func evidenceFile(t *testing.T, path string) *os.File {
 	}
 	t.Cleanup(func() { file.Close() })
 	return file
+}
+
+// liveLogDir is the test's own directory under the one liveLogDirEnv names, named for the test and
+// made on first use, or "" when that variable is unset. A directory of each test's own keeps the
+// logs of the several proofs one job runs apart, and finds a failed proof's by its name.
+func liveLogDir(t *testing.T) string {
+	t.Helper()
+	root := os.Getenv(liveLogDirEnv)
+	if root == "" {
+		return ""
+	}
+	dir := filepath.Join(root, t.Name())
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatalf("make the test's log directory %s: %v", dir, err)
+	}
+	return dir
 }
 
 // step runs one of the proof's steps between its `== name` and `ok name (<s>s)` lines, as the
@@ -375,4 +395,114 @@ func (p *liveProof) waitArchitectNotices(key, kind string, count int) []listener
 		return len(got) == count
 	})
 	return got
+}
+
+// ---- the daemon's log as a step reads it back ----------------------------------------------------
+
+// loggedRecord is one record the daemon wrote, as a step reads it back: the message, its
+// attributes decoded from JSON, and the moment it was written.
+type loggedRecord struct {
+	Message string
+	Attrs   map[string]any
+	at      time.Time
+}
+
+// recordingLog is the daemon's own log handler with every record also kept in memory, so a step
+// can read what the daemon decided and when. The records still go wherever liveProof.log() sends
+// them: daemon.log in the test's log directory (liveLogDir), or nowhere. A handler the daemon
+// derives with WithAttrs or WithGroup is another recordingLog over the derived inner handler,
+// keeping its records on the same keptRecords and carrying the derivation's attributes, so a step
+// reads a claim's `claim` attribute whether the daemon set it per record or on the logger.
+type recordingLog struct {
+	*keptRecords
+	inner slog.Handler
+	attrs []slog.Attr
+}
+
+// keptRecords is the records the root handler and every handler derived from it share.
+type keptRecords struct {
+	mu      sync.Mutex
+	records []loggedRecord
+}
+
+func newRecordingLog(logger *slog.Logger) *recordingLog {
+	return &recordingLog{keptRecords: &keptRecords{}, inner: logger.Handler()}
+}
+
+func (l *recordingLog) Enabled(context.Context, slog.Level) bool { return true }
+
+func (l *recordingLog) Handle(ctx context.Context, record slog.Record) error {
+	kept := loggedRecord{Message: record.Message, Attrs: map[string]any{}, at: time.Now()}
+	for _, attr := range l.attrs {
+		kept.Attrs[attr.Key] = decodeAttr(attr.Value)
+	}
+	record.Attrs(func(attr slog.Attr) bool {
+		kept.Attrs[attr.Key] = decodeAttr(attr.Value)
+		return true
+	})
+	l.mu.Lock()
+	l.records = append(l.records, kept)
+	l.mu.Unlock()
+	if l.inner.Enabled(ctx, record.Level) {
+		return l.inner.Handle(ctx, record)
+	}
+	return nil
+}
+
+// decodeAttr is one attribute as a step compares it: a number as float64, whatever its Go type, so
+// a step's own literal need not match the daemon's; a duration and every other value as the text
+// the log shows.
+func decodeAttr(value slog.Value) any {
+	switch value.Kind() {
+	case slog.KindInt64:
+		return float64(value.Int64())
+	case slog.KindUint64:
+		return float64(value.Uint64())
+	case slog.KindFloat64:
+		return value.Float64()
+	case slog.KindBool:
+		return value.Bool()
+	default:
+		return value.String()
+	}
+}
+
+func (l *recordingLog) WithAttrs(attrs []slog.Attr) slog.Handler {
+	return &recordingLog{keptRecords: l.keptRecords, inner: l.inner.WithAttrs(attrs),
+		attrs: append(append([]slog.Attr{}, l.attrs...), attrs...)}
+}
+
+func (l *recordingLog) WithGroup(name string) slog.Handler {
+	return &recordingLog{keptRecords: l.keptRecords, inner: l.inner.WithGroup(name), attrs: l.attrs}
+}
+
+func (l *recordingLog) count() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return len(l.records)
+}
+
+func (l *recordingLog) matching(want func(loggedRecord) bool) []loggedRecord {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	var matched []loggedRecord
+	for _, kept := range l.records {
+		if want(kept) {
+			matched = append(matched, kept)
+		}
+	}
+	return matched
+}
+
+// firstAfter is the first record written after the first from, matching want.
+func (l *recordingLog) firstAfter(from int, want func(loggedRecord) bool) *loggedRecord {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for i := from; i < len(l.records); i++ {
+		if want(l.records[i]) {
+			kept := l.records[i]
+			return &kept
+		}
+	}
+	return nil
 }

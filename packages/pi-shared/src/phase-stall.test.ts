@@ -241,9 +241,8 @@ test("a settle in a quiet wait earns none, and the wait ends on a reminder", () 
 // dispatch://INFRA-2746 R4: the reminder goes only to a role the daemon answers owes work, the
 // work of a phase or of a production check, so every sentence of it holds for both. What each
 // refusal's answer means is owedReminder's doc comment; this test finds each sentence by the code
-// it names. The opening and the last sentence are the live proofs' needles:
-// scripts/e2e/lib/claude-transcript.sh reads the last, and the real Oh My Pi's case
-// (packages/pi-legion/extensions/legion-phase-stall-omp.test.ts) reads the opening. The WAITING
+// it names. The opening and the last sentence are the live proof's needles: the real Oh My Pi's
+// case (packages/pi-legion/extensions/legion-phase-stall-omp.test.ts) reads both. The WAITING
 // sentence is dispatch://INFRA-2040's to change.
 test("the reminder text says what to do when handoff_complete is refused HANDOFF_NOT_CURRENT_PHASE", () => {
   const waiting =

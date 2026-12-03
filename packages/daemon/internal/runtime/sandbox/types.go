@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // Scheduling is the placement the operator gives Legion's pods, which share the cluster's general
@@ -238,7 +239,14 @@ type Options struct {
 	Dispatch DispatchCredential
 	// NATSURLs are ENVOY_NATS_URL, comma-joined; none leaves it unset.
 	NATSURLs []string
-	Tools    Tools
+	// GitHubURL is the deployment's GitHub base (legion.yaml's github_url). A base other than
+	// GitHub's own is handed to each process of a pod that reaches GitHub by the route that hands it
+	// its other settings: an issue pod's workspace-init and a repository cache pod's process get
+	// --github-url, and a role gets LEGION_GITHUB_URL (workspace.GitHubURLVar). Every role gets the
+	// base's git settings (GitConfigPairs, through GitConfigEnv). GitHub's own base adds no flag and
+	// no variable.
+	GitHubURL workspace.GitHubBase
+	Tools     Tools
 	// AgentSecrets enrolls every pod with the secrets broker; nil enrolls none. See AgentSecrets.
 	AgentSecrets *AgentSecrets
 	// ControllerSlackChannels is the project's slack_channels, which the controller this runtime

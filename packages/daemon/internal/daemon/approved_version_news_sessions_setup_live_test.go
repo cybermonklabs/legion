@@ -1,5 +1,3 @@
-//go:build e2e
-
 package daemon
 
 // approved_version_news_sessions_setup_live_test.go holds part two's setup of the
@@ -10,10 +8,8 @@ package daemon
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"io/fs"
 	"log/slog"
 	"net/http"
@@ -28,7 +24,6 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 
@@ -132,97 +127,14 @@ func startSessionsNATS(t *testing.T, logs string) string {
 	return "nats://127.0.0.1:" + port
 }
 
-// startSessionsListener starts the Envoy listener from the checkout on natsURL, serving on a
-// loopback port held for it (ENVOY_LISTEN_FD), and waits for its /healthz to answer healthy. Its
-// environment is its own: nothing of this pod's Envoy or Dispatch settings reaches it.
-func startSessionsListener(t *testing.T, logs, natsURL string) string {
-	t.Helper()
-	binary := testbuild.EnvoyBinary(t, "./cmd/listener")
-	held, port := heldSocket(t)
-	command := exec.Command(binary)
-	command.Env = []string{
-		"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir(), "ENVOY_LISTEN_FD=3", "ENVOY_LISTEN_HOST=127.0.0.1",
-		"ENVOY_MACHINE_ID=approved-version-news", "NATS_URLS=" + natsURL,
-	}
-	command.ExtraFiles = []*os.File{held}
-	log := sessionsLog(t, logs, "listener.log", nil)
-	command.Stdout, command.Stderr = log, log
-	startSessionsProcess(t, "the Envoy listener", command)
-	_ = held.Close()
-	base := fmt.Sprintf("http://127.0.0.1:%d", port)
-	sessionsAwait(t, "the Envoy listener's /healthz to answer healthy", 90*time.Second, func() bool {
-		response, err := pollClient.Get(base + "/healthz")
-		if err != nil {
-			return false
-		}
-		defer response.Body.Close()
-		var health struct {
-			Status string `json:"status"`
-		}
-		return json.NewDecoder(response.Body).Decode(&health) == nil && health.Status == "healthy"
-	})
-	return base
-}
-
-// sessionsLog is the file name in the evidence directory, appended to, with also when it is not
-// nil.
-func sessionsLog(t *testing.T, logs, name string, also io.Writer) io.Writer {
-	t.Helper()
-	file, err := os.OpenFile(filepath.Join(logs, name), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-	if err != nil {
-		t.Fatalf("open %s: %v", name, err)
-	}
-	t.Cleanup(func() { file.Close() })
-	if also == nil {
-		return file
-	}
-	return io.MultiWriter(file, also)
-}
-
-// startSessionsProcess starts command and stops it when the test ends: SIGTERM, then SIGKILL ten
-// seconds on.
-func startSessionsProcess(t *testing.T, what string, command *exec.Cmd) {
-	t.Helper()
-	if err := command.Start(); err != nil {
-		t.Fatalf("start %s: %v", what, err)
-	}
-	exited := make(chan struct{})
-	go func() {
-		_ = command.Wait()
-		close(exited)
-	}()
-	t.Cleanup(func() {
-		_ = command.Process.Signal(syscall.SIGTERM)
-		select {
-		case <-exited:
-		case <-time.After(10 * time.Second):
-			_ = command.Process.Kill()
-			<-exited
-		}
-	})
-}
-
-// sessionsAwait polls ready every 250 ms until it holds, and fails the test naming what after
-// within.
-func sessionsAwait(t *testing.T, what string, within time.Duration, ready func() bool) {
-	t.Helper()
-	deadline := time.Now().Add(within)
-	for !ready() {
-		if time.Now().After(deadline) {
-			t.Fatalf("waited %s for %s", within, what)
-		}
-		time.Sleep(250 * time.Millisecond)
-	}
-}
-
 // seed records every member as the daemon holds it mid-run and starts each role the run seeds
 // through the daemon's own start path, in one transaction whose commit runs the hooks its writes
-// register (store.Transact), as a fact the daemon applies writes them, as part one's seed does. Each
+// register (store.Transact), as a fact the daemon applies writes them. Each
 // member is recorded in its tree, in its phase, holding an admission slot, on an open pull request
 // unless it stands in admitted, and its tree's lifecycle is opened under the workflow. A root whose
 // deployment gates spec holds its gate open at version 1, which the person approved on Dispatch
 // too, and its architect's row of the told record says so (seedArchitectTold). Each role is then
-// started by part one's startRoles, which raises its entry and, for a phase worker, writes its
+// started by startRoles, which raises its entry and, for a phase worker, writes its
 // issue's holder row from that gate; a child's own architect is started by the child's first
 // phase start, as every started child's is, which raises no entry. The start's row is taken off
 // the outbox (takeStart), and so are the other rows a child's first phase start queued
@@ -266,13 +178,9 @@ func (r *sessionsRun) seed() {
 			}
 			r.dispatchAgent(http.MethodGet, "/api/v1/issues/"+member.key, nil, http.StatusOK, &listed)
 			status := sessionsStatus(member.phase)
-			title := member.title
-			if title == "" {
-				title = r.s.project
-			}
 			issue := record.Issue{
 				Key: member.key, Repo: r.repo, DefaultBranch: "main", GitHubRepo: r.repo, Tree: member.tree, Project: r.cfg.Project,
-				Title: title, Phase: member.phase, Generation: 1, Status: status,
+				Title: "Approved version news sessions", Phase: member.phase, Generation: 1, Status: status,
 				DispatchStatus: status, Rank: listed.Rank, LastDispatchSeq: listed.LastSeq,
 			}
 			if member.parent != "" {
@@ -285,17 +193,10 @@ func (r *sessionsRun) seed() {
 			}
 			if member.phase != phase.Admitted {
 				number++
-				pr := record.PullRequest{
+				if err := r.records.PutPullRequest(ctx, tx, record.PullRequest{
 					State: record.PullRequestOpen, Issue: member.key, Repo: r.repo, Number: int(number), Branch: "legion/" + member.key,
 					HeadSHA: versionNewsHead(member.key), Base: "main", Failing: []string{},
-				}
-				if member.number != 0 {
-					pr.Number = member.number
-				}
-				if member.head != "" {
-					pr.HeadSHA = member.head
-				}
-				if err := r.records.PutPullRequest(ctx, tx, pr); err != nil {
+				}); err != nil {
 					return err
 				}
 			}
@@ -558,12 +459,12 @@ func (r *sessionsRun) seedClaim(ctx context.Context, member *sessionsMember, rol
 	}
 }
 
-// standAtTheirEntries is the seed's SETUP check, part one's (versionNewsLive.standAtTheirEntries)
-// by the same rule (claimEntries, entryRefusal): each claim the seed wrote stands at an entry of 1
+// standAtTheirEntries is the seed's SETUP check, by the rule the daemon's start path leaves each
+// claim at (claimEntries, entryRefusal): each claim the seed wrote stands at an entry of 1
 // or more of its role's phases row, given that entry, and a claim that holds a task holds it at
 // that entry. A child's own architect is held to its plain start's rule instead
-// (plainStartRefusal): no entry, given none, holding no task. It runs before the boot, where part
-// one's runs after it, because part two's claims are written before the boot rather than by it: a
+// (plainStartRefusal): no entry, given none, holding no task. It runs before the boot, because
+// part two's claims are written before the boot rather than by it: a
 // run whose seed differs stops before any pane starts or spends a model call. A claim that stands
 // anywhere else fails the run's harness, and the failure names the claim and both numbers. Each
 // tree's claims are noted with their entries, which is the run's evidence of them.
@@ -629,11 +530,8 @@ func plainStartRefusal(name string, entry, given int64) string {
 }
 
 // boot boots the whole daemon over the local runtime, in the base arm after writing the base
-// commit's prompt files over the snapshot the boot wrote, then runs the run's beforePanes where it
-// has one, and waits for every seeded claim's pane to report ready. The daemon's token source is
-// the run's workflowTokens where it sets one, else a workflowTokenRecorder. The seed is checked
-// before the daemon starts (standAtTheirEntries). The run's bound (sessionsLive.bound) starts at
-// the boot.
+// commit's prompt files over the snapshot the boot wrote, and waits for every seeded claim's pane
+// to report ready. The seed is checked before the daemon starts (standAtTheirEntries).
 func (r *sessionsRun) boot() {
 	t := r.t
 	t.Helper()
@@ -644,27 +542,18 @@ func (r *sessionsRun) boot() {
 	wired := o.runtime
 	o.runtime = func(ctx context.Context, listener *stream.Listener, address string, apps appauth.Source,
 		repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, cached func() []ghrepo.Repository) (runtime.Runtime, error) {
-		// The boot snapshotted the prompts and wrote the panes' launcher directory before it
-		// builds the runtime (prompts.New and workerbin.Install, in the plan), and no pane starts
-		// before the runtime exists.
+		// The boot snapshotted the prompts before it builds the runtime (prompts.New, in the
+		// plan), and no pane starts before the runtime exists.
 		if r.arm == sessionsBase {
 			if err := r.s.writeBasePrompts(r.cfg.StateDir); err != nil {
 				return nil, err
 			}
 		}
-		if r.beforePanes != nil {
-			if err := r.beforePanes(r.cfg.StateDir); err != nil {
-				return nil, err
-			}
-		}
 		return wired(ctx, listener, address, apps, repository, st, cached)
 	}
-	o.workflowTokens = r.workflowTokens
-	if o.workflowTokens == nil {
-		o.workflowTokens = &workflowTokenRecorder{}
-	}
+	o.workflowTokens = &workflowTokenRecorder{}
 	r.d = startDaemonLogging(t, r.cfg, o, slog.New(r.daemon))
-	r.deadline = time.Now().Add(r.s.bound)
+	r.deadline = time.Now().Add(sessionsRunBound)
 	for _, member := range r.members {
 		for _, role := range member.roles {
 			r.awaitReady(r.token(member, role))

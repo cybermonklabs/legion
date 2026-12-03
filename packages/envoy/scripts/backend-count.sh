@@ -8,22 +8,28 @@
 # tests (BACKEND_COUNT_REGISTRY names another directory, for this script's own test); with none
 # it prints `UNKNOWN: no registry file` and exits 1. It takes the packages to run first, then
 # `--`, then the tests, and runs, from packages/envoy, only the named tests in only those
-# packages:
+# packages, under gotestsum through .github/scripts/go-test.sh:
 #
-#   go test -json -count=1 -timeout "${GO_TEST_TIMEOUT:-5m}" -run '^(TEST|...)$' [-skip "$GO_TEST_SKIP"] PACKAGE...
+#   go-test.sh go test -count=1 -timeout "${GO_TEST_TIMEOUT:-5m}" -run '^(TEST|...)$' [-skip "$GO_TEST_SKIP"] PACKAGE...
 #
-# and prints one line per named test, `TEST aws=N gcp=M memory=K`, each count the `pass` events
-# of `TEST/<store>` in any of the packages, then `go_test_exit=E`. It counts only the tests it is
-# given, so another test's store subtests cannot stand in for a named test's, and a named test
-# that lives in none of the packages reads 0 on every store. The database broker suites' skips
-# are database-skips.sh's count, not this one's.
+# which prints the test log to stdout as the tests run, each test's `=== RUN` line and its
+# `--- PASS`, `--- FAIL` or `--- SKIP` line, and in a merge group runs a failed test once more
+# from its root test (go-test.sh's header says when). Then it reads the jsonfile, taking each
+# subtest's result from the last attempt that ran it (.github/scripts/go-test.jq,
+# last_attempt_results), and prints one line per named test, `TEST aws=N gcp=M memory=K`, each
+# count the passes of `TEST/<store>` in any of the packages, then `go_test_exit=E`, go-test.sh's
+# exit status. A test that failed once and passed on its rerun is counted by its rerun. It counts
+# only the tests it is given, so another test's store subtests cannot stand in for a named test's,
+# and a named test that lives in none of the packages reads 0 on every store. The database broker
+# suites' skips are database-skips.sh's count, not this one's.
 #
-# On CI, tee keeps the same report in $RUNNER_TEMP/go-test-events/backend-count-*.jsonl for
-# the job's artifact. Locally only the temporary report is written, and it is removed on exit.
+# On CI, the jsonfile is $RUNNER_TEMP/go-test-events/backend-count-*.jsonl, kept for the job's
+# artifact with go-test.sh's rerun report beside it. Locally it is a temporary file, removed on
+# exit.
 #
 # It exits 1 when no package or no test is named, when a package is not a ./ path, when a name is
 # not a Go test name, when the registry holds no store, when a named test has no passing run on
-# some store, or when go test failed or tee could not write the test events; 0 otherwise.
+# some store, when a test failed in its last attempt, or when go-test.sh failed; 0 otherwise.
 # GO_TEST_SKIP is go test's -skip pattern, which a negative control sets to take one store's
 # subtests away ('^(TestA|TestB)$/^memory$'). GO_TEST_TIMEOUT is go test's -timeout, 5m unless
 # set: the named tests take seconds, and CI's job budget counts this step at that bound.
@@ -57,6 +63,8 @@ done
 run="^($(IFS='|'; echo "$*"))\$"
 
 cd "$(dirname "$0")/.."
+# go-test.sh and the go-test.jq it and this script read the jsonfile with.
+scripts="$(cd ../../.github/scripts && pwd)"
 registry="${BACKEND_COUNT_REGISTRY:-internal/cipher/secretstore/backends}"
 stores=()
 for file in "$registry"/*.go; do
@@ -71,34 +79,29 @@ if [ "${#stores[@]}" -eq 0 ]; then
 fi
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
-events="$work/events.json"
-
-artifacts=()
 if [ -n "${RUNNER_TEMP:-}" ]; then
   mkdir -p "$RUNNER_TEMP/go-test-events"
-  artifacts+=("$(mktemp --suffix=.jsonl "$RUNNER_TEMP/go-test-events/backend-count-XXXXXX")")
+  events="$(mktemp --suffix=.jsonl "$RUNNER_TEMP/go-test-events/backend-count-XXXXXX")"
+else
+  events="$work/events.jsonl"
 fi
-pipeline_status=(0 0)
-go test -json -count=1 -timeout "${GO_TEST_TIMEOUT:-5m}" -run "$run" ${GO_TEST_SKIP:+-skip "$GO_TEST_SKIP"} "${packages[@]}" 2>"$work/stderr" |
-  tee "${artifacts[@]}" >"$events" || pipeline_status=("${PIPESTATUS[@]}")
-go_test_exit=${pipeline_status[0]}
-if [ "${pipeline_status[1]}" -ne 0 ]; then
-  echo "backend-count.sh: tee could not write the test events" >&2
-  echo "go_test_exit=$go_test_exit"
-  cat "$work/stderr" >&2
-  exit 1
-fi
+
+go_test_exit=0
+GO_TEST_JSONFILE="$events" "$scripts/go-test.sh" go test -count=1 -timeout "${GO_TEST_TIMEOUT:-5m}" -run "$run" \
+  ${GO_TEST_SKIP:+-skip "$GO_TEST_SKIP"} "${packages[@]}" 2>"$work/stderr" || go_test_exit=$?
 if [ ! -s "$events" ]; then
-  echo "backend-count.sh: go test wrote no events (exit $go_test_exit), so nothing was counted:" >&2
+  echo "backend-count.sh: go-test.sh wrote no events (exit $go_test_exit), so nothing was counted:" >&2
   cat "$work/stderr" >&2
   exit 1
 fi
+# Each test's and subtest's result in the last attempt that ran it.
+jq -n -c -L "$scripts" 'include "go-test"; last_attempt_results(inputs) | select(.Test != null)' "$events" >"$work/last"
 
 status=0
 for test in "$@"; do
   counts=()
   for backend in "${stores[@]}"; do
-    n="$(jq -r --arg name "$test/$backend" 'select(.Action == "pass" and .Test == $name) | .Test' "$events" | wc -l)"
+    n="$(jq -r --arg name "$test/$backend" 'select(.Action == "pass" and .Test == $name) | .Test' "$work/last" | wc -l)"
     counts+=("$backend=$n")
     [ "$n" -gt 0 ] || status=1
   done
@@ -106,10 +109,11 @@ for test in "$@"; do
 done
 
 echo "go_test_exit=$go_test_exit"
-if [ "$go_test_exit" -ne 0 ]; then
+failed="$(jq -r 'select(.Action == "fail") | "FAIL \(.Package) \(.Test)"' "$work/last")"
+if [ -n "$failed" ] || [ "$go_test_exit" -ne 0 ]; then
   status=1
-  jq -r 'select(.Action == "fail" and .Test != null) | "FAIL \(.Package) \(.Test)"' "$events" >&2
-  jq -rsj '[.[] | select(.Action == "fail" and .Test != null) | .Test] as $failed | .[] | select(.Action == "output" and .Test != null) | select(.Test as $t | any($failed[]; . == $t)) | .Output' "$events" >&2
+  [ -z "$failed" ] || echo "$failed" >&2
+  jq -rsj --slurpfile last "$work/last" '[$last[] | select(.Action == "fail") | .Test] as $failed | .[] | select(.Action == "output" and .Test != null) | select(.Test as $t | any($failed[]; . == $t)) | .Output' "$events" >&2
   cat "$work/stderr" >&2
 fi
 exit "$status"

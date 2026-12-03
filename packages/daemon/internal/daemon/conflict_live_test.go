@@ -1,18 +1,19 @@
-//go:build e2e
-
-// The harness the two live proofs of a head that conflicts with its base share:
+// The harness of the live proof of a head that conflicts with its base,
+// TestAConflictKeepsThePhaseAndTakesNoTurnOverLive, which drives two issues on one booted daemon:
 // conflict_no_takeover_live_test.go's, a conflict in testing that keeps the tester's round, asks
 // no merge forward and tells the tester once (dispatch://INFRA-4374), and
-// conflict_merger_live_test.go's, a conflict past the review that the merger merges forward. Each
-// driver embeds conflictLive, liveIssueProof (live_issue_proof_test.go) grown for a conflict:
-// the daemon booted with its own log kept in memory as it is written, which the steps read the
-// daemon's decisions of a conflicting head from, and with the listener stand-in refusing a publish
-// to a role no session holds, as the real listener does; what the listener stand-in took on each
-// role topic of an issue since a step's baseline; the notices the issue's architect took since
-// then; the merge-forward messages the daemon logged; the wait for the outbox to have published
-// every message of an issue; the read of a role's connection that must stay silent; the pull
-// request's record of its conflict and its merge forward; and what GitHub answers of the base
-// branch for a head it answers conflicting. What one proof alone drives stays in its driver.
+// conflict_merger_live_test.go's, a conflict past the review that the merger merges forward
+// (cybermonklabs/legion#4979). Each issue's driver embeds conflictLive, liveIssueProof
+// (live_issue_proof_test.go) grown for a conflict: the daemon booted with its own log kept in
+// memory as it is written, which the steps read the daemon's decisions of a conflicting head from,
+// and with the listener stand-in refusing a publish to a role no session holds, as the real
+// listener does; what the listener
+// stand-in took on each role topic of an issue since a step's baseline; the notices the issue's
+// architect took since then; the merge-forward messages the daemon logged; the wait for the outbox
+// to have published every message of an issue; the read of a role's connection that must stay
+// silent; the pull request's record of its conflict and its merge forward; and what GitHub answers
+// of the base branch for a head it answers conflicting. What one issue's steps alone drive stays in
+// its driver. Like the files it serves, this one carries no build tag.
 package daemon
 
 import (
@@ -59,8 +60,9 @@ const conflictSecondReadBound = 3 * time.Minute
 
 // conflictLive is what a live proof of a conflicting head holds beyond liveIssueProof: the daemon's
 // own log, kept in memory as it is written, and how many messages each role topic of the issue had
-// taken, and how many publishes the listener had refused on each, at the step's baseline, so a
-// later step reads what the conflict sent apart from anything before it.
+// taken, how many publishes the listener had refused on each, and how many reads of the issue's
+// pull request GitHub had answered, at the step's baseline, so a later step reads what the
+// conflict sent, and the reads the push onto the base asked for, apart from anything before it.
 type conflictLive struct {
 	liveIssueProof
 	// logged is the daemon's own log, kept in memory as it is written, which the steps read the
@@ -71,6 +73,10 @@ type conflictLive struct {
 	// refused is how many publishes the listener had refused on each role topic of the issue at
 	// that baseline (refusalsOn).
 	refused map[claim.Role]int
+	// readsBefore is how many reads of the issue's pull request GitHub had answered at the baseline
+	// of the push onto the base (liveGitHub's reads), so the steps print the reads that push asked
+	// for.
+	readsBefore int
 }
 
 // bootLogged boots the daemon as liveIssueProof.boot does, with the daemon's own log also kept in

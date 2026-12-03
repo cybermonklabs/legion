@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# legion: tool - measures a small repository's issue pod start at a commit and at its merge base with main, for a person or an agent who changes workspace-init and runs it by hand
 # The issue-pod start proof of issue-pod-start-kind.sh on a small repository, tmux/tmux (master):
 # the same two arms, base and then head, on one runner, each a throwaway kind cluster with two
 # issue pods under gVisor, and the same reads of each arm's second pod, with the verdict that the
@@ -9,8 +10,8 @@
 # Run it from a checkout on an amd64 (x86_64) Linux host whose HEAD is pushed to
 # cybermonklabs/legion, as
 #   bash scripts/e2e/issue-pod-start-small-kind.sh
-# with what issue-pod-start-kind.sh needs. .github/e2e-scripts.json marks it dispatch_only, as that
-# script is: `gh workflow run e2e.yaml --ref <branch> -f script=issue-pod-start-small-kind`.
+# with what issue-pod-start-kind.sh needs, by hand, by a person or an agent, from a checkout of a
+# pushed commit whose worker image worker-image.yaml has published.
 # ISSUE_POD_START_SMALL_EVIDENCE_DIR (default a fresh /tmp directory, kept and printed) keeps its
 # transcript and each arm's evidence.
 set -euo pipefail

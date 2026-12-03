@@ -123,6 +123,9 @@ type Request struct {
 	Issue            string
 	DefaultBranch    string
 	CredentialHelper string
+	// GitHubURL is the GitHub base the clone and its fetches reach and the clone's persisted helper
+	// is scoped to: legion.yaml's github_url.
+	GitHubURL GitHubBase
 	// Source is how FromGitHub or ForIssuePod reaches the repository.
 	Source Source
 	// Log takes the one line provisioning logs: the commits it set aside when it started a merged
@@ -234,7 +237,9 @@ var pinnedGitConfig = [][2]string{{"core.hooksPath", "/dev/null"}, {"gc.auto", "
 
 // transportEnvironment is set on every process provisioning starts before the command's own
 // environment: git reaches a remote over https alone, so a url.<base>.insteadOf the tree wrote
-// cannot turn a clone or fetch into an ext:: command, an ssh command, or a local path.
+// cannot turn a clone or fetch into an ext:: command, an ssh command, or a local path. A transfer
+// under the one-shot credential names its GitHub base's protocol alone in its own environment
+// instead (newProvisioningCredential): http where github_url is http://github.com.
 var transportEnvironment = []string{"GIT_ALLOW_PROTOCOL=https"}
 
 type execRunner struct {
@@ -983,31 +988,34 @@ func ensureFetchConfiguration(ctx context.Context, run Runner, cloneDir string, 
 // that the clone would carry to another.
 const GitHubCredentialHelper = "!legion git-credential"
 
-var gitHubCredentialPairs = [][2]string{
-	{"credential.https://github.com.helper", ""},
-	{"credential.https://github.com.helper", GitHubCredentialHelper},
-	{"credential.https://github.com.useHttpPath", "true"},
+// CredentialPairs returns the settings that select the GitHub credential helper for the base and
+// make Git pass it the repository path. The sandbox puts the pairs in the role environment. The
+// leak guard passes them on the command line when it reads a push's destination.
+func (b GitHubBase) CredentialPairs() [][2]string {
+	helper := b.CredentialKey("helper")
+	return [][2]string{
+		{helper, ""},
+		{helper, GitHubCredentialHelper},
+		{b.CredentialKey("useHttpPath"), "true"},
+	}
 }
 
-// GitHubCredentialPairs returns a copy of the settings that select the GitHub credential helper
-// and make Git pass it the repository path. The sandbox puts the pairs in the role environment.
-// The leak guard passes them on the command line when it reads a push's destination.
-func GitHubCredentialPairs() [][2]string { return slices.Clone(gitHubCredentialPairs) }
-
 // ConfigureRepositoryCredential brings the shared clone's helper to GitHubCredentialHelper and its
-// credential.useHttpPath to true (configureRepositoryCredential) and reports whether it wrote
-// anything: the daemon runs it at every boot over a clone an earlier daemon provisioned, whose
-// helper may still name that daemon's (`legion credential`, or `gh auth git-credential`, which
-// answers every repository from one owner's files), so a pane's git answers from the owner's gh
-// files as a clone provisioned now does. A clone whose two helper keys already end in
-// GitHubCredentialHelper and whose useHttpPath is true is left as it is, so the ordinary boot runs
-// one read per key rather than six writes, and logs no rewrite.
+// credential.useHttpPath to true (ConfigureCloneCredential) and reports whether it wrote anything:
+// the daemon runs it at every boot over a clone an earlier daemon provisioned, whose helper may
+// still name that daemon's (`legion credential`, or `gh auth git-credential`, which answers every
+// repository from one owner's files), so a pane's git answers from the owner's gh files as a clone
+// provisioned now does. Only a tmux daemon has shared clones, and the tmux runtime takes GitHub's
+// own base alone (internal/config's github_url), so the helper is scoped to that base. A clone
+// whose two helper keys already end in GitHubCredentialHelper and whose useHttpPath is true is
+// left as it is, so the ordinary boot runs one read per key rather than six writes, and logs no
+// rewrite.
 func ConfigureRepositoryCredential(ctx context.Context, run Runner, cloneDir string) (bool, error) {
 	gitDir := cloneDir + "/.git"
 	current := true
 	for _, check := range []struct{ key, want string }{
 		{"credential.helper", GitHubCredentialHelper},
-		{"credential.https://github.com.helper", GitHubCredentialHelper},
+		{GitHubBase{}.CredentialKey("helper"), GitHubCredentialHelper},
 		{"credential.useHttpPath", "true"},
 	} {
 		// `git config --get-all` exits 1 for a key the clone never set, which is as stale as an old
@@ -1027,22 +1035,24 @@ func ConfigureRepositoryCredential(ctx context.Context, run Runner, cloneDir str
 	if current {
 		return false, nil
 	}
-	return true, configureRepositoryCredential(ctx, run, cloneDir, GitHubCredentialHelper)
+	return true, ConfigureCloneCredential(ctx, run, cloneDir, GitHubCredentialHelper, GitHubBase{})
 }
 
-// configureRepositoryCredential keeps the clone's persisted helper for worker panes after the
-// one-shot clone/fetch environment has been removed: the clone's own credential.helper, and the
-// one for github.com, each reset and then set to credentialHelper, with credential.interactive
-// off so a helper that answers nothing fails rather than prompts, and credential.useHttpPath on so
-// git tells the helper which repository it asks for, whose owner picks the token. This ports the
-// helper writes in workspace.ts's provisionIssueWorkspace.
-func configureRepositoryCredential(ctx context.Context, run Runner, cloneDir, credentialHelper string) error {
+// ConfigureCloneCredential is the credential every provision writes into the clone it fills
+// (Provision), kept for the clone's roles after the one-shot clone/fetch environment has been
+// removed: the clone's own credential.helper, and the one for the GitHub base github
+// (GitHubBase.CredentialKey), each reset and then set to credentialHelper, with
+// credential.interactive off so a helper that answers nothing fails rather than prompts, and
+// credential.useHttpPath on so git tells the helper which repository it asks for, whose owner
+// picks the token. This ports the helper writes in workspace.ts's provisionIssueWorkspace.
+func ConfigureCloneCredential(ctx context.Context, run Runner, cloneDir, credentialHelper string, github GitHubBase) error {
 	gitDir := cloneDir + "/.git"
+	scoped := github.CredentialKey("helper")
 	for _, argv := range [][]string{
 		{"git", "--git-dir=" + gitDir, "config", "--replace-all", "credential.helper", ""},
 		{"git", "--git-dir=" + gitDir, "config", "--add", "credential.helper", credentialHelper},
-		{"git", "--git-dir=" + gitDir, "config", "--replace-all", "credential.https://github.com.helper", ""},
-		{"git", "--git-dir=" + gitDir, "config", "--add", "credential.https://github.com.helper", credentialHelper},
+		{"git", "--git-dir=" + gitDir, "config", "--replace-all", scoped, ""},
+		{"git", "--git-dir=" + gitDir, "config", "--add", scoped, credentialHelper},
 		{"git", "--git-dir=" + gitDir, "config", "credential.interactive", "false"},
 		{"git", "--git-dir=" + gitDir, "config", "credential.useHttpPath", "true"},
 	} {
@@ -1102,7 +1112,7 @@ func replaceCloneConfig(ctx context.Context, run Runner, cloneDir string, pairs 
 //
 // Every git of an issue pod and of a repository cache gets them, the cache's repack apart, from five
 // places, each for gits the others miss: the role environment's GIT_CONFIG pairs (sandbox's
-// gitConfigPairs, through PackWindowConfig), for every role's git and the git jj runs for a push or
+// GitConfigPairs, through PackWindowConfig), for every role's git and the git jj runs for a push or
 // a fetch; the worker image's /etc/gitconfig (packages/daemon/docker/worker.Dockerfile), for
 // provisioning's git, whose runner removes the role's pairs (execRunner.Run); the shared clone's
 // own configuration (configurePackWindows), for the shared public leak check's git; the
@@ -1126,7 +1136,7 @@ var packWindowConfig = [][2]string{
 }
 
 // PackWindowConfig is packWindowConfig, for the role environment's pairs (sandbox's
-// gitConfigPairs), which carry it after their own.
+// GitConfigPairs), which carry it after their own.
 func PackWindowConfig() [][2]string { return slices.Clone(packWindowConfig) }
 
 // configurePackWindows sets packWindowConfig in the shared clone's own configuration, which

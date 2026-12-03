@@ -18,8 +18,8 @@ GATE = gate("envoy_go", "envoy-go", runs=[
                ENVOY, ["./cmd/cipherd/", "./cmd/cipher/", "./cmd/cipher-helper/", "./internal/cipher/...", "./internal/cipherclient/..."],
                workflow=ENVOY_GO_FILE, tags=f"cipher_no_{kind}", mode="vet")
       for kind in ("kubernetes", "google", "github")),
-    # ADOPTER_PACKAGES' tests, -v, after install-jj, in envoy-go-skips, built from the one list
-    # that also puts the package with that job in the legs file (hold_envoy_legs).
+    # ADOPTER_PACKAGES' tests, under go-test.sh, after install-jj, in envoy-go-skips, built from the
+    # one list that also puts the package with that job in the legs file (hold_envoy_legs).
     step_run(ENVOY_SKIPS_JOB, ADOPTER_STEP, ADOPTER_TEXT, ENVOY, ADOPTER_PKGS, workflow=ENVOY_GO_FILE),
     # Each job of the file with a Postgres service checks its ceiling in a step of its own.
     *[ceiling_run(job, ENVOY_GO_FILE)
@@ -64,10 +64,10 @@ GATE = gate("envoy_go", "envoy-go", runs=[
     # tree, its command and the writer hold's client among them (DATABASE_SKIPS_PKGS less
     # DEFAULT_EXCEPT; hold_envoy_legs holds each of those to a leg here). The Run names every
     # package the unit legs run (ENVOY_UNIT_PACKAGES, from leg_run_packages): those go-legs.yaml
-    # lists in them, and each package `go list ./...` prints that no place names, which leg 5, the
-    # job `unlisted` names, runs - so a change to only such a package's test files starts this
-    # job. Each leg runs the step over its own share, so the legs together compile and run those
-    # packages, each once.
+    # lists in them, and each package `go list ./...` prints that no place names, which leg 6, the
+    # last of the job `unlisted` names, runs - so a change to only such a package's test files
+    # starts this job. Each leg runs the step over its own share, so the legs together compile and
+    # run those packages, each once.
     # It names those and not the superset ./...: the module but the race lane's packages other
     # than those whose skips the legs count and those ENVOY_RACE_AND_PLAIN names (the auth
     # service's natscallout and the test NATS servers run in a leg too),
@@ -123,10 +123,9 @@ GATE = gate("envoy_go", "envoy-go", runs=[
   + ceiling_reads(ENVOY_LEGS_JOB, ENVOY_GO_FILE) + service_settings_reads(ENVOY_LEGS_JOB, ENVOY_GO_FILE)
   + install_jj(ENVOY_SKIPS_JOB, ENVOY_GO_FILE)
   + setup_go(ENVOY_LEGS_JOB, f"{ENVOY}/go.mod", ENVOY_GO_FILE) + bun_job(ENVOY_LEGS_JOB, ENVOY_GO_FILE)
-  + go_test_events(ENVOY_LEGS_JOB, ENVOY_GO_FILE)
   + install_model_tools(ENVOY_LEGS_JOB, ENVOY_GO_FILE)
-  + [read for job in (ENVOY_ALONE_JOB, ENVOY_RACE_IMPOSSIBLE_JOB, ENVOY_SKIPS_JOB, ENVOY_NATSLIVE_JOB)
-     for read in install_gotestsum(job, ENVOY_GO_FILE) + go_test_events(job, ENVOY_GO_FILE)])
+  + [read for job in (ENVOY_LEGS_JOB, ENVOY_ALONE_JOB, ENVOY_RACE_IMPOSSIBLE_JOB, ENVOY_SKIPS_JOB, ENVOY_NATSLIVE_JOB)
+     for read in go_test_runner(job, ENVOY_GO_FILE)])
 GATE = with_reads(GATE, [
     Read('packages/envoy/**', "filter envoy_go held packages/envoy/** by hand before the filters were computed: it selected 728 file(s) no other read of this gate declares", but=('**/*_test.go',)),
 ])

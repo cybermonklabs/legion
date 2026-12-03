@@ -18,21 +18,21 @@ import (
 )
 
 // OMP is the pinned Oh My Pi binary LEGION_TEST_OMP names (.github/actions/install-omp).
-func OMP(t *testing.T) string {
+func OMP(t testing.TB) string {
 	t.Helper()
 	return binary(t, "LEGION_TEST_OMP", "Oh My Pi")
 }
 
 // Claude is the pinned Claude Code binary LEGION_TEST_CLAUDE names
 // (.github/actions/install-claude-code).
-func Claude(t *testing.T) string {
+func Claude(t testing.TB) string {
 	t.Helper()
 	return binary(t, "LEGION_TEST_CLAUDE", "Claude Code")
 }
 
 // UV is the uv the worker image ships, which LEGION_TEST_UV names (.github/actions/install-uv,
 // from worker.Dockerfile's ARG UV_VERSION and ARG UV_SHA256).
-func UV(t *testing.T) string {
+func UV(t testing.TB) string {
 	t.Helper()
 	return binary(t, "LEGION_TEST_UV", "uv")
 }
@@ -77,7 +77,7 @@ func probeCommand(ctx context.Context, home string) *exec.Cmd {
 // binary is the path variable names. A run without one skips, except on GitHub Actions, where
 // ci.yaml's daemon-go job installs every pin and a skip would hide the only check of the code a
 // real binary exercises.
-func binary(t *testing.T, variable, name string) string {
+func binary(t testing.TB, variable, name string) string {
 	t.Helper()
 	path := os.Getenv(variable)
 	switch {

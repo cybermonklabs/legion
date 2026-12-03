@@ -438,10 +438,11 @@ const (
 
 // gitHubStandIn is a real git http-backend that git reaches as https://github.com/acme/widgets:
 // through a CONNECT proxy https_proxy names, with a certificate for github.com that
-// GIT_SSL_CAINFO trusts, both supplied only to its runner. A transfer presents its one-shot
-// credential, which the stand-in requires over Basic auth as GitHub does, refusing any
-// password but token. Each pack request (the protocol v2 `command=fetch` POST) fails the next of
-// failures' ways, then the stand-in serves them.
+// GIT_SSL_CAINFO trusts, and as http://github.com/acme/widgets, the base http://github.com's URL,
+// through a plain listener of its own that http_proxy names, all supplied only to its runner. A
+// transfer presents its one-shot credential, which the stand-in requires over Basic auth as GitHub
+// does, refusing any password but token. Each pack request (the protocol v2 `command=fetch` POST)
+// fails the next of failures' ways, then the stand-in serves them.
 type gitHubStandIn struct {
 	remote string
 	env    []string
@@ -451,6 +452,8 @@ type gitHubStandIn struct {
 	failures  []packFailure
 	attempts  int
 	passwords []string
+	// plain is how many requests reached the plain-HTTP listener.
+	plain int
 }
 
 // runner is the production runner, with testTools' git and jj, whose git reaches the stand-in.
@@ -474,7 +477,7 @@ func newGitHubStandIn(t *testing.T, http2 bool, token string, failures ...packFa
 		t.Fatal(err)
 	}
 	backend := &cgi.Handler{Path: git, Args: []string{"http-backend"}, Env: []string{"GIT_PROJECT_ROOT=" + root, "GIT_HTTP_EXPORT_ALL=1"}}
-	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		user, password, ok := r.BasicAuth()
 		s.mu.Lock()
 		if ok {
@@ -511,17 +514,26 @@ func newGitHubStandIn(t *testing.T, http2 bool, token string, failures ...packFa
 			}
 		}
 		backend.ServeHTTP(w, r)
-	}))
+	})
+	server := httptest.NewUnstartedServer(handler)
 	server.EnableHTTP2 = http2
 	ca, leaf := gitHubCertificate(t)
 	server.TLS = &tls.Config{Certificates: []tls.Certificate{leaf}}
 	server.StartTLS()
 	t.Cleanup(server.Close)
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		s.mu.Lock()
+		s.plain++
+		s.mu.Unlock()
+		handler(w, r)
+	}))
+	t.Cleanup(plain.Close)
 	caFile := filepath.Join(t.TempDir(), "ca.pem")
 	if err := os.WriteFile(caFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: ca}), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	s.env = []string{"GIT_SSL_CAINFO=" + caFile, "https_proxy=http://" + connectProxy(t, server.Listener.Addr().String()), "no_proxy=", "NO_PROXY="}
+	s.env = []string{"GIT_SSL_CAINFO=" + caFile, "https_proxy=http://" + connectProxy(t, server.Listener.Addr().String()),
+		"http_proxy=http://" + plain.Listener.Addr().String(), "no_proxy=", "NO_PROXY="}
 	return s
 }
 
@@ -642,6 +654,14 @@ func (s *gitHubStandIn) attemptCount() int {
 	return s.attempts
 }
 
+// plainRequests is how many requests reached the stand-in over plain HTTP, the base
+// http://github.com's way to it.
+func (s *gitHubStandIn) plainRequests() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.plain
+}
+
 // accept has the stand-in take token as well as the one it was made with.
 func (s *gitHubStandIn) accept(token string) {
 	s.mu.Lock()
@@ -706,7 +726,7 @@ func issuePodRemote(t *testing.T, token func() (string, error), cacheURL string,
 	if err := source.check(ghrepo.MustParse("acme/widgets")); err != nil {
 		t.Fatal(err)
 	}
-	opened, err := source.open(ghrepo.MustParse("acme/widgets"), "legion/WIDGETS-42", "main")
+	opened, err := source.open(ghrepo.MustParse("acme/widgets"), "legion/WIDGETS-42", "main", GitHubBase{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -719,7 +739,7 @@ func issuePodRemote(t *testing.T, token func() (string, error), cacheURL string,
 func fillIssueClone(t *testing.T, run Runner, clock Clock, source remote) (string, error) {
 	t.Helper()
 	clone := filepath.Join(t.TempDir(), "repos", "github.com", "acme", "widgets")
-	return clone, ensureRepoClone(context.Background(), run, clock, clone, GitHubURL(ghrepo.MustParse("acme/widgets")), source)
+	return clone, ensureRepoClone(context.Background(), run, clock, clone, GitHubBase{}.RepositoryURL(ghrepo.MustParse("acme/widgets")), source)
 }
 
 // Against a real git and curl reaching the stand-in as github.com, the failures a production
@@ -2053,7 +2073,7 @@ func cacheStream(url string, clock Clock, log func(string)) CacheStream {
 func assertNoGitHubTransfer(t *testing.T, run *recordingRunner) {
 	t.Helper()
 	for _, call := range run.Calls() {
-		if slices.Contains(call.Argv, GitHubURL(ghrepo.MustParse("acme/widgets"))) {
+		if slices.Contains(call.Argv, GitHubBase{}.RepositoryURL(ghrepo.MustParse("acme/widgets"))) {
 			t.Errorf("the stream reached GitHub: %q", call.Argv)
 		}
 	}

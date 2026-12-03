@@ -3292,7 +3292,7 @@ const DaemonAPIFirstFloor = 293
 // number. One other surface this contract names moves: the Sandbox worker container's environment
 // (manifest.go's `mainEnvironment`) gains four GIT_CONFIG_KEY_<n>/GIT_CONFIG_VALUE_<n> pairs,
 // GIT_CONFIG_KEY_5 to GIT_CONFIG_KEY_8 with their values, which carry the four pack settings of
-// workspace's packWindowConfig after the five pairs before them (sandbox's gitConfigPairs), and
+// workspace's packWindowConfig after the five pairs before them (sandbox's GitConfigPairs), and
 // GIT_CONFIG_COUNT goes from 5 to 9. git reads them and no plugin does: no source under
 // packages/pi-legion, packages/pi-shared, packages/contracts or packages/claude-envoy reads a
 // GIT_CONFIG variable, so they move no plugin's reader and nothing is served down for them. The new

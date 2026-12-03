@@ -390,7 +390,7 @@ func (s specs) reviewerGit(ctx context.Context, c supervise.Claim, repo ghrepo.R
 	if err != nil {
 		return nil, fmt.Errorf("the reviewer's git of %s: %w", c.Token, err)
 	}
-	return git.Env(os.Getenv("PATH"), sandbox.GitConfigPairs()), nil
+	return git.Env(os.Getenv("PATH"), sandbox.GitConfigPairs(workspace.GitHubBase{})), nil
 }
 
 // reviewHead is specs.reviewHead: the head of issue's pull request as the store records it now

@@ -345,7 +345,7 @@ func TestAReviewCloneHoldsNoBlobTheReviewDidNotRead(t *testing.T) {
 		"remote.origin.url":         "file://" + f.request.Clone,
 		"remote.origin.uploadpack":  reviewUploadPack,
 		"remote.origin.promisor":    "true",
-		"remote.github.url":         GitHubURL(f.request.Repo),
+		"remote.github.url":         (GitHubBase{}).RepositoryURL(f.request.Repo),
 		"remote.github.gh-resolved": "base",
 	} {
 		if got := f.setup.Run(dir, f.git, "config", "--local", key); got != want {
@@ -623,7 +623,7 @@ printf 'username=x-access-token\npassword=%s\n' '`+token+`'
 		t.Fatalf("the shared clone holds %s, so this test would fetch nothing from GitHub", second)
 	}
 	f.request.Head = second
-	f.request.Origin = OriginWithHelper(GitHubURL(f.request.Repo))
+	f.request.Origin = OriginWithHelper(GitHubBase{}.RepositoryURL(f.request.Repo))
 	if err := ProvisionReviewClone(context.Background(), run, f.request); err != nil {
 		t.Fatalf("a provision at %s, which the shared clone lacks and GitHub holds: %v", second, err)
 	}
@@ -631,6 +631,62 @@ printf 'username=x-access-token\npassword=%s\n' '`+token+`'
 		t.Fatalf("the review clone stands on %s, want the head given %s", at, second)
 	}
 	github.tokensPresented(t, token)
+}
+
+// Under http://github.com, a pod reviewer's clone fetches a head the shared clone lacks from GitHub
+// at the base, the stand-in's plain-HTTP listener, with the reviewer's own credential helper
+// (OriginWithHelper) asked for the base's protocol: git asks `legion git-credential`, here a
+// stand-in first on PATH that answers a request for http, github.com and the repository's path
+// alone, and presents the token it answers, without which the stand-in GitHub takes no request. A
+// request whose origin is the repository's https://github.com URL under that base is refused,
+// naming the head and the origin, and reaches GitHub not at all: the fetch takes the base's
+// protocol alone (fetchFromOrigin).
+func TestAPodReviewersCloneFetchesAHeadTheSharedCloneLacksFromTheHTTPBase(t *testing.T) {
+	t.Parallel()
+	f := newReviewFixture(t)
+	const token = "reviewer-helper-token"
+	github := newGitHubStandIn(t, false, token)
+	bin := t.TempDir()
+	writeExecutable(t, filepath.Join(bin, "legion"), `#!/bin/sh
+[ "$1 $2" = "git-credential get" ] || exit 0
+request=$(cat)
+printf '%s\n' "$request" | grep -qx 'protocol=http' || exit 0
+printf '%s\n' "$request" | grep -qx 'host=github.com' || exit 0
+printf '%s\n' "$request" | grep -qx 'path=acme/widgets' || exit 0
+printf 'username=x-access-token\npassword=%s\n' '`+token+`'
+`)
+	env := slices.Concat(f.setup.Env, github.env, []string{"PATH=" + bin + ":" + filepath.Dir(f.git) + ":/usr/bin:/bin"})
+	run := NewRunnerIn(env, testTimeout, map[string]string{"git": f.git, "jj": f.jj})
+	base := HTTPGitHub()
+
+	// The branch moves at GitHub, and the shared clone does not fetch it.
+	second := f.commit(t, "base\nfirst\nsecond\n")
+	f.setup.Run(f.origin, f.git, "push", "--quiet", github.remote, "HEAD:refs/heads/"+Bookmark("ACME-4"))
+	if _, err := f.setup.Try(f.request.Clone, f.git, "cat-file", "-e", second+"^{commit}"); err == nil {
+		t.Fatalf("the shared clone holds %s, so this test would fetch nothing from GitHub", second)
+	}
+	f.request.Head, f.request.GitHubURL = second, base
+
+	https := f.request
+	https.Origin = OriginWithHelper(GitHubBase{}.RepositoryURL(f.request.Repo))
+	if err := ProvisionReviewClone(context.Background(), run, https); err == nil || !strings.Contains(err.Error(), second) || !strings.Contains(err.Error(), https.Origin.URL) {
+		t.Fatalf("a provision at %s from origin %s under %s = %v, want a refusal naming the head and that origin", second, https.Origin.URL, base.URL(), err)
+	}
+	if attempts, plain := github.attemptCount(), github.plainRequests(); attempts != 0 || plain != 0 {
+		t.Fatalf("the refused provision reached GitHub: %d transfers, %d requests over plain HTTP, want none", attempts, plain)
+	}
+
+	f.request.Origin = OriginWithHelper(base.RepositoryURL(f.request.Repo))
+	if err := ProvisionReviewClone(context.Background(), run, f.request); err != nil {
+		t.Fatalf("a provision at %s, which the shared clone lacks and GitHub holds at %s: %v", second, base.URL(), err)
+	}
+	if at := f.setup.Run(f.request.Dir, f.git, "rev-parse", "HEAD"); at != second {
+		t.Fatalf("the review clone stands on %s, want the head given %s", at, second)
+	}
+	github.tokensPresented(t, token)
+	if github.plainRequests() == 0 {
+		t.Errorf("the fetch from %s reached the stand-in over plain HTTP not at all", f.request.Origin.URL)
+	}
 }
 
 // The request a pod reviewer's role-init makes fetches a head the shared clone lacks from GitHub
@@ -643,12 +699,12 @@ func TestAPodReviewersRequestFetchesFromTheRecordedRepository(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	request, err := ReviewRequestFor(review, "ACME-3", "main", strings.Repeat("ab", 20))
+	request, err := ReviewRequestFor(review, "ACME-3", "main", strings.Repeat("ab", 20), GitHubBase{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if request.Origin.IsZero() || request.Origin.URL != GitHubURL(repo) {
-		t.Fatalf("the pod reviewer's request fetches from %q (zero: %v), want %s", request.Origin.URL, request.Origin.IsZero(), GitHubURL(repo))
+	if request.Origin.IsZero() || request.Origin.URL != (GitHubBase{}).RepositoryURL(repo) {
+		t.Fatalf("the pod reviewer's request fetches from %q (zero: %v), want %s", request.Origin.URL, request.Origin.IsZero(), GitHubBase{}.RepositoryURL(repo))
 	}
 }
 
@@ -726,6 +782,35 @@ func TestAReviewCloneIsBroughtToTheCurrentHeadAtEachProvision(t *testing.T) {
 	request.DefaultBranch = "release/v7"
 	if err := ProvisionReviewClone(context.Background(), f.run, request); err == nil || !strings.Contains(err.Error(), Bookmark(request.Issue)) || !strings.Contains(err.Error(), "release/v7") {
 		t.Fatalf("a provision with neither branch at origin = %v, want a refusal naming both", err)
+	}
+}
+
+// A review clone made under one GitHub base and provisioned again under the other names the
+// repository's URL under the base of the provision as its github remote, in both directions, as a
+// clone made under that base does: the reviewer's credential helper is scoped to the base it is
+// told now, and gh and `git fetch github` read that remote. origin stays the shared clone.
+func TestAReviewCloneMadeUnderOneGitHubBaseIsProvisionedUnderTheOther(t *testing.T) {
+	t.Parallel()
+	f := newReviewFixture(t)
+	remotes := func() (string, string) {
+		return f.setup.Run(f.request.Dir, f.git, "config", "--local", "--get-all", "remote."+ReviewGitHubRemote+".url"),
+			f.setup.Run(f.request.Dir, f.git, "config", "--local", "--get-all", "remote.origin.url")
+	}
+	f.provision(t, f.request)
+	if github, _ := remotes(); github != (GitHubBase{}).RepositoryURL(f.request.Repo) {
+		t.Fatalf("the review clone made under GitHub's own base names %s as its %s remote, want %s", github, ReviewGitHubRemote, GitHubBase{}.RepositoryURL(f.request.Repo))
+	}
+	for _, base := range []GitHubBase{HTTPGitHub(), {}} {
+		request := f.request
+		request.GitHubURL = base
+		f.provision(t, request)
+		github, origin := remotes()
+		if want := base.RepositoryURL(request.Repo); github != want {
+			t.Errorf("the review clone provisioned again under %s names %s as its %s remote, want %s", base.URL(), github, ReviewGitHubRemote, want)
+		}
+		if origin != "file://"+request.Clone {
+			t.Errorf("the review clone provisioned again under %s names %s as origin, want the shared clone's file://%s", base.URL(), origin, request.Clone)
+		}
 	}
 }
 

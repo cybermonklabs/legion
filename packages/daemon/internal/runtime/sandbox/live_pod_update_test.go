@@ -1,5 +1,3 @@
-//go:build e2e
-
 // The Stage 4a harness's update-round check (INFRA-484): a running issue pod whose configuration
 // has drifted is kept while the workers in it still hold unpushed work, and is replaced only once
 // each of them has pushed that work and answered. The rig is live_test.go.
@@ -34,6 +32,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 
+	"github.com/sjawhar/legion/daemon/internal/kindtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -47,210 +46,14 @@ type liveTurn struct {
 	from, to int
 }
 
-// pod-update: an update round over a live issue pod, from the drift that opens it to the
-// replacement that ends it. Two workers of one issue run in one pod. The pod their launch just
-// made reads no drift at all; the harness then records a daemon below the floor as that pod's maker
-// (contractAnnotation, belowTheFloor), drift that breaks the pod, which no running pod can be
-// changed to carry, and the runtime reads exactly that as the round's reason. Both workers are tasked. While one of them has
-// not answered, the pod is not replaced: it keeps its uid and stays Running, and both workers'
-// processes stay Alive. Each worker answers by pushing its work to the issue's branch and
-// reporting that branch's head, and once both have, ReplacePod ends the round: each worker's
-// process is observed ended at its recorded locator with Displaced set — the verdict the
-// supervisor resumes charging nothing, never a turn cut — and each resumes on its own session into
-// the one new pod, which reads no drift. What each worker reported is on GitHub, read with `git
-// ls-remote` as the role's own App, and the last head is still the branch's after the pod that
-// held the work is gone.
-func (r *liveRig) checkPodUpdate() error {
-	first, second := r.claim("update-a"), r.claim("update-b")
-	workers := []*liveClaim{first, second}
-	for _, c := range workers {
-		if err := r.ensureRunning(c); err != nil {
-			return err
-		}
-	}
-	issue, name := first.issue, SandboxName(first.token)
-	old := *first.loc
-	if other := *second.loc; other.Sandbox.PodUID != old.Sandbox.PodUID {
-		return fmt.Errorf("the two workers of issue %s run in pods %s and %s, want the issue's one pod", issue, old.Sandbox.PodUID, other.Sandbox.PodUID)
-	}
-	for _, c := range workers {
-		drifted, err := r.rt.PodDrift(r.ctx, runtime.Known{Claim: c.token, Locator: c.loc})
-		if err != nil {
-			return fmt.Errorf("PodDrift(%s): %w", c.name, err)
-		}
-		if len(drifted) > 0 {
-			return fmt.Errorf("the pod %s a launch of this run just made reads drifted for %s: %s", short(old.Sandbox.PodUID), c.name, drifted.String())
-		}
-	}
-	note("runtime", "PodDrift of the pod %s a launch just made: nothing, for %s and %s alike", short(old.Sandbox.PodUID), first.name, second.name)
-
-	before, err := r.getSandbox(name)
-	if err != nil {
-		return err
-	}
-	reason, err := r.belowTheFloorReason()
-	if err != nil {
-		return err
-	}
-	if err := r.patchContract(name, belowTheFloorRecord); err != nil {
-		return err
-	}
-	note("operator", "patched Sandbox %s: its pod template now records %s=%s, a daemon below the floor as the maker of its running pod %s",
-		name, contractAnnotation, belowTheFloorRecord, short(old.Sandbox.PodUID))
-
-	var drifted runtime.DriftReasons
-	if err := r.poll(liveAdoptTimeout, "the runtime to read the record of "+name, func() (bool, error) {
-		var err error
-		drifted, err = r.rt.PodDrift(r.ctx, runtime.Known{Claim: first.token, Locator: first.loc})
-		return len(drifted) > 0, err
-	}); err != nil {
-		return err
-	}
-	for _, c := range workers {
-		drifted, err := r.rt.PodDrift(r.ctx, runtime.Known{Claim: c.token, Locator: c.loc})
-		if err != nil {
-			return fmt.Errorf("PodDrift(%s): %w", c.name, err)
-		}
-		if !slices.Equal(drifted.Texts(), []string{reason}) || !drifted.Breaks() {
-			return fmt.Errorf("PodDrift(%s) names %+v, want the floor alone (%s): nothing else of the pod moved", c.name, drifted, reason)
-		}
-	}
-	note("runtime", "PodDrift of %s's pod, for both workers: %s — what the round is opened on", issue, reason)
-
-	round := "pod-update-" + short(string(before.UID))
-	dir, err := workspace.Location(TreeRoot, r.env.repo, issue)
-	if err != nil {
-		return err
-	}
-	mark := r.obs.mark()
-	var turns []*liveTurn
-	var tasked []string
-	for _, c := range workers {
-		turns = append(turns, &liveTurn{claim: c, from: mark})
-		tasked = append(tasked, c.name)
-		note("harness", "update round %s: %s is tasked with the steps of the update message (supervise.UpdateTask), as the sweep tasks every worker claim of issue %s", round, c.name, issue)
-	}
-	var inPod []string
-	for _, c := range r.claims {
-		if c.state == stateRunning && c.loc != nil && c.loc.Sandbox.PodUID == old.Sandbox.PodUID {
-			inPod = append(inPod, c.name)
-		}
-	}
-	slices.Sort(inPod)
-	if want := slices.Sorted(slices.Values(tasked)); !slices.Equal(inPod, want) {
-		return fmt.Errorf("the pod %s runs %v and the round tasked %v: a round tasks every live worker of its pod", short(old.Sandbox.PodUID), inPod, want)
-	}
-
-	headFirst, err := r.answerUpdate(first, dir)
-	if err != nil {
-		return err
-	}
-	turns[0].to = r.obs.mark()
-	note("harness", "update round %s: %s answered, reporting %s as the head of %s", round, first.name, short(headFirst), dir.Bookmark)
-	if err := r.holdDriftedPod(name, old.Sandbox.PodUID, workers, mark, second); err != nil {
-		return err
-	}
-
-	headSecond, err := r.answerUpdate(second, dir)
-	if err != nil {
-		return err
-	}
-	turns[1].to = r.obs.mark()
-	if headSecond == headFirst {
-		return fmt.Errorf("%s reported the head %s %s had already pushed: each worker pushes the work it holds", second.name, short(headSecond), first.name)
-	}
-	note("harness", "update round %s: %s answered, reporting %s as the head of %s; the round waits on nobody", round, second.name, short(headSecond), dir.Bookmark)
-
-	if err := r.rt.ReplacePod(r.ctx, runtime.Known{Claim: first.token, Locator: first.loc}, stillDue); err != nil {
-		return fmt.Errorf("ReplacePod, which ends the round over pod %s: %w", short(old.Sandbox.PodUID), err)
-	}
-	note("runtime", "ReplacePod(%s): the round is over, so pod %s is ended", first.name, short(old.Sandbox.PodUID))
-	for _, c := range workers {
-		loc := *c.loc
-		ended, ok := r.obs.await(mark, liveGoneLimit, func(o runtime.Observation) bool {
-			return o.Locator.Claim == c.token && (o.Kind == runtime.Gone || o.Kind == runtime.NotRecordedProcess)
-		})
-		if !ok {
-			return fmt.Errorf("no end of %s's %s within %s", c.name, loc.Incarnation, liveGoneLimit)
-		}
-		if !sameLocator(ended.Locator, loc) || !ended.Displaced {
-			return fmt.Errorf("%s's end is %s at %s, Displaced %t: %s; want Displaced at its recorded %s",
-				c.name, ended.Kind, ended.Locator.Incarnation, ended.Displaced, ended.Detail, loc.Incarnation)
-		}
-		note("runtime", "Observe: %s for %s's recorded %s, Displaced — %s", ended.Kind, c.name, short(loc.Incarnation), oneLine(firstLine(ended.Detail)))
-		c.loc, c.state = nil, stateDead
-	}
-
-	var fresh runtime.Locator
-	for _, c := range workers {
-		since := time.Now()
-		resumed, err := r.resume(c, c.session)
-		if err != nil {
-			return fmt.Errorf("the %s's Resume after the round: %w", c.name, err)
-		}
-		reg, err := r.awaitRunning(c, since)
-		if err != nil {
-			return err
-		}
-		if reg.hash != tokenHash(c.bootToken) {
-			return fmt.Errorf("%s resumed registering %s, want its generation %d's own token", c.name, short(reg.hash), c.gen)
-		}
-		if resumed.Sandbox.PodUID == old.Sandbox.PodUID {
-			return fmt.Errorf("%s resumed into the round's own pod %s, which ReplacePod ended", c.name, old.Sandbox.PodUID)
-		}
-		if fresh.Sandbox == nil {
-			fresh = resumed
-		} else if resumed.Sandbox.PodUID != fresh.Sandbox.PodUID {
-			return fmt.Errorf("%s resumed into pod %s, want the one pod %s the round's first resume made", c.name, resumed.Sandbox.PodUID, fresh.Sandbox.PodUID)
-		}
-		note("runtime", "Resume(%s, %s) returned %s in the new pod %s, registered at generation %d",
-			c.name, c.session, short(resumed.Incarnation), short(resumed.Sandbox.PodUID), c.gen)
-	}
-	if err := r.assertNoTurnCut(turns); err != nil {
-		return err
-	}
-	note("harness", "no worker was observed Gone or NotRecordedProcess without Displaced between its task and its answer: the round cut no turn")
-
-	for _, c := range workers {
-		drifted, err := r.rt.PodDrift(r.ctx, runtime.Known{Claim: c.token, Locator: c.loc})
-		if err != nil {
-			return fmt.Errorf("PodDrift(%s) after the round: %w", c.name, err)
-		}
-		if len(drifted) > 0 {
-			return fmt.Errorf("the pod %s the round made reads drifted for %s: %s", short(fresh.Sandbox.PodUID), c.name, drifted.String())
-		}
-	}
-	note("runtime", "PodDrift of the pod %s the round made: nothing — the replacement carries the configuration a pod made now is built from", short(fresh.Sandbox.PodUID))
-
-	kept, err := r.branchHead(first, dir)
-	if err != nil {
-		return err
-	}
-	if kept != headSecond {
-		return fmt.Errorf("%s of %s is at %s after the replacement, want the last head %s its workers reported", dir.Bookmark, r.env.repo, kept, headSecond)
-	}
-	note("operator", "as %s's own agent in the new pod: git ls-remote names %s at %s, the head %s reported — the work outlived the pod that held it",
-		first.name, dir.Bookmark, short(kept), second.name)
-
-	for _, c := range workers {
-		if err := r.suspend(c); err != nil {
-			return fmt.Errorf("suspend %s after the check: %w", c.name, err)
-		}
-	}
-	note("runtime", "%s and %s suspended; pod %s stays", first.name, second.name, short(fresh.Sandbox.PodUID))
-	return nil
-}
-
 // answerUpdate is one worker's answer to the update message, carried out as that role's own agent
 // (asAgent), since the pod's stub agent reads no message: it writes the work it holds into the
 // issue's workspace, commits it there, pushes it to the issue's branch through the clone's own
 // `legion git-credential` helper — its own App's credentials, never the harness's — and reports
 // that branch's head at origin, which is the `head` the op carries. The head it reports is read
-// straight back from GitHub as the same App, so a head no push landed fails here. The branch is
-// deleted when the run ends, and only while it still names the commit this push put on it
-// (deleteBranchAt), so a run never deletes a branch it did not write.
+// straight back from GitHub as the same App, so a head no push landed fails here.
 func (r *liveRig) answerUpdate(c *liveClaim, dir workspace.Workspace) (string, error) {
-	url := "https://github.com/" + r.env.repo.String()
+	url := kindtest.GitHubURL().RepositoryURL(r.env.repo)
 	work := fmt.Sprintf("%s's work on %s, unpushed until its update message, at %s", c.role, c.issue, time.Now().UTC().Format(time.RFC3339Nano))
 	script := strings.Join([]string{
 		"set -e",
@@ -273,11 +76,6 @@ func (r *liveRig) answerUpdate(c *liveClaim, dir workspace.Workspace) (string, e
 	if len(head) != 40 || strings.Trim(head, "0123456789abcdef") != "" {
 		return "", fmt.Errorf("%s's push reported %q as the head of %s, want the commit id it pushed", c.name, oneLine(out), dir.Bookmark)
 	}
-	r.t.Cleanup(func() {
-		if err := r.deleteBranchAt(dir.Bookmark, head); err != nil {
-			fmt.Printf("teardown: could not delete branch %s of %s: %v\n", dir.Bookmark, r.env.repo, err)
-		}
-	})
 	note("operator", "as %s's own agent: jj commit in %s, then git push %s %s:refs/heads/%s through the clone's own credential helper",
 		c.name, dir.Dir, url, short(head), dir.Bookmark)
 	read, err := r.branchHead(c, dir)
@@ -297,7 +95,7 @@ func (r *liveRig) answerUpdate(c *liveClaim, dir workspace.Workspace) (string, e
 // and not by the harness's.
 func (r *liveRig) branchHead(c *liveClaim, dir workspace.Workspace) (string, error) {
 	ref := "refs/heads/" + dir.Bookmark
-	url := "https://github.com/" + r.env.repo.String()
+	url := kindtest.GitHubURL().RepositoryURL(r.env.repo)
 	out, err := r.asAgent(c, "git --git-dir="+shellQuote(dir.Clone+"/.git")+" ls-remote "+shellQuote(url)+" "+shellQuote(ref))
 	if err != nil {
 		return "", fmt.Errorf("%s's git ls-remote of %s: %v: %s", c.name, dir.Bookmark, err, oneLine(out))

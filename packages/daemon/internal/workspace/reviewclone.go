@@ -31,9 +31,9 @@ const ReviewHeadEnv = "LEGION_REVIEW_HEAD"
 // the head the daemon gives the reviewer (ReviewHeadEnv), "" from a daemon that gives none. A head
 // the shared clone lacks is fetched into the review clone from GitHub, at the repository the
 // layout names (the issue's recorded repository, which the runtime built the layout from), with
-// the reviewer's own GitHub credential helper (OriginWithHelper), the one its gh bundle answers.
-// Any other dir is refused, naming it.
-func ReviewRequestFor(dir, issue, defaultBranch, head string) (ReviewRequest, error) {
+// the reviewer's own GitHub credential helper (OriginWithHelper), the one its gh bundle answers,
+// under the GitHub base github. Any other dir is refused, naming it.
+func ReviewRequestFor(dir, issue, defaultBranch, head string, github GitHubBase) (ReviewRequest, error) {
 	shared := IssueWorkspace(dir)
 	located, err := locationOf(shared)
 	if err != nil || shared == dir {
@@ -43,18 +43,18 @@ func ReviewRequestFor(dir, issue, defaultBranch, head string) (ReviewRequest, er
 		return ReviewRequest{}, fmt.Errorf("%s is not the reviewer's clone of %s", dir, issue)
 	}
 	return ReviewRequest{Clone: located.Clone, Dir: dir, Repo: located.Repo, Issue: issue, DefaultBranch: defaultBranch, Head: head,
-		Origin: OriginWithHelper(GitHubURL(located.Repo))}, nil
+		GitHubURL: github, Origin: OriginWithHelper(github.RepositoryURL(located.Repo))}, nil
 }
 
 // ReviewOrigin is where and how a review provision fetches the head under review straight into a
 // review clone it has just made, where the shared clone does not hold that head (reviewHead): URL,
-// the issue's recorded repository on GitHub (GitHubURL) and never a URL the shared clone's
-// configuration names, and the credential that fetch reads it with, made when the fetch runs and
-// removed after it. The zero ReviewOrigin names none, and its provision fetches nothing from
-// origin.
+// the issue's recorded repository on GitHub (GitHubBase.RepositoryURL) and never a URL the shared
+// clone's configuration names, and the credential that fetch reads it with for the request's
+// GitHub base (ReviewRequest.GitHubURL), made when the fetch runs and removed after it. The zero
+// ReviewOrigin names none, and its provision fetches nothing from origin.
 type ReviewOrigin struct {
 	URL        string
-	credential func() (remote, error)
+	credential func(github GitHubBase) (remote, error)
 }
 
 // IsZero is whether o names no way to origin.
@@ -65,28 +65,28 @@ func (o ReviewOrigin) IsZero() bool { return o.credential == nil }
 // to git as the one-shot credential under credentialDir (newProvisioningCredential), removed once
 // the fetch is done.
 func OriginWithToken(url string, token func() (string, error), credentialDir string) ReviewOrigin {
-	return ReviewOrigin{URL: url, credential: func() (remote, error) {
+	return ReviewOrigin{URL: url, credential: func(github GitHubBase) (remote, error) {
 		value, err := token()
 		if err != nil {
 			return remote{}, err
 		}
-		return newProvisioningCredential(credentialDir, value)
+		return newProvisioningCredential(credentialDir, value, github)
 	}}
 }
 
 // OriginWithHelper is a pod reviewer's way to url: its own GitHub credential helper
 // (GitHubCredentialHelper), which answers from the reviewer's gh bundle (LEGION_GH_OWNERS_DIR,
-// GH_CONFIG_DIR) the role-init's environment names, for https://github.com alone and after a reset
-// of every helper configured before it.
+// GH_CONFIG_DIR) the role-init's environment names, for the request's GitHub base alone and after a
+// reset of every helper configured before it.
 func OriginWithHelper(url string) ReviewOrigin {
-	return ReviewOrigin{URL: url, credential: func() (remote, error) {
+	return ReviewOrigin{URL: url, credential: func(github GitHubBase) (remote, error) {
 		return remote{env: []string{
 			"GIT_ASKPASS=",
 			"GIT_TERMINAL_PROMPT=0",
 			"GIT_CONFIG_COUNT=4",
 			"GIT_CONFIG_KEY_0=credential.helper",
 			"GIT_CONFIG_VALUE_0=",
-			"GIT_CONFIG_KEY_1=credential.https://github.com.helper",
+			"GIT_CONFIG_KEY_1=" + github.CredentialKey("helper"),
 			"GIT_CONFIG_VALUE_1=" + GitHubCredentialHelper,
 			"GIT_CONFIG_KEY_2=credential.useHttpPath",
 			"GIT_CONFIG_VALUE_2=true",
@@ -121,8 +121,13 @@ func ReviewRootOf(dir string) (string, error) {
 // when set, is told each stale lock a refresh removes, and each review clone made again because it
 // named another object store or because its head is only at origin.
 type ReviewRequest struct {
-	Clone, Dir           string
-	Repo                 ghrepo.Repository
+	Clone, Dir string
+	Repo       ghrepo.Repository
+	// GitHubURL is the GitHub base Repo is reached at: the base of the review clone's GitHub remote,
+	// which a new clone is made with (addGitHubRemote) and a refresh sets again
+	// (restoreGitHubRemote), and the one whose protocol alone a fetch from Origin may take, with
+	// Origin's credential for it.
+	GitHubURL            GitHubBase
 	Issue, DefaultBranch string
 	Head                 string
 	Origin               ReviewOrigin
@@ -372,7 +377,7 @@ func makeReviewClone(ctx context.Context, run Runner, request ReviewRequest, rep
 	if err != nil {
 		return err
 	}
-	if err := addGitHubRemote(ctx, run, temporary, request.Repo); err != nil {
+	if err := addGitHubRemote(ctx, run, temporary, request.Repo, request.GitHubURL); err != nil {
 		return err
 	}
 	if err := pointOriginHeadAtDefault(ctx, run, temporary, request.DefaultBranch); err != nil {
@@ -418,10 +423,11 @@ func makeReviewClone(ctx context.Context, run Runner, request ReviewRequest, rep
 }
 
 // refreshReviewClone brings the review clone at request.Dir to the head (ProvisionReviewClone):
-// the stale locks under its git directory removed, origin set again to the shared clone and its
-// upload-pack (restoreSharedOrigin), origin's branches and the head fetched again from the shared
-// clone, under its store lock, then the head's blobs the clone lacks fetched in one transfer and
-// `jj new <head>` in the clone, in a checkout place.
+// the stale locks under its git directory removed, its github remote set to the repository's URL
+// under the request's GitHub base (restoreGitHubRemote), origin set again to the shared clone and
+// its upload-pack (restoreSharedOrigin), origin's branches and the head fetched again from the
+// shared clone, under its store lock, then the head's blobs the clone lacks fetched in one transfer
+// and `jj new <head>` in the clone, in a checkout place.
 func refreshReviewClone(ctx context.Context, run Runner, request ReviewRequest) error {
 	log := request.Log
 	if log == nil {
@@ -429,6 +435,9 @@ func refreshReviewClone(ctx context.Context, run Runner, request ReviewRequest) 
 	}
 	why := "a review clone's only writer is its reviewer, which is not running while its launch provisions"
 	if err := removeLocksUnder(filepath.Join(request.Dir, ".git"), time.Now(), log, why); err != nil {
+		return err
+	}
+	if err := restoreGitHubRemote(ctx, run, request.Dir, request.Repo, request.GitHubURL); err != nil {
 		return err
 	}
 	head, err := func() (string, error) {
@@ -479,14 +488,25 @@ func restoreSharedOrigin(ctx context.Context, run Runner, dir, clone string) err
 	return nil
 }
 
-// addGitHubRemote adds the review clone's remote of repository on GitHub (ReviewGitHubRemote) to
-// the new clone at dir, marked as gh's default repository, and nothing else of GitHub's: no
+// restoreGitHubRemote sets the URL of the review clone's github remote (ReviewGitHubRemote) at dir
+// to repository's URL under the base github, as the one value of its key, as addGitHubRemote made
+// it: a clone made under another base names that base's URL, which the reviewer's credential
+// helper, scoped to the base it is told now, answers nothing for, so its `git fetch github` and gh
+// would fail.
+func restoreGitHubRemote(ctx context.Context, run Runner, dir string, repository ghrepo.Repository, github GitHubBase) error {
+	argv := []string{"git", "--git-dir=" + filepath.Join(dir, ".git"), "config", "--replace-all", "remote." + ReviewGitHubRemote + ".url", github.RepositoryURL(repository)}
+	_, err := RunChecked(ctx, run, argv, reviewProvisionEnv, dir)
+	return err
+}
+
+// addGitHubRemote adds the review clone's remote of repository on GitHub under the base github
+// (ReviewGitHubRemote) to the new clone at dir, marked as gh's default repository, and nothing else of GitHub's: no
 // credential helper, since the reviewer's environment names its own (sandbox.GitConfigPairs), and
 // origin stays the shared clone.
-func addGitHubRemote(ctx context.Context, run Runner, dir string, repository ghrepo.Repository) error {
+func addGitHubRemote(ctx context.Context, run Runner, dir string, repository ghrepo.Repository, github GitHubBase) error {
 	gitDir := "--git-dir=" + filepath.Join(dir, ".git")
 	for _, argv := range [][]string{
-		{"git", gitDir, "remote", "add", ReviewGitHubRemote, GitHubURL(repository)},
+		{"git", gitDir, "remote", "add", ReviewGitHubRemote, github.RepositoryURL(repository)},
 		{"git", gitDir, "config", "--local", "remote." + ReviewGitHubRemote + ".gh-resolved", "base"},
 	} {
 		if _, err := RunChecked(ctx, run, argv, reviewProvisionEnv, dir); err != nil {
@@ -724,9 +744,10 @@ func reviewHead(ctx context.Context, run Runner, request ReviewRequest, dir stri
 // planted there sees the fetch or its credential. The fetch reads the new clone's configuration
 // alone, which this provision made and nothing else has written, and no global or system
 // configuration, with the fsmonitor off and no hook (the runner's pins), every credential helper
-// configured before request.Origin's reset, and that URL's one transport alone: https for GitHub,
-// the file transport for a local repository, and nothing else, so a URL that names a command
-// (ext::) or any other transport is never fetched from. It writes no FETCH_HEAD and starts no gc.
+// configured before request.Origin's reset, and that URL's one transport alone: the protocol of the
+// request's GitHub base for a URL under it, the file transport for a local repository, and nothing
+// else, so a URL that names a command (ext::) or any other transport is never fetched from, and the
+// rule is set after the credential's own. It writes no FETCH_HEAD and starts no gc.
 // The four pack settings are on its command line (isolatedGit), since its credential carries
 // GIT_CONFIG pairs of its own. origin is no promisor of the clone's, so it sends every object of
 // the head the clone lacks.
@@ -734,21 +755,21 @@ func fetchFromOrigin(ctx context.Context, run Runner, request ReviewRequest, dir
 	url := request.Origin.URL
 	protocol := ""
 	switch {
-	case strings.HasPrefix(url, "https://"):
-		protocol = "https"
+	case strings.HasPrefix(url, request.GitHubURL.URL()+"/"):
+		protocol, _ = request.GitHubURL.ProtocolHost()
 	case filepath.IsAbs(url):
 		protocol = "file"
 	default:
-		return fmt.Sprintf("origin %q is neither GitHub over https nor a local repository, so nothing was fetched from it", url)
+		return fmt.Sprintf("origin %q is neither GitHub at %s nor a local repository, so nothing was fetched from it", url, request.GitHubURL.URL())
 	}
-	credential, err := request.Origin.credential()
+	credential, err := request.Origin.credential(request.GitHubURL)
 	if err != nil {
 		return fmt.Sprintf("no credential to fetch it from origin %s: %v", url, err)
 	}
 	defer func() { _ = credential.remove() }()
 	argv := slices.Concat(isolatedGit, []string{"-c", "core.fsmonitor=false", "--git-dir=" + filepath.Join(dir, ".git"), "fetch", "--quiet", "--no-tags",
 		"--no-write-fetch-head", "--no-auto-gc", url, request.Head})
-	env := slices.Concat(isolatedGitConfig, []string{"GIT_ALLOW_PROTOCOL=" + protocol}, credential.env)
+	env := slices.Concat(isolatedGitConfig, credential.env, []string{"GIT_ALLOW_PROTOCOL=" + protocol})
 	result, err := runCommandTimeout(ctx, run, argv, env, dir, CloneTimeout)
 	result.Stderr = credential.scrub(result.Stderr)
 	if err := answered(argv, result, err); err != nil {

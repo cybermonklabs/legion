@@ -3,8 +3,9 @@ name: CI job daemon-go
 # The steps of `.github/workflows/ci.yaml#daemon-go` job, in a file of its own.
 # ci.yaml's job of the same id calls this file, and that caller keeps `needs: changes` and the
 # whole `if:` that decides whether these steps run, so no `if:` here selects the suite: the ones
-# this file carries run the stamped shape gate in plain leg 3 alone (`matrix.leg == 3`, the leg
-# that runs internal/api) and the steps no leg splits in plain leg 2 alone (`matrix.leg == 2`),
+# this file carries run the stamped shape gate, the CodeGraph CLI's install and the intake's drain
+# bound in plain leg 3 alone (`matrix.leg == 3`, the leg that runs internal/api and
+# internal/workspace) and the steps no leg splits in plain leg 2 alone (`matrix.leg == 2`),
 # and let the jobs daemon-go and daemon-go-race report a failed leg (`!cancelled()`).
 #
 # What runs here is the Go daemon's own tests — the plain step over every package of
@@ -12,7 +13,8 @@ name: CI job daemon-go
 # pins of internal/supervise, which the text-check job runs by name and this step skips by name,
 # internal/ompsessions' left-setting test, which a step of its own runs by name with -v,
 # the shape gate of internal/api a second time, stamped with HEAD's merge order, the race step
-# over those five packages, the forced-order steps over the daemon's TestForcedOrder
+# over those five packages, internal/intake's drain test again without the detector and with its
+# bound, the forced-order steps over the daemon's TestForcedOrder
 # tests on two hooked nats-servers, and the Stage 1 live proof, which builds ./cmd/legion
 # and boots it against this job's Postgres. They left `.github/workflows/ci.yaml#test` job, which runs
 # the shell-script harnesses and a handful of Bun suites behind one filter: that filter
@@ -25,11 +27,11 @@ name: CI job daemon-go
 # and the `test` job's is what its remaining steps read.
 #
 # Each step runs in legs, all at the same time: daemon-go-legs runs the plain step, the race-
-# impossible step, the session client's left-setting test, the forced-order tests and Stage 1,
-# and daemon-go-race-legs the race step. Each leg runs its step over the packages
-# .github/go-legs.yaml lists for it, with the step's one text, so every leg of a kind runs in the
-# same mode, and .github/scripts/go_legs.py fails the step when that file does not run each
-# package of the module exactly once. The two steps share no package,
+# impossible step, the session client's left-setting test, the intake's drain bound, the
+# forced-order tests and Stage 1, and daemon-go-race-legs the race step. Each leg runs its step
+# over the packages .github/go-legs.yaml lists for it, with the step's one text, so every leg of a
+# kind runs in the same mode, and .github/scripts/go_legs.py fails the step when that file does not
+# run each package of the module exactly once. The two steps share no package,
 # so nothing orders the legs. The jobs daemon-go and daemon-go-race wait for their kind's legs and
 # pass only when every leg passed: they carry the check-run names, `daemon-go / daemon-go` and
 # `daemon-go / daemon-go-race`, that the two steps' jobs had before the legs.
@@ -43,10 +45,10 @@ name: CI job daemon-go
 #     daemon-go-legs, LEGION_E2E_PG_DSN, Stage 1's;
 #   * LEGION_RUN_FUZZ_ITERS in daemon-go-legs, read by classify's fuzz tests; and
 #     LEGION_KEPT_PROPERTY_RUNS in daemon-go-race-legs, read by internal/daemon's keptPropertyEnv;
-#   * tmux, jj and Oh My Pi in both, and uv in daemon-go-legs, each refused-without by a test the
-#     job runs (the comment on each step says which), and the images those tests start: NATS in
-#     both, PgBouncer in daemon-go-legs, and PostgreSQL 16 in leg 2 of daemon-go-legs, which runs
-#     the one test that starts it;
+#   * tmux, jj and Oh My Pi in both, uv in daemon-go-legs, and Bun and the CodeGraph CLI in leg 3
+#     of daemon-go-legs, each refused-without by a test the job runs (the comment on each step
+#     says which), and the images those tests start: NATS in both, PgBouncer in daemon-go-legs,
+#     and PostgreSQL 16 in leg 2 of daemon-go-legs, which runs the one test that starts it;
 #   * the user-namespace sysctl internal/launcher's role-namespace tests and its tests of a
 #     process of another mount namespace (requireUserNamespaces) need, in daemon-go-race-legs,
 #     which runs them;
@@ -57,15 +59,20 @@ name: CI job daemon-go
 #     job keeps a setup-go of its own — its held-port, CI-filter and build-tag-lister steps still
 #     run go — but no restore: the entry holds what compiling packages/daemon leaves behind, and
 #     those steps compile a scratch module and the envoy listener instead.
-# No Bun and no install: the tests of this module that needed the workspace built, or the
+# No workspace install: the tests of this module that needed the workspace built, or the
 # repository's skills, are internal/daemon's three that load a plugin on the real Oh My Pi — the
 # `bun pm pack` of the two plugins and the two prompt probes, one of which stages each plugin's
 # partition of skills/ with scripts/pi-plugin-prepack.sh — which are
-# .github/workflows/ci-job-plugin-pack.yaml's now, and the race step below skips all three by
-# name. What is left here that names bun runs no pack: handoff_records_live_test.go's is behind
-# `//go:build e2e`, which no step here compiles. So this job's filter names no lockfile, no
-# workspace manifest and no skill, and a change to bun.lock or to one skill runs the plugin-pack
-# tests and no test of this job (dispatch://INFRA-1413, A4).
+# .github/workflows/ci-job-plugin-pack.yaml's now, internal/daemon's ten whole-daemon live
+# tests, five of which run the dispatch CLI under bun out of the frozen install, which are
+# ci.yaml's daemon-live job's (.github/actions/daemon-live), and internal/daemon's three pane
+# drivers, which pack both plugins and run them on the pinned Oh My Pi, which are the
+# agent-harness job's (AGENT_HARNESS_PANE_TESTS); the race step below skips all sixteen by name.
+# So this job's filter names no workspace lockfile, no workspace manifest, no skill and no source
+# of the CLI: a change to bun.lock runs the plugin-pack and daemon-live tests, and one to a skill
+# the plugin-pack tests, and no test of this job (dispatch://INFRA-1413, A4). Its one Bun is leg
+# 3's, which installs the CodeGraph CLI from packages/daemon/docker/codegraph's own package.json
+# and bun.lock, a project of its own outside the workspace, as the worker image does.
 #
 # Each job's last step reports ci-ok for the caller: when that job's own result decides a
 # merge-group run at the front of the queue, it posts the failing ci-ok at once
@@ -115,7 +122,9 @@ jobs:
     # minutes, and forced-order.sh's 10-minute -timeout, so 75. The session client's left-setting
     # step adds its run, 2.7 minutes (161 s in run 46069045387, its first green run), its pull of
     # PostgreSQL 16, 13 s there, and its 10-minute -timeout, so 88. A leg runs a share of the plain
-    # step, so no leg needs more.
+    # step, so no leg needs more: leg 3, whose steps are the shape gate's two, the CodeGraph CLI's
+    # install, under a minute, and the drain bound's compile, about a minute, and its 5-minute
+    # -timeout, comes to under 41 with the setup and the plain step, and leg 2 holds the rest.
     timeout-minutes: 88
     services:
       postgres:
@@ -166,10 +175,12 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
+      # Every go test of the legs runs under .github/scripts/go-test.sh, forced-order.sh's too.
       - name: Install gotestsum
         uses: ./.github/actions/install-gotestsum
 
-      # go-daemon, shared with typecheck, plugin-pack, step-models-chain and pi-legion.
+      # go-daemon, shared with typecheck, plugin-pack, step-models-chain, daemon-live, agent-harness
+      # and pi-legion.
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -200,6 +211,27 @@ jobs:
       # takes that uv from the `uv` row of .github/ci-tools.yaml, which check-ci-tools.sh holds to
       # the image's own ARG UV_VERSION; main's #3280 moved the address and the checksum there.
       - uses: ./.github/actions/install-uv
+
+      # internal/workspace's TestWarmCodegraphIndexInitializesAnUntrackedCodegraphDirectoryAgainstTheRealCli
+      # runs the real CodeGraph CLI it finds on PATH, and refuses on GitHub Actions without one. The
+      # CLI is the one the worker image ships: @colbymchenry/codegraph from
+      # packages/daemon/docker/codegraph's own package.json and bun.lock, installed as
+      # worker.Dockerfile's plugin-deps stage installs it, with no workspace install. The platform
+      # package's bin/codegraph is a shell wrapper that resolves its own symbolic link and runs the
+      # Node runtime bundled beside it, so a link in /usr/local/bin, which is on the runner's PATH,
+      # puts it on PATH without a write to $GITHUB_PATH. The daemon gives every codegraph call it
+      # makes DO_NOT_TRACK=1 itself (internal/workspace/codegraph.go), as the image's environment
+      # does, so the test's calls never phone home. Both steps run in leg 3 alone, the leg
+      # .github/go-legs.yaml lists internal/workspace in, which .github/ci-gates/daemon-go.py holds.
+      - if: matrix.leg == 3
+        uses: ./.github/actions/setup-bun
+      - name: Install the CodeGraph CLI
+        if: matrix.leg == 3
+        working-directory: packages/daemon/docker/codegraph
+        run: |
+          bun install --frozen-lockfile --ignore-scripts
+          sudo ln -s "$PWD/node_modules/@colbymchenry/codegraph-linux-x64/bin/codegraph" /usr/local/bin/codegraph
+          command -v codegraph
 
       # The NATS tests of the plain step's packages (internal/admit, internal/natsauth,
       # internal/workflow and the testnats package itself) start testnats.Image, the clustered
@@ -240,13 +272,17 @@ jobs:
       # cannot come to name different tests.
       #
       # It skips internal/ompsessions' TestTheClientHoldsUnderEveryLeftSetting too, which the step
-      # "Test the session client under left settings" below runs by name with -v: ci_job_reads.py's
+      # "Test the session client under left settings" below runs by name: ci_job_reads.py's
       # SESSION_CLIENT_LEFT_TESTS builds both steps' texts and joins its name and the two pins into
-      # this one -skip, sorted.
+      # this one -skip, sorted. And it skips the kind job's tests, ci_job_reads.py's KIND_TESTS:
+      # internal/runtime/sandbox's TestStage4aSandboxRuntimeLive, one group of whose checks each
+      # runtime leg of ci.yaml's kind job runs, and internal/daemon's three Stage 4b tests, one of
+      # which each tree leg runs, each on a kind rig of the leg's own. The race step below skips the
+      # same four, so each runs in the kind job alone, whichever step runs its package.
       - name: Test the Go daemon
         run: |
           set -o pipefail
-          python3 ../../.github/scripts/go_legs.py packages/daemon daemon-go ${{ matrix.leg }} ${{ strategy.job-total }} | xargs -r gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/daemon-unit.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -timeout 15m -skip '^(TestNoTwoEventTypesShareAKind|TestTheClientHoldsUnderEveryLeftSetting|TestTheTableHasARowOrANamedIgnoreForEveryEventInEveryState)$'
+          python3 ../../.github/scripts/go_legs.py packages/daemon daemon-go ${{ matrix.leg }} ${{ strategy.job-total }} | xargs -r ../../.github/scripts/go-test.sh go test -count=1 -timeout 15m -skip '^(TestNoTwoEventTypesShareAKind|TestStage4aSandboxRuntimeLive|TestStage4bControllerRestartOnTheKindRigLive|TestStage4bDaemonRestartsOnTheKindRigLive|TestStage4bSandboxTreeOnTheKindRigLive|TestTheClientHoldsUnderEveryLeftSetting|TestTheTableHasARowOrANamedIgnoreForEveryEventInEveryState)$'
         working-directory: packages/daemon
 
       # internal/ompsessions' TestTheClientHoldsUnderEveryLeftSetting, which the next step runs,
@@ -264,20 +300,21 @@ jobs:
       # under each setting another client can leave on a server connection, on a PostgreSQL 16
       # server directly and through a PgBouncer in front of it, which the test starts itself with
       # docker from the two images the pull steps above pulled, so the step needs none of the job's
-      # services. It is a step of its own for its job log: gotestsum's standard-quiet format keeps
-      # passing tests' output in the events file but not in the log. The verbose step prints
-      # `left-setting summary …`, which counts each server's cases and the client's logged
-      # statements, without printing every test of every package the plain step runs.
-      # The plain step skips the test by name, and
-      # .github/scripts/ci_job_reads.py builds both steps' texts from its SESSION_CLIENT_LEFT_TESTS,
-      # so the skip and the run cannot come to name different tests. It runs in leg 2 alone, the
-      # leg .github/go-legs.yaml lists internal/ompsessions in, so its build is the test build that
-      # leg's plain step compiled, and ci_job_reads.py refuses the list when that file moves the
-      # package out of leg 2. The 10-minute -timeout is Go's own default written out, so that the
-      # job's timeout-minutes counts it.
+      # services. It is a step of its own for its log: the test's last log line, `left-setting
+      # summary …`, which counts each server's cases and the client's logged statements, is a line
+      # .github/scripts/go-test.sh's standard-verbose format prints for a passing test without -v,
+      # since gotestsum's go test -json runs the test binary verbose already (the step carries no
+      # -v, which go-test.sh refuses), and in a step of its own that line stands in this step's log
+      # rather than among the lines of every test of every package the plain step runs. The plain
+      # step skips the test by name, and .github/scripts/ci_job_reads.py builds both steps' texts
+      # from its SESSION_CLIENT_LEFT_TESTS, so the skip and the run cannot come to name different
+      # tests. It runs in leg 2 alone, the leg .github/go-legs.yaml lists internal/ompsessions in,
+      # so its build is the test build that leg's plain step compiled, and ci_job_reads.py refuses
+      # the list when that file moves the package out of leg 2. The 10-minute -timeout is Go's own
+      # default written out, so that the job's timeout-minutes counts it.
       - name: Test the session client under left settings
         if: matrix.leg == 2
-        run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/session-client-left-settings.jsonl" --format standard-verbose --raw-command -- go test -json -count=1 -v -timeout 10m -run '^(TestTheClientHoldsUnderEveryLeftSetting)$' ./internal/ompsessions/
+        run: ../../.github/scripts/go-test.sh go test -count=1 -timeout 10m -run '^(TestTheClientHoldsUnderEveryLeftSetting)$' ./internal/ompsessions/
         working-directory: packages/daemon
 
       # The shape gate of internal/api again, stamped with HEAD's contract entries in main's merge
@@ -309,7 +346,25 @@ jobs:
 
       - name: Test the shape gate in main's merge order
         if: matrix.leg == 3
-        run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/shape-gate-merge-order.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -timeout 1m ./internal/api/ "-ldflags=-X=github.com/sjawhar/legion/daemon/internal/api.contractOrder=${{ steps.contract-order.outputs.stamp }}" -run '^(TestEveryAnswerAtEveryContractIsTheShapeItsRecordDescribes|TestTheRecordSetIsOneRecordPerAnswerPerContract)$'
+        run: ../../.github/scripts/go-test.sh go test -count=1 -timeout 1m ./internal/api/ "-ldflags=-X=github.com/sjawhar/legion/daemon/internal/api.contractOrder=${{ steps.contract-order.outputs.stamp }}" -run '^(TestEveryAnswerAtEveryContractIsTheShapeItsRecordDescribes|TestTheRecordSetIsOneRecordPerAnswerPerContract)$'
+        working-directory: packages/daemon
+
+      # internal/intake's TestABacklogOfOtherPullRequestsDrainsAndAppliesEveryLegionEvent again, by
+      # name, with LEGION_TEST_DRAIN_MEASURE=1, which turns on its bound: a backlog of 5,000 events
+      # that are not Legion's, 50 of Legion's among them, drains in under a minute (drainBound) with
+      # Postgres 3 ms away. The package runs in a race leg, where the test logs the time and holds
+      # no bound, since the detector changes the time; so this step runs that one test without the
+      # detector, on the Postgres service and the NATS image every plain leg has. It runs in leg 3,
+      # the last plain leg and the least loaded: its longest package is internal/workspace's 176 s,
+      # against leg 1's cmd/legion at 432 s and leg 2's internal/store at 274 s with the steps no leg
+      # splits after it (.github/go-legs.yaml's times). No plain leg runs internal/intake, so the
+      # step compiles its test build here. The 5-minute -timeout bounds the test's hang guard (the
+      # binary's deadline less 30 s) to its share of the job's timeout-minutes. The variable is set
+      # on the step's script, which .github/ci-gates/daemon-go.py pins whole, rather than in an
+      # env: a step env outside ci_filter_coverage.py's ENV_ALLOWED is one no pin holds.
+      - name: Hold the intake's drain to its bound
+        if: matrix.leg == 3
+        run: LEGION_TEST_DRAIN_MEASURE=1 ../../.github/scripts/go-test.sh go test -count=1 -timeout 5m -run '^(TestABacklogOfOtherPullRequestsDrainsAndAppliesEveryLegionEvent)$' ./internal/intake/
         working-directory: packages/daemon
 
       # What the race step's packages hold that the race build cannot run, run plain by name, one
@@ -323,7 +378,7 @@ jobs:
       - name: Test what the race build cannot run
         if: matrix.leg == 2
         run: |
-          gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/race-impossible-internal-launcher.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -timeout 10m -run '^(TestEveryChildTheLaunchersProcessWaitsForStartsWhereNoReapTakesIt)$' ./internal/launcher
+          ../../.github/scripts/go-test.sh go test -count=1 -timeout 10m -run '^(TestEveryChildTheLaunchersProcessWaitsForStartsWhereNoReapTakesIt)$' ./internal/launcher
         working-directory: packages/daemon
 
       # The daemon's forced-order tests (packages/envoy/scripts/forced-order.sh -C packages/daemon):
@@ -484,6 +539,7 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
+      # The race step's go test runs under .github/scripts/go-test.sh.
       - name: Install gotestsum
         uses: ./.github/actions/install-gotestsum
 
@@ -634,17 +690,22 @@ jobs:
       #
       # The -skip is the plugin-pack job's three tests, the ones of internal/daemon that
       # ci_job_reads.py's PLUGIN_PACK_TESTS names, a fourth test of that package loading a plugin
-      # on the real Oh My Pi and staying in this step (TestThePromptReferenceProbeOnTheRealOhMyPi):
-      # they run in .github/workflows/ci-job-plugin-pack.yaml, so that their reads — bun.lock and
-      # skills/ among them — are that job's inputs and not this suite's, and a test run twice is a
-      # test whose second run tells nobody anything. The names are written in
-      # .github/scripts/ci_job_reads.py (PLUGIN_PACK_TESTS), which builds this step's text and the
-      # other job's from the one list and holds each step to it, so the skip and the run cannot
-      # come to name different tests.
+      # on the real Oh My Pi and staying in this step (TestThePromptReferenceProbeOnTheRealOhMyPi),
+      # ci.yaml's daemon-live job's ten whole-daemon live tests, the ones DAEMON_LIVE_TESTS
+      # names, the agent-harness job's three pane drivers, the ones AGENT_HARNESS_PANE_TESTS
+      # names, and the kind job's four tests, the ones KIND_TESTS names (the plain step above says
+      # which): they run in .github/workflows/ci-job-plugin-pack.yaml, in
+      # .github/actions/daemon-live, in the agent-harness job and in .github/actions/kind, so that
+      # their reads — bun.lock and skills/, the dispatch CLI, the pinned Oh My Pi and the kind rig,
+      # among them — are those jobs' inputs and not this suite's, and a test run twice is a test
+      # whose second run tells nobody anything. The names are written in
+      # .github/scripts/ci_job_reads.py, which builds this step's text and each other job's from
+      # the one list and holds each step to it, so the skip and the runs cannot come to name
+      # different tests.
       - name: Test the concurrent packages under the race detector
         run: |
           set -o pipefail
-          python3 ../../.github/scripts/go_legs.py packages/daemon daemon-go-race ${{ matrix.leg }} ${{ strategy.job-total }} -race | xargs -r gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/daemon-race.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -race -timeout 30m -skip '^(TestTheAgentModelCheckOnTheRealOhMyPi|TestTheImageProbeResolvesTheAgentsTheDaemonsPromptsName|TestTheRealPluginsOnTheRealOhMyPi)$'
+          python3 ../../.github/scripts/go_legs.py packages/daemon daemon-go-race ${{ matrix.leg }} ${{ strategy.job-total }} -race | xargs -r ../../.github/scripts/go-test.sh go test -count=1 -race -timeout 30m -skip '^(TestABusyAgentIsSentItsTaskOnceAndARelaunchSaysWhatItEndedLive|TestAConflictKeepsThePhaseAndTakesNoTurnOverLive|TestAProviderErrorKeepsTheTaskAndTheOperatorRetriesWhatItLeavesLive|TestAQueuedRootUnderALiveTreeJoinsItLive|TestEveryChildThatStartsRunsUnderItsOwnArchitectLive|TestHandoffRecordsLive|TestLeftSessionClaimsLive|TestPlanRatingsLive|TestProductionCheckLookIDLive|TestReviewRangeLive|TestStage4aSandboxRuntimeLive|TestStage4bControllerRestartOnTheKindRigLive|TestStage4bDaemonRestartsOnTheKindRigLive|TestStage4bSandboxTreeOnTheKindRigLive|TestStepRecordsLive|TestTheAgentModelCheckOnTheRealOhMyPi|TestTheImageProbeResolvesTheAgentsTheDaemonsPromptsName|TestTheOperatorAndTheControllerCompactAClaimsSessionAndStartItFreshLive|TestTheRealPluginsOnTheRealOhMyPi|TestTheRetroRunsAfterTheCloseLive)$'
         working-directory: packages/daemon
 
       - name: Report the service's peak connections

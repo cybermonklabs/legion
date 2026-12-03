@@ -470,8 +470,8 @@ func TestPublisherRewritesTheDefaultBranchWorkflowCopy(t *testing.T) {
 	items := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{Event: "workflow_run", Delivery: "d-run", EventID: "e-run", TraceID: "t-run", Body: body}, "@legion")
 	const (
 		current      = "notifications.github.cybermonklabs.legion"
-		copyTail     = ".default_branch.workflow.e2e_yaml.completed.schedule"
-		workflowTail = ".workflow.e2e_yaml.completed"
+		copyTail     = ".default_branch.workflow.nightly-proofs_yaml.completed.schedule"
+		workflowTail = ".workflow.nightly-proofs_yaml.completed"
 	)
 	if len(items) != 2 || items[0].Topic != current+copyTail || items[1].Topic != current+workflowTail {
 		t.Fatalf("the run's envelopes are on %d topics, want its copy on %s and then %s", len(items), current+copyTail, current+workflowTail)

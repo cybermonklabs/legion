@@ -1,0 +1,196 @@
+name: Run one leg of the agent harness
+description: >-
+  The steps of a leg of ci.yaml's agent-harness job between its checkout and its ci-ok report. The
+  first starts the leg's pgvector PostgreSQL (.github/actions/ci-postgres, LEGION_TEST_PG_DSN), and
+  the second runs .github/actions/agent-harness/install, a step of its own since each host install
+  there writes the job's environment (LEGION_TEST_OMP, LEGION_TEST_CLAUDE, LEGION_TEST_CODEX),
+  which the steps after it read. Each leg drives real agents, each answered by a model stand-in of
+  the test's own, on that PostgreSQL; no test or script reads a model key, only the pane drivers
+  start a container, the NATS test image their broker starts, and only live-rig-smoke.sh reaches
+  GitHub, which fetches the two commits its pinned listener and grants are built from out of the
+  public repository, with no credential.
+
+  pane-drivers runs the three live proofs of internal/daemon that drive real Oh My Pi panes
+  (.github/scripts/ci_job_reads.py's AGENT_HARNESS_PANE_TESTS), each booting the whole daemon over
+  the job's PostgreSQL and the package's test NATS server, building `legion` and packing both
+  plugins from this checkout. The daemon-go race step, which runs their package, skips them by
+  name, so each runs once per run of the router, here. tmux-scripts runs clean-session-stop-tmux.sh,
+  the daemon's clean stop of a role whose agent was killed, in the panes of the daemon's own tmux
+  server. session-scripts runs envoy-session-delivery.sh (every Envoy event reaching an Oh My Pi and
+  a Claude Code session once), then twice more against the base of the change, the commit
+  .github/scripts/fetch-compared-base.sh resolves: this checkout's hub with the base's plugins, and
+  sessions that start on the base's plugins and resume on this checkout's. nats-callout-sessions
+  runs nats-callout-sessions.sh, the pinned Oh My Pi, Claude Code and Codex CLI each joining its
+  own channel with its own broker token. live-rig-smoke runs live-rig-smoke.sh, the rig the
+  daemon's live proofs run on (packages/daemon/internal/daemon/RIG.md) booted whole with the Envoy
+  listener production pins, its parts driven one step each by the script's -tags e2e driver on the
+  driver's own model stand-in. Each script is itself the test and prints a line per check:
+  `CHECK <name>: PASS` or `CHECK <name>: FAIL: <why>`, or for the rig `ok <check>` or
+  `FAIL <check>: <why>`. Once the leg's install succeeded, the steps after a leg's first run
+  whether or not an earlier one failed, so one failed proof hides no other's result.
+inputs:
+  leg:
+    description: The leg of ci.yaml's agent-harness job, the part of its check-run name after `agent-harness / `.
+    required: true
+  check-run-id:
+    description: "`job.check_run_id` of the calling job, which names the artifact of its go test events."
+    required: true
+# why: .github/ci-notes/ci.md#the-agent-harness-job
+runs:
+  using: composite
+  steps:
+    # The leg's Postgres, started from a step rather than a service, and its settings read back.
+    - uses: ./.github/actions/ci-postgres
+
+    # The leg's hosts. Each install writes the job's environment, which the steps below read, and
+    # a leg whose install failed runs none of them.
+    - id: install
+      uses: ./.github/actions/agent-harness/install
+      with:
+        leg: ${{ inputs.leg }}
+
+    # The pane drivers compile internal/daemon's test binary and build ./cmd/legion; the scripts
+    # build `legion` and the Envoy listener, Dispatch and natsd, and live-rig-smoke.sh the same
+    # package's -tags e2e test binary, nats-server and the pinned listener. The two modules' go.mod
+    # files name one Go version.
+    - id: setup-go
+      uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+      with:
+        go-version-file: packages/daemon/go.mod
+        go-download-base-url: https://go.dev/dl
+        token: ''
+        cache: false
+
+    # go-daemon, shared with typecheck, daemon-go, plugin-pack, step-models-chain, daemon-live and
+    # pi-legion: every leg builds ./cmd/legion, the pane drivers compile the internal/daemon test
+    # binary the plugin-pack job's step does, and live-rig-smoke.sh the -tags e2e one the
+    # step-models-chain job's step does.
+    # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+    - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/go/pkg/mod
+          ~/.cache/go-build
+        key: go-daemon-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+        restore-keys: ${{ format('go-daemon-{0}-{1}-', runner.os, runner.arch) }}
+
+    # The package's test broker, which the pane drivers' daemons run on, starts testnats.Image,
+    # pulled first for the reason the action gives.
+    - name: Pull the NATS test container image
+      if: inputs.leg == 'pane-drivers'
+      uses: ./.github/actions/pull-test-images
+      with:
+        consts: |
+          packages/daemon/internal/testnats/nats.go Image
+
+    # The go test below runs under .github/scripts/go-test.sh.
+    - name: Install gotestsum
+      if: inputs.leg == 'pane-drivers'
+      uses: ./.github/actions/install-gotestsum
+
+    # The three tests, by name, under gotestsum (.github/scripts/go-test.sh), on a line of its own:
+    # .github/ci-gates/agent-harness.py pins it as ci_job_reads.py's AGENT_HARNESS_PANE_SCRIPT builds
+    # it from AGENT_HARNESS_PANE_TESTS, the list the daemon-go race step's -skip is built from too.
+    # A failed test's logs go to a directory named for it under LEGION_TEST_DAEMON_LOG_DIR.
+    - name: Run the pane drivers on the pinned Oh My Pi
+      if: inputs.leg == 'pane-drivers'
+      shell: bash
+      working-directory: packages/daemon
+      env:
+        LEGION_TEST_PG_DSN: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+        LEGION_TEST_DAEMON_LOG_DIR: ${{ runner.temp }}/agent-harness-logs
+      run: |
+        ../../.github/scripts/go-test.sh go test -count=1 -timeout 20m -run '^(TestABusyAgentIsSentItsTaskOnceAndARelaunchSaysWhatItEndedLive|TestAProviderErrorKeepsTheTaskAndTheOperatorRetriesWhatItLeavesLive|TestTheOperatorAndTheControllerCompactAClaimsSessionAndStartItFreshLive)$' ./internal/daemon/
+
+    # Keep the go test's test2json events, including on failure.
+    # why: docs/testing.md#which-tests-a-ci-job-ran
+    - name: Upload the go test events
+      if: always() && inputs.leg == 'pane-drivers'
+      uses: ./.github/actions/go-test-events-upload
+      with:
+        check-run-id: ${{ inputs.check-run-id }}
+
+    # Each script's own variable names its evidence directory, set on the command line.
+    - name: The daemon's clean stop of a dead role's session
+      if: inputs.leg == 'tmux-scripts'
+      shell: bash
+      env:
+        LEGION_TEST_PG_DSN: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      run: CLEAN_SESSION_STOP_EVIDENCE_DIR="$RUNNER_TEMP/agent-harness-logs/clean-session-stop" bash scripts/e2e/clean-session-stop-tmux.sh
+
+    - name: Every Envoy event reaches both sessions once
+      if: inputs.leg == 'session-scripts'
+      shell: bash
+      env:
+        LEGION_TEST_PG_DSN: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      run: SESSION_DELIVERY_EVIDENCE_DIR="$RUNNER_TEMP/agent-harness-logs/session-delivery" bash scripts/e2e/envoy-session-delivery.sh
+
+    # The base the two forms below compare with: one commit id, read from the run and fetched with
+    # its tree, so neither form fetches anything. .github/scripts/fetch-compared-base.sh says what a
+    # merge group, a pull request and a dispatched run each give.
+    - name: Fetch the base the rollout forms compare with
+      id: base
+      if: ${{ !cancelled() && inputs.leg == 'session-scripts' && steps.install.outcome == 'success' }}
+      shell: bash
+      env:
+        BASE: ${{ github.event.merge_group.base_sha || github.event.pull_request.base.sha }}
+        GH_TOKEN: ${{ github.token }}
+      run: .github/scripts/fetch-compared-base.sh
+
+    # The rollout a release meets first: this checkout's listeners, natsd, Dispatch and bridge with
+    # pi-envoy and claude-envoy built from the base. A head that breaks the plugins main ships fails
+    # here.
+    - name: Every Envoy event reaches the base's plugins once on this checkout's hub
+      if: ${{ !cancelled() && inputs.leg == 'session-scripts' && steps.base.outcome == 'success' }}
+      shell: bash
+      env:
+        LEGION_TEST_PG_DSN: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+        BASE: ${{ steps.base.outputs.sha }}
+      run: SESSION_DELIVERY_EVIDENCE_DIR="$RUNNER_TEMP/agent-harness-logs/session-delivery-base" bash scripts/e2e/envoy-session-delivery.sh --plugins-from "$BASE"
+
+    # The upgrade: both sessions start on the base's plugins, and window a's resume starts them on
+    # this checkout's. A Legion worker makes this move when its image is re-pinned.
+    - name: Sessions started on the base's plugins resume on this checkout's
+      if: ${{ !cancelled() && inputs.leg == 'session-scripts' && steps.base.outcome == 'success' }}
+      shell: bash
+      env:
+        LEGION_TEST_PG_DSN: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+        BASE: ${{ steps.base.outputs.sha }}
+      run: SESSION_DELIVERY_EVIDENCE_DIR="$RUNNER_TEMP/agent-harness-logs/session-delivery-resume" bash scripts/e2e/envoy-session-delivery.sh --disruptions a --resume-plugins-from "$BASE"
+
+    # The pinned Oh My Pi, Claude Code and Codex CLI with this checkout's plugins, each calling the
+    # script's own model stand-in, on packages/envoy/scripts/dev-stack.sh --callout.
+    - name: Each real host's plugin joins its own channel with its broker token
+      if: inputs.leg == 'nats-callout-sessions'
+      shell: bash
+      env:
+        LEGION_TEST_PG_DSN: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      run: NATS_CALLOUT_SESSIONS_EVIDENCE_DIR="$RUNNER_TEMP/agent-harness-logs/nats-callout-sessions" bash scripts/e2e/nats-callout-sessions.sh
+
+    # The rig the daemon's live proofs run on, with the listener production pins built from its own
+    # commit, driven by internal/daemon's -tags e2e driver. The step names no model key, so every
+    # pane's turns go to the driver's own stand-in. The driver's 10-minute -test.timeout leaves 8 of
+    # the leg's 18 minutes for the leg's installs, the script's fetches and builds before the driver,
+    # and its teardown after it, so the teardown still reads and ends what the driver left running.
+    # The run: is the script's path alone, the form .github/scripts/audited_scripts.py's entry for
+    # it reads, so its variables are the step's env:.
+    - name: The live-proof rig boots and its parts work together
+      if: inputs.leg == 'live-rig-smoke'
+      shell: bash
+      env:
+        LEGION_TEST_PG_DSN: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+        LEGION_OMP_PATH: ${{ env.LEGION_TEST_OMP }}
+        LIVE_RIG_SMOKE_EVIDENCE_DIR: ${{ runner.temp }}/agent-harness-logs/live-rig-smoke
+        LIVE_RIG_TEST_TIMEOUT: 10m
+      run: scripts/e2e/live-rig-smoke.sh
+
+    # A failed or cancelled leg's evidence: each script's directory under agent-harness-logs, and
+    # the pane drivers' daemon logs there, one directory per test. The name carries no run attempt,
+    # and the upload overwrites, so a re-run's logs replace the failed attempt's.
+    - name: Upload the leg's logs
+      if: failure() || cancelled()
+      uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+      with:
+        name: agent-harness-${{ inputs.leg }}-logs
+        path: ${{ runner.temp }}/agent-harness-logs
+        overwrite: true

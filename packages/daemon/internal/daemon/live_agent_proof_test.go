@@ -1,60 +1,31 @@
-//go:build e2e
-
-// What the five live proofs that drive real Oh My Pi panes share below the daemon: the constants
+// What the three live proofs that drive real Oh My Pi panes share below the daemon: the constants
 // each reads off the daemon, the run each one is (liveAgentProof) with its reads of a claim, of a
 // pane and of the daemon's own log, the `legion` binary, the plugins and the pane listener a run
 // builds before the daemon boots, the model stand-in each pane talks to, the
-// provider answers those stand-ins write, the overlay writers that point a pane at one, and the
-// log handler those reads of the daemon's own decisions go through. The five are
-// provider_error_retry_live_test.go, the driver of scripts/e2e/provider-error-retry.sh,
-// claim_compaction_live_test.go, the driver of scripts/e2e/claim-compaction.sh,
-// role_prompt_rule_live_test.go, the driver of scripts/e2e/role-prompt-rule.sh,
-// late_completion_live_test.go, the driver of scripts/e2e/late-completion.sh, and
-// busy_relaunch_live_test.go, the driver of scripts/e2e/busy-relaunch-delivery.sh. What belongs
+// provider answers those stand-ins write, and the overlay writers that point a pane at one. The
+// reads of the daemon's own log go through live_proof_test.go's recordingLog. The three are
+// provider_error_retry_live_test.go, claim_compaction_live_test.go and
+// busy_relaunch_live_test.go, which CI's agent-harness job runs by name (AGENT_HARNESS_PANE_TESTS
+// in .github/scripts/ci_job_reads.py), on the pinned Oh My Pi. What belongs
 // to one proof stays in that proof's own file: its issues and their seed, its steps, and the Oh
 // My Pi profile and operator overlay its panes run under.
 //
-// A stand-in's handler belongs to the proof that decides an answer with it. Four have one: the
-// retry proof's three stand-ins answer by the provider name each is given in the run's
+// A stand-in's handler belongs to the proof that decides an answer with it. Each of the three has
+// one: the retry proof's three stand-ins answer by the provider name each is given in the run's
 // models.yml, the compaction proof's four answer by what the step before them set, a turn's
-// request apart from a compaction's summary request, the late-completion proof's two answer the
-// turn a step armed with a call of the `legion` tool and that tool's result with a WAITING line,
-// and the busy-relaunch proof's five answer what a step scripted in front of the compaction
-// proof's paneStandin (scriptedStandin). The prompt-rule proof decides nothing by an answer and
-// writes no handler of its own: its two stand-ins are paneStandin at its default, which answers
-// every turn alike. What every proof holds in common is here: the HTTP server, the bodies they
-// were sent, and the answers they write — the overloaded status, a refused request, and the
-// Messages stream of one block, the text of a turn that ends or a tool call, which the
-// late-completion and busy-relaunch proofs make (streamAnthropicToolUse).
+// request apart from a compaction's summary request, and the busy-relaunch proof's five answer
+// what a step scripted in front of the compaction proof's paneStandin (scriptedStandin). What
+// every proof holds in common is here: the HTTP server, the bodies they were sent, the read of a
+// Messages request's turn (turnOf, which step_models_live_test.go's stand-ins read too), and the
+// answers they write — the overloaded status, a refused request, and the Messages stream of one
+// block, the text of a turn that ends or a tool call, which the busy-relaunch proof makes
+// (streamAnthropicToolUse).
 package daemon
 
-// The harness main's #2780 added under the e2e tag for the two agent proofs it brought
-// (claim_compaction_live_test.go and provider_error_retry_live_test.go): it builds the
-// `legion` their panes run and packs both Oh My Pi plugins into the run's own profile. No job
-// of ci.yaml applies this row today - the daemon's e2e tag is vetted (ci-job-typecheck.yaml's
-// `go vet -tags e2e ./...`) and never tested, and a vet run compiles a test file without
-// applying its rules - so it is what a `go test -tags e2e ./internal/daemon/` reads the day a
-// job runs one.
-//ci:builds packages/daemon ./cmd/legion buildProofLegion runs go build ./cmd/legion in packages/daemon
-//ci:reads scripts/e2e/lib/pack-plugin.sh installProofPlugins runs it in bash, once per plugin
-//ci:reads packages/pi-envoy/** installProofPlugins packs packages/pi-envoy and packages/pi-legion through scripts/e2e/lib/pack-plugin.sh, whose `bun pm pack` runs their prepack
-//ci:reads packages/pi-legion/** installProofPlugins packs packages/pi-envoy and packages/pi-legion through scripts/e2e/lib/pack-plugin.sh, whose `bun pm pack` runs their prepack
-//ci:reads packages/pi-shared/** installProofPlugins packs packages/pi-envoy and packages/pi-legion through scripts/e2e/lib/pack-plugin.sh, whose `bun pm pack` runs their prepack
-//ci:reads packages/envoy-client/** installProofPlugins packs packages/pi-envoy and packages/pi-legion through scripts/e2e/lib/pack-plugin.sh, whose `bun pm pack` runs their prepack
-//ci:reads packages/contracts/** installProofPlugins packs packages/pi-envoy and packages/pi-legion through scripts/e2e/lib/pack-plugin.sh, whose `bun pm pack` runs their prepack
-//ci:reads scripts/pi-plugin-prepack.sh installProofPlugins packs packages/pi-envoy and packages/pi-legion through scripts/e2e/lib/pack-plugin.sh, whose `bun pm pack` runs their prepack
-//ci:reads scripts/third-party-notices.ts installProofPlugins packs packages/pi-envoy and packages/pi-legion through scripts/e2e/lib/pack-plugin.sh, whose `bun pm pack` runs their prepack
-//ci:reads skills/** installProofPlugins packs packages/pi-envoy and packages/pi-legion through scripts/e2e/lib/pack-plugin.sh, whose `bun pm pack` runs their prepack
-//ci:reads package.json installProofPlugins packs packages/pi-envoy and packages/pi-legion through scripts/e2e/lib/pack-plugin.sh, whose `bun pm pack` runs their prepack
-//ci:reads bun.lock installProofPlugins packs packages/pi-envoy and packages/pi-legion through scripts/e2e/lib/pack-plugin.sh, whose `bun pm pack` runs their prepack
-//ci:reads patches/** installProofPlugins packs packages/pi-envoy and packages/pi-legion through scripts/e2e/lib/pack-plugin.sh, whose `bun pm pack` runs their prepack
-
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"io"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -68,19 +39,22 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testprereq"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testbin"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
 // ---- the constants every proof reads -------------------------------------------------------------
 
-// liveOmpPathEnv names the Oh My Pi every pane of every such proof runs. It is the pod's own build,
-// which is the fleet's pin rather than this branch's fetch, so a proof prints which build it
-// ran. Unset, the driver skips rather than guess one, as each proof's script refuses to start
-// without it.
-const liveOmpPathEnv = "LEGION_OMP_PATH"
+// agentHarnessJob is the ci.yaml job that runs the three proofs, and so the job a missing
+// prerequisite of theirs names on GitHub Actions (testprereq.Require): it installs the pinned Oh
+// My Pi, jj and the workspace's Bun dependencies, and gives the proofs the PostgreSQL and the NATS
+// server they run on.
+const agentHarnessJob = "agent-harness"
 
 // providerErroredMessage is the daemon's own line for a turn that ended in a provider error
 // (supervise's providerErrored), the record a step reads the reported fields off.
@@ -103,10 +77,8 @@ var ladderDelays = []time.Duration{30 * time.Second, time.Minute, 2 * time.Minut
 // the reads such a proof makes: the runtime that started each pane, the daemon's own log as a
 // step reads it back, and the `legion` binary this checkout built, which is both the panes' shim
 // and the operator's command line. providerErrorLive, claimCompactionLive
-// (claim_compaction_live_test.go), rolePromptRuleLive (role_prompt_rule_live_test.go),
-// lateCompletionLive (late_completion_live_test.go) and busyRelaunchLive
-// (busy_relaunch_live_test.go) are each one, so the five proofs read a claim, wait for a pane and
-// run `legion claims` the same way.
+// (claim_compaction_live_test.go) and busyRelaunchLive (busy_relaunch_live_test.go) are each one,
+// so the three proofs read a claim, wait for a pane and run `legion claims` the same way.
 type liveAgentProof struct {
 	liveProof
 	rt     *localRuntime
@@ -234,6 +206,21 @@ func indentOutput(text string) string {
 
 // ---- what the run builds before the daemon boots -------------------------------------------------
 
+// paneOMP is the Oh My Pi every pane of every such proof runs: the binary LEGION_TEST_OMP names
+// (testbin.OMP), which .github/actions/install-omp installs at the pin .omp-pin names. Without one
+// the proof skips, and on GitHub Actions it fails naming agentHarnessJob, the job that installs it.
+// Each proof prints the version it ran. It then reads the PostgreSQL the daemon runs on, before
+// newLiveProof reads it naming liveJob, so that on GitHub Actions a missing LEGION_TEST_PG_DSN
+// fails such a proof naming agentHarnessJob too, the job that gives it to them (testdb.DSNFor).
+func paneOMP(t testing.TB) string {
+	t.Helper()
+	testprereq.Require(t, os.Getenv("LEGION_TEST_OMP") != "", agentHarnessJob,
+		"LEGION_TEST_OMP names no pinned Oh My Pi binary, and every pane of this proof runs one")
+	omp := testbin.OMP(t)
+	testdb.DSNFor(t, agentHarnessJob)
+	return omp
+}
+
 // proofCheckoutRoot is the repository this driver was built from, found from this file's own
 // compiled path: the driver runs from a temporary directory, so nothing about its working
 // directory names the checkout.
@@ -257,14 +244,24 @@ func proofCheckoutRoot(t *testing.T) string {
 // proof is, from this checkout.
 func buildProofLegion(t *testing.T, root, work string) string {
 	t.Helper()
+	binary, err := proofLegionBuild(root, work)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return binary
+}
+
+// proofLegionBuild is buildProofLegion's build, answering its failure rather than failing a test,
+// for a caller that builds on a goroutine of its own.
+func proofLegionBuild(root, work string) (string, error) {
 	binary := filepath.Join(work, "legion")
 	build := exec.Command("go", "build", "-o", binary, "./cmd/legion")
 	build.Dir = filepath.Join(root, "packages", "daemon")
 	build.Env = append(os.Environ(), "GOFLAGS=")
 	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build legion from %s: %v\n%s", build.Dir, err, out)
+		return "", fmt.Errorf("build legion from %s: %v\n%s", build.Dir, err, out)
 	}
-	return binary
+	return binary, nil
 }
 
 // installProofPlugins packs this checkout's two Oh My Pi plugins as the release packs them
@@ -461,6 +458,68 @@ func (s *modelStandin) requestsHolding(marker string) int {
 	return held
 }
 
+// messagesRequest is the part of an Anthropic Messages request a stand-in's reader takes: the
+// tools it offers and its messages.
+type messagesRequest struct {
+	Tools    []offeredTool `json:"tools"`
+	Messages []struct {
+		Role    string          `json:"role"`
+		Content json.RawMessage `json:"content"`
+	} `json:"messages"`
+}
+
+// offeredTool is one tool a Messages request offers the model, by name.
+type offeredTool struct {
+	Name string `json:"name"`
+}
+
+// turnOf is the blocks of every message after the request's last assistant message: the task, or
+// the tool's result, that asks for this answer, with whatever the host or a plugin put beside it.
+func turnOf(request messagesRequest) []requestBlock {
+	start := 0
+	for i, message := range request.Messages {
+		if message.Role == "assistant" {
+			start = i + 1
+		}
+	}
+	var turn []requestBlock
+	for _, message := range request.Messages[start:] {
+		turn = append(turn, contentBlocks(message.Content)...)
+	}
+	return turn
+}
+
+// requestBlock is one content block of a message: text, or the result of a tool call.
+type requestBlock struct {
+	Type      string          `json:"type"`
+	Text      string          `json:"text"`
+	ToolUseID string          `json:"tool_use_id"`
+	Content   json.RawMessage `json:"content"`
+	IsError   bool            `json:"is_error"`
+}
+
+// contentBlocks is a message's content as blocks: content that is a string is one text block.
+func contentBlocks(raw json.RawMessage) []requestBlock {
+	var text string
+	if json.Unmarshal(raw, &text) == nil {
+		return []requestBlock{{Type: "text", Text: text}}
+	}
+	var blocks []requestBlock
+	_ = json.Unmarshal(raw, &blocks)
+	return blocks
+}
+
+// blocksText is the text of a message's text blocks, one per line.
+func blocksText(blocks []requestBlock) string {
+	var texts []string
+	for _, block := range blocks {
+		if block.Type == "text" {
+			texts = append(texts, block.Text)
+		}
+	}
+	return strings.Join(texts, "\n")
+}
+
 // ---- the answers both proofs' stand-ins write ------------------------------------------------------
 
 // writeOverloaded answers one model request 529 with `retry-after: 3600`. The header is over the
@@ -599,116 +658,4 @@ func writeRoleOverlay(t *testing.T, path, model string) {
 		fmt.Fprintf(&body, "  %s: %s\n", role, model)
 	}
 	writeProofFile(t, path, body.String())
-}
-
-// ---- the daemon's log as a step reads it back ----------------------------------------------------
-
-// loggedRecord is one record the daemon wrote, as a step reads it back: the message, its
-// attributes decoded from JSON, and the moment it was written.
-type loggedRecord struct {
-	Message string
-	Attrs   map[string]any
-	at      time.Time
-}
-
-// recordingLog is the daemon's own log handler with every record also kept in memory, so a step
-// can read what the daemon decided and when. The records still go wherever liveProof.log() sends
-// them, which is the script's evidence file. A handler the daemon derives with WithAttrs or
-// WithGroup is another recordingLog over the derived inner handler, keeping its records on the
-// same keptRecords and carrying the derivation's attributes, so a step reads a claim's `claim`
-// attribute whether the daemon set it per record or on the logger.
-type recordingLog struct {
-	*keptRecords
-	inner slog.Handler
-	attrs []slog.Attr
-}
-
-// keptRecords is the records the root handler and every handler derived from it share.
-type keptRecords struct {
-	mu      sync.Mutex
-	records []loggedRecord
-}
-
-func newRecordingLog(logger *slog.Logger) *recordingLog {
-	return &recordingLog{keptRecords: &keptRecords{}, inner: logger.Handler()}
-}
-
-func (l *recordingLog) Enabled(context.Context, slog.Level) bool { return true }
-
-func (l *recordingLog) Handle(ctx context.Context, record slog.Record) error {
-	kept := loggedRecord{Message: record.Message, Attrs: map[string]any{}, at: time.Now()}
-	for _, attr := range l.attrs {
-		kept.Attrs[attr.Key] = decodeAttr(attr.Value)
-	}
-	record.Attrs(func(attr slog.Attr) bool {
-		kept.Attrs[attr.Key] = decodeAttr(attr.Value)
-		return true
-	})
-	l.mu.Lock()
-	l.records = append(l.records, kept)
-	l.mu.Unlock()
-	if l.inner.Enabled(ctx, record.Level) {
-		return l.inner.Handle(ctx, record)
-	}
-	return nil
-}
-
-// decodeAttr is one attribute as a step compares it: a number as float64, whatever its Go type, so
-// a step's own literal need not match the daemon's; a duration and every other value as the text
-// the log shows.
-func decodeAttr(value slog.Value) any {
-	switch value.Kind() {
-	case slog.KindInt64:
-		return float64(value.Int64())
-	case slog.KindUint64:
-		return float64(value.Uint64())
-	case slog.KindFloat64:
-		return value.Float64()
-	case slog.KindBool:
-		return value.Bool()
-	case slog.KindString:
-		return value.String()
-	default:
-		return value.String()
-	}
-}
-
-func (l *recordingLog) WithAttrs(attrs []slog.Attr) slog.Handler {
-	return &recordingLog{keptRecords: l.keptRecords, inner: l.inner.WithAttrs(attrs),
-		attrs: append(append([]slog.Attr{}, l.attrs...), attrs...)}
-}
-
-func (l *recordingLog) WithGroup(name string) slog.Handler {
-	return &recordingLog{keptRecords: l.keptRecords, inner: l.inner.WithGroup(name), attrs: l.attrs}
-}
-
-func (l *recordingLog) count() int {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return len(l.records)
-}
-
-func (l *recordingLog) matching(want func(loggedRecord) bool) []loggedRecord {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	var matched []loggedRecord
-	for _, kept := range l.records {
-		if want(kept) {
-			matched = append(matched, kept)
-		}
-	}
-	return matched
-}
-
-// firstAfter is the first record written after the first from, matching want.
-func (l *recordingLog) firstAfter(from int, want func(loggedRecord) bool) *loggedRecord {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	for i := from; i < len(l.records); i++ {
-		if want(l.records[i]) {
-			kept := l.records[i]
-			return &kept
-		}
-	}
-	return nil
 }

@@ -185,8 +185,8 @@ readonly repo_root
 readonly drivers="${script_dir}/role-takeover"
 readonly channel_server="${repo_root}/packages/claude-envoy/bin/envoy-channel.ts"
 
-# The loopback stack this smoke shares with smoke-registration-stall.sh (--local-stack): the two
-# builds, what each service is run as, when it is up and the ports it reports it bound.
+# The loopback stack (local-stack.sh): the two builds, what each service is run as, when it is up
+# and the ports it reports it bound.
 # shellcheck source=packages/pi-envoy/scripts/local-stack.sh
 source "${script_dir}/local-stack.sh"
 
@@ -429,7 +429,7 @@ readonly nats_url="nats://127.0.0.1:${nats_port}"
 note "natsd serves ${nats_url} (monitoring 127.0.0.1:${monitor_port})"
 
 # The two windows this run's listener carries are appended to the assignments local-stack.sh
-# hands out, so the two smokes that share that file are run exactly as they were.
+# hands out, rather than written into that file; this smoke is the one script that sources it.
 set_listener_env "$nats_url" "smoke-role-takeover-$$"
 listener_env+=(
   ENVOY_SESSION_LIVE_WINDOW="$session_live_window"

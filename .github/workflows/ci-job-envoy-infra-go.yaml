@@ -74,6 +74,7 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
+      # The live tests' go tests run under .github/scripts/go-test.sh, through natslive.sh.
       - name: Install gotestsum
         uses: ./.github/actions/install-gotestsum
       # go-envoy-infra, under the key .github/workflows/ci-caches.yaml's envoy-infra job fills: the
@@ -137,6 +138,7 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
+      # The unit step's go test runs under .github/scripts/go-test.sh, through race-unit.sh.
       - name: Install gotestsum
         uses: ./.github/actions/install-gotestsum
       # go-envoy-infra, the entry envoy-infra-go restores, under the same key: ci-caches.yaml's

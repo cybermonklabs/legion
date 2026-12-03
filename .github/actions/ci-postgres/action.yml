@@ -1,0 +1,38 @@
+name: Start the job's Postgres
+description: >-
+  Starts the Postgres a job's tests run on from a step rather than a `services:` entry: the
+  pgvector image every Postgres service of .github/workflows runs, with the `options:` and the
+  `command:` such a service carries, published on port 5432 with the password `ci`, so a test
+  reaches it at postgres://postgres:ci@localhost:5432/postgres?sslmode=disable. The first step
+  waits, as the runner's "Initialize containers" waits for a service, until the container's health
+  check (pg_isready over TCP) first answers, and fails with the server's log when the check reads
+  it unhealthy or the container stops. The second reads the settings back with
+  .github/scripts/postgres-service-settings.sh, in the step every job with a Postgres service runs,
+  with the container's name, postgres, for its id.
+
+  A job of ci.yaml uses this rather than a service because a service is eight lines of a file held
+  to 64,000 bytes, and this is one. Rule 7 of .github/scripts/check-workflow-files.sh holds the
+  `docker run` below to the command line `postgres-service-settings.sh --command` prints, and this
+  action to its read-back, as it holds a service and its job. The container has a name, so a job
+  runs this action once.
+
+runs:
+  using: composite
+  steps:
+    - name: Start the Postgres server
+      shell: bash
+      run: |
+        docker run --detach --name postgres --publish 5432:5432 --env POSTGRES_PASSWORD=ci --shm-size=1g \
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres" --health-start-period 60s --health-start-interval 1s --health-interval 10s --health-timeout 5s --health-retries 5 \
+          ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11 \
+          postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1010 -c max_prepared_transactions=10
+        for _ in $(seq 120); do
+          status=$(docker inspect --format '{{.State.Status}} {{.State.Health.Status}}' postgres)
+          [ "$status" = 'running starting' ] || break
+          sleep 1
+        done
+        [ "$status" = 'running healthy' ] || { docker logs postgres; echo "::error::the Postgres container reads '$status', not 'running healthy'"; exit 1; }
+
+    - name: Read the service's settings back
+      shell: bash
+      run: .github/scripts/postgres-service-settings.sh postgres postgres

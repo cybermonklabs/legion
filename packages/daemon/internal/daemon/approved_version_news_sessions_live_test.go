@@ -1,16 +1,17 @@
-//go:build e2e
-
-// The driver of part two of dispatch://INFRA-175's c-live: real Oh My Pi sessions, on the role
-// prompts this checkout composes and on the base commit's, answering a new version of a design.
-// Part one (approved_version_news_live_test.go) proves what the daemon sends; this part proves what
-// the prompts make an agent do with a new version: an architect that writes a new version of a
-// child's checks, or of a root's spec under `gates.design: off`, tells the workers holding the
-// phases the version changes with its own Envoy message and requests no approval, and a worker
-// told of an approved version moves its issue back when its work is stale and writes a comment
-// when it is current. scripts/e2e/approved-version-news.sh builds this driver with `-tags e2e`.
+// legion: tool - real Oh My Pi sessions on a real model answering a new version of a design, which scripts/e2e/approved-version-news.sh runs as a benchmark for the person deciding on the role prompts; no job runs it.
+//
+// Part two of dispatch://INFRA-175's c-live: real Oh My Pi sessions, on the role prompts this
+// checkout composes and on the base commit's, answering a new version of a design. Part one, a
+// driver with no agent that proved what the daemon sends, is gone: each seam it crossed has a
+// faster test in CI. This part measures what the prompts make an agent do with a new version: an
+// architect that writes a new version of a child's checks, or of a root's spec under
+// `gates.design: off`, tells the workers holding the phases the version changes with its own Envoy
+// message and requests no approval, and a worker told of an approved version moves its issue back
+// when its work is stale and writes a comment when it is current. scripts/e2e/approved-version-news.sh
+// runs it as a benchmark, a tool (BenchmarkRealSessionsTellAndAnswerANewVersion), which no job runs.
 //
 // Every part a session touches is the real one, built from this checkout or the pod's own. Each
-// pane is a real `omp --mode rpc` (LEGION_OMP_PATH) under the real `legion worker-shim`, started by
+// pane is a real `omp --mode rpc` (LEGION_TEST_OMP) under the real `legion worker-shim`, started by
 // localruntime_live_test.go, with this checkout's `@sjawhar/pi-envoy` and `@sjawhar/pi-legion`
 // packed into an Oh My Pi profile of the run's own, and this checkout's `dispatch` command first on
 // its PATH. Its model is the real one: the model gateway ANTHROPIC_BASE_URL names, reached through
@@ -22,28 +23,27 @@
 // carries the key the file holds then. The Envoy listener the panes register with, claim their
 // roles at and publish to is `packages/envoy/cmd/listener`, on a broker of this driver's own, natsd
 // (`packages/envoy/internal/testnats/cmd/natsd`), as scripts/e2e/envoy-session-delivery.sh runs
-// them: the listener is built and tested against the checkout's nats-server, which the pinned one
-// the script's lib starts is not. Dispatch is the real server built from the checkout, on that
-// broker and a database of its own, with header identity and the person `smoke`, as part one runs
-// it. Each run boots the whole daemon through run, the function `legion start` calls, on a
+// them: the listener is built and tested against the checkout's nats-server. Dispatch is the real
+// server built from the checkout, on that broker and a database of its own, with header identity
+// and the person `smoke`. Each run boots the whole daemon through run, the function `legion start`
+// calls, on a
 // database, a state directory and a Dispatch project of its own, with `review_round_cap` at the
 // loader's own default (testConfig), so the state a pane's `legion` tool reads is one the daemon
 // API contract describes.
 //
 // What is stood in for lies outside what a session decides. GitHub is the package's
 // repositoriesGitHub, and no session has a GitHub credential. The two Apps' tokens are
-// workflowTokenRecorder's placeholders, or those of a token source a run gives in their place
-// (sessionsRun.workflowTokens). The daemon's own notices go to the package's
+// workflowTokenRecorder's placeholders. The daemon's own notices go to the package's
 // noticeListener, so a session hears what the daemon sends only as a task on its worker stream,
 // and what it hears over Envoy is another session's message. The runtime launches only the claims
 // a run seeds: a phase the daemon starts beyond them (the implementer a stale reviewer's move back
 // starts) is refused, so no session runs that the step did not ask for.
 //
 // Each run seeds its trees where production's trees stand mid-run (sessionsRun.seed). The issues,
-// their pull requests, gates, slots and lifecycles are written through the store, as part one
-// writes them, each issue with the Dispatch status of its phase (sessionsStatus). Each role the
-// run seeds is then started through the daemon's own start path, by the function part one's seed
-// starts its claims with (startRoles): a root's architect as admission's promotion starts it
+// their pull requests, gates, slots and lifecycles are written through the store, each issue with
+// the Dispatch status of its phase (sessionsStatus). Each role the run seeds is then started
+// through the daemon's own start path (startRoles): a root's architect as admission's promotion
+// starts it
 // (workflow.Engine.StartArchitect), a child's own architect as the child's first phase start
 // starts it for every child the daemon starts (Engine.StartFirstPhase, which queues the plain
 // start workflow's childArchitectStart builds), and a member's phase worker as the promotion of a
@@ -61,7 +61,7 @@
 // took its start's task before the boot, and holds none, and a child's own architect was given
 // none. A root's architect row of the told record comes from its tree's first opening, which the
 // seed does not run, so the seed writes it by hand and checks it against the row that opening
-// writes. Before the boot the seed checks each claim by part one's rule (standAtTheirEntries): it
+// writes. Before the boot the seed checks each claim (standAtTheirEntries): it
 // stands at an entry of 1 or more of its role's phases row, given that entry, and it holds its
 // task at that entry; a child's own architect stands at no entry, given none, holding no task, as
 // its plain start leaves it. A seed that differs fails the run's harness before any pane starts,
@@ -168,7 +168,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
-	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
@@ -203,6 +202,11 @@ const sessionsDefaultModel = "claude-opus-5-5"
 
 // sessionsThinking is the thinking level every session runs at, the fleet's own.
 const sessionsThinking = "xhigh"
+
+// promptWord is the Oh My Pi flag a role's whole system prompt rides in, in the argv a pane is
+// started with (omplaunch.SystemPromptArgument, and the argv localruntime_live_test.go's launch
+// builds). Oh My Pi applies the last occurrence alone, so a launch carries exactly one.
+const promptWord = "--append-system-prompt"
 
 // sessionsRunBound bounds a run from its daemon's boot to its verdict. A run still waiting at its
 // bound fails, and its sessions are ended with it, so an agent that wanders spends no more than
@@ -239,10 +243,7 @@ const (
 
 // sessionsLive is what every run of part two shares: the broker, the listener and Dispatch, the
 // `legion` and the Oh My Pi profile every pane runs, the model's way in, and the base prompts.
-// Another proof of real sessions shares it too (merger_queued_conflict_live_test.go): what names
-// one proof's runs (sessionsProof) is given to newSessionsLive, and the rest it fills in.
 type sessionsLive struct {
-	sessionsProof
 	t        *testing.T
 	natsURL  string
 	listener string
@@ -251,6 +252,7 @@ type sessionsLive struct {
 	omp      string
 	legion   string
 	home     string
+	profile  string
 	overlays []string
 	// keyFile is the file of the model key. The counting proxy reads it at each model request and
 	// adds the key to the request it forwards (newSessionsModelProxy), and nothing else holds the
@@ -265,30 +267,41 @@ type sessionsLive struct {
 	evidence string
 }
 
-// sessionsProof is what names one proof's runs, which its test gives newSessionsLive. keyFileEnv,
-// modelEnv, basePromptsEnv and baseCommitEnv are the variables its script sets: the model key file,
-// the model, the base commit's prompt files and that commit. script is that script, which the
-// test's skip and refusals name. profile is the Oh My Pi profile every pane runs.
-type sessionsProof struct {
-	keyFileEnv, modelEnv, basePromptsEnv, baseCommitEnv string
-	script                                              string
-	profile                                             string
-	// database is the name testdb gives each run's daemon database, prefix the start of each
-	// run's Dispatch project key, and project that project's name, which is also the title of an
-	// issue a run makes (sessionsMember.title names another).
-	database, prefix, project string
-	// bound is how long a run may take from its daemon's boot to its verdict (boot).
-	bound time.Duration
+// BenchmarkRealSessionsTellAndAnswerANewVersion is part two, a tool and not a test:
+// scripts/e2e/approved-version-news.sh runs it with `-run '^$' -bench
+// '^BenchmarkRealSessionsTellAndAnswerANewVersion$' -benchtime 1x`, so it runs once, on a real
+// model, for a person deciding on the prompts, and no `go test` of the package runs it, since no
+// job passes -bench. A missing model key fails it, as any fault of the runs does, and so does a
+// body that skipped: a tool that skipped measured nothing, so its run must not read as a pass.
+func BenchmarkRealSessionsTellAndAnswerANewVersion(b *testing.B) {
+	// Why RunTests: every run uses the helpers of the package's live proofs, and they take a
+	// *testing.T and need what only a test has: t.Run, for each run's subtest (sessionsLive.run),
+	// and t.Deadline, which internal/testwait's bounded waits read. A benchmark's *testing.B has
+	// neither. So the body runs as one test of its own through testing.RunTests, the function
+	// `go test` runs a package's tests with, given a matcher that takes it whatever -test.run says
+	// (the script's `^$`). The body keeps no Test name, so go test and the test-reach search see
+	// only this benchmark, and a body that failed fails it here.
+	every := func(string, string) (bool, error) { return true, nil }
+	body := func(t *testing.T) {
+		t.Cleanup(func() {
+			if t.Skipped() {
+				t.Error("part two skipped, so it measured nothing; give it what the skip above names")
+			}
+		})
+		realSessionsTellAndAnswerANewVersion(t)
+	}
+	if !testing.RunTests(every, []testing.InternalTest{{Name: "RealSessionsTellAndAnswerANewVersion", F: body}}) {
+		b.Fatal("part two failed; its plan, its runs and the line of each are above")
+	}
 }
 
-// TestRealSessionsTellAndAnswerANewVersionLive prints the plan of the steps, arms and count of runs
-// the pick names (pickSessions, sessionsPick.plan), by default each step three times in the head
-// arm and then, for off, three times in the base arm, and then runs them, unless -part-two-plan
-// asks for the plan alone. It stops at the first head run that does not pass: one
-// that failed its assertion, or one that stopped before it. It stops at a run of either arm that
-// the harness failed too (run). A run that -test.run leaves out is none of these.
-func TestRealSessionsTellAndAnswerANewVersionLive(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (t.Setenv of PATH in newSessionsLive).
+// realSessionsTellAndAnswerANewVersion prints the plan of the steps, arms and count of runs the
+// pick names (pickSessions, sessionsPick.plan), by default each step three times in the head arm
+// and then, for off, three times in the base arm, and then runs them, unless -part-two-plan asks
+// for the plan alone. It stops at the first head run that does not pass: one that failed its
+// assertion, or one that stopped before it. It stops at a run of either arm that the harness
+// failed too (run).
+func realSessionsTellAndAnswerANewVersion(t *testing.T) {
 	fixtureenv.Live(t)
 	pick, err := pickSessions(os.Getenv(sessionsStepEnv), os.Getenv(sessionsArmEnv), os.Getenv(sessionsRunsEnv))
 	if err != nil {
@@ -304,16 +317,12 @@ func TestRealSessionsTellAndAnswerANewVersionLive(t *testing.T) {
 	if *sessionsPlanOnly {
 		return
 	}
-	s := newSessionsLive(t, sessionsProof{
-		keyFileEnv: sessionsKeyFileEnv, modelEnv: sessionsModelEnv, basePromptsEnv: sessionsBasePromptsEnv, baseCommitEnv: sessionsBaseCommitEnv,
-		script: "scripts/e2e/approved-version-news.sh", profile: "legion-approved-version-news",
-		database: "legion_version_sessions", prefix: "AS", project: "Approved version news sessions", bound: sessionsRunBound,
-	})
+	s := newSessionsLive(t)
 	runs := 0
 	for _, step := range pick.steps {
 		for _, arm := range pick.arms(step) {
 			for n := 1; n <= pick.runs; n++ {
-				ran, outcome := s.run(step.name, step.gates, arm, n, sessionsBodies[step.name])
+				ran, outcome := s.run(step, arm, n)
 				if !ran {
 					continue
 				}
@@ -331,21 +340,21 @@ func TestRealSessionsTellAndAnswerANewVersionLive(t *testing.T) {
 
 // newSessionsLive starts what every run shares: natsd and the listener on it, Dispatch on that
 // broker, the `legion` and the two plugins built from this checkout in a profile of the run's
-// own, routed to the real model through the counting proxy. proof is what names the proof's runs,
-// and the variables it names are read here. Unset, the key file skips the test: only the script
-// names one.
-func newSessionsLive(t *testing.T, proof sessionsProof) *sessionsLive {
+// own, routed to the real model through the counting proxy. Unset, the key file fails the run:
+// the script names one, and a run without a model key measures nothing. So does an unset
+// LEGION_TEST_OMP, the pinned Oh My Pi every pane runs, which the script names too.
+func newSessionsLive(t *testing.T) *sessionsLive {
 	t.Helper()
-	keyFile := os.Getenv(proof.keyFileEnv)
+	keyFile := os.Getenv(sessionsKeyFileEnv)
 	if keyFile == "" {
-		t.Skipf("%s is unset, so there is no model key for a session; %s names it", proof.keyFileEnv, proof.script)
+		t.Fatalf("%s is unset, so there is no model key for a session; scripts/e2e/approved-version-news.sh names it", sessionsKeyFileEnv)
 	}
-	s := &sessionsLive{sessionsProof: proof, t: t, client: &http.Client{Timeout: 30 * time.Second}}
+	s := &sessionsLive{t: t, client: &http.Client{Timeout: 30 * time.Second}}
 	for name, into := range map[string]*string{
-		liveOmpPathEnv: &s.omp, s.basePromptsEnv: &s.base, s.baseCommitEnv: &s.baseCommit,
+		"LEGION_TEST_OMP": &s.omp, sessionsBasePromptsEnv: &s.base, sessionsBaseCommitEnv: &s.baseCommit,
 	} {
 		if *into = os.Getenv(name); *into == "" {
-			t.Fatalf("%s is unset; %s sets it beside %s", name, s.script, s.keyFileEnv)
+			t.Fatalf("%s is unset; scripts/e2e/approved-version-news.sh sets it beside %s", name, sessionsKeyFileEnv)
 		}
 	}
 	gateway := os.Getenv("ANTHROPIC_BASE_URL")
@@ -358,13 +367,13 @@ func newSessionsLive(t *testing.T, proof sessionsProof) *sessionsLive {
 	if _, err := modelKey(s.keyFile); err != nil {
 		t.Fatal(err)
 	}
-	if s.model = os.Getenv(s.modelEnv); s.model == "" {
+	if s.model = os.Getenv(sessionsModelEnv); s.model == "" {
 		s.model = sessionsDefaultModel
 	}
 	s.calls = newSessionsModelProxy(t, gateway, s.keyFile)
-	logs := t.TempDir()
-	if daemonLog := os.Getenv(liveDaemonLogEnv); daemonLog != "" {
-		logs = filepath.Dir(daemonLog)
+	logs := liveLogDir(t)
+	if logs == "" {
+		logs = t.TempDir()
 	}
 	s.evidence = filepath.Join(logs, "transcripts")
 	if err := os.MkdirAll(s.evidence, 0o700); err != nil {
@@ -373,11 +382,7 @@ func newSessionsLive(t *testing.T, proof sessionsProof) *sessionsLive {
 	s.natsURL = startSessionsNATS(t, logs)
 	s.listener = startSessionsListener(t, logs, s.natsURL)
 	root := proofCheckoutRoot(t)
-	dispatchLog, err := os.OpenFile(filepath.Join(logs, "dispatch.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
-	if err != nil {
-		t.Fatalf("open Dispatch's log: %v", err)
-	}
-	t.Cleanup(func() { dispatchLog.Close() })
+	dispatchLog := evidenceFile(t, filepath.Join(logs, "dispatch.log"))
 	s.dispatch = startScratchDispatchOn(t, scratchDispatchOptions{natsURL: s.natsURL, root: root, log: dispatchLog})
 	version, err := exec.Command(s.omp, "--version").Output()
 	if err != nil {
@@ -386,6 +391,7 @@ func newSessionsLive(t *testing.T, proof sessionsProof) *sessionsLive {
 	work := t.TempDir()
 	s.legion = buildProofLegion(t, root, work)
 	s.home = filepath.Join(work, "omp-home")
+	s.profile = "legion-approved-version-news"
 	installProofPlugins(t, root, work, s.home, s.profile, s.omp)
 	// The checkout's own `dispatch`, from the pi-envoy package just packed, ahead of the pod's: a
 	// pane's PATH is this process's behind the daemon's launcher directory (workerbin.Path).
@@ -404,7 +410,7 @@ func newSessionsLive(t *testing.T, proof sessionsProof) *sessionsLive {
 }
 
 // modelKey is the model key keyFile holds now, or why it holds none: the file cannot be read or is
-// empty. The script can mint the key again while a proof runs (the pod's identity token, which
+// empty. The script can mint the key again while part two runs (the pod's identity token, which
 // lasts an hour), so the counting proxy reads it at each model request (newSessionsModelProxy)
 // rather than once for every run, and newSessionsLive reads it once before anything starts, where
 // a file that holds no key fails the test.
@@ -466,15 +472,6 @@ type sessionsRun struct {
 	members    []*sessionsMember
 	// deadline is the run's bound.
 	deadline time.Time
-	// beforePanes, where a run sets it, runs in boot once the daemon's boot has written the
-	// panes' launcher directory and its prompt snapshot, and the base arm's prompts over it, and
-	// before any pane starts: a stand-in a pane must find first on its PATH goes in there.
-	beforePanes func(stateDir string) error
-	// workflowTokens, where a run sets it, is the token source boot gives the run's daemon in place
-	// of a workflowTokenRecorder, whose leases name each App's bot with no email: a run whose
-	// sessions commit and push gives one whose leases carry an identity a commit can be authored by
-	// (merger_queued_conflict_live_test.go's queuedTokens).
-	workflowTokens appauth.Source
 }
 
 // sessionsMember is one issue of a run's trees: its key, its tree's root, its parent ("" for a
@@ -484,8 +481,7 @@ type sessionsRun struct {
 // start's task (tasks), or the start's own stored task with a note of the step's before the
 // review round's two sentences it ends with (notes, a reviewer's alone), or nothing, for a role
 // that took its start's task before the boot and for a child's own architect, whose start carries
-// none (sessionsRun.seedClaim). title, head and number, where set, are the issue's title on
-// Dispatch and in its record, and its pull request's head and number, in place of the run's own.
+// none (sessionsRun.seedClaim).
 type sessionsMember struct {
 	key, tree, parent string
 	phase             phase.Phase
@@ -495,8 +491,6 @@ type sessionsMember struct {
 	check             string
 	tasks             map[claim.Role]string
 	notes             map[claim.Role]string
-	title, head       string
-	number            int
 }
 
 // ownArchitect says whether the run seeds the member's own architect on a child: the claim #4203
@@ -505,12 +499,11 @@ func (m *sessionsMember) ownArchitect() bool {
 	return m.parent != "" && slices.Contains(m.roles, claim.RoleArchitect)
 }
 
-// run makes one run, called name in the run's line, of body on the gates gates, in a subtest of
-// its own, whose cleanup stops its daemon, and answers whether it ran, which a -test.run pattern
-// can leave out, and how it ended. Its sessions end with its outcome, before anything else of the
-// run is read, so none spends a model call past it. A fault of the harness fails the subtest,
-// prints the run's line as HARNESS and ends the proof, since no count of runs means anything past
-// it. These are such faults:
+// run makes one run in a subtest of its own, whose cleanup stops its daemon, and answers whether
+// it ran, which a -test.run pattern can leave out, and how it ended. Its sessions end with its
+// outcome, before anything else of the run is read, so none spends a model call past it. A fault
+// of the harness fails the subtest, prints the run's line as HARNESS and ends the proof, since no
+// count of runs means anything past it. These are such faults:
 //   - a fault before the step's own outcome;
 //   - a fault in ending the sessions (localRuntime.killEverything) or in keeping their transcripts
 //     after it;
@@ -518,15 +511,15 @@ func (m *sessionsMember) ownArchitect() bool {
 //     the line prints after them (sessionsRunLine.printAtEnd);
 //   - a session whose transcript holds the plugin's refusal of a daemon answer (sessionsEnding).
 //
-// Otherwise the body's own outcome is the answer.
-func (s *sessionsLive) run(name string, gates config.DesignGate, arm string, n int, body func(*sessionsRun) (sessionsOutcome, string)) (ran bool, outcome sessionsOutcome) {
-	label := fmt.Sprintf("%s %s %d", name, arm, n)
+// Otherwise the step's own outcome is the answer.
+func (s *sessionsLive) run(step sessionsStep, arm string, n int) (ran bool, outcome sessionsOutcome) {
+	name := fmt.Sprintf("%s %s %d", step.name, arm, n)
 	line := newSessionsRunLine()
-	succeeded := s.t.Run(fmt.Sprintf("%s-%s-%d", name, arm, n), func(t *testing.T) {
+	succeeded := s.t.Run(fmt.Sprintf("%s-%s-%d", step.name, arm, n), func(t *testing.T) {
 		ran = true
 		// The run's line is the subtest's first cleanup, so it prints last.
-		line.printAtEnd(t, label, s.calls.count)
-		fmt.Printf("== %s\n", label)
+		line.printAtEnd(t, name, s.calls.count)
+		fmt.Printf("== %s\n", name)
 		var r *sessionsRun
 		defer func() {
 			if r == nil {
@@ -541,11 +534,11 @@ func (s *sessionsLive) run(name string, gates config.DesignGate, arm string, n i
 				t.Errorf("the legion plugin refused a daemon answer as a body the daemon API contract does not describe, in the transcript of %s", session)
 			}
 		}()
-		r = s.newRun(t, label, arm, gates)
-		line.outcome, line.why = body(r)
+		r = s.newRun(t, name, arm, step.gates)
+		line.outcome, line.why = sessionsBodies[step.name](r)
 	})
 	if !succeeded {
-		s.t.Fatalf("the harness failed in run %s; its log is above", label)
+		s.t.Fatalf("the harness failed in run %s; its log is above", name)
 	}
 	return ran, line.outcome
 }
@@ -557,12 +550,12 @@ func (s *sessionsLive) newRun(t *testing.T, name, arm string, gates config.Desig
 	cfg := workflowConfig(t, s.natsURL)
 	// A Dispatch project key is at most ten characters (contracts ProjectKeyPattern), and the
 	// daemon's project is its Dispatch project.
-	cfg.Project = s.prefix + randomSuffix(t)[:6]
+	cfg.Project = "AS" + randomSuffix(t)[:6]
 	cfg.Projects = map[string]config.Project{cfg.Project: {}}
 	cfg.AdmissionCap = 8
 	cfg.Gates.Design = gates.Steps()
 	cfg.DispatchURL = s.dispatch.base
-	cfg.PostgresDSN = testdb.Database(t, s.database)
+	cfg.PostgresDSN = testdb.Database(t, "legion_version_sessions")
 	if err := os.WriteFile(cfg.DispatchTokenFile, []byte(s.dispatch.token+"\n"), 0o600); err != nil {
 		t.Fatalf("write the Dispatch token file: %v", err)
 	}
@@ -589,30 +582,25 @@ func (s *sessionsLive) newRun(t *testing.T, name, arm string, gates config.Desig
 		},
 		s: s, name: name, arm: arm, repo: "acme/" + strings.ToLower(cfg.Project), launchable: map[claim.Token]bool{},
 	}
-	r.dispatchAs(http.MethodPost, "/api/v1/projects", map[string]string{"key": cfg.Project, "name": s.project}, nil)
+	r.dispatchAs(http.MethodPost, "/api/v1/projects", map[string]string{"key": cfg.Project, "name": "Approved version news sessions"}, nil)
 	r.dispatchAs(http.MethodPut, "/api/v1/projects/"+cfg.Project+"/default-repository", map[string]any{"repo": r.repo}, nil)
 	r.rt = newLocalRuntime(t, cfg.StateDir, s.legion, s.omp, s.home, s.profile)
 	r.rt.daemonURL, r.rt.envoyURL, r.rt.natsURLs = cfg.DaemonURL, s.listener, []string{s.natsURL}
 	r.rt.overlays = func(claim.Token) []string { return s.overlays }
 	r.rt.dispatchURL, r.rt.dispatchTokenFile = s.dispatch.base, cfg.DispatchTokenFile
-	// ANTHROPIC_API_KEY (claudeKeyVariable) holds the placeholder alone; the counting proxy adds the
+	// ANTHROPIC_API_KEY holds the placeholder alone (sessionsProxyKey); the counting proxy adds the
 	// key to each model request.
-	r.rt.environment = []string{claudeKeyVariable + "=" + sessionsProxyKey}
+	r.rt.environment = []string{"ANTHROPIC_API_KEY=" + sessionsProxyKey}
 	return r
 }
 
 // tree makes one tree on Dispatch: its root, carrying spec, and each child under it, each with the
 // legion label and the status of the phase it stands in (sessionsStatus), as a running daemon
-// leaves them; a member with a check carries a Verification document of that one check. A member
-// is titled its own title, or else the run's project and its place in the tree.
+// leaves them; a member with a check carries a Verification document of that one check.
 func (r *sessionsRun) tree(spec string, members ...*sessionsMember) {
 	r.t.Helper()
 	for i, member := range members {
-		title := member.title
-		if title == "" {
-			title = fmt.Sprintf("%s, member %d", r.s.project, i)
-		}
-		body := map[string]any{"project": r.cfg.Project, "title": title, "force": true}
+		body := map[string]any{"project": r.cfg.Project, "title": fmt.Sprintf("Approved version news sessions, member %d", i), "force": true}
 		if i == 0 {
 			body["spec"] = spec
 		} else {
@@ -701,7 +689,7 @@ func (r *sessionsRun) checkArm(member *sessionsMember, role claim.Role, mark str
 }
 
 // launchedPrompt is the prompt token's Oh My Pi was started with: the contents of the file its one
-// `--append-system-prompt` word names, read from /proc as role_prompt_rule_live_test.go reads it.
+// `--append-system-prompt` word names, read from /proc (parentOf finds the shim's child there).
 // The pid the locator carries is the shim's, whose child is Oh My Pi, and the launch writes that
 // file before the process starts and never while it runs (runtime.WriteSystemPrompt). A file that
 // cannot be read stops the run, since Oh My Pi would then have taken the path as the prompt's text.
@@ -745,6 +733,22 @@ func (r *sessionsRun) launchedPrompt(token claim.Token) string {
 	}
 	t.Fatalf("the shim of %s (pid %d) has no Oh My Pi child launched with %s", token, shim, promptWord)
 	return ""
+}
+
+// parentOf is the PPid a /proc/<pid>/status holds, or 0 when it holds none.
+func parentOf(status string) int {
+	for _, line := range strings.Split(status, "\n") {
+		rest, found := strings.CutPrefix(line, "PPid:")
+		if !found {
+			continue
+		}
+		parent, err := strconv.Atoi(strings.TrimSpace(rest))
+		if err != nil {
+			return 0
+		}
+		return parent
+	}
+	return 0
 }
 
 // deliver gives role on member task through the operator's route, as `legion claims deliver`

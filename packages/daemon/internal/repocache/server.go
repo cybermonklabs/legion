@@ -56,13 +56,13 @@ const CacheTokenFileEnv = "LEGION_REPOSITORY_CACHE_TOKEN_FILE"
 // serves /tar alone, and a cache of an earlier release ignores the variable.
 const BucketEnv = "LEGION_REPOSITORY_CACHE_BUCKET"
 
-// Options is one cache's: the repository, the volume its bare clone lives on (at
-// <Root>/<owner>/<repo>.git, workspace.CacheRepository's layout), the provisioning token's file,
-// the file holding the bearer token its clients present (read again for every request, so a token
-// the Secret's projection rewrote is the one taken), where each fetch's one-shot credential goes
-// (the container's TMPDIR), how long between fetches, the address it serves on, its log, the runner
-// its git runs under, and the logger its HTTP server writes the errors of a connection to (nil is
-// Go's standard logger).
+// Options is one cache's: the repository, the GitHub base it fetches the repository from
+// (GitHubURL), the volume its bare clone lives on (at <Root>/<owner>/<repo>.git,
+// workspace.CacheRepository's layout), the provisioning token's file, the file holding the bearer
+// token its clients present (read again for every request, so a token the Secret's projection
+// rewrote is the one taken), where each fetch's one-shot credential goes (the container's TMPDIR),
+// how long between fetches, the address it serves on, its log, the runner its git runs under, and
+// the logger its HTTP server writes the errors of a connection to (nil is Go's standard logger).
 //
 // Bucket is the Cloud Storage bucket the cache keeps each pack it serves in (BucketEnv), or empty
 // for none: a cache with none serves /tar alone and sends Google nothing, and one with a bucket
@@ -71,6 +71,7 @@ const BucketEnv = "LEGION_REPOSITORY_CACHE_BUCKET"
 // cache serves /tar and /healthz as it would with none.
 type Options struct {
 	Repo           ghrepo.Repository
+	GitHubURL      workspace.GitHubBase
 	Root           string
 	TokenFile      string
 	CacheTokenFile string
@@ -637,7 +638,7 @@ func (c *cache) fetch(ctx context.Context) (time.Time, bool, error) {
 		}
 	}
 	fetchErr := workspace.Fetch(ctx, c.opts.Run, workspace.FetchRequest{
-		Repo: c.opts.Repo, CredentialDir: c.opts.CredentialDir, Root: c.opts.Root,
+		Repo: c.opts.Repo, GitHubURL: c.opts.GitHubURL, CredentialDir: c.opts.CredentialDir, Root: c.opts.Root,
 		Token: func() (string, error) { return config.ReadSecretPointer(tokenFileEnv, c.opts.TokenFile) },
 		Log:   c.opts.Log, Clock: clock.Real(), Bound: bound,
 	})

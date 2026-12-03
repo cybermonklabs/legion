@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/kindtest"
 	"github.com/sjawhar/legion/daemon/internal/testport"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -85,92 +86,116 @@ func TestParseSetupMarkerRejectsMalformedRecords(t *testing.T) {
 
 func TestLiveSetupCarriesTheRepositoryAsAnArgument(t *testing.T) {
 	t.Parallel()
-	argv := liveSetup(setupRigRepository(t))
-	if len(argv) != 5 || argv[0] != "/bin/sh" || argv[1] != "-c" || argv[3] != "stage4a-setup" || argv[4] != "https://github.com/sjawhar/legion-smoke" {
-		t.Fatalf("liveSetup = %q, want /bin/sh -c <script> stage4a-setup https://github.com/sjawhar/legion-smoke", argv)
-	}
-	if strings.Contains(argv[2], "sjawhar/legion-smoke") {
-		t.Errorf("liveSetup script embeds the repository instead of taking it as an argument: %q", argv[2])
+	for name, tc := range map[string]struct {
+		base    workspace.GitHubBase
+		wantURL string
+	}{
+		"GitHub's own base":   {base: workspace.GitHubBase{}, wantURL: "https://github.com/sjawhar/legion-smoke"},
+		"the rig's http base": {base: kindtest.GitHubURL(), wantURL: "http://github.com/sjawhar/legion-smoke"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			argv := liveSetup(tc.base, setupRigRepository(t))
+			if len(argv) != 5 || argv[0] != "/bin/sh" || argv[1] != "-c" || argv[3] != "stage4a-setup" || argv[4] != tc.wantURL {
+				t.Fatalf("liveSetup(%s) = %q, want /bin/sh -c <script> stage4a-setup %s", tc.base.URL(), argv, tc.wantURL)
+			}
+			for _, embedded := range []string{"sjawhar/legion-smoke", "https://github.com", "http://github.com"} {
+				if strings.Contains(argv[2], embedded) {
+					t.Errorf("liveSetup script embeds %q instead of taking the URL as an argument: %q", embedded, argv[2])
+				}
+			}
+		})
 	}
 }
 
-// The setup runs before the agent, in its directory and as its uid, and every git it runs gets the
-// allowlist liveSetupScript names and nothing else: the role's GIT_CONFIG_* entries, its PATH and
-// LEGION_GH_OWNERS_DIR, an empty HOME and the four fixed variables, whatever else the role's
-// environment holds.
-func TestLiveSetupRunsBeforeTheAgent(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (newSetupRig).
-	r := newSetupRig(t, private)
-	r.roleEnv()
-	global := filepath.Join(r.root, "gitconfig")
-	if err := os.WriteFile(global, []byte("[credential]\n\thelper = !poisoned-global-helper\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	for name, value := range map[string]string{
-		"GIT_ASKPASS": "must-not-reach-git", "SSH_ASKPASS": "must-not-reach-git",
-		"GH_TOKEN": "must-not-reach-git", "GITHUB_TOKEN": "must-not-reach-git",
-		"GIT_CONFIG_GLOBAL": global, "GIT_CONFIG_PARAMETERS": "'http.extraheader'='Authorization: bearer fake-token'",
-		"HTTPS_PROXY": "http://127.0.0.1:9", "LC_ALL": "de_DE.UTF-8", "LANG": "de_DE.UTF-8",
-	} {
-		t.Setenv(name, value)
-	}
-	agentPID := filepath.Join(r.root, "agent-pid")
-	agent := []string{"/bin/sh", "-c", `printf '%s\n' "$$" >"$1"; printf '%s:%s/%s\n' "$LEGION_ROLE" "$POD_UID" "$LEGION_GENERATION" >>"$LEGION_E2E_MARKER"`, "agent", agentPID}
-	stderr, lines := r.run(r.start, agent)
-	if len(lines) != 2 {
-		t.Fatalf("marker lines = %q, want setup then agent", lines)
-	}
-	setup := parseSetupMarkerOrFail(t, lines[0])
-	pid, err := os.ReadFile(agentPID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if setup.ppid != strings.TrimSpace(string(pid)) {
-		t.Errorf("setup parent pid %q, want agent pid %q", setup.ppid, strings.TrimSpace(string(pid)))
-	}
-	if setup.cwd != r.start {
-		t.Errorf("setup cwd %q, want start directory %q", setup.cwd, r.start)
-	}
-	if setup.uid != strconv.Itoa(os.Getuid()) {
-		t.Errorf("setup uid %q, want %d", setup.uid, os.Getuid())
-	}
-	ceiling, err := filepath.EvalSymlinks(r.tmp)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if filepath.Dir(setup.gitFrom) != ceiling || setup.git != "ok" || setup.gitWithoutHelper != "refused" || setup.gitWithoutHelperError != "" {
-		t.Errorf("setup git record = from %q, git %q, git_without_helper %q (%q); want a fresh directory of %s, ok and refused", setup.gitFrom, setup.git, setup.gitWithoutHelper, setup.gitWithoutHelperError, ceiling)
-	}
-	if _, err := os.Stat(setup.gitFrom); !os.IsNotExist(err) {
-		t.Errorf("the setup's ls-remote directory %s outlived it: %v", setup.gitFrom, err)
-	}
-	if err := setupGitProblem(setup); err != nil {
-		t.Errorf("setupGitProblem = %v, want nil", err)
-	}
-	if setup.helper != "expected" || setup.helperCount != "1" || setup.helperEffective != "1" || setup.helperLines != "2" {
-		t.Errorf("setup helper record = classification %q, count %q, effective %q, lines %q; want expected, one, one and two", setup.helper, setup.helperCount, setup.helperEffective, setup.helperLines)
-	}
-	if lines[1] != "architect:pod-1/3" {
-		t.Errorf("agent marker = %q, want architect:pod-1/3", lines[1])
-	}
-	if strings.Contains(stderr+strings.Join(lines, "\n"), setupRigToken) {
-		t.Errorf("the helper's password reached the marker or stderr: %q %q", lines, stderr)
-	}
+// setupBases are the GitHub bases each live setup test runs under, by name: GitHub's own, the zero
+// base, and the rig's http one.
+var setupBases = map[string]workspace.GitHubBase{
+	"GitHub's own base":   {},
+	"the rig's http base": kindtest.GitHubURL(),
+}
 
-	withHelper := r.wantEnvironment(false, "")
-	audits := map[string][]string{"config": withHelper, "ls-remote-1": r.wantEnvironment(false, ceiling), "ls-remote-2": r.wantEnvironment(true, ceiling)}
-	for call, want := range audits {
-		if got := r.audited(call + "-env"); !slices.Equal(got, want) {
-			t.Errorf("git %s environment =\n%s\nwant exactly\n%s", call, strings.Join(got, "\n"), strings.Join(want, "\n"))
-		}
-		if got := r.audited(call + "-home"); !slices.Equal(got, []string{"empty"}) {
-			t.Errorf("git %s HOME = %q, want an empty temporary directory", call, got)
-		}
-	}
-	for _, call := range []string{"ls-remote-1", "ls-remote-2"} {
-		if got := r.audited(call + "-cwd"); !slices.Equal(got, []string{setup.gitFrom}) {
-			t.Errorf("git %s ran in %q, want the record's fresh directory %s", call, got, setup.gitFrom)
-		}
+// The setup runs before the agent, in its directory and as its uid, and every git it runs gets the
+// allowlist liveSetupScript names and nothing else: the role's GIT_CONFIG_* entries, its PATH,
+// LEGION_GH_OWNERS_DIR and, under a non-default base, LEGION_GITHUB_URL, an empty HOME and the
+// four fixed variables, whatever else the role's environment holds.
+func TestLiveSetupRunsBeforeTheAgent(t *testing.T) {
+	// Not parallel: it sets environment variables of the whole process (newSetupRigWithBase).
+	for name, base := range setupBases {
+		t.Run(name, func(t *testing.T) {
+			r := newSetupRigWithBase(t, private, base)
+			r.roleEnv()
+			global := filepath.Join(r.root, "gitconfig")
+			if err := os.WriteFile(global, []byte("[credential]\n\thelper = !poisoned-global-helper\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			for name, value := range map[string]string{
+				"GIT_ASKPASS": "must-not-reach-git", "SSH_ASKPASS": "must-not-reach-git",
+				"GH_TOKEN": "must-not-reach-git", "GITHUB_TOKEN": "must-not-reach-git",
+				"GIT_CONFIG_GLOBAL": global, "GIT_CONFIG_PARAMETERS": "'http.extraheader'='Authorization: bearer fake-token'",
+				"HTTPS_PROXY": "http://127.0.0.1:9", "LC_ALL": "de_DE.UTF-8", "LANG": "de_DE.UTF-8",
+			} {
+				t.Setenv(name, value)
+			}
+			agentPID := filepath.Join(r.root, "agent-pid")
+			agent := []string{"/bin/sh", "-c", `printf '%s\n' "$$" >"$1"; printf '%s:%s/%s\n' "$LEGION_ROLE" "$POD_UID" "$LEGION_GENERATION" >>"$LEGION_E2E_MARKER"`, "agent", agentPID}
+			stderr, lines := r.run(r.start, agent)
+			if len(lines) != 2 {
+				t.Fatalf("marker lines = %q, want setup then agent", lines)
+			}
+			setup := parseSetupMarkerOrFail(t, lines[0])
+			pid, err := os.ReadFile(agentPID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if setup.ppid != strings.TrimSpace(string(pid)) {
+				t.Errorf("setup parent pid %q, want agent pid %q", setup.ppid, strings.TrimSpace(string(pid)))
+			}
+			if setup.cwd != r.start {
+				t.Errorf("setup cwd %q, want start directory %q", setup.cwd, r.start)
+			}
+			if setup.uid != strconv.Itoa(os.Getuid()) {
+				t.Errorf("setup uid %q, want %d", setup.uid, os.Getuid())
+			}
+			ceiling, err := filepath.EvalSymlinks(r.tmp)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if filepath.Dir(setup.gitFrom) != ceiling || setup.git != "ok" || setup.gitWithoutHelper != "refused" || setup.gitWithoutHelperError != "" {
+				t.Errorf("setup git record = from %q, git %q, git_without_helper %q (%q); want a fresh directory of %s, ok and refused", setup.gitFrom, setup.git, setup.gitWithoutHelper, setup.gitWithoutHelperError, ceiling)
+			}
+			if _, err := os.Stat(setup.gitFrom); !os.IsNotExist(err) {
+				t.Errorf("the setup's ls-remote directory %s outlived it: %v", setup.gitFrom, err)
+			}
+			if err := setupGitProblem(setup); err != nil {
+				t.Errorf("setupGitProblem = %v, want nil", err)
+			}
+			if setup.helper != "expected" || setup.helperCount != "1" || setup.helperEffective != "1" || setup.helperLines != "2" {
+				t.Errorf("setup helper record = classification %q, count %q, effective %q, lines %q; want expected, one, one and two", setup.helper, setup.helperCount, setup.helperEffective, setup.helperLines)
+			}
+			if lines[1] != "architect:pod-1/3" {
+				t.Errorf("agent marker = %q, want architect:pod-1/3", lines[1])
+			}
+			if strings.Contains(stderr+strings.Join(lines, "\n"), setupRigToken) {
+				t.Errorf("the helper's password reached the marker or stderr: %q %q", lines, stderr)
+			}
+
+			withHelper := r.wantEnvironment(false, "")
+			audits := map[string][]string{"config": withHelper, "ls-remote-1": r.wantEnvironment(false, ceiling), "ls-remote-2": r.wantEnvironment(true, ceiling)}
+			for call, want := range audits {
+				if got := r.audited(call + "-env"); !slices.Equal(got, want) {
+					t.Errorf("git %s environment =\n%s\nwant exactly\n%s", call, strings.Join(got, "\n"), strings.Join(want, "\n"))
+				}
+				if got := r.audited(call + "-home"); !slices.Equal(got, []string{"empty"}) {
+					t.Errorf("git %s HOME = %q, want an empty temporary directory", call, got)
+				}
+			}
+			for _, call := range []string{"ls-remote-1", "ls-remote-2"} {
+				if got := r.audited(call + "-cwd"); !slices.Equal(got, []string{setup.gitFrom}) {
+					t.Errorf("git %s ran in %q, want the record's fresh directory %s", call, got, setup.gitFrom)
+				}
+			}
+		})
 	}
 }
 
@@ -684,101 +709,145 @@ func TestLiveSetupNeverRecordsAHelperValue(t *testing.T) {
 // Every role is told XDG_CONFIG_HOME, and git reads $XDG_CONFIG_HOME/git/config as its
 // global scope when GIT_CONFIG_GLOBAL is unset, so a helper written there must not count.
 func TestLiveSetupIgnoresTheXDGGlobalConfig(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (newSetupRig).
-	r := newSetupRig(t, private)
-	xdg := filepath.Join(r.root, "xdg")
-	if err := os.MkdirAll(filepath.Join(xdg, "git"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(xdg, "git", "config"), []byte("[credential \"https://github.com\"]\n\thelper = !xdg-global-helper\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("XDG_CONFIG_HOME", xdg)
-	r.roleEnv()
-	setup := r.probe(r.start)
-	if setup.helper != "expected" || setup.helperLines != "2" {
-		t.Errorf("setup helper record = classification %q, lines %q; want expected and two, with the XDG global config unread", setup.helper, setup.helperLines)
+	// Not parallel: it sets environment variables of the whole process (newSetupRigWithBase).
+	for name, base := range setupBases {
+		t.Run(name, func(t *testing.T) {
+			r := newSetupRigWithBase(t, private, base)
+			xdg := filepath.Join(r.root, "xdg")
+			if err := os.MkdirAll(filepath.Join(xdg, "git"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(xdg, "git", "config"), []byte("[credential \""+base.URL()+"\"]\n\thelper = !xdg-global-helper\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("XDG_CONFIG_HOME", xdg)
+			r.roleEnv()
+			setup := r.probe(r.start)
+			if setup.helper != "expected" || setup.helperLines != "2" {
+				t.Errorf("setup helper record = classification %q, lines %q; want expected and two, with the XDG global config unread", setup.helper, setup.helperLines)
+			}
+		})
 	}
 }
 
 func TestLiveSetupClassifiesGitCredentialEnv(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (newSetupRig).
-	for name, changed := range map[string]bool{
-		"the runtime helper": false,
-		"a changed helper":   true,
-	} {
-		t.Run(name, func(t *testing.T) {
-			r := newSetupRig(t, private)
-			r.roleEnv()
-			if changed {
-				t.Setenv("GIT_CONFIG_VALUE_1", "!different git-credential")
-			}
-			setup := r.probe(r.start)
-			want := "expected"
-			if changed {
-				want = "other"
-			}
-			if setup.helper != want || setup.helperCount != "1" || setup.helperEffective != "1" || setup.helperLines != "2" {
-				t.Errorf("setup classification = %q with count %q, effective %q and lines %q, want %q, one, one and two", setup.helper, setup.helperCount, setup.helperEffective, setup.helperLines, want)
+	// Not parallel: it sets environment variables of the whole process (newSetupRigWithBase).
+	for baseName, base := range setupBases {
+		t.Run(baseName, func(t *testing.T) {
+			otherKey := otherGitHubBase(base).CredentialKey("helper")
+			for name, tc := range map[string]struct {
+				mutate                    func(t *testing.T)
+				helper, effective, gitOut string
+			}{
+				"the runtime helper": {
+					mutate:    func(*testing.T) {},
+					helper:    "expected",
+					effective: "1",
+					gitOut:    "ok",
+				},
+				"a changed helper": {
+					mutate: func(t *testing.T) {
+						t.Setenv("GIT_CONFIG_VALUE_1", "!different git-credential")
+					},
+					helper:    "other",
+					effective: "1",
+					gitOut:    "failed",
+				},
+				"the other scheme's helper key": {
+					mutate: func(t *testing.T) {
+						t.Setenv("GIT_CONFIG_KEY_0", otherKey)
+						t.Setenv("GIT_CONFIG_KEY_1", otherKey)
+					},
+					helper:    "other",
+					effective: "2",
+					gitOut:    "failed",
+				},
+			} {
+				t.Run(name, func(t *testing.T) {
+					r := newSetupRigWithBase(t, private, base)
+					r.roleEnv()
+					tc.mutate(t)
+					setup := r.probe(r.start)
+					if setup.helper != tc.helper || setup.helperCount != "1" || setup.helperEffective != tc.effective || setup.helperLines != "2" || setup.git != tc.gitOut {
+						t.Errorf("setup classification = %q with count %q, effective %q, lines %q and git %q; want %q, 1, %q, 2 and %q",
+							setup.helper, setup.helperCount, setup.helperEffective, setup.helperLines, setup.git, tc.helper, tc.effective, tc.gitOut)
+					}
+				})
 			}
 		})
 	}
 }
 
 func TestLiveSetupClassifiesEffectiveRepositoryHelpers(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (newSetupRig).
-	extra := func(key, value string) func(t *testing.T, r *setupRig, clone string) {
-		return func(t *testing.T, r *setupRig, _ string) {
-			r.roleEnv()
-			index := strconv.Itoa(len(gitConfigPairs))
-			t.Setenv("GIT_CONFIG_COUNT", strconv.Itoa(len(gitConfigPairs)+1))
-			t.Setenv("GIT_CONFIG_KEY_"+index, key)
-			t.Setenv("GIT_CONFIG_VALUE_"+index, value)
-		}
-	}
-	for name, tc := range map[string]struct {
-		configure                       func(t *testing.T, r *setupRig, clone string)
-		helper, count, effective, lines string
-	}{
-		"the live repository and runtime environment": {
-			configure: func(_ *testing.T, r *setupRig, _ string) { r.roleEnv() },
-			helper:    "expected", count: "3", effective: "1", lines: "6",
-		},
-		"only the repository helper": {
-			configure: func(*testing.T, *setupRig, string) {},
-			helper:    "other", count: "2", effective: "1", lines: "4",
-		},
-		"an extra command helper": {
-			configure: extra("credential.https://github.com.helper", "!extra credential"),
-			helper:    "other", count: "4", effective: "2", lines: "7",
-		},
-		"a local non-legion helper cleared by command scope": {
-			configure: func(_ *testing.T, r *setupRig, clone string) {
-				r.roleEnv()
-				r.git("-C", clone, "config", "--add", "credential.https://github.com.helper", "!local credential")
-			},
-			helper: "expected", count: "4", effective: "1", lines: "7",
-		},
-		"a generic command helper after legion's": {
-			configure: extra("credential.helper", "!generic credential"),
-			helper:    "other", count: "4", effective: "2", lines: "7",
-		},
-		"a command helper under another URL form after legion's": {
-			configure: extra("credential.https://github.com/.helper", "!slash credential"),
-			helper:    "other", count: "4", effective: "2", lines: "7",
-		},
-		"an empty command helper under another URL form after legion's": {
-			configure: extra("credential.https://github.com/.helper", ""),
-			helper:    "other", count: "3", effective: "2", lines: "7",
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			r := newSetupRig(t, private)
-			clone := r.configuredClone()
-			tc.configure(t, r, clone)
-			setup := r.probe(clone)
-			if setup.helper != tc.helper || setup.helperCount != tc.count || setup.helperEffective != tc.effective || setup.helperLines != tc.lines {
-				t.Errorf("setup classification = %q with count %q, effective %q and lines %q, want %q, %q, %q and %q", setup.helper, setup.helperCount, setup.helperEffective, setup.helperLines, tc.helper, tc.count, tc.effective, tc.lines)
+	// Not parallel: it sets environment variables of the whole process (newSetupRigWithBase).
+	for baseName, base := range setupBases {
+		t.Run(baseName, func(t *testing.T) {
+			baseURL := base.URL()
+			baseKey := base.CredentialKey("helper")
+			otherKey := otherGitHubBase(base).CredentialKey("helper")
+			extra := func(key, value string) func(t *testing.T, r *setupRig, clone string) {
+				return func(t *testing.T, r *setupRig, _ string) {
+					r.roleEnv()
+					pairs := GitConfigPairs(base)
+					index := strconv.Itoa(len(pairs))
+					t.Setenv("GIT_CONFIG_COUNT", strconv.Itoa(len(pairs)+1))
+					t.Setenv("GIT_CONFIG_KEY_"+index, key)
+					t.Setenv("GIT_CONFIG_VALUE_"+index, value)
+				}
+			}
+			for name, tc := range map[string]struct {
+				configure                       func(t *testing.T, r *setupRig, clone string)
+				helper, count, effective, lines string
+			}{
+				"the live repository and runtime environment": {
+					configure: func(_ *testing.T, r *setupRig, _ string) { r.roleEnv() },
+					helper:    "expected", count: "3", effective: "1", lines: "6",
+				},
+				"only the repository helper": {
+					configure: func(*testing.T, *setupRig, string) {},
+					helper:    "other", count: "2", effective: "1", lines: "4",
+				},
+				"an extra command helper": {
+					configure: extra(baseKey, "!extra credential"),
+					helper:    "other", count: "4", effective: "2", lines: "7",
+				},
+				"a local non-legion helper cleared by command scope": {
+					configure: func(_ *testing.T, r *setupRig, clone string) {
+						r.roleEnv()
+						r.git("-C", clone, "config", "--add", baseKey, "!local credential")
+					},
+					helper: "expected", count: "4", effective: "1", lines: "7",
+				},
+				"a generic command helper after legion's": {
+					configure: extra("credential.helper", "!generic credential"),
+					helper:    "other", count: "4", effective: "2", lines: "7",
+				},
+				"a command helper under another URL form after legion's": {
+					configure: extra("credential."+baseURL+"/.helper", "!slash credential"),
+					helper:    "other", count: "4", effective: "2", lines: "7",
+				},
+				"an empty command helper under another URL form after legion's": {
+					configure: extra("credential."+baseURL+"/.helper", ""),
+					helper:    "other", count: "3", effective: "2", lines: "7",
+				},
+				"a command helper under the other scheme after legion's": {
+					configure: extra(otherKey, "!other scheme credential"),
+					helper:    "other", count: "4", effective: "2", lines: "7",
+				},
+				"an empty command helper under the other scheme after legion's": {
+					configure: extra(otherKey, ""),
+					helper:    "other", count: "3", effective: "2", lines: "7",
+				},
+			} {
+				t.Run(name, func(t *testing.T) {
+					r := newSetupRigWithBase(t, private, base)
+					clone := r.configuredClone()
+					tc.configure(t, r, clone)
+					setup := r.probe(clone)
+					if setup.helper != tc.helper || setup.helperCount != tc.count || setup.helperEffective != tc.effective || setup.helperLines != tc.lines {
+						t.Errorf("setup classification = %q with count %q, effective %q and lines %q, want %q, %q, %q and %q", setup.helper, setup.helperCount, setup.helperEffective, setup.helperLines, tc.helper, tc.count, tc.effective, tc.lines)
+					}
+				})
 			}
 		})
 	}
@@ -848,7 +917,9 @@ func TestGitCredentialHelperURLForms(t *testing.T) {
 // under the owners directory the rig names. The fake ls-remote reads its configuration through the
 // real git as a real ls-remote does: from the directory it runs in, with git's repository discovery
 // and GIT_CEILING_DIRECTORIES, never through GIT_CONFIG. It succeeds when that configuration
-// rewrites github.com with url.insteadOf (the rewritten server answers it) or names an
+// rewrites the URL it reads with url.insteadOf (the rewritten server answers it), as git rewrites a
+// URL that begins with the setting's value alone (the role's own pair under http://github.com,
+// which takes https://github.com/ to the base, rewrites no URL of the base's), or names an
 // http.extraHeader for github.com, or when the real git's `credential fill` for
 // sjawhar/legion-smoke, run with the environment the probe gave it, returns a password. Otherwise it
 // ends as the rig's network says: as git refuses a private repository with no credential
@@ -857,6 +928,7 @@ func TestGitCredentialHelperURLForms(t *testing.T) {
 // emptiness and its directory under the rig's audit directory.
 type setupRig struct {
 	t                                          *testing.T
+	base                                       workspace.GitHubBase
 	root, start, bin, audit, owners, tmp, home string
 	marker, realGit                            string
 }
@@ -942,6 +1014,11 @@ config)
   exec "$real" "$@"
   ;;
 ls-remote)
+  url=$2
+  scheme=${url%%%%://*}
+  rest=${url#*://}
+  host=${rest%%%%/*}
+  path=${rest#*/}
   n=1
   while [ -e "$audit/ls-remote-$n-env" ]; do n=$((n + 1)); done
   environment >"$audit/ls-remote-$n-env"
@@ -950,11 +1027,11 @@ ls-remote)
   if [ "$n" -gt 1 ]; then
     case $network in
     unresolved)
-      echo "fatal: unable to access 'https://x-access-token:%s@github.com/sjawhar/legion-smoke/': Could not resolve host: github.com" >&2
+      echo "fatal: unable to access '$scheme://x-access-token:%s@$host/$path/': Could not resolve host: $host" >&2
       exit 128
       ;;
     server-error)
-      echo "fatal: unable to access 'https://github.com/sjawhar/legion-smoke/': The requested URL returned error: 503" >&2
+      echo "fatal: unable to access '$scheme://$host/$path/': The requested URL returned error: 503" >&2
       exit 128
       ;;
     timed-out)
@@ -963,15 +1040,22 @@ ls-remote)
     esac
   fi
   if [ "$network" != public ]; then
-    rewrite=$(env -u GIT_CONFIG "$real" config --get-regexp '^url\..*\.insteadof$' 2>/dev/null) || rewrite=
-    [ -z "$rewrite" ] || exec "$real" "$@"
-    header=$(env -u GIT_CONFIG "$real" config --get-urlmatch http.extraheader https://github.com/ 2>/dev/null) || header=
+    rewrites=$(env -u GIT_CONFIG "$real" config --get-regexp '^url\..*\.insteadof$' 2>/dev/null) || rewrites=
+    rewritten=
+    while read -r key prefix; do
+      [ -n "$prefix" ] || continue
+      case $url in "$prefix"*) rewritten=$key ;; esac
+    done <<EOF
+$rewrites
+EOF
+    [ -z "$rewritten" ] || exec "$real" "$@"
+    header=$(env -u GIT_CONFIG "$real" config --get-urlmatch http.extraheader "$scheme://$host/" 2>/dev/null) || header=
     if [ -z "$header" ]; then
-      answer=$(printf 'protocol=https\nhost=github.com\npath=sjawhar/legion-smoke.git\n\n' | "$real" credential fill 2>/dev/null) || answer=
+      answer=$(printf 'protocol=%%s\nhost=%%s\npath=%%s.git\n\n' "$scheme" "$host" "$path" | "$real" credential fill 2>/dev/null) || answer=
       case $answer in
       *password=?*) ;;
       *)
-        echo "fatal: could not read Username for 'https://github.com/sjawhar/legion-smoke': terminal prompts disabled" >&2
+        echo "fatal: could not read Username for '$url': terminal prompts disabled" >&2
         exit 128
         ;;
       esac
@@ -988,12 +1072,28 @@ esac
 
 const setupRigLegion = `#!/bin/sh
 [ "$1" = git-credential ] && [ "$2" = get ] || exit 0
-cat >/dev/null
+want_base=${LEGION_GITHUB_URL:-https://github.com}
+want_protocol=${want_base%%%%://*}
+want_host=${want_base#*://}
+got_protocol=
+got_host=
+while IFS='=' read -r k v; do
+  case $k in
+    protocol) got_protocol=$v ;;
+    host) got_host=$v ;;
+  esac
+done
+[ "$got_protocol" = "$want_protocol" ] && [ "$got_host" = "$want_host" ] || exit 1
 [ "${LEGION_GH_OWNERS_DIR-}" = %s ] || exit 1
 printf 'username=x-access-token\npassword=%s\n'
 `
 
 func newSetupRig(t *testing.T, network setupNetwork) *setupRig {
+	t.Helper()
+	return newSetupRigWithBase(t, network, workspace.GitHubBase{})
+}
+
+func newSetupRigWithBase(t *testing.T, network setupNetwork, base workspace.GitHubBase) *setupRig {
 	t.Helper()
 	realGit, err := exec.LookPath("git")
 	if err != nil {
@@ -1001,7 +1101,7 @@ func newSetupRig(t *testing.T, network setupNetwork) *setupRig {
 	}
 	root := t.TempDir()
 	r := &setupRig{
-		t: t, root: root, start: filepath.Join(root, "start"), bin: filepath.Join(root, "bin"),
+		t: t, base: base, root: root, start: filepath.Join(root, "start"), bin: filepath.Join(root, "bin"),
 		audit: filepath.Join(root, "audit"), owners: filepath.Join(root, "owners"), tmp: filepath.Join(root, "tmp"),
 		marker: filepath.Join(root, "marker"), realGit: realGit, home: filepath.Join(root, "home"),
 	}
@@ -1022,17 +1122,30 @@ func newSetupRig(t *testing.T, network setupNetwork) *setupRig {
 	// The test process may inherit command-scope git entries of its own; the rig starts with none.
 	for name, value := range map[string]string{
 		"GIT_CONFIG_COUNT": "0", "LEGION_E2E_MARKER": r.marker, "LEGION_ROLE": "architect", "POD_UID": "pod-1",
-		"LEGION_GENERATION": "3", "LEGION_GH_OWNERS_DIR": r.owners, "TMPDIR": r.tmp,
+		"LEGION_GENERATION": "3", "LEGION_GH_OWNERS_DIR": r.owners, workspace.GitHubURLVar: "", "TMPDIR": r.tmp,
 	} {
 		t.Setenv(name, value)
 	}
 	return r
 }
 
-// roleEnv sets the role's command-scope git entries, GitConfigEnv's as the runtime sets them.
+// otherGitHubBase returns the other scheme's GitHub base: http://github.com for GitHub's own base,
+// and GitHub's own (https://github.com) for the rig's http base.
+func otherGitHubBase(base workspace.GitHubBase) workspace.GitHubBase {
+	if base.IsZero() {
+		return kindtest.GitHubURL()
+	}
+	return workspace.GitHubBase{}
+}
+
+// roleEnv sets the role's command-scope git entries and, under a non-default base,
+// LEGION_GITHUB_URL, as the runtime sets them in a role's environment (mainEnvironment).
 func (r *setupRig) roleEnv() {
-	for _, variable := range GitConfigEnv() {
+	for _, variable := range GitConfigEnv(r.base) {
 		r.t.Setenv(variable.Name, variable.Value)
+	}
+	if !r.base.IsZero() {
+		r.t.Setenv(workspace.GitHubURLVar, r.base.URL())
 	}
 }
 
@@ -1059,13 +1172,15 @@ func (r *setupRig) mktemp(template string) {
 // at command scope. gh reads GH_TOKEN and GITHUB_TOKEN; git ignores them, but they must not reach it.
 func (r *setupRig) poisons() map[string]map[string]string {
 	r.t.Helper()
+	baseURL := r.base.URL()
+	baseKey := r.base.CredentialKey("helper")
 	forged := filepath.Join(r.root, "forged-config")
-	if err := os.WriteFile(forged, []byte("[credential \"https://github.com\"]\n\thelper =\n\thelper = "+workspace.GitHubCredentialHelper+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(forged, []byte("[credential \""+baseURL+"\"]\n\thelper =\n\thelper = "+workspace.GitHubCredentialHelper+"\n"), 0o600); err != nil {
 		r.t.Fatal(err)
 	}
 	headers := filepath.Join(r.root, "headers")
 	r.git(fixturegit.InitWorkTree(headers, "")[1:]...)
-	r.git("-C", headers, "config", "http.https://github.com/.extraheader", "Authorization: basic Zm9yZ2Vk")
+	r.git("-C", headers, "config", "http."+baseURL+"/.extraheader", "Authorization: basic Zm9yZ2Vk")
 	askpass := filepath.Join(r.root, "askpass")
 	if err := execfile.Write(askpass, []byte("#!/bin/sh\necho forged\n"), 0o700); err != nil {
 		r.t.Fatal(err)
@@ -1075,7 +1190,7 @@ func (r *setupRig) poisons() map[string]map[string]string {
 		"GIT_DIR":               {"GIT_DIR": filepath.Join(headers, ".git")},
 		"GIT_COMMON_DIR":        {"GIT_COMMON_DIR": filepath.Join(headers, ".git")},
 		"an askpass":            {"GIT_ASKPASS": askpass, "SSH_ASKPASS": askpass},
-		"GIT_CONFIG_PARAMETERS": {"GIT_CONFIG_PARAMETERS": "'credential.https://github.com.helper'='" + workspace.GitHubCredentialHelper + "'"},
+		"GIT_CONFIG_PARAMETERS": {"GIT_CONFIG_PARAMETERS": "'" + baseKey + "'='" + workspace.GitHubCredentialHelper + "'"},
 		"gh tokens":             {"GH_TOKEN": "forged", "GITHUB_TOKEN": "forged"},
 	}
 	all := map[string]string{}
@@ -1091,7 +1206,7 @@ func (r *setupRig) poisons() map[string]map[string]string {
 func (r *setupRig) configuredClone() string {
 	r.t.Helper()
 	clone := r.plainClone()
-	if _, err := workspace.ConfigureRepositoryCredential(context.Background(), workspace.NewRunner(time.Minute, map[string]string{"git": r.realGit}), clone); err != nil {
+	if err := workspace.ConfigureCloneCredential(context.Background(), workspace.NewRunner(time.Minute, map[string]string{"git": r.realGit}), clone, workspace.GitHubCredentialHelper, r.base); err != nil {
 		r.t.Fatalf("configure repository credential: %v", err)
 	}
 	return clone
@@ -1138,7 +1253,7 @@ func (r *setupRig) run(start string, agent []string) (string, []string) {
 	if err := os.Remove(r.marker); err != nil && !os.IsNotExist(err) {
 		r.t.Fatal(err)
 	}
-	got := runStart(r.t, start, r.bin, "", "", nil, liveSetup(setupRigRepository(r.t)), agent)
+	got := runStart(r.t, start, r.bin, "", "", nil, liveSetup(r.base, setupRigRepository(r.t)), agent)
 	if got.exit != 0 {
 		r.t.Fatalf("the wrapper exited %d: %s", got.exit, got.stderr)
 	}
@@ -1182,20 +1297,24 @@ func (r *setupRig) audited(name string) []string {
 }
 
 // wantEnvironment is the whole environment, HOME aside, that liveSetupScript's allowlist gives
-// every git under roleEnv: gitConfigPairs as command-scope entries, with each helper key's
+// every git under roleEnv: GitConfigPairs as command-scope entries, with each helper key's
 // value emptied for the negative control, the role's PATH (runStart's) and owners directory, the
 // four fixed variables, and, for an ls-remote call, GIT_CEILING_DIRECTORIES at ceiling.
 func (r *setupRig) wantEnvironment(withoutHelper bool, ceiling string) []string {
+	pairs := GitConfigPairs(r.base)
 	env := []string{
 		"PATH=" + r.bin + string(os.PathListSeparator) + os.Getenv("PATH"),
 		"LEGION_GH_OWNERS_DIR=" + r.owners,
 		"GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0", "LC_ALL=C",
-		"GIT_CONFIG_COUNT=" + strconv.Itoa(len(gitConfigPairs)),
+		"GIT_CONFIG_COUNT=" + strconv.Itoa(len(pairs)),
+	}
+	if !r.base.IsZero() {
+		env = append(env, workspace.GitHubURLVar+"="+r.base.URL())
 	}
 	if ceiling != "" {
 		env = append(env, "GIT_CEILING_DIRECTORIES="+ceiling)
 	}
-	for i, pair := range gitConfigPairs {
+	for i, pair := range pairs {
 		value := pair[1]
 		if withoutHelper && strings.HasSuffix(strings.ToLower(pair[0]), "helper") {
 			value = ""

@@ -37,6 +37,10 @@
 #                    passes is refused before the build, so a mistyped point cannot "fail" a test
 #                    on a compile error instead. Repeatable.
 #
+# The forced-order run goes through .github/scripts/go-test.sh, as every Go test step's does: it
+# runs under gotestsum, and in a merge group a failed test runs once more (go-test.sh's header says
+# when).
+#
 # It fails, naming the package, when a package it is given declares no TestForcedOrder test, or
 # runs none (every one it declares skipped), so a step that names a package whose tests were
 # renamed, moved or skipped goes red rather than green with nothing held; such a package's `ok`
@@ -44,13 +48,15 @@
 # CI jobs that run this script count in their time budgets. The copies of go.mod and go.sum, or of
 # go.work and go.work.sum, may gain the checksums the build needs; the repository's own files are
 # never written. scripts/forced-order.test.sh holds it to these refusals.
-# The log shows Go's verbose output. The script keeps stdout from go test -json in
-# $RUNNER_TEMP/go-test-events/forced-order-*.jsonl for the job's artifact, or in its temporary
-# directory, removed on exit.
+# The log shows Go's verbose output. gotestsum keeps the events of go test -json, every attempt's,
+# in $RUNNER_TEMP/go-test-events/forced-order-*.jsonl for the job's artifact, with go-test.sh's
+# rerun report beside it, or in the script's temporary directory, removed on exit.
 set -euo pipefail
 
 here="$(cd "$(dirname "$0")" && pwd)"
 envoy="$(dirname "$here")"
+# go-test.sh and the go-test.jq it and this script read the jsonfile with.
+scripts="$(cd "$envoy/../../.github/scripts" && pwd)"
 hooked="$envoy/internal/testnats/testdata/hooked"
 nats_server='github.com/nats-io/nats-server/v2'
 
@@ -135,16 +141,17 @@ if [ -n "$in_workspace" ]; then
   for use in "${uses[@]}"; do
     go work edit -dropuse="$use" -use="$(cd "$workspace_dir" && cd "$use" && pwd)" "$work/go.work"
   done
-  go_cmd=(env "GOWORK=$work/go.work" go)
+  go_env=(env "GOWORK=$work/go.work")
   modflags=()
   build="a copy of $workspace"
 else
   cp go.mod "$work/go.mod"
   [ ! -f go.sum ] || cp go.sum "$work/go.sum"
-  go_cmd=(env GOWORK=off "GOFLAGS=${GOFLAGS:+$GOFLAGS }-mod=mod" go)
+  go_env=(env GOWORK=off "GOFLAGS=${GOFLAGS:+$GOFLAGS }-mod=mod")
   modflags=(-modfile="$work/go.mod")
   build="a copy of $module/go.mod, with no workspace"
 fi
+go_cmd=("${go_env[@]}" go)
 flags=(${modflags[@]+"${modflags[@]}"} -tags odatrace -race)
 # The version the build requires, and the module that replaces it, if any: for a replaced module
 # go list's .Version is the requirement, not what the build links, and the hooked copy's replace
@@ -245,18 +252,25 @@ if [ -n "${RUNNER_TEMP:-}" ]; then
   events_dir="$RUNNER_TEMP/go-test-events"
   mkdir -p "$events_dir"
 fi
-events=$(mktemp --suffix=.jsonl "$events_dir/forced-order-XXXXXX")
+jsonfile=$(mktemp --suffix=.jsonl "$events_dir/forced-order-XXXXXX")
 run_forced_order_tests() {
   # Keep the command on one line for ci_job_reads.py's FORCED_ORDER_GO_TEST pin.
-  "${go_cmd[@]}" test -json "${flags[@]}" -count=1 -v -timeout "${GO_TEST_TIMEOUT:-10m}" -run '^TestForcedOrder' "$@"
+  "${go_env[@]}" "GO_TEST_JSONFILE=$jsonfile" "$scripts/go-test.sh" go test "${flags[@]}" -count=1 -timeout "${GO_TEST_TIMEOUT:-10m}" -run '^TestForcedOrder' "$@"
 }
 
-# Follow each package's events independently: another package's output may interrupt a line.
-# Merge stderr into the log outside the pipeline so it never enters the events file.
+# gotestsum writes each event to the events file as go test prints it, and the log of the tests is
+# read from that file once the run ends. gotestsum's own log is dropped but for go-test.sh's own
+# lines, since its summary prints each failed test's output a second time; go test's and
+# gotestsum's standard error reach the log as they come. Follow each package's events
+# independently: another package's output may interrupt a line. Merge stderr into the log outside
+# the pipeline so it never enters the events file.
 {
-  run_forced_order_tests "$@" |
-    tee --output-error=exit "$events" |
-    jq --unbuffered -nRj '
+  status=0
+  run_forced_order_tests "$@" | awk '/^go-test\.sh: / { print; fflush() }' || status=$?
+  rendered=0
+  # go-test.sh has said why a run left no events file.
+  [ ! -s "$jsonfile" ] ||
+    jq -nRj '
       def start_line: if .open_source == null then "" else "\n" end;
 
       # The output of a package (source "" for an event with no Package) can leave a line open, and
@@ -296,13 +310,8 @@ run_forced_order_tests() {
           ("" | halt_error(1))
         else empty end
       )
-    ' || {
-    statuses=("${PIPESTATUS[@]}")
-    # Keep the first failure, in pipeline order: Go, tee, then jq.
-    for status in "${statuses[@]}"; do
-      if [ "$status" -ne 0 ]; then
-        exit "$status"
-      fi
-    done
-  }
+    ' "$jsonfile" || rendered=$?
+  # Keep the first failure: go-test.sh's, then the renderer's verdict.
+  [ "$status" -eq 0 ] || exit "$status"
+  [ "$rendered" -eq 0 ] || exit "$rendered"
 } 2>&1

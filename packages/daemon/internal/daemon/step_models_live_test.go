@@ -23,8 +23,24 @@
 package daemon
 
 // What the chain reads outside its own package, which no import of this file carries. Each is a
-// program it spawns or a file that program reads. The packs of the two Oh My Pi plugins are
-// declared in live_agent_proof_test.go, whose installProofPlugins this test runs.
+// program it spawns or a file that program reads. It builds `legion` (buildProofLegion) and packs
+// the two Oh My Pi plugins into its profile (installProofPlugins), both of live_agent_proof_test.go.
+// Those reads are declared here rather than in that file, which no build tag holds: the daemon-go
+// race step compiles it, and a //ci: line there would put the lockfile, the plugins and skills/
+// on that job's filter, where the agent-harness pane drivers that run those helpers too are
+// skipped by name (AGENT_HARNESS_PANE_TESTS in .github/scripts/ci_job_reads.py).
+//ci:builds packages/daemon ./cmd/legion TestStepModelsLive's buildProofLegion runs go build ./cmd/legion in packages/daemon
+//ci:reads scripts/e2e/lib/pack-plugin.sh TestStepModelsLive's installProofPlugins runs it in bash, once per plugin
+//ci:reads packages/pi-envoy/** TestStepModelsLive's installProofPlugins packs packages/pi-envoy and packages/pi-legion through scripts/e2e/lib/pack-plugin.sh, whose `bun pm pack` runs their prepack
+//ci:reads packages/pi-legion/** TestStepModelsLive's installProofPlugins packs packages/pi-envoy and packages/pi-legion through scripts/e2e/lib/pack-plugin.sh, whose `bun pm pack` runs their prepack
+//ci:reads packages/pi-shared/** TestStepModelsLive's installProofPlugins packs packages/pi-envoy and packages/pi-legion through scripts/e2e/lib/pack-plugin.sh, whose `bun pm pack` runs their prepack
+//ci:reads packages/contracts/** TestStepModelsLive's installProofPlugins packs packages/pi-envoy and packages/pi-legion through scripts/e2e/lib/pack-plugin.sh, whose `bun pm pack` runs their prepack
+//ci:reads scripts/pi-plugin-prepack.sh TestStepModelsLive's installProofPlugins packs packages/pi-envoy and packages/pi-legion through scripts/e2e/lib/pack-plugin.sh, whose `bun pm pack` runs their prepack
+//ci:reads scripts/third-party-notices.ts TestStepModelsLive's installProofPlugins packs packages/pi-envoy and packages/pi-legion through scripts/e2e/lib/pack-plugin.sh, whose `bun pm pack` runs their prepack
+//ci:reads skills/** TestStepModelsLive's installProofPlugins packs packages/pi-envoy and packages/pi-legion through scripts/e2e/lib/pack-plugin.sh, whose `bun pm pack` runs their prepack
+//ci:reads package.json TestStepModelsLive's installProofPlugins packs packages/pi-envoy and packages/pi-legion through scripts/e2e/lib/pack-plugin.sh, whose `bun pm pack` runs their prepack
+//ci:reads bun.lock TestStepModelsLive's installProofPlugins packs packages/pi-envoy and packages/pi-legion through scripts/e2e/lib/pack-plugin.sh, whose `bun pm pack` runs their prepack
+//ci:reads patches/** TestStepModelsLive's installProofPlugins packs packages/pi-envoy and packages/pi-legion through scripts/e2e/lib/pack-plugin.sh, whose `bun pm pack` runs their prepack
 //ci:reads packages/claude-envoy/** TestStepModelsLive builds the claude-envoy plugin each Claude Code pane loads, with bun packages/claude-envoy/scripts/build.ts
 //ci:reads packages/envoy-client/** TestStepModelsLive reads each issue's records with the real dispatch CLI, bun packages/envoy-client/bin/dispatch.ts (dispatchCLI)
 //ci:reads scripts/e2e/step-models-check.sh TestStepModelsLive runs the comparator over both issues
@@ -214,7 +230,7 @@ func newStepModelsStandin(t *testing.T, name string, harness runtime.Backend, su
 // The names each harness offers its three tools under: a shell command, a subagent and the `legion`
 // tool. Each comes first as this chain's stand-ins call it, then as another build of the harness
 // may offer it. Claude Code prefixes its one MCP server's name. Oh My Pi offers a tool under a
-// spelling of its own (late_completion_live_test.go, callFor).
+// spelling of its own.
 var (
 	claudeTools = [3][]string{{"Bash"}, {"Task", "Agent"}, {"mcp__legion__legion"}}
 	ompTools    = [3][]string{{"bash"}, {"task"}, {"legion"}}
@@ -479,8 +495,8 @@ type stepModelsTurn struct {
 }
 
 // readStepModelsTurn reads a Messages request's body. What asks for this answer is every message
-// after the request's last assistant message (turnOf), as completionStandin reads a turn. The host
-// and the plugins may put messages of their own beside a task or a tool's result. A reminder or a
+// after the request's last assistant message (turnOf, in live_agent_proof_test.go). The host and
+// the plugins may put messages of their own beside a task or a tool's result. A reminder or a
 // background job's notice is among them. A turn whose blocks carry a tool's result goes on with the
 // turn it belongs to, whatever text the host put beside the result.
 func readStepModelsTurn(body []byte) stepModelsTurn {
@@ -1243,7 +1259,7 @@ func (r *stepModelsLive) startRuntime() {
 }
 
 // initWorkspace makes the issue's panes' working directory its jj workspace as its implementer
-// leaves a pushed round. late_completion_live_test.go's initWorkspace makes it the same way. The
+// leaves a pushed round. The
 // workspace is a colocated repository whose `@-` is the implementer's commit, on `legion/<issue>`
 // of an origin of the run's own. `legion/<issue>@origin` is at that commit. That commit is the pull
 // request's head, which every record names and each implementer's completion is held to. Every
@@ -1388,9 +1404,9 @@ func (r *stepModelsLive) seed() {
 }
 
 // boot starts the whole daemon over the local runtime. Its one log goes twice. It goes as text
-// where the package's other live proofs write theirs (liveProof.log, which LEGION_E2E_DAEMON_LOG
-// names). It also goes as JSON into daemon.jsonl of the evidence, the log the comparator reads, as
-// `legion start` writes its log (cmd/legion's start).
+// where the package's other live proofs write theirs (liveProof.log: daemon.log in the test's
+// directory under LEGION_TEST_DAEMON_LOG_DIR). It also goes as JSON into daemon.jsonl of the
+// evidence, the log the comparator reads, as `legion start` writes its log (cmd/legion's start).
 func (r *stepModelsLive) boot() {
 	t := r.t
 	t.Helper()
@@ -1633,7 +1649,7 @@ func (r *stepModelsLive) driveTurns() {
 
 // writeStepRecord writes the handoff record of the step event names to Dispatch's own route as its
 // claim's session. That is the session the pane registered. The record has a body naming the pull
-// request's head, as late_completion_live_test.go writes one. Each step has a record of its own,
+// request's head. Each step has a record of its own,
 // since a completion that names a record an earlier completion named is refused.
 func (r *stepModelsLive) writeStepRecord(issue *stepModelsIssue, event stepModelsEvent) {
 	r.t.Helper()

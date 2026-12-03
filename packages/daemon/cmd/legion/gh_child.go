@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghroute"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // ghChildEnviron is the environment `legion gh` runs gh with, and the git this command runs to
@@ -94,7 +95,9 @@ var ghChildTestEnviron []string
 //     (runtime's identity environment). Its configuration is ghChildGitConfig's, not the caller's;
 //   - LEGION_GH_PATH and LEGION_GH_OWNERS_DIR, which `legion gh auth git-credential`, git's
 //     credential helper through GH_PATH, reads, beside the GH_CONFIG_DIR runGh sets, whose token
-//     that helper reads a fork with (forkUpstreamDir); PUBLIC_LEAK_CHECK,
+//     that helper reads a fork with (forkUpstreamDir); workspace.GitHubURLVar, the GitHub base
+//     `legion git-credential` answers and ghChildGitConfig and withGitHubUseHTTPPath scope git's
+//     credential settings to; PUBLIC_LEAK_CHECK,
 //     LEGION_LEAK_CHECKER_MANIFEST_SHA256, LEGION_PRIVATE_NAME_RULES_FILE and WRAPPED_GIT_AT,
 //     which the pre-push hook of a push gh's git makes (`gh repo create --source=. --push`) reads,
 //     the first through leakguard.Resolve, the second as the manifest digest its guard holds that
@@ -135,7 +138,7 @@ var ghChildNames = map[string]bool{
 	"GH_MDWIDTH": true, "GH_SPINNER_DISABLED": true,
 	"GIT_TERMINAL_PROMPT": true,
 	"GIT_AUTHOR_NAME":     true, "GIT_AUTHOR_EMAIL": true, "GIT_COMMITTER_NAME": true, "GIT_COMMITTER_EMAIL": true,
-	"LEGION_GH_PATH": true, "LEGION_GH_OWNERS_DIR": true,
+	"LEGION_GH_PATH": true, "LEGION_GH_OWNERS_DIR": true, workspace.GitHubURLVar: true,
 	leakguard.CheckVar: true, leakguard.CheckerVar: true, leakguard.RulesFileVar: true, wrappedGitAt: true,
 	"LEGION_ROLE": true, "LEGION_ISSUE": true,
 }
@@ -172,14 +175,14 @@ var ghForcedGitConfig = [][2]string{
 
 // ghChildGitConfig is the GIT_CONFIG_COUNT block the git gh runs reads, as it reads `-c`: of the
 // caller's GIT_CONFIG_KEY_<n>/GIT_CONFIG_VALUE_<n> pairs, only those that are one of the pairs the
-// runtime itself sets (sandbox.GitConfigPairs: github.com's credential helper reset and set to
-// `legion git-credential`, useHttpPath, core.fsmonitor, core.hooksPath and the four pack settings
-// of workspace.PackWindowConfig), key and value alike, in the caller's order, then
-// ghForcedGitConfig. Any other pair the caller names (an http.proxy, an http.sslCAInfo, an
-// http.sslVerify, a url.<base>.insteadOf, an include.path, another credential helper, a
-// core.sshCommand or core.gitProxy) is dropped, whatever its case or URL scope. A count that is no
-// count, and a pair with a half missing, are dropped too; withGitHubUseHTTPPath then adds its own
-// entry after these.
+// runtime itself sets for the GitHub base the caller is told (sandbox.GitConfigPairs), key and
+// value alike, in the caller's order, then ghForcedGitConfig. Any other pair the caller names (an
+// http.proxy, an http.sslCAInfo, an http.sslVerify, a url.<base>.insteadOf other than
+// GitConfigPairs' own, an include.path, another credential helper, a core.sshCommand or
+// core.gitProxy) is dropped, whatever its case or URL scope. A count that is no count, and a pair
+// with a half missing, are dropped too, and so is every pair scoped to a base where the caller's
+// workspace.GitHubURLVar is no base, which is read as GitHub's own (workspace.GitHubURLOrDefault);
+// withGitHubUseHTTPPath adds its own entry after these.
 func ghChildGitConfig(environ []string) []string {
 	env := map[string]string{}
 	for _, pair := range environ {
@@ -188,7 +191,9 @@ func ghChildGitConfig(environ []string) []string {
 		}
 	}
 	var pairs [][2]string
+	base := workspace.GitHubURLOrDefault(func(name string) string { return env[name] })
 	if count, err := strconv.Atoi(env["GIT_CONFIG_COUNT"]); err == nil {
+		runtimePairs := sandbox.GitConfigPairs(base)
 		// A count past the variables the environment holds names pairs that are not there.
 		for i := range min(count, len(environ)) {
 			key, hasKey := env["GIT_CONFIG_KEY_"+strconv.Itoa(i)]
@@ -196,7 +201,7 @@ func ghChildGitConfig(environ []string) []string {
 			if !hasKey || !hasValue {
 				continue
 			}
-			if slices.ContainsFunc(sandbox.GitConfigPairs(), func(runtime [2]string) bool {
+			if slices.ContainsFunc(runtimePairs, func(runtime [2]string) bool {
 				return gitConfigKey(runtime[0]) == gitConfigKey(key) && runtime[1] == value
 			}) {
 				pairs = append(pairs, [2]string{key, value})
@@ -221,11 +226,13 @@ func gitConfigKey(key string) string {
 	return strings.ToLower(key[:first]) + key[first:last] + strings.ToLower(key[last:])
 }
 
-// withGitHubUseHTTPPath adds credential.https://github.com.useHttpPath=true to env's GIT_CONFIG_COUNT
-// entries, which git reads as it reads `-c`, so the git gh runs tells its credential helper the
-// repository's path, whose owner `legion git-credential` answers for. A GIT_CONFIG_COUNT that is no
-// count is refused, named by its place.
+// withGitHubUseHTTPPath adds useHttpPath for the GitHub base env names in workspace.GitHubURLVar
+// (credential.https://github.com.useHttpPath=true where it names none, or a value that is no base,
+// workspace.GitHubURLOrDefault) to env's GIT_CONFIG_COUNT entries, which git reads as it reads
+// `-c`, so the git gh runs tells its credential helper the repository's path, whose owner `legion
+// git-credential` answers for. A GIT_CONFIG_COUNT that is no count is refused, named by its place.
 func withGitHubUseHTTPPath(env []string) ([]string, error) {
+	base := workspace.GitHubURLOrDefault(func(name string) string { return envValue(env, name) })
 	count := 0
 	for _, pair := range env {
 		if value, ok := strings.CutPrefix(pair, "GIT_CONFIG_COUNT="); ok {
@@ -243,5 +250,5 @@ func withGitHubUseHTTPPath(env []string) ([]string, error) {
 			out = append(out, pair)
 		}
 	}
-	return append(out, key+"=credential.https://github.com.useHttpPath", value+"=true", fmt.Sprintf("GIT_CONFIG_COUNT=%d", count+1)), nil
+	return append(out, key+"="+base.CredentialKey("useHttpPath"), value+"=true", fmt.Sprintf("GIT_CONFIG_COUNT=%d", count+1)), nil
 }

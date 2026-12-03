@@ -2,6 +2,10 @@
 
 package main
 
+//ci:reads docs/superpowers/plans/2026-09-05-dispatch-conversations.md TestProfileTheColdEditOfTheHeaviestDocuments reads it under ../../../..
+//ci:reads scripts/e2e/README.md TestProfileTheColdEditOfTheHeaviestDocuments reads it under ../../../..
+//ci:reads packages/envoy/README.md TestProfileTheColdEditOfTheHeaviestDocuments reads it under ../../../..
+
 import (
 	"fmt"
 	"net/http"

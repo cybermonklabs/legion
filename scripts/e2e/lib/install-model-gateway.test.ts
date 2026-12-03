@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 
@@ -44,8 +44,6 @@ esac
 interface Fake {
   mode?: "ok" | "budget" | "refused" | "killed";
   sleep?: number;
-  // The MODEL_GATEWAY_CALLS_FILE a harness names in one agent's environment.
-  callsFile?: string;
   // A Legion pane's identity, as the Go tmux runtime sets it on the pane's environment.
   role?: string;
   generation?: string;
@@ -60,7 +58,6 @@ function env(mints: string, fake: Fake = {}) {
     FAKE_MINT_LOG: mints,
     FAKE_MINT_MODE: fake.mode ?? "ok",
     FAKE_MINT_SLEEP: String(fake.sleep ?? 0),
-    ...(fake.callsFile === undefined ? {} : { MODEL_GATEWAY_CALLS_FILE: fake.callsFile }),
     ...(fake.role === undefined ? {} : { LEGION_ROLE: fake.role }),
     ...(fake.generation === undefined ? {} : { LEGION_GENERATION: fake.generation }),
   };
@@ -111,20 +108,7 @@ async function call(keyCommand: string, cwd: string, mints: string, fake: Fake =
   return { code, stdout: stdout.trim(), ms: performance.now() - started };
 }
 
-function unserved(...args: string[]) {
-  const result = Bun.spawnSync(["bash", join(lib, "model-gateway-unserved.sh"), ...args], {
-    env: { PATH: process.env.PATH ?? "" },
-  });
-  return {
-    code: result.exitCode,
-    stdout: result.stdout.toString(),
-    stderr: result.stderr.toString(),
-  };
-}
-
 const mintCount = (mints: string) => readFileSync(mints, "utf8").split("\n").filter(Boolean).length;
-// The record's own time format, UTC to the second.
-const now = () => new Date().toISOString().replace(/\.\d+Z$/, "Z");
 
 describe("the model gateway key command", () => {
   test("mints once for a wave of callers that finds the kept key expired, and serves them all", async () => {
@@ -139,14 +123,10 @@ describe("the model gateway key command", () => {
     expect(calls[0].stdout).toMatch(/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/);
   });
 
-  test("tells an agent that starved from one whose login was refused or whose mint was killed, in its own file", async () => {
-    const { run, mints, keyCommand } = install();
-    const calls = (name: string) => join(run, name, "model-gateway-calls");
+  test("records an agent that starved apart from one whose login was refused or whose mint was killed", async () => {
+    const { run, dest, mints, keyCommand } = install();
     const outcome = async (name: string, fake: Fake) => {
-      const c = await call(keyCommand, join(run, name, "cwd"), mints, {
-        ...fake,
-        callsFile: calls(name),
-      });
+      const c = await call(keyCommand, join(run, name), mints, fake);
       return [c.code, c.stdout];
     };
 
@@ -154,57 +134,32 @@ describe("the model gateway key command", () => {
     expect(await outcome("starved", { mode: "budget" })).toEqual([1, ""]);
     expect(await outcome("refused", { mode: "refused" })).toEqual([1, ""]);
     expect(await outcome("killed", { mode: "killed" })).toEqual([1, ""]);
-    // Each agent's own file does.
-    const s = unserved("--record", calls("starved"));
-    expect(s.code).toBe(75);
-    expect(s.stdout).toContain(`in ${join(run, "starved", "cwd")} (pid `);
-    expect(s.stdout).toContain("): timeout: ");
-    expect(s.stdout).toContain("9021 ms of a 9000 ms budget");
-    const r = unserved("--record", calls("refused"));
-    expect(r.code).toBe(77);
-    expect(r.stdout).toContain(": failed: ");
-    expect(r.stdout).toContain("no usable hawk login");
-    // A signal is no login problem: it is a starve, which a rerun can fix.
-    const k = unserved("--record", calls("killed"));
-    expect(k.code).toBe(75);
-    expect(k.stdout).toContain(": killed: ");
-    // An agent never called, and a path whose directory does not exist, which is a harness mistake.
-    expect(unserved("--record", calls("never"))).toMatchObject({ code: 2 });
-    mkdirSync(join(run, "never"));
-    expect(unserved("--record", calls("never"))).toMatchObject({ code: 0, stdout: "" });
+    // The record does: one line a call, in the order the calls were made, split into its fields.
+    const lines = readFileSync(join(dest, "hawk-token.calls"), "utf8").trimEnd().split("\n");
+    expect(lines).toHaveLength(3);
+    const [starved, refused, killed] = lines.map((line) => line.split("\t"));
+    expect(starved?.[2]).toBe(join(run, "starved"));
+    expect(starved?.[4]).toBe("timeout");
+    expect(starved?.[5]).toContain("9021 ms of a 9000 ms budget");
+    expect(refused?.[4]).toBe("failed");
+    expect(refused?.[5]).toContain(
+      "hawk-token exited 1 without a key: error: no usable hawk login"
+    );
+    // A signal is no login problem: it is recorded as killed, apart from a refused login.
+    expect(killed?.[4]).toBe("killed");
   });
 
-  test("judges a run by its agent's last call, so a starve Oh My Pi retried past counts as served", async () => {
-    const { run, mints, keyCommand } = install();
-    const file = join(run, "pane", "model-gateway-calls");
-    const pane = join(run, "pane", "cwd");
-    await call(keyCommand, pane, mints, { mode: "budget", callsFile: file });
-    expect(unserved("--record", file).code).toBe(75);
-
-    // Oh My Pi retries the key command, and this time it mints.
-    expect((await call(keyCommand, pane, mints, { callsFile: file })).code).toBe(0);
-    expect(unserved("--record", file)).toMatchObject({ code: 0, stdout: "" });
-  });
-
-  test("tells apart the agents of one issue, which share its workspace, by their Legion pane", async () => {
+  test("records the agents of one issue, which share its workspace, by their Legion pane", async () => {
     const { run, dest, mints, keyCommand } = install();
-    const since = now();
     const workspace = join(run, "issue-workspace");
     // The tester's mint fails, and the architect's call in the same directory is served after it.
     await call(keyCommand, workspace, mints, { mode: "refused", role: "tester", generation: "1" });
     await call(keyCommand, workspace, mints, { role: "architect", generation: "2" });
 
-    const notes = unserved("--notes", dest, since, "tester-handoff");
-    expect(notes.code).toBe(0);
-    const listed = notes.stdout.split("\n").filter((line) => line.startsWith("  "));
-    expect(listed).toHaveLength(1);
-    expect(listed[0]).toContain(` tester/1 in ${workspace} (pid `);
-    expect(listed[0]).toContain(
-      ": failed: hawk-token exited 1 without a key: error: no usable hawk login"
-    );
-    expect(listed[0]).not.toContain("served again");
     const record = readFileSync(join(dest, "hawk-token.calls"), "utf8");
-    expect(record).toContain("\ttester/1\tfailed\t");
+    expect(record).toContain(
+      `\t${workspace}\ttester/1\tfailed\thawk-token exited 1 without a key: error: no usable hawk login`
+    );
     expect(record).toContain("\tarchitect/2\tserved\t");
 
     // `legion controller start` sets LEGION_ROLE=controller and no generation; a harness sets
@@ -220,57 +175,8 @@ describe("the model gateway key command", () => {
     expect(fields.at(-1)?.[3]).toBe("-");
   });
 
-  test("lists for a failed check each agent still without a key, and each that recovered from a starve within 30 s of the check's start", () => {
-    // The rules are the reader's over the record's own lines, so this writes them at chosen times.
-    const dest = join(dir, "notes-window");
-    mkdirSync(dest);
-    const since = "2026-09-30T12:00:00Z";
-    const line = (at: string, agent: string, outcome: string) =>
-      `${at}\t42\t/ws\t${agent}\t${outcome}\t${outcome === "served" ? "the kept key" : "why"}\n`;
-    writeFileSync(
-      join(dest, "hawk-token.calls"),
-      [
-        line("2026-09-30T11:50:00Z", "implementer/1", "timeout"), // still without, long before
-        line("2026-09-30T11:50:00Z", "reviewer/1", "timeout"),
-        line("2026-09-30T11:50:10Z", "reviewer/1", "served"), // recovered before the window
-        line("2026-09-30T11:59:50Z", "planner/1", "killed"), // inside the 30 s window
-        line("2026-09-30T12:00:02Z", "planner/1", "served"),
-        line("2026-09-30T11:59:50Z", "merger/1", "killed"),
-        line("2026-09-30T12:00:02Z", "merger/1", "served"),
-        // A second starve after that service: its own first service is the one that counts.
-        line("2026-09-30T12:00:10Z", "merger/1", "timeout"),
-        line("2026-09-30T12:00:15Z", "merger/1", "served"),
-        line("2026-09-30T12:00:20Z", "merger/1", "served"),
-        line("2026-09-30T12:00:05Z", "tester/1", "timeout"), // still without, during the check
-        line("2026-09-30T12:00:06Z", "architect/1", "served"),
-      ].join("")
-    );
-
-    const notes = unserved("--notes", dest, since, "merge");
-    expect(notes.code).toBe(0);
-    expect(notes.stdout).toStartWith(
-      "model-gateway-unserved: 4 agent(s) may have failed check merge for want of a model key: 2 still without one on their last call, and 2 served again after a starve from 2026-09-30T11:59:30Z on"
-    );
-    const listed = notes.stdout.split("\n").filter((l) => l.startsWith("  "));
-    expect(listed).toEqual([
-      "  2026-09-30T11:50:00Z implementer/1 in /ws (pid 42): timeout: why (before check merge began)",
-      "  2026-09-30T11:59:50Z planner/1 in /ws (pid 42): killed: why (before check merge began); served again at 2026-09-30T12:00:02Z",
-      "  2026-09-30T12:00:05Z tester/1 in /ws (pid 42): timeout: why",
-      "  2026-09-30T12:00:10Z merger/1 in /ws (pid 42): timeout: why; served again at 2026-09-30T12:00:15Z",
-    ]);
-    // No record yet, a malformed time, and a line of the old five-field shape.
-    expect(unserved("--notes", join(dir, "not-installed"), since, "setup")).toMatchObject({
-      code: 0,
-      stdout: "",
-    });
-    expect(unserved("--notes", dest, "yesterday", "setup").code).toBe(2);
-    writeFileSync(join(dest, "hawk-token.calls"), "2026-09-30T12:00:05Z\t42\t/ws\ttimeout\twhy\n");
-    expect(unserved("--notes", dest, since, "merge").code).toBe(1);
-  });
-
   test("gives up on a mint that outlasts the caller, and on the wait behind it, before Oh My Pi's ten seconds", async () => {
     const { run, dest, mints, keyCommand } = install();
-    const since = now();
     // Real time throughout: the deadline under test is the key command's own wall clock, in another
     // process, which no fake timer reaches. The second caller starts 300 ms after the first, so it
     // can take the lock the first releases when its mint is stopped with only a few hundred
@@ -285,9 +191,9 @@ describe("the model gateway key command", () => {
       expect([c.code, c.stdout]).toEqual([1, ""]);
       expect(c.ms).toBeLessThan(10_000);
     }
-    const notes = unserved("--notes", dest, since, "outlast").stdout;
-    expect(notes).toContain(": timeout: the mint ran past the call's 9500 ms");
-    expect(notes).toContain("for another call's mint");
+    const record = readFileSync(join(dest, "hawk-token.calls"), "utf8");
+    expect(record).toContain("\ttimeout\tthe mint ran past the call's 9500 ms");
+    expect(record).toContain("for another call's mint");
   }, 30_000);
 
   test("exempts the installer's preflight mint from the deadline, for hawk-token's first-run build", () => {
@@ -320,83 +226,9 @@ describe("the model gateway key command", () => {
     expect(result.stderr.toString()).toContain(
       "the preflight got no gateway key: hawk-token key command: no key (failed): hawk-token exited 1 without a key: error: no usable hawk login"
     );
-    // The preflight is no agent: a failed run's notes do not count it, nor repeat its reason.
+    // The preflight is no agent, so the record leaves it out.
     expect(existsSync(join(run, "model-gateway", "hawk-token.calls"))).toBe(false);
   });
-
-  test("refuses any stage proof's evidence directory that is not empty, whether or not it reached its key command", () => {
-    const evidence = join(dir, "evidence");
-    expect(unserved("--fresh", evidence)).toMatchObject({ code: 0, stdout: "" });
-    mkdirSync(evidence);
-    expect(unserved("--fresh", evidence)).toMatchObject({ code: 0, stdout: "" });
-    // An earlier Stage 4b run that stopped before its controller checkpoint left only these.
-    writeFileSync(join(evidence, "transcript.log"), "== setup\n");
-    const stopped = unserved("--fresh", evidence);
-    expect(stopped.code).toBe(1);
-    expect(stopped.stdout).toContain(`${evidence} is not an empty directory`);
-    mkdirSync(join(evidence, "model-gateway"));
-    expect(unserved("--fresh", evidence).code).toBe(1);
-    // One it cannot list is refused too, never read as empty. At mode 0300 (write and search, no
-    // read) a run it let through would append to the earlier run's transcript.log; at 000 it would
-    // die at its first mkdir. Both need a non-root runner: root lists any directory.
-    for (const mode of [0o300, 0o000]) {
-      chmodSync(evidence, mode);
-      try {
-        const unlistable = unserved("--fresh", evidence);
-        expect(unlistable.code).toBe(1);
-        expect(unlistable.stdout).toContain(`${evidence} cannot be listed`);
-        // ls's own error is the reason; the environment carries no LANG, so ls prints the C
-        // locale's.
-        expect(unlistable.stdout).toContain("Permission denied");
-      } finally {
-        chmodSync(evidence, 0o755);
-      }
-    }
-  });
-
-  test("a stage proof that refuses a reused evidence directory lists none of the earlier run's agents", async () => {
-    // The earlier run's evidence directory: its key command, and a record whose last call starved.
-    const { run: evidence, mints, keyCommand } = install();
-    await call(keyCommand, join(evidence, "issue-workspace"), mints, {
-      mode: "refused",
-      role: "tester",
-      generation: "1",
-    });
-    // Stage 3's teardown removes its containers; this run starts none, and needs no Docker.
-    const stageBin = join(dir, "stage-bin");
-    mkdirSync(stageBin, { recursive: true });
-    writeFileSync(join(stageBin, "docker"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-    const stages: [string, Record<string, string>][] = [
-      // Stage 3 checks its model route before anything else, so the run names one.
-      [
-        "stage3-devbox-workflow.sh",
-        { STAGE3_EVIDENCE_DIR: evidence, LEGION_E2E_MODEL_ROUTE: "gateway" },
-      ],
-      [
-        "stage3-4b13b-acceptance.sh",
-        {
-          ACCEPT_EVIDENCE_DIR: evidence,
-          ACCEPT_PG_CONTAINER: "none",
-          ACCEPT_PG_PORT: "1",
-          ACCEPT_NATS_BIN: "/bin/false",
-        },
-      ],
-    ];
-    for (const [script, inputs] of stages) {
-      const result = Bun.spawnSync(["bash", join(lib, "..", script)], {
-        env: { PATH: `${stageBin}:${process.env.PATH}`, HOME: operatorHome, ...inputs },
-      });
-      const stderr = result.stderr.toString();
-      const scratch = /the run's scratch workspace(?:, kept for review,)? is (\S+)/.exec(
-        stderr
-      )?.[1];
-      if (scratch !== undefined) rmSync(scratch, { recursive: true, force: true });
-      expect(result.exitCode).toBe(1);
-      expect(stderr).toContain(`FAIL setup: ${evidence} is not an empty directory`);
-      // The earlier run's tester could not have failed this run's setup, which never started one.
-      expect(`${result.stdout}${stderr}`).not.toContain("may have failed check");
-    }
-  }, 120_000);
 
   test("the profile's config.yml raises Oh My Pi's tool_call handler limit to 120 s, so AskGate's review fits inside it", () => {
     const { run } = install();

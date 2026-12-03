@@ -17,10 +17,29 @@
 #                         HOME, session bus address and XDG base directories for that one command
 #   <dir>/hawk-token.log  one line per invocation, one per mint, one per call that got no key and
 #                         why, and hawk-token's own stderr
-#   <dir>/hawk-token.calls   one line per call and its outcome, read by lib/model-gateway-unserved.sh
+#   <dir>/hawk-token.calls   one line per call and its outcome (the record, below)
 #   <cache-dir>/hawk-token.key   the minted key, 0600, kept until shortly before it expires
 #   <cache-dir>/hawk-token.key.lock   the lock one call holds while it mints
 #   the profile's agent/models.yml and agent/config.yml (see the heredocs below)
+#
+# The record. The key command appends one line per call an agent makes (the installer's preflight
+# is none) to <dir>/hawk-token.calls. Six tab-separated fields, none empty:
+#   time     when the call ended, %FT%TZ, UTC
+#   pid      its parent: a helper Oh My Pi starts for each call, so it names no agent
+#   cwd      the directory Oh My Pi ran it in, physically; on the Go tmux runtime every agent of an
+#            issue shares the issue's
+#   agent    LEGION_ROLE/LEGION_GENERATION when the caller's environment sets both (a Legion pane);
+#            LEGION_ROLE alone when it sets no generation (the operator's controller, which
+#            `legion controller start` runs with LEGION_ROLE=controller: `controller`, unless it was
+#            started from a shell that already carried a LEGION_GENERATION); - when it sets no role
+#            (a harness's `omp -p`)
+#   outcome  served; timeout (the call's own deadline, its wait behind another call's mint, or
+#            hawk-token saying it spent its whole budget); killed (a signal ended the mint while it
+#            had time left); failed (anything else)
+#   detail   why: the kept key or the mint's time for served; hawk-token's last stderr line, or the
+#            key command's own reason, otherwise
+# An agent is its cwd and agent field together. lib/install-key-file-model-route.sh's key command
+# writes the same record.
 #
 # A pane cannot run hawk-token itself. Its XDG base directories are the daemon's own, under
 # <state_dir>/home (LEGION-206 P1), and its HOME is the run's own (make_omp_home), so mise finds no
@@ -171,12 +190,9 @@ done
 #
 # Every agent's call appends its outcome to the record, one tab-separated line: time, caller pid,
 # caller working directory, agent, outcome and detail. What each field holds, and the values agent
-# and outcome take, is stated once, in lib/model-gateway-unserved.sh's header.
+# and outcome take, is stated once, in scripts/e2e/lib/install-model-gateway.sh's header.
 # The installer's preflight is no agent, so it is not recorded; a call that gets no key also says
-# why on stderr, which is where the installer reads it. A caller whose environment names
-# MODEL_GATEWAY_CALLS_FILE gets its line there too: that is for a harness that runs one agent per
-# run and names a file of that run's own, which does not exist before the run
-# (lib/model-gateway-unserved.sh --record).
+# why on stderr, which is where the installer reads it.
 EOF
   printf 'log=%q\n' "$log"
   printf 'cache=%q\n' "$cache_dir/hawk-token.key"
@@ -217,19 +233,17 @@ left_ms() { left=$((deadline_ms - (${EPOCHREALTIME/[.,]/} - started_us) / 1000))
 TZ=UTC printf '%(%FT%TZ)T invoked by pid %s\n' -1 "$PPID" >>"$log"
 # PWD names the directory Oh My Pi ran the call in, physically.
 cd -P . || exit
-# The caller as the record's agent field names it (lib/model-gateway-unserved.sh's header).
+# The caller as the record's agent field names it (scripts/e2e/lib/install-model-gateway.sh's
+# header).
 agent=${LEGION_ROLE:-}${LEGION_ROLE:+${LEGION_GENERATION:+/$LEGION_GENERATION}}
 agent=${agent:--}
-# record OUTCOME DETAIL appends an agent's call to the record, and to the caller's
-# MODEL_GATEWAY_CALLS_FILE when its environment names one. No field is empty: read splits on runs
-# of tabs.
+# record OUTCOME DETAIL appends an agent's call to the record. No field is empty: read splits on
+# runs of tabs.
 record() {
   [ -z "$preflight" ] || return 0
-  local at line detail=${2//[$'\t\n']/ }
+  local at detail=${2//[$'\t\n']/ }
   TZ=UTC printf -v at '%(%FT%TZ)T' -1
-  printf -v line '%s\t%s\t%s\t%s\t%s\t%s' "$at" "$PPID" "${PWD//[$'\t\n']/ }" "${agent//[$'\t\n']/ }" "$1" "${detail:--}"
-  printf '%s\n' "$line" >>"$record"
-  [ -z "${MODEL_GATEWAY_CALLS_FILE:-}" ] || printf '%s\n' "$line" >>"$MODEL_GATEWAY_CALLS_FILE"
+  printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$at" "$PPID" "${PWD//[$'\t\n']/ }" "${agent//[$'\t\n']/ }" "$1" "${detail:--}" >>"$record"
 }
 # serve_kept ends the call with the kept key while the key is inside its window.
 serve_kept() {

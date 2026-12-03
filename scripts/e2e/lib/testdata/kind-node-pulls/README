@@ -1,0 +1,40 @@
+The containerd journals of a kind node that scripts/e2e/lib/kind-sandbox.test.ts reads through
+kind_node_pulls (scripts/e2e/lib/kind-sandbox.sh), one directory a case, each file named as
+kind_sandbox_teardown names a node's journal: containerd-<node>.journal. No other test reads them.
+
+The kind job keeps each node's journal of every test as containerd-<node>.journal in its
+kind-<leg>-logs artifact, which kind_sandbox_teardown writes with
+
+  docker exec <node> journalctl -u containerd --no-pager -o cat
+
+Three cases are whole journals taken from those artifacts of workflow_dispatch runs of ci.yaml on
+2026-11-24, from the leg that ran the rig's clone of the fake GitHub from a Burstable gVisor pod.
+That check is BenchmarkABurstableGVisorPodOnTheKindRigClonesFromTheFakeGitHub of
+packages/daemon/internal/kindtest/rig_test.go, which no leg of the kind job runs. The rig of those
+runs pushed the image under test to a registry of its own, and the node pulled it from there:
+
+- pinned: run 45300865457 at the branch's head 934b9bc1243c: pulls of
+  ghcr.io/cybermonklabs/legion/ci by digest; passes.
+- refused-pull: run 45304072225, a temporary branch whose rig named docker.io/library/busybox:1.37.0
+  for its gVisor check: containerd refused that pull (the node sends every other registry to
+  127.0.0.1:1), so it is no pull; passes.
+- outside-repository: run 45304089867, a temporary branch whose rig named
+  ghcr.io/containerd/busybox:1.36: a pull of ghcr.io in another repository; fails.
+
+Each captured journal has its six lines of containerd's plugin loading taken out whose plugin id
+holds the label "internal" between dots, because the repository's private-name rule
+(.github/scripts/check-private-names.sh, rule 3) reads such a name as a private host. The journals
+of pinned and outside-repository also have the eight lines of the node's pull from the rig's
+registry of then (localhost:<port>) taken out, which the rig no longer has: from its PullImage
+line to its "returns image reference" line, both included. No other line about a pull was taken
+out.
+
+Two cases are written, not captured:
+
+- no-pull: no PullImage line at all, in the form containerd's CRI plugin logs its start
+  (logrus text, the message quoted); fails, as a reader that read nothing, because no run leaves
+  a node with no pull.
+- loopback-registry: a pull of ghcr.io/cybermonklabs/legion/ci by digest and one of a registry on
+  the node's loopback (localhost:5000), in the form the CRI plugin logs a pull that succeeded;
+  fails, because the rig imports the image under test and pulls nothing from a registry of its
+  own.
