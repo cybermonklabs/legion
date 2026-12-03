@@ -3,6 +3,7 @@ package evalbench
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
 	"hash/fnv"
 	"math"
@@ -409,6 +410,12 @@ func planEvents(spec Spec, history projectHistory) []plannedEvent {
 // project of the issue its row names (delivery_pull_requests.issue_key, which delivery.go
 // writes). So both modes write this one project row, the same rows of every table after it, and
 // no repository mapping.
+//
+// The legion_settings row is written by legionSettingStatement, not legion.PutSettings: this
+// head's PutSettings also resets the project's row of legion_event_cursors, a table the base head
+// 82380570f8 lacks, which the one-project fixture loads at k22's base half. On a store with no
+// cursor row that reset writes nothing, and the server that migrated the store has stopped, so no
+// listener misses the notify it sends: the row is the whole effect of PutSettings here.
 func writeProject(ctx context.Context, pool *store.Pool, spec Spec, fixture projectFixture) (projectHistory, error) {
 	history := planIssues(spec, fixture)
 	if _, err := pool.Exec(ctx, `
@@ -428,11 +435,21 @@ func writeProject(ctx context.Context, pool *store.Pool, spec Spec, fixture proj
 	if err := copyObservations(ctx, pool, history); err != nil {
 		return projectHistory{}, err
 	}
-	if _, err := legion.PutSettings(ctx, pool, fixture.key, evalfixture.StateURL, actor); err != nil {
+	createdBy, err := json.Marshal(actor)
+	if err != nil {
+		return projectHistory{}, fmt.Errorf("encode the author of %s's legion_settings: %w", fixture.key, err)
+	}
+	if _, err := pool.Exec(ctx, legionSettingStatement, fixture.key, evalfixture.StateURL, createdBy); err != nil {
 		return projectHistory{}, fmt.Errorf("write %s's legion_settings: %w", fixture.key, err)
 	}
 	return history, nil
 }
+
+// legionSettingStatement is the insert of a project's first Legion setting that both heads'
+// legion.PutSettings run on a store with no setting (legion/store.go, at this head and at
+// 82380570f8).
+const legionSettingStatement = `
+	insert into legion_settings (project, state_url, created_by, updated_at) values ($1, $2, $3, now())`
 
 // copyRows writes rows into table's columns with one COPY.
 func copyRows(ctx context.Context, pool *store.Pool, table string, columns []string, rows pgx.CopyFromSource) error {
