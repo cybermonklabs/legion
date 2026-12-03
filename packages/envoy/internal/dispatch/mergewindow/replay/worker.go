@@ -1,0 +1,109 @@
+package replay
+
+import (
+	"encoding/json"
+	"io"
+	"net/http"
+	"slices"
+	"sync"
+
+	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+)
+
+// fakeWorker is the replay's conflict worker: an http.Handler answering POST /v1/conflicts and
+// POST /v1/forward-merges as conflicts.NewHandler does, by method conflicts.MethodVersion, from the
+// record's answers at the request's base (Record.AnswerAt, Record.ForwardMergeAt). A question or
+// a pair the record holds no answer for is answered as the worker answers one it could not judge,
+// with the error noAnswer, and counted. It logs every request it serves; another route is answered
+// 404.
+type fakeWorker struct {
+	rec   *Record
+	clock clock.Clock
+
+	mu         sync.Mutex
+	requests   []Request
+	unanswered int
+}
+
+func newFakeWorker(rec *Record, c clock.Clock) *fakeWorker {
+	return &fakeWorker{rec: rec, clock: c}
+}
+
+// ServeHTTP answers one request and logs it.
+func (w *fakeWorker) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
+	request := Request{At: w.clock.Now(), Method: r.Method, Host: r.Host, Path: r.URL.Path}
+	body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	var status int
+	var answer any
+	switch {
+	case r.Method != http.MethodPost || (r.URL.Path != "/v1/conflicts" && r.URL.Path != "/v1/forward-merges"):
+		status, answer = http.StatusNotFound, map[string]any{"message": "Not Found"}
+	case err != nil:
+		status, answer = http.StatusBadRequest, map[string]any{"message": "invalid request JSON"}
+	case r.URL.Path == "/v1/conflicts":
+		status, answer = w.conflicts(body)
+	default:
+		status, answer = w.forwardMerges(body)
+	}
+	w.mu.Lock()
+	w.requests = append(w.requests, request)
+	w.mu.Unlock()
+	rw.Header().Set("Content-Type", "application/json")
+	rw.WriteHeader(status)
+	_ = json.NewEncoder(rw).Encode(answer)
+}
+
+// conflicts answers each question of a conflicts request, in order.
+func (w *fakeWorker) conflicts(body []byte) (int, any) {
+	var req conflicts.Request
+	if err := json.Unmarshal(body, &req); err != nil {
+		return http.StatusBadRequest, map[string]any{"message": "invalid request JSON"}
+	}
+	response := conflicts.Response{Answers: make([]conflicts.Answer, len(req.Questions))}
+	missed := 0
+	for k, q := range req.Questions {
+		a, ok := w.rec.AnswerAt(req.Base, q)
+		if !ok {
+			a = conflicts.Answer{Question: q, Verdict: conflicts.VerdictError, Files: []string{}, Error: noAnswer, Method: conflicts.MethodVersion}
+			missed++
+		}
+		response.Answers[k] = a
+	}
+	w.count(missed)
+	return http.StatusOK, response
+}
+
+// forwardMerges answers each pair of a forward-merge request, in order.
+func (w *fakeWorker) forwardMerges(body []byte) (int, any) {
+	var req conflicts.ForwardMergeRequest
+	if err := json.Unmarshal(body, &req); err != nil {
+		return http.StatusBadRequest, map[string]any{"message": "invalid request JSON"}
+	}
+	response := conflicts.ForwardMergeResponse{Answers: make([]conflicts.ForwardMergeAnswer, len(req.Pairs))}
+	missed := 0
+	for k, pair := range req.Pairs {
+		a, ok := w.rec.ForwardMergeAt(req.Base, pair)
+		if !ok {
+			a = conflicts.ForwardMergeAnswer{Pair: pair, Error: noAnswer}
+			missed++
+		}
+		response.Answers[k] = a
+	}
+	w.count(missed)
+	return http.StatusOK, response
+}
+
+// count adds missed to the questions the record held no answer for.
+func (w *fakeWorker) count(missed int) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.unanswered += missed
+}
+
+// served is every request the worker served, in order, and the questions it found no answer for.
+func (w *fakeWorker) served() ([]Request, int) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return slices.Clone(w.requests), w.unanswered
+}
