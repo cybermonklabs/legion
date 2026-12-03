@@ -20,6 +20,7 @@ import { realClock, settle, tick } from "../../__tests__/fake-clock";
 import { pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerRequests } from "../../__tests__/network";
+import { installResizeObserver } from "../../__tests__/scroll-box";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { TABLE_SHELL } from "../../__tests__/table-shell";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -32,7 +33,6 @@ import type {
 } from "../../api/types";
 import { inlineWarningText } from "../../theme/classes";
 import { textMutedOnSurface } from "../../theme/shell-classes";
-import { PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { AgentTokensSection } from "./AgentTokensSection";
@@ -47,18 +47,82 @@ beforeAll(async () => {
  *  Dispatch sign-in guidance (`useDispatchSignIn`): no sign-in served unless a row says so. */
 let capabilities: Mock<typeof api.getCredentialCapabilities>;
 
+/**
+ * What the token list reads off the page to draw the table or the cards, which happy-dom lays out
+ * none of (`getBoundingClientRect`): `column`, the width of the list's own box, as wide as the
+ * section; and `need`, the width of the copy of the table it draws to measure it (`TableNeed`).
+ * A row sets them before the list reads them: as the list is drawn, as a new token list is drawn,
+ * or as a row resizes the box. The table fits unless a row says otherwise.
+ */
+const widths = { column: 1072, need: 986 };
+
+/** The copy of the table, with the box it stands in, as it stood when the list last read it: the
+ *  list draws it only until then, so a row reads its rows here. */
+let lastCopy: Element | undefined;
+
+const drawnRect = Element.prototype.getBoundingClientRect;
+
+let listRect: Mock<Element["getBoundingClientRect"]>;
+
 beforeEach(() => {
   capabilities = spyOn(api, "getCredentialCapabilities").mockResolvedValue({
     dispatch_sign_in: false,
     machine_code_page: false,
+  });
+  widths.column = 1072;
+  widths.need = 986;
+  lastCopy = undefined;
+  listRect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    if (this.hasAttribute("data-token-list")) return new DOMRect(0, 0, widths.column, 0);
+    if (this.hasAttribute("data-token-table-need")) {
+      lastCopy = (this.parentElement ?? this).cloneNode(true) as Element;
+      return new DOMRect(0, 0, widths.need, 0);
+    }
+    return drawnRect.call(this);
   });
 });
 // The rows that pin the clock (`setSystemTime`) restore none themselves: this hook gives the real
 // clock back after every row, a row the command's guard ends among them.
 afterEach(() => {
   capabilities.mockRestore();
+  listRect.mockRestore();
   setSystemTime();
 });
+
+/** Tailwind's own rules for the classes that draw one form of a card's days left
+ *  (`DAYS_LEFT_FORM`): `hidden`, and the container's variants as they apply in a card 22.25rem
+ *  wide or more. happy-dom applies a stylesheet it is given but loads none of the app's generated
+ *  CSS and evaluates no container query (`components/ControlRow.test.tsx` reads its row's rules
+ *  the same way), so a row puts in the rules a card of its width takes. */
+const HIDDEN_CSS = ".hidden{display:none}";
+const ROOMY_CARD_CSS = String.raw`.\@min-\[22\.25rem\]\/token-cards\:inline{display:inline}.\@min-\[22\.25rem\]\/token-cards\:hidden{display:none}`;
+
+/** Puts in the rules a card takes at its width, `roomy` for 22.25rem or more. Answers their
+ *  removal. */
+function cardRules(roomy: boolean): () => void {
+  const sheet = document.createElement("style");
+  sheet.textContent = roomy ? HIDDEN_CSS + ROOMY_CARD_CSS : HIDDEN_CSS;
+  document.head.append(sheet);
+  return () => sheet.remove();
+}
+
+/** The words `element` draws: its text, less each run under an element the page's rules take
+ *  out (`display: none`). */
+function drawnText(element: Element): string {
+  let text = "";
+  const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+    let shown = true;
+    for (let box = node.parentElement; box !== null && shown; box = box.parentElement) {
+      shown = getComputedStyle(box).display !== "none";
+      if (box === element) break;
+    }
+    if (shown) text += node.textContent ?? "";
+  }
+  return text;
+}
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -294,11 +358,11 @@ test("Settings copies a new token through the legacy clipboard fallback", async 
   }
 });
 
-/** The widths the token list is drawn at: the table at the test window's own, and cards on a
- *  phone. Each names the list by its role. */
-const LIST_WIDTHS = [
-  ["table", undefined],
-  ["list", PHONE_WIDTH],
+/** The two lists a row draws, by the width the table of its tokens needs against the 1,072 px
+ *  column (`widths`): the table, and the cards. Each names the list by its role. */
+const LISTS = [
+  ["table", 986],
+  ["list", 1100],
 ] as const;
 
 /** Whether `first` stands before `second` in the page. */
@@ -321,8 +385,8 @@ test("a new token's value stands under New token and above the token list, as a 
   const user = userEvent.setup();
   const mints = answerMints();
   try {
-    for (const [list, width] of LIST_WIDTHS) {
-      const restoreWidth = width === undefined ? () => undefined : stubViewport(width);
+    for (const [list, need] of LISTS) {
+      widths.need = need;
       const restore = renderSection([token]);
       try {
         await screen.findByRole(list, { name: "Agent tokens" });
@@ -334,7 +398,6 @@ test("a new token's value stands under New token and above the token list, as a 
         expect(before(panel, tokens), `${list}: the value, then the tokens`).toBe(true);
       } finally {
         restore();
-        restoreWidth();
       }
     }
   } finally {
@@ -349,8 +412,8 @@ test("a new token's value takes the focus once the New token dialog closes, as a
   const user = userEvent.setup();
   const mints = answerMints();
   try {
-    for (const [list, width] of LIST_WIDTHS) {
-      const restoreWidth = width === undefined ? () => undefined : stubViewport(width);
+    for (const [list, need] of LISTS) {
+      widths.need = need;
       const restore = renderSection([token]);
       try {
         await screen.findByRole(list, { name: "Agent tokens" });
@@ -361,11 +424,222 @@ test("a new token's value takes the focus once the New token dialog closes, as a
         expect(first, list).toHaveFocus();
       } finally {
         restore();
-        restoreWidth();
       }
     }
   } finally {
     mints.mockRestore();
+  }
+});
+
+/** The list of tokens as the page draws it: the table, or the cards of the live tokens, or null
+ *  where neither is drawn. */
+function drawnList(): "table" | "cards" | null {
+  if (screen.queryByRole("table", { name: "Agent tokens" }) !== null) return "table";
+  return screen.queryByRole("list", { name: "Agent tokens" }) === null ? null : "cards";
+}
+
+// The table stands where the column holds the table that the listed tokens need, and a card for
+// each token stands where it does not: at one column, the list whose table fits draws the table,
+// and the list whose table is wider draws the cards. At 7a8dba87 the window's width chose, so
+// both lists drew the table.
+test("at one column the list whose table fits draws the table, and the list whose table is wider draws the cards", async () => {
+  for (const [list, need] of [
+    ["table", 1072],
+    ["cards", 1073],
+  ] as const) {
+    widths.need = need;
+    const restore = renderSection([token, tokenNamed(`needs ${need} px`)]);
+    try {
+      await screen.findByRole("button", { name: `Edit needs ${need} px` });
+      expect(drawnList(), `a table that needs ${need} px in a 1,072 px column`).toBe(list);
+    } finally {
+      restore();
+    }
+  }
+});
+
+// The layout follows the column's width and the token list, and nothing else: a token whose
+// table the column cannot hold turns the list to cards as it is listed, a wider column turns it
+// back to the table, and a resize that leaves the width as it was moves nothing. At 7a8dba87 the
+// window's width chose, so the table stood throughout.
+test("a new token whose table the column cannot hold turns the list to cards, and a column wide enough turns it back", async () => {
+  const user = userEvent.setup();
+  const sizes = installResizeObserver();
+  const mints = answerMints();
+  const restore = renderSection([token]);
+  try {
+    await screen.findByRole("table", { name: "Agent tokens" });
+    widths.need = 1100;
+    await pressNewToken(user, "reviewer");
+    await shownPanel(MINTED);
+    expect(drawnList(), "the new list's table needs 1,100 px").toBe("cards");
+    const box = document.querySelector("[data-token-list]");
+    if (box === null) throw new Error("the list's box is not drawn");
+    sizes.resize(box);
+    expect(drawnList(), "the box resized to the width it had").toBe("cards");
+    widths.column = 1100;
+    sizes.resize(box);
+    expect(drawnList(), "the column widened to 1,100 px").toBe("table");
+    widths.column = 1099;
+    sizes.resize(box);
+    expect(drawnList(), "the column narrowed to 1,099 px").toBe("cards");
+  } finally {
+    restore();
+    mints.mockRestore();
+    sizes.restore();
+  }
+});
+
+// The list measures the table it would draw from a copy, drawn in the commit that brings a new
+// token list and gone in the next: a row for every token, live and ended, whatever the ended
+// toggle shows, with each name cut to its first 40 characters, and nothing in it a reader can
+// reach. At 7a8dba87 no copy was drawn.
+test("the table's need is read off a copy that holds every token's row, each name cut to 40 characters, and nothing a reader reaches", async () => {
+  const long = "n".repeat(40).concat(" and the rest of a long name");
+  const restore = renderSection([
+    tokenNamed(long),
+    tokenNamed("short"),
+    tokenNamed("revoked", { revoked_at: "2026-09-20T00:00:00Z" }),
+  ]);
+  try {
+    await screen.findByRole("button", { name: "Edit short" });
+    if (lastCopy === undefined) throw new Error("the list read no copy of its table");
+    expect(lastCopy.getAttribute("aria-hidden")).toBe("true");
+    expect(lastCopy.hasAttribute("inert")).toBe(true);
+    expect(lastCopy.querySelector("[id]")).toBeNull();
+    const rows = Array.from(lastCopy.querySelectorAll("tbody tr"), (row) => [
+      row.firstElementChild?.textContent,
+      row.lastElementChild?.textContent,
+    ]);
+    expect(rows).toEqual([
+      ["n".repeat(40), "EditRevoke"],
+      ["short", "EditRevoke"],
+      ["revoked", "Revoked"],
+    ]);
+    for (const button of lastCopy.querySelectorAll("button")) {
+      expect(button.hasAttribute("disabled"), button.textContent ?? "").toBe(true);
+    }
+    // The copy is gone once it has been read.
+    expect(document.querySelector("[data-token-table-need]")).toBeNull();
+  } finally {
+    restore();
+  }
+});
+
+// No layout is drawn before the list knows which one fits: the first list the page draws, in
+// the first commit that draws one, is already the one whose table fits or the cards. At
+// 7a8dba87 the window's width drew the table at once, whatever the column held.
+test("the first list drawn is already the one that fits the column", async () => {
+  for (const [list, need] of [
+    ["table", 986],
+    ["cards", 1100],
+  ] as const) {
+    widths.need = need;
+    // Each list element added to the page, read once the commits are made: an element found
+    // under two added nodes - the list's box, and the list drawn into it - is one list.
+    const drawn = new Map<Element, string>();
+    const watch = new MutationObserver((changes) => {
+      for (const change of changes) {
+        for (const node of change.addedNodes) {
+          if (!(node instanceof Element)) continue;
+          for (const [kind, selector] of [
+            ["table", 'table[aria-label="Agent tokens"]'],
+            ["cards", 'ul[aria-label="Agent tokens"]'],
+          ] as const) {
+            for (const each of [node, ...node.querySelectorAll(selector)]) {
+              // The copy that measures the table (`aria-hidden`) is no list a reader sees.
+              if (each.matches(selector) && each.closest('[aria-hidden="true"]') === null) {
+                drawn.set(each, kind);
+              }
+            }
+          }
+        }
+      }
+    });
+    watch.observe(document.body, { childList: true, subtree: true });
+    const restore = renderSection([token]);
+    try {
+      await screen.findByRole("button", { name: "Edit architect" });
+      watch.disconnect();
+      expect([...drawn.values()], `the lists drawn, where the table needs ${need} px`).toEqual([
+        list,
+      ]);
+    } finally {
+      watch.disconnect();
+      restore();
+    }
+  }
+});
+
+// A card writes the days left in full ("in 6 days") where it has the room for them, and in the
+// narrow words the ages take ("in 6d") where it does not, by its own width: the cards' box is
+// their container, and from 22.25rem a card draws the long form. At 7a8dba87 a card drew only
+// the narrow words, at every width.
+test("a card writes the days left in full from 22.25rem of its own width, and in the narrow words below it", async () => {
+  const now = new Date(2026, 11, 2, 12, 0, 0);
+  setSystemTime(now);
+  widths.need = 1100;
+  const restore = renderSection([
+    tokenNamed("six-days", { expires_at: new Date(2026, 11, 8, 12).toISOString() }),
+    tokenNamed("tomorrow", { expires_at: new Date(2026, 11, 3, 12).toISOString() }),
+  ]);
+  try {
+    const cards = await screen.findByRole("list", { name: "Agent tokens" });
+    expect(cards.closest(".\\@container\\/token-cards")).not.toBeNull();
+    const [six, tomorrow] = Array.from(
+      cards.children,
+      (card) => card.lastElementChild as HTMLElement
+    );
+    if (six === undefined || tomorrow === undefined) throw new Error("the cards are not drawn");
+    for (const [roomy, sixWords] of [
+      [true, "in 6 days"],
+      [false, "in 6d"],
+    ] as const) {
+      const removeRules = cardRules(roomy);
+      try {
+        const width = roomy ? "a card of 22.25rem" : "a narrower card";
+        expect(drawnText(six), width).toBe(`Created 3mo ago · Used never · Expires ${sixWords}`);
+        // "tomorrow" is the same word in both forms, drawn once.
+        expect(drawnText(tomorrow), width).toBe("Created 3mo ago · Used never · Expires tomorrow");
+      } finally {
+        removeRules();
+      }
+    }
+    expect(within(six).getByText("in 6 days").closest("time")?.className).toBe(inlineWarningText);
+  } finally {
+    restore();
+  }
+});
+
+// After Create token the focus is on the value's panel, and the keyboard alone copies the value:
+// one Tab reaches Copy token, and Enter presses it. At 2a58e88 the focus went back to New token,
+// whose next Tab stop was the list's first Edit.
+test("after Create token one Tab reaches Copy token, and Enter copies the made token's value", async () => {
+  const user = userEvent.setup();
+  const mints = answerMints();
+  const originalClipboard = navigator.clipboard;
+  const writeText = spyOn({ writeText: async (_text: string) => undefined }, "writeText");
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+  try {
+    for (const [list, need] of LISTS) {
+      widths.need = need;
+      writeText.mockClear();
+      const restore = renderSection([token]);
+      try {
+        await screen.findByRole(list, { name: "Agent tokens" });
+        await pressNewToken(user, "reviewer");
+        await shownPanel(MINTED);
+        await user.tab();
+        expect(screen.getByRole("button", { name: "Copy token" }), list).toHaveFocus();
+        await user.keyboard("{Enter}");
+        await waitFor(() => expect(writeText, list).toHaveBeenCalledWith(MINTED));
+      } finally {
+        restore();
+      }
+    }
+  } finally {
+    mints.mockRestore();
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: originalClipboard });
   }
 });
 
@@ -1067,18 +1341,20 @@ test("within 7 days of its expiry a token shows the days left in the warning col
   }
 });
 
-// Below the width the table needs each token is a card of three lines: the name, which opens
-// the token's dialog, with Edit and Revoke; the prefix and the scope labels; and when it was
-// made, last used and expires, in short words, with the date without its year, or within 7 days
-// the days left alone in the same narrow words ("in 6d"), in the warning colour. An ended card
-// names how it ended in place of the expiry, so no ended card shows a date without its year: a
-// revoked token's date can be a year past a live one's of the same day and month. The dialog's
-// title holds the whole name, which the card may cut: a phone has no hover to show it.
+// Where the column cannot hold the table its tokens need - here a phone's column - each token is
+// a card of three lines: the name, which opens the token's dialog, with Edit and Revoke; the
+// prefix and the scope labels; and when it was made, last used and expires, in short words, with
+// the date without its year, or within 7 days the days left alone, on a phone's card in the same
+// narrow words ("in 6d"), in the warning colour. An ended card names how it ended in place of the
+// expiry, so no ended card shows a date without its year: a revoked token's date can be a year
+// past a live one's of the same day and month. The dialog's title holds the whole name, which the
+// card may cut: a phone has no hover to show it.
 test("below the table's width each token is a card of three lines, and its name opens its dialog", async () => {
   const user = userEvent.setup();
   const now = new Date(2026, 11, 2, 12, 0, 0);
   setSystemTime(now);
-  const restoreWidth = stubViewport(PHONE_WIDTH);
+  widths.column = 358;
+  const removeRules = cardRules(false);
   const long = "a".repeat(40).concat(" token name that runs on far past the width of any phone");
   const restore = renderSection([
     tokenNamed(long, {
@@ -1114,8 +1390,8 @@ test("below the table's width each token is a card of three lines, and its name 
       `Created 3mo ago · Used 1d ago · Expires ${dayMonth.format(new Date(2027, 0, 11, 12))}`
     );
     const soonFacts = second.lastElementChild as HTMLElement;
-    expect(soonFacts.textContent).toBe("Created 3mo ago · Used never · Expires in 6d");
-    expect(within(soonFacts).getByText("in 6d").className).toBe(inlineWarningText);
+    expect(drawnText(soonFacts)).toBe("Created 3mo ago · Used never · Expires in 6d");
+    expect(within(soonFacts).getByText("in 6d").closest("time")?.className).toBe(inlineWarningText);
 
     await user.click(screen.getByRole("button", { name: "Ended tokens (2)" }));
     const ended = screen.getByRole("list", { name: "Ended tokens" });
@@ -1138,7 +1414,7 @@ test("below the table's width each token is a card of three lines, and its name 
     );
   } finally {
     restore();
-    restoreWidth();
+    removeRules();
   }
 });
 

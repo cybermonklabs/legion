@@ -456,6 +456,59 @@ function tokenCard(page: Page, name: string): Locator {
   return page.locator("li").filter({ has: page.getByRole("button", { exact: true, name }) });
 }
 
+/** The token list in whichever form the page draws it: the table, or the live tokens' cards. */
+function tokenList(page: Page): Locator {
+  return page
+    .getByRole("table", { exact: true, name: "Agent tokens" })
+    .or(page.getByRole("list", { exact: true, name: "Agent tokens" }));
+}
+
+/** Waits two frames and a task: what a ResizeObserver reports in a frame, and the render its
+ *  callback schedules, have run by then. */
+async function framesPassed(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(resolve, 0)));
+    return promise;
+  });
+}
+
+/** Sets the Settings column to `width` px, as a main column that wide would give it: Settings
+ *  keeps its `max-w-4xl`, 896 px, until dispatch://INFRA-6938 gives it the main column's width,
+ *  1,072 px in a 1440 px window, the width the approved desktop picture draws. Answers once the
+ *  token section is that wide and the token list has drawn what it chose at that width. */
+async function widenSettings(page: Page, width: number): Promise<void> {
+  const section = page.getByRole("region", { name: "Agent tokens" });
+  await section.locator("xpath=../..").evaluate((column, px) => {
+    (column as HTMLElement).style.maxWidth = `${px}px`;
+  }, width);
+  await expect
+    .poll(async () => Math.round((await section.boundingBox())?.width ?? 0), {
+      message: "the token section's width",
+    })
+    .toBe(width);
+  await framesPassed(page);
+}
+
+/** How the name of `token` stands in `within`, in a row or on a card: the element titled with the
+ *  whole name and the prefix draws it. Answers how many lines it takes, whether its box cuts it
+ *  (`whole`) and with an ellipsis, and the width its words take against its box's. */
+async function nameDrawn(within: Locator, token: AgentToken) {
+  const name = within.getByTitle(`${token.name} · dsp_${token.prefix}`, { exact: true });
+  await expect(name).toHaveText(token.name);
+  const drawn = await name.evaluate((element) => {
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    return {
+      box: element.clientWidth,
+      ellipsis: getComputedStyle(element).textOverflow === "ellipsis",
+      whole: element.scrollWidth <= element.clientWidth,
+      words: range.getBoundingClientRect().width,
+    };
+  });
+  return { ...drawn, lines: await linesOf(name) };
+}
+
 /** The tokens c-c-expiry-notice names, minted for alice: one that expires in 6 days and one in 8,
  *  one whose expiry is `shortLivedMs` ahead, one revoked, one with a name of 100 characters and
  *  one that holds every scope. Answers each by its name. */
@@ -500,14 +553,17 @@ async function expiryPassed(minted: AgentToken): Promise<void> {
     .toBe(true);
 }
 
-// c-c-expiry-notice (Verification v8), at 1440 px: Settings' token table is one line per token,
-// the expiry within 7 days is a warning with the days left, ended tokens stand below the live
-// ones, the Edit dialog changes a token's scopes, New token with 30 days gives a token that
-// expires 30 days after its making, and the Inbox shows nothing of any token. At the base the
-// table draws each token's scope boxes and their descriptions in its row, many lines tall, so the
-// count of the first token row's lines fails.
+// c-c-expiry-notice (Verification v8), at 1440 px: in the Settings column main gives, 896 px,
+// each token is a card, since these tokens' table needs 1,044 px in the pod's font (DejaVu Sans,
+// measured on the built page on 2026-12-03); with the column widened to 1,072 px, the approved
+// desktop picture's width, Settings' token table is one line per token, the expiry within 7 days
+// is a warning with the days left, and ended tokens stand below the live ones; the Edit dialog
+// changes a token's scopes, New token with 30 days gives a token that expires 30 days after its
+// making, and the Inbox shows nothing of any token. At the base the table draws each token's
+// scope boxes and their descriptions in its row, many lines tall, so the count of the first token
+// row's lines fails.
 // SLOW(>=2s): the 30-second token of the check's run must expire before the ended rows are read.
-test("c-c-expiry-notice: at 1440 px each token is one line, its expiry warns within 7 days, ended tokens stand below, Edit and New token work, and the Inbox shows no token", async ({
+test("c-c-expiry-notice: at 1440 px each token is a card in main's column and one line of the table in a 1,072 px one, its expiry warns within 7 days, ended tokens stand below, Edit and New token work, and the Inbox shows no token", async ({
   page,
 }, testInfo) => {
   test.setTimeout(120_000);
@@ -550,6 +606,11 @@ test("c-c-expiry-notice: at 1440 px each token is one line, its expiry warns wit
   }
   await page.setViewportSize({ height: 900, width: 1440 });
   await page.goto("/settings");
+  // Main's 896 px column cannot hold the 1,044 px the table of these tokens needs, so each token
+  // is a card there, and every check of the table reads the column widened to 1,072 px.
+  await expect(tokenCard(page, "Six days left")).toHaveCount(1);
+  await expect(page.getByRole("table", { name: "Agent tokens" })).toHaveCount(0);
+  await widenSettings(page, 1072);
   const table = page.getByRole("table", { name: "Agent tokens" });
   await expect(tokenRow(page, "Six days left")).toBeVisible();
 
@@ -662,7 +723,13 @@ test("c-c-expiry-notice: at 1440 px each token is one line, its expiry warns wit
 
   // The expired and the revoked tokens stand below the live ones, under a closed toggle.
   await expiryPassed(tokens.shortLived);
+  // The page reads its clock 1 s past the 30-second token's expiry, which this process's clock
+  // has passed: the switch between the table and the cards measures the table with the ages the
+  // page writes, and once Created and Last used read "1 minute ago" this list's table needs
+  // 1,107 px, so a run slow enough to reach a minute before this read would draw cards at 1,072.
+  await page.clock.setFixedTime(Date.parse(tokens.shortLived.expires_at) + 1_000);
   await page.goto("/settings");
+  await widenSettings(page, 1072);
   const live = ["Six days left", "Eight days left", tokens.hundred, "Every scope", "Thirty days"];
   await expect(tokenRow(page, "Thirty days")).toBeVisible();
   await expectOneLineEach(live);
@@ -802,7 +869,8 @@ test("c-c-expiry-notice: at 390 px the page does not scroll sideways and each to
           card: item.getBoundingClientRect().width,
           client: line.clientWidth,
           scroll: line.scrollWidth,
-          text: line.textContent,
+          // The drawn words: a live card holds its days left in both forms and shows one.
+          text: line.innerText,
         };
       })
     );
@@ -827,39 +895,118 @@ const NAME_103 =
   "The deploy pipeline of the infra cluster holds this token for its nightly runs, that report its status.";
 const NAME_40 = "spare token for the nightly release jobs";
 
-// c-c-token-layout (Verification v8), in a 1440 px window: the row of a token named with 103
-// characters is one line, its name is cut with an ellipsis and carries the whole name as its
-// title, and Edit and Revoke stand in view at the row's end. At the base the row draws its scope
-// boxes and their descriptions, so it is many lines tall, and its name wraps rather than being cut.
-test("c-c-token-layout: at 1440 px a 103-character name is cut on its one line, titled whole, with Edit and Revoke in view at the row's end", async ({
-  page,
-}) => {
+/** The seven tokens c-c-token-layout names, minted for alice: one named with 103 characters, one
+ *  with 40, and five with short names, as the approved pictures draw them. Each holds the two
+ *  scopes a mint that names none gets, is made now, is never used and expires in 90 days. */
+async function mintSevenNames(): Promise<CreatedAgentToken[]> {
   expect(NAME_103).toHaveLength(103);
   expect(NAME_40).toHaveLength(40);
-  const long = await mintAsAlice({ name: NAME_103 });
-  await mintAsAlice({ name: NAME_40 });
+  const minted: CreatedAgentToken[] = [];
+  for (const name of [
+    NAME_103,
+    NAME_40,
+    "release script on the build farm",
+    "nightly cost reader",
+    "laptop",
+    "ci-runner deploy bot",
+    "old build farm pod",
+  ]) {
+    minted.push(await mintAsAlice({ name }));
+  }
+  return minted;
+}
+
+// c-c-token-layout (1) (Verification v12), in a 1440 px window with the Settings column main
+// gives, 896 px: the table of these seven tokens needs 949 px in the pod's font (DejaVu Sans,
+// measured on the built page on 2026-12-03), so each token is a card of at most three lines. Each
+// name stands on one line, whole where it fits - the 40-character and the 103-character names
+// both do - and cut with an ellipsis only where it does not, and each card keeps Edit and Revoke
+// on its first line. At 2a58e88 the window's width drew the table, which left Name four to ten
+// characters, so no card is found.
+test("c-c-token-layout (1): at 1440 px in main's 896 px column each token is a card of at most three lines, each name on one line and whole where it fits, with Edit and Revoke on its first line", async ({
+  page,
+}, testInfo) => {
+  const minted = await mintSevenNames();
   await page.setViewportSize({ height: 900, width: 1440 });
   await page.goto("/settings");
+  const section = page.getByRole("region", { name: "Agent tokens" });
+  await expect(section.getByRole("list", { exact: true, name: "Agent tokens" })).toBeVisible();
+  expect(Math.round((await section.boundingBox())?.width ?? 0), "main's Settings column").toBe(896);
+  await expect(section.getByRole("table", { name: "Agent tokens" })).toHaveCount(0);
+  for (const token of minted) {
+    const card = tokenCard(page, token.name);
+    await expect(card).toHaveCount(1);
+    expect(await linesOf(card), `the lines of ${token.name}'s card`).toBeLessThanOrEqual(3);
+    const name = await nameDrawn(card, token);
+    expect(name.lines, `the lines of ${token.name}'s name`).toBe(1);
+    expect(name.whole || name.ellipsis, `${token.name} cut only with an ellipsis`).toBe(true);
+    // The name's line holds Edit and Revoke: each stands at its middle, above the second line.
+    const first = await card.getByRole("button", { exact: true, name: token.name }).boundingBox();
+    // The card's second line is drawn in the same render as its name, which is awaited above.
+    const second = await card.locator(":scope > div").nth(1).boundingBox();
+    if (first === null || second === null) throw new Error(`${token.name}'s lines are not drawn`);
+    for (const label of [`Edit ${token.name}`, `Revoke ${token.name}`]) {
+      // A live card draws Edit and Revoke in the render that drew its name, so each has its box.
+      const at = await card.getByRole("button", { exact: true, name: label }).boundingBox();
+      if (at === null) throw new Error(`${label} is not drawn`);
+      expect(
+        Math.abs(at.y + at.height / 2 - (first.y + first.height / 2)),
+        `${label} on the name's line`
+      ).toBeLessThanOrEqual(2);
+      expect(at.y + at.height, `${label} above the card's second line`).toBeLessThanOrEqual(
+        second.y + 0.5
+      );
+    }
+  }
+  for (const token of minted.slice(0, 2)) {
+    const name = await nameDrawn(tokenCard(page, token.name), token);
+    expect(
+      { fits: name.words <= name.box + 0.5, whole: name.whole },
+      `the ${token.name.length}-character name stands whole`
+    ).toEqual({ fits: true, whole: true });
+  }
+  await section.screenshot({ path: testInfo.outputPath("c-c-token-layout-1.png") });
+});
 
-  const row = tokenRow(page, NAME_103);
-  await expect(row).toBeVisible();
-  expect(await linesOf(row), "the lines of the 103-character name's row").toBe(1);
-  expect(await linesOf(tokenRow(page, NAME_40)), "the lines of the 40-character name's row").toBe(
-    1
-  );
+// c-c-token-layout (2) (Verification v12): the same seven tokens with the Settings column widened
+// to 1,072 px in the test, the approved desktop picture's width: their table's 949 px fit, so
+// each token is one line of the table, the 40-character name stands whole, the 103-character
+// name is cut with an ellipsis and carries the whole name as its title, which a hover shows, and
+// Edit and Revoke stand in view at the row's end. At the base the row draws its scope boxes and
+// their descriptions, so it is many lines tall, and its name wraps rather than being cut.
+test("c-c-token-layout (2): in a 1,072 px Settings column each token is one line of the table, the 40-character name whole and the 103-character one cut and titled whole, with Edit and Revoke in view at the row's end", async ({
+  page,
+}, testInfo) => {
+  const minted = await mintSevenNames();
+  const [long, forty] = minted;
+  if (long === undefined || forty === undefined) throw new Error("the two long names are not made");
+  await page.setViewportSize({ height: 900, width: 1440 });
+  await page.goto("/settings");
+  await expect(tokenCard(page, NAME_40)).toHaveCount(1);
+  await widenSettings(page, 1072);
+  const table = page.getByRole("table", { name: "Agent tokens" });
+  await expect(table).toBeVisible();
+  for (const token of minted) {
+    expect(await linesOf(tokenRow(page, token.name)), `the lines of ${token.name}'s row`).toBe(1);
+  }
+  const wholeName = await nameDrawn(tokenRow(page, NAME_40), forty);
+  expect(
+    { fits: wholeName.words <= wholeName.box + 0.5, whole: wholeName.whole },
+    "the 40-character name stands whole"
+  ).toEqual({ fits: true, whole: true });
 
   // The whole name is the cut name's title, which a hover shows.
-  const name = row.getByTitle(`${NAME_103} · dsp_${long.prefix}`, { exact: true });
-  await expect(name).toHaveText(NAME_103);
+  const row = tokenRow(page, NAME_103);
+  const cutName = await nameDrawn(row, long);
   expect(
-    await name.evaluate((element) => ({
-      cut: element.scrollWidth > element.clientWidth,
-      ellipsis: getComputedStyle(element).textOverflow,
-    })),
-    "the name is cut with an ellipsis"
-  ).toEqual({ cut: true, ellipsis: "ellipsis" });
+    { cut: !cutName.whole, ellipsis: cutName.ellipsis },
+    "the 103-character name is cut with an ellipsis"
+  ).toEqual({ cut: true, ellipsis: true });
 
-  const shell = page.getByRole("table", { name: "Agent tokens" }).locator("xpath=..");
+  // The first token made is the list's last row, below the window's first screen: the reader
+  // scrolls to it.
+  await row.scrollIntoViewIfNeeded();
+  const shell = table.locator("xpath=..");
   const box = await shell.boundingBox();
   const rowBox = await row.boundingBox();
   for (const label of [`Edit ${NAME_103}`, `Revoke ${NAME_103}`]) {
@@ -875,6 +1022,58 @@ test("c-c-token-layout: at 1440 px a 103-character name is cut on its one line, 
       `${label.split(" ")[0]} at the row's end`
     ).toBeLessThanOrEqual(label.startsWith("Revoke") ? 24 : 96);
   }
+  await page
+    .getByRole("region", { name: "Agent tokens" })
+    .screenshot({ path: testInfo.outputPath("c-c-token-layout-2.png") });
+});
+
+// c-c-token-layout (2b) (Verification v12): the Settings column at 1,072 px, as in (2), with
+// tokens whose table is wider than that: three hold every scope, two of them named with 40
+// characters, a fourth expires in 6 days, and the page's clock stands 10 minutes after their
+// making and their use, so Created and Last used read "10 minutes ago". Their table needs
+// 1,124 px in the pod's font (DejaVu Sans, measured on the built page on 2026-12-03), so each
+// token is a card, and each 40-character name stands whole on its card. A switch at a fixed
+// width below that need, 1,060 px, draws the table here, whose Name column cuts both names, so
+// the names' check fails; at 2a58e88 the window's width drew the table too.
+test("c-c-token-layout (2b): in a 1,072 px Settings column that cannot hold these tokens' table, each token is a card and each 40-character name stands whole", async ({
+  page,
+}, testInfo) => {
+  const now = Date.now();
+  const forties = [NAME_40, "spare token for the nightly release run2"];
+  for (const name of forties) expect(name).toHaveLength(40);
+  const minted: CreatedAgentToken[] = [];
+  for (const name of [...forties, "ci-runner deploy bot"]) {
+    minted.push(await mintAsAlice({ name, scopes: ["person", "approve", "p0"] }));
+  }
+  minted.push(
+    await mintAsAlice({ expires_at: new Date(now + 6 * DAY_MS).toISOString(), name: "laptop" })
+  );
+  for (const token of minted) {
+    expect((await whoamiWithToken(token.token)).status, `a read with ${token.name}`).toBe(200);
+  }
+  await page.clock.setFixedTime(now + 10 * 60_000 + 5_000);
+  await page.setViewportSize({ height: 900, width: 1440 });
+  await page.goto("/settings");
+  await expect(tokenCard(page, "laptop")).toHaveCount(1);
+  await widenSettings(page, 1072);
+  // The names first, wherever the page draws them, so the table a fixed switch draws fails here.
+  const section = page.getByRole("region", { name: "Agent tokens" });
+  for (const token of minted.filter((each) => forties.includes(each.name))) {
+    const name = await nameDrawn(section, token);
+    expect(name.lines, `the lines of ${token.name}`).toBe(1);
+    expect(
+      { fits: name.words <= name.box + 0.5, whole: name.whole },
+      `the 40-character name ${token.name} stands whole`
+    ).toEqual({ fits: true, whole: true });
+  }
+  await expect(section.getByRole("table", { name: "Agent tokens" })).toHaveCount(0);
+  for (const token of minted) await expect(tokenCard(page, token.name)).toHaveCount(1);
+  // The ages the need was measured with, in a card's short words.
+  await expect(tokenCard(page, "laptop").locator(":scope > p")).toHaveText(
+    /^Created 10m ago · Used 10m ago · Expires /,
+    { useInnerText: true }
+  );
+  await section.screenshot({ path: testInfo.outputPath("c-c-token-layout-2b.png") });
 });
 
 // c-c-token-layout (Verification v8), at 390 px on the phone project, a touch device with no
@@ -882,7 +1081,7 @@ test("c-c-token-layout: at 1440 px a 103-character name is cut on its one line, 
 // each at least 44 px high and wide, and a tap on its name opens the Edit dialog, whose title
 // holds all 103 characters, wrapped rather than cut. At the base there are no cards: the token
 // list is a table at every width.
-test("c-c-token-layout: at 390 px with no hover the 103-character card keeps Edit and Revoke on its first line, and a tap on its name shows the whole name @phone @phone-only", async ({
+test("c-c-token-layout (3): at 390 px with no hover the 103-character card keeps Edit and Revoke on its first line, and a tap on its name shows the whole name @phone @phone-only", async ({
   page,
 }, testInfo) => {
   await mintAsAlice({ name: NAME_103 });
@@ -955,6 +1154,116 @@ test("c-c-token-layout: at 390 px with no hover the 103-character card keeps Edi
     }),
     "the dialog's title holds the whole name"
   ).toEqual({ cut: false, inside: true, lines: true });
+});
+
+/** After Create token made `made`: the panel with its one-time value stands in the viewport,
+ *  above the token list, whichever form the list takes, and the panel's first line holds the
+ *  focus. */
+async function expectShownFirst(page: Page, made: CreatedAgentToken): Promise<void> {
+  const panel = page.getByRole("status").filter({ hasText: "Copy this token now." });
+  const value = panel.locator("code").first();
+  await expect(value).toHaveText(made.token);
+  await expect(
+    panel.getByRole("heading", { name: "Copy this token now. It will not be shown again." }),
+    "the panel's first line holds the focus"
+  ).toBeFocused();
+  await expect(value, "the one-time value in the viewport").toBeInViewport({ ratio: 1 });
+  // The value awaited in the viewport above stands inside the panel, so the panel has its box.
+  const panelBox = await panel.boundingBox();
+  // The list was drawn before the dialog opened and stays drawn, so it has its box as well.
+  const listBox = await tokenList(page).boundingBox();
+  if (panelBox === null || listBox === null) throw new Error("the panel or the list is not drawn");
+  expect(panelBox.y + panelBox.height, "the panel above the token list").toBeLessThanOrEqual(
+    listBox.y
+  );
+}
+
+// c-c-token-layout (4) (Verification v12), at 1440 px with main's 896 px column and the seven
+// tokens: once Create token closes the New token dialog, the panel with the made token's one-time
+// value stands in the viewport, above the token list, and its first line holds the focus. At
+// 2a58e88 the panel stood at the section's end and the focus went back to New token.
+test("c-c-token-layout (4): at 1440 px, once Create token closes the dialog, the one-time value stands in the viewport above the token list and its panel holds the focus", async ({
+  page,
+}, testInfo) => {
+  await mintSevenNames();
+  await page.setViewportSize({ height: 900, width: 1440 });
+  await page.goto("/settings");
+  await expect(tokenList(page)).toBeVisible();
+  await openNewToken(page);
+  const made = await makeToken(page, "Shown once");
+  await expectShownFirst(page, made);
+  await page.screenshot({ path: testInfo.outputPath("c-c-token-layout-4-1440.png") });
+});
+
+// The same at 390 px on the phone project, where three cards and the sign-in help already fill
+// more than the window's first screen.
+test("c-c-token-layout (4): at 390 px, once Create token closes the dialog, the one-time value stands in the viewport above the token list and its panel holds the focus @phone @phone-only", async ({
+  page,
+}, testInfo) => {
+  for (const name of [NAME_103, NAME_40, "laptop"]) await mintAsAlice({ name });
+  await page.goto("/settings");
+  await expect(tokenList(page)).toBeVisible();
+  await openNewToken(page);
+  const made = await makeToken(page, "Shown once");
+  await expectShownFirst(page, made);
+  await page.screenshot({ path: testInfo.outputPath("c-c-token-layout-4-390.png") });
+});
+
+// c-c-token-layout (5) (Verification v12): from there, with the keyboard alone, one Tab from the
+// panel's first line reaches Copy token and Enter presses it: the clipboard then holds the made
+// token's value, and a read with that value answers 200. At 2a58e88 the focus went back to New
+// token, so the Tab reached the first token's Edit.
+test("c-c-token-layout (5): after Create token, Tab and Enter alone copy the made token's value, and a read with the copied value answers 200", async ({
+  page,
+}, testInfo) => {
+  await mintSevenNames();
+  await page.setViewportSize({ height: 900, width: 1440 });
+  await page.goto("/settings");
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"], {
+    origin: new URL(page.url()).origin,
+  });
+  await expect(tokenList(page)).toBeVisible();
+  await openNewToken(page);
+  const made = await makeToken(page, "Copied by keys");
+  const panel = page.getByRole("status").filter({ hasText: "Copy this token now." });
+  await page.keyboard.press("Tab");
+  await expect(
+    panel.getByRole("button", { name: "Copy token" }),
+    "one Tab after Create token"
+  ).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(panel.getByText("Copied", { exact: true })).toBeVisible();
+  const copied = await page.evaluate(() => navigator.clipboard.readText());
+  expect(copied, "the clipboard holds the made token's value").toBe(made.token);
+  expect((await whoamiWithToken(copied)).status, "a read with the copied value").toBe(200);
+  await panel.screenshot({ path: testInfo.outputPath("c-c-token-layout-5.png") });
+});
+
+// c-c-token-layout (6) (Verification v12): a card with the room writes the days left in full. At
+// main's 896 px column a 6-day token's card reads "Expires in 6 days", in the warning colour, and
+// not the narrow "in 6d" that a 390 px card takes. At 2a58e88 the 896 px column drew the table,
+// so no card is found, and a card wrote only "in 6d".
+test("c-c-token-layout (6): at main's 896 px column a 6-day token's card writes its days left in full", async ({
+  page,
+}, testInfo) => {
+  await mintAsAlice({ name: NAME_40, scopes: ["person", "approve", "p0"] });
+  await mintAsAlice({
+    expires_at: new Date(Date.now() + 6 * DAY_MS).toISOString(),
+    name: "Six days left",
+  });
+  await page.setViewportSize({ height: 900, width: 1440 });
+  await page.goto("/settings");
+  const card = tokenCard(page, "Six days left");
+  await expect(card).toHaveCount(1);
+  const facts = card.locator(":scope > p");
+  await expect(facts).toHaveText(/ · Expires in 6 days$/, { useInnerText: true });
+  const days = facts.getByText("in 6 days", { exact: true });
+  await expect(days).toBeVisible();
+  await expect(facts.getByText("in 6d", { exact: true })).toBeHidden();
+  expect(await days.evaluate((words) => getComputedStyle(words).color)).toBe(
+    await colourOf(page, inlineWarningText)
+  );
+  await card.screenshot({ path: testInfo.outputPath("c-c-token-layout-6.png") });
 });
 
 /** The one-time value of the token the New token dialog just made, in its "Copy this token now"

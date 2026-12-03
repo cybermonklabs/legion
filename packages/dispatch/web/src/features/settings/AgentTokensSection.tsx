@@ -1,5 +1,12 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import {
+  type ReactNode,
+  type RefObject,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 
 import { api } from "../../api/client";
 import { replaceQueryData } from "../../api/query-client";
@@ -48,7 +55,6 @@ import {
 import { useDispatchSignIn } from "../credentials/logic/capabilities";
 import { relativeTimeLabel } from "../refs/relative-time";
 import { Timestamp, useRelativeTimeTick } from "../refs/Timestamp";
-import { useMediaQuery } from "../shell/useDialog";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { refusedNote, stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import {
@@ -73,12 +79,29 @@ const agentTokensQueryKey = ["agent-tokens"] as const;
 
 const whoAmIScopesQueryKey = ["whoami-scopes"] as const;
 
-/** Where the token list is a table: from Tailwind's `lg`, 1024 px, the first of the app's widths
- *  from which Settings' column (`max-w-4xl`, `SettingsPage.tsx`) is its whole 896 px at every
- *  window width - the sidebar takes its 320 px only from `xl`, where 1280 px still leaves 912 -
- *  and 896 px holds every column at its content width with room left for the name. Below it the
- *  column narrows with the window, and each token is a card (390 px, a phone, among them). */
-const TOKEN_TABLE_QUERY = "(width >= 64rem)";
+/**
+ * How many characters of a name the table must hold whole: the Name column the table needs is as
+ * wide as the widest of the tokens' names cut to this many (`TableNeed`), so every name of up to
+ * 40 characters stands whole in it, and a longer one shows at least its first 40.
+ */
+const NAME_CHARACTERS = 40;
+
+/**
+ * The two forms of a live card's days left, each drawn by the card's own width: the cards' box
+ * is their container (`@container/token-cards`), and its content box is each card's width. From
+ * 22.25rem, 356 px at a 16 px default font, the card's third line holds the long form's widest,
+ * "Created 12mo ago · Used 12mo ago · Expires in 7 days": 331.2 px of `text-xs` in DejaVu Sans,
+ * which the pod's chromium draws for the page's `Inter`, since the pod has no Inter and Settings
+ * loads no font file (measured on 2026-12-03; every age from 10 to 12 months and every day from 2
+ * to 7 measures the same), beside the card's 12 px of padding a side. A narrower card, as a
+ * 390 px phone's 340 px one, takes the narrow words ("in 6d"). `hidden` is `display: none`, so a
+ * screen reader reads the drawn form alone. Written whole, since Tailwind generates only the
+ * class strings it finds in the source.
+ */
+const DAYS_LEFT_FORM = {
+  long: "hidden @min-[22.25rem]/token-cards:inline",
+  short: "@min-[22.25rem]/token-cards:hidden",
+} as const;
 
 /** The columns of the table, Name to the actions, which the line of the empty list and of the
  *  ended tokens' toggle spans. */
@@ -145,10 +168,25 @@ function ShortTime({ at, now }: { at: string; now: number }): ReactNode {
   );
 }
 
+/** The days left to `at` on a card: in full ("in 6 days") on a card with the room for them beside
+ *  two ages of 12 months, and in the narrow words the ages take ("in 6d") on one without, each by
+ *  the card's own width (`DAYS_LEFT_FORM`). "tomorrow" and "today" are the same words in both,
+ *  and are drawn once. */
+function DaysLeft({ at, now }: { at: Date; now: number }): ReactNode {
+  const long = daysLeftLabel(at, now);
+  const short = daysLeftLabel(at, now, "short");
+  if (long === short) return long;
+  return (
+    <>
+      <span className={DAYS_LEFT_FORM.short}>{short}</span>
+      <span className={DAYS_LEFT_FORM.long}>{long}</span>
+    </>
+  );
+}
+
 /** A card's third line, 8 px under its second: when the token was made, last used and expires, at
  *  12 px with a middle dot between the three. A live token's expiry is its date without the year;
- *  from 7 days before it, the days left alone in the narrow words the ages take ("in 6d",
- *  "tomorrow", "today"), in the warning colour, so the longest line fits a phone. An ended card
+ *  from 7 days before it, the days left alone (`DaysLeft`), in the warning colour. An ended card
  *  names how it ended instead, "Expired" or "Revoked": a date without its year shows only on a
  *  live card, since a revoked token's date can be a year past a live one's of the same day and
  *  month. */
@@ -175,7 +213,7 @@ function CardFacts({ live, now, token }: { live: boolean; now: number; token: Ag
             dateTime={token.expires_at}
             title={at.toLocaleString()}
           >
-            {soon ? daysLeftLabel(at, now, "short") : shortDate(at)}
+            {soon ? <DaysLeft at={at} now={now} /> : shortDate(at)}
           </time>
         </>
       ) : (
@@ -240,14 +278,17 @@ const revokeButton = `text-sm font-medium refused:cursor-not-allowed refused:opa
 
 /** Edit and Revoke for a live token, or what stands in their place for an ended one: "Revoked",
  *  or nothing for an expired token. `size` is each button's own box: the row's 44 px line, or
- *  the 44 px square a finger takes on a card. */
+ *  on a card its 4 px a side alone, where the app's touch floor (`styles.css`, below `xl`) makes
+ *  each button the 44 px square a finger takes. `actions` is null in the copy that measures the
+ *  table (`TableNeed`), whose buttons are drawn disabled: as wide as the row's, and taking no
+ *  focus or press. */
 function TokenButtons({
   actions,
   live,
   size,
   token,
 }: {
-  actions: TokenActions;
+  actions: TokenActions | null;
   live: boolean;
   size: string;
   token: AgentToken;
@@ -262,7 +303,8 @@ function TokenButtons({
       <button
         aria-label={`Edit ${token.name}`}
         className={`${size} ${editButton}`}
-        onClick={() => actions.edit(token)}
+        disabled={actions === null}
+        onClick={actions === null ? undefined : () => actions.edit(token)}
         type="button"
       >
         Edit
@@ -270,7 +312,9 @@ function TokenButtons({
       <button
         aria-label={`Revoke ${token.name}`}
         className={`${size} ${revokeButton}`}
-        {...heldPress(actions.revoking, () => actions.revoke(token))}
+        {...(actions === null
+          ? { disabled: true }
+          : heldPress(actions.revoking, () => actions.revoke(token)))}
         type="button"
       >
         Revoke
@@ -284,7 +328,9 @@ function TokenButtons({
  * whole name and the prefix as its title; Token, the prefix; Scopes, the short labels on one
  * line; Created and Last used; Expires (`ExpiryCell`); and Edit and Revoke, which stay in view
  * at the line's end whatever the name. Each cell holds one line, and every column but Name keeps
- * its content's width. An ended token's line is muted.
+ * its content's width. An ended token's line is muted. In the copy that measures the table
+ * (`actions` null, `TableNeed`), Name holds the name's first `NAME_CHARACTERS` characters at
+ * their own width, and Edit and Revoke are drawn disabled.
  */
 function TokenRow({
   actions,
@@ -292,7 +338,7 @@ function TokenRow({
   now,
   token,
 }: {
-  actions: TokenActions;
+  actions: TokenActions | null;
   /** Whether the token is neither revoked nor past its expiry. */
   live: boolean;
   now: number;
@@ -300,13 +346,20 @@ function TokenRow({
 }): ReactNode {
   return (
     <TableRow tone={live ? "default" : "muted"}>
-      <TableCell tone={live ? "primary" : "muted"} weight="medium">
-        {/* No width of its own (`w-0`) and the cell's whole width (`min-w-full`): the name gives
-            the column no width, so the column takes what the others leave, and is cut there. */}
-        <div className="w-0 min-w-full truncate" title={`${token.name} · ${tokenPrefix(token)}`}>
-          {token.name}
-        </div>
-      </TableCell>
+      {actions === null ? (
+        <TableCell tone={live ? "primary" : "muted"} weight="medium" wrap="nowrap">
+          {/* By code points, so a name is never cut inside a character. */}
+          {Array.from(token.name).slice(0, NAME_CHARACTERS).join("")}
+        </TableCell>
+      ) : (
+        <TableCell tone={live ? "primary" : "muted"} weight="medium">
+          {/* No width of its own (`w-0`) and the cell's whole width (`min-w-full`): the name gives
+              the column no width, so the column takes what the others leave, and is cut there. */}
+          <div className="w-0 min-w-full truncate" title={`${token.name} · ${tokenPrefix(token)}`}>
+            {token.name}
+          </div>
+        </TableCell>
+      )}
       <TableCell mono tone={live ? "secondary" : "muted"} wrap="nowrap">
         <span className="text-xs">{tokenPrefix(token)}</span>
       </TableCell>
@@ -336,8 +389,12 @@ function TokenRow({
 /**
  * One token's card, three lines, in this order:
  *
- * 1. The name, a button that opens the token's dialog, cut with an ellipsis; then Edit and Revoke
- *    (or "Revoked"), each a 44 px square, which stay on this line whatever the name.
+ * 1. The name, a button that opens the token's dialog, on one line: whole where it fits, and cut
+ *    with an ellipsis only where it does not. Then Edit and Revoke (or "Revoked"), which stay on
+ *    this line whatever the name. Below `xl`, where every button takes the app's 44 px touch
+ *    floor (`styles.css`), a phone among those widths, each is a 44 px square and the line is
+ *    44 px tall; from `xl`, at desktop width, each is its words alone, and the card keeps 12 px
+ *    above the line and 8 px under it.
  * 2. The prefix, then the scopes' short labels.
  * 3. When it was made and last used, and when it expires or how it ended (`CardFacts`).
  *
@@ -356,10 +413,12 @@ function TokenCard({
   token: AgentToken;
 }): ReactNode {
   return (
-    <li className={`border-b px-3 pb-3 last:border-0 ${borderDefault}`}>
+    <li className={`border-b px-3 pb-3 last:border-0 xl:pt-3 ${borderDefault}`}>
       <div className="flex items-center gap-1">
         <button
-          className={`min-h-11 min-w-0 flex-1 text-left text-sm font-medium ${live ? textPrimaryOnSurface : textMutedOnSurface}`}
+          // A flex box at every width, so the name inside it is cut at the button's edge: below
+          // `xl` the touch floor makes every button one (`styles.css`), and from `xl` this does.
+          className={`flex min-w-0 flex-1 items-center text-left text-sm font-medium ${live ? textPrimaryOnSurface : textMutedOnSurface}`}
           onClick={() => actions.edit(token)}
           type="button"
         >
@@ -368,9 +427,9 @@ function TokenCard({
             {token.name}
           </TruncatedText>
         </button>
-        <TokenButtons actions={actions} live={live} size="min-h-11 min-w-11 px-1" token={token} />
+        <TokenButtons actions={actions} live={live} size="px-1" token={token} />
       </div>
-      <div className="flex min-w-0 items-center gap-2">
+      <div className="flex min-w-0 items-center gap-2 xl:mt-2">
         <span className={`shrink-0 font-mono text-xs ${textSecondaryOnSurface}`}>
           {tokenPrefix(token)}
         </span>
@@ -381,9 +440,91 @@ function TokenCard({
   );
 }
 
-/** The list of tokens at the width a table fits, and as cards below it (`TOKEN_TABLE_QUERY`):
- *  the live tokens in the list's order, then the revoked and the expired ones under the closed
- *  toggle "Ended tokens (N)". */
+/** The table's head. `fill` gives Name every pixel the other columns leave, as the table drawn on
+ *  the page does; the copy that measures the table (`TableNeed`) draws Name at its content's
+ *  width instead. */
+function TokenTableHead({ fill }: { fill: boolean }): ReactNode {
+  return (
+    <TableHead>
+      {/* The one column with no width of its own content: it takes what the others leave. */}
+      <TableHeadCell style={fill ? { width: "100%" } : undefined}>Name</TableHeadCell>
+      <TableHeadCell>Token</TableHeadCell>
+      <TableHeadCell>Scopes</TableHeadCell>
+      <TableHeadCell>Created</TableHeadCell>
+      <TableHeadCell>Last used</TableHeadCell>
+      <TableHeadCell>Expires</TableHeadCell>
+      <TableHeadCell>
+        <span className="sr-only">Actions</span>
+      </TableHeadCell>
+    </TableHead>
+  );
+}
+
+/**
+ * A copy of the table, drawn for its width alone, which is the width the table needs for
+ * `tokens` in the reader's own font: a row for every token, live and ended, whether or not the
+ * ended ones are shown, each column at the width its content takes on one line (`nowrap`), the
+ * actions included, and Name at the widest of the names cut to `NAME_CHARACTERS`, with the cells'
+ * padding. The box `need` holds is as wide as the copy, its borders included. The copy stands in
+ * a box of no height that clips it, paints nothing (`invisible`), stands outside the
+ * accessibility tree (`aria-hidden`) and takes no focus or press (`inert`, its buttons
+ * disabled), and it holds no id.
+ */
+function TableNeed({
+  need,
+  now,
+  tokens,
+}: {
+  need: RefObject<HTMLDivElement | null>;
+  now: number;
+  tokens: readonly AgentToken[];
+}): ReactNode {
+  return (
+    <div aria-hidden="true" className="invisible h-0 overflow-hidden" inert>
+      <div className="w-max" data-token-table-need="" ref={need}>
+        <TableShell label="Agent tokens" size="snug">
+          <TokenTableHead fill={false} />
+          <TableBody>
+            {tokens.map((token) => (
+              <TokenRow
+                actions={null}
+                key={token.id}
+                live={isLive(token, now)}
+                now={now}
+                token={token}
+              />
+            ))}
+          </TableBody>
+        </TableShell>
+      </div>
+    </div>
+  );
+}
+
+/** The width the table needs, read off its copy (`TableNeed`), and the token list it was read
+ *  for. */
+interface TableNeedRead {
+  readonly tokens: readonly AgentToken[];
+  readonly width: number;
+}
+
+/**
+ * The list of tokens: a table where the column holds the table these tokens need, its Name
+ * column at a 40-character name's width in the reader's font, and a card for each token at the
+ * column's width where it does not. The live tokens stand in the list's order, then the revoked
+ * and the expired ones under the closed toggle "Ended tokens (N)".
+ *
+ * Both widths are read in the browser, before it paints. The column's is the list's own box, as
+ * wide as the section: read as the list mounts, and again by a ResizeObserver each time the box
+ * resizes. The table's need is its copy's width (`TableNeed`): the copy is drawn in the commit
+ * that brings a token list it has not been read for, read in that commit's layout phase, and
+ * gone in the next commit, which React makes before the browser paints. So the list a reader
+ * first sees is already the one that fits, and the layout changes only when the column's width
+ * or the token list does: a time on the page that grows as the clock moves ("10 minutes ago")
+ * is read again only with the next list. Until a list has been read once, nothing but the copy is
+ * drawn; a later list keeps the layout of the one before it until its own read, in that same
+ * unpainted commit, so no control a reader holds is taken away and drawn again for it.
+ */
 function TokenList({
   actions,
   now,
@@ -393,8 +534,29 @@ function TokenList({
   now: number;
   tokens: readonly AgentToken[];
 }): ReactNode {
-  const table = useMediaQuery(TOKEN_TABLE_QUERY);
   const [endedOpen, setEndedOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  const copy = useRef<HTMLDivElement>(null);
+  const [need, setNeed] = useState<TableNeedRead>();
+  const [column, setColumn] = useState<number>();
+  const read = need?.tokens === tokens;
+  useLayoutEffect(() => {
+    const drawn = copy.current;
+    if (read || drawn === null) return;
+    setNeed({ tokens, width: drawn.getBoundingClientRect().width });
+  }, [read, tokens]);
+  useLayoutEffect(() => {
+    const drawn = box.current;
+    if (drawn === null) return;
+    // The same width again, as a box that only grew taller reports, draws nothing anew.
+    const measure = () => setColumn(drawn.getBoundingClientRect().width);
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const sizes = new ResizeObserver(measure);
+    sizes.observe(drawn);
+    return () => sizes.disconnect();
+  }, []);
+  const table = need === undefined || column === undefined ? undefined : need.width <= column;
   const live: AgentToken[] = [];
   const ended: AgentToken[] = [];
   for (const token of tokens) (isLive(token, now) ? live : ended).push(token);
@@ -406,84 +568,82 @@ function TokenList({
         open={endedOpen}
       />
     );
-  if (table) {
-    return (
-      <TableShell
-        className="mt-6"
-        // A live token draws its Edit and Revoke, and an ended one the toggle of its group.
-        holdsControls={tokens.length > 0}
-        label="Agent tokens"
-        size="snug"
-      >
-        <TableHead>
-          {/* The one column with no width of its own content: it takes what the others leave. */}
-          <TableHeadCell style={{ width: "100%" }}>Name</TableHeadCell>
-          <TableHeadCell>Token</TableHeadCell>
-          <TableHeadCell>Scopes</TableHeadCell>
-          <TableHeadCell>Created</TableHeadCell>
-          <TableHeadCell>Last used</TableHeadCell>
-          <TableHeadCell>Expires</TableHeadCell>
-          <TableHeadCell>
-            <span className="sr-only">Actions</span>
-          </TableHeadCell>
-        </TableHead>
-        <TableBody>
+  return (
+    <div className="mt-6" data-token-list="" ref={box}>
+      {table === undefined ? null : table ? (
+        <TableShell
+          // A live token draws its Edit and Revoke, and an ended one the toggle of its group.
+          holdsControls={tokens.length > 0}
+          label="Agent tokens"
+          size="snug"
+        >
+          <TokenTableHead fill />
+          <TableBody>
+            {tokens.length === 0 ? (
+              <TableEmpty colSpan={TABLE_COLUMNS}>No agent tokens yet.</TableEmpty>
+            ) : (
+              <>
+                {live.map((token) => (
+                  <TokenRow actions={actions} key={token.id} live now={now} token={token} />
+                ))}
+                {toggle === null ? null : (
+                  <TableRow>
+                    <TableCell colSpan={TABLE_COLUMNS}>{toggle}</TableCell>
+                  </TableRow>
+                )}
+                {endedOpen
+                  ? ended.map((token) => (
+                      <TokenRow
+                        actions={actions}
+                        key={token.id}
+                        live={false}
+                        now={now}
+                        token={token}
+                      />
+                    ))
+                  : null}
+              </>
+            )}
+          </TableBody>
+        </TableShell>
+      ) : (
+        // The container each card's days left is drawn by (`DAYS_LEFT_FORM`): with no padding of
+        // its own, its content box is each card's width.
+        <div className={`@container/token-cards rounded-xl border ${card}`}>
           {tokens.length === 0 ? (
-            <TableEmpty colSpan={TABLE_COLUMNS}>No agent tokens yet.</TableEmpty>
+            <p className={`px-3 py-5 text-sm ${textMutedOnSurface}`}>No agent tokens yet.</p>
           ) : (
             <>
-              {live.map((token) => (
-                <TokenRow actions={actions} key={token.id} live now={now} token={token} />
-              ))}
-              {toggle === null ? null : (
-                <TableRow>
-                  <TableCell colSpan={TABLE_COLUMNS}>{toggle}</TableCell>
-                </TableRow>
+              {live.length === 0 ? null : (
+                <ul aria-label="Agent tokens">
+                  {live.map((token) => (
+                    <TokenCard actions={actions} key={token.id} live now={now} token={token} />
+                  ))}
+                </ul>
               )}
-              {endedOpen
-                ? ended.map((token) => (
-                    <TokenRow
+              {toggle === null ? null : (
+                <div className={`px-3 ${live.length === 0 ? "" : `border-t ${borderDefault}`}`}>
+                  {toggle}
+                </div>
+              )}
+              {endedOpen && ended.length > 0 ? (
+                <ul aria-label="Ended tokens" className={`border-t ${borderDefault}`}>
+                  {ended.map((token) => (
+                    <TokenCard
                       actions={actions}
                       key={token.id}
                       live={false}
                       now={now}
                       token={token}
                     />
-                  ))
-                : null}
+                  ))}
+                </ul>
+              ) : null}
             </>
           )}
-        </TableBody>
-      </TableShell>
-    );
-  }
-  return (
-    <div className={`mt-6 rounded-xl border ${card}`}>
-      {tokens.length === 0 ? (
-        <p className={`px-3 py-5 text-sm ${textMutedOnSurface}`}>No agent tokens yet.</p>
-      ) : (
-        <>
-          {live.length === 0 ? null : (
-            <ul aria-label="Agent tokens">
-              {live.map((token) => (
-                <TokenCard actions={actions} key={token.id} live now={now} token={token} />
-              ))}
-            </ul>
-          )}
-          {toggle === null ? null : (
-            <div className={`px-3 ${live.length === 0 ? "" : `border-t ${borderDefault}`}`}>
-              {toggle}
-            </div>
-          )}
-          {endedOpen && ended.length > 0 ? (
-            <ul aria-label="Ended tokens" className={`border-t ${borderDefault}`}>
-              {ended.map((token) => (
-                <TokenCard actions={actions} key={token.id} live={false} now={now} token={token} />
-              ))}
-            </ul>
-          ) : null}
-        </>
+        </div>
       )}
+      {read ? null : <TableNeed need={copy} now={now} tokens={tokens} />}
     </div>
   );
 }
@@ -496,8 +656,9 @@ function TokenList({
  * 2. A new token's value, shown once, which takes the focus as it is drawn: above the list, as
  *    GitHub shows a new token at the top of its own, so it stands in view once the New token
  *    dialog closes however many tokens are listed.
- * 3. The tokens (`TokenList`): a table of one line per token where it fits, and a card of three
- *    lines per token below that width.
+ * 3. The tokens (`TokenList`): a table of one line per token where the column holds the table
+ *    these tokens need with a 40-character name whole, as the reader's browser measures it, and
+ *    a card of three lines per token where it does not.
  * 4. Where the deployment serves Dispatch sign-ins, the box that tells a session or tool to use
  *    one.
  * 5. A mint whose answer was lost, with the offer to replace the token it made, and a refused
