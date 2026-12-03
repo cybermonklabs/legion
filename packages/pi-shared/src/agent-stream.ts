@@ -10,6 +10,7 @@ import {
   type AgentStreamSettings,
   type AgentStreamSettingsReported,
   type AgentStreamSettingsUnreported,
+  type AgentStreamTurnFrame,
   blockPlaceholder,
   capAgentStreamText,
   isTypableCommandName,
@@ -137,6 +138,13 @@ const ENVOY_CARD = "envoy-message";
 export interface DispatchMessageCardDetails {
   readonly dispatchMessageId: string;
 }
+
+type TurnStateOf<Frame> = Frame extends AgentStreamTurnFrame
+  ? Omit<Frame, "v" | "kind" | "seq">
+  : never;
+
+/** The turn and its stop ability without the frame envelope, keeping both discriminants. */
+export type AgentStreamTurnState = TurnStateOf<AgentStreamTurnFrame>;
 
 /** What a `settings` frame says without its envelope: what the session's host reports of its
  *  model and thinking level, or that it cannot report them. */
@@ -505,6 +513,8 @@ export class AgentStreamPublisher {
   #fitListed: readonly AgentStreamCommand[] | undefined;
   #fitLimit = 0;
   #fitEmptyBytes = 0;
+  /** The latest turn frame, absent until the owner first reports one. */
+  #turn: AgentStreamTurnFrame | undefined;
   /** The session's model and thinking level, as last published; undefined until first read. */
   #settings: AgentStreamSettingsState | undefined;
   #settingsSeq = 0;
@@ -531,7 +541,7 @@ export class AgentStreamPublisher {
   }
 
   /**
-   * Publishes the settings, the context usage and the command list as they stand, while a viewer
+   * Publishes the turn state, settings, context usage and commands as they stand, while a viewer
    * is attached. The caller sends them to a viewer that has just armed a publisher nobody was
    * watching: what this process read before then was kept without being published, and a viewer
    * does not always read it from a replay. A page held open while its session is relaunched with
@@ -542,6 +552,9 @@ export class AgentStreamPublisher {
    */
   publishState(subject: string): void {
     if (!this.watched) return;
+    if (this.#turn !== undefined) {
+      this.#deps.publish(subject, JSON.stringify(this.#turn));
+    }
     if (this.#settings !== undefined) {
       this.#deps.publish(subject, JSON.stringify(this.#settingsFrame(this.#settings)));
     }
@@ -571,18 +584,37 @@ export class AgentStreamPublisher {
     this.#watchedUntil = 0;
     this.#listedCommands = undefined;
     this.#commands = undefined;
+    this.#turn = undefined;
     this.#settings = undefined;
     this.#settingsJson = undefined;
     this.#context = undefined;
     this.#contextJson = undefined;
   }
 
+  /** Keeps the latest turn state for replay and sends a change at once while watched. */
+  setTurn(subject: string, state: AgentStreamTurnState): void {
+    const previous = this.#turn;
+    if (
+      previous !== undefined &&
+      previous.running === state.running &&
+      previous.turnId === state.turnId &&
+      previous.stoppable === state.stoppable &&
+      previous.reason === state.reason
+    ) {
+      return;
+    }
+    this.#seq += 1;
+    this.#turn = { ...state, kind: "turn", seq: this.#seq, v: AGENT_STREAM_PROTOCOL };
+    if (this.watched) this.#deps.publish(subject, JSON.stringify(this.#turn));
+    this.#fitCommands(subject);
+  }
+
   /**
    * The session's slash commands: kept for every replay, whose last frame they are, and published
    * at once when they differ from the list last kept while a viewer is attached. Each name is
    * capped and kept once, a name a person could not type dropped (`isTypableCommandName`). The
-   * list keeps the host-order prefix whose frame fits what the settings frame leaves of the
-   * replay's byte budget (`#fitCommands`): the caps count characters, and a character JSON escapes
+   * list keeps the host-order prefix that fits the space the turn, settings and context frames
+   * leave in the replay (`#fitCommands`). The caps count characters, and a character JSON escapes
    * (`\u0001`) costs six bytes.
    */
   setCommands(subject: string, commands: readonly AgentStreamCommand[]): void {
@@ -611,10 +643,9 @@ export class AgentStreamPublisher {
   }
 
   /**
-   * The session's model and thinking level: kept for every replay, whose frame before the commands
-   * it is, and published at once when they differ from what was last kept while a viewer is
-   * attached. Never cut: a replay pays for this frame first, whole, and the commands then keep the
-   * prefix that fits in what is left, so a change here can change the commands frame too.
+   * The session's model and thinking level: kept for every replay, before context and commands,
+   * and published at once when they differ from what was last kept while a viewer is attached.
+   * The replay keeps this frame whole, so a change here can change the command prefix that fits.
    */
   setSettings(subject: string, settings: AgentStreamSettingsState): void {
     const kept: AgentStreamSettingsState = settings.reported
@@ -691,19 +722,20 @@ export class AgentStreamPublisher {
   }
 
   /** Keeps the host-order prefix of the listed commands whose frame fits the replay's byte budget
-   *  after the settings frame and the context slot's frame (a reading or the clearing frame), and
-   *  publishes it when it differs from the list last kept. */
+   *  after the turn, settings and context frames, and publishes it when it differs from the list
+   *  last kept. */
   #fitCommands(subject: string): void {
     const listed = this.#listedCommands;
     if (listed === undefined) return;
-    // Measured as `replay` pays for it: the whole settings and context frames and the comma after
+    // Measured as `replay` pays for it: the whole tail frames before commands and the comma after
     // each, then this frame under the highest sequence number it can carry, then each command and
     // the comma before it.
+    const turn = this.#turn === undefined ? 0 : jsonBytes(this.#turn) + 1;
     const settings =
       this.#settings === undefined ? 0 : jsonBytes(this.#settingsFrame(this.#settings)) + 1;
     const context =
       this.#context === undefined ? 0 : jsonBytes(this.#contextFrame(this.#context)) + 1;
-    const limit = AGENT_STREAM_LIMITS.historyBytes - REPLAY_ARRAY_BYTES - settings - context;
+    const limit = AGENT_STREAM_LIMITS.historyBytes - REPLAY_ARRAY_BYTES - turn - settings - context;
     const emptyBytes = jsonBytes(this.#commandsFrame([], this.#seq + 1));
     // The prefix that fits is a function of these three alone, so when none of them moved the
     // answer is the list already kept and there is nothing to walk, serialise or publish.
@@ -881,10 +913,11 @@ export class AgentStreamPublisher {
     const ordered = [...this.#history.values()].sort((left, right) =>
       left.at === right.at ? left.seq - right.seq : left.at - right.at
     );
-    // The settings, the context slot (a reading or the clearing frame) and then the command list
-    // ride last, in that order, and are paid for first, so a full history never crowds them out;
-    // `#fitCommands` keeps the three inside the budget.
+    // The turn, settings, context slot (a reading or the clearing frame) and commands ride last,
+    // in that order, and are paid for first, so a full history never crowds them out.
+    // `#fitCommands` keeps the tail inside the budget.
     const tail: AgentStreamFrame[] = [];
+    if (this.#turn !== undefined) tail.push(this.#turn);
     if (this.#settings !== undefined) tail.push(this.#settingsFrame(this.#settings));
     if (this.#context !== undefined) tail.push(this.#contextFrame(this.#context));
     if (this.#commands !== undefined) tail.push(this.#commandsFrame(this.#commands));
