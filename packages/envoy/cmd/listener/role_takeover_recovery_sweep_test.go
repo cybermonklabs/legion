@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -94,15 +95,16 @@ func TestTakeoverRecoverySubjectScanReadsStableHeadersOnThreeServers(t *testing.
 		t.Fatalf("connect the recovery scan publisher: %v", err)
 	}
 	t.Cleanup(publisher.Close)
+	publisherJS, err := publisher.JetStream()
+	if err != nil {
+		t.Fatalf("open the acknowledged recovery scan publisher: %v", err)
+	}
 	const present, absent = "ses_recovery_scan_present", "ses_recovery_scan_absent"
 	subject := contracts.LegacyAgentSubject(present)
 	for i := range 1100 {
-		if err := publisher.Publish(subject, []byte(fmt.Sprintf(`{"event_id":"evt_recovery_scan_%d"}`, i))); err != nil {
+		if _, err := publisherJS.Publish(subject, []byte(fmt.Sprintf(`{"event_id":"evt_recovery_scan_%d"}`, i))); err != nil {
 			t.Fatalf("publish recovery scan frame %d: %v", i, err)
 		}
-	}
-	if err := publisher.FlushTimeout(5 * time.Second); err != nil {
-		t.Fatalf("flush the recovery scan frame: %v", err)
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
@@ -345,12 +347,16 @@ func TestTakeoverRecoveryScanReportsCapacityAndMetadataFailures(t *testing.T) {
 		t.Cleanup(client.Close)
 		harness := newListenerDeliveryHarnessOn(t, client)
 		name := takeoverRecoveryScanNames("gke", false)[0]
+		subject := contracts.LegacyAgentSubject("ses_recovery_metadata")
+		if _, err := client.PublishStoredAck(t.Context(), subject, contracts.Envelope{EventID: "evt_recovery_metadata", Topic: subject, DedupeKey: "recovery-metadata"}, "recovery-metadata"); err != nil {
+			t.Fatalf("store the competing-generation fixture: %v", err)
+		}
 		if _, err := client.JS().AddConsumer(bus.Stream, &nats.ConsumerConfig{
 			Name:               name,
 			Durable:            name,
 			DeliverPolicy:      nats.DeliverLastPerSubjectPolicy,
 			AckPolicy:          nats.AckNonePolicy,
-			FilterSubjects:     []string{contracts.LegacyAgentSubject("ses_recovery_metadata")},
+			FilterSubjects:     []string{subject},
 			HeadersOnly:        true,
 			InactiveThreshold:  takeoverRecoveryScanInactive,
 			MaxRequestBatch:    takeoverRecoveryScanReplies,
@@ -363,7 +369,7 @@ func TestTakeoverRecoveryScanReportsCapacityAndMetadataFailures(t *testing.T) {
 		cfg := harness.config
 		cfg.machineID = "gke"
 		if _, err := scanTakeoverRecoverySubjects(t.Context(), cfg, newTakeoverRecoveryRequestBudget(),
-			name, "second-attempt", []string{contracts.LegacyAgentSubject("ses_recovery_metadata")}); err == nil {
+			name, "second-attempt", []string{subject}); err == nil {
 			t.Fatal("the scan accepted a consumer from another recovery attempt")
 		}
 	})
@@ -385,6 +391,9 @@ func TestTakeoverRecoveryLostCreateReplyAndOverlappingProcessesKeepTwoServerCons
 		t.Fatalf("the gke recovery scan names are %v, want two reserved names", names)
 	}
 	lostSubject := contracts.LegacyAgentSubject("ses_recovery_lost_create_reply")
+	if _, err := client.PublishStoredAck(t.Context(), lostSubject, contracts.Envelope{EventID: "evt_recovery_lost_create", Topic: lostSubject, DedupeKey: "recovery-lost-create"}, "recovery-lost-create"); err != nil {
+		t.Fatalf("store the lost-create fixture: %v", err)
+	}
 	if _, err := client.JS().AddConsumer(bus.Stream, &nats.ConsumerConfig{
 		Name:               names[0],
 		Durable:            names[0],
@@ -405,6 +414,9 @@ func TestTakeoverRecoveryLostCreateReplyAndOverlappingProcessesKeepTwoServerCons
 		t.Fatalf("the scan after a lost create reply returned complete=%t err=%v, want an unproved pending batch", lost.complete, err)
 	}
 	otherSubject := contracts.LegacyAgentSubject("ses_recovery_overlapping_process")
+	if _, err := client.PublishStoredAck(t.Context(), otherSubject, contracts.Envelope{EventID: "evt_recovery_overlapping", Topic: otherSubject, DedupeKey: "recovery-overlapping"}, "recovery-overlapping"); err != nil {
+		t.Fatalf("store the overlapping-process fixture: %v", err)
+	}
 	second, err := scanTakeoverRecoverySubjects(t.Context(), cfg, newTakeoverRecoveryRequestBudget(), names[1], "other-process", []string{otherSubject})
 	if err != nil || !second.complete {
 		t.Fatalf("the other process's reserved scan returned complete=%t err=%v, want a complete empty scan", second.complete, err)
@@ -441,14 +453,17 @@ func TestTakeoverRecoveryScanDoesNotCertifyAbsenceAcrossAChangedStream(t *testin
 		t.Fatalf("open the stream-changing JetStream client: %v", err)
 	}
 	changed := make(chan error, 1)
-	subscription, err := mutator.Subscribe("$JS.API.CONSUMER.CREATE."+bus.Stream+"."+name, func(*nats.Msg) {
-		stream, err := mutatorJS.StreamInfo(bus.Stream)
-		if err == nil {
-			stream.Config.Metadata = maps.Clone(stream.Config.Metadata)
-			stream.Config.Metadata[bus.StreamIDMetadataKey] = "r17-stream-changed-during-scan"
-			_, err = mutatorJS.UpdateStream(&stream.Config)
-		}
-		changed <- err
+	var changeOnce sync.Once
+	subscription, err := mutator.Subscribe("$JS.API.STREAM.INFO."+bus.Stream, func(*nats.Msg) {
+		changeOnce.Do(func() {
+			stream, err := mutatorJS.StreamInfo(bus.Stream)
+			if err == nil {
+				stream.Config.Metadata = maps.Clone(stream.Config.Metadata)
+				stream.Config.Metadata[bus.StreamIDMetadataKey] = "r17-stream-changed-during-scan"
+				_, err = mutatorJS.UpdateStream(&stream.Config)
+			}
+			changed <- err
+		})
 	})
 	if err != nil {
 		t.Fatalf("watch the recovery scan's consumer create: %v", err)

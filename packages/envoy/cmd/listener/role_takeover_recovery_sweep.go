@@ -227,6 +227,12 @@ func scanTakeoverRecoverySubjects(ctx context.Context, cfg listenerDeliveryHandl
 		if before.Config.Metadata[bus.StreamIDMetadataKey] == after.Config.Metadata[bus.StreamIDMetadataKey] &&
 			before.State.FirstSeq == after.State.FirstSeq && before.State.NumDeleted == after.State.NumDeleted {
 			result.complete = true
+			for _, subject := range subjects {
+				if after.State.Subjects[subject] > 0 {
+					result.complete = false
+					break
+				}
+			}
 		}
 		return result, nil
 	}
