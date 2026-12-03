@@ -445,9 +445,9 @@ func TestTheOneSourceSeedGivesWayToAWriter(t *testing.T) {
 	assertOwedOneSource(t, store, owedSource{"comment", blocked}, owedSource{"comment", other})
 }
 
-// W2 waits for the seed's first key before the seed moves from waiting on W1 to waiting on
-// W2. The write statement's timeout counts both waits and breaks the cycle before W2's
-// deadlock check. Without the seed's timeouts, W2's update fails with 40P01.
+// W2 waits for the seed's first key before the seed moves from waiting on W1 to waiting on W2.
+// Without the seed's timeouts, W2's update fails with 40P01. If the seed gives way before a
+// wait is observed, the test checks the batch and both writers' results without that wait.
 func TestTheOneSourceSeedGivesWayInATwoWriterDeadlock(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -500,14 +500,22 @@ func TestTheOneSourceSeedGivesWayInATwoWriterDeadlock(t *testing.T) {
 	}
 	batch := make(chan batchResult, 1)
 	w2Update := make(chan error, 1)
+	var result batchResult
+	var w2Err error
+	var batchReturned, w2Returned bool
 	waitForBlocker := func(what string, waiter, blocker uint32) uint32 {
 		t.Helper()
+		if batchReturned || w2Returned {
+			return 0
+		}
 		return testwait.Until(t, what, func() (uint32, bool) {
 			select {
-			case result := <-batch:
-				t.Fatalf("%s: seed returned done = %v, error = %v before the wait was seen", what, result.done, result.err)
-			case err := <-w2Update:
-				t.Fatalf("%s: W2 returned %v before the wait was seen", what, err)
+			case result = <-batch:
+				batchReturned = true
+				return 0, true
+			case w2Err = <-w2Update:
+				w2Returned = true
+				return 0, true
 			default:
 			}
 			var pid uint32
@@ -529,28 +537,42 @@ func TestTheOneSourceSeedGivesWayInATwoWriterDeadlock(t *testing.T) {
 		batch <- batchResult{done, err}
 	}()
 	batchPID := waitForBlocker("the seed waiting on W1 for c2", 0, w1PID)
+	if batchPID == 0 {
+		t.Log("seed batch returned before its wait on W1 was observed")
+	}
 
 	go func() {
-		defer close(w2Update)
 		_, err := w2.Exec(callCtx, edit, c1)
 		w2Update <- err
 	}()
 	defer func() {
 		cancel()
-		testwait.Receive(t, "W2's update to return before cleanup", w2Update)
+		if !w2Returned {
+			testwait.Receive(t, "W2's update to return before cleanup", w2Update)
+		}
 	}()
-	waitForBlocker("W2 waiting on the seed for c1", w2PID, batchPID)
+	if batchPID != 0 {
+		waitForBlocker("W2 waiting on the seed for c1", w2PID, batchPID)
+	}
 	if err := w1.Commit(ctx); err != nil {
 		t.Fatalf("commit W1: %v", err)
 	}
-	waitForBlocker("the seed waiting on W2 for c3", batchPID, w2PID)
+	if batchPID != 0 {
+		waitForBlocker("the seed waiting on W2 for c3", batchPID, w2PID)
+	}
 
-	result := testwait.Receive(t, "the seed batch to return", batch)
-	if err := testwait.Receive(t, "W2 to update c1", w2Update); err != nil {
-		t.Errorf("W2 update of c1: %v, want no error", err)
+	if !w2Returned {
+		w2Err = testwait.Receive(t, "W2 to update c1", w2Update)
+		w2Returned = true
+	}
+	if w2Err != nil {
+		t.Errorf("W2 update of c1: %v, want no error", w2Err)
 	}
 	if err := w2.Commit(ctx); err != nil {
 		t.Errorf("commit W2: %v, want no error", err)
+	}
+	if !batchReturned {
+		result = testwait.Receive(t, "the seed batch to return", batch)
 	}
 	if result.done || !IsRefsOneSourceSeedGiveWay(result.err) {
 		t.Fatalf("seed batch returned done = %v, error = %v, want not done and a give-way timeout", result.done, result.err)

@@ -9,14 +9,17 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
-// TestTheOneSourceSeedGivesWayBeforeAThirdWaitClosesACycle pins the write statement's own timeout
-// rather than the per-wait lock_timeout. The seed batch inserts c1, then waits in turn on W1 (c2),
-// W3 (c3) and W2 (c4), while W2 waits on the batch's c1 from the first wait on. W1 and W3 each hold
-// their key for 350 ms from the batch's wait, measured by PostgreSQL, unless the batch returns
-// first. Each hold is shorter than the 500 ms lock_timeout, but together they leave less than
-// 500 ms of W2's 1 s deadlock_timeout when the batch starts its third wait. With lock_timeout
-// alone PostgreSQL then cancels W2, a person's write, with 40P01. The 400 ms statement_timeout
-// ends the batch before that cycle forms, so W2's update returns and commits.
+// TestTheOneSourceSeedGivesWayBeforeAThirdWaitClosesACycle checks the timeout on the whole
+// statement. The seed inserts c1, then waits on W1 (c2), W3 (c3) and W2 (c4). W2 waits on
+// the seed for c1. PostgreSQL's clock sets the holds: W1 commits after the seed waits 350 ms
+// and W3 commits after W2 waits 520 ms. Both commit sooner if the seed or W2 returns.
+//
+// Let g be the gap between the start of the seed's wait on W1 and the start of W2's wait.
+// Without the statement timeout, the wait on W3 lasts about g + 170 ms. When g is under
+// 330 ms, this fits within the 500 ms lock timeout and the seed reaches W2. W2's 1 s
+// deadlock check comes about 20 ms before the seed's lock timeout and cancels W2 with 40P01.
+// With the 400 ms statement timeout, the seed gives way regardless of g, and W2 commits.
+// The test checks those results even if a wait ends before the observer sees it.
 func TestTheOneSourceSeedGivesWayBeforeAThirdWaitClosesACycle(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -56,7 +59,7 @@ func TestTheOneSourceSeedGivesWayBeforeAThirdWaitClosesACycle(t *testing.T) {
 		return tx
 	}
 	w1, w3, w2 := beginWriter("W1", c2), beginWriter("W3", c3), beginWriter("W2", c4)
-	w1PID, w3PID, w2PID := w1.Conn().PgConn().PID(), w3.Conn().PgConn().PID(), w2.Conn().PgConn().PID()
+	w1PID, w2PID := w1.Conn().PgConn().PID(), w2.Conn().PgConn().PID()
 
 	observer, err := store.Pool.Acquire(ctx)
 	if err != nil {
@@ -69,18 +72,25 @@ func TestTheOneSourceSeedGivesWayBeforeAThirdWaitClosesACycle(t *testing.T) {
 	}
 	batch := make(chan batchResult, 1)
 	w2Update := make(chan error, 1)
-	waitForBlocker := func(what string, waiter, blocker uint32) uint32 {
+	var result batchResult
+	var w2Err error
+	var batchReturned, w2Returned bool
+	waitFor := func(what string, ready func() bool) {
 		t.Helper()
-		return testwait.Until(t, what, func() (uint32, bool) {
-			var pid uint32
-			if err := observer.QueryRow(ctx, `
-				select coalesce((select pid from pg_stat_activity
-				 where ($1::int = 0 or pid = $1) and `+lockwaittest.Waiting+`
-				   and $2 = any(pg_blocking_pids(pid)) limit 1), 0)
-			`, waiter, blocker).Scan(&pid); err != nil {
-				t.Fatalf("read the lock wait for %s: %v", what, err)
+		if batchReturned || w2Returned {
+			return
+		}
+		testwait.Eventually(t, what, func() bool {
+			select {
+			case result = <-batch:
+				batchReturned = true
+				return true
+			case w2Err = <-w2Update:
+				w2Returned = true
+				return true
+			default:
+				return ready()
 			}
-			return pid, pid != 0
 		})
 	}
 
@@ -90,63 +100,93 @@ func TestTheOneSourceSeedGivesWayBeforeAThirdWaitClosesACycle(t *testing.T) {
 		done, err := WalkRefsOneSourceSeed(callCtx, store.Pool, 4)
 		batch <- batchResult{done, err}
 	}()
-	batchPID := waitForBlocker("the seed waiting on W1 for c2", 0, w1PID)
+	var batchPID uint32
+	waitFor("the seed waiting on W1 for c2 or returning", func() bool {
+		if err := observer.QueryRow(ctx, `
+			select coalesce((select pid from pg_stat_activity
+			 where `+lockwaittest.Waiting+`
+			   and $1 = any(pg_blocking_pids(pid)) limit 1), 0)
+		`, w1PID).Scan(&batchPID); err != nil {
+			t.Fatalf("read the seed's lock wait on W1: %v", err)
+		}
+		return batchPID != 0
+	})
+	if batchPID == 0 {
+		t.Log("seed batch returned before its wait on W1 was observed")
+	}
 
 	go func() {
-		defer close(w2Update)
 		_, err := w2.Exec(callCtx, edit, c1)
 		w2Update <- err
 	}()
 	defer func() {
 		cancel()
-		testwait.Receive(t, "W2's update to return before cleanup", w2Update)
-	}()
-	waitForBlocker("W2 waiting on the seed for c1", w2PID, batchPID)
-
-	const holdSeconds = 0.350
-	var result batchResult
-	var batchReturned bool
-	waitForHold := func(what string, blocker uint32) {
-		t.Helper()
-		if batchReturned {
-			return
+		if !w2Returned {
+			testwait.Receive(t, "W2's update to return before cleanup", w2Update)
 		}
-		testwait.Until(t, what, func() (float64, bool) {
-			select {
-			case result = <-batch:
-				batchReturned = true
-				return 0, true
-			default:
+	}()
+	if batchPID != 0 {
+		waitFor("W2 waiting on the seed for c1 or either returning", func() bool {
+			var gapSeconds float64
+			err := observer.QueryRow(ctx, `
+				select extract(epoch from w2.waitstart - seed.waitstart)::float8
+				from pg_locks w2, pg_locks seed
+				where w2.pid = $1 and not w2.granted and w2.waitstart is not null
+				  and seed.pid = $2 and not seed.granted and seed.waitstart is not null
+				  and $2 = any(pg_blocking_pids(w2.pid))
+				  and $3 = any(pg_blocking_pids(seed.pid))
+			`, w2PID, batchPID, w1PID).Scan(&gapSeconds)
+			if err == pgx.ErrNoRows {
+				return false
 			}
+			if err != nil {
+				t.Fatalf("read W2's lock wait on the seed and the seed's lock wait on W1: %v", err)
+			}
+			t.Logf("g = %.3f ms (W2 wait start minus seed wait start on W1)", gapSeconds*1000)
+			return true
+		})
+	}
+
+	waitForHold := func(what string, waiter, blocker uint32, holdSeconds float64) {
+		t.Helper()
+		waitFor(what, func() bool {
 			var seconds float64
 			if err := observer.QueryRow(ctx, `
 				select coalesce(max(extract(epoch from clock_timestamp() - l.waitstart)), 0)::float8
 				from pg_locks l
 				where l.pid = $1 and not l.granted and l.waitstart is not null
 				  and $2 = any(pg_blocking_pids(l.pid))
-			`, batchPID, blocker).Scan(&seconds); err != nil {
+			`, waiter, blocker).Scan(&seconds); err != nil {
 				t.Fatalf("read the lock wait for %s: %v", what, err)
 			}
-			return seconds, seconds >= holdSeconds
+			return seconds >= holdSeconds
 		})
 	}
-	waitForHold("the seed waiting on W1 for 350 ms or returning", w1PID)
+	if batchPID != 0 {
+		waitForHold("the seed waiting on W1 for 350 ms or either returning", batchPID, w1PID, 0.350)
+	}
 	if err := w1.Commit(ctx); err != nil {
 		t.Fatalf("commit W1: %v", err)
 	}
-	waitForHold("the seed waiting on W3 for 350 ms or returning", w3PID)
+	if batchPID != 0 {
+		waitForHold("W2 waiting on the seed for 520 ms or either returning", w2PID, batchPID, 0.520)
+	}
 	if err := w3.Commit(ctx); err != nil {
 		t.Fatalf("commit W3: %v", err)
 	}
 
-	if !batchReturned {
-		result = testwait.Receive(t, "the seed batch to return", batch)
+	if !w2Returned {
+		w2Err = testwait.Receive(t, "W2 to update c1", w2Update)
+		w2Returned = true
 	}
-	if err := testwait.Receive(t, "W2 to update c1", w2Update); err != nil {
-		t.Errorf("W2 update of c1: %v, want no error", err)
+	if w2Err != nil {
+		t.Errorf("W2 update of c1: %v, want no error", w2Err)
 	}
 	if err := w2.Commit(ctx); err != nil {
 		t.Errorf("commit W2: %v, want no error", err)
+	}
+	if !batchReturned {
+		result = testwait.Receive(t, "the seed batch to return", batch)
 	}
 	if result.done || !IsRefsOneSourceSeedGiveWay(result.err) {
 		t.Fatalf("seed batch returned done = %v, error = %v, want not done and a give-way timeout", result.done, result.err)

@@ -21,7 +21,6 @@ const (
 	AskAnswerPart   = "answer"
 )
 
-// askOptionJoin stands between an option's label and its description in the option's part text.
 const askOptionJoin = " — "
 
 // AskParts is the parts of the ask in order: its question, then each option in the ask's row

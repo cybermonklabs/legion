@@ -320,9 +320,6 @@ func questionPrefix(questions map[string]Ref, value string) (Ref, bool) {
 	return found, count == 1
 }
 
-// keyAt reads the issue key starting at start, as dispatchwire.IssueKeyPrefix reads one, and
-// returns where it ends; ok is false when none starts there or what follows it does not end it
-// (keyEnds).
 func keyAt(body string, start int) (end int, ok bool) {
 	length := dispatchwire.IssueKeyPrefix(body[start:])
 	if length == 0 {
