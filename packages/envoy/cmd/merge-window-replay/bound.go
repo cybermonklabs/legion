@@ -20,10 +20,11 @@ import (
 )
 
 const (
-	boundBatchSize      = 64
-	boundRequestsAtOnce = 4
-	boundTargetWindow   = 300 * time.Second
-	boundHTTPTimeout    = 60 * time.Minute
+	boundBatchSize            = 64
+	boundRequestsAtOnce       = 4
+	boundTargetWindow         = 300 * time.Second
+	boundHTTPTimeout          = 60 * time.Minute
+	boundProgressEveryBatches = 50
 )
 
 type boundSetupStats struct {
@@ -194,7 +195,7 @@ func runBound(ctx context.Context, args []string, log *slog.Logger, stdout io.Wr
 	defer warmPool.close()
 
 	if warmBase != nil {
-		setupStats, err := runBoundPass(ctx, warmPool, needed.Repo, *warmBase)
+		setupStats, err := runBoundPass(ctx, warmPool, needed.Repo, *warmBase, "warm_setup", log)
 		if err != nil {
 			return fmt.Errorf("bound: warm setup pass: %w", err)
 		}
@@ -212,7 +213,7 @@ func runBound(ctx context.Context, args []string, log *slog.Logger, stdout io.Wr
 		)
 	}
 
-	warmTargetStats, err := runBoundPass(ctx, warmPool, needed.Repo, targetBase)
+	warmTargetStats, err := runBoundPass(ctx, warmPool, needed.Repo, targetBase, "warm_target", log)
 	if err != nil {
 		return fmt.Errorf("bound: warm target pass: %w", err)
 	}
@@ -239,7 +240,7 @@ func runBound(ctx context.Context, args []string, log *slog.Logger, stdout io.Wr
 	}
 	defer coldPool.close()
 
-	coldTargetStats, err := runBoundPass(ctx, coldPool, needed.Repo, targetBase)
+	coldTargetStats, err := runBoundPass(ctx, coldPool, needed.Repo, targetBase, "cold_target", log)
 	if err != nil {
 		return fmt.Errorf("bound: cold target pass: %w", err)
 	}
@@ -289,7 +290,7 @@ func runBound(ctx context.Context, args []string, log *slog.Logger, stdout io.Wr
 	return nil
 }
 
-func runBoundPass(ctx context.Context, pool *workerPool, repo string, base neededBase) (boundTargetStats, error) {
+func runBoundPass(ctx context.Context, pool *workerPool, repo string, base neededBase, phase string, log *slog.Logger) (boundTargetStats, error) {
 	stats := boundTargetStats{
 		Questions: len(base.Questions),
 	}
@@ -304,6 +305,8 @@ func runBoundPass(ctx context.Context, pool *workerPool, repo string, base neede
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	var failedBatches int
+	var completedBatches int
+	totalBatches := (len(base.Questions) + boundBatchSize - 1) / boundBatchSize
 
 	batchIdx := 0
 	for batch := range slices.Chunk(base.Questions, boundBatchSize) {
@@ -331,34 +334,59 @@ func runBoundPass(ctx context.Context, pool *workerPool, repo string, base neede
 			res, err := client.Conflicts(ctx, req)
 			elapsed := time.Since(started)
 
+			var logProgress bool
+			var batchesDone, answered, clean, conflict, changeConflictsBase, errs int
 			mu.Lock()
-			defer mu.Unlock()
 			if err != nil {
 				failedBatches++
 				stats.Errors += len(batch)
-				return
-			}
-			batchAnswered := 0
-			for _, a := range res.Answers {
-				switch a.Verdict {
-				case conflicts.VerdictClean:
-					stats.Clean++
-					stats.Answered++
-					batchAnswered++
-				case conflicts.VerdictConflict:
-					stats.Conflict++
-					stats.Answered++
-					batchAnswered++
-				case conflicts.VerdictChangeConflictsBase:
-					stats.ChangeConflictsBase++
-					stats.Answered++
-					batchAnswered++
-				default:
-					stats.Errors++
+			} else {
+				batchAnswered := 0
+				for _, a := range res.Answers {
+					switch a.Verdict {
+					case conflicts.VerdictClean:
+						stats.Clean++
+						stats.Answered++
+						batchAnswered++
+					case conflicts.VerdictConflict:
+						stats.Conflict++
+						stats.Answered++
+						batchAnswered++
+					case conflicts.VerdictChangeConflictsBase:
+						stats.ChangeConflictsBase++
+						stats.Answered++
+						batchAnswered++
+					default:
+						stats.Errors++
+					}
+				}
+				if elapsed <= boundTargetWindow {
+					stats.AnsweredWithin300s += batchAnswered
 				}
 			}
-			if elapsed <= boundTargetWindow {
-				stats.AnsweredWithin300s += batchAnswered
+			completedBatches++
+			if log != nil && completedBatches%boundProgressEveryBatches == 0 {
+				logProgress = true
+				batchesDone = completedBatches
+				answered = stats.Answered
+				clean = stats.Clean
+				conflict = stats.Conflict
+				changeConflictsBase = stats.ChangeConflictsBase
+				errs = stats.Errors
+			}
+			mu.Unlock()
+			if logProgress {
+				log.Info("bound progress",
+					"phase", phase,
+					"batches_done", batchesDone,
+					"batches_total", totalBatches,
+					"answered", answered,
+					"clean", clean,
+					"conflict", conflict,
+					"change_conflicts_base", changeConflictsBase,
+					"errors", errs,
+					"wall_seconds", time.Since(started).Seconds(),
+				)
 			}
 		})
 	}

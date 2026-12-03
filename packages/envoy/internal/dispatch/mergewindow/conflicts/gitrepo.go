@@ -34,6 +34,14 @@ const landingCacheSize = 8192
 // maintenance passes.
 const beforeCacheSize = 8192
 
+// renameCacheSize bounds how many kept (base, change) rename maps a repository retains in memory
+// between maintenance passes.
+const renameCacheSize = 8192
+
+// blobHashCacheSize bounds how many unlabelled blob hashes a repository retains in memory.
+// Blob OIDs are immutable content hashes, so entries do not go stale across maintenance passes.
+const blobHashCacheSize = 65536
+
 // maxHaveCommits bounds how many known-present commit SHAs a repository caches in memory.
 const maxHaveCommits = 100_000
 
@@ -56,19 +64,21 @@ var keepFetchedRefs = 1024
 // under scratch, so simultaneous questions cannot move each other's change, priority and landed
 // names, which also label conflict markers.
 type repository struct {
-	fetch       sync.Mutex
-	objects     sync.RWMutex
-	work        atomic.Int64
-	dir         string
-	scratch     string
-	home        string
-	url         string
-	fileOrigin  bool
-	haveCommits map[string]bool
-	compMu      sync.Mutex
-	compPool    []string
-	landings    *memoCache[landingKey, landing]
-	befores     *memoCache[beforeKey, beforeEntry]
+	fetch            sync.Mutex
+	objects          sync.RWMutex
+	work             atomic.Int64
+	dir              string
+	scratch          string
+	home             string
+	url              string
+	fileOrigin       bool
+	haveCommits      map[string]bool
+	compMu           sync.Mutex
+	compPool         []string
+	landings         *memoCache[landingKey, landing]
+	befores          *memoCache[beforeKey, beforeEntry]
+	renames          *memoCache[renameKey, map[string]string]
+	unlabelledHashes *memoCache[string, [32]byte]
 }
 
 // A gitRunner runs git in dir. A shared runner's dir is a comparison repository, whose objects
@@ -192,6 +202,46 @@ func (c *memoCache[K, V]) putLocked(key K, val V) {
 	}
 }
 
+// lookupBatch returns cached values for keys already present in c (updating LRU order) and
+// the deduplicated list of keys not found in c.
+func (c *memoCache[K, V]) lookupBatch(keys []K) (map[K]V, []K) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	found := make(map[K]V, len(keys))
+	var missing []K
+	var seenMissing map[K]bool
+	for _, key := range keys {
+		if _, ok := found[key]; ok {
+			continue
+		}
+		if e := c.items[key]; e != nil {
+			c.lru.MoveToFront(e)
+			found[key] = e.Value.(memoEntry[K, V]).val
+			continue
+		}
+		if seenMissing == nil {
+			seenMissing = make(map[K]bool)
+		}
+		if !seenMissing[key] {
+			seenMissing[key] = true
+			missing = append(missing, key)
+		}
+	}
+	return found, missing
+}
+
+// putBatch stores all entries in c under one lock acquisition.
+func (c *memoCache[K, V]) putBatch(entries map[K]V) {
+	if len(entries) == 0 {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for key, val := range entries {
+		c.putLocked(key, val)
+	}
+}
+
 func (c *memoCache[K, V]) clear() {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -218,14 +268,16 @@ func (h *handler) repository(repo string) (*repository, error) {
 		return nil, errors.New("repo's clone directory would leave the worker's git directory")
 	}
 	r := &repository{
-		dir:         dir,
-		scratch:     filepath.Join(h.gitDir, ".comparisons"),
-		home:        filepath.Join(h.gitDir, ".home"),
-		url:         h.origin + "/" + repo + ".git",
-		fileOrigin:  strings.HasPrefix(h.origin, "file://"),
-		haveCommits: make(map[string]bool),
-		landings:    newMemoCache[landingKey, landing](landingCacheSize),
-		befores:     newMemoCache[beforeKey, beforeEntry](beforeCacheSize),
+		dir:              dir,
+		scratch:          filepath.Join(h.gitDir, ".comparisons"),
+		home:             filepath.Join(h.gitDir, ".home"),
+		url:              h.origin + "/" + repo + ".git",
+		fileOrigin:       strings.HasPrefix(h.origin, "file://"),
+		haveCommits:      make(map[string]bool),
+		landings:         newMemoCache[landingKey, landing](landingCacheSize),
+		befores:          newMemoCache[beforeKey, beforeEntry](beforeCacheSize),
+		renames:          newMemoCache[renameKey, map[string]string](renameCacheSize),
+		unlabelledHashes: newMemoCache[string, [32]byte](blobHashCacheSize),
 	}
 	h.repos[repo] = r
 	return r, nil
@@ -370,6 +422,8 @@ func (r *repository) create(ctx context.Context) error {
 	clear(r.haveCommits)
 	r.landings.clear()
 	r.befores.clear()
+	r.renames.clear()
+	r.unlabelledHashes.clear()
 	if err := os.RemoveAll(r.dir); err != nil {
 		return err
 	}
@@ -582,6 +636,7 @@ func (r *repository) maintain(ctx context.Context) error {
 	defer r.objects.Unlock()
 	r.landings.clear()
 	r.befores.clear()
+	r.renames.clear()
 	g := gitRunner{repo: r, dir: r.dir}
 	if _, err := g.run(ctx, nil, "repack", "-a", "-d", "-q"); err != nil {
 		return err

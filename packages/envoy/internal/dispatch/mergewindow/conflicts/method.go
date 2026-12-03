@@ -3,6 +3,7 @@ package conflicts
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"maps"
@@ -40,6 +41,20 @@ type beforeEntry struct {
 	before mergeResult
 	landed string
 }
+
+type renameKey struct {
+	base, change string
+}
+
+var (
+	emptySHA256         = sha256.Sum256(nil)
+	conflictLeftPrefix  = []byte("<<<<<<< ")
+	conflictRightPrefix = []byte(">>>>>>> ")
+	conflictBasePrefix  = []byte("||||||| ")
+	conflictLeftMarker  = []byte("<<<<<<<")
+	conflictRightMarker = []byte(">>>>>>>")
+	conflictBaseMarker  = []byte("|||||||")
+)
 
 type pendingStep struct {
 	index  int
@@ -342,7 +357,11 @@ func (g *gitRunner) steps(ctx context.Context, base, change, protected string) (
 	// Step 3: apply the change's edits to the priority head merged into the base.
 	// Retry at 1% rename similarity. The retry may only clear the verdict; the
 	// first attempt keeps the paths when neither attempt clears it.
-	comparison := comparison{g: g, entries: make(map[treePath]treeEntry), blobs: make(map[string][]byte)}
+	comparison := comparison{g: g}
+	if g.unchanged {
+		comparison.entries = make(map[treePath]treeEntry)
+		comparison.blobs = make(map[string][]byte)
+	}
 	var first map[string]bool
 	for attempt := range 2 {
 		options := []string{"--merge-base=" + base}
@@ -437,16 +456,29 @@ func (c *comparison) unlabelled(ctx context.Context, tree, path string) ([]byte,
 	if err != nil {
 		return nil, err
 	}
-	// sed's rule removes labels, not marker lines or frame boundaries. Preserve
-	// a missing final newline, binary bytes and literal marker-like content.
+	c.blobs[entry.oid] = stripConflictLabels(blob)
+	return c.blobs[entry.oid], nil
+}
+
+// stripConflictLabels removes labels from git conflict marker lines while keeping the 7-byte
+// marker. It preserves a missing final newline, binary bytes, and literal marker-like content.
+func stripConflictLabels(blob []byte) []byte {
+	if !bytes.Contains(blob, conflictLeftPrefix) &&
+		!bytes.Contains(blob, conflictRightPrefix) &&
+		!bytes.Contains(blob, conflictBasePrefix) {
+		return blob
+	}
 	var result bytes.Buffer
+	result.Grow(len(blob))
 	for len(blob) > 0 {
 		line, rest, newline := bytes.Cut(blob, []byte{'\n'})
-		for _, prefix := range []string{"<<<<<<< ", ">>>>>>> ", "||||||| "} {
-			if bytes.HasPrefix(line, []byte(prefix)) {
-				line = []byte(prefix[:7])
-				break
-			}
+		switch {
+		case bytes.HasPrefix(line, conflictLeftPrefix):
+			line = conflictLeftMarker
+		case bytes.HasPrefix(line, conflictRightPrefix):
+			line = conflictRightMarker
+		case bytes.HasPrefix(line, conflictBasePrefix):
+			line = conflictBaseMarker
 		}
 		result.Write(line)
 		if newline {
@@ -454,14 +486,13 @@ func (c *comparison) unlabelled(ctx context.Context, tree, path string) ([]byte,
 		}
 		blob = rest
 	}
-	c.blobs[entry.oid] = result.Bytes()
-	return c.blobs[entry.oid], nil
+	return result.Bytes()
 }
 
 // readRenames is the script's read_renames: each path the change renamed, mapped to the path it
 // renamed it from.
-func (c *comparison) readRenames(ctx context.Context, base, change string) (map[string]string, error) {
-	out, err := c.g.run(ctx, nil, "diff", "--find-renames", "--name-status", "-z", base, change, "--")
+func (g *gitRunner) readRenames(ctx context.Context, base, change string) (map[string]string, error) {
+	out, err := g.run(ctx, nil, "diff", "--find-renames", "--name-status", "-z", base, change, "--")
 	if err != nil {
 		return nil, err
 	}
@@ -488,10 +519,242 @@ func (c *comparison) readRenames(ctx context.Context, base, change string) (map[
 	return renamed, nil
 }
 
+// readRenames resolves and caches the change's renames in r's rename cache.
+// Callers must hold r.objects.RLock().
+func (r *repository) readRenames(ctx context.Context, g *gitRunner, base, change string) (map[string]string, error) {
+	key := renameKey{base: base, change: change}
+	return r.renames.get(ctx, key, func() (map[string]string, error) {
+		return g.readRenames(ctx, base, change)
+	})
+}
+
+type diffTreeEntry struct {
+	path    string
+	oldMode string
+	newMode string
+	oldOID  string
+	newOID  string
+}
+
+func isBlobMode(mode string) bool {
+	return mode == "100644" || mode == "100755" || mode == "120000"
+}
+
+// parseDiffTreeRaw parses the NUL-delimited output of
+//
+//	git diff-tree -r --no-renames --raw --no-abbrev -z <oldTree> <newTree> --
+//
+// where each record is ":<oldMode> <newMode> <oldOID> <newOID> <status>\0<path>\0".
+func parseDiffTreeRaw(out []byte) ([]diffTreeEntry, error) {
+	if len(out) == 0 {
+		return nil, nil
+	}
+	if out[len(out)-1] != 0 {
+		return nil, fmt.Errorf("git diff-tree output missing NUL terminator")
+	}
+	fields := bytes.Split(out[:len(out)-1], []byte{0})
+	if len(fields)%2 != 0 {
+		return nil, fmt.Errorf("git diff-tree returned an odd number of fields")
+	}
+	entries := make([]diffTreeEntry, 0, len(fields)/2)
+	for i := 0; i < len(fields); i += 2 {
+		meta := fields[i]
+		if len(meta) == 0 || meta[0] != ':' {
+			return nil, fmt.Errorf("git diff-tree returned an unread header")
+		}
+		parts := bytes.Fields(meta[1:])
+		if len(parts) != 5 || !shaRule.Match(parts[2]) || !shaRule.Match(parts[3]) || len(parts[4]) == 0 {
+			return nil, fmt.Errorf("git diff-tree returned an unread header")
+		}
+		if parts[4][0] == 'R' || parts[4][0] == 'C' {
+			return nil, fmt.Errorf("git diff-tree returned an unexpected rename/copy status")
+		}
+		if len(fields[i+1]) == 0 {
+			return nil, fmt.Errorf("git diff-tree returned an empty path")
+		}
+		entries = append(entries, diffTreeEntry{
+			oldMode: string(parts[0]),
+			newMode: string(parts[1]),
+			oldOID:  string(parts[2]),
+			newOID:  string(parts[3]),
+			path:    string(fields[i+1]),
+		})
+	}
+	return entries, nil
+}
+
+// parseCatFileBatch parses stdout of `git cat-file --batch` for wantOIDs, verifying each object
+// is a blob, stripping conflict marker labels, and hashing the result with SHA-256.
+func parseCatFileBatch(out []byte, wantOIDs []string) (map[string][32]byte, error) {
+	hashes := make(map[string][32]byte, len(wantOIDs))
+	rest := out
+	for _, wantOID := range wantOIDs {
+		header, afterHeader, ok := bytes.Cut(rest, []byte{'\n'})
+		if !ok {
+			return nil, fmt.Errorf("git cat-file --batch output truncated")
+		}
+		fields := bytes.Fields(header)
+		if len(fields) == 2 && string(fields[1]) == "missing" {
+			return nil, fmt.Errorf("git cat-file --batch reported a missing blob")
+		}
+		if len(fields) != 3 {
+			return nil, fmt.Errorf("git cat-file --batch returned an unread header")
+		}
+		gotOID := string(fields[0])
+		kind := string(fields[1])
+		size, err := strconv.ParseInt(string(fields[2]), 10, 64)
+		if err != nil || size < 0 {
+			return nil, fmt.Errorf("git cat-file --batch returned an unread object size")
+		}
+		if gotOID != wantOID {
+			return nil, fmt.Errorf("git cat-file --batch returned an unexpected object")
+		}
+		if kind != "blob" {
+			return nil, fmt.Errorf("git cat-file --batch returned non-blob object type %q", kind)
+		}
+		if int64(len(afterHeader)) < size+1 {
+			return nil, fmt.Errorf("git cat-file --batch output truncated reading blob")
+		}
+		content := afterHeader[:size]
+		if afterHeader[size] != '\n' {
+			return nil, fmt.Errorf("git cat-file --batch missing trailing newline after blob")
+		}
+		hashes[gotOID] = sha256.Sum256(stripConflictLabels(content))
+		rest = afterHeader[size+1:]
+	}
+	if len(rest) != 0 {
+		return nil, fmt.Errorf("git cat-file --batch returned unexpected trailing bytes")
+	}
+	return hashes, nil
+}
+
+// unlabelledBlobHashes resolves the SHA-256 of conflict-label-stripped bytes for each blob OID,
+// reading any cache misses in one `git cat-file --batch` call. Callers must hold r.objects.RLock().
+func (r *repository) unlabelledBlobHashes(ctx context.Context, g *gitRunner, oids []string) (map[string][32]byte, error) {
+	hashes, missing := r.unlabelledHashes.lookupBatch(oids)
+	if len(missing) == 0 {
+		return hashes, nil
+	}
+	r.unlabelledHashes.misses.Add(int64(len(missing)))
+	var stdin bytes.Buffer
+	stdin.Grow(len(missing) * 41)
+	for _, oid := range missing {
+		stdin.WriteString(oid)
+		stdin.WriteByte('\n')
+	}
+	out, err := g.run(ctx, stdin.Bytes(), "cat-file", "--batch")
+	if err != nil {
+		return nil, err
+	}
+	fetched, err := parseCatFileBatch(out, missing)
+	if err != nil {
+		return nil, err
+	}
+	r.unlabelledHashes.putBatch(fetched)
+	maps.Copy(hashes, fetched)
+	return hashes, nil
+}
+
 // compare is the script's compare: after a clean step 3, each file where step 1's result differs
 // from step 3's, the labels of conflict markers aside, and each conflict git writes no markers for
 // whose stages differ from step 2's for the same path and for the path the change renamed it from.
 func (c *comparison) compare(ctx context.Context, base, change string, ours, before, applied mergeResult) (map[string]bool, error) {
+	if c.g.unchanged {
+		return c.compareUnchanged(ctx, base, change, ours, before, applied)
+	}
+	return c.compareOptimized(ctx, base, change, ours, before, applied)
+}
+
+func (c *comparison) compareOptimized(ctx context.Context, base, change string, ours, before, applied mergeResult) (map[string]bool, error) {
+	caused := make(map[string]bool)
+	if applied.tree != ours.tree {
+		out, err := c.g.run(ctx, nil, "diff-tree", "-r", "--no-renames", "--raw", "--no-abbrev", "-z", applied.tree, ours.tree, "--")
+		if err != nil {
+			return nil, err
+		}
+		entries, err := parseDiffTreeRaw(out)
+		if err != nil {
+			return nil, err
+		}
+		type pendingDiff struct {
+			path      string
+			oldIsBlob bool
+			newIsBlob bool
+			oldOID    string
+			newOID    string
+		}
+		var pending []pendingDiff
+		var neededOIDs []string
+		for _, e := range entries {
+			oldIsBlob := isBlobMode(e.oldMode)
+			newIsBlob := isBlobMode(e.newMode)
+			if !oldIsBlob && !newIsBlob {
+				continue
+			}
+			if oldIsBlob && newIsBlob && e.oldOID == e.newOID {
+				continue
+			}
+			pending = append(pending, pendingDiff{
+				path:      e.path,
+				oldIsBlob: oldIsBlob,
+				newIsBlob: newIsBlob,
+				oldOID:    e.oldOID,
+				newOID:    e.newOID,
+			})
+			if oldIsBlob {
+				neededOIDs = append(neededOIDs, e.oldOID)
+			}
+			if newIsBlob {
+				neededOIDs = append(neededOIDs, e.newOID)
+			}
+		}
+		if len(pending) > 0 {
+			hashes, err := c.g.repo.unlabelledBlobHashes(ctx, c.g, neededOIDs)
+			if err != nil {
+				return nil, err
+			}
+			for _, p := range pending {
+				oldHash := emptySHA256
+				if p.oldIsBlob {
+					oldHash = hashes[p.oldOID]
+				}
+				newHash := emptySHA256
+				if p.newIsBlob {
+					newHash = hashes[p.newOID]
+				}
+				if oldHash != newHash {
+					caused[p.path] = true
+				}
+			}
+		}
+	}
+	for path := range ours.paths {
+		if ours.marked[path] {
+			continue
+		}
+		stages := ours.stages[path]
+		if slices.Equal(stages, before.stages[path]) {
+			continue
+		}
+		if c.renamed == nil {
+			var err error
+			if c.renamed, err = c.g.repo.readRenames(ctx, c.g, base, change); err != nil {
+				return nil, err
+			}
+		}
+		old := path
+		if from, ok := c.renamed[path]; ok {
+			old = from
+		}
+		if slices.Equal(stages, before.stages[old]) {
+			continue
+		}
+		caused[path] = true
+	}
+	return caused, nil
+}
+
+func (c *comparison) compareUnchanged(ctx context.Context, base, change string, ours, before, applied mergeResult) (map[string]bool, error) {
 	out, err := c.g.run(ctx, nil, "diff", "--no-renames", "--name-only", "-z", applied.tree, ours.tree, "--")
 	if err != nil {
 		return nil, err
@@ -515,7 +778,7 @@ func (c *comparison) compare(ctx context.Context, base, change string, ours, bef
 		}
 	}
 	if c.renamed == nil {
-		if c.renamed, err = c.readRenames(ctx, base, change); err != nil {
+		if c.renamed, err = c.g.readRenames(ctx, base, change); err != nil {
 			return nil, err
 		}
 	}

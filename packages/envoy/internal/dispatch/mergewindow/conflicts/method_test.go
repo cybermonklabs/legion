@@ -87,6 +87,36 @@ func TestTheChangedMethodGivesTheWorkersAnswer(t *testing.T) {
 		"stale_below.txt": "stale\n",
 	})
 
+	// Step-3 edge cases: empty 0-byte blob, missing trailing newline with marker-like content,
+	// executable mode-only change (100644 -> 100755), symlink (120000), and stale protected
+	// commit conflicting on a file without a trailing newline.
+	headEmptyFile := o.Commit(t, work, base1, "head adds empty file", map[string]string{
+		"empty.txt": "",
+	})
+	headNoTrailingNL := o.Commit(t, work, base1, "head adds file without trailing newline", map[string]string{
+		"nonl.txt": "line1\n<<<<<<< literal label\nline3",
+	})
+	protNoNLConflict := o.Commit(t, work, base1, "protected edits o5 without trailing newline", map[string]string{
+		"o.txt": strings.TrimSuffix(bodyLines("o", map[int]string{5: "o5 prot nonl"}), "\n"),
+	})
+	o.Git(t, work, "checkout", "--quiet", "--detach", base1)
+	if err := os.Chmod(filepath.Join(work, "o.txt"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	o.Git(t, work, "add", "o.txt")
+	o.Git(t, work, "commit", "--quiet", "-m", "head chmods o.txt")
+	headExecMode := o.Git(t, work, "rev-parse", "HEAD")
+	o.Push(t, work, headExecMode)
+
+	o.Git(t, work, "checkout", "--quiet", "--detach", base1)
+	if err := os.Symlink("o.txt", filepath.Join(work, "link.txt")); err != nil {
+		t.Fatal(err)
+	}
+	o.Git(t, work, "add", "link.txt")
+	o.Git(t, work, "commit", "--quiet", "-m", "head adds symlink")
+	headSymlink := o.Git(t, work, "rev-parse", "HEAD")
+	o.Push(t, work, headSymlink)
+
 	type baseCase struct {
 		base      string
 		questions []conflicts.Question
@@ -109,6 +139,10 @@ func TestTheChangedMethodGivesTheWorkersAnswer(t *testing.T) {
 		o.SHA("p40"),         // change_conflicts_base on y.txt
 		headO5,               // clean on base1, change_conflicts_base on base2
 		headAB,               // Below="" vs Below=belowA vs Below=belowB
+		headEmptyFile,        // 0-byte blob in step 3
+		headNoTrailingNL,     // missing trailing newline + marker-like line in step 3
+		headExecMode,         // 100644 -> 100755 mode change in step 3
+		headSymlink,          // 120000 symlink in step 3
 	}
 	for _, head := range unstackedHeads {
 		for _, prot := range commonProtecteds {
@@ -147,8 +181,8 @@ func TestTheChangedMethodGivesTheWorkersAnswer(t *testing.T) {
 
 	// Questions at base2 reusing the same heads and stacked pairs to prove Base is part of the key.
 	var base2Questions []conflicts.Question
-	for _, head := range []string{o.SHA("m_new"), o.SHA("m_conflict"), o.SHA("m_moved"), headO5} {
-		for _, prot := range []string{o.SHA("p11"), o.SHA("p12")} {
+	for _, head := range []string{o.SHA("m_new"), o.SHA("m_conflict"), o.SHA("m_moved"), headO5, headEmptyFile, headNoTrailingNL, headExecMode, headSymlink} {
+		for _, prot := range []string{o.SHA("p11"), o.SHA("p12"), headO5, protNoNLConflict} {
 			base2Questions = append(base2Questions, conflicts.Question{Head: head, Protected: prot})
 		}
 	}
