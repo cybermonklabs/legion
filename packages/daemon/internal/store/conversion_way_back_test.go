@@ -194,6 +194,9 @@ func TestTheTreeConversionWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
 	// row of it below carries that count of returns (outbox.returns, which the insert trigger
 	// outbox_returns gives every row), the new part of the fence a return raises.
 	exec("return LEGION-1 once", `update issues set returns = 1 where key = $1`, root)
+	exec("record a counted status and a provisional gate mark", `update issues
+		set status_owner = 99, status_unlink = true, holds_gate = true, gate_mark_owner = 99
+		where key in ($1, $2)`, admitted, other)
 	exec("open LEGION-1's tree lifecycle", `insert into tree_lifecycles (project, tree, epoch, authority) values ('legion', $1, 1, 'workflow')`, root)
 	for _, c := range []struct {
 		issue string
@@ -281,6 +284,7 @@ func TestTheTreeConversionWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
 		{name: "a status write the controller asked for, waiting for another", issue: root, payload: record.Fenced(func() record.OutboxPayload {
 			write := record.OrdinaryStatusWrite("todo", "backlog", "")
 			write.After, write.Controller = 9, true
+			write.TracksCount = true
 			return write
 		}(), fence), refused: true, after: `{"kind":"ordinary","status":"todo","observedStatus":"backlog"}`},
 		{name: "a message", issue: root, payload: record.Fenced(record.MessagePost{Body: "The checks of the head settled."}, fence), refused: true,
@@ -372,6 +376,18 @@ func TestTheTreeConversionWayBackLeavesWhatTheReleaseBeforeReads(t *testing.T) {
 	block := strings.ReplaceAll(wayBackOf(t, issueFactsVersion, conversionRelease), rollingBackProject, "LEGION")
 	if _, err := store.Pool().Exec(ctx, block, pgx.QueryExecModeSimpleProtocol); err != nil {
 		t.Fatalf("run the way back the header of migration %d carries: %v", issueFactsVersion, err)
+	}
+	for _, key := range []string{admitted, other} {
+		var statusOwner, gateOwner *int64
+		var unlink, holds bool
+		if err := store.Pool().QueryRow(ctx, `select status_owner, status_unlink, holds_gate, gate_mark_owner
+			from issues where key = $1`, key).Scan(&statusOwner, &unlink, &holds, &gateOwner); err != nil {
+			t.Fatal(err)
+		}
+		kept := key == other
+		if (statusOwner != nil) != kept || unlink != kept || holds != kept || (gateOwner != nil) != kept {
+			t.Fatalf("%s: rollback must clear only the selected project's count and provisional gate owners", key)
+		}
 	}
 
 	for i, q := range queued {

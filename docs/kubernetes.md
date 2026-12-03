@@ -3448,6 +3448,8 @@ The drop of the column and the delete of the version row go together.
 The release before needs neither, since it never names the column.
 The store reports its highest remaining version row.
 If the rollback leaves `20261129055642_idle_release_declines_work_key` or another later compatible migration recorded, the reported version does not fall past that row.
+On a store that recorded `20261203062000_status_count_owners`, that row stays recorded, so the store still reports `20261203062000`.
+[Rolling back the release that stores no tree](#rolling-back-the-release-that-stores-no-tree) says how Dispatch reads the daemon whole even when the version does not change.
 At the roll-forward, the store finds no row of this version and runs the migration again, which adds the column again, null on every issue.
 
 The rollback loses two things:
@@ -3488,6 +3490,7 @@ commit;
 Where a daemon of another project stays on this release, leave the columns and the version row as they are: the release before names none of the three columns, and its inserts take their defaults.
 Then start the release before.
 A rollback from the release that stores no tree takes that release's own steps first ([Rolling back the release that stores no tree](#rolling-back-the-release-that-stores-no-tree)), and the steps above only to go further back.
+On a store that recorded `20261203062000_status_count_owners`, that row stays recorded, so the store still reports `20261203062000` after the way back.
 
 The rollback loses two things:
 
@@ -4734,6 +4737,10 @@ It still writes the old tree columns for the release before: `issues.tree` once,
 It writes `run_retros.tree` the same way, as the stored tree of the issue whose run the row records, since the release before, which runs the retro after a close as main does, reads that column to decide which tree a retro holds and which root architect it wakes: this release reads neither from it, and reads the gate root a retro's finding goes to on the Dispatch chain ([The retro after a close](https://cybermonklabs.github.io/legion/legion/concepts/#the-retro-after-a-close)).
 Its migration `20261122154644_issue_holds_gate` adds `issues.holds_gate`, set on every record whose key is its stored tree.
 Its migration `20261122154645_issue_facts` adds seven columns of `issues` (`retained_until`, `carried_generation`, `carried_gate`, `pending_close`, `seen_seq`, `held_session_writes` and `returns`), six of `claims` (`launch_tree`, `issue_epoch`, `holds_gate`, `launch_owner`, `published_since` and `unpublished_since`) and three of `outbox` (`attempt_number`, `attempt_body` and `returns`), the insert trigger `outbox_returns`, the tables `issue_lifecycles` and `tree_conversions`, and the four functions the design news reads through over the Dispatch chain (`design_news_counts`, `design_news_credits_under`, `design_news_openings_under` and `design_news_told_of`), which the release before does not call.
+`20261203062000_status_count_owners` adds `issues.status_owner`, `issues.status_unlink` and `issues.gate_mark_owner`.
+They let the daemon take back only the status or gate mark a refused row still owns.
+The rollback clears those fields for the project and removes its provisional gate marks.
+It leaves permanent gate marks, the columns and the migration version in place.
 `issues.returns` counts the issue's returns to Legion's work, and `outbox.returns` is the count the row's issue stood at when the row was queued, which the trigger gives every row at its insert: an effect that acts at its phase entry and whose count is below its issue's was queued before a return, and does nothing where it commits (dispatch://INFRA-3320 R20).
 Main's `20261203030347_outbox_kinds` puts the earlier releases' kinds in `outbox_kinds`, including `task_branch` and excluding `merge_holds_changed`; `20261203033814_retention_end` inserts only `retention_end`.
 Its migration `20261129055642_idle_release_declines_work_key` adds `idle_release_declines.work_key` at its default `''`, so a decline's repeated-notice check compares the unpushed commits other than the working-copy commit rather than the working-copy commit's id.
@@ -4785,9 +4792,11 @@ An earlier daemon reads this much of the release:
 
 - **The trees Dispatch shows of the project.**
   This release's state events name each issue's tree as its Dispatch chain gives it (`record.ObservedTrees`), where a release from `20261126163320_state_events` on named the tree the record stores.
-  The database step below removes version `20261203033814`, so a rollback to the release that keeps the outbox's kinds in a table reports `20261203030347`.
-  Dispatch reads the whole daemon at a boot where the schema version differs from the version Dispatch last read, both on rollback and on roll forward.
-  If it did not see the intermediate version, `PUT` the project's Legion setting with its same URL after that boot to make it read the daemon whole.
+  The database step below removes version `20261203033814`, but the store still reports `20261203062000` because `20261203062000_status_count_owners` stays recorded above it.
+  The store still reports `20261203062000` if the rollback goes further back and also removes `20261203030347_outbox_kinds`.
+  Dispatch reads the daemon whole at a boot where the schema version differs from the version Dispatch last read.
+  Since the version does not change, `PUT` the project's Legion setting with its same URL after the earlier image starts, so Dispatch reads that daemon whole and holds the trees it names.
+  After this release starts again, `PUT` it once more.
 
 - **`issues.tree` and `claims.tree`** need no statement beyond the hand-over roots above: this release wrote each once and never changed it, so an issue whose Dispatch parent changed since its record stands in its old tree again.
 
@@ -4815,7 +4824,7 @@ delete from outbox where split_part(issue, '-', 1) = '<PROJECT>' and (kind = 're
   or (kind = 'reparent_seed' and coalesce(payload->>'parent', '') = '')
   or (kind = 'dispatch_status' and (payload ? 'includeChildren' or payload ? 'unlinkChildren' or payload ? 'includeParent')));
 -- The keys this release adds to the payloads of the kinds the release before reads.
-update outbox set payload = payload - 'generation' - 'entry' - 'after' - 'controller' - 'dispatchStatus' - 'call' - 'caller'
+update outbox set payload = payload - 'generation' - 'entry' - 'after' - 'controller' - 'dispatchStatus' - 'call' - 'caller' - 'tracksCount'
   where kind = 'dispatch_status' and split_part(issue, '-', 1) = '<PROJECT>';
 update outbox set payload = payload - 'generation' - 'entry' - 'to'
   where kind in ('notice', 'controller_notice') and split_part(issue, '-', 1) = '<PROJECT>';
@@ -4835,6 +4844,10 @@ update outbox set payload = case when coalesce(payload->>'launcher', '') = 'true
 update outbox set payload = payload - 'podUid' where kind = 'supervise' and split_part(issue, '-', 1) = '<PROJECT>';
 update outbox set payload = payload - 'generation' - 'entry' - 'oldParent' - 'phase' - 'slot' - 'steps'
   where kind = 'reparent_seed' and split_part(issue, '-', 1) = '<PROJECT>';
+-- Take back provisional gate marks, leaving the marks of issues that ran as roots.
+update issues set holds_gate = holds_gate and gate_mark_owner is null,
+    gate_mark_owner = null, status_owner = null, status_unlink = false
+  where project = '<PROJECT>' and (gate_mark_owner is not null or status_owner is not null);
 -- Each root the conversion made of a hand-over that had landed, as the release before's re-admission leaves one.
 insert into handed_over_roots (issue, generation, gate_carried)
   select key, carried_generation, carried_gate from issues
@@ -4928,6 +4941,7 @@ A rollback moves each project's worker image back with its daemon image.
 A project upgrades to this release only from a release that carries dispatch://INFRA-4728, dispatch://INFRA-4729 and dispatch://INFRA-4731.
 Its Dispatch runs dispatch://INFRA-4731's status-change route before the daemon upgrades, since this release sends each status write that carries an option there.
 On roll forward, `Migrate` runs each migration whose version row the way back deleted, including `20261203030347_outbox_kinds` if the rollback crossed it, then `20261203033814_retention_end` to insert `retention_end` again.
+The store still reports `20261203062000` after the roll-forward, since its row was never deleted.
 A roll forward after a rollback converts again from the state the earlier release left, its rows included.
 That conversion also marks each claim the earlier release wrote whose issue holds its own gate, before the daemon builds any claim's machine, so an architect an operator started on a root while the rollback held is that tree's root again, and the operator's close of the tree is accepted.
 It opens the lifecycle of each issue whose claims the earlier release started, and binds those claims to it, before the daemon builds any claim's machine, so each of them launches again.
@@ -5514,7 +5528,7 @@ The test runs no way back but the two blocks.
 A rollback of a store that #4903's release migrated runs the way back in the header of `20261121170714_dispatch_issue_applied_seq.up.sql` first, which deletes that version's row.
 `20261123165139_experiment_assignment_plan`, of #4930's release, keeps its version row: that release's rollback ([Rolling back the release whose experiment sets how each issue is done](#rolling-back-the-release-whose-experiment-sets-how-each-issue-is-done)) runs no statement.
 `20261123212127_claim_start_failure_after_ready.up.sql`, of #5278's release, carries no way back, since an earlier release reads the start failures it emptied as none recorded.
-`20261122154644_issue_holds_gate` and `20261122154645_issue_facts`, of dispatch://INFRA-4730's release, keep their version rows: that release's rollback ([Rolling back the release that stores no tree](#rolling-back-the-release-that-stores-no-tree)) deletes the version row of `20261203033814_retention_end` alone.
+`20261122154644_issue_holds_gate`, `20261122154645_issue_facts` and `20261203062000_status_count_owners`, of dispatch://INFRA-4730's release, keep their version rows: that release's rollback ([Rolling back the release that stores no tree](#rolling-back-the-release-that-stores-no-tree)) deletes the version row of `20261203033814_retention_end` alone.
 `20261124060500_issue_priority.up.sql`, of #5365's release, carries no way back, since an earlier release names the columns of `issues` in each statement and leaves `priority` alone.
 `20261124073512_claim_cause_times.up.sql`, of #5349's release, carries no way back either, since an earlier release names none of the four columns it adds.
 What that rollback costs is the two times: the earlier release rewrites a claim's cause and leaves standing the time and the digest of the cause before it, and #5349's release serves a time only while its digest is the digest of the cause the claim holds, and a start failure's time before the claim's `lastReady` as none (the migration's header).

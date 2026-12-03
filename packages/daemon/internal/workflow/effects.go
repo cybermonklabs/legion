@@ -291,7 +291,7 @@ func ReviewerTask(ctx context.Context, tx pgx.Tx, store record.Store, issue, tas
 // (record.CloseStatusWrite): the ordinary rule drops a row whose issue has left the workflow, which
 // is every close, so a close judged by it would be lost on its first ISSUE_CHANGED and leave the
 // issue open in Dispatch for good.
-func (e *Engine) status(ctx context.Context, tx pgx.Tx, issue record.Issue, status, reason string) error {
+func (e *Engine) status(ctx context.Context, tx pgx.Tx, issue *record.Issue, status, reason string) error {
 	if status == "" || issue.Status == status {
 		if reason == "" {
 			return nil
@@ -301,7 +301,19 @@ func (e *Engine) status(ctx context.Context, tx pgx.Tx, issue record.Issue, stat
 	if record.OutOfWorkflow(status) {
 		return e.enqueue(ctx, tx, issue.Key, record.CloseStatusWrite(status, issue.Status, "", issue.Generation))
 	}
-	return e.enqueue(ctx, tx, issue.Key, record.OrdinaryStatusWrite(status, issue.Status, reason))
+	return e.queueStatusCount(ctx, tx, issue, record.OrdinaryStatusWrite(status, issue.Status, reason))
+}
+
+// queueStatusCount gives the next write of issue's status its owner.
+func (e *Engine) queueStatusCount(ctx context.Context, tx pgx.Tx, issue *record.Issue, write record.StatusWrite) error {
+	write.TracksCount = true
+	row, err := queuedRow(ctx, tx, e.store, issue.Key, write, e.now())
+	if err != nil {
+		return err
+	}
+	issue.StatusOwner, err = e.store.EnqueueID(ctx, tx, row)
+	issue.StatusUnlink, issue.CountsStatus = false, true
+	return err
 }
 
 // moveReason is what a move's status write posts on the issue, for the one move nothing else on
@@ -1100,6 +1112,21 @@ func startOrOwe(ctx context.Context, tx pgx.Tx, store record.Store, issue string
 	// the daemon kept sending. When a send works, the worker's own claim steps move the tree
 	// through the quiet measure (record.QuietTrees), which is where a recovery is read.
 	if move == newsOfTheIssue {
+		stored, err := store.Issue(ctx, tx, issue)
+		if err != nil {
+			return err
+		}
+		if stored != nil && stored.GateMarkOwner != 0 {
+			chains, err := record.ReadChainsOf(ctx, tx, store, stored.Project, []string{issue})
+			if err != nil {
+				return err
+			}
+			if chains.IsRoot(issue) {
+				if err := store.MarkHoldsGate(ctx, tx, []string{issue}); err != nil {
+					return err
+				}
+			}
+		}
 		if err := store.MarkIssueMoved(ctx, tx, issue, at); err != nil {
 			return err
 		}

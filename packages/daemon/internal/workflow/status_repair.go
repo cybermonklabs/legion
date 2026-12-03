@@ -96,9 +96,7 @@ func (e *Engine) correctStatuses(ctx context.Context, tx pgx.Tx, chains *record.
 		// enqueueing anything when the record's own Status already holds the status asked for. An
 		// issue whose record says one thing while Dispatch shows another is exactly what this
 		// repair is for, so that guard would drop the write it exists to make.
-		if err := e.enqueue(ctx, tx, issue.Key, record.OrdinaryStatusWrite(want, issue.DispatchStatus, "")); err != nil {
-			return err
-		}
+		write := record.OrdinaryStatusWrite(want, issue.DispatchStatus, "")
 		recorded := issue.DispatchStatus
 		// Only Status moves. DispatchStatus keeps what Dispatch last showed, because its writers
 		// stay the Dispatch event (Engine.keepStatus and the create) and
@@ -107,10 +105,15 @@ func (e *Engine) correctStatuses(ctx context.Context, tx pgx.Tx, chains *record.
 		// the new status before anything wrote it there, and the next run would then find nothing
 		// to repair for a write that never left the outbox.
 		if issue.Status != want {
+			if err := e.queueStatusCount(ctx, tx, &issue, write); err != nil {
+				return err
+			}
 			issue.Status = want
 			if err := e.WriteIssue(ctx, tx, issue); err != nil {
 				return err
 			}
+		} else if err := e.enqueue(ctx, tx, issue.Key, write); err != nil {
+			return err
 		}
 		queued++
 		e.logOnCommit(ctx, "workflow: the status repair queues the status of the issue's phase", "issue", issue.Key,

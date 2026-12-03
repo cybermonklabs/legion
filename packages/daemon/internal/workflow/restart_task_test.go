@@ -141,7 +141,7 @@ func TestATodoOnAStoppedRootStartsItsTaskAtStepOne(t *testing.T) {
 		if !reflect.DeepEqual(ends, []string{"stopped"}) {
 			t.Fatalf("the tester's step record ends %v, want the one end of the stop, stopped", ends)
 		}
-		if got := statusWrites(t, pool, root.Key)[statuses:]; len(got) != 1 || got[0] != record.OrdinaryStatusWrite("in_progress", "todo", "") {
+		if got := statusWrites(t, pool, root.Key)[statuses:]; len(got) != 1 || got[0] != countedStatusWrite("in_progress", "todo") {
 			t.Fatalf("the todo queued the status writes %+v, want the one of implementing over the todo Dispatch shows", got)
 		}
 		line := logged.String()

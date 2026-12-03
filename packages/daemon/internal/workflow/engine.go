@@ -569,12 +569,30 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 			return intake.Result{}, err
 		}
 	}
+	if issue.GateMarkOwner != 0 && issue.Parent != nil && fact.Parent == "" {
+		// Dispatch has made it a root. The mark no longer depends on a queued unlink.
+		if err := e.store.MarkHoldsGate(ctx, tx, []string{issue.Key}); err != nil {
+			return intake.Result{}, err
+		}
+	}
 	// The engine reacts to a newer status alone: an event carrying the status the record holds is
 	// an edit, which it leaves to the observation admission records (admit's recordObservation).
+	confirmed := fact.StatusRow != 0 && fact.StatusRow == issue.StatusOwner
+	if issue.StatusOwner != 0 && (confirmed ||
+		fact.StatusRow == 0 && (fact.StatusMove || fact.Status != issue.DispatchStatus) &&
+			(!fact.DaemonActor || fact.Status == issue.Status)) {
+		if err := e.store.SetStatusOwner(ctx, tx, issue.Key, 0, false); err != nil {
+			return intake.Result{}, err
+		}
+		issue.StatusOwner, issue.StatusUnlink = 0, false
+	}
 	if fact.Status == issue.Status {
 		return intake.Result{}, nil
 	}
-	if fact.StatusCounted {
+	if fact.DaemonActor && issue.StatusOwner != 0 && !(fact.Status == "done" && issue.PendingClose != nil) {
+		return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
+	}
+	if confirmed || fact.StatusCounted {
 		return intake.Result{}, e.keepStatus(ctx, tx, *issue, fact)
 	}
 	// The daemon's own write of an earlier status, while a later status write it queued for the
@@ -3217,7 +3235,7 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 // the phase the task's new place derives, which its From names.
 func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, issue *record.Issue, w *Walk, trigger TriggerKind, to phase.Phase, status string,
 	hold *record.Hold, handoff record.PhaseRow, pr *record.PullRequest, reason string) (phase.Phase, error) {
-	if err := e.status(ctx, tx, *issue, status, moveReason(trigger, issue.Phase, to, reason)); err != nil {
+	if err := e.status(ctx, tx, issue, status, moveReason(trigger, issue.Phase, to, reason)); err != nil {
 		return "", err
 	}
 	if err := e.nameMoveEnd(ctx, *w, *issue, trigger, to, handoff); err != nil {

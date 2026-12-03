@@ -305,7 +305,7 @@ func (e *Engine) restartTask(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	}
 	status := PhaseStatus(to)
 	if status != issue.DispatchStatus {
-		if err := e.enqueue(ctx, tx, issue.Key, record.OrdinaryStatusWrite(status, issue.DispatchStatus, "")); err != nil {
+		if err := e.queueStatusCount(ctx, tx, &issue, record.OrdinaryStatusWrite(status, issue.DispatchStatus, "")); err != nil {
 			return err
 		}
 	}

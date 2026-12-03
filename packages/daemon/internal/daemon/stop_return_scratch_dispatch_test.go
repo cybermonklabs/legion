@@ -363,6 +363,8 @@ func (r *stopReturnRig) statusRowGone(key string) {
 //     them, and held after that read until the daemon has resumed the issue, the close writes no
 //     done either: it waits until the record has seen the read's sequence before it checks the
 //     entry, and a head that checked the entry right after its read writes done here.
+//   - held on the fact lock before posting its reason while a stop commits, the close writes
+//     neither the reason nor done: the stop dropped the leased row.
 //
 // The plain case is the close with nothing between: the row posts its reason before it writes,
 // and that message's own event, which no handler takes, moves the issue's cursor
@@ -406,7 +408,7 @@ func TestAQueuedClosePausedAcrossAStopWritesNothing(t *testing.T) {
 		issue := running[0]
 		before := r.fence(issue.Key)
 		r.checked.arm(closeRowOf(issue.Key))
-		r.queueClose(issue.Key)
+		r.queueClose(issue.Key, "Closed by its architect: a close queued at this phase entry")
 		r.checked.reached(t, "the close's check")
 		r.moved(issue.Key, "backlog")
 		// The person's return to in_progress leaves Dispatch at the status the close observed, so
@@ -427,7 +429,9 @@ func TestAQueuedClosePausedAcrossAStopWritesNothing(t *testing.T) {
 		issue := running[1]
 		before := r.fence(issue.Key)
 		r.checked.arm(closeRowOf(issue.Key))
-		r.queueClose(issue.Key)
+		// Use no reason here: a reason post now checks the lease under the fact lock,
+		// which the held stop will own. The plain case above proves the reason path.
+		r.queueClose(issue.Key, "")
 		r.checked.reached(t, "the close's check")
 		r.consumer.arm(func(fact intake.Fact) bool {
 			read, ok := fact.(intake.DispatchIssue)
@@ -459,17 +463,92 @@ func TestAQueuedClosePausedAcrossAStopWritesNothing(t *testing.T) {
 			t.Fatalf("the record of %s = %+v, want it in implementing with no close acknowledged", issue.Key, got)
 		}
 	})
+
+	t.Run("held on the fact lock before posting its reason", closeReasonBehindStop)
 }
 
-// queueClose queues the daemon's own close of key at the fence key stands at, its reason posted
-// first, as the close paths queue it (record.CloseStatusWrite, record.NewFencedRow).
-func (r *stopReturnRig) queueClose(key string) {
+// closeReasonBehindStop runs one outbox row against scratch Dispatch. The first read sees the
+// issue in work. The person's stop then drops the row in the workflow's transaction, which
+// waits to commit until Postgres shows the runner waiting on the fact lock. The only two
+// writers in this daemon database are that stop and that runner.
+func closeReasonBehindStop(t *testing.T) {
+	baseURL, token := startScratchDispatch(t)
+	key := createScratchDispatchIssue(t, baseURL)
+	setDispatchStatus(t, baseURL, key, "in_progress")
+	pool := isolatedOutboxPool(t)
+	records := record.NewStore()
+	seedRecord(t, pool, record.Issue{Key: key, Status: "in_progress", DispatchStatus: "in_progress"})
+	seenAsDispatchShows(t, pool, baseURL, token, key)
+	const reason = "Closed by its architect: this queued reason must not cross the stop"
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, key, record.CloseStatusWrite("done", "in_progress", reason, 1), time.Now()))
+
+	ctx, cancel := context.WithTimeout(t.Context(), 25*time.Second)
+	defer cancel()
+	board := dispatch.New(baseURL, dispatch.BearerTransport(token, nil))
+	engine := keptEngine(records)
+	stopped := make(chan error, 1)
+	client := &interleaving{Client: board, act: func() {
+		parked := movedByPerson(t, baseURL, key, "backlog")
+		holding := make(chan struct{})
+		go func() {
+			fact := intake.DispatchIssue{Key: key, Seq: parked.LastSeq, Type: "issue.updated", Status: "backlog",
+				Title: key, Rank: "U", ResolvedRepo: "acme/widgets", HandedOver: true}
+			_, err := intake.ApplyFact(ctx, pool, "dispatch", fmt.Sprintf("stop-before-close:%d", parked.LastSeq), fact, engine,
+				outboxFollow(func(ctx context.Context, tx pgx.Tx) error {
+					close(holding)
+					if !factLockWaited(pool) {
+						return fmt.Errorf("the close did not wait for the stop's fact lock")
+					}
+					return records.AdvanceSeenSeq(ctx, tx, key, parked.LastSeq)
+				}))
+			stopped <- err
+		}()
+		select {
+		case <-holding:
+		case err := <-stopped:
+			t.Fatalf("the stop did not reach its commit: %v", err)
+		case <-ctx.Done():
+			t.Fatalf("wait for the stop to hold the fact lock: %v", ctx.Err())
+		}
+	}}
+	runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: client,
+		handlers: []intake.Handler{engine}, now: time.Now, log: quietLogger()}
+	if err := runner.RunOnce(ctx); err != nil {
+		t.Fatalf("run the queued close: %v", err)
+	}
+	select {
+	case err := <-stopped:
+		if err != nil {
+			t.Fatalf("commit the stop: %v", err)
+		}
+		t.Log("the close waited for the fact lock before the stop committed")
+	case <-ctx.Done():
+		t.Fatalf("wait for the stop to commit: %v", ctx.Err())
+	}
+	if n := statusRowsOf(t, pool, key); n != 0 {
+		t.Errorf("%s keeps %d status rows, want the queued close gone", key, n)
+	}
+	if got := dispatchStatusOf(t, baseURL, token, key); got != "backlog" {
+		t.Errorf("Dispatch shows %s as %s after the dropped close ran, want the person's backlog", key, got)
+	}
+	bodies, err := board.MessageBodiesSince(ctx, key, time.Time{})
+	if err != nil {
+		t.Fatalf("read the messages of %s: %v", key, err)
+	}
+	if slices.ContainsFunc(bodies, func(body string) bool { return strings.Contains(body, reason) }) {
+		t.Errorf("the dropped close posted its reason to scratch Dispatch: %q", reason)
+	}
+}
+
+// queueClose queues the daemon's own close of key at the fence key stands at. If supplied, its
+// reason is posted first (record.CloseStatusWrite, record.NewFencedRow).
+func (r *stopReturnRig) queueClose(key, reason string) {
 	r.t.Helper()
 	recorded := r.record(key)
 	if err := store.Transact(r.t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		records := record.NewStore()
 		row, err := record.NewFencedRow(r.t.Context(), tx, records, key,
-			record.CloseStatusWrite("done", "in_progress", "Closed by its architect: a close queued at this phase entry", recorded.Generation), time.Now())
+			record.CloseStatusWrite("done", "in_progress", reason, recorded.Generation), time.Now())
 		if err != nil {
 			return err
 		}

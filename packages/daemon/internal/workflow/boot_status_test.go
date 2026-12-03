@@ -36,7 +36,7 @@ func TestTheBootWritesTheStatusOfAPhaseAnIssueAlreadyStoodIn(t *testing.T) {
 
 	applyMirrored(t, pool, testEngine(config.DesignGateRootIssues, nil), "boot", intake.DaemonBooted{})
 
-	want := []record.StatusWrite{record.OrdinaryStatusWrite("in_progress", "todo", "")}
+	want := []record.StatusWrite{countedStatusWrite("in_progress", "todo")}
 	if got := statusWrites(t, pool, "LEGION-209"); len(got) != len(want) || got[0] != want[0] {
 		t.Fatalf("the status writes the boot queued for the planning child = %+v, want %+v", got, want)
 	}
@@ -110,7 +110,7 @@ func TestTheBootCorrectsNoStatusOfATreeWaitingForItsFirstStart(t *testing.T) {
 	if waiting := waitingNow(t, pool); !slices.Contains(waiting, "LEGION-300") {
 		t.Fatalf("the waiting line after the boot = %v, want the carried root LEGION-300 still in it", waiting)
 	}
-	want := []record.StatusWrite{record.OrdinaryStatusWrite("in_progress", "todo", "")}
+	want := []record.StatusWrite{countedStatusWrite("in_progress", "todo")}
 	if got := statusWrites(t, pool, "LEGION-209"); len(got) != len(want) || got[0] != want[0] {
 		t.Fatalf("the status writes the boot queued for the live tree's planning child = %+v, want %+v", got, want)
 	}

@@ -1273,7 +1273,7 @@ func (r *outbox) settleMoved(ctx context.Context, row record.OutboxRow, write re
 		return err
 	}
 	kept := err == nil || statusWritesOf(err).status
-	if write.Moved == nil && kept {
+	if write.Moved == nil && kept && !write.UnlinkChildren {
 		return err
 	}
 	refusedID := parentRuleFactID(row)
@@ -1292,7 +1292,7 @@ func (r *outbox) settleMoved(ctx context.Context, row record.OutboxRow, write re
 			return readErr
 		}
 	}
-	if len(undo) > 0 || !kept {
+	if len(undo) > 0 || !kept || write.UnlinkChildren {
 		fact := intake.MovedSettled{Issue: row.Issue, Row: row.ID, Undo: undo, Kept: kept}
 		handlers := r.handlers
 		if !kept {

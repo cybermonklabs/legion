@@ -34,8 +34,17 @@ import (
 var _ intake.Handler = (*Admission)(nil)
 
 // promotedStatus is the status write a root's promotion queues: in_progress over the todo it
-// waited at, read without its fence as effects reads every row.
-var promotedStatus = record.OrdinaryStatusWrite("in_progress", "todo", "")
+// waited at, read without its fence as effects reads every row. It counts the status it writes,
+// so the row owns that count on the issue's record (record.Issue.StatusOwner).
+var promotedStatus = countedStatus("in_progress", "todo")
+
+// countedStatus is the ordinary status write of status over observed that counts it on the
+// issue's record before Dispatch echoes it (record.StatusWrite.TracksCount).
+func countedStatus(status, observed string) record.StatusWrite {
+	write := record.OrdinaryStatusWrite(status, observed, "")
+	write.TracksCount = true
+	return write
+}
 
 func TestApplyFactAdmitsRootAndQueuesWhenFull(t *testing.T) {
 	pool := migratedPool(t)

@@ -153,7 +153,7 @@ func (s *Postgres) Processed(ctx context.Context, tx pgx.Tx, source, eventID str
 var issueColumns = `key, tree, project, title, parent, phase, generation, status, rank, handed_over, taken_back, linger_until, held_from, last_dispatch_seq, coalesce(hold_reason, ''), dispatch_status, repo, default_branch, github_repo, repo_before, repo_corrected_at, repo_change_pending, repo_change_reason, awaiting_ask, awaiting_gate_version, coalesce(awaiting_artifact, ''), awaiting_answered_at, coalesce(awaiting_answered_by, ''), coalesce(awaiting_answered_detail, ''), coalesce(awaiting_answered_document_at = awaiting_answered_at, false), coalesce(awaiting_answered_version, 0), coalesce(awaiting_answered_artifact, ''), coalesce(awaiting_answered_step, ''), awaiting_since_seq, awaiting_since, handout_seq, coalesce(declared_seq, 0), declared_at, nullif(ancestry, '{}'), handed_over_from, coalesce(told_parent, ''), moved_at, tree_stalled_told_at, released_for_wait_at, coalesce(view_of, ''), children_wait_start, children_wait_task, children_wait_reason, children_wait_since, nullif(children_wait_children, '{}'), children_waited_at, holds_gate, retained_until, carried_generation, carried_gate, pending_close, seen_seq, held_session_writes, priority, resolved_known, resolved_priority, priority_from, ` +
 	`coalesce(merge_number, 0), coalesce(merge_head, ''), coalesce(merge_sha, ''), coalesce(merge_base, ''), coalesce(merge_repo, ''), merged_at, ` +
 	`close_wait_since, close_wait, closed_on_checks_at, coalesce(next_change, 0), coalesce(next_change_follows, 0), branch_started_generation, next_changes, merger_completion_owed, standing_told_at, coalesce(observed_step_role, ''), claim_left, returns, ` +
-	pods.RunningColumn("issues.key", "issues.generation")
+	pods.RunningColumn("issues.key", "issues.generation") + `, coalesce(status_owner, 0), status_unlink, coalesce(gate_mark_owner, 0)`
 
 var issueByKeySQL = "select " + issueColumns + " from issues where key = $1"
 
@@ -370,15 +370,20 @@ var putIssueSQL = `insert into issues (key, tree, project, title, parent, phase,
 		retained_until, carried_generation, carried_gate, pending_close, seen_seq, held_session_writes, priority,
 		resolved_known, resolved_priority, priority_from,
 		close_wait_since, close_wait, closed_on_checks_at, next_change, next_change_follows, next_changes, merger_completion_owed, standing_told_at, tree_generation,
+		status_owner, status_unlink,
 		observed_step_role)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, nullif($15::text, ''), $16, $17, $18, $19, $20, $21, $22, $23, nullif($24::text, ''), nullif($25::text, ''), $26, $27,
 		coalesce($28::text[], '{}'), $29, nullif($30::text, ''), nullif($31::integer, 0), $32, nullif($33::text, ''), nullif($34::text, ''), nullif($35::text, ''),
 		$36, $37, $38, $39, nullif($40::text[], '{}'), $41,
 		$42, $43, $44, $45, $46, $47, $48::jsonb, $49, $50, $51, $52, $53, $54, $55, nullif($56::bigint, 0), nullif($57::integer, 0), $58, $59, $60, $7,
-		case when $61::boolean then ` + pods.StepRoleSQL("$1", "$7") + ` else '' end)
+		nullif($62::bigint, 0), $63, case when $61::boolean then ` + pods.StepRoleSQL("$1", "$7") + ` else '' end)
 		on conflict (key) do update set project = excluded.project, title = excluded.title,
 		parent = excluded.parent, phase = excluded.phase, generation = excluded.generation,
 		status = excluded.status, rank = excluded.rank, handed_over = excluded.handed_over, taken_back = excluded.taken_back,
+		status_owner = case when $64 then excluded.status_owner
+			when issues.status is distinct from excluded.status then null else issues.status_owner end,
+		status_unlink = case when $64 then excluded.status_unlink
+			when issues.status is distinct from excluded.status then false else issues.status_unlink end,
 		linger_until = excluded.linger_until,
 		held_from = excluded.held_from, last_dispatch_seq = excluded.last_dispatch_seq,
 		hold_reason = excluded.hold_reason, dispatch_status = excluded.dispatch_status,
@@ -508,7 +513,7 @@ func (s *Postgres) PutIssue(ctx context.Context, tx pgx.Tx, issue Issue) error {
 		issue.RetainedUntil, int64(issue.CarriedGeneration), issue.CarriedGate, pendingClose, issue.SeenSeq, string(heldWrites), issue.Priority.Level(),
 		issue.Resolved.Known, resolvedLevel, issue.Resolved.From,
 		issue.CloseWaitSince, closeWait, issue.ClosedOnChecksAt, int64(issue.NextChange), issue.NextChangeFollows, issue.NextChanges, issue.MergerCompletionOwed, issue.StandingToldAt,
-		StandsAt(issue) == phase.Step}
+		StandsAt(issue) == phase.Step, issue.StatusOwner, issue.StatusUnlink, issue.CountsStatus}
 	// With the state events on (PublishState), the write is compared with the row it replaces:
 	// the observed columns are read with the row locked, so nothing moves them before the upsert,
 	// and the upsert returns them as Postgres stores them — its times at microseconds — so the
@@ -650,18 +655,38 @@ func (s *Postgres) MarkTreeStalledTold(ctx context.Context, tx pgx.Tx, root stri
 	return nil
 }
 
-// MarkHoldsGate marks each of keys that the daemon records as holding its own gate, in one
-// statement whatever their number: the pass's one write for every recorded issue in Legion's work
-// it finds a root (Chains.IsRoot). PutIssue writes the mark set-only as well, so nothing clears
-// it, and the statement touches no row already marked. A key with no record matches no row and
-// writes nothing, and no keys write nothing.
+// SetStatusOwner records the owner after the transaction has written the counted status.
+func (s *Postgres) SetStatusOwner(ctx context.Context, tx pgx.Tx, key string, owner int64, unlink bool) error {
+	_, err := tx.Exec(ctx, `update issues set status_owner = nullif($2::bigint, 0), status_unlink = $3 where key = $1`, key, owner, unlink)
+	return err
+}
+
 func (s *Postgres) MarkHoldsGate(ctx context.Context, tx pgx.Tx, keys []string) error {
+	return s.MarkProvisionalGates(ctx, tx, keys, 0)
+}
+
+// MarkProvisionalGates marks newly recognized roots. A permanent mark also confirms
+// an existing provisional one, for example when the issue starts as a root.
+func (s *Postgres) MarkProvisionalGates(ctx context.Context, tx pgx.Tx, keys []string, owner int64) error {
 	if len(keys) == 0 {
 		return nil
 	}
-	tag, err := tx.Exec(ctx, "update issues set holds_gate = true where key = any($1) and not holds_gate", keys)
+	tag, err := tx.Exec(ctx, `update issues set holds_gate = true, gate_mark_owner = nullif($2::bigint, 0)
+		where key = any($1) and (not holds_gate or ($2 = 0 and gate_mark_owner is not null))`, keys, owner)
 	if err != nil {
 		return fmt.Errorf("mark %v as holding their own gates: %w", keys, err)
+	}
+	noteRowsWritten(ctx, tag)
+	return nil
+}
+
+func (s *Postgres) SettleGateMarks(ctx context.Context, tx pgx.Tx, owner int64, kept bool) error {
+	if owner == 0 {
+		return nil
+	}
+	tag, err := tx.Exec(ctx, `update issues set holds_gate = $2, gate_mark_owner = null where gate_mark_owner = $1`, owner, kept)
+	if err != nil {
+		return fmt.Errorf("settle gate marks of status row %d: %w", owner, err)
 	}
 	noteRowsWritten(ctx, tag)
 	return nil
@@ -950,7 +975,7 @@ func scanIssue(row scanner) (*Issue, error) {
 		&pendingClose, &issue.SeenSeq, &heldWrites, &priority, &issue.Resolved.Known, &resolvedPriority, &issue.Resolved.From,
 		&issue.Merge.Number, &issue.Merge.Head, &issue.Merge.SHA, &issue.Merge.Base, &issue.Merge.Repo, &mergedAt,
 		&issue.CloseWaitSince, &closeWait, &issue.ClosedOnChecksAt, &nextChange, &issue.NextChangeFollows, &branchStarted, &issue.NextChanges, &issue.MergerCompletionOwed, &issue.StandingToldAt,
-		&observedStepRole, &claimLeft, &issue.Returns, &running); err != nil {
+		&observedStepRole, &claimLeft, &issue.Returns, &running, &issue.StatusOwner, &issue.StatusUnlink, &issue.GateMarkOwner); err != nil {
 		return nil, err
 	}
 	if carriedGeneration < 0 {
@@ -5212,28 +5237,13 @@ func (s *Postgres) WaitingRetentionEnds(ctx context.Context, tx pgx.Tx, issue st
 
 const statusWritesOfIssue = `kind = $1 and issue = $2`
 
-// StatusWritesToDrop reads the moved lists without deleting rows. Lock those rows so an outbox
-// finish cannot remove a moved list between judging a status call and dropping its rows.
-func (s *Postgres) StatusWritesToDrop(ctx context.Context, tx pgx.Tx, issue string) ([]DroppedStatusWrite, error) {
-	rows, err := tx.Query(ctx, `select id, payload->'moved' from outbox where `+statusWritesOfIssue+
-		` and payload->'moved' is not null order by id for update`, string(OutboxKindDispatchStatus), issue)
-	if err != nil {
-		return nil, fmt.Errorf("read the queued status writes of %s: %w", issue, err)
-	}
-	moved, err := pgx.CollectRows(rows, scanStatusWriteMove)
-	if err != nil {
-		return nil, fmt.Errorf("read the queued status writes of %s: %w", issue, err)
-	}
-	return moved, nil
-}
-
-// DropStatusWrites deletes every queued status write of issue and answers each it deleted whose
-// payload names the issues its option moves (payload key "moved", StatusWrite.Moved), by id
-// (Store.DropStatusWrites).
+// DropStatusWrites deletes and returns every status row for issue, in queue order.
 func (s *Postgres) DropStatusWrites(ctx context.Context, tx pgx.Tx, issue string) ([]DroppedStatusWrite, error) {
-	rows, err := tx.Query(ctx, `with dropped as (delete from outbox where `+statusWritesOfIssue+`
-		returning id, payload->'moved' as moved)
-		select id, moved from dropped where moved is not null order by id`, string(OutboxKindDispatchStatus), issue)
+	rows, err := tx.Query(ctx, `delete from outbox where `+statusWritesOfIssue+`
+		returning id, coalesce(payload->>'status', ''), coalesce((payload->>'tracksCount')::boolean, false),
+			coalesce((payload->>'unlinkChildren')::boolean, false), coalesce(payload->>'call', ''),
+			coalesce((payload->>'controller')::boolean, false), payload->'moved'`,
+		string(OutboxKindDispatchStatus), issue)
 	if err != nil {
 		return nil, fmt.Errorf("drop the queued status writes of %s: %w", issue, err)
 	}
@@ -5241,12 +5251,13 @@ func (s *Postgres) DropStatusWrites(ctx context.Context, tx pgx.Tx, issue string
 	if err != nil {
 		return nil, fmt.Errorf("drop the queued status writes of %s: %w", issue, err)
 	}
+	slices.SortFunc(moved, func(a, b DroppedStatusWrite) int { return cmp.Compare(a.Row, b.Row) })
 	return moved, nil
 }
 
 func scanStatusWriteMove(row pgx.CollectableRow) (DroppedStatusWrite, error) {
 	var write DroppedStatusWrite
-	err := row.Scan(&write.Row, &write.Moved)
+	err := row.Scan(&write.Row, &write.Status, &write.TracksCount, &write.Unlink, &write.Call, &write.Controller, &write.Moved)
 	return write, err
 }
 

@@ -322,9 +322,18 @@ type Issue struct {
 	// a root's rows exist only once its architect registers a step, and a hand-over of an earlier
 	// release copied a root's rows onto its members. The daemon sets it when it first records an
 	// issue as a root and when a decision pass finds a recorded issue in Legion's work a root
-	// (Store.MarkHoldsGate), and never clears it: PutIssue writes it set-only, so a write carrying
-	// false keeps a true the row holds.
+	// (Store.MarkHoldsGate). A mark that depends on a pending unlink carries GateMarkOwner
+	// and can be taken back; an ordinary PutIssue never clears a mark.
 	HoldsGate bool
+	// StatusOwner is the outbox row that counted Status, or zero for a status Dispatch shows.
+	StatusOwner int64
+	// GateMarkOwner is the unlink row on which a provisional HoldsGate mark depends.
+	// Zero means the mark is permanent or absent.
+	GateMarkOwner int64
+	// StatusUnlink says the row owning Status counted an unlink stop.
+	StatusUnlink bool
+	// CountsStatus is a PutIssue input, never set by a read. It replaces status ownership.
+	CountsStatus bool
 	// RetainedUntil is when a linger the release before converted ends for this issue (decision
 	// 17 of dispatch://INFRA-4730): the first boot's conversion copies a root's linger deadline
 	// still ahead onto the root and onto each issue of its stored tree out of Legion's work, and
@@ -3048,11 +3057,12 @@ type Store interface {
 	// (admit's tellStalledTrees), so each write carries the row forwards anyway, and a key with
 	// no record matches no row and writes nothing.
 	MarkTreeStalledTold(ctx context.Context, tx pgx.Tx, root string, at time.Time) error
-	// MarkHoldsGate marks each of keys that the daemon records as holding its own gate
-	// (Issue.HoldsGate), in one statement however many keys: what a decision pass writes for every
-	// recorded issue in Legion's work it finds a root (Chains.IsRoot). The mark is never cleared,
-	// so a key already marked, a key with no record and no keys at all write nothing.
+	// MarkHoldsGate gives each recorded key a permanent gate mark, including one whose
+	// previous mark was provisional. It writes nothing for a key already marked permanently.
 	MarkHoldsGate(ctx context.Context, tx pgx.Tx, keys []string) error
+	MarkProvisionalGates(ctx context.Context, tx pgx.Tx, keys []string, owner int64) error
+	SettleGateMarks(ctx context.Context, tx pgx.Tx, owner int64, kept bool) error
+	SetStatusOwner(ctx context.Context, tx pgx.Tx, key string, owner int64, unlink bool) error
 	// UnfilledIssues is every record of the Dispatch project key project written before the record
 	// carried its repository, by key; FillIssueRepository fills one such record, once.
 	UnfilledIssues(ctx context.Context, tx pgx.Tx, project string) ([]Issue, error)
@@ -4163,25 +4173,10 @@ type Store interface {
 	// so that a caller whose wake pacing holds one of them gives up that row's place in its queue
 	// (the daemon's projectRecords.DropCatchUps).
 	DropCatchUps(ctx context.Context, tx pgx.Tx, issue string) ([]int64, error)
-	// StatusWritesToDrop reads the moved lists DropStatusWrites would return, in the same order.
-	// It locks those rows until the transaction ends but deletes nothing.
-	StatusWritesToDrop(ctx context.Context, tx pgx.Tx, issue string) ([]DroppedStatusWrite, error)
-	// DropStatusWrites deletes every Dispatch status write of issue the outbox still holds, a row
-	// the runner has leased included, and answers, in the order they were queued, each row it
-	// deleted that names issues its option moves (StatusWrite.Moved, DroppedStatusWrite): the
-	// record counted their statuses when the row was queued, and the caller takes back those
-	// counts in the same transaction, since a dropped row is not written (workflow's
-	// dropStatusWrites), but on each issue the caller's own write moves again, which keeps its
-	// count (workflow's applyCallWrite). A move that takes the issue out of the workflow drops
-	// them, so no write the daemon queued before the move lands over it (workflow's applyStatus,
-	// LeaveUnresumable, applyCallWrite).
-	// A row mid-attempt runs on from memory and writes over no such move: Dispatch refuses a write
-	// sent at a sequence the move has passed (ISSUE_CHANGED); a write whose read came after the
-	// move waits until the record holds the move, which then refuses a write that would take the
-	// issue back into work across the edge of the workflow (the daemon's readStands); and an attempt
-	// of the status-change route is recorded under the row's lease before it is sent
-	// (PutOutboxAttempt), so a row dropped before its attempt is recorded sends none. Its finish
-	// then finds nothing to delete.
+	// DropStatusWrites deletes every status row for issue, including leased rows, and
+	// returns those rows in queue order so the caller can undo the counts they still own.
+	// A runner must check its lease again before sending; a request Dispatch already
+	// received may still complete, and its events describe what it wrote.
 	DropStatusWrites(ctx context.Context, tx pgx.Tx, issue string) ([]DroppedStatusWrite, error)
 	// CountedStatusWriteQueued says whether the outbox still holds a Dispatch status write of issue
 	// that its record has already passed — due, running, backing off or waiting behind an older

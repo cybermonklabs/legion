@@ -221,6 +221,7 @@ func TestEveryRecordFieldIsServedOrExcluded(t *testing.T) {
 		},
 		HandoutSeq: 88, DeclaredSeq: 89, DeclaredAt: declaredAt,
 		HoldsGate: true, RetainedUntil: &retainedUntil, CarriedGeneration: 2, CarriedGate: true,
+		StatusOwner: 54, StatusUnlink: true, GateMarkOwner: 53, CountsStatus: true,
 		PendingClose: &record.PendingClose{Generation: 3, Entry: 4, Kind: "close", Reason: "the person closed it", Refused: true},
 		SeenSeq:      90,
 		HeldSessionWrites: []record.HeldSessionWrite{{Session: "ses_planner_LEGION-501", Status: "done", Seq: 87,

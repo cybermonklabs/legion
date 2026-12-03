@@ -157,7 +157,7 @@ func (e *Engine) awaitChildren(ctx context.Context, tx pgx.Tx, issue record.Issu
 	if err := e.endsAcceptedBases(ctx, tx, issue, status); err != nil {
 		return err
 	}
-	if err := e.status(ctx, tx, issue, status, ""); err != nil {
+	if err := e.status(ctx, tx, &issue, status, ""); err != nil {
 		return err
 	}
 	issue.Phase, issue.Hold, issue.Status = phase.AwaitingChildren, nil, status
@@ -640,7 +640,7 @@ func (e *Engine) ReturnFromChildren(ctx context.Context, tx pgx.Tx, issue record
 		}
 	}
 	status := PhaseStatus(back.Phase)
-	if err := e.status(ctx, tx, issue, status, ""); err != nil {
+	if err := e.status(ctx, tx, &back, status, ""); err != nil {
 		return err
 	}
 	if status != "" {

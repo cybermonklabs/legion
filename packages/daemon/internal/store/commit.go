@@ -266,6 +266,16 @@ func OnCommit(ctx context.Context, fn func()) {
 	scope.hooks = append(scope.hooks, fn)
 }
 
+// WithSavepoint rolls back the write and its registered hooks if write returns an error.
+// It does not end the enclosing transaction.
+func WithSavepoint(ctx context.Context, write func(context.Context, pgx.Tx) error) error {
+	scope := scopeOf(ctx)
+	if scope == nil || !scope.writing.Load() {
+		return errors.New("store: savepoint needs an open commit scope")
+	}
+	return scope.join(ctx, scope.pool, scope.options, write)
+}
+
 // CommitScoped reports whether ctx is within a transaction's commit scope (TransactWith) whose
 // write still runs: a caller that wants a hook to run once the write it just made has committed
 // can tell a transaction that will commit from a write made outside any scope, or after the

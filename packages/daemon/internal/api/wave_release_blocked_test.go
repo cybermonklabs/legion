@@ -327,8 +327,11 @@ func assertEchoMovesOnlyDispatchsView(t *testing.T, h *harness, statuses *status
 	}
 	want := *before
 	want.LastDispatchSeq, want.DispatchStatus = echo.LastSeq, "todo"
+	if before.Status == echo.Status {
+		want.StatusOwner = 0 // The echo confirms the queued count at this status.
+	}
 	if !reflect.DeepEqual(*after, want) {
-		t.Fatalf("the record of %s after its todo event = %#v, want %#v: only Dispatch's status and sequence move", key, *after, want)
+		t.Fatalf("the record of %s after its todo event = %#v, want %#v: only Dispatch's view and a confirmed count owner move", key, *after, want)
 	}
 	if again := outboxRows(t, h, key); !reflect.DeepEqual(again, rows) {
 		t.Fatalf("outbox of %s after its todo event = %v, want %v: the event started or told nothing more", key, again, rows)

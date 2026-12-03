@@ -1,9 +1,10 @@
 -- 20261203033814_retention_end.up.sql — admit the outbox kind for the end of an issue's retention.
 --
 -- This runs after 20261203030347_outbox_kinds, which creates the table. It changes no other kind.
--- The first boot announces this version, above every migration of the release before, so
--- Dispatch reads the daemon whole and sees the tree the Dispatch chain gives instead of the one
--- the daemon stored (record.ObservedTrees, INFRA-3320 R22).
+-- This version and 20261203062000_status_count_owners, the newest of this release, are above
+-- every migration of the release before. The first boot announces the newest, so Dispatch reads
+-- the daemon whole and sees the tree the Dispatch chain gives instead of the one the daemon
+-- stored (record.ObservedTrees, INFRA-3320 R22).
 --
 -- There is no down file. To roll back the whole database, run the last paragraph of this header
 -- with every daemon of the database stopped, before any older migration's way back. Its first

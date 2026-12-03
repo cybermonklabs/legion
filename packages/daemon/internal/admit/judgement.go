@@ -58,14 +58,34 @@ func (a *Admission) readPass(ctx context.Context, tx pgx.Tx) (passRead, error) {
 	// would come back beneath that root holding a gate it never held as a root. One statement marks
 	// every root the read finds unmarked, and none is sent when there is none.
 	var roots []string
+	var provisional map[int64][]string
 	for _, issue := range issues {
 		if !issue.HoldsGate && record.InLegionsWork(issue) && facts.Chains.IsRoot(issue.Key) {
-			roots = append(roots, issue.Key)
+			var owner int64
+			for _, ancestor := range facts.Chains.Chain(issue.Key).Links {
+				if parent, ok := facts.Chains.Record(ancestor); ok && parent.StatusUnlink && record.InWorkStatus(parent.DispatchStatus) {
+					owner = parent.StatusOwner
+					break
+				}
+			}
+			if owner != 0 {
+				if provisional == nil {
+					provisional = make(map[int64][]string)
+				}
+				provisional[owner] = append(provisional[owner], issue.Key)
+			} else {
+				roots = append(roots, issue.Key)
+			}
 		}
 	}
 	if len(roots) > 0 {
 		if err := a.store.MarkHoldsGate(ctx, tx, roots); err != nil {
 			return passRead{}, fmt.Errorf("mark the roots that hold their own gate: %w", err)
+		}
+	}
+	for owner, keys := range provisional {
+		if err := a.store.MarkProvisionalGates(ctx, tx, keys, owner); err != nil {
+			return passRead{}, err
 		}
 	}
 	writes, counted, err := a.store.JudgedWrites(ctx, tx)

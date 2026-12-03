@@ -286,7 +286,7 @@ func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, parent record.Is
 		return false, err
 	}
 	status := PhaseStatus(phase.Retro)
-	if err := e.status(ctx, tx, parent, status, ""); err != nil {
+	if err := e.status(ctx, tx, &parent, status, ""); err != nil {
 		return false, err
 	}
 	parent.Phase, parent.Hold, parent.Status = phase.Retro, nil, status

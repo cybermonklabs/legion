@@ -17,6 +17,7 @@ const (
 	claimReviewLaunchVersion             = 20261130050204
 	controllerPublicationRevisionVersion = 20261201022640
 	retentionEndVersion                  = 20261203033814
+	statusCountOwnersVersion             = 20261203062000
 )
 
 // Rolling back the kind removes its queued rows before deleting the referenced kind, and re-arms
@@ -25,9 +26,9 @@ const (
 func TestTheRetentionEndWayBackAndRollForward(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name            string
-		pastOutboxKinds bool
-		version         int
+		name               string
+		pastOutboxKinds    bool
+		versionBelowOwners int
 	}{
 		{"to main's outbox kinds table", false, migrations.OutboxKinds},
 		{"past main's outbox kinds table", true, mergedIntoIssueBaseVersion},
@@ -77,16 +78,24 @@ func TestTheRetentionEndWayBackAndRollForward(t *testing.T) {
 					t.Fatalf("queue retention_end under the old check: %v, want a check refusal", err)
 				}
 			}
-			if version, err := st.SchemaVersion(ctx); err != nil || version != tc.version {
-				t.Fatalf("schema version after rollback = %d (%v), want %d", version, err, tc.version)
+			if version, err := st.SchemaVersion(ctx); err != nil || version != statusCountOwnersVersion {
+				t.Fatalf("schema version after rollback = %d (%v), want %d", version, err, statusCountOwnersVersion)
+			}
+			var versionBelowOwners int
+			if err := st.pool.QueryRow(ctx, `select max(version) from schema_version where version < $1::bigint`, statusCountOwnersVersion).Scan(&versionBelowOwners); err != nil || versionBelowOwners != tc.versionBelowOwners {
+				t.Fatalf("highest version below status-count owners after rollback = %d (%v), want %d", versionBelowOwners, err, tc.versionBelowOwners)
 			}
 			execAll(t, st, `insert into issues (key,tree,project,title,phase,generation,status,rank,last_dispatch_seq,linger_until)
 				values ('LEGION-500','LEGION-500','LEGION','retained','done',1,'done','B',1,now()+interval '1 hour')`)
 			if _, err := st.Migrate(ctx); err != nil {
 				t.Fatalf("roll forward: %v", err)
 			}
-			if version, err := st.SchemaVersion(ctx); err != nil || version != retentionEndVersion {
-				t.Fatalf("schema version after roll forward = %d (%v), want %d", version, err, retentionEndVersion)
+			if version, err := st.SchemaVersion(ctx); err != nil || version != statusCountOwnersVersion {
+				t.Fatalf("schema version after roll forward = %d (%v), want %d", version, err, statusCountOwnersVersion)
+			}
+			var inserted bool
+			if err := st.pool.QueryRow(ctx, `select exists (select 1 from schema_version where version = $1::bigint)`, retentionEndVersion).Scan(&inserted); err != nil || !inserted {
+				t.Fatalf("retention_end migration recorded after roll forward = %t (%v), want true", inserted, err)
 			}
 			if got := rowsAsText(t, st, kinds); !slices.Equal(got, want) {
 				t.Fatalf("admitted kinds after roll forward = %v, want %v", got, want)

@@ -196,7 +196,7 @@ func TestARestartUnderAnOpenChildWaitsOnTheChild(t *testing.T) {
 	if got := len(roleStartsOf(t, pool, root.Key, claim.RoleImplementer)); got != implementers {
 		t.Fatalf("the todo started the implementer %d times, want never while the child is open", got-implementers)
 	}
-	if got := statusWrites(t, pool, root.Key)[statuses:]; len(got) != 1 || got[0] != record.OrdinaryStatusWrite("in_progress", "todo", "") {
+	if got := statusWrites(t, pool, root.Key)[statuses:]; len(got) != 1 || got[0] != countedStatusWrite("in_progress", "todo") {
 		t.Fatalf("the todo queued the status writes %+v, want the one of awaiting_children over the todo Dispatch shows", got)
 	}
 	if told := noticesOfKind(t, pool, root.Key, AwaitingChildrenNoticeKind); len(told) != 1 || told[0].Phase != phase.Testing ||

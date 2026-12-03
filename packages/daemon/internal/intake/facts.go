@@ -161,6 +161,8 @@ type DispatchIssue struct {
 	// StatusCounted marks Dispatch's reply to a call whose status was already counted on the
 	// named issue. On a recorded issue the reply updates the Dispatch view, not its counted status.
 	StatusCounted bool
+	// StatusRow identifies the row whose Dispatch response confirmed this move.
+	StatusRow int64
 	// LabelSetter is the kind of the Dispatch actor (`user`, `session` or `system`) that added
 	// dispatch.LegionLabel to the issue, by the rule the function LabelSetter states: the actor of
 	// the newest issue.created or issue.updated event in the issue's Dispatch event log whose
@@ -1762,6 +1764,7 @@ func (f CloseRefused) namedIssue() (string, bool) { return f.Issue, true }
 // refusal settles the row's moved issues itself. Its one sender is the outbox's status executor.
 type StatusRefused struct {
 	Issue      string
+	Row        int64
 	Code       string
 	Generation uint64
 	Entry      int64
@@ -3122,6 +3125,12 @@ type queuedEffect struct {
 
 func applyFact(ctx context.Context, pool store.TxPool, source, eventID string, fact Fact, queued queuedEffect, handlers ...Handler) (Result, error) {
 	source, eventID, fact = storetext.Text(source), storetext.Text(eventID), storetext.Strings(fact)
+	if refusal, ok := fact.(StatusRefused); ok && source == "outbox" && refusal.Row == 0 {
+		if id, ok := strings.CutPrefix(eventID, "status-refused:"+refusal.Issue+":"); ok {
+			refusal.Row, _ = strconv.ParseInt(id, 10, 64)
+			fact = refusal
+		}
+	}
 	joins := store.CommitScoped(ctx)
 	if !joins {
 		ctx = readFact(ctx, pool, fact, handlers)

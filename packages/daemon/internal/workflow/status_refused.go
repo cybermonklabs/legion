@@ -39,8 +39,15 @@ func (e *Engine) statusRefused(ctx context.Context, tx pgx.Tx, fact intake.Statu
 	if err != nil {
 		return intake.Result{}, err
 	}
+	if err := e.store.SettleGateMarks(ctx, tx, fact.Row, false); err != nil {
+		return intake.Result{}, err
+	}
+	owner, err := e.statusAnswerOwner(ctx, tx, fact.Issue, fact.Row)
+	if err != nil {
+		return intake.Result{}, err
+	}
 	if record.LateAt(fence, record.StatusWrite{Generation: fact.Generation, Entry: fact.Entry, Returns: fact.Returns}) {
-		undone, err := e.undoMoved(ctx, tx, fact.Undo)
+		undone, err := e.undoMoved(ctx, tx, fact.Undo, owner)
 		if err != nil {
 			return intake.Result{}, err
 		}
@@ -55,7 +62,7 @@ func (e *Engine) statusRefused(ctx context.Context, tx pgx.Tx, fact intake.Statu
 	holds := "the daemon records nothing of it"
 	if issue != nil {
 		holds = fmt.Sprintf("the daemon's record of it reads %s", issue.Status)
-		back, err := e.undoRefusedStatus(ctx, tx, *issue, fact.Status)
+		back, err := e.undoRefusedStatus(ctx, tx, *issue, fact.Status, owner)
 		if err != nil {
 			return intake.Result{}, err
 		}
@@ -63,7 +70,7 @@ func (e *Engine) statusRefused(ctx context.Context, tx pgx.Tx, fact intake.Statu
 			holds = fmt.Sprintf("the daemon takes %s again, the status Dispatch shows of it", issue.DispatchStatus)
 		}
 	}
-	undone, err := e.undoMoved(ctx, tx, fact.Undo)
+	undone, err := e.undoMoved(ctx, tx, fact.Undo, owner)
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -114,8 +121,14 @@ func issueChangedReason(fact intake.StatusRefused, holds string) string {
 // whose return writes the status of the phase it comes back to over the todo (takeBack). A write
 // within one side of that edge moved nothing but the status, so the status alone goes back, while
 // the record still holds the refused one.
-func (e *Engine) undoRefusedStatus(ctx context.Context, tx pgx.Tx, issue record.Issue, refused string) (bool, error) {
-	if !shouldUndoStatusCount(issue, refused) {
+func (e *Engine) undoRefusedStatus(ctx context.Context, tx pgx.Tx, issue record.Issue, refused string, row int64) (bool, error) {
+	if !ownsStatusCount(issue, refused, row) {
+		return false, nil
+	}
+	if err := e.store.SetStatusOwner(ctx, tx, issue.Key, 0, false); err != nil {
+		return false, err
+	}
+	if issue.DispatchStatus == "" || issue.DispatchStatus == issue.Status {
 		return false, nil
 	}
 	shown := issue.DispatchStatus
@@ -126,8 +139,12 @@ func (e *Engine) undoRefusedStatus(ctx context.Context, tx pgx.Tx, issue record.
 	return true, e.applyStatus(ctx, tx, issue, RecordedFact(issue, shown))
 }
 
-// shouldUndoStatusCount says whether undoRefusedStatus would restore the Dispatch status.
-// Status calls use the same rule to judge a stop before it drops any queued writes.
+// An old row had no owner recorded. It can take back an unowned count only by
+// the status comparison it used before ownership was recorded.
+func ownsStatusCount(issue record.Issue, counted string, owner int64) bool {
+	return issue.StatusOwner == owner && (owner != 0 || shouldUndoStatusCount(issue, counted))
+}
+
 func shouldUndoStatusCount(issue record.Issue, counted string) bool {
 	shown := issue.DispatchStatus
 	if shown == "" || shown == counted {
@@ -163,6 +180,13 @@ func shouldUndoStatusCount(issue record.Issue, counted string) bool {
 // changes nothing of an issue the drop undid or of the row's own issue, whose row the outbox
 // no longer holds.
 func (e *Engine) movedSettled(ctx context.Context, tx pgx.Tx, fact intake.MovedSettled) (intake.Result, error) {
+	if err := e.store.SettleGateMarks(ctx, tx, fact.Row, fact.Kept); err != nil {
+		return intake.Result{}, err
+	}
+	owner, err := e.statusAnswerOwner(ctx, tx, fact.Issue, fact.Row)
+	if err != nil {
+		return intake.Result{}, err
+	}
 	var undone []string
 	if !fact.Kept {
 		back, err := e.undoRefusedRow(ctx, tx, fact.Issue, fact.Row)
@@ -171,7 +195,7 @@ func (e *Engine) movedSettled(ctx context.Context, tx pgx.Tx, fact intake.MovedS
 		}
 		undone = append(undone, back...)
 	}
-	moved, err := e.undoMoved(ctx, tx, fact.Undo)
+	moved, err := e.undoMoved(ctx, tx, fact.Undo, owner)
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -179,6 +203,19 @@ func (e *Engine) movedSettled(ctx context.Context, tx pgx.Tx, fact intake.MovedS
 	e.logOnCommit(ctx, "workflow: each count a status write put that Dispatch did not write takes back the status Dispatch shows",
 		"issue", fact.Issue, "row", fact.Row, "refused", !fact.Kept, "undone", undone)
 	return intake.Result{}, nil
+}
+
+// Rows queued before ownership was recorded can settle unowned counts only while
+// the row still exists. A dropped row must not fall back to a status comparison.
+func (e *Engine) statusAnswerOwner(ctx context.Context, tx pgx.Tx, key string, id int64) (int64, error) {
+	if id == 0 {
+		return 0, nil
+	}
+	write, queued, err := e.store.QueuedStatusWrite(ctx, tx, id, key)
+	if queued && !write.TracksCount {
+		return 0, err
+	}
+	return id, err
 }
 
 // undoRefusedRow undoes on key's record the count of its status row id, which Dispatch refused
@@ -201,7 +238,15 @@ func (e *Engine) undoRefusedRow(ctx context.Context, tx pgx.Tx, key string, id i
 	if record.LateAt(fence, write) {
 		return nil, nil
 	}
-	return e.undoMoved(ctx, tx, []record.MovedStatus{{Issue: key, Status: write.Status}})
+	issue, err := e.store.Issue(ctx, tx, key)
+	if err != nil || issue == nil {
+		return nil, err
+	}
+	owner := id
+	if issue.StatusOwner == 0 && !write.TracksCount {
+		owner = 0
+	}
+	return e.undoMoved(ctx, tx, []record.MovedStatus{{Issue: key, Status: write.Status}}, owner)
 }
 
 // dropStatusWrites drops every status write the daemon queued for issue at a move that takes it
@@ -228,7 +273,25 @@ func (e *Engine) dropStatusWrites(ctx context.Context, tx pgx.Tx, issue string, 
 	if err := leave(); err != nil {
 		return err
 	}
+	if len(dropped) > 0 {
+		current, err := e.store.Issue(ctx, tx, issue)
+		if err != nil {
+			return err
+		}
+		if current != nil && slices.ContainsFunc(dropped, func(row record.DroppedStatusWrite) bool { return row.Row == current.StatusOwner }) {
+			if err := e.store.SetStatusOwner(ctx, tx, issue, 0, false); err != nil {
+				return err
+			}
+		}
+	}
 	return e.undoDropped(ctx, tx, issue, dropped, nil)
+}
+
+func droppedCountOwner(write record.DroppedStatusWrite) int64 {
+	if write.TracksCount {
+		return write.Row
+	}
+	return 0
 }
 
 // undoDropped takes back each count that dropped, the status rows of issue a drop deleted, put on
@@ -237,18 +300,25 @@ func (e *Engine) dropStatusWrites(ctx context.Context, tx pgx.Tx, issue string, 
 // issues that the write whose stop dropped the rows moves itself (applyCallWrite), which that
 // write counts and settles. Each row's undo is logged with the row and the issue, as a settle's
 // is, and with the issues it kept.
-func (e *Engine) undoDropped(ctx context.Context, tx pgx.Tx, issue string, dropped []record.DroppedStatusWrite, kept []string) error {
+func (e *Engine) undoDropped(ctx context.Context, tx pgx.Tx, issue string, dropped []record.DroppedStatusWrite, kept map[string]bool) error {
 	for _, write := range slices.Backward(dropped) {
+		if write.Unlink {
+			if err := e.store.SettleGateMarks(ctx, tx, write.Row, false); err != nil {
+				return err
+			}
+		}
 		undo := write.Moved
 		if len(kept) > 0 {
-			undo = slices.DeleteFunc(slices.Clone(write.Moved), func(moved record.MovedStatus) bool { return slices.Contains(kept, moved.Issue) })
+			undo = slices.DeleteFunc(slices.Clone(write.Moved), func(moved record.MovedStatus) bool { return kept[moved.Issue] })
 		}
-		undone, err := e.undoMoved(ctx, tx, undo)
+		undone, err := e.undoMoved(ctx, tx, undo, droppedCountOwner(write))
 		if err != nil {
 			return err
 		}
-		e.logOnCommit(ctx, "workflow: a dropped status write takes back each count its option put on an issue it moves that still stands there",
-			"issue", issue, "row", write.Row, "moved", write.Moved, "kept", kept, "undone", undone)
+		if len(write.Moved) != 0 || write.Unlink {
+			e.logOnCommit(ctx, "workflow: a dropped status write takes back each count its option put on an issue it moves that still stands there",
+				"issue", issue, "row", write.Row, "moved", write.Moved, "kept", kept, "undone", undone)
+		}
 	}
 	return nil
 }
@@ -263,7 +333,7 @@ func (e *Engine) undoDropped(ctx context.Context, tx pgx.Tx, issue string, dropp
 // count put it, which undoRefusedStatus asks of each; one the daemon no longer records is passed
 // over. It answers each issue it undid, as "KEY (status)" with the status Dispatch shows of it,
 // which its record takes again.
-func (e *Engine) undoMoved(ctx context.Context, tx pgx.Tx, moved []record.MovedStatus) ([]string, error) {
+func (e *Engine) undoMoved(ctx context.Context, tx pgx.Tx, moved []record.MovedStatus, row int64) ([]string, error) {
 	var undone []string
 	for _, write := range slices.Backward(moved) {
 		issue, err := e.store.Issue(ctx, tx, write.Issue)
@@ -273,7 +343,7 @@ func (e *Engine) undoMoved(ctx context.Context, tx pgx.Tx, moved []record.MovedS
 		if issue == nil {
 			continue
 		}
-		back, err := e.undoRefusedStatus(ctx, tx, *issue, write.Status)
+		back, err := e.undoRefusedStatus(ctx, tx, *issue, write.Status, row)
 		if err != nil {
 			return nil, err
 		}

@@ -25,7 +25,8 @@
 # contract's legion tool registers, closes and reopens a root, and holds a session's backlog on K,
 # whose chain the copy does not hold. It stops; the driver queues, in this release's shape, one
 # effect of each kind the release before's own outbox_kind_check admits (read from the database that
-# release migrated), a status write with an option and a reparent seed of R18's shape; and it runs
+# release migrated), a status write with an option, its status owner and a provisional gate mark,
+# and a reparent seed of R18's shape; and it runs
 # the step: the SQL block through psql, and the relabel loop with a `kubectl` of its own first on
 # PATH, which records each label the loop sets (the fake runtime makes no Sandbox). Where the
 # release before does not carry INFRA-4728 (its embedded migrations hold no

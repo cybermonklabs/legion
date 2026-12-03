@@ -166,7 +166,7 @@
 --   or (kind = 'reparent_seed' and coalesce(payload->>'parent', '') = '')
 --   or (kind = 'dispatch_status' and (payload ? 'includeChildren' or payload ? 'unlinkChildren' or payload ? 'includeParent')));
 -- -- The keys this release adds to the payloads of the kinds the release before reads.
--- update outbox set payload = payload - 'generation' - 'entry' - 'after' - 'controller' - 'dispatchStatus' - 'call' - 'caller'
+-- update outbox set payload = payload - 'generation' - 'entry' - 'after' - 'controller' - 'dispatchStatus' - 'call' - 'caller' - 'tracksCount'
 --   where kind = 'dispatch_status' and split_part(issue, '-', 1) = '<PROJECT>';
 -- update outbox set payload = payload - 'generation' - 'entry' - 'to'
 --   where kind in ('notice', 'controller_notice') and split_part(issue, '-', 1) = '<PROJECT>';
@@ -186,6 +186,10 @@
 -- update outbox set payload = payload - 'podUid' where kind = 'supervise' and split_part(issue, '-', 1) = '<PROJECT>';
 -- update outbox set payload = payload - 'generation' - 'entry' - 'oldParent' - 'phase' - 'slot' - 'steps'
 --   where kind = 'reparent_seed' and split_part(issue, '-', 1) = '<PROJECT>';
+-- -- Take back provisional gate marks, leaving the marks of issues that ran as roots.
+-- update issues set holds_gate = holds_gate and gate_mark_owner is null,
+--     gate_mark_owner = null, status_owner = null, status_unlink = false
+--   where project = '<PROJECT>' and (gate_mark_owner is not null or status_owner is not null);
 -- -- Each root the conversion made of a hand-over that had landed, as the release before's re-admission leaves one.
 -- insert into handed_over_roots (issue, generation, gate_carried)
 --   select key, carried_generation, carried_gate from issues

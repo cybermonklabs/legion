@@ -449,7 +449,7 @@ func TestAParkAndATodoWhileThePromotionsWriteIsOnItsWayRunTheTreeAgain(t *testin
 	}
 	// The park dropped the promotion's write; what is queued is the return's in_progress over the
 	// todo Dispatch shows.
-	if want := []record.StatusWrite{record.OrdinaryStatusWrite("in_progress", "todo", "")}; !reflect.DeepEqual(writes, want) {
+	if want := []record.StatusWrite{countedStatus("in_progress", "todo")}; !reflect.DeepEqual(writes, want) {
 		t.Fatalf("queued status writes %+v, want only the return's %+v", writes, want)
 	}
 }

@@ -2250,7 +2250,7 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 					return admitted, released, fmt.Errorf("record admitted issue %s: %w", issue.Key, err)
 				}
 				if writeInProgress {
-					if err := a.enqueue(ctx, tx, issue.Key, record.OrdinaryStatusWrite("in_progress", "todo", ""), now); err != nil {
+					if err := a.enqueueCountedStatus(ctx, tx, issue.Key, record.OrdinaryStatusWrite("in_progress", "todo", ""), now); err != nil {
 						return admitted, released, err
 					}
 				}
@@ -2294,7 +2294,7 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				if err := a.store.MarkIssueMoved(ctx, tx, issue.Key, now); err != nil {
 					return admitted, released, err
 				}
-				if err := a.enqueue(ctx, tx, issue.Key, record.OrdinaryStatusWrite("in_progress", "todo", ""), now); err != nil {
+				if err := a.enqueueCountedStatus(ctx, tx, issue.Key, record.OrdinaryStatusWrite("in_progress", "todo", ""), now); err != nil {
 					return admitted, released, err
 				}
 				// A fresh admission hands the architect its tree: what it hands back to a person
@@ -3574,6 +3574,23 @@ func stopOutlivedStart(held *record.RoleClaim, owed record.OwedStart) bool {
 		return false
 	}
 	return true
+}
+
+// enqueueCountedStatus queues write for issue due at now, as enqueue does, as a row that counts
+// its status on the issue's record before Dispatch echoes it (record.StatusWrite.TracksCount),
+// and names that row the owner of the count (record.Store.SetStatusOwner): only that row's
+// answer, refusal or drop takes the count back (ruling b3757738 of dispatch://INFRA-4730).
+func (a *Admission) enqueueCountedStatus(ctx context.Context, tx pgx.Tx, issue string, write record.StatusWrite, now time.Time) error {
+	write.TracksCount = true
+	row, err := record.NewFencedRow(ctx, tx, a.store, issue, write, now)
+	if err != nil {
+		return err
+	}
+	id, err := a.store.EnqueueID(ctx, tx, row)
+	if err != nil {
+		return err
+	}
+	return a.store.SetStatusOwner(ctx, tx, issue, id, false)
 }
 
 // enqueue queues payload for issue due at now, fenced by the run and phase entry issue stands at

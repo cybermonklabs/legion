@@ -54,12 +54,13 @@ func (r *ownerRig) includeRow(key string) record.StatusWrite {
 func (r *ownerRig) refuseIncludeRow(key, named string) {
 	r.t.Helper()
 	write := r.includeRow(key)
+	id := irrIncludeRowID(r.t, r, key)
 	if write.Moved == nil {
 		r.t.Fatalf("premise: the write of %s on %s names no issue its option moves", write.Status, key)
 	}
-	refused := intake.StatusRefused{Issue: key, Generation: write.Generation, Entry: write.Entry, Returns: write.Returns, Status: write.Status,
+	refused := intake.StatusRefused{Issue: key, Row: id, Generation: write.Generation, Entry: write.Entry, Returns: write.Returns, Status: write.Status,
 		Issues: []string{named}, Controller: write.Controller, Undo: *write.Moved}
-	if result, err := intake.ApplyFact(context.Background(), r.pool, "outbox", fmt.Sprintf("status-refused:%s:%s", key, write.Status), refused,
+	if result, err := intake.ApplyFact(context.Background(), r.pool, "outbox", fmt.Sprintf("status-refused:%s:%d", key, id), refused,
 		r.engine, r.admission); err != nil || result.Refusal != nil {
 		r.t.Fatalf("apply Dispatch's refusal of the write of %s on %s: %+v, %v", write.Status, key, result.Refusal, err)
 	}

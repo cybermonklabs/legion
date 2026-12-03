@@ -66,6 +66,8 @@ type StatusWrite struct {
 	Kind           StatusRowKind `json:"kind"`
 	Status         string        `json:"status"`
 	ObservedStatus string        `json:"observedStatus"`
+	// TracksCount separates rows that set ownership from rows already queued at upgrade.
+	TracksCount bool `json:"tracksCount,omitempty"`
 	// Reason is posted as a message on the issue before the runner writes the status, so it is on
 	// the issue before the status lands: a done write's reason, and the reason of a workflow move
 	// nothing else on Dispatch explains (workflow's moveReason: a worker's backward move). Empty
@@ -176,12 +178,16 @@ type MovedStatus struct {
 	Status string `json:"status"`
 }
 
-// DroppedStatusWrite is a status write Store.DropStatusWrites deleted that names issues its option
-// moves (StatusWrite.Moved): the row's id, and those issues with the status the record counted on
-// each when the row was queued, whose counts the drop's caller takes back.
+// DroppedStatusWrite is a status write Store.DropStatusWrites deleted. It names the issues its
+// option moved (StatusWrite.Moved) and whether the row tracked ownership of those counts.
 type DroppedStatusWrite struct {
-	Row   int64
-	Moved []MovedStatus
+	Row         int64
+	Status      string
+	TracksCount bool
+	Unlink      bool
+	Call        string
+	Controller  bool
+	Moved       []MovedStatus
 }
 
 // CountsStatus says whether the row counts a status when queued on a recorded issue (R16).

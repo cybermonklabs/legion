@@ -39,13 +39,13 @@ func setStatus(key, status string) intake.StatusCall {
 // statusRefusedFact).
 func refusalOf(t *testing.T, pool *pgxpool.Pool, issue, status string) intake.StatusRefused {
 	t.Helper()
-	var generation, entry, returns int64
-	if err := pool.QueryRow(t.Context(), `select coalesce((payload->>'generation')::bigint, 0), coalesce((payload->>'entry')::bigint, 0), returns
+	var id, generation, entry, returns int64
+	if err := pool.QueryRow(t.Context(), `select id, coalesce((payload->>'generation')::bigint, 0), coalesce((payload->>'entry')::bigint, 0), returns
 		from outbox where kind = 'dispatch_status' and issue = $1 and payload->>'status' = $2 order by id desc limit 1`,
-		issue, status).Scan(&generation, &entry, &returns); err != nil {
+		issue, status).Scan(&id, &generation, &entry, &returns); err != nil {
 		t.Fatalf("read the queued write of %s on %s: %v", status, issue, err)
 	}
-	return intake.StatusRefused{Issue: issue, Generation: uint64(generation), Entry: entry, Returns: returns, Status: status,
+	return intake.StatusRefused{Issue: issue, Row: id, Generation: uint64(generation), Entry: entry, Returns: returns, Status: status,
 		Issues: []string{"LEGION-209 (in_progress)"}, Controller: true}
 }
 

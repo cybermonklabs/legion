@@ -42,6 +42,15 @@ func personHandoverWrite(status string) record.StatusWrite {
 	return record.PersonHandoverStatusWrite("todo", status)
 }
 
+// countedStatusWrite is the ordinary status write of status over observed that a phase move
+// queues: it counts its status on the issue's record before Dispatch echoes it, so the row owns
+// that count (record.StatusWrite.TracksCount, record.Issue.StatusOwner).
+func countedStatusWrite(status, observed string) record.StatusWrite {
+	write := record.OrdinaryStatusWrite(status, observed, "")
+	write.TracksCount = true
+	return write
+}
+
 // statusWrites decodes the queued dispatch_status rows of issue, oldest first.
 func statusWrites(t *testing.T, pool *pgxpool.Pool, issue string) []record.StatusWrite {
 	t.Helper()

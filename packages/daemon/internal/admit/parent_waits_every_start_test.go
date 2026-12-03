@@ -421,12 +421,13 @@ func pwForwardOf(t *testing.T, pool *pgxpool.Pool) *record.MergeForward {
 }
 
 // pwInProgressOver is the dispatch_status rows a move into awaiting_children writes for a parent
-// whose record shows status: in_progress over another status, and none over in_progress.
+// whose record shows status: in_progress over another status, counted on the parent's record
+// (countedStatus), and none over in_progress.
 func pwInProgressOver(status string) []record.StatusWrite {
 	if status == "in_progress" {
 		return nil
 	}
-	return []record.StatusWrite{record.OrdinaryStatusWrite("in_progress", status, "")}
+	return []record.StatusWrite{countedStatus("in_progress", status)}
 }
 
 // pwStatuses fails unless the dispatch_status rows queued for key are want.
@@ -1630,6 +1631,7 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 	// write keyed on the testing the record still held (Engine.status), and the release queues the
 	// one keyed on the todo (workflow's releaseHeldRoot): the executor finishes the first without a
 	// write, since Dispatch shows todo, so the second is the one that writes.
+	// Only the move counts in_progress on the record; the release's row reasserts it in Dispatch.
 	t.Run("a todo on a root held from testing moves it, written in_progress over the todo", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := pwAdmission(t, 2)
@@ -1654,7 +1656,7 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		if told := spNotices(t, pool, spParent); len(told) != 1 {
 			t.Fatalf("awaiting-children notices = %+v, want one", told)
 		}
-		pwStatuses(t, pool, spParent, append(pwInProgressOver("testing"), pwInProgressOver("todo")...))
+		pwStatuses(t, pool, spParent, append(pwInProgressOver("testing"), record.OrdinaryStatusWrite("in_progress", "todo", "")))
 	})
 
 	// The late completion: a completion of the phase the wait stopped is refused while the parent

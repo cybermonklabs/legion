@@ -187,7 +187,7 @@ func TestAParentWithNoAcceptanceIsHeldBeforeItsRetro(t *testing.T) {
 		if count, rows := retroStarts(t, pool, "LEGION-208"); count != 1 || rows != 1 {
 			t.Fatalf("the release counted %d starts of the retro in %d rows, want one start", count, rows)
 		}
-		if got, want := statusWrites(t, pool, "LEGION-208")[len(statuses):], []record.StatusWrite{record.OrdinaryStatusWrite("retro", "needs_review", "")}; !reflect.DeepEqual(got, want) {
+		if got, want := statusWrites(t, pool, "LEGION-208")[len(statuses):], []record.StatusWrite{countedStatusWrite("retro", "needs_review")}; !reflect.DeepEqual(got, want) {
 			t.Fatalf("the release queued the status writes %+v, want %+v: the retro's, over the review's Dispatch shows", got, want)
 		}
 		if got := noticesOf(t, pool, "LEGION-208", "retro-held"); len(got) != 1 {

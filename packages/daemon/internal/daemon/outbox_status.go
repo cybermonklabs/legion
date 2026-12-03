@@ -91,6 +91,9 @@ func (r *outbox) status(ctx context.Context, row record.OutboxRow, payload recor
 	// stands. Any other failure of the post goes back as it is and the row retries on its backoff.
 	var refused error
 	if payload.Reason != "" {
+		if maySend, err := r.statusSendAllowed(ctx, row, payload, issue); err != nil || !maySend {
+			return err
+		}
 		if err := r.message(ctx, row, record.MessagePost{Body: payload.Reason}); err != nil {
 			if _, permanent := dispatch.PermanentRefusal(err); !permanent {
 				return err
@@ -178,12 +181,15 @@ func (r *outbox) writeStatus(ctx context.Context, row record.OutboxRow, payload 
 		if read.Status == payload.Status {
 			r.log.Info("outbox status write found Dispatch already at its status and wrote nothing",
 				"row", row.ID, "issue", row.Issue, "status", payload.Status)
-			return nil
+			return r.applyOwnStatus(ctx, row, payload, read, false)
 		}
 		if stands, err := r.readStands(ctx, row, payload, rule, read); err != nil || !stands {
 			return err
 		}
 		if err := r.awaitParentInWork(ctx, row, payload, rule, read); err != nil {
+			return err
+		}
+		if maySend, err := r.statusSendAllowed(ctx, row, payload, read); err != nil || !maySend {
 			return err
 		}
 		written, err := r.dispatch.SetStatusAt(ctx, read, payload.Status)
@@ -209,7 +215,7 @@ func (r *outbox) writeStatus(ctx context.Context, row record.OutboxRow, payload 
 		if read.Status == payload.Status {
 			r.log.Info("outbox status write found Dispatch already at its status after the issue changed under it",
 				"row", row.ID, "issue", row.Issue, "status", payload.Status)
-			return nil
+			return r.applyOwnStatus(ctx, row, payload, read, false)
 		}
 		if wanted, err := r.rereadWanted(ctx, row, payload, rule, read); err != nil || !wanted {
 			return err
@@ -701,6 +707,9 @@ func (r *outbox) callFence(ctx context.Context, row record.OutboxRow, payload re
 	if err != nil {
 		return dispatch.Issue{}, false, fmt.Errorf("read Dispatch issue %s before the status write at its caller's reading: %w", row.Issue, err)
 	}
+	if maySend, err := r.statusSendAllowed(ctx, row, payload, issue); err != nil || !maySend {
+		return issue, true, err
+	}
 	if issue.LastSeq == payload.ObservedSeq {
 		return issue, false, nil
 	}
@@ -708,6 +717,9 @@ func (r *outbox) callFence(ctx context.Context, row record.OutboxRow, payload re
 		return issue, false, err
 	}
 	if !payload.HasOption() {
+		if maySend, err := r.statusSendAllowed(ctx, row, payload, issue); err != nil || !maySend {
+			return issue, true, err
+		}
 		written, err := r.dispatch.SetStatusAt(ctx, dispatch.Issue{Key: row.Issue, LastSeq: payload.ObservedSeq}, payload.Status)
 		r.logCallWrite(row, payload, payload.ObservedSeq, err)
 		if err == nil {
@@ -753,6 +765,17 @@ func (r *outbox) callFence(ctx context.Context, row record.OutboxRow, payload re
 func (r *outbox) readingOvertaken(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, issue dispatch.Issue) (bool, error) {
 	if issue.LastSeq < payload.ObservedSeq {
 		return true, nil
+	}
+	if r.pool != nil && row.ID != 0 {
+		var overtaken bool
+		err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+			return tx.QueryRow(ctx, `select exists (select 1 from processed_events where source = $1
+				and split_part(event_id, ':', 1)::bigint > $2 and split_part(event_id, ':', 2)::bigint <> $3)`,
+				callWriteSource(row.Issue), payload.ObservedSeq, row.ID).Scan(&overtaken)
+		})
+		if err != nil || overtaken {
+			return overtaken, err
+		}
 	}
 	change, found, err := r.changeAfter(ctx, row, payload.ObservedSeq, "after its caller's reading %d", func(change intake.StatusChange) bool {
 		return change.DaemonActor || !change.Changed
@@ -871,15 +894,24 @@ func newStatusChangeBody(payload record.StatusWrite, seq int64) statusChangeBody
 // logged. It returns Dispatch's answer, nil for a 2xx, with the Dispatch error that answer
 // carries, nil where it carries none; err is the outbox's failure to record or apply the answer.
 func (r *outbox) sendAttempt(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, attempt *record.OutboxAttempt, sent statusChangeBody) (refusal *dispatch.Error, answer, err error) {
+	if maySend, err := r.statusSendAllowed(ctx, row, payload, dispatch.Issue{}); err != nil || !maySend {
+		return nil, nil, err
+	}
 	key := attemptKey(row, attempt.Number)
 	result, answer := r.dispatch.ChangeStatus(ctx, row.Issue, dispatch.StatusChange{Status: sent.Status, ExpectedSequence: sent.ExpectedSequence,
 		IncludeChildren: sent.IncludeChildren, UnlinkChildren: sent.UnlinkChildren, IncludeParent: sent.IncludeParent, IdempotencyKey: key})
 	if answer == nil {
+		if err := r.rememberCallWrites(ctx, row, payload, result.Changed); err != nil {
+			return nil, nil, err
+		}
 		r.logCallWrite(row, payload, sent.ExpectedSequence, nil)
 		return nil, nil, r.applyEntries(ctx, row, key, payload, result.Changed)
 	}
 	if !errors.As(answer, &refusal) || sentAgain(answer, refusal) {
 		return refusal, answer, nil
+	}
+	if err := r.rememberCallWrites(ctx, row, payload, refusal.Changed); err != nil {
+		return refusal, answer, err
 	}
 	attempt.Body = nil
 	if err = r.putAttempt(ctx, row, *attempt); err != nil {
@@ -962,7 +994,8 @@ func (r *outbox) applyEntries(ctx context.Context, row record.OutboxRow, key str
 			continue
 		}
 		fact := intake.OwnWriteFact(*entry.Issue)
-		if entry.Key == row.Issue && payload.CallFenced() {
+		fact.Delivered.StatusRow = row.ID
+		if entry.Key == row.Issue && payload.CallFenced() && !payload.TracksCount {
 			fact.Delivered.StatusCounted = true
 		}
 		if _, err := intake.ApplyOutboxFact(ctx, r.pool, fmt.Sprintf("status-change:%s:%s:%d", key, entry.Key, entry.Issue.LastSeq),
@@ -978,12 +1011,21 @@ func (r *outbox) applyEntries(ctx context.Context, row record.OutboxRow, key str
 // then undo the count after the outbox row has gone. Other plain writes still apply their reply
 // only where the daemon records nothing of the issue (applyUnrecordedWrite).
 func (r *outbox) applyOwnWrite(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, written dispatch.Issue) error {
+	return r.applyOwnStatus(ctx, row, payload, written, true)
+}
+
+func (r *outbox) applyOwnStatus(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, written dispatch.Issue, changed bool) error {
 	if r.pool == nil || written.Key == "" {
 		return nil
 	}
-	if payload.CallFenced() {
-		return r.applyEntries(ctx, row, fmt.Sprintf("plain:%d", row.ID), payload,
-			[]dispatch.StatusChangeEntry{{Key: written.Key, Issue: &written}})
+	if payload.CallFenced() || payload.TracksCount {
+		entries := []dispatch.StatusChangeEntry{{Key: written.Key, Issue: &written}}
+		if changed {
+			if err := r.rememberCallWrites(ctx, row, payload, entries); err != nil {
+				return err
+			}
+		}
+		return r.applyEntries(ctx, row, fmt.Sprintf("plain:%d", row.ID), payload, entries)
 	}
 	recorded, err := r.recordedIssue(ctx, written.Key)
 	if err != nil || recorded != nil {
@@ -991,6 +1033,35 @@ func (r *outbox) applyOwnWrite(ctx context.Context, row record.OutboxRow, payloa
 	}
 	r.applyUnrecordedWrite(ctx, row, payload, written)
 	return nil
+}
+
+func callWriteSource(issue string) string { return "status-call-write:" + issue }
+
+// Remember which caller wrote each Dispatch sequence before releasing the row's lane.
+// A request that completed after its row was dropped does not fence the call that dropped it.
+func (r *outbox) rememberCallWrites(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, entries []dispatch.StatusChangeEntry) error {
+	if r.pool == nil || row.ID == 0 || !payload.CallFenced() || len(entries) == 0 {
+		return nil
+	}
+	return store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := intake.SerializeFacts(ctx, tx); err != nil {
+			return err
+		}
+		queued, err := r.records.OutboxLeased(ctx, tx, row.ID, row.LeaseToken)
+		if err != nil || !queued {
+			return err
+		}
+		for _, entry := range entries {
+			if entry.Issue == nil || payload.UnlinkChildren && entry.Key != row.Issue {
+				continue
+			}
+			if _, err := r.records.MarkProcessed(ctx, tx, callWriteSource(entry.Key),
+				fmt.Sprintf("%d:%d", entry.Issue.LastSeq, row.ID)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // applyUnrecordedWrite applies written, Dispatch's answer to row's landed write of an issue the
@@ -1113,7 +1184,7 @@ func statusMoved(rule statusRowRule, payload record.StatusWrite, issue dispatch.
 // call's ISSUE_CHANGED at its caller's reading makes the same fact under its own code
 // (callWriteRefused).
 func statusRefusedFact(row record.OutboxRow, payload record.StatusWrite, named []string, undo []record.MovedStatus) intake.StatusRefused {
-	return intake.StatusRefused{Issue: row.Issue, Code: "PARENT_STATUS_CONFLICT", Generation: payload.Generation, Entry: payload.Entry, Returns: payload.Returns,
+	return intake.StatusRefused{Issue: row.Issue, Row: row.ID, Code: "PARENT_STATUS_CONFLICT", Generation: payload.Generation, Entry: payload.Entry, Returns: payload.Returns,
 		Status: payload.Status, Issues: named, Controller: payload.Controller, Undo: undo}
 }
 
@@ -1459,4 +1530,48 @@ func (r *outbox) writeStands(ctx context.Context, row record.OutboxRow, payload 
 // workflow its record last saw, a session's that the daemon set back (statusStillWanted).
 func crossesWorkflow(payload record.StatusWrite, shown string) bool {
 	return shown != "" && record.OutOfWorkflow(payload.Status) != record.OutOfWorkflow(shown)
+}
+
+// statusSendAllowed checks the lease and count again after waits and Dispatch reads.
+// This cannot withdraw a request once Dispatch has received it.
+func (r *outbox) statusSendAllowed(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, read dispatch.Issue) (bool, error) {
+	if r.pool == nil || row.ID == 0 && !payload.CallFenced() {
+		return true, nil
+	}
+	var allowed bool
+	err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := intake.SerializeFacts(ctx, tx); err != nil {
+			return err
+		}
+		if row.ID != 0 {
+			var err error
+			allowed, err = r.records.OutboxLeased(ctx, tx, row.ID, row.LeaseToken)
+			if err != nil || !allowed {
+				return err
+			}
+		}
+		issue, err := r.records.Issue(ctx, tx, row.Issue)
+		if err != nil {
+			return err
+		}
+		switch {
+		case issue == nil:
+			allowed = true
+		case row.ID == 0:
+			// An unqueued status request may not replace an already-counted newer stop.
+			allowed = issue.Status == payload.Status || issue.Status != read.Status || !record.OutOfWorkflow(issue.Status)
+		case payload.TracksCount && issue.StatusOwner > row.ID:
+			allowed = false
+			if payload.CallFenced() {
+				// A later workflow write may change the phase status without replacing
+				// the caller's decision. A newer caller's row does replace it.
+				if err := tx.QueryRow(ctx, `select not exists (select 1 from outbox
+					where id = $1 and coalesce(payload->>'call', '') <> '')`, issue.StatusOwner).Scan(&allowed); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
+	return allowed, err
 }

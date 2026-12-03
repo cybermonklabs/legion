@@ -276,7 +276,7 @@ func (e *Engine) ReturnMemberToWork(ctx context.Context, tx pgx.Tx, issue record
 func (e *Engine) takeBack(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue, status, told string) (record.Issue, error) {
 	back := observedIssue(issue, fact)
 	back.Status = fact.Status
-	if err := e.status(ctx, tx, back, status, ""); err != nil {
+	if err := e.status(ctx, tx, &back, status, ""); err != nil {
 		return record.Issue{}, err
 	}
 	if status != "" {

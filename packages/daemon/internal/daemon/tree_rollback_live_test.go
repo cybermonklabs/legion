@@ -636,7 +636,13 @@ func TestTheTreeRollbackLive(t *testing.T) {
 		if rows, at := treeQueuedReturns(t, pool, world, w, 1); rows == 0 || at != rows {
 			t.Fatalf("%d of the %d effects queued on %s carry the count of returns %s stands at, 1, want each", at, rows, w, w)
 		}
-		r.queue(effects["dispatch_status with an option"])
+		option := r.queue(effects["dispatch_status with an option"])
+		if _, err := pool.Exec(t.Context(), `update issues set status_owner = $2, status_unlink = true where key = $1`, w, option); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(t.Context(), `update issues set holds_gate = true, gate_mark_owner = $2 where key = $1`, a2, option); err != nil {
+			t.Fatal(err)
+		}
 		// R18's seed of a parent taken away names no parent, which the release before refuses at every
 		// attempt: the step deletes it, as it deletes the reparented notices.
 		r.queue(treeEffect{a2, record.ReparentSeed{Tree: a, Ran: "it ran under " + a, Generation: moved, Entry: 1, OldParent: e,
@@ -667,6 +673,7 @@ func TestTheTreeRollbackLive(t *testing.T) {
 		for what, query := range map[string]string{
 			"the conversion's record (daemon.convertedAt)": `select count(*) from tree_conversions where project = $1`,
 			"a held session write":                         `select count(*) from issues where project = $1 and held_session_writes <> '[]'::jsonb`,
+			"a status or provisional gate owner":           `select count(*) from issues where project = $1 and (status_owner is not null or status_unlink or gate_mark_owner is not null)`,
 			"a row of a kind or notice the release before refuses": `select count(*) from outbox where split_part(issue, '-', 1) = $1 and (kind = 'retention_end'
 				or payload->>'kind' in ('reparented', 'status-scope') or payload ?| array['includeChildren', 'unlinkChildren', 'includeParent']
 				or (kind = 'reparent_seed' and coalesce(payload->>'parent', '') = ''))`,
