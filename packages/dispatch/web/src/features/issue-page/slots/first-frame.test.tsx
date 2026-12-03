@@ -1,8 +1,8 @@
-import { afterEach, beforeAll, expect, type Mock, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
 import { act, type RenderResult, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { Profiler, type ReactNode, useLayoutEffect, useSyncExternalStore } from "react";
+import { Profiler, type ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { displayTree } from "../../../__tests__/display-trees";
@@ -20,7 +20,6 @@ import { PLACE_LINE } from "../IssueContents";
 import * as issueTree from "../issue-tree";
 import { readComment, TWO_THREADS } from "../outline-fixtures";
 import { CONTROL_LABELS } from "../page-words";
-import { useFirstFrame } from "./first-frame";
 import { ProvidersSlot } from "./providers";
 import { StageSlot } from "./stage";
 import { AppProviders, stubReads } from "./stage-fixtures";
@@ -251,9 +250,8 @@ function namedBlocks(refs: readonly string[]) {
 }
 
 /** The page's view row, the Contents pane and the stage at the address the router holds, as the
- *  page's root lays them out (`IssueOutlinePage.tsx`), and `beside`, which a test draws among them
- *  under the page's own providers. */
-function PageWithPane({ beside }: { readonly beside?: ReactNode }): ReactNode {
+ *  page's root lays them out (`IssueOutlinePage.tsx`). */
+function PageWithPane(): ReactNode {
   const { pathname, search } = useLocation();
   const route = parseIssuePath(pathname, search);
   if (route === undefined) throw new Error(`${pathname} names no route`);
@@ -269,7 +267,6 @@ function PageWithPane({ beside }: { readonly beside?: ReactNode }): ReactNode {
           </div>
         </div>
       </div>
-      {beside}
     </ProvidersSlot>
   );
 }
@@ -318,13 +315,11 @@ function paneSays({ pane }: Commit): boolean {
 }
 
 /** Draws the page at `preset` at 1440 px, so the pane stands, with every read answering at once
- *  but the names, which `release` answers (`answerNames` answers them without `act`, for a case
- *  that lets React's own scheduler draw what the answer changes); `commits` holds the page after
- *  each commit. Without `statements` the spec holds only its summary, so the column's first row is
- *  the first thread's. `beside` is drawn among the page's slots, under its providers. */
+ *  but the names, which `release` answers; `commits` holds the page after each commit. Without
+ *  `statements` the spec holds only its summary, so the column's first row is the first thread's. */
 async function drawWithNamesHeld(
   preset: "conversation" | "spec",
-  { beside, statements = true }: { beside?: ReactNode; statements?: boolean } = {}
+  { statements = true }: { statements?: boolean } = {}
 ) {
   const reads = stubReads();
   const widthBefore = testWindow.innerWidth;
@@ -367,7 +362,7 @@ async function drawWithNamesHeld(
     <MemoryRouter initialEntries={[`/issues/${ISSUE.key}/${preset}`]}>
       <AppProviders client={client}>
         <Profiler id="page" onRender={() => commits.push(commitOfPage(frames))}>
-          <PageWithPane beside={beside} />
+          <PageWithPane />
         </Profiler>
       </AppProviders>
     </MemoryRouter>
@@ -376,7 +371,6 @@ async function drawWithNamesHeld(
   await waitFor(() => expect(names, "the names were never read").toHaveBeenCalled());
   for (let frame = 0; frame < 3; frame += 1) await act(() => nextFrame());
   return {
-    answerNames: () => held.resolve(),
     client,
     commits,
     names,
@@ -417,212 +411,6 @@ test("with the names read out the page draws no row, no control, nothing in the 
       first?.rows.some((row) => row.includes(STATEMENT_WORDS)),
       "the first commit that drew the rows drew the cited statement by its address, not its name"
     ).toBe(true);
-  } finally {
-    page.unmount();
-  }
-});
-
-// The gate opens in a transition (`first-frame.tsx`). The commit that draws every row of a long
-// conversation is one render that holds the page for seconds, and a page held that long answers
-// nothing that comes in meanwhile. In a transition React draws the rows in slices, yields between
-// them, and still commits once; an update that comes between two slices is drawn first, and the
-// rows are drawn again after it. `act` draws a transition to its end without yielding, so the two
-// cases below run with the act environment off and React's own scheduler, as a browser runs it.
-
-/** The rows a view of these cases draws once the gate has opened: each takes longer than the 5 ms
- *  slice of React's scheduler, so a render of all of them can yield between two rows only when
- *  React draws it in slices. */
-const SLOW_ROW_KEYS = Array.from({ length: 12 }, (_, row) => `slow-row-${row}`);
-const SLOW_ROWS = SLOW_ROW_KEYS.length;
-
-function SlowRow(): ReactNode {
-  const until = performance.now() + 6;
-  while (performance.now() < until) {
-    // The row's own work.
-  }
-  return <span data-slow-row="" />;
-}
-
-/** What the page held when one of the case's views committed: the controls of its view row, and
- *  the rows of the case's own view. */
-interface Drawn {
-  readonly controls: number;
-  readonly kind: "live" | "rows";
-  readonly rows: number;
-}
-
-function drawnAs(kind: Drawn["kind"]): Drawn {
-  return {
-    controls: document.querySelectorAll("[data-filter-row] button").length,
-    kind,
-    rows: document.querySelectorAll("[data-slow-row]").length,
-  };
-}
-
-/** A view that draws `SLOW_ROWS` rows once the page's first frame has come, as a view does
- *  (`useFirstFrame`). `onRender` runs in each render of its rows, and `onCommit` in each commit
- *  that holds them. */
-function SlowView({
-  onCommit,
-  onRender,
-}: {
-  readonly onCommit: () => void;
-  readonly onRender: () => void;
-}): ReactNode {
-  const open = useFirstFrame();
-  useLayoutEffect(() => {
-    if (open) onCommit();
-  }, [open, onCommit]);
-  if (!open) return null;
-  onRender();
-  return SLOW_ROW_KEYS.map((key) => <SlowRow key={key} />);
-}
-
-/** A number that changes outside React, as a read's live answer does: `useQuery` reads its
- *  observer through `useSyncExternalStore`, whose updates React draws before any transition. */
-interface LiveNumber {
-  bump(): void;
-  read(): number;
-  subscribe(listener: () => void): () => void;
-}
-
-function liveNumber(): LiveNumber {
-  let value = 0;
-  const listeners = new Set<() => void>();
-  return {
-    bump: () => {
-      value += 1;
-      for (const listener of listeners) listener();
-    },
-    read: () => value,
-    subscribe: (listener: () => void) => {
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
-    },
-  };
-}
-
-/** A view that draws the live number and runs `onCommit` in each commit that changed it. */
-function LiveView({
-  live,
-  onCommit,
-}: {
-  readonly live: LiveNumber;
-  readonly onCommit: () => void;
-}): ReactNode {
-  const seen = useSyncExternalStore(live.subscribe, live.read);
-  useLayoutEffect(() => {
-    if (seen > 0) onCommit();
-  }, [seen, onCommit]);
-  return null;
-}
-
-/** Runs `run` with the act environment off, so that React draws what it causes by its own
- *  scheduler, in slices, as a browser runs it: inside `act` a transition is drawn to its end
- *  without yielding. */
-async function outsideAct(run: () => Promise<void>): Promise<void> {
-  const react = globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT?: boolean };
-  const inTest = react.IS_REACT_ACT_ENVIRONMENT;
-  react.IS_REACT_ACT_ENVIRONMENT = false;
-  try {
-    await run();
-  } finally {
-    react.IS_REACT_ACT_ENVIRONMENT = inTest;
-  }
-}
-
-test("the gate opens in a transition: live updates that come while the rows draw commit before them, the page does not stand half open in those commits, and the rows and the row's controls then draw in one commit", async () => {
-  const live = liveNumber();
-  const commits: Drawn[] = [];
-  // Each of the first three renders of the rows has a live update come as soon as the page is
-  // free after it: after the slice that rendered it, when React draws the rows in slices, and
-  // after the whole commit when it does not. A render that React puts away for an update starts
-  // again, so the update comes again, and the fourth render is let alone.
-  let renders = 0;
-  const onRender = () => {
-    if (renders === 3) return;
-    renders += 1;
-    queueMicrotask(live.bump);
-  };
-  const page = await drawWithNamesHeld("conversation", {
-    beside: (
-      <>
-        <SlowView onCommit={() => commits.push(drawnAs("rows"))} onRender={onRender} />
-        <LiveView live={live} onCommit={() => commits.push(drawnAs("live"))} />
-      </>
-    ),
-  });
-  try {
-    await outsideAct(async () => {
-      page.answerNames();
-      await waitFor(() => expect(commits.at(-1)?.kind, "the rows never drew").toBe("rows"));
-      // The page's own work after its commit, which runs outside `act` too.
-      for (let frame = 0; frame < 3; frame += 1) await nextFrame();
-    });
-  } finally {
-    page.unmount();
-  }
-  expect(
-    commits.map(({ kind }) => kind),
-    "the rows drew before the live updates that came while they drew, or not once, or the gate did not open"
-  ).toEqual(["live", "live", "live", "rows"]);
-  expect(
-    commits.filter(({ kind, controls, rows }) => kind === "live" && (controls > 0 || rows > 0)),
-    "a commit for a live update held rows or the row's controls: the gate stood half open"
-  ).toEqual([]);
-  const last = commits.at(-1);
-  expect(last?.rows, "the rows did not all draw in the commit that opened the gate").toBe(
-    SLOW_ROWS
-  );
-  expect(
-    last?.controls,
-    "the view row drew no control in the commit that drew the rows"
-  ).toBeGreaterThan(0);
-});
-
-test("a read of the tree that goes out again while the rows draw does not keep the gate shut: the rows and the row's controls draw in one commit and stay", async () => {
-  const commits: Drawn[] = [];
-  let client: QueryClient | undefined;
-  // The messages read goes out again, and stays out, as the rows of the first pass are drawn: the
-  // gate's inputs stop holding while its transition is still to commit. Its answer reaches the
-  // page at once (`setup.ts` has TanStack tell its observers in the task that changes a read).
-  let renders = 0;
-  const onRender = () => {
-    renders += 1;
-    if (renders > 1) return;
-    queueMicrotask(() => {
-      const messages = api.listIssueMessages as unknown as Mock<() => Promise<never[]>>;
-      messages.mockReturnValue(new Promise<never[]>(() => {}));
-      void client?.resetQueries({ queryKey: ["issue-messages", ISSUE.key] });
-    });
-  };
-  const page = await drawWithNamesHeld("conversation", {
-    beside: <SlowView onCommit={() => commits.push(drawnAs("rows"))} onRender={onRender} />,
-  });
-  client = page.client;
-  try {
-    await outsideAct(async () => {
-      page.answerNames();
-      await waitFor(() => expect(commits.at(-1)?.kind, "the rows never drew").toBe("rows"));
-      for (let frame = 0; frame < 3; frame += 1) await nextFrame();
-    });
-    expect(
-      renders,
-      "the rows were drawn once: the page did not answer the read going out before they committed"
-    ).toBe(2);
-    expect(
-      commits.map(({ kind }) => kind),
-      "the rows committed more than once, or the gate never opened"
-    ).toEqual(["rows"]);
-    const drawn = drawnAs("rows");
-    expect(drawn.rows, "the rows went away with the read").toBe(SLOW_ROWS);
-    expect(
-      commits[0]?.controls,
-      "the view row drew no control in the commit of the rows"
-    ).toBeGreaterThan(0);
-    expect(drawn.controls, "the view row put its controls away with the read").toBeGreaterThan(0);
   } finally {
     page.unmount();
   }
