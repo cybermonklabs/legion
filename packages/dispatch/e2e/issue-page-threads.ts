@@ -85,10 +85,10 @@ export const THREADS = "Threads";
  *  `[data-preset-count="threads"]`, which holds the number alone. */
 export const THREADS_TOKEN = "threads";
 
-/** The words after the control's count (R1). The count's element stands in the signal that
- *  `IssuePresets.tsx` draws, so from 1280 px up the toggle's accessible description is
- *  `<N> with new replies to you`, and below 1280 px the menu item's accessible name is
- *  `Threads <N> with new replies to you`. Neither the count nor these words are drawn at 0. */
+/** The words after the number of the rows of Waiting on me in Threads' header line (root R37,
+ *  version 194; `threadsHeader`). The Threads control draws its name and its count alone, so
+ *  from 1280 px up the toggle's accessible description is `<N>` and below 1280 px the menu item's
+ *  accessible name is `Threads <N>`; neither the count nor these words are drawn at 0. */
 export const NEW_REPLIES = "with new replies to you";
 
 /** The four choices (R2), each a `button` carrying `aria-pressed` and named exactly its word,
@@ -270,6 +270,12 @@ export function threadsMenuItem(page: Page): Locator {
 /** The count the Threads control draws, in either shape of the row. */
 export function threadsCount(page: Page): Locator {
   return presetRow(page).locator(`[data-preset-count="${THREADS_TOKEN}"]`);
+}
+
+/** Threads' header line at the view's top: `<N> with new replies to you`, the number the Threads
+ *  control draws. Not drawn at 0. */
+export function threadsHeader(page: Page): Locator {
+  return threadsView(page).locator("[data-view-header]");
 }
 
 /** The Threads view. */

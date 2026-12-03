@@ -8,12 +8,19 @@ import { http } from "msw";
 import { signedInAsReader } from "../../../__tests__/draft-matrix-fixture";
 import { answerRequests } from "../../../__tests__/network";
 import { dashboardRepliesQuery } from "../../dashboard/useWaitingItems";
-import { ANSWER_LINES, CONTROL_LABELS, EMPTY_STATE_LINES, THREADS_WORDS } from "../page-words";
+import {
+  ANSWER_LINES,
+  CONTROL_LABELS,
+  EMPTY_STATE_LINES,
+  FILTER_SIGNAL_WORDS,
+  THREADS_WORDS,
+} from "../page-words";
 import asksThreadBody from "./fixtures/asks-thread.json";
 import commentsBareBody from "./fixtures/comments-bare.json";
 import commentsInBody from "./fixtures/comments-in.json";
 import messagesInBody from "./fixtures/messages-in.json";
 import messagesNoneAuthorBody from "./fixtures/messages-none-author.json";
+import repliesUnreadBody from "./fixtures/replies-unread.json";
 import { commentThreadsQuery, messageThreadsQuery, threadEventsQuery } from "./thread-reads";
 import { answerThreads, drawThreads, KEY, stubWindow, threadsAt } from "./threads-view-fixture";
 
@@ -226,6 +233,59 @@ describe("load, failure, an older build and empty", () => {
       await screen.findByText(EMPTY_STATE_LINES.threads_agents);
       expect(rows().length, "Agents drew a row of an empty page").toBe(0);
       expect(sent.agents).toBe(1);
+    } finally {
+      drawn.done();
+      window.restore();
+    }
+  });
+});
+
+// Root R37, version 194: Threads' view draws one header line at its top, "N with new replies to
+// you", from the number of the rows of Waiting on me that the Threads control of the view row
+// draws (`useWaitingCount`, one read for both). The words left the control, which draws its name
+// and its count alone. Like the control, the header draws no count at 0.
+describe("the header line (root R37, version 194)", () => {
+  const header = () => document.querySelector("[data-view-header]");
+
+  test("Threads draws one line of the number of the reader's unread threads that wait on them, in words with their unit, over the two columns", async () => {
+    const window = stubWindow(DESKTOP_WIDTH);
+    answerThreads();
+    const drawn = drawThreads(listPath);
+    try {
+      // The captured read holds six unread threads, one of them the Legion daemon's, which
+      // Waiting on me leaves out.
+      expect(repliesUnreadBody.rows).toHaveLength(6);
+      await waitFor(() =>
+        expect(header()?.textContent, "Threads drew no header line").toBe(
+          `5 ${FILTER_SIGNAL_WORDS.new_replies}`
+        )
+      );
+      expect(document.querySelectorAll("[data-view-header]")).toHaveLength(1);
+      await waitFor(() => expect(rows().length, "the list draws no row").toBeGreaterThan(0));
+      expect(
+        (header()?.compareDocumentPosition(list() ?? document.body) ?? 0) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+        "the header is not above the list"
+      ).not.toBe(0);
+    } finally {
+      drawn.done();
+      window.restore();
+    }
+  });
+
+  test("Threads draws no header line where no thread waits on the reader", async () => {
+    const window = stubWindow(DESKTOP_WIDTH);
+    answerThreads();
+    answerRequests(
+      http.get("/api/v1/me/replies", () =>
+        Response.json({ ...repliesUnreadBody, rows: [], total: 0 })
+      )
+    );
+    const drawn = drawThreads(listPath);
+    try {
+      await waitFor(() => expect(rows().length, "the list draws no row").toBeGreaterThan(0));
+      await waitFor(() => expect(drawn.client.isFetching(), "a read is still out").toBe(0));
+      expect(header(), "Threads drew a header line at 0").toBeNull();
     } finally {
       drawn.done();
       window.restore();

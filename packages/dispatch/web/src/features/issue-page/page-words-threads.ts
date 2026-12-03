@@ -115,7 +115,8 @@ export default {
       threads_none_open: "Open a thread from the list, or start one with New thread.",
     },
     FILTER_SIGNAL_WORDS: {
-      /** After the number of the rows of Waiting on me, on the Threads control (R1). */
+      /** After the number of the rows of Waiting on me, in Threads' header line (root R37,
+       *  version 194). The Threads control draws its name and that count and nothing more. */
       new_replies: "with new replies to you",
     },
   },

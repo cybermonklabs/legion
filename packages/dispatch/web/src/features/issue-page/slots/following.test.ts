@@ -74,7 +74,7 @@ test("typing in the words box keeps one following", async () => {
   const view = drawSpecRow();
   try {
     const first = following();
-    await user.click(screen.getByRole("button", { name: "Filter" }));
+    await user.click(await screen.findByRole("button", { name: "Filter" }));
     const box = screen.getByRole("searchbox", { name: "Filter" });
     for (const [typed, words] of [
       ["a", "?q=a"],
@@ -101,7 +101,7 @@ test("a link to new words starts a new following", async () => {
   const user = userEvent.setup();
   const view = drawSpecRow();
   try {
-    await user.click(screen.getByRole("button", { name: "Filter" }));
+    await user.click(await screen.findByRole("button", { name: "Filter" }));
     await user.type(screen.getByRole("searchbox", { name: "Filter" }), "abc");
     await waitFor(() => expect(screen.getByTestId("following")).toHaveTextContent("?q=abc"));
     const typed = following();

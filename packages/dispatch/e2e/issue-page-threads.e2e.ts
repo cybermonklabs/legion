@@ -115,6 +115,7 @@ import {
   threadRow,
   threadRows,
   threadsCount,
+  threadsHeader,
   threadsList,
   threadsMain,
   threadsMenuItem,
@@ -204,8 +205,8 @@ async function viewRowNames(page: Page): Promise<string[]> {
   return names;
 }
 
-/** Fails unless the Threads control carries `count` in R1's words: as its description from
- *  1280 px up, and in its menu item's name below. */
+/** Fails unless the Threads control carries `count` and nothing more (root R2, version 194): as
+ *  its description from 1280 px up, and in its menu item's name below. */
 async function expectThreadsCount(page: Page, width: number, count: number): Promise<void> {
   const at = `at ${width} px`;
   if (width >= TOOLBAR_FROM) {
@@ -215,14 +216,14 @@ async function expectThreadsCount(page: Page, width: number, count: number): Pro
     await expect(
       threadsToggle(page),
       `the Threads control's count ${at} is not the rows of Waiting on me`
-    ).toHaveAccessibleDescription(`${count} ${NEW_REPLIES}`);
+    ).toHaveAccessibleDescription(String(count));
     return;
   }
   await presetChooser(page).click();
   await expect(
     threadsMenuItem(page),
     `the Threads item's count ${at} is not the rows of Waiting on me`
-  ).toHaveAccessibleName(`${THREADS} ${count} ${NEW_REPLIES}`);
+  ).toHaveAccessibleName(`${THREADS} ${count}`);
   await page.keyboard.press("Escape");
   await expect(openMenu(page)).toHaveCount(0);
 }
@@ -497,6 +498,12 @@ test("Threads is the control after Decisions, a press or t t opens and closes it
         endsWith(threadsPath(key))
       );
       await expectThreadsDrawn(page, `the Threads control ${at}`);
+      // Threads' header line says the same count in words with their unit (root R37, version
+      // 194), where the control draws the number alone.
+      await expect(
+        threadsHeader(page),
+        `Threads' header line ${at} is not "${counted} ${NEW_REPLIES}"`
+      ).toHaveText(`${counted} ${NEW_REPLIES}`);
       await expectActivePreset(page, THREADS);
       await expect(
         choiceButton(page, "all"),
@@ -586,10 +593,17 @@ test("Threads is the control after Decisions, a press or t t opens and closes it
     }
     await gotoIssue(page, presetPath(key, "conversation"));
     await expectIssuePageDrawn(page);
+    // The row draws its controls once the reads have answered, so the count is read from the
+    // control drawn: the Threads toggle stands first.
+    await expect(threadsToggle(page), "the view row draws no Threads control").toBeVisible();
     await expect(threadsCount(page), "the Threads control draws a count at 0").toHaveCount(0);
     await expect(presetRow(page), "the Threads control draws its words at 0").not.toContainText(
       NEW_REPLIES
     );
+    // Threads' header line draws nothing at 0, as the control draws no count.
+    await loadThreads(page, key);
+    await expectRowsDrawn(page, "Threads at 0");
+    await expect(threadsHeader(page), "Threads draws a header line at 0").toHaveCount(0);
   });
 });
 

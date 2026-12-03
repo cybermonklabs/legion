@@ -51,7 +51,7 @@ import {
   decisionsPartsDrawn,
   decisionsRows,
   decisionsWordsWithSource,
-  reviewFlag,
+  reviewCount,
   seedDecisionsLayout,
 } from "./issue-page-q";
 import { openSettledView, verificationBody } from "./issue-page-v";
@@ -350,9 +350,9 @@ test("only a decision that changed a statement waits for review @phone", async (
           `${block} draws no Keep and Change ${at}`
         ).toHaveText([CONTROL_LABELS.keep_decision, CONTROL_LABELS.change_decision]);
       }
-      // The Decisions control's flag holds those two and neither other decision, where the
-      // controls stand apart (part D's view row, from 1280 px up).
-      if (size === DESKTOP) await expect(reviewFlag(page), `the flag ${at}`).toHaveText("2");
+      // Decisions' header counts those two to review and neither other decision, at every width
+      // (the Decisions control draws its name and its count alone, root R2 version 194).
+      await expect(reviewCount(page), `the header's count to review ${at}`).toHaveText("2");
       // The other two are in the filter's foot, with no Keep and no Change.
       expect(
         await decisionsPartRows(page, "agents"),
@@ -395,15 +395,14 @@ test("only a decision that changed a statement waits for review @phone", async (
         `${block} draws a Keep or a Change in the outline`
       ).toHaveCount(0);
     }
-    await expect(reviewFlag(page)).toHaveText("2");
   });
 });
 
 // The tester's F6, under R7 and R35: a Change sent on a decision is a comment anchored to the
 // decision's words. Once it is sent the decision says a change was asked for, leaves the review
 // list for the reader's own decisions, takes no Keep and no Change, and draws the change under
-// its words with a link to it; the Decisions control's flag drops by one. At 390 px a new load
-// draws the decision the same way. An address that names the change opens the view on the
+// its words with a link to it; Decisions' header counts one decision fewer to review. At 390 px
+// a new load draws the decision the same way. An address that names the change opens the view on the
 // change's own row, first and in no part, with the focus on it. With no filter on the decision
 // says the same and the change hangs under it.
 // SLOW(>=2s): a seeded issue whose view is loaded and a Change sent and waited on until the
@@ -427,7 +426,7 @@ test("a change sent on a decision is drawn on it, and the decision leaves the re
       })
       .toEqual([changed, id(seeded.tiedOlder)]);
     await expectIssuePageDrawn(page);
-    await expect(reviewFlag(page)).toHaveText("2");
+    await expect(reviewCount(page)).toHaveText("2");
 
     const row = nodeRow(page, changed).first();
     await row.locator('button[data-row-action="change"]').click();
@@ -460,13 +459,13 @@ test("a change sent on a decision is drawn on it, and the decision leaves the re
       "href",
       `/issues/${seeded.key}/comments/${comment?.id}`
     );
-    // The flag moves: one decision fewer waits for the reader's review.
-    await expect(reviewFlag(page), "the flag did not move").toHaveText("1");
+    // The header's count moves: one decision fewer waits for the reader's review.
+    await expect(reviewCount(page), "the header's count did not move").toHaveText("1");
     const commentId = comment?.id ?? "";
 
     // At 390 px, from a new load and with no second Change, the decision stands with the
     // reader's own, says so, takes no Keep and no Change, and draws the change under its words.
-    // The flag is not read here: the view row draws it from 1280 px up alone.
+    // The header's count stands at every width, so this load reads it too.
     await page.setViewportSize(PHONE);
     await openPreset(page, seeded.key, "decisions");
     await expect
@@ -474,6 +473,7 @@ test("a change sent on a decision is drawn on it, and the decision leaves the re
         message: "the changed decision is not among the reader's own at 390 px",
       })
       .toEqual([changed]);
+    await expect(reviewCount(page), "the header's count at 390 px").toHaveText("1");
     expect(rowOf(await drawnRows(page), changed), "the changed decision at 390 px").toMatchObject({
       state: "change_requested",
       stateWord: NODE_STATE_WORDS.decision.change_requested,
@@ -530,7 +530,6 @@ test("a change sent on a decision is drawn on it, and the decision leaves the re
       });
     const outlined = await focusRow(page, changed);
     await expect(outlined.locator("button[data-row-action]")).toHaveCount(0);
-    await expect(reviewFlag(page)).toHaveText("1");
   });
 });
 

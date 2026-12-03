@@ -1,5 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, type RefObject, useLayoutEffect, useMemo, useRef } from "react";
+import {
+  type ReactNode,
+  type RefObject,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useLocation } from "react-router-dom";
 
 import { primarySpec } from "../../../api/issue-cache";
@@ -15,30 +23,45 @@ import { issueAddress } from "../issue-address";
 import { useOutlineReads } from "../outline-reads";
 import { filterSignals, type PresetSignal } from "../presets";
 import type { SlotProps } from "../slot-props";
-import { useWaitingCount } from "../threads/ThreadList";
+import { useWaitingCount, useWaitingSettled } from "../threads/ThreadList";
 import { useIssueKeymap } from "../useIssueKeymap";
 import { useOfferedFilter, useStateOn, useWriteState, useWriteWords } from "../view-row-tools";
 
 /**
  * The view row (R2, R11): the view controls - Dashboard first, Conversation with no count, the
- * four filter controls with signals from the issue's tree, and Threads with a count of its own -
+ * four filter controls with counts from the issue's tree, and Threads with a count of its own -
  * and Keys (`IssuePresets.tsx`). Wherever the Contents pane does not stand under a view that
  * draws the Contents list (`contents-frame.tsx`'s `usePane`, `drawsContents`), the Outline
  * control stands first, at its left (design part 3.1). The row binds the views' chords
  * (`useIssueKeymap.ts`).
  *
- * The filter signals wait for the tree's reads (`readsHeld`): a read still out or failed leaves
- * nodes missing from the counts. They also wait for the reader's login: `tree-drafts.ts` marks no
- * decision `waiting` until the login answers, so the Decisions flag would omit decisions that
- * need review. Under a words filter (`?q=`) they wait for the names (`namesHeld`), since the
- * names supply the words of plan tasks and callouts. Without a words filter the counts do not
- * depend on the names.
+ * Each control draws its name and its count and nothing more (root R2, version 194). The filter
+ * counts wait for the tree's reads (`readsHeld`): a read still out or failed leaves nodes
+ * missing from the counts. They also wait for the reader's login: `tree-drafts.ts` marks no
+ * decision `waiting` until the login answers, which Decisions' header counts the decisions to
+ * review by. Under a words filter (`?q=`) they wait for the names (`namesHeld`), since the names
+ * supply the words of plan tasks and callouts. Without a words filter the counts do not depend
+ * on the names. A count whose read failed is not drawn: its control draws its name alone.
  *
  * The Threads control's count is read off no tree (dispatch://INFRA-5704/spec#b-r-control): it is
  * the number of the rows of Waiting on me, which the row reads itself (`useWaitingCount`) over the
  * read that Dashboard's threads and the header's count send, so the page still sends that read
- * once. So it is drawn whether or not the tree's reads hold, and never at 0 or while that read
- * has not answered.
+ * once. Threads' header line reads the same hook (`threads/ThreadsView.tsx`), so the two cannot
+ * differ. It is never drawn at 0 or while that read has not answered.
+ *
+ * The row hands its counts over in one frame (design part 5, "A count that comes after the first
+ * paint"), once the tree's reads, the reader's login and, under `?q=`, the names have answered
+ * or failed (`readsSettled`) and the row's typeface has arrived (`useTypefaceArrived`). Under
+ * Conversation and the four filters, whose rows wait on those reads, the row draws its controls
+ * in that frame, the frame in which the view's rows first draw, with their counts, and until
+ * then its line stands empty at its height with no control at all, the Outline control, the
+ * Filter control and Keys included (`IssuePresets`'s `held`). Under Dashboard and Threads the
+ * controls stand at the first paint with their names alone, so the reader can leave at once, and
+ * every count, Threads' too, comes in one frame once the waiting read has answered or failed as
+ * well (`useWaitingSettled`). Once a row has drawn its controls, or its counts, it keeps them: a
+ * read that runs again after a failure (a Retry) puts no control away. The chords that open a
+ * view go by its address and act while the row holds no control; `t f` opens the Filter menu in
+ * the frame in which the row draws (`useIssueKeymap.ts`).
  *
  * The row's rule runs the column's whole width, as the prototype's `#tabs` does, and its
  * controls keep the page's inset. It stays at the top of the screen at every width as the page
@@ -65,11 +88,12 @@ export function ViewRowSlot(props: SlotProps): ReactNode {
   const { issue, route } = props;
   const { hash, search } = useLocation();
   const address = issueAddress(route, search, hash, primarySpec(issue)?.slug);
-  const { namesHeld, readsHeld, root } = useOutlineReads(issue);
+  const { names, namesHeld, readsHeld, readsSettled, root } = useOutlineReads(issue);
   useWatchReaderPlace(useAddressTarget(root, address).reveal?.at(-1)?.id);
-  // Decisions' flag counts the decisions marked `waiting` for the reader.
-  const viewer = useQuery(whoAmIQuery()).data?.login;
-  // The four filter signals follow `?q=` and stay hidden until their reads are ready.
+  // The reader's login: the tree marks no decision `waiting` until it answers.
+  const login = useQuery(whoAmIQuery());
+  const viewer = login.data?.login;
+  // The four filter counts follow `?q=` and stay out until their reads are ready.
   const signals = useMemo(
     () =>
       readsHeld && viewer !== undefined && (namesHeld || address.filter === "")
@@ -79,7 +103,17 @@ export function ViewRowSlot(props: SlotProps): ReactNode {
   );
   // The Threads control's count, by Threads' own rule over the reader's unread threads (R1).
   const waiting = useWaitingCount(issue.key, issue.project);
-  const threads = threadsSignal(waiting);
+  const waitingSettled = useWaitingSettled(issue.key, issue.project);
+  const typeface = useTypefaceArrived();
+  const on = address.preset;
+  // Dashboard and Threads draw their controls at the first paint, names alone, since the reader
+  // leaves them at once; the other views' rows wait for the reads and draw the row in one frame.
+  const standsAtOnce = on === "dashboard" || on === "threads";
+  const treeSettled =
+    readsSettled &&
+    login.isPending === false &&
+    (namesHeld || names.length > 0 || address.filter === "");
+  const counted = useOnceTrue(treeSettled && typeface && (!standsAtOnce || waitingSettled));
   const pane = usePane();
   const row = useRef<HTMLDivElement | null>(null);
   useViewRowHeight(row);
@@ -89,7 +123,6 @@ export function ViewRowSlot(props: SlotProps): ReactNode {
   const states = useOfferedFilter();
   const stateOn = useStateOn();
   // Wherever the pane does not stand, the Outline control stands first in the row.
-  const on = address.preset;
   const outline = drawsContents(on) && !pane.stands;
   return (
     <div
@@ -102,20 +135,54 @@ export function ViewRowSlot(props: SlotProps): ReactNode {
         filterMenu={
           drawsContents(on) ? { onFilterChange, onStateChange, stateOn, states } : undefined
         }
+        held={!standsAtOnce && !counted}
         issueKey={issue.key}
         outline={outline ? (compact) => <OutlineSheet compact={compact} slot={props} /> : undefined}
-        signals={signals}
-        threads={threads}
+        signals={counted ? signals : undefined}
+        threads={counted ? threadsSignal(waiting) : undefined}
       />
       <HeadingLine issue={issue} root={root} />
     </div>
   );
 }
 
-/** The Threads control's signal (R1): its count, then `FILTER_SIGNAL_WORDS.new_replies`. None
- *  where the count is 0 or its read has not answered, so the control then draws its name alone. */
+/** The Threads control's count (R1). None where the count is 0 or its read has not answered, so
+ *  the control then draws its name alone, and Threads' header line draws none either. */
 function threadsSignal(count: number | undefined): PresetSignal | undefined {
-  return count === undefined || count === 0 ? undefined : { count, unit: "new_replies" };
+  return count === undefined || count === 0 ? undefined : { count };
+}
+
+/** The family of the page's own typeface (`styles.css`'s `@font-face`). */
+const PAGE_TYPEFACE = "Dispatch Inter";
+
+/**
+ * Whether the page's typeface has arrived, or failed to: the view row draws its controls, and
+ * their counts, only after it has, so the widths they are drawn at are the ones they keep (a
+ * face that swaps in later changes each word's width). The face is asked for here by its family
+ * (`document.fonts.load`), so a page that draws no text in it yet does not wait for ever. A
+ * document that has no font set has the face already.
+ */
+function useTypefaceArrived(): boolean {
+  const [arrived, setArrived] = useState(() => typeof document.fonts?.load !== "function");
+  useEffect(() => {
+    if (arrived) return;
+    let current = true;
+    const settle = () => {
+      if (current) setArrived(true);
+    };
+    document.fonts.load(`1em "${PAGE_TYPEFACE}"`).then(settle, settle);
+    return () => {
+      current = false;
+    };
+  }, [arrived]);
+  return arrived;
+}
+
+/** Whether `now` has been true in this render or an earlier one: once it is, it stays. */
+function useOnceTrue(now: boolean): boolean {
+  const [was, setWas] = useState(now);
+  if (now && !was) setWas(true);
+  return now || was;
 }
 
 /**

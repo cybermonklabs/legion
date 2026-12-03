@@ -3,8 +3,9 @@ import { useLocation, useNavigate } from "react-router-dom";
 import { placeInView } from "../doc/readers-place";
 import { type IssueTab, parseIssuePath } from "../refs/page-routes";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
+import { drawsContents } from "./contents-frame";
 import { FILTER_CONTROL, WORDS_BOX } from "./IssuePresets";
-import { bringOnScreen } from "./identity-block";
+import { bringOnScreen, FILTER_ROW_ATTRIBUTE } from "./identity-block";
 import { issueAddress, presetPath, wordsQuery } from "./issue-address";
 import { CONTROL_LABELS, PRESET_NAMES, type Preset } from "./page-words";
 import { focusAsOpening } from "./tree-focus";
@@ -55,6 +56,34 @@ function showPart(found: HTMLElement, takes: HTMLElement): HTMLElement {
   return shown;
 }
 
+/** The frame the pending `t f` waits for the Filter control in, if one does: a press while one
+ *  waits takes its place, so the menu opens once. */
+let waitingForFilterControl: number | undefined;
+
+/**
+ * Opens the Filter menu and puts the caret in its words box, in the frame in which the view row
+ * draws the Filter control (design part 5): the row draws no control until the page's reads have
+ * answered, so a chord pressed before then waits for it, however long the reads take, and gives
+ * up only when the page's view row is gone. The words are in the Filter control's menu: the
+ * chord opens the menu as the reader's press would, and goes on to the words once it is drawn.
+ */
+function openFilterMenuWhenDrawn(): void {
+  if (waitingForFilterControl !== undefined) cancelAnimationFrame(waitingForFilterControl);
+  const look = () => {
+    waitingForFilterControl = undefined;
+    const control = document.querySelector<HTMLElement>(FILTER_CONTROL);
+    if (control !== null) {
+      control.click();
+      reachPart("filter");
+      return;
+    }
+    if (document.querySelector(`[${FILTER_ROW_ATTRIBUTE}]`) !== null) {
+      waitingForFilterControl = requestAnimationFrame(look);
+    }
+  };
+  look();
+}
+
 /**
  * Brings the part of the page `part` names on screen and puts the focus in it, once the page
  * has drawn it: a chord navigates, and what it opens is on the page a frame or two later (R9,
@@ -68,11 +97,6 @@ function showPart(found: HTMLElement, takes: HTMLElement): HTMLElement {
 function reachPart(part: keyof typeof PARTS, left = DRAWING_FRAMES, opensView = false): void {
   const found = document.querySelector<HTMLElement>(PARTS[part]);
   if (found === null || found.closest("[hidden]") !== null) {
-    // The words are in the Filter control's menu: the chord opens the menu, as the reader's press
-    // would, and goes on to the words once it is drawn.
-    if (part === "filter" && left === DRAWING_FRAMES) {
-      document.querySelector<HTMLElement>(FILTER_CONTROL)?.click();
-    }
     if (left > 0) requestAnimationFrame(() => reachPart(part, left - 1, opensView));
     return;
   }
@@ -241,19 +265,20 @@ export function useIssueKeymap(issueKey: string): void {
       keys: "t f",
       label: "Filter by words",
       run: () => {
-        // Where the row draws no Filter control - on Dashboard and on Threads, which draw no
-        // outline - the chord turns Conversation on with the words kept, and opens its box there
-        // (part N's R4, ST-1).
-        if (
-          document.querySelector(PARTS.filter) === null &&
-          document.querySelector(FILTER_CONTROL) === null
-        ) {
-          const words = new URLSearchParams(search).get("q") ?? "";
-          navigate(`${presetPath(issueKey, "conversation")}${wordsQuery(words)}`);
-          requestAnimationFrame(() => reachPart("filter"));
+        // The menu is open already: the chord puts the caret in its box.
+        if (document.querySelector(PARTS.filter) !== null) {
+          reachPart("filter");
           return;
         }
-        reachPart("filter");
+        // Where the view draws no Filter control - on Dashboard and on Threads, which draw no
+        // outline - the chord turns Conversation on with the words kept, and opens its box there
+        // (part N's R4, ST-1). Where it draws one, the row may not have drawn it yet, and the
+        // menu opens in the frame in which it does (`openFilterMenuWhenDrawn`).
+        if (!drawsContents(active)) {
+          const words = new URLSearchParams(search).get("q") ?? "";
+          navigate(`${presetPath(issueKey, "conversation")}${wordsQuery(words)}`);
+        }
+        openFilterMenuWhenDrawn();
       },
     },
   ]);

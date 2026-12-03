@@ -76,18 +76,31 @@ function waitingRows(
     : (replies.rows ?? []).filter((row) => !isDaemon(row.root_author, project));
 }
 
+/** The read behind the Threads count, selecting the count alone so a change of rows with the same
+ *  count does not re-render what reads it. Both hooks below read it under these options. */
+function waitingCountRead(issueKey: string, project: string) {
+  return {
+    ...dashboardRepliesQuery(issueKey),
+    ...EVENT_FRESH,
+    select: (replies: MyRepliesResponse) => waitingRows(replies, project)?.length,
+  };
+}
+
 /**
  * The number of the rows of Waiting on me over the read that Dashboard's threads and the header's
  * count send (`dashboardRepliesQuery`, with no `limit`), so the page sends it once for all three
- * (R1, R6, R15). The view row reads it for the Threads control (`slots/view-row.tsx`), and selects
- * the count alone so a change of rows with the same count does not re-render the row.
+ * (R1, R6, R15). The view row reads it for the Threads control (`slots/view-row.tsx`) and Threads'
+ * header line (`ThreadsView.tsx`) for its words, so the two cannot differ.
  */
 export function useWaitingCount(issueKey: string, project: string): number | undefined {
-  return useQuery({
-    ...dashboardRepliesQuery(issueKey),
-    ...EVENT_FRESH,
-    select: (replies) => waitingRows(replies, project)?.length,
-  }).data;
+  return useQuery(waitingCountRead(issueKey, project)).data;
+}
+
+/** Whether the read behind `useWaitingCount` has answered or failed, which the view row waits on
+ *  before it draws any count under Dashboard or Threads (`slots/view-row.tsx`): a read that failed
+ *  leaves the count undefined for good, and the control draws its name alone. */
+export function useWaitingSettled(issueKey: string, project: string): boolean {
+  return !useQuery(waitingCountRead(issueKey, project)).isPending;
 }
 
 /** One read that failed, which the list says with the page's failed-read line and its Retry

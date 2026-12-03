@@ -66,8 +66,6 @@ import {
   phase,
   presetChooser,
   presetCount,
-  presetMenuItem,
-  presetRow,
   presetToggle,
 } from "./issue-page";
 import {
@@ -2443,21 +2441,16 @@ test("a comment the Spec view's address keeps is drawn whole with the focus on i
   });
 });
 
-// The view row holds each filter control's place before the counts arrive. On a large issue the
-// reads the counts come from - the coverage, the decisions and the results - answered 5 to 7 s
-// after the row was drawn; each filter control then grew by its signal, and every control after
-// it moved right: Decisions from x 442-519 to x 537-615, so a press meant for it opened Plan.
-// Here those three reads are held from the page's load, so the row is drawn with no count
-// (`slots/view-row.tsx`), a press of the pointer on Decisions opens Decisions, and once the reads
-// are let go and every filter draws its count, each of the seven controls - its toggle and the
-// label beside it that holds its signal - stands where it stood, at 1440 px; at 390 px the one
-// control and each item of its open menu do too. The boxes are read after the press, since the
-// control that is on is drawn semibold, which is wider, and once the page's typeface has loaded,
-// since the face it falls back to until then is not as wide. A row whose filter controls draw no
-// room for their signals until the counts arrive (`IssuePresets.tsx`'s `Signal`) fails on
-// "Spec's width at 1440 px changed when the counts arrived".
+// The view row draws no control until the reads its counts come from have answered (design part
+// 5, root R2 version 194). On a large issue those reads - the coverage, the decisions and the
+// results - answered 5 to 7 s after the row was drawn; each filter control then grew by its count,
+// and every control after it moved right: Decisions from x 442-519 to x 537-615, so a press meant
+// for it opened Plan. Here those three reads are held from the page's load: the row stands as its
+// line and holds no control at all, so none is there to press or to move, and once the reads are
+// let go every filter control draws its count, at 1440 px and, as the one control and each item
+// of its menu, at 390 px. Row A28 reads the frames in which the controls come and move.
 // SLOW(>=2s): the whole issue, and two loads of the page, each with three reads held.
-test("a press on Decisions before the counts arrive opens Decisions, and no control moves when they do", async ({
+test("the view row draws no control while the reads its counts come from are held, and every filter control with its count once they are let go", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
@@ -2480,77 +2473,29 @@ test("a press on Decisions before the counts arrive opens Decisions, and no cont
     const filters = PRESET_ORDER.filter(
       (preset) => preset !== "conversation" && preset !== "dashboard" && preset !== "threads"
     );
-    const counts = presetRow(page).locator(
-      filters.map((preset) => `[data-preset-count="${preset}"]`).join(", ")
-    );
-    /** A control's left edge and its width. */
-    type ControlBox = { readonly width: number; readonly x: number };
-    /** The left edge and the width of each control of `controls`, by its name, read together. */
-    const boxesOf = async (
-      controls: readonly (readonly [string, Locator])[]
-    ): Promise<ReadonlyMap<string, ControlBox>> => {
-      const boxes = await Promise.all(
-        controls.map(async ([name, control]) => [name, await control.boundingBox()] as const)
-      );
-      const read = new Map<string, ControlBox>();
-      for (const [name, box] of boxes) {
-        if (box === null) throw new Error(`${name} draws no box`);
-        read.set(name, { width: box.width, x: box.x });
-      }
-      return read;
-    };
-    /** That each control of `controls` stands, within 1 px, where `before` read it at `width`. */
-    const expectUnmoved = async (
-      controls: readonly (readonly [string, Locator])[],
-      before: ReadonlyMap<string, ControlBox>,
-      width: number
-    ): Promise<void> => {
-      const after = await boxesOf(controls);
-      for (const [name] of controls) {
-        const from = before.get(name);
-        const to = after.get(name);
-        expect(
-          Math.abs((to?.x ?? Number.NaN) - (from?.x ?? Number.NaN)),
-          `${name}'s left edge at ${width} px moved when the counts arrived, from ${from?.x} to ${to?.x}`
-        ).toBeLessThanOrEqual(1);
-        expect(
-          Math.abs((to?.width ?? Number.NaN) - (from?.width ?? Number.NaN)),
-          `${name}'s width at ${width} px changed when the counts arrived, from ${from?.width} to ${to?.width}`
-        ).toBeLessThanOrEqual(1);
-      }
-    };
-    const typefaceLoaded = async (width: number): Promise<void> => {
+    /** That the view row's line stands and holds no control at all, the Outline control, Filter
+     *  and Keys included, once the page's typeface has loaded. */
+    const expectNoControl = async (width: number): Promise<void> => {
       await expect
         .poll(() => typefaceStatuses(page), {
           message: `the ${TYPEFACE} face did not load at ${width} px`,
         })
         .toEqual(["loaded"]);
+      await expect(
+        page.locator("[data-issue-page] [data-filter-row]"),
+        `the view row's line is not drawn at ${width} px while the counts' reads are held`
+      ).toHaveCount(1);
+      await expect(
+        page.locator("[data-issue-page] [data-filter-row] :is(button, a, input)"),
+        `the view row draws a control at ${width} px while the counts' reads are held`
+      ).toHaveCount(0);
     };
 
-    // At 1440 px: the row of seven, each control its toggle and the label beside it.
+    // At 1440 px: the row of seven.
     await page.setViewportSize({ height: DESKTOP.height, width: DESKTOP.width });
     const letGo = await holdCounts();
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-    await expect(
-      presetToggle(page, "decisions"),
-      "the view row draws no Decisions control while the counts' reads are held"
-    ).toBeVisible();
-    await typefaceLoaded(DESKTOP.width);
-    await expect(counts, "a control drew a count while the counts' reads were held").toHaveCount(0);
-    await presetToggle(page, "decisions").click();
-    await expect(
-      page,
-      "a press on Decisions before the counts arrived did not open Decisions"
-    ).toHaveURL(presetPath(seeded.key, "decisions"));
-    await expect(presetToggle(page, "decisions")).toHaveAttribute("aria-pressed", "true");
-    await expect(
-      counts,
-      "a control drew a count before the counts' reads were let go, so the press was not before the counts"
-    ).toHaveCount(0);
-    const row = PRESET_ORDER.map(
-      (preset) => [PRESET_NAMES[preset], presetToggle(page, preset).locator("xpath=..")] as const
-    );
-    const rowBefore = await boxesOf(row);
+    await expectNoControl(DESKTOP.width);
     letGo();
     for (const preset of filters) {
       await expect(
@@ -2558,41 +2503,30 @@ test("a press on Decisions before the counts arrive opens Decisions, and no cont
         `${PRESET_NAMES[preset]} draws no count once the reads answer at 1440 px`
       ).toHaveText(/^\d+$/);
     }
-    await expectUnmoved(row, rowBefore, DESKTOP.width);
+    await expect(
+      presetToggle(page, "decisions"),
+      "the view row draws no Decisions control once the reads answer at 1440 px"
+    ).toBeVisible();
     await page.unroute(countRead);
 
-    // At 390 px: the one control, drawing Decisions, and each item of its menu, opened before the
-    // counts arrive.
+    // At 390 px: the one control, drawing Decisions, and each item of its menu.
     await page.setViewportSize({ height: PHONE.height, width: PHONE.width });
     const letGoPhone = await holdCounts();
     await gotoIssue(page, presetPath(seeded.key, "decisions"));
+    await expectNoControl(PHONE.width);
+    letGoPhone();
     await expect(
       presetChooser(page),
-      "the view row draws no one control at 390 px while the counts' reads are held"
+      "the view row draws no one control at 390 px once the reads answer"
     ).toBeVisible();
-    await typefaceLoaded(PHONE.width);
-    await expect(
-      counts,
-      "a control drew a count at 390 px while the counts' reads were held"
-    ).toHaveCount(0);
     await presetChooser(page).click();
     await expect(openMenu(page), "the one control opened no menu at 390 px").toHaveCount(1);
-    const phone = [
-      ["The one control", presetChooser(page)] as const,
-      ...PRESET_ORDER.map(
-        (preset) => [`The menu's ${PRESET_NAMES[preset]}`, presetMenuItem(page, preset)] as const
-      ),
-    ];
-    const phoneBefore = await boxesOf(phone);
-    letGoPhone();
     for (const preset of filters) {
       await expect(
         openMenu(page).locator(`[data-preset-count="${preset}"]`),
         `the menu's ${PRESET_NAMES[preset]} draws no count once the reads answer at 390 px`
       ).toHaveText(/^\d+$/);
     }
-    await expect(openMenu(page), "the menu closed when the counts arrived").toHaveCount(1);
-    await expectUnmoved(phone, phoneBefore, PHONE.width);
     await page.unroute(countRead);
   });
 });

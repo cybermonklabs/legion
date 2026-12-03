@@ -26,6 +26,7 @@ import {
   VERIFICATION_SLUG,
   verificationView,
 } from "./verification-fixtures";
+import { verificationFilter } from "./verification-states";
 
 /**
  * How the Verification filter reads the issue's results: the one commit the page names, how
@@ -509,6 +510,12 @@ test("a check reads one state on its row, in the fold, in the filter row and in 
       checks,
       view: presetView(root, "verification", "").root,
     }).statements[0]?.checks.map((held) => held.state);
+  // The count of Failed the header and the Filter menu draw (`verificationFilter`), which holds
+  // what the Verification control drew as "2 failing" until root R2's version 194.
+  const failedCount = (root: TreeNode, checks: readonly CheckBlock[]) =>
+    verificationFilter(
+      verificationReading({ checks, view: presetView(root, "verification", "").root })
+    ).groups[0]?.states.find((state) => state.token === "failed")?.count;
 
   const tree = issueTree([regressed]);
   expect(placed(tree, "c-one")?.state).toBe("failed");
@@ -519,10 +526,8 @@ test("a check reads one state on its row, in the fold, in the filter row and in 
     expanded: true,
   });
   expect(rows.some((row) => row.node.id === checkId("c-one"))).toBe(true);
-  expect(filterSignals(tree, "").verification).toEqual({
-    count: 1,
-    flag: { count: 1, word: "failing" },
-  });
+  expect(filterSignals(tree, "").verification).toEqual({ count: 1 });
+  expect(failedCount(tree, [regressed])).toBe(1);
 
   // The reverse: a fail that stands at the commit its own check compares with, which is not the
   // commit the page names, since another check's pass is newer. The server reads it at its
@@ -547,10 +552,8 @@ test("a check reads one state on its row, in the fold, in the filter row and in 
   const reverse = issueTree([passedHere, failedElsewhere]);
   expect(placed(reverse, "c-two")?.state).toBe("failed");
   expect(bodyStates(reverse, [passedHere, failedElsewhere])).toEqual(["passed", "failed"]);
-  expect(filterSignals(reverse, "").verification).toEqual({
-    count: 2,
-    flag: { count: 1, word: "failing" },
-  });
+  expect(filterSignals(reverse, "").verification).toEqual({ count: 2 });
+  expect(failedCount(reverse, [passedHere, failedElsewhere])).toBe(1);
 });
 
 // The server reads each result at the commit it names for that result's own

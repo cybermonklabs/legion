@@ -1,6 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, waitFor } from "@testing-library/react";
+import { act, type RenderResult, render, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
 import { api } from "../../../api/client";
@@ -14,13 +14,14 @@ import type {
 import { dashboardRepliesQuery } from "../../dashboard/useWaitingItems";
 import { decision, KEY } from "../../decision-card/decision-fixture";
 import { DESKTOP_WIDTH, stubViewport } from "../../margin/margin-fixture";
+import { parseIssuePath } from "../../refs/page-routes";
 import { buildDispatchReference } from "../../refs/routes";
 import { KeymapProvider } from "../../shell/KeymapProvider";
 import { replyRow } from "../../threads/replies-fixture";
 import { decisionsRead, issueDetails, SPEC_SLUG } from "../decisions-filter/decisions-fixtures";
 import { presetPath } from "../issue-address";
 import { TWO_THREADS } from "../outline-fixtures";
-import { FILTER_SIGNAL_WORDS, PRESET_NAMES, PRESET_ORDER } from "../page-words";
+import { FILTER_SIGNAL_WORDS, PRESET_NAMES, PRESET_ORDER, type Preset } from "../page-words";
 import type { Filter } from "../presets";
 import { ProvidersSlot } from "./providers";
 import { ViewRowSlot } from "./view-row";
@@ -28,8 +29,11 @@ import { ViewRowSlot } from "./view-row";
 /**
  * The view row's counts. Each is read off the issue's tree, which lacks the nodes of a read
  * still out or failed, so a count read before every read holds its answer is short - often a
- * `0` - and reads as the real one. The row draws no count, unit word or flag until then, and the
- * real counts once it holds them.
+ * `0` - and reads as the real one. Each control draws its name and its count and nothing more
+ * (root R2, version 194). Under Conversation and the filters the row draws its line and no
+ * control until every read has answered or failed, then every control in one frame; under
+ * Dashboard and Threads it draws its controls with their names alone at once, and every count
+ * in one frame once the reads have answered or failed (design part 5).
  */
 
 /** A `requirement` block of the spec, as the blocks read answers it: a statement, which the Spec
@@ -80,8 +84,38 @@ const ANSWERED_COUNTS: Readonly<Record<Filter, string>> = {
   verification: "0",
 };
 
-/** The row's text with each control's name alone, which is all it draws with no signals. */
+/** The row's text with each control's name alone, which is all it draws where a count is not
+ *  read: under Dashboard or Threads before the reads answer, and beside a read that failed. */
 const NAMES_ALONE = PRESET_ORDER.map((preset) => PRESET_NAMES[preset]).join("");
+
+/** The row's text with `counts` beside the names of the controls they are for, and nothing more:
+ *  a control draws its name and its count, whatever words its view adds to the count. */
+function withCounts(counts: Partial<Record<Preset, string>>): string {
+  return PRESET_ORDER.map((preset) => `${PRESET_NAMES[preset]}${counts[preset] ?? ""}`).join("");
+}
+
+/** That the row draws its line and no control at all, the Outline control, Filter and Keys
+ *  included, and no words. */
+function expectHeld(view: RenderResult, why: string): void {
+  expect(
+    view.container.querySelector("[data-filter-row]"),
+    `${why}: no line stands`
+  ).not.toBeNull();
+  expect(view.queryAllByRole("button"), `${why}: the row draws a control`).toEqual([]);
+  expect(view.container.textContent, `${why}: the row draws words`).toBe("");
+}
+
+/** The text of the row's controls each time it changes once it draws any, which says whether the
+ *  controls came in one frame: a state with a control and not every count is a second frame. */
+function watchControls(container: HTMLElement): { seen: string[]; stop: () => void } {
+  const seen: string[] = [];
+  const observer = new MutationObserver(() => {
+    const text = container.querySelector('[role="toolbar"]')?.textContent;
+    if (text !== undefined && text !== seen.at(-1)) seen.push(text);
+  });
+  observer.observe(container, { characterData: true, childList: true, subtree: true });
+  return { seen, stop: () => observer.disconnect() };
+}
 
 /** The replies read's answer (`dashboardRepliesQuery`): the reader's unread threads of the issue,
  *  `rows`, which the Threads control counts by Waiting on me's rule. */
@@ -136,9 +170,10 @@ function answerReads() {
 /** The view row of the fixtures' issue at `path`, its own address unless given, under the page's
  *  providers. Each case draws it at 1440 px (`DESKTOP_WIDTH`), from 1280 px up, where the row
  *  draws the controls as toggles. */
-function renderViewRow(client: QueryClient, path = presetPath(KEY, "conversation")) {
+function renderViewRow(client: QueryClient, path = presetPath(KEY, "conversation")): RenderResult {
   const issue = issueDetails();
-  const route = { key: issue.key, kind: "conversation" } as const;
+  const route = parseIssuePath(path.split("?")[0] ?? "");
+  if (route === undefined) throw new Error(`${path} names no route`);
   return render(
     <MemoryRouter initialEntries={[path]}>
       <QueryClientProvider client={client}>
@@ -169,7 +204,7 @@ function newClient(): QueryClient {
   });
 }
 
-test("the view row draws no count, unit word or flag while a read of the tree is out, and the real counts once every read has answered", async () => {
+test("the view row draws its line and no control while a read of the tree is out, and every control with its count in one frame once every read has answered", async () => {
   const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
   const client = newClient();
   const reads = answerReads();
@@ -177,20 +212,13 @@ test("the view row draws no count, unit word or flag while a read of the tree is
   const asks = Promise.withResolvers<never[]>();
   reads.asks.mockReturnValue(asks.promise as never);
   const view = renderViewRow(client);
+  const drawn = watchControls(view.container);
   try {
     await waitFor(() =>
       expect(client.isFetching(), "a read other than the asks' is still out").toBe(1)
     );
     expect(client.isFetching({ queryKey: ["asks", KEY] }), "the asks' read is not out").toBe(1);
-    expect(drawnCounts(view.container), "the row drew a count with the asks' read out").toEqual({});
-    expect(
-      view.container.querySelector("[data-preset-flag]"),
-      "the row drew a flag with the asks' read out"
-    ).toBeNull();
-    expect(
-      view.getByRole("toolbar").textContent,
-      "a control drew more than its name with the asks' read out"
-    ).toBe(NAMES_ALONE);
+    expectHeld(view, "with the asks' read out");
 
     await act(async () => asks.resolve([]));
     await waitFor(() =>
@@ -201,21 +229,27 @@ test("the view row draws no count, unit word or flag while a read of the tree is
     );
     expect(
       view.getByRole("toolbar").textContent,
-      "the Plan control drew no unit word once every read had answered"
-    ).toContain(FILTER_SIGNAL_WORDS.steps);
+      "a control drew more than its name and its count once every read had answered"
+    ).toBe(withCounts(ANSWERED_COUNTS));
+    expect(drawn.seen, "the controls came in more than one frame").toEqual([
+      withCounts(ANSWERED_COUNTS),
+    ]);
   } finally {
+    drawn.stop();
     view.unmount();
     restoreMatchMedia();
     for (const spy of Object.values(reads)) spy.mockRestore();
   }
 });
 
-// dispatch://INFRA-5704/spec#b-r-control (R1): the Threads control carries the number of the rows
-// of Waiting on me in the words "N with new replies to you", and draws no count where that
-// number is 0 or its read has not answered, even once every other control draws its count. The
-// number is read off no tree, so the control carries it while a read of the tree is out, when no
-// other control draws a count.
-test("the Threads control carries its count in R1's words while a read of the tree is out, and none at 0 or while its read is out", async () => {
+// dispatch://INFRA-5704/spec#b-r-control (R1) and root R2, version 194: the Threads control draws
+// the number of the rows of Waiting on me and nothing more - the words "with new replies to you"
+// stand in Threads' header line (`threads/ThreadsView.tsx`) - and draws no count where that
+// number is 0 or its read has not answered, even once every other control draws its count. Under
+// Conversation the row waits for the tree's reads, so it draws the Threads count with the others
+// where its read has answered, and a read of it that answers later gives the last control its
+// count when it does.
+test("the Threads control draws its count alone with the others in the frame the row draws, and none at 0 or while its read is out", async () => {
   const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
   const reads = answerReads();
   // The asks' read, held out until the case answers it.
@@ -227,18 +261,13 @@ test("the Threads control carries its count in R1's words while a read of the tr
   );
   try {
     const counted = renderViewRow(newClient());
+    const drawn = watchControls(counted.container);
     try {
       await waitFor(() => expect(reads.asks, "the asks' read did not go out").toHaveBeenCalled());
       await waitFor(() =>
-        expect(
-          drawnCounts(counted.container),
-          "the Threads control drew no count of 3 with the asks' read out"
-        ).toEqual({ threads: "3" })
+        expect(reads.replies, "the replies' read did not go out").toHaveBeenCalled()
       );
-      expect(
-        counted.getByRole("button", { name: PRESET_NAMES.threads }),
-        "the Threads control is not described by its count in R1's words"
-      ).toHaveAccessibleDescription(`3 ${FILTER_SIGNAL_WORDS.new_replies}`);
+      expectHeld(counted, "with the asks' read out, though Threads' count is known");
       await act(async () => asks.resolve([]));
       await waitFor(() =>
         expect(
@@ -246,11 +275,26 @@ test("the Threads control carries its count in R1's words while a read of the tr
           "the row did not draw the Threads count beside the others once every read had answered"
         ).toEqual({ ...ANSWERED_COUNTS, threads: "3" })
       );
+      expect(
+        counted.getByRole("button", { name: PRESET_NAMES.threads }),
+        "the Threads control is not described by its count alone"
+      ).toHaveAccessibleDescription("3");
+      expect(
+        counted.getByRole("toolbar").textContent,
+        "the Threads control drew more than its name and its count"
+      ).toBe(withCounts({ ...ANSWERED_COUNTS, threads: "3" }));
+      expect(
+        counted.getByRole("toolbar").textContent,
+        "the Threads control drew its view's words"
+      ).not.toContain(FILTER_SIGNAL_WORDS.new_replies);
+      expect(drawn.seen, "the controls came in more than one frame").toHaveLength(1);
     } finally {
+      drawn.stop();
       counted.unmount();
     }
     // At 0 the replies read has answered before the row is drawn, its one thread the daemon's;
-    // with no number that read is out for the rest of the case.
+    // with no number that read is out for the rest of the case, which the row under
+    // Conversation does not wait for.
     const uncounted = [
       { answer: unreadReplies([DAEMON_THREAD]), count: 0, status: "success" },
       { answer: undefined, count: undefined, status: "pending" },
@@ -276,8 +320,8 @@ test("the Threads control carries its count in R1's words while a read of the tr
         ).toBe(status);
         expect(
           view.getByRole("toolbar").textContent,
-          `the Threads control drew its words with the count ${count}`
-        ).not.toContain(FILTER_SIGNAL_WORDS.new_replies);
+          `the Threads control drew more than its name with the count ${count}`
+        ).toBe(withCounts(ANSWERED_COUNTS));
       } finally {
         view.unmount();
       }
@@ -287,6 +331,64 @@ test("the Threads control carries its count in R1's words while a read of the tr
     for (const spy of Object.values(reads)) spy.mockRestore();
   }
 });
+
+// Under Dashboard and Threads the reader may leave at once, so the row draws its controls at the
+// first paint with their names alone, and every count - the four filters' and Threads' - comes
+// in one frame once the tree's reads and the waiting read have answered or failed (design part
+// 5).
+test.each(["dashboard", "threads"] as const)(
+  "under %s the controls stand with their names alone, and every count comes in one frame once the tree's reads and the waiting read have answered",
+  async (view) => {
+    const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
+    const client = newClient();
+    const reads = answerReads();
+    // The asks' read and the replies' read, held out until the case answers them; the reader's
+    // unread threads then number two.
+    const asks = Promise.withResolvers<never[]>();
+    reads.asks.mockReturnValue(asks.promise as never);
+    const replies = Promise.withResolvers<MyRepliesResponse>();
+    reads.replies.mockReturnValue(replies.promise);
+    const row = renderViewRow(client, presetPath(KEY, view));
+    const drawn = watchControls(row.container);
+    try {
+      expect(
+        row.getByRole("toolbar").textContent,
+        "a control drew more than its name at the first paint"
+      ).toBe(NAMES_ALONE);
+      await waitFor(() =>
+        expect(client.isFetching(), "a read other than the asks' and the replies' is out").toBe(2)
+      );
+      await act(async () => replies.resolve(unreadReplies([personThread("a"), personThread("b")])));
+      await waitFor(() =>
+        expect(
+          client.isFetching({ queryKey: dashboardRepliesQuery(KEY).queryKey }),
+          "the replies' read is still out"
+        ).toBe(0)
+      );
+      expect(
+        row.getByRole("toolbar").textContent,
+        "a control drew a count with the asks' read still out"
+      ).toBe(NAMES_ALONE);
+
+      await act(async () => asks.resolve([]));
+      const counts = { ...ANSWERED_COUNTS, threads: "2" };
+      await waitFor(() =>
+        expect(
+          row.getByRole("toolbar").textContent,
+          "the row did not draw every count once every read had answered"
+        ).toBe(withCounts(counts))
+      );
+      // The row went from its names alone to every count with no state between.
+      expect(drawn.seen, "the counts came in more than one frame").toEqual([withCounts(counts)]);
+      expect(drawnCounts(row.container)).toEqual(counts);
+    } finally {
+      drawn.stop();
+      row.unmount();
+      restoreMatchMedia();
+      for (const spy of Object.values(reads)) spy.mockRestore();
+    }
+  }
+);
 
 test("the view row draws no count while a read of the tree stands failed", async () => {
   const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
@@ -335,10 +437,7 @@ test("the view row draws no count while the reader's login is out, and the real 
     expect(drawnCounts(view.container), "the row drew a count with the reader's login out").toEqual(
       {}
     );
-    expect(
-      view.getByRole("toolbar").textContent,
-      "a control drew more than its name with the reader's login out"
-    ).toBe(NAMES_ALONE);
+    expectHeld(view, "with the reader's login out");
 
     await act(async () => who.resolve({ kind: "user", login: "alice" } as never));
     await waitFor(() =>
@@ -373,10 +472,7 @@ test("under a words filter the view row draws no count while the names read is o
     await waitFor(() => expect(reads.names, "the names were never read").toHaveBeenCalled());
     expect(client.isFetching(), "a read other than the names' is still out").toBe(1);
     expect(drawnCounts(view.container), "the row drew a count with the names read out").toEqual({});
-    expect(
-      view.getByRole("toolbar").textContent,
-      "a control drew more than its name with the names read out"
-    ).toBe(NAMES_ALONE);
+    expectHeld(view, "with the names read out");
 
     await act(async () =>
       names.resolve({
@@ -516,7 +612,7 @@ test("under a words filter the view row of an issue that holds no node draws no 
       [[own]],
     ]);
     expect(client.isFetching(), "a read other than the names' is still out").toBe(1);
-    expect(drawnCounts(view.container), "the row drew a count with the names read out").toEqual({});
+    expectHeld(view, "with the names read out");
 
     await act(async () =>
       names.resolve({

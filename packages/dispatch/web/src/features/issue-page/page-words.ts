@@ -318,15 +318,13 @@ export const PRESET_NAMES = joinWords("PRESET_NAMES", {
 } as const satisfies Record<Preset, string>);
 
 /**
- * The words a control of the filter row draws after its count where its nodes are in a state
- * that asks something of the reader, in the prototype's style ("Verification 2 failing",
- * "Decisions 6 to review"), and the noun the Plan filter counts its tasks in ("Plan 13
- * steps", R26's "ordered steps"). The count itself is a number and no word.
+ * The words after a count in a view's own header, which the view's control drew after its count
+ * until root R2's version 194 (the control draws its name and its count and nothing more): Plan's
+ * "33 steps", Decisions' "3 to review", Threads' "3 with new replies to you" (`add` of
+ * `page-words-threads.ts`), and the noun the Plan row of In short counts the steps in ("13
+ * steps"). The count itself is a number and no word.
  */
 export const FILTER_SIGNAL_WORDS = joinWords("FILTER_SIGNAL_WORDS", {
-  /** After the number of checks whose state is failed at the commit the server names for each
-   *  (`checkStanding`), the state their rows draw. */
-  failing: "failing",
   /** After the number of plan tasks. */
   steps: "steps",
   /** After the number of decisions waiting for the reader's review (R35). */

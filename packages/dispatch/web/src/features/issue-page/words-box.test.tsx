@@ -210,9 +210,10 @@ function box(): HTMLElement {
   return within(menu()).getByRole("searchbox", { name: "Filter" });
 }
 
-/** Opens the menu from the Filter control, as a press does. */
-async function openMenu(user: UserEvent, view: RenderResult, name?: string): Promise<void> {
-  await user.click(filterControl(view, name));
+/** Opens the menu from the Filter control, as a press does, once the row has drawn it: the row
+ *  draws no control until the page's reads have answered (`slots/view-row.tsx`). */
+async function openMenu(user: UserEvent, view: RenderResult, name = "Filter"): Promise<void> {
+  await user.click(await within(viewRow(view)).findByRole("button", { name }));
   await waitFor(() => expect(box()).toHaveFocus());
 }
 

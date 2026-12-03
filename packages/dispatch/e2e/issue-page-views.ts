@@ -26,6 +26,7 @@ import {
   CONTROL_LABELS,
   DECISIONS_WORDS,
   EMPTY_STATE_LINES,
+  FILTER_SIGNAL_WORDS,
   NODE_STATE_WORDS,
   PLAN_WORDS,
   PRESET_NAMES,
@@ -33,6 +34,7 @@ import {
   VERIFICATION_WORDS,
 } from "../web/src/features/issue-page/page-words";
 import { contentsPane, gotoIssue, issuePage, outlineSheet } from "./issue-page";
+import { pickPreset } from "./issue-page-i";
 import { withIssuePage } from "./issue-page-option";
 import { VIEWS_READER, type ViewsSeed } from "./issue-page-views-seed";
 import { settledState, settledValue } from "./settled";
@@ -1643,12 +1645,28 @@ async function closeTheSheet(page: Page): Promise<void> {
   }
 }
 
+/** The view controls whose added words moved to their view's own header (root R2, version 194;
+ *  part 6, b.1), in the order `PART_SIX_PRESSES` presses them: Verification's, Plan's and
+ *  Decisions', and Threads', whose words stand in its new header line. */
+const VIEW_CONTROLS_PRESSED: readonly string[] = [
+  PRESET_NAMES.verification,
+  PRESET_NAMES.plan,
+  PRESET_NAMES.decisions,
+  PRESET_NAMES.threads,
+];
+
+/** What the base's view controls drew that no page-words table holds any more: the word after the
+ *  count of Verification's failing checks (`FILTER_SIGNAL_WORDS.failing` at the base), which the
+ *  header's "Failed" says since root R2's version 194. */
+const ADDED_WORDS = { failing: "failing" } as const;
+
 /**
  * The presses that reach what part 5 and part 6 put one press away, which the check reads beside
  * each state: the Filter menu, for the words box and the chips of the states (b.1 #8, e.1 #6 to
- * #11); the view row's one control below 1280 px, whose menu draws each view's signal where the
- * control's own gave way (part 5: "the one control's signal, which its menu draws beside each view
- * as well"); each decision line's focus in turn, for a person's whole answer or an agent's whole
+ * #11); the view row's one control below 1280 px, whose menu draws each view's name and count;
+ * each view control that opens its view (`VIEW_CONTROLS_PRESSED`), for the words a view's control
+ * drew after its count until root R2's version 194 and its header draws now (design part 6, b.1);
+ * each decision line's focus in turn, for a person's whole answer or an agent's whole
  * text and reason (d.1 #15 to #28, #19); a press on a row of Plan's chart that waits on a step,
  * which opens it in place with the names of what it needs and the statements it serves (f.1 E4,
  * E6, E7); and Plan's Steps, whose line of links under each step holds every statement each step
@@ -1682,6 +1700,20 @@ export const PART_SIX_PRESSES: readonly {
         viewRow(page).locator('button[aria-haspopup="menu"]'),
         "the view row's one control"
       );
+    },
+  },
+  {
+    // The words a control drew after its count - "failing", "to review", "steps" and "with new
+    // replies to you" - stand in its view's own header, one press of the control away (part 6,
+    // b.1). Each place is the control of one view, pressed from the page the last left the
+    // reader on.
+    name: "a view control, which opens its view",
+    press: async (page, at) => {
+      const name = VIEW_CONTROLS_PRESSED[at];
+      if (name === undefined) return false;
+      await closeTheSheet(page);
+      await settleAfter(page, () => pickPreset(page, name));
+      return true;
     },
   },
   {
@@ -1942,6 +1974,46 @@ const PART_SIX_MOVES: readonly {
         : recorded.kind === "words" && /^[\d,]+ rows? hidden inside$/.test(recorded.line.text),
     to: "a folded row, one press on a row's Fold away (part 6, a.2)",
   },
+  {
+    // b.1, the view control's added words: "2 failing" on Verification's control is the count of
+    // Failed in Verification's header, which draws the state's word beside its count.
+    carried: (reading) =>
+      reading.header && reading.words.some((line) => line.text === NODE_STATE_WORDS.check.failed),
+    moves: (recorded) =>
+      recorded.kind === "words" &&
+      new RegExp(`^· [\\d,]+ ${ADDED_WORDS.failing}$`).test(said(recorded)),
+    to: "Verification's header, its count of Failed (part 6, b.1)",
+  },
+  {
+    // b.1: "6 to review" on Decisions' control is the "to review" of Decisions' header, which
+    // counts each part of the view.
+    carried: (reading) =>
+      reading.header && reading.words.some((line) => line.text === FILTER_SIGNAL_WORDS.to_review),
+    moves: (recorded) =>
+      recorded.kind === "words" &&
+      new RegExp(`^· [\\d,]+ ${escaped(FILTER_SIGNAL_WORDS.to_review)}$`).test(said(recorded)),
+    to: 'Decisions\' header, its "to review" (part 6, b.1)',
+  },
+  {
+    // b.1: "13 steps" on Plan's control is the "steps" of Plan's header, "33 steps · longest
+    // chain 13".
+    carried: (reading) =>
+      reading.header && reading.words.some((line) => line.text === FILTER_SIGNAL_WORDS.steps),
+    moves: (recorded) => recorded.kind === "words" && said(recorded) === FILTER_SIGNAL_WORDS.steps,
+    to: 'Plan\'s header, its "steps" (part 6, b.1)',
+  },
+  {
+    // b.1, root R37 version 194: "3 with new replies to you" on Threads' control is the line
+    // Threads' view draws at its top (`threads/ThreadsView.tsx`), whose number is the control's.
+    carried: (reading) =>
+      reading.header && reading.words.some((line) => line.text === FILTER_SIGNAL_WORDS.new_replies),
+    moves: (recorded) =>
+      recorded.kind !== "link" &&
+      new RegExp(`^(?:Threads [\\d,]+ )?${escaped(FILTER_SIGNAL_WORDS.new_replies)}$`).test(
+        said(recorded)
+      ),
+    to: "Threads' header line (part 6, b.1; root R37, version 194)",
+  },
 ];
 
 /** `text` with each number in it - a count, a day's date, a decimal - read as any number: a count
@@ -2040,7 +2112,6 @@ export interface RowFrame {
 export interface RowRecord {
   readonly frames: readonly RowFrame[];
   readonly marks: readonly { readonly at: number; readonly label: string }[];
-  readonly now: number;
 }
 
 declare global {
@@ -2248,7 +2319,9 @@ export function viewRowRecord(page: Page, quiet = 30): Promise<RowRecord> {
         await drawn.promise;
         if (record.now() - (record.frames.at(-1)?.at ?? 0) >= still) break;
       }
-      return { frames: record.frames, marks: record.marks, now: record.now() };
+      // The frames and the marks alone: the frame counter grows between two reads, so a record
+      // that held it would never read the same twice.
+      return { frames: record.frames, marks: record.marks };
     }, quiet)
   );
 }

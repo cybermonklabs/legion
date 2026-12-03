@@ -206,28 +206,15 @@ test("a node the address names is drawn whatever the filter", () => {
   expect(view.matches).toBe(2);
 });
 
-test("each filter's signal is its count, with what of it asks something of the reader", () => {
+test("each filter's signal is its count and nothing more", () => {
   expect(filterSignals(issue(), "")).toEqual({
-    decisions: { count: 4, flag: { count: 1, word: "to_review" } },
+    decisions: { count: 4 },
     plan: { count: 2, unit: "steps" },
     spec: { count: 2 },
-    verification: { count: 1, flag: { count: 1, word: "failing" } },
+    verification: { count: 1 },
   });
   // A filter by words narrows every count with it.
   expect(filterSignals(issue(), "b-t2").plan.count).toBe(1);
-});
-
-// R35: "to review" counts the review list alone. A decision that waits and is tied to no
-// statement keeps its state word and is in no count of what waits on the reader.
-test("a waiting decision outside the review list is not counted as to review", () => {
-  const root = node("CORE-1", "issue", [
-    node("decision-1", "decision", [], { state: "waiting_review", waiting: true }),
-    node("decision-2", "decision", [], { state: "waiting_review" }),
-  ]);
-  expect(filterSignals(root, "").decisions).toEqual({
-    count: 2,
-    flag: { count: 1, word: "to_review" },
-  });
 });
 
 // R2, R9: the Decisions filter draws a person's answer as the decision and the section of

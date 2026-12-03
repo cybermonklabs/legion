@@ -236,30 +236,16 @@ function filterView(
   };
 }
 
-/** What a filter control or the Threads control draws after its name (R2,
- *  dispatch://INFRA-5704/spec#b-r-control): its count, with a unit or a flag where applicable.
- *  Dashboard and Conversation draw no signal. */
+/** What a filter control or the Threads control draws after its name (R2, root R2 version 194,
+ *  dispatch://INFRA-5704/spec#b-r-control): its count, and nothing more. Dashboard and
+ *  Conversation draw none. */
 export interface PresetSignal {
   /** How many nodes of the filter's main kind it draws (R2), or for Threads how many rows Waiting
    *  on me holds (`slots/view-row.tsx`). */
   readonly count: number;
-  /** The part of the count that asks something of the reader, with the word it is drawn with:
-   *  the checks that failed, the decisions waiting for the reader's review. */
-  readonly flag?: { readonly count: number; readonly word: keyof typeof FILTER_SIGNAL_WORDS };
-  /** The noun the count is drawn in, where the picture draws one ("13 steps"). */
+  /** The noun the count is said in where a surface other than the control says it ("13 steps",
+   *  `IssueThreeThings.tsx`'s Plan row). The control does not draw it. */
   readonly unit?: keyof typeof FILTER_SIGNAL_WORDS;
-}
-
-/** The distinct nodes of `type` the view draws that `counts` holds for, each read as its kind
- *  (`kindOf`), so a block that is no check is no failing check. */
-function countOf(root: TreeNode, type: NodeType, counts: (node: TreeNode) => boolean): number {
-  const found = new Set<string>();
-  const walk = (node: TreeNode): void => {
-    if (kindOf(node) === type && counts(node)) found.add(node.id);
-    for (const child of node.children) walk(child);
-  };
-  walk(root);
-  return found.size;
 }
 
 /** The decisions of the view that restate a person's answer: the sections of `decisions.md`
@@ -286,26 +272,11 @@ export function filterSignals(
   query: string
 ): Readonly<Record<Filter, PresetSignal>> {
   const view = (filter: Filter) => presetView(root, filter, query);
-  const verification = view("verification");
   const decisions = view("decisions");
-  // A check's state is the page's one reading of it, as the server reads its results
-  // (`statement-rules.ts`'s `checkStanding`), so this flag and the Verification body count the same
-  // checks as failed.
-  const failing = countOf(verification.root, "check", (node) => node.state === "failed");
-  // The decisions of the review list (R35): an agent's decision that waits and that a link ties
-  // to a statement of this issue, which is what the tree marks `waiting` (`decision-review.ts`'s
-  // `inReviewList`), so the signal, the list and the header's count cannot disagree.
-  const toReview = countOf(decisions.root, "decision", (node) => node.waiting);
   return {
-    decisions: {
-      count: decisions.matches - restatedAnswers(decisions.root),
-      ...(toReview === 0 ? {} : { flag: { count: toReview, word: "to_review" } }),
-    },
+    decisions: { count: decisions.matches - restatedAnswers(decisions.root) },
     plan: { count: view("plan").matches, unit: "steps" },
     spec: { count: view("spec").matches },
-    verification: {
-      count: verification.matches,
-      ...(failing === 0 ? {} : { flag: { count: failing, word: "failing" } }),
-    },
+    verification: { count: view("verification").matches },
   };
 }

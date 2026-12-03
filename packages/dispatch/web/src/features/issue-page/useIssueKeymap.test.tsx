@@ -1,10 +1,11 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
-import { type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
+import { act, type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter, useLocation, useNavigationType } from "react-router-dom";
 
+import { api } from "../../api/client";
 import type { IssueDetails } from "../../api/types";
 import { DESKTOP_WIDTH } from "../margin/margin-fixture";
 import { parseIssuePath } from "../refs/page-routes";
@@ -63,9 +64,11 @@ const testWindow = window as unknown as {
   innerWidth: number;
 };
 
-/** The view row over the stage at `address`, at 1440 px, with the focus on the page's body. */
-function drawRow(address: string): RenderResult {
+/** The view row over the stage at `address`, at 1440 px, with the focus on the page's body, and
+ *  with the asks' read held out until `asks` answers where it is given. */
+function drawRow(address: string, asks?: Promise<never[]>): RenderResult {
   const reads = stubReads();
+  if (asks !== undefined) spyOn(api, "listIssueAsks").mockReturnValue(asks as never);
   const widthBefore = testWindow.innerWidth;
   testWindow.happyDOM.setViewport({ width: DESKTOP_WIDTH });
   restore = () => {
@@ -105,5 +108,33 @@ test("t f opens the Filter menu with the caret in its words box", async () => {
       restore();
       restore = () => {};
     }
+  }
+});
+
+// The view row draws no control until the page's reads have answered (design part 5), so `t f`
+// pressed before then finds no Filter control: it opens the menu in the frame in which the row
+// draws it, with the caret in its words box, however long the read takes.
+test("t f pressed while the row draws no control opens the Filter menu once the row draws it", async () => {
+  const user = userEvent.setup();
+  const asks = Promise.withResolvers<never[]>();
+  const view = drawRow("/issues/CORE-1/spec", asks.promise);
+  try {
+    expect(
+      screen.queryByRole("button", { name: "Filter" }),
+      "the row drew a control with a read out"
+    ).toBeNull();
+    await user.keyboard("tf");
+    expect(screen.queryByRole("dialog", { name: "Filter" })).toBeNull();
+    await act(async () => asks.resolve([]));
+    const menu = await screen.findByRole("dialog", { name: "Filter" });
+    await waitFor(() =>
+      expect(within(menu).getByRole("searchbox", { name: "Filter" })).toHaveFocus()
+    );
+    expect(screen.getByTestId("where").textContent).toBe("/issues/CORE-1/spec");
+  } finally {
+    asks.resolve([]);
+    view.unmount();
+    restore();
+    restore = () => {};
   }
 });

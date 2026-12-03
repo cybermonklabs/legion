@@ -3,7 +3,7 @@ import { expect, type Locator, type Page } from "@playwright/test";
 import { answerAsk, createAsk, getArtifact, getAsk } from "./api";
 import { seedWholeIssue } from "./issue-layout-seed";
 import { asPlanner } from "./issue-layout-seed-support";
-import { issuePage, presetRow } from "./issue-page";
+import { issuePage } from "./issue-page";
 import { longWords, READER } from "./issue-page-g";
 
 /**
@@ -25,8 +25,9 @@ import { longWords, READER } from "./issue-page-g";
  *   part, drawn with no focus on the row.
  * - **A decision's "informs" line**, each statement it shaped a link in
  *   `[data-decision-statement]`, named as the body names it (its `statementNames`).
- * - **The Decisions control's flag** `[data-preset-flag="to_review"]` in D's view row, whose
- *   number is how many decisions wait for the reader's review.
+ * - **The header's count of decisions to review** `[data-decisions-header-part="review"]` in the
+ *   Decisions view's header, whose number is how many decisions wait for the reader's review (the
+ *   Decisions control draws its name and its count alone, root R2 version 194).
  *
  * `seedDecisionsLayout` is c-layout's seed: the whole issue, two long questions and a short one
  * whose words hold a link.
@@ -177,10 +178,11 @@ export function decisionsFoot(page: Page): Locator {
   return issuePage(page).locator("[data-decisions-foot] button");
 }
 
-/** The number the Decisions control of D's view row draws before "to review", where it draws
- *  the five controls apart (from 1280 px up). It is not drawn where nothing waits. */
-export function reviewFlag(page: Page): Locator {
-  return presetRow(page).locator('[data-preset-flag="to_review"] [data-author-text]');
+/** The number Decisions' header draws before "to review": how many decisions wait for the reader's
+ *  review, at every width. It is not drawn where nothing waits, since the header counts only the
+ *  parts the view draws. */
+export function reviewCount(page: Page): Locator {
+  return issuePage(page).locator('[data-decisions-header-part="review"] [data-author-text]');
 }
 
 /** What `seedDecisionsLayout` wrote beside the whole issue. */

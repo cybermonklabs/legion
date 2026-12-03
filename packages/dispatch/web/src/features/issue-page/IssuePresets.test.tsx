@@ -13,7 +13,7 @@ import { useDialog } from "../shell/useDialog";
 import { IssuePresets } from "./IssuePresets";
 import { presetPath } from "./issue-address";
 import { CONTROL_LABELS, PRESET_NAMES, PRESET_ORDER, type Preset } from "./page-words";
-import { type Filter, isFilter, type PresetSignal } from "./presets";
+import type { Filter, PresetSignal } from "./presets";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -409,50 +409,39 @@ test("with no signals the one control and its menu draw every view named alone, 
   }
 });
 
-/** The room `control` holds for its signal (`data-preset-signal`): whether it is hidden from
- *  assistive technology, the words it holds, and its class, which sizes it; null where the
- *  control holds none. */
-function signalRoom(
-  control: Element
-): { readonly className: string; readonly hidden: string | null; readonly words: string } | null {
-  const room = control.querySelector("[data-preset-signal]");
-  return room === null
-    ? null
-    : {
-        className: room.className,
-        hidden: room.getAttribute("aria-hidden"),
-        words: room.textContent ?? "",
-      };
-}
-
-// On a large issue the counts arrive seconds after the row, once every read has answered
-// (`slots/view-row.tsx`), and a control that grew then moved every control after it under a press
-// aimed at one of them. So each filter control holds its signal's room from its first draw: drawn
-// empty and hidden from assistive technology until the signal is known, with the class that sizes
-// it, which it keeps once the signal is in it. Dashboard and Conversation draw no signal and hold
-// no room, and Threads, which draws its count only where it has one (`IssuePresets`'s `threads`),
-// holds none either. From 1280 px the signal describes its toggle, so no toggle's name changes as
-// it arrives; below 1280 px the one control and each item of its menu are named by the signal
-// beside their name (WCAG 2.5.3), so each is named by its view's name alone before it and by that
-// name first after it. The case draws the row of seven at 1440 px (`DESKTOP_WIDTH`) and the one
-// control and its menu at 390 px (`PHONE_WIDTH`).
+// Each view control draws its name and its count and nothing more (root R2, version 194): the
+// words a view adds to its count stand in that view's own header, and a control holds no room or
+// label for a count it has not got. Before the counts arrive every control is its name alone, as
+// wide as its name; once they have each filter's control is its name and its number, and so is
+// Threads' where it has a count, whatever words its view adds to it. From 1280 px the count
+// describes its toggle, so no toggle's name changes as it arrives; below 1280 px the one control
+// and each item of its menu are named by the count beside their name (WCAG 2.5.3), so each is
+// named by its view's name alone before it and by that name first after it. The case draws the
+// row of seven at 1440 px (`DESKTOP_WIDTH`) and the one control and its menu at 390 px
+// (`PHONE_WIDTH`).
 test.each([DESKTOP_WIDTH, PHONE_WIDTH])(
-  "before the counts arrive each filter control holds its signal's room, empty and hidden, in the class it keeps once they do, Dashboard, Conversation and Threads hold none, and no name changes but by the signal (width %i)",
+  "each view control draws its name alone until the counts arrive, then its name and its count and nothing more, with no label held for a count that is not there (width %i)",
   async (width) => {
     const user = userEvent.setup();
     const restoreMatchMedia = stubViewport(width);
-    const drawn = (signals?: Readonly<Record<Filter, PresetSignal>>): ReactNode => (
+    const threads: PresetSignal = { count: 3 };
+    const drawn = (counted: boolean): ReactNode => (
       <MemoryRouter initialEntries={[presetPath("CORE-1", "spec")]}>
-        <IssuePresets active="spec" issueKey="CORE-1" signals={signals} />
+        <IssuePresets
+          active="spec"
+          issueKey="CORE-1"
+          signals={counted ? SIGNALS : undefined}
+          threads={counted ? threads : undefined}
+        />
       </MemoryRouter>
     );
-    const view = render(drawn());
+    const view = render(drawn(false));
     try {
       const row = width === DESKTOP_WIDTH;
       if (!row) await user.click(screen.getByRole("button", { name: PRESET_NAMES.spec }));
-      // Each control by what it is and the view it is drawn for, found by `named`, its name: the
-      // row's seven toggles, each read in the box it stands in with its signal's label, or the one
-      // control, which draws the view that is on, and each item of its menu.
+      // What each control draws, by the view it is drawn for: the row's seven toggles, each read
+      // in the box it stands in with the label beside it, or the one control, which draws the
+      // view that is on, and each item of its menu.
       const controls = (
         named: (preset: Preset) => RegExp | string
       ): (readonly [string, Preset, Element])[] =>
@@ -479,45 +468,49 @@ test.each([DESKTOP_WIDTH, PHONE_WIDTH])(
                   ] as const
               ),
             ];
-      const classes = new Map<string, string>();
+      /** The words a control draws, less the mark of the menu's checked item. */
+      const wordsOf = (control: Element): string => (control.textContent ?? "").replace("●", "");
       for (const [what, preset, control] of controls((preset) => PRESET_NAMES[preset])) {
-        const room = signalRoom(control);
-        if (!isFilter(preset)) {
-          expect(room, `${what} holds a room for a signal before the counts arrive`).toBeNull();
-          continue;
-        }
-        expect(
-          room,
-          `${what} holds no room for its signal before the counts arrive`
-        ).not.toBeNull();
-        expect(room?.hidden, `${what}'s empty room is not hidden from assistive technology`).toBe(
-          "true"
+        expect(wordsOf(control), `${what} draws more than its name before the counts arrive`).toBe(
+          PRESET_NAMES[preset]
         );
-        expect(room?.words, `${what}'s room draws words before the counts arrive`).toBe("");
-        expect(room?.className, `${what}'s room reserves no width`).toMatch(/(^| )min-w-\[/);
-        classes.set(what, room?.className ?? "");
       }
+      expect(
+        view.container.querySelector("label, [data-preset-count]"),
+        "a control holds a label or a count before the counts arrive"
+      ).toBeNull();
 
-      view.rerender(drawn(SIGNALS));
-      // From 1280 px each toggle is named by its view's name alone after the counts as before them;
-      // below 1280 px each control is named by its view's name first, then its signal.
+      view.rerender(drawn(true));
+      const counts: Readonly<Partial<Record<Preset, number>>> = {
+        decisions: SIGNALS.decisions.count,
+        plan: SIGNALS.plan.count,
+        spec: SIGNALS.spec.count,
+        threads: threads.count,
+        verification: SIGNALS.verification.count,
+      };
+      // From 1280 px each toggle is named by its view's name alone after the counts as before
+      // them; below 1280 px each control is named by its view's name first, then its count.
       for (const [what, preset, control] of controls((preset) =>
         row ? PRESET_NAMES[preset] : new RegExp(`^${PRESET_NAMES[preset]}\\b`)
       )) {
-        const room = signalRoom(control);
-        if (!isFilter(preset)) {
-          expect(room, `${what} holds a room for a signal once the counts arrive`).toBeNull();
-          continue;
-        }
         expect(
-          room?.className,
-          `${what}'s room changed its class when the counts arrived, so its width may change`
-        ).toBe(classes.get(what));
-        expect(room?.hidden, `${what}'s signal is hidden from assistive technology`).toBeNull();
+          wordsOf(control),
+          `${what} draws other than its name and its count once the counts arrive`
+        ).toBe(`${PRESET_NAMES[preset]}${counts[preset] ?? ""}`);
+      }
+      expect(
+        view.container.querySelectorAll("[data-preset-count]").length,
+        "a control other than the five that have a count draws one"
+      ).toBe(row ? 5 : 1 + 5);
+      if (row) {
         expect(
-          control.querySelector(`[data-preset-count="${preset}"]`)?.textContent,
-          `${what}'s room does not draw its count once the counts arrive`
-        ).toBe(String(SIGNALS[preset].count));
+          view.container.querySelectorAll("label").length,
+          "a control with no count holds a label"
+        ).toBe(5);
+        expect(
+          screen.getByRole("button", { name: PRESET_NAMES.spec, pressed: true }),
+          "Spec's count does not describe its toggle"
+        ).toHaveAccessibleDescription(String(SIGNALS.spec.count));
       }
       expect(missingReferences(view.container), "a control names a missing element").toEqual([]);
     } finally {
@@ -619,14 +612,14 @@ test("Dashboard is the first control, draws no count, and a press of it while it
 });
 
 // The view row's fit (design part 5) at 280 px on Conversation, whose one control draws no
-// signal: Filter takes its icon form first, then the signal gives way, which changes no size, so
-// no observer reports the draw that followed, and the row stopped with the Outline control's word
-// still drawn, running past the screen. The row is read again after each draw that changed what
-// gave way. The widths are the design's by touch: a row of 252 px (280 px less the page's 14 px
-// insets), the Outline control 96 px with its word and 36 px without, Conversation's one control
-// 140 px, "Filter" 86 px and its icon 36 px; the stand-in observer reports each element once, as
-// it is first watched.
-test("at 280 px Conversation's row, which has no signal to give, goes on past it to the Outline control's icon", async () => {
+// count: Filter takes its icon form first, then the Outline control its icon, one at a time, since
+// no part of the row is the view control (it is its name and its count, and gives way to
+// nothing). The row is read again after each draw that changed what gave way. The widths are
+// the design's by touch: a row of 252 px (280 px less the page's 14 px insets), the Outline
+// control 96 px with its word and 36 px without, Conversation's one control 140 px, "Filter"
+// 86 px and its icon 36 px; the stand-in observer reports each element once, as it is first
+// watched.
+test("at 280 px Conversation's row takes Filter's icon form, and then the Outline control's", async () => {
   const restoreMatchMedia = stubViewport(280);
   const original = globalThis.ResizeObserver;
   globalThis.ResizeObserver = class {
@@ -639,6 +632,7 @@ test("at 280 px Conversation's row, which has no signal to give, goes on past it
   };
   const widthOf = (element: Element): number => {
     if (element.matches("[data-filter-row]")) return 252;
+    if (element.matches('[data-testid="issue-presets"]')) return 140;
     const part = element.matches("[data-row-yields]")
       ? element
       : element.parentElement?.matches("[data-filter-row]") === true
@@ -648,8 +642,6 @@ test("at 280 px Conversation's row, which has no signal to give, goes on past it
     switch (part?.getAttribute("data-row-yields")) {
       case "outline":
         return words.includes(CONTROL_LABELS.outline) ? 96 : 36;
-      case "signal":
-        return 140;
       case "filter":
         return words.includes(CONTROL_LABELS.filter) ? 86 : 36;
       default:
@@ -725,6 +717,7 @@ test("at 390 px Filter takes its words back once its state goes off, though its 
   };
   const widthOf = (element: Element): number => {
     if (element.matches("[data-filter-row]")) return 362;
+    if (element.matches('[data-testid="issue-presets"]')) return 146;
     const part = element.matches("[data-row-yields]")
       ? element
       : element.parentElement?.matches("[data-filter-row]") === true
@@ -734,8 +727,6 @@ test("at 390 px Filter takes its words back once its state goes off, though its 
     switch (part?.getAttribute("data-row-yields")) {
       case "outline":
         return 96;
-      case "signal":
-        return 146;
       case "filter":
         if (!words.includes(CONTROL_LABELS.filter)) return 36;
         return words.includes(CONTROL_LABELS.target_separator) ? 192 : 86;
@@ -796,3 +787,53 @@ test("at 390 px Filter takes its words back once its state goes off, though its 
     restoreMatchMedia();
   }
 });
+
+// Until the page's reads have answered the view row draws its line and no control: the Outline
+// control, the Filter control, Keys and every view control stand out of it (design part 5), so no
+// control is found, pressed or moved before the counts that size it are known. The case draws it
+// in both shapes, at 1440 px (`DESKTOP_WIDTH`) and 390 px (`PHONE_WIDTH`), held and then not.
+test.each([DESKTOP_WIDTH, PHONE_WIDTH])(
+  "a held row draws its line with no control at all, and every control once it is not held (width %i)",
+  (width) => {
+    const restoreMatchMedia = stubViewport(width);
+    const drawn = (held: boolean): ReactNode => (
+      <MemoryRouter initialEntries={[presetPath("CORE-1", "spec")]}>
+        <IssuePresets
+          active="spec"
+          filter=""
+          filterMenu={{ onFilterChange: () => {} }}
+          held={held}
+          issueKey="CORE-1"
+          outline={() => <button type="button">{CONTROL_LABELS.outline}</button>}
+          signals={SIGNALS}
+        />
+      </MemoryRouter>
+    );
+    const view = render(drawn(true));
+    try {
+      expect(
+        view.container.querySelector("[data-filter-row]"),
+        "a held row draws no line for the page to measure"
+      ).not.toBeNull();
+      expect(screen.queryAllByRole("button"), "a held row draws a control").toEqual([]);
+      expect(view.container.textContent, "a held row draws words").toBe("");
+
+      view.rerender(drawn(false));
+      // Below 1280 px the view controls are the one control, which names the view that is on.
+      for (const name of [
+        CONTROL_LABELS.outline,
+        ...(width === DESKTOP_WIDTH ? [PRESET_NAMES.dashboard] : []),
+        PRESET_NAMES.spec,
+        CONTROL_LABELS.filter,
+      ]) {
+        expect(
+          screen.getAllByRole("button", { name: new RegExp(`^${name}\\b`) }).length,
+          `a row that is not held draws no ${name} control`
+        ).toBeGreaterThan(0);
+      }
+    } finally {
+      view.unmount();
+      restoreMatchMedia();
+    }
+  }
+);

@@ -15,8 +15,6 @@ import { inputMethodKey } from "../../hooks/inputMethodKey";
 import {
   pageControlHeight,
   pageControlHitArea,
-  pageDecisionText,
-  pageFailedText,
   pageHairBorder,
   pageInkBg,
   pageInkBorder,
@@ -41,7 +39,6 @@ import { NodeGlyph } from "./NodeGlyph";
 import { authorText, pageChrome } from "./page-structure";
 import {
   CONTROL_LABELS,
-  FILTER_SIGNAL_WORDS,
   PRESET_NAMES,
   PRESET_ORDER,
   type Preset,
@@ -65,11 +62,16 @@ export interface FilterMenu {
 
 /**
  * The view row (R2, R11, R20, and the prototype's view tabs): seven controls, Dashboard - the
- * page's opening view, which draws no signal (dispatch://INFRA-5702/spec#b-r-new-page) - and
+ * page's opening view, which draws no count (dispatch://INFRA-5702/spec#b-r-new-page) - and
  * Conversation - the page with no view on - then Spec, Verification, Plan, Decisions and Threads;
- * the four filters draw signals, Threads draws its count where it has one
+ * the four filters draw their counts, Threads draws its count where it has one
  * (dispatch://INFRA-5704/spec#b-r-control), and Dashboard and Conversation draw none. Keys sits at
  * the right end.
+ *
+ * Each view control draws its name and its count, and nothing more (root R2, version 194): the
+ * words a view adds to its count stand in that view's own header, so every control is as wide as
+ * its name and its count, with the same room around its words as every other, and the gaps
+ * between the controls are equal. A control with no count draws no label and no room for one.
  *
  * The row is one line at every width (the architect's ruling 5, the 1440 and 390 px pictures).
  * Wherever the Contents pane does not stand under a view that draws the Contents list, the
@@ -80,9 +82,11 @@ export interface FilterMenu {
  * stays at the top of the screen at every width (`slots/view-row.tsx`, which `identity-block.ts`
  * finds by `FILTER_ROW_ATTRIBUTE`). Where its controls do not fit its one line, they give way in
  * one order, read from the row's own width (`useGivingWay`): the Filter control's words, then the
- * one control's signal, then the Outline control's word, and each comes back wherever it fits
- * again, so the row never wraps, cuts no word (root R2, R18) and draws a control's icon form only
- * where its words do not fit.
+ * Outline control's word, and each comes back wherever it fits again, so the row never wraps,
+ * cuts no word (root R2, R18) and draws a control's icon form only where its words do not fit.
+ *
+ * While `held` the row draws its line at its height and no control at all, the Outline control,
+ * the Filter control and Keys included (`slots/view-row.tsx` says when).
  *
  * One view is on at a time or none. The row is a toolbar of toggle buttons, each carrying
  * `aria-pressed`: pressing a view turns it on and any other off, pressing the view that is on
@@ -92,17 +96,15 @@ export interface FilterMenu {
  * the arrow keys, Home and End move between the seven, and Enter and Space press.
  *
  * A toggle is the prototype's `.tab`: its name, which is the button, named by that word alone -
- * the word a voice user says. A control's signal is beside the button in the same box, as a
- * `<label>` so a press on the count presses the button too. The signal is the button's
+ * the word a voice user says. A control's count is beside the button in the same box, as a
+ * `<label>` so a press on the count presses the button too. The count is the button's
  * description (`aria-describedby`), not a word drawn inside the button and missing from its
- * name (WCAG 2.5.3). Each filter holds its signal's room from its first draw, empty until the
- * counts are read (`Signal`), so no control moves when they arrive. Threads holds no room: it
- * draws its signal only where it has one.
+ * name (WCAG 2.5.3). A control with no count draws no label.
  *
  * The row has two shapes and no third. From 1280 px it is the row of seven, which is where R2
  * says the views are one row; below it - R2's 1024 px and every width between, where the row of
  * five, before Dashboard, and the small controls measured up to 47 px wider than the row at
- * 1025 px with a view on - it is one control naming the one on, with its signal if drawn, which
+ * 1025 px with a view on - it is one control naming the one on, with its count if drawn, which
  * opens a menu of the seven, each a `menuitemradio` that says whether it is the one on (R2, R14).
  * One query and its negation decide the
  * two (`ONE_CONTROL_QUERY`), so no width answers both shapes or neither, and the row is one line
@@ -114,6 +116,7 @@ export function IssuePresets({
   active,
   filter,
   filterMenu,
+  held = false,
   issueKey,
   outline,
   signals,
@@ -124,6 +127,9 @@ export function IssuePresets({
   filter?: string;
   /** What the view's Filter control is drawn from, where the view draws one (`FilterMenu`). */
   filterMenu?: FilterMenu;
+  /** Whether the row draws its line empty: its box at the height its controls give it, and no
+   *  control in it. */
+  held?: boolean;
   active: Preset;
   issueKey: string;
   /** The Outline control and its sheet (`contents-frame.tsx`'s `OutlineSheet`), drawn first in
@@ -131,16 +137,16 @@ export function IssuePresets({
    *  the row has no room for its word (`compact`). Where it is not given no Outline control is
    *  drawn (`slots/view-row.tsx`). */
   outline?: (compact: boolean) => ReactNode;
-  /** What each filter control draws after its name (`presets.ts`'s `filterSignals`). Dashboard
-   *  draws no signal, since what waits on the reader is counted in the header
+  /** What each filter control draws after its name (`presets.ts`'s `filterSignals`): its count.
+   *  Dashboard draws none, since what waits on the reader is counted in the header
    *  (dispatch://INFRA-5702/spec#b-r-header-count), and nor does Conversation.
    *  The whole record is undefined until the counts can be read (`slots/view-row.tsx`), and until
-   *  then each filter holds its signal's room empty. */
+   *  then each filter draws its name alone. */
   signals?: Readonly<Record<Filter, PresetSignal>>;
-  /** What the Threads control draws after its name: the number of the rows of Waiting on me, in
-   *  the words `new_replies` (dispatch://INFRA-5704/spec#b-r-control). It is read off no tree, so
-   *  it is drawn whether or not `signals` is, and it is undefined at 0 and while its read has not
-   *  answered (`slots/view-row.tsx`): then the control draws its name alone, and holds no room. */
+  /** What the Threads control draws after its name: the number of the rows of Waiting on me
+   *  (dispatch://INFRA-5704/spec#b-r-control). It is read off no tree, so it is drawn whether or
+   *  not `signals` is, and it is undefined at 0 and while its read has not answered
+   *  (`slots/view-row.tsx`): then the control draws its name alone. */
   threads?: PresetSignal;
 }): ReactNode {
   const navigate = useNavigate();
@@ -161,17 +167,22 @@ export function IssuePresets({
   const chooser = useRef<HTMLButtonElement>(null);
   const wasOpen = useRef<OpenMenu>(undefined);
   const leftByTab = useRef(false);
-  // The ids a control's name and signal are read by; one prefix per drawn row, since two issue
+  // The ids a control's name and count are read by; one prefix per drawn row, since two issue
   // pages in one document would otherwise write the same ids.
   const ids = useId();
   const nameId = (preset: Preset) => `${ids}-name-${preset}`;
   const signalId = (preset: Preset) => `${ids}-signal-${preset}`;
   const toggleId = (preset: Preset) => `${ids}-toggle-${preset}`;
-  // What `preset`'s control draws after its name: a filter its signal, in the room it holds from
-  // its first draw; Threads its count where it has one; Dashboard and Conversation nothing.
+  // What `preset`'s control draws after its name: a filter its count once the counts are read,
+  // Threads its count where it has one; Dashboard and Conversation nothing.
   const drawnSignal = (preset: Preset): DrawnSignal | undefined => {
-    if (isFilter(preset)) return { preset, signal: signals?.[preset] };
-    return preset === "threads" && threads !== undefined ? { preset, signal: threads } : undefined;
+    if (isFilter(preset)) {
+      const signal = signals?.[preset];
+      return signal === undefined ? undefined : { count: signal.count, preset };
+    }
+    return preset === "threads" && threads !== undefined
+      ? { count: threads.count, preset }
+      : undefined;
   };
   const activeSignal = drawnSignal(active);
   // The state of the view's Filter menu that is on, read once for the row and its control.
@@ -183,7 +194,6 @@ export function IssuePresets({
   const given = useGivingWay(wrapper, {
     filter: chosen?.word ?? "",
     outline: "",
-    signal: `${active} ${JSON.stringify(activeSignal?.signal)}`,
   });
   const small = (part: Yielding): boolean => given.includes(part);
 
@@ -324,6 +334,26 @@ export function IssuePresets({
     );
   const filterRow = { [FILTER_ROW_ATTRIBUTE]: "" };
 
+  if (held) {
+    // The row's line at the height its controls give it, which is the height of one control in
+    // both shapes: the one control's line takes its 8 px above and below, the row of seven's
+    // takes the 2 px its small controls stand up by. No control is drawn, so the reader finds
+    // none before the counts are read (design part 5).
+    return (
+      <div
+        className={
+          row
+            ? "relative z-[1] flex min-w-0 items-end gap-x-2 any-pointer-coarse:pt-1"
+            : "flex min-w-0 items-center gap-2 py-2"
+        }
+        ref={wrapper}
+        {...filterRow}
+      >
+        <div aria-hidden="true" className={`${row ? "mb-0.5 " : ""}${pageControlHeight}`} />
+      </div>
+    );
+  }
+
   if (!row) {
     return (
       // The prototype's `#viewbar`: Outline, the one control and Filter on one line, 8 px above
@@ -334,7 +364,7 @@ export function IssuePresets({
             {outline(small("outline"))}
           </div>
         )}
-        {/* Named by what it draws - "Spec 21" - since the signal is inside this control and
+        {/* Named by what it draws - "Spec 21" - since the count is inside this control and
             nothing holds it to a name of its own (WCAG 2.5.3). */}
         <div className="relative flex shrink-0" data-testid="issue-presets">
           <button
@@ -353,14 +383,13 @@ export function IssuePresets({
             onMouseDown={(event) => event.preventDefault()}
             ref={chooser}
             type="button"
-            {...{ [ROW_YIELDS_ATTRIBUTE]: "signal" }}
           >
             <span className="flex min-w-0 items-baseline gap-1.5">
               <span data-preset-name="" {...pageChrome}>
                 {PRESET_NAMES[active]}
               </span>
-              {activeSignal === undefined || small("signal") ? null : (
-                <Signal preset={activeSignal.preset} signal={activeSignal.signal} />
+              {activeSignal === undefined ? null : (
+                <Signal count={activeSignal.count} preset={activeSignal.preset} />
               )}
             </span>
             <MenuMark />
@@ -369,18 +398,15 @@ export function IssuePresets({
             <div className={`${pageMenu} left-0`} onKeyDown={walkMenu} role="menu">
               {PRESET_ORDER.map((preset) => {
                 const drawn = drawnSignal(preset);
-                const signal = drawn?.signal;
                 return (
-                  // Named by its name and any signal it draws; checked where it is the one on.
+                  // Named by its name and any count it draws; checked where it is the one on.
                   // One line of the list from 600 px, where the menu widens to its widest item
-                  // (Threads with its count of new replies passes the 260 px it is at least);
+                  // (Threads with its count passes the 260 px it is at least);
                   // on a phone it wraps rather than run past the screen's edge.
                   <button
                     aria-checked={preset === active}
                     aria-labelledby={
-                      signal === undefined
-                        ? nameId(preset)
-                        : `${nameId(preset)} ${signalId(preset)}`
+                      drawn === undefined ? nameId(preset) : `${nameId(preset)} ${signalId(preset)}`
                     }
                     className={`${pageViewRowMenuItem} flex items-baseline gap-1.5 min-[600px]:whitespace-nowrap`}
                     key={preset}
@@ -399,7 +425,7 @@ export function IssuePresets({
                       {PRESET_NAMES[preset]}
                     </span>
                     {drawn === undefined ? null : (
-                      <Signal id={signalId(preset)} preset={drawn.preset} signal={signal} />
+                      <Signal count={drawn.count} id={signalId(preset)} preset={drawn.preset} />
                     )}
                   </button>
                 );
@@ -440,9 +466,8 @@ export function IssuePresets({
         {PRESET_ORDER.map((preset) => {
           const on = preset === active;
           const drawn = drawnSignal(preset);
-          const signal = drawn?.signal;
           return (
-            // The prototype's `.tab`: the name and any signal on one baseline, the rule under
+            // The prototype's `.tab`: the name and any count on one baseline, the rule under
             // both, ink and semibold for the one on.
             <span
               className={`-mb-px inline-flex shrink-0 items-baseline whitespace-nowrap border-b-2 text-sm leading-5 ${
@@ -453,10 +478,10 @@ export function IssuePresets({
               key={preset}
             >
               <button
-                aria-describedby={signal === undefined ? undefined : signalId(preset)}
+                aria-describedby={drawn === undefined ? undefined : signalId(preset)}
                 aria-labelledby={nameId(preset)}
                 aria-pressed={on}
-                className={`inline-flex items-center pl-3 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-page-ink ${pageControlHeight} ${pageControlHitArea}`}
+                className={`inline-flex items-center pl-3 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-page-ink ${drawn === undefined ? "pr-3" : ""} ${pageControlHeight} ${pageControlHitArea}`}
                 id={toggleId(preset)}
                 onClick={() => press(preset)}
                 onFocus={() => setStop(preset)}
@@ -476,35 +501,34 @@ export function IssuePresets({
                   {PRESET_NAMES[preset]}
                 </span>
               </button>
-              {/* Its press leaves the focus where it is too, as its button's does. A label
-                  takes no focus, so its mousedown would move the focus to the body and out of
-                  the outline; and its own activation focuses the button before pressing it. So
-                  the label holds the mousedown, and its click presses the view itself in place
-                  of that activation. The label is centred beside the name, the control's height,
-                  and takes no part in the tab's baseline, so the tab is as tall with a signal as
-                  without one, its room still empty, or none at all: a label baseline-aligned
-                  with nothing in it stood above the name by the name's line under its baseline,
-                  and a room empty until the counts came stood under it, so the row grew and
-                  shrank as the counts and the threads' count came and went and moved the whole
-                  page under it (design part 4's 28 and 36 px). The signal stands on one line of
-                  the name's own type, the tab's, so it shares the name's baseline all the same. */}
-              {/* biome-ignore lint/a11y/useKeyWithClickEvents: the button beside it is the
-                  keyboard's way in; the label takes no focus, so no key reaches it. */}
-              <label
-                className={`inline-flex cursor-pointer items-center self-center pr-3 pl-1.5 ${pageControlHeight}`}
-                htmlFor={toggleId(preset)}
-                onClick={(event) => {
-                  event.preventDefault();
-                  press(preset);
-                }}
-                onMouseDown={(event) => event.preventDefault()}
-              >
-                {drawn === undefined ? null : (
-                  <span>
-                    <Signal id={signalId(preset)} preset={drawn.preset} signal={signal} />
-                  </span>
-                )}
-              </label>
+              {/* A control with a count draws it in a label beside the button, so a press on the
+                  count presses the view too. Its press leaves the focus where it is, as the
+                  button's does: a label takes no focus, so its mousedown would move the focus to
+                  the body and out of the outline; and its own activation focuses the button
+                  before pressing it. So the label holds the mousedown, and its click presses the
+                  view itself in place of that activation. The label is centred beside the name,
+                  the control's height, and takes no part in the tab's baseline. A control with
+                  no count draws no label, and the button carries the 12 px after its name that
+                  the label carries after a count, so every control stands as far from its words
+                  to its box's edge, and a count is no room held in a control before it is read
+                  (design part 5, row A28). */}
+              {drawn === undefined ? null : (
+                <>
+                  {/* biome-ignore lint/a11y/useKeyWithClickEvents: the button beside it is the
+                      keyboard's way in; the label takes no focus, so no key reaches it. */}
+                  <label
+                    className={`inline-flex cursor-pointer items-center self-center pr-3 pl-1.5 ${pageControlHeight}`}
+                    htmlFor={toggleId(preset)}
+                    onClick={(event) => {
+                      event.preventDefault();
+                      press(preset);
+                    }}
+                    onMouseDown={(event) => event.preventDefault()}
+                  >
+                    <Signal count={drawn.count} id={signalId(preset)} preset={drawn.preset} />
+                  </label>
+                </>
+              )}
             </span>
           );
         })}
@@ -747,15 +771,13 @@ export function rowLayerControl(compact: boolean): string {
 /**
  * The parts of the view row that give way where its controls do not fit its one line, in the
  * order they do (design part 5): the Filter control's words first, which leave its icon form, so
- * Spec at 390 px with a state on keeps its count beside Filter's icon; then the one control's
- * signal, which its menu draws beside each view as well; then the Outline control's word, last,
- * so it is found at once (O5). A part that gave way comes back wherever its words fit beside the
- * rest as they stand (`nextGiven`), so Filter's words stand beside a one control whose signal
- * gave way. Each is the element of the row that carries `ROW_YIELDS_ATTRIBUTE`, where it is
- * drawn: the signal is the one control's, below 1280 px; the Outline control stands where the
- * Contents pane does not.
+ * Spec at 390 px with a state on keeps its count beside Filter's icon; then the Outline control's
+ * word, last, so it is found at once (O5). A view control gives way to nothing: it is its name
+ * and its count. A part that gave way comes back wherever its words fit beside the rest as they
+ * stand (`nextGiven`). Each is the element of the row that carries `ROW_YIELDS_ATTRIBUTE`, where
+ * it is drawn: the Outline control stands where the Contents pane does not.
  */
-const YIELDING = ["filter", "signal", "outline"] as const;
+const YIELDING = ["filter", "outline"] as const;
 export type Yielding = (typeof YIELDING)[number];
 const ROW_YIELDS_ATTRIBUTE = "data-row-yields";
 
@@ -782,8 +804,8 @@ const ROW_ROUNDING = 0.5;
  * gave way comes back, the last in that order first: where its whole width fits beside the rest
  * as they are drawn, or where it has not been drawn whole for what it holds yet, which the next
  * measure says; where it does not fit, the part before it is read the same way. So a part takes
- * its small form only where its words do not fit: Filter's words come back beside a one control
- * whose signal gave way, where they fit (Verification at 390 px, 316 of its 362 px), and a
+ * its small form only where its words do not fit: Filter's words come back where they fit beside
+ * the rest (Verification at 390 px, 341 of its 362 px), and a
  * Filter that was drawn small for a state's words is drawn whole again once the state goes off.
  * The row settles one part at a time, and no part comes back to run past the row again. `given`
  * itself where nothing changes.
@@ -836,9 +858,9 @@ export function nextGiven({
  * laid out at no width - a document that lays out nothing - gives nothing way.
  *
  * Two draws are read once they are laid out, observer or not, since each may change no size for
- * the observer to report. One a reading asked for: a part may give way and draw nothing
- * different - the one control of a view with no signal, Conversation's - where the next part
- * must still give way, or the row runs past the screen at 320 px. And one that changes what a
+ * the observer to report. One a reading asked for: a part may give way and change no size the
+ * observer reports - Filter's icon form in a box as wide as the words' box was - where the next
+ * part must still give way, or the row runs past the screen at 320 px. And one that changes what a
  * part holds (`keys`): Filter's icon form is one 36 px box with a state on and with none, so as
  * a state goes off at 390 px no size changed, and its words, which fit again, stayed away until
  * a reload (the preview's third use at dae86557).
@@ -941,94 +963,36 @@ function step(
   return undefined;
 }
 
-/**
- * The room each filter's signal takes from its control's first draw, in the signal's own `ch`,
- * the advance of "0" in its 12 px medium face: the counts arrive seconds after the row on a large
- * issue (`slots/view-row.tsx`), and a control that grew then moved every control after it under a
- * press aimed at one of them. Each room holds its filter's longest signal (`PresetSignal`) with a
- * count of three digits and a flag of two. In the page's Inter, where "0" is 7.57 px at 12 px and
- * no digit is wider, "000" is 3.00 ch, "000 steps" 7.53 ch, "000 · 00 failing" 11.33 ch and
- * "000 · 00 to review" 13.73 ch; each room rounds that up, which leaves room for the medium face
- * the signal is drawn in. A longer signal still widens its control.
- *
- * With every room drawn the five controls after Dashboard are 732 px: each control its 12 px
- * before the name, the name (14 px: Conversation 88 px, Spec 34, Verification 76, Plan 28,
- * Decisions 64), the label's 6 px and 12 px and the room (Spec 23 px, Verification 91, Plan 61,
- * Decisions 110), and 2 px between controls. Dashboard, which holds no room, adds its name and
- * those 32 px. With Keys (50 px), the Filter control ("Filter · Could not read", 192 px) and the
- * row's three 8 px gaps the row needs 998 px and Dashboard's, which the 1168 px the row has at
- * 1280 px (less the 56 px rail and the 28 px insets) and the 1328 px it has at 1440 px hold on one
- * line. Below 1280 px the one control's widest name and room, Decisions', take 230 px of the
- * 362 px it has at 390 px, beside the Outline control and the Filter control, where the row has
- * no room for its signal, which gives way after Filter's words (`useGivingWay`); the menu is at
- * least 260 px wide (`pageMenu`), and its widest item, Decisions with its room, takes 214 px of
- * the 246 px inside its padding and rule, so no item widens it when the signals arrive. Threads,
- * the last control of the row, holds no room (`Signal`), so these widths leave it out.
- */
-const SIGNAL_ROOM: Readonly<Record<Filter, string>> = {
-  decisions: "min-w-[14.5ch]",
-  plan: "min-w-[8ch]",
-  spec: "min-w-[3ch]",
-  verification: "min-w-[12ch]",
-};
-
-/** The signal a control draws after its name (`IssuePresets`'s `drawnSignal`): a filter's, which
- *  is undefined until the counts are read, or Threads' count, which is drawn only where it has
- *  one. */
+/** The count a control draws after its name (`IssuePresets`'s `drawnSignal`): a filter's, once
+ *  the counts are read, or Threads' count, which is drawn only where it has one. */
 interface DrawnSignal {
+  readonly count: number;
   readonly preset: Filter | "threads";
-  readonly signal: PresetSignal | undefined;
 }
 
 /**
- * What one control draws after its name: its count, then the noun the count is in, or what of
- * it asks something of the reader, in the prototype's `.sig` (12 px, the quiet grey; the failed
- * red for what failed and the decision violet for what waits for review, each with its word, so
- * the colour repeats what the word says). The count is the author's number and carries
- * `data-preset-count`, which the checks read it by. A filter's signal stands in its room
- * (`SIGNAL_ROOM`): until the signal is known the room is drawn empty and hidden from assistive
- * technology, so it holds the control's width and no screen reader hears it or find-in-page
- * matches in it. The room carries `data-preset-signal` either way. Threads' signal holds no room,
- * and is drawn only once it is known (`IssuePresets`'s `threads`).
+ * What one control draws after its name: its count alone, in the prototype's `.sig` (12 px, the
+ * quiet grey), the author's number. The words a view adds to its count stand in that view's own
+ * header (root R2, version 194), so the control is as wide as its name and its count. The count
+ * carries `data-preset-count`, which the checks read it by.
  */
 function Signal({
+  count,
   id,
   preset,
-  signal,
 }: {
+  count: number;
   id?: string;
   preset: DrawnSignal["preset"];
-  signal: PresetSignal | undefined;
 }): ReactNode {
-  const room = preset === "threads" ? "" : ` ${SIGNAL_ROOM[preset]}`;
   return (
     <span
-      aria-hidden={signal === undefined ? true : undefined}
-      className={`inline-block${room} text-xs leading-4 font-medium ${pageQuietText}`}
-      data-preset-signal={preset}
+      className={`inline-block text-xs leading-4 font-medium ${pageQuietText}`}
+      data-preset-count={preset}
       id={id}
+      {...authorText}
     >
-      {signal === undefined ? null : (
-        <>
-          <span data-preset-count={preset} {...authorText}>
-            {signal.count}
-          </span>
-          {signal.unit === undefined ? null : (
-            <span {...pageChrome}> {FILTER_SIGNAL_WORDS[signal.unit]}</span>
-          )}
-          {signal.flag === undefined ? null : (
-            <span
-              className={signal.flag.word === "failing" ? pageFailedText : pageDecisionText}
-              data-preset-flag={signal.flag.word}
-              {...pageChrome}
-            >
-              {" · "}
-              <span {...authorText}>{signal.flag.count}</span>{" "}
-              {FILTER_SIGNAL_WORDS[signal.flag.word]}
-            </span>
-          )}
-        </>
-      )}
+      {count}
     </span>
   );
 }
