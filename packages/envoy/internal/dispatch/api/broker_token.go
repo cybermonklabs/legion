@@ -82,10 +82,11 @@ func errNoBrokerConfigured() *apiError {
 	return errorf(apicode.Unauthorized, "invalid bearer token")
 }
 
-// brokerPersonScopes is what a broker token that acts for its person holds, a read-only one
-// included, but for an approve-only token (brokerApproveOnlyScopes): the person scope alone, never
-// approve (brokerTokenActor). Every such credential shares this one slice, as personCredential
-// shares model.Scopes, so a request allocates none; nothing writes it.
+// brokerPersonScopes is the person scope alone (brokerTokenActor). It is the default for
+// broker tokens acting for their person, including read-only ones. A confirmed box sign-in,
+// an approve-only token and a Dispatch sign-in each use a different scope set. Every credential
+// using this slice shares it, as personCredential shares model.Scopes, so a request allocates
+// none. Nothing writes it.
 var brokerPersonScopes = []string{model.ScopePerson}
 
 // brokerApproveOnlyScopes is what an approve-only token holds (brokerTokenActor): the person and
@@ -93,6 +94,9 @@ var brokerPersonScopes = []string{model.ScopePerson}
 // where its person ticked it. It is a slice of its own, as brokerPersonScopes is, so no request
 // allocates one; nothing writes it.
 var brokerApproveOnlyScopes = []string{model.ScopePerson, model.ScopeApprove}
+
+// brokerSignInApproveScopes is the shared scope set of a confirmed box sign-in. Nothing writes it.
+var brokerSignInApproveScopes = []string{model.ScopePerson, model.ScopeApprove}
 
 // legionStatusScopes is the scopes of a Legion daemon's own broker token: model.ScopeLegionStatus
 // alone. It is a slice of its own, as brokerPersonScopes is, so no request allocates one and
@@ -176,10 +180,11 @@ var legionStatusScopes = []string{model.ScopeLegionStatus}
 //     or its project scope and its scope are a shape no broker mints - the scope read or results,
 //     a cut, or a run beside a project scope that writes, the project scope none, results or a
 //     narrowed one in any shape but its own token's, a job's shapes broken (public beside a person
-//     or a scope, named beside no person and a scope), or the scope approve in any shape but an
-//     approve-only token's. A machine login's own access token is one of these, and Dispatch
-//     records every write under the session its credential proved, so it acts on none of them
-//     rather than letting a request body name a session for a credential that names none.
+//     or a scope, named beside no person and a scope), or the scope approve outside the
+//     approve-only shape (approve alone) or the confirmed box sign-in shape (person approve).
+//     A machine login's own access token is also not a session credential. Dispatch records
+//     every write under the session its credential proved, so it never lets a request body
+//     name a session for a credential that names none.
 //   - 429 BROKER_TOKEN_RATE_LIMITED — this source address has no introspection left in its
 //     bucket; nothing was asked of the broker. It carries the wait in Retry-After as well as in
 //     its prose, as the broker's own 429s do.
@@ -221,18 +226,36 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 			"the secrets broker cannot be reached; try again in a minute")
 	}
 	// A token the broker scoped to its person holds the person scope: that token is the person's
-	// own agent acting for them, so it reads, writes and answers their questions as they do. No
-	// broker-issued token a machine holds gets approve, whatever its project scope
-	// (brokerPersonScopes): every one is made from a file on the machine that holds it, a machine
-	// login or a person's sign-in, so whoever copies that file holds it, and approve settles what
-	// only the person settles - an approval, a credential decision or revoke, a personal token.
-	// Those need the person's browser session, a personal token the person gave approve, or the
-	// one broker-issued token no machine holds: an approve-only token (ciphertoken.Caller.
-	// ApproveOnly), which the secrets broker mints for a person's approve grant, binds to its own
-	// pod's key and spends through its proxy without ever releasing it. That token holds person
-	// and approve (brokerApproveOnlyScopes), never p0, and is marked approve-only, so
+	// own agent acting for them, so it reads, writes and answers their questions as they do.
+	// On a broker that serves no approve capability, a box sign-in approves only after its
+	// person confirms it as Dispatch's human caller. Only that caller decides.
+	//
+	// On a broker that serves the approve capability, every person's box sign-in can approve,
+	// whatever its approve column holds. A sign-in whose person confirmed approve sends its
+	// reviews and answers straight to Dispatch. Every other sign-in approves through Cipher's
+	// proxy (grantApprove). A broker serves the capability when its profiles file holds a dpop
+	// block named DISPATCH_APPROVE_TOKEN (approveCapabilityOf, cmd/cipherd/approve.go).
+	//
+	// A process that copies a sign-in's file holds that sign-in's approve where the person
+	// granted it. With it, the process reviews documents, answers approval asks,
+	// settles decision blocks, keeps blocks, and revokes the person's credential grants,
+	// machine logins, sign-ins and personal tokens.
+	// On a broker that serves no approve capability, such a process creates or approves no
+	// credential, since such a credential would outlive the sign-in's revoke.
+	// Dispatch marks the confirmed sign-in's token SignInApprove and refuses it on
+	// the credential creation and approval routes.
+	//
+	// The exception: on a broker that serves the approve capability, grantApprove's
+	// approve-only token reaches the machine-login and dispatch login decision routes, as it
+	// does today.
+	// There, such a process can approve a machine login or a dispatch login sign-in.
+	// The broker binds the token to its own pod's key and spends it through the proxy without
+	// releasing it. Dispatch gives it person and approve (brokerApproveOnlyScopes), never p0.
 	// refuseLimitedToken holds it to the routes that state ApproveOnly (routeDecl.ApproveOnly)
-	// before any route runs. A token scoped to a project gets no person scope, because the
+	// before any route runs. A confirmed box sign-in's token also holds person and approve,
+	// never p0.
+	//
+	// A token scoped to a project gets no person scope, because the
 	// deployment mapped that token to a project and not to the person: it proves a session, not
 	// that any person stands behind the request. A token that names a service and no person gets
 	// none either, whatever scope the broker answered: there is no person for it to act as, and a
@@ -265,6 +288,8 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 	switch {
 	case caller.ApproveOnly:
 		scopes = brokerApproveOnlyScopes
+	case caller.Approve:
+		scopes = brokerSignInApproveScopes
 	case caller.Person != "" && caller.ProjectScope == ciphertoken.ProjectScopePerson && caller.Consented != nil:
 		// The consented token's scope set as callerOf copied it for this request: each word
 		// consentable (ciphertoken's shapeOf), and non-nil and empty for an approval of none,
@@ -289,16 +314,17 @@ func (s *server) brokerTokenActor(r *http.Request) (model.Actor, bool, error) {
 		// does not. The principal is the one the listener records a registration on this token as,
 		// which a successor's reply is held to.
 		Credential: &model.Credential{
-			Scopes:       scopes,
-			Session:      caller.Session,
-			ReadOnly:     caller.ReadOnly,
-			ApproveOnly:  caller.ApproveOnly,
-			Cut:          caller.Cut,
-			ProjectScope: caller.ProjectScope,
-			Projects:     caller.Projects,
-			ResultsOnly:  caller.ResultsOnly,
-			CI:           caller.CI,
-			Principal:    caller.Principal(),
+			Scopes:        scopes,
+			Session:       caller.Session,
+			ReadOnly:      caller.ReadOnly,
+			ApproveOnly:   caller.ApproveOnly,
+			SignInApprove: caller.Approve,
+			Cut:           caller.Cut,
+			ProjectScope:  caller.ProjectScope,
+			Projects:      caller.Projects,
+			ResultsOnly:   caller.ResultsOnly,
+			CI:            caller.CI,
+			Principal:     caller.Principal(),
 		},
 		Proven: true,
 	}

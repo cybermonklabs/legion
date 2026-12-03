@@ -1397,32 +1397,6 @@ func TestGithubCIObservationAgreesWithTheWebhooksFanOut(t *testing.T) {
 	}
 }
 
-// The reviewer rule decides one check run by its name and the App that created it; the handler
-// that drops a verdict logs what it dropped.
-func TestReviewerVerdictDecision(t *testing.T) {
-	t.Parallel()
-	for _, c := range []struct {
-		checkName     string
-		appID         string
-		reviewerAppID string
-		want          ReviewerVerdict
-	}{
-		{checkName: "unit-tests", appID: "98765", reviewerAppID: "12345", want: VerdictNotAVerdict},
-		{checkName: "unit-tests", appID: "98765", reviewerAppID: "", want: VerdictNotAVerdict},
-		{checkName: "tester", appID: "12345", reviewerAppID: "", want: VerdictNoReviewerApp},
-		{checkName: "architect", appID: "12345", reviewerAppID: "", want: VerdictNoReviewerApp},
-		{checkName: "tester", appID: "98765", reviewerAppID: "12345", want: VerdictUntrusted},
-		{checkName: "architect", appID: "", reviewerAppID: "12345", want: VerdictUntrusted},
-		{checkName: "tester", appID: "12345", reviewerAppID: "12345", want: VerdictTrusted},
-		{checkName: "architect", appID: "12345", reviewerAppID: "12345", want: VerdictTrusted},
-	} {
-		if got := ReviewerVerdictDecision(c.checkName, c.appID, c.reviewerAppID); got != c.want {
-			t.Errorf("ReviewerVerdictDecision(%q, %q, %q) = %d, want %d",
-				c.checkName, c.appID, c.reviewerAppID, got, c.want)
-		}
-	}
-}
-
 func TestGhostWisprSubject(t *testing.T) {
 	t.Parallel()
 	cases := []struct {

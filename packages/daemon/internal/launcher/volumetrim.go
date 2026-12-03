@@ -238,13 +238,13 @@ type trimmer struct {
 	// Everything below is the trimmer's own state across intervals. run is one goroutine and
 	// nothing else reads these, so they carry no lock: the launcher's connection goroutine
 	// reaches the trimmer through settings and send alone, which are the caller's to make safe.
-	episode   int     // 0 until the first reading at or above the high mark
-	raisedBy  string  // which of shimwire's three raised the episode above
-	aboveHigh bool    // a reading has been at or above the high mark since the last recovery
-	anchor    float64 // what a rise is measured against: the lowest reported start, or a rise's floor (riseAt)
-	anchored  bool    // whether the episode has its anchor yet: from its first reported sweep, or its rise
-	lastStart float64 // the start of the last reported sweep, the first of the two a rise reads
-	pause     int     // intervals left of the pause after a sweep that freed under a point
+	episode   int
+	raisedBy  string
+	aboveHigh bool
+	anchor    float64
+	anchored  bool
+	lastStart float64
+	pause     int
 	last      volumeUsage
 	faults    []string // the newest recovered panics the next report carries (shimwire.VolumeReportFaults)
 	// faultsDropped is how many older ones the rule above left out, which the next report says
@@ -267,7 +267,7 @@ type trimmer struct {
 	// (ran), indexed by faultRow, which volumeFaultLimit bounds (fault).
 	inARow [sweepRow + 1]int
 	held   *shimwire.LauncherVolumeReport
-	walk   walkResult // the last size walk, which a report between walks carries
+	walk   walkResult
 	// said is the last standing state the trimmer wrote, set once its lines are written, which
 	// news reads so that a state it is still in is not written once per interval.
 	said string
@@ -753,7 +753,7 @@ func (t *trimmer) tick(ctx context.Context, inForce *shimwire.LauncherVolumeTrim
 		// of that work.
 		ending = trimWaits
 		t.logf(volumeTrimLog + "the settings stopped the trimmer: the sweep ended at an entry boundary with its deletions standing, and no report is sent for it")
-		t.ran(sweepRow) // a sweep run to its end without a fault, which makes no report: it ends the sweep row, as below
+		t.ran(sweepRow)
 		return false, trimWaits
 	}
 	// The pause is set before any line about the sweep is written, the rise's included, so a
@@ -1188,12 +1188,12 @@ func walkShortfall(walk walkResult) string {
 
 // sweepOutcome is one sweep as the interval reads it.
 type sweepOutcome struct {
-	last        volumeUsage // the sweep's last reading, which the report carries
-	freed       int64       // the first reading's used bytes less the last's
-	freedPoints float64     // the same difference in percentage points of the volume
-	reason      string      // why the sweep stopped, in the trimmer's own words
+	last        volumeUsage
+	freed       int64
+	freedPoints float64
+	reason      string
 	deletions   int
-	report      bool // the sweep ended with the volume still above the low mark
+	report      bool
 	// settingsStop is the one ending the interval must act on itself: the settings stopped the
 	// trimmer mid-sweep, so the deletions stand, no report is sent and the loop ends.
 	settingsStop bool
@@ -1233,8 +1233,8 @@ type sweepOutcome struct {
 // starts from refuses by name there (volumedir_other.go, and readVolumeUsage through
 // volumestat.Read, volumestat_other.go).
 type sweepDir struct {
-	root  ReclaimableRoot // the row of the table whose entries this directory holds
-	shard string          // its name under that root, "" when the directory is the root itself
+	root  ReclaimableRoot
+	shard string
 	// handle is open from the moment the listing opens this directory until the sweep ends,
 	// whichever way it ends, a panic in the listing included (closeDirs, sweep), and every read
 	// of an entry listed here goes through it, as does the deleter's own removal: the child is
@@ -1378,7 +1378,7 @@ func (t *trimmer) sweep(ctx context.Context, set shimwire.LauncherVolumeTrim, fi
 		if err != nil {
 			out.reason = fmt.Sprintf("the sweep's deleter could not be started, so nothing was deleted: %v", err)
 			out.report = first.Percent() > float64(set.LowPercent)
-			contain(func() { t.logf(volumeTrimLog+"%s", out.reason) }) // its panic dropped (above)
+			contain(func() { t.logf(volumeTrimLog+"%s", out.reason) })
 			return out
 		}
 		remover = started
@@ -1468,7 +1468,7 @@ func (t *trimmer) sweep(ctx context.Context, set shimwire.LauncherVolumeTrim, fi
 			// here, as it does for a /proc read the kernel refused while it ran. Deleting the
 			// rest in the launcher's own view is the one thing it must not do.
 			out.reason = fmt.Sprintf("the sweep's deleter ended after %d deletions, so the sweep kept what it had deleted and stopped: %v", out.deletions, ended)
-			contain(func() { t.logf(volumeTrimLog+"%s", out.reason) }) // its panic dropped (above)
+			contain(func() { t.logf(volumeTrimLog+"%s", out.reason) })
 			break
 		}
 		if !removed {
@@ -1509,7 +1509,7 @@ func (t *trimmer) sweep(ctx context.Context, set shimwire.LauncherVolumeTrim, fi
 		// The sweep's last reading: the deletions since the last one are not in any reading yet,
 		// and the report's freed bytes are the difference between the first reading and this.
 		if reading, err := t.readUsage(t.volumeRoot); err != nil {
-			contain(func() { t.logf(volumeTrimLog+"the volume could not be read at the end of the sweep: %v", err) }) // its panic dropped (above)
+			contain(func() { t.logf(volumeTrimLog+"the volume could not be read at the end of the sweep: %v", err) })
 		} else {
 			out.last = reading
 		}
@@ -1669,7 +1669,7 @@ func (t *trimmer) list(ctx context.Context, used usedPaths, cutoff, deadline tim
 			eligible = cutoff.Add(-goCacheMtimeSlack)
 		}
 		if at.After(eligible) {
-			return true // inside the minimum age, or for the Go cache that and Go's hour: too recent
+			return true
 		}
 		entries = append(entries, sweepEntry{path: path, dir: from, name: name, at: at, isDir: isDir})
 		return true
@@ -1707,7 +1707,7 @@ func (t *trimmer) list(ctx context.Context, used usedPaths, cutoff, deadline tim
 			continue
 		}
 		root := &sweepDir{root: reclaimable, handle: handle}
-		*dirs = append(*dirs, root) // closed when the sweep ends, whichever way it ends
+		*dirs = append(*dirs, root)
 		if used.Holds(reclaimable.Path) {
 			// A process holds a descriptor open on the root itself, which is what a `flock` on
 			// it holds and what the rendered bun install takes on its cache root for the length
@@ -1840,7 +1840,7 @@ func (t *trimmer) listShard(root *sweepDir, name string, dirs *[]*sweepDir) ([]f
 		return nil, nil
 	}
 	shard := &sweepDir{root: root.root, shard: name, handle: handle}
-	*dirs = append(*dirs, shard) // closed when the sweep ends, as the roots are
+	*dirs = append(*dirs, shard)
 	children, err := handle.ReadDir()
 	if err != nil {
 		t.logf(volumeTrimLog+"the shard %q could not be listed and is skipped: %v", path, err)

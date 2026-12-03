@@ -1593,7 +1593,7 @@ func TestConfigCheckReadsTheLaunchSecretsAsBootDoes(t *testing.T) {
 				}
 			}
 			if tc.key == seedKey {
-				t.Setenv("NATS_NKEY_SEED", "hunter2") // the key's file outranks it, as at boot
+				t.Setenv("NATS_NKEY_SEED", "hunter2")
 			}
 
 			var out, errb bytes.Buffer
@@ -1874,7 +1874,9 @@ func TestConfigCheckReportsTheConfigurationsCapabilityGaps(t *testing.T) {
 		{"a broker configured, whose login is boot's", issueSet + "    agent_secrets: {url: https://secrets.internal.example, token_file: /var/run/legion/agent-secrets-token/token}\n", ""},
 		{"secrets decided", "capabilities:\n  decided:\n    secrets: \"dispatch://LEGION-205 enrolls pods later\"\n", ""},
 		{"the issue pod requesting less memory than its limit", "    resources: {issue: {memory: 32Gi, memory_request: 8Gi}}\n",
-			secretsGap + "resources: Burstable (a request below the limit): the issue pod; every other pod is Guaranteed\n"},
+			secretsGap + "resources: Burstable (a request below the limit): the issue pod; every other pod is Guaranteed." +
+				" A Burstable issue pod also asks GKE Autopilot for no extended run time: it carries no cluster-autoscaler.kubernetes.io/safe-to-evict annotation," +
+				" so it shares a node instead of holding one of its own\n"},
 		{"the controller requesting less cpu than its limit", "    resources: {controller: {cpu: 2, cpu_request: 500m}}\ncontroller: daemon\n",
 			secretsGap + "resources: Burstable (a request below the limit): the controller's pod; every other pod is Guaranteed\n"},
 	} {
@@ -1944,7 +1946,7 @@ func TestStartCheckConfigTakesTheBrokerSettingWithNoIdentity(t *testing.T) {
 	passes := func(string) (int, string, string) { return 0, demoCheckConfigOK + defaultCacheLine + pluginsGap, "" }
 	for _, tc := range []struct {
 		name, credential string
-		token            bool // whether ./transition-token exists
+		token            bool
 		want             func(dir string) (code int, stdout, stderr string)
 	}{
 		{"the setting alone", broker, false, passes},

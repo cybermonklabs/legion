@@ -154,7 +154,7 @@ func TestAGitHubCIDeliveryAnswersAFrozenBusInsideTheRecordWait(t *testing.T) {
 	if err := store.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("wait for the CI cache: %v", err)
 	}
-	handler := webhook.GitHubHandler(webhookSecret, "@legion", "", "", frozen.client, store, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
+	handler := webhook.GitHubHandler(webhookSecret, "@legion", "", frozen.client, store, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
 	checkSuite := func(number string) string {
 		return `{"action":"completed","check_suite":{"id":900,"status":"completed","conclusion":"success",` +
 			`"updated_at":"2026-10-26T03:01:00Z","head_sha":"abcdef1234567890abcdef1234567890abcdef12","app":{"id":77},` +
@@ -172,7 +172,7 @@ func TestAGitHubCIDeliveryAnswersAFrozenBusInsideTheRecordWait(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	records := observedCIRecord{CIRecorder: store, run: make(chan error, 1), suite: make(chan error, 1)}
-	handler = webhook.GitHubHandler(webhookSecret, "@legion", "", "", frozen.client, records, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
+	handler = webhook.GitHubHandler(webhookSecret, "@legion", "", frozen.client, records, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
 	// The deliveries write different records (PRs 42 and 43). Hold the clock at their
 	// common start until both have armed their own wait and sent their KV request.
 	sentBefore := frozen.client.Conn.Stats().OutMsgs
@@ -282,7 +282,7 @@ func TestTheWebhookPublishesAnswerAFrozenBusInsideTheirCallersWait(t *testing.T)
 		{
 			name: "a GitHub issue_comment", delivery: "a GitHub issue_comment", client: connectWebhookBus(t, frozen.server.URL(), ackClock),
 			handler: func(pub webhook.Publisher, _ ...webhook.HandlerOption) http.Handler {
-				return webhook.GitHubHandler(webhookSecret, "@legion", "", "", pub, noCI{}, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
+				return webhook.GitHubHandler(webhookSecret, "@legion", "", pub, noCI{}, webhook.NewBodyBudget(webhook.DefaultBodyBudget, nil))
 			},
 			control:       githubDelivery("issue_comment", "delivery-comment-control", comment("101")),
 			frozen:        githubDelivery("issue_comment", "delivery-comment-frozen", comment("102")),
