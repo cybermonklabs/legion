@@ -320,20 +320,6 @@ func newKeyedWriteGuard(t *testing.T) *keyedWriteGuard {
 	return guard
 }
 
-// keyedRouteNames is the "<method> <pattern>" of every route register keys (keyedMethod), its test
-// hooks in: what a guard over keyed writes reads. A row's mounts are judged one by one, since
-// /api/v2 keys the PUT and the DELETE of a row outside the INFRA-979 tree that /api/v1 serves
-// unkeyed.
-func keyedRouteNames() map[string]bool {
-	keyed := map[string]bool{}
-	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
-		if keyedMethod(route) {
-			keyed[route.Method+" "+route.Pattern] = true
-		}
-	}
-	return keyed
-}
-
 // sourceRow is one row of the route table as its source declares it, for the guards that read
 // what a row's handler runs from that handler's source: the "<method> <pattern>" of every route the
 // server mounts it as, and the expression the row names its handler by.

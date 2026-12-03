@@ -1195,3 +1195,18 @@ func jsonRequest(t *testing.T, method, target string, body any, pathValues map[s
 	}
 	return request
 }
+
+// keyedRouteNames is the "<method> <pattern>" of every route register keys (keyedMethod), its test
+// hooks in: what a guard over keyed writes reads, and the sweep's /api/v2 write family
+// (sweepKeyedMounts), which runs under -race, so it lives outside the guards' !race files. A row's
+// mounts are judged one by one, since /api/v2 keys the PUT and the DELETE of a row outside the
+// INFRA-979 tree that /api/v1 serves unkeyed.
+func keyedRouteNames() map[string]bool {
+	keyed := map[string]bool{}
+	for _, route := range (&server{deps: Deps{TestHooksEnabled: true}}).routes() {
+		if keyedMethod(route) {
+			keyed[route.Method+" "+route.Pattern] = true
+		}
+	}
+	return keyed
+}
