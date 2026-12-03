@@ -2062,6 +2062,29 @@ test.describe("awaited saves", () => {
       test.setTimeout(turns === undefined ? 600_000 : TURNS_TEST_TIMEOUT_MS);
       let restore: (() => Promise<void>) | undefined;
       try {
+        // The count notices the page's socket receives (R6), each with when it came, so each run
+        // counts those inside its timed window: today's page may read its issue once more for each.
+        const noticesAt: number[] = [];
+        page.on("websocket", (socket) => {
+          socket.on("framereceived", ({ payload }) => {
+            const text = typeof payload === "string" ? payload : payload.toString("utf8");
+            let frame: unknown;
+            try {
+              frame = JSON.parse(text);
+            } catch {
+              // A frame that is not JSON is no notice.
+              return;
+            }
+            if (
+              typeof frame === "object" &&
+              frame !== null &&
+              "type" in frame &&
+              frame.type === "backlink_count"
+            ) {
+              noticesAt.push(performance.now());
+            }
+          });
+        });
         const width = await assertProjectViewport(page, testInfo);
         const act = AWAITED_ACTS[row.id];
         if (act === undefined) throw new Error(`no act drives the awaited-save row "${row.id}"`);
@@ -2116,6 +2139,7 @@ test.describe("awaited saves", () => {
           await prepared.save();
           await prepared.drawn();
           const savedMs = performance.now() - started;
+          const windowEnded = performance.now();
           page.off("request", onRequest);
           // An act the page's own clock times takes its click to its drawn result there as its
           // time, on both servers.
@@ -2178,7 +2202,9 @@ test.describe("awaited saves", () => {
                       Object.entries(clock.limits).map(([key, ms]) => [key, hundredths(ms)])
                     ),
               marks,
+              notices: noticesAt.filter((at) => at >= started && at <= windowEnded).length,
               page: pageKind,
+              page_issue: /^\/issues\/([^/]+)/.exec(new URL(page.url()).pathname)?.[1] ?? null,
               quiet_before_ms: hundredths(quietBeforeMs),
               requests,
               run,
@@ -2196,8 +2222,8 @@ test.describe("awaited saves", () => {
           if (clock !== undefined) requireClockValues(name, clock);
           // Against `main` the Job holds the save to main's own time itself, a warm-up run (set
           // `warm`, before a side's timed runs) is printed and held to nothing, and today's page's
-          // acts are held by the Job to main's own time from the click to the drawn result, not
-          // to R43's limits, which bind the new page alone (Verification v26).
+          // acts are held by the Job to main's requests and main's time from the click to the drawn
+          // result, not to R43's limits, which bind the new page alone (Verification v28).
           if (AWAITED_ON_MAIN || scheduled.set === "warm" || pageKind === "today") {
             continue;
           }
