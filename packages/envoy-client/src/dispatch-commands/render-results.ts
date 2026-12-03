@@ -16,6 +16,21 @@ import { leftOutAt, orLeftOut } from "./as-of";
  *  that stands at none of the compared commits, and the whole of every other one. */
 const BRIEF_READING_CHARACTERS = 200;
 
+/** Escapes every control character (`\p{Cc}`: C0, DEL and C1), Unicode line/paragraph separator,
+ *  bidirectional mark (U+200E, U+200F, U+061C) and bidirectional embedding, override and isolate
+ *  (U+202A-U+202E, U+2066-U+2069) of one printed line, `\n` as `\n` and others as `\uXXXX`.
+ *  `formatCheckResults` runs it over each line it assembles and the issue key it names,
+ *  `formatNoVerificationDocument` over the issue key it names, and the fixed wording holds no such
+ *  character, so no stored field can start a line, emit terminal escapes or reorder how the rest
+ *  of its line shows. */
+function escapeLineText(text: string): string {
+  return text.replace(
+    /[\p{Cc}\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]/gu,
+    (character) =>
+      character === "\n" ? "\\n" : `\\u${character.charCodeAt(0).toString(16).padStart(4, "0")}`
+  );
+}
+
 /** The reasons a check compared its results with nothing or a result's commit cannot be placed,
  *  in words a reader acts on. The check's set types this map and answers both. Each takes the
  *  repository the answer is about where the server names one (`repo`): a result whose commit is
@@ -84,7 +99,7 @@ function basisText(basis: CheckBasis): string {
   if (basis.kind === "branch") {
     if (basis.merge_commit === undefined) return `branch ${branchName(basis)}${learned}`;
     const repository = basis.repo === undefined ? "" : `in ${basis.repo} `;
-    const merged = basis.merge_commit === undefined ? "" : `, merged at ${basis.merge_commit}`;
+    const merged = `, merged at ${basis.merge_commit}`;
     return `${repository}branch ${basis.branch ?? "unnamed"}${merged}${learned}`;
   }
   return `the commit you named, ${basis.commit ?? ""}${learned}`;
@@ -449,14 +464,23 @@ export function formatCheckResults(
   } = {}
 ): string {
   if (results.verification_artifact_id === "") {
-    return `${results.issue} has no Verification document, so it has no checks. Write one (verification.md) with a check block per thing that must be proved.`;
+    return formatNoVerificationDocument(results.issue);
   }
   const checks = results.checks ?? [];
+  const issue = escapeLineText(results.issue);
   if (checks.length === 0) {
-    return `${results.issue}'s Verification document holds no check blocks.`;
+    return `${issue}'s Verification document holds no check blocks.`;
   }
   const blocks = checks.map((check) =>
-    checkLines(check, brief, asOf, at, repositories?.[check.issue_key]).join("\n")
+    checkLines(check, brief, asOf, at, repositories?.[check.issue_key])
+      .map(escapeLineText)
+      .join("\n")
   );
-  return [`Checks of ${results.issue}:`, ...blocks].join("\n\n");
+  return [`Checks of ${issue}:`, ...blocks].join("\n\n");
+}
+
+/** What `dispatch results` prints for an issue with no Verification document: that it has no
+ *  checks, and the document that would hold them. */
+export function formatNoVerificationDocument(issue: string): string {
+  return `${escapeLineText(issue)} has no Verification document, so it has no checks. Write one (verification.md) with a check block per thing that must be proved.`;
 }

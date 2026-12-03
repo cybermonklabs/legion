@@ -36,7 +36,11 @@ var _ = declareRow(func(s *server) routeRow {
 			"linked read did not answer. A result at the commit of a linked or an attributed pull request's repository " +
 			"keeps that repository, which GET /api/v2/issues/{key}/checks compares it in. " +
 			"A closed issue takes a result only for an after_merge or default_branch check " +
-			"(409 ISSUE_CLOSED). A check reworded by a document version at each of the two attempts this write makes " +
+			"(409 ISSUE_CLOSED). A pass of a before_merge check states the negative control that would have caught " +
+			"its failure: one whose negative_control is empty or whitespace alone is 400 NEGATIVE_CONTROL_REQUIRED, " +
+			"naming the field and the check's block id, asked after the closed-issue refusal; a pass of an " +
+			"after_merge or default_branch check and any fail may leave it empty. A check reworded by a document " +
+			"version at each of the two attempts this write makes " +
 			"is 409 CHECK_CONTENDED with Retry-After: 1, and nothing recorded: read the check and retry. Answers 201, " +
 			"line the pull-request body line the result implies, and appends result.recorded on the " +
 			"check's issue; the answer carries role_notice where the request named a role, saying which role " +

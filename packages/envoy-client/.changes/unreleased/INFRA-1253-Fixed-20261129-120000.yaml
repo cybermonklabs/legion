@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  `dispatch results` now escapes every control character (C0, DEL and C1) and Unicode line or
+  paragraph separator (U+2028, U+2029) in every line it prints and in the issue key it names, `\n`
+  as `\n` and others as `\uXXXX`, so stored text in a check's words, reading, retraction reason or
+  basis cannot start a line of its own or emit terminal escape sequences.
+time: 2026-11-29T12:00:00Z
+custom:
+    Issue: INFRA-1253
