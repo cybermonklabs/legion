@@ -492,14 +492,15 @@ func claudeWorkerSpec(t *testing.T) runtime.SpawnSpec {
 const claudeTranscriptID = "9f1c2d3e-4a5b-4c6d-8e7f-0a1b2c3d4e5f"
 
 func claudeTranscript(role claim.Role) string {
-	return claudeConfigDir(role) + "/projects/--legion-workspaces-sjawhar-legion-smoke-legion-208--/" + claudeTranscriptID + ".jsonl"
+	return claudeConfigDir(claim.Agent(role)) + "/projects/--legion-workspaces-sjawhar-legion-smoke-legion-208--/" + claudeTranscriptID + ".jsonl"
 }
 
 // claudeResumeSpec is claudeWorkerSpec relaunched on the transcript a replaced pod's role
 // recorded, the session a Claude claim records (packages/claude-envoy's legion-claim.ts).
 func claudeResumeSpec(t *testing.T) runtime.SpawnSpec {
 	spec := claudeWorkerSpec(t)
-	spec.Generation, spec.BootToken, spec.ResumeSessionFile = 2, "boot-g2", claudeTranscript(spec.Role)
+	slot, _ := spec.Claim.Slot()
+	spec.Generation, spec.BootToken, spec.ResumeSessionFile = 2, "boot-g2", claudeTranscript(claim.Role(slot))
 	return spec
 }
 
@@ -588,6 +589,10 @@ type rig struct {
 	commandsMu sync.Mutex
 	commands   map[claim.Token][]shimwire.Frame
 	wanted     map[claim.Token]bool
+	// holdStart holds every start answer until the channel closes. commandsMu guards it.
+	holdStart <-chan struct{}
+	// legacyCredentialHello omits CredentialWait for a launcher built before the wait.
+	legacyCredentialHello bool
 	// leakCheckTag and leakCheckInstalled are what every fake launcher's hello says of the shared
 	// public leak check: its pin, "" for none, and whether it holds that pin installed
 	// (withLeakCheckHello). refuseLeakCheck, when set, is the cause every fake launcher answers
@@ -1630,14 +1635,14 @@ func (g *rig) launcher(token claim.Token) {
 	}
 	g.wanted[token] = true
 	g.commandsMu.Unlock()
-	if launcherOf(g, token) != nil || g.pod(SandboxName(token)) == nil {
+	if launcherSessionOf(g, token) != nil || g.pod(SandboxName(token)) == nil {
 		return
 	}
 	g.connect(token)
 }
 
-// launcherOf is the session the runtime holds for token's launcher, or nil.
-func launcherOf(g *rig, token claim.Token) *launcherSession {
+// launcherSessionOf is the session the runtime holds for token's launcher, or nil.
+func launcherSessionOf(g *rig, token claim.Token) *launcherSession {
 	g.r.launchers.mu.Lock()
 	defer g.r.launchers.mu.Unlock()
 	return g.r.launchers.sessions[token]
@@ -1700,6 +1705,7 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 		LauncherID: "test-" + string(token), PodUID: string(pod.UID),
 		LeakCheckTag: g.leakCheckTag, LeakCheckInstalled: g.leakCheckInstalled, ResumesBySession: g.resumesBySession,
 		ReadsWorkspace: g.readsWorkspace,
+		CredentialWait: !g.legacyCredentialHello,
 	})
 	g.t.Cleanup(func() { _ = client.Close() })
 	go session.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))
@@ -1731,9 +1737,17 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 				g.commands = map[claim.Token][]shimwire.Frame{}
 			}
 			g.commands[token] = append(g.commands[token], frame)
+			holdStart := g.holdStart
 			g.commandsMu.Unlock()
 			switch command := frame.(type) {
 			case shimwire.LauncherStart, shimwire.LauncherStop:
+				if _, start := frame.(shimwire.LauncherStart); start && holdStart != nil {
+					select {
+					case <-holdStart:
+					case <-g.ctx.Done():
+						return
+					}
+				}
 				if _, stop := frame.(shimwire.LauncherStop); stop && g.heldStops != nil {
 					<-g.heldStops
 				}

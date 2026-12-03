@@ -77,7 +77,7 @@ func taskMoves(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task strin
 		if err != nil {
 			return err
 		}
-		row, err := engine.phaseRow(ctx, tx, key, s.walk.endingRole(s.issue.Phase))
+		row, err := engine.phaseRowOn(ctx, tx, s.issue, s.walk, s.walk.endingRole(s.issue.Phase))
 		if err != nil {
 			return err
 		}
