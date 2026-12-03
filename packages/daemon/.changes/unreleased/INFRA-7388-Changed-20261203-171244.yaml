@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+    The implementer's and the tester's role prompts show `dispatch result --verdict pass` with
+    `--negative-control '<how the check was made to fail on purpose>'`, and say that Dispatch
+    refuses a `pass` with no negative control (`NEGATIVE_CONTROL_REQUIRED`), so a role that copies
+    the example line records its pass instead of meeting that refusal.
+time: 2026-12-03T17:12:44Z
+custom:
+    Issue: INFRA-7388
