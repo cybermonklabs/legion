@@ -69,8 +69,8 @@ func (m ResolvedMention) mentionedSession() (string, bool) {
 // comment by one timeout however many mentions it carries.
 const mentionLookupTimeout = 250 * time.Millisecond
 
-// resolveMentionTarget resolves one mention target, for writer, the author of the post the
-// delivery is of (resolveDeliveryTarget). timeout, when positive, bounds the lookup on the
+// resolveMentionTarget resolves one mention target, for writer, the post the delivery is of
+// (resolveDeliveryTarget, postWriter). timeout, when positive, bounds the lookup on the
 // server's clock, so a test moves a fake to that bound rather than waiting it out; zero leaves the
 // lookup bounded by the listener client's own window. A lookup that timeout cut short,
 // while ctx itself is still live, yields the target unanswered, with no pinned session and no
@@ -84,13 +84,13 @@ const mentionLookupTimeout = 250 * time.Millisecond
 // to that stopped agent's session, an agent whose idle issue pod the daemon released among them,
 // and every other Legion role no live session holds - a workflow role the registry names no
 // answering session for, or a project controller's role - resolves to the role itself, kept for
-// its next holder, unless it is no role of Legion's that Dispatch holds, a role of a private
-// project writer does not see, or the daemon suspended its agent at a person's or at the
+// its next holder, unless it is no role of Legion's that Dispatch holds, a role of a project
+// writer may not reach, or the daemon suspended its agent at a person's or at the
 // controller's request (unheldRoleTarget, keptForRole); either carries the listener's own answer
 // beside it (redirect), which the attempt records when the listener refuses the send
 // (sendResolvedDelivery).
 func (s *server) resolveMentionTarget(
-	ctx context.Context, writer model.Actor, target, delivery string, timeout time.Duration,
+	ctx context.Context, writer postWriter, target, delivery string, timeout time.Duration,
 ) ResolvedMention {
 	route, err := model.ParseRoute(target)
 	if err != nil {
@@ -933,7 +933,7 @@ func (s *server) supersedeCommentDelivery(
 // every other send uses, resolving it as a direct session target so no role lookup (and no
 // chance of re-picking a different holder) is involved.
 func (s *server) mentionResolutionFor(
-	ctx context.Context, writer model.Actor, target ResolvedMention, pending *model.CommentDelivery,
+	ctx context.Context, writer postWriter, target ResolvedMention, pending *model.CommentDelivery,
 ) (ResolvedMention, *string) {
 	if pending == nil || (pending.SessionID == nil && pending.ResolveError == nil) {
 		resolved := s.resolveMentionTarget(ctx, writer, target.Target, target.Delivery, 0)
@@ -955,6 +955,18 @@ func (s *server) mentionResolutionFor(
 		resumed.redirect = recheck.redirect
 	}
 	return resumed, pending.ResolveError
+}
+
+// commentWriter is comment as its deliveries judge who may reach a role (postWriter): its stored
+// author, and the issue or the document it is on.
+func commentWriter(comment model.Comment) postWriter {
+	return postWriter{author: comment.Author, issueKey: comment.IssueKey, artifactID: comment.ArtifactID}
+}
+
+// messageWriter is message as its deliveries judge who may reach a role (postWriter): its stored
+// author, and the issue it is on, none for a message to a session.
+func messageWriter(message model.Message) postWriter {
+	return postWriter{author: message.Author, issueKey: message.IssueKey}
 }
 
 // recordCommentDeliveryResolution writes onto the claimed attempt row, before a send, the
@@ -1124,7 +1136,7 @@ func (s *server) deliverResolvedCommentMention(
 	decided := claimed.pending != nil && claimed.pending.Attempt == 1 &&
 		(claimed.pending.SessionID != nil || claimed.pending.ResolveError != nil) && mentionsDecideRoutes(created)
 	mention := target
-	target, resolveError := s.mentionResolutionFor(ctx, stored.Author, target, claimed.pending)
+	target, resolveError := s.mentionResolutionFor(ctx, commentWriter(stored), target, claimed.pending)
 	recorded, held, mine, err := s.recordCommentDeliveryResolution(ctx, stored, target, claimed.attemptClaim, resolveError)
 	if err != nil {
 		return model.CommentDelivery{}, nil, err
@@ -1215,7 +1227,7 @@ func (s *server) deliverResolvedCommentMention(
 			}
 			var renewed bool
 			var err error
-			target, resolveError = s.mentionResolutionFor(ctx, stored.Author, target, pinned)
+			target, resolveError = s.mentionResolutionFor(ctx, commentWriter(stored), target, pinned)
 			recorded, held, renewed, err = s.recordCommentDeliveryResolution(ctx, stored, target, held, resolveError)
 			return renewed, err
 		})

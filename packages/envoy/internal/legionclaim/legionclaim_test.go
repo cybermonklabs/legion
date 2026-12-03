@@ -56,10 +56,10 @@ func TestCutClaimTokenSplitsATokenAsTheDaemonDoes(t *testing.T) {
 
 // A project controller's role token is legion-<project>-controller for a Legion project token, as
 // the daemon's claim.ControllerToken builds it, and is no claim of an issue: CutControllerToken
-// reads that project token out of it, and IsControllerToken takes it. A claim of an issue, a
-// controller's name past an issue number, a project outside the token grammar, a token with no
-// project and a token of another shape are no controller's token.
-func TestIsControllerTokenTakesTheDaemonsControllerTokenAlone(t *testing.T) {
+// reads that project token out of it. A claim of an issue, a controller's name past an issue
+// number, a project outside the token grammar, a token with no project and a token of another
+// shape are no controller's token.
+func TestCutControllerTokenTakesTheDaemonsControllerTokenAlone(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ token, project string }{
 		{"legion-infra-controller", "infra"},
@@ -68,9 +68,6 @@ func TestIsControllerTokenTakesTheDaemonsControllerTokenAlone(t *testing.T) {
 	} {
 		if project, ok := legionclaim.CutControllerToken(tc.token); !ok || project != tc.project {
 			t.Fatalf("CutControllerToken(%q) = %q, %v; want %q", tc.token, project, ok, tc.project)
-		}
-		if !legionclaim.IsControllerToken(tc.token) {
-			t.Fatalf("IsControllerToken(%q) = false, want a project controller's token", tc.token)
 		}
 		if _, _, _, ok := legionclaim.CutClaimToken(tc.token); ok {
 			t.Fatalf("CutClaimToken(%q) takes it, want a controller's token to be no claim of an issue", tc.token)
@@ -83,9 +80,6 @@ func TestIsControllerTokenTakesTheDaemonsControllerTokenAlone(t *testing.T) {
 	} {
 		if project, ok := legionclaim.CutControllerToken(token); ok || project != "" {
 			t.Fatalf("CutControllerToken(%q) = %q, %v; want no project controller's token", token, project, ok)
-		}
-		if legionclaim.IsControllerToken(token) {
-			t.Fatalf("IsControllerToken(%q) = true, want no project controller's token", token)
 		}
 	}
 }

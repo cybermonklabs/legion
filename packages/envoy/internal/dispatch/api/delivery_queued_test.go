@@ -1047,7 +1047,7 @@ func TestTheClaimHoldersLivenessReadNeverAsksForStoppedSessions(t *testing.T) {
 
 	// The same session, resolved for a delivery, is found: the two reads differ only in what
 	// they ask for.
-	found := direct.resolveDeliveryTarget(ctx, model.Actor{Kind: "user", ID: "alice"}, model.Route{Kind: "session", ID: "s1"}, "steer")
+	found := direct.resolveDeliveryTarget(ctx, postWriter{author: model.Actor{Kind: "user", ID: "alice"}}, model.Route{Kind: "session", ID: "s1"}, "steer")
 	if found.sessionID != "s1" || found.resolveError != "" {
 		t.Fatalf("a delivery resolved s1 as (%q, %q), want it resolved with no error", found.sessionID, found.resolveError)
 	}

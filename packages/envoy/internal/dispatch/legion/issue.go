@@ -282,10 +282,12 @@ type ClaimRecord struct {
 	// HoldController, or "" where nobody does - its newest row is `null`, or not a string, or the
 	// intake recorded none.
 	Hold string
-	// DaemonToken is the Legion project token of the daemon of the issue's project, the token that
-	// daemon spells each of its claims' role tokens with: the `project` member of the settings it
-	// reports (FieldSettings, under AdmissionKey) through the daemon's token rule (daemonTokenSQL).
-	// It is "" where Dispatch observed no settings naming a project for the issue's project.
+	// DaemonToken is the Legion project token of the issue's project (projectTokenSQL), the token
+	// its daemon spells each of its claims' role tokens with: the `project` member of the settings
+	// the daemon reports (FieldSettings, under AdmissionKey) through the daemon's token rule
+	// (daemonTokenSQL), else, while Dispatch has observed no such token, the project's key
+	// lower-cased. It is "" where the issue's project names no Legion daemon (legion_settings), as
+	// Dispatch reads no claim and no hold of such a project either.
 	DaemonToken string
 }
 
@@ -298,22 +300,33 @@ func daemonTokenSQL(alias string) string {
 	return `regexp_replace(lower(` + alias + `.value->>'project'), '[^a-z0-9]', '', 'g')`
 }
 
+// projectTokenSQL is the one rule for the Legion project token of a Dispatch project, whose key
+// the expression key gives and whose daemon's settings row the legion_current alias names: the
+// token the daemon reports (daemonTokenSQL), else the key lower-cased, the one spelling Dispatch
+// has of the project before it observes its daemon's settings. A project whose daemon reported a
+// token is spelt by that token alone, so its key spells no role of it when the two differ.
+func projectTokenSQL(key, alias string) string {
+	return `coalesce(nullif(` + daemonTokenSQL(alias) + `, ''), lower(` + key + `))`
+}
+
 // ReadClaimRecord reads what Dispatch holds of role's claim on issue key: whether it holds the
 // issue, whether the daemon recorded a claim of the role on it, who holds that claim's suspension,
-// and the project token of the issue's daemon. An issue Dispatch holds no row of reads as the zero
-// ClaimRecord. The claim, the hold and the token are read only where the issue's Dispatch project
-// (issues.project_key) names a Legion daemon (legion_settings): the rows an earlier daemon left in
-// legion_current are no daemon's state now, as one issue's own Legion read takes them
-// (api/legion_issue.go's readLegionIssue), so an issue of a project that names no daemon reads as
-// held, with no claim, no hold and no token. It is one statement over the issue's row, its
-// project's setting, the issue's two legion_current rows of the role and the project's settings
-// row, so all of them answer one moment with no transaction of its own.
+// and the Legion project token of the issue's project (projectTokenSQL). An issue Dispatch holds
+// no row of reads as the zero ClaimRecord. The claim, the hold and the token are read only where
+// the issue's Dispatch project (issues.project_key) names a Legion daemon (legion_settings): the
+// rows an earlier daemon left in legion_current are no daemon's state now, as one issue's own
+// Legion read takes them (api/legion_issue.go's readLegionIssue), so an issue of a project that
+// names no daemon reads as held, with no claim, no hold and no token. It is one statement over the
+// issue's row, its project's setting, the issue's two legion_current rows of the role and the
+// project's settings row, so all of them answer one moment with no transaction of its own.
 func ReadClaimRecord(ctx context.Context, db RowQueryer, key, role string) (ClaimRecord, error) {
 	var record ClaimRecord
 	var hold []byte
 	var token *string
 	err := db.QueryRow(ctx, `
-		select c.field is not null, h.value, `+daemonTokenSQL("st")+` from issues i
+		select c.field is not null, h.value,
+			case when s.project is not null then `+projectTokenSQL("i.project_key", "st")+` end
+		from issues i
 		left join legion_settings s on s.project = i.project_key
 		left join legion_current c on c.project = s.project and c.issue_key = i.key and c.field = $2
 		left join legion_current h on h.project = s.project and h.issue_key = i.key and h.field = $3
@@ -338,21 +351,20 @@ func ReadClaimRecord(ctx context.Context, db RowQueryer, key, role string) (Clai
 
 // ControllerProject reads which Dispatch project the controller of the Legion project token
 // works for, the <project> of a controller's token (legion-<project>-controller), and whether
-// Dispatch holds one: the project whose daemon's reported settings name a project of that token
-// (daemonTokenSQL), where its project still names a daemon (legion_settings); else a project whose
-// key, lower-cased, is token, as a project whose daemon Dispatch has not read yet is spelt by its
-// key. Two projects whose daemons report one token are a misconfiguration, and the one of the
-// lowest key is read, so each read answers the same.
+// Dispatch holds one, by the rule a workflow token's project part is held to (projectTokenSQL,
+// ClaimRecord's DaemonToken): the project whose daemon reports that token, else one whose daemon
+// has reported no token and whose key, lower-cased, is the token. A project whose daemon reported
+// another token is never matched by its key, so the controller token its key spells is no
+// controller's. Two projects of one token are a misconfiguration: a project whose daemon reports
+// the token is read before one its key spells, and the one of the lowest key among them, so each
+// read answers the same.
 func ControllerProject(ctx context.Context, db RowQueryer, token string) (project string, held bool, err error) {
 	err = db.QueryRow(ctx, `
-		select key from (
-			select st.project as key, 0 as rank from legion_current st
-			join legion_settings s on s.project = st.project
-			where st.issue_key = $2 and st.field = $3 and `+daemonTokenSQL("st")+` = $1
-			union all
-			select key, 1 from projects where lower(key) = $1
-		) found
-		order by rank, key
+		select p.key from projects p
+		left join legion_settings s on s.project = p.key
+		left join legion_current st on st.project = s.project and st.issue_key = $2 and st.field = $3
+		where `+projectTokenSQL("p.key", "st")+` = $1
+		order by nullif(`+daemonTokenSQL("st")+`, '') is null, p.key
 		limit 1
 	`, token, AdmissionKey, FieldSettings).Scan(&project)
 	if errors.Is(err, pgx.ErrNoRows) {

@@ -41,6 +41,8 @@ const (
 	causeDaemonTokenNotKey  = "a workflow role of a daemon whose project token is not its Dispatch project's key"
 	causeControllerOfToken  = "a controller of a daemon whose project token is not its Dispatch project's key"
 	causePrivateController  = "a controller of a private project its writer does not see"
+	causeControllerOfKey    = "a controller whose token spells its project's key, whose daemon reported another token"
+	causeOtherPartUnread    = "a workflow role whose token's project part is not its issue's project's key, whose daemon reported no token"
 )
 
 var unheldRoleCauses = []string{
@@ -49,7 +51,7 @@ var unheldRoleCauses = []string{
 	causeControllerHold, causeExitSuspended, causeHoldOfNoDaemon, causeMisspeltRole,
 	causeIssueNotHeld, causeProjectNotHeld, causeOwnRoleClaimed, causePrivateUnseen, causePrivateSeen,
 	causeOtherProjectPart, causeRegistryDownHanded, causeDaemonTokenNotKey, causeControllerOfToken,
-	causePrivateController,
+	causePrivateController, causeControllerOfKey, causeOtherPartUnread,
 }
 
 // The outcomes of a role route no live session holds.
@@ -113,11 +115,13 @@ func legionStateNaming(legionProject string) string {
 //
 // A keep is only for a role of Legion's that Dispatch holds (keptForRole). A misspelt role of an
 // issue Dispatch holds whose daemon recorded no claim of it, a token whose project part is not the
-// project token of its issue's daemon, a role of an issue Dispatch does not hold, and a controller
-// of a project Dispatch does not hold each fail at once with the listener's no-holder answer and
-// publish nothing; a role the deployment defines is kept once the daemon recorded a claim of it on
-// the issue. A daemon spells its role tokens with the token of its own project setting, which need
-// not be its Dispatch project's key: a role and a controller whose token is that daemon's are kept.
+// Legion project token of its issue's project, a role of an issue Dispatch does not hold, and a
+// controller of a project Dispatch does not hold each fail at once with the listener's no-holder
+// answer and publish nothing; a role the deployment defines is kept once the daemon recorded a
+// claim of it on the issue. A project's Legion token is the token of its daemon's own project
+// setting, which need not be its Dispatch project's key, else, while its daemon reported none,
+// the key lower-cased: a role and a controller whose token is that daemon's are kept, and a
+// controller whose token its key spells is not kept once the daemon reported another token.
 // A keep reads who holds the role's claim from the daemon's state as Dispatch's whole read records
 // it (legion.ReadClaimRecord): a claim an operator or a controller holds fails with the hold's
 // reason and publishes nothing, since only that holder's resume starts its agent; a claim whose
@@ -250,6 +254,10 @@ func TestARoleMentionWithNoHolderIsKeptAndHandedToLegion(t *testing.T) {
 			want: failedAtTheRole, failure: "no holder for role legion-tes-test-1-reviewer", readsRegistry: true,
 		},
 		{
+			cause: causeOtherPartUnread, role: "legion-tes-test-1-reviewer", daemon: held(claim{"working", ""}),
+			want: failedAtTheRole, failure: "no holder for role legion-tes-test-1-reviewer", readsRegistry: true,
+		},
+		{
 			cause: causeRegistryDownHanded, role: registeredRole, registryDown: true, handsOff: true,
 			want: handedOffAtThePublish, readsRegistry: true,
 		},
@@ -258,6 +266,10 @@ func TestARoleMentionWithNoHolderIsKeptAndHandedToLegion(t *testing.T) {
 		{
 			cause: causePrivateController, role: "legion-priv-controller", private: true,
 			want: failedAtTheRole, failure: "no holder for role legion-priv-controller",
+		},
+		{
+			cause: causeControllerOfKey, role: controllerRole, daemon: naming("zed-lab"),
+			want: failedAtTheRole, failure: "no holder for role " + controllerRole,
 		},
 	}
 	for _, r := range rows {
@@ -285,7 +297,7 @@ func TestARoleMentionWithNoHolderIsKeptAndHandedToLegion(t *testing.T) {
 				handler, _, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL})
 				createInteractionIssue(t, handler, "TEST", "A role nobody holds", "before")
 				roleTarget := "role:" + r.role
-				found := served.resolveDeliveryTarget(t.Context(), model.Actor{Kind: "user", ID: "alice"}, model.Route{Kind: "role", ID: r.role}, "aside")
+				found := served.resolveDeliveryTarget(t.Context(), postWriter{author: model.Actor{Kind: "user", ID: "alice"}}, model.Route{Kind: "role", ID: r.role}, "aside")
 				if found.redirect == nil || found.redirect.keepForRole != r.role || found.resolveError != "" {
 					t.Fatalf("the role resolves to %+v, want it kept for %s", found, r.role)
 				}
@@ -465,6 +477,94 @@ func TestARoleMentionWithNoHolderIsKeptAndHandedToLegion(t *testing.T) {
 			}
 			if r.readsRegistry && (len(reads) == 0 || slices.ContainsFunc(reads, func(read string) bool { return read != r.role })) {
 				t.Fatalf("the registry was read for roles %v, want reads of %s alone", reads, r.role)
+			}
+		})
+	}
+}
+
+// TestARoleOfAProjectItsWriterMayNotReachKeepsTheNoHolderAnswer is who may reach a role no live
+// session holds (writerSeesProject): the post's author sees the role's project, or the post is in
+// that project. Each case resolves a role of no registry entry, which every writer that may reach
+// it keeps for the role, and judges the answer and the registry read.
+//
+// A restricted member sees a public project only where the project lists it, so carol, listed on
+// PRIV alone, gets the listener's no-holder answer for a role of the public TEST from a post on
+// PRIV-1, with no registry read; alice, a full member, keeps it. A job's session that records no
+// person sees only the public projects, and still keeps a role of the private PRIV from a post on
+// PRIV-1, or on PRIV-1's document, since the write's own check let it write there, and gets the
+// no-holder answer for that role from a post on the public TEST-1. With the post's own project
+// taken away the job's rows fail, and with the read of what the author sees taken away carol's row
+// fails.
+func TestARoleOfAProjectItsWriterMayNotReachKeepsTheNoHolderAnswer(t *testing.T) {
+	t.Parallel()
+	const privateRole = "legion-priv-priv-1-reviewer"
+	job := model.Actor{Kind: "session", ID: "job-session-of-no-person"}
+	carol := model.Actor{Kind: "user", ID: "carol@example.com"}
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	listener := newStoppedAgentListener(t)
+	handler, database, deps, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL})
+	if issue := createInteractionIssue(t, handler, "TEST", "A role nobody holds", "before"); issue.Key != "TEST-1" {
+		t.Fatalf("the issue is %s, want TEST-1, the issue the stand-in's role tokens name", issue.Key)
+	}
+	private := createInteractionIssue(t, handler, privateTestProject, "A private role nobody holds", "before")
+	if private.Key != "PRIV-1" {
+		t.Fatalf("the private issue is %s, want PRIV-1, the issue %s names", private.Key, privateRole)
+	}
+	seedExec(t, database, "bob, a full member, and carol, a restricted one", `insert into people (email, member_kind)
+		values ('bob', 'full'), ($1, 'restricted')
+		on conflict (email) do update set member_kind = excluded.member_kind`, carol.ID)
+	tx, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatalf("begin the access writes: %v", err)
+	}
+	defer func() { _ = tx.Rollback(t.Context()) }()
+	if _, _, err := access.SetOwner(t.Context(), tx, deps.Events, privateTestProject, "bob", alice); err != nil {
+		t.Fatalf("give %s to bob: %v", privateTestProject, err)
+	}
+	if _, _, err := access.SetVisibility(t.Context(), tx, deps.Events, privateTestProject, model.ProjectPrivate, alice); err != nil {
+		t.Fatalf("make %s private: %v", privateTestProject, err)
+	}
+	if _, _, err := access.AddPrincipal(t.Context(), tx, deps.Events, privateTestProject, access.PrincipalPerson, carol.ID, alice); err != nil {
+		t.Fatalf("list carol on %s: %v", privateTestProject, err)
+	}
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatalf("commit the access writes: %v", err)
+	}
+	onIssue := func(key string) *string { return &key }
+	for _, tc := range []struct {
+		name   string
+		writer postWriter
+		role   string
+		kept   bool
+	}{
+		{"a restricted member, from a post on the project that lists it, for a role of a public project it is not listed on",
+			postWriter{author: carol, issueKey: onIssue("PRIV-1")}, unregisteredRole, false},
+		{"a full member, for a role of a public project", postWriter{author: alice, issueKey: onIssue("TEST-1")}, unregisteredRole, true},
+		{"a job's session of no person, from a post on the private project's issue, for a role of that project",
+			postWriter{author: job, issueKey: onIssue("PRIV-1")}, privateRole, true},
+		{"a job's session of no person, from a post on the private project's document, for a role of that project",
+			postWriter{author: job, artifactID: &private.PrimaryArtifactID}, privateRole, true},
+		{"a job's session of no person, from a post on a public project's issue, for a role of the private project",
+			postWriter{author: job, issueKey: onIssue("TEST-1")}, privateRole, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := len(listener.roleRegistryReads())
+			found := served.resolveDeliveryTarget(t.Context(), tc.writer, model.Route{Kind: "role", ID: tc.role}, "aside")
+			reads := listener.roleRegistryReads()[before:]
+			if tc.kept {
+				if found.redirect == nil || found.redirect.keepForRole != tc.role || found.resolveError != "" {
+					t.Fatalf("the role resolves to %+v, want it kept for %s", found, tc.role)
+				}
+				if len(reads) != 1 || reads[0] != tc.role {
+					t.Fatalf("the registry was read for roles %v, want one read of %s", reads, tc.role)
+				}
+				return
+			}
+			if found.redirect != nil || found.resolveError != "no holder for role "+tc.role {
+				t.Fatalf("the role resolves to %+v, want the listener's no-holder answer for %s", found, tc.role)
+			}
+			if len(reads) != 0 {
+				t.Fatalf("the registry was read for roles %v, want no read before the writer's reach is judged", reads)
 			}
 		})
 	}

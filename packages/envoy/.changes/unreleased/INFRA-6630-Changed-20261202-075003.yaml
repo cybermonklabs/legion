@@ -5,27 +5,29 @@ body: |-
     role, where the role's project does not answer, where its newest registry entry's project does
     not answer, where the registry read fails, and for a project controller's role. A role whose
     project answers still goes to its newest session, and a publish the listener hands to the
-    role's stopped newest agent records that agent's session. A role of a private project the
-    post's author does not see, and a role token that is no Legion role's (a token whose project
-    part is not its issue's daemon's project token, a role name that is neither one of Legion's
-    six roles nor one the daemon recorded a claim of on the issue, or an issue, for a controller's
-    role a project, that Dispatch does not hold), fail at once with the listener's no-holder text,
-    as before, and nothing is read for the role or published. Before the
-    keep, Dispatch reads the hold of the role's claim from the daemon's state: a role whose agent
-    the daemon suspended at a person's or the controller's request fails at once with a reason
-    that names who asked and ends `The Dispatch server sent nothing.`, nothing is published, and
-    the attempt keeps its Retry with no line about a second delivery. When a listener forwards a
-    kept copy of Dispatch's delivery to the role's session, or finds that session took it already,
-    it stores a notice on `notifications.envoy.kept.forwarded.<role>`, and Dispatch's outbox
-    settles each attempt the copy carried as sent to that session (store migration
-    `20261202061008_kept_delivery_forwards`). The listener's expiry notice of a kept copy names
-    its cause in the optional `cause` field, `expired`, `delivery_mode` (with the mode in `mode`)
-    or `key_conflict`, and Dispatch keeps it on its record of the copy's end (store migration
-    `20261202123931_kept_delivery_expiry_causes`) and words the attempt's failure by it; a notice
-    with no cause, from an earlier listener, reads as the end of the hour. Before this, such a
-    delivery failed at the role lookup with no holder, a kept attempt that asked for no reply
-    stayed queued after the session had it, and every kept attempt that ended failed with one text
-    whatever the reason.
+    role's stopped newest agent records that agent's session. A role of a project the post's
+    author may not reach (the author does not see the project, and the post is not in it) fails
+    at once with the listener's no-holder text, and nothing is read for the role or published. A
+    role token that is no Legion role's (a token whose project part is not its project's Legion
+    project token, the token the project's daemon reports, else, while it reported none, the
+    project's key lower-cased; a role name that is neither one of Legion's six roles nor one the
+    daemon recorded a claim of on the issue; or an issue, for a controller's role a project, that
+    Dispatch does not hold) fails with that text too, as before, and nothing is published. Before
+    the keep, Dispatch reads the hold of the role's claim from the daemon's state: a role whose
+    agent the daemon suspended at a person's or the controller's request fails at once with a
+    reason that names who asked and ends `The Dispatch server sent nothing.`,
+    nothing is published, and the attempt keeps its Retry with no line about a second delivery.
+    When a listener forwards a kept copy of Dispatch's delivery to the role's session, or finds
+    that session took it already, it stores a notice on `notifications.envoy.kept.forwarded.<role>`,
+    and Dispatch's outbox settles each attempt the copy carried as sent to that session (store
+    migration `20261202061008_kept_delivery_forwards`). The listener's expiry notice of a kept copy
+    names its cause in the optional `cause` field, `expired`, `delivery_mode` (with the mode in
+    `mode`) or `key_conflict`, and Dispatch keeps it on its record of the copy's end (store
+    migration `20261202123931_kept_delivery_expiry_causes`) and words the attempt's failure by it;
+    a notice with no cause, from an earlier listener, reads as the end of the hour. Before this,
+    such a delivery failed at the role lookup with no holder, a kept attempt that asked for no
+    reply stayed queued after the session had it, and every kept attempt that ended failed with
+    one text whatever the reason.
 time: 2026-12-02T07:50:03Z
 custom:
     Issue: INFRA-6630

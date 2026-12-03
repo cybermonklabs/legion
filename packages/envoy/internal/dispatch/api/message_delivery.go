@@ -874,7 +874,7 @@ func (s *server) deliverMessageResuming(
 			if err != nil {
 				return ResolvedMention{}, err
 			}
-			return s.resolveMentionTarget(ctx, message.Author, route, delivery, 0), nil
+			return s.resolveMentionTarget(ctx, messageWriter(message), route, delivery, 0), nil
 		},
 		func(ctx context.Context, resolved ResolvedMention) (pendingMessageDelivery, error) {
 			return s.recordPendingMessageDelivery(ctx, message, actor, resolved, replyThread, resumeAttempt)
@@ -989,7 +989,7 @@ func (s *server) renewMessageDeliveryClaim(
 	// Unbounded, as the message's own resolution above is: only a comment's creation bounds its
 	// lookups at mentionLookupTimeout, because it answers without them. A read cut short here
 	// would leave the attempt unanswered with no resolve error, and this sender settles it.
-	renewed.resolved = s.resolveMentionTarget(ctx, message.Author, route, pending.resolved.Delivery, 0)
+	renewed.resolved = s.resolveMentionTarget(ctx, messageWriter(message), route, pending.resolved.Delivery, 0)
 	return s.holdMessageDeliveryClaim(ctx, message, pending, renewed)
 }
 

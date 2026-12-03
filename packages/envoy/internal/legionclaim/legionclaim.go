@@ -83,10 +83,3 @@ func CutControllerToken(token string) (project string, ok bool) {
 	}
 	return match[1], true
 }
-
-// IsControllerToken reports whether token is a Legion project controller's role token
-// (CutControllerToken).
-func IsControllerToken(token string) bool {
-	_, ok := CutControllerToken(token)
-	return ok
-}

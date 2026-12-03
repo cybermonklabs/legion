@@ -696,7 +696,7 @@ func TestDeliveryResolvesAnUnresponsiveHolderAndRefusesAGoneOne(t *testing.T) {
 	held := clocktest.Held()
 	served := &server{deps: Deps{Envoy: envoy.New(listener.URL, envoy.WithClock(held)), Clock: held}, lifetime: context.Background()}
 
-	writer := model.Actor{Kind: "user", ID: "alice"}
+	writer := postWriter{author: model.Actor{Kind: "user", ID: "alice"}}
 	resolved := served.resolveDeliveryTarget(
 		context.Background(), writer, model.Route{Kind: "role", ID: "reviewer"}, "steer",
 	)
