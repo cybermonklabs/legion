@@ -3,16 +3,28 @@ package store
 import (
 	"slices"
 	"testing"
-
-	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
+// mergedIntoIssueBaseVersion is the version that adds the persisted stacked merge decision.
+const mergedIntoIssueBaseVersion = 20261203030000
+
+func runTheMergedIntoIssueBaseWayBack(t *testing.T, conn *wayBackConn) {
+	t.Helper()
+	const release = "the release that records stacked merges"
+	if _, err := conn.run(t, wayBackOf(t, mergedIntoIssueBaseVersion, release), ""); err != nil {
+		t.Fatalf("run the way back of %s: %v", release, err)
+	}
+}
+
+// The database before the upgrade holds every lower migration, including
+// 20261202160500_branch_refusals. There is no migration above the stacked merge record.
+// Rolling back the stacked merge record leaves that earlier version in place, and rolling
+// forward backfills the same decisions again.
 func TestMergedIntoIssueBaseMigrationAndWayBack(t *testing.T) {
 	t.Parallel()
-	const version = 20261203030000
 	ctx := t.Context()
 	st := emptyStore(t)
-	migrateThrough(t, st, version-1)
+	migrateThrough(t, st, mergedIntoIssueBaseVersion-1)
 	exec := func(sql string) {
 		t.Helper()
 		if _, err := st.Pool().Exec(ctx, sql); err != nil {
@@ -57,13 +69,9 @@ func TestMergedIntoIssueBaseMigrationAndWayBack(t *testing.T) {
 		}
 	}
 	migrateAndRead()
-	wayBack, err := migrations.WayBack(version)
-	if err != nil {
-		t.Fatal(err)
-	}
-	exec(wayBack)
-	if got, err := st.SchemaVersion(ctx); err != nil || got >= version {
-		t.Fatalf("version after way back = %d, %v; want below %d", got, err, version)
+	runTheMergedIntoIssueBaseWayBack(t, openWayBackConn(t, st))
+	if got, err := st.SchemaVersion(ctx); err != nil || got != branchRefusalsVersion {
+		t.Fatalf("version after way back = %d, %v; want %d", got, err, branchRefusalsVersion)
 	}
 	migrateAndRead()
 }

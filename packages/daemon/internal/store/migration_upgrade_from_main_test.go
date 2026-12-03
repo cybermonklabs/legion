@@ -205,10 +205,10 @@ func TestADatabaseMainMigratedUpgradesWithEveryRowItHolds(t *testing.T) {
 	}
 }
 
-// thisBranchsMigrationsMainLacks are the versions of this branch that main has not recorded: main
-// recorded each step (cybermonklabs/legion#4400) and, after it, read a conflict twice and merged
-// the base forward (cybermonklabs/legion#4464, 20261119003157), fenced each value of the copy of
-// Dispatch's issues (cybermonklabs/legion#4598, 20261120055717) and marked a launch that had Oh My
+// thisBranchsMigrationsMainLacks lists the versions absent from the main database this fixture
+// upgrades: that baseline recorded each step (cybermonklabs/legion#4400) and, after it, read a
+// conflict twice and merged the base forward (cybermonklabs/legion#4464, 20261119003157), fenced
+// each value of the copy of Dispatch's issues (cybermonklabs/legion#4598, 20261120055717) and marked a launch that had Oh My
 // Pi resume a claim's session by its id (cybermonklabs/legion#4581, 20261120042902), and every
 // other embedded version, the step record's three, 20261119003157, 20261120042902 and
 // 20261120055717 among them, is one main's run applied. One rewrites claims_suspended_by_check,
@@ -218,17 +218,19 @@ func TestADatabaseMainMigratedUpgradesWithEveryRowItHolds(t *testing.T) {
 // of the merge holds (20261129041016), the controller publication (20261201022639, beside
 // 20261201022640, which adds controllers.publication_revision), the done-by-checks and
 // merged-new-work migrations and then the task copies (20261202072600), whose list, written after
-// every other, is the last word of the check. Main has recorded none of the eleven, and the
-// upgrade applies all of them whatever main's newest version is: Store.apply asks each migration
-// whether its own version is recorded.
+// every other, is the last word of the check. The fixture also predates branch refusals and
+// the stacked merge record; neither changes the kind check. The upgrade applies every version
+// in the list whatever main's newest is: Store.apply asks whether each version is recorded.
 var thisBranchsMigrationsMainLacks = map[int]bool{
 	20261115060739: true, 20261115121838: true, 20261126110259: true, stateEventsVersion: true, runRetrosVersion: true,
-	dropMergeHoldsVersion: true,
-	20261201022639:        true,
-	20261201022640:        true,
-	doneByChecksVersion:   true,
-	mergedNewWorkVersion:  true,
-	migrations.TaskCopies: true,
+	dropMergeHoldsVersion:      true,
+	branchRefusalsVersion:      true,
+	mergedIntoIssueBaseVersion: true,
+	20261201022639:             true,
+	20261201022640:             true,
+	doneByChecksVersion:        true,
+	mergedNewWorkVersion:       true,
+	migrations.TaskCopies:      true,
 }
 
 // A daemon of this release is also deployed over a database main migrated once main recorded each
