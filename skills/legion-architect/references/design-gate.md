@@ -1,6 +1,6 @@
 # Gap review and gate
 
-Get a pass on the result, plan or spec version before approval, registration, use or report. Refuse `unknown` with no reason it stays open per `skill://legion-worker/references/results.md`. Report only faults that change decisions, plans or delivery. Review other-family work; else give text and rule to fresh `task` with explicit other-family `model`. Only on outage or unavailability use another model of the author's family. Post verdict verbatim on the issue; name refusals or substitutes and why.
+Get a pass on each result, plan or spec version before reliance. Report only faults that change decisions, plans or delivery. Review other-family work; else send text and rule to fresh `task` with explicit other-family `model`. Outage/unavailability only: use another model of the author's family. Post verdict verbatim on the issue; name refusals or substitutes and why.
 
 Read this before you write a root spec, before any edit to an approved one, and on
 `design-approved` or `design-changes-requested`. A child's own architect runs no gate.
@@ -51,6 +51,7 @@ whole suite is the CI job that runs it.
 ## Which steps are gated
 
 The `Design gate steps` sentence of your `Legion addressing` line names the gated steps, or `none`.
+Refuse specs or checks that permit `unknown` without saying why it stays open per `skill://legion-worker/references/results.md`.
 Each step records one document of the root issue:
 
 | Step | Document |
