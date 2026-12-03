@@ -265,10 +265,10 @@ func deniedPublishError(subject string, violation error) error {
 //
 // The lookup reads the copy rather than Conn, so it sees the connection a client had or the one it
 // has, never a half-installed one, and takes no client's lock (c.mu). A client can hold that lock
-// while it waits for nats.go's connection lock: Close closes Conn under it, and the reconnect
-// callback (onReconnect) reads the connection's reconnect count under it. A lookup that read Conn
-// under the client's lock (Connection) would wait there for nats.go while it holds liveClientsMu,
-// and every other lookup, of any connection, would wait behind it, the first window pin of each new
+// while it waits for nats.go's connection lock: Close closes Conn under it, and Drain reads the
+// connection's reconnect count under it. A lookup that read Conn under the client's lock
+// (Connection) would wait there for nats.go while it holds liveClientsMu, and every other lookup,
+// of any connection, would wait behind it, the first window pin of each new
 // connection among them (lifeOf looks its clock up, clockOwning).
 //
 // Nothing takes liveClientsMu while holding a client's own lock, and nothing waits for nats.go

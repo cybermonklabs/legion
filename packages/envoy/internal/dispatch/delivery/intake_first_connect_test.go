@@ -66,9 +66,7 @@ func TestAHolderKeepsTheDurableThroughAFirstConnectCallbackThatLandsInsideItsBin
 	// The client's connected flag is moved only by the connection's own callbacks
 	// (bus.Client.Connected, noteConnection), and nats.go runs ConnectedCB asynchronously after
 	// Connect returns, so the connection reads connected only once that callback has run; the held
-	// gate sits after it, so the flag rises while onConnect is held. The row waits for that flag
-	// through the shared wait, whose one bound is the test's give-up, and its point is unchanged:
-	// the holder keeps the durable through a first-connect callback that lands inside its bind.
+	// gate sits after it, so the flag rises while onConnect is held.
 	testwait.Until(t, "the intake's client to read connected while its first-connect callback is held", func() (string, bool) {
 		return fmt.Sprintf("connected = %t, awaiting its first-connect callback = %t", client.Connected(), client.AwaitingConnectionForTest()), client.Connected()
 	})
