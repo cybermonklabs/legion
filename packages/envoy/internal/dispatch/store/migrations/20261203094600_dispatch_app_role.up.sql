@@ -25,7 +25,10 @@
 -- writes them any more (20261128230939). store's TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed
 -- holds the refusal. search_items (20261201082431) holds searchable text of every project, written
 -- only on the system pool by the search items worker and fill and read by nothing in this release,
--- so the request role holds no privilege on it either.
+-- so the request role holds no privilege on it either. Nor on main's pull_request_closes
+-- (20261202061244) or its identity sequence: it holds the close pass's attempts on the pull
+-- requests of every project's issues, read and written only on the system pool by the closer
+-- (prclose) and the boot's repository rename pass.
 --
 -- A DO block, a GRANT, a REVOKE and ALTER DEFAULT PRIVILEGES are no statements the census reads,
 -- so the census exempts no pending migration after this one from pgmigrate.CensusTableLimit: a
@@ -53,5 +56,5 @@ grant usage, select, update on all sequences in schema public to dispatch_app;
 alter default privileges in schema public grant select, insert, update, delete on tables to dispatch_app;
 alter default privileges in schema public grant usage, select, update on sequences to dispatch_app;
 
-revoke all on table public.search_coverage_counts, public.search_coverage_deltas, public.search_coverage_filled, public.search_items from dispatch_app;
-revoke all on sequence public.search_coverage_deltas_id_seq from dispatch_app;
+revoke all on table public.search_coverage_counts, public.search_coverage_deltas, public.search_coverage_filled, public.search_items, public.pull_request_closes from dispatch_app;
+revoke all on sequence public.search_coverage_deltas_id_seq, public.pull_request_closes_id_seq from dispatch_app;
