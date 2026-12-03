@@ -33,8 +33,9 @@ const (
 	RenewDivisor = 3
 
 	// RenewBackoffInitial and RenewBackoffMax are agent-secrets renew's wait after a failed
-	// renewal: two seconds, doubling to a ten-second cap. NextBackoff is that step, and
-	// cmd/cipher/main.go's renewLoop calls it.
+	// renewal: two seconds, doubling to a ten-second cap. NextBackoff is that step, which the
+	// sign-in's renewer calls (cmd/cipher/signin_renewer.go); cmd/cipher/main.go's renewLoop calls
+	// Model.NextBackoff on Production, or on Production scaled to a test's time unit.
 	RenewBackoffInitial = 2 * time.Second
 	RenewBackoffMax     = 10 * time.Second
 
@@ -60,9 +61,9 @@ const (
 func RenewAfter(leaseLeft time.Duration) time.Duration { return leaseLeft / RenewDivisor }
 
 // NextBackoff is agent-secrets renew's wait after one more failed renewal: the first is
-// RenewBackoffInitial and each after it doubles, to RenewBackoffMax
-// (cmd/cipher/main.go, renewLoop). Model.NextBackoff is the same step at a model's own
-// second, which a scaled model needs and this one cannot give.
+// RenewBackoffInitial and each after it doubles, to RenewBackoffMax (cmd/cipher/signin_renewer.go).
+// Model.NextBackoff is the same step at a model's own second, which a scaled model needs and this
+// one cannot give (cmd/cipher/main.go, renewLoop).
 func NextBackoff(current time.Duration) time.Duration { return Production().NextBackoff(current) }
 
 // HelperRenewAfter is agent-secrets-helper's own interval, kept after a renewal and after a
