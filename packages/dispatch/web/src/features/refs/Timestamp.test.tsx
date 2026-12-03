@@ -1,6 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 import { render } from "@testing-library/react";
 
+import { relativeTimeLabel } from "./relative-time";
 import { Timestamp } from "./Timestamp";
 
 test("Timestamp renders the current relative label for a frozen clock", () => {
@@ -28,6 +29,84 @@ test("Timestamp reflects a future time as 'in N minutes'", () => {
 
   try {
     expect(view.getByText("in 2 minutes")).toBeDefined();
+  } finally {
+    view.unmount();
+    nowSpy.mockRestore();
+  }
+});
+
+const NOW = Date.parse("2026-09-10T12:00:00.000Z");
+const MINUTE = 60_000;
+const DAY = 24 * 60 * MINUTE;
+
+/** The ages the forms are read at, each with the value and unit `Intl.RelativeTimeFormat` says
+ *  it in: two-digit minutes and hours, one day back (25 hours, which rounds to a day), one week
+ *  back and one month back - the three the long form says as a word ("yesterday", "last week",
+ *  "last month") and the short form as a number. */
+const AGES = [
+  { ago: 45 * MINUTE, unit: "minute", value: -45 },
+  { ago: 23 * 60 * MINUTE, unit: "hour", value: -23 },
+  { ago: 25 * 60 * MINUTE, unit: "day", value: -1 },
+  { ago: 8 * DAY, unit: "week", value: -1 },
+  { ago: 40 * DAY, unit: "month", value: -1 },
+] as const;
+
+test("relativeTimeLabel's short form is the locale's narrow words with a number for every unit, and its long form is unchanged", () => {
+  const narrow = new Intl.RelativeTimeFormat(undefined, { numeric: "always", style: "narrow" });
+  const long = new Intl.RelativeTimeFormat(undefined, { numeric: "auto" });
+  for (const { ago, unit, value } of AGES) {
+    const at = new Date(NOW - ago);
+    expect(relativeTimeLabel(at, NOW, "short"), `${value} ${unit}, short`).toBe(
+      narrow.format(value, unit)
+    );
+    expect(relativeTimeLabel(at, NOW, "long"), `${value} ${unit}, long`).toBe(
+      long.format(value, unit)
+    );
+    expect(relativeTimeLabel(at, NOW), `${value} ${unit}, by default`).toBe(
+      long.format(value, unit)
+    );
+  }
+});
+
+test("relativeTimeLabel says 'just now' in both forms under a minute", () => {
+  const at = new Date(NOW - 59_000);
+  expect(relativeTimeLabel(at, NOW, "short")).toBe("just now");
+  expect(relativeTimeLabel(at, NOW, "long")).toBe("just now");
+});
+
+test("Timestamp with shortUnder draws both forms in one time, each keyed to the container, and keeps its instant", () => {
+  const at = new Date(NOW - 45 * MINUTE).toISOString();
+  const nowSpy = spyOn(Date, "now").mockReturnValue(NOW);
+  const view = render(<Timestamp at={at} shortUnder="ask-body" />);
+
+  try {
+    const times = view.container.querySelectorAll("time");
+    expect(times).toHaveLength(1);
+    const time = times[0];
+    expect(time?.getAttribute("dateTime")).toBe(at);
+    expect(time?.getAttribute("title")).toBe(new Date(at).toLocaleString());
+    const long = time?.querySelector('[data-time-form="long"]');
+    const short = time?.querySelector('[data-time-form="short"]');
+    expect(long?.textContent).toBe(relativeTimeLabel(new Date(at), NOW, "long"));
+    expect(short?.textContent).toBe(relativeTimeLabel(new Date(at), NOW, "short"));
+    // `hidden` is `display: none`, which takes the form out of the accessibility tree.
+    expect(long?.className).toBe("@max-[32rem]/ask-body:hidden");
+    expect(short?.className).toBe("hidden @max-[32rem]/ask-body:inline");
+  } finally {
+    view.unmount();
+    nowSpy.mockRestore();
+  }
+});
+
+test("Timestamp with shortUnder draws 'just now' once, since both forms say it", () => {
+  const at = new Date(NOW - 5_000).toISOString();
+  const nowSpy = spyOn(Date, "now").mockReturnValue(NOW);
+  const view = render(<Timestamp at={at} shortUnder="ask-body" />);
+
+  try {
+    const time = view.getByText("just now");
+    expect(time.tagName).toBe("TIME");
+    expect(time.querySelector("[data-time-form]")).toBeNull();
   } finally {
     view.unmount();
     nowSpy.mockRestore();

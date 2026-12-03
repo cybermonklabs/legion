@@ -1,12 +1,15 @@
+import type {
+  AskThreadPage,
+  AskThreadRow,
+  CommentThreadPage,
+  IdempotencyLandedCode,
+  InboxThreadKind,
+  MessageThreadPage,
+} from "@legion/contracts";
 import {
-  type AskThreadPage,
-  type AskThreadRow,
   AUTH_NO_IDENTITY,
   answerNotKept,
-  type CommentThreadPage,
-  DISPATCH_ASKS_HEADER,
   DISPATCH_LOGIN_HEADER,
-  DISPATCH_WEB_BUILD_HEADER,
   everyBuildReadsSearch,
   ID_AMBIGUOUS,
   IDEMPOTENCY_ANSWER_NOT_KEPT,
@@ -14,16 +17,17 @@ import {
   IDEMPOTENCY_KEY_HEADER,
   IDEMPOTENCY_KEY_IN_FLIGHT,
   IDEMPOTENCY_REPLAYED_HEADER,
-  type IdempotencyLandedCode,
-  type InboxThreadKind,
-  type MessageThreadPage,
   NO_ROUTE_MESSAGE_PREFIX,
   NO_ROUTE_ROLLING_RELEASE_MESSAGE,
   REFERENCE_TARGETS_MAX,
   retryNoRoute,
   type Sleep,
   sleep,
-} from "@legion/contracts";
+} from "@legion/contracts/dispatch-api-constants";
+import {
+  DISPATCH_ASKS_HEADER,
+  DISPATCH_WEB_BUILD_HEADER,
+} from "@legion/contracts/dispatch-api-limits";
 
 import { runningBuild } from "./build";
 import { setDispatchOrigins } from "./origins";
@@ -374,6 +378,13 @@ export function isKeyCommitted(error: unknown): error is ApiError {
 // affordance instead of bouncing the user to the sign-in page.
 export function isUnauthorized(error: unknown): boolean {
   return error instanceof ApiError && error.status === 401;
+}
+
+/** Whether `error` is Dispatch's refusal of the request (a `4xx`), which the same request sent
+ *  again would be answered alike, rather than a failure to answer it (a 5xx, a dropped
+ *  connection). */
+export function isRefusal(error: unknown): boolean {
+  return error instanceof ApiError && error.status >= 400 && error.status < 500;
 }
 
 /** Whether `error` is the sign-in check's `503 EVENT_HEAD_UNAVAILABLE`: Dispatch has no event id
@@ -1362,6 +1373,21 @@ export class DispatchApiClient {
     return everyBuildReadsSearch(request)
       ? this.read("/api/v1/search", {}, request, init)
       : this.read("/api/v1/search/results", {}, request, init);
+  }
+
+  /** `POST /api/v1/search-records/{id}/opened-hits`: a hit a person opened from a search's
+   *  answer, named as that answer named it (`kind`, `id`) at its `rank` - its 1-based place in the
+   *  answer's `results` plus the answer's `offset` - under the record id the answer carried
+   *  (`search_id`). Dispatch stores it only for the caller's own search at that rank, and answers
+   *  `404 SEARCH_RECORD_NOT_FOUND` for a search whose record it has not stored yet, which a hit
+   *  opened at once can reach before the record does; `features/search/opened-hits.ts` is the one
+   *  sender, and says what it does with each answer. */
+  reportOpenedHit(
+    searchId: string,
+    input: Body<"/api/v1/search-records/{id}/opened-hits", "post">,
+    bounds: WriteBounds
+  ) {
+    return this.post("/api/v1/search-records/{id}/opened-hits", { id: searchId }, input, bounds);
   }
 
   /**

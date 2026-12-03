@@ -9,13 +9,13 @@
 #                  daemon binary it asks for state and claims; legion.yaml, the daemon's
 #                  configuration, which says where the daemon answers and which GitHub Apps its
 #                  roles act as (read_app_logins); operator-token, the operator bearer `legion
-#                  claims list` presents (claims_list); dispatch-auth-header, the curl header line
-#                  (`Authorization: Bearer …`) the agents' Dispatch bearer is sent as (dispatch_get's
-#                  reads, and dispatch_agent's writes in a stand-in session's name); and
-#                  dispatch-human-header, the one the proof human's writes (dispatch_human) are sent
-#                  with. Headers go by file, so no bearer is ever in a process's argv. The caller
-#                  writes both headers itself or has write_dispatch_header write them from
-#                  dispatch_token_file
+#                  claims list` and `legion issue status` present (claims_list, operator_status);
+#                  dispatch-auth-header, the curl header line (`Authorization: Bearer …`) the
+#                  agents' Dispatch bearer is sent as (dispatch_get's reads, and dispatch_agent's
+#                  writes in a stand-in session's name); and dispatch-human-header, the one the
+#                  proof human's writes (dispatch_human) are sent with. Headers go by file, so no
+#                  bearer is ever in a process's argv. The caller writes both headers itself or
+#                  has write_dispatch_header write them from dispatch_token_file
 #   evidence       the evidence directory
 #   project        the Dispatch project the run's issues live in; the daemon writes as
 #                  legion-daemon:<project>
@@ -246,6 +246,31 @@ claim_states_are() {
     ($states | split(" ")) as $s | ($others | split(" ")) as $o
     | [.claims[] | select(.issue == $issue)]
     | length == 6 and all(.[]; (if .role == $role then $s else $o end) as $allowed | .state | IN($allowed[]))' >/dev/null
+}
+# operator_status ISSUE STATUS writes STATUS (todo, backlog or icebox) on ISSUE from the operator
+# shell, over the operator bearer: `legion issue status ISSUE STATUS` at the issue's last_seq, read
+# from Dispatch right before each attempt (--sequence, the reading the daemon fences the write on).
+# The command prints a coded refusal's code beside its status (`the daemon answered 409 Conflict
+# (ISSUE_CHANGED): …`), and only ISSUE_CHANGED says that an event moved last_seq between the read
+# and the write, so only an answer holding that code is read again and written again, up to 5
+# attempts. Any other answer fails the check at once, naming it: STATUS_APPLY_BACKOFF's 409 among
+# them, since its write landed in Dispatch. A fifth ISSUE_CHANGED fails the check naming the last
+# answer. A write that lands prints nothing; each retry prints a note.
+operator_status() {
+  local issue=$1 status=$2 sequence out attempt max_attempts=5
+  for ((attempt = 1; attempt <= max_attempts; attempt++)); do
+    sequence=$(dispatch_get "issues/$issue" | jq -er .last_seq) || fail "$issue could not be read from Dispatch for its last_seq"
+    if out=$("$work/legion" issue status "$issue" "$status" --sequence "$sequence" --operator-token-file "$work/operator-token" --config "$work/legion.yaml" 2>&1); then
+      return 0
+    fi
+    case "$out" in
+      *"409 Conflict (ISSUE_CHANGED):"*) ;;
+      *) fail "legion issue status $issue $status --sequence $sequence from the operator shell: $out" ;;
+    esac
+    [ "$attempt" -lt "$max_attempts" ] ||
+      fail "legion issue status $issue $status from the operator shell was refused ISSUE_CHANGED on all $max_attempts attempts, the last at --sequence $sequence: $out"
+    note "legion issue status $issue $status --sequence $sequence was refused ISSUE_CHANGED (attempt $attempt/$max_attempts); reading last_seq again"
+  done
 }
 # phase_change_logged ISSUE FROM TO TRIGGER: the daemon log holds the workflow's `phase changed`
 # line moving ISSUE from FROM to TO on TRIGGER (sign_off, pull_request_merged, …). daemon.log
@@ -752,6 +777,9 @@ merge_when_clean() {
       note "$repo_name#$pr is armed ($armed; mergeStateStatus $pull_request_merge_state): no hand merge, waiting for it to land"
     fi
     [ -n "$pull_request_armed" ] || [ "$pull_request_merge_state" != CLEAN ] || break
+    # The bound is checked after the read, never before the first one: SECONDS counts whole seconds,
+    # so a check before it can find a short bound already spent, and the timeout would have no read
+    # to name.
     ((SECONDS - started < bound)) || break
     if ((SECONDS - beat >= 60)); then
       beat=$SECONDS
@@ -1040,36 +1068,55 @@ close_unpassed_run_pull_requests() {
 
 # ---- the handoffs the daemon accepted -------------------------------------------------------------
 
-# The record keeps each role's phase row: what the role's `handoff_complete` reported at the
-# completion the daemon accepted — for a file-backed phase (planning, implementing, testing,
-# reviewing) the Dispatch handoff record the role wrote with `dispatch handoff-write` under its own
-# session, its id and version, which the daemon read back from Dispatch and held to the claim's
-# session, and the head that record's body names, which the `legion` tool holds to be the commit
-# the workspace stands on, pushed to `legion/<issue>@origin`, for the implementer's implementing
-# round and which a planner's, a tester's or a reviewer's record naming none leaves out; for retro
-# and the merger the commit the workspace stands on — emptied when the role's next phase starts,
-# and, on the implementer's row of an issue with no plan rows, the review rounds that requested
-# changes (an issue with plan rows counts them on its task). The issue moves
-# out of every phase but merging on that phase's completion, and out of merging on the daemon's
-# read of the merged pull request, so a checker reads the row right after the transition it
-# follows, before the role's next phase can empty it. A production check's look is no phase: its
-# report moves no phase and writes no handoff (a verdict and a summary, no commit, no record), so
-# it is read from the daemon's state's `check`, below, never from this record.
+# The record keeps a phases row for each step a role runs of an issue's plan, and one for the
+# implementer's retro, and one row for each role of an issue with no plan rows: what the role's
+# `handoff_complete` reported at the completion the daemon accepted — for a file-backed phase
+# (planning, implementing, testing, reviewing) the Dispatch handoff record the role wrote with
+# `dispatch handoff-write` under its own session, its id and version, which the daemon read back
+# from Dispatch and held to the claim's session, and the head that record's body names, which the
+# `legion` tool holds to be the commit the workspace stands on, pushed to `legion/<issue>@origin`,
+# for the implementer's implementing round and which a planner's, a tester's or a reviewer's record
+# naming none leaves out; for retro and the merger the commit the workspace stands on — emptied
+# when that row's step runs again (for an issue with no plan rows, when the role's next phase
+# starts on its one row), and, on the implementer's one row of an issue with no plan rows, the
+# review rounds that requested changes (an issue with plan rows counts them on its task). The
+# issue moves out of every phase but merging on that phase's completion, and out of merging on the
+# daemon's read of the merged pull request, so a checker reads the row right after the transition
+# it follows, before the row is emptied again. A production check's look is no phase: its report
+# moves no phase and writes no handoff (a verdict and a summary, no commit, no record), so it is
+# read from the daemon's state's `check`, below, never from this record.
 
 # role_handoff ISSUE ROLE [PHASE...] prints the commit ROLE's `handoff_complete` reported at the
 # completion the daemon accepted (the head a file-backed role's record names, the commit retro and
 # the merger stand on; nothing for a completion that reported none), when the issue stands in one
-# of the PHASEs (any phase when none is named).
+# of the PHASEs (any phase when none is named). A role has a row for each step it runs, so it
+# prints the commit of the latest of them that holds one: the highest entry, then the later step,
+# as the daemon picks a role's row now (record.PhaseRowOf).
 role_handoff() {
   local issue=$1 role=$2 phases='' p
   shift 2
   for p in "$@"; do phases="$phases${phases:+, }'$p'"; done
   db_value "select p.handoff_commit from phases p join issues i on i.key = p.issue
-    where p.issue = '$issue' and p.role = '$role' and p.handoff_commit <> ''${phases:+ and i.phase in ($phases)}"
+    where p.issue = '$issue' and p.role = '$role' and p.handoff_commit <> ''${phases:+ and i.phase in ($phases)}
+    order by p.entry desc, p.step_task collate \"C\" desc, p.step_place desc limit 1"
 }
-# review_round ISSUE prints the implementer's review round: 0 before its first return.
+# review_round ISSUE prints the issue's review rounds (each review that requested changes, and on a
+# task each failed step of the type review whose agent is not the owner): 0 before the first. The
+# daemon keeps it where it keeps every count of returns (record.ReturnCounts,
+# record.Postgres.PutReturnCounts): on the task the plan runs, for an issue with plan rows at its
+# generation, and on the implementer's one phases row, the row of no step, for one with none; the
+# implementer of an issue with plan rows has a row for each step it runs and one for its retro, and
+# none of them holds the rounds.
 review_round() {
-  db_value "select coalesce((select rounds from phases where issue = '$1' and role = 'implementer'), 0)"
+  local planned
+  planned=$(db_value "select exists (select 1 from issue_plans p join issues i on i.key = p.issue and i.generation = p.generation
+    where p.issue = '$1')")
+  if [ "$planned" = t ]; then
+    db_value "select coalesce((select t.rounds from plan_tasks t join issues i on i.key = t.issue and i.generation = t.generation
+      where t.issue = '$1' and t.state = 'running'), 0)"
+  else
+    db_value "select coalesce((select rounds from phases where issue = '$1' and role = 'implementer' and step_task = '' and step_place = 0), 0)"
+  fi
 }
 # handoff_word ROLE prints the word of the Dispatch handoff record ROLE's file-backed phase ends
 # with (the daemon's phase.HandoffFile): plan, implement, test or review.
@@ -1246,8 +1293,16 @@ assert_review_of_head() {
   note "the reviewer's round $2 $3 review names $head, the pull request's head, with nothing pushed above it"
 }
 # retro_reported ISSUE: the daemon applied the implementer's retro completion, the one way out of
-# retro.
-retro_reported() { [ -n "$(role_handoff "$1" implementer merging done)" ]; }
+# retro. An issue with plan rows keeps its retro's row at place 0 of its task, beside the
+# implementer's steps' rows, and an issue with no plan rows writes its retro on the implementer's
+# one row, of no step; so the commit is read from the row at place 0 alone, never from an
+# implementing step's row that still holds its own.
+retro_reported() {
+  [ -n "$(db_value "select p.handoff_commit from phases p join issues i on i.key = p.issue
+    where p.issue = '$1' and p.role = 'implementer' and p.step_place = 0 and p.handoff_commit <> ''
+    and i.phase in ('merging', 'done')
+    and (p.step_task = '' or p.step_task in (select t.task from plan_tasks t where t.issue = i.key and t.generation = i.generation))")" ]
+}
 # assert_round_handoff ISSUE ROUND: the issue reached testing on the implementer's own completion
 # of that implementing round (its pushed tip reported beside its record), never on a push alone.
 assert_round_handoff() {
@@ -1396,7 +1451,7 @@ worker_notices() {
   while IFS=$'\t' read -r f role; do
     jq -R -r --arg file "${f##*/}" --arg role "$role" '
       fromjson? | select(.customType == "envoy-message") | (.content | tostring)
-      | capture("summary: (?<summary>(phase-finished|worker-died|worker-stalled|worker-silent|worker-background-stalled|held|pr-blocked|pr-merged|pr-closed-unmerged|pull-request-missing|message-refused|design-approved|design-changes-requested|carried-gate-opened|basis-ended|basis-changes-requested|resting-root|child-closed|child-status|children-first|awaiting-children|child-release-stalled|child-not-recorded|catch-up|checks-red|review-stuck|status-reasserted|volume-near-full|session-lost|session-forgotten|session-store-fault|provider-errors|claim-write-refused|task-stopped|plan-not-taken|retro-held|workspace-kept|workspace-taken|hook-prompt-undelivered|owner-step) on [^\\n]*)")
+      | capture("summary: (?<summary>(phase-finished|worker-died|worker-stalled|worker-silent|worker-background-stalled|held|pr-blocked|pr-merged|pr-merged-into-base|pr-closed-unmerged|pull-request-missing|message-refused|design-approved|design-changes-requested|carried-gate-opened|basis-ended|basis-changes-requested|resting-root|child-closed|child-status|children-first|awaiting-children|child-release-stalled|child-not-recorded|catch-up|checks-red|review-stuck|status-reasserted|volume-near-full|session-lost|session-forgotten|session-store-fault|provider-errors|claim-write-refused|task-stopped|plan-not-taken|retro-held|workspace-kept|workspace-taken|hook-prompt-undelivered|owner-step|base-merged) on [^\\n]*)")
       | "\($file) \($role) \(.summary)"' "$f"
   done < <(worker_sessions "$1")
 }

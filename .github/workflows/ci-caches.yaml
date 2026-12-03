@@ -288,7 +288,7 @@ jobs:
           key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}-
 
-      # As the daemon job's first step of the script, for both builds below: the entry saved holds
+      # As the daemon job's first step of the script, for the builds below: the entry saved holds
       # go-envoy's objects too, built here.
       - name: Mark the restored build cache's entries unused until the go-envoy-test builds use them
         run: .github/scripts/go-cache-working-set.sh begin "$RUNNER_TEMP/go-envoy-test-working-set"
@@ -300,18 +300,31 @@ jobs:
 
       # envoy-go's set, its natslive step's five packages among it, each binary built and started
       # as envoy-go's go test does; `-run '^$'` runs no test, so no Postgres or image is needed.
-      # Then agent-secrets for the three targets cmd/cipher's
-      # TestTheAgentSecretsBinaryBuildsWithoutThePrompt builds it for, as cmdtest builds it: no
-      # test binary holds those targets' objects, which envoy-go's run of that test would otherwise
-      # compile from nothing.
       # why: .github/ci-notes/ci-caches.md#why-the-go-envoy-test-fill-starts-each-test-binary
       - name: Build and start the test binary of every package of the envoy module, running no test
         run: |
           go test -count=1 -run '^$' ./...
           go test -count=1 -run '^$' -tags natslive ./internal/testnats/ ./internal/bus/ ./internal/cipher/natscallout/ ./natsgrant/ ./cmd/listener/
+        working-directory: packages/envoy
+
+      # agent-secrets as cmd/cipher's tests build it through cmdtest, which no test binary holds:
+      # TestTheAgentSecretsBinaryBuildsWithoutThePrompt's three targets, and
+      # TestABuildWithoutAStoreLinksNoneOfItsSDK's linux builds, untagged and with the tag of each
+      # store, read off the `//go:build !cipher_no_<id>` line of each registry file. The arm64 leg
+      # alone builds them, since the envoy-go jobs that run those tests run there. The assignment
+      # is a line of its own, so that under bash -e a failed read fails the step.
+      # why: .github/ci-notes/ci-caches.md#why-the-go-envoy-test-fill-builds-agent-secrets
+      - name: Build agent-secrets as cmd/cipher's tests build it
+        if: runner.arch == 'ARM64'
+        run: |
           CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -buildvcs=false -o /dev/null ./cmd/cipher
           CGO_ENABLED=0 GOOS=freebsd GOARCH=amd64 go build -buildvcs=false -o /dev/null ./cmd/cipher
           CGO_ENABLED=0 GOOS=linux GOARCH=386 go build -buildvcs=false -o /dev/null ./cmd/cipher
+          CGO_ENABLED=0 GOOS=linux go build -buildvcs=false -o /dev/null ./cmd/cipher
+          stores=$(sed -n 's|^//go:build !cipher_no_\(.*\)$|\1|p' internal/cipher/secretstore/backends/*.go)
+          for store in $stores; do
+            CGO_ENABLED=0 GOOS=linux go build -buildvcs=false -tags="cipher_no_$store" -o /dev/null ./cmd/cipher
+          done
         working-directory: packages/envoy
 
       - name: Delete the build cache's entries neither envoy build used, and the module zips

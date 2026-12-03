@@ -6,11 +6,9 @@ import (
 	"strings"
 )
 
-// MarkerKind names the markdown marker a textblock renders before its own text.
 type MarkerKind string
 
 const (
-	// MarkerNone is a block the renderer writes no marker for, such as a paragraph outside a list.
 	MarkerNone    MarkerKind = ""
 	MarkerHeading MarkerKind = "heading"
 	MarkerOrdered MarkerKind = "ordered list"
@@ -28,7 +26,6 @@ type BlockMarker struct {
 	Other  bool
 }
 
-// Markdown renders the marker the way the document renderer writes it, for error text.
 func (m BlockMarker) Markdown() string {
 	switch m.Kind {
 	case MarkerHeading:
@@ -81,8 +78,6 @@ func MarkerAt(doc *Node, position int) (BlockMarker, bool) {
 	return marker, found
 }
 
-// HeadingLevel is the level of a heading node, as the renderer writes it: its `level` attribute,
-// in whichever number type the tree holds it, and 1 when it holds none.
 func HeadingLevel(node *Node) int {
 	return int(num(node.Attrs["level"], 1))
 }
@@ -116,7 +111,6 @@ func textblockMarker(doc, node *Node, path []int) BlockMarker {
 	return BlockMarker{}
 }
 
-// TextblockAt is the textblock whose content holds a position.
 type TextblockAt struct {
 	Node *Node
 	// Ancestors are the nodes around it, the nearest first and the document last.
@@ -125,8 +119,6 @@ type TextblockAt struct {
 	Content Range
 }
 
-// ContainingTextblock returns the textblock whose content holds position, and reports false when
-// position is in none.
 func ContainingTextblock(doc *Node, position int) (TextblockAt, bool) {
 	var at TextblockAt
 	found := false
@@ -193,8 +185,6 @@ func HeadingMarker(quote string) string {
 	return marker
 }
 
-// unbalancedInlineDelimiters are the inline marks a quote is matched through (renderedMarkdownQuote),
-// each written as a pair.
 var unbalancedInlineDelimiters = []string{"**", "`"}
 
 // UnbalancedInlineMark reports the inline delimiter a quote opens and never closes. Such a quote

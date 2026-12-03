@@ -60,9 +60,11 @@ import (
 	"fmt"
 	"hash/maphash"
 	"os"
+	"runtime"
 	"runtime/debug"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 )
 
@@ -657,10 +659,12 @@ var (
 // without DiskGoneRestore, without RestoreBack, without ReleasedPrepareAbort, without
 // ReleasedNoJournalAbort, and with each stop recording its own run alone.
 //
-// Cost, measured with getrusage(RUSAGE_CHILDREN) in a local scoped run of the whole of
-// TestTheHoldJournalModel at its default (every profile at bound 2, and v62 at bound 3),
-// GOMAXPROCS=4 and -test.parallel=4, two large walks at once (failWalks) and a 4 GiB soft memory
-// limit: peak RSS 910,624 kB, wall 18.9 s. Each large walk is about 1.3 to 1.5 million states.
+// Cost, read in CI: run 46450133949 of ci.yaml, job 141967554959 (envoy-go leg 1, on GitHub's
+// ubuntu-24.04-arm runner, 4 CPUs and 16 GB, beside the leg's other packages), running the whole of
+// TestTheHoldJournalModel at its default (every profile at bound 2, and v62 at bound 3) with four
+// large walks at once (failWalks) and its 4 GiB soft memory limit: peak RSS of the test binary
+// 1,345,952 kB, and the package 27.2 s.
+// Each large walk is 0.67 to 1.46 million states, the counts below.
 var pinnedBound2 = map[string]modelCount{
 	"v63":                        {1450140, 0, nil},
 	"v63-WayOut":                 {1430444, 14517, map[string]int{classWayOut: 14517}},
@@ -678,10 +682,16 @@ var pinnedBound2 = map[string]modelCount{
 var pinnedCurrentBound2 = map[string]int{"cutover": 55800, "rollback": 7197, "selection-recovery": 9701, "buckets-create": 1208,
 	"buckets-recreate": 3016, "buckets-restore": 4403, "streams-update": 1208, "streams-census": 1588, "hub-restore": 1366019}
 
-// failWalks holds the large walks, those with a command that fails for good (about 1.3 million
-// states each at bound 2), to two at once, so the test's peak memory stays inside a CI runner
-// whatever its CPU count.
-var failWalks = make(chan struct{}, 2)
+// failWalks holds the large walks, those with a command that fails for good (0.67 to 1.46 million
+// states each at bound 2, pinnedBound2), to four at once, so the test's peak memory stays inside a
+// CI runner whatever its CPU count. Four at once peaked at 1,345,952 kB RSS in CI (pinnedBound2's
+// cost). TestTheHoldJournalModel logs the line `peak RSS of the test binary: <n> kB` once its walks
+// end, so each report of CI's envoy-go leg 1, which runs this package (.github/go-legs.yaml),
+// carries that reading. Four stay while it is at most 2.5 GiB (2,621,440 kB) and leg 1 passes:
+// 2.5 GiB is under the test's own 4 GiB soft memory limit (debug.SetMemoryLimit(4 << 30) in
+// TestTheHoldJournalModel), with room for the spread between runs, up to 387,148 kB in two runs at
+// four on a 4-CPU build machine. Above it, failWalks is three, measured the same way.
+var failWalks = make(chan struct{}, 4)
 
 func TestTheModelCommandSetCanBeRangedTwice(t *testing.T) {
 	seq := modelCmds(0).with(cmdBackup).with(cmdRelease).all()
@@ -735,13 +745,30 @@ func TestTheVisitedSetKeepsStatesWithOneHashApart(t *testing.T) {
 // package's Step1, Proven, Epoch, Expected and Moved read the record as the model does.
 func TestTheHoldJournalModel(t *testing.T) {
 	// A soft memory limit keeps the heap near its live size if the model grows. The default run at
-	// parallelism 4 peaks below 1 GiB RSS (pinnedBound2). Cleanup restores the limit after the
-	// parallel subtests; a defer would run before they resume. Bound 3's opt-in walk has no measured
-	// live size with this representation, so it runs without the limit in the capped scope below.
+	// parallelism 4, four large walks at once (failWalks), peaks under the limit's 4 GiB
+	// (pinnedBound2's cost). Cleanup restores the limit after the parallel subtests; a defer would
+	// run before they resume. Bound 3's opt-in walk has no measured live size with this
+	// representation, so it runs without the limit in the capped scope below.
 	if os.Getenv("HOLDRECORD_MODEL_BOUND3") != "1" {
 		prev := debug.SetMemoryLimit(4 << 30)
 		t.Cleanup(func() { debug.SetMemoryLimit(prev) })
 	}
+	// Cleanup logs the test binary's peak RSS once the parallel subtests have ended, the reading
+	// failWalks's rule takes from each report of CI's envoy-go leg 1 (go test -json keeps every log
+	// line). Linux's getrusage(2) gives ru_maxrss in kilobytes; another system may not (macOS's
+	// gives bytes), so there it logs nothing. It asserts nothing: the line is a measurement, and a
+	// failed getrusage is logged as such.
+	t.Cleanup(func() {
+		if runtime.GOOS != "linux" {
+			return
+		}
+		var usage syscall.Rusage
+		if err := syscall.Getrusage(syscall.RUSAGE_SELF, &usage); err != nil {
+			t.Logf("getrusage(RUSAGE_SELF): %v", err)
+			return
+		}
+		t.Logf("peak RSS of the test binary: %d kB", usage.Maxrss)
+	})
 	if currentModel.Name != "v63" || currentModel.rules != currentRules || v62.WayOut || v62.EveryCommandStoppable || v62.EndIsFinal ||
 		v62.BackupCommand || v62.HubAbortAfterStop || v62.AbortAfterOwnStop || v62.DiskGoneRestore || v62.RestoreBack ||
 		v62.ReleasedPrepareAbort || v62.PrepareRowLoss || v62.ReleasedNoJournalAbort {
@@ -751,7 +778,7 @@ func TestTheHoldJournalModel(t *testing.T) {
 		p := p
 		t.Run(p.Name, func(t *testing.T) {
 			t.Parallel()
-			if p.Fail { // the walks with a failing command are the large ones: at most two at once
+			if p.Fail { // the walks with a failing command are the large ones: at most four at once
 				failWalks <- struct{}{}
 				defer func() { <-failWalks }()
 			}

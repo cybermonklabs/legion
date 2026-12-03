@@ -24,7 +24,13 @@ import {
 } from "./api";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { expectNoneOf } from "./none-of";
-import { openRefPicker, pickerRows, refPicker } from "./ref-picker";
+import {
+  expectPickerArrowWalk,
+  highlightedRow,
+  openRefPicker,
+  pickerRows,
+  refPicker,
+} from "./ref-picker";
 import { sessionIds } from "./session-ids";
 
 /**
@@ -46,10 +52,9 @@ import { sessionIds } from "./session-ids";
  * project whose stack has a bus (`BUS_BOXES`).
  *
  * The rows the picker finds are the world's own, and the query that finds them (`QUERY`) is a
- * word no party, person or component holds: so every box lists the same three rows whatever it
- * knows about an issue, a project or the kinds it offers, and the one thing a box's own
- * knowledge decides - whether the people it lists are the issue's - is read on its own query
- * (`expectIssueRows`).
+ * word no party, person or component holds: so every box lists the same rows behind each door
+ * whatever it knows about an issue, a project or the kinds it offers. A person on no issue is
+ * found in every box as well, on a query of their own (`expectOffIssuePerson`).
  */
 
 /** The word the world's three findable nodes hold, and nothing else does. */
@@ -58,8 +63,11 @@ export const QUERY = "zephyr";
 /** A query nothing answers, which is how each box says it has no rows. */
 export const NO_MATCH = "zzqqxx";
 
-/** The person who has signed in and is on no issue: the picker lists them in a box that writes
- *  on no issue, and nowhere else. `bob` is one of the two logins the database reset re-creates. */
+export const SCROLL_QUERY = "@release coordinator";
+export const SCROLL_ROWS = 30;
+
+/** The person who has signed in and is on no issue, whom the picker lists in every box. `bob` is
+ *  one of the two logins the database reset re-creates. */
 export const OFF_ISSUE_PERSON = "bob";
 
 /** The paragraph the margin's boxes are anchored to, and the line a document pick is typed on. */
@@ -137,7 +145,13 @@ export async function seedWritingBoxes(options: BoxWorldOptions = {}): Promise<B
     AGENT
   );
   expect(document.artifact.slug).toBe("zephyr-md");
-  await setLiveSessions([SESSION]);
+  await setLiveSessions([
+    SESSION,
+    ...Array.from({ length: SCROLL_ROWS }, (_, index) => ({
+      session_id: `release-coordinator-${index}`,
+      title: `Release coordinator ${String(index).padStart(2, "0")}`,
+    })),
+  ]);
   // The session's own post on the host: it puts its Agents row in the open list, and it names
   // nothing the query finds.
   await createComment(host.key, { body: "Looking at it." }, AGENT);
@@ -203,13 +217,11 @@ export async function seedArchitecture(): Promise<void> {
   expect(source.last_error).toBeNull();
 }
 
-/** The rows every box lists for `QUERY`, in each door's own order: the kinds a door lifts come
- *  first, the rest in the base order (`kindOrder`). No party, person or component holds that
- *  word, so these three are every box's whole list. */
+/** The rows every box lists for `QUERY`, in match order within each trigger. */
 export const DOOR_ROWS: Record<"[[" | "@" | "#", readonly string[]> = {
   "[[": ["Documents: zephyr.md", "Issues: Zephyr rollout", `Agents: ${SESSION.title}`],
-  "@": [`Agents: ${SESSION.title}`, "Documents: zephyr.md", "Issues: Zephyr rollout"],
-  "#": ["Issues: Zephyr rollout", "Documents: zephyr.md", `Agents: ${SESSION.title}`],
+  "@": [`Agents: ${SESSION.title}`],
+  "#": ["Issues: Zephyr rollout"],
 };
 
 /** The covered rows of one box, in the list's own order. */
@@ -298,6 +310,8 @@ export async function expectDescription(
  *  the query answers nothing. */
 async function expectDoors(field: Locator): Promise<void> {
   await keyboardOnly(field);
+  await openRefPicker(field, SCROLL_QUERY);
+  await expectPickerArrowWalk(field, SCROLL_ROWS);
   for (const door of ["[[", "@", "#"] as const) {
     await field.fill("");
     const list = await openRefPicker(field, `${door}${QUERY}`);
@@ -317,27 +331,13 @@ async function expectDoors(field: Locator): Promise<void> {
   await field.fill("");
 }
 
-/** Whether this box lists the people of the issue it writes on, or everyone who has signed in:
- *  a person on no issue is listed by the second kind of box alone. */
-export async function expectIssueRows(field: Locator, issueRows: boolean): Promise<void> {
-  await field.fill("");
+/** Every box finds a person who has signed in and is on no issue (`OFF_ISSUE_PERSON`), whether
+ *  it writes on an issue, on a project or on neither. */
+export async function expectOffIssuePerson(field: Locator): Promise<void> {
   const list = await openRefPicker(field, `@${OFF_ISSUE_PERSON}`);
-  const person = list.getByRole("option", { name: new RegExp(`^${OFF_ISSUE_PERSON}$`) });
-  if (issueRows) {
-    const own = await ownWordsOf(field);
-    if (own !== undefined) {
-      await expect(list.getByTestId("ref-picker-empty")).toHaveText(own.empty);
-      await expect(person, "a box that writes on an issue lists that issue's people").toHaveCount(
-        0
-      );
-      await field.fill("");
-      return;
-    }
-    await expect(list.getByTestId("ref-picker-empty")).toHaveText(REF_PICKER_WORDS.empty);
-    await expect(person, "a box that writes on an issue lists that issue's people").toHaveCount(0);
-  } else {
-    await expect(person, "a box that writes on no issue lists everyone signed in").toBeVisible();
-  }
+  await expect(
+    list.locator('[data-ref-kind="person"]').filter({ hasText: OFF_ISSUE_PERSON })
+  ).toBeVisible();
   await field.fill("");
 }
 
@@ -358,6 +358,7 @@ async function expectCaretPick(field: Locator, world: BoxWorld): Promise<void> {
   await field.pressSequentially(`Ship after #${QUERY}`);
   const list = refPicker(field.page());
   await expect.poll(() => pickerRows(list)).toEqual(DOOR_ROWS["#"]);
+  await expect(highlightedRow(list)).toContainText(world.target);
   await field.press("Enter");
   await expect(field).toHaveValue(`Ship after dispatch://${world.target} then deploy`);
   await field.fill("");

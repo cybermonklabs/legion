@@ -6,16 +6,19 @@ import {
   type WordsPiece,
   wordsAreAddress,
   wordsFormatting,
-} from "@legion/contracts";
-import { type ReactNode, useContext, useLayoutEffect, useState } from "react";
+} from "@legion/contracts/dispatch-mentions";
+import { createContext, type ReactNode, useContext, useLayoutEffect, useState } from "react";
 
 import { dispatchOrigins, hereHref } from "../../api/origins";
-import { borderDefault } from "../../theme/classes";
+import { StatusGlyph } from "../../components/StatusGlyph";
+import { borderDefault } from "../../theme/shell-classes";
+import { issueReferenceName } from "./issue-reference-name";
 import { isPartyRoute } from "./party-references";
 import { useReferenceHref, useReferenceLabel, useReferenceTarget } from "./reference-target";
 import {
   buildDispatchReference,
   type DispatchReferenceRoute,
+  issueOfRoute,
   nodeRouteFromHref,
   referenceHref,
   referenceRouteFromHref,
@@ -37,6 +40,12 @@ export interface WordStretch {
 /** A reference whose words hold no search mark of their own. */
 const NO_STRETCHES: readonly WordStretch[] = [];
 
+/** Whether a link to an issue whose words its author wrote draws the issue's status mark before
+ *  those words: true in a rendered body, the default, and false where a surface keeps such a
+ *  link exactly as its author wrote it - the new issue page's rows, which draw the mark only on
+ *  the references they name themselves (`row-references.ts`), as the document editor does. */
+export const WordedLinksMarked = createContext(true);
+
 export interface ReferenceAnchor {
   /** The element that is the reference's link: the `<a>` itself, or whatever a surface put in
    *  its place (a host that is one control keeps no link inside its link, and a person, whom no
@@ -54,6 +63,10 @@ export interface ReferenceAnchor {
   readonly text: string;
   /** What the anchor's words read as (`@legion/contracts`'s `ReferenceReading`). */
   readonly reads: ReferenceReading;
+  /** Whether the words are an address of the target - a `dispatch://` address or a dashboard
+   *  URL, standing on its own or as a link's own words - rather than a bare key or a `#id`
+   *  (`TextReferenceForm`): only a post's address reads as its citation (`useReferenceLabel`). */
+  readonly address: boolean;
   /** The stretches of `text` the server marked as matching a search, in order and apart, each
    *  under a mark inside the anchor (`collectReferenceAnchors`); none where the anchor's words
    *  held no mark. */
@@ -95,13 +108,21 @@ export interface ReferenceLinking {
  * answered does not exist is its words with no link at all (R8), as the document editor draws
  * it: the element that is its link (`anchor`) stops being one (`unlinkMissingReference`).
  *
+ * An issue is named by its status mark and its key, on one line, and never by its title: the
+ * title is in the peek that opens on the link (`RefPreview`) and in the accessible name its link
+ * (`anchor`) carries, the key, the status's words and the title (`issueReferenceName`). A link
+ * to an issue whose words its author wrote draws the mark before those words, and its name is
+ * the mark's and the words'. The mark comes with the issue's summary, so until that is read, and
+ * for an issue that does not exist, the words the writer wrote stand with no mark; it follows
+ * the status as an event reads the summary again.
+ *
  * A search hit's marks follow the same rule (`marked`). Wherever the words are drawn, the server's
- * marks stay on them exactly as it sent them; only a title drawn in their place is marked, whole,
+ * marks stay on them exactly as it sent them; only a name drawn in their place is marked, whole,
  * since none of its characters is one the server matched. A late answer moves them either way:
- * the words keep their marks while the title loads, the title is marked whole once it comes, and
+ * the words keep their marks while the name loads, the name is marked whole once it comes, and
  * the words have their marks back when the target turns out not to exist. Words formatted in part
  * are their author's and stay in the anchor as the paint drew them, with their formatting and the
- * server's marks (`wordsKept`), so it draws none of them.
+ * server's marks (`wordsKept`), so it draws none of them, only an issue's mark before them.
  *
  * Before the words goes the picture's thumbnail when the reference names an image artifact. It
  * shows no document text, so it reads none. A thumbnail the browser cannot draw (a pinned
@@ -110,6 +131,7 @@ export interface ReferenceLinking {
  * link, its href follows `useReferenceHref`, which a pinned block of a spec resolves only once
  * its issue's summary is read. */
 export function RefLink({
+  address,
   anchor,
   marked = NO_STRETCHES,
   reads,
@@ -117,6 +139,8 @@ export function RefLink({
   text,
   wordsKept = false,
 }: {
+  /** Whether `text` is an address of the target (`ReferenceAnchor.address`). */
+  address: boolean;
   anchor?: HTMLElement;
   /** The stretches of `text` a search marked (`ReferenceAnchor.marked`); none by default. */
   marked?: readonly WordStretch[];
@@ -132,10 +156,11 @@ export function RefLink({
   wordsKept?: boolean;
 }): ReactNode {
   const target = useReferenceTarget(route, { text: false });
-  const { known, missing, picture } = target;
-  // A link whose words its author wrote keeps them; every other reads by the naming rule
-  // (`useReferenceLabel`).
-  const label = useReferenceLabel(route, target);
+  const { known, missing, picture, status, title } = target;
+  // A link whose words its author wrote keeps them, so it reads no label and makes none of the
+  // reads a citation names a post by; every other reads by the naming rule (`useReferenceLabel`),
+  // a post as its citation only where its words are its address.
+  const label = useReferenceLabel(reads === "words" ? undefined : route, target, address);
   // A reference opening no page of this dashboard - a person, whom nothing shows (R5), and any
   // path the gate refuses - gets no href: its element stays no link.
   const href = useReferenceHref(route);
@@ -154,15 +179,43 @@ export function RefLink({
   // uploaded since gets its own load instead of inheriting the last one's failure.
   const [failedPicture, setFailedPicture] = useState<string>();
   // Until the target answers, for an issue the reader cannot read, for a target that does not
-  // exist and for a link whose words its author wrote, the words the author wrote stand.
+  // exist and for a link whose words its author wrote, the words the author wrote stand. An
+  // issue is the issue's own address or a tab of its page (`issueOfRoute`); a link to it whose
+  // words its author wrote draws its mark only where the surface marks such a link.
+  const wordedMarked = useContext(WordedLinksMarked);
+  const issueKey = issueOfRoute(route);
+  const issue: IssueMark | undefined =
+    issueKey === undefined ||
+    missing ||
+    title === undefined ||
+    status === undefined ||
+    (reads === "words" && !wordedMarked)
+      ? undefined
+      : {
+          key: issueKey,
+          // A bare issue reference draws its title nowhere, so its element carries it in its
+          // name.
+          label: reads === "words" ? undefined : issueReferenceName(issueKey, status, title),
+          status,
+        };
   const named =
     reads === "words" || missing
       ? undefined
       : reads === "mention"
         ? mentionDrawn({ known, title: label.text }, shortForm(route))
-        : label.text === undefined
-          ? undefined
-          : drawnName(route, label.text, label.deleted);
+        : issueKey !== undefined
+          ? issue?.key
+          : label.text === undefined
+            ? undefined
+            : drawnName(label.text, label.deleted);
+  const issueLabel = issue?.label;
+  useLayoutEffect(() => {
+    if (anchor === undefined || issueLabel === undefined) {
+      return;
+    }
+    anchor.setAttribute("aria-label", issueLabel);
+    return () => anchor.removeAttribute("aria-label");
+  }, [anchor, issueLabel]);
   return (
     <>
       {picture === undefined || picture === failedPicture ? null : (
@@ -176,31 +229,63 @@ export function RefLink({
           />{" "}
         </>
       )}
-      {wordsKept ? null : named === undefined ? (
-        markedWords(text, marked)
-      ) : marked.length > 0 ? (
-        <SearchMark>{named}</SearchMark>
-      ) : (
-        named
-      )}
+      <IssueMarked issue={issue}>
+        {wordsKept ? null : named === undefined ? (
+          markedWords(text, marked)
+        ) : marked.length > 0 ? (
+          <SearchMark>{named}</SearchMark>
+        ) : (
+          named
+        )}
+      </IssueMarked>
     </>
   );
 }
 
-/** The name a reference standing as its own words draws in place of them once its label
- *  resolved: an issue as its key then its title, as the project's issues table writes a key
- *  beside one (`project/IssuesTable.tsx`), so the link's accessible name is `CORE-12 Fix the
- *  thing`; a deleted post's line in the deleted line's italic (`DeletedBody`), inside the
- *  anchor, so the link stays visible, hoverable and clickable; anything else as its label. */
-function drawnName(route: DispatchReferenceRoute, label: string, deleted: boolean): ReactNode {
+/** An issue reference whose status mark `RefLink` draws: the issue's key, which is the name a
+ *  bare reference draws; its status; and, only where the drawn name is the key, the accessible
+ *  name its element carries (`issueReferenceName`), since its title is drawn nowhere. A link
+ *  whose words its author wrote has no `label`: its name is the mark's and the words'. */
+interface IssueMark {
+  readonly key: string;
+  readonly label: string | undefined;
+  readonly status: string;
+}
+
+/** A reference's words or name (`children`), after the status mark of `issue` where there is
+ *  one: a bare reference's mark and key held on one line, and a worded link's mark before its
+ *  words, which break as words do. */
+function IssueMarked({
+  children,
+  issue,
+}: {
+  children: ReactNode;
+  issue: IssueMark | undefined;
+}): ReactNode {
+  if (issue === undefined) {
+    return children;
+  }
+  const mark = <StatusGlyph status={issue.status} />;
+  return issue.label === undefined ? (
+    <>
+      {mark} {children}
+    </>
+  ) : (
+    <span className="whitespace-nowrap">
+      {mark} {children}
+    </span>
+  );
+}
+
+/** The name a reference standing as its own words, other than an issue, draws in place of them
+ *  once its label resolved: a deleted post's line in the deleted line's italic (`DeletedBody`),
+ *  inside the anchor, so the link stays visible, hoverable and clickable; anything else as its
+ *  label. */
+function drawnName(label: string, deleted: boolean): ReactNode {
   return deleted ? (
     <span className="italic" data-post-deleted="">
       {label}
     </span>
-  ) : route.kind === "issue" ? (
-    <>
-      <span className="font-semibold whitespace-nowrap">{route.key}</span> {label}
-    </>
   ) : (
     label
   );
@@ -335,8 +420,9 @@ function referenceLink(reference: TextReference, ...words: Node[]): HTMLAnchorEl
   // The reference stands on its own here, whatever it was written as: a `dispatch://` address,
   // an issue key, or a `#` and a question block's id. Each reads as the target's current name,
   // which `collectReferenceAnchors` cannot tell from the href alone - a key and its address are
-  // not the same characters.
-  anchor.setAttribute("data-dispatch-bare", "");
+  // not the same characters - and the attribute holds how it was written (`TextReferenceForm`),
+  // since only an address reads a post as its citation (`ReferenceAnchor.address`).
+  anchor.setAttribute("data-dispatch-bare", reference.form);
   anchor.append(...words);
   return anchor;
 }
@@ -674,6 +760,9 @@ export function collectReferenceAnchors(root: HTMLElement): ReferenceAnchor[] {
       continue;
     }
     const text = anchor.textContent ?? "";
+    // How the link pass wrote a reference that stands on its own (`referenceLink`); none for a
+    // link the body itself drew.
+    const bare = anchor.getAttribute("data-dispatch-bare");
     // What the anchor's words read as, by the one rule (`@legion/contracts`'s
     // `referenceReading`): an address standing on its own, which the link pass marks as it wraps
     // one (`data-dispatch-bare`), and a link whose words are its own address, read as the
@@ -706,7 +795,7 @@ export function collectReferenceAnchors(root: HTMLElement): ReferenceAnchor[] {
     const reads = referenceReading({
       address: href,
       party: isPartyRoute(route),
-      words: anchor.hasAttribute("data-dispatch-bare") ? undefined : text,
+      words: bare === null ? text : undefined,
       wordsFormatting: formatting[position],
     });
     const reference = buildDispatchReference(route);
@@ -733,6 +822,7 @@ export function collectReferenceAnchors(root: HTMLElement): ReferenceAnchor[] {
     }
     const { host, wordsKept } = portalHost(link);
     targets.push({
+      address: bare === null || bare === "address",
       anchor: link,
       host,
       key: `${reference}:${targets.length}`,

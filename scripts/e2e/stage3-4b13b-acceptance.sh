@@ -120,7 +120,7 @@ soft() {
 . "$root/scripts/e2e/lib/rig.sh"
 # shellcheck source=/dev/null
 . "$root/scripts/e2e/lib/omp-home.sh"
-# shellcheck source=/dev/null
+# shellcheck source-path=SCRIPTDIR source=lib/workflow.sh
 . "$root/scripts/e2e/lib/workflow.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/operator-dispatch.sh
 . "$root/scripts/e2e/lib/operator-dispatch.sh"
@@ -1105,8 +1105,8 @@ done
 pass
 
 begin retros
-# The instructor holds each merger at its assignment, so no merge below is the agent's own: every
-# merge the sections after this one see is the proof human's, made while the merger stands still.
+# The instructor holds each merger at its assignment. The proof human merges the first pull
+# request below; the other two mergers are released by their own checks.
 merging_and_held() { issue_phase "$1" merging && instructed "$1" merger merging; }
 for issue in "$root1" "$root2" "$root3"; do until_true 1800 "$issue in merging with its merger held" merging_and_held "$issue"; done
 note "each merger held at its assignment: $({ grep ' merger merging' "$evidence/instructor.log" || true; } | tr '\n' ';')"

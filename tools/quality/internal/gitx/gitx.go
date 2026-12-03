@@ -30,7 +30,7 @@ func Run(ctx context.Context, repo string, stdin io.Reader, args ...string) ([]b
 type Change struct {
 	Status  byte   // 'A', 'M', 'D' or 'R'
 	Path    string // the head path; for 'D', the base path
-	OldPath string // for 'R' only
+	OldPath string
 }
 
 // Changes lists the paths head changes against base, as git diff -z --name-status -M
@@ -49,7 +49,7 @@ func Changes(ctx context.Context, repo, base, head string) ([]Change, error) {
 	var changes []Change
 	for i := 0; i < len(fields); {
 		status := fields[i]
-		width := 2 // the status and its path; a rename has two paths
+		width := 2
 		if strings.HasPrefix(status, "R") {
 			width = 3
 		}

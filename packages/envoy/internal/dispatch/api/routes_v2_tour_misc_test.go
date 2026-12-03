@@ -96,6 +96,39 @@ func miscTourSteps() []tourStep {
 			},
 		},
 		{
+			// Alice's opened hit of her own search, the first hit it answered at rank 1, once the
+			// search's record is stored.
+			Method: http.MethodPost, Pattern: "/search-records/{id}/opened-hits", Status: http.StatusCreated,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				search, hit := tour.searchRecord(t)
+				return tourRequest{
+					Path: map[string]string{"id": search},
+					Body: map[string]any{"kind": hit.Kind, "id": hit.ID, "rank": 1},
+					As:   alice,
+				}
+			},
+			Missing: []tourMissing{{Param: "id", Value: uuid.NewString(), Code: apicode.SearchRecordNotFound}},
+		},
+		{
+			// The records of the last hour, alice's search of the toured issues among them, its first
+			// hit at rank 1 and its address, owner and title: she may see it.
+			Method: http.MethodGet, Pattern: "/search-records", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				tour.searchRecord(t)
+				from, to := window()
+				return tourRequest{Query: url.Values{"from": {from}, "to": {to}, "real_callers": {"true"}, "limit": {"10"}}, As: alice}
+			},
+		},
+		{
+			Method: http.MethodGet, Pattern: "/search-records", Name: "the newest page below a position", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *routeTour) tourRequest {
+				tour.searchRecord(t)
+				before := time.Now().Add(time.Minute).UTC().Format(time.RFC3339Nano) + "," + uuid.NewString()
+				from, to := window()
+				return tourRequest{Query: url.Values{"from": {from}, "to": {to}, "before": {before}, "source": {"/api/v2/search-results"}, "limit": {"2"}}, As: alice}
+			},
+		},
+		{
 			// One person's nodes: alice's comment on a toured issue is one of them.
 			Method: http.MethodGet, Pattern: "/nodes", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *routeTour) tourRequest {
@@ -236,6 +269,24 @@ func (tour *routeTour) sessionGroup(t *testing.T) string {
 		t.Fatalf("create a session group: %d %s", created.Code, created.Body.String())
 	}
 	return decodeBody[delivery.SessionGroup](t, created).ID
+}
+
+// searchRecord is alice's search of a toured issue through GET /api/v2/search-results once its
+// record is stored: the record's id, which the answer carried as search_id, and the first hit the
+// search answered, the hit at rank 1.
+func (tour *routeTour) searchRecord(t *testing.T) (string, model.SearchResult) {
+	t.Helper()
+	tour.issue(t)
+	response := dispatchRequest(t, tour.handler, http.MethodGet, "/api/v2/search-results?q=toured+issue", nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("search the toured issues: %d %s", response.Code, response.Body.String())
+	}
+	answer := decodeBody[searchResultsV2](t, response)
+	if answer.SearchID == "" || len(answer.Items) == 0 {
+		t.Fatalf("the search of the toured issues answered search_id %q and %d hits, want an id and a hit", answer.SearchID, len(answer.Items))
+	}
+	awaitBackgroundWrites(t, tour.served)
+	return answer.SearchID, answer.Items[0]
 }
 
 // tourDeployRun is the deploy-repository run deployRun records.

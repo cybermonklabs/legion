@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -51,13 +52,6 @@ func parseIssueParent(raw json.RawMessage) (parent *string, provided bool, err e
 const parentDepthCap = refs.IssueDepthCap
 
 var parentDepthCapSQL = strconv.Itoa(parentDepthCap)
-
-// legionLabel is the label that hands an issue's status to the Legion daemon. The daemon holds
-// its own copy of the spelling (packages/daemon/internal/dispatch/types.go, LegionLabel): the two
-// are separate constants in separate Go modules that have to be changed together, not one shared
-// value. The daemon publishes a separate design-gate record (issue_design_gates.go) for the advice
-// that names which gates a document write made stale.
-const legionLabel = "legion"
 
 // legionManagedStatusSQL answers whether the Legion daemon owns the status of the issue keyed by
 // $1: whether that issue, or any issue of its own project on its parent chain, carries the legion
@@ -106,16 +100,10 @@ func legionWalkSQL(start string) string {
 	return `with recursive ` + issueChainSQL(start) + ` select ` + legionOnChainSQL
 }
 
-// legionLabelSQL is the match of one label, named label in the statement that splices it, with the
-// label legion, in any ASCII case: lower(label) in the "C" collation. Every answer to "Legion runs"
-// reads this one match, through the walk up a chain (legionOnChainSQL), so no answer folds the
-// case another way.
-const legionLabelSQL = `lower(label collate "C") = '` + legionLabel + `'`
-
 // legionOnChainSQL answers whether a row of issueChainSQL's chain carries the label legion, in any
-// case it was typed in (legionManagedStatusSQL, legionLabelSQL).
+// case it was typed in (legionManagedStatusSQL, legion.LabelSQL).
 const legionOnChainSQL = `exists (
-		select 1 from chain c, unnest(c.labels) as label where ` + legionLabelSQL + `
+		select 1 from chain c, unnest(c.labels) as label where ` + legion.LabelSQL + `
 	)`
 
 // legionManagedStatus runs legionManagedStatusSQL inside the caller's transaction. That keeps the
@@ -123,8 +111,15 @@ const legionOnChainSQL = `exists (
 // above the issue, are read as they stand. Claim and write advice use the answer as advice.
 // No read here locks the ancestors' labels.
 func legionManagedStatus(ctx context.Context, tx pgx.Tx, key string) (bool, error) {
+	return legionManagedStatusBy(ctx, tx, legionManagedStatusSQL, key)
+}
+
+// legionManagedStatusBy is legionManagedStatus running walk, a statement that answers as
+// legionManagedStatusSQL does, in its place: the claim's walk runs the one its server names, which
+// only a test makes another (server.claimWalkStatement).
+func legionManagedStatusBy(ctx context.Context, tx pgx.Tx, walk, key string) (bool, error) {
 	var managed bool
-	if err := tx.QueryRow(ctx, legionManagedStatusSQL, key).Scan(&managed); err != nil {
+	if err := tx.QueryRow(ctx, walk, key).Scan(&managed); err != nil {
 		return false, fmt.Errorf("resolve whether Legion manages the status of %s: %w", key, err)
 	}
 	return managed, nil

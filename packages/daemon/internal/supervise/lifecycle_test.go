@@ -212,7 +212,7 @@ func TestARetirementWhoseRelaunchTheTreeLifecycleRefusesLeavesNoLiveClaimWithout
 				}
 			},
 			retire: func(h *harness) {
-				if err := refuseLate(h); err != nil && strings.Contains(err.Error(), "outside") {
+				if err := refuseLate(h); errors.Is(err, errOutsideRow) {
 					h.t.Errorf("the late refusal's retirement: %v", err)
 				}
 			},
@@ -258,7 +258,7 @@ func TestARetirementWhoseRelaunchTheTreeLifecycleRefusesLeavesNoLiveClaimWithout
 					launched := h.locator()
 					refusal.refuse(h, store)
 					retirement.retire(h)
-					if lines := h.logs.lines("moved", "outside"); len(lines) != 0 {
+					if lines := h.logs.lines(errOutsideRow.Error()); len(lines) != 0 {
 						t.Errorf("the retirement moved the claim outside its row's states: %v", lines)
 					}
 					left := h.claim()
