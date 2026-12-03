@@ -1668,12 +1668,12 @@ func itemBlockPairs(next []itemblocks.Block, ids []string, located []text.Locate
 // insert of the ones it holds. A link that survives keeps its created_at and source_seq; a new
 // one takes `at`, or at the item's first indexing the item's own refs row for that target's
 // created_at and source_seq, when one exists. At the first indexing the item holds no block
-// mention, so nothing is deleted. The targets the two statements move and the tuples their rows
-// stand for are already known (PlanItemIndex), so neither returns its rows. A row names its
-// block's node in its own insert where the block's row names it once this index is written and
-// the far end fits the store's bound (linkNamed), and names none otherwise, which is the row its
-// old arm answers; the node columns are the insert's alone, so a pair an older build wrote keeps
-// the nulls it was written with and its old arm keeps answering it.
+// mention, so nothing is deleted. The targets the delete drops and the tuples the rows stand for
+// are already known (PlanItemIndex); the insert returns only the newly inserted link keys into the
+// CTE so the second insert writes a row of tables.refNodes for each new link whose block names a
+// node once this index is written and whose far end fits the store's bound (linkNamed). A pair an
+// older build already wrote conflicts on the first insert and returns nothing, so it gains no row
+// of tables.refNodes and its old arm keeps answering it until the backfill takes it.
 func (i ItemIndexing) queueBlockRefs(b *store.WriteBatch) {
 	kind, tables, itemID, pairs := i.kind, i.tables, i.itemID, i.pairs
 	blockIDs := make([]string, len(pairs))
@@ -1694,7 +1694,6 @@ func (i ItemIndexing) queueBlockRefs(b *store.WriteBatch) {
 	if len(pairs) == 0 {
 		return
 	}
-	// kept for one release: inbox-roll-catch-up
 	b.Queue(fmt.Sprintf("record the block mentions of %s %s", kind, itemID), `
 		with inserted as (
 			insert into `+tables.refs+` (`+tables.item+`, block_id, from_node, to_kind, to_id, kind, created_at, source_seq)
@@ -1706,21 +1705,14 @@ func (i ItemIndexing) queueBlockRefs(b *store.WriteBatch) {
 			                and r.to_kind = p.to_kind and r.to_id = p.to_id
 			on conflict (`+tables.item+`, block_id, to_kind, to_id, kind) do nothing
 			returning `+tables.item+`, block_id, from_node, to_kind, to_id, kind
-		),
-		named as (
-			insert into `+tables.refNodes+` (`+tables.item+`, block_id, to_kind, to_id, kind, node_kind, node_address)
-			select ins.`+tables.item+`, ins.block_id, ins.to_kind, ins.to_id, ins.kind, $10, ins.from_node
-			from inserted ins
-			join unnest($2::text[], $3::text[], $4::text[], $5::text[], $9::boolean[]) as p (block_id, kind, to_kind, to_id, stated)
-			  on p.block_id = ins.block_id and p.kind = ins.kind and p.to_kind = ins.to_kind and p.to_id = ins.to_id
-			where p.stated
-			on conflict (`+tables.item+`, block_id, to_kind, to_id, kind) do nothing
-			returning `+tables.item+`, block_id, to_kind, to_id, kind
 		)
-		delete from `+tables.refNodesOwed+` o
-		using named n
-		where o.`+tables.item+` = n.`+tables.item+` and o.block_id = n.block_id
-		  and o.to_kind = n.to_kind and o.to_id = n.to_id and o.kind = n.kind
+		insert into `+tables.refNodes+` (`+tables.item+`, block_id, to_kind, to_id, kind, node_kind, node_address)
+		select ins.`+tables.item+`, ins.block_id, ins.to_kind, ins.to_id, ins.kind, $10, ins.from_node
+		from inserted ins
+		join unnest($2::text[], $3::text[], $4::text[], $5::text[], $9::boolean[]) as p (block_id, kind, to_kind, to_id, stated)
+		  on p.block_id = ins.block_id and p.kind = ins.kind and p.to_kind = ins.to_kind and p.to_id = ins.to_id
+		where p.stated
+		on conflict (`+tables.item+`, block_id, to_kind, to_id, kind) do nothing
 	`, itemID, blockIDs, kinds, toKinds, toIDs, string(kind), i.at, i.firstIndexing, i.linkNamed, BlockNodeKind)
 	var owedBlocks, owedToKinds, owedToIDs, owedKinds []string
 	for index, pair := range pairs {

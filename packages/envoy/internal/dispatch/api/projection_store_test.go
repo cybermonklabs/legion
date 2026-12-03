@@ -616,7 +616,6 @@ var runtimeTableSites = map[string]runtimeTableSite{
 		tables: []string{"comment_block_ref_nodes", "message_block_ref_nodes", "ask_block_ref_nodes"},
 	},
 	"packages/envoy/internal/dispatch/refs/item_blocks.go#refs.ItemIndexing.queueBlockRefs: insert into tables.refNodesOwed": {},
-	"packages/envoy/internal/dispatch/refs/item_blocks.go#refs.ItemIndexing.queueBlockRefs: delete from tables.refNodesOwed": {},
 	"packages/envoy/internal/dispatch/refs/item_blocks.go#refs.markItemBlocksOwed: update tables.state":                      {},
 	// The tombstone of a deleted comment or message (refs.TombstoneItem): each block's stored
 	// excerpt, over the item's blocks table, which is projected (projectedTables) but by no column

@@ -1412,10 +1412,12 @@ func TestTheMessagesPassIsLinearOnATableNoAnalyzeHasRead(t *testing.T) {
 			"unmarked messages for each reply is quadratic in the messages owed", read, messages, float64(read)/float64(messages),
 			messageReadsPerMessage)
 	}
-	if nodeRead > messageReadsPerMessage*messages {
+	// Like graph_tuples, message_nodes starts empty before storeGrowth's first ANALYZE at
+	// storeGrowthFloor, so it shares storeReadsPerMessage (60 a message; quadratic is >1,500).
+	if nodeRead > storeReadsPerMessage*messages {
 		t.Errorf("the backfill read %d rows out of message_nodes to state %d messages, %.1f a message, above %d: a pass that reads the "+
 			"marker table whole for each reply is quadratic in the messages owed", nodeRead, messages, float64(nodeRead)/float64(messages),
-			messageReadsPerMessage)
+			storeReadsPerMessage)
 	}
 	if storeRead > storeReadsPerMessage*messages {
 		t.Errorf("the backfill read %d rows out of graph_tuples to state %d messages, %.1f a message, above %d: probes planned on "+
