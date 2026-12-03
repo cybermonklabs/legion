@@ -78,8 +78,8 @@ func (st *settlement) readLocked(ctx context.Context, parent context.Context) (s
 	// restore may have cleared the mark of: its tree can hold what a browser typed while the
 	// document was deleted, and the gate refuses every run of that instance (gateAppend,
 	// roomCursor.outlivedDelete). It is marked as one that dropped an update and the settlement
-	// ends as it ends on one (dropOutlivedInstance, endOnRefusedUpdate).
-	if s.dropOutlivedInstance(room, s.instanceOf(st.doc), deletes) {
+	// ends as it ends on one (closeStaleRoom, the core of the one door to a room; endOnRefusedUpdate).
+	if s.closeStaleRoom(room, s.instanceOf(st.doc), deletes) {
 		return settleDone, st.endOnRefusedUpdate()
 	}
 	st.readHead = head

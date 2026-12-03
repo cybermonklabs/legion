@@ -510,10 +510,15 @@ type Service struct {
 	// while the socket loads.
 	afterSocketIssueRead func(room string)
 	// afterLoadDeletesRead runs in a room's load (onLoadDocument) once it has read the document's
-	// count of deletes (readLiveDeletes), which the instance records, and before the room is
-	// published. Nil outside tests; tests hold the load there while a delete and its restore
-	// commit, which leaves an instance that recorded the count before them.
+	// count of deletes (readLiveDeletes), which the instance records. Nil outside tests; tests hold
+	// the load there while a delete and its restore commit, which the load's own read of the count
+	// again then finds moved (afterLoadDeletesVerified).
 	afterLoadDeletesRead func(room string)
+	// afterLoadDeletesVerified runs in a room's load once the count it read is read again and
+	// found unmoved, and before the room holds state or is published. Nil outside tests; tests
+	// hold the load there while a delete and its restore commit, which leaves an instance that
+	// recorded the count before them, the window the join's checks cover.
+	afterLoadDeletesVerified func(room string)
 	// afterSocketAdmitted runs in a document socket's admission (ServeHTTP) once its admission has
 	// read the document and decided it, and before the socket is held where the schema switch
 	// closes it (holdDocumentSocket). Nil outside tests; tests run a switch there, the gap the

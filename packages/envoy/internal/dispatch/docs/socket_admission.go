@@ -292,11 +292,14 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "document not found", http.StatusNotFound)
 		return
 	}
-	// A document whose delete is still standing was answered not found just above, which the page
-	// reads as a document that is gone. Once its restore has committed, a page that read the
-	// document before the delete is closed with documentDeletedCloseCode, and a room instance that
-	// is behind the document's count of deletes or has dropped an update is closed and kept from
-	// the socket (admitDeleteFence), before anything else is taken for it.
+	// A document whose delete is still standing was answered not found just above. A browser's
+	// WebSocket does not expose the status of a refused upgrade, so the page sees a socket that
+	// failed to open and its provider reconnects; the page learns of the delete from its read of
+	// the document's text (410 ARTIFACT_DELETED) or from the event. Once the restore has
+	// committed, a page that read the document before the delete is closed with
+	// documentDeletedCloseCode, and a room instance that is behind the document's count of deletes
+	// or has dropped an update is closed and kept from the socket (admitDeleteFence), before
+	// anything else is taken for it.
 	fence, refused := s.admitDeleteFence(w, r, room)
 	if refused {
 		return

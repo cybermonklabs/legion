@@ -230,7 +230,7 @@ func TestAPageThatJoinsARoomThatLoadedBeforeTheDeleteIsClosedAtItsToken(t *testi
 	text := storedMarkdown(t, database, artifactID)
 	reached, resume := make(chan struct{}), make(chan struct{})
 	var held atomic.Bool
-	service.afterLoadDeletesRead = func(room string) {
+	service.afterLoadDeletesVerified = func(room string) {
 		if room == artifactID && held.CompareAndSwap(false, true) {
 			close(reached)
 			<-resume
@@ -244,29 +244,7 @@ func TestAPageThatJoinsARoomThatLoadedBeforeTheDeleteIsClosedAtItsToken(t *testi
 		t.Fatal(err)
 	}
 
-	// The socket's upgrade waits for the room's load, which is held until the test lets it go, so
-	// it is dialled on a goroutine of its own, and the load is let go once the socket's admission
-	// has decided: it read the row and found no room resident, the load being unpublished.
-	admitted := make(chan struct{})
-	var once sync.Once
-	service.afterSocketAdmitted = func(room string) {
-		if room == artifactID {
-			once.Do(func() { close(admitted) })
-		}
-	}
-	type dialed struct {
-		peer *docstest.Peer
-		err  error
-	}
-	dialCtx, stopDial := context.WithCancel(context.Background())
-	testcleanup.Add(t, stopDial)
-	answered := make(chan dialed, 1)
-	go func() {
-		peer, err := docstest.DialContext(dialCtx, countedSocketURL(server.URL, artifactID, "1"),
-			http.Header{"X-Dispatch-User": []string{"bob"}}, artifactID, crdt.New())
-		answered <- dialed{peer: peer, err: err}
-	}()
-	testwait.Receive(t, "the socket's admission to decide while the room is loading", admitted)
+	answered := dialWhileLoading(t, service, server.URL, artifactID)
 	close(resume)
 	if err := testwait.Receive(t, "the held load to return", loaded); err != nil {
 		t.Fatalf("load the room: %v", err)
@@ -291,6 +269,89 @@ func TestAPageThatJoinsARoomThatLoadedBeforeTheDeleteIsClosedAtItsToken(t *testi
 		return 0, service.srv.GetDoc(artifactID) == nil
 	})
 	waitForRefusedAppendClose(t, service)
+	again := docstest.Dial(t, countedSocketURL(server.URL, artifactID, "1"),
+		http.Header{"X-Dispatch-User": []string{"bob"}}, artifactID, crdt.New())
+	requireScopeAndText(t, again, "bob", "read-write", text)
+}
+
+// dialledPeer is what a dial that runs on a goroutine of its own answers with.
+type dialledPeer struct {
+	peer *docstest.Peer
+	err  error
+}
+
+// dialWhileLoading dials artifactID's document socket as a page that read the restored document
+// (count 1) does, on a goroutine of its own, since the upgrade waits for the room's load, which a
+// test holds. It returns the channel the answer comes on once the socket's admission has decided:
+// it read the row and found no room resident, the load being unpublished.
+func dialWhileLoading(t *testing.T, service *Service, serverURL, artifactID string) <-chan dialledPeer {
+	t.Helper()
+	admitted := make(chan struct{})
+	var once sync.Once
+	service.afterSocketAdmitted = func(room string) {
+		if room == artifactID {
+			once.Do(func() { close(admitted) })
+		}
+	}
+	dialCtx, stopDial := context.WithCancel(context.Background())
+	testcleanup.Add(t, stopDial)
+	answered := make(chan dialledPeer, 1)
+	go func() {
+		peer, err := docstest.DialContext(dialCtx, countedSocketURL(serverURL, artifactID, "1"),
+			http.Header{"X-Dispatch-User": []string{"bob"}}, artifactID, crdt.New())
+		answered <- dialledPeer{peer: peer, err: err}
+	}()
+	testwait.Receive(t, "the socket's admission to decide while the room is loading", admitted)
+	return answered
+}
+
+// A room whose load read the count of the document's deletes before a delete, and finishes after
+// the restore that followed it, publishes an instance that carries the count from before them,
+// and ygo sends a page that joined it the room's state before it reads the page's token: a page
+// that read the document after the restore would take from it what was typed while the document
+// was deleted, and send that to the next room. The load reads the count again before it holds any
+// state, finds it moved, and fails: no room is published and no socket gets any state of it; the
+// page's provider reconnects, and the load that follows reads the count as it stands.
+func TestARoomWhoseLoadReadTheCountBeforeADeleteIsDroppedAndSendsNoSocketItsState(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	service, server := newTestServiceInstance(t, database)
+	artifactID := documentOfIssue(t, database, service, 1)
+	text := storedMarkdown(t, database, artifactID)
+	reached, resume := make(chan struct{}), make(chan struct{})
+	var held atomic.Bool
+	service.afterLoadDeletesRead = func(room string) {
+		if room == artifactID && held.CompareAndSwap(false, true) {
+			close(reached)
+			<-resume
+		}
+	}
+	loaded := make(chan error, 1)
+	go func() { loaded <- service.warmLiveDocument(context.Background(), artifactID) }()
+	testwait.Receive(t, "the room's load to read the count of deletes and be held there", reached)
+	markDocumentDeleted(t, database, "DOC-1", artifactID)
+	if err := restoreDocument(context.Background(), database, "DOC-1", artifactID); err != nil {
+		t.Fatal(err)
+	}
+
+	answered := dialWhileLoading(t, service, server.URL, artifactID)
+	close(resume)
+	if err := testwait.Receive(t, "the held load to return", loaded); err == nil {
+		t.Fatalf("the load that read the count before the delete finished at the count after the restore, want it refused")
+	}
+	// The page's dial either waited for the held load, and is refused with it, or reached ygo once
+	// that load had failed, and loaded a room of its own, which reads the count as it stands. Either
+	// way no socket is sent the state of the instance that carries the count from before the delete.
+	got := testwait.Receive(t, "the socket's upgrade", answered)
+	if got.err == nil {
+		testcleanup.Add(t, got.peer.Close)
+		requireScopeAndText(t, got.peer, "bob", "read-write", text)
+		instance := service.instanceOf(service.srv.GetDoc(artifactID))
+		if instance == nil || instance.cursor.deletes != 1 {
+			t.Fatalf("the page that read the restored document was handed a room whose instance is %+v, want one loaded at the document's count of deletes, 1", instance)
+		}
+	}
+
 	again := docstest.Dial(t, countedSocketURL(server.URL, artifactID, "1"),
 		http.Header{"X-Dispatch-User": []string{"bob"}}, artifactID, crdt.New())
 	requireScopeAndText(t, again, "bob", "read-write", text)

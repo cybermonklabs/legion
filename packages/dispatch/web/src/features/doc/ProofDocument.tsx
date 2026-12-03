@@ -748,6 +748,9 @@ export function ProofDocument({
     let disposeEditorBindings: (() => void) | undefined;
     // Sockets the server refused in a row, since this editor last synced or a repair re-admitted it.
     let refusals = 0;
+    // The count of the document's deletes this page last read with the document's text, undefined
+    // until it has read one: what a read that finds the document deleted drops the saved edits by.
+    let lastDeleteCount: number | undefined;
     // Admission reads in a row that found content this build cannot read yet.
     let newerReads = 0;
     let refusalTimer: number | undefined;
@@ -919,14 +922,20 @@ export function ProofDocument({
           (text) => {
             // A server of the build before the count answers none, and the socket sends none.
             deleteCount = typeof text.delete_count === "number" ? text.delete_count : undefined;
+            lastDeleteCount = deleteCount ?? lastDeleteCount;
             return undefined;
           },
           async (error: unknown) => {
             // The server's answer that the document is gone, or deleted: either way no room
             // takes what this browser kept of it, and a restore would bring the document back
-            // for the first editor after it to send those rows (`dropPendingEdits`).
-            if (isArtifactNotFound(error) || isArtifactDeleted(error)) {
+            // for the first editor after it to send those rows (`dropPendingEdits`). A deleted
+            // document drops the rows written at the count this page last read or lower, or every
+            // row where it has read none: a row at a higher count was written by a tab that read
+            // the document after a restore this page has not heard of, and that tab keeps it.
+            if (isArtifactNotFound(error)) {
               await dropPendingEdits(artifact.id);
+            } else if (isArtifactDeleted(error)) {
+              await dropPendingEdits(artifact.id, lastDeleteCount);
             }
             return admissionBlock(error);
           }

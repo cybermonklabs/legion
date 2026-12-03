@@ -12,10 +12,11 @@ import (
 
 // documentDeletedCloseCode closes a document websocket whose page carries a lower count of deletes
 // than the document's (DOCUMENT_DELETED_CLOSE_CODE in packages/contracts), which the dashboard
-// reads as "this document was deleted since you opened it": it stops the provider, drops the
-// edits its browser kept of the document and reads the document again, whose answer carries the
-// count the next connection takes. The pinned @hocuspocus/provider 2.15 reconnects on every code
-// but 4401, 4403 and 1009, so the page's own stop is what ends the reconnect with the stale count.
+// reads as "this document was deleted since you opened it": it stops the provider, drops its copy
+// of the document and reads the document again, whose answer carries the count the next
+// connection takes, and that connection's sweep drops the edits its browser kept at a lower count.
+// The pinned @hocuspocus/provider 2.15 reconnects on every code but 4401, 4403 and 1009, so the
+// page's own stop is what ends the reconnect with the stale count.
 const documentDeletedCloseCode = contracts.DocumentDeletedCloseCode
 
 // deleteCountParameter is the query parameter of a document socket's URL that carries the count of
@@ -85,9 +86,10 @@ func (s *Service) admitDeleteFence(w http.ResponseWriter, r *http.Request, room 
 		return deleteFence{}, true
 	}
 	fence.row = &deletes
-	// The instance is looked up once the row is read, so what is judged is the room that is
-	// resident now.
-	if s.closeStaleRoom(room, s.instanceOf(s.srv.GetDoc(room)), deletes) {
+	// The room is asked for through the one door once the row is read (roomOrStale), so what is
+	// judged is the room that is resident now. The door closes a stale instance, and the join,
+	// which no other reader may take as absent, is refused: ygo would join the instance.
+	if _, stale := s.roomOrStale(room, deletes); stale {
 		s.refuseStaleRoom(w, r, room, deletes)
 		return deleteFence{}, true
 	}
@@ -104,26 +106,6 @@ func (s *Service) admitDeleteFence(w http.ResponseWriter, r *http.Request, room 
 // judged stale by one that is above the row's.
 type deleteFence struct {
 	page, row *int64
-}
-
-// staleRoom reports whether instance, a room instance a socket is about to join or has joined, is
-// stale against deletes, the document's own count of deletes: it was loaded at a lower count
-// (roomCursor.outlivedDelete), or it has dropped an update the gate refused and has not closed
-// yet (roomCursor.refusalDropped), whose close whoever marked it starts
-// (refuseDeletedDocumentAppend, refuseClosedIssueAppend). A nil instance is not stale.
-func staleRoom(instance *roomInstance, deletes int64) bool {
-	return instance != nil && (instance.cursor.outlivedDelete(deletes) || instance.cursor.droppedRefusal())
-}
-
-// closeStaleRoom starts the close of instance when it is stale (staleRoom) and answers whether it
-// is. An instance that outlived a delete is marked as one that dropped an update, and its close
-// is started at once, as a writer that finds it outlived does (dropOutlivedInstance).
-func (s *Service) closeStaleRoom(room string, instance *roomInstance, deletes int64) bool {
-	if !staleRoom(instance, deletes) {
-		return false
-	}
-	s.dropOutlivedInstance(room, instance, deletes)
-	return true
 }
 
 // refuseDeletedSinceOpened completes the upgrade only to close it with documentDeletedCloseCode

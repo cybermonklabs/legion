@@ -21,14 +21,19 @@ body: |-
   socket would join it, and the socket is closed before any sync with `4412`, on which the page
   reconnects to a room loaded from the store, so a page never takes from it what was typed while
   the document was deleted; a socket that joins such a room anyway is closed with `4410` when its
-  token arrives. A live write forks from the store, not from such a room, wherever it finds the
-  room. On `4410` the page drops its copy of the document and reads it again, which opens a
-  connection that carries the new count. A page of the build before this one sends no count, and
-  its socket is admitted as before. Each edit the browser saves of a document records that count
-  too, and a connection drops the saved edits of a lower count than its fresh read answered, before
-  it opens its store and again in the transaction that reads the rows it replays, so a tab that
-  closed before the `4410` reached it, or one still open at a lower count, leaves nothing a load
-  would send after the restore, and the edits of a tab opened after the restore stay.
+  token arrives. Every read of a document that takes state from a room, the text of the document
+  and an edit's check that its text was not lost among them, and every live write's fork, takes a
+  room of that kind as absent and reads the stored document, and a room whose load read the count
+  before a delete that committed meanwhile fails its load, so no socket is sent its state. On
+  `4410` the page drops its copy of the document and reads it again, which opens a connection
+  that carries the new count. A page of the build before this one sends no count, and its socket
+  is admitted as before. Each edit the browser saves of a document records that count too: a
+  connection drops the saved edits of a lower count than its fresh read answered, before it opens
+  its store, and replays the saved edits of its own count alone, leaving those of a higher count
+  to the tab that wrote them, so a tab that closed before the `4410` reached it, or one still open
+  at a lower count, leaves nothing a load would send after the restore, and the edits of a tab
+  opened after the restore stay. A read that finds the document deleted drops the saved edits of
+  the count the page last read or lower, and every one where it has read none.
 time: 2026-12-01T18:58:02.000000000Z
 custom:
     Issue: pr6573

@@ -740,6 +740,26 @@ func (s *Service) onLoadDocument(ctx context.Context, room string, doc *crdt.Doc
 	// unload that ends the token takes those bytes back wherever the room's record has gone by then
 	// (countResidentBytes).
 	s.countResidentBytes(counted, int64(size))
+	// The count the load recorded is read again as the last read of the load, before the room
+	// holds any state of the record or of the instance: a delete, and the restore that cleared its
+	// mark, that committed while the load read the history and rendered it, were announced to a
+	// room that was not there yet, and the instance this load is about to publish would carry the
+	// count from before them. Such an instance is dropped here, and nothing is sent of it: ygo
+	// answers every caller waiting for the room with this error, and no socket gets the room's
+	// state. The page that is refused reconnects, and the next load reads the count as it stands.
+	// The read takes no lock of the document: a delete that commits after it is a delete of a room
+	// this process has published by then, which its announcement closes, and the one door to the
+	// room (residentRoomAt) and the join's own checks (admitDeleteFence, closeSocketBehindRoom)
+	// judge the rooms that outlive one.
+	if current, err := readLiveDeletes(ctx, rooms, room); err != nil {
+		return err
+	} else if current != deletes {
+		return fmt.Errorf("%w: the document's count of deletes moved from %d to %d while its room loaded",
+			ErrServiceUnavailable, deletes, current)
+	}
+	if s.afterLoadDeletesVerified != nil {
+		s.afterLoadDeletesVerified(room)
+	}
 	// The room this load publishes holds the state it takes from here until ygo retires it
 	// (releaseIfUnusedLocked). The issue's state is the newest the record holds, this load's read
 	// or a close recorded after it began.

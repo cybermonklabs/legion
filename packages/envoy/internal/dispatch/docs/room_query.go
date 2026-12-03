@@ -346,7 +346,14 @@ func (r *roomQueries) query(ctx context.Context, payload string) {
 	answer := roomAnswerPart{Holds: true}
 	switch query.Kind {
 	case roomQueryShare:
-		updates, err := s.unstoredShare(query.Room, live)
+		// The room's unstored updates are shared through the one door: a stale instance holds what
+		// was typed while the document was deleted, which another process's edit must not be judged
+		// against, so it shares none. It still answers that it holds a room.
+		var updates []byte
+		shared, err := s.residentRoom(ctx, query.Room)
+		if err == nil && shared != nil {
+			updates, err = s.unstoredShare(query.Room, shared)
+		}
 		if err != nil {
 			r.service.log().Warn("dispatch: merge a document room's not-yet-stored updates to share with another process; sharing none",
 				"room", query.Room, "error", err)
