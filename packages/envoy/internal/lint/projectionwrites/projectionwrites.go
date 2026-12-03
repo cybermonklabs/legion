@@ -125,11 +125,11 @@ var RuntimeTableSites = []RuntimeTableSite{
 	{Function: Function{"internal/dispatch/refs/rebuild.go", "refs.OwedQueue.settleOwedStatement"}, Verb: "delete from", Table: "queue.table"},
 	// The repository rename pass (store.RewriteRenamedRepositories): it writes a renamed
 	// repository's name or URL into the issues, projects, check, delivery, pull request head,
-	// branch commit, architecture source and CI reconcile tables, and deletes the rows the new
-	// name would collide with in them, none of which is projected.
+	// branch commit, architecture source, CI reconcile and CI-results read tables, and deletes the
+	// rows the new name would collide with in them, none of which is projected.
 	{Function: Function{"internal/dispatch/store/repo_rename_pass.go", "store.nameWrite"}, Verb: "update", Table: "table"},
 	{Function: Function{"internal/dispatch/store/repo_rename_pass.go", "store.urlWrite"}, Verb: "update", Table: "table"},
-	{Function: Function{"internal/dispatch/store/repo_rename_pass.go", "store.collisions"}, Verb: "delete from", Table: "table"},
+	{Function: Function{"internal/dispatch/store/repo_rename_pass.go", "store.collisionsIn"}, Verb: "delete from", Table: "table"},
 	// A migration runner's version table, which its caller names: schema_migrations for
 	// Dispatch's store (store.versionTable) and the broker's own for the broker. pgmigrate
 	// records each migration it applies and fills the identity of a row an earlier runner wrote;

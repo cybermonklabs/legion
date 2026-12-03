@@ -7,9 +7,10 @@
 // The claim model (comment_mention_claim_model_test.go) reads a lock's caller off the stack by its
 // function's name (cmCaller), and parkGate reads park's the same way (lockCaller, parkLockSite),
 // so the census must name those functions as their frames name them. A lock the model does not
-// know of makes it panic, and only in the claim model's own job, which the full-ci label gates;
-// this rule refuses the miss in every vet run instead. It reads each lock through any value of
-// the sender's type, or through a local variable that holds the mutex, and refuses:
+// know of makes it panic, and only in the claim model's own job, which the
+// lane:envoy_go_claim_model label gates; this rule refuses the miss in every vet run instead. It
+// reads each lock through any value of the sender's type, or through a local variable that holds
+// the mutex, and refuses:
 //
 //   - a census key that no function taking the lock has, and a function taking it that the census
 //     does not name;

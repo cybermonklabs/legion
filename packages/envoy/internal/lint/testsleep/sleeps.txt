@@ -7,11 +7,10 @@
 cmd/dispatch/attribute_removal_test.go 1
 cmd/dispatch/awareness_flood_multiprocess_test.go 2
 cmd/dispatch/awareness_many_sockets_multiprocess_test.go 2
-cmd/dispatch/coverage_counts_test.go 2
 cmd/dispatch/coverage_fill_scale_test.go 1
 cmd/dispatch/graph_cost_test.go 2
 cmd/dispatch/keyed_kill_multiprocess_test.go 2
-cmd/dispatch/main_test.go 7
+cmd/dispatch/main_test.go 3
 cmd/dispatch/memory_harness_test.go 2
 cmd/dispatch/memory_profile_test.go 5
 cmd/dispatch/multiprocess_test.go 42
@@ -20,10 +19,9 @@ cmd/dispatch/one_answer_test.go 6
 cmd/dispatch/outbox_load_steps_test.go 1
 cmd/dispatch/previous_build_answer_test.go 2
 cmd/dispatch/processes_test.go 1
-cmd/dispatch/schema_healthz_test.go 2
 cmd/dispatch/served_addresses_e2e_test.go 4
 cmd/dispatch/shutdown_mentions_test.go 1
-cmd/dispatch/shutdown_test.go 4
+cmd/dispatch/shutdown_test.go 2
 cmd/dispatch/slot_pool_test.go 1
 cmd/dispatch/twobuild_messages_test.go 6
 cmd/dispatch/twobuild_nodes_test.go 1
@@ -45,6 +43,7 @@ internal/dispatch/api/event_stream_relay_cadence_test.go 1
 internal/dispatch/api/issue_closed_at_test.go 1
 internal/dispatch/api/priority_expected_test.go 1
 internal/dispatch/api/projection_store_test.go 1
+internal/dispatch/api/search_items_test.go 1
 internal/dispatch/api/search_meaning_bound_test.go 1
 internal/dispatch/api/search_oracle_test.go 1
 internal/dispatch/api/store_writer_lock_steps_test.go 1
@@ -99,7 +98,7 @@ internal/dispatch/docs/room_change_test.go 1
 internal/dispatch/docs/room_recovery_test.go 1
 internal/dispatch/docs/room_release_test.go 2
 internal/dispatch/docs/room_residency_test.go 3
-internal/dispatch/docs/schema_admission_test.go 3
+internal/dispatch/docs/schema_admission_test.go 5
 internal/dispatch/docs/service_leak_check_test.go 3
 internal/dispatch/docs/service_leak_test.go 1
 internal/dispatch/docs/service_test.go 6
@@ -144,6 +143,7 @@ internal/dispatch/store/people_test.go 1
 internal/dispatch/store/pool_test.go 1
 internal/dispatch/store/repo_projects_migration_test.go 1
 internal/dispatch/store/request_time_test.go 1
+internal/dispatch/store/search_items_test.go 1
 internal/dispatch/store/store_test.go 1
 internal/dispatch/store/storetest/admin_late_test.go 1
 internal/dispatch/store/storetest/past_end_test.go 1

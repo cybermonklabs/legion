@@ -265,9 +265,9 @@ var ItemRowWriters = map[string]map[string]string{
 			"its tables are refs and the item block-ref tables, no item row",
 	},
 	"internal/dispatch/store/repo_rename_pass.go": {
-		"collisions": repoRenamePassException,
-		"nameWrite":  repoRenamePassException,
-		"urlWrite":   repoRenamePassException,
+		"collisionsIn": repoRenamePassException,
+		"nameWrite":    repoRenamePassException,
+		"urlWrite":     repoRenamePassException,
 	},
 	"internal/pgmigrate/identity.go": {
 		"Record":     versionTableException,
