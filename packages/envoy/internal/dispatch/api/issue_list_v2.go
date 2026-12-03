@@ -268,7 +268,7 @@ func issuePlainListingV2Query(pinned, paged bool) string {
 	)`, issueListOrder, parameter, parameter+1)
 		columns = "(select count(*) from filtered) as total, listed.in_page,\n\t       " + columns
 	}
-	terms := issueAdvancesTermsOn(chain, issueAdvancesLive) + `, ` +
+	terms := issueAdvancesTermsOn(chain, prioritystore.AdvancesLiveJoin) + `, ` +
 		issueComponentsTermsOn(chain) + `, ` +
 		refs.IssueRepoTermsOn(chain) + `, ` +
 		refs.IssuePriorityTermsOn(chain)
@@ -429,7 +429,7 @@ func issueFilteredMatchTerms(from, pinnedJoin, chainSource string, routes bool, 
 		                filter (where cu.asserted and live.id is not null and c.depth > 0), '{}') as inherited_ids
 		from filter_advances_chain c
 		left join filter_advances_current cu on cu.from_id = c.issue_key
-		left join ` + issueAdvancesLive + `
+		left join ` + prioritystore.AdvancesLiveJoin + `
 		group by c.start
 	)`
 
@@ -485,7 +485,7 @@ func issueFilteredRowFilter(routes bool) string {
 // `advances` relations, components, repository and priority) over the page's own parent chains,
 // the walk named chain.
 func issueFilteredSummaryTerms(chain string) string {
-	return issueAdvancesTermsOn(chain, issueAdvancesLive) + `, ` +
+	return issueAdvancesTermsOn(chain, prioritystore.AdvancesLiveJoin) + `, ` +
 		issueComponentsTermsOn(chain) + `, ` +
 		refs.IssueRepoTermsOn(chain) + `, ` +
 		refs.IssuePriorityTermsOn(chain)

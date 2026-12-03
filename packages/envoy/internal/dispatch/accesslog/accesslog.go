@@ -10,6 +10,10 @@
 // addresses each caller still uses before one is retired. A request refused before any route read
 // it writes the same line (Refused).
 //
+// A request served at a past time records where its cut came from (NoteCut): cut=as_of for the
+// query's as_of, or cut=token for the cut of the caller's read-only token. A request served at
+// no cut carries no cut field. The line never carries the time of the cut.
+//
 // The line never carries a token, a cookie, a query string's values, a request body or a response
 // body: of the query it names the keys alone (query_keys), each once and sorted. A search's line
 // carries the keyed hash of the search in place of its query string (NoteSearch): the key is one
@@ -136,8 +140,8 @@ type callerKey struct{}
 // streams through the server's own copy.
 type recorder struct {
 	http.ResponseWriter
-	// mu guards caller, search and advances fields, which can be recorded from another goroutine,
-	// and read there too (Caller), while the handler is still writing.
+	// mu guards caller, search, cut and advances fields, which can be recorded from another
+	// goroutine, and read there too (Caller), while the handler is still writing.
 	mu   sync.Mutex
 	kind string
 	id   string
@@ -165,6 +169,8 @@ type recorder struct {
 	// flushed is set by FlushError once a layer has flushed the answer, so the answer is already
 	// on the wire (or about to be) and serveLogged reads the flush that follows.
 	flushed bool
+	// cut is where the request's cut came from (NoteCut).
+	cut CutSource
 	// timing is what the request spent waiting on others (TimingOf), added from any goroutine.
 	timing Timing
 	// clock is the clock the request is timed on and start the moment it started there: the line's
@@ -511,6 +517,39 @@ func NoteSearchFallback(ctx context.Context, fallback string) {
 	rec.mu.Unlock()
 }
 
+// CutSource is where the cut of a past-time request came from. Zero means no cut.
+type CutSource uint8
+
+const (
+	// CutFromAsOf is a cut set by the query's as_of.
+	CutFromAsOf CutSource = iota + 1
+	// CutFromToken is a cut from the caller's read-only token.
+	CutFromToken
+)
+
+func (source CutSource) word() string {
+	switch source {
+	case CutFromAsOf:
+		return "as_of"
+	case CutFromToken:
+		return "token"
+	default:
+		return ""
+	}
+}
+
+// NoteCut records where the cut came from on its request's line. The caller notes it when it
+// serves the request at the cut. A context with no recorder, or one Detached masks, does nothing.
+func NoteCut(ctx context.Context, source CutSource) {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return
+	}
+	rec.mu.Lock()
+	rec.cut = source
+	rec.mu.Unlock()
+}
+
 // NoteAdvancesForm records on ctx's request's line the form of an issue list's advances filter, as
 // advances_form, from what the listing read of it (api's parseAdvancesFilter): priorities, how many
 // distinct priority ids it names, and keyword, whether it names none or any. One id alone is one,
@@ -733,6 +772,7 @@ func (rec *recorder) write(route string, r *http.Request, address string, end ti
 	kind, id, credential := rec.kind, rec.id, rec.credential
 	searchKey, searchShape, searchFallback := rec.searchKey, rec.searchShape, rec.searchFallback
 	advancesForm := rec.advancesForm
+	cut := rec.cut
 	rec.mu.Unlock()
 	status := rec.status
 	switch {
@@ -780,6 +820,9 @@ func (rec *recorder) write(route string, r *http.Request, address string, end ti
 	}
 	if searchFallback != "" {
 		attrs = append(attrs, "search_fallback", searchFallback)
+	}
+	if word := cut.word(); word != "" {
+		attrs = append(attrs, "cut", word)
 	}
 	if build := pageBuild(route, r); build != "" {
 		attrs = append(attrs, "web_build", Clip(build))
