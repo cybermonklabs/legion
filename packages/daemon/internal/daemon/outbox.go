@@ -2632,7 +2632,7 @@ func (r *outbox) phaseEnded(ctx context.Context, row record.OutboxRow, payload r
 // agent keeps the row (supervise.ErrTaskSending, a wait), which runs again once the send has
 // settled.
 func (r *outbox) retireStoppedTask(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, issue record.Issue) error {
-	token, err := claim.NewToken(r.project, row.Issue, payload.Role)
+	token, err := payload.ClaimOf(r.project, row.Issue)
 	if err != nil {
 		return fmt.Errorf("derive claim for outbox row %d: %w", row.ID, err)
 	}
@@ -2664,7 +2664,7 @@ func (r *outbox) retireStoppedTask(ctx context.Context, row record.OutboxRow, pa
 // the send has settled. The lines name the look by its number alone, never the look id or the
 // task (R3 of dispatch://INFRA-3518).
 func (r *outbox) retireLookTask(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, issue record.Issue) error {
-	token, err := claim.NewToken(r.project, row.Issue, payload.Role)
+	token, err := payload.ClaimOf(r.project, row.Issue)
 	if err != nil {
 		return fmt.Errorf("derive claim for outbox row %d: %w", row.ID, err)
 	}
@@ -3434,19 +3434,15 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		return fmt.Errorf("supervise row %d tree %s does not match issue %s tree %s", row.ID, payload.Tree, issue.Key, issue.Tree)
 	}
 	// The row's claim is the one it acts on (record.SuperviseRequest.ClaimOf): the claim the row
-	// names, a claim of the row's own issue (validateOutboxPayload), else the claim of its role
-	// (claim.NewToken). So a start of a role at a step whose agent has a name no role has, such as a
-	// second implementer `…-implementer-2`, runs in that agent's own slot and its own claim, and a
-	// row of a walk over every claim of an issue acts on the stored claim it names. The check against
-	// the daemon's project lives here because the record cannot know the daemon's project.
+	// names, a claim of the row's own issue (validateOutboxPayload) and the daemon's project
+	// (ClaimOf), else the claim of its role (claim.NewToken). So a start of a role at a step whose
+	// agent has a name no role has, such as a second implementer `…-implementer-2`, runs in that
+	// agent's own slot and its own claim, and a row of a walk over every claim of an issue acts on
+	// the stored claim it names. ClaimOf refuses a claim of another project, which the record cannot
+	// know, so every executor path that reads a row's claim through it refuses one alike.
 	token, err := payload.ClaimOf(r.project, row.Issue)
 	if err != nil {
 		return fmt.Errorf("derive claim for outbox row %d: %w", row.ID, err)
-	}
-	if payload.Claim != "" {
-		if project, ok := token.Project(); !ok || project != r.project {
-			return fmt.Errorf("outbox row %d names the claim %s, which is not of the daemon's project %s", row.ID, token, r.project)
-		}
 	}
 	machine, found := r.supervisor.Machine(token)
 	switch payload.Op {
@@ -4249,7 +4245,7 @@ func (r *outbox) stopCarried(ctx context.Context, machine *supervise.Machine, is
 // the suspension. A stop this call completes wakes the old tree's close rows; this row releases no
 // tree resources itself.
 func (r *outbox) stopInLeftTree(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, issue record.Issue) error {
-	token, err := claim.NewToken(r.project, row.Issue, payload.Role)
+	token, err := payload.ClaimOf(r.project, row.Issue)
 	if err != nil {
 		return fmt.Errorf("derive claim for outbox row %d: %w", row.ID, err)
 	}
@@ -4344,7 +4340,7 @@ func (r *outbox) reservedTreeClose(ctx context.Context, row record.OutboxRow, pa
 	if !reserved {
 		return false, nil
 	}
-	token, err := claim.NewToken(r.project, row.Issue, payload.Role)
+	token, err := payload.ClaimOf(r.project, row.Issue)
 	if err != nil {
 		return true, fmt.Errorf("derive claim for outbox row %d: %w", row.ID, err)
 	}
@@ -6057,7 +6053,7 @@ func (r *outbox) checkLookHolds(ctx context.Context, row record.OutboxRow, paylo
 // start of a role that is not the retro's agent leave the row nothing to start, and it finishes
 // without acting, logged with why, as a check start whose look is gone does (checkLookHolds).
 func (r *outbox) retroHolds(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, issue record.Issue) (bool, error) {
-	agent, err := claim.NewToken(r.project, row.Issue, payload.Role)
+	agent, err := payload.ClaimOf(r.project, row.Issue)
 	if err != nil {
 		return false, fmt.Errorf("derive claim for outbox row %d: %w", row.ID, err)
 	}
