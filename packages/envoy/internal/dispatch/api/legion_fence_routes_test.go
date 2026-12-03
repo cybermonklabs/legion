@@ -141,7 +141,11 @@ func fenceWalkPath(route apiRoute, fixture projectFixture) string {
 //     once, or the derivation reads no row it was written for.
 //
 // It also reads the write routes the Legion daemon's client calls from its source
-// (daemonClientWriteRoutes) and finds each among the routes the walk saw fenced.
+// (daemonClientWriteRoutes) and finds each among the routes the walk saw fenced. And it holds each
+// write route the walk built to the fence's wrapper as routeHandler mounts it (server.fenceMounted,
+// unmountedWrites), the rows an outer layer refuses a daemon first among them, whose answer alone
+// cannot show the wrapper: with POST /api/v1/projects, such a row, left out of that record, the
+// same comparison names it and it alone.
 func TestEveryWriteRouteIsBehindTheFence(t *testing.T) {
 	t.Parallel()
 	rig := newBrokerTokenRigOn(t, testServerOptions{testHooks: true})
@@ -154,6 +158,8 @@ func TestEveryWriteRouteIsBehindTheFence(t *testing.T) {
 	}
 
 	routes := rig.served.routes()
+	mounted := map[string]bool{}
+	rig.served.fenceMounted = func(name string) { mounted[name] = true }
 	fenced := map[string]bool{}
 	answered := map[string]string{}
 	keys := map[string]string{}
@@ -246,6 +252,32 @@ func TestEveryWriteRouteIsBehindTheFence(t *testing.T) {
 	}
 	t.Logf("walked %d write routes: %d fenced, %d refused outside the wrapper %v, %d raise rows; the daemon's client calls %d of the fenced",
 		writes, len(fenced), refusedOutside, outside, raises, len(daemonRoutes))
+	if missing := unmountedWrites(routes, mounted); len(missing) > 0 {
+		t.Errorf("routeHandler mounts the fence's wrapper on no chain of %v, want every write route's", missing)
+	}
+	// The comparison's own negative control, a row no daemon's write reaches the wrapper of.
+	const outerRefused = "POST /api/v1/projects"
+	if index := slices.IndexFunc(routes, func(route apiRoute) bool { return route.Method+" "+route.Pattern == outerRefused }); index < 0 ||
+		fenceOuterRefusal(routes[index]) == "" {
+		t.Errorf("%s is no mounted write route that an outer layer refuses a daemon first, which the control below needs", outerRefused)
+	}
+	withoutOne := maps.Clone(mounted)
+	delete(withoutOne, outerRefused)
+	if missing := unmountedWrites(routes, withoutOne); !slices.Equal(missing, []string{outerRefused}) {
+		t.Errorf("with %s left out of the wrapper's mounts, the comparison names %v, want it alone", outerRefused, missing)
+	}
+}
+
+// unmountedWrites names, in the order routes holds them, each write route of routes whose name
+// mounted lacks: a route whose chain routeHandler built without the fence's wrapper.
+func unmountedWrites(routes []apiRoute, mounted map[string]bool) []string {
+	var missing []string
+	for _, route := range routes {
+		if name := route.Method + " " + route.Pattern; route.Method != http.MethodGet && !mounted[name] {
+			missing = append(missing, name)
+		}
+	}
+	return missing
 }
 
 // daemonClientSource is the Legion daemon's Dispatch client, relative to the repository root.

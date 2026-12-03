@@ -42,9 +42,11 @@ const (
 	// holds it shared from its step to its commit (TransactionStep), and a raise holds it
 	// exclusively (RaiseFence), so a raise waits for every transaction that passed its check under
 	// an older epoch. A transaction lock: it ends with the transaction, and it writes nothing to the
-	// heap. A writer takes it after every lock it holds and, after it, only its own key's row of
-	// request_keys for the commit mark, so no wait of a raise closes a cycle with a writer. Two
-	// projects whose keys hash to one value share a gate, and wait only on each other's raise.
+	// heap. A writer takes it after each lock it holds before its commit, and after it only the locks
+	// its own commit takes: its key's row of request_keys for the commit mark, and the row locks of
+	// its deferred constraint triggers, which fire at its COMMIT. A raise holds none of them and waits
+	// for none of them. Two projects whose keys hash to one value share a gate, and wait only on each
+	// other's raise.
 	FenceGateNamespace int32 = 0x46454E43
 	// FenceActivationNamespace and FenceActivationKey are the two keys of the fence's activation
 	// lock ("FENA", 0): a raise takes it shared before it reads the registry for a process of a
@@ -188,18 +190,21 @@ const (
 //     is ErrFenceIsolation), counted OutcomeIsolation, whatever its epoch, and logged with the
 //     project and the level: the API answers it 500 and logs nothing of it, since a handler's
 //     error can carry a caller's words;
-//   - below the fence it is refused (*StaleEpochError) and counted OutcomeStaleEpoch;
+//   - below the fence it is refused (*StaleEpochError), counted OutcomeStaleEpoch and handed to
+//     count with that refusal, whose project, epoch and fence the API's refusal line names;
 //   - at or above it, it is counted OutcomePassed, and testAfterGate, when not nil, runs then,
 //     with the gate held and before the step returns: a test's barrier between the step and the
 //     COMMIT.
 //
 // A refusal rolls the transaction back before its COMMIT (store.RolledBackBeforeCommit). "Wrote"
 // is txid_current_if_assigned() alone, so a transaction that only took a row lock (SELECT ... FOR
-// UPDATE) counts as one that wrote: a read-only snapshot cannot take one. count may be nil.
-func TransactionStep(project string, epoch int64, count func(outcome string), testAfterGate func()) store.BeforeCommit {
-	counted := func(outcome string) {
+// UPDATE) counts as one that wrote: a read-only snapshot cannot take one. count, which may be nil,
+// is called once for each transaction that wrote, with its outcome and, for OutcomeStaleEpoch
+// alone, the refusal.
+func TransactionStep(project string, epoch int64, count func(outcome string, stale *StaleEpochError), testAfterGate func()) store.BeforeCommit {
+	counted := func(outcome string, stale *StaleEpochError) {
 		if count != nil {
-			count(outcome)
+			count(outcome, stale)
 		}
 	}
 	return func(ctx context.Context, tx pgx.Tx) error {
@@ -225,15 +230,16 @@ func TransactionStep(project string, epoch int64, count func(outcome string), te
 		case !wrote:
 			return nil
 		case !gated:
-			counted(OutcomeIsolation)
+			counted(OutcomeIsolation, nil)
 			slog.Error("dispatch: a Legion daemon's write wrote at an isolation level the fence does not check, and was rolled back",
 				"project", project, "level", isolation)
 			return &FenceIsolationError{Project: project, Level: isolation}
 		case fence > epoch:
-			counted(OutcomeStaleEpoch)
-			return &StaleEpochError{Project: project, Epoch: epoch, Fence: fence}
+			stale := &StaleEpochError{Project: project, Epoch: epoch, Fence: fence}
+			counted(OutcomeStaleEpoch, stale)
+			return stale
 		}
-		counted(OutcomePassed)
+		counted(OutcomePassed, nil)
 		if testAfterGate != nil {
 			testAfterGate()
 		}

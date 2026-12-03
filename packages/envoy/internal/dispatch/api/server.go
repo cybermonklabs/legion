@@ -621,10 +621,13 @@ type server struct {
 	resultRolesNamed *metrics.Counter
 	// legionFenceChecks and legionFenceRaises count the Legion fence's checks and its raises
 	// (registerLegionFenceMetrics, legion_fence.go); nil, which counts nothing, where Deps.Metrics
-	// is nil. fenceTransactionCount is the count the fence's step calls in each transaction of a
-	// daemon's write (legion.TransactionStep), made once by register so no write makes its own.
+	// is nil.
 	legionFenceChecks, legionFenceRaises *metrics.Counter
-	fenceTransactionCount                func(outcome string)
+	// fenceMounted hears the name ("<method> <pattern>") of each route fenceDaemonWrites mounts on,
+	// as routeHandler builds the route's chain. nil, as every server the deployment builds leaves
+	// it, hears nothing. Only TestEveryWriteRouteIsBehindTheFence sets it, before it builds each
+	// write route's chain, to see the wrapper on a route whose outer layer refuses a daemon first.
+	fenceMounted func(name string)
 	// afterFenceCheck runs in fenceDaemonWrites once a daemon's write has passed the fence's first
 	// check, before its handler and so before its first transaction asks for the fence's gate;
 	// afterFenceGate runs in each transaction of such a write once its step holds the gate shared
@@ -1228,7 +1231,6 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	s.resultRolesNamed = registerResultRolesNamed(deps.Metrics)
 	s.searchRecordFailures = registerSearchRecordFailures(deps.Metrics)
 	s.legionFenceChecks, s.legionFenceRaises = registerLegionFenceMetrics(deps.Metrics)
-	s.fenceTransactionCount = func(outcome string) { s.countFenceCheck(fenceCheckTransaction, outcome) }
 	s.deliveryHub = newDeliveryHub(s, lifetime, hubClockOf{s.clock()})
 	if deps.TestHooksEnabled && deps.Store != nil {
 		s.testHooks = startTestHookFanout(s, lifetime)

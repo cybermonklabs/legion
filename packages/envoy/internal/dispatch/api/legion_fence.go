@@ -188,16 +188,29 @@ func daemonSessionProject(actor model.Actor) (string, bool) {
 // fence's transaction step at its epoch, 0 for a write that names none
 // (legion.TransactionStep, store.WithFenceStep), so each transaction it opens that wrote checks
 // the fence again before its COMMIT: a raise that lands while it runs refuses its later
-// transactions, an unfenced write's included. afterFenceCheck, a test's barrier, runs then, before
-// the handler.
+// transactions, an unfenced write's included, and the step's count (judgedTransaction, made once
+// for the route) logs that refusal as the first check logs its own, with check="transaction".
+// afterFenceCheck, a test's barrier, runs then, before the handler.
 //
 // The raise rows (routeRow.RaisesFence) are passed over, since a raise's epoch is the value the
 // comparison would read; their caller is checked instead (refuseFenceRaiseByAnother).
+// fenceMounted, a test's record, hears the name of each route this mounts on, the raise rows
+// among them, as routeHandler builds its chain.
 func (s *server) fenceDaemonWrites(route apiRoute, handler http.HandlerFunc) http.HandlerFunc {
+	name := route.Method + " " + route.Pattern
+	if s.fenceMounted != nil {
+		s.fenceMounted(name)
+	}
 	if route.RaisesFence {
 		return s.refuseFenceRaiseByAnother(handler)
 	}
-	name := route.Method + " " + route.Pattern
+	judgedTransaction := func(outcome string, stale *legion.StaleEpochError) {
+		s.countFenceCheck(fenceCheckTransaction, outcome)
+		if stale != nil {
+			slog.Info(legionFenceRefusedMessage, "route", name, "project", stale.Project, "epoch", stale.Epoch, "named", stale.Epoch > 0,
+				"fence", stale.Fence, "code", apicode.StaleEpoch.Name(), "check", fenceCheckTransaction)
+		}
+	}
 	return func(w http.ResponseWriter, r *http.Request) {
 		project, daemon := s.legionDaemonProject(r)
 		if !daemon {
@@ -229,7 +242,7 @@ func (s *server) fenceDaemonWrites(route apiRoute, handler http.HandlerFunc) htt
 			return
 		}
 		fenced := r.WithContext(store.WithFenceStep(r.Context(),
-			legion.TransactionStep(project, epoch, s.fenceTransactionCount, s.afterFenceGate)))
+			legion.TransactionStep(project, epoch, judgedTransaction, s.afterFenceGate)))
 		if s.afterFenceCheck != nil {
 			s.afterFenceCheck()
 		}

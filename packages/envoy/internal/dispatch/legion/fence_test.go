@@ -104,9 +104,12 @@ func TestTheFenceStepJudgesEachTransactionThatWrote(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			var outcomes []string
+			var handed []*StaleEpochError
 			heldAfterGate := false
-			step := TransactionStep(row.project, row.epoch, func(outcome string) { outcomes = append(outcomes, outcome) },
-				func() { heldAfterGate = gateHeld(t, database, row.project, "ShareLock") })
+			step := TransactionStep(row.project, row.epoch, func(outcome string, stale *StaleEpochError) {
+				outcomes = append(outcomes, outcome)
+				handed = append(handed, stale)
+			}, func() { heldAfterGate = gateHeld(t, database, row.project, "ShareLock") })
 			ctx := store.WithFenceStep(context.Background(), step)
 			tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: row.level})
 			if err != nil {
@@ -145,6 +148,9 @@ func TestTheFenceStepJudgesEachTransactionThatWrote(t *testing.T) {
 					*stale != (StaleEpochError{Project: row.project, Epoch: row.epoch, Fence: 2}) {
 					t.Errorf("the commit answered %v, want a StaleEpochError of %s at epoch %d below fence 2, rolled back before its COMMIT", err, row.project, row.epoch)
 				}
+				if len(handed) != 1 || handed[0] != stale {
+					t.Errorf("the step handed its count %v, want the refusal it answered, %v", handed, stale)
+				}
 				if err != nil && (!strings.Contains(err.Error(), row.project) || !strings.Contains(err.Error(), "epoch 2")) {
 					t.Errorf("the refusal reads %q, which names not the project and the fence", err)
 				}
@@ -153,6 +159,9 @@ func TestTheFenceStepJudgesEachTransactionThatWrote(t *testing.T) {
 					isolation.Level != pgxLevelName(row.level) {
 					t.Errorf("the commit answered %v, want ErrFenceIsolation naming %q, rolled back before its COMMIT", err, pgxLevelName(row.level))
 				}
+			}
+			if row.refused != "stale" && slices.ContainsFunc(handed, func(stale *StaleEpochError) bool { return stale != nil }) {
+				t.Errorf("the step handed its count the refusals %v for an outcome %q, want none", handed, row.outcome)
 			}
 			var stored bool
 			if err := database.Pool.QueryRow(context.Background(), `select exists (select from fence_writes where n = $1)`, n).Scan(&stored); err != nil {

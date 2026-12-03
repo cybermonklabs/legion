@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -1311,6 +1312,45 @@ func TestAWriteQueuedBehindARaiseReadsTheRaisedFence(t *testing.T) {
 		t.Errorf("the refused write stored the tester %q, want none", got)
 	}
 	rig.requireChecksCounted(t, "the queued write", checks, map[string]int64{"request/passed": 1, "transaction/stale_epoch": 1})
+}
+
+// TestAStepsRefusalIsLoggedWithTheProjectTheEpochAndTheFence: an epoch-2 write of FENCEA's daemon
+// passes the first check at fence 2 and is held there (afterFenceCheck); FENCEA's fence is raised
+// to 3, and released, the write's transaction is refused at its step. That refusal writes one line
+// of legionFenceRefusedMessage naming the route, the project, epoch 2, fence 3, STALE_EPOCH and
+// check="transaction", as the first check's refusal names its own (the spec's Design, "The
+// counters"): before, only the access line showed it.
+func TestAStepsRefusalIsLoggedWithTheProjectTheEpochAndTheFence(t *testing.T) {
+	// Not parallel: it swaps the default logger (logtest.SetDefault).
+	rig := newFenceRig(t)
+	requireFenceAnswer(t, "the raise to 2", rig.serve(rig.raiseBy(t, "v1", fenceTestProject, 2)), fenceTestProject, 2)
+	logged := &logtest.Buffer{}
+	logtest.SetDefault(t, slog.NewJSONHandler(logged, nil))
+	reached, release := rig.check.arm(t)
+	write := rig.sent(rig.publishRequest(t, fenceTestProject, 2, "ses-refused-at-its-step", ""))
+	testwait.Receive(t, "the epoch-2 write to pass the first check", reached)
+	requireFenceAnswer(t, "the raise to 3 while the write is held", rig.serve(rig.raiseBy(t, "v1", fenceTestProject, 3)), fenceTestProject, 3)
+	release()
+	requireFenceRefusal(t, "the epoch-2 write once the fence stands at 3", testwait.Receive(t, "the held write", write),
+		http.StatusConflict, contracts.StaleEpochCode, "")
+	var refusals []map[string]any
+	for _, line := range logtest.JSONLines(t, logged.String()) {
+		if line["msg"] == legionFenceRefusedMessage {
+			refusals = append(refusals, line)
+		}
+	}
+	want := map[string]any{
+		"route": "PUT /api/v1/issues/{key}/role-holders", "project": fenceTestProject, "epoch": float64(2), "named": true,
+		"fence": float64(3), "code": contracts.StaleEpochCode, "check": fenceCheckTransaction,
+	}
+	if len(refusals) != 1 || refusals[0]["level"] != "INFO" {
+		t.Fatalf("the step's refusal logged %v, want one INFO line holding %v", refusals, want)
+	}
+	for field, value := range want {
+		if refusals[0][field] != value {
+			t.Errorf("the step's refusal line holds %s=%v, want %v (the line: %v)", field, refusals[0][field], value, refusals[0])
+		}
+	}
 }
 
 // TestARaiseBetweenTwoTransactionsKeepsTheFirst (c-transaction, row 3): a close of an issue whose
