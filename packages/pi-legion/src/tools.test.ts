@@ -4250,11 +4250,11 @@ test("read_state's summary counts the wakes the pacing holds and says when the e
 // through the client.
 test("read_state's summary prints the slots line", async () => {
   const { admission } = daemonFixture("state.json") as {
-    readonly admission: { readonly slots: { readonly line: string } };
+    readonly admission: { readonly cap: number; readonly slots: { readonly line: string } };
   };
   const lines = await summaryLinesOf(goldenDaemon({ "/legion/v1/state": "state.json" }).daemon);
 
-  const capLine = lines.indexOf("admission cap 6");
+  const capLine = lines.indexOf(`admission cap ${admission.cap}`);
   expect(capLine).toBeGreaterThan(0);
   expect(lines[capLine + 1]).toBe(admission.slots.line);
   expect(lines.filter((line) => line.startsWith("slots: "))).toEqual([admission.slots.line]);
