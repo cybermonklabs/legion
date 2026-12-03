@@ -45,11 +45,14 @@ import (
 //   - it has no pair, and its listener record (route_roster_session_projects.projects, under the
 //     session's id) lists a project the viewer does not see.
 //
-// A session tied only to projects the viewer sees passes, and so does a session that nothing ties
-// to a project: no pair, and no listener record or one that lists nothing. The session rule hides
-// such a session from some viewers, but it carries no fact about a project the viewer does not
-// see, so its owner sections run as for a session no row holds. It starts with the access
-// package's marker and its own name (access.Marker), as PersonSeesProjectSQL does.
+// For a viewer that is not open, the second case also hides a session whose pairs name both a
+// project the viewer sees and a public project the viewer does not see, failing safe where the
+// session rule shows it because only an unseen private project hides it there. A session tied
+// only to projects the viewer sees passes, and so does a session that nothing ties to a project:
+// no pair, and no listener record or one that lists nothing. The session rule hides such a
+// session from some viewers, but it carries no fact about a project the viewer does not see, so
+// its owner sections run as for a session no row holds. It starts with the access package's
+// marker and its own name (access.Marker), as PersonSeesProjectSQL does.
 func ClaimedSessionHiddenSQL(sessionExpr string) string {
 	return fmt.Sprintf(`/* project access: ClaimedSessionHiddenSQL */ coalesce(nullif(current_setting('dispatch.viewer_open', true), '') is not null
 		and (%[1]s) is distinct from public.dispatch_viewer_session()
