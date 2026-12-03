@@ -5,13 +5,22 @@ export const SHELL_ASSIGNMENT = /^[A-Za-z_]\w*\+?=/;
 export interface ShellWord {
   value: string;
   raw: string;
-  alternatives?: readonly string[];
+  dynamic?: true;
+  globs?: readonly number[];
+  alternatives?: readonly ShellWord[];
+  substitutions?: readonly Substitution[];
+}
+
+interface Substitution {
+  script: ShellScript;
+  receivesInput?: true;
 }
 
 interface HereInput {
   text: string;
   quoted: boolean;
   expand: boolean;
+  word?: ShellWord;
 }
 
 interface HereDoc extends HereInput {
@@ -21,9 +30,10 @@ interface HereDoc extends HereInput {
 
 export interface ShellCommand {
   words: ShellWord[];
-  targets: ShellWord[];
+  targets: { word: ShellWord; writes: boolean }[];
   inputs: HereInput[];
   stdin: HereInput | undefined;
+  group?: ShellScript;
 }
 
 interface Pipeline {
@@ -40,6 +50,10 @@ export interface ShellScript {
 interface CompoundFrame {
   close: string;
   casePhase?: "selector" | "in" | "arm" | "pattern" | "body";
+  outerCommand: ShellCommand;
+  outerStages: ShellCommand[];
+  outerGuarded: boolean;
+  outerPrefix: boolean;
 }
 
 const MAX_NESTING = 48;
@@ -47,6 +61,9 @@ const REDIRECT = /(?:&>>?|[0-9]*(?:<<<|<<-?|>>|<>|>&|<&|>\||[<>]))/y;
 const OPERATOR = /(?:&&|\|\||\|&|;;&|;;|;&|[;&|()\n])/y;
 const WORD_END = /[ \t\r\n;&|()<>]/;
 const EXPANSION_CHAR = /[\w#?*!@$-]/;
+const PARAMETER_ARM = /(?:[a-zA-Z_]\w*|[0-9]+|[@*#?$!_-])(:?[-=+?]|\/[/#%]?)/y;
+const GLOB_CHAR = /[*?[]/;
+const PLAIN_WORD = /^(?:[^\s'"`$\\*?[\]{}~]+|'[^']*'|"[^"$`\\]*")+$/;
 const COMPOUNDS: Readonly<Record<string, string>> = {
   if: "fi",
   for: "done",
@@ -91,10 +108,12 @@ export function quotedText(raw: string): boolean {
   return /^(?:'[^']*'|"[^"$`\\]*")(?:(?:\\')?(?:'[^']*'|"[^"$`\\]*"))*$/.test(raw);
 }
 
+export function literalWord(word: ShellWord | undefined): string | undefined {
+  return word?.dynamic ? undefined : word?.value;
+}
+
 export function plainWord(word: ShellWord | undefined): string | undefined {
-  if (word === undefined || word.raw !== word.value || /[\s'"`$\\*?[\]{}~]/.test(word.raw))
-    return undefined;
-  return word.value;
+  return word !== undefined && PLAIN_WORD.test(word.raw) ? literalWord(word) : undefined;
 }
 
 function emptyScript(): ShellScript {
@@ -135,29 +154,58 @@ class Scanner {
     docs.length = 0;
   }
 
-  #substitution(script: ShellScript, close: ")" | "`", depth: number): string {
-    script.expansions.push(this.read(depth + 1, close));
-    return UNKNOWN_WORD;
+  #parameter(script: ShellScript, depth: number, globQuoted: boolean): ShellWord[] {
+    PARAMETER_ARM.lastIndex = this.#at;
+    const operator = PARAMETER_ARM.exec(this.source)?.[1];
+    if (operator !== undefined) this.#at = PARAMETER_ARM.lastIndex;
+    // In ${name/pattern/replacement}, the pattern and replacement are different arms.
+    const arms = [
+      this.#word(script, depth, operator?.startsWith("/") ? "/" : "}", false, globQuoted),
+    ];
+    if (operator?.startsWith("/") && this.source[this.#at] === "/") {
+      this.#at++;
+      arms.push(this.#word(script, depth, "}", false, globQuoted));
+    }
+    if (this.source[this.#at] === "}") this.#at++;
+    return arms;
   }
 
   #word(
     script: ShellScript,
     depth: number,
-    end?: "}" | "`",
-    delimiter = false
+    end?: "}" | "/" | "`",
+    delimiter = false,
+    globQuoted = false
   ): ShellWord & { delimiterQuoted?: boolean } {
     const { source } = this;
     const start = this.#at;
     let value = "";
     let quote: "'" | '"' | undefined;
     let quoted = false;
-    let alternatives: string[] | undefined;
+    let dynamic = false;
+    let globs: number[] | undefined;
+    let alternatives: ShellWord[] | undefined;
+    let substitutions: Substitution[] | undefined;
+    const parameterArm = end === "}" || end === "/";
+    const substitute = (close: ")" | "`", receivesInput: boolean) => {
+      substitutions ??= [];
+      substitutions.push({
+        script: this.read(depth + 1, close),
+        ...(receivesInput && { receivesInput: true }),
+      });
+      dynamic = true;
+      value += UNKNOWN_WORD;
+    };
     while (this.#at < source.length) {
       const char = source.charAt(this.#at);
       const next = source.charAt(this.#at + 1);
       const process =
         !delimiter && quote === undefined && (char === "<" || char === ">") && next === "(";
-      if (quote === undefined && !process && (char === end || (end !== "}" && WORD_END.test(char))))
+      if (
+        quote === undefined &&
+        !process &&
+        (char === end || (parameterArm ? char === "}" : WORD_END.test(char)))
+      )
         break;
       this.#at++;
       if (char === quote) {
@@ -186,9 +234,9 @@ class Scanner {
         if (this.#at < source.length) this.#at++;
       } else if (!delimiter && (process || (char === "$" && next === "("))) {
         this.#at++;
-        value += this.#substitution(script, ")", depth);
+        substitute(")", process && char === ">");
       } else if (!delimiter && char === "`") {
-        value += this.#substitution(script, "`", depth);
+        substitute("`", false);
       } else if (!delimiter && char === "$" && next === "{") {
         this.#at++;
         if (depth >= MAX_NESTING) {
@@ -196,27 +244,39 @@ class Scanner {
           this.#at = source.length;
           break;
         }
-        const parameter = this.#word(script, depth + 1, "}");
-        if (source[this.#at] === "}") this.#at++;
-        const alternative = /^[^:\s]*:[-=+]([\s\S]*)$/.exec(parameter.value)?.[1];
-        if (alternative !== undefined || parameter.alternatives !== undefined) {
-          alternatives ??= [];
-          if (alternative !== undefined) alternatives.push(alternative);
-          if (parameter.alternatives !== undefined) alternatives.push(...parameter.alternatives);
-        }
+        alternatives ??= [];
+        alternatives.push(...this.#parameter(script, depth + 1, globQuoted || quote === '"'));
+        dynamic = true;
         value += UNKNOWN_WORD;
       } else if (!delimiter && char === "$" && EXPANSION_CHAR.test(next)) {
         // Only the expansion is unknown; retain literals on either side for the mention check.
         if (/[A-Za-z_]/.test(next)) {
+          const name = this.#at;
           do this.#at++;
           while (/\w/.test(source.charAt(this.#at)));
+          const raw = source.slice(name, this.#at);
+          alternatives ??= [];
+          alternatives.push({ value: raw, raw });
         } else this.#at++;
+        dynamic = true;
         value += UNKNOWN_WORD;
-      } else value += char;
+      } else {
+        if (!delimiter && quote === undefined && !globQuoted && /[*?[{}~]/.test(char)) {
+          dynamic = true;
+          if (GLOB_CHAR.test(char)) {
+            globs ??= [];
+            globs.push(value.length);
+          }
+        }
+        value += char;
+      }
     }
     return {
       value,
       raw: source.slice(start, this.#at),
+      ...((dynamic || quote !== undefined || value.includes(UNKNOWN_WORD)) && { dynamic: true }),
+      ...(globs !== undefined && { globs }),
+      ...(substitutions !== undefined && { substitutions }),
       ...(delimiter && quoted && { delimiterQuoted: true }),
       ...(alternatives !== undefined && { alternatives }),
     };
@@ -243,16 +303,19 @@ class Scanner {
     let guarded = false;
     let compoundPrefix = false;
     let waitingForCommand = false;
+    let conditionalTest = false;
     const hasCommand = () =>
+      command.group !== undefined ||
       command.words.length + command.targets.length + command.inputs.length > 0;
     const finishCommand = () => {
       if (hasCommand()) commands.push(command);
       command = newCommand();
     };
+    const currentScript = () => blocks.at(-1)?.outerCommand.group ?? script;
     const finishPipeline = (background = false) => {
       finishCommand();
       if (commands.length > 0) {
-        script.pipelines.push({
+        currentScript().pipelines.push({
           commands,
           unconditional:
             depth === 0 && blocks.length === 0 && !guarded && !compoundPrefix && !background,
@@ -261,18 +324,37 @@ class Scanner {
       commands = [];
       compoundPrefix = false;
     };
-    const startGroup = (frame: CompoundFrame) => {
-      // A compound used as a pipeline stage is not an allowlisted filter.
-      if (waitingForCommand && commands.length > 0)
-        command.words.push({ value: UNKNOWN_WORD, raw: UNKNOWN_WORD });
+    const startGroup = (close: string, casePhase?: CompoundFrame["casePhase"]) => {
+      if (command.words.length > 0) finishPipeline();
+      command.group = emptyScript();
+      blocks.push({
+        close,
+        casePhase,
+        outerCommand: command,
+        outerStages: commands,
+        outerGuarded: guarded,
+        outerPrefix: compoundPrefix,
+      });
+      command = newCommand();
+      commands = [];
+      guarded = false;
+      compoundPrefix = false;
+      waitingForCommand = false;
+    };
+    const finishGroup = (block: CompoundFrame) => {
       finishPipeline();
-      blocks.push(frame);
+      blocks.pop();
+      command = block.outerCommand;
+      commands = block.outerStages;
+      guarded = block.outerGuarded;
+      compoundPrefix = block.outerPrefix;
+      waitingForCommand = false;
     };
     while (this.#at < source.length) {
       const char = source.charAt(this.#at);
       const next = source.charAt(this.#at + 1);
-      // A case pattern's `)` is inside its compound, not the end of a substitution.
-      if (char === close && (close === "`" || blocks.length === 0)) {
+      // Conditional tests and compounds can contain `)` without closing a substitution.
+      if (!conditionalTest && char === close && (close === "`" || blocks.length === 0)) {
         this.#at++;
         break;
       }
@@ -289,13 +371,29 @@ class Scanner {
         this.#at = end === -1 ? source.length : end;
         continue;
       }
+      if (depth + blocks.length > MAX_NESTING) {
+        currentScript().opaque.push(source.slice(this.#at));
+        this.#at = source.length;
+        break;
+      }
+      if (conditionalTest && char !== "\n") {
+        const word = this.#word(currentScript(), depth);
+        if (word.raw === "]]") conditionalTest = false;
+        if (word.raw === "") this.#at++;
+        else command.words.push(word);
+        continue;
+      }
+      if (conditionalTest) {
+        this.#at++;
+        continue;
+      }
       const redirect = next === "(" ? undefined : this.#operator(REDIRECT);
       if (redirect !== undefined) {
         this.#at += redirect.length;
         while (/[ \t]/.test(source.charAt(this.#at))) this.#at++;
         const [, fd = "", op = ""] = /^(\d*)(.*)$/.exec(redirect) ?? [];
         const doc = op === "<<" || op === "<<-";
-        const word = this.#word(script, depth, close === "`" ? close : undefined, doc);
+        const word = this.#word(currentScript(), depth, close === "`" ? close : undefined, doc);
         let input: HereInput | undefined;
         if (doc) {
           const quoted = word.delimiterQuoted === true;
@@ -309,9 +407,11 @@ class Scanner {
           docs.push(hereDoc);
           input = hereDoc;
         } else if (op === "<<<") {
-          input = { text: word.value, quoted: quotedText(word.raw), expand: false };
-          if (word.alternatives !== undefined) command.targets.push({ ...word, value: "" });
-        } else command.targets.push(word);
+          input = { text: word.value, quoted: quotedText(word.raw), expand: false, word };
+        } else {
+          const descriptor = op === ">&" && /^\d+[-]?$|^-$/.test(word.value);
+          command.targets.push({ word, writes: !descriptor && /[>]/.test(op) });
+        }
         if (input !== undefined) command.inputs.push(input);
         if (fd === "" ? op.startsWith("<") : /^0+$/.test(fd)) command.stdin = input;
         waitingForCommand = false;
@@ -336,50 +436,63 @@ class Scanner {
         } else if (separator === "\n" && waitingForCommand) {
           // A newline after a pipe, && or || continues the same list.
           this.#readDocs(docs);
+        } else if (separator === "(") {
+          startGroup(")");
+        } else if (separator === ")" && block?.close === ")") {
+          finishGroup(block);
         } else {
-          if (separator === "(") startGroup({ close: ")" });
-          else {
-            finishPipeline(separator === "&");
-            if (separator === ")" && block?.close === ")") blocks.pop();
-            else if (separator === "\n") this.#readDocs(docs);
-            else if (
-              block !== undefined &&
-              phase === "body" &&
-              (separator === ";;" || separator === ";&" || separator === ";;&")
-            ) {
-              block.casePhase = "arm";
-            }
+          finishPipeline(separator === "&");
+          if (separator === "\n") this.#readDocs(docs);
+          else if (
+            block !== undefined &&
+            phase === "body" &&
+            (separator === ";;" || separator === ";&" || separator === ";;&")
+          ) {
+            block.casePhase = "arm";
           }
           guarded = separator === "&&" || separator === "||" || separator === "&";
           waitingForCommand = separator === "&&" || separator === "||";
         }
         continue;
       }
-      const word = this.#word(script, depth, close === "`" ? close : undefined);
+      const word = this.#word(currentScript(), depth, close === "`" ? close : undefined);
       if (block !== undefined && phase === "selector") {
+        detachedExpansions(word, currentScript().expansions);
         block.casePhase = "in";
       } else if (block !== undefined && phase === "in" && word.raw === "in") {
         block.casePhase = "arm";
-      } else if (command.words.length === 0 && phase !== "pattern" && word.raw === block?.close) {
-        blocks.pop();
+      } else if (
+        command.words.length === 0 &&
+        block !== undefined &&
+        phase !== "pattern" &&
+        word.raw === block.close
+      ) {
+        finishGroup(block);
       } else if (block !== undefined && (phase === "arm" || phase === "pattern")) {
-        // The word lexer still reads substitutions in selectors and patterns.
+        detachedExpansions(word, currentScript().expansions);
         block.casePhase = "pattern";
       } else if (command.words.length === 0 && word.raw === "case") {
-        startGroup({ close: "esac", casePhase: "selector" });
+        startGroup("esac", "selector");
       } else if (command.words.length === 0 && Object.hasOwn(COMPOUNDS, word.raw)) {
         const end = COMPOUNDS[word.raw];
-        if (end !== undefined) blocks.push({ close: end });
+        if (end !== undefined) startGroup(end);
       } else if (
         word.raw === "{" &&
         (command.words.length === 0 || command.words[0]?.raw === "function")
       ) {
-        // In `function name { ...; }`, Bash permits no parentheses before the body.
-        startGroup({ close: "}" });
+        startGroup("}");
+      } else if (command.words.length === 0 && word.raw === "[[") {
+        conditionalTest = true;
+        command.words.push(word);
       } else if (command.words.length === 0 && COMPOUND_SEPARATOR.test(word.raw)) {
         compoundPrefix = true;
       } else command.words.push(word);
       waitingForCommand = false;
+    }
+    // Keep commands already read even if the transcript cuts a compound short.
+    while (blocks.length > 0) {
+      const block = blocks.at(-1);
+      if (block !== undefined) finishGroup(block);
     }
     finishPipeline();
     return script;
@@ -396,13 +509,20 @@ class Scanner {
         this.#at++;
       } else if (char === "$" && next === "(") {
         this.#at++;
-        text += this.#substitution(script, ")", depth);
+        script.expansions.push(this.read(depth + 1, ")"));
+        text += UNKNOWN_WORD;
       } else if (char === "`") {
-        text += this.#substitution(script, "`", depth);
+        script.expansions.push(this.read(depth + 1, "`"));
+        text += UNKNOWN_WORD;
       } else text += char;
     }
     return { text, expansions: script.expansions, opaque: script.opaque };
   }
+}
+
+function detachedExpansions(word: ShellWord, into: ShellScript[]): void {
+  for (const substitution of word.substitutions ?? []) into.push(substitution.script);
+  for (const arm of word.alternatives ?? []) detachedExpansions(arm, into);
 }
 
 export function scanShell(source: string, depth = 0): ShellScript {
