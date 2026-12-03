@@ -3,6 +3,8 @@
 //
 // # Removed settings
 //
+// Dispatch no longer reads DISPATCH_ALLOWED_LOGINS, DISPATCH_APP_CLIENT_SECRET or DISPATCH_ASSET_STORE_BUCKET.
+//
 // If a variable in removedSettings has a nonempty value, Dispatch refuses startup and names the
 // variable and its replacement.
 //
@@ -30,26 +32,29 @@
 // nats reports whether the publisher is connected. With DISPATCH_NATS_DISABLED=1 it is null. An
 // outage reports false without changing readiness. The outbox waits for the bus.
 //
-// NATS pings detect a silent disconnect after the client exceeds its unanswered-ping allowance.
-// Then nats reports false.
+// The NATS client pings at bus.silentCutPingInterval. It declares the connection lost when
+// the next tick would exceed bus.silentCutMaxPingsOut. A silent cut makes nats report false
+// in about two to three seconds at the defaults.
 //
-// If DISPATCH_FILE_STORE_BUCKET is set, files reports whether the bucket answers its bounded
-// probe. S3 uses HeadBucket. Cloud Storage reads the metadata of a reserved object and treats a
+// If DISPATCH_FILE_STORE_BUCKET is set, files reports whether the bucket answers within files.HealthTimeout.
+// S3 uses HeadBucket. Cloud Storage reads the metadata of a reserved object and treats a
 // missing object as healthy. Otherwise files is null. A bucket outage affects file transfers but
 // does not make the server unready.
 //
 // signin and service_tokens report discovery of their respective issuers. Each is false before
 // discovery and null if its issuer is not configured.
 //
-// The process checks the database and file store in parallel. Their deadlines leave time for the
-// Compose, deployment-script and load-balancer probes to receive a response.
+// The process checks the database and file store in parallel. Each check has its own deadline:
+// store.healthProbeTimeout or files.HealthTimeout. Both leave time for the three-second
+// Compose health check and auto-deployer probe, and the five-second default for an
+// Application Load Balancer with IP or instance targets.
 //
 // commit is the Legion commit stamped into the image with LEGION_COMMIT. It is null if the build
 // did not stamp a commit.
 //
 // fleet_commit is the commit of the latest server.started announcement that all live processes
 // serve one build. It is null before the first announcement or the process’s first read. It may
-// lag by one announcer pass.
+// lag by one announcer pass (startup.Interval).
 //
 // schema_version is the highest applied migration in schema_migrations. The same database probe
 // reads it. It is null when db is false.
@@ -75,6 +80,7 @@
 // github reports the latest attempt of each GitHub read that runs under a lease. It never changes
 // readiness. A GitHub outage does not stop Dispatch from serving its other work.
 //
+// Dispatch reads the App configuration from the DISPATCH_APP_* settings or app.json.
 // Without an App configuration, github is null. Otherwise it lists webhook_redelivery,
 // architecture_import, delivery_reconcile and ci_reconcile in that order. Each entry has state, at
 // and cause.
@@ -125,12 +131,13 @@
 //
 // A pass interrupted by process shutdown records nothing. A pass that sends no GitHub request and
 // notes no failure also records nothing. Examples are a sweep before NATS connects, a CI pass
-// without work, an import without enabled sources or delivery reconcile with no work in its head
-// refresh or optional close step and no settings. Any noted failure records failed. A sent request
-// with no noted failure records succeeded.
+// that cannot bind a CI record writer or has no repositories to read, or an import without enabled sources.
+// This also includes delivery reconcile with no work in its head refresh or optional close step
+// and no settings. Any noted failure records failed. A sent request with no noted failure records succeeded.
 //
-// A separate bounded context writes the result. A pass that meets its own deadline can still
-// record its result. A failed record write logs at ERROR and does not change the pass.
+// A separate context bounded by githubreads.recordTimeout writes the result.
+// A pass that meets its own deadline can still record its result.
+// A failed record write logs at ERROR and does not change the pass.
 //
 // A CI pass can be complete in ci_reconcile_passes and failed in github_read_attempts. The first
 // says how the pass ended. The second says whether its GitHub read failed.
@@ -142,8 +149,8 @@
 // The client notes a failure for a request that no caller can take as data. The REST send and
 // GraphQL paths share this rule.
 //
-// Client failures include a transport error, a client request timeout while the caller is still
-// running, an unreadable or oversized body, a 5xx, a 401, and a rate limit.
+// Client failures include a transport error, a timeout at githubapp.RequestTimeout while the caller
+// is still running, an unreadable or oversized body, a 5xx, a 401, and a rate limit.
 //
 // A rate limit can be HTTP 429, HTTP 403 with limit evidence, a GraphQL rate-limit response, or a
 // stored github_rate_limits entry that prevents the request.
@@ -157,6 +164,12 @@
 // A client cause names the method and URL. It includes the HTTP status and refusal text, a
 // transport or body-read error, or the rate-limit status and wait. A stored rate limit names its
 // scope and record time.
+// The client uses these forms:
+//
+//   - <METHOD> <URL>: status <n>: <body>
+//   - <METHOD> <URL>: <error>
+//   - read <METHOD> <URL> response: <error>
+//   - <METHOD> <URL>: rate-limited by GitHub (status <n>), next request in <wait>: <body>
 //
 // With an empty body, status and rate-limit errors end with the status or wait and no colon. This
 // applies to client notes, installation lookup and token errors, Ref, Dir, DirFiles, Deliveries,
@@ -167,27 +180,28 @@
 // installation token.
 //
 // CheckSource and Branch errors apply the same formatting, but those API calls do not record a
-// health cause. If CI falls back from a non-200 GraphQL response, it logs the query error and
-// records the REST listing’s outcome.
+// health cause.
 //
 // For a GraphQL 200 that indicates a limit, the cause uses only top-level secondary-limit text and
-// relevant errors joined by semicolon and space. An error is relevant if its type is RATE_LIMITED
-// or its message names the secondary limit. Without that wording, the cause shows the limit
-// headers GitHub provided. It omits other errors and response data, including any private pull
-// requests and checks.
+// relevant errors joined by "; ". An error is relevant if its type is RATE_LIMITED
+// or its message names the secondary limit. An error with both fields prints as <type>: <message>.
+// Without that wording, the cause shows X-RateLimit-Remaining, X-RateLimit-Reset and Retry-After
+// as <name>: <value> for each header GitHub sent. It omits other errors and all response data,
+// including any private pull requests and checks.
 //
 // RateLimitError itself omits the response body for every 2xx status. This also keeps the data out
 // if a loop records that error before a client note.
 //
-// The CI and delivery loops can also report selected GitHub errors from a 200. They do not include
-// the answer data.
+// The CI reconcile pass reads heads from the database. It uses REST to read their check runs and check suites.
+// It also reads commit statuses over REST if the repository token grants Commit statuses access.
 //
-// A CI head without readable commit statuses reports the repository, pull request, SHA and error.
-// For GraphQL it includes each error at or below the head’s status field, with type and message
-// joined by semicolon and space. For REST it includes the status read error.
+// A failed status read reports this note: ci reconcile read no commit status of <owner>/<repo>#<n> at <sha>: <error>
+// The error is from the REST read. The pass can still record the check runs and suites.
 //
 // A merged pull request search names the page cursor and the first GitHub error if a 200 carries
 // errors.
+// The note is page after "<cursor>": <message>.
+// It does not include the answer data.
 //
 // The loop can report a failure when it abandons part of the configured read, including a database
 // error that makes it abandon that work. It uses the loop’s own error and includes the repository
@@ -196,12 +210,15 @@
 // Redelivery reports a failed delivery listing, a refused redelivery request or a rate limit that
 // stops the sweep.
 //
-// CI reports a missing token, an unreadable or malformed repository identity, a failed open pull
-// request listing or missing App installation on a project’s default repository. It reports an
-// unreadable head or one whose commit statuses cannot be read. GraphQL errors at or below the
-// status field count. REST status refusals, transport or decode errors and page bounds count. A
-// rate limit that stops the pass counts, even at its start. A read cut short by the pass deadline
-// does not count.
+// CI reports a token lookup failure or a head that it cannot read, including an oversized response.
+// A malformed repository name is stamped read without a failure note.
+// The App coverage check logs missing project defaults in repositories_without_app and notes a failure.
+// That check does not include repositories named only by an issue.
+// After a completed coverage check, it waits at least cireconcile.AppCheckInterval before checking again.
+//
+// A failed REST status read counts, including HTTP 403, 404, 422 and 5xx, a transport or decode error,
+// or a listing beyond its page bound. A rate limit that stops the pass counts separately, even at
+// its start. A read cut short by the pass deadline does not count.
 //
 // Architecture import reports a failure during token resolution, Ref, Dir or DirFiles. Examples
 // are a missing installation, missing Contents permission or a missing branch. A note rejected for
@@ -212,21 +229,24 @@
 // it cannot reread or attribute with its commit messages. It also reports an unreadable partial
 // pull request or unreadable stored attribution inputs when those responses cannot be treated as
 // missing data.
+// This includes a 403 that prevents completion of a partial pull request.
 //
 // Both the client and loop can note the same failure. The first note supplies the cause.
 //
 // The following outcomes do not fail a pass. If the pass sent a request and met only those
 // outcomes, it records succeeded.
 //
-// Responses treated as data do not count. This includes an expired webhook delivery, a missing or
-// unfetchable pull request or workflow run, and a head the App cannot read. A row with stored
-// attribution inputs retains them when a new read cannot find the object. A missing architecture
-// directory is an empty model. A CI repository named only by an issue and missing the App is
-// counted separately, not failed. HTTP 304 also does not count.
+// Responses treated as data do not count. Redelivery marks a request that returns 404 as Expired.
+// Delivery marks a partial pull request as unfetchable on 404, 410 or ErrNoInstallation.
+// It marks a workflow run's jobs as unfetchable on 404 or ErrNoInstallation.
+// If a pull request is gone or its repository has no installation, delivery keeps its stored
+// attribution inputs. If there are none, delivery marks the row as unfetchable.
+// Delivery stamps a head as read if it is missing or the App cannot access it.
+// Architecture treats a directory that returns 404 as an empty model.
+// HTTP 304 also does not count.
 //
 // Delivery retries a page after 502, 504 or a timeout, up to githubPageAttempts. When a retry
-// succeeds, the recorder discards earlier notes. If retries fail, it keeps the final one. CI
-// likewise discards GraphQL notes when its fallback REST listing succeeds.
+// succeeds, the recorder discards earlier notes. If retries fail, it keeps the final one.
 //
 // A superseded architecture import try is discarded when a later try reaches GitHub. A stored rate
 // limit that blocks a request also counts as reaching GitHub. If retries end before reaching
@@ -268,9 +288,9 @@
 // event logs dispatch outbox: publish event at ERROR.
 //
 // envoy_dispatch_document_replacements_unguarded_total counts full-document replacements made
-// without a version guard. Dispatch accepts them during the client transition. Each logs the
-// artifact and document at INFO, not the caller. Use the upload path and time to match the access
-// log, which carries the caller and User-Agent.
+// without a version guard. Dispatch accepts them until every deployed dispatch client sends a
+// version token (INFRA-4980). Each logs the artifact and document at INFO, not the caller.
+// Use the upload path and time to match the access log, which carries the caller and User-Agent.
 //
 // envoy_dispatch_file_replacements_unguarded_total counts the same unguarded replacements of files
 // and pictures, including dashboard uploads. It logs the artifact and file at INFO without the

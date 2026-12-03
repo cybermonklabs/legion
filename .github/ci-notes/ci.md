@@ -1128,11 +1128,11 @@ The Envoy client's job (envoy-client).
 The shared race job: the closure of `go test -race` over delivery, the Dispatch
 store, the bus, the listener, the registry store, the session cache, kvwatch, natscred,
 the NATS auth service, the sign-in code flow and the test NATS servers (`go list -deps -test -race` in
-packages/envoy). The hand-held `packages/envoy/**` read leaves out Markdown and Go test
-files. The job still selects Markdown its other reads name: tests' `//ci:reads` lines
-(such as the store's search corpus and `packages/envoy/cmd/dispatch/README.md`, read by
-the store's and delivery's `counts_in_documents_test.go`), its steps' scripts, and the
-files `check-ci-filters.sh`'s rule 15 holds the job to.
+packages/envoy).
+The hand-held `packages/envoy/**` read leaves out Markdown and Go test files.
+The job still selects Markdown that other reads name, such as the store's search corpus in a `//ci:reads` line.
+It also selects files that its steps' scripts and rule 15 of `check-ci-filters.sh` name.
+No test reads `packages/envoy/cmd/dispatch/README.md`.
 `.github/scripts/ci_filter_coverage.py#directory_reads` also selects files beside the sources of
 every package the job compiles, including non-Go files such as `internal/dispatch/store/README.md` and
 `internal/dispatch/outbox/THROUGHPUT.md`. A change to only a Markdown file that none of these

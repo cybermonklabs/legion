@@ -405,7 +405,7 @@ This table lists what this Compose deployment requires or sets.
 | `DISPATCH_LISTEN_HOST` | Compose defaults to `127.0.0.1` and direct tailnet access needs the host's Tailscale IPv4 address (`tailscale ip -4`), never `0.0.0.0`. |
 | `DISPATCH_PORT` | Compose defaults to `8766` and uses the set port for the health check. |
 | `DISPATCH_IDENTITY` | Compose defaults to `cookie`. |
-| `ENVOY_URL` | Compose defaults to `http://127.0.0.1:9020`, so set this URL to match if you change the listener port. |
+| `ENVOY_URL` | Compose defaults to `http://127.0.0.1:9020`, so set this URL to match if you change `ENVOY_LISTENER_PORT`. |
 | `ENVOY_ACCOUNT_TOKEN_FILE` | If you set this instead of `ENVOY_ACCOUNT_GOOGLE_AUDIENCE`, Compose mounts the specified host file read-only at `/run/envoy-listener/token`. |
 | `ENVOY_ACCOUNT_GOOGLE_AUDIENCE` | On Google Cloud, set this instead of `ENVOY_ACCOUNT_TOKEN_FILE` because the container refuses to start if both are empty. |
 | `DISPATCH_APP_CLIENT_ID` | Compose passes the value from `compose/.env` or the shell and mounts the named data volume that can hold `app.json`. |

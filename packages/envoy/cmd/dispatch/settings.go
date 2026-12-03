@@ -9,10 +9,16 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/fileerr"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/natscred"
 )
 
 // setting is one row of envoy-dispatch's settings table: a Dispatch setting, an environment
@@ -67,16 +73,19 @@ var settings = []setting{
 			"a region before Dispatch serves. Set `gs://` only after every running image supports Cloud Storage. " +
 			"An older image can interpret it as an S3 bucket name. Dispatch checks for refusals with pooled reads " +
 			"before it writes the object. The object write precedes the version row and does not hold the " +
-			"transaction's connection or lock. If the object write fails or reaches its deadline, Dispatch " +
-			"returns `502 FILE_STORE_UNAVAILABLE` without writing a version. An upload retains a database copy " +
+			"transaction's connection or lock. " +
+			fmt.Sprintf("Dispatch allows up to %g seconds for the object write. ", files.WriteTimeout.Seconds()) +
+			"If the object write fails or reaches its deadline, Dispatch returns `502 FILE_STORE_UNAVAILABLE` without writing a version. An upload retains a database copy " +
 			"while a registered live process has no bucket. Before setting a bucket, deploy a build that " +
 			"registers each process. An unregistered process does not count. The version route serves bytes from " +
-			"the row when present, or from the bucket otherwise. It sets headers and `Content-Length` after it " +
-			"opens the object. It streams the bytes at the client's pace and verifies their hash. An unavailable " +
+			"the row when present, or from the bucket otherwise. " +
+			fmt.Sprintf("Dispatch allows up to %g seconds to open the object. ", files.OpenTimeout.Seconds()) +
+			"It sets headers and `Content-Length` after it opens the object. It streams the bytes at the client's pace and verifies their hash. An unavailable " +
 			"store returns 502. A missing object returns `500 FILE_MISSING`. Restore that object from bucket " +
 			"version history if available. A row with no bytes and no configured store returns 503. A stream " +
 			"error or hash mismatch aborts the response. `/healthz` reports `files` as null without a bucket. " +
-			"With a bucket it reports whether the store passes its probe. S3 uses `HeadBucket`. Cloud Storage " +
+			fmt.Sprintf("With a bucket it reports whether the bucket answers its probe within %g seconds. ", files.HealthTimeout.Seconds()) +
+			"S3 uses `HeadBucket`. Cloud Storage " +
 			"reads metadata for a key uploads never write. A missing key on an existing Cloud Storage bucket is " +
 			"healthy. A missing bucket or denied permission fails the probe. The file store does not decide " +
 			"overall health. Use `envoy-dispatch backfill-files` to move earlier uploads to the bucket. Use " +
@@ -90,14 +99,18 @@ var settings = []setting{
 			"CRLF, and repeated values. It gives the entry position, not the value. A match on an older value " +
 			"logs `dispatch: request authenticated with a previous shared agent token` at WARN. The line gives " +
 			"`entry`, `address`, `user_agent` and `path`, not the token. `DISPATCH_TRUSTED_PROXY_RANGES` controls " +
-			"how Dispatch finds the caller address. Dispatch truncates caller fields. During each warning window " +
-			"it logs once per address and User-Agent. A shared address and User-Agent cannot identify an " +
-			"individual caller. When the caller table is full, Dispatch logs each request from an untracked " +
-			"caller."},
+			"how Dispatch finds the caller address. " +
+			fmt.Sprintf("Dispatch logs at most once per address and User-Agent every %g minutes. ", auth.PreviousTokenLogWindow.Minutes()) +
+			fmt.Sprintf("It keeps at most the first %d bytes of the address, User-Agent and path. ", auth.PreviousTokenCallerBytes) +
+			"A shared address and User-Agent cannot identify an individual caller. " +
+			fmt.Sprintf("Dispatch remembers up to %d callers. ", auth.PreviousTokenCallers) +
+			"When the caller table is full, Dispatch logs each request from an untracked caller."},
 	{Name: "DISPATCH_IDENTITY", Default: "`cookie`", Required: "no",
 		Description: "How a browser request names its person: `cookie` (a signed session cookie, issued by Google sign-in through a Cognito sign-in pool or with Google directly where the `DISPATCH_SIGNIN_*` settings configure one, and issued by nothing where they are unset, so no person signs in and the server serves its agent-token API alone), `iap` (behind Google Cloud's Identity-Aware Proxy: the assertion IAP signs for each request in `X-Goog-IAP-JWT-Assertion`, verified against IAP's published keys for `DISPATCH_IAP_AUDIENCE`, names the person by its `email`, and only an account of `DISPATCH_SIGNIN_DOMAIN` is admitted; IAP's unsigned identity headers are never read) or `header:X-Dispatch-User` (tests and local harnesses only: the `X-Dispatch-User` header names the person by email; any other header name is refused, so header identity never reads a credential header such as `Authorization` or `Cookie`)." +
 			" When cookie identity has no sign-in configured and dev sign-in is off, it also rejects cookies from " +
-			"an earlier configuration. A request requiring a person returns `401 NO_IDENTITY`."},
+			"an earlier configuration. A request requiring a person returns `401 NO_IDENTITY`. " +
+			fmt.Sprintf("A cookie could otherwise verify for its %g-day lifetime if `DISPATCH_SIGNING_KEY` still holds its key. No membership check would run. ", auth.SessionMaxAgeSeconds/(24.0*60*60)) +
+			"The production Compose deployment defaults to `cookie` identity. GKE supports `iap` identity."},
 	{Name: "DISPATCH_IAP_AUDIENCE", Required: "when `DISPATCH_IDENTITY` is `iap`, and refused otherwise",
 		Description: "The audience Identity-Aware Proxy signs its assertions for, which each assertion's `aud` must name: `/projects/<project number>/global/backendServices/<backend service id>` behind a load balancer, or another form Google documents, each beginning `/projects/<project number>/`. Dispatch verifies each assertion's ES256 signature against IAP's key set (`https://www.gstatic.com/iap/verify/public_key-jwk`, read on the first request and cached), its issuer `https://cloud.google.com/iap`, and its `exp` and `iat` with 30 seconds of clock skew; a request whose assertion fails any of these, or carries none, is `401 NO_IDENTITY`, and one that finds the key set unreadable is `503 SIGNIN_UNAVAILABLE`."},
 	{Name: "DISPATCH_SIGNIN_ISSUER", Required: "when another `DISPATCH_SIGNIN_*` setting is set, except under `iap` identity, which refuses it; with none of them set the server boots and runs no browser sign-in",
@@ -125,8 +138,9 @@ var settings = []setting{
 			" The limit is per process. Admission reserves a room before loading it. It counts loaded rooms and " +
 			"rooms reserved by pending sockets, each room once. Admission uses counters rather than scanning " +
 			"rooms. At startup, `dispatch: document rooms' limits` logs `max_live_rooms`, `max_doc_connections` " +
-			"and `read_budget_bytes`. Dispatch calculates the bounded cold-read cache budget from the Go memory " +
-			"limit. Without that limit, it uses its built-in default."},
+			"and `read_budget_bytes`. No Dispatch setting sets the cold-read cache budget directly. " +
+			fmt.Sprintf("The budget is 1/%d of the Go memory limit, with a minimum of %g MiB and a maximum of %g GiB. Without a Go memory limit, the budget is %g MiB.",
+				docs.ColdReadBudgetDivisor, docs.ColdReadBudgetMin/float64(1<<20), docs.ColdReadBudgetMax/float64(1<<30), docs.ColdReadBudgetDefault/float64(1<<20))},
 	{Name: "DISPATCH_MAX_DOC_CONNECTIONS", Default: "`1000`", Required: "no",
 		Description: "Most browser connections to document rooms the server holds at once; one more document socket is refused (503) until one leaves. A positive integer." +
 			" The limit is per process. Admission reserves a connection before loading the room. It counts open " +
@@ -160,8 +174,11 @@ var settings = []setting{
 			"sign-in or cookie-origin writes at a former origin. A broker token's DPoP proof cannot name a former " +
 			"origin at any request host. Other reads and agent writes at a former address still reach the router. " +
 			"Dispatch uses its canonical origin when it needs to build links. The reference index, document " +
-			"reconciliation, spec form and API URL parameters share the same list of origins. Link matching " +
-			"ignores case in the scheme and host and treats the default port as an omitted port. Dispatch trims " +
+			"reconciliation, spec form and API URL parameters share the same list of origins. " +
+			"On `GET /api/v1/references` the parameters are `to` and `from`. On `GET /api/v1/reference-targets` " +
+			"the parameter is `ref`. On `GET /api/v1/block-links` the parameters are `from` and `to`. " +
+			"Each of these parameters accepts a dashboard URL at the canonical origin or at a served or former origin. " +
+			"Link matching ignores case in the scheme and host and treats the default port as an omitted port. Dispatch trims " +
 			"one trailing slash. Otherwise each entry must use the exact spelling a browser sends in `Origin`. " +
 			"This list requires a canonical origin from `DISPATCH_SERVER_URL` or `dispatch.serverUrl` in " +
 			"`envoy.json`. `rebuild-refs`, `backfill-block-ids` and `backfill-anchor-blocks` apply the same " +
@@ -178,21 +195,23 @@ var settings = []setting{
 		Description: "Comma-separated NATS server URLs; a URL after the first that carries a user name or password names its scheme (`nats://`, `tls://`, `ws://` or `wss://`), and a comma in a credential is written `%2C`. Set, it overrides `envoy.json`; set but empty, it refuses startup." +
 			" Dispatch refuses a malformed list and gives the position of the rejected URL."},
 	{Name: "ENVOY_ALLOW_REMOTE_NATS", Required: "no",
-		Description: "Set to `1` to let Dispatch reach a NATS server that is not on this machine; without it Dispatch refuses one, and every deployment sets it." +
+		Description: "Set to `1` to let Dispatch reach a NATS server that is not on this machine; without it Dispatch refuses one." +
 			" Dispatch reconciles the `ENVOY_NOTIFICATIONS` stream on its first connection. If this setting " +
-			"disallows a URL, the refusal gives that URL's position in the list."},
+			"disallows a URL, the refusal gives that URL's position in the list: `NATS server URL <n> of <m> names another machine`."},
 	{Name: "NATS_NKEY_SEED", File: true, Required: "no",
 		Description: "Nkey seed of the NATS user Dispatch connects as; unset, it connects with no credential. A set but unusable seed refuses startup." +
 			" The seed file takes precedence. Dispatch trims its contents. If NATS does not answer at startup or " +
 			"rejects the credential, Dispatch still serves. Its NATS clients connect in the background and keep " +
-			"retrying. Dispatch rate-limits the ERROR log for rejected credentials. Dispatch refuses an empty " +
+			"retrying. " + fmt.Sprintf("Each client logs a rejected credential at ERROR at most once per %g-minute interval. ", bus.ReconnectErrorInterval.Minutes()) +
+			"Dispatch refuses an empty " +
 			"path, a file it cannot read, and a file that contains no valid user seed. For a read error it " +
 			"reports the variable and the reason, not the path. For an invalid file it has read, it also gives " +
 			"the path. Dispatch reads the variable itself only when the seed file variable is unset."},
 	{Name: "NATS_SERVICE_TOKEN_FILE", Required: "no",
-		Description: "File holding the platform identity token Dispatch presents to a NATS hub whose connections the auth service admits (user `service`, the token as the password): a projected Kubernetes ServiceAccount token for the NATS audience, read afresh at each connect, and the connection moves to a later token before the one it presented lapses. Set beside a seed variable, it refuses startup naming both." +
+		Description: "File holding the platform identity token Dispatch presents to a NATS hub whose connections the auth service admits (user `service`, the token as the password): a projected Kubernetes ServiceAccount token for the NATS audience, read afresh at each connect. Set beside a seed variable, it refuses startup naming both." +
 			" The secrets broker uses the corresponding `BROKER_NATS_SERVICES` entry to grant Dispatch access. " +
-			"The NATS user expires with the token. Dispatch tries to reconnect with a later token before expiry. " +
+			"The NATS user expires with the token. " +
+			fmt.Sprintf("Dispatch starts trying to reconnect with a later token %g minutes before expiry. ", natscred.ServiceRenewBefore.Minutes()) +
 			"Dispatch refuses any other NATS credential variable set with this file and names both variables."},
 	{Name: "NATS_SERVICE_GOOGLE_AUDIENCE", Required: "no",
 		Description: "Audience of the Google identity token this VM's metadata server mints, which Dispatch presents to a NATS hub whose connections the auth service admits, as `NATS_SERVICE_TOKEN_FILE` presents a file's. Set beside another credential variable, it refuses startup naming both."},
@@ -257,12 +276,13 @@ var settings = []setting{
 	{Name: "DISPATCH_GITHUB_API_BASE", Default: "`https://api.github.com`", Required: "no",
 		Description: "GitHub API origin the App calls, an absolute http(s) URL with a host (a GitHub Enterprise base keeps its path, such as `/api/v3`); tests point it at a fake. `redeliver-webhooks` reads it too. A user name, a password, an `@` after its host, a query or a fragment is refused, naming the setting alone; any other value that is no absolute http(s) URL with a host is refused too, printed only as the URL rule prints a URL."},
 	{Name: "DISPATCH_SIGNING_KEY", Default: "a key kept in `~/.local/share/dispatch/signing-key`, created on first start", Required: "no",
-		Description: "One or more HMAC keys separated by whitespace, which sign session cookies and seal the refresh tokens Dispatch stores: the first signs and seals, and every one verifies a cookie and opens a seal. Every server process takes the same keys, and one whose keys a live server process does not share refuses to start. Dropping the key a cookie or seal was made under signs its person out; to rotate, add the new key second, then move it first, then remove the old key no sooner than 30 days later." +
+		Description: "One or more HMAC keys separated by whitespace, which sign session cookies and seal the refresh tokens Dispatch stores: the first signs and seals, and every one verifies a cookie and opens a seal. Dropping the key a cookie or seal was made under signs its person out; to rotate, add the new key second, then move it first, then remove the old key no sooner than 30 days later." +
 			" Dispatch derives a separate key from the current key to sign the sign-in state cookie. Dispatch " +
 			"ignores whitespace at the ends and treats a whitespace-only value as unset. It rejects an empty or " +
 			"repeated entry and gives the entry position, not the value. A process without the key that signed a " +
 			"session cookie cannot verify it or open refresh tokens sealed with that key. Before serving, " +
-			"Dispatch exits with status 1 if a live peer on the database has a different signing key set."},
+			"Dispatch exits with status 1 if it and a live peer on the same database do not each hold the other's current signing key. " +
+			"This rule also applies to a locally generated key. Give all processes serving one database the same keys outside a rotation."},
 	{Name: "DISPATCH_INSECURE_COOKIE", Required: "no",
 		Description: "Any value drops the `Secure` attribute from Dispatch's cookies, for browsers that reach it over plain http."},
 	{Name: "DISPATCH_OIDC_ISSUER", Required: "when `DISPATCH_OIDC_AUDIENCE` is set",
@@ -294,7 +314,8 @@ var settings = []setting{
 			"gives the meaning statement's bound. A past-time search reserves part of its statement budget for a " +
 			"keyword read after the meaning statement. A search that starts its keyword statement before its " +
 			"meaning statement ends can hold both database connections at once. A broad keyword can match many " +
-			"rows. The request log sets `search_fallback` to `keyword` when the keyword read decides the " +
+			"rows. In one past production measurement, the keyword statement for `merge window` took 3.7 s. " +
+			"The request log sets `search_fallback` to `keyword` when the keyword read decides the " +
 			"response. It sets `keyword-cancelled` when Dispatch discards that read."},
 	{Name: "DISPATCH_LEGION_STATUS_SCOPE", Default: "`off`", Required: "no",
 		Description: "Set to `on` to refuse three writes of a Legion issue to a credential that holds neither the `person` scope nor `legion-status`. The three writes are a write of the issue's status, the removal of its `legion` label, and a move that leaves it under no labelled issue. Dispatch answers each of them `403 LEGION_STATUS_SCOPE_REQUIRED`. A Legion issue carries the `legion` label, in any letter case, or is under an issue of its own project that carries it. Unset or `off`, Dispatch refuses none of these writes, and any other value refuses startup. With it on, Dispatch lets the architect of an issue above a Legion issue, of that issue's own project, write that issue's status `done`, `backlog`, `icebox` or `triage` when the architect's broker token proves its session and the daemon's own token published that session as the architect of an issue above, and it takes a publication of role holders (`PUT /api/v1/issues/{key}/role-holders`) only from the daemon's own token. Before an operator turns it on, deploy the secrets broker release that grants `legion-status` and wait one broker access-token lifetime (`BROKER_ACCESS_TOKEN_SECONDS`, 15 minutes by default), then deploy this Dispatch release. Turn it on only once all four of these hold. (1) Each deployment's Legion daemon runs with `dispatch_token_broker` on and `exchange_audience` set, its own token from a broker account entry whose fixed session is `legion-daemon:<PROJECT>` of its own project, and its count of live launches whose Secret carries a Dispatch token, in `legion state --json`, is zero, with `dispatch_token_transition_file` removed, so no role writes with the shared token. (2) Each project's daemon runs the release that takes the architect's status write by Dispatch's rule, and has booted since this Dispatch release began to mark each stored pair of role holders (`issue_role_holders.daemon_proven`), so its boot published the role holders of its issues at work with that mark. (3) The deployment's instructions have each Legion controller admit an issue through the daemon's `set_status` and write no `todo` itself. (4) Each project's daemon, and then its controller, has started since those instructions were applied. After a controller adds the `legion` label, Dispatch refuses a status write that the controller sends itself. Nothing refuses another order: Dispatch turns the refusal on whichever conditions hold."},
@@ -351,19 +372,24 @@ var settings = []setting{
 	{Name: "DISPATCH_DEV_SIGNIN", Required: "no",
 		Description: "Set to `1` on a loopback-only local server to sign anyone in by email at `/auth/_dev/signin` without the sign-in issuer; refused alongside any `DISPATCH_SIGNIN_*` setting, `DISPATCH_SIGNIN_DOMAIN` included." +
 			" The local sign-in route is `GET /auth/_dev/signin`. The `login` parameter gives the email. The " +
-			"optional `next` parameter gives the return path on the same origin. Use cookie identity. Leave all " +
-			"`DISPATCH_SIGNIN_*` settings unset. Bind to a loopback IP literal and use a loopback dashboard " +
-			"origin. Every database host must be loopback or a Unix socket. Leave `DISPATCH_SIGNING_KEY` unset. " +
-			"Do not allow remote NATS while NATS is enabled. Configure only loopback addresses for the Envoy " +
-			"listener and, if set, the secrets broker. Dispatch refuses an App private key from `app.json`. Use a " +
-			"throwaway environment key and a loopback `DISPATCH_GITHUB_API_BASE` instead. A local signed-in " +
+			"optional `next` parameter gives the return path on the same origin. Dispatch refuses startup unless " +
+			"`DISPATCH_IDENTITY` is `cookie` and all `DISPATCH_SIGNIN_*` settings are unset. The listen address " +
+			"must be a loopback IP literal, from `DISPATCH_LISTEN_HOST` or `DISPATCH_LISTEN_FD`. The dashboard " +
+			"origin (`DISPATCH_SERVER_URL` or `dispatch.serverUrl`) must name `127.0.0.1`, `[::1]` or `localhost`. " +
+			"Every `DATABASE_URL` host must be loopback or a Unix socket. `DISPATCH_SIGNING_KEY` must be unset. " +
+			"Startup refuses `ENVOY_ALLOW_REMOTE_NATS=1` while NATS is enabled. Both `ENVOY_URL` and " +
+			"`DISPATCH_AGENT_SECRETS_URL`, when set, must name loopback hosts. Dispatch refuses an App private " +
+			"key from `app.json` even with a loopback GitHub base. If an App private key is configured, it " +
+			"must come from `DISPATCH_APP_PEM_B64` and `DISPATCH_GITHUB_API_BASE` must name a loopback host. " +
+			"A local signed-in " +
 			"caller can ask Dispatch to probe or import repositories and to read GitHub as the configured App. " +
 			"Use a throwaway App private key. Each App call sends a signed App JWT to the configured GitHub API. " +
 			"The dashboard router returns `421 HOST_MISMATCH` when `Host` does not match the configured dashboard " +
 			"origin. Each process generates a new session signing key at startup unless " +
 			"`DISPATCH_DEV_SIGNIN_SHARED_KEY` gives the local harness a common key. Database writes still " +
-			"persist. A local test session can mint a personal agent token. Signing out advances the person's " +
-			"session generation in the database. Use a dedicated test database. A loopback address can reach a " +
+			"persist. A local test session can mint a personal agent token with the `" + api.PersonalAgentTokenPrefix + "` prefix. " +
+			"Signing out advances the person's session generation in the database. Every server on that database honors those rows. " +
+			"Use a dedicated test database. A loopback address can reach a " +
 			"shared database through a tunnel or another local process can use it. A process refuses to serve " +
 			"beside a live peer with a different signing key. Processes in a local harness can serve together " +
 			"when they use the same shared key. After a kill, a restart can wait for the previous process's " +
@@ -375,7 +401,7 @@ var settings = []setting{
 			" The browser test harness gives both servers a fresh shared value for each two-process dev sign-in " +
 			"run. Dispatch encodes the HMAC-SHA256 of the fixed label `dispatch dev sign-in` in base64url. The " +
 			"setting is the HMAC key. Production and dev sign-in do not accept each other's cookies or " +
-			"refresh-token seals. Leave `DISPATCH_SIGNING_KEY` unset."},
+			"refresh-token seals. Dispatch refuses startup if `DISPATCH_SIGNING_KEY` is set."},
 	{Name: "DISPATCH_DEV_EMBEDDER", Required: "no",
 		Description: "Set to `1` on a local harness to embed meaning search's text by hashing its words, in the process and calling no model service, so searching by meaning works with no AWS or Azure account. Its vectors say only how many words two texts share, and the identity it records (`dev:…`) keeps them apart from a model's. Refused without `DISPATCH_DEV_SIGNIN=1`, and refused alongside `DISPATCH_EMBEDDER` and the `DISPATCH_AZURE_*` settings."},
 	{Name: "DISPATCH_TEST_HOOKS", Required: "no",
@@ -565,6 +591,7 @@ type settingEntry struct {
 
 // writeSettings writes the table as `envoy-dispatch settings` prints it: {"settings": [...]}, in
 // table order.
+// The settings subcommand connects to no database and opens no listener.
 func writeSettings(w io.Writer) error {
 	entries := make([]settingEntry, len(settings))
 	for index, row := range settings {
