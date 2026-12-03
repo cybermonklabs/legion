@@ -9,10 +9,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -185,21 +187,46 @@ func idleRigOutboxWakesJustReleased(t *testing.T, rig *idleWakeRig) {
 	loop := record.HookPrompt{Hook: "review-loop", Role: issue.role, From: phase.Reviewing, To: phase.Implementing,
 		Count: 1, Counts: counts, Prompt: "Say what the reviewer asked for last time and what you did about it."}
 	now := time.Now().UTC()
-	enqueueOutbox(t, rig.pool, rig.records, mustOutboxRow(t, issue.key, hook, now))
-	enqueueOutbox(t, rig.pool, rig.records, mustOutboxRow(t, issue.key, loop, now))
+	prompts := [...]record.HookPrompt{hook, loop}
+	var rows [len(prompts)]int64
+	ctx := context.Background()
+	if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+		for i, prompt := range prompts {
+			row := mustOutboxRow(t, issue.key, prompt, now)
+			id, err := rig.records.EnqueueID(ctx, tx, row)
+			if err != nil {
+				return err
+			}
+			rows[i] = id
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("enqueue both hook prompts of %s: %v", issue.key, err)
+	}
 
 	// 3. The woken process registers with the daemon and holds. Each row's publish to that launch
 	//    meets a role no live session holds, which the listener refuses, and both rows wait: the
 	//    process holds until the listener has refused each prompt, and both rows are still in the
-	//    outbox then.
+	//    outbox then. The gate publishes each row once to a launch that has not said it is ready
+	//    and records that launch on the row (wait_launch, roleWaitGate), so each row's own record
+	//    shows its one publish, whatever the row's later runs leave in its last error, and the
+	//    listener's log counts the sessionless refusals of publishes to this role.
 	idleRigEventually(t, "the woken process of "+issue.key+" registered with the daemon", func() bool {
 		return rig.agents.role(issue.key, string(issue.role)).Registered > registered
 	})
-	for _, prompt := range []record.HookPrompt{hook, loop} {
-		idleRigEventually(t, "the listener refusing the "+prompt.Hook+" prompt to "+issue.key, func() bool {
-			return idleRigNoSessionRefusals(rig, "Legion hook "+prompt.Hook+" on "+issue.key+":") >= 1
-		})
-	}
+	topic := notify.RoleTopicPrefix + string(rig.token(issue))
+	idleRigEventually(t, "the listener refusing the one publish of each hook row of "+issue.key+" to its woken launch", func() bool {
+		for i, id := range rows {
+			var launch int64
+			if err := rig.pool.QueryRow(ctx, `select wait_launch from outbox where id = $1`, id).Scan(&launch); err != nil {
+				t.Fatalf("read the launch the %s hook row %d published to: %v", prompts[i].Hook, id, err)
+			}
+			if launch == 0 {
+				return false
+			}
+		}
+		return idleRigNoSessionRefusals(rig, topic) >= len(rows)
+	})
 	if left := idleRigHookRows(t, rig, issue); left != 2 {
 		t.Fatalf("after a refusal of each prompt, %d hook-prompt rows of %s are left, want both waiting for a session to hold the role", left, issue.key)
 	}
@@ -236,22 +263,20 @@ func idleRigHookRows(t *testing.T, rig *idleWakeRig, issue idleRigIssue) int {
 	return left
 }
 
-// idleRigNoSessionRefusals is how many publishes the rig's listener refused with nothing kept
-// because they named no source session while no live session held the role, of a message whose
-// first line begins with header: its request line (`listener publish`) with the outcome
-// role_no_source_session, whose payload_summary begins as the message does.
-func idleRigNoSessionRefusals(rig *idleWakeRig, header string) int {
+// idleRigNoSessionRefusals counts the listener's sessionless 404 publish records for topic.
+func idleRigNoSessionRefusals(rig *idleWakeRig, topic string) int {
 	refused := 0
-	for _, line := range strings.Split(rig.listener.log(), "\n") {
+	for line := range strings.SplitSeq(rig.listener.log(), "\n") {
 		var entry struct {
-			Msg            string `json:"msg"`
-			Outcome        string `json:"outcome"`
-			PayloadSummary string `json:"payload_summary"`
+			Msg     string `json:"msg"`
+			Outcome string `json:"outcome"`
+			Topic   string `json:"topic"`
+			Status  int    `json:"status"`
 		}
 		if json.Unmarshal([]byte(line), &entry) != nil {
 			continue
 		}
-		if entry.Msg == "listener publish" && entry.Outcome == "role_no_source_session" && strings.HasPrefix(entry.PayloadSummary, header) {
+		if entry.Msg == "listener publish" && entry.Outcome == "role_no_source_session" && entry.Topic == topic && entry.Status == http.StatusNotFound {
 			refused++
 		}
 	}

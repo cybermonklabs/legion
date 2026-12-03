@@ -1069,7 +1069,7 @@ func TestARoleAtTheCurrentAddressesIsNeverRepointed(t *testing.T) {
 func TestAClaimMidLaunchWithAStaleStreamIsReported(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
-	g.autoStart.Store(false) // the pod the controller creates stays Pending
+	g.autoStart.Store(false)
 	loc := g.spawn(workerSpec(t))
 	if pod := g.pod(loc.Sandbox.Name); pod == nil || pod.Status.Phase != corev1.PodPending {
 		t.Fatalf("the issue pod is %+v, want it Pending", pod)

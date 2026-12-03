@@ -322,7 +322,7 @@ func (h *eventWaitHarness) suspended(key string, role claim.Role, by supervise.S
 // main's reviewer rules added after the plan (E21 and E22, reviewerAtRecordedHead; E23,
 // deliverHeld's hold of a reviewer in a pod below the contract floor), makes its row wait for that
 // event's key on the capped backoff, and the event makes the row due at once, at its first outbox
-// run after it; each wait whose end the daemon does not record (O1 to O6) keeps the outbox's
+// run after it; each wait whose end the daemon does not record (O1 to O7) keeps the outbox's
 // backoff (record.RetryBackoff) or the moment it names (dispatch://INFRA-4131/spec#b-r-wait-event).
 func TestEventWaitListed(t *testing.T) {
 	t.Parallel()
@@ -361,6 +361,7 @@ func TestEventWaitListed(t *testing.T) {
 		{"O4 a notice waits for the moment an earlier notice is due", eventWaitNamedMoment},
 		{"O5 a row waits out another row's GitHub rate limit", eventWaitRateLimit},
 		{"O6 a task's branch waits to join again the needs of a task a later version changed during its join", eventWaitTaskChangedInTheJoin},
+		{"O7 a start of a role its issue's live pod was built before waits for that pod to go", eventWaitPodLacksTheRole},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -1361,6 +1362,21 @@ func eventWaitTaskChangedInTheJoin(t *testing.T) {
 	id := queueRow(t, rig.pool, rig.records, mustOutboxRow(t, taskBranchIssue.Key,
 		record.TaskBranch{Generation: taskBranchIssue.Generation, Task: "d"}, clock.Now()))
 	row := &eventWaitRow{t: t, runner: rig.runner, pool: rig.pool, clock: clock, id: id}
+	row.keepsTheOutboxBackoff(eventWaitBackoffRuns, logs)
+}
+
+// O7: a start of a role that its issue's live pod was built before waits on its row until that pod
+// is gone, released or replaced by its update round (roleWaitsForItsPod). Its end is the pod's
+// absence from the pods the runtime watches in the cluster (runtime.IssuePodRoles), a fact of the
+// cluster's rather than one the daemon records, so the row keeps the outbox's backoff at each run.
+func eventWaitPodLacksTheRole(t *testing.T) {
+	runner, _, _, issue := podWaitRunner(t, map[claim.Role]string{"checker": "pod-1"})
+	clock := microClock()
+	logs := &syncBuffer{}
+	runner.now, runner.log = clock.Now, debugLogTo(logs)
+	id := queueRow(t, runner.pool, runner.records, mustOutboxRow(t, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree,
+		Role: "checker", Task: "Check it.", Generation: issue.Generation}, clock.Now()))
+	row := &eventWaitRow{t: t, runner: runner, pool: runner.pool, clock: clock, id: id}
 	row.keepsTheOutboxBackoff(eventWaitBackoffRuns, logs)
 }
 

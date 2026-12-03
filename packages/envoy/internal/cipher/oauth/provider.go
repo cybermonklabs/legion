@@ -190,13 +190,16 @@ var ErrMachineKeyBindsReadToken = errors.New("a live read token is bound to this
 // key belongs to was made on another machine, or by another account than the one the person's
 // token names, and either way the box signs in again with a key of its own; or the account the
 // person's token names no longer holds the person's address, which another account holds now.
-// Any other error from it is a 500 server_error.
+// Except for ErrApproveNeedsNewSignIn, any other error from it is a 500 server_error.
 var (
 	ErrSignInRevoked         = errors.New("the person has revoked this machine's sign-in")
 	ErrSignInMachineChanged  = errors.New("this sign-in was made on another machine")
 	ErrSignInSubjectChanged  = errors.New("this sign-in was made by another account")
 	ErrSignInSubjectReplaced = errors.New("another account holds this person's address now")
 )
+
+// ErrApproveNeedsNewSignIn refuses a trade that asks for approve on a sign-in made without it.
+var ErrApproveNeedsNewSignIn = errors.New("this sign-in never opened an approve request")
 
 // TokenHooks are the broker's own steps around a token request the library has validated.
 type TokenHooks struct {

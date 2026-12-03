@@ -45,13 +45,12 @@ func isLegionHandoffSubject(subject string) bool {
 // is a send, whose envelope gets its sender stamp (senderStamp) only when it is handed off, as it
 // would have before its delivery; a role publish stamps the sender before it resolves the holder
 // (sendToRole) and a bus message already carries the stamp its publishing listener gave it.
-// optedOut is a publish or send body that carried "handoff": false, as every one the daemon makes
-// does. confirmMiss, which only a role token's target carries, is its caller's last check before
-// the registry is scanned for the role's newest session (answeringAgent): it is asked once the
-// role's project is found to answer, and a false answer hands nothing off. The publish route's
-// role send sets it to its confirmation, from the buckets' stream leaders, that the role still has
-// no live holder (roleSend.missConfirmed), so a role whose project does not answer costs no leader
-// read.
+// optedOut skips hand-off. The route sets it (sendHandler, handOffOrKeepRoleSend,
+// roleSend.noHolder).
+// confirmMiss is a role caller's last check before answeringAgent scans the
+// registry for the role's newest session. The check runs only if the role's project answers. A
+// false result stops the hand-off. The publish route uses it to confirm from the buckets' stream
+// leaders that the role still has no live holder (roleSend.missConfirmed).
 type legionHandoffTarget struct {
 	envelope    contracts.Envelope
 	session     string
@@ -89,7 +88,7 @@ type legionHandedOff struct {
 // session took gets, when all of these hold:
 //
 //   - the source is not envoy, whose messages (the broker's wake sends, the listener's own
-//     exceptions) are not questions, and the body did not opt out with "handoff": false;
+//     exceptions) are not questions, and the target has not opted out;
 //   - the Legion agent registry names the session: the session addressed, or the role token's
 //     newest session, whether that entry's issue has left the workflow or not, while that entry
 //     names the token's own project (answeringAgent). A role the registry holds no entry for
@@ -197,13 +196,10 @@ func (h *legionHandoff) handOffToLegion(ctx context.Context, target legionHandof
 	return &handoff, nil
 }
 
-// mayHandOff reports whether handOffToLegion can hand target off at all, before any read: this
-// listener has a hand-off, the body did not opt out with "handoff": false, the source is not
-// envoy, and a role token is a Legion workflow role's (legionagents.ValidateRoleToken), since the
-// registry names no session for any other. handOffToLegion asks it first, and a read a caller pays
-// for a hand-off alone is the target's confirmMiss, asked only once this holds and the role's
-// project answers, so a message that can never be handed off, a plain Envoy role's among them,
-// and one for a role whose project does not answer pay nothing for it (roleSend.noHolder).
+// mayHandOff reports whether handOffToLegion can hand target off before any read. The listener
+// needs a hand-off service, the target must not have opted out, and the source must not be envoy.
+// A role token must belong to a Legion workflow role (legionagents.ValidateRoleToken). The caller
+// pays for the confirmMiss read only after these checks pass and the role's project answers.
 func (h *legionHandoff) mayHandOff(target legionHandoffTarget) bool {
 	return h != nil && !target.optedOut && target.envelope.Source != "envoy" &&
 		(target.roleToken == "" || legionagents.ValidateRoleToken(target.roleToken) == nil)
