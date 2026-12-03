@@ -1389,11 +1389,11 @@ type SuperviseRequest struct {
 	Claim claim.Token `json:"claim,omitempty"`
 	Task  string      `json:"task,omitempty"`
 	// PlanTask is the id of the plan task whose step a phase worker's start starts
-	// (workflow's startRequest), for a run with plan rows; Task is that start's text. Every other
-	// request names none: a start of a run with no plan rows, every other op, and a row the release
-	// before wrote. EnqueueStart takes out only a pending start of the same plan task, one that
-	// names none, or one of a task the plan no longer holds, so the starts of two tasks' steps stand
-	// side by side.
+	// (workflow's startRequest) or tells news to (the daemon's settleNews), for a run with plan
+	// rows; Task is that start's text. Every other request names none: a start of a run with no
+	// plan rows, every other op, and a row the release before wrote. EnqueueStart takes out only a
+	// pending start of the same plan task, one that names none, or one of a task the plan no longer
+	// holds, so the starts of two tasks' steps stand side by side.
 	PlanTask string `json:"planTask,omitempty"`
 	// Branch is the start's task branch. Empty means the issue's own branch.
 	Branch string `json:"branch,omitempty"`
