@@ -27,10 +27,18 @@ func TestEveryWorkflowTaskNamesTheOriginItsValueLogCarries(t *testing.T) {
 			return startTold(ctx, tx, e, resumeRuleIssue, claim.RoleTester, "Test the head.")
 		})},
 		{"the held phase's retry", supervise.OriginPhaseStart, inLevelTester(func(ctx context.Context, tx pgx.Tx, e *Engine) error {
-			return e.restart(ctx, tx, resumeRuleIssue, claim.RoleTester, func(Standing) string { return "Test it again." }, false)
+			w, err := e.walk(ctx, tx, resumeRuleIssue)
+			if err != nil {
+				return err
+			}
+			return e.restart(ctx, tx, resumeRuleIssue, w, claim.RoleTester, func(Standing) string { return "Test it again." }, false)
 		})},
 		{"the fresh-session retry", supervise.OriginPhaseStart, inLevelTester(func(ctx context.Context, tx pgx.Tx, e *Engine) error {
-			return e.restart(ctx, tx, resumeRuleIssue, claim.RoleTester, func(Standing) string { return "Test it again in a new session." }, true)
+			w, err := e.walk(ctx, tx, resumeRuleIssue)
+			if err != nil {
+				return err
+			}
+			return e.restart(ctx, tx, resumeRuleIssue, w, claim.RoleTester, func(Standing) string { return "Test it again in a new session." }, true)
 		})},
 		{"an owed entry", supervise.OriginPhaseStart, inLevelTester(func(ctx context.Context, tx pgx.Tx, e *Engine) error {
 			return e.SendOwedEntry(ctx, tx, resumeRuleIssue, claim.RoleTester, record.PhaseRow{Issue: entryIssue, Role: claim.RoleTester,
