@@ -24,8 +24,10 @@ See [Contracts](contracts.md#agent-stream-stop-protocol) for the wire limits and
 
 The session's transcript stays on its host. Dispatch stores only the withdrawal on its own delivery record.
 For each reported withdrawal, it sets `message_deliveries.withdrawn_at` on the latest attempt to the stopped session, never on an attempt to another session.
-The field is a nullable timestamp. An attempt already marked withdrawn produces no new write or event.
+The database column is null on attempts a stop did not withdraw. An attempt already marked withdrawn produces no new write or event.
 Dispatch commits the marks before answering, even if the client disconnects after the session answers.
 Each new mark appends a quiet `message.withdrawn` event with `{message_id, attempt, session_id, target, turn_id}`.
 Dispatch keeps the event in the log and the browser feed. Envoy does not deliver it.
+HTTP delivery responses omit `withdrawn_at` on attempts a stop did not withdraw and include the withdrawal time on attempts it withdrew.
+The bus decoder accepts absence or `null` as no withdrawal.
 The live view reads the marks from Dispatch, so a second viewer or a reload also shows which messages did not run.

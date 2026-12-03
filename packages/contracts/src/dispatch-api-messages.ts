@@ -60,8 +60,8 @@ export const messageDeliveryFields = {
    */
   accepted_as: z.literal("user_turn").nullable().optional(),
   accepted_at: z.string().nullable().optional(),
-  /** The attempt's session removed this message from its queue during a stop. Null on other
-   *  attempts, absent from a Dispatch older than the field. */
+  /** When a stop removed this message from the attempt's session queue. An absent field or `null`
+   *  means the attempt was not withdrawn. */
   withdrawn_at: z.string().nullable().optional(),
 };
 

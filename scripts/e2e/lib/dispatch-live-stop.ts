@@ -862,11 +862,13 @@ async function withdrawnRead(
   );
   const at = attempt?.withdrawn_at;
   expect(
-    marked ? typeof at === "string" && Number.isFinite(Date.parse(at)) : at == null,
+    marked
+      ? typeof at === "string" && Number.isFinite(Date.parse(at))
+      : attempt !== undefined && !Object.hasOwn(attempt, "withdrawn_at"),
     `message ${id}, attempt ${attempt?.attempt}: unexpected withdrawn_at ${at}`
   );
   note(
-    `GET message ${id}: attempt ${attempt?.attempt} to ${session}, withdrawn_at ${at ?? "none"}`
+    `GET message ${id}: attempt ${attempt?.attempt} to ${session}, withdrawn_at ${at ?? "omitted"}`
   );
 }
 

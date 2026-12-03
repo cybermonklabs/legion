@@ -83,7 +83,7 @@ On `stopped`, Dispatch sets nullable `message_deliveries.withdrawn_at` on the la
 It commits the changes before returning. `withdrawn` lists the messages whose attempt to this session has a withdrawal after the commit.
 Each new mark appends a quiet `message.withdrawn` event with `{message_id, attempt, session_id, target, turn_id}`.
 
-Both OpenAPI documents and the hand-written bus schema allow `MessageDelivery.withdrawn_at` to be absent or `null`.
-Older servers omit it.
-This server writes `null` for an attempt that was not withdrawn and a timestamp for one that was.
+Both OpenAPI documents describe `MessageDelivery.withdrawn_at` as an optional timestamp.
+Dispatch omits the field on attempts a stop did not withdraw and writes the withdrawal time on attempts it withdrew.
+The bus decoder accepts absence or `null` as no withdrawal.
 See [Agent conversation interface](dispatch-agent-conversations.md) for how the live view uses the protocol.

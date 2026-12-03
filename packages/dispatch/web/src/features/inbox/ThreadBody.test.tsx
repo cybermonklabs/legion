@@ -293,7 +293,7 @@ test("an Agent row's card draws the message, the session's reply and the compose
   await waitFor(() => expect(body.querySelector("[data-inbox-agent-composer]")).not.toBeNull());
 });
 
-function readReplyAcceptedAsTurn(withdrawnAt: string | null): void {
+function readReplyAcceptedAsTurn(withdrawnAt?: string): void {
   spy("listAgents", [session]);
   spy("listAgentMessages", [
     {
@@ -315,7 +315,7 @@ function readReplyAcceptedAsTurn(withdrawnAt: string | null): void {
               reply_id: null,
               session_id: "planner",
               state: "sent",
-              withdrawn_at: withdrawnAt,
+              ...(withdrawnAt === undefined ? {} : { withdrawn_at: withdrawnAt }),
             },
           ],
           in_reply_to: "message-1",
@@ -327,7 +327,7 @@ function readReplyAcceptedAsTurn(withdrawnAt: string | null): void {
 }
 
 test("a reply the session took as a user turn says so and links the live view", async () => {
-  readReplyAcceptedAsTurn(null);
+  readReplyAcceptedAsTurn();
 
   const note = await screen.findByTestId("agent-reply-accepted");
   expect(note.textContent).toBe("Taken as a turn of the live conversation.");

@@ -15463,10 +15463,7 @@
           },
           "withdrawn_at": {
             "format": "date-time",
-            "type": [
-              "null",
-              "string"
-            ]
+            "type": "string"
           }
         },
         "required": [
@@ -28418,10 +28415,7 @@
           },
           "withdrawn_at": {
             "format": "date-time",
-            "type": [
-              "null",
-              "string"
-            ]
+            "type": "string"
           }
         },
         "required": [
