@@ -187,6 +187,7 @@ func TestEveryStreamSubjectIsALiteralPrefixAndWildcard(t *testing.T) {
 // the fix the publish went to JetStream, which never answers it while a core subscriber holds the
 // subject, so it failed at its five-second acknowledgement deadline.
 func TestAnAdHocTopicIsPublishedOverCoreNATSAndReachesItsSubscriber(t *testing.T) {
+	t.Parallel()
 	uri := testnats.URL(t)
 	client, err := ConnectOwningStream([]string{uri})
 	if err != nil {
@@ -253,6 +254,7 @@ func TestAnAdHocTopicIsPublishedOverCoreNATSAndReachesItsSubscriber(t *testing.T
 // A publish to an ad-hoc topic the server denies the publisher is a refusal naming the subject, not
 // a five-second wait: a listener whose grant leaves the topic out reports that at once.
 func TestAnAdHocPublishNATSDeniesReturnsTheDenial(t *testing.T) {
+	// Not parallel: it changes something the whole process shares: it calls t.Setenv (NATS_NKEY_SEED).
 	seed, public := testnats.User(t)
 	uri := testnats.StartNkeyGranted(t, public, grantedTopic, "_INBOX.>").URL
 	t.Setenv("NATS_NKEY_SEED", seed)

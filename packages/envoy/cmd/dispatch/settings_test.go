@@ -1041,6 +1041,26 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 				refusedWith(t, map[string]string{"DISPATCH_SEARCH_FILL": value}, `DISPATCH_SEARCH_FILL="`+value+`" (expected on or off)`)
 			}
 		},
+		"DISPATCH_SEARCH_HEDGE_AFTER": func(t *testing.T) {
+			// A positive Go duration below the bound on a search statement, whitespace at either
+			// end ignored, handed to the router, which passes it to the API's dependencies
+			// (routes.BuildAppContext), as the DISPATCH_LEGION_STATUS_SCOPE case reads it. Unset or
+			// empty, it is 0, no hedge. Any other value refuses the boot, naming the variable and
+			// the value.
+			for value, want := range map[string]time.Duration{"": 0, " ": 0, "9s": 9 * time.Second, " 9s ": 9 * time.Second, "14.999s": 14999 * time.Millisecond, "1ms": time.Millisecond} {
+				boot := resolveWith(t, map[string]string{"DISPATCH_SEARCH_HEDGE_AFTER": value})
+				if boot.SearchHedgeAfter != want {
+					t.Errorf("DISPATCH_SEARCH_HEDGE_AFTER=%q: SearchHedgeAfter = %s, want %s", value, boot.SearchHedgeAfter, want)
+				}
+				if options := appContextOptions(boot, routes.AppContextOptions{}); options.SearchHedgeAfter != want {
+					t.Errorf("DISPATCH_SEARCH_HEDGE_AFTER=%q: the router is handed SearchHedgeAfter = %s, want %s", value, options.SearchHedgeAfter, want)
+				}
+			}
+			for _, value := range []string{"0", "0s", "-9s", "15s", "1m", "9", "nine seconds"} {
+				refusedWith(t, map[string]string{"DISPATCH_SEARCH_HEDGE_AFTER": value},
+					`DISPATCH_SEARCH_HEDGE_AFTER="`+value+`" (expected a positive Go duration below 15s`)
+			}
+		},
 		"ENVOY_URL": func(t *testing.T) {
 			if boot := resolveWith(t, nil); boot.EnvoyURL != "http://127.0.0.1:9020" {
 				t.Errorf("unset: EnvoyURL = %q", boot.EnvoyURL)
@@ -1308,28 +1328,36 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 			}
 		},
 		"DISPATCH_REVIEWER_APP_ID": func(t *testing.T) {
-			if boot := resolveWith(t, nil); boot.ReviewerAppID != "" {
-				t.Errorf("unset: ReviewerAppID = %q, want empty, which records no verdict check", boot.ReviewerAppID)
+			boot := resolveWith(t, map[string]string{"DISPATCH_REVIEWER_APP_ID": " 05341243 "})
+			if boot.VerdictAppID != "5341243" {
+				t.Errorf("legacy VerdictAppID = %q, want %q", boot.VerdictAppID, "5341243")
 			}
-			boot := resolveWith(t, map[string]string{"DISPATCH_REVIEWER_APP_ID": " 5341243 "})
-			if boot.ReviewerAppID != "5341243" {
-				t.Errorf("ReviewerAppID = %q, want %q", boot.ReviewerAppID, "5341243")
-			}
+			var logged cmdtest.LockedBuffer
+			logtest.SetDefault(t, slog.NewJSONHandler(&logged, nil))
 			for _, value := range []string{"x", "0", "-1", "5341243x", "5 341 243"} {
-				refusedWith(t, map[string]string{"DISPATCH_REVIEWER_APP_ID": value}, "DISPATCH_REVIEWER_APP_ID")
+				start := len(logged.String())
+				if boot := resolveWith(t, map[string]string{"DISPATCH_REVIEWER_APP_ID": value}); boot.VerdictAppID != value {
+					t.Errorf("legacy %q: VerdictAppID = %q, want an unmatched value", value, boot.VerdictAppID)
+				}
+				var warning struct {
+					Level   string `json:"level"`
+					Message string `json:"msg"`
+					Value   string `json:"value"`
+				}
+				if err := json.Unmarshal([]byte(logged.String()[start:]), &warning); err != nil || warning.Level != "WARN" || warning.Value != value || !strings.Contains(warning.Message, "DISPATCH_REVIEWER_APP_ID") {
+					t.Errorf("invalid legacy value %q: warning = %+v, decode error = %v", value, warning, err)
+				}
 			}
-			// Its reader: the pass main starts, which compares a verdict check's app.id against
-			// this id. The pass this builds runs nothing, so the rate limits it would read make
-			// an empty database every database it needs, as the sweeper's own case above does.
+			// The former setting supplies the same verdict App ID as the current setting.
 			_, url := testnats.Start(t)
 			_, pemText := githubapptest.Key(t)
 			reconciler, err := ciReconciler(startDispatchStream(t, []string{url}, nil), &store.Store{},
-				&auth.AppConfig{ClientID: "Iv1.reviewer", PEM: pemText}, "", boot.ReviewerAppID, "", cireconcile.Interval, &registeredInstance{}, nil, newCIVerifyWatch())
+				&auth.AppConfig{ClientID: "Iv1.reviewer", PEM: pemText}, "", boot.VerdictAppID, cireconcile.Interval, &registeredInstance{}, nil, newCIVerifyWatch())
 			if err != nil || reconciler == nil {
 				t.Fatalf("build the CI reconcile pass: %+v, %v", reconciler, err)
 			}
-			if reconciler.ReviewerAppID != "5341243" {
-				t.Errorf("the pass's ReviewerAppID = %q, want %q", reconciler.ReviewerAppID, "5341243")
+			if reconciler.VerdictAppID != "5341243" {
+				t.Errorf("the pass's VerdictAppID = %q, want %q", reconciler.VerdictAppID, "5341243")
 			}
 		},
 		"DISPATCH_VERDICT_APP_ID": func(t *testing.T) {
@@ -1339,18 +1367,19 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 			if boot := resolveWith(t, map[string]string{"DISPATCH_VERDICT_APP_ID": "  "}); boot.VerdictAppID != "" {
 				t.Errorf("blank: VerdictAppID = %q, want empty", boot.VerdictAppID)
 			}
-			boot := resolveWith(t, map[string]string{"DISPATCH_VERDICT_APP_ID": " 5341240 "})
+			boot := resolveWith(t, map[string]string{"DISPATCH_VERDICT_APP_ID": " 5341240 ", "DISPATCH_REVIEWER_APP_ID": "5341243"})
 			if boot.VerdictAppID != "5341240" {
 				t.Errorf("VerdictAppID = %q, want %q", boot.VerdictAppID, "5341240")
 			}
 			for _, value := range []string{"x", "0", "-1", "5341240x", "5 341 240"} {
 				refusedWith(t, map[string]string{"DISPATCH_VERDICT_APP_ID": value}, "DISPATCH_VERDICT_APP_ID")
 			}
+			refusedWith(t, map[string]string{"DISPATCH_VERDICT_APP_ID": "x", "DISPATCH_REVIEWER_APP_ID": "5341243"}, "DISPATCH_VERDICT_APP_ID")
 			// Its reader: the pass main starts, which leaves that App's suites out of the record.
 			_, url := testnats.Start(t)
 			_, pemText := githubapptest.Key(t)
 			reconciler, err := ciReconciler(startDispatchStream(t, []string{url}, nil), &store.Store{},
-				&auth.AppConfig{ClientID: "Iv1.verdict", PEM: pemText}, "", "", boot.VerdictAppID, cireconcile.Interval, &registeredInstance{}, nil, newCIVerifyWatch())
+				&auth.AppConfig{ClientID: "Iv1.verdict", PEM: pemText}, "", boot.VerdictAppID, cireconcile.Interval, &registeredInstance{}, nil, newCIVerifyWatch())
 			if err != nil || reconciler == nil {
 				t.Fatalf("build the CI reconcile pass: %+v, %v", reconciler, err)
 			}
@@ -2542,26 +2571,23 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 			}
 			refusedWith(t, map[string]string{"DISPATCH_TEST_CREATE_STAGED": "1"}, "DISPATCH_TEST_HOOKS=1 required with DISPATCH_TEST_CREATE_STAGED")
 			// Its reader: a process started with it takes a document that puts a decision block,
-			// which its manifest stages for the next version, into a document that holds none. The
-			// same process started without it refuses that document, as a typed block it reads but
-			// cannot write yet. A subprocess runs the shipped manifest alone, so this case writes the
-			// element the shipped manifest stages now: decision, the one of its staged elements that
-			// stands in a document by itself, since a reading sits in a decision or an ask and shaped
-			// is an attribute of an ask. It moves to the next staged element at the version that
-			// makes decision creatable; pmdoc's TestATestProcessCreatesAStagedElementOnlyWhenTold
-			// holds the hook on a made-up element. This manifest creates plan_task's merges, so
-			// each process, with the setting or without it, takes a plan that puts merges into a
-			// document that holds none.
+			// and a plan that puts plan_role, both of which its manifest stages for the next
+			// version, into a document that holds none. The same process started without it refuses
+			// each, as a typed block it reads but cannot write yet. A subprocess runs the shipped
+			// manifest alone, so this case writes the elements the shipped manifest stages now that
+			// stand in a document by themselves: decision and plan_role, since a reading sits in a
+			// decision or an ask and shaped is an attribute of an ask. It moves to the next staged
+			// element at each version that makes decision or plan_role creatable; pmdoc's
+			// TestATestProcessCreatesAStagedElementOnlyWhenTold holds the hook on a made-up element.
+			// This manifest creates plan_task's merges, so each process, with the setting or without
+			// it, takes a plan that puts merges into a document that holds none.
 			t.Run("process", func(t *testing.T) {
-				document, err := json.Marshal(map[string]string{
-					"name":    "decision.md",
-					"content": "The day it ships.\n\n:::decision{#decide}\nWe chose Friday.\n:::\n",
-				})
-				if err != nil {
-					t.Fatal(err)
+				staged := []struct{ element, name, content string }{
+					{"decision", "decision.md", "The day it ships.\n\n:::decision{#decide}\nWe chose Friday.\n:::\n"},
+					{"plan_role", "plan.md", ":::plan_task{#default}\nShip it.\n:::\n\n:::plan_role{#prober type=\"testing\" model=\"m\"}\nProbe it.\n:::\n"},
 				}
-				plan, err := json.Marshal(map[string]string{
-					"name":    "plan.md",
+				merges, err := json.Marshal(map[string]string{
+					"name":    "merges.md",
 					"content": ":::plan_task{#default merges=\"true\"}\nShip it.\n:::\n",
 				})
 				if err != nil {
@@ -2570,9 +2596,9 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 				for _, run := range []struct {
 					env     map[string]string
 					status  int
-					refusal string
+					refuses bool
 				}{
-					{env: nil, status: http.StatusBadRequest, refusal: `this Dispatch build reads typed block "decision" but cannot write it yet`},
+					{env: nil, status: http.StatusBadRequest, refuses: true},
 					{env: map[string]string{"DISPATCH_TEST_CREATE_STAGED": "1"}, status: http.StatusCreated},
 				} {
 					database := storetest.Open(t)
@@ -2580,14 +2606,24 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 					process.waitHealthy(t)
 					process.createProject(t, "ACME", "Acme")
 					key, _ := process.createIssueIn(t, "ACME", "A decision in a document of its own", "Ship it.")
-					answer := process.send(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", string(document), asUser(dispatchTestLogin))
-					var refused struct {
-						Error string `json:"error"`
+					for _, document := range staged {
+						body, err := json.Marshal(map[string]string{"name": document.name, "content": document.content})
+						if err != nil {
+							t.Fatal(err)
+						}
+						answer := process.send(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", string(body), asUser(dispatchTestLogin))
+						var refused struct {
+							Error string `json:"error"`
+						}
+						refusal := ""
+						if run.refuses {
+							refusal = fmt.Sprintf("this Dispatch build reads typed block %q but cannot write it yet", document.element)
+						}
+						if err := json.Unmarshal(answer.body, &refused); err != nil || answer.status != run.status || !strings.Contains(refused.Error, refusal) {
+							t.Errorf("%v: the post of a document holding a %s block answered %s, want %d %q", run.env, document.element, answer, run.status, refusal)
+						}
 					}
-					if err := json.Unmarshal(answer.body, &refused); err != nil || answer.status != run.status || !strings.Contains(refused.Error, run.refusal) {
-						t.Errorf("%v: the post of a document holding a decision answered %s, want %d %q", run.env, answer, run.status, run.refusal)
-					}
-					planned := process.send(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", string(plan), asUser(dispatchTestLogin))
+					planned := process.send(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", string(merges), asUser(dispatchTestLogin))
 					if planned.status != http.StatusCreated {
 						t.Errorf("%v: the post of a plan that puts merges into a document that holds none answered %s, want %d: this build creates merges", run.env, planned, http.StatusCreated)
 					}

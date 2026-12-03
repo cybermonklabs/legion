@@ -168,7 +168,8 @@ func issuesShadow(cut string) string {
 		public.title_lexemes(` + title + `) as title_lexemes,
 		s.payload->>'repo' as repo,
 		null::timestamptz as last_event_at,
-		null::bigint as last_event_at_seq
+		null::bigint as last_event_at_seq,
+		(s.payload->>'due_date')::date as due_date
 	from public.issues i
 	cross join lateral (` + issueStateAt("i", cut) + `) s`
 }

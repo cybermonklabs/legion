@@ -211,10 +211,11 @@ func (i DispatchIssue) LabelSetByPerson() bool {
 	return dispatch.Actor{Kind: i.LabelSetter}.Person()
 }
 
-// ObservedIssue is issue as Dispatch's detail shows it now, as an Observed fact at the sequence
-// Dispatch has run to: its status, title, parent, rank, priority, labels, hand-over, blockers and
-// repository, with no event's type or actor, since no one event wrote that state.
-// release_children's todo child and an unrecorded issue's admission event are applied from it.
+// ObservedIssue is issue as Dispatch's row of it shows it now (dispatch.Client.IssueRow), as an
+// Observed fact at the sequence Dispatch has run to: its status, title, parent, rank, priority,
+// labels, hand-over, blockers and repository, with no event's type or actor, since no one event
+// wrote that state. release_children's todo child and an unrecorded issue's admission event are
+// applied from it.
 func ObservedIssue(issue dispatch.Issue) DispatchIssue {
 	parent := ""
 	if issue.Parent != nil {
@@ -228,7 +229,7 @@ func ObservedIssue(issue dispatch.Issue) DispatchIssue {
 
 // OwnStatusWrite is the event the daemon's own status write makes, as the Dispatch consumer
 // decodes it (decodeDispatchEvent): written is the issue Dispatch answered that write with
-// (dispatch.Client.SetStatus), the state the event carries, at the event's sequence, and its actor
+// (dispatch.Client.SetStatusAt), the state the event carries, at the event's sequence, and its actor
 // is the daemon's own session. An API route that writes a status applies it in the request, so the
 // record does not wait for the event to come back through the consumer; the event, at a sequence no
 // later than this one, then finds its fence.
@@ -1375,13 +1376,15 @@ type PullRequestReviewRequests struct {
 
 func (PullRequestReviewRequests) namedIssue() (string, bool) { return "", false }
 
-// PullRequestMerged records GitHub's terminal merged observation: the merge commit, and HeadSHA,
-// the head the pull request merged at, "" when the observation names none.
+// PullRequestMerged records GitHub's terminal merged observation: the merge commit, the head
+// and base it merged, and GitHub's merge time. A field is zero if the observation omits it.
 type PullRequestMerged struct {
 	Repo     string
 	Number   int
 	MergeSHA string
 	HeadSHA  string
+	Base     string
+	MergedAt time.Time
 }
 
 func (PullRequestMerged) namedIssue() (string, bool) { return "", false }
@@ -2302,20 +2305,24 @@ func (f RetroBoundEnded) namedIssue() (string, bool) { return f.Issue, true }
 
 // ListenerWake is one report the Envoy listener publishes on notifications.legion.wake, the one
 // subject whose consumer every daemon runs: the listener alone sees a message published to a
-// role topic with no live holder and a message sent to the agent subject of a session that is
-// gone, and both must bring a released pod back. The listener does not know which daemon owns a
-// session and must not learn: it reports the role token or the session id it saw, every daemon
-// reads the report, and each acts only on a released claim of its own project.
+// role topic with no live holder, a message sent to the agent subject of a gone session, or a
+// message published on a topic a gone session follows, and each must bring a released pod back.
+// The listener does not know which daemon owns a session and must not learn: it reports the role
+// token or the session id it saw, every daemon reads the report, and each acts only on a released
+// claim of its own project.
 //
-// Kind is ListenerWakeRole, ListenerWakeAgent or ListenerWakeReady. Role is the claim token of
-// the role topic a message was published to, Session the session a message was sent to, and At
-// the listener's own clock at the report, because the stream's store time is the NATS server's.
+// Kind is ListenerWakeRole, ListenerWakeAgent, ListenerWakeFollowed or ListenerWakeReady. Role
+// is the claim token of the role topic a message was published to. Session is the session a
+// message was sent to or the session that follows Topic, the subject the message was published
+// on. At is the listener's own clock at the report, because the stream's store time is the NATS
+// server's.
 // A ListenerWakeReady report names neither a role nor a session: it is the positive liveness
 // signal R7's gate reads, published at the listener's start and every five minutes after it.
 type ListenerWake struct {
 	Kind    string
 	Role    string
 	Session string
+	Topic   string
 	At      time.Time
 	// Report is the listener's own id for this report, which makes a redelivered report the same
 	// wake rather than a second one.
@@ -2326,9 +2333,10 @@ func (ListenerWake) namedIssue() (string, bool) { return "", false }
 
 // The kinds a ListenerWake report carries, as the listener writes them on the wire.
 const (
-	ListenerWakeRole  = "role_message"
-	ListenerWakeAgent = "agent_message"
-	ListenerWakeReady = "listener_ready"
+	ListenerWakeRole     = "role_message"
+	ListenerWakeAgent    = "agent_message"
+	ListenerWakeFollowed = "followed_topic"
+	ListenerWakeReady    = "listener_ready"
 )
 
 // PodBackstopDue is one armed backstop of a released pod coming due (the pod_wake_backstops row
@@ -2734,7 +2742,8 @@ func NotCurrentPhase(role claim.Role, p phase.Phase, issue string) *Refusal {
 // ended (workflow's lateReport).
 //
 // Where the two differ, the rule first asks whether the role works the phase the issue stands in,
-// because the entry it compares is the role's own row's, which stays where the role's last phase
+// a running step of the role standing there (record.Issue.RunsAt), because the entry it
+// compares is the role's own row's, which stays where the role's last phase
 // left it. A claim can still serve an earlier entry after the issue has left the role's phase: a
 // taken completion always moves the phase on, so a behind completion taken here leaves its claim
 // serving the entry it was behind on, and an issue can leave the phase again before a turn that
@@ -2749,11 +2758,8 @@ func NotCurrentPhase(role claim.Role, p phase.Phase, issue string) *Refusal {
 // completion of a phase it no longer works, and is recorded nowhere: the row keeps the run it
 // stands on.
 //
-// A completion at admitted is answered so too, whichever role sends it. Admitted is the
-// architect's own phase (phase.RoleFor), and the architect completes nothing (workflow's handoff
-// refuses it ACCEPTANCE_IS_SIGN_OFF), so the guard keeps the answer a completion at admitted had
-// while no role was named for that phase (dispatch://INFRA-2614, R2), now that a root's architect
-// holds an entry there.
+// A completion at admitted is answered so too, whichever role sends it: no step runs there
+// (record.RunningOf), so no role works it, the architect, whose own phase it is, among them.
 //
 // An entry above the row's is refused with the entry below it (unraisedEntry), though the record
 // should never produce it: the transition raises the row's entry in the transaction that composes
@@ -2765,7 +2771,7 @@ func EntryFence(issue record.Issue, role claim.Role, entry, current int64, moved
 		return nil
 	}
 	p := issue.Phase
-	if p == phase.Admitted || phase.RoleFor(p) != role {
+	if !issue.RunsAt(p, role) {
 		return NotCurrentPhase(role, p, issue.Key)
 	}
 	if entry > current {

@@ -33,15 +33,15 @@ const censusNames = 20
 
 // Report is one run of the report over a pull request.
 type Report struct {
-	Schema         string // Schema
+	Schema         string
 	Base, Head     string // commit SHAs
 	PullRequest    int    // from GITHUB_EVENT_PATH; 0 off CI
 	Census         census.Census
 	CensusChanged  bool     // the change edits the census, the root .gitattributes
 	ChangedPins    []string // pin files the change edits
-	ChangedConfigs []string // tools' configuration files the change edits
-	Unread         []string // changed classes with no tool, each "class: reason"
-	Notes          []string // what else the summary says, such as a queue wait the report could not read
+	ChangedConfigs []string
+	Unread         []string
+	Notes          []string
 	Rows           []run.Row
 }
 
@@ -165,9 +165,9 @@ func Unread(env run.Env, changes []gitx.Change) ([]string, error) {
 // line is one line of the summary.
 type line struct {
 	text    string
-	finding bool // one finding of a list, which the truncation notice counts
-	opens   bool // opens a <details> block
-	closes  bool // closes it
+	finding bool
+	opens   bool
+	closes  bool
 }
 
 const closeDetails = "</details>"

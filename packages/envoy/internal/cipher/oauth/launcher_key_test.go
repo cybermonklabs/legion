@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
@@ -30,7 +31,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store"
-	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
@@ -209,11 +209,7 @@ func newLauncherAPI(t *testing.T, pool *pgxpool.Pool) *launcherAPI {
 	t.Cleanup(srv.Close)
 	issuer := oidctest.New(t)
 	key := issuer.PublishKey(t, "launcher-api-key")
-	keys, err := oidc.NewKeys(context.Background(), issuer.URL())
-	if err != nil {
-		t.Fatalf("oidc.NewKeys: %v", err)
-	}
-	accounts := enroll.K8sPodVerifier{Verifier: oidc.NewWithKeys(issuer.URL(), launcherAPIAudience, keys)}
+	accounts := ciphertest.ClusterPods(t, issuer.URL(), launcherAPIAudience)
 	enr := &enroll.Service{Store: st, Lease: time.Hour, Pod: accounts, ServiceLogins: map[string]string{ciphertest.DaemonAccount: "legion-daemon"}}
 	rules := policytest.Current(t, memory.New())
 	provider := ciphertest.NewOAuthProvider(t, st, issuer)
@@ -226,8 +222,8 @@ func newLauncherAPI(t *testing.T, pool *pgxpool.Pool) *launcherAPI {
 	unbounded := ratelimit.Limit{Every: time.Nanosecond, Burst: 1000}
 	api.Register(mux, api.Deps{
 		PublicURL:      srv.URL,
-		APIAccounts:    map[string]api.Account{ciphertest.APIAccount: ciphertest.Caller(t, ciphertest.APICaller)},
-		AccountTokens:  accounts,
+		APIAccounts:    map[identity.Account]api.Account{ciphertest.ClusterAccount(t, ciphertest.APIAccount): ciphertest.Caller(t, ciphertest.APICaller)},
+		Callers:        ciphertest.ClusterCallers(t, issuer.URL(), launcherAPIAudience),
 		Enroll:         enr,
 		Machine:        &requests.Machine{Store: st, Policy: rules, Audience: srv.URL, Skew: time.Minute},
 		MachineLogin:   logins,

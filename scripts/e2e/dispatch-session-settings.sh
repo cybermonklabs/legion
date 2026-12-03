@@ -89,9 +89,9 @@ anthropic_url=${SESSION_SETTINGS_ANTHROPIC_BASE_URL:-}
 openai_url=${SESSION_SETTINGS_OPENAI_BASE_URL:-}
 unset SESSION_SETTINGS_ANTHROPIC_BASE_URL SESSION_SETTINGS_OPENAI_BASE_URL
 
-# The nats-server the run installs when the caller names none: the hub's v2.15.1, the version
-# packages/envoy/go.mod pins, as child-adoption.sh installs it. The Envoy listener refuses a
-# nats-server below v2.11.12, v2.12.4 or v2.14.0 (packages/envoy/natsversion).
+# The nats-server the run installs when the caller names none: v2.15.1, the version
+# packages/envoy/go.mod pins and the VM hub runs, as child-adoption.sh installs it. The Envoy
+# listener refuses a nats-server below v2.11.12, v2.12.4 or v2.14.0 (packages/envoy/natsversion).
 nats_version=v2.15.1
 
 root=$(cd "$(dirname "$0")/../.." && pwd)

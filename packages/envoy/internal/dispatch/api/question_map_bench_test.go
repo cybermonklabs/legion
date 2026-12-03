@@ -78,8 +78,6 @@ func BenchmarkQuestionMapRead(b *testing.B) {
 	awaitProductionShape(b, database, noBlocks.PrimaryArtifactID, 0)
 	awaitProductionShape(b, database, threeBlocks.PrimaryArtifactID, len(productionQuestionBlocks))
 
-	// questionMap reads the question map of source kind id as alice, on a request roundTrips
-	// counts.
 	questionMap := func(b *testing.B, kind, id string) *httptest.ResponseRecorder {
 		b.Helper()
 		ctx := context.WithValue(context.Background(), countedRead{}, true)
@@ -152,9 +150,6 @@ func createShapeIssue(b *testing.B, handler http.Handler, title, spec string) st
 	}](b, created)
 }
 
-// productionSpec is a spec of productionSpecBytes as settlement stores it, declaring the first
-// blocks of productionQuestionBlocks: about 300 paragraphs of plain prose, with a question block
-// after each 75th, and a last paragraph that fills the spec to its size.
 func productionSpec(blocks int) string {
 	var spec strings.Builder
 	spec.WriteString("# The rollout plan\n\n")
@@ -175,8 +170,6 @@ func productionSpec(blocks int) string {
 	return spec.String()
 }
 
-// awaitProductionShape waits until the spec document owes no settlement and holds the asks of its
-// blocks, and then fails unless its latest version is productionSpecBytes long.
 func awaitProductionShape(b *testing.B, database *store.Store, document string, asks int) {
 	b.Helper()
 	ctx := context.Background()
