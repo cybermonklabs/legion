@@ -134,3 +134,72 @@ func TestALetGoDuringACompactionAfterATakesTurnEndedFinishesItsTask(t *testing.T
 		})
 	}
 }
+
+func TestAFalseDeathOfATakeRestoresTheEarlierEndAndTaskMarks(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		marks bool
+	}{
+		{"clears the false death's marks", false},
+		{"restores the earlier end's marks", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newBareTakeHarness(t)
+			h.manualTakes()
+			c := reconnectFixture(StateWorking)
+			d := c.Pending
+			d.Interrupted, d.OutOfMemory = tc.marks, tc.marks
+			earlier := EndedWork{At: epoch, Cause: "the earlier process ended", Generation: c.Generation - 1,
+				Turn: true, TaskTurn: true, Told: true, ToldBy: d.ID}
+			c.EndedWork = earlier
+			h.restore(c)
+			store := &unansweredCheckLaunchStore{memStore: h.store, failing: true}
+			h.m.deps.Store = store
+
+			gone := RuntimeObservation{Observation: runtime.Observation{
+				Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now(), OutOfMemory: !tc.marks,
+			}}
+			if err := h.handle(gone); err == nil {
+				t.Fatal("want the lifecycle check to refuse the relaunch")
+			}
+			for _, got := range []Claim{h.claim(), h.store.load(h.token)} {
+				e, p := got.EndedWork, got.Pending
+				if p == nil || p.ID != d.ID || p.taken() || !p.Interrupted || p.OutOfMemory != !tc.marks {
+					t.Fatalf("pending after the death report = %+v; want task %q taken back with that death's marks", p, d.ID)
+				}
+				if !e.Died || e.TookBack != d.ID || e.TookBackEarlierTask != tc.marks || e.TookBackEarlierOutOfMemory != tc.marks ||
+					e.Earlier == nil || e.Earlier.Told || e.Earlier.ToldBy != "" {
+					t.Errorf("end after the death report = %+v, earlier = %+v; want the earlier record untold and the take-back of %q with prior marks %t",
+						e, e.Earlier, d.ID, tc.marks)
+				}
+			}
+
+			readRunning(t, h.harness)
+			earlier.Told, earlier.ToldBy, earlier.SentAgain = false, "", d.ID
+			h.wantEnded(earlier)
+			for _, got := range []Claim{h.claim(), h.store.load(h.token)} {
+				if p := got.Pending; p == nil || p.Interrupted != tc.marks || p.OutOfMemory != tc.marks {
+					t.Errorf("pending after a running report = %+v; want prior interruption and out-of-memory marks %t", p, tc.marks)
+				}
+			}
+		})
+	}
+}
+
+func TestFinishingATakeClearsTheSentAgainMark(t *testing.T) {
+	h := newBareTakeHarness(t)
+	h.manualTakes()
+	c := reconnectFixture(StateWorking)
+	c.EndedWork = EndedWork{At: epoch, Cause: "the earlier process ended", Generation: c.Generation - 1,
+		Told: true, SentAgain: c.Pending.ID}
+	h.restore(c)
+	h.helloOf(true, true)
+	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+	h.mustReport(nil)
+	h.wantFinishedTask(c.Pending.Number)
+	for _, got := range []Claim{h.claim(), h.store.load(h.token)} {
+		if got.EndedWork.SentAgain != "" {
+			t.Errorf("finished task still named by SentAgain: %q", got.EndedWork.SentAgain)
+		}
+	}
+}

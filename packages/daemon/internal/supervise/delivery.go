@@ -2946,24 +2946,7 @@ func (m *Machine) takeBackInterrupted(ctx context.Context, why string, outOfMemo
 	doubt := m.confirmationInDoubt()
 	untold := m.untellInFlight()
 	stored := m.stored()
-	// Store the new id and the earlier task's marks with the new delivery so a restart
-	// can undo the take-back: the death's record keeps an earlier launch's (EndedWork.Earlier),
-	// told or not, whose take-back may have marked this task. A prompt run to a clean result this
-	// daemon took (ran) was no interrupted turn, and a telling by the confirmation this clears
-	// with no such result goes back to untold, in a copy that memory takes once the write lands.
-	e := &stored.EndedWork
-	keptEarlier := e.Died && e.Generation == m.claim.Generation && e.Earlier != nil
-	if keptEarlier {
-		ran := m.ranTask == p.ID
-		e.TookBack = next.ID
-		e.TookBackEarlierTask = e.Earlier.TaskTurn && p.Interrupted && !ran
-		e.TookBackEarlierOutOfMemory = e.TookBackEarlierTask && p.OutOfMemory
-		if e.Earlier.Told && e.Earlier.ToldBy == p.ID && !ran {
-			earlier := *e.Earlier
-			earlier.Told, earlier.ToldBy = false, ""
-			e.Earlier = &earlier
-		}
-	}
+	keptEarlier := m.rememberFalseDeathTakeBack(&stored.EndedWork, next.ID, p)
 	var handshakeMoved bool
 	if doubt {
 		stored.Handshake, handshakeMoved = m.claim.Handshake.unconfirmed(*p)

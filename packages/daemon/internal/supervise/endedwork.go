@@ -602,6 +602,25 @@ func (m *Machine) recordGoneEnd(ctx context.Context, cause string, death runtime
 	m.recordEnd(ctx, cause, death, fromOutside, displaced, died)
 }
 
+// rememberFalseDeathTakeBack saves the task's ID and earlier marks so a report that finds the
+// process running can undo the take-back (reportedProcess). Without a clean result, an earlier
+// record told by this task must be told again. The caller writes these changes with the delivery.
+func (m *Machine) rememberFalseDeathTakeBack(e *EndedWork, nextID string, p *Delivery) bool {
+	if !e.Died || e.Generation != m.claim.Generation || e.Earlier == nil {
+		return false
+	}
+	ran := m.ranTask == p.ID
+	e.TookBack = nextID
+	e.TookBackEarlierTask = e.Earlier.TaskTurn && p.Interrupted && !ran
+	e.TookBackEarlierOutOfMemory = e.TookBackEarlierTask && p.OutOfMemory
+	if e.Earlier.Told && e.Earlier.ToldBy == p.ID && !ran {
+		earlier := *e.Earlier
+		earlier.Told, earlier.ToldBy = false, ""
+		e.Earlier = &earlier
+	}
+	return true
+}
+
 // endState is the claim's state as a let-go reads it for the turn it cuts off (recordEnd): the
 // claim's own, except for a claim stored working for nothing that runs, which reads as the state
 // it is given back in. That is the state a held suspension running at the end of the turn or the

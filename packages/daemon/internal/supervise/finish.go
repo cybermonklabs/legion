@@ -158,6 +158,9 @@ func (m *Machine) retireTask(ctx context.Context, finished bool) error {
 		retired.TaskFinished, retired.TaskFinishedSession = p.Number, retired.Session
 	}
 	retired.Budgets.Deaths = 0
+	if retired.EndedWork.SentAgain == p.ID {
+		retired.EndedWork.SentAgain = ""
+	}
 	err := m.writeClaim(ctx, func(ctx context.Context) error {
 		return m.deps.Store.RetireDelivery(ctx, retired, p.ID)
 	})

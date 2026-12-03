@@ -254,9 +254,10 @@ func (m *Machine) interruptedTake(ctx context.Context, why string, outOfMemory b
 	next, stored := *p, m.stored()
 	claimMoved := m.takeAwaitsTurn() && m.giveBackTake(&stored, &next)
 	cut := m.dropTake(&next, m.inTurn() || m.takesTurnRan(), outOfMemory)
+	keptEarlier := m.rememberFalseDeathTakeBack(&stored.EndedWork, next.ID, p)
 	method := "PutDelivery"
 	var err error
-	if claimMoved {
+	if claimMoved || keptEarlier {
 		method = "PutClaimAndDelivery"
 		err = m.putClaimAndDelivery(ctx, stored, next)
 		m.recorded(ctx, err)
