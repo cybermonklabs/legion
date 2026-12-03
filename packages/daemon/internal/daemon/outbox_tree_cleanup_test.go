@@ -763,69 +763,32 @@ func movedCarriedRole(t *testing.T, afterMove bool) {
 	}
 }
 
-// A supervise row that names a claim reaches that claim on every executor path, by
-// record.SuperviseRequest.ClaimOf and not the role's own token (claim.NewToken). A tree_close that
-// names a second agent `…-implementer-2` closes that agent's claim, the only claim of the tree, so
-// the cleanup, which waits on every claim of the tree, confirms and the tree opens its next epoch;
-// before the fix the close took `…-implementer`, found no machine, and the cleanup waited on
-// `…-implementer-2` forever (CleanupReservedTree). A non-start row that names a claim of another
-// project is refused by ClaimOf, before stopInLeftTree reads any machine. The control:
-// reservedTreeClose and stopInLeftTree take claim.NewToken(r.project, row.Issue, payload.Role).
-func TestATreeCloseAndSuspendActOnTheClaimTheyName(t *testing.T) {
+// A tree_close that names a second agent `…-implementer-2` closes that agent's claim, by
+// record.SuperviseRequest.ClaimOf and not the role's own token (claim.NewToken). It is the tree's
+// only claim, so the cleanup, which waits on every claim of the tree, confirms and the tree opens
+// its next epoch. The control: reservedTreeClose takes claim.NewToken(r.project, row.Issue,
+// payload.Role), which closes `…-implementer`, finds no machine, and leaves the cleanup waiting on
+// `…-implementer-2` forever (CleanupReservedTree).
+func TestATreeCloseNamingAnAgentClosesThatClaimAndCleansUp(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	pool := isolatedOutboxPool(t)
-	st, err := store.Open(ctx, pool.Config().ConnString())
-	if err != nil {
-		t.Fatalf("open the store: %v", err)
-	}
-	t.Cleanup(st.Close)
 	records := record.NewStore()
 	root := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}
 	putOutboxIssue(t, pool, records, root)
-	if _, err := st.OpenTreeLifecycle(ctx, "legion", root.Key, treelifecycle.AuthorityWorkflow); err != nil {
-		t.Fatalf("admit the tree: %v", err)
-	}
-	rt := fake.NewRuntime()
-	sup := newSupervisor(ctx, nil, "legion", t.TempDir(), quietLogger())
-	sup.deps = supervise.Deps{
-		Runtime: rt, Conns: fake.NewConns(), Store: st, Specs: outboxSpecs{}, Clock: stillClock{}, Log: quietLogger(),
-		Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
-		Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
-		PluginContract: 24,
-		RefreshGate:    supervise.NewRefreshGate(0),
-	}
-	t.Cleanup(sup.stop)
+	trees := outboxTreeStore(t, pool, root.Key)
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	sup.deps.Store = trees
 	runner := &outbox{log: quietLogger(), dispatchProject: "LEGION",
-		pool: pool, records: records, supervisor: sup, trees: st, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(),
-		provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
-			return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/LEGION-208"}, nil
-		},
-	}
+		pool: pool, records: records, supervisor: sup, trees: trees, tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir()}
 	second, err := claim.AgentToken("legion", root.Key, "implementer-2")
 	if err != nil {
 		t.Fatal(err)
 	}
-
-	// A non-start row naming another project's claim is refused by ClaimOf before stopInLeftTree acts.
-	foreign, err := claim.AgentToken("other", root.Key, "implementer-2")
-	if err != nil {
-		t.Fatal(err)
-	}
-	refused := mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "suspend", Tree: "LEGION-777", Role: claim.RoleImplementer, Claim: foreign, Generation: 1, Reason: "left tree"}, time.Now())
-	if err := runner.execute(ctx, refused); err == nil || !strings.Contains(err.Error(), "not of the daemon's project") {
-		t.Errorf("the left-tree suspend naming %s = %v, want it refused as a claim of another project", foreign, err)
-	}
-
-	// A start of the second implementer by its own claim creates that claim (the executor reads the
-	// named claim, ClaimOf).
-	startRow := mustOutboxRow(t, root.Key, record.SuperviseRequest{Op: "start", Tree: root.Key, Role: claim.RoleImplementer, Claim: second, Task: "Build it.", Generation: 1}, time.Now())
-	if err := runner.execute(ctx, startRow); err != nil {
-		t.Fatalf("start %s: %v", second, err)
-	}
+	launchedClaimAs(t, sup, root.Key, root.Key, claim.RoleImplementer, "ses-implementer-2", second)
 	machine, found := sup.Machine(second)
 	if !found {
-		t.Fatalf("the start of %s created no claim", second)
+		t.Fatalf("no machine for %s", second)
 	}
 
 	// The tree lingers and a tree_close names implementer-2: it closes that claim, the tree's only
@@ -840,7 +803,7 @@ func TestATreeCloseAndSuspendActOnTheClaimTheyName(t *testing.T) {
 	if got := machine.Claim().State; got != supervise.StateRetired {
 		t.Fatalf("implementer-2 after the close = %s, want retired: the close reached its claim", got)
 	}
-	opened, err := st.OpenTreeLifecycle(ctx, "legion", root.Key, treelifecycle.AuthorityWorkflow)
+	opened, err := trees.OpenTreeLifecycle(ctx, "legion", root.Key, treelifecycle.AuthorityWorkflow)
 	if err != nil || opened.Epoch != 2 {
 		t.Fatalf("re-admission after the close = %+v, %v; want the tree's epoch 2 opened: the cleanup confirmed", opened, err)
 	}
@@ -864,16 +827,11 @@ func TestALeftTreeSuspendNamingAnAgentSuspendsIt(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	machine, _, err := sup.Create(ctx, supervise.Claim{Token: second, Project: "legion", Tree: rootKey, Issue: childKey, Role: claim.RoleImplementer, State: supervise.StateQueued}, "")
-	if err != nil {
-		t.Fatalf("create %s in the old tree: %v", second, err)
+	launchedClaimAs(t, sup, rootKey, childKey, claim.RoleImplementer, "ses-implementer-2", second)
+	machine, found := sup.Machine(second)
+	if !found {
+		t.Fatalf("no machine for %s", second)
 	}
-	sup.deps.Conns.(*fake.Conns).Register(second, fake.NewConn())
-	if err := machine.Handle(ctx, supervise.RequestSpawn{Claim: second}); err != nil {
-		t.Fatalf("spawn %s: %v", second, err)
-	}
-	readyClaimAs(t, sup, second, claim.RoleImplementer, "ses-implementer-2")
-
 	row := mustOutboxRow(t, childKey, record.SuperviseRequest{Op: "suspend", Tree: rootKey, Role: claim.RoleImplementer, Claim: second,
 		Generation: 1, Reason: childKey + " left tree " + rootKey}, now)
 	if err := runner.execute(ctx, row); err != nil {

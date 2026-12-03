@@ -2,6 +2,7 @@ package record
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -1706,10 +1707,9 @@ func SuperviseClaimNamed(project, issue string, role claim.Role, token claim.Tok
 
 // ClaimOf is the claim r, a supervise row of issue, stands for: the claim it names, else its
 // role's own token (claim.NewToken), which a row of a role's own claim names none of
-// (SuperviseClaimNamed). It is the one reading of a row's claim and the one check of its project:
-// project is the daemon's own, which the record cannot know at the enqueue, so a named claim of
-// another project is refused here, before any executor path acts on it. project is the project's
-// token.
+// (SuperviseClaimNamed). It is the one reading of a row's claim and the one check of its project,
+// the daemon's own token: the record cannot know it at the enqueue, so ClaimOf refuses a named
+// claim of another project before any executor path acts on it.
 func (r SuperviseRequest) ClaimOf(project, issue string) (claim.Token, error) {
 	if r.Claim == "" {
 		return claim.NewToken(project, issue, r.Role)
@@ -3685,7 +3685,7 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if !validSuperviseOp(value.Op) {
 			return fmt.Errorf("unknown supervise operation %q", value.Op)
 		}
-		if err := namedClaim(value.Claim, issue); err != nil {
+		if err := namedClaim(value.Claim, cmp.Or(value.Issue, issue)); err != nil {
 			return err
 		}
 		if value.Op == "start" && value.Tree == "" {
@@ -4397,9 +4397,8 @@ func controllerOnlyNoticeKind(kind NoticeKind) bool {
 }
 
 // namedClaim refuses a claim a row of issue names that is no agent's claim token (claim.Token.Cut)
-// or is a claim of another issue, so such a row is never written. A row that names none passes. The
-// claim's project is the executor's to check (SuperviseRequest.ClaimOf), since the record cannot
-// know the daemon's project.
+// or is a claim of another issue, so such a row is never written; a row that names none passes. The
+// claim's project is ClaimOf's to check at the executor (SuperviseRequest.ClaimOf).
 func namedClaim(named claim.Token, issue string) error {
 	if named == "" {
 		return nil

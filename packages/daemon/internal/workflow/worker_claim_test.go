@@ -313,7 +313,7 @@ type everyClaimRow struct {
 // for the tester's own token, the claim left out. Where the tester's row runs no step, the tester's
 // own claim is its worker, so leaving it out leaves out the row by role and `…-checker` still gets
 // its own row. The test proves which rows are queued. The executor acts on the claim each row
-// stands for, which the daemon's TestATreeCloseAndSuspendActOnTheClaimTheyName proves (ClaimOf).
+// stands for, which the daemon's TestATreeCloseNamingAnAgentClosesThatClaimAndCleansUp proves (ClaimOf).
 func TestEveryClaimSparesTheRoleWhoseStepsWorkerIsExcepted(t *testing.T) {
 	t.Parallel()
 	const keyed = claim.Token("legion-legion-legion-208-checker")

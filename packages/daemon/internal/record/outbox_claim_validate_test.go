@@ -45,3 +45,21 @@ func TestASuperviseClaimIsAClaimOfItsOwnIssue(t *testing.T) {
 		})
 	}
 }
+
+// A `pause_stop` row keyed by the project names the claim's issue in its payload
+// (SuperviseRequest.Issue, pause.StopKey), and the executor reads the claim from that issue
+// (SuperviseRequest.ClaimOf over cmp.Or(Issue, row key)). So namedClaim checks a named claim
+// against value.Issue where it is set, not the row's project key: a project-keyed stop that names
+// a claim of its own issue passes. The control is namedClaim checked against the row's key alone,
+// which refuses the claim as not of the key "LEGION".
+func TestAProjectKeyedPauseStopNamesAClaimOfItsIssue(t *testing.T) {
+	t.Parallel()
+	named, err := claim.AgentToken("legion", "LEGION-208", "implementer-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	row := SuperviseRequest{Op: "pause_stop", Tree: "LEGION-208", Role: claim.RoleImplementer, Claim: named, Issue: "LEGION-208", Pause: 1}
+	if err := validateOutboxPayload("LEGION", row); err != nil {
+		t.Errorf("validateOutboxPayload of a project-keyed pause_stop naming %s = %v, want it taken", named, err)
+	}
+}
