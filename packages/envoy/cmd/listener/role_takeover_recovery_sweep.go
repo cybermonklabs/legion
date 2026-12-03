@@ -200,7 +200,7 @@ func scanTakeoverRecoverySubjects(ctx context.Context, cfg listenerDeliveryHandl
 		return result, nil
 	}
 	js := cfg.client.JS()
-	before, err := js.StreamInfo(bus.Stream, nats.Context(ctx))
+	before, err := js.StreamInfo(bus.Stream, &nats.StreamInfoRequest{SubjectsFilter: contracts.LegacyAgentSubject(">")}, nats.Context(ctx))
 	if err != nil {
 		return result, fmt.Errorf("read stream before recovery subject scan: %w", err)
 	}
@@ -208,6 +208,26 @@ func scanTakeoverRecoverySubjects(ctx context.Context, cfg listenerDeliveryHandl
 		result.capacityRefused = true
 		result.maxConsumers = before.Config.MaxConsumers
 		result.consumerCount = before.State.Consumers
+		return result, nil
+	}
+	expected := make(map[string]struct{}, len(subjects))
+	for _, subject := range subjects {
+		if before.State.Subjects[subject] > 0 {
+			expected[subject] = struct{}{}
+		}
+	}
+	if len(expected) == 0 {
+		if !budget.take() {
+			return result, nil
+		}
+		after, err := js.StreamInfo(bus.Stream, &nats.StreamInfoRequest{SubjectsFilter: contracts.LegacyAgentSubject(">")}, nats.Context(ctx))
+		if err != nil {
+			return result, fmt.Errorf("read stream after empty recovery subject scan: %w", err)
+		}
+		if before.Config.Metadata[bus.StreamIDMetadataKey] == after.Config.Metadata[bus.StreamIDMetadataKey] &&
+			before.State.FirstSeq == after.State.FirstSeq && before.State.NumDeleted == after.State.NumDeleted {
+			result.complete = true
+		}
 		return result, nil
 	}
 	if !budget.take() || !budget.take() {
@@ -231,16 +251,6 @@ func scanTakeoverRecoverySubjects(ctx context.Context, cfg listenerDeliveryHandl
 	}
 	if consumer.Config.Metadata["takeover_recovery_attempt"] != attempt {
 		return result, fmt.Errorf("recovery subject scan consumer %s belongs to another recovery attempt", name)
-	}
-	if !budget.take() {
-		return result, nil
-	}
-	initialConsumer, err := js.ConsumerInfo(bus.Stream, name, nats.Context(ctx))
-	if err != nil {
-		return result, fmt.Errorf("read initial recovery subject scan consumer: %w", err)
-	}
-	if !budget.take() {
-		return result, nil
 	}
 	conn := cfg.client.Connection()
 	if conn == nil {
@@ -295,18 +305,24 @@ func scanTakeoverRecoverySubjects(ctx context.Context, cfg listenerDeliveryHandl
 	if !budget.take() {
 		return result, nil
 	}
-	after, err := js.StreamInfo(bus.Stream, nats.Context(ctx))
+	after, err := js.StreamInfo(bus.Stream, &nats.StreamInfoRequest{SubjectsFilter: contracts.LegacyAgentSubject(">")}, nats.Context(ctx))
 	if err != nil {
 		return result, fmt.Errorf("read stream after recovery subject scan: %w", err)
 	}
-	if afterConsumer.Config.Metadata["takeover_recovery_attempt"] != attempt {
+	if afterConsumer.Config.Metadata["takeover_recovery_attempt"] != attempt || afterConsumer.Created != consumer.Created {
 		return result, nil
 	}
 	if before.Config.Metadata[bus.StreamIDMetadataKey] != after.Config.Metadata[bus.StreamIDMetadataKey] ||
 		before.State.FirstSeq != after.State.FirstSeq || before.State.NumDeleted != after.State.NumDeleted {
 		return result, nil
 	}
-	result.complete = int(initialConsumer.NumPending) == len(result.present) && afterConsumer.NumPending == 0
+	result.complete = afterConsumer.NumPending == 0
+	for subject := range expected {
+		if _, found := result.present[subject]; !found || after.State.Subjects[subject] == 0 {
+			result.complete = false
+			break
+		}
+	}
 	return result, nil
 }
 
