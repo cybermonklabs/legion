@@ -407,13 +407,12 @@ export function AskBody({
   const filledLook = tooltips
     ? `${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}`
     : ON_PAGE.filled;
-  const answerLabel = changing ? ASK_FORM_WORDS.save_answer : ASK_FORM_WORDS.answer;
   /** What Save answer says while it is busy: this body's own send, or an upload the draft is
    *  waiting on, which keeps the label while the picture lands. */
   const answerBusy = mutation.isPending
     ? ASK_FORM_WORDS.saving
     : uploading
-      ? answerLabel
+      ? ASK_FORM_WORDS.save_answer
       : undefined;
   // Each send refuses the draft as it stands with its reason, as its accessible description and,
   // once the reader presses it or its Ctrl/Cmd+Enter, on a line under the box. Every one of them
@@ -478,7 +477,7 @@ export function AskBody({
           type="submit"
           wordsMark={marks?.pageChrome}
         >
-          {answerLabel}
+          {ASK_FORM_WORDS.save_answer}
         </RefusableButton>
         <button
           aria-disabled={refusedWhileOut}
@@ -677,10 +676,8 @@ export function AskBody({
         badge={badge}
         control={(name) => (
           <AskAsker
-            agentNames={agentNames}
             ask={displayedAsk}
             label={name}
-            marks={marks}
             onOpenChange={setAskerOpen}
             open={askerOpen}
             thread={threadQuery.data}

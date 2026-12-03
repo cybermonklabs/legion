@@ -4,7 +4,6 @@ import type { Ask, AskRead } from "../../api/types";
 import { CopyButton } from "../../components/CopyButton";
 import { ChevronIcon } from "../../components/DisclosureToggle";
 import { PanelTrigger } from "../../components/PanelTrigger";
-import { TruncatedText } from "../../components/TruncatedText";
 import { useTooltips } from "../../components/tooltips";
 import { menuRule, pageHairBg, pageHairBorder, pagePaperBg } from "../../theme/classes";
 import {
@@ -14,12 +13,9 @@ import {
   textMutedHoverToSecondary,
   textMutedOnSurface,
 } from "../../theme/shell-classes";
-import type { AgentNames } from "../conversation/CachedAuthor";
 import { AskRecipients } from "../inbox/AskRecipients";
-import { AgentName, useAgentText } from "../refs/AgentName";
-import { AskAgent } from "./ask-agent";
+import { useAgentText } from "../refs/AgentName";
 import { ASK_CARD_WORDS, ASK_LINE_WORDS } from "./ask-body-words";
-import { ownWords, type TextMarks } from "./ask-text";
 
 /**
  * Each colour the asker's elements draw inside `NoTooltips`, the new issue page's: the asker's
@@ -37,28 +33,22 @@ const ON_PAGE = {
 
 /**
  * Who asked, on the ask body's first line: a control that opens the asker's popover (the
- * session's copy handles and every session the answer reaches), which keeps the asker's name; a
- * session's live link sits beside it, outside the control. `whitespace-pre` keeps the space
- * before an attribution suffix, which a flex item would drop; inside `NoTooltips`
- * `whitespace-pre-wrap` keeps it too, and lets the name wrap. A block ask the server indexed with
- * no author says "asked" alone. The body keeps whether the popover is open (`open`).
+ * session's copy handles and every session the answer reaches), wrapping the pre-rendered asker
+ * name from `AskHeader` (`CardAskHeader`'s `control`). The body keeps whether the popover is
+ * open (`open`).
  */
 export function AskAsker({
-  agentNames,
   ask,
   label,
-  marks,
   onOpenChange,
   open,
   thread,
 }: {
-  agentNames: AgentNames;
   /** The ask the body draws (`AskAnswerForm.displayedAsk`). */
   ask: Ask;
   /** Pre-rendered asker name from `AskHeader` (`CardAskHeader`'s `control`), wrapped directly in
    *  the trigger button so the header keeps its own baseline, clamp and `data-ask-asker-name`. */
-  label?: ReactNode;
-  marks?: TextMarks;
+  label: ReactNode;
   onOpenChange: (open: boolean) => void;
   open: boolean;
   /** The ask's thread read, which names whom the answer reaches. */
@@ -66,10 +56,10 @@ export function AskAsker({
 }): ReactNode {
   const tooltips = useTooltips();
   const agentText = useAgentText();
-  // The asker as its name's tooltip: a block ask the server indexed with no pending author has
-  // an empty label and reads as "asked". A session's tooltip also carries its full id, since
-  // the innermost title is the one a browser shows, and an untitled session's name is the short
-  // form `session:<8>…` that sessions started in the same minute share.
+  // The asker as its popover's label: a block ask the server indexed with no pending author has
+  // an empty label and reads as "asked". A session's label also carries its full id, since an
+  // untitled session's name is the short form `session:<8>…` that sessions started in the same
+  // minute share.
   const sessionAuthor = ask.author.kind === "session" ? ask.author : undefined;
   const askerTitle =
     ask.author.id === ""
@@ -77,42 +67,6 @@ export function AskAsker({
       : sessionAuthor === undefined
         ? agentText.label(ask.author)
         : `${agentText.label(sessionAuthor)} · ${sessionAuthor.id}`;
-  // The asker's name, cut with its tooltip where one is drawn, and never cut to nothing: beside
-  // the words the first line's end leaves it little room. In a narrow body, where that end stands
-  // under the words and the name shares its line with the time (`firstLineEnd` in `AskBody.tsx`),
-  // it wraps onto a second line before it is cut, so a name two lines hold stays whole. Inside
-  // `NoTooltips`, where no tooltip gives back what an ellipsis cut, it is a value that breaks
-  // anywhere instead.
-  const askerName = (name: ReactNode) =>
-    tooltips ? (
-      <TruncatedText
-        className="min-w-8 @max-[32rem]/ask-body:line-clamp-2 @max-[32rem]/ask-body:whitespace-normal @max-[32rem]/ask-body:[overflow-wrap:anywhere]"
-        title={askerTitle}
-      >
-        {name}
-      </TruncatedText>
-    ) : (
-      <span className="min-w-0 [overflow-wrap:anywhere]">{name}</span>
-    );
-  const askerButton = (name: ReactNode, raw = false) => (
-    <PanelTrigger
-      label={
-        <>
-          {raw ? name : askerName(name)}
-          <ChevronIcon expanded={open} />
-        </>
-      }
-      onOpenChange={onOpenChange}
-      open={open}
-      panelClassName={`z-50 flex w-80 flex-col gap-3 rounded-lg border p-3 shadow-lg outline-none ${tooltips ? `${card} ${borderDefault}` : ON_PAGE.frame}`}
-      // Inside `NoTooltips` the popover is named by the asker's name as the body draws it, so a
-      // session nothing names is An agent there too; its id is the copy's own name.
-      panelLabel={tooltips ? askerTitle : agentText.author(ask.author)}
-      triggerClassName={`flex min-w-0 items-center gap-1 ${tooltips ? textMutedHoverToSecondary : ON_PAGE.quietAct}`}
-    >
-      {() => askerPanel}
-    </PanelTrigger>
-  );
   // The copy handles' values: the title the session stamped, as the clipboard has always had it.
   const sessionTitle = sessionAuthor?.origin?.session_title?.trim();
   const tmuxTarget = sessionAuthor?.origin?.tmux;
@@ -154,19 +108,23 @@ export function AskAsker({
       />
     </>
   );
-  if (label !== undefined) {
-    return askerButton(label, true);
-  }
-  return ask.author.id === "" ? (
-    askerName(ownWords(marks, ASK_LINE_WORDS.asked))
-  ) : agentNames === "live" ? (
-    <AgentName
-      actor={ask.author}
-      className={`flex min-w-0 items-center ${tooltips ? "whitespace-pre" : "whitespace-pre-wrap"}`}
-      control={(name) => askerButton(name)}
-      kind="control"
-    />
-  ) : (
-    askerButton(<AskAgent actor={ask.author} agentNames={agentNames} marks={marks} />)
+  return (
+    <PanelTrigger
+      label={
+        <>
+          {label}
+          <ChevronIcon expanded={open} />
+        </>
+      }
+      onOpenChange={onOpenChange}
+      open={open}
+      panelClassName={`z-50 flex w-80 flex-col gap-3 rounded-lg border p-3 shadow-lg outline-none ${tooltips ? `${card} ${borderDefault}` : ON_PAGE.frame}`}
+      // Inside `NoTooltips` the popover is named by the asker's name as the body draws it, so a
+      // session nothing names is An agent there too; its id is the copy's own name.
+      panelLabel={tooltips ? askerTitle : agentText.author(ask.author)}
+      triggerClassName={`flex min-w-0 items-center gap-1 ${tooltips ? textMutedHoverToSecondary : ON_PAGE.quietAct}`}
+    >
+      {() => askerPanel}
+    </PanelTrigger>
   );
 }

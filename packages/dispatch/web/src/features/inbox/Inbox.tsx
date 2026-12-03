@@ -1595,8 +1595,8 @@ export function Inbox({
     },
     {
       // Below 1280 px with no row open, the focused row holds no answer box: Enter opens its
-      effect: "moves the reader",
       // reading view, the keyboard's way to the pick a click makes, and the box is there.
+      effect: "moves the reader",
       id: "open-row",
       keys: "Enter",
       label: "Open the focused row",

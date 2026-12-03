@@ -78,14 +78,15 @@ const menuItems = () => [...document.querySelectorAll<HTMLElement>(MENU_ITEMS)];
  * every other action of the host in one menu, each with its key. It is a split button: two halves
  * of one shape with a thin light rule between them. The ask card draws it
  * (`ask-body/useAskCardMenu.tsx`): its action is Answer, or Ask back while the reader asks a question back.
- * While the action cannot be pressed the control is an outline with the action disabled, in the
- * disabled shade, and the chevron live, since the menu's actions do not wait on an answer; it
- * fills once the action can be pressed. The action is `disabled` rather than refused in words
- * alone, so the card hands the focus on when it disables under the reader (`AskBody`). Inside
- * `NoTooltips` a press whose write is out leaves the action refused with `aria-disabled` instead
- * (`actionRefusedHoldingFocus`), so it keeps the focus the press gave it, as every shared control
- * there does; it draws no `title` (outside it the chevron's is "More actions"), and a refused item
- * of the menu says why as its description.
+ * While the action cannot be pressed (`actionBusy`, `actionRefusal` or `actionHeld`) the control
+ * is an outline with the action in the refused shade and the chevron live, since the menu's
+ * actions do not wait on an answer; it fills once the action can be pressed. Following
+ * `RefusableButton`, the action uses `aria-disabled` rather than `disabled` so it stays focusable:
+ * a press while busy or held is swallowed, and a press while refused calls `onActionRefusedPress`.
+ * While refused, `actionRefusal` describes the action via `actionRefusalShownBy` when the host
+ * draws the reason on screen, or a visually hidden span otherwise; outside `NoTooltips` it is also
+ * the action's `title` and the chevron's is "More actions", while inside `NoTooltips` neither
+ * draws a `title` and a refused menu item says why as its description.
  *
  * The menu groups its items (`groups`, each drawn under a rule from the one before) and is
  * walked with the arrow keys; each item's own key runs it from the open menu as well.
@@ -93,7 +94,6 @@ const menuItems = () => [...document.querySelectorAll<HTMLElement>(MENU_ITEMS)];
 export function SplitButton({
   action,
   actionBusy,
-  actionDescribedBy,
   actionHeld = false,
   actionRefusal = null,
   actionRefusalShownBy,
@@ -106,7 +106,6 @@ export function SplitButton({
   /** The label while a press is in flight, or while an upload holds it: `aria-disabled`, and a
    *  press that does nothing (`RefusableButton`'s `busy`). */
   actionBusy?: string;
-  actionDescribedBy?: string;
   /** `aria-disabled`, with the focus and the button's own label kept: a press does not reach the
    *  form's submit, while a press of a refused action still calls `onActionRefusedPress`
    *  (`RefusableButton`'s `held`). */
@@ -149,9 +148,6 @@ export function SplitButton({
   const isRefused = actionRefusal !== null;
   const cannotPress = isBusy || isRefused || actionHeld;
   const actionReasonId = isRefused ? (actionRefusalShownBy ?? ownActionReasonId) : undefined;
-  const actionDescription = [actionReasonId, actionDescribedBy]
-    .filter((id) => id !== undefined)
-    .join(" ");
   const frameLook = tooltips
     ? cannotPress
       ? splitButtonRefusedFrame
@@ -187,7 +183,7 @@ export function SplitButton({
       ref={groupRef}
     >
       <button
-        aria-describedby={actionDescription === "" ? undefined : actionDescription}
+        aria-describedby={actionReasonId}
         aria-disabled={cannotPress ? true : undefined}
         className={`${HALF} rounded-l-[7px] pr-3.5 pl-4 text-sm font-semibold ${actionLook}`}
         data-ask-action=""

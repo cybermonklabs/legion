@@ -360,23 +360,23 @@ async function expectRow(
   ).toBe(true);
 }
 
-/** The words of an open ask take the body's whole column, the box beside the bullet's gutter,
- *  their left and right edges within 2 px of its own; and "Asked of", where `askedOf` says the
- *  ask has it, stands under the words. */
-async function expectWholeColumn(body: Locator, question: string, askedOf: boolean): Promise<void> {
+/** The words of an ask take the body's whole column, the box beside the bullet's gutter, their
+ *  left and right edges within 2 px of its own; and the ask body draws no inline
+ *  `[data-ask-hand-on]` control (Hand this question to… lives in the split button's menu). */
+async function expectWholeColumn(body: Locator, question: string): Promise<void> {
   const words = body.getByText(question, { exact: true }).first();
   await expect(words).toBeVisible();
-  // The words are drawn, waited for above, and the column and Asked of are drawn with them.
+  // The words are drawn, waited for above, and the column is drawn with them.
   const place = await words.evaluate((node) => {
     const root = node.closest("[data-ask-body]");
     const column = root?.querySelector("[data-ask-bullet]")?.nextElementSibling;
-    const handOn = root?.querySelector("[data-ask-hand-on]");
+    const hasHandOn = root?.querySelector("[data-ask-hand-on]") != null;
     const own = node.getBoundingClientRect();
     const box = column?.getBoundingClientRect();
     return {
       column: box === undefined ? null : { left: box.left, right: box.right },
-      handOnTop: handOn?.getBoundingClientRect().top ?? null,
-      words: { bottom: own.bottom, left: own.left, right: own.right },
+      hasHandOn,
+      words: { left: own.left, right: own.right },
     };
   });
   if (place.column === null) throw new Error("the ask body draws no column beside its bullet");
@@ -388,14 +388,7 @@ async function expectWholeColumn(body: Locator, question: string, askedOf: boole
     Math.abs(place.words.right - place.column.right),
     "the words do not reach the column's right edge"
   ).toBeLessThanOrEqual(2);
-  if (!askedOf) {
-    expect(place.handOnTop, "a settled ask draws Asked of").toBeNull();
-    return;
-  }
-  if (place.handOnTop === null) throw new Error("the open ask draws no Asked of");
-  expect(place.handOnTop, "Asked of does not stand under the words").toBeGreaterThanOrEqual(
-    place.words.bottom - 1
-  );
+  expect(place.hasHandOn, "the ask body draws an inline Asked of control").toBe(false);
 }
 
 async function expectOrdered(parts: readonly Locator[]): Promise<void> {
@@ -657,7 +650,7 @@ test("the first line stands above the question on every surface @phone", async (
       } else {
         await expectRow(body, shown.question, shown.asker);
       }
-      await expectWholeColumn(body, shown.question, true);
+      await expectWholeColumn(body, shown.question);
     });
   }
 });
@@ -674,7 +667,7 @@ test("the first line of an answered ask stands above it in change mode @phone", 
   const body = card.locator(BODY);
   await expect(body).toHaveCount(1);
   await expectRow(body, "Which batch should run first?", data.plannerName);
-  await expectWholeColumn(body, "Which batch should run first?", false);
+  await expectWholeColumn(body, "Which batch should run first?");
 });
 
 // SLOW(>=2s): seed the real records and read the untouched answer field on each surface.

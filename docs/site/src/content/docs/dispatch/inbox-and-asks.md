@@ -428,9 +428,9 @@ with Dispatch's reason filled in. Otherwise, the reason appears in the column.
 Where you approved the document before, every block that changed since the version you approved is
 marked, and **Next change** moves the column to the next one.
 
-Where there is no second column the request is a card. The card reads **Approval requested**,
-and its question is `Approve <document> (version N)?`, followed by the agent's summary of what
-that version proposes. The card offers two fixed choices and no Other row:
+Where there is no second column the request is a card.
+Its question is `Approve <document> (version N)?`, followed by the agent's summary of what that version proposes.
+The card offers two fixed choices and no Other row:
 
 - **Approve** approves that version.
 - **Request changes** needs a reason, which goes back to the agent.
@@ -512,15 +512,12 @@ Each row says who wrote, what it is about and what they wrote: a question names 
 first line and shows the first two lines of the question under its issue or document, and a
 thread shows its subject and, under its issue, who replied.
 
-Tap a row to open it. One strip, 44 px tall, lies over the top of the item: **←** back to the
-list, the item's title on one line, the question's urgency, **‹** and **›** to the previous and
-the next item, and **⋯** (More), which opens the item's controls over it: **Open page**,
-**Priority**, **Assign to me**, **Snooze**, the copy button, **Dismiss**, and **Approve** and
-**Request changes** for an approval. The strip slides away as
-you scroll the item down and comes back as you scroll up, or as you move the focus into it; it
-stays while **⋯** is open. The item's words start right under the strip, also while the keyboard
-is up. The keys reach the controls under **⋯**: `h` and `y` open it first, and `f` opens the
-search box.
+Tap a row to open it.
+One strip, 44 px tall, lies over the top of the item: **←** back to the list, the item's title on one line, a settled ask record's urgency when it is blocking or high, **‹** and **›** to the previous and the next item, and **⋯** (More), which opens the item's controls over it: **Open page**, **Priority**, **Assign to me**, **Snooze**, the copy button, **Dismiss**, and **Approve** and **Request changes** for an approval.
+An open question's card shows its urgency on its coloured edge alone, with no label in the strip.
+The strip slides away as you scroll the item down and comes back as you scroll up, or as you move the focus into it; it stays while **⋯** is open.
+The item's words start right under the strip, also while the keyboard is up.
+The keys reach the controls under **⋯**: `h` and `y` open it first, and `f` opens the search box.
 
 Under the question of an opened approval, the item shows the name and version of the one
 document known to await you, or a count if several documents wait.

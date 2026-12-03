@@ -697,6 +697,7 @@ function CardAskHeader({
             );
   const label = facts.stateLabel;
   const labelled = label !== null || facts.provenance;
+  // The copy control, which an ask with no route of its own does not draw (`itemRoute`): the
   // room the label and the copy control are drawn over keeps a box for it only where it is
   // drawn. A failed copy's words take a line of their own (`basis-full`) under the end's lines,
   // over the question's words where the row draws them: the row wraps at every width, and the
