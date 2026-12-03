@@ -267,7 +267,6 @@ export function ApprovalRequestReview({
       </ul>
       {awaitsReview(documents) ? (
         <button
-          // Keep focus here while the answer is out, then hand it on if the head is removed.
           {...heldPress(approve.isPending, () => {
             submitGuard.guard(() => {
               setFormRefusal(formRefusalKey, undefined);

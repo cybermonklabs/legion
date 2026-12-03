@@ -18,7 +18,7 @@ import {
 } from "./held-press";
 
 type Loss = "removed at landing" | "disabled at landing" | "removed at press";
-type Control = "button" | "field" | "select" | "submit";
+type Control = "button" | "choice" | "field" | "select" | "submit";
 type Landmark = "main" | "aside" | "nav";
 
 /** A preceding button and a text field stay as Save is removed or disabled. The host does not
@@ -63,6 +63,8 @@ function Save({
         <button {...heldPress(held, save)} disabled={disabled} type="button">
           Save
         </button>
+      ) : control === "choice" ? (
+        <input {...heldChoice(held, save)} aria-label="Save" checked={pending} type="checkbox" />
       ) : (
         <form
           onSubmit={(event) => {
@@ -116,6 +118,18 @@ test.each([
     "nav",
   ],
   [
+    "heldChoice hands the focus on when the landing takes its box away",
+    "choice",
+    "removed at landing",
+    "main",
+  ],
+  [
+    "heldChoice hands the focus on when its change takes its box away",
+    "choice",
+    "removed at press",
+    "main",
+  ],
+  [
     "heldField hands the focus on when the landing takes its field away",
     "field",
     "removed at landing",
@@ -167,12 +181,20 @@ test.each([
   );
   try {
     const back = screen.getByRole("button", { name: "Back" });
-    const pressed = screen.getByRole(
-      control === "field" ? "textbox" : control === "select" ? "combobox" : "button",
-      { name: control === "field" ? "Name" : "Save" }
-    );
+    const role = {
+      button: "button",
+      choice: "checkbox",
+      field: "textbox",
+      select: "combobox",
+      submit: "button",
+    }[control];
+    const pressed = screen.getByRole(role, { name: control === "field" ? "Name" : "Save" });
     act(() => pressed.focus());
-    await user.keyboard(control === "button" && loss === "removed at press" ? " " : "{Enter}");
+    await user.keyboard(
+      control === "choice" || (control === "button" && loss === "removed at press")
+        ? " "
+        : "{Enter}"
+    );
     // The unit DOM does not draw the native menu. Deliver the change that its keyboard pick emits.
     if (control === "select") fireEvent.change(pressed, { target: { value: "save" } });
     if (loss !== "removed at press") {

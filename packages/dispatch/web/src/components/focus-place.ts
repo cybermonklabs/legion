@@ -285,16 +285,19 @@ export function useFocusLossOwner(
   );
 }
 
-/** Finds the owner while `control` still has ancestors. Ask the current reader only after
- *  the control leaves, since a descendant's commit may also remove its ancestors. */
+/** Records the registered owners while `control` still has ancestors. Once it leaves, ask
+ *  their current readers nearest first, skipping unregistered owners and stopping at the
+ *  first reader that takes the loss. */
 export function focusLossOwnerOf(control: Element): FocusLossReader | null {
+  let owners: Element[] | null = null;
   for (let element: Element | null = control; element !== null; element = element.parentElement) {
-    if (focusLossOwners.has(element)) {
-      const owner = element;
-      return () => !control.isConnected && focusLossOwners.get(owner)?.() === true;
-    }
+    if (!focusLossOwners.has(element)) continue;
+    owners ??= [];
+    owners.push(element);
   }
-  return null;
+  if (owners === null) return null;
+  return () =>
+    !control.isConnected && owners.some((owner) => focusLossOwners.get(owner)?.() === true);
 }
 
 /**

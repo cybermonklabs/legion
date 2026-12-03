@@ -397,6 +397,13 @@ for (const action of [
       }
       if (sendsChange) {
         await waitFor(() => expect(create).toHaveBeenCalledTimes(1));
+        if (fromField) {
+          expect(pressed).toHaveFocus();
+          expect(pressed).toHaveAttribute("aria-disabled", "true");
+          expect(pressed).toHaveAttribute("readonly");
+          await user.keyboard("{Control>}{Enter}{/Control}");
+          expect(create).toHaveBeenCalledTimes(1);
+        }
         await act(async () => changed.resolve({} as Comment));
       } else {
         expect(keep).toHaveBeenCalledTimes(1);

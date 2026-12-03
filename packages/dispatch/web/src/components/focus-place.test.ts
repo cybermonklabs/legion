@@ -464,6 +464,52 @@ test("a dialog opening during its owner's update finds the owner and calls its n
   }
 });
 
+test("a dialog returns focus to the outer owner when the inner owner declines the loss", () => {
+  const reads: string[] = [];
+  function Inner({ stage }: { stage: "before" | "open" | "closed" }) {
+    const root = useRef<HTMLDivElement>(null);
+    useFocusLossOwner(root, () => {
+      reads.push("inner");
+      return false;
+    });
+    const dialog = useDialog<HTMLDivElement>({ onClose: () => {}, open: stage === "open" });
+    return createElement(
+      "div",
+      { ref: root },
+      createElement("button", { type: "button" }, "Walk landing"),
+      stage !== "closed" && createElement("button", { type: "button" }, "Opener"),
+      stage === "open" && createElement("div", { ref: dialog.containerRef, role: "dialog" })
+    );
+  }
+  function Outer({ stage }: { stage: "before" | "open" | "closed" }) {
+    const root = useRef<HTMLElement>(null);
+    const landing = useRef<HTMLButtonElement>(null);
+    useFocusLossOwner(root, () => {
+      reads.push("outer");
+      landing.current?.focus();
+      return document.activeElement === landing.current;
+    });
+    return createElement(
+      "main",
+      { ref: root },
+      createElement(Inner, { stage }),
+      createElement("button", { ref: landing, type: "button" }, "Outer landing")
+    );
+  }
+
+  const page = render(createElement(Outer, { stage: "before" }));
+  try {
+    page.getByRole("button", { name: "Opener" }).focus();
+    page.rerender(createElement(Outer, { stage: "open" }));
+    expect(document.activeElement).toBe(page.getByRole("dialog"));
+    page.rerender(createElement(Outer, { stage: "closed" }));
+    expect(reads).toEqual(["inner", "outer"]);
+    expect(document.activeElement).toBe(page.getByRole("button", { name: "Outer landing" }));
+  } finally {
+    page.unmount();
+  }
+});
+
 test("a held-control landing cannot be reclaimed after the reader leaves it and comes back", async () => {
   const main = mainOf();
   const aside = document.createElement("aside");
