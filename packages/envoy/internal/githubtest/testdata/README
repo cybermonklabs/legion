@@ -1,9 +1,13 @@
 GitHub response fixtures
 ========================
 
+No fixture holds a private repository's name or any of its text.
+Each fixture captured with an installation token keeps its ids, SHAs, times, numbers, GitHub's own URLs and GitHub's fixed values (states, statuses, events, permissions, visibility, license keys, languages).
+Every free-text value (a description, a homepage, a topic, a commit message, a name, a title, a summary, a branch name, an email) is replaced by neutral text of the same byte length, and an avatar URL names account 1.
+
 access-tokens-216.json: The first 216 of the 238 repository objects from one installation, captured with `gh api --paginate '/installation/repositories?per_page=100'`.
 Owners were replaced with `acme`, names with `repo-NNN`, and IDs with counters.
-`node_id`, `description`, `homepage`, `topics` and `custom_properties` were replaced with placeholders of the same length.
+`node_id`, `description`, `homepage`, `topics` and `custom_properties` were replaced with placeholders of the same length, each default branch other than `main` or `master` with `main`, and the owner's avatar URL with account 1's.
 Each object was padded to within 1% of its captured size.
 The envelope comes from GitHub's OpenAPI `installation-token` example, with a placeholder token: `gh api repos/github/rest-api-description/contents/descriptions/api.github.com/api.github.com.json -H 'Accept: application/vnd.github.raw' | jq '.components.examples["installation-token"]'`.
 
@@ -12,8 +16,8 @@ installations-suspended.json: Scrubbed `base-installation-items` item from the s
 installations-repository.json: First scrubbed repository from access-tokens-216.json; the tests repeat this item to produce numbered repository pages.
 link-pages-1.txt: `gh api -i 'repos/cybermonklabs/legion/commits/91933da61a4a1d0c4633ec1a75b61a0bd5dbab54/check-runs?per_page=2'`.
 link-pages-2.txt: The same `gh api -i` command with `&page=2`.
-check-suites-recorded.json: `gh api 'repos/cybermonklabs/legion/commits/91933da61a4a1d0c4633ec1a75b61a0bd5dbab54/check-suites?per_page=100'`.
-statuses-recorded.json: `gh api 'repos/cybermonklabs/legion/commits/91933da61a4a1d0c4633ec1a75b61a0bd5dbab54/status'`; no statuses were posted to this commit.
+check-suites-recorded.json: `gh api 'repos/cybermonklabs/legion/commits/91933da61a4a1d0c4633ec1a75b61a0bd5dbab54/check-suites?per_page=100'`, its free text neutral as above.
+statuses-recorded.json: `gh api 'repos/cybermonklabs/legion/commits/91933da61a4a1d0c4633ec1a75b61a0bd5dbab54/status'`, its free text neutral as above; no statuses were posted to this commit.
 statuses-example.json: Scrubbed `combined-commit-status` from the same GitHub OpenAPI description; it contains two statuses.
 github-names.json: Repository spellings and verdicts written from refs.ParseGitHubRepo and GitHub's documented name limits; not a captured answer.
 
