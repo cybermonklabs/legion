@@ -36,32 +36,27 @@ Before you start an older image without the answer loop, stop the listener from 
    If the command fails or does not print that line, do not start the older image.
 
 2. Run the ways back in descending version order for the versions the database recorded and the rollback goes past.
-   If the older image predates stacked merge records and the database recorded `20261203030000`, first run the [stacked merges rollback transaction](20261203030000_merged_into_issue_base.md#rolling-back-the-release-that-records-stacked-merges).
-   If the older image predates branch refusals and the database recorded `20261202160500`, run the [branch refusals rollback transaction](20261202160500_branch_refusals.md#rolling-back-the-release-that-ends-a-branch-row-github-refuses-for-good) next.
-   If the database recorded `20261202074000`, run the following transaction next, before you start the older image.
+   If the database recorded `20261203093000`, first run this [agent-message outbox kind rollback transaction](20261203093000_outbox_kind_agent_message.md#rolling-back-the-release-that-adds-the-agent-message-outbox-kind), before you start the older image.
    Use the connection procedure in [Reaching the daemon's database by hand](../kubernetes.md#reaching-the-daemons-database-by-hand).
-   This is the rollback transaction in the header of `20261202074000_outbox_kinds_with_the_agent_message.up.sql`.
+   This is the rollback transaction in the header of `20261203093000_outbox_kind_agent_message.up.sql`.
 
    ```sql
    begin;
    delete from outbox where kind = 'agent_message';
-   alter table outbox drop constraint if exists outbox_kind_check;
-   alter table outbox add constraint outbox_kind_check check (kind in (
-     'dispatch_status', 'dispatch_message', 'notice', 'controller_notice', 'supervise', 'gate_seed',
-     'linger_close', 'workspace_remove', 'issue_branch', 'issue_suspend', 'check_wake',
-     'check_look', 'check_bound', 'role_message', 'phase_ended', 'issue_bundle', 'issue_release',
-     'gated_steps_publish', 'claim_release', 'hook_prompt', 'design_gates_publish', 'update_ask',
-     'merge_queue_read', 'merge_queue_removal', 'role_holders_publish', 'step_record', 'plan_record',
-     'conflict_confirm', 'merge_forward', 'design_changes', 'pending_basis_seed', 'reparent_seed',
-     'state_change', 'state_admission', 'state_boot', 'retro_bound', 'project_controller_publish',
-     'close_read', 'close_wait_publish', 'merge_read', 'task_branch'));
-   delete from schema_version where version = 20261202074000;
+   do $$ begin
+     if to_regclass('outbox_kinds') is not null then
+       delete from outbox_kinds where kind = 'agent_message';
+     end if;
+   end $$;
+   delete from schema_version where version = 20261203093000;
    commit;
    ```
 
-   The delete removes queued messages to released agents, including their wakes.
-   The transaction restores the 41-kind list from `20261202072600_task_copies` and keeps queued `task_branch` and `project_controller_publish` rows.
-   Removing the version row makes roll-forward restore `agent_message` after the older kind lists.
+   It deletes queued `agent_message` rows, including their wakes, and deletes the `agent_message` row from `outbox_kinds` if the table exists.
+   It deletes its own version row so the roll-forward inserts the kind again.
+   If the older image predates the outbox kinds table and the database recorded `20261203030347`, next run the [outbox kinds rollback transaction](20261203030347_outbox_kinds.md#rolling-back-the-release-that-keeps-the-outboxs-kinds-in-a-table).
+   If the older image predates stacked merge records and the database recorded `20261203030000`, next run the [stacked merges rollback transaction](20261203030000_merged_into_issue_base.md#rolling-back-the-release-that-records-stacked-merges).
+   If the older image predates branch refusals and the database recorded `20261202160500`, next run the [branch refusals rollback transaction](20261202160500_branch_refusals.md#rolling-back-the-release-that-ends-a-branch-row-github-refuses-for-good).
    If the older image predates pull requests by task and the database recorded `20261202072700`, run the way back in the last paragraph of the header of `20261202072700_pull_requests_by_task.up.sql` before the task copies' way back.
    It reads `plan_tasks.branch`, which the task copies' way back drops.
    If the older image also predates task copies and the database recorded `20261202072600`, run the way back in the last paragraph of the header of `20261202072600_task_copies.up.sql` next.
@@ -82,7 +77,7 @@ Before you start an older image without the answer loop, stop the listener from 
    Before that rollback, finish or stop work whose next launch must resume one of those sessions.
 
 Leave the answer tables and the other answer migration records in place.
-Migrations `20261202073000` through `20261202073007` create the answer records and add their fields, including `claims.cyber_policy_sessions`.
-In version order they follow `20261202072700_pull_requests_by_task` and precede `20261202074000`, the only answer migration that changes the outbox kind list.
-`20261203030000_merged_into_issue_base` and `20261202160500_branch_refusals` both sort after all nine, yet a database can record either before any answer migration.
-After step 2, the database reports the newest version it still records: `20261203030000` if its row remains, otherwise `20261202160500` if its row remains, otherwise `20261202073007` if the store recorded it.
+Migrations `20261202073000` through `20261202073007` create the answer records and add their fields, including `claims.cyber_policy_sessions`, and carry no way back.
+Migration `20261203093000` adds the answer loop's outbox kind.
+`20261203030347_outbox_kinds`, `20261203030000_merged_into_issue_base` and `20261202160500_branch_refusals` sort after all nine original answer migrations, yet a database can record them before any of those answer migrations.
+After step 2, the database reports the newest version it still records.

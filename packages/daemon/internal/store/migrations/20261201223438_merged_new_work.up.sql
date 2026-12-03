@@ -8,9 +8,9 @@
 --
 -- The outbox takes merge_read: the read of whether a closed issue's work merged, where the record
 -- shows no merge that proves it. The kind list is the one of 20261201223437_done_by_checks with
--- merge_read, written whole. This version stands above the earlier outbox_kind_check lists;
--- 20261202072600_task_copies extends this list with task_branch, and 20261202074000 then adds
--- agent_message. Nothing in this release queues or reads a merge_read.
+-- merge_read, written whole, and this version stands above every migration that writes
+-- outbox_kind_check, so this list is the last word on any database. Nothing in this release queues
+-- or reads a merge_read.
 --
 -- issues.never_merged_confirmed says that a person confirmed, by a move to backlog, that the
 -- issue's work never merged. Every row the upgrade finds holds false, and nothing in this release
@@ -18,8 +18,7 @@
 --
 -- There is no down file. This directory keeps none, so the way back is the transaction that ends
 -- this header, its last paragraph (migrations.WayBack). Run it at the rollback, with every
--- project's daemon on that database stopped and before the earlier image is pinned. Run the
--- ways back of 20261202074000 and 20261202072600 first if recorded, in that order. A rollback
+-- project's daemon on that database stopped and before the earlier image is pinned; a rollback
 -- past the done-by-checks release runs it before the two blocks of 20261201223437_done_by_checks,
 -- and is correct after them too, where block B has dropped the defects table and taken that
 -- migration's schema_version row.

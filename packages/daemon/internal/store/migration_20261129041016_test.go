@@ -30,7 +30,7 @@ const dropMergeHoldsRelease = "the release that removes the project merge holds"
 // another kind and a merge-queue removal, the merger's other held message. After it the check
 // admits exactly the kinds the outbox's lanes run (record.OutboxLanes) except the three
 // that later migrations add: project_controller_publish (20261201022639), task_branch
-// (20261202072600) and agent_message (20261202074000). Migrating through 20261201022639
+// (20261202072600) and agent_message (20261203093000). Migrating through 20261201022639
 // then admits project_controller_publish too. Its way back, the last paragraph of the header
 // (migrations.WayBack), writes the check again with merge_holds_changed, which the release before
 // queues at each change of the document, and deletes the migration's version row, so the

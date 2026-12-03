@@ -203,8 +203,9 @@ type MessageBody struct {
 	ExpiresAt    *int64          `json:"expires_at,omitempty"`
 	// Handoff false keeps the message from being handed to a stopped Legion agent's daemon (the
 	// listener's handOffToLegion): the daemon's own notices carry it, so a notice to a stopped
-	// agent is refused or kept as it would be with no hand-off. Absent and true are alike, so it is
-	// written only by a client that sets it.
+	// agent is refused or kept as it would be with no hand-off. Absent normally has the same
+	// behavior as true. A listener in old-daemon compatibility mode does not hand off an
+	// otherwise keepable role publish without a source session unless it explicitly sets true.
 	Handoff *bool `json:"handoff,omitempty"`
 }
 
@@ -231,13 +232,14 @@ type SendRequest struct {
 	Role string `json:"role,omitempty"`
 }
 
-// PublishRequest is the body of POST /v1/messages/publish: a message for a topic, a role's among
-// them. Keep false asks the listener to refuse a role nobody holds with its 404 rather than keep
-// the message for the role's next holder, which is what it does when Keep is absent. A role
-// message whose MessageBody names no SourceSession is refused with that 404 whatever Keep says,
-// since the dead letter of a kept copy that expires goes to the source session alone - unless it
-// is Dispatch's delivery of a post (DispatchPost), whose kept copy ends with a notice to Dispatch
-// instead.
+// PublishRequest is the body of POST /v1/messages/publish. With no live role holder and no
+// successful handoff, Keep false asks the listener to return 404 without keeping the message.
+// Keep defaults to true. With no live holder or successful handoff, an otherwise eligible
+// keep with no SourceSession and no DispatchPost returns 404 by default: no session can receive
+// a dead letter if the copy expires. With ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1, the listener
+// can keep that publish and return 202.
+// DispatchPost can already be kept without a source session because Dispatch receives the expiry
+// notice.
 type PublishRequest struct {
 	MessageBody
 	Topic string `json:"topic,omitempty"`
