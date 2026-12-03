@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -309,7 +310,7 @@ func newSignInRigFor(t *testing.T, serverURL string, rule identity.SignInRule, h
 		t.Fatalf("build context: %v", err)
 	}
 	standInEventLog(rig.ctx, 0)
-	handler, background := New(rig.ctx)
+	handler, background := New(rig.ctx, roles.All)
 	cleanupRouterBackground(t, background)
 	rig.handler = handler
 	return rig
@@ -327,7 +328,7 @@ func (r *signInRig) process(t *testing.T, keys auth.SigningKeys) http.Handler {
 	if err != nil {
 		t.Fatalf("build another process's context: %v", err)
 	}
-	handler, background := New(ctx)
+	handler, background := New(ctx, roles.All)
 	cleanupRouterBackground(t, background)
 	return handler
 }
@@ -504,7 +505,7 @@ func TestSignInAgainstAnUndiscoveredIssuerAnswers503(t *testing.T) {
 	if err != nil {
 		t.Fatalf("build the undiscovered process's context: %v", err)
 	}
-	undiscovered, background := New(ctx)
+	undiscovered, background := New(ctx, roles.All)
 	cleanupRouterBackground(t, background)
 
 	response := httptest.NewRecorder()
@@ -953,7 +954,7 @@ func newTestRouterWith(t testing.TB, configure func(*AppContextOptions)) (http.H
 		t.Fatalf("build context: %v", err)
 	}
 	standInEventLog(ctx, 0)
-	handler, background := New(ctx)
+	handler, background := New(ctx, roles.All)
 	cleanupRouterBackground(t, background)
 	return handler, ctx
 }
@@ -1979,7 +1980,7 @@ func cookieRouter(t *testing.T, serverURL string) (http.Handler, *http.Cookie, *
 	if err != nil {
 		t.Fatalf("parse session cookie: %v", err)
 	}
-	handler, background := New(ctx)
+	handler, background := New(ctx, roles.All)
 	cleanupRouterBackground(t, background)
 	return handler, cookie, people
 }
@@ -2076,7 +2077,7 @@ func TestIAPAuthenticatedUnsafeRequestsRequireSameOrigin(t *testing.T) {
 		t.Fatalf("build context: %v", err)
 	}
 	standInEventLog(ctx, 0)
-	handler, background := New(ctx)
+	handler, background := New(ctx, roles.All)
 	cleanupRouterBackground(t, background)
 	now := fake.Now()
 	assertion := keys.Mint(t, signing, map[string]any{

@@ -39,6 +39,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -142,6 +143,46 @@ func bootEnvironment(overrides map[string]string) settingValues {
 	return envGetter(signInEnvironment(overrides))
 }
 
+var testPoolSizeSettings = []struct {
+	name  string
+	value func(store.PoolSizes) *int
+}{
+	{"DISPATCH_POOL_SIZE_SHARED", func(s store.PoolSizes) *int { return s.Shared }},
+	{"DISPATCH_POOL_SIZE_ROOMS", func(s store.PoolSizes) *int { return s.Rooms }},
+	{"DISPATCH_POOL_SIZE_ROOM_APPENDS", func(s store.PoolSizes) *int { return s.RoomAppends }},
+	{"DISPATCH_POOL_SIZE_COMPACTION", func(s store.PoolSizes) *int { return s.Compaction }},
+	{"DISPATCH_POOL_SIZE_EVENT_HORIZON", func(s store.PoolSizes) *int { return s.EventHorizon }},
+	{"DISPATCH_POOL_SIZE_OUTBOX", func(s store.PoolSizes) *int { return s.Outbox }},
+	{"DISPATCH_POOL_SIZE_TEXT_TREES", func(s store.PoolSizes) *int { return s.TextTrees }},
+	{"DISPATCH_POOL_SIZE_LEASES", func(s store.PoolSizes) *int { return s.Leases }},
+}
+
+func TestResolveBootConfigReadsEachPoolSizeAndRefusesOneThatIsNoCount(t *testing.T) {
+	t.Parallel()
+	unset := resolveWith(t, nil)
+	for _, row := range testPoolSizeSettings {
+		t.Run(row.name, func(t *testing.T) {
+			if got := row.value(unset.PoolSizes); got != nil {
+				t.Errorf("unset = %d, want no override", *got)
+			}
+			boot := resolveWith(t, map[string]string{row.name: "81"})
+			for _, field := range testPoolSizeSettings {
+				got := field.value(boot.PoolSizes)
+				if field.name == row.name {
+					if got == nil || *got != 81 {
+						t.Errorf("%s=81 did not configure its pool's size", row.name)
+					}
+				} else if got != nil {
+					t.Errorf("%s=81 also set %s to %d", row.name, field.name, *got)
+				}
+			}
+			for _, invalid := range []string{"0", "-1", "1.5", "x"} {
+				refusedWith(t, map[string]string{row.name: invalid}, row.name)
+			}
+		})
+	}
+}
+
 // listenerBearers serves GET /api/v1/agents with Dispatch resolved from overrides against a listener
 // stand-in that answers 401 to every bearer but taken, and returns every Authorization it received.
 func listenerBearers(t *testing.T, overrides map[string]string, taken string) []string {
@@ -220,7 +261,7 @@ func routerFor(t *testing.T, boot bootConfig, built routes.AppContextOptions) ht
 	if err != nil {
 		t.Fatalf("build the router: %v", err)
 	}
-	handler, background := routes.New(appCtx)
+	handler, background := routes.New(appCtx, roles.All)
 	t.Cleanup(func() {
 		testwait.Returns(t, "the router's background work (api.Background.Wait: detached work, sockets, hub, relay, mention sender) to end once the test's lifetime ended", background.Wait)
 	})
@@ -495,6 +536,19 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 	}
 
 	cases := map[string]func(t *testing.T){
+		"DISPATCH_ROLES": func(t *testing.T) {
+			if boot := resolveWith(t, map[string]string{"DISPATCH_ROLES": "worker"}); boot.Roles.String() != "worker" {
+				t.Errorf("DISPATCH_ROLES=worker: roles = %v", boot.Roles)
+			}
+		},
+		"DISPATCH_TEST_EXTRA_LEASE_CALLER": func(t *testing.T) {
+			const name = "DISPATCH_TEST_EXTRA_LEASE_CALLER"
+			boot := resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "extra test caller"})
+			if boot.ExtraLeaseCaller != "extra test caller" {
+				t.Errorf("%s did not reach the lease setup: got %q", name, boot.ExtraLeaseCaller)
+			}
+			refusedWith(t, map[string]string{name: "extra test caller"}, name+" requires DISPATCH_TEST_HOOKS=1")
+		},
 		"DISPATCH_MERGE_WINDOW_REPOS": TestMergeWindowRepositoriesSetting,
 		"DATABASE_URL": func(t *testing.T) {
 			if boot := resolveWith(t, map[string]string{"DATABASE_URL": " postgres://from-the-table "}); boot.DatabaseURL != "postgres://from-the-table" {
@@ -2630,6 +2684,14 @@ func TestEverySettingReachesItsReader(t *testing.T) {
 				}
 			})
 		},
+	}
+	for _, row := range testPoolSizeSettings {
+		cases[row.name] = func(t *testing.T) {
+			boot := resolveWith(t, map[string]string{row.name: "89"})
+			if n := row.value(boot.PoolSizes); n == nil || *n != 89 {
+				t.Errorf("%s did not reach its pool size", row.name)
+			}
+		}
 	}
 	for _, row := range settings {
 		test, ok := cases[row.Name]

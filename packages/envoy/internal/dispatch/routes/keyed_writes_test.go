@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapi"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 )
 
 // browserWrites is every route the server mounts beside the API's table that serves a write, and
@@ -44,7 +45,7 @@ func (m *recordingMux) HandleFunc(pattern string, handler func(http.ResponseWrit
 func mounted(t *testing.T) *recordingMux {
 	t.Helper()
 	mux := &recordingMux{}
-	_, background := mount(newKeyedCensusContext(t), mux)
+	_, background := mount(newKeyedCensusContext(t), mux, roles.All)
 	cleanupRouterBackground(t, background)
 	return mux
 }

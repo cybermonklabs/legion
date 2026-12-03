@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 )
 
 // apiV1EndRouter is a router with no store and the test hooks mounted, whose /api/v1 ends at end
@@ -31,7 +32,7 @@ func apiV1EndRouter(t *testing.T, end time.Time, now *time.Time) http.Handler {
 	}
 	standInEventLog(ctx, 0)
 	ctx.now = func() time.Time { return *now }
-	handler, _ := New(ctx)
+	handler, _ := New(ctx, roles.All)
 	return handler
 }
 

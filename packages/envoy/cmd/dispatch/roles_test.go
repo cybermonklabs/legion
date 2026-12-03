@@ -1,0 +1,87 @@
+package main
+
+import (
+	"slices"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+var nonemptyRoleSets = []roles.Set{
+	roles.Set(roles.API), roles.Set(roles.Rooms), roles.Set(roles.Worker),
+	roles.Set(roles.API | roles.Rooms), roles.Set(roles.API | roles.Worker),
+	roles.Set(roles.Rooms | roles.Worker), roles.All,
+}
+
+func TestEachJobStartsOnlyInTheRolesOfItsRow(t *testing.T) {
+	t.Parallel()
+	every := []string{"listener hub", "room sync", "schema installer", "startup announcer", "pprof", "NATS stream keeper"}
+	api := []string{"sign-in discovery", "service token discovery", "keyword fill"}
+	rooms := []string{"schema admission"}
+	rate := []string{"GitHub rate reading"}
+	worker := []string{
+		"outbox publisher", "embedding queue", "embedding project-key fill", "search items worker", "search items fill",
+		"settlement resumption", "term statistics refresh", "task progress reconciliation", "reference excerpt reconciliation",
+		"compaction sweep", "display tree fill", "edit notices", "block index reconciliation", "decision step",
+		"refs forms reconciliation", "issue ask repair", "GitHub reads copy", "webhook redelivery sweep", "CI reconcile",
+		"CI verify", "merge window reconcile", "architecture import", "delivery reconcile", "delivery intakes",
+		"Legion state intake", "search coverage counts", "suggestion outcome sweep", "Legion facts", "maintenance sweep",
+		"delivery resume", "registry prune",
+	}
+	for _, tc := range []struct {
+		set  roles.Set
+		want []string
+	}{
+		{roles.Set(roles.API), slices.Concat(every, api, rate)},
+		{roles.Set(roles.Rooms), slices.Concat(every, rooms)},
+		{roles.Set(roles.Worker), slices.Concat(every, worker, rate)},
+		{roles.Set(roles.API | roles.Rooms), slices.Concat(every, api, rooms, rate)},
+		{roles.Set(roles.API | roles.Worker), slices.Concat(every, api, worker, rate)},
+		{roles.Set(roles.Rooms | roles.Worker), slices.Concat(every, rooms, worker, rate)},
+		{roles.All, slices.Concat(every, api, rooms, worker, rate)},
+	} {
+		t.Run(tc.set.String(), func(t *testing.T) {
+			runner := jobRunner{roles: tc.set}
+			ran := make(chan string, len(jobs))
+			for id, job := range jobs {
+				runner.startJob(jobID(id), func() { ran <- job.name })
+			}
+			want := slices.Sorted(slices.Values(tc.want))
+			if got := slices.Sorted(slices.Values(runner.started)); !slices.Equal(got, want) {
+				t.Fatalf("started %q, want %q", got, want)
+			}
+			var got []string
+			for range want {
+				got = append(got, testwait.Receive(t, "the started job to run", ran))
+			}
+			slices.Sort(got)
+			if !slices.Equal(got, want) {
+				t.Errorf("ran %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestTheDeclaredCallersOfEachRoleSetAreTheStoresCount(t *testing.T) {
+	t.Parallel()
+	for _, set := range nonemptyRoleSets {
+		t.Run(set.String(), func(t *testing.T) {
+			callers := leaseCallersOf(set)
+			if want := store.LeaseCallersFor(set); len(callers) != want {
+				t.Errorf("declared %d lease callers, store budgets %d: %q", len(callers), want, callers)
+			}
+			if set == roles.All && len(callers) != store.LeasePoolSize {
+				t.Errorf("all declares %d callers, store.LeasePoolSize = %d", len(callers), store.LeasePoolSize)
+			}
+			seen := make(map[string]bool, len(callers))
+			for _, caller := range callers {
+				if seen[caller] {
+					t.Errorf("caller %q declared twice", caller)
+				}
+				seen[caller] = true
+			}
+		})
+	}
+}

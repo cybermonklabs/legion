@@ -49,6 +49,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -377,7 +378,8 @@ func (ctx *AppContext) GitHub() *githubapp.Client {
 const oauthStateTTL = oauthStateMaxAge * time.Second
 
 type router struct {
-	ctx *AppContext
+	ctx     *AppContext
+	noRooms bool
 	// retainedHeld counts the bytes of store reads held by responses in flight, and by the reads
 	// abandoned requests left running, up to maxRetainedBytesHeld (serveRetainedAsset).
 	retainedHeld *semaphore.Weighted
@@ -389,22 +391,38 @@ type router struct {
 	eventHead func(context.Context) (int64, error)
 }
 
-// New returns an http.Handler that serves all dispatch routes, and the API server's background
+// New returns an http.Handler for the process's roles, and the API server's background
 // work (api.Background): its Wait returns once every keyed write's handler and every delivery a
 // request left running past its answer has settled, and the delivery hub, every live socket and
 // their subscriptions, and the event stream relay have ended after the process lifetime is
-// cancelled; its ResumeDeliveries is the delivery sweep's pass the maintenance loop runs
-// (api.RunMaintenanceSweep). The caller's address is resolved outside everything else
+// cancelled; its ResumeDeliveries is the pass the worker runs under its delivery-resume lease
+// (api.RunDeliveryResume). The caller's address is resolved outside everything else
 // (resolveClientAddress), so no check reads a request before it.
-func New(ctx *AppContext) (http.Handler, api.Background) {
+func New(ctx *AppContext, set roles.Set) (http.Handler, api.Background) {
 	mux := http.NewServeMux()
-	r, background := mount(ctx, mux)
-	// The end of /api/v1 sits outside the cookie-origin guard, so once it has passed it answers
-	// every path under /api/v1, a cross-origin write's included, and until then each refusal the
-	// guard writes there carries the version's headers too.
-	handler := r.endAPIV1(mux, r.enforceCookieOrigin(mux))
-	if ctx.devSignInHost != "" {
-		handler = requireHost(ctx.devSignInHost, handler)
+	r, background := mount(ctx, mux, set)
+	var handler http.Handler = mux
+	switch {
+	case set.Has(roles.API):
+		// Keep the version headers and sunset refusal outside the cookie-origin guard.
+		handler = r.endAPIV1(mux, r.enforceCookieOrigin(mux))
+		if ctx.devSignInHost != "" {
+			handler = requireHost(ctx.devSignInHost, handler)
+		}
+	case set.Has(roles.Rooms):
+		docSocket := r.enforceCookieOrigin(mux)
+		if ctx.devSignInHost != "" {
+			docSocket = requireHost(ctx.devSignInHost, docSocket)
+		}
+		handler = http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+			if opensDocumentSocket(req) {
+				if _, pattern := mux.Handler(req); pattern != "" {
+					docSocket.ServeHTTP(w, req)
+					return
+				}
+			}
+			mux.ServeHTTP(w, req)
+		})
 	}
 	return r.resolveClientAddress(handler), background
 }
@@ -412,12 +430,15 @@ func New(ctx *AppContext) (http.Handler, api.Background) {
 // mount builds New's router and mounts every route the server serves on mux, the API's table
 // among them (api.Register), so a mux that keeps what is mounted on it reads the server's routes
 // from the mounting itself (TestAKeyedWriteNeverRunsUnkeyed).
-func mount(ctx *AppContext, mux api.RouteMux) (*router, api.Background) {
-	r := &router{
-		ctx:          ctx,
-		retainedHeld: semaphore.NewWeighted(maxRetainedBytesHeld),
-		assets:       newAssetCache(maxCachedAssetBytes),
+func mount(ctx *AppContext, mux api.RouteMux, set roles.Set) (*router, api.Background) {
+	r := &router{ctx: ctx, noRooms: !set.Has(roles.Rooms)}
+	deps := ctx.apiDeps
+	deps.ProcessRoles = set
+	if !set.Has(roles.API) {
+		return r, api.Register(mux, ctx.lifetime, deps)
 	}
+	r.retainedHeld = semaphore.NewWeighted(maxRetainedBytesHeld)
+	r.assets = newAssetCache(maxCachedAssetBytes)
 	// Every route the server itself answers writes one access-log line (accesslog.Handler); the
 	// dashboard's own files, served by staticHandler, write none.
 	mux.HandleFunc("GET /auth/start", accesslog.HandlerFunc("/auth/start", r.googleSignInHere(r.authStart)))
@@ -426,7 +447,7 @@ func mount(ctx *AppContext, mux api.RouteMux) (*router, api.Background) {
 	mux.HandleFunc("GET /auth/whoami", accesslog.HandlerFunc("/auth/whoami", r.authWhoami))
 	// The proxy's calls to GitHub are the API's, as every row's of the table are.
 	mux.HandleFunc(githubapi.Prefix, accesslog.HandlerFunc(githubapi.Prefix, api.TagGitHubCalls(r.apiGithubRest)))
-	background := api.Register(mux, r.ctx.lifetime, r.ctx.apiDeps)
+	background := api.Register(mux, ctx.lifetime, deps)
 	r.eventHead = ctx.eventHead
 	if r.eventHead == nil {
 		r.eventHead = background.EventHead
@@ -1189,6 +1210,10 @@ func (r *router) enforceCookieOrigin(next http.Handler) http.Handler {
 		// The method and the headers are read before any cookie is parsed, as most requests are
 		// safe ones that open no document socket.
 		docSocket := opensDocumentSocket(req)
+		if docSocket && r.noRooms {
+			next.ServeHTTP(w, req)
+			return
+		}
 		if !docSocket && (!unsafeMethod(req.Method) || strings.TrimSpace(req.Header.Get("Authorization")) != "") ||
 			!auth.HasSessionCookie(req) && !identity.HasIAPAssertion(req) {
 			next.ServeHTTP(w, req)

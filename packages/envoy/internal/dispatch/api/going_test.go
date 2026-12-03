@@ -334,8 +334,8 @@ func TestTheGoingSweepDeletesARunPastItsTTL(t *testing.T) {
 	}
 }
 
-// The maintenance pass sweeps the runs beside the keys and the owed deliveries, so a run nobody
-// reads is ended with no loop of its own. The test triggers one pass (maintenancePass, the work
+// The maintenance pass sweeps the runs beside the keys and proofs, so a run nobody reads is
+// ended with no loop of its own. The test triggers one pass (maintenancePass, the work
 // RunMaintenanceSweep runs at each tick) and reads the run once it has returned, rather than
 // running the loop on a shortened interval and waiting for one of its ticks.
 func TestTheMaintenancePassEndsAGoingRunNobodyReads(t *testing.T) {
@@ -343,7 +343,7 @@ func TestTheMaintenancePassEndsAGoingRunNobodyReads(t *testing.T) {
 	rig := newGoingRig(t)
 	abandoned := rig.record(t, "nobody is answering this")
 	rig.age(t, abandoned.ID, time.Minute, time.Second)
-	maintenancePass(context.Background(), rig.database.Pool, nil)
+	maintenancePass(context.Background(), rig.database.Pool)
 	if _, state, err := rig.server.readGoingStream(context.Background(), abandoned.ID, 0); err != nil || state.Terminal == 0 {
 		t.Fatalf("after a maintenance pass the abandoned run reads %+v (%v), want it ended", state, err)
 	}

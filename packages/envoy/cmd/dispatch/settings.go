@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/envoy/fileerr"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // setting is one row of envoy-dispatch's settings table: a Dispatch setting, an environment
@@ -47,6 +48,24 @@ type setting struct {
 var settings = []setting{
 	{Name: "DATABASE_URL", Required: "yes",
 		Description: "Postgres connection string. The server migrates the database before serving; `census`, `versions`, `backfill-block-ids`, `backfill-anchor-blocks`, `backfill-files`, `rebuild-refs` and `stored-order` read it too. A `pool_max_conns` parameter is refused, and so is a URL holding an `@` after its user name and password, by the variable's name alone: write each `@` in a password, a user name or a query value as `%40`, and a `/` in a password as `%2F`; a database name holding an `@` is refused however it is written."},
+	{Name: "DISPATCH_ROLES", Default: "`all`", Required: "no",
+		Description: "Run one or more of `api`, `rooms` and `worker`, separated by commas, or `all` for all three. Any other word refuses startup and is named in the error."},
+	{Name: "DISPATCH_POOL_SIZE_SHARED", Default: "`64`", Required: "no",
+		Description: "Shared pool size, default 64 and minimum 1. A size for a pool the process's roles do not open refuses startup."},
+	{Name: "DISPATCH_POOL_SIZE_ROOMS", Default: "`4`", Required: "no",
+		Description: "Document rooms pool size, default 4 and minimum 1. A size for a pool the process's roles do not open refuses startup."},
+	{Name: "DISPATCH_POOL_SIZE_ROOM_APPENDS", Default: "`8`", Required: "no",
+		Description: "Document room appends pool size, default 8 and minimum 1. A size for a pool the process's roles do not open refuses startup."},
+	{Name: "DISPATCH_POOL_SIZE_COMPACTION", Default: "`2`", Required: "no",
+		Description: "Document compaction pool size, default 2 and minimum 1. A size for a pool the process's roles do not open refuses startup."},
+	{Name: "DISPATCH_POOL_SIZE_EVENT_HORIZON", Default: "`2`", Required: "no",
+		Description: "Event horizon pool size, default 2 and minimum 1. A size for a pool the process's roles do not open refuses startup."},
+	{Name: "DISPATCH_POOL_SIZE_OUTBOX", Default: "`2`", Required: "no",
+		Description: "Outbox pool size, default 2 and minimum 2. A size for a pool the process's roles do not open refuses startup."},
+	{Name: "DISPATCH_POOL_SIZE_TEXT_TREES", Default: "`2`", Required: "no",
+		Description: "Display tree fill pool size, default 2 and minimum 1. A size for a pool the process's roles do not open refuses startup."},
+	{Name: "DISPATCH_POOL_SIZE_LEASES", Default: "the number of lease callers the process's roles declare", Required: "no",
+		Description: "Lease pool size. The number of lease callers the process's roles declare is both the default and minimum. A size for a pool the process's roles do not open refuses startup."},
 	{Name: "DISPATCH_FILE_STORE_BUCKET", Required: "no",
 		Description: "Bucket uploaded files (images, attachments) are stored in, keyed by their SHA-256. `gs://<bucket>` is a Google Cloud Storage bucket, reached with Application Default Credentials (on GKE the pod's Workload Identity principal), which needs `storage.objects.create` and `storage.objects.get` on it and nothing more; any other value is an S3 bucket's name, and the AWS SDK finds its region and credentials itself (`AWS_*`, the shared config files, the task role). `backfill-files` reads it too and opens the same store. Unset, every upload's bytes stay in Postgres, as before the bucket existed."},
 	{Name: "DISPATCH_AGENT_TOKEN", Required: "yes",
@@ -213,6 +232,8 @@ var settings = []setting{
 		Description: "Set to `1` on a local harness to embed meaning search's text by hashing its words, in the process and calling no model service, so searching by meaning works with no AWS or Azure account. Its vectors say only how many words two texts share, and the identity it records (`dev:…`) keeps them apart from a model's. Refused without `DISPATCH_DEV_SIGNIN=1`, and refused alongside `DISPATCH_EMBEDDER` and the `DISPATCH_AZURE_*` settings."},
 	{Name: "DISPATCH_TEST_HOOKS", Required: "no",
 		Description: "Set to `1` to mount the end-to-end tests' hook routes; never in a real deployment."},
+	{Name: "DISPATCH_TEST_EXTRA_LEASE_CALLER", Required: "no",
+		Description: "Reserve one more lease caller with this name to test that startup refuses an undeclared caller. Refused without `DISPATCH_TEST_HOOKS=1`."},
 	{Name: "DISPATCH_TEST_SETTLE_DELAY", Default: "`2s`", Required: "no",
 		Description: "Document settlement delay for an end-to-end test process; a positive Go duration. Set only with `DISPATCH_TEST_HOOKS=1`."},
 	{Name: "DISPATCH_TEST_MARK_WAIT", Default: "`1s`", Required: "no",
@@ -249,7 +270,7 @@ var settings = []setting{
 	{Name: "DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL", Default: "`5m`", Required: "no",
 		Description: "How often a test process's delivery reconcile pass runs, in place of the five minutes a deployment runs it at; a positive Go duration, for an end-to-end test only and never a real deployment. Set only with `DISPATCH_TEST_HOOKS=1`."},
 	{Name: "DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL", Default: "`1m`", Required: "no",
-		Description: "How often a test process's maintenance sweep runs - the Idempotency-Keys and spent DPoP proofs past their windows, and the deliveries a process that died left owed - in place of the minute a deployment runs it at; a positive Go duration, for an end-to-end test only and never a real deployment. Set only with `DISPATCH_TEST_HOOKS=1`."},
+		Description: "How often a test process runs the maintenance sweep and the separate delivery resume loop, in place of the production interval of one minute. A positive Go duration. Set only with `DISPATCH_TEST_HOOKS=1`."},
 	{Name: "DISPATCH_TEST_PROCESS_HEARTBEAT", Default: "`5s`", Required: "no",
 		Description: "How often a test process stamps its row in the registry of live server processes, in place of the five seconds a deployment runs it at; the live window a heartbeat is judged by stays three of it, so no run can set a window shorter than its own heartbeat, and a process refused at boot waits that window and one heartbeat for its refuser to lapse. A positive Go duration, for an end-to-end test only and never a real deployment. Set only with `DISPATCH_TEST_HOOKS=1`."},
 	{Name: "DISPATCH_TEST_COVERAGE_FILL_TIMEOUT", Required: "no",
@@ -264,6 +285,45 @@ var settings = []setting{
 		Description: "How long a test process booted with `DISPATCH_SEARCH_FILL=off` waits on its own deadline for each read of whether a table the keyword fill writes holds a row, in place of the four seconds past the statement timeout a deployment waits (ten seconds in all at a deployment's lock timeout); Postgres's own lock timeout (`DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT`) and statement timeout still end the read at the server. A Go duration longer than the statement timeout, for an end-to-end test that stages it past its run so that only Postgres ends the read, and never a real deployment. Set only with `DISPATCH_TEST_HOOKS=1`."},
 	{Name: "DISPATCH_TEST_HTTP_DRAIN", Default: "`11s`", Required: "no",
 		Description: "How long a test process's shutdown waits for the requests in flight before its document service settles the documents owed with requests still running, in place of the eleven seconds a deployment waits; a positive Go duration of at most `11s`, so the document service's budget after it still ends at least five seconds inside the thirty-second stop grace, for an end-to-end test whose request holds the drain. Set only with `DISPATCH_TEST_HOOKS=1`."},
+}
+
+func poolSizeSettings(sizes *store.PoolSizes) [8]struct {
+	setting string
+	logKey  string
+	size    **int
+} {
+	return [8]struct {
+		setting string
+		logKey  string
+		size    **int
+	}{
+		{"DISPATCH_POOL_SIZE_SHARED", "shared", &sizes.Shared},
+		{"DISPATCH_POOL_SIZE_ROOMS", "rooms", &sizes.Rooms},
+		{"DISPATCH_POOL_SIZE_ROOM_APPENDS", "room_appends", &sizes.RoomAppends},
+		{"DISPATCH_POOL_SIZE_COMPACTION", "compaction", &sizes.Compaction},
+		{"DISPATCH_POOL_SIZE_EVENT_HORIZON", "event_horizon", &sizes.EventHorizon},
+		{"DISPATCH_POOL_SIZE_OUTBOX", "outbox", &sizes.Outbox},
+		{"DISPATCH_POOL_SIZE_TEXT_TREES", "text_trees", &sizes.TextTrees},
+		{"DISPATCH_POOL_SIZE_LEASES", "leases", &sizes.Leases},
+	}
+}
+
+func readPoolSizes(env settingValues) (store.PoolSizes, error) {
+	var sizes store.PoolSizes
+	for _, pool := range poolSizeSettings(&sizes) {
+		if _, set := env.lookup(pool.setting); !set {
+			continue
+		}
+		n, err := positiveSetting(env, pool.setting)
+		if err != nil {
+			return store.PoolSizes{}, err
+		}
+		if n == 0 {
+			return store.PoolSizes{}, fmt.Errorf("%s requires a positive integer", pool.setting)
+		}
+		*pool.size = store.PoolSize(n)
+	}
+	return sizes, nil
 }
 
 // removedSettings are the variables a release stopped reading, each with what replaced it. None is

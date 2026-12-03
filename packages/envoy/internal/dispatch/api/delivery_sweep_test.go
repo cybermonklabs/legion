@@ -536,8 +536,7 @@ func TestTheDeliverySweepLeavesWhatIsNotOwed(t *testing.T) {
 	}
 }
 
-// The maintenance loop's pass is what runs the sweep: started as cmd/dispatch starts it, with the
-// server's resume, it sends what a dead process owed without anybody asking.
+// The delivery resume loop sends what a dead process owed without anybody asking.
 func TestTheMaintenanceLoopResumesOwedDeliveries(t *testing.T) {
 	t.Parallel()
 	listener, sends := newBroadcastListener(t, agentSessions)
@@ -567,19 +566,19 @@ func TestTheMaintenanceLoopResumesOwedDeliveries(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		runMaintenanceSweepOn(ctx, ticks, database.Pool, MaintenanceSweepInterval, leases, served.resumeOwedDeliveries)
+		runDeliveryResumeOn(ctx, ticks, MaintenanceSweepInterval, leases, served.resumeOwedDeliveries)
 	}()
 	// The loop's first pass is one interval after its start, on the clock the test moves.
 	first := start.Add(MaintenanceSweepInterval)
-	ticks.AwaitArmedAt(t, "the maintenance loop's first tick", first)
+	ticks.AwaitArmedAt(t, "the delivery resume loop's first tick", first)
 	ticks.Set(first)
-	testwait.Until(t, "the maintenance loop's send of the owed attempt (the keys the listener was sent)", func() ([]string, bool) {
+	testwait.Until(t, "the delivery resume loop's send of the owed attempt (the keys the listener was sent)", func() ([]string, bool) {
 		keys := keysOf(sends)
 		return keys, len(keys) > 0
 	})
 	stop()
-	testwait.Receive(t, "the maintenance loop's return once its context ended", done)
-	testwait.Returns(t, "the server's detached work, the sweep's sends among it, to end once the maintenance loop stopped", served.detached.wait)
+	testwait.Receive(t, "the delivery resume loop's return once its context ended", done)
+	testwait.Returns(t, "the server's detached work, the sweep's sends among it, to end once the delivery resume loop stopped", served.detached.wait)
 	if keys := keysOf(sends); !equalStrings(keys, []string{id + ":steer"}) {
 		t.Fatalf("the loop sent %v, want the owed attempt of %s", keys, id)
 	}

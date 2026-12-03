@@ -71,7 +71,7 @@ const bootProbeTimeout = 30 * time.Second
 // first pass counts this process among the live ones and never announces a build the fleet is
 // rolling away from.
 func joinRegistry(ctx context.Context, database *store.Store, instance processes.Instance, leases duty.Leases,
-	announcer *startup.Announcer) (*processes.Registration, error) {
+	announcer *startup.Announcer, runner *jobRunner) (*processes.Registration, error) {
 	if _, err := database.Pool.HealthyWithin(ctx, bootProbeTimeout); err != nil {
 		return nil, fmt.Errorf("probe the database: %w", err)
 	}
@@ -80,8 +80,8 @@ func joinRegistry(ctx context.Context, database *store.Store, instance processes
 		return nil, err
 	}
 	slog.Info("dispatch: registered this server process", "instance", registration.ID)
-	go processes.RunPrune(ctx, database.Pool, leases)
-	go announcer.Run(ctx)
+	runner.startJob(jobRegistryPrune, func() { processes.RunPrune(ctx, database.Pool, leases) })
+	runner.startJob(jobStartupAnnouncer, func() { announcer.Run(ctx) })
 	return registration, nil
 }
 
