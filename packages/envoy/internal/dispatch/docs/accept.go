@@ -59,7 +59,7 @@ func acceptedCode(tree *pmdoc.Node, with string, at pmdoc.TextblockAt, match pmd
 // document-level parser failure can.
 func insideAsk(at pmdoc.TextblockAt) bool {
 	for _, ancestor := range at.Ancestors {
-		if ancestor.Type == "ask" {
+		if pmdoc.TypeWaitsOnPerson(ancestor.Type) {
 			return true
 		}
 	}

@@ -267,7 +267,7 @@ func TestAVersionWrittenBeforeTheCatchUpKeepsTheAnswerTheReleaseBeforeWroteIntoT
 			}
 			ship, _ := askNodes(tree)
 			want := pmdoc.BlockValues{"state": asks.StateAnswered, "answered_by": "bob", "answered_at": asks.AnsweredAtValue(answer.At)}
-			for _, name := range storedAskAttributes() {
+			for _, name := range pmdoc.ServerAttributesInMarkdown(ship["ship"].Type) {
 				if got, held := ship["ship"].Attrs.Block[name]; got != want[name] || held != (want[name] != nil) {
 					t.Errorf("the latest version's opener of ship holds %s=%v (held %t), want %v, the row's:\n%s", name, got, held, want[name], markdown)
 				}

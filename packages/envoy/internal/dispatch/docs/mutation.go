@@ -2195,7 +2195,7 @@ func (s *Service) KeepAskBlockInStep(ctx context.Context, ask model.Ask, actor m
 			}
 			return block == nil
 		})
-		if block == nil || block.Type != "ask" {
+		if block == nil || !pmdoc.TypeWaitsOnPerson(block.Type) {
 			return nil
 		}
 		kept := attributesOf(block)
@@ -2535,7 +2535,7 @@ func storableVersionTree(ctx context.Context, tx pgx.Tx, artifactID string, tree
 func holdsStoredAskAttribute(tree *pmdoc.Node) bool {
 	held := false
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		held = node.Type == "ask" && slices.ContainsFunc(pmdoc.ServerAttributesInMarkdown(node.Type), func(name string) bool {
+		held = pmdoc.TypeWaitsOnPerson(node.Type) && slices.ContainsFunc(pmdoc.ServerAttributesInMarkdown(node.Type), func(name string) bool {
 			_, present := node.Attrs.Block[name]
 			return present
 		})
@@ -2553,7 +2553,7 @@ func holdsStoredAskAttribute(tree *pmdoc.Node) bool {
 func keptAskBlocks(ctx context.Context, tx pgx.Tx, artifactID string, tree *pmdoc.Node) (map[string]bool, error) {
 	kept := false
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		kept = node.Type == "ask" && holdsKeptAskAttribute(node)
+		kept = pmdoc.TypeWaitsOnPerson(node.Type) && holdsKeptAskAttribute(node)
 		return !kept
 	})
 	if !kept {

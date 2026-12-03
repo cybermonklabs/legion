@@ -225,19 +225,18 @@ func (r *settlementReconciliation) claimCopies(ctx context.Context, tx pgx.Tx, a
 	}, nil
 }
 
-// blockRepair is one attribute repair settlement made to the block of type blockType carrying
-// blockID in the tree it read, which set makes again on that block in the live document
-// (repairLive): a server-owned attribute of an ask, or the ci_check of a check that breaks a rule
-// (reconcileCICheckBlocks).
+// blockRepair repeats an attribute repair on the live block with blockID (repairLive): a
+// server-owned attribute of a waiting block, or ci_check on a check that breaks a rule.
 type blockRepair struct {
 	blockID   string
 	blockType string
+	waiting   bool
 	set       func(*pmdoc.Node) bool
 }
 
 // askRepair is the repair set makes to the ask block carrying blockID.
 func askRepair(blockID string, set func(*pmdoc.Node) bool) blockRepair {
-	return blockRepair{blockID: blockID, blockType: "ask", set: set}
+	return blockRepair{blockID: blockID, waiting: true, set: set}
 }
 
 // copiedBlock is one block settlement wrote a copy's attributes into: its id and its source.
@@ -431,8 +430,8 @@ func (r *settlementReconciliation) changedTree() bool {
 // repairLive makes the reconciliation's repairs on live, the document as it stands when settlement
 // writes them, which a peer may have edited since settlement read the tree it reconciled, and
 // reports whether any changed it. A repair lands on the first block carrying its id - the holder
-// EnsureBlockIDs keeps the id for - while that block has the type the repair was made on: one
-// removed or retyped since takes none, and the settlement its removal scheduled reconciles it.
+// EnsureBlockIDs keeps the id for - while that block still matches the repair. One removed or
+// retyped away from the repair's target takes none, and the next settlement reconciles it.
 func (r *settlementReconciliation) repairLive(live *pmdoc.Node) bool {
 	holders := make(map[string]*pmdoc.Node, len(r.repairs))
 	for _, repair := range r.repairs {
@@ -449,7 +448,15 @@ func (r *settlementReconciliation) repairLive(live *pmdoc.Node) bool {
 	})
 	changed := false
 	for _, repair := range r.repairs {
-		if holder := holders[repair.blockID]; holder != nil && holder.Type == repair.blockType && repair.set(holder) {
+		holder := holders[repair.blockID]
+		if holder == nil {
+			continue
+		}
+		matches := holder.Type == repair.blockType
+		if repair.waiting {
+			matches = pmdoc.TypeWaitsOnPerson(holder.Type)
+		}
+		if matches && repair.set(holder) {
 			changed = true
 		}
 	}
@@ -963,7 +970,7 @@ func refuseChangedAsks(before, after *pmdoc.Node, check func(*pmdoc.Node) error,
 		if refusal != nil || walkErr != nil {
 			return false
 		}
-		if node.Type != "ask" {
+		if !pmdoc.TypeWaitsOnPerson(node.Type) {
 			return true
 		}
 		reason := check(node)
@@ -999,7 +1006,7 @@ func askFingerprints(tree *pmdoc.Node, fingerprint func(*pmdoc.Node) (string, er
 		if err != nil {
 			return false
 		}
-		if node.Type != "ask" {
+		if !pmdoc.TypeWaitsOnPerson(node.Type) {
 			return true
 		}
 		held[node.ID()], err = fingerprint(node)
@@ -1019,8 +1026,7 @@ func addedAskBlockIDs(before, after *pmdoc.Node) map[string]struct{} {
 	added := map[string]struct{}{}
 	pmdoc.Walk(after, func(node *pmdoc.Node) bool {
 		id := node.ID()
-		switch node.Type {
-		case "ask":
+		if pmdoc.TypeWaitsOnPerson(node.Type) {
 			if _, err := parseAskBlock(node); err == nil {
 				if _, kept := held[id]; !kept {
 					added[id] = struct{}{}
@@ -1035,7 +1041,7 @@ func addedAskBlockIDs(before, after *pmdoc.Node) map[string]struct{} {
 func readableAskBlockIDs(tree *pmdoc.Node) map[string]struct{} {
 	ids := map[string]struct{}{}
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		if node.Type == "ask" {
+		if pmdoc.TypeWaitsOnPerson(node.Type) {
 			if _, err := parseAskBlock(node); err == nil {
 				ids[node.ID()] = struct{}{}
 			}
@@ -1049,7 +1055,7 @@ func addedAskBlocks(before, after *pmdoc.Node) []AddedAskBlock {
 	held := readableAskBlockIDs(before)
 	added := []AddedAskBlock{}
 	pmdoc.Walk(after, func(node *pmdoc.Node) bool {
-		if node.Type != "ask" {
+		if !pmdoc.TypeWaitsOnPerson(node.Type) {
 			return true
 		}
 		block, err := parseAskBlock(node)
@@ -1102,7 +1108,7 @@ func collectAskBlocksForSettlement(tree *pmdoc.Node) ([]askBlock, []invalidAskBl
 	seen := map[string]struct{}{}
 	var collectErr error
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		if node.Type != "ask" {
+		if !pmdoc.TypeWaitsOnPerson(node.Type) {
 			return true
 		}
 		id := node.ID()
@@ -1132,7 +1138,7 @@ func collectAskBlocksForSettlement(tree *pmdoc.Node) ([]askBlock, []invalidAskBl
 func askReadability(tree *pmdoc.Node, visit func(id string, reason error) bool) {
 	seen := map[string]struct{}{}
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		if node.Type != "ask" {
+		if !pmdoc.TypeWaitsOnPerson(node.Type) {
 			return true
 		}
 		id := node.ID()

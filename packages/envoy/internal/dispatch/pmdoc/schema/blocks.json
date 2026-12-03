@@ -57,6 +57,7 @@
       "name": "ask",
       "content": "paragraph+ bullet_list?",
       "render": "host",
+      "waits_on_person": true,
       "attributes": {
         "urgency": {
           "kind": "enum",

@@ -62,13 +62,15 @@ func (e Element) Versions() (BlockElementVersions, bool) {
 // side, and published by storing one pointer (install), so nothing in it is written after it is
 // stored.
 type compiledManifest struct {
-	schema      BlockSchema
-	types       map[string]BlockTypeSchema
-	nodes       map[string]bool
-	marks       map[string]bool
-	versions    map[Element]BlockElementVersions
-	uncreatable map[Element]bool
-	creatable   int
+	schema       BlockSchema
+	types        map[string]BlockTypeSchema
+	waitingTypes map[string]bool
+	waitingOrder []string
+	nodes        map[string]bool
+	marks        map[string]bool
+	versions     map[Element]BlockElementVersions
+	uncreatable  map[Element]bool
+	creatable    int
 	// linkKinds is the edge kinds the manifest's `block[]` attributes make, sorted (LinkKinds),
 	// and pointerAttributes maps each typed block declaring such an attribute to those
 	// attributes' names, sorted.
@@ -271,6 +273,16 @@ func BuiltSchemaVersion() int {
 	return embedded.schema.Version
 }
 
+// TypeWaitsOnPerson reports whether the installed manifest treats this type as an ask.
+func TypeWaitsOnPerson(typeName string) bool {
+	return active.Load().waitingTypes[typeName]
+}
+
+// WaitingTypes returns the types that wait on a person's answer, in manifest order.
+func WaitingTypes() []string {
+	return slices.Clone(active.Load().waitingOrder)
+}
+
 func compileManifest(raw []byte) (*compiledManifest, error) {
 	var value BlockSchema
 	if err := json.Unmarshal(raw, &value); err != nil {
@@ -286,6 +298,7 @@ func compileManifest(raw []byte) (*compiledManifest, error) {
 	compiled := &compiledManifest{
 		schema:                   value,
 		types:                    make(map[string]BlockTypeSchema, len(value.Types)),
+		waitingTypes:             make(map[string]bool),
 		nodes:                    make(map[string]bool, len(value.Nodes)),
 		marks:                    make(map[string]bool, len(value.Marks)),
 		versions:                 make(map[Element]BlockElementVersions),
@@ -340,6 +353,13 @@ func compileManifest(raw []byte) (*compiledManifest, error) {
 			return nil, err
 		}
 		compiled.types[typ.Name] = typ
+		if typ.WaitsOnPerson {
+			if err := validateWaitingType(typ); err != nil {
+				return nil, fmt.Errorf("invalid: %w", err)
+			}
+			compiled.waitingTypes[typ.Name] = true
+			compiled.waitingOrder = append(compiled.waitingOrder, typ.Name)
+		}
 		for _, parent := range typ.Parents {
 			if compiled.admitted[parent] == nil {
 				compiled.admitted[parent] = map[string]bool{}
@@ -398,6 +418,34 @@ func compileManifest(raw []byte) (*compiledManifest, error) {
 		return nil, fmt.Errorf("invalid: must declare its marks")
 	}
 	return compiled, nil
+}
+
+// A waiting type uses the same content and version-1 attributes as the ask lifecycle.
+func validateWaitingType(typ BlockTypeSchema) error {
+	if typ.Content != BlockContentParagraphsOptionalBulletList {
+		return fmt.Errorf("waiting type %q must have content %q", typ.Name, BlockContentParagraphsOptionalBulletList)
+	}
+	for _, required := range [...]struct {
+		name string
+		kind BlockAttributeKind
+	}{
+		{"urgency", BlockAttributeEnum},
+		{"multiple", BlockAttributeBool},
+		{"state", BlockAttributeEnum},
+		{"answered_by", BlockAttributeActor},
+		{"answered_at", BlockAttributeTimestamp},
+		{"selected", BlockAttributeStringList},
+		{"answer", BlockAttributeString},
+		{"invalid", BlockAttributeString},
+		{"copied_from", BlockAttributeString},
+		{"copied_from_document", BlockAttributeString},
+	} {
+		attr, ok := typ.Attributes.Lookup(required.name)
+		if !ok || attr.Kind != required.kind || attr.Since != 1 {
+			return fmt.Errorf("waiting type %q must declare attribute %q of kind %q from version 1", typ.Name, required.name, required.kind)
+		}
+	}
+	return nil
 }
 
 func normalizeVersions(value *BlockSchema) {

@@ -85,16 +85,6 @@ func answersLeftTheMarkdown() int {
 	return pmdoc.SchemaVersion()
 }
 
-// storedAskAttributes is the server attributes of an ask block that its markdown carries, read off
-// the block schema, which names each once: the seven of the eight a version can store - state,
-// answered_by, answered_at, selected, answer, copied_from and copied_from_document - and never
-// `invalid`, which no rendering writes (pmdoc.BlockAttributeSchema.InMarkdown). pmdoc reads them
-// off each manifest it installs (pmdoc.ServerAttributesInMarkdown), and every caller shares the
-// list, which none writes.
-func storedAskAttributes() []string {
-	return pmdoc.ServerAttributesInMarkdown("ask")
-}
-
 // keptAskState is the write of an ask block's stored attributes once the fleet is one build, for
 // the readers of the release before that read a stored version: that release's
 // `dispatch request-approval` judges each ask block by the `state` the latest version's opener

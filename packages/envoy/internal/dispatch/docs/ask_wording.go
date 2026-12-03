@@ -43,7 +43,7 @@ func validateAskBlocks(tree *pmdoc.Node, content func(*pmdoc.Node) error) error 
 		if refusal != nil {
 			return false
 		}
-		if node.Type != "ask" {
+		if !pmdoc.TypeWaitsOnPerson(node.Type) {
 			return true
 		}
 		block, err := parseAskBlockLeniently(node)

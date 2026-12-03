@@ -525,7 +525,7 @@ func (scan *blockScan) openDirective(parent *scanBlock, line *scanLine, width in
 	if scan.frontMatterHolds(parent) {
 		return nil, false
 	}
-	if name == "ask" {
+	if TypeWaitsOnPerson(name) {
 		scan.record(attrs)
 	}
 	line.takeAll()

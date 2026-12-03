@@ -496,7 +496,7 @@ func TestAForgedAnsweredBlockOnTheSocketCarriesNoApproval(t *testing.T) {
 	if invalid, _ := forged.Attrs.Block["invalid"].(string); !strings.Contains(invalid, "empty question") {
 		t.Fatalf("forged block invalid = %q, want settlement to have flagged its empty question", invalid)
 	}
-	for _, name := range storedAskAttributes() {
+	for _, name := range pmdoc.ServerAttributesInMarkdown(forged.Type) {
 		if value, held := forged.Attrs.Block[name]; held {
 			t.Errorf("the forged block keeps %s=%v in the live tree, want none of the seven on a fleet of one build", name, value)
 		}

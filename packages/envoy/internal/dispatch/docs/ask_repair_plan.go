@@ -179,7 +179,7 @@ func nestedAsks(blocks []*pmdoc.Node) []*pmdoc.Node {
 	collect = func(node *pmdoc.Node) {
 		switch {
 		case node == nil:
-		case node.Type == "ask":
+		case pmdoc.TypeWaitsOnPerson(node.Type):
 			found = append(found, node)
 		default:
 			for _, child := range node.Children {
@@ -265,7 +265,7 @@ func withoutNodes(node *pmdoc.Node, dropped map[*pmdoc.Node]struct{}) *pmdoc.Nod
 func asksByBlockID(tree *pmdoc.Node) map[string]*pmdoc.Node {
 	found := map[string]*pmdoc.Node{}
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		if node.Type != "ask" {
+		if !pmdoc.TypeWaitsOnPerson(node.Type) {
 			return true
 		}
 		if id := node.ID(); id != "" {
@@ -285,7 +285,7 @@ func askHolderIDs(tree, ask *pmdoc.Node) []string {
 			holders = holding
 			return true
 		}
-		if node.Type == "ask" {
+		if pmdoc.TypeWaitsOnPerson(node.Type) {
 			if id := node.ID(); id != "" {
 				holding = append(slices.Clone(holding), id)
 			}

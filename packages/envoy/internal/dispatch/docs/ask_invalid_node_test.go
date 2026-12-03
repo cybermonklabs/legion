@@ -109,7 +109,7 @@ func TestTheInvalidReasonIsWrittenAndClearedOnTheAskNode(t *testing.T) {
 	if got := block.Attrs.Block["invalid"]; got != reason {
 		t.Fatalf("the forged block's invalid = %#v, want %q", got, reason)
 	}
-	for _, name := range storedAskAttributes() {
+	for _, name := range pmdoc.ServerAttributesInMarkdown(block.Type) {
 		if value, held := block.Attrs.Block[name]; held {
 			t.Errorf("on a fleet of one build the block that fails the strict read keeps %s=%v in the live tree, want none of the seven", name, value)
 		}
@@ -150,13 +150,13 @@ func TestABlockThatFailsTheStrictReadKeepsOnlyWhatItsAsksNodeHolds(t *testing.T)
 		t.Fatalf("the emptied block's invalid = %#v, want its reason", got)
 	}
 	want := pmdoc.BlockValues{"state": "answered", "answered_by": "alice", "answered_at": "2026-11-20T09:00:00Z"}
-	for _, name := range storedAskAttributes() {
+	for _, name := range pmdoc.ServerAttributesInMarkdown(block.Type) {
 		if got, held := block.Attrs.Block[name]; got != want[name] || held != (want[name] != nil) {
 			t.Errorf("the emptied answered block holds %s=%#v (held %v), want %#v from its ask's node", name, got, held, want[name])
 		}
 	}
 	rowless := blockByID(live, "rowless")
-	for _, name := range storedAskAttributes() {
+	for _, name := range pmdoc.ServerAttributesInMarkdown(rowless.Type) {
 		if value, held := rowless.Attrs.Block[name]; held {
 			t.Errorf("the block no ask row backs keeps %s=%v, want none of the seven", name, value)
 		}

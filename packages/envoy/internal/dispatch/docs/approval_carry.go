@@ -543,7 +543,7 @@ func attributesOf(node *pmdoc.Node) *pmdoc.Node {
 // render (TextWithAsks): a copy of tree with every ask block's server-owned attributes
 // taken off, and whether any block held one.
 func withoutAskServerAttributes(tree *pmdoc.Node) (*pmdoc.Node, bool) {
-	return withBlocksOfTypeChanged(tree, "ask", func(node *pmdoc.Node) (*pmdoc.Node, bool) {
+	return withBlocksOfTypeChanged(tree, pmdoc.TypeWaitsOnPerson, func(node *pmdoc.Node) (*pmdoc.Node, bool) {
 		var stripped pmdoc.BlockValues
 		for _, name := range pmdoc.ServerAttributes(node.Type) {
 			if _, held := node.Attrs.Block[name]; held {
@@ -572,7 +572,7 @@ func withoutGainedCheckMarks(version, approved *pmdoc.Node) (*pmdoc.Node, bool) 
 	if len(unmarked) == 0 {
 		return version, false
 	}
-	return withBlocksOfTypeChanged(version, "check", func(node *pmdoc.Node) (*pmdoc.Node, bool) {
+	return withBlocksOfTypeChanged(version, func(typeName string) bool { return typeName == "check" }, func(node *pmdoc.Node) (*pmdoc.Node, bool) {
 		check := CheckBlockOf(node)
 		if _, wasUnmarked := unmarked[check.BlockID]; !wasUnmarked || !checkBlockMarked(check) {
 			return node, false
@@ -795,7 +795,7 @@ func askNodes(tree *pmdoc.Node) (map[string]*pmdoc.Node, bool) {
 	var nodes map[string]*pmdoc.Node
 	repeated := false
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		if node.Type != "ask" {
+		if !pmdoc.TypeWaitsOnPerson(node.Type) {
 			return true
 		}
 		id := node.ID()
@@ -1103,7 +1103,7 @@ func WithoutAskBlocks(node *pmdoc.Node) *pmdoc.Node {
 	copied := *node
 	copied.Children = make([]*pmdoc.Node, 0, len(node.Children))
 	for _, child := range node.Children {
-		if child.Type == "ask" {
+		if pmdoc.TypeWaitsOnPerson(child.Type) {
 			continue
 		}
 		copied.Children = append(copied.Children, WithoutAskBlocks(child))

@@ -330,7 +330,7 @@ func validateTypedBlock(n *Node, typ BlockTypeSchema) error {
 // own written rule (AskWrittenContentError) and every other such block by its content rule
 // (writtenContentError).
 func keepsAnyOrder(name string) bool {
-	return name == "ask" || len(active.Load().admitted[name]) > 0
+	return TypeWaitsOnPerson(name) || len(active.Load().admitted[name]) > 0
 }
 
 // typedContentError is the refusal of n, a block of typ, whose children break typ's content rule,
@@ -379,7 +379,7 @@ func writtenContentError(doc *Node) error {
 		if found != nil {
 			return false
 		}
-		if node.Type != "ask" && keepsAnyOrder(node.Type) {
+		if !TypeWaitsOnPerson(node.Type) && len(active.Load().admitted[node.Type]) > 0 {
 			typ, _ := typedBlock(node.Type)
 			found = typedContentError(node, typ)
 		}
@@ -419,7 +419,7 @@ func askContentError(node *Node, written bool) error {
 		if found != nil {
 			return false
 		}
-		if ask.Type != "ask" {
+		if !TypeWaitsOnPerson(ask.Type) {
 			return true
 		}
 		content, _ := TypedContent(ask)
