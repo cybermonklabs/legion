@@ -575,9 +575,10 @@ func startTaskOf(begun record.WaitedStart, issue record.Issue, at Standing) stri
 // start before this one in it can have changed them, give it a step of another task whose own start
 // is not held by a wait on open children (agentBusyIn, on the stored issue read fresh in tx only
 // when issue.ChildrenWait != nil — s.issue keeps ChildrenWait, and record.StartHeldByChildren is
-// false when it is nil — and s.plan, which every caller of Engine.start read fresh in tx), or where
-// a step of another task has waited for it since earlier, so a freed agent goes to the step that
-// waited longest among those that can start, by scanning record.Store.AgentWaiters and skipping any
+// false when it is nil; an issue the record does not hold is an error — and s.plan, which every
+// caller of Engine.start read fresh in tx), or where a step of another task has waited for it since
+// earlier, so a freed agent goes to the step that waited longest among those that can start, by
+// scanning record.Store.AgentWaiters and skipping any
 // waiting step whose own start the children wait holds (record.StartHeldByChildren). The step
 // a move just put at s's task's place is a running step until this start (moveTask), and it is of
 // s's task, so it is no busy step. A step
@@ -599,9 +600,10 @@ func (e *Engine) waitForAgent(ctx context.Context, tx pgx.Tx, s *TaskScope, role
 		if err != nil {
 			return false, err
 		}
-		if stored != nil {
-			on = *stored
+		if stored == nil {
+			return false, fmt.Errorf("read whether agent %s of %s is busy for task %s: the record holds no such issue", agent, issue.Key, w.Task)
 		}
+		on = *stored
 	}
 	running, err := e.store.RunningSteps(ctx, tx, issue)
 	if err != nil {
