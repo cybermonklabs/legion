@@ -3270,10 +3270,10 @@ Each item below names a checkpoint, then what it holds; an item that names no ch
 - `github-credential-refresh`
 
   the hour boundary, on the architect (its pod the longest-lived, read first at issue-independence):
-  the daemon's lease chain for the sandbox and role (its `written` line, then every `sandbox runtime: github credential refreshed`) is judged pair by pair
-  — each refresh made with the review App, at least fifteen minutes before the expiry of the lease it replaced, for a lease expiring later
+  the daemon's lease chain for the sandbox and role (its `written` line, then every `sandbox runtime: github credential refreshed` and every `sandbox runtime: a launch wrote its slot's github credential` of a launch into the kept pod) is judged pair by pair
+  — each refresh and each launch write made with the review App, for a lease expiring later than the one it replaced, and each refresh at least fifteen minutes before that lease's expiry; a second `written` line fails
   — however many cycles have elapsed by the time the checkpoint runs;
-  a refresh after the read at issue-independence is awaited, in the same pod by uid, and the architect's `hosts.yml` then changed in place within the kubelet's sync (the propagation delay is noted);
+  a refresh after the read at issue-independence is awaited (a launch write does not count for it), in the same pod by uid, and the architect's `hosts.yml` then changed in place within the kubelet's sync (the propagation delay is noted);
   its plain `gh` authenticates as the review App's bot on the new file;
   once the lease the read belonged to has expired, the token read then answers `401` while the refreshed one answers the review App's bot (both presented raw to the real gh, mise's, past the devbox's gh wrapper, which refuses an inherited `GH_TOKEN`;
   every other gh call of the proof is the proof human's); the tokens live in the proof's shell alone

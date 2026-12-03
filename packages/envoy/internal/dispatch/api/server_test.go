@@ -150,6 +150,9 @@ type testServerOptions struct {
 	// A test that seeds a pair by SQL reads them from its store after the seed (readRenames) and
 	// passes that store too. The zero value holds no pairs.
 	renames refs.Renames
+	// mergeWindowRepos is the repositories the merge window runs for (DepsInput.MergeWindowRepos);
+	// nil is the window off, as every test but the merge window's runs.
+	mergeWindowRepos []string
 	// app and githubAPIBase wire the GitHub App access-check client at a fake
 	// GitHub; both nil/empty leaves the client in its "no app credentials"
 	// state (every check answers ErrNoAppKey).
@@ -478,23 +481,24 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 		agentSecretsTokenFile = accountTokenFile(t, credentialTestAccountToken)
 	}
 	input := DepsInput{
-		Store:           database,
-		Identity:        people,
-		AgentTokens:     sharedAgentTokens(t, "agent-token"),
-		NewIssueLabel:   options.newIssueLabel,
-		NewIssueSession: options.newIssueSession,
-		SpecForm:        specFormOn(t, options.specRoots, origins, documentService),
-		ServerURL:       testServerURL,
-		ServedOrigins:   options.servedOrigins,
-		FormerOrigins:   options.formerOrigins,
-		Docs:            documentService,
-		Events:          broker,
-		Renames:         options.renames,
-		App:             options.app,
-		GitHubAPIBase:   options.githubAPIBase,
-		StreamHeartbeat: options.streamHeartbeat,
-		EnvoyURL:        options.envoyURL,
-		EnvoyTimeout:    options.envoyTimeout,
+		Store:            database,
+		Identity:         people,
+		AgentTokens:      sharedAgentTokens(t, "agent-token"),
+		NewIssueLabel:    options.newIssueLabel,
+		NewIssueSession:  options.newIssueSession,
+		SpecForm:         specFormOn(t, options.specRoots, origins, documentService),
+		ServerURL:        testServerURL,
+		ServedOrigins:    options.servedOrigins,
+		FormerOrigins:    options.formerOrigins,
+		Docs:             documentService,
+		Events:           broker,
+		Renames:          options.renames,
+		MergeWindowRepos: options.mergeWindowRepos,
+		App:              options.app,
+		GitHubAPIBase:    options.githubAPIBase,
+		StreamHeartbeat:  options.streamHeartbeat,
+		EnvoyURL:         options.envoyURL,
+		EnvoyTimeout:     options.envoyTimeout,
 		// Dispatch presents an identity of its own to the listener, as a deployment does: without
 		// one it refuses every send for a role (envoy.ErrNoListenerIdentity). The tests' stand-in listeners
 		// check no bearer.
