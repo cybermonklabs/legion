@@ -650,6 +650,10 @@ func (s *SessionConsumers) storedSinceKeep(ctx context.Context, name string, sin
 // and examines every later message with the new filter, a message it delivered that the session
 // has not acknowledged staying with it.
 //
+// The rewind rule's time bounds only how far back a write moves the consumer. A consumer whose
+// place in the stream is before that time keeps its place, and delivers each message on a gained
+// filter stored after it, messages stored before that time among them.
+//
 // The rule weighs the write against the filters a write that did not complete left unconfirmed,
 // where one did (ruleFilters): such a write may have changed the filters in place already, and the
 // consumer may have passed over a message on what it gained, which a rule weighing the consumer's

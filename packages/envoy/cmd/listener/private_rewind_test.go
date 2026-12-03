@@ -621,6 +621,10 @@ const (
 //   - key_with_no_valid_value: the key's only record is no value of it, so there is no
 //     private_since to read: the refilter gives the consumer the project's private form and
 //     restarts it at the time the hub stored that record, the earliest moment the view knew the key.
+//
+// The restart point bounds only how far back a refilter moves the consumer. A consumer whose
+// place in the stream is before that point keeps its place, and delivers each event of the
+// project stored after it, events stored before the session was first owed them among them.
 func TestASessionThatGainsAPrivateProjectRestartsWhereItWasFirstOwedItsMessages(t *testing.T) {
 	t.Parallel()
 	t.Run("first_value_names_the_person", func(t *testing.T) {
