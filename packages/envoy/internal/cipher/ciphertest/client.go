@@ -183,7 +183,7 @@ func (c *Client) deviceClient(t *testing.T, key *ecdsa.PrivateKey) (*oauth2.Conf
 // onDeadline sends a request that carries no deadline of its own on ctx, the test binary's
 // deadline less testwait's margin. x/oauth2's device authorization builds its request without the
 // context it is handed and only reads the client out of that context (retrieveDeviceAuth, in
-// deviceauth.go of x/oauth2 v0.37.0), so without this a broker that never answers a login would
+// deviceauth.go of x/oauth2 v0.38.0), so without this a broker that never answers a login would
 // hold the test past its binary's deadline. The token exchange already sends on its context, and
 // keeps it.
 type onDeadline struct {

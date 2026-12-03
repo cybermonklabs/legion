@@ -332,9 +332,10 @@ Why a family of its own. No other family holds the build of these three packages
 builds in both workspaces too (ci-caches.yaml's notices job: "that step also builds the envoy and
 infra modules' commands"), but what it holds is the release commands' objects, not these. What
 decides it is the measurement. go-envoy-test restored in
-14 to 22 s and took the smoke step's compile to 1 s, but left the live step's at 174 and 228 s: the
-infra workspace chooses other versions of the modules the two share (golang.org/x/sys 0.49 there,
-0.50 in the root workspace), and holds the Pulumi SDKs, which no envoy job builds. go-envoy-infra's
+14 to 22 s and took the smoke step's compile to 1 s, but left the live step's at 174 and 228 s: when
+that was measured, before packages/envoy/go.mod took golang.org/x/sys v0.50.0, the infra workspace
+chose other versions of the modules the two share (golang.org/x/sys 0.49 there, 0.50 in the root
+workspace), and it holds the Pulumi SDKs, which no envoy job builds. go-envoy-infra's
 x86_64 entry holds the infra build, and took the live compile to 12 s, but restored in 32 to 56 s:
 its 1,114 MB unpack to 1,565 MB of modules and 6,938 MB of build cache, since its fill also builds
 the darwin vets and the natslive test binaries (ci-caches.yaml's envoy-infra job), and this job reads

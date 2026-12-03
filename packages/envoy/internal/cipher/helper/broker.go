@@ -407,7 +407,7 @@ func (b *Broker) baseTransport() http.RoundTripper {
 
 // contextClient is a copy of httpClient, with every field kept, whose transport sends each
 // request under ctx. It is for a library that builds its request with no context: x/oauth2
-// v0.37.0's DeviceAuth reads its context only to choose the client, so without this the op's
+// v0.38.0's DeviceAuth reads its context only to choose the client, so without this the op's
 // bound would not end the device authorization and the op's trace would not see it.
 func (b *Broker) contextClient(ctx context.Context) *http.Client {
 	client := *b.httpClient()
@@ -428,7 +428,7 @@ func (t contextTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 // tokenClient is the client every token request of a login made with key is sent with: b.HTTP's
 // transport and timeout, with a DPoP proof of key on every request, as the broker's token endpoint
 // requires, and with redirects refused, as httpClient's are. x/oauth2 reads it from tokenContext's
-// context (golang.org/x/oauth2 v0.37.0, internal/transport.go: ContextClient), and pollLogin sends
+// context (golang.org/x/oauth2 v0.38.0, internal/transport.go: ContextClient), and pollLogin sends
 // its polls with it directly.
 func (b *Broker) tokenClient(key *ecdsa.PrivateKey) *http.Client {
 	client := b.httpClient()
@@ -923,7 +923,7 @@ func (b *Broker) loginWait(ctx context.Context, d time.Duration, da *oauth2.Devi
 }
 
 // devicePoll is one poll of da's device code (RFC 8628 section 3.4) through client, under ctx,
-// read as x/oauth2 reads a token endpoint's answer (golang.org/x/oauth2 v0.37.0,
+// read as x/oauth2 reads a token endpoint's answer (golang.org/x/oauth2 v0.38.0,
 // internal/token.go:258-333): a 2xx whose JSON, form or text body holds an access_token and names
 // no error is the token, its extras kept (Token.Extra). Any other status, and a 2xx naming an
 // error, is an *oauth2.RetrieveError carrying the response and the error its body names, which
