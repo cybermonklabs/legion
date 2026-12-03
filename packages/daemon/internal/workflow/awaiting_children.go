@@ -557,8 +557,8 @@ func (e *Engine) StopForChildren(ctx context.Context, tx pgx.Tx, issue record.Is
 	// (pullRequestOfTaskIn), the issue's own for a plan of one task and a run with no plan rows, the
 	// entry of its step's role (samePhaseExempt), and that role (Walk.endingRole), which the
 	// undelivered start, the retirement, the stopped worker's claim and the phase-ended message
-	// each name. The first step that runs at the issue's phase (workerAt) can be another task's,
-	// held, which the scope passes over.
+	// each name. The first step that runs at the issue's phase (record.Issue.WorkerAt, over
+	// record.Issue.RunningAt) can be another task's, held, which the scope passes over.
 	s, err := e.standingScope(ctx, tx, issue)
 	if err != nil {
 		return false, err

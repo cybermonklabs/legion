@@ -19,7 +19,7 @@ import (
 // startsSince is every start of key's outbox newer than mark (lastOutboxID), oldest first: the
 // starts a write after mark queued. A start written over its task's start that no delivery ran is
 // among them, since it is a row of its own (record.Postgres.EnqueueStart), while the starts of its
-// role (startClaims) name its agent no more often than before.
+// role (roleStartsOf) name its agent no more often than before.
 func startsSince(t *testing.T, pool *pgxpool.Pool, key string, mark int64) []record.SuperviseRequest {
 	t.Helper()
 	var starts []record.SuperviseRequest
