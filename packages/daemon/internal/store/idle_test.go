@@ -1066,6 +1066,36 @@ func TestAKeptRowNamingNoClaimIsDecidedByTheWorkerClaimOfItsRole(t *testing.T) {
 	}
 }
 
+// Under the key by step the implementer keeps a row for its step and one for its retro, and both
+// can name its claim. heldMessageForNoClaimThisPodAnswers reads the claim the row names, and two
+// such rows failed its scalar subquery with SQLSTATE 21000, even where both name the same claim,
+// so the idle sweep decided nothing for the pod. It now takes the role's row now
+// (phaseRowNowOrder) and tests that one row, as record.WorkerClaim reads it, so the row holds the
+// pod while the implementer's claim is live.
+func TestAHookPromptForAnImplementerAtTwoStepsReadsOneRow(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx := context.Background()
+	openRunningTree(t, st)
+	own := claim.Token("legion-legion-legion-208-implementer")
+	if err := st.PutClaim(ctx, supervise.Claim{Token: own, Project: "legion", Tree: rootIssue, Issue: rootIssue,
+		Role: claim.RoleImplementer, TreeEpoch: 1, Generation: 1, ServingGeneration: 1, State: supervise.StateIdle}); err != nil {
+		t.Fatal(err)
+	}
+	// The implementer's step row and its retro's row, both running a step of the plan and naming
+	// its claim: before the fix the scalar subquery over the two fails with SQLSTATE 21000.
+	for _, place := range []int{1, 0} {
+		if _, err := st.Pool().Exec(ctx, `insert into phases (issue, role, claim, handoff_commit, rounds, verdict, step_task, step_place, entry)
+			values ($1, 'implementer', $2, '', 0, '', 'a', $3, $4)`, rootIssue, string(own), place, place+1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	queueWaitingKeptRow(t, st, keptRoleMessageRows[0].payload)
+	if view := idleViewOf(t, st, rootIssue); !view.Waiting {
+		t.Fatalf("the hook prompt's row waits = %t, want true: the implementer's claim is live, so its row now names a claim this pod answers", view.Waiting)
+	}
+}
+
 // A hook prompt or a phase-ended message on an issue of this project is for a claim of this
 // project. Another project's operator spawn can make a claim of the issue under that project's
 // token, `legion-acme-legion-208-<role>`, which this pod does not answer. So with ACME's claim of
