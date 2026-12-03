@@ -95,7 +95,8 @@ const (
 	// holdLost: the hold reported itself lost, its deadline had passed when a scan was to start
 	// a batch or when a send of one was to be written, or a record found it another's; its
 	// release stops its renewal and deletes the row only while it still names this process,
-	// since the name may already be another's.
+	// since the name may already be another's. A scan in which a batch found NATS lost ends the
+	// turn as natsLost instead, whatever else it found (Outbox.serve).
 	holdLost holdEnd = "lost"
 )
 
@@ -422,9 +423,10 @@ func (o *Outbox) tryHold(ctx context.Context) (*duty.Hold, time.Duration) {
 
 // publish runs this process as the holder of hold until it stops (serve), then releases the hold
 // and returns why it stopped. The release comes on every end, a lost hold's too: serve also ends
-// lost when a record found the hold another's with the loss deadline still ahead, and the release
-// is what stops that hold's renewal before the next take starts another. Its delete and notify are
-// guarded on this holder, so a hold another process has taken is left alone.
+// lost when a record found the hold another's with the loss deadline still ahead, or NATS lost
+// when a batch of that scan found NATS lost as well, and the release is what stops that hold's
+// renewal before the next take starts another. Its delete and notify are guarded on this holder,
+// so a hold another process has taken is left alone.
 //
 // The line that ends the turn is written before the release, and carries two bounds on the moment
 // this process stopped publishing, stopped and stopped_by. The order matters to a reader of the
@@ -588,10 +590,13 @@ func (o *Outbox) serve(ctx context.Context, hold *duty.Hold) holdEnd {
 				switch {
 				case ctx.Err() != nil:
 					return stopping
-				case end.fenced:
-					return holdLost
+				// NATS lost is read before fenced: a scan in which a batch found NATS lost ends the
+				// turn as NATS lost whatever else it found, so the turn's line names the loss and
+				// the next take of the hold probes the connection first (probeBeforeHold).
 				case end.natsLost:
 					return natsLost
+				case end.fenced:
+					return holdLost
 				}
 				fullPass, failedPass, passLostNATS := o.publishFallbackCopies(ctx, hold)
 				if ctx.Err() != nil {
@@ -686,11 +691,14 @@ type scanEnd struct {
 // statement failed also end the batches still running (their context), so a hold that must go to
 // another process is not held by a send waiting out a connection that will not come back; each
 // settles the sends it had in flight as lost, records what NATS answered and releases the rest,
-// as a stopping process's batch does. It returns why it stopped, once every batch it started
-// has returned, each fenced by the hold's deadline itself. A wake it took and did not use is
-// given back (signal), so the scan serve starts next sees it. Every batch that sent anything is
-// logged as a sent batch with this process's instance, the span of event ids it sent, how many
-// events it sent at least one envelope of (sent) and how many it marked published (published).
+// as a stopping process's batch does. A batch that lost NATS is read as that even when a record
+// of it found the hold another's, which fences it too, so the scan reports NATS lost and serve
+// ends the turn on it whatever else the scan found (Outbox.serve). It returns why it stopped,
+// once every batch it started has returned, each fenced by the hold's deadline itself. A wake it
+// took and did not use is given back (signal), so the scan serve starts next sees it. Every batch
+// that sent anything is logged as a sent batch with this process's instance, the span of event
+// ids it sent, how many events it sent at least one envelope of (sent) and how many it marked
+// published (published).
 func (o *Outbox) scan(ctx context.Context, hold fence) scanEnd {
 	deps := o.deps
 	deps.lanes = newLanes(o.signal)
@@ -755,11 +763,13 @@ func (o *Outbox) scan(ctx context.Context, hold fence) scanEnd {
 				}
 				stop = true
 				endBatches()
-			case batch.fenced:
-				end.fenced, stop = true, true
-				endBatches()
+			// Before fenced: a batch that found NATS lost is NATS lost, whatever a record of it
+			// found (Outbox.serve).
 			case batch.natsLost:
 				end.natsLost, stop = true, true
+				endBatches()
+			case batch.fenced:
+				end.fenced, stop = true, true
 				endBatches()
 			case batch.blocked:
 				stop = true

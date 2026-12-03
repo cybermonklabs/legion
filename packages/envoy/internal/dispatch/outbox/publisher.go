@@ -586,9 +586,11 @@ func connectionReplaced(changed <-chan struct{}) bool {
 // the scan stops: a row it could not read, an event any settle of it released - an owner's own as
 // its chains finish, or the batch's final one - or its record failed. fenced is a send of it
 // meeting the publisher hold's deadline, or its record finding the hold another's, and natsLost
-// a probe of its connection failing after its sends failed for the connection. excluded
-// is a read that left the owners the batches beside it held out (lanes.reserve): it may have read
-// past their events, so the scan reads again once every batch has given its owners back.
+// a probe of its connection failing after its sends failed for the connection. A batch can be
+// both, a record of it finding the hold another's beside a failed probe, and the scan then reads
+// it as NATS lost (Outbox.scan). excluded is a read that left the owners the batches beside it
+// held out (lanes.reserve): it may have read past their events, so the scan reads again once every
+// batch has given its owners back.
 type batchResult struct {
 	sendable, sent, published int
 	firstID, lastID           int64
