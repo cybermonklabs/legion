@@ -211,6 +211,19 @@ func TestOpenNonColocatedJJ(t *testing.T) {
 func TestOpenQuotesUnicodeDiagnostics(t *testing.T) {
 	ctx := context.Background()
 
+	t.Run("missing checkout", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "checkout-水")
+
+		_, err := gitx.Open(ctx, dir)
+		var pathErr *os.PathError
+		if !errors.As(err, &pathErr) || !errors.Is(err, os.ErrNotExist) || pathErr.Path != dir {
+			t.Fatalf("Open error = %v, want the missing checkout path error for %q", err, dir)
+		}
+		if got := err.Error(); strings.Contains(got, "checkout-水") || !strings.Contains(got, `checkout-\u6c34`) {
+			t.Fatalf("Open error = %q, want the checkout path escaped throughout", got)
+		}
+	})
+
 	t.Run("checkout and Git stderr", func(t *testing.T) {
 		checkout := filepath.Join(t.TempDir(), "checkout-水")
 		if err := os.Mkdir(checkout, 0o755); err != nil {

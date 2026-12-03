@@ -155,6 +155,7 @@ With no map in B..U it makes an ordinary merge, so it serves every forward merge
 
 Each refusal prints `legion-carry: REFUSED [<kind>]: <subject>: <reason>`, then `Next: <command or edit>`: a dirty tree, a merge, rebase, cherry-pick or revert in progress (checked before any jj command in a colocated jj workspace), a criss-cross history with several merge bases, a `--base` the branch adds no commit past (`base-holds-branch`), maps whose order history does not give (`unordered-move-map`), and a branch that already holds a file where the move puts one (`occupied-destination`) among them.
 A `--base` run also prints the base's commits the target does not hold, which it treats as already in the target.
+Checkout errors quote paths and subprocess details with ASCII escapes for non-ASCII characters.
 
 Under jj the carry makes its commits with `git commit-tree` and shows them to jj through refs under `refs/heads/legion-carry/`, which it removes again (as jj bookmarks, then `jj git export`) on every way out.
 It never deletes such a ref with git and then imports: jj would abandon every commit only that ref reached.

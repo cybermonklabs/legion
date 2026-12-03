@@ -30,6 +30,11 @@ type Repo struct {
 	JJ, Colocated bool
 }
 
+type quotedCause struct{ error }
+
+func (e quotedCause) Error() string { return refuse.Path(e.error.Error()) }
+func (e quotedCause) Unwrap() error { return e.error }
+
 // Open finds the innermost checkout that holds dir. A jj workspace is chosen when `jj root`
 // answers for dir and its root is the git toplevel or lies below it (a colocated workspace is a
 // git checkout too); a git checkout nested inside a jj workspace, such as a git worktree made
@@ -40,7 +45,7 @@ type Repo struct {
 func Open(ctx context.Context, dir string) (*Repo, error) {
 	abs, err := filepath.Abs(dir)
 	if err != nil {
-		return nil, fmt.Errorf("make absolute path %s: %w", refuse.Path(dir), err)
+		return nil, fmt.Errorf("make absolute path %s: %w", refuse.Path(dir), quotedCause{err})
 	}
 	cmd := exec.CommandContext(ctx, "git", "rev-parse", "--show-toplevel", "--absolute-git-dir")
 	cmd.Dir = abs
@@ -65,7 +70,7 @@ func Open(ctx context.Context, dir string) (*Repo, error) {
 		return &Repo{Dir: root, GitDir: store, JJ: true}, nil
 	}
 	if gitErr != nil {
-		return nil, fmt.Errorf("%s is in no git checkout or jj workspace: %w: %s", refuse.Path(abs), gitErr, refuse.Path(strings.TrimSpace(stderr.String())))
+		return nil, fmt.Errorf("%s is in no git checkout or jj workspace: %w: %s", refuse.Path(abs), quotedCause{gitErr}, refuse.Path(strings.TrimSpace(stderr.String())))
 	}
 	return &Repo{Dir: lines[0], GitDir: lines[1]}, nil
 }
@@ -88,7 +93,7 @@ func jjLine(ctx context.Context, dir string, args ...string) (string, error) {
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
-		return "", fmt.Errorf("jj %s in %s: %w: %s", refuse.Paths(args), refuse.Path(dir), err, refuse.Path(strings.TrimSpace(stderr.String())))
+		return "", fmt.Errorf("jj %s in %s: %w: %s", refuse.Paths(args), refuse.Path(dir), quotedCause{err}, refuse.Path(strings.TrimSpace(stderr.String())))
 	}
 	return strings.TrimSpace(string(out)), nil
 }
@@ -146,7 +151,7 @@ func (r *Repo) exec(ctx context.Context, extra []string, stdin []byte, args ...s
 		if errors.As(err, &exit) {
 			return stdout.Bytes(), &exitError{args: args, code: exit.ExitCode(), stderr: strings.TrimSpace(stderr.String())}
 		}
-		return nil, fmt.Errorf("git %s: %w", refuse.Paths(args), err)
+		return nil, fmt.Errorf("git %s: %w", refuse.Paths(args), quotedCause{err})
 	}
 	return stdout.Bytes(), nil
 }
