@@ -9,32 +9,39 @@
  * heartbeat repeats (`registerSession`, packages/pi-envoy/extensions/envoy.ts), with the real
  * role claim and the real session consumer beside it: the child subscribes its relay subject and
  * reads what the stream stored for it through `createConsumerDelivery`, the one path a message
- * reaches a session by — against the real listener and real natsd test/envoy-stack.ts builds
- * from this checkout. The stall is `SIGSTOP`, which stops exactly what a loaded box stops: the
- * heartbeat, with nothing closed and nothing deregistered.
+ * reaches a session by — against the real listener and real natsd that test/envoy-stack.ts builds
+ * from this checkout or starts from the directory `LEGION_ENVOY_STACK_BIN` names. The stall is
+ * `SIGSTOP`, which stops exactly what a loaded box stops: the heartbeat, with nothing closed and
+ * nothing deregistered.
  * `SIGCONT` resumes it and `SIGKILL` ends it with no deregistration, as a killed pane leaves it.
  * The first rig holds the states themselves; the second, what a stalled session keeps across an
  * outage of the bus itself, with Dispatch on that bus. The third runs the pinned Oh My Pi and
  * Claude Code themselves against a model stand-in, for what a host does with the session it
  * leaves.
  *
- * Run it from packages/envoy-client with `bun test ./test/session-stall.ts` and
- * LEGION_E2E_ENVOY_STACK=1, with LEGION_E2E_DISPATCH_STACK=1 and DISPATCH_TEST_DATABASE_URL for
- * the second rig and LEGION_TEST_OMP and LEGION_TEST_CLAUDE for the third. Each rig is a step of
- * its own, which picks it by name with `-t`: the first two in the envoy-session-stall job and
- * the third in the envoy-session-stall-hosts job beside it, which installs the two hosts and
- * runs on x64 (.github/workflows/ci-job-envoy-session-stall.yaml).
+ * Run it from packages/envoy-client with `LEGION_E2E_ENVOY_STACK=1 bun run test:stall:session`,
+ * with LEGION_E2E_DISPATCH_STACK=1 and DISPATCH_TEST_DATABASE_URL for the second rig and
+ * LEGION_TEST_OMP and LEGION_TEST_CLAUDE for the third. That script's `--timeout` is the one guard
+ * of the file's hooks and rows, and it loads the row-deadline preload
+ * (`@legion/test-fixtures/row-deadline`) their waits end by. Each rig is a step of its own that
+ * runs `bun run test:stall:session -t "<its describe's title> "`, which picks that rig's tests by
+ * name: the first two in the legs of the envoy-session-stall job, the first in leg 1 and the
+ * second in leg 2, whose Dispatch server it needs, each queued in its leg's harness pool
+ * (.github/scripts/harness-pool.sh), which runs it with the step's environment; the third in the
+ * envoy-session-stall-hosts job beside them, which installs the two hosts and runs on x64
+ * (.github/workflows/ci-job-envoy-session-stall.yaml).
  * The kernel must let a test stop its child with SIGSTOP without hanging up the test's own
  * process group, which gVisor does not.
  */
 
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { mkdir, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import { DELIVERY_CAPABILITIES, EnvelopeSchema, legacyAgentSubject } from "@legion/contracts";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { hostGate } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { settled, span, until } from "@legion/test-fixtures/wait";
 import { connect, Events, type KV, type NatsConnection, StringCodec } from "nats";
 import { z } from "zod";
 // Relative rather than by package name: @legion/pi-shared depends on this package, so this package
@@ -62,7 +69,10 @@ import {
 import {
   type EnvoyStack,
   envoyStackEnabled,
-  startEnvoyStack,
+  readInRow,
+  startStoppableEnvoyStack,
+  throwIfExited,
+  throwIfRowEnded,
   useEnvoyStackDirectory,
 } from "./envoy-stack";
 
@@ -102,12 +112,6 @@ const REAP_INTERVAL_MS = 2_000;
  */
 const SESSION_MAX_AGE_MS = 30 * 60_000;
 
-/** The gap allowed between a registration the child reports and the `last_seen` the listener
- *  stamped for it: one request's latency, plus room for a registration the freeze cut off
- *  between the listener's write and the child's own line. */
-const REGISTRATION_SLACK_MS = 2_000;
-
-const POLL_MS = 200;
 const ROLE_CLAIM_BUCKET = "envoy_roles";
 const OBSERVER_SESSION = "ses_session_stall_observer";
 const PLUGIN = { name: "@legion/envoy-client", version: "session-stall-rig" };
@@ -167,7 +171,7 @@ const ChildConfigSchema = z.object({
 });
 
 const ChildEventSchema = z.discriminatedUnion("event", [
-  z.object({ event: z.literal("registered"), at: z.number().int() }),
+  z.object({ event: z.literal("registered") }),
   z.object({ event: z.literal("role"), claimed: z.boolean() }),
   z.object({ event: z.literal("message"), text: z.string(), seq: z.number().int() }),
   z.object({ event: z.literal("gap"), message: z.string() }),
@@ -262,7 +266,7 @@ async function runSessionChild(config: ChildConfig): Promise<never> {
       delivery: delivery.registration(),
     });
     delivery.answered(answer.delivery);
-    say({ event: "registered", at: Date.now() });
+    say({ event: "registered" });
   };
 
   await register();
@@ -288,12 +292,14 @@ if (ENVOY_SESSION_STALL_CHILD !== undefined) {
 }
 
 // Below the child branch, and not above it: a child runs under `bun run`, where the hooks
-// `useEnvoyStackDirectory` registers are not the test runner's and throw. Each directory is one
-// rig's scratch directory; reserved at this file's module scope, it is removed once the
-// `describe` that holds it has stopped its stack, whether or not the suite reached `stop` (a
-// SIGKILL'd child, a failed start).
+// `useEnvoyStackDirectory` registers are not the test runner's and throw. The directory is the
+// stack's scratch directory; reserved at this file's module scope, it is removed once the
+// `describe` below has stopped the stack, whether or not the suite reached `stop` (a SIGKILL'd
+// child, a failed start).
 const stackDirectory = useEnvoyStackDirectory();
-// The second rig's: an Envoy stack of its own and a Dispatch server on it.
+// The second and third rigs' own, below the child branch for the same reason, each removed once
+// the `describe` that holds it has stopped what writes into it. The second rig's: an Envoy stack
+// of its own and a Dispatch server on it.
 const keptStackDirectory = useEnvoyStackDirectory();
 const keptDispatchDirectory = useDispatchStackDirectory();
 // The third rig's: an Envoy stack of its own, and the real hosts' homes, profiles and the
@@ -305,13 +311,11 @@ const hostsDirectory = temporaryDirectory("session-stall-hosts");
 interface StalledSession {
   readonly sessionID: string;
   readonly role: string;
-  /** When the child's last accepted registration landed, by its own clock. */
-  registeredAt(): number;
   /** The `payload_summary` of every message it has read back, in arrival order. */
   messages(): readonly string[];
   /** Freezes it as a loaded box does: no heartbeat, no reads, no socket closed, no
-   *  deregistration. Answers the moment of the freeze. */
-  freeze(): number;
+   *  deregistration. */
+  freeze(): void;
   /** Continues it. */
   thaw(): void;
   /** Kills it outright, so nothing deregisters it: what a pane whose process is killed leaves. */
@@ -320,15 +324,24 @@ interface StalledSession {
   stderr(): string;
 }
 
-/** Starts the child and resolves once the listener has accepted its registration and its claim. */
-async function startStalledSession(config: ChildConfig): Promise<StalledSession> {
+/** Starts the child, and answers it at once with the wait for the listener's acceptance of its
+ *  registration and its claim, so the caller holds the child before that wait ends. The wait
+ *  fails by name, killing the child, once natsd or the listener of `stack` has exited, once the
+ *  child has, or once the listener has refused the claim: a refused claim is an answer, not a
+ *  thing to wait out. It has no deadline of its own: how long a child `bun run` takes to register
+ *  and claim is the host's speed, and the wait, `until`'s, fails at its row's deadline. */
+function startStalledSession(
+  config: ChildConfig,
+  stack: EnvoyStack
+): { readonly session: StalledSession; readonly started: Promise<void> } {
   const child = Bun.spawn(["bun", "run", import.meta.path], {
     env: { ...process.env, ENVOY_SESSION_STALL_CHILD: JSON.stringify(config) },
     stdout: "pipe",
     stderr: "pipe",
   });
-  let registeredAt = 0;
-  let claimed = false;
+  let registered = false;
+  // Undefined until the child says what the listener answered its claim.
+  let claimed: boolean | undefined;
   const messages: string[] = [];
   let errors = "";
   const read = async (
@@ -346,7 +359,7 @@ async function startStalledSession(config: ChildConfig): Promise<StalledSession>
   void read(child.stdout, (line) => {
     if (line.trim() === "") return;
     const event = ChildEventSchema.parse(JSON.parse(line));
-    if (event.event === "registered") registeredAt = event.at;
+    if (event.event === "registered") registered = true;
     if (event.event === "role") claimed = event.claimed;
     if (event.event === "message") messages.push(event.text);
     // A gap says the stream no longer holds something this session was away for, which is the
@@ -362,13 +375,13 @@ async function startStalledSession(config: ChildConfig): Promise<StalledSession>
   const session: StalledSession = {
     sessionID: config.sessionID,
     role: config.role,
-    registeredAt: () => registeredAt,
     messages: () => messages,
-    freeze: () => {
-      child.kill("SIGSTOP");
-      return Date.now();
+    freeze: () => child.kill("SIGSTOP"),
+    // A child that has exited is not continued: the last property kills it, and the describe's
+    // `afterEach` thaws whatever a row left.
+    thaw: () => {
+      if (child.exitCode === null && child.signalCode === null) child.kill("SIGCONT");
     },
-    thaw: () => child.kill("SIGCONT"),
     kill: async () => {
       // Idempotent: the last property kills it, and the suite's teardown asks again.
       if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
@@ -376,15 +389,32 @@ async function startStalledSession(config: ChildConfig): Promise<StalledSession>
     },
     stderr: () => errors,
   };
-  const deadline = Date.now() + 30_000;
-  while (registeredAt === 0 || !claimed) {
-    if (child.exitCode !== null || Date.now() > deadline) {
-      await session.kill();
-      throw new Error(`the stalled session did not register and claim ${config.role}: ${errors}`);
+  const started = until(
+    `${config.sessionID}'s registration and its claim of ${config.role}`,
+    async () => {
+      if (registered && claimed === true) return true;
+      if (claimed === false) {
+        await session.kill();
+        throw new Error(
+          `the listener refused the stalled session's claim of ${config.role}: ${errors}`
+        );
+      }
+      const exited = stack.exited();
+      if (exited !== undefined) {
+        await session.kill();
+        throw new Error(`waiting for the stalled session's registration and claim: ${exited}`);
+      }
+      if (child.exitCode !== null || child.signalCode !== null) {
+        await session.kill();
+        const code = child.exitCode ?? child.signalCode;
+        throw new Error(
+          `the stalled session exited (${code}) before it claimed ${config.role}: ${errors}`
+        );
+      }
+      return false;
     }
-    await Bun.sleep(POLL_MS);
-  }
-  return session;
+  ).then(() => undefined);
+  return { session, started };
 }
 
 /** What `GET /v1/registry/<id>?include=unresponsive` says about one session. */
@@ -394,10 +424,15 @@ interface Sighting {
   readonly lastSeen: number;
 }
 
-async function sighting(envoyUrl: string, sessionID: string): Promise<Sighting> {
+/** Reads `sessionID`'s `Sighting`. The read ends once `ended`, its row's signal, has aborted. */
+async function sighting(
+  envoyUrl: string,
+  sessionID: string,
+  ended: AbortSignal
+): Promise<Sighting> {
   // `route`, not `path`: this file imports node:path as `path`.
   const route = `/v1/registry/${encodeURIComponent(sessionID)}?include=unresponsive`;
-  const response = await fetch(`${envoyUrl}${route}`);
+  const response = await fetch(`${envoyUrl}${route}`, { signal: ended });
   const body: unknown = await response.json();
   if (response.ok) {
     const row = SessionRowSchema.parse(body);
@@ -410,34 +445,48 @@ async function sighting(envoyUrl: string, sessionID: string): Promise<Sighting> 
   return { state: refusal.state, lastSeen: refusal.last_seen ?? 0 };
 }
 
-/** Polls the session until it reads `want`, throwing with what it did read when `deadline` passes. */
-async function awaitState(
-  envoyUrl: string,
-  sessionID: string,
-  want: SessionState,
-  deadline: number
-): Promise<Sighting> {
-  let seen = await sighting(envoyUrl, sessionID);
-  while (seen.state !== want) {
-    if (Date.now() > deadline) {
-      throw new Error(`${sessionID} still reads ${seen.state}, not ${want}, at the deadline`);
-    }
-    await Bun.sleep(POLL_MS);
-    seen = await sighting(envoyUrl, sessionID);
-  }
-  return seen;
+/**
+ * One read of a wait that is `doing` something in the row whose signal is `ended`. It first
+ * throws once that row has ended, then once natsd or the listener of `stack` has exited
+ * (`throwIfExited`). Once the row has ended it also throws in place of the read's answer, so a
+ * wait of a row that ended stops there and its row goes no further. A read that fails once natsd
+ * or the listener has exited throws naming that exit, with the read's error as its cause: with
+ * the listener gone, a fetch fails on a refused connection, which names neither the exit nor its
+ * log tail.
+ */
+async function rowRead<T>(
+  stack: EnvoyStack,
+  ended: AbortSignal,
+  doing: string,
+  read: () => T | Promise<T>
+): Promise<T> {
+  throwIfRowEnded(ended, doing);
+  throwIfExited(stack, doing);
+  return await readInRow(ended, doing, () => stack.exited(), read);
 }
 
-/** Polls `condition` until it holds, throwing `what` when `deadline` passes. */
-async function until(
+/** Waits for a fact read in the row, stopping on row end or stack exit. */
+function untilRow<T>(
   what: string,
-  deadline: number,
-  condition: () => boolean | Promise<boolean>
-): Promise<void> {
-  while (!(await condition())) {
-    if (Date.now() > deadline) throw new Error(`${what} did not happen before the deadline`);
-    await Bun.sleep(POLL_MS);
-  }
+  stack: EnvoyStack,
+  ended: AbortSignal,
+  read: () => T | Promise<T>
+) {
+  return until(what, () => rowRead(stack, ended, `waiting for ${what}`, read));
+}
+
+/** Returns the session's sighting once its state matches `want`. */
+function waitForState(
+  stack: EnvoyStack,
+  ended: AbortSignal,
+  sessionID: string,
+  want: SessionState,
+  what = `${sessionID} to read ${want}`
+): Promise<Sighting> {
+  return untilRow(what, stack, ended, async () => {
+    const seen = await sighting(stack.envoyUrl, sessionID, ended);
+    return seen.state === want ? seen : undefined;
+  });
 }
 
 type RoleAnswer =
@@ -447,30 +496,17 @@ type RoleAnswer =
 /** `GET /v1/roles/<role>`: its holder, or the 404 naming why the listener routes nothing there.
  *  Any other answer names neither — the 503 of a bus the listener could not read the claim or its
  *  holder's session through (`writeBusUnavailable`, packages/envoy/cmd/listener/api.go), or the
- *  500 of an unreadable claim — and is thrown with its status and body. */
-async function roleAnswer(envoyUrl: string, role: string): Promise<RoleAnswer> {
+ *  500 of an unreadable claim — and is thrown with its status and body. The read ends once
+ *  `ended`, its row's signal, has aborted. */
+async function roleAnswer(envoyUrl: string, role: string, ended: AbortSignal): Promise<RoleAnswer> {
   const route = `/v1/roles/${encodeURIComponent(role)}`;
-  const response = await fetch(`${envoyUrl}${route}`);
+  const response = await fetch(`${envoyUrl}${route}`, { signal: ended });
   const body: unknown = await response.json();
   if (response.ok) return { status: response.status, holder: RoleHolderSchema.parse(body) };
   if (response.status !== 404) {
     throw new Error(`GET ${route} answered ${response.status}: ${JSON.stringify(body)}`);
   }
   return { status: response.status, refusal: RoleRefusalSchema.parse(body) };
-}
-
-/** What `read` answers, read again until deadline while it throws: a read that a bus outage
- *  refuses says nothing of what it reads, so it is retried every POLL_MS, and its last error is
- *  thrown past the deadline. */
-async function retried<T>(read: () => Promise<T>, deadline: number): Promise<T> {
-  for (;;) {
-    try {
-      return await read();
-    } catch (error) {
-      if (Date.now() > deadline) throw error;
-    }
-    await Bun.sleep(POLL_MS);
-  }
 }
 
 /** The claim the role bucket holds, or undefined once something released it. */
@@ -480,26 +516,27 @@ async function roleClaim(claims: KV, role: string): Promise<RoleClaim | undefine
   return RoleClaimSchema.parse(JSON.parse(entry.string()));
 }
 
-/** The listener's settings for a stack with the rigs' short windows, under the gone horizon
- *  `goneHorizonMs` names. */
-function shortWindows(goneHorizonMs: number): Record<string, string> {
-  return {
-    ENVOY_SESSION_LIVE_WINDOW: goDuration(LIVE_WINDOW_MS),
-    ENVOY_SESSION_GONE_HORIZON: goDuration(goneHorizonMs),
-    ENVOY_SESSION_REAP_INTERVAL: goDuration(REAP_INTERVAL_MS),
-    ENVOY_ROLE_CLAIM_REAP_INTERVAL: goDuration(REAP_INTERVAL_MS),
-    ENVOY_SESSION_MAX_AGE: goDuration(SESSION_MAX_AGE_MS),
-  };
-}
-
 describe.skipIf(!envoyStackEnabled)("a session its box stalls", () => {
   let stack: EnvoyStack | undefined;
+  let stopStack: (() => Promise<void>) | undefined;
   let nats: NatsConnection | undefined;
   let claims: KV | undefined;
   let child: StalledSession | undefined;
   let client: EnvoyClient | undefined;
+  /** This process's clock just before the child's spawn: every registration of the child, and so
+   *  every stamp the listener gives one, comes after it. */
+  let spawnedAt = 0;
 
-  /** The started rig, so each test reads one checked set of handles. */
+  // The signal of the row running. Every wait and listener read of a row takes it, each freeze
+  // or thaw that follows an await checks it first, and the `afterEach` below aborts it once the
+  // row has ended, at its guard included. A row that ended then stops at its next wait, listener
+  // read, freeze or thaw, so it freezes or thaws nothing inside a later row, on the `child` all
+  // three rows share.
+  let rowEnd = new AbortController();
+
+  /** The started rig, so each test reads one checked set of handles, with its row's signal.
+   *  `child` is held from its spawn, so the rig reads as started only once `claims`, which the
+   *  `beforeAll` sets after the child's start, is set too. */
   const rig = () => {
     if (
       stack === undefined ||
@@ -509,56 +546,98 @@ describe.skipIf(!envoyStackEnabled)("a session its box stalls", () => {
     ) {
       throw new Error("the session-stall rig did not start");
     }
-    return { envoyUrl: stack.envoyUrl, claims, child, client };
+    return { stack, claims, child, client, ended: rowEnd.signal };
+  };
+  /** The rig once the child reads live: a row that a failure or its guard cut off between a
+   *  freeze and its thaw leaves the child continued by the `afterEach` below, but not yet
+   *  registered again, so each row starts from a live session whatever the row before it did. */
+  const liveRig = async () => {
+    const started = rig();
+    const { sessionID } = started.child;
+    await waitForState(started.stack, started.ended, sessionID, "live");
+    return started;
   };
 
   beforeAll(async () => {
-    const started = await startEnvoyStack({
+    const start = startStoppableEnvoyStack({
       work: stackDirectory,
-      listenerEnv: shortWindows(GONE_HORIZON_MS),
+      listenerEnv: {
+        ENVOY_SESSION_LIVE_WINDOW: goDuration(LIVE_WINDOW_MS),
+        ENVOY_SESSION_GONE_HORIZON: goDuration(GONE_HORIZON_MS),
+        ENVOY_SESSION_REAP_INTERVAL: goDuration(REAP_INTERVAL_MS),
+        ENVOY_ROLE_CLAIM_REAP_INTERVAL: goDuration(REAP_INTERVAL_MS),
+        ENVOY_SESSION_MAX_AGE: goDuration(SESSION_MAX_AGE_MS),
+      },
     });
+    stopStack = start.stop;
+    // What can hang is the stack's start, which builds natsd and the listener or starts them from
+    // the directory `LEGION_ENVOY_STACK_BIN` names, and waits for each to serve: the start the live
+    // describes of pi-envoy and claude-envoy make. Then the stalled session's start and the NATS
+    // connection after it.
+    const started = await settled("the Envoy stack's start", start.started);
     stack = started;
     client = createEnvoyClient({ baseUrl: started.envoyUrl, fetch });
-    child = await startStalledSession({
-      envoyUrl: started.envoyUrl,
-      natsUrl: started.natsUrl,
-      sessionID: `ses_stalled_${process.pid}`,
-      role: "session-stall-reviewer",
-      directory: "/test/session-stall",
-      title: "Stalled session",
-      heartbeatMs: HEARTBEAT_MS,
-    });
+    spawnedAt = Date.now();
+    const childStart = startStalledSession(
+      {
+        envoyUrl: started.envoyUrl,
+        natsUrl: started.natsUrl,
+        sessionID: `ses_stalled_${process.pid}`,
+        role: "session-stall-reviewer",
+        directory: "/test/session-stall",
+        title: "Stalled session",
+        heartbeatMs: HEARTBEAT_MS,
+      },
+      started
+    );
+    // Held before the wait, so the `afterAll` kills a child whose start failed or whose wait gave
+    // up.
+    child = childStart.session;
+    await childStart.started;
     nats = await connect({ servers: [started.natsUrl], name: "session-stall-observer" });
     claims = await nats.jetstream().views.kv(ROLE_CLAIM_BUCKET, { bindOnly: true });
-  }, 180_000);
+  });
 
   afterAll(async () => {
-    await child?.kill();
-    await nats?.close();
-    await stack?.stop();
-  }, 60_000);
+    // What can hang is the wait for the child's exit, the observer's NATS close, or the stop of
+    // natsd or the listener.
+    if (child !== undefined) await settled("the stalled session's exit", child.kill());
+    if (nats !== undefined) await settled("the observer's NATS close", nats.close());
+    if (stopStack !== undefined) await settled("the Envoy stack's stop", stopStack());
+  });
+
+  beforeEach(() => {
+    rowEnd = new AbortController();
+  });
+  // It aborts the row's signal and continues the child, and waits on nothing. A row that ended
+  // between its freeze and its thaw leaves the child running again for the row after it.
+  afterEach(() => {
+    rowEnd.abort(new Error("the row ended"));
+    child?.thaw();
+  });
 
   // Properties 1, 2 and 3. A listener that read a missed heartbeat as death answers this session
   // nothing at all: no state to read, no last_seen to date the stall by, and an `include` that
   // can list nothing, because the record is gone the moment the window passes.
   test("a stopped session reads unresponsive with its last registration, is listed only when the caller asks for it, and SIGCONT returns it to live", async () => {
-    const { envoyUrl, child, client } = rig();
-    const frozenAt = child.freeze();
-    // Let a registration the freeze may have cut between the listener's write and the child's
-    // own line land before either is read.
-    await Bun.sleep(HEARTBEAT_MS);
-    const registered = child.registeredAt();
+    const { stack, child, client, ended } = await liveRig();
+    // The listener's own stamp of the last registration it held before the freeze. A
+    // registration already on its way when the freeze comes can still land after it, so the
+    // stalled record holds this stamp or a later one, and nothing the child sends after the freeze.
+    const beforeFreeze = (await sighting(stack.envoyUrl, child.sessionID, ended)).lastSeen;
+    throwIfRowEnded(ended, "freezing the session");
+    child.freeze();
 
-    const stalled = await awaitState(
-      envoyUrl,
-      child.sessionID,
-      "unresponsive",
-      frozenAt + LIVE_WINDOW_MS + 20_000
-    );
+    const stalled = await waitForState(stack, ended, child.sessionID, "unresponsive");
 
-    // (1) The state is its record's age, and `last_seen` is the registration it made before it
-    // froze — not the moment the listener noticed, which is a whole live window later.
-    expect(Math.abs(stalled.lastSeen - registered)).toBeLessThan(REGISTRATION_SLACK_MS);
+    // (1) The state is its record's age, and `last_seen` is a registration it made before it
+    // froze. Each assertion below holds however slow the host: a later read moves `Date.now()`
+    // on, and a stamp never moves back. The stamp read before the freeze is in this process's
+    // milliseconds: no earlier than the child's spawn.
+    expect(beforeFreeze).toBeGreaterThanOrEqual(spawnedAt);
+    // The stalled record's `last_seen` is at least the stamp read before the freeze: the freeze
+    // took no registration back, and one already on its way when it came may have moved it on.
+    expect(stalled.lastSeen).toBeGreaterThanOrEqual(beforeFreeze);
     // A whole live window at least, and possibly exactly one: the listener reads a record
     // unresponsive once its age passes the window on its own clock, in nanoseconds since the
     // millisecond `last_seen` names (`StateOf`, packages/envoy/internal/session/state.go), and
@@ -578,27 +657,32 @@ describe.skipIf(!envoyStackEnabled)("a session its box stalls", () => {
     expect(row?.last_seen).toBe(stalled.lastSeen);
 
     // The stall moves nothing: its last registration is still the one it froze on.
-    expect((await sighting(envoyUrl, child.sessionID)).lastSeen).toBe(stalled.lastSeen);
+    expect((await sighting(stack.envoyUrl, child.sessionID, ended)).lastSeen).toBe(
+      stalled.lastSeen
+    );
 
-    // (3) The box comes back, the heartbeat resumes, and the same session is live again.
+    // (3) The box comes back, the heartbeat resumes, and the same session is live again. Once the
+    // row has ended the body stops here, rather than thaw the session inside a later row.
+    throwIfRowEnded(ended, "thawing the session");
     child.thaw();
-    const resumed = await awaitState(
-      envoyUrl,
+    const resumed = await waitForState(
+      stack,
+      ended,
       child.sessionID,
       "live",
-      Date.now() + HEARTBEAT_MS * 3 + 20_000
+      `${child.sessionID} to read live again`
     );
     expect(resumed.lastSeen).toBeGreaterThan(stalled.lastSeen);
     expect((await client.listSessions()).map((listed) => listed.session_id)).toContain(
       child.sessionID
     );
-  }, 180_000);
+  });
 
   // Properties 4 and 5. A listener that read the stall as death releases this claim on the first
   // lookup and refuses the send with "no live session", so the role goes to whoever asks next and
   // the message is never stored for the session that was only stalled.
   test("a stalled session keeps its role claim through any number of lookups, and a send to it is stored and arrives when it answers again", async () => {
-    const { envoyUrl, claims, child, client } = rig();
+    const { stack, claims, child, client, ended } = await liveRig();
     const live = `stall-live-${crypto.randomUUID()}`;
     const sentLive = delivered(
       await client.send({
@@ -609,25 +693,20 @@ describe.skipIf(!envoyStackEnabled)("a session its box stalls", () => {
       })
     );
     expect(sentLive.recipientState).toBe("live");
-    await until(`${live} to reach the live session`, Date.now() + 30_000, () =>
-      child.messages().includes(live)
-    );
+    const reachedLive = `${live} to reach the live session`;
+    await untilRow(reachedLive, stack, ended, () => child.messages().includes(live));
     const claimed = await roleClaim(claims, child.role);
     expect(claimed?.holder_session_id).toBe(child.sessionID);
 
-    const frozenAt = child.freeze();
-    const stalled = await awaitState(
-      envoyUrl,
-      child.sessionID,
-      "unresponsive",
-      frozenAt + LIVE_WINDOW_MS + 20_000
-    );
+    throwIfRowEnded(ended, "freezing the session");
+    child.freeze();
+    const stalled = await waitForState(stack, ended, child.sessionID, "unresponsive");
 
     // (4) Every lookup answers the 404 it always did, now saying whose claim it is, that the
     // holder is stalled rather than gone, and that it released nothing. Five of them, because
     // the release this replaces happened inside the lookup: one used to be enough to lose it.
     for (let lookup = 0; lookup < 5; lookup += 1) {
-      const answer = await roleAnswer(envoyUrl, child.role);
+      const answer = await roleAnswer(stack.envoyUrl, child.role, ended);
       expect(answer.status).toBe(404);
       expect("refusal" in answer ? answer.refusal : undefined).toMatchObject({
         reason: "holder_lapsed",
@@ -654,38 +733,36 @@ describe.skipIf(!envoyStackEnabled)("a session its box stalls", () => {
     expect(sentStalled.recipientState).toBe("unresponsive");
     expect(child.messages()).not.toContain(missed);
 
+    throwIfRowEnded(ended, "thawing the session");
     child.thaw();
-    await until(
-      `${missed}, sent while the session was stalled, to reach it`,
-      Date.now() + 60_000,
-      () => child.messages().includes(missed)
+    const reachedMissed = `${missed}, sent while the session was stalled, to reach it`;
+    await untilRow(reachedMissed, stack, ended, () => child.messages().includes(missed));
+    await waitForState(
+      stack,
+      ended,
+      child.sessionID,
+      "live",
+      `${child.sessionID} to read live again`
     );
-    await awaitState(envoyUrl, child.sessionID, "live", Date.now() + HEARTBEAT_MS * 3 + 20_000);
-    const back = await roleAnswer(envoyUrl, child.role);
+    const back = await roleAnswer(stack.envoyUrl, child.role, ended);
     expect("holder" in back ? back.holder.holder : undefined).toBe(child.sessionID);
     expect(await roleClaim(claims, child.role)).toEqual(claimed);
-  }, 240_000);
+  });
 
   // Property 6. The horizon is the whole point: a listener that read the missed heartbeats as
   // death would release this claim within the live window — within seconds of a stall a loaded
   // box recovers from — instead of holding it for the hour a session has to come back in.
   test("a killed session stays unresponsive until the gone horizon, then reads gone, and only then does the reaper release its role claim", async () => {
-    const { envoyUrl, claims, child } = rig();
+    const { stack, claims, child, ended } = await liveRig();
     const claimed = await roleClaim(claims, child.role);
     expect(claimed?.holder_session_id).toBe(child.sessionID);
 
-    const killedAt = Date.now();
-    await child.kill();
+    await settled("the killed session's exit", child.kill());
 
-    const stalled = await awaitState(
-      envoyUrl,
-      child.sessionID,
-      "unresponsive",
-      killedAt + LIVE_WINDOW_MS + 20_000
-    );
+    const stalled = await waitForState(stack, ended, child.sessionID, "unresponsive");
     // Past the live window it is unresponsive, not gone, and its claim stands: nothing can yet
     // tell this from a box that will answer again in a minute.
-    const whileStalled = await roleAnswer(envoyUrl, child.role);
+    const whileStalled = await roleAnswer(stack.envoyUrl, child.role, ended);
     expect("refusal" in whileStalled ? whileStalled.refusal : undefined).toMatchObject({
       holder: child.sessionID,
       holder_state: "unresponsive",
@@ -697,17 +774,21 @@ describe.skipIf(!envoyStackEnabled)("a session its box stalls", () => {
     // passes over an unresponsive holder every time: for the whole horizon the claim stays the
     // one the child made. Every read here is taken a pass short of the horizon
     // (stalled.lastSeen + GONE_HORIZON_MS), which is the earliest moment any pass may release it.
+    // A read every pass proves an absence, a release that does not come, so each pause between
+    // two reads is a span.
+    const reading = "reading the claim to the horizon";
     while (Date.now() < stalled.lastSeen + GONE_HORIZON_MS - REAP_INTERVAL_MS) {
-      expect(await roleClaim(claims, child.role)).toEqual(claimed);
-      await Bun.sleep(REAP_INTERVAL_MS);
+      expect(await rowRead(stack, ended, reading, () => roleClaim(claims, child.role))).toEqual(
+        claimed
+      );
+      await span(
+        REAP_INTERVAL_MS,
+        "the claim must stand through each reaper pass up to the horizon, and each pass runs on " +
+          "the listener's own clock, which no state the row holds and no later action reaches"
+      );
     }
 
-    await awaitState(
-      envoyUrl,
-      child.sessionID,
-      "gone",
-      stalled.lastSeen + GONE_HORIZON_MS + REAP_INTERVAL_MS + 30_000
-    );
+    await waitForState(stack, ended, child.sessionID, "gone");
     // It reached the horizon by its record's age, not by anything the rig did to it: a whole
     // horizon at least, and possibly exactly one, for the reason the live window's reading in the
     // first test gives.
@@ -720,30 +801,39 @@ describe.skipIf(!envoyStackEnabled)("a session its box stalls", () => {
     // holder_lapsed for a gone holder, says it released nothing and leaves the record byte for
     // byte the one the child made, and once the reaper has taken it a lookup answers unclaimed.
     // No answer ever reports a claim a lookup released.
-    await until(
-      "the role claim reaper to release the gone holder's claim",
-      Date.now() + REAP_INTERVAL_MS + 30_000,
-      async () => {
-        const answer = await roleAnswer(envoyUrl, child.role);
-        const refusal = "refusal" in answer ? answer.refusal : undefined;
-        expect(answer.status).toBe(404);
-        expect(refusal?.claim_released ?? false).toBe(false);
-        if (refusal?.reason === "unclaimed") return true;
-        expect(refusal).toMatchObject({
-          reason: "holder_lapsed",
-          holder: child.sessionID,
-          holder_state: "gone",
-          claim_released: false,
-        });
-        // The record itself is the claim the child made until the reaper's pass takes it away:
-        // a lookup never writes a third thing into the role bucket.
-        expect([claimed, undefined]).toContainEqual(await roleClaim(claims, child.role));
-        return false;
-      }
-    );
+    const released = "the role claim reaper to release the gone holder's claim";
+    await untilRow(released, stack, ended, async () => {
+      const answer = await roleAnswer(stack.envoyUrl, child.role, ended);
+      const refusal = "refusal" in answer ? answer.refusal : undefined;
+      expect(answer.status).toBe(404);
+      expect(refusal?.claim_released ?? false).toBe(false);
+      if (refusal?.reason === "unclaimed") return true;
+      expect(refusal).toMatchObject({
+        reason: "holder_lapsed",
+        holder: child.sessionID,
+        holder_state: "gone",
+        claim_released: false,
+      });
+      // The record itself is the claim the child made until the reaper's pass takes it away:
+      // a lookup never writes a third thing into the role bucket.
+      expect([claimed, undefined]).toContainEqual(await roleClaim(claims, child.role));
+      return false;
+    });
     expect(await roleClaim(claims, child.role)).toBeUndefined();
-  }, 240_000);
+  });
 });
+
+/** The listener's settings for a stack of the second or third rig: the short windows the first
+ *  rig's `beforeAll` gives its listener, under the gone horizon `goneHorizonMs` names. */
+function shortWindows(goneHorizonMs: number): Record<string, string> {
+  return {
+    ENVOY_SESSION_LIVE_WINDOW: goDuration(LIVE_WINDOW_MS),
+    ENVOY_SESSION_GONE_HORIZON: goDuration(goneHorizonMs),
+    ENVOY_SESSION_REAP_INTERVAL: goDuration(REAP_INTERVAL_MS),
+    ENVOY_ROLE_CLAIM_REAP_INTERVAL: goDuration(REAP_INTERVAL_MS),
+    ENVOY_SESSION_MAX_AGE: goDuration(SESSION_MAX_AGE_MS),
+  };
+}
 
 /**
  * The second rig: what a stalled session keeps across an outage of the bus itself, with a real
@@ -763,44 +853,61 @@ const IssueClaimSchema = z.object({
   holder_state: StateSchema.optional(),
 });
 
-/** A sighting that waits out an answer the listener cannot give yet: after the bus comes back the
- *  listener reads its bucket again, and answers 503 until it stands behind its copy. */
-async function awaitStateThrough(
-  envoyUrl: string,
+/** `waitForState` through an answer the listener cannot give yet: after the bus comes back the
+ *  listener reads its bucket again, and answers 503 until it stands behind its copy. Its probe
+ *  takes a sighting that throws, as `sighting` throws that 503, as not yet. */
+function waitForStateThrough(
+  stack: EnvoyStack,
+  ended: AbortSignal,
   sessionID: string,
   want: SessionState,
-  deadline: number
+  what = `${sessionID} to read ${want} once the bus is back`
 ): Promise<Sighting> {
-  let last = "no answer";
-  for (;;) {
+  return untilRow(what, stack, ended, async () => {
+    const seen = await sighting(stack.envoyUrl, sessionID, ended).catch(() => undefined);
+    return seen?.state === want ? seen : undefined;
+  });
+}
+
+/** What `read` answers once the bus is back behind its reader: a read that the outage still
+ *  refuses says nothing of what it reads, so the probe takes its throw as not yet and reads again.
+ *  The answer is boxed, so an `undefined` it gives is an answer too. */
+function readThrough<T>(
+  what: string,
+  stack: EnvoyStack,
+  ended: AbortSignal,
+  read: () => Promise<T>
+): Promise<{ readonly value: T }> {
+  return untilRow(what, stack, ended, async () => {
     try {
-      const seen = await sighting(envoyUrl, sessionID);
-      if (seen.state === want) return seen;
-      last = seen.state;
-    } catch (error) {
-      last = String(error);
+      return { value: await read() };
+    } catch {
+      return undefined;
     }
-    if (Date.now() > deadline) {
-      throw new Error(`${sessionID} still reads ${last}, not ${want}, at the deadline`);
-    }
-    await Bun.sleep(POLL_MS);
-  }
+  });
 }
 
 describe.skipIf(!envoyStackEnabled || !dispatchStackEnabled)(
   "what a stalled session keeps across an outage of the bus",
   () => {
     let stack: EnvoyStack | undefined;
+    let stopStack: (() => Promise<void>) | undefined;
     let dispatch: DispatchStack | undefined;
     let nats: NatsConnection | undefined;
     let claims: KV | undefined;
     const project = `STALL${String(process.pid).slice(-4)}`;
 
+    // The signal of the row running, as in the first rig: every wait and listener read of the row
+    // takes it, the freeze that follows an await checks it first, and the `afterEach` below aborts
+    // it once the row has ended, at its guard included, so a row that ended stops at its next wait
+    // or listener read, and its `finally` kills its two sessions.
+    let rowEnd = new AbortController();
+
     const rig = () => {
       if (stack === undefined || dispatch === undefined || claims === undefined) {
         throw new Error("the kept-claims rig did not start");
       }
-      return { stack, dispatch, claims };
+      return { stack, dispatch, claims, ended: rowEnd.signal };
     };
 
     /** A write to Dispatch as the person, or as a machine over the stack's agent bearer. */
@@ -836,34 +943,45 @@ describe.skipIf(!envoyStackEnabled || !dispatchStackEnabled)(
         })
       ).key;
 
-    /** A stalled-session child on this rig, under a session id and a role of the test's own. The
-     *  role spells the name's `_` as `-`, a role Dispatch takes a route to (`[a-z0-9-]`,
-     *  `roleRoutePattern`, packages/envoy/internal/dispatch/model/model.go). */
-    const session = (name: string): Promise<StalledSession> => {
+    /** A stalled-session child on this rig, under a session id and a role of the test's own, with
+     *  the wait for its registration and claim (`startStalledSession`). The role spells the
+     *  name's `_` as `-`, a role Dispatch takes a route to (`[a-z0-9-]`, `roleRoutePattern`,
+     *  packages/envoy/internal/dispatch/model/model.go). */
+    const session = (name: string) => {
       const { stack } = rig();
-      return startStalledSession({
-        envoyUrl: stack.envoyUrl,
-        natsUrl: stack.natsUrl,
-        sessionID: `ses_${name}_${process.pid}`,
-        role: `session-stall-${name.replaceAll("_", "-")}`,
-        directory: `/test/session-stall/${name}`,
-        title: `Session ${name}`,
-        heartbeatMs: HEARTBEAT_MS,
-      });
+      return startStalledSession(
+        {
+          envoyUrl: stack.envoyUrl,
+          natsUrl: stack.natsUrl,
+          sessionID: `ses_${name}_${process.pid}`,
+          role: `session-stall-${name.replaceAll("_", "-")}`,
+          directory: `/test/session-stall/${name}`,
+          title: `Session ${name}`,
+          heartbeatMs: HEARTBEAT_MS,
+        },
+        stack
+      );
     };
 
     beforeAll(async () => {
-      const started = await startEnvoyStack({
+      const start = startStoppableEnvoyStack({
         work: keptStackDirectory,
         listenerEnv: shortWindows(KEPT_GONE_HORIZON_MS),
       });
+      stopStack = start.stop;
+      // What can hang is the stack's start, as in the first rig, then the Dispatch server's, which
+      // builds the server from this checkout and waits for it to serve on the stack's bus.
+      const started = await settled("the Envoy stack's start", start.started);
       stack = started;
       // Dispatch reads a claim holder's state from the listener's session list, so the listener's
       // short windows are the ones the issue read below reports.
-      dispatch = await startDispatchStack({
-        work: keptDispatchDirectory,
-        envoy: { envoyUrl: started.envoyUrl, natsUrl: started.natsUrl },
-      });
+      dispatch = await settled(
+        "the Dispatch server's start",
+        startDispatchStack({
+          work: keptDispatchDirectory,
+          envoy: { envoyUrl: started.envoyUrl, natsUrl: started.natsUrl },
+        })
+      );
       // The observer outlives the outage below: it reconnects for as long as the bus is down.
       nats = await connect({
         servers: [started.natsUrl],
@@ -873,22 +991,37 @@ describe.skipIf(!envoyStackEnabled || !dispatchStackEnabled)(
       });
       claims = await nats.jetstream().views.kv(ROLE_CLAIM_BUCKET, { bindOnly: true });
       await write("person", "POST", "/api/v1/projects", { key: project, name: "Session stall" });
-    }, 600_000);
+    });
 
     afterAll(async () => {
-      await nats?.close();
-      await dispatch?.stop();
-      await stack?.stop();
-    }, 120_000);
+      // What can hang is the observer's NATS close, or the stop of the Dispatch server, natsd or
+      // the listener.
+      if (nats !== undefined) await settled("the observer's NATS close", nats.close());
+      if (dispatch !== undefined) await settled("the Dispatch server's stop", dispatch.stop());
+      if (stopStack !== undefined) await settled("the Envoy stack's stop", stopStack());
+    });
+
+    beforeEach(() => {
+      rowEnd = new AbortController();
+    });
+    // It aborts the row's signal and waits on nothing.
+    afterEach(() => {
+      rowEnd.abort(new Error("the row ended"));
+    });
 
     // The failure this rig exists for is a box under load, where the bus suffers too. With the bus
     // down around two stalled sessions, neither loses its claim: one holds a role and the other an
     // issue in Dispatch, and a claim is released only for a holder past the gone horizon.
     test("a bus outage under two stalled sessions takes neither the role claim of one nor the issue claim of the other", async () => {
-      const { stack, claims } = rig();
-      const roleHolder = await session("outage_role");
-      const issueHolder = await session("outage_issue");
+      const { stack, claims, ended } = rig();
+      // Both held before either wait, so the `finally` kills a child whose start failed or whose
+      // wait gave up.
+      const roleStart = session("outage_role");
+      const issueStart = session("outage_issue");
+      const roleHolder = roleStart.session;
+      const issueHolder = issueStart.session;
       try {
+        await Promise.all([roleStart.started, issueStart.started]);
         const issue = await newIssue("A bus outage keeps the claims");
         await write("machine", "POST", `/api/v1/issues/${issue}/claim`, {
           actor: { kind: "session", id: issueHolder.sessionID },
@@ -896,52 +1029,53 @@ describe.skipIf(!envoyStackEnabled || !dispatchStackEnabled)(
         const claimed = await roleClaim(claims, roleHolder.role);
         expect(claimed?.holder_session_id).toBe(roleHolder.sessionID);
 
-        const frozenAt = Math.min(roleHolder.freeze(), issueHolder.freeze());
+        throwIfRowEnded(ended, "freezing the two sessions");
+        roleHolder.freeze();
+        issueHolder.freeze();
         for (const child of [roleHolder, issueHolder]) {
-          await awaitState(
-            stack.envoyUrl,
-            child.sessionID,
-            "unresponsive",
-            frozenAt + LIVE_WINDOW_MS + 20_000
-          );
+          await waitForState(stack, ended, child.sessionID, "unresponsive");
         }
 
-        await stack.restartNats(OUTAGE_MS);
+        await settled("the bus's outage and natsd's restart", stack.restartNats(OUTAGE_MS));
 
         for (const child of [roleHolder, issueHolder]) {
-          await awaitStateThrough(
-            stack.envoyUrl,
-            child.sessionID,
-            "unresponsive",
-            Date.now() + 60_000
-          );
+          await waitForStateThrough(stack, ended, child.sessionID, "unresponsive");
         }
-        // A role lookup waits out the listener's 503 once the bus is back, as `awaitStateThrough`
+        // A role lookup waits out the listener's 503 once the bus is back, as `waitForStateThrough`
         // waits out the session read: the lookup reads the claim from the bus itself, within one
         // request's budget, and is refused until that read is served again.
-        const lookup = await retried(
-          () => roleAnswer(stack.envoyUrl, roleHolder.role),
-          Date.now() + 60_000
+        const lookup = await readThrough(
+          `a lookup of ${roleHolder.role} once the bus is back`,
+          stack,
+          ended,
+          () => roleAnswer(stack.envoyUrl, roleHolder.role, ended)
         );
-        expect("refusal" in lookup ? lookup.refusal : undefined).toMatchObject({
+        expect("refusal" in lookup.value ? lookup.value.refusal : undefined).toMatchObject({
           holder: roleHolder.sessionID,
           holder_state: "unresponsive",
           claim_released: false,
         });
         // JetStream's read of the bucket answers TIMEOUT until the test's own connection has
         // reconnected from the outage (CI run 44816526076), which says nothing of the claim.
-        const after = await retried(() => roleClaim(claims, roleHolder.role), Date.now() + 60_000);
-        expect(after).toEqual(claimed);
+        const after = await readThrough(
+          `the role bucket's claim of ${roleHolder.role} once the bus is back`,
+          stack,
+          ended,
+          () => roleClaim(claims, roleHolder.role)
+        );
+        expect(after.value).toEqual(claimed);
         const read = IssueClaimSchema.parse(
           await write("person", "GET", `/api/v1/issues/${issue}`)
         );
         expect(read.claim?.actor.id).toBe(issueHolder.sessionID);
         expect(read.holder_state).toBe("unresponsive");
       } finally {
-        await roleHolder.kill();
-        await issueHolder.kill();
+        await settled(
+          "the two stalled sessions' exits",
+          Promise.all([roleHolder.kill(), issueHolder.kill()])
+        );
       }
-    }, 240_000);
+    });
   }
 );
 
@@ -966,10 +1100,9 @@ const hosts = hostGate({
       : "",
 });
 /** How soon an id a host left must read gone: well inside the gone horizon, which is what "at
- *  once" is set against. */
+ *  once" is set against. A row's wait for the gone has no bound of its own, so the row reads how
+ *  long the gone took against this once it has come. */
 const LEFT_GONE_MS = 20_000;
-/** The bound on one host turn, and on a session's first registration. */
-const HOST_TURN_MS = 120_000;
 const PI_ENVOY_EXTENSION = path.resolve(import.meta.dir, "../../pi-envoy/extensions/envoy.ts");
 const CLAUDE_ENVOY_BUILD = path.resolve(import.meta.dir, "../../claude-envoy/scripts/build.ts");
 
@@ -978,19 +1111,29 @@ const SessionListSchema = z.array(
   z.object({ session_id: z.string(), dir: z.string(), topics: z.array(z.string()).nullish() })
 );
 
-/** The live rows `GET /v1/sessions` lists for one project directory. */
+/** The live rows `GET /v1/sessions` lists for one project directory. The read ends once `ended`,
+ *  its row's signal, has aborted. */
 async function sessionsOf(
   envoyUrl: string,
-  directory: string
+  directory: string,
+  ended: AbortSignal
 ): Promise<z.infer<typeof SessionListSchema>> {
-  const response = await fetch(`${envoyUrl}/v1/sessions`);
+  const response = await fetch(`${envoyUrl}/v1/sessions`, { signal: ended });
   if (!response.ok) throw new Error(`GET /v1/sessions answered ${response.status}`);
   return SessionListSchema.parse(await response.json()).filter((row) => row.dir === directory);
 }
 
-/** Whether the session's live registry row carries `topic`. */
-async function holdsTopic(envoyUrl: string, sessionID: string, topic: string): Promise<boolean> {
-  const response = await fetch(`${envoyUrl}/v1/registry/${encodeURIComponent(sessionID)}`);
+/** Whether the session's live registry row carries `topic`. The read ends once `ended`, its row's
+ *  signal, has aborted. */
+async function holdsTopic(
+  envoyUrl: string,
+  sessionID: string,
+  topic: string,
+  ended: AbortSignal
+): Promise<boolean> {
+  const response = await fetch(`${envoyUrl}/v1/registry/${encodeURIComponent(sessionID)}`, {
+    signal: ended,
+  });
   if (!response.ok) return false;
   return RegistryTopicsSchema.parse(await response.json()).topics.includes(topic);
 }
@@ -1036,23 +1179,33 @@ describe.skipIf(!envoyStackEnabled)(
   "the real hosts' own sessions on a listener with short windows",
   () => {
     let stack: EnvoyStack | undefined;
+    let stopStack: (() => Promise<void>) | undefined;
     const cleanup: Cleanup = [];
     let modelBase = "";
     /** One line per Messages request the stand-in answered, which a failure below quotes. */
     const exchanges: string[] = [];
     const topic = `notifications.team.session-stall-${process.pid}.all`;
 
+    // The signal of the row running, as in the first rig: every wait and listener read of a row
+    // takes it, and the `afterEach` below aborts it once the row has ended, at its guard included,
+    // so a row that ended stops at its next wait or listener read rather than drive a host on
+    // inside the row after it.
+    let rowEnd = new AbortController();
+
     const rig = () => {
       if (stack === undefined) throw new Error("the real-hosts rig did not start");
-      return stack;
+      return { stack, ended: rowEnd.signal };
     };
 
     beforeAll(async () => {
       if (hosts.missing) return;
-      stack = await startEnvoyStack({
+      const start = startStoppableEnvoyStack({
         work: hostsStackDirectory,
         listenerEnv: shortWindows(GONE_HORIZON_MS),
       });
+      stopStack = start.stop;
+      // What can hang is the stack's start, as in the first rig.
+      stack = await settled("the Envoy stack's start", start.started);
       // One model for both hosts: a turn that asks for envoy_subscribe gets the call, once, and
       // every other turn a word. Oh My Pi reaches it under /anthropic (`writeStandinProfile`),
       // Claude Code at the root (ANTHROPIC_BASE_URL); any other read is answered empty.
@@ -1091,17 +1244,29 @@ describe.skipIf(!envoyStackEnabled)(
           headers: { "content-type": "text/event-stream" },
         });
       }).base;
-    }, 300_000);
+    });
 
     afterAll(async () => {
-      for (const step of cleanup.splice(0).reverse()) await step();
-      await stack?.stop();
-    }, 120_000);
+      // What can hang is a step of the cleanup, a host's stop among them, or the stop of natsd or
+      // the listener.
+      for (const step of cleanup.splice(0).reverse()) {
+        await settled("a step of the real-hosts rig's cleanup", step());
+      }
+      if (stopStack !== undefined) await settled("the Envoy stack's stop", stopStack());
+    });
+
+    beforeEach(() => {
+      rowEnd = new AbortController();
+    });
+    // It aborts the row's signal and waits on nothing.
+    afterEach(() => {
+      rowEnd.abort(new Error("the row ended"));
+    });
 
     hosts.test(
       "Oh My Pi's new_session leaves the id it replaces gone at once, and the new one live",
       async () => {
-        const stack = rig();
+        const { stack, ended } = rig();
         const binary = LEGION_TEST_OMP ?? "";
         const { home, workspace, sessions } = await ompRoot(binary, "session-stall-omp-", cleanup);
         await writeStandinProfile(home, modelBase);
@@ -1134,31 +1299,29 @@ describe.skipIf(!envoyStackEnabled)(
           asked += 1;
           const id = `session-stall-${asked}`;
           rpc.send({ type, id });
-          await until(`Oh My Pi to answer ${type}`, Date.now() + HOST_TURN_MS, () =>
-            answers.has(id)
-          );
-          return answers.get(id) ?? {};
+          return await untilRow(`Oh My Pi to answer ${type}`, stack, ended, () => answers.get(id));
         };
         const sessionOf = async (): Promise<string> =>
           z.object({ data: z.object({ sessionId: z.string() }) }).parse(await ask("get_state")).data
             .sessionId;
 
         const before = await sessionOf();
-        await awaitState(stack.envoyUrl, before, "live", Date.now() + HOST_TURN_MS);
+        await waitForState(stack, ended, before, "live");
         await ask("new_session");
-        await awaitState(stack.envoyUrl, before, "gone", Date.now() + LEFT_GONE_MS);
+        const replacedAt = Date.now();
+        await waitForState(stack, ended, before, "gone");
+        expect(Date.now() - replacedAt).toBeLessThanOrEqual(LEFT_GONE_MS);
         const after = await sessionOf();
         expect(after).not.toBe(before);
-        await awaitState(stack.envoyUrl, after, "live", Date.now() + HOST_TURN_MS);
-        await rpc.end();
-      },
-      300_000
+        await waitForState(stack, ended, after, "live");
+        await settled("Oh My Pi's exit", rpc.end());
+      }
     );
 
     hosts.test(
       "Claude Code's /clear leaves the id it replaces gone at once, registers the id it mints under its own direct subject alone, and claude --resume gets back the session's topics",
       async () => {
-        const stack = rig();
+        const { stack, ended } = rig();
         const binary = LEGION_TEST_CLAUDE ?? "";
         const home = path.join(hostsDirectory, "home");
         const config = path.join(hostsDirectory, "claude-config");
@@ -1172,7 +1335,7 @@ describe.skipIf(!envoyStackEnabled)(
           stdout: "pipe",
           stderr: "pipe",
         });
-        if ((await build.exited) !== 0) {
+        if ((await settled("claude-envoy's build", build.exited)) !== 0) {
           throw new Error(`claude-envoy did not build: ${await new Response(build.stderr).text()}`);
         }
         // The channel server is told the plugin data directory Claude Code hands this plugin's hooks
@@ -1283,12 +1446,13 @@ describe.skipIf(!envoyStackEnabled)(
           // SIGKILL of Claude Code alone would leave its MCP servers running with no end of input,
           // beside the `--resume` of the same session that follows (cybermonklabs/legion#4357's
           // case), so the fallback ends the group, and nothing of this process runs once stop returns.
+          // The 10 s are the timer's: the two waits have no bound of their own, and the group the
+          // timer kills ends them.
           const stop = async () => {
             child.stdin.end();
             const timer = setTimeout(endGroup, 10_000);
-            await child.exited;
-            const deadline = Date.now() + 10_000;
-            while (groupLives() && Date.now() < deadline) await Bun.sleep(POLL_MS);
+            await settled("Claude Code's exit", child.exited);
+            await until("the last process of Claude Code's group to end", () => !groupLives());
             clearTimeout(timer);
             endGroup();
           };
@@ -1301,14 +1465,20 @@ describe.skipIf(!envoyStackEnabled)(
                 `${JSON.stringify({ type: "user", message: { role: "user", content: [{ type: "text", text }] } })}\n`
               );
               child.stdin.flush();
-              const deadline = Date.now() + HOST_TURN_MS;
-              while (results <= before) {
-                if (child.exitCode !== null || Date.now() > deadline) {
-                  throw new Error(
-                    `Claude Code ended no turn for ${JSON.stringify(text)}:\n${output}\n${await stderr}`
-                  );
-                }
-                await Bun.sleep(POLL_MS);
+              // The wait ends at the turn's result line or at Claude Code's exit, whichever comes
+              // first; a failure of either kind quotes what Claude Code printed.
+              await untilRow(
+                `Claude Code to end its turn for ${JSON.stringify(text)}`,
+                stack,
+                ended,
+                () => results > before || child.exitCode !== null
+              ).catch((error: unknown) => {
+                throw new Error(`${String(error)}\n${output}`);
+              });
+              if (results <= before) {
+                throw new Error(
+                  `Claude Code ended no turn for ${JSON.stringify(text)}:\n${output}\n${await stderr}`
+                );
               }
             },
             stop,
@@ -1317,27 +1487,33 @@ describe.skipIf(!envoyStackEnabled)(
 
         const first = start("--session-id");
         await first.turn(`Call the envoy_subscribe tool for the topic ${topic}.`);
-        await awaitState(stack.envoyUrl, session, "live", Date.now() + HOST_TURN_MS);
-        await until("the session to hold its subscribed topic", Date.now() + HOST_TURN_MS, () =>
-          holdsTopic(stack.envoyUrl, session, topic)
+        await waitForState(stack, ended, session, "live");
+        await untilRow("the session to hold its subscribed topic", stack, ended, () =>
+          holdsTopic(stack.envoyUrl, session, topic, ended)
         ).catch((error: unknown) => {
           throw new Error(`${String(error)}\n${exchanges.join("\n")}`);
         });
         await first.turn("/clear");
-        await awaitState(stack.envoyUrl, session, "gone", Date.now() + LEFT_GONE_MS);
-        // The id /clear minted registers from the same project directory, within the 10 s the
-        // channel server's poll of its handoff file allows, and its row lists its own direct subject
-        // and never the one it replaced - at once, and again two heartbeats later, since a later
+        const clearedAt = Date.now();
+        await waitForState(stack, ended, session, "gone");
+        expect(Date.now() - clearedAt).toBeLessThanOrEqual(LEFT_GONE_MS);
+        // The id /clear minted registers from the same project directory once the channel server's
+        // poll of its handoff file has adopted it, and its row lists its own direct subject and
+        // never the one it replaced - at once, and again two heartbeats later, since a later
         // registration must not bring the old subject back.
-        let minted = "";
-        await until("the id /clear minted to register", Date.now() + 10_000, async () => {
-          const rows = await sessionsOf(stack.envoyUrl, workspace);
-          minted = rows.find((row) => row.session_id !== session)?.session_id ?? "";
-          return minted !== "";
+        const registered = "the id /clear minted to register";
+        const minted = await untilRow(registered, stack, ended, async () => {
+          const rows = await sessionsOf(stack.envoyUrl, workspace, ended);
+          return rows.find((row) => row.session_id !== session)?.session_id;
         });
         for (const wait of [0, 2 * HEARTBEAT_MS + 1_000]) {
-          await Bun.sleep(wait);
-          const rows = await sessionsOf(stack.envoyUrl, workspace);
+          await span(
+            wait,
+            "the old subject must stay off the minted id's row through its later registrations, " +
+              "and each runs on the channel server's own heartbeat, which no state the row holds " +
+              "and no later action reaches"
+          );
+          const rows = await sessionsOf(stack.envoyUrl, workspace, ended);
           expect(rows.map((row) => row.session_id)).toEqual([minted]);
           expect(rows[0]?.topics ?? []).toContain(`notifications.agent.${minted}`);
           expect(rows[0]?.topics ?? []).not.toContain(`notifications.agent.${session}`);
@@ -1346,12 +1522,11 @@ describe.skipIf(!envoyStackEnabled)(
 
         const resumed = start("--resume");
         await resumed.turn("Reply with one word.");
-        await until("the resumed session to get its topic back", Date.now() + HOST_TURN_MS, () =>
-          holdsTopic(stack.envoyUrl, session, topic)
+        await untilRow("the resumed session to get its topic back", stack, ended, () =>
+          holdsTopic(stack.envoyUrl, session, topic, ended)
         );
         await resumed.stop();
-      },
-      420_000
+      }
     );
   }
 );
