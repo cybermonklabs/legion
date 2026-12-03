@@ -11,6 +11,10 @@
 // it writes the same line (Refused). An issue read's line also names where its backlink count
 // came from: the count kept in the background, the live statement, or neither (NoteCountSource).
 //
+// A request served at a past time records where its cut came from (NoteCut): cut=as_of for the
+// query's as_of, or cut=token for the cut of the caller's read-only token. A request served at
+// no cut carries no cut field. The line never carries the time of the cut.
+//
 // The line never carries a token, a cookie, a query string, a request body or a response body.
 // A search's line carries the keyed hash of the search in place of its query string (NoteSearch):
 // the key is one the server makes when it starts and never writes out, so the hash tells repeats
@@ -102,7 +106,7 @@ type callerKey struct{}
 // copy.
 type recorder struct {
 	http.ResponseWriter
-	// mu guards caller and search fields and countSource, which can be recorded from another
+	// mu guards caller, search and cut fields and countSource, which can be recorded from another
 	// goroutine, and read there too (Caller), while the handler is still writing.
 	mu   sync.Mutex
 	kind string
@@ -126,6 +130,8 @@ type recorder struct {
 	request context.Context
 	// closedByClient is set by MarkClosedByClient, on the handler's goroutine as status is.
 	closedByClient bool
+	// cut is where the request's cut came from (NoteCut).
+	cut CutSource
 	// timing is what the request spent waiting on others (TimingOf), added from any goroutine.
 	timing Timing
 }
@@ -417,6 +423,39 @@ func NoteCountSource(ctx context.Context, source string) {
 	rec.mu.Unlock()
 }
 
+// CutSource is where the cut of a past-time request came from. Zero means no cut.
+type CutSource uint8
+
+const (
+	// CutFromAsOf is a cut set by the query's as_of.
+	CutFromAsOf CutSource = iota + 1
+	// CutFromToken is a cut from the caller's read-only token.
+	CutFromToken
+)
+
+func (source CutSource) word() string {
+	switch source {
+	case CutFromAsOf:
+		return "as_of"
+	case CutFromToken:
+		return "token"
+	default:
+		return ""
+	}
+}
+
+// NoteCut records where the cut came from on its request's line. The caller notes it when it
+// serves the request at the cut. A context with no recorder, or one Detached masks, does nothing.
+func NoteCut(ctx context.Context, source CutSource) {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return
+	}
+	rec.mu.Lock()
+	rec.cut = source
+	rec.mu.Unlock()
+}
+
 // MarkClosedByClient reports whether the client of the request that w answers closed it before
 // its answer, and when it did, gives the request's line StatusClientClosed in place of the status
 // the request is answered with, whether that status was written before the close or after it.
@@ -479,6 +518,7 @@ func (rec *recorder) write(route string, r *http.Request, address string, elapse
 	rec.mu.Lock()
 	kind, id, credential := rec.kind, rec.id, rec.credential
 	searchKey, searchShape, searchFallback, countSource := rec.searchKey, rec.searchShape, rec.searchFallback, rec.countSource
+	cut := rec.cut
 	rec.mu.Unlock()
 	status := rec.status
 	switch {
@@ -529,6 +569,9 @@ func (rec *recorder) write(route string, r *http.Request, address string, elapse
 	}
 	if countSource != "" {
 		attrs = append(attrs, "count_source", countSource)
+	}
+	if word := cut.word(); word != "" {
+		attrs = append(attrs, "cut", word)
 	}
 	if build := pageBuild(route, r); build != "" {
 		attrs = append(attrs, "web_build", Clip(build))
