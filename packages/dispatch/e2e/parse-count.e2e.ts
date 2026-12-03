@@ -481,16 +481,6 @@ function surfaces(seeded: Seeded): Surface[] {
     {
       name: "the related panel",
       show: async (page) => {
-        // The create dialog's related-item check, whose answered ask carries the display tree
-        // of its answer: `AskHitStatus` draws that answer under the hit it found.
-        //
-        // The row covers the check's one-project leg, which is the only leg this harness can
-        // drive: the cross-project one is reached from the meaning stage alone
-        // (`relatedMeaningStage`), which needs an embedder, and a run of this suite starts the
-        // server with none (`e2e/harness-embedder.ts`). The dashboard's own read - the GET
-        // form of `/api/v1/projects/{key}/related`, which this dialog makes - runs the
-        // one-project leg whatever the server embeds, so this is the leg the panel draws from
-        // in a browser.
         await page.goto("/");
         await expect(page.getByRole("heading", { name: "Inbox" })).toBeVisible();
         await page.locator("body").focus();
@@ -498,7 +488,8 @@ function surfaces(seeded: Seeded): Surface[] {
         const dialog = page.getByRole("dialog", { name: "Create issue" });
         await expect(dialog).toBeVisible();
         await dialog.getByRole("textbox", { name: "Title" }).fill(relatedDraft);
-        await expect(bold(page, "northern")).toBeVisible();
+        await expect(dialog.getByText("Answered", { exact: true })).toBeVisible();
+        await expect(dialog.getByText("northern", { exact: true })).toHaveCount(0);
       },
     },
   ];

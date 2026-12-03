@@ -40885,6 +40885,23 @@
         ],
         "type": "object"
       },
+      "RelatedAsk": {
+        "additionalProperties": false,
+        "properties": {
+          "state": {
+            "enum": [
+              "open",
+              "answered",
+              "resolved"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "type": "object"
+      },
       "RelatedCheckInput": {
         "properties": {
           "exclude_issue": {
@@ -44141,7 +44158,7 @@
             "$ref": "#/components/schemas/SearchArtifactRef"
           },
           "ask": {
-            "$ref": "#/components/schemas/SearchAsk"
+            "$ref": "#/components/schemas/RelatedAsk"
           },
           "href": {
             "type": "string"

@@ -127,11 +127,6 @@ func (s *server) answerRelated(w http.ResponseWriter, r *http.Request, request r
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// The answered asks this check offers carry the display tree of their answer for a caller
-	// that asked for the trees, as the same answer does in a search hit: the dashboard's related
-	// panel reads that tree rather than parsing the markdown itself. The reader is resolved
-	// before the response is written, which is where every tree field is filled.
-	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
 	suggestions := s.relatedCheck(r.Context(), relatedInput{
 		project:       project,
 		text:          request.checkText(),
@@ -140,9 +135,7 @@ func (s *server) answerRelated(w http.ResponseWriter, r *http.Request, request r
 		excludeIssues: excluded,
 		keywordsOnly:  request.KeywordsOnly,
 		question:      question,
-		trees:         reader,
 	})
-	reader.resolve()
 	WriteJSON(w, http.StatusOK, suggestions)
 }
 

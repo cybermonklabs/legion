@@ -1,14 +1,12 @@
 import {
   relatedCheckFormOf,
   relatedCheckSearchWords,
-  type SearchAsk,
   type Suggestions,
   type WriteAdvice,
   type WriteSuggestion,
 } from "@legion/contracts";
 import { linkFor } from "./dispatch-commands/links";
 import { messageFor } from "./errors";
-import { askStateLines } from "./search-answer";
 
 /** What a not-made line needs to name the search to run by hand, and what an item's link is made
  *  absolute against. */
@@ -246,18 +244,16 @@ function relatedItemLines(
   }
 }
 
-/**
- * Where an ask stands, under the line that names it, as under a search hit (`askStateLines`), so
- * an ask with no state says the server did not report one. Never throws: a state this client
- * cannot read costs only these lines, never the line above them.
- */
-function askLines(ask: SearchAsk | null | undefined): string[] {
-  try {
-    const lines = askStateLines(ask ?? undefined);
-    if (!Array.isArray(lines)) throw new Error(`unknown ask state ${String(ask?.state)}`);
-    return lines;
-  } catch (error) {
-    return [`  This client could not show where the ask stands: ${messageFor(error)}`];
+function askLines(ask: WriteSuggestion["ask"]): string[] {
+  switch (ask?.state) {
+    case "open":
+      return ["  Open: no answer yet."];
+    case "answered":
+      return ["  Answered. Open the link to read the answer."];
+    case "resolved":
+      return ["  Closed. Open the link to read the ask."];
+    default:
+      return ["  Answer state not reported. Open the link to read the ask."];
   }
 }
 

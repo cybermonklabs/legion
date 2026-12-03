@@ -31,7 +31,7 @@ type testSuggestionItem struct {
 	ID    string              `json:"id"`
 	Href  string              `json:"href"`
 	Owner testSuggestionOwner `json:"owner"`
-	Ask   *model.SearchAsk    `json:"ask"`
+	Ask   *model.RelatedAsk   `json:"ask"`
 }
 
 type testSuggestions struct {
