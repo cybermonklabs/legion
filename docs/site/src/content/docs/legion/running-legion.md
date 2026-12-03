@@ -216,11 +216,12 @@ attempts. Here is what those reads apply and what still needs a webhook or a sep
 
 - **A close or a merge.** These reads apply neither. If the merge webhook never arrives, only
   the read after GitHub reports the pull request out of the merge queue can apply the merge.
-  A merge into the default branch closes an issue waiting on it in `merging` once the issues
-  beneath it have left the workflow, and tells the architect `pr-merged` if the issue is not
-  yet waiting on the merge. A merge into another branch closes nothing and tells the architect
-  above a child, or the root's own architect, `pr-merged-into-base`. A close without merging
-  tells the architect `pr-closed-unmerged`.
+  A merge into a non-default branch that the daemon records as the head of another Legion
+  issue's open or merged pull request in the same repository closes nothing and tells the
+  architect above a child, or the root's own architect, `pr-merged-into-base`. A merge into
+  any other branch closes an issue waiting on it in `merging` once the issues beneath it
+  have left the workflow, and tells the architect `pr-merged` if the issue is not yet waiting
+  on the merge. A close without merging tells the architect `pr-closed-unmerged`.
 - **A head that moved.** When GitHub shows the pull request open at a head the record does not
   hold, the read applies the synchronize its webhook would have carried, under GitHub's
   `updated_at` as its clock, so the same fence decides it: a read older than the record's clock

@@ -477,11 +477,11 @@ func (e *Engine) reaskRound(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 // closes an issue that awaits its merge (awaitsMerge; closeMerged): one in merging, where the
 // merger merges and the merge is what ends that phase, and one held from merging, by a failed
 // merger's claim, an escalation, its owner's stop of its task at its merge or the upgrade's data
-// move, since the merge is the one fact GitHub never sends again and it puts the work on main. A
-// merge before merging is the architect's to act on, as the shipped daemon routes it: it is told,
-// and the merge closes the issue once it reaches merging (transition). A merge into a known
-// base that is not the default branch records the merge and tells the owning architect once
-// (mergedIntoOtherBase). It closes no issue, moves no phase and settles no review round.
+// move, since the merge is the one fact GitHub never sends again. A merge before merging is the
+// architect's to act on, as the shipped daemon routes it: it is told, and the merge closes the
+// issue once it reaches merging (transition). A merge into the branch of another issue's pull
+// request records the merge and tells the owning architect once (mergedIntoOtherBase). It
+// closes no issue, moves no phase and settles no review round.
 // In either case, a merge advances production checks waiting for its branch:
 // they open when the change reaches the default branch.
 // A redelivered merge changes nothing.
@@ -541,7 +541,11 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 	if err != nil || issue == nil {
 		return intake.Result{}, err
 	}
-	if mergedIntoNonDefaultBase(*issue, pr) {
+	stacked, err := e.mergedIntoOtherIssueBranch(ctx, tx, *issue, pr)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	if stacked {
 		var path stackedCheckPath
 		if issue.Phase != phase.Done {
 			path, err = e.stackedMergePath(ctx, tx, *issue, pr)
@@ -571,10 +575,21 @@ func (e *Engine) merged(ctx context.Context, tx pgx.Tx, fact intake.PullRequestM
 	return intake.Result{}, e.openStackedChecks(ctx, tx, issue.Project, pr)
 }
 
-// mergedIntoNonDefaultBase reports whether a recorded merge reached a known non-default branch.
+// mergedIntoOtherIssueBranch reports whether a merge reached a non-default branch that the store
+// records as the head of another issue's open or merged pull request in the same repository
+// (R10 of dispatch://INFRA-5581/spec). A merge into any other base, such as a project's
+// long-lived or per-issue base, closes the issue as a merge into the default branch does: the
+// census of 2026-11-10 to 2026-12-02 found 85 merges into such bases that #6420 would have held.
 // An unknown base or default branch does not prevent the workflow from taking the merge.
-func mergedIntoNonDefaultBase(issue record.Issue, pr *record.PullRequest) bool {
-	return pr.Base != "" && issue.DefaultBranch != "" && pr.Base != issue.DefaultBranch
+func (e *Engine) mergedIntoOtherIssueBranch(ctx context.Context, tx pgx.Tx, issue record.Issue, pr *record.PullRequest) (bool, error) {
+	if pr.Base == "" || issue.DefaultBranch == "" || pr.Base == issue.DefaultBranch {
+		return false, nil
+	}
+	base, err := e.pullRequestRowByBranch(ctx, tx, pr.Repo, pr.Base)
+	if err != nil || base == nil {
+		return false, err
+	}
+	return base.Issue != issue.Key && (base.State == record.PullRequestOpen || base.State == record.PullRequestMerged), nil
 }
 
 type stackedCheckPath struct {
@@ -794,7 +809,7 @@ func (e *Engine) closeMergedTelling(ctx context.Context, tx pgx.Tx, issue record
 // opens the check, whose first look is a wake, since the linger suspended that role. It retires
 // nobody and suspends nothing: the linger's own rows already did, and the tree's close retires
 // every member's claims. The boot's sweep closes a migrated issue the same way (booted).
-// A merge into a known non-default base never closes the issue.
+// A merge into the branch of another issue's pull request never closes the issue.
 //
 // A merged issue's close waits for the issues beneath it, on the one set both acceptance rules
 // read (OpenBeneath): for a tree root that is every other member of the tree still in the
@@ -812,8 +827,12 @@ func (e *Engine) closeMerged(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	// An issue held from merging is awaiting its merge still (awaitsMerge, the one
 	// predicate written over that wait), and the close goes on from the phase itself, so every
 	// row below reads one shape.
-	if !awaitsMerge(issue) || mergedIntoNonDefaultBase(issue, pr) {
+	if !awaitsMerge(issue) {
 		return nil, nil
+	}
+	stacked, err := e.mergedIntoOtherIssueBranch(ctx, tx, issue, pr)
+	if err != nil || stacked {
+		return nil, err
 	}
 	// Only the copy in hand leaves the hold here: the task keeps its place, its merge, which a hold
 	// keeps too (moveTask), and the close below writes the move to done.
