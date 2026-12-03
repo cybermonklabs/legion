@@ -336,14 +336,14 @@ func keyedItemBlockArm(item ItemKind, blockKind string) string {
 // blockRepliesArm is graph_edges' arm of the replies to a block of an item of kind owner, keyed
 // by the block's node id k.node_id through the replies' partial index on replies_to_block
 // (comments_replies_to_block, messages_replies_to_block), over the replies whose pointers the
-// store does not hold (repliesNotStored). A comment answers a comment's block and an ask's part,
+// store does not hold (replyStoreMarker). A comment answers a comment's block and an ask's part,
 // both named in comments.replies_to_block, and the node id's prefix tells the two apart, as the
 // view's two arms over comments tell them (repliesPrefix); a message answers a message's block.
 func blockRepliesArm(owner ItemKind) string {
 	replies := repliesFrom(owner)
 	tables, _ := replies.tables()
 	return `select '` + string(replies) + `', x.id::text, '` + graphstore.TupleRepliesTo + `', '` + owner.BlockKind() + `', x.replies_to_block, x.created_at, null::bigint
-				from ` + tables.items + ` x where x.replies_to_block = k.node_id` + repliesPrefix(owner) + ` and ` + repliesNotStored(replies, "x")
+				from ` + tables.items + ` x where x.replies_to_block = k.node_id` + repliesPrefix(owner) + ` and ` + replyStoreMarker(replies).notStored("x")
 }
 
 // keyedReplyTupleArm is the view's store arm of the replies to a block of an item of kind owner
@@ -379,14 +379,14 @@ func replyStoreMarker(replies ItemKind) replyMarker {
 		return replyMarker{
 			node:      "mn",
 			join:      "join message_nodes mn on mn.message_id = x.id",
-			notStored: messageHasNoNode,
+			notStored: MessageHasNoNode,
 		}
 	}
 	return replyMarker{
 		node:      "x",
 		join:      "join comment_tuples_stored cts on cts.comment_id = x.id",
 		stored:    " and cts.tuples_stored",
-		notStored: pointersNotStored,
+		notStored: CommentPointersNotStored,
 	}
 }
 
@@ -401,15 +401,6 @@ func repliesPrefix(owner ItemKind) string {
 		return ` and x.replies_to_block not like 'ask/%'`
 	}
 	return ""
-}
-
-// repliesNotStored is the marker the view's arms over the replies of kind replies test, on the
-// row aliased alias, of the rows they answer: a comment's pointers are the store's while its row
-// of comment_tuples_stored holds tuples_stored (pointersNotStored), and the store's arm reads them
-// from the comment's node; a message's replies are the store's from the moment its message_nodes
-// row names its node (messageHasNoNode).
-func repliesNotStored(replies ItemKind, alias string) string {
-	return replyStoreMarker(replies).notStored(alias)
 }
 
 // repliesToABlockOf is true of a graph_edges row alias that is the replies_to edge of a reply of

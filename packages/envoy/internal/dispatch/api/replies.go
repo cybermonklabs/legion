@@ -29,9 +29,9 @@ import (
 // person per thread, maintained by the triggers 0095-0097 install, so the Reply reads touch only
 // the person's own rows, each state through its own partial index: user_threads_unread (0095)
 // under state=unread, user_threads_inbox (20261105093502) under state=inbox and
-// user_threads_dismissed (20261105093503) under state=dismissed. An Agent row is one of the
-// person's one-off messages to an agent session - a BTW, a broadcast's copy, or a Send or Aside
-// the session did not take as a turn of its live conversation - holding a reply from that
+// user_threads_dismissed_replied (20261123085248) under state=dismissed. An Agent row is one of
+// the person's one-off messages to an agent session - a BTW, a broadcast's copy, or a Send or
+// Aside the session did not take as a turn of its live conversation - holding a reply from that
 // session; its dismissal is a row of user_agent_thread_dismissed (20261105093505), since an Agent
 // row has no user_threads row to carry one.
 //
@@ -86,9 +86,10 @@ var myRepliesOwner = `
 //
 // "Dismissed" is `replied_at is not null and dismissed_at is not null`, the predicate of
 // user_threads_dismissed_replied (migration 20261123085248): every dismissed thread the Inbox
-// state could list, and no thread dismissed by a person's own write with no reply from anyone else.
-// user_threads_record clears the mark when somebody else writes again (migration 20261105093501),
-// so no read compares the two marks.
+// state could list. What it leaves out is a thread the person dismissed by request that nobody
+// else wrote in, a row a dismissal by name can mark while its replied_at is still null
+// (inboxDismissNamedThreads narrows to no state). user_threads_record clears the mark when
+// somebody else writes again (migration 20261105093501), so no read compares the two marks.
 var (
 	myRepliesUnread    = myRepliesOwner + ` and u.unread`
 	myRepliesInbox     = myRepliesOwner + ` and u.replied_at is not null and u.dismissed_at is null`

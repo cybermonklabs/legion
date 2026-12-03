@@ -1650,12 +1650,12 @@ func meInboxKindSkip(name, end string) string {
 // an `or` with the argument left out, and a shape binds the owner it does not name to the value
 // that names none - the empty text, or null - so that the test is a constant the planner drops;
 // the owner it names keeps its own test. Bound to arguments on every shape, the two tests took the
-// Dismissed view's Reply arm to keep one row of the 320 it estimated off user_threads_dismissed,
-// at a seed of 960 dismissed Reply threads on one issue and no document, and a plan that takes an
-// arm to hold one row reads the whole of it and sorts it: all 960 rows read for the 201 the cut
-// kept (TestTheDismissedPageReadsOnePageUnderTheGenericPlan). A request narrowed to an issue still
-// reads the arm in its index's order, and stops once the page is full, so it reads the page where
-// the issue holds the rows the page is made of.
+// Dismissed view's Reply arm to keep one row of the 320 it estimated off
+// user_threads_dismissed_replied, at a seed of 960 dismissed Reply threads on one issue and no
+// document, and a plan that takes an arm to hold one row reads the whole of it and sorts it: all
+// 960 rows read for the 201 the cut kept (TestTheDismissedPageReadsOnePageUnderTheGenericPlan). A
+// request narrowed to an issue still reads the arm in its index's order, and stops once the page
+// is full, so it reads the page where the issue holds the rows the page is made of.
 //
 // The Ask rows are the open asks first, read by their row's state alone, then the ones of those
 // that wait on the person, and last the ones of those that are open as every read of open asks
@@ -1745,7 +1745,7 @@ func meInboxOwnerArgs(shape meInboxShape) (issue, artifact string) {
 
 // meInboxDismissedKeys selects the keys of the rows the Dismissed view's page is taken from
 // (page_keys): each of the two arms cut to the page (meInboxDismissedCut) - the Reply rows off
-// user_threads_dismissed, and the Agent roots off their dismissal marks
+// user_threads_dismissed_replied, and the Agent roots off their dismissal marks
 // (myAgentDismissedRootsSelect) - then the two merged and cut again to the same offset + limit + 1,
 // or not at all where ?kind= narrows the entries (meInboxDismissedLimit), in the order the page
 // answers in (meInboxOrder). A key is the row's node, its id as the uuid both indexes hold, the kind
@@ -1798,10 +1798,10 @@ const meInboxDismissedLimit = `case when ` + meInboxKindsParam + `::text[] is nu
 // meInboxDismissedCut cuts one arm of the Dismissed view to the page before the walk meets it, as
 // GET /api/v1/me/replies cuts its own (myRepliesDismissedCut, myAgentDismissedPageCut): the arm's
 // rows past the cursor, in the order of the state's own index - the dismissal's moment, then the
-// root's id (user_threads_dismissed, user_agent_thread_dismissed_login_dismissed_at; meInboxOrder)
-// - and of those the first offset + limit + 1, the one past the page saying whether another page
-// follows (remaining, next_cursor). kind, id and moment name the arm's node kind, its root's uuid
-// and its dismissal. The two arms' cuts are merged and cut to that many again
+// root's id (user_threads_dismissed_replied, user_agent_thread_dismissed_login_dismissed_at;
+// meInboxOrder) - and of those the first offset + limit + 1, the one past the page saying whether
+// another page follows (remaining, next_cursor). kind, id and moment name the arm's node kind, its
+// root's uuid and its dismissal. The two arms' cuts are merged and cut to that many again
 // (meInboxDismissedKeys), so the walk, the grouping, the count and the sort meet at most that many
 // rows, where they met the whole pile: at the dismissed scale test's seed a page of 200 read a p50
 // of 3,610 ms at 110,000 dismissed threads against 46 ms at 200, and with each arm cut, 86 ms at

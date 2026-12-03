@@ -1486,9 +1486,7 @@ func (kind inboxItemKind) blocksOwed() string {
 func (kind inboxItemKind) blocksOwedRows() string {
 	return `
 	join graph_nodes item on item.kind = '` + kind.kind + `' and item.id = b.` + kind.column + `::text
-	where not exists (
-		select 1 from ` + kind.blockNodes + ` bn
-		where bn.` + kind.column + ` = b.` + kind.column + ` and bn.block_id = b.block_id)
+	where ` + refs.ItemBlockHasNoNode(refs.ItemKind(kind.kind), "b") + `
 	  and octet_length(b.node_id) <= ` + addressBound
 }
 
@@ -1641,10 +1639,7 @@ func (kind inboxItemKind) linksOwed() string {
 func (kind inboxItemKind) linksOwedRows() string {
 	return `
 	join graph_nodes block on block.kind = '` + refs.BlockNodeKind + `' and block.id = r.from_node
-	where not exists (
-		select 1 from ` + kind.linkNodes + ` rn
-		where rn.` + kind.column + ` = r.` + kind.column + ` and rn.block_id = r.block_id
-		  and rn.to_kind = r.to_kind and rn.to_id = r.to_id and rn.kind = r.kind)
+	where ` + refs.ItemLinkHasNoNode(refs.ItemKind(kind.kind), "r") + `
 	  and octet_length(r.to_id) <= ` + addressBound
 }
 
@@ -1775,10 +1770,7 @@ func (kind inboxItemKind) citationsOwed() string {
 func (kind inboxItemKind) citationsOwedRows() string {
 	return `
 	join graph_nodes item on item.kind = r.from_kind and item.id = r.from_id
-	where r.from_kind = '` + kind.kind + `' and not exists (
-		select 1 from ref_tuples_stored rts
-		where rts.from_kind = r.from_kind and rts.from_id = r.from_id
-		  and rts.to_kind = r.to_kind and rts.to_id = r.to_id)
+	where r.from_kind = '` + kind.kind + `' and ` + refs.RefNotStored("r") + `
 	  and octet_length(r.to_id) <= ` + addressBound
 }
 

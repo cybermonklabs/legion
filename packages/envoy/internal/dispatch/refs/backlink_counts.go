@@ -272,7 +272,7 @@ func rowNamesNoNode(column string) string { return column + ` is null` }
 // MessageHasNoNode is the predicate over a messages row at alias that says the row names no node
 // in message_nodes (migration 20261116114515).
 func MessageHasNoNode(alias string) string {
-	return `not exists (select 1 from message_nodes mn where mn.message_id = ` + alias + `.id and mn.node_kind is not null)`
+	return "not " + MessageHasNode(alias)
 }
 
 // MessageHasNode is the predicate over a messages row at alias that says the row names its node in
@@ -280,8 +280,6 @@ func MessageHasNoNode(alias string) string {
 func MessageHasNode(alias string) string {
 	return `exists (select 1 from message_nodes mn where mn.message_id = ` + alias + `.id and mn.node_kind is not null)`
 }
-
-func messageHasNoNode(alias string) string { return MessageHasNoNode(alias) }
 
 // A comment's pointers - what it replies to, what it answers, the block it names - are told
 // apart the same way by a marker of the comment's own rather than by its node, because a comment
@@ -295,8 +293,6 @@ func messageHasNoNode(alias string) string { return MessageHasNoNode(alias) }
 func CommentPointersNotStored(alias string) string {
 	return `not exists (select 1 from comment_tuples_stored cts where cts.comment_id = ` + alias + `.id and cts.tuples_stored)`
 }
-
-func pointersNotStored(alias string) string { return CommentPointersNotStored(alias) }
 
 var pointersStored = projectionTest{
 	join:  ` join comment_tuples_stored cts on cts.comment_id = projected.id`,
@@ -444,11 +440,11 @@ type backlinkArm struct {
 	// projected and tupleKind are how the arm reads an edge the node and tuple store now
 	// writes: projected is the arm's own test that its row is one the store does not answer,
 	// which the arm answers alone - its node_kind column null (rowNamesNoNode), no row of
-	// comment_tuples_stored holding tuples_stored (pointersNotStored), no row of message_nodes
-	// naming its node (messageHasNoNode), or no row of an item block's node side table
-	// (itemBlockHasNoNode) - and tupleKind the kind the store states the edge under, which is the
-	// view's kind except for a block's membership of its document, stated as in_document and
-	// rendered as part_of. tupleToKind is the kind the store names the far end by where it is
+	// comment_tuples_stored holding tuples_stored (CommentPointersNotStored), no row of
+	// message_nodes naming its node (MessageHasNoNode), or no row of an item block's node side
+	// table (ItemBlockHasNoNode) - and tupleKind the kind the store states the edge under, which
+	// is the view's kind except for a block's membership of its document, stated as in_document
+	// and rendered as part_of. tupleToKind is the kind the store names the far end by where it is
 	// not the target's own: a reply to a block of a message, a comment or an ask points at that
 	// block's node, of kind block, which the view renders as the item's block address form
 	// (migrations 20261126045001 and 20261126045002).
@@ -554,24 +550,14 @@ func mustItemTables(kind ItemKind) itemTables {
 // ItemBlockHasNoNode is the predicate over a block row of kind at alias that says the row has no
 // row in its block-nodes side table (migration 20261116140000).
 func ItemBlockHasNoNode(kind ItemKind, alias string) string {
-	return itemBlockHasNoNode(mustItemTables(kind), alias)
-}
-
-// itemBlockHasNoNode is the arm's own test that an item block row at alias has no row in its
-// block-nodes side table (migration 20261116140000), so the table's arm answers it.
-func itemBlockHasNoNode(tables itemTables, alias string) string {
+	tables := mustItemTables(kind)
 	return `not exists (select 1 from ` + tables.blockNodes + ` bn where bn.` + tables.item + ` = ` + alias + `.` + tables.item + ` and bn.block_id = ` + alias + `.block_id)`
 }
 
 // ItemLinkHasNoNode is the predicate over a block-link row of kind at alias that says the row has
 // no row in its link-nodes side table (migration 20261116140000).
 func ItemLinkHasNoNode(kind ItemKind, alias string) string {
-	return itemLinkHasNoNode(mustItemTables(kind), alias)
-}
-
-// itemLinkHasNoNode is the arm's own test that an item block link row at alias has no row in its
-// link-nodes side table (migration 20261116140000), so the table's arm answers it.
-func itemLinkHasNoNode(tables itemTables, alias string) string {
+	tables := mustItemTables(kind)
 	return `not exists (select 1 from ` + tables.refNodes + ` rn where rn.` + tables.item + ` = ` + alias + `.` + tables.item + ` and rn.block_id = ` + alias + `.block_id and rn.to_kind = ` + alias + `.to_kind and rn.to_id = ` + alias + `.to_id and rn.kind = ` + alias + `.kind)`
 }
 
@@ -647,31 +633,31 @@ var backlinkArms = map[string][]backlinkArm{
 		// 20261126045002).
 		{kind: "replies_to", from: `comments c`, where: `c.ask_id is not null`, toID: `c.ask_id::text`,
 			fromKind: "comment", fromID: `c.id::text`,
-			projected: pointersNotStored("c"), tupleKind: graphstore.TupleRepliesTo, projectedIn: "comments", carried: pointersStored},
+			projected: CommentPointersNotStored("c"), tupleKind: graphstore.TupleRepliesTo, projectedIn: "comments", carried: pointersStored},
 		// ask_blocks_ask_id_text. The view's arm counts a current part only, so this one carries
 		// its position filter; the store states a part's place as its block node's part_of the
 		// ask, answered while the part's row names that node and stands (migration
 		// 20261126045003).
 		{kind: "part_of", from: `ask_blocks b`, where: `b.position is not null`, toID: `b.ask_id::text`,
 			fromKind: "ask_block", fromID: `b.node_id`,
-			projected: itemBlockHasNoNode(mustItemTables(ItemAsk), "b"), tupleKind: graphstore.TuplePartOf, tupleFromKind: BlockNodeKind,
+			projected: ItemBlockHasNoNode(ItemAsk, "b"), tupleKind: graphstore.TuplePartOf, tupleFromKind: BlockNodeKind,
 			projectedIn: "ask_block_nodes", carried: currentItemBlock(ItemAsk)},
 	},
 	"comment": {
 		// comments_reply_to_text, and the reply's replies_to its thread's root in the store.
 		{kind: "replies_to", from: `comments c`, where: `c.reply_to is not null`, toID: `c.reply_to::text`,
 			fromKind: "comment", fromID: `c.id::text`,
-			projected: pointersNotStored("c"), tupleKind: graphstore.TupleRepliesTo, projectedIn: "comments", carried: pointersStored},
+			projected: CommentPointersNotStored("c"), tupleKind: graphstore.TupleRepliesTo, projectedIn: "comments", carried: pointersStored},
 		// comments_answers_text, partial on answers is not null, and the reply's answers in the
 		// store.
 		{kind: "answers", from: `comments c`, where: `c.answers is not null`, toID: `c.answers::text`,
 			fromKind: "comment", fromID: `c.id::text`,
-			projected: pointersNotStored("c"), tupleKind: graphstore.TupleAnswers, projectedIn: "comments", carried: pointersStored},
+			projected: CommentPointersNotStored("c"), tupleKind: graphstore.TupleAnswers, projectedIn: "comments", carried: pointersStored},
 		// comment_blocks_comment_id_text. The view's arm counts a current block only, so this
 		// one carries its position filter; the store's part_of is read as the ask's is.
 		{kind: "part_of", from: `comment_blocks b`, where: `b.position is not null`, toID: `b.comment_id::text`,
 			fromKind: "comment_block", fromID: `b.node_id`,
-			projected: itemBlockHasNoNode(mustItemTables(ItemComment), "b"), tupleKind: graphstore.TuplePartOf, tupleFromKind: BlockNodeKind,
+			projected: ItemBlockHasNoNode(ItemComment, "b"), tupleKind: graphstore.TuplePartOf, tupleFromKind: BlockNodeKind,
 			projectedIn: "comment_block_nodes", carried: currentItemBlock(ItemComment)},
 	},
 	"message": {
@@ -679,12 +665,12 @@ var backlinkArms = map[string][]backlinkArm{
 		// answered while the reply's row names its node (migration 20261126045001).
 		{kind: "replies_to", from: `messages m`, where: `m.in_reply_to is not null`, toID: `m.in_reply_to::text`,
 			fromKind: "message", fromID: `m.id::text`,
-			projected: messageHasNoNode("m"), tupleKind: graphstore.TupleRepliesTo, projectedIn: "message_nodes"},
+			projected: MessageHasNoNode("m"), tupleKind: graphstore.TupleRepliesTo, projectedIn: "message_nodes"},
 		// message_blocks_message_id_text, with the view's position filter, and the store's
 		// part_of read as the ask's is.
 		{kind: "part_of", from: `message_blocks b`, where: `b.position is not null`, toID: `b.message_id::text`,
 			fromKind: "message_block", fromID: `b.node_id`,
-			projected: itemBlockHasNoNode(mustItemTables(ItemMessage), "b"), tupleKind: graphstore.TuplePartOf, tupleFromKind: BlockNodeKind,
+			projected: ItemBlockHasNoNode(ItemMessage, "b"), tupleKind: graphstore.TuplePartOf, tupleFromKind: BlockNodeKind,
 			projectedIn: "message_block_nodes", carried: currentItemBlock(ItemMessage)},
 	},
 	"component": {
@@ -736,12 +722,12 @@ var backlinkArms = map[string][]backlinkArm{
 	"comment_block": {
 		{kind: "replies_to", from: `comments c`, where: `c.replies_to_block is not null`, addressIs: ` not like 'ask/%'`, toID: `c.replies_to_block`,
 			fromKind: "comment", fromID: `c.id::text`,
-			projected: pointersNotStored("c"), tupleKind: graphstore.TupleRepliesTo, tupleToKind: BlockNodeKind, projectedIn: "comments", carried: pointersStored},
+			projected: CommentPointersNotStored("c"), tupleKind: graphstore.TupleRepliesTo, tupleToKind: BlockNodeKind, projectedIn: "comments", carried: pointersStored},
 	},
 	"ask_block": {
 		{kind: "replies_to", from: `comments c`, where: `c.replies_to_block is not null`, addressIs: ` like 'ask/%'`, toID: `c.replies_to_block`,
 			fromKind: "comment", fromID: `c.id::text`,
-			projected: pointersNotStored("c"), tupleKind: graphstore.TupleRepliesTo, tupleToKind: BlockNodeKind, projectedIn: "comments", carried: pointersStored},
+			projected: CommentPointersNotStored("c"), tupleKind: graphstore.TupleRepliesTo, tupleToKind: BlockNodeKind, projectedIn: "comments", carried: pointersStored},
 	},
 	"message_block": {
 		// messages_replies_to_block, partial on replies_to_block is not null. The store states
@@ -749,7 +735,7 @@ var backlinkArms = map[string][]backlinkArm{
 		// as this address form while the reply's row names its node.
 		{kind: "replies_to", from: `messages m`, where: `m.replies_to_block is not null`, toID: `m.replies_to_block`,
 			fromKind: "message", fromID: `m.id::text`,
-			projected: messageHasNoNode("m"), tupleKind: graphstore.TupleRepliesTo, tupleToKind: BlockNodeKind, projectedIn: "message_nodes"},
+			projected: MessageHasNoNode("m"), tupleKind: graphstore.TupleRepliesTo, tupleToKind: BlockNodeKind, projectedIn: "message_nodes"},
 	},
 }
 
@@ -817,7 +803,7 @@ func mentionBacklinkArms(target backlinkTarget, excludeKinds []string) []string 
 		// exists probes carry no position filter, as the view's readers do not. The source-kind
 		// filter is this arm's alone for the same reason: every other arm's literal from_kind is
 		// a kind nodeRegistry resolves, so the filter would drop nothing there.
-		arm(`refs r`, ` and r.from_kind = any($2) and `+refNotStored("r")+` and not `+heldByABlock("r"),
+		arm(`refs r`, ` and r.from_kind = any($2) and `+RefNotStored("r")+` and not `+heldByABlock("r"),
 			VisibleEnd(`r.from_kind`, `r.from_id`, false, backlinkSeen)),
 		// block_refs_to_source (to_kind, to_id, (artifact_id::text)), by its first two columns,
 		// over the rows that name no node. The view's own arm lists a block[] pointer's row only
@@ -894,8 +880,7 @@ func mentionBacklinkArms(target backlinkTarget, excludeKinds []string) []string 
 		// for the join. The join keeps the view's position filter (itemBlockLinks,
 		// itemBlockCurrent): a link a block holds is listed while that block is one of the item's
 		// current ones, and the count copies the view's answer rather than correcting it.
-		tables, _ := item.tables()
-		arms = append(arms, arm(itemBlockLinks(item), ` and `+itemBlockCurrent+` and `+itemLinkHasNoNode(tables, "r"),
+		arms = append(arms, arm(itemBlockLinks(item), ` and `+itemBlockCurrent+` and `+ItemLinkHasNoNode(item, "r"),
 			VisibleKind(item.BlockKind(), `r.from_node`, backlinkSeen)))
 	}
 	return arms
@@ -936,8 +921,6 @@ func RefNotStored(alias string) string {
 		where rts.from_kind = ` + alias + `.from_kind and rts.from_id = ` + alias + `.from_id
 			and rts.to_kind = ` + alias + `.to_kind and rts.to_id = ` + alias + `.to_id)`
 }
-
-func refNotStored(alias string) string { return RefNotStored(alias) }
 
 // itemLinkCarries is projectionCarries for a link of an item's block, whose side-table row in the
 // kind's link-nodes table names the block's node, with the block's own row standing at a position.

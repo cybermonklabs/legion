@@ -208,9 +208,12 @@ var inboxDismissCheckAgentRoots = myAgentMarks + `
 // is still the one the request carries, and answers each row it changed as every mark statement of
 // these two routes answers one (writeInboxThreadMarks, api/inbox_read.go), the moment of its mark
 // being the dismissal it now holds. A row already carrying a mark is left alone and not counted:
-// for a Reply thread "dismissed" is exactly `dismissed_at is not null`, since user_threads_record
-// clears the mark when somebody else writes again (migration 20261105093501), so a second
-// dismissal of a thread nobody has written in since changes nothing. The mark is cast by Postgres
+// a Reply thread's mark is `dismissed_at`, which the test here and the named restore
+// (inboxRestoreThreads) read alone, so a person can still take back a dismissal the Dismissed
+// view does not show; the Dismissed state and the filtered restore (myRepliesDismissed,
+// inboxRestoreReplyThreads) add `replied_at is not null`. user_threads_record clears the mark
+// when somebody else writes again (migration 20261105093501), so a second dismissal of a thread
+// nobody has written in since changes nothing. The mark is cast by Postgres
 // from the caller's own text rather than bound as a parsed time, and stored as no later than now,
 // exactly as the read mark is; a request that named threads rather than filters binds no text at
 // all, and least() over a null mark is now(), the moment it was dismissed. read_through only moves

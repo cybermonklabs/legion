@@ -1,20 +1,23 @@
 -- pgmigrate:non-transactional
 -- The Dismissed state lists a person's dismissed threads that somebody else wrote in after they
 -- took part: `u.replied_at is not null and u.dismissed_at is not null` (api/replies.go,
--- myRepliesDismissed). Every reader of the state carries both tests: the list route's page, the
--- one read's Dismissed arm (api/me_inbox.go) and the restore's match (api/inbox_dismiss.go).
+-- myRepliesDismissed). Three readers carry both tests: the list route's page (api/replies.go),
+-- the one read's Dismissed arm (api/me_inbox.go) and the filtered restore
+-- (inboxRestoreReplyThreads, api/inbox_dismiss.go). The named restore (inboxRestoreThreads, the
+-- same file) tests `dismissed_at is not null` alone, so a person can still take back a dismissal
+-- the state does not list.
 --
--- A person's own answer or reply dismisses its thread for them in the write's own transaction
--- (inboxwrite's queueKeepRow). It sets dismissed_at on their row even where nobody else wrote, so
--- the row keeps a null replied_at and is no row of the state. user_threads_dismissed
--- (20261105093503) is partial on dismissed_at alone, so it holds those rows too. A page read
--- through it walks every such row newer than the page and reads each one's table row to test
--- replied_at, then drops it. A person who answers often keeps many of them, newest first.
+-- A row can carry a dismissal and a null replied_at: a dismissal by name reads the threads the
+-- request names in no state (inboxDismissNamedThreads), so it can mark a thread nobody else wrote
+-- in. user_threads_dismissed (20261105093503) is partial on dismissed_at alone, so it holds those
+-- rows too. A page read through it walks every such row newer than the page and reads each one's
+-- table row to test replied_at, then drops it.
 --
--- This index holds the rows the state lists and no other. Its keys are user_threads_dismissed's:
--- the login, then the dismissal and the thread id, which are the order a page answers in and the
--- cursor it resumes from. Its predicate is the state's own, so the planner tests no column of the
--- table to keep a row it reads.
+-- This index holds only the rows the state lists, those with `replied_at is not null and
+-- dismissed_at is not null`, and leaves out every thread dismissed with no reply. Its keys are
+-- user_threads_dismissed's: the login, then the dismissal and the thread id, both descending,
+-- which are the order a page answers in and the cursor it resumes from. Its predicate is the
+-- state's own, so the planner tests no column of the table to keep a row it reads.
 --
 -- user_threads_dismissed stays. The release before this one reads the state with
 -- `dismissed_at is not null` alone, which this predicate does not serve, and it serves beside this

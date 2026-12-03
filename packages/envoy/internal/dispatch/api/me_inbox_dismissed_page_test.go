@@ -51,11 +51,11 @@ const (
 // prepared, and its execute explained with ANALYZE under the read's own settings (meInboxSettings:
 // JIT off and the generic plan) - takes no more of either arm's index
 // (user_threads_dismissed_replied, user_agent_thread_dismissed_login_dismissed_at) than the page
-// scan nodes read no more rows with 1,000 dismissed threads than with 250, but for
-// dismissedPageMargin. That holds for the first page, for the first page of one issue, which reads
-// the Reply arm alone, and for the page after a cursor. Where an owner's test the request does not
-// name was bound to an argument on every shape, the generic plan took the Reply arm to keep one
-// row, read the whole arm through a bitmap and sorted it (meInboxPageRows).
+// and the one row past it, and its scan nodes read no more rows with 1,000 dismissed threads than
+// with 250, but for dismissedPageMargin. That holds for the first page, for the first page of one
+// issue, which reads the Reply arm alone, and for the page after a cursor. Where an owner's test
+// the request does not name was bound to an argument on every shape, the generic plan took the
+// Reply arm to keep one row, read the whole arm through a bitmap and sorted it (meInboxPageRows).
 func TestTheDismissedPageReadsOnePageUnderTheGenericPlan(t *testing.T) {
 	t.Parallel()
 	piles := []*dismissedScaleShape{seedDismissedPagePile(t, dismissedPageFewer), seedDismissedPagePile(t, dismissedPageMore)}
