@@ -6,7 +6,12 @@ import { MemoryRouter } from "react-router-dom";
 import { ApiError, api } from "../../api/client";
 import { legionIssueQuery } from "../../api/legion-issue";
 import { readLanding, whoAmIQuery } from "../../api/queries";
-import type { CommentWithTrees, LandingResponse, LegionIssueResponse } from "../../api/types";
+import type {
+  CommentWithTrees,
+  LandingResponse,
+  LegionIssueResponse,
+  ReferenceTarget,
+} from "../../api/types";
 import { askRecord } from "../issue-page/composer-fixture";
 import { AppProviders } from "../issue-page/slots/stage-fixtures";
 import { comment, issue, specArtifact } from "../margin/margin-fixture";
@@ -125,6 +130,98 @@ test("a cold landing has Dashboard ask for an unread thread's own read before an
 const ASKED = "dispatch://CORE-8";
 const REPLIED = "dispatch://CORE-9";
 
+/** The issue landing of the two cases below: `LANDING` with one open ask waiting on the reader,
+ *  whose question cites `ASKED`, and the issue parts `parts` gives besides. */
+function landingWithOpenAsk(
+  parts: Partial<NonNullable<LandingResponse["page"]["issue"]>> = {}
+): LandingResponse {
+  return {
+    ...LANDING,
+    page: {
+      ...LANDING.page,
+      issue:
+        LANDING.page.issue === null
+          ? null
+          : {
+              ...LANDING.page.issue,
+              ...parts,
+              open_asks: [
+                askRecord("ask-open", {
+                  question: `Does ${ASKED} hold the plan?`,
+                  waiting_on: "human",
+                  waiting_on_person: "alice",
+                }),
+              ],
+            },
+    },
+  };
+}
+
+/** The spies of a cold Dashboard tab's reads: the landing answers `landed`, the thread's own read
+ *  answers as `getComment` does, the names read answers `targets` for each set of references it
+ *  is asked for and keeps that set in `asked`, and every other read is held unanswered. */
+function spyColdReads(
+  landed: LandingResponse,
+  getComment: () => Promise<never>,
+  targets: (refs: readonly string[]) => ReferenceTarget[]
+) {
+  const asked: string[][] = [];
+  return {
+    asked,
+    getLanding: spyOn(api, "getLanding").mockResolvedValue(landed),
+    getReferenceTargets: spyOn(api, "getReferenceTargets").mockImplementation(async (refs) => {
+      asked.push([...refs]);
+      return { targets: targets(refs) };
+    }),
+    reads: {
+      getArtifactBlocks: spyOn(api, "getArtifactBlocks").mockImplementation(held),
+      getComment: spyOn(api, "getComment").mockImplementation(getComment),
+      getIssueResults: spyOn(api, "getIssueResults").mockImplementation(held),
+      listComments: spyOn(api, "listComments").mockImplementation(held),
+      listHandoffs: spyOn(api, "listHandoffs").mockImplementation(held),
+      listIssueAsks: spyOn(api, "listIssueAsks").mockImplementation(held),
+      listIssueMessages: spyOn(api, "listIssueMessages").mockImplementation(held),
+      listMyReplies: spyOn(api, "listMyReplies").mockImplementation(held),
+    },
+  };
+}
+
+/** Draws the cold Dashboard tab of the outline reader's issue page from the landing `spies`
+ *  answers, runs `check` on the drawn tab, and then puts the tab, every spy and the cache back,
+ *  whether or not `check` passed. */
+async function withColdDashboard(
+  spies: ReturnType<typeof spyColdReads>,
+  check: (view: RenderResult) => Promise<void>
+): Promise<void> {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
+  });
+  client.setQueryData(legionIssueQuery(issue.key).queryKey, {
+    configured: false,
+  } as unknown as LegionIssueResponse);
+  let view: RenderResult | undefined;
+  try {
+    await client.fetchQuery({
+      ...whoAmIQuery(),
+      queryFn: ({ client: on }) => readLanding(on, `/issues/${issue.key}`),
+    });
+    view = render(
+      <MemoryRouter>
+        <AppProviders client={client}>
+          <DashboardTab issueKey={issue.key} page="new" />
+        </AppProviders>
+      </MemoryRouter>
+    );
+    await check(view);
+  } finally {
+    view?.unmount();
+    spies.getLanding.mockRestore();
+    spies.getReferenceTargets.mockRestore();
+    for (const spy of Object.values(spies.reads)) spy.mockRestore();
+    client.clear();
+  }
+}
+
 // The outline reader's cold issue page, whose Dashboard cites references: an open ask waiting on
 // the reader whose question cites one, and an unread comment thread whose reply cites another.
 // The landing carries the open asks (`openAsksQuery`) and the issue's comments, which hold the
@@ -141,78 +238,18 @@ test("a cold landing has Dashboard ask for the names its items cite before any o
     id: `${THREAD}-reply`,
     reply_to: THREAD,
   };
-  const landed: LandingResponse = {
-    ...LANDING,
-    page: {
-      ...LANDING.page,
-      issue:
-        LANDING.page.issue === null
-          ? null
-          : {
-              ...LANDING.page.issue,
-              comments: [root, reply],
-              open_asks: [
-                askRecord("ask-open", {
-                  question: `Does ${ASKED} hold the plan?`,
-                  waiting_on: "human",
-                  waiting_on_person: "alice",
-                }),
-              ],
-            },
-    },
-  };
-  const getLanding = spyOn(api, "getLanding").mockResolvedValue(landed);
-  const asked: string[][] = [];
-  const reads = {
-    getArtifactBlocks: spyOn(api, "getArtifactBlocks").mockImplementation(held),
-    getComment: spyOn(api, "getComment").mockImplementation(held),
-    getIssueResults: spyOn(api, "getIssueResults").mockImplementation(held),
-    listComments: spyOn(api, "listComments").mockImplementation(held),
-    listHandoffs: spyOn(api, "listHandoffs").mockImplementation(held),
-    listIssueAsks: spyOn(api, "listIssueAsks").mockImplementation(held),
-    listIssueMessages: spyOn(api, "listIssueMessages").mockImplementation(held),
-    listMyReplies: spyOn(api, "listMyReplies").mockImplementation(held),
-  };
-  const getReferenceTargets = spyOn(api, "getReferenceTargets").mockImplementation(async (refs) => {
-    asked.push([...refs]);
-    return { targets: [] };
-  });
-  const client = new QueryClient({
-    defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
-  });
-  client.setQueryData(legionIssueQuery(issue.key).queryKey, {
-    configured: false,
-  } as unknown as LegionIssueResponse);
-  let view: RenderResult | undefined;
-  try {
-    await client.fetchQuery({
-      ...whoAmIQuery(),
-      queryFn: ({ client: on }) => readLanding(on, `/issues/${issue.key}`),
-    });
-    view = render(
-      <MemoryRouter>
-        <AppProviders client={client}>
-          <DashboardTab issueKey={issue.key} page="new" />
-        </AppProviders>
-      </MemoryRouter>
-    );
-
-    await waitFor(() => expect(asked).toHaveLength(1));
-    expect(asked[0]).toContain(ASKED);
-    expect(asked[0]).toContain(REPLIED);
+  const spies = spyColdReads(landingWithOpenAsk({ comments: [root, reply] }), held, () => []);
+  await withColdDashboard(spies, async () => {
+    await waitFor(() => expect(spies.asked).toHaveLength(1));
+    expect(spies.asked[0]).toContain(ASKED);
+    expect(spies.asked[0]).toContain(REPLIED);
     // Asked for what a block's words cite too (`cites=1`), as the outline asks.
-    expect(getReferenceTargets).toHaveBeenCalledWith(expect.any(Array), { cites: true });
+    expect(spies.getReferenceTargets).toHaveBeenCalledWith(expect.any(Array), { cites: true });
     // The thread's own read still goes out, beside the names read, and nothing waits on it.
-    expect(reads.getComment).toHaveBeenCalledWith(THREAD);
-    expect(reads.listIssueAsks).not.toHaveBeenCalled();
-    expect(reads.listMyReplies).not.toHaveBeenCalled();
-  } finally {
-    view?.unmount();
-    getLanding.mockRestore();
-    getReferenceTargets.mockRestore();
-    for (const spy of Object.values(reads)) spy.mockRestore();
-    client.clear();
-  }
+    expect(spies.reads.getComment).toHaveBeenCalledWith(THREAD);
+    expect(spies.reads.listIssueAsks).not.toHaveBeenCalled();
+    expect(spies.reads.listMyReplies).not.toHaveBeenCalled();
+  });
 });
 
 // A thread's own read that is refused, on a page whose lists hold no entry of that thread (the
@@ -220,77 +257,22 @@ test("a cold landing has Dashboard ask for the names its items cite before any o
 // on each thread's read only while that read is out, so the refusal holds back no other name of
 // the tab: the open ask's question is still named, in one names read of the tab's first reads.
 test("a refused thread read, with no list holding the thread, holds back none of the tab's other names", async () => {
-  const landed: LandingResponse = {
-    ...LANDING,
-    page: {
-      ...LANDING.page,
-      issue:
-        LANDING.page.issue === null
-          ? null
-          : {
-              ...LANDING.page.issue,
-              open_asks: [
-                askRecord("ask-open", {
-                  question: `Does ${ASKED} hold the plan?`,
-                  waiting_on: "human",
-                  waiting_on_person: "alice",
-                }),
-              ],
-            },
-    },
-  };
-  const getLanding = spyOn(api, "getLanding").mockResolvedValue(landed);
-  const asked: string[][] = [];
-  const reads = {
-    getArtifactBlocks: spyOn(api, "getArtifactBlocks").mockImplementation(held),
-    getComment: spyOn(api, "getComment").mockRejectedValue(
-      new ApiError(403, { code: "FORBIDDEN", error: "the thread is not the reader's to read" })
-    ),
-    getIssueResults: spyOn(api, "getIssueResults").mockImplementation(held),
-    listComments: spyOn(api, "listComments").mockImplementation(held),
-    listHandoffs: spyOn(api, "listHandoffs").mockImplementation(held),
-    listIssueAsks: spyOn(api, "listIssueAsks").mockImplementation(held),
-    listIssueMessages: spyOn(api, "listIssueMessages").mockImplementation(held),
-    listMyReplies: spyOn(api, "listMyReplies").mockImplementation(held),
-  };
-  const getReferenceTargets = spyOn(api, "getReferenceTargets").mockImplementation(async (refs) => {
-    asked.push([...refs]);
-    return {
-      targets: refs.includes(ASKED)
+  const spies = spyColdReads(
+    landingWithOpenAsk(),
+    () =>
+      Promise.reject(
+        new ApiError(403, { code: "FORBIDDEN", error: "the thread is not the reader's to read" })
+      ),
+    (refs) =>
+      refs.includes(ASKED)
         ? [{ gone: false, kind: "issue", name: "Hold the plan here", ref: ASKED }]
-        : [],
-    };
-  });
-  const client = new QueryClient({
-    defaultOptions: { queries: { retry: false, staleTime: 30_000 } },
-  });
-  client.setQueryData(legionIssueQuery(issue.key).queryKey, {
-    configured: false,
-  } as unknown as LegionIssueResponse);
-  let view: RenderResult | undefined;
-  try {
-    await client.fetchQuery({
-      ...whoAmIQuery(),
-      queryFn: ({ client: on }) => readLanding(on, `/issues/${issue.key}`),
-    });
-    view = render(
-      <MemoryRouter>
-        <AppProviders client={client}>
-          <DashboardTab issueKey={issue.key} page="new" />
-        </AppProviders>
-      </MemoryRouter>
-    );
-
-    await waitFor(() => expect(reads.getComment).toHaveBeenCalledWith(THREAD));
-    await waitFor(() => expect(asked, "no names read went out").toHaveLength(1));
-    expect(asked[0]).toContain(ASKED);
+        : []
+  );
+  await withColdDashboard(spies, async (view) => {
+    await waitFor(() => expect(spies.reads.getComment).toHaveBeenCalledWith(THREAD));
+    await waitFor(() => expect(spies.asked, "no names read went out").toHaveLength(1));
+    expect(spies.asked[0]).toContain(ASKED);
     const drawn = view.container;
     await waitFor(() => expect(drawn).toHaveTextContent("Hold the plan here"));
-  } finally {
-    view?.unmount();
-    getLanding.mockRestore();
-    getReferenceTargets.mockRestore();
-    for (const spy of Object.values(reads)) spy.mockRestore();
-    client.clear();
-  }
+  });
 });

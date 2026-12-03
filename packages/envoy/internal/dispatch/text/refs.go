@@ -512,12 +512,43 @@ func inBound(ref Ref) bool {
 // Its twin is encodeBlockId in @legion/contracts; both are tested against
 // `testdata/dispatch-block-id-encodings.json`.
 func EncodeBlockID(id string) string {
+	return percentEncode(id, &blockIDKept)
+}
+
+// The bytes EncodeBlockID and escapeComponent write as they are: ASCII letters and digits, and the
+// marks each one keeps besides.
+var (
+	blockIDKept   = keptBytes("-")
+	componentKept = keptBytes("-_.!~*'()")
+)
+
+// keptBytes is the table of the ASCII letters and digits and the bytes of marks.
+func keptBytes(marks string) [256]bool {
+	var kept [256]bool
+	for c := range 256 {
+		kept[c] = 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' ||
+			strings.IndexByte(marks, byte(c)) >= 0
+	}
+	return kept
+}
+
+// percentEncode writes each byte of s that kept does not hold as `%` and two upper-case hex
+// digits, and every other byte as it is; s itself is the answer where kept holds every byte.
+func percentEncode(s string, kept *[256]bool) string {
+	first := 0
+	for first < len(s) && kept[s[first]] {
+		first++
+	}
+	if first == len(s) {
+		return s
+	}
 	const digits = "0123456789ABCDEF"
 	var b strings.Builder
-	b.Grow(len(id))
-	for i := range len(id) {
-		c := id[i]
-		if 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' || c == '-' {
+	b.Grow(len(s) + 2*(len(s)-first))
+	b.WriteString(s[:first])
+	for i := first; i < len(s); i++ {
+		c := s[i]
+		if kept[c] {
 			b.WriteByte(c)
 			continue
 		}
@@ -652,32 +683,7 @@ func DashboardReference(ref Ref, written string) (string, bool) {
 // characters this escapes (`:`, `+`, `@`) and escapes some this keeps (`'`), and a reference the
 // page did not write is one it asks for again.
 func escapeComponent(id string) string {
-	kept := func(c byte) bool {
-		return 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' ||
-			strings.IndexByte("-_.!~*'()", c) >= 0
-	}
-	first := 0
-	for first < len(id) && kept(id[first]) {
-		first++
-	}
-	if first == len(id) {
-		return id
-	}
-	const digits = "0123456789ABCDEF"
-	var b strings.Builder
-	b.Grow(len(id) + 2*(len(id)-first))
-	b.WriteString(id[:first])
-	for i := first; i < len(id); i++ {
-		c := id[i]
-		if kept(c) {
-			b.WriteByte(c)
-			continue
-		}
-		b.WriteByte('%')
-		b.WriteByte(digits[c>>4])
-		b.WriteByte(digits[c&15])
-	}
-	return b.String()
+	return percentEncode(id, &componentKept)
 }
 
 // CanonicalBlockRef reads value as one block of a document written exactly as FormatBlockRef

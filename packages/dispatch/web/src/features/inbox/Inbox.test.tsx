@@ -2768,7 +2768,7 @@ test("from 1280 px a cold Inbox draws the row it selects in the commit that draw
       thread: "fetching",
       unread: "fetching",
     });
-    // The pick is the column's own, as it always was: its first row, written to the address.
+    // The pick is the column's own: its first row, written to the address.
     await waitFor(() => expect(address()).toBe("/?item=reply%3Aask-t"));
     expect(selectedIds()).toEqual(["reply:ask-t"]);
     // The column the first commit drew is the one that stays once the pick is made: it is drawn

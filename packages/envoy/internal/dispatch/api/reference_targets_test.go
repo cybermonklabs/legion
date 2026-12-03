@@ -570,11 +570,7 @@ func TestReferenceTargetsGiveACitedBlockTheTreeAReadNamingItGives(t *testing.T) 
 	// where cites is set.
 	readTrees := func(target string) []model.ReferenceTarget {
 		t.Helper()
-		response := listRead(t, handler, target, listReadOptions{trees: true})
-		if response.Code != http.StatusOK {
-			t.Fatalf("GET %s with trees: status=%d body=%s", target, response.Code, response.Body.String())
-		}
-		return decodeBody[model.ReferenceTargets](t, response).Targets
+		return decodeBody[model.ReferenceTargets](t, treesRequest(t, handler, target, true)).Targets
 	}
 
 	targets := readTrees(referenceTargetsOf(block) + "&cites=1")

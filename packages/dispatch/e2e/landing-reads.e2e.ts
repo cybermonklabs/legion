@@ -650,16 +650,20 @@ function citedDocuments(listed: GraphReferences, slug: string): string[] {
  */
 async function documentSeed(slug: string): Promise<{ faults: string[]; lines: string[] }> {
   const reference = `dispatch://CORE/artifact/${slug}`;
+  // The answer that met the poll's condition, which the rows below are read from.
+  const last: { listed?: GraphReferences } = {};
   await expect
     .poll(
-      async () =>
-        ((await referencesTo(reference)).edges ?? []).some(
-          (edge) => edge.excerpt?.text.includes(reference) === true
-        ),
+      async () => {
+        const read = await referencesTo(reference);
+        last.listed = read;
+        return (read.edges ?? []).some((edge) => edge.excerpt?.text.includes(reference) === true);
+      },
       { message: `what references ${reference} lists no block whose words cite it` }
     )
     .toBe(true);
-  const listed = await referencesTo(reference);
+  const listed = last.listed;
+  if (listed === undefined) throw new Error(`the references of ${reference} were never read`);
   const cited = citedDocuments(listed, slug);
   const faults =
     cited.length < 2
@@ -817,7 +821,7 @@ test("a cold landing draws each page from at most two waves of reads", async ({ 
   // words of the document page's Referenced by rows cite two project documents besides the
   // page's own. The row says what the seed holds before it measures, so a seed that lost one
   // fails here rather than leaving its page measuring less than the row says.
-  const seeds = [await outlineSeed(world.outline), await documentSeed(world.document)];
+  const seeds = await Promise.all([outlineSeed(world.outline), documentSeed(world.document)]);
   const seedLines = seeds.flatMap((seed) => seed.lines).join("\n");
   console.log(`LANDING-READS-SEED\n${seedLines}`);
   expect(
