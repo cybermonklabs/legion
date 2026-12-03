@@ -24,14 +24,18 @@ const (
 // stored before it (store.FillSessionTitles).
 const sessionTitlesTrigger = 20261117100015
 
-// 20261101182454 and 20261117100015 are each a function and a trigger and nothing else, which is
-// what lets them ship: the pre-deploy census refuses any migration that locks a table above its
-// size limit, and each trigger's table is among the largest a deployment holds (artifact_versions
-// is 5.2 GiB in production; events is larger). Neither statement reads a row, so the time the
-// migration holds its lock does not grow with the table and the limit does not apply to it
-// (pgmigrate tableSizeExemption), a constraint trigger included. The limit is injected at one byte
-// so the test needs no gigabyte, over a database at the migration before each, where its table is
-// already above that.
+// The triggers on events that keep issues.last_event_id (20261203094524) equal to each issue's
+// largest event id across every writer; store.FillIssueLastEventIDs fills existing rows at boot.
+const issuesLastEventIDTrigger = 20261203094525
+
+// 20261101182454, 20261117100015 and 20261203094525 are each functions and triggers and nothing
+// else, which is what lets them ship: the pre-deploy census refuses any migration that locks a
+// table above its size limit, and each trigger's table is among the largest a deployment holds
+// (artifact_versions is 5.2 GiB in production; events is larger). Neither statement reads a row,
+// so the time the migration holds its lock does not grow with the table and the limit does not
+// apply to it (pgmigrate tableSizeExemption), a constraint trigger included. The limit is injected
+// at one byte so the test needs no gigabyte, over a database at the migration before each, where
+// its table is already above that.
 func TestCensusExemptsATriggerMigrationFromTheTableLimit(t *testing.T) {
 	t.Parallel()
 	for _, migration := range []struct {
@@ -42,6 +46,7 @@ func TestCensusExemptsATriggerMigrationFromTheTableLimit(t *testing.T) {
 	}{
 		{"the document-search trigger", documentSearchTable, documentSearchTrigger, "artifact_versions"},
 		{"the session titles trigger", sessionTitlesTrigger - 1, sessionTitlesTrigger, "events"},
+		{"the issues.last_event_id triggers", issuesLastEventIDTrigger - 1, issuesLastEventIDTrigger, "events"},
 	} {
 		t.Run(migration.name, func(t *testing.T) {
 			store := openMigratedTestStore(t, migration.before)
@@ -83,6 +88,8 @@ func TestTheTriggerMigrationsTouchOnlyWhatTheyMustLock(t *testing.T) {
 		{"20261101182501, the fill's progress row", "20261101182501_document_search_backfill.up.sql", []string{"document_search_backfill"}},
 		{"20261117100015, the function and the trigger", "20261117100015_events_session_titles.up.sql", []string{"events"}},
 		{"20261117100016, the fill's progress row", "20261117100016_session_titles_backfill.up.sql", []string{"session_titles_backfill"}},
+		{"20261203094524, the issues.last_event_id column", "20261203094524_issues_last_event_id.up.sql", []string{"issues"}},
+		{"20261203094525, the functions and the triggers", "20261203094525_events_issue_last_event_id.up.sql", []string{"events"}},
 	} {
 		t.Run(migration.name, func(t *testing.T) {
 			sql, err := migrationFiles.ReadFile("migrations/" + migration.files)

@@ -222,9 +222,12 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 	// payload that carries the owner row names (ownerLastSeqPayload): it reads nextOwnerSeq, the
 	// expression the event's own seq reads, so the payload records the sequence the event took.
 	// An issue's update also writes the event's created_at and seq as the row's last_event_at and
-	// last_event_at_seq (20261125143901), in the same statement, so the pair names last_seq's own
-	// event wherever this release wrote last_seq, and the priorities read takes its newest event
-	// from the row (api's priorityReadQuery). It takes no statement and no lock of its own.
+	// last_event_at_seq (20261125143901), and advances last_event_id (20261203094524) to the
+	// greatest of the stored value (or the issue's existing max(events.id) where last_event_id is
+	// still null before the boot fill reaches the row) and appended.id, all in the same update.
+	// That writes one row version per event, so 20261203094525's after-insert statement trigger on
+	// events finds nothing to change for this build's appends while still keeping every other
+	// writer in step. It takes no statement and no lock of its own.
 	// An issue.closed that carries its issue's row takes closed_at from that row in the same
 	// snapshot too (ownerClosedAtPayload), and reads back the value its payload stores.
 	storedPayload, storedLogins, storedClosedAt := `$6`, `null::jsonb`, `null::timestamptz`
@@ -251,6 +254,7 @@ func (b *Broker) QueueAppendWithLogins(batch *store.WriteBatch, e model.Event, l
 			returning id, seq, created_at, `+storedLogins+` as thread_logins, `+storedClosedAt+` as closed_at
 		), issue as (
 			update issues set last_seq = appended.seq, last_event_at = appended.created_at, last_event_at_seq = appended.seq,
+				last_event_id = greatest(coalesce(issues.last_event_id, (select max(e.id) from events e where e.issue_key = issues.key)), appended.id),
 				updated_at = greatest(issues.updated_at, appended.created_at)
 			from appended where issues.key = $1
 		), artifact as (
