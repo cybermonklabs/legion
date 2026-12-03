@@ -51,7 +51,7 @@ whole suite is the CI job that runs it.
 ## Which steps are gated
 
 The `Design gate steps` sentence of your `Legion addressing` line names the gated steps, or `none`.
-For `unknown` in specs or checks, require why it stays open, not just what is missing: `skill://legion-worker/references/results.md`.
+Refuse specs or checks that omit why `unknown` stays open. Cite that fault first: `skill://legion-worker/references/results.md`.
 Each step records one document of the root issue:
 
 | Step | Document |
