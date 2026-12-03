@@ -955,7 +955,8 @@ func TestClaimOwedIsThePhaseOnceTheCheckHasLeftTheLookItsTesterServed(t *testing
 		t.Fatalf("the tester's confirmed testing task serves look %d, want the look it served before, 2, kept in place", served.Look)
 	}
 	check := func(closedAt *time.Time) completionPosition {
-		return completionPosition{issue: issueReadAt("LEGION-208", phase.Testing, 2), entry: 3,
+		return completionPosition{issue: issueReadAt("LEGION-208", phase.Testing, 2),
+			rows:  []record.PhaseRow{{Issue: "LEGION-208", Role: claim.RoleTester, Entry: 3}},
 			check: &record.ProductionCheck{Issue: "LEGION-208", OpenedAt: opened, ClosedAt: closedAt, Role: claim.RoleTester, Looks: 2, LookOpen: closedAt == nil}}
 	}
 	if got, want := owedBy(tester, check(&closed), ""), (OwedResponse{Owes: true, Work: "the testing phase of LEGION-208"}); got != want {

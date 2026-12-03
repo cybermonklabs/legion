@@ -97,9 +97,17 @@ func TestALateReportOfAStoppedTaskIsTheStoppedStepsAlone(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				refusal, err = engine.lateReport(ctx, tx, *issue, intake.HandoffComplete{Issue: root.Key, Role: role, Claim: token, Generation: issue.Generation},
+				w, err := engine.walk(ctx, tx, *issue)
+				if err != nil {
+					return err
+				}
+				row, err := engine.phaseRowOn(ctx, tx, *issue, w, role)
+				if err != nil {
+					return err
+				}
+				refusal = engine.lateReport(*issue, w, row, intake.HandoffComplete{Issue: root.Key, Role: role, Claim: token, Generation: issue.Generation},
 					phase.Step, stoppedStepReported)
-				return err
+				return nil
 			})
 			return refusal
 		}

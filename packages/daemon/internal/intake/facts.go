@@ -2649,7 +2649,16 @@ func NotCurrentPhase(role claim.Role, p phase.Phase, issue string) *Refusal {
 // that entry's task, so no delivery can carry an entry the row does not already name, and a row's
 // entry only rises. An entry behind the row's is refused (StaleEntry) unless BehindEntryClause
 // takes it.
-func EntryFence(issue record.Issue, role claim.Role, entry, current int64, movedBack bool, commit string, pr *record.PullRequest, pending *supervise.Delivery) *Refusal {
+//
+// row is the role's phases row of the run the completion is of (record.CompletionRow), whose entry
+// is current and whose move-back mark the rule reads (record.PhaseRow.EntryMovedBack). otherSteps
+// is the highest entry another row of the role holds, another of its steps or the implementer's
+// retro row (record.OtherStepsEntry), 0 where it has none: a served entry at or below it is of
+// another of the role's steps or its retro, or of an earlier run of this step the task has left
+// for one of them, which BehindEntryClause refuses for the reason a move back's entry is, since the
+// work it asks for is not the work the task stands at now.
+func EntryFence(issue record.Issue, role claim.Role, entry int64, row record.PhaseRow, otherSteps int64, commit string, pr *record.PullRequest, pending *supervise.Delivery) *Refusal {
+	current := row.Entry
 	if !record.EntriesDiffer(entry, current) {
 		return nil
 	}
@@ -2662,7 +2671,7 @@ func EntryFence(issue record.Issue, role claim.Role, entry, current int64, moved
 	}
 	// The role works p, so the record p ends with, if any, is this role's (phase.Handoff).
 	_, _, recordBacked := phase.Handoff(p)
-	if clause := BehindEntryClause(recordBacked, commit, pr, movedBack); clause != "" {
+	if clause := BehindEntryClause(recordBacked, commit, pr, row.EntryMovedBack, entry <= otherSteps); clause != "" {
 		return StaleEntry(issue.Key, role, p, current, entry, pending, clause)
 	}
 	return nil
@@ -2734,8 +2743,10 @@ const StaleEntryInstruction = "End this turn without completing. The task of the
 // Otherwise the clause is the commit the completion gave, or that it gave none, against the head
 // the record holds for the issue, or that it holds no pull request at all; and, where movedBack,
 // that the entry the phase stands on was raised by a move back, which is what refuses this
-// completion whatever those two heads read.
-func BehindEntryClause(recordBacked bool, commit string, pr *record.PullRequest, movedBack bool) string {
+// completion whatever those two heads read, and, where otherStep, that the entry this completion
+// serves is of another of the role's steps or its retro, or of a run of this step that the task
+// left for one of them, which refuses it whatever those heads read too.
+func BehindEntryClause(recordBacked bool, commit string, pr *record.PullRequest, movedBack, otherStep bool) string {
 	if !recordBacked {
 		return "this phase ends with no handoff record this role writes, so nothing this completion names says which entry's work it is"
 	}
@@ -2743,7 +2754,7 @@ func BehindEntryClause(recordBacked bool, commit string, pr *record.PullRequest,
 	if pr != nil {
 		head = pr.HeadSHA
 	}
-	if !movedBack && commit != "" && commit == head {
+	if !movedBack && !otherStep && commit != "" && commit == head {
 		return ""
 	}
 	gave := "this completion names no commit"
@@ -2757,6 +2768,9 @@ func BehindEntryClause(recordBacked bool, commit string, pr *record.PullRequest,
 	clause := gave + " while " + holds
 	if movedBack {
 		clause += ", and the move that handed the phase out again moved the issue back, which asks for this phase's work to be done again, so no verdict on either head answers for it"
+	}
+	if otherStep {
+		clause += ", and the entry this completion serves is of another of this role's steps or its retro, or of a run of this step that the task left for one of them, whose work is not the work the task stands at now, so no verdict on either head answers for it"
 	}
 	return clause
 }

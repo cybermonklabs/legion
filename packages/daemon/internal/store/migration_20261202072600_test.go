@@ -170,9 +170,8 @@ func TestMigrationTaskCopiesKeepsEachTaskAndEveryOutboxKind(t *testing.T) {
 
 // The way back of 20261202072600, the last paragraph of its header (migrations.WayBack), leaves the
 // schema of the release before: each column, constraint, function, index and version recorded of a
-// database migrated through every version but this one and 20261202072700_pull_requests_by_task
-// above it, which the store here, migrated through this version, never applied (schemaShape), so
-// the kind check it writes again is the list of 20261201223438_merged_new_work. On a database at
+// database migrated through every version below this one (schemaShape), so the kind check it writes
+// again is the list of 20261201223438_merged_new_work. On a database at
 // this version that holds a queued task_branch row and an issue_branch row, a task with its branch
 // and the needs whose join conflicted, and the names its generation gave, the way back deletes the
 // task_branch row and keeps the other, writes the kind check again so that it refuses task_branch
@@ -225,8 +224,11 @@ func TestTheTaskCopiesWayBackLeavesTheReleaseBeforesSchemaAndTheMigrationApplies
 			t.Fatalf("%s after the way back = %v, want none", check.what, got)
 		}
 	}
+	// The release before is every migration below the task copies': a migration recorded above
+	// them, such as 20261202142038_phase_step_key, is a later release's, which the store under test,
+	// migrated through the task copies alone, never ran.
 	released := emptyStore(t)
-	migrateAllBut(t, released, migrations.TaskCopies, pullRequestsByTaskVersion)
+	migrateThrough(t, released, migrations.TaskCopies-1)
 	if got, want := schemaShape(t, store), schemaShape(t, released); !slices.Equal(got, want) {
 		extra, missing := shapeDiff(got, want)
 		t.Fatalf("the store after the way back is not the store the release before migrated:\nit holds besides: %q\nit lacks: %q", extra, missing)
