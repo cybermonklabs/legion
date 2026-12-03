@@ -1256,14 +1256,12 @@ func TestTheResultRetentionKeepsTheResolvedRepositoryName(t *testing.T) {
 	issue := rig.issue("A pull request in a mixed-case repository", "")
 	head := retentionCommit(301)
 	ctx := context.Background()
-	if _, err := rig.database.Pool.Exec(ctx, `update issues set repo = $1 where key = $2`, repo, issue); err != nil {
-		t.Fatalf("set the issue's repository: %v", err)
-	}
 	old, _ := rig.supersede(issue, head, retentionCommit(302))
 	rig.close(issue, "8 days")
 
 	// The stored closed head does not exempt the commit from a GitHub read. The pull request
 	// GitHub names is merged and still belongs to the same issue.
+	// The envelope supplies GitHub's spelling; the issue resolves to retentionRepo.
 	writeHead(t, rig.database, repo, number, head, "closed", issue)
 	pull := rig.github.pullRequest(repo, number, head, "merged", issue+" the work", retentionCommit(303))
 	pull["updated_at"] = time.Now().Add(time.Minute).UTC().Format(time.RFC3339)

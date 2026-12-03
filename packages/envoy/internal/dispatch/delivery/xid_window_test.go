@@ -55,10 +55,10 @@ func TestXidWindowDeployedEventRecorded(t *testing.T) {
 
 // A head write moves a pull request from one issue to another, so it records the move on both
 // issues (UpsertPullRequestHead, appendAttributionChange): the webhook intake's write, the
-// reconcile's refresh and the results read's read-through all make it. Its window opens at the
-// row's own lock, which headIssueBefore takes to read the issue the row held, and holds database
-// statements only: that locked read, the row's upsert, the lock of both issues' owners in lock-key
-// order (events.Broker.LockOwners), one batch per issue appending its
+// reconcile's refresh and the results read's read-through all make it. The advisory lock assigns
+// no transaction ID. The window opens at the locked read of the stored spelling and issue, then
+// includes the upsert, the lock of both issues' owners in lock-key order (events.Broker.LockOwners),
+// one batch per issue appending its
 // issue.pull_request_attribution_changed, and the COMMIT ending them.
 func TestXidWindowAttributionMoveRecorded(t *testing.T) {
 	pool, ctx := deliveryTestPool(t)

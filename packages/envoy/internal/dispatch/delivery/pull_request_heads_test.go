@@ -574,6 +574,62 @@ func readsEveryPageGitHubAnswers(t *testing.T, ctx context.Context, pool *store.
 	}
 }
 
+func TestUpsertPullRequestHeadKeepsTheFirstRepositorySpelling(t *testing.T) {
+	t.Parallel()
+	for _, order := range []struct {
+		name      string
+		fromEvent bool
+	}{
+		{"envelope then read-through", true},
+		{"read-through then envelope", false},
+	} {
+		t.Run(order.name, func(t *testing.T) {
+			pool, ctx := deliveryTestPool(t)
+			issue := seedHeadIssue(t, ctx, pool, 41)
+			broker := events.NewBroker()
+			earlier := time.Date(2026, time.February, 5, 0, 0, 0, 0, time.UTC)
+			later := earlier.Add(time.Minute)
+			write := func(fromEvent bool, at *time.Time, sha, base string) PullRequestHead {
+				t.Helper()
+				head := attributedHeadRow(41, &issue, sourceTitleBody)
+				head.EventAt, head.HeadSHA, head.BaseRef = at, sha, base
+				head.FromEvent = fromEvent
+				if fromEvent {
+					head.Repo = "Acme/Widgets"
+					if err := UpsertPullRequestHead(ctx, pool, broker, head); err != nil {
+						t.Fatalf("store the envelope's head: %v", err)
+					}
+				} else {
+					head.CheckedAt = at
+					if _, err := StoreCommitPulls(ctx, pool, broker, CommitPulls{
+						Heads: []PullRequestHead{head}, storedUnder: head.Repo,
+					}); err != nil {
+						t.Fatalf("store the read-through's head: %v", err)
+					}
+				}
+				return head
+			}
+
+			first := write(order.fromEvent, &earlier, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "main")
+			before := len(attributionEvents(t, ctx, pool, issue))
+			if before != 1 {
+				t.Fatalf("the first write recorded %d attribution changes, want 1", before)
+			}
+			second := write(!order.fromEvent, &later, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "release")
+			if after := len(attributionEvents(t, ctx, pool, issue)); after != before {
+				t.Errorf("the second write recorded %d more attribution changes, want 0", after-before)
+			}
+			if repos := headRepos(t, ctx, pool, first.Number); len(repos) != 1 || repos[0] != first.Repo {
+				t.Errorf("stored repositories = %q, want only %q", repos, first.Repo)
+			}
+			if got := readHead(t, ctx, pool, first.Repo, first.Number); got.HeadSHA != second.HeadSHA ||
+				got.BaseRef != second.BaseRef || creditedTo(got.IssueKey) != issue {
+				t.Errorf("stored head = %+v, want %s on %s attributed to %s", got, second.HeadSHA, second.BaseRef, issue)
+			}
+		})
+	}
+}
+
 // HeadStoredAt compares the repository without case, and the two spellings meet here: a row the
 // intake writes carries GitHub's own spelling of the repository, from the envelope's
 // `full_name` (`Acme/Widgets`), while the results read passes the lowercase spelling an issue's
@@ -603,6 +659,48 @@ func TestHeadStoredAtFindsARowWrittenUnderGitHubsOwnSpelling(t *testing.T) {
 	if err != nil || elsewhere {
 		t.Fatalf("HeadStoredAt(acme/gadgets) = %v, %v; want false: another repository's commit is not this one's",
 			elsewhere, err)
+	}
+}
+
+func TestHeadStoredAtLaysAnswersWhateverTheRepositorySpelling(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedHeadIssue(t, ctx, pool, 42)
+	storedAt := time.Date(2026, time.February, 5, 0, 0, 0, 0, time.UTC)
+	stored := attributedHeadRow(42, &issue, sourceTitleBody)
+	stored.Repo, stored.EventAt, stored.FromEvent = "Acme/Widgets", &storedAt, true
+	if err := UpsertPullRequestHead(ctx, pool, nil, stored); err != nil {
+		t.Fatalf("store the envelope's head: %v", err)
+	}
+
+	var answers HeadAnswers
+	add := func(repo, sha string, at time.Time) {
+		head := attributedHeadRow(stored.Number, &issue, sourceTitleBody)
+		head.Repo, head.HeadSHA, head.EventAt, head.CheckedAt = repo, sha, &at, &at
+		answers.Add(CommitPulls{Heads: []PullRequestHead{head}, storedUnder: repo})
+	}
+	check := func(sha string, want bool) {
+		t.Helper()
+		got, err := HeadStoredAt(ctx, pool, "acme/widgets", sha, answers)
+		if err != nil || got != want {
+			t.Errorf("HeadStoredAt(%s) = %v, %v; want %v and no error", sha, got, err, want)
+		}
+	}
+	const stale = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	const fresh = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	const latest = "cccccccccccccccccccccccccccccccccccccccc"
+	add("acme/widgets", stale, storedAt.Add(-time.Minute))
+	check(stale, false)
+	check(stored.HeadSHA, true)
+	add("acme/widgets", fresh, storedAt.Add(time.Minute))
+	check(stored.HeadSHA, false)
+	check(fresh, true)
+	add("ACME/Widgets", latest, storedAt.Add(2*time.Minute))
+	check(fresh, false)
+	check(latest, true)
+	got, found, err := NewestPullRequestHead(ctx, pool, issue, answers)
+	if err != nil || !found || got.Repo != stored.Repo || got.HeadSHA != latest {
+		t.Errorf("newest head = %+v, found %v, error %v; want %s at %s", got, found, err, stored.Repo, latest)
 	}
 }
 
@@ -1600,8 +1698,9 @@ func TestFreshPullRequestHeadSaysWhetherGitHubAnswered(t *testing.T) {
 	}
 
 	t.Run("not found only stamps the row", func(t *testing.T) {
+		const storedRepo = "Acme/Gadgets"
 		if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
-			Repo: gadgetsRepo, Number: notFound, HeadSHA: sha, HeadRef: "topic", BaseRef: "main",
+			Repo: storedRepo, Number: notFound, HeadSHA: sha, HeadRef: "topic", BaseRef: "main",
 			State: "open", IssueKey: &issue, AttributionSource: string(sourceTitleBody),
 			AttributionComplete: true, Title: issue + ": the work", EventAt: &eventAt,
 		}); err != nil {
@@ -1611,24 +1710,40 @@ func TestFreshPullRequestHeadSaysWhetherGitHubAnswered(t *testing.T) {
 			t.Helper()
 			if err := pool.QueryRow(ctx, `
 				select (to_jsonb(h) - 'checked_at')::text, checked_at from pull_request_heads h where repo = $1 and number = $2
-			`, gadgetsRepo, notFound).Scan(&row, &checkedAt); err != nil {
+			`, storedRepo, notFound).Scan(&row, &checkedAt); err != nil {
 				t.Fatalf("read stored head: %v", err)
 			}
 			return row, checkedAt
 		}
 		before, _ := readRow()
 
-		_, ok, err := attributor.FreshPullRequestHead(ctx, pool, client, nil, gadgetsRepo, notFound, now)
-		if err != nil || ok {
-			t.Fatalf("missing head: answered = %v, error = %v; want false and no error", ok, err)
-		}
-		after, checkedAt := readRow()
-		if checkedAt == nil || !checkedAt.Equal(now) || after != before {
-			t.Fatalf("missing head: checked_at = %v, row = %s; want %v and unchanged row %s", checkedAt, after, now, before)
-		}
-		if repos := headRepos(t, ctx, pool, notFound); len(repos) != 1 || repos[0] != gadgetsRepo {
-			t.Fatalf("missing head stored in %v, want only %s", repos, gadgetsRepo)
-		}
+		t.Run("read-only refresh", func(t *testing.T) {
+			pulls, err := attributor.ReadPullRequestHead(ctx, pool, client, gadgetsRepo, notFound, now, HeadAnswers{})
+			if err != nil || !pulls.stamped || len(pulls.Heads) != 1 {
+				t.Fatalf("missing head: read-only refresh = %+v, %v; want one stamped answer", pulls, err)
+			}
+			if head := pulls.Heads[0]; head.Repo != storedRepo || head.CheckedAt == nil || !head.CheckedAt.Equal(now) {
+				t.Errorf("stamped answer = %+v, want %q checked at %v", head, storedRepo, now)
+			}
+			after, checkedAt := readRow()
+			if checkedAt != nil || after != before {
+				t.Errorf("read-only refresh stored checked_at = %v, row = %s; want no stamp and unchanged row %s", checkedAt, after, before)
+			}
+		})
+
+		t.Run("write refresh", func(t *testing.T) {
+			_, ok, err := attributor.FreshPullRequestHead(ctx, pool, client, nil, gadgetsRepo, notFound, now)
+			if err != nil || ok {
+				t.Fatalf("missing head: answered = %v, error = %v; want false and no error", ok, err)
+			}
+			after, checkedAt := readRow()
+			if checkedAt == nil || !checkedAt.Equal(now) || after != before {
+				t.Fatalf("missing head: checked_at = %v, row = %s; want %v and unchanged row %s", checkedAt, after, now, before)
+			}
+			if repos := headRepos(t, ctx, pool, notFound); len(repos) != 1 || repos[0] != storedRepo {
+				t.Fatalf("missing head stored in %v, want only %s", repos, storedRepo)
+			}
+		})
 	})
 
 	t.Run("rate limited", func(t *testing.T) {
@@ -1753,12 +1868,12 @@ func TestOnePullRequestStoredUnderBothNamesEndsAsOneRow(t *testing.T) {
 	seedRenamedGadgets(t, ctx, pool)
 
 	const head = "5151515151515151515151515151515151515151"
-	// The row the old name left: an earlier head, read long enough ago to be stale, attributed
-	// to nobody, and its event older than the one GitHub answers with below.
+	// The row under the old name has an earlier head and uses GitHub's spelling;
+	// the refresh is asked under the lowercase old name.
 	earlier := time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC)
 	stale := time.Now().Add(-10 * time.Minute)
 	if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
-		Repo: gadgetsOldRepo, Number: 522, HeadSHA: "6262626262626262626262626262626262626262",
+		Repo: "OldCo/Gadgets", Number: 522, HeadSHA: "6262626262626262626262626262626262626262",
 		HeadRef: "legion/work", BaseRef: "main", State: "open", EventAt: &earlier, CheckedAt: &stale,
 	}); err != nil {
 		t.Fatalf("store the head under the old name: %v", err)
