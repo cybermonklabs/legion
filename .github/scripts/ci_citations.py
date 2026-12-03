@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Holds each citation under .github/, and in each //ci: line of a file outside it, to the file it
-names, and refuses a citation of any other shape there.
+"""Holds each citation under .github/ to the file it names, and refuses a citation of any other
+shape there.
 
 A citation names what it means inside a file, never a line of it: a line number names whatever
 line a later edit moves there, and nothing reads a citation of a file the citing change does not
@@ -59,17 +59,11 @@ A path word is a word that is a tracked file's path, or the end of one after a s
 a slash or a dot, or a capitalised file name such as CODEOWNERS or Dockerfile: browser.Dockerfile,
 ci.yaml and scripts/build.ts are path words when a tracked file's path ends so.
 
-The scope is every tracked text file under .github/, and each //ci: line of every tracked text
-file outside it, read as plain text: no comment, string, heredoc or Markdown structure of the
-citing file is parsed, so a citation counts wherever it stands in what is read. A tracked symlink
-is skipped, being another file's text, which is read at its own path; a file that is not UTF-8 is
-no text. Outside .github/ a //ci: line alone is read: a line whose text, after any whitespace,
-starts with //ci:, the shape of the lines Go test files carried to declare what a test read before
-Bazel's `data` took that over (dispatch://INFRA-6699's plan, D7), and in any other text file too,
-so that a guide's example is held as well. Each such line is read alone: no rule reads across its
-end into the next
-line, and a problem names the line it is on. Any other line outside .github/, among them a //ci:
-that does not start its line, as in a string or after code, is not read, held or refused.
+The scope is every tracked text file under .github/, read as plain text: no comment, string,
+heredoc or Markdown structure of the citing file is parsed, so a citation counts wherever it
+stands. A tracked symlink is skipped, being another file's text, which is read at its own path
+when that is under .github/; a file that is not UTF-8 is no text. No citation outside .github/
+is read, held or refused.
 
 How the code of a cited file is read, each language by its own scanner:
 - Python through its tokenize module: its NAME tokens are its identifiers, and a name that is
@@ -112,9 +106,6 @@ SCANNERS = os.path.dirname(os.path.realpath(__file__))
 TS_SCANNER = ".github/scripts/ci_citations_code.ts"
 GO_SCANNER = ".github/scripts/ci_citations_code.go"
 SCOPE = ".github/"
-# The test a line of a file outside SCOPE passes to be read, matched at the line's start: a //ci:
-# line, whatever file holds it.
-CI_LINE = re.compile(r"\s*//ci:")
 BACKTICK = "\x60"
 
 
@@ -490,10 +481,10 @@ def beside_problems(citing, repo):
 
 # ---- the scan ---------------------------------------------------------------------------------
 
-def texts(repo, inside):
+def texts(repo):
     for path in repo.files:
         full = os.path.join(ROOT, path)
-        if path.startswith(SCOPE) != inside or os.path.islink(full) or not os.path.isfile(full):
+        if not path.startswith(SCOPE) or os.path.islink(full) or not os.path.isfile(full):
             continue
         try:
             with open(full, encoding="utf-8") as f:
@@ -502,27 +493,12 @@ def texts(repo, inside):
             continue
 
 
-def ci_lines(repo):
-    """Each //ci: line of a tracked text file outside .github/, as its path and the text read: the
-    line alone, after a newline for each line above it, so that no rule reads across its end and a
-    problem names the line it is on."""
-    for path, body in texts(repo, inside=False):
-        if "//ci:" not in body:
-            continue
-        for number, line in enumerate(body.split("\n"), 1):
-            if CI_LINE.match(line):
-                yield path, "\n" * (number - 1) + line
-
-
 def main(argv):
     if argv:
-        print("ci_citations.py takes no arguments: it reads every tracked text file under .github/ and each "
-              "//ci: line of the tracked text files outside it")
+        print("ci_citations.py takes no arguments: it reads every tracked text file under .github/")
         return 2
     repo = Repo()
-    files = [(path, Citing(body, repo)) for path, body in texts(repo, inside=True)]
-    lines = [(path, Citing(text, repo)) for path, text in ci_lines(repo)]
-    citing = files + lines
+    citing = [(path, Citing(body, repo)) for path, body in texts(repo)]
     try:
         repo.load({m.group(1) for _, c in citing for m in c.tokens if m.group(1) in repo.exact})
     except ScanFailed as failure:
@@ -534,16 +510,16 @@ def main(argv):
                     *hash_problems(c, repo), *beside_problems(c, repo)]
         found.extend(f"{path}:{number}: {message}" for number, message in sorted(problems))
     tokens = sum(len(c.tokens) for _, c in citing)
+    holding = sum(1 for _, c in citing if c.tokens)
     for problem in found:
         print(problem)
     if found:
         return 1
     if tokens == 0:
-        print(f"found no citation token in the {len(files)} text files under {SCOPE} or the {len(lines)} //ci: "
-              "lines outside it: a scan that finds none holds none, so this is a failure, not a pass")
+        print(f"found no citation token in the {len(citing)} text files under {SCOPE}: a scan that finds "
+              "none holds none, so this is a failure, not a pass")
         return 1
-    print(f"{tokens} citation tokens in {sum(1 for _, c in files if c.tokens)} of the {len(files)} text files "
-          f"under {SCOPE} and {sum(1 for _, c in lines if c.tokens)} of the {len(lines)} //ci: lines outside it "
+    print(f"{tokens} citation tokens in {holding} of the {len(citing)} text files under {SCOPE} "
           f"name text their files hold, and no citation there is of another shape")
     return 0
 

@@ -122,7 +122,7 @@ For source and patch headers, the validator reads UTF-8 and treats CRLF and lone
 It does not run the model checkers.
 `list` validates the manifest and prints each model and its settings, including the effective bounds for the five TLC run kinds and the entry transpile, and a fault module's effective `samples` and `steps`.
 `list --json` validates the manifest and prints its data without adding defaults.
-`reads` prints the generated CI input globs for the manifest.
+`reads` prints the manifest's read list: globs of the paths the models' checks read, which `tests/models/reads.txt` holds.
 The globs include generator programs and tool pins that validation reads, but exclude family shard templates.
 `build-go [model...]` builds the ordinary Go test binaries for the named models, or for every model, and starts them without running any tests. A CI leg that restores this cache reuses compiled packages that did not change. If a binary imports a module through an absolute replacement, `run` recompiles its test main because the scratch path changes (see [Scratch trees](#scratch-trees)). The cache fill does not build fuzz binaries. No workflow at this head runs `build-go`.
 The binary exits `0` on success, `1` for an operational failure and `2` for a usage or manifest error.
@@ -455,11 +455,11 @@ If your build namespace requires a build class, pass `--node-selector 'cloud.goo
 3. Add the protocol, owner, properties, fault patches and bounds to the manifest.
 4. Run `go -C tools run ./models/cmd/models validate`.
 5. Inspect the entry with `go -C tools run ./models/cmd/models list`.
-6. Regenerate the CI read list with `go -C tools run ./models/cmd/models reads > tests/models/reads.txt`.
+6. Regenerate the read list with `go -C tools run ./models/cmd/models reads > tests/models/reads.txt`.
 
 The tools module's tests validate the manifest and compare the generated list with the committed file.
-The text-checks job runs these tests when a change touches `tests/models/` or a listed input.
-A missing path uses its nearest existing parent directory so the job still runs for a deletion or rename.
+The list selects no CI job.
+The text-checks job runs these tests, `//tools/...` being among its Bazel targets, when Bazel reaches them from a change: to the tools module's code, to any file under `tests/models/`, or to another file in the `data` of their targets, such as the module files and model inputs `//tools/models/internal/manifest:manifest_test` names.
 
 Keep only the state that the properties read.
 Keep each Quint `step` disjunction small. Use a few top-level branches with a nondeterministic choice inside each branch.
@@ -469,5 +469,7 @@ For a Quint model with a Go comparison, use [`modelreplay.Quint`](../../packages
 Use `modelreplay.Replay` to apply each recorded action in Go and compare the result with the model state.
 Traces contain only the actions that the model took, so test refused actions separately if Go could allow more actions than the model.
 The [lock test](../../packages/envoy/modelreplay/fixturelock/lock_test.go) shows both comparisons.
-Declare the repository files the test reads with `//ci:reads` comments after the package clause.
+Declare each repository file the test reads in the `data` of its `go_test` in the package's `BUILD.bazel`, so a change to that file reaches the test.
+The package that holds the file makes it visible to the test's package: an `exports_files` entry for one file or a `filegroup` for several, with the test's package in its `visibility`.
+The [lock test's target](../../packages/envoy/modelreplay/fixturelock/BUILD.bazel) names `//tests/models:fixture/fixture.qnt`, which [`tests/models/BUILD.bazel`](BUILD.bazel) exports to `//packages/envoy/modelreplay/fixturelock`.
 Name the Go check in `go_tests` and refer to it from a `hold` property's `go_test` field.

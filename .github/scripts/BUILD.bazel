@@ -950,9 +950,9 @@ harness_test(
     ],
 )
 
-# Job lint: "Test the citation check". Its last cases scan this repository's own .github and the
-# //ci: lines of every tracked file, with the go run and bun run of the scanners beside it, so it
-# runs in the checkout and reads the whole tree, on every change, as lint runs it.
+# Job lint: "Test the citation check". Its last case scans this repository's own .github, whose
+# tokens cite files anywhere in the tree, with the go run and bun run of the scanners beside it, so
+# it runs in the checkout and reads the whole tree, on every change, as lint runs it.
 harness_test(
     name = "ci_citations_test",
     src = "ci-citations.test.sh",
