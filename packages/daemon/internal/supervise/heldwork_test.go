@@ -379,7 +379,7 @@ func TestTakeBackOverAnOwedFinishFinishesOnEveryPath(t *testing.T) {
 		{name: "the reconnect deadline of a close", refusing: true, run: func(t *testing.T, h *takeHarness, number uint64) {
 			h.reconnectLater()
 			refusedUntil(t, h, number, func(h *takeHarness) { h.advance(deadline) }, testProbe)
-			// The end-frame bound's finish takes the deadline's retry with the task (row 29c).
+			// The end-frame bound's finish takes the deadline's retry with the task (dropReconnectWithTask).
 			h.wantCalls("Resume", 0)
 		}},
 		{name: "the reconnect deadline of a hello no answer followed", refusing: true, run: func(t *testing.T, h *takeHarness, number uint64) {

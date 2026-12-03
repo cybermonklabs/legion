@@ -109,7 +109,7 @@ func TestABacklogCutLeavesNoMarkSoTheNextTakeKeepsItsOwnTurnStart(t *testing.T) 
 // connected, so the take goes back with the note of a cut turn (interrupted), as a take whose
 // report never came does (reportMissed), and the next process is told its turn on the task may
 // have run. So does a take whose agent answered nothing since the hello, whatever the hello said:
-// the view is not whole when the relaunch is decided (turnMayHaveRunUnseen, row 26 of the plan).
+// the view is not whole when the relaunch is decided (turnMayHaveRunUnseen).
 //
 // The negative control is the head before this change (1d8f65eb), which gives the take back
 // unstarted after either hello, at the answer and at the deadline alike: the next process runs a

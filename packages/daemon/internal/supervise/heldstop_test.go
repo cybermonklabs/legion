@@ -98,7 +98,7 @@ func (h *takeHarness) wantStoppedCuttingTheTurn(number uint64, kept runtime.Loca
 	}
 }
 
-// Row 39e: a take's turn ended, its report not yet at the daemon, and the operator stops the claim:
+// A take's turn ended, its report not yet at the daemon, and the operator stops the claim:
 // the stop is held for the report, the claim idle over its process; the report finishes the task
 // once, and the stop runs then, releasing the process and retiring the claim with nothing of the
 // task left to run again.
@@ -119,7 +119,7 @@ func TestTakeWhoseTurnEndedHoldsTheOperatorsStopForItsReport(t *testing.T) {
 	h.wantRunOnce(number)
 }
 
-// Row 39f: as row 39e, and no report comes before the held repoint's report bound over a whole
+// No report comes before the held repoint's report bound over a whole
 // view (TimerReport): at the bound the task is taken back with the note of a cut turn and
 // the stop then runs, uncharged; a retry of the stopped claim takes the task once, behind that
 // note. The bound is the one armed at the turn's end over a take this daemon accepted; over a take
@@ -160,8 +160,9 @@ func TestTakeWhoseReportMissesItsBoundIsTakenBackBeforeAHeldStopRuns(t *testing.
 	}
 }
 
-// Row 39h: as row 39e, and the claim is ended by a stop that must not wait — the operator's close
-// of the claim, the workflow's close of the tree, the controller's stop at a boot that leaves the
+// A take's turn ended, its report not yet at the daemon, and the claim is ended by a stop
+// that must not wait — the operator's close of the claim, the workflow's close of the tree, the
+// controller's stop at a boot that leaves the
 // controller to its operator (internal/daemon's stopLaunchedController, which posts RequestStop
 // with no WaitForReport) — and each ends it at once as before, with no hold: the process released,
 // the claim retired, and the task taken back with the note of a cut turn. The operator's close of

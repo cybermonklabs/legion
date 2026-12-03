@@ -58,7 +58,7 @@ func TestTakeWhoseFinishIsOwedIsNotPutBackByTheLateReportOfItsGivenRun(t *testin
 	h.wantCharges()
 }
 
-// Row 20: after a daemon start, a take the store held accepted is anchored (anchorRestored).
+// After a daemon start, a take the store held accepted is anchored (anchorRestored).
 // Before the first hello the report of the take's own turn arrives naming its number, and the
 // store refuses its finish (Machine.finishOwed, set after the anchor exists). The hello puts
 // nothing back: the report that came decides. The take's own turn, replayed behind the hello, is
@@ -136,7 +136,7 @@ func TestTakeRestoredWhoseOwnReportsFinishIsRefusedBeforeTheHelloIsNotPutBackAtI
 	}
 }
 
-// Row 21: a take of a number whose finish is owed (takePhase, waitFinish) is answered refused with
+// A take of a number whose finish is owed (takePhase, waitFinish) is answered refused with
 // hold not-owed, handed no text, charges nobody and applies nothing (answeredFromRecord): the
 // report came, and no run of the task is owed. The end-frame bound's finish then deletes the value,
 // once the store answers. Two takes can meet it:
@@ -195,7 +195,7 @@ func TestTakeOfANumberWhoseFinishIsOwedIsRefusedNotOwed(t *testing.T) {
 	})
 }
 
-// Row 22: a take whose finish is owed — the report of its turn named its number and the store
+// A take whose finish is owed — the report of its turn named its number and the store
 // refused the finish (Machine.finishOwed) — and a later report naming its number with a provider
 // error the ladder would wait out, a 429 or a 503, with the store answering by then. The report
 // that came first decides: the later one finishes the task once by it, puts nothing on the
@@ -229,7 +229,7 @@ func TestTakeWhoseFinishIsOwedIsFinishedByALaterReportWithAProviderError(t *test
 	}
 }
 
-// Row 22a: as row 22, with the later report's own finish refused too, and the daemon restarted
+// The later report's own finish is refused too, and the daemon is restarted
 // before a finish lands; in a second case, three newer reports, of the host's own turns after the
 // take's, land before the restart. While the finish is owed the window keeps the clean report that
 // named the take, as it keeps a report never applied (recordTurnOutcome), and the restored machine
@@ -277,9 +277,9 @@ func TestTakeWhoseFinishIsOwedAcrossARestartIsFinishedByItsCleanReportNotALaterP
 	}
 }
 
-// Row 23: a take whose finish is owed reads, to every reader of whether the take's turn ran, as a
+// A take whose finish is owed reads, to every reader of whether the take's turn ran, as a
 // take whose turn ran, since the report that came decides (takesTurnRan, takeAwaitsTurn). Over a
-// take still awaiting its turn — Q1's state, made by hand as rows 17 to 19 make it, since no live
+// take still awaiting its turn — Q1's state, made by hand, since no live
 // order at this head reaches it: a report ahead of its turn's start marks that turn started before
 // the finish (startedUnseen), a daemon start does the same (NewMachine), and no put-back moves a
 // take whose finish is owed (putBack) —

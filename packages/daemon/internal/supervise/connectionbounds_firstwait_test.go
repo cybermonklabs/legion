@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-// Row 13: a value the worker reported seeing and has not taken, its first wait armed, when the
+// A value the worker reported seeing and has not taken, its first wait armed, when the
 // connection closes: the first wait is disarmed, a whole first bound with no connection charges
 // nothing, and the wait is armed whole again at the agent's answer to the reconnect hello's ask.
 func TestChargeNothingForTheFirstWaitWhileNoConnectionStands(t *testing.T) {

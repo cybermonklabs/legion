@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
-// Row 1: a close disarms the second wait over a take awaiting its turn, and arms the reconnect
+// A close disarms the second wait over a take awaiting its turn, and arms the reconnect
 // deadline, whole from the close.
 func TestTakeAwaitingItsTurnLosesItsSecondWaitAtAClose(t *testing.T) {
 	h := boundsHarness(t)
@@ -26,7 +26,7 @@ func TestTakeAwaitingItsTurnLosesItsSecondWaitAtAClose(t *testing.T) {
 	h.wantArmedFromNow(TimerRegistration, deadline, "after the close")
 }
 
-// Row 2: no bound of the second wait passes while no connection stands. In the second case the
+// No bound of the second wait passes while no connection stands. In the second case the
 // worker's report of a run of the host's own given the take, G, reaches the daemon over HTTP while
 // the shim is cut off, and puts the take back; the take's own turn, T, runs meanwhile, unseen. Its
 // start is replayed behind the hello, and T's report finishes the task once. The negative control
@@ -65,7 +65,7 @@ func TestChargeNothingForTheSecondWaitWhileNoConnectionStands(t *testing.T) {
 	})
 }
 
-// Row 5: the take's turn, T, started while no connection stood, and its start is replayed behind
+// The take's turn, T, started while no connection stood, and its start is replayed behind
 // a hello that says the backlog is whole. No bound is armed at the hello; the replayed start is
 // the take's turn, no bound runs over it, and T's report finishes the task once.
 func TestTakeWhoseTurnStartedUnseenIsGivenItByItsReplayedStart(t *testing.T) {
@@ -86,7 +86,7 @@ func TestTakeWhoseTurnStartedUnseenIsGivenItByItsReplayedStart(t *testing.T) {
 	h.wantRunOnce(number)
 }
 
-// Row 5a: T's start frame sat in the socket's send buffer when the connection broke, so the shim,
+// T's start frame sat in the socket's send buffer when the connection broke, so the shim,
 // which keeps only a frame whose write failed, replays none, and its hello says its backlog is
 // whole. The agent's answer that it is in a turn is the take's turn starting: no bound runs during
 // T, and T's report finishes the task once. The negative control is the commit under this change:
@@ -110,7 +110,7 @@ func TestTakeWhoseStartFrameWasLostIsGivenItsTurnByTheAnswer(t *testing.T) {
 	h.wantRunOnce(number)
 }
 
-// Row 6: a take awaiting its turn when the connection closed, and an agent that answers the
+// A take awaiting its turn when the connection closed, and an agent that answers the
 // reconnect hello's ask that it is in a turn, whether or not the hello said its backlog is whole:
 // the take's turn has started, no bound runs during it, and its report finishes the task once.
 func TestTakeAwaitingItsTurnIsGivenItByAnAnswerInATurn(t *testing.T) {
@@ -134,7 +134,7 @@ func TestTakeAwaitingItsTurnIsGivenItByAnAnswerInATurn(t *testing.T) {
 	}
 }
 
-// Row 7: an agent that answers it is in no turn: the turn-start wait is armed whole from the answer.
+// An agent that answers it is in no turn: the turn-start wait is armed whole from the answer.
 // A report of the take's turn, run whole while no connection stood, that lands inside that bound
 // finishes the task; with no such report the second wait charges the worker at the bound counted
 // from the answer, and not before. The negative control is the commit under this change, whose
@@ -175,7 +175,7 @@ func TestChargeTheSecondWaitFromTheAnswerOfNoTurnAfterAReconnect(t *testing.T) {
 	})
 }
 
-// Row 9: no answer, and a turn end frame on the new connection: the second wait is armed whole
+// No answer, and a turn end frame on the new connection: the second wait is armed whole
 // from that end, and the reconnect deadline the hello armed goes.
 func TestTakeBoundsArmFromATurnEndBeforeTheAnswer(t *testing.T) {
 	h := boundsHarness(t)
@@ -192,7 +192,7 @@ func TestTakeBoundsArmFromATurnEndBeforeTheAnswer(t *testing.T) {
 	h.wantCalls("Resume", 0)
 }
 
-// Row 9a: no answer, and a turn start frame on the new connection: it is the take's turn, no bound
+// No answer, and a turn start frame on the new connection: it is the take's turn, no bound
 // runs during it, the reconnect deadline the hello armed goes, and the turn's report finishes the
 // task once. It passes on the commit under this change too, where a start always gave the take
 // its turn and no deadline was armed at the hello.
@@ -212,7 +212,7 @@ func TestTakeAwaitingItsTurnIsGivenTheTurnStartBeforeTheAnswer(t *testing.T) {
 	h.wantRunOnce(number)
 }
 
-// Row 17: a take awaiting its turn while its finish is owed is under neither the turn-start wait
+// A take awaiting its turn while its finish is owed is under neither the turn-start wait
 // nor the bound of the wait for its report: whole bounds of both charge nothing and take nothing
 // back, and the end-frame bound makes the finish again, by the report, once the store answers.
 // The negative control is the commit under this change, whose second wait read the take awaiting

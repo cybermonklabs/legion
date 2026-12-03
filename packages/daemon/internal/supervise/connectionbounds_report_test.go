@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-// Row 3: a close disarms the bound of the wait for the report of a take whose turn is over, with
+// A close disarms the bound of the wait for the report of a take whose turn is over, with
 // nothing held, and arms the reconnect deadline.
 func TestTakeWhoseReportIsOwedLosesItsReportBoundAtAClose(t *testing.T) {
 	h := boundsHarness(t)
@@ -26,7 +26,7 @@ func TestTakeWhoseReportIsOwedLosesItsReportBoundAtAClose(t *testing.T) {
 	h.wantArmedFromNow(TimerRegistration, deadline, "after the close")
 }
 
-// Row 4: no bound of the wait for a take's report passes while the daemon cannot see the worker's
+// No bound of the wait for a take's report passes while the daemon cannot see the worker's
 // frames. Two cases of the bound with nothing held: the daemon gave the take a run of the host's
 // own, G, saw it start and end, and the take's own turn, T, runs while the shim is cut off. In the
 // first the shim comes back with its backlog whole after a whole bound; in the second it comes
@@ -73,7 +73,7 @@ func TestTakeWhoseReportIsOwedIsNotTakenBackWhileNoConnectionStands(t *testing.T
 	})
 }
 
-// Row 5b: the take's turn ended while no connection stood, its end frame lost. The agent's answer
+// The take's turn ended while no connection stood, its end frame lost. The agent's answer
 // that it is in no turn ends that turn, and the bound of the wait for the take's report is armed
 // whole from the answer; the report that lands inside it finishes the task.
 func TestTakeBoundsArmFromTheAnswerThatEndsATurnWhoseEndFrameWasLost(t *testing.T) {
@@ -96,7 +96,7 @@ func TestTakeBoundsArmFromTheAnswerThatEndsATurnWhoseEndFrameWasLost(t *testing.
 	h.wantRunOnce(number)
 }
 
-// Row 15: a restored take whose first hello says the backlog is whole and whose agent answers on
+// A restored take whose first hello says the backlog is whole and whose agent answers on
 // it binds its anchor, and the bound of the wait for its report with nothing held reaches it, as
 // before this change: the store records the run the daemon before gave the take running at the
 // restart, and that run's end, on the new connection, arms the bound whole. It passes on the
@@ -112,9 +112,9 @@ func TestTakeRestoredWithAWholeBacklogAndAnAnswerIsInTheNothingHeldBound(t *test
 	h.wantRetakenAndRunOnce(number)
 }
 
-// Row 16: a restored take whose first hello does not say its backlog is whole is left out of the
+// A restored take whose first hello does not say its backlog is whole is left out of the
 // bound with nothing held (the stated case), and the turn-start wait over a restored take awaiting
-// its turn is armed as rows 6 to 9a say: not at the hello, and whole from the agent's answer of no
+// its turn is armed not at the hello, but whole from the agent's answer of no
 // turn. The first case passes on the commit under this change too, which left such a take out
 // already; the second fails there, where the hello armed the second wait.
 func TestTakeRestoredBehindACutBacklogIsLeftOutOfTheNothingHeldBound(t *testing.T) {

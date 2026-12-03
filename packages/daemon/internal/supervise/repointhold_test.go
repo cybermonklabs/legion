@@ -73,7 +73,7 @@ func (h *takeHarness) wantRelaunchedFrom(kept runtime.Locator) {
 	h.wantNoFailure()
 }
 
-// Row 39: as row 38, a stale-address relaunch after the take's turn ended waits for that turn's
+// A stale-address relaunch after the take's turn ended waits for that turn's
 // report, and no report comes before the report bound (TimerReport, armed at the turn's end): at
 // the bound the task is taken back with the note of a cut turn, the relaunch then runs, charged
 // nothing, and the relaunched worker takes the task once, behind that note.
@@ -94,7 +94,7 @@ func TestTakeWhoseReportMissesItsBoundIsTakenBackBeforeAHeldStaleAddressRelaunch
 	h.wantTakenOnceMore(number, relaunchedAndTaken)
 }
 
-// Row 39b: a replacement the wake pacing parked during the take's turn — a repoint, a stall
+// A replacement the wake pacing parked during the take's turn — a repoint, a stall
 // backstop, the relaunch of a hello no answer followed — whose wake's turn comes after that turn
 // ended with its report still to come, waits at the wake's turn for the report, as the held repoint
 // does: the report finishes the task once, the replacement runs then, and the relaunched process
@@ -139,7 +139,7 @@ func TestTakeWhoseTurnEndedBeforeADelayedReplacementsTurnHoldsThatReplacementFor
 	}
 }
 
-// Row 39c: a suspension held over the take's turn waits past its end for the report (heldWaits),
+// A suspension held over the take's turn waits past its end for the report (heldWaits),
 // and a repoint then comes: the repoint waits with the suspension rather than take the task back
 // first and suspend at once. A report inside the suspension's deadline finishes the task once and
 // the suspension then stops the process, so the resumed process is given nothing of the task; with
@@ -176,7 +176,7 @@ func TestTakeUnderAHeldSuspensionWaitingForItsReportHoldsAStaleAddressRelaunchWi
 	})
 }
 
-// Row 39d: a take a daemon start restored from the store, its turn over and its report not come,
+// A take a daemon start restored from the store, its turn over and its report not come,
 // which the report wait's bound leaves out with nothing held (reportReaches: the store shows the
 // turn's end handled after the accept); the stale address another service's, so the view is whole
 // once the agent answers the hello's ask. A repoint then: the held repoint counts as held work

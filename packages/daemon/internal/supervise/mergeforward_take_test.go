@@ -86,7 +86,7 @@ func wantWrittenAgain(t *testing.T, h *takeHarness, token claim.Token, after Tas
 	}
 }
 
-// Row 40: no role is in a turn, but an unsettled merge still holds this adoption.
+// No role is in a turn, but an unsettled merge still holds this adoption.
 func TestTakeOfAnotherRoleIsRefusedInTurnWhileAMergeForwardIsOwed(t *testing.T) {
 	record := &mergeForwardRecord{}
 	record.asks()
@@ -96,7 +96,7 @@ func TestTakeOfAnotherRoleIsRefusedInTurnWhileAMergeForwardIsOwed(t *testing.T) 
 	}
 }
 
-// Row 41: a wake while the merge is owed writes nothing. Landing writes the
+// A wake while the merge is owed writes nothing. Landing writes the
 // same number at a newer revision; the next take adopts once.
 func TestTakeHeldByAMergeForwardIsWrittenAgainWhenItLandsAndTheNextTakeAdopts(t *testing.T) {
 	record := &mergeForwardRecord{}
@@ -119,7 +119,7 @@ func TestTakeHeldByAMergeForwardIsWrittenAgainWhenItLandsAndTheNextTakeAdopts(t 
 	h.wantCalls("AdoptWorkingCopy", 1)
 }
 
-// Row 42: a withdrawal or clearing notifies the claims by the same event.
+// A withdrawal or clearing notifies the claims by the same event.
 func TestTakeHeldByAMergeForwardIsWrittenAgainWhenItIsWithdrawnOrCleared(t *testing.T) {
 	for _, end := range []string{"withdrawn", "cleared"} {
 		t.Run(end, func(t *testing.T) {
@@ -137,7 +137,7 @@ func TestTakeHeldByAMergeForwardIsWrittenAgainWhenItIsWithdrawnOrCleared(t *test
 	}
 }
 
-// Row 43: the restarted daemon reads the hold from the same record.
+// The restarted daemon reads the hold from the same record.
 func TestTakeOfARestartedDaemonIsRefusedInTurnFromTheRestoredRecord(t *testing.T) {
 	record := &mergeForwardRecord{}
 	record.asks()
@@ -153,7 +153,7 @@ func TestTakeOfARestartedDaemonIsRefusedInTurnFromTheRestoredRecord(t *testing.T
 	h.wantPrompts(1)
 }
 
-// Row 44: a task that does not adopt never reads the merge record.
+// A task that does not adopt never reads the merge record.
 func TestTakeThatAdoptsNothingIsNotHeldByAMergeForward(t *testing.T) {
 	record := &mergeForwardRecord{}
 	record.asks()
@@ -177,7 +177,7 @@ func TestTakeThatAdoptsNothingIsNotHeldByAMergeForward(t *testing.T) {
 	h.wantCalls("AdoptWorkingCopy", 0)
 }
 
-// Row 45: the asked role's retake waits too, after the second bound took it back.
+// The asked role's retake waits too, after the second bound took it back.
 func TestTakeOfTheAskedRolesOwnPhaseTaskAfterTheSecondWaitIsRefusedInTurnWhileItsMergeIsOwed(t *testing.T) {
 	record := &mergeForwardRecord{}
 	h := mergeForwardHarness(t, queuedClaim(), record, withWaits)
@@ -199,7 +199,7 @@ func TestTakeOfTheAskedRolesOwnPhaseTaskAfterTheSecondWaitIsRefusedInTurnWhileIt
 	h.wantPrompts(2)
 }
 
-// Row 46: after either relaunch both tasks wait, and each is taken once at the landing.
+// After either relaunch both tasks wait, and each is taken once at the landing.
 func TestTakeOfARelaunchedProcessIsHeldWhileTheMergeForwardIsOwedAndTakenOnceAtTheLanding(t *testing.T) {
 	for _, tc := range []struct {
 		name     string

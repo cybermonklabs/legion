@@ -174,7 +174,7 @@ func TestTakeWhoseReportMissesItsBoundUnderAPausedDelayedRelaunchIsTakenBackBefo
 	}
 }
 
-// Row 39j over a compaction: a project pause's gate holds a launch the wake pacing parked, over a
+// A project pause's gate holds a launch the wake pacing parked, over a
 // claim whose take's turn ended with its report still to come and whose session is then being
 // compacted with no turn under the compaction (pausedStopOverACompaction). Such a compaction is
 // no turn (inTurn), so the gate's own stop is held for the report, bounded by Timeouts.TurnStart

@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// Row 8: an agent that answers nothing, and sends no turn frame, by the reconnect deadline counted
+// An agent that answers nothing, and sends no turn frame, by the reconnect deadline counted
 // from the hello. The hello asks once, and the sweep before the deadline asks nothing again; at
 // the deadline the process is relaunched, charged nothing, and the take is taken back as a cut
 // turn, so the relaunched worker takes it again told its turn on it may have run.
@@ -49,7 +49,7 @@ func TestTakeIsTakenBackAsACutTurnWhenTheAgentAnswersNothingByTheReconnectDeadli
 	h.wantTakenOnceMore(number, relaunchedAndTaken)
 }
 
-// Row 10: a live process whose shim never says hello again after its connection closed, while
+// A live process whose shim never says hello again after its connection closed, while
 // its claim holds a pending task: at the reconnect deadline counted from the close the process is
 // probed, retired and relaunched with a charged launch failure, never_reconnected, and the take is
 // taken back as a cut turn. The negative control is the commit under this change, where a close
@@ -77,8 +77,8 @@ func TestRelaunchAProcessWhoseShimNeverReconnectsAfterAClose(t *testing.T) {
 	h.wantTakenOnceMore(number, relaunchedAndTaken)
 }
 
-// Row 11: a hello before the reconnect deadline the close armed disarms it, and the bounds are
-// armed again as rows 5 to 9a say: here from the agent's answer of no turn.
+// A hello before the reconnect deadline the close armed disarms it, and the bounds are
+// armed again: here from the agent's answer of no turn.
 func TestTakeHelloBeforeTheReconnectDeadlineDisarmsIt(t *testing.T) {
 	h := boundsHarness(t)
 	number := h.takeOf("implement the plan")
@@ -95,7 +95,7 @@ func TestTakeHelloBeforeTheReconnectDeadlineDisarmsIt(t *testing.T) {
 	h.wantAwaitingItsTurn(number, "at the answer")
 }
 
-// Row 12: a claim holding no pending task arms no deadline at its close, its hello asks nothing,
+// A claim holding no pending task arms no deadline at its close, its hello asks nothing,
 // and a hello that comes after the registration bound relaunches nothing, as before this change.
 // It passes on the commit under this change too; it pins that the rule reaches a claim with a
 // pending task only.
@@ -120,12 +120,12 @@ func TestRelaunchNothingForALateHelloOfAClaimHoldingNoTask(t *testing.T) {
 	h.wantBudgets(Budgets{})
 }
 
-// Row 18: a take awaiting its turn while its finish is owed, when the connection closes and no
+// A take awaiting its turn while its finish is owed, when the connection closes and no
 // hello comes by the reconnect deadline: the task is finished once by its owed report, nothing of
 // it is taken back, and the worker is given nothing of it again. The store refuses the finish at
 // the deadline, so the process is kept and the deadline tried again at the probe interval; the
 // end-frame bound makes the finish once the store answers, and the deadline's retry goes with the
-// task (row 29c, dropReconnectWithTask), so the worker, holding no task now, is not retired as one
+// task (dropReconnectWithTask), so the worker, holding no task now, is not retired as one
 // that never reconnected. The negative control is the commit under this change, where a close
 // armed no deadline.
 func TestTakeAwaitingItsTurnWithAnOwedFinishIsFinishedAtTheReconnectDeadline(t *testing.T) {
@@ -147,7 +147,7 @@ func TestTakeAwaitingItsTurnWithAnOwedFinishIsFinishedAtTheReconnectDeadline(t *
 	h.wantBudgets(Budgets{})
 }
 
-// Row 25: the connection of a registered claim holding a pending task closes before its agent
+// The connection of a registered claim holding a pending task closes before its agent
 // says ready, and the agent says ready over HTTP with no hello since. The ready keeps a reconnect
 // deadline at the later of the registration deadline standing and the close plus the reconnect
 // bound (readyView): a hello inside that window, past the registration deadline's own time,
@@ -206,7 +206,7 @@ func TestTakeOfAClaimReadiedAfterItsConnectionClosedIsBoundByTheReconnectDeadlin
 	})
 }
 
-// Row 27: after a daemon start, a claim restored registered whose agent says it is ready over
+// After a daemon start, a claim restored registered whose agent says it is ready over
 // HTTP and takes its task, and whose shim never says hello to this daemon. The ready keeps the
 // reconnect deadline the start armed (viewNoHello, readyView), so the claim does not hold its take
 // for ever: at the deadline the live process is retired and relaunched with never_reconnected,
@@ -236,7 +236,7 @@ func TestTakeOfARestoredClaimReadiedWithNoHelloIsEndedByTheReconnectDeadline(t *
 	h.wantTakenOnceMore(number, relaunchedAndTaken)
 }
 
-// Row 29b: a claim whose connection closed while it held no pending task, so no reconnect deadline
+// A claim whose connection closed while it held no pending task, so no reconnect deadline
 // stands, is written a task: the task becoming pending over the cut view arms the deadline whole
 // from then (armReconnectForTask, queue). The worker takes it over HTTP, and with no hello by the
 // deadline the no-hello path runs: the live process is retired and relaunched with
@@ -262,7 +262,7 @@ func TestTakeOfATaskWrittenOverAClosedConnectionIsBoundByTheReconnectDeadline(t 
 	h.wantTakenOnceMore(number, relaunchedAndTaken)
 }
 
-// Row 29c: a claim whose connection closed while it held a pending task, the reconnect deadline
+// A claim whose connection closed while it held a pending task, the reconnect deadline
 // armed, whose worker takes the task and reports its turn over HTTP while the shim stays down, the
 // store finishing it: the deadline goes with the task (dropReconnectWithTask), so its time passes
 // with nothing retired and nothing charged. In a second case the claim is registered and not ready:
@@ -341,11 +341,11 @@ func restoredWorking(t *testing.T, change func(*Claim)) *takeHarness {
 // that start, since the stream reads an answer only on the connection that asked. A later hello over
 // the pending task asks once on its own connection and arms the reconnect deadline whole from
 // itself, as every reconnect hello does (helloView, askView); the start's ask makes no second ask
-// on it (askTurnOver), and no sweep asks that connection again (observe, row 31): the deadline
+// on it (askTurnOver), and no sweep asks that connection again (observe): the deadline
 // bounds the ask. The negative control of the hello's ask and deadline is the commit under the
 // change that made them, where the later hello let the start's ask stand for it: it asked through
 // askTurnOver and armed no deadline, so a shim that went quiet after that hello was bounded by
-// nothing but the stall backstop. That of the sweep is the head before row 31 (2da324b8), where
+// nothing but the stall backstop. That of the sweep is the head 2da324b8, where
 // each sweep asked the connection again through askTurnOver.
 func TestTakeOfARestoredWorkingClaimIsAskedOnceAtALaterHelloUnderItsOwnDeadline(t *testing.T) {
 	h := restoredWorking(t, nil)
@@ -365,7 +365,7 @@ func TestTakeOfARestoredWorkingClaimIsAskedOnceAtALaterHelloUnderItsOwnDeadline(
 	}
 }
 
-// Row 30, at a later hello: a claim restored working holds a pending task, its first hello's ask
+// A claim restored working holds a pending task, its first hello's ask
 // went unanswered, its connection closed, and the next hello armed the reconnect deadline whole at
 // itself; a sweep passes, and the agent answers that hello's ask. The answer makes the view whole
 // in the one place every answer does (answerView), which disarms the deadline, so at the
@@ -396,7 +396,7 @@ func TestTakeOfARestoredWorkingClaimAnsweredAtALaterHelloIsNotRetiredAtItsDeadli
 	}
 }
 
-// Row 32, with rows 30 and 31: a daemon start restores a claim working holding a pending task
+// A daemon start restores a claim working holding a pending task
 // (askFirst), here a take awaiting its turn behind the turn the earlier daemon saw start. The first
 // hello's ask is the start's own (askTurnOver), and that hello arms the reconnect deadline whole at
 // itself, as every hello that asks over a pending task does (helloView).
@@ -490,7 +490,7 @@ func TestTakeOfARestoredWorkingClaimIsBoundedByTheReconnectDeadlineArmedAtItsFir
 	})
 }
 
-// Row 33: a close of a claim whose agent has said it is ready sets the reconnect deadline to the
+// A close of a claim whose agent has said it is ready sets the reconnect deadline to the
 // later of the one standing and the close plus the reconnect bound, never earlier, and a close
 // over no pending task disarms it, as a ready over a closed view does (closeView, readyView,
 // reconnectFromClose); before the agent is ready, a close leaves the registration deadline as it
@@ -639,7 +639,7 @@ func (h *takeHarness) identifiedHello() StreamHello {
 	return StreamHello{Claim: h.token, Generation: h.generation(), BacklogWhole: true, AgentSecrets: testIdentity}
 }
 
-// Row 34: a reconnect hello bounds the view it opens before any step of its decision that can
+// A reconnect hello bounds the view it opens before any step of its decision that can
 // fail. It reads whether a daemon start's own ask serves it (startAskServes) from the view as the
 // hello found it, then marks the view asked and the hello seen and arms the reconnect deadline
 // whole from itself (helloView), and only then reads the hello (readHello) and enrolls
@@ -755,7 +755,7 @@ func TestTakeOverAHelloWhoseDecisionFailsIsRelaunchedUnchargedAtTheHellosDeadlin
 	})
 }
 
-// Row 34 over a daemon start's own ask: the first hello since a daemon start of a claim restored
+// The first hello since a daemon start of a claim restored
 // ready on a stale plugin, holding a take whose relaunch waits for its agent's word on whether it
 // is in a turn (askTurn), is the hello that ask serves (startAskServes), and it dates that ask
 // (askedAt) where it marks its view asked and arms its deadline, before any step of its decision
@@ -769,8 +769,7 @@ func TestTakeOverAHelloWhoseDecisionFailsIsRelaunchedUnchargedAtTheHellosDeadlin
 //   - with the take's turn running at the deadline, the lane holds the relaunch for that turn's
 //     end and its report (holdStaleRelaunch), which finishes the task once;
 //   - with the task finished over HTTP before the deadline, the claim holds no task, and the lane
-//     relaunches it onto the current plugin, as it relaunches any stale claim that holds none
-//     (row 29a).
+//     relaunches it onto the current plugin, as it relaunches any stale claim that holds none.
 //
 // The negative control is the head before this change (26aa05dc), which dated the ask only after
 // the steps that can fail (reconnected): the failed hello left askedAt zero, so the deadline read
@@ -836,7 +835,7 @@ func TestTakeOfARestoredStaleClaimWhoseFirstHelloFailedIsLeftToTheStalePluginLan
 	})
 }
 
-// Row 34 before the hello's row: the first decision after a daemon start that restored a claim
+// The first decision after a daemon start that restored a claim
 // over a provider error's report whose take-back the store refused (ladderOwed) makes that
 // take-back and the ladder's step (settle), before the fence and the row. Here that decision is the
 // shim's hello, and the store refuses the write again: the take-back and the step stand in memory,

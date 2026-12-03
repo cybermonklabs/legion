@@ -5,7 +5,7 @@ import (
 	"time"
 )
 
-// A relaunch the wake pacing parked during a take's turn (row 39b: a repoint, a stall backstop, the
+// A relaunch the wake pacing parked during a take's turn (a repoint, a stall backstop, the
 // relaunch of a hello no answer followed) whose wake's turn comes under a project pause, after that
 // turn ended with its report still to come. The take's turn ran whole and its live process's
 // report is still coming, so the take must stand for that report, as the pause's own stop row
