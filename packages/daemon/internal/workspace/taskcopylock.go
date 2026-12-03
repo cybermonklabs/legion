@@ -81,15 +81,13 @@ func lockTaskCopy(ctx context.Context, dir string, log func(string)) (func(), er
 // nothing, and reports whether it took it. A flock the kernel refuses for another reason is an
 // error naming the file.
 func tryFlock(file *os.File) (bool, error) {
-	for {
-		err := unix.Flock(int(file.Fd()), unix.LOCK_EX|unix.LOCK_NB)
-		switch {
-		case err == nil:
-			return true, nil
-		case errors.Is(err, unix.EWOULDBLOCK):
-			return false, nil
-		case !errors.Is(err, unix.EINTR):
-			return false, fmt.Errorf("flock %s, the lock of a task's working copy: %w", file.Name(), err)
-		}
+	err := flockFD(int(file.Fd()), unix.LOCK_EX|unix.LOCK_NB)
+	switch {
+	case err == nil:
+		return true, nil
+	case errors.Is(err, unix.EWOULDBLOCK):
+		return false, nil
+	default:
+		return false, fmt.Errorf("flock %s, the lock of a task's working copy: %w", file.Name(), err)
 	}
 }

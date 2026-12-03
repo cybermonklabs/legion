@@ -289,17 +289,27 @@ func SnapshotTaskWorkingCopies(run func(dir string, args ...string) (string, err
 	if err != nil {
 		return err
 	}
+	var located Workspace
+	var locatedChecked bool
 	prefix := strings.ToLower(issue) + "."
 	for _, name := range OutputLines(listed) {
 		part, ok := strings.CutPrefix(name, prefix)
 		if !ok {
 			continue
 		}
+		if !locatedChecked {
+			var err error
+			if located, err = locationOf(dir); err != nil {
+				return nil
+			}
+			locatedChecked = true
+		}
 		branch := claim.TaskBranch(issue, part)
-		taskDir, err := TaskDir(dir, branch)
-		if err != nil || filepath.Base(taskDir) != name {
+		task, err := taskLocation(located, branch)
+		if err != nil || filepath.Base(task.Dir) != name {
 			continue
 		}
+		taskDir := task.Dir
 		if _, err := os.Lstat(taskDir); errors.Is(err, fs.ErrNotExist) {
 			continue
 		} else if err != nil {

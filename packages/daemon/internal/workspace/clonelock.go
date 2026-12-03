@@ -59,16 +59,21 @@ func (l *CloneLocker) Lock() {
 // signal ends it, which this process cannot aim at the one thread that waits, so the wait is a try
 // at each tick rather than one flock that blocks.
 func (l *CloneLocker) LockContext(ctx context.Context) error {
+	if l.TryLock() {
+		return nil
+	}
 	tick := time.NewTicker(cloneLockPoll)
 	defer tick.Stop()
-	for !l.TryLock() {
+	for {
 		select {
 		case <-ctx.Done():
 			return fmt.Errorf("wait for the lock of the shared clone, a flock of %s: %w", l.gitDir, context.Cause(ctx))
 		case <-tick.C:
+			if l.TryLock() {
+				return nil
+			}
 		}
 	}
-	return nil
 }
 
 // TryLock takes the clone's lock when no one holds it, and reports whether it did, waiting for
@@ -94,17 +99,21 @@ func (l *CloneLocker) flock(how int) (fd int, busy bool) {
 	if err != nil {
 		return -1, false
 	}
-	for {
-		err = unix.Flock(fd, how)
-		if !errors.Is(err, unix.EINTR) {
-			break
-		}
-	}
-	if err == nil {
+	if err = flockFD(fd, how); err == nil {
 		return fd, false
 	}
 	_ = unix.Close(fd)
 	return -1, errors.Is(err, unix.EWOULDBLOCK)
+}
+
+// flockFD calls unix.Flock(fd, how), retrying on EINTR.
+func flockFD(fd, how int) error {
+	for {
+		err := unix.Flock(fd, how)
+		if !errors.Is(err, unix.EINTR) {
+			return err
+		}
+	}
 }
 
 // Unlock closes the descriptor the flock was taken through, which lets the flock go.
