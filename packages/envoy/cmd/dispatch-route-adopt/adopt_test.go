@@ -3,11 +3,16 @@ package main
 import (
 	"bytes"
 	"errors"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -1196,6 +1201,135 @@ func TestTheSplitterReadsTheApproveList(t *testing.T) {
 		if strings.Contains(string(content), "ApproveOnly") {
 			t.Errorf("%s states ApproveOnly though the table holds no approve list:\n%s", name, content)
 		}
+	}
+}
+
+// The old row's auth column and its routeScopes entry are written as one field, the route's caller
+// rule (Caller), as main's routes were converted, and neither field it replaced is: routeDecl holds
+// no Auth and no OAuthScopes, so a file that names either does not compile, and nor does one that
+// imports a package it names nothing of, which a route whose scopes alone named model would. Each
+// route of the frozen table is held to that; the count of each rule to the table's rows of it, one
+// route of each rule to its own, and a scope's comment to standing above Caller. A row no caller
+// rule states is refused, naming the route; the control is the frozen table, which splits.
+func TestTheSplitterWritesTheCallerRuleOfEachRow(t *testing.T) {
+	t.Parallel()
+	frozen := func(table string) oneFileTree {
+		return oneFileTree{tableFile: table, shapesFile: fixture(t, oldShapesFixture), "going_paths.go": goingPathsFile}
+	}
+	table := fixture(t, oldTableFixture)
+	files, err := splitOldLayout(frozen(table))
+	if err != nil {
+		t.Fatal(err)
+	}
+	callerRule := regexp.MustCompile(`^callerRule\{Kind: (caller[A-Za-z]+)\}$`)
+	kinds := map[string]string{}
+	counts := map[string]int{}
+	for name, content := range files {
+		file, err := parser.ParseFile(token.NewFileSet(), name, content, parser.SkipObjectResolution)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		used := map[string]bool{}
+		var caller string
+		ast.Inspect(file, func(node ast.Node) bool {
+			switch n := node.(type) {
+			case *ast.SelectorExpr:
+				if ident, ok := n.X.(*ast.Ident); ok {
+					used[ident.Name] = true
+				}
+			case *ast.CompositeLit:
+				if ident, ok := n.Type.(*ast.Ident); !ok || ident.Name != "routeDecl" {
+					return true
+				}
+				for _, element := range n.Elts {
+					pair, ok := element.(*ast.KeyValueExpr)
+					if !ok {
+						continue
+					}
+					switch key := text(pair.Key); key {
+					case "Auth", "OAuthScopes":
+						t.Errorf("%s states %s, which routeDecl no longer holds:\n%s", name, key, content)
+					case "Caller":
+						caller = text(pair.Value)
+					}
+				}
+			}
+			return true
+		})
+		match := callerRule.FindStringSubmatch(caller)
+		if match == nil {
+			t.Errorf("%s states the caller rule %q, want callerRule{Kind: <kind>}:\n%s", name, caller, content)
+			continue
+		}
+		kinds[name] = match[1]
+		counts[match[1]]++
+		for _, spec := range file.Imports {
+			importPath, err := strconv.Unquote(spec.Path.Value)
+			if err != nil {
+				t.Fatal(err)
+			}
+			imported := path.Base(importPath)
+			if spec.Name != nil {
+				imported = spec.Name.Name
+			}
+			if !used[imported] {
+				t.Errorf("%s imports %s and names nothing of it, so it does not compile:\n%s", name, importPath, content)
+			}
+		}
+	}
+	// The frozen table's rows: 2 authPublic, 4 authBearer and 216 authAny, of which routeScopes
+	// names 45 with person alone and 12 with person and approve.
+	want := map[string]int{"callerNone": 2, "callerBearer": 4, "callerSignedIn": 159, "callerPerson": 45, "callerPersonApprove": 12}
+	for kind, count := range want {
+		if counts[kind] != count {
+			t.Errorf("%d routes state %s, want %d (all counts: %v)", counts[kind], kind, count, counts)
+		}
+	}
+	for _, route := range []struct{ method, pattern, kind string }{
+		{"GET", "/api/v1", "callerNone"},
+		{"POST", "/api/v1/messages/{id}/reply", "callerBearer"},
+		{"GET", "/api/v1/limits", "callerSignedIn"},
+		{"GET", "/api/v1/users", "callerPerson"},
+		{"POST", "/api/v1/artifacts/{id}/reviews", "callerPersonApprove"},
+	} {
+		name, err := routeFileName(route.method, route.pattern)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if kinds[name] != route.kind {
+			t.Errorf("%s %s states %q, want %s", route.method, route.pattern, kinds[name], route.kind)
+		}
+	}
+	reviews, err := routeFileName("POST", "/api/v1/artifacts/{id}/reviews")
+	if err != nil {
+		t.Fatal(err)
+	}
+	above := regexp.MustCompile(`(?m)^\t// a personal token's own scopes, which a credential may not widen past its own\.\n\tCaller: +callerRule\{Kind: callerPersonApprove\},$`)
+	if !above.Match(files[reviews]) {
+		t.Errorf("the comment routeScopes wrote above POST /api/v1/artifacts/{id}/reviews does not stand above its Caller:\n%s", files[reviews])
+	}
+
+	const scopes = "var routeScopes = map[string]routeScopeSet{\n"
+	for _, row := range []struct{ why, from, to, want string }{
+		{"a bearer row with scopes", scopes, scopes + "\t\"POST /api/v1/messages/{id}/reply\": {model.ScopePerson},\n",
+			"POST /api/v1/messages/{id}/reply: its auth is authBearer"},
+		{"approve without person", scopes, scopes + "\t\"GET /api/v1/limits\": {model.ScopeApprove},\n",
+			"GET /api/v1/limits: routeScopes names the scopes {model.ScopeApprove}"},
+		{"a scope no caller rule states", scopes, scopes + "\t\"GET /api/v1/limits\": {model.ScopePerson, model.ScopeP0},\n",
+			"GET /api/v1/limits: routeScopes names model.ScopeP0"},
+		{"an auth this reader does not know", `"/api/v1/limits", authAny,`, `"/api/v1/limits", routeAuth("any"),`,
+			`GET /api/v1/limits: its auth is routeAuth("any")`},
+	} {
+		t.Run(row.why, func(t *testing.T) {
+			planted := strings.Replace(table, row.from, row.to, 1)
+			if planted == table {
+				t.Fatalf("the frozen table holds no %q to plant the row in", row.from)
+			}
+			_, err := splitOldLayout(frozen(planted))
+			if err == nil || !strings.Contains(err.Error(), row.want) {
+				t.Fatalf("the split answered %v, want a refusal saying %q", err, row.want)
+			}
+		})
 	}
 }
 

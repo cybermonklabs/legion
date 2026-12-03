@@ -25,8 +25,10 @@ const routesFixture = "testdata/routes.txt"
 // one was written against the old layout. routeRow is not among them: since /api/v2 began it is
 // the type of a row both versions or /api/v2 alone serve (routes_versions.go), so a line naming it
 // says nothing of the layout, and a fixture that still builds the old row no longer
-// compiles.
-var oldNames = regexp.MustCompile(`\b(writeClasses|idRoutes|routeScopes|readScopeRoutes|approveScopeRoutes|readClasses|routeShapes|withIDRoute|scopedRoutesNotMounted|shapedRoutesNotMounted|readRoutesNotMountedAsGET|routesNotMounted|routeIndexGolden)\b`)
+// compiles. routeAuth and its three values, and the scope gate gateRouteScopes, went when each
+// route came to declare its caller rule (callerRule, route_callers.go), so a line naming one of
+// them was written before that too.
+var oldNames = regexp.MustCompile(`\b(writeClasses|idRoutes|routeScopes|readScopeRoutes|approveScopeRoutes|readClasses|routeShapes|withIDRoute|scopedRoutesNotMounted|shapedRoutesNotMounted|readRoutesNotMountedAsGET|routesNotMounted|routeIndexGolden|routeAuth|authPublic|authAny|authBearer|gateRouteScopes)\b`)
 
 // adoptReport is what one run did and what it leaves for the person.
 type adoptReport struct {
