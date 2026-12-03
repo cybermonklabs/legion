@@ -700,19 +700,26 @@ func (s *server) createIssueV2(w http.ResponseWriter, r *http.Request) {
 }
 
 // getIssueV2 answers GET /api/v2/issues/{key}: the issue's row, read as GET /api/v1/issues/{key}
-// reads it (readIssueParts), its artifacts unless exclude= names them, and each member include=
+// reads it (readIssueParts) but with its progress, which counts the issue's children, only where
+// include= names progress, its artifacts unless exclude= names them, and each member include=
 // names, each read only where it is answered. exclude=artifacts with no include reads the row
 // alone, in one round trip of the row's statement and its external links', but for the one read
 // every query of this route makes: a request that asks for display trees (Dispatch-Trees: 1), of
 // an issue whose components attachment gives a reason for touching none
 // (Components.Mode == "none"), also reads that reason's stored display tree
-// (components_reason_tree, readDisplayTrees).
+// (components_reason_tree, readDisplayTrees). Its access line names its exclude= and include=
+// members (readShape), so the boot read, exclude=artifacts alone, is told apart from the other
+// reads of the route.
 func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
 	key := r.PathValue("key")
 	query := v2Query[issueReadV2Query](r)
+	var shape readShape
+	shape.list("exclude", query.Exclude)
+	shape.list("include", query.Include)
+	noteReadShape(r.Context(), shape)
 	wants := func(member string) bool { return slices.Contains(query.Include, member) }
 	readsArtifacts := !slices.Contains(query.Exclude, "artifacts")
 	artifacts := issueArtifactsUnread
@@ -720,7 +727,7 @@ func (s *server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 		artifacts = issueArtifactsWithHeads
 	}
 	parts, err := s.readIssueParts(r.Context(), s.requestReader(r), key, issueReadParts{
-		artifacts: artifacts, blocks: wants("blocks"), children: wants("children"),
+		artifacts: artifacts, progress: wants("progress"), blocks: wants("blocks"), children: wants("children"),
 		commentCount: wants("comment_count"), designGates: wants("design_gates"),
 		referencedByCount: wants("referenced_by_count"),
 	})
@@ -1253,8 +1260,13 @@ func (s *server) readIssueStepTasksV2(w http.ResponseWriter, r *http.Request) (t
 }
 
 // listIssueStepsV2 answers GET /api/v2/issues/{key}/steps: one page of the runs GET
-// /api/v1/issues/{key}/steps lists (readIssueStepTasksV2), task after task in its order.
+// /api/v1/issues/{key}/steps lists (readIssueStepTasksV2), task after task in its order. Its access
+// line names its page size (readShape).
 func (s *server) listIssueStepsV2(w http.ResponseWriter, r *http.Request) {
+	query := v2Query[issueStepsV2Query](r)
+	var shape readShape
+	shape.page(query.pageQuery)
+	noteReadShape(r.Context(), shape)
 	tasks, ok := s.readIssueStepTasksV2(w, r)
 	if !ok {
 		return
@@ -1267,7 +1279,7 @@ func (s *server) listIssueStepsV2(w http.ResponseWriter, r *http.Request) {
 	for _, task := range tasks {
 		records = append(records, task.Steps...)
 	}
-	WriteJSON(w, http.StatusOK, pageOf(records, v2Query[issueStepsV2Query](r).pageQuery))
+	WriteJSON(w, http.StatusOK, pageOf(records, query.pageQuery))
 }
 
 // listIssueStepTasksV2 answers GET /api/v2/issues/{key}/step-tasks: one page of the tasks GET

@@ -439,9 +439,14 @@ var agentArtifactListAuthority = authorityRule{
 // listAgentArtifactsV2 answers GET /api/v2/agents/{session_id}/artifacts: the files and images of
 // one conversation, the list GET /api/v1/agents/{session_id}/artifacts reads and the row GET
 // /api/v1/agents/{session_id}/artifacts/{slug} reads. The list form, which names no slug, admits
-// the callers GET /api/v1/agents/{session_id}/artifacts admits.
+// the callers GET /api/v1/agents/{session_id}/artifacts admits. Its access line names whether
+// slug= was given and its page size (readShape).
 func (s *server) listAgentArtifactsV2(w http.ResponseWriter, r *http.Request) {
 	query := v2Query[agentArtifactsV2Query](r)
+	var shape readShape
+	shape.given("slug", query.Slug != "")
+	shape.page(query.pageQuery)
+	noteReadShape(r.Context(), shape)
 	if query.Slug == "" {
 		if _, ok := s.actingPerson(w, r); !ok {
 			return
@@ -463,7 +468,8 @@ func (s *server) listAgentArtifactsV2(w http.ResponseWriter, r *http.Request) {
 }
 
 // listIssueArtifactsV2 answers GET /api/v2/issues/{key}/artifacts: an issue's artifacts, as GET
-// /api/v1/issues/{key}/artifacts lists them, filtered as its slug reads resolve one.
+// /api/v1/issues/{key}/artifacts lists them, filtered as its slug reads resolve one. Its access
+// line names its include= members, whether slug= was given and its page size (readShape).
 func (s *server) listIssueArtifactsV2(w http.ResponseWriter, r *http.Request) {
 	// include=text answers the markdown in the form the Dispatch-Asks header reads (documentText).
 	w.Header().Add("Vary", contracts.DispatchAsksHeader)
@@ -471,6 +477,11 @@ func (s *server) listIssueArtifactsV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := v2Query[artifactListV2Query](r)
+	var shape readShape
+	shape.list("include", query.Include)
+	shape.given("slug", query.Slug != "")
+	shape.page(query.pageQuery)
+	noteReadShape(r.Context(), shape)
 	key := r.PathValue("key")
 	if !s.requireIssueV2(w, r, key) {
 		return
@@ -484,7 +495,8 @@ func (s *server) listIssueArtifactsV2(w http.ResponseWriter, r *http.Request) {
 // listProjectArtifactsV2 answers GET /api/v2/projects/{key}/artifacts: a project's artifacts, as
 // GET /api/v1/projects/{key}/artifacts lists them, issue=none in place of unlinked=true, and slug=
 // filtered as its slug reads resolve one, but over every owner the list holds: with issue=none the
-// project's own, as those reads, and without issue= each of its issues' too.
+// project's own, as those reads, and without issue= each of its issues' too. Its access line names
+// its include= members, whether issue= and slug= were given and its page size (readShape).
 func (s *server) listProjectArtifactsV2(w http.ResponseWriter, r *http.Request) {
 	// include=text answers the markdown in the form the Dispatch-Asks header reads (documentText).
 	w.Header().Add("Vary", contracts.DispatchAsksHeader)
@@ -492,6 +504,12 @@ func (s *server) listProjectArtifactsV2(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	query := v2Query[projectArtifactsV2Query](r)
+	var shape readShape
+	shape.list("include", query.Include)
+	shape.given("issue", query.Issue.Set)
+	shape.given("slug", query.Slug != "")
+	shape.page(query.pageQuery)
+	noteReadShape(r.Context(), shape)
 	key := r.PathValue("key")
 	if _, err := s.loadProject(r.Context(), s.deps.Store.Pool, key); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -512,13 +530,18 @@ func (s *server) listProjectArtifactsV2(w http.ResponseWriter, r *http.Request) 
 
 // getArtifactV2 answers GET /api/v2/artifacts/{id}: one artifact by id, its row and its head and
 // approval (loadArtifactHeads) in place of the versions GET /api/v1/artifacts/{id} reads
-// (loadArtifact), with what include= adds in place of the /text and /blocks reads.
+// (loadArtifact), with what include= adds in place of the /text and /blocks reads. Its access line
+// names its include= members (readShape).
 func (s *server) getArtifactV2(w http.ResponseWriter, r *http.Request) {
 	// include=text answers the markdown in the form the Dispatch-Asks header reads (documentText).
 	w.Header().Add("Vary", contracts.DispatchAsksHeader)
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
+	include := v2Query[artifactReadV2Query](r).Include
+	var shape readShape
+	shape.list("include", include)
+	noteReadShape(r.Context(), shape)
 	ctx, pool := r.Context(), s.deps.Store.Pool
 	artifact, err := loadArtifactRowByID(ctx, pool, r.PathValue("id"))
 	if err != nil {
@@ -530,7 +553,7 @@ func (s *server) getArtifactV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	rows, err := s.artifactRowsV2(ctx, r, []model.Artifact{artifact}, heads, artifactIncludeOf(v2Query[artifactReadV2Query](r).Include))
+	rows, err := s.artifactRowsV2(ctx, r, []model.Artifact{artifact}, heads, artifactIncludeOf(include))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1043,11 +1066,16 @@ type artifactVersionV2Query struct {
 // getArtifactVersionV2 answers GET /api/v2/artifacts/{id}/versions/{number}: the version the
 // /api/v1 version routes answer (serveArtifactVersion), its artifact by id whatever owns it, read
 // as its row alone, and a number that names no version of it answered as the object the path names
-// (VERSION_NOT_FOUND).
+// (VERSION_NOT_FOUND). Its access line names download= and its include= members (readShape).
 func (s *server) getArtifactVersionV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
+	query := v2Query[artifactVersionV2Query](r)
+	var shape readShape
+	shape.flag("download", query.Download)
+	shape.list("include", query.Include)
+	noteReadShape(r.Context(), shape)
 	artifact, err := loadArtifactRowByID(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -1060,7 +1088,6 @@ func (s *server) getArtifactVersionV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, missing)
 		return
 	}
-	query := v2Query[artifactVersionV2Query](r)
 	s.serveArtifactVersion(w, r, artifact, number, query.Download, slices.Contains(query.Include, "blocks"), missing)
 }
 

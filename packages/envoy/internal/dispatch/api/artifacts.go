@@ -1232,6 +1232,10 @@ func (s *server) getArtifactText(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
+	withBlocks := r.URL.Query().Get("blocks") == "true"
+	var shape readShape
+	shape.flag("blocks", withBlocks)
+	noteReadShape(r.Context(), shape)
 	// The answer is the document's text, which carries none of its versions and none of its
 	// approval, so the read takes the artifact's row alone.
 	artifact, err := s.loadArtifactRowForRequest(r.Context(), s.deps.Store.Pool, r)
@@ -1243,7 +1247,7 @@ func (s *server) getArtifactText(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.NotDocument, "artifact is not a document")
 		return
 	}
-	answer, err := s.artifactTextBody(r, artifact.ID)
+	answer, err := s.artifactTextBody(r, artifact.ID, withBlocks)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -1277,9 +1281,9 @@ func readsAsks(r *http.Request) bool {
 }
 
 // artifactTextBody is what the text routes answer, in the form the request reads (readsAsks), with
-// the blocks for a request that asked for them with ?blocks=true (documentText).
-func (s *server) artifactTextBody(r *http.Request, artifactID string) (artifactText, error) {
-	return s.documentText(r.Context(), artifactID, r.URL.Query().Get("blocks") == "true", !readsAsks(r))
+// the blocks where withBlocks, the request's ?blocks=true, asks for them (documentText).
+func (s *server) artifactTextBody(r *http.Request, artifactID string, withBlocks bool) (artifactText, error) {
+	return s.documentText(r.Context(), artifactID, withBlocks, !readsAsks(r))
 }
 
 // documentText is a document's markdown, with no server-owned attribute on any ask block for a
@@ -1552,6 +1556,10 @@ func (s *server) getArtifactVersion(w http.ResponseWriter, r *http.Request) {
 	// same way here.
 	download := r.URL.Query().Get("download") == "true"
 	withBlocks := r.URL.Query().Get("blocks") == "true"
+	var shape readShape
+	shape.flag("blocks", withBlocks)
+	shape.flag("download", download)
+	noteReadShape(r.Context(), shape)
 	artifact, err := s.loadArtifactRowForRequest(r.Context(), s.deps.Store.Pool, r)
 	if err != nil {
 		s.writeHandlerError(w, r, err)

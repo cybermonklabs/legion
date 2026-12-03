@@ -543,6 +543,7 @@
   - TestEveryEventOfAnEditedPostCarriesTheTimeOfItsLastEdit  # 1.2 s
   - TestEveryGETRowHasOneReadEntry  # 0.0 s
   - TestEveryMarkdownWriteRefusesMarkdownPastTheElementLimit  # 4.5 s
+  - TestEveryMultiFormRouteNotesItsShape  # 0.5 s
   - TestEveryProjectNamesAPerson  # 0.6 s
   - TestEveryQuestionReachesAPerson  # 2.5 s
   - TestEveryReadOfADeletedIssueMessageSaysItIsDeletedAndGivesNoneOfIt  # 1.7 s
@@ -873,6 +874,7 @@
   - TestTheFourCorrectionEventsCarryTheirBodiesAndTheirMarks  # 1.0 s
   - TestTheGoingSweepEndsARunPastItsWindowOnce  # 0.3 s
   - TestTheIssueChildrenAnswerWhatMainsStatementDid  # 2.6 s
+  - TestTheIssueReadV2NotesItsShape  # 0.5 s
   - TestTheKeywordFillPausesWhileTheAnswersReadIsSlow  # 44.2 s
   - TestTheLegionBoardQueuesByRankUntilADaemonRecordsItsWaitingLine  # 0.4 s
   - TestTheListedClosedIssueHoldsAnOpenAsk  # 3.4 s

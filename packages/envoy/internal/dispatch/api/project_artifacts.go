@@ -10,12 +10,15 @@ func (s *server) listProjectArtifacts(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
+	unlinked := r.URL.Query().Get("unlinked") == "true"
+	var shape readShape
+	shape.given("unlinked", unlinked)
+	noteReadShape(r.Context(), shape)
 	project := r.PathValue("key")
 	if _, err := s.loadProject(r.Context(), s.deps.Store.Pool, project); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	unlinked := r.URL.Query().Get("unlinked") == "true"
 	query := `
 		select ` + docs.ArtifactColumns + `
 		from artifacts

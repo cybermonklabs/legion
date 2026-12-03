@@ -64,7 +64,10 @@ type pastAnswer struct {
 
 // serveAtCut runs next under cut as the answer of the route named route ("<method> <pattern>"):
 // the store binds every statement next sends to the cut (asof.WithCut), and every answer next
-// writes carries the headers of a past-time answer with the members it left out taken out.
+// writes carries the headers of a past-time answer with the members it left out taken out. The
+// request's access line names the read as one at a cut (as_of=set, noteReadShape), so every route
+// of kind asOfAnswers tells its reads at a cut apart from its reads of the present, whose line
+// names no as_of.
 func serveAtCut(w http.ResponseWriter, r *http.Request, route string, cut asof.Cut, next http.HandlerFunc) {
 	(&pastAnswer{ResponseWriter: w, route: route, cut: cut, misnamed: misnamedAbsent}).serve(r, next)
 }
@@ -73,6 +76,7 @@ func serveAtCut(w http.ResponseWriter, r *http.Request, route string, cut asof.C
 // returns (finish).
 func (a *pastAnswer) serve(r *http.Request, next http.HandlerFunc) {
 	ctx := context.WithValue(asof.WithCut(r.Context(), a.cut), pastAnswerKey{}, a)
+	noteReadShape(ctx, readShape{})
 	next(a, r.WithContext(ctx))
 	a.finish()
 }

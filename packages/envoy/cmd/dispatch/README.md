@@ -5643,6 +5643,15 @@ Each item below names a field of the line, then what it holds.
   `0` when the request read no roster, as a list with no routed issue does.
   The read of the stored copy is a statement, so its time is in `db_ms` and `db_calls` too.
 
+- `read_shape`
+
+  Only on the line of a read whose route reads in more than one form: the form it was read in, built from the query as the route parsed it, never from the query's text, so it names no value a caller typed.
+  Its members are `name=value`, joined by `;` in the byte order of their names: an enum list's members sorted and joined by `,` (`include=children,progress`), a flag that changes the read as `true` (`blocks=true`, `download=true`), a filter as `set` and never its value (`issue=set`, `slug=set`, `unlinked=set`), a list's page size as `limit=<n>`, the default where the request names none, and a read at a cut, from `as_of` or from a token's cut, as `as_of=set`.
+  A member the request leaves at its default is left out, the page size aside, and a line with no member left carries no field: a plain `GET /api/v2/issues/{key}` carries none, and a plain `/api/v2` document list `limit=50`.
+  `GET /api/v2/issues/{key}` names its `exclude=` and `include=` members, so the Legion daemon's boot read is the line of that route whose `read_shape` is `exclude=artifacts` alone and its children read the one with `exclude=artifacts;include=children`; the `/api/v2` document lists name their `include=` members, `issue=` and `slug=` and their page size (`include=text;issue=set;limit=20;slug=set`); `GET /api/v2/artifacts/{id}` its `include=` members; the version and text routes `blocks=true`, `download=true` and `include=blocks`; `GET /api/v1/projects/{key}/artifacts` `unlinked=set`; `GET /api/v2/issues/{key}/steps` its page size; and every route that answers `as_of` a read at a cut.
+  The text handler quotes the value, as it quotes every value that holds `=`: `read_shape="exclude=artifacts"`.
+  It is the first field after `roster_wait_ms`, so the run of `status` to `roster_wait_ms` stays whole.
+
 - `credential`
 
   Only on a `session` line: the credential behind the session.
@@ -5683,8 +5692,8 @@ Each item below names a field of the line, then what it holds.
   Only when the handler panicked (an artifact download whose store fails mid-stream aborts this way): `true`.
   The line is still written, and the panic still reaches the server.
 
-The four fields after `bytes` are on every line, `0` when the request spent nothing there, and they come right after it: a production look (`packages/dispatch/e2e/acceptance/priorities-production.sh`) reads `status`, `elapsed_ms` and `bytes` as fields next to each other, so no field goes between them.
-The line never carries a token, a cookie, a query string, a request body or a response body; a search's line carries `search_key` in place of its query, and a live socket's line carries `web_build` from the one query parameter that names it.
+The four fields after `bytes` are on every line, `0` when the request spent nothing there, and they come right after it: a production look (`packages/dispatch/e2e/acceptance/priorities-production.sh`) reads `status`, `elapsed_ms` and `bytes` as fields next to each other, so no field goes between them, and every field a line may leave out, `read_shape` first, comes after the four.
+The line never carries a token, a cookie, a query string, a request body or a response body; a search's line carries `search_key` in place of its query, a read in a form other than its plain one carries `read_shape`, the form its route parsed its query into, and a live socket's line carries `web_build` from the one query parameter that names it.
 The text in it a caller wrote, `method`, `path`, a session's `caller`, `host`, `address`, `user_agent` and `web_build`, is each cut to 256 bytes.
 
 A websocket resolves its caller again on every heartbeat, and that resolution does not change the line: it names the caller the connection was admitted as.
