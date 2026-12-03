@@ -92,6 +92,36 @@ func (s *Service) ResumeOwedSettlementsForTest(ctx context.Context, age time.Dur
 	return s.resumeOwedSettlements(ctx, age)
 }
 
+// CopyBlockTextsToTheEndForTest runs the copy of document_block_texts into document_block_spans
+// (copyBlockTexts), the last arm of the block-index reconciliation, alone, each tick from the
+// cursor the one before it left, until the copy owes nothing: no document owed a copy and both of
+// its sweeps ended. It answers an error naming what the copy still owes once ticks ticks have run
+// without reaching that end. The reads tests of packages refs, api and graphcensus run it over the
+// block-text fixture (blocktexttest.History), whose documents the reconciliation's other arms
+// would index again, as this package's own copy tests run the arm alone (copyLoop).
+func (s *Service) CopyBlockTextsToTheEndForTest(ctx context.Context, ticks int) error {
+	var cursor string
+	var owed, unfinished int64
+	for range ticks {
+		_, next, err := s.copyBlockTexts(ctx, cursor)
+		if err != nil {
+			return fmt.Errorf("the block texts copy's tick: %w", err)
+		}
+		cursor = next
+		if err := s.store.Pool.QueryRow(ctx, `
+			select (select count(*) from document_block_spans_owed),
+			       (select count(*) from document_block_spans_copy
+			        where sweeping or verifying or copied_at is null or verified_at is null)
+		`).Scan(&owed, &unfinished); err != nil {
+			return fmt.Errorf("read what the block texts copy owes: %w", err)
+		}
+		if owed == 0 && unfinished == 0 {
+			return nil
+		}
+	}
+	return fmt.Errorf("the block texts copy did not reach its end in %d ticks: %d documents owed, %d sweeps unfinished", ticks, owed, unfinished)
+}
+
 // AppendRenderOnlySchemaViolationForTest appends to artifactID's stored history a tree the
 // validator reads and the renderer refuses: a checked task whose empty first paragraph precedes a
 // heading has no markdown the browser reads back as a task. Tests here and in package api build
