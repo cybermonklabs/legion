@@ -703,8 +703,14 @@ type speedTrace struct {
 	sent []speedStatement
 }
 
-// speedStatement is one statement a counted request sent: its text and its arguments.
+// speedStatement is one statement a counted request sent: the text the server sent (sent), the
+// query inside it (sql), and its arguments. For a bare statement the two texts are one. For the
+// statement a streamed listing sends, `declare <cursor> no scroll cursor for <the listing's
+// text>`, sent is the whole of it, the text the database holds in pg_prepared_statements and
+// pg_stat_statements, and sql is the listing's text, which can be prepared and explained as a
+// statement of its own with the same arguments.
 type speedStatement struct {
+	sent      string
 	sql       string
 	arguments []any
 }
@@ -725,7 +731,19 @@ func (s *speedTrace) keep(ctx context.Context, sql string, arguments []any) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.sent = append(s.sent, speedStatement{sql: sql, arguments: arguments})
+	s.sent = append(s.sent, speedStatement{sent: sql, sql: cursorQuery(sql), arguments: arguments})
+}
+
+// cursorQuery is the query a streamed listing declares its cursor over, for the statement
+// `declare <cursor> no scroll cursor for <query>` that streamIssues sends, and sent itself for any
+// other statement.
+func cursorQuery(sent string) string {
+	if declared, ok := strings.CutPrefix(sent, "declare "); ok {
+		if _, query, found := strings.Cut(declared, " cursor for "); found {
+			return query
+		}
+	}
+	return sent
 }
 
 func (s *speedTrace) TraceQueryStart(ctx context.Context, connection *pgx.Conn, data pgx.TraceQueryStartData) context.Context {

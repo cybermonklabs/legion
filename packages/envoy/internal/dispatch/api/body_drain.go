@@ -207,13 +207,20 @@ func (w *drainingWriter) Write(p []byte) (int, error) {
 	return w.ResponseWriter.Write(p)
 }
 
+// FlushError flushes the answer once the body is drained and returns the inner writer's error, so
+// a handler that flushes early cannot send the answer ahead of it.
+func (w *drainingWriter) FlushError() error {
+	w.begin(http.StatusOK)
+	if w.replaced {
+		return nil
+	}
+	return http.NewResponseController(w.ResponseWriter).Flush()
+}
+
 // Flush flushes the answer once the body is drained, so a handler that flushes early cannot send
 // the answer ahead of it.
 func (w *drainingWriter) Flush() {
-	w.begin(http.StatusOK)
-	if !w.replaced {
-		_ = http.NewResponseController(w.ResponseWriter).Flush()
-	}
+	_ = w.FlushError()
 }
 
 // Unwrap is the connection's own writer, for http.ResponseController.

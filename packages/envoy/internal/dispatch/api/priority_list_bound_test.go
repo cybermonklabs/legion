@@ -124,7 +124,7 @@ func measurePriorityList(t *testing.T, corpus listCorpus, forced forcedPlan, req
 
 	// Once more reads than this are over the bound, the 90th percentile of 200 is over it too.
 	allowedOver := priorityListReads - int(math.Ceil(priorityListQuantile*priorityListReads))
-	callsBefore, msBefore, counted := listingStatementTime(t, corpus.database, statement.sql)
+	callsBefore, msBefore, counted := listingStatementTime(t, corpus.database, statement.sent)
 	reads := make([]time.Duration, 0, priorityListReads)
 	over := 0
 	for len(reads) < priorityListReads && over <= allowedOver {
@@ -139,11 +139,11 @@ func measurePriorityList(t *testing.T, corpus listCorpus, forced forcedPlan, req
 	// Where the server preloads pg_stat_statements, it must count every read: a count of none
 	// means the reading looked at no statement, and the time it prints would be no time at all.
 	database := "not read: the server does not preload pg_stat_statements"
-	if callsAfter, msAfter, _ := listingStatementTime(t, corpus.database, statement.sql); counted {
+	if callsAfter, msAfter, _ := listingStatementTime(t, corpus.database, statement.sent); counted {
 		calls := callsAfter - callsBefore
 		if calls != int64(len(reads)) {
 			t.Fatalf("pg_stat_statements counted %d calls of the listing for %d reads: its text up to the first constant, %q, names no statement it holds",
-				calls, len(reads), statementPrefix(statement.sql))
+				calls, len(reads), statementPrefix(statement.sent))
 		}
 		database = fmt.Sprintf("%.2f ms a read (pg_stat_statements, %d calls)", (msAfter-msBefore)/float64(calls), calls)
 	}

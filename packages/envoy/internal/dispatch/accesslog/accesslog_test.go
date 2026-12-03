@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -21,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // lockedBuffer is a log sink a handler's goroutines may write while the test reads it.
@@ -840,6 +842,28 @@ func TestAStreamedAnswersLineHoldsItsFirstByteAndItsHold(t *testing.T) {
 			want:    map[string]string{"status": "499", "stream_fetches": "1"},
 			present: []string{"stream_hold_start_ms", "stream_hold_ms"},
 			absent:  []string{"stream_end", "aborted", "first_byte_ms"}},
+		{name: "a cancel before the recorded deadline, the body ended by a panic",
+			handler: func(fake *clocktest.Fake, cancel func()) http.HandlerFunc {
+				return func(w http.ResponseWriter, r *http.Request) {
+					stream := StartStream(r.Context())
+					stream.Deadline(time.Now().Add(time.Hour))
+					stream.Hold()
+					defer stream.Release()
+					stream.Fetched()
+					_, _ = io.WriteString(w, `[{"key":"PA-1"}`)
+					fake.Advance(5 * time.Millisecond)
+					cancel()
+					if !MarkClosedByClient(w) {
+						t.Error("a cancel before the stream's deadline was not taken for its client's close")
+					}
+					// The stream cuts its body, so net/http drops the connection rather than end it with
+					// a terminal chunk; the line still reads 499 and names no abort.
+					panic(http.ErrAbortHandler)
+				}
+			},
+			want:    map[string]string{"status": "499", "stream_fetches": "1"},
+			present: []string{"stream_hold_start_ms", "stream_hold_ms"},
+			absent:  []string{"stream_end", "aborted", "first_byte_ms"}},
 		{name: "an answer that does not stream",
 			handler: func(fake *clocktest.Fake, _ func()) http.HandlerFunc {
 				return func(w http.ResponseWriter, r *http.Request) {
@@ -1007,6 +1031,196 @@ func TestTheRequestLineShapesForTheJudge(t *testing.T) {
 			accesslogtest.Timings(t, got)
 			carries(t, got, each.carries...)
 			fmt.Println(got)
+		})
+	}
+}
+
+// flushFailing is a response writer whose flush fails with err once failing is set, the way a
+// connection that broke while the last bytes of an answer were written does. It counts the
+// flushes it was asked for.
+type flushFailing struct {
+	*httptest.ResponseRecorder
+	failing bool
+	err     error
+	flushes int
+}
+
+func (w *flushFailing) FlushError() error {
+	w.flushes++
+	if w.failing {
+		return w.err
+	}
+	return nil
+}
+
+// Once its handler returns, an answer that is already on the wire or that no longer fits
+// net/http's buffer is flushed before its line is written (serveLogged), and a flush that fails is
+// an early end, not a whole answer: the line reads aborted=true and the panic with
+// http.ErrAbortHandler reaches net/http, which drops the connection. On a streamed answer the line
+// also names stream_end=write. A client that closed the request before the flush is logged 499
+// instead, with no abort. A writer that cannot flush at all (http.ErrNotSupported) leaves the
+// answer whole, and the flush that succeeds changes nothing of the line. An answer that fits the
+// buffer, which no layer flushed, is not flushed at all: net/http sends it with its
+// Content-Length once the handler returns (TestASmallAnswerKeepsItsContentLengthAndALargeOneStaysChunked).
+func TestAFailedLastFlushIsAnEarlyEndAndAClientsCloseIs499(t *testing.T) {
+	large := strings.Repeat("x", bufferBeforeChunkingSize+1)
+	for _, row := range []struct {
+		name string
+		// handler writes the answer, and fail makes the flush after it fail.
+		handler func(fail func(), cancel func()) http.HandlerFunc
+		// plain serves the request through a writer with no flush of its own.
+		plain bool
+		// flushes is how many flushes the writer was asked for.
+		flushes int
+		want    map[string]string
+		absent  []string
+		aborted bool
+	}{
+		{name: "an identity answer over the buffer whose last flush fails",
+			handler: func(fail func(), _ func()) http.HandlerFunc {
+				return func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, large); fail() }
+			},
+			flushes: 1,
+			want:    map[string]string{"status": "200", "aborted": "true"}, absent: []string{"stream_end"}, aborted: true},
+		{name: "a streamed answer over the buffer whose last flush fails",
+			handler: func(fail func(), _ func()) http.HandlerFunc {
+				return func(w http.ResponseWriter, r *http.Request) {
+					stream := StartStream(r.Context())
+					stream.Hold()
+					stream.Fetched()
+					_, _ = io.WriteString(w, large)
+					stream.Release()
+					fail()
+				}
+			},
+			flushes: 1,
+			want:    map[string]string{"status": "200", "aborted": "true", "stream_end": "write", "stream_fetches": "1"}, aborted: true},
+		{name: "a last flush that fails after the client closed the request",
+			handler: func(fail func(), cancel func()) http.HandlerFunc {
+				return func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, large); fail(); cancel() }
+			},
+			flushes: 1,
+			want:    map[string]string{"status": "499"}, absent: []string{"aborted", "stream_end"}},
+		{name: "a small answer that a layer flushed, whose last flush fails",
+			handler: func(fail func(), _ func()) http.HandlerFunc {
+				return func(w http.ResponseWriter, _ *http.Request) {
+					_, _ = io.WriteString(w, "[]\n")
+					if err := http.NewResponseController(w).Flush(); err != nil {
+						t.Errorf("the handler's own flush failed: %v", err)
+					}
+					fail()
+				}
+			},
+			flushes: 2,
+			want:    map[string]string{"status": "200", "aborted": "true"}, absent: []string{"stream_end"}, aborted: true},
+		{name: "a small answer whose last flush would fail is left to net/http",
+			handler: func(fail func(), _ func()) http.HandlerFunc {
+				return func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "[]\n"); fail() }
+			},
+			want: map[string]string{"status": "200", "bytes": "3"}, absent: []string{"aborted", "stream_end"}},
+		{name: "an answer of exactly the buffer's size is left to net/http",
+			handler: func(fail func(), _ func()) http.HandlerFunc {
+				return func(w http.ResponseWriter, _ *http.Request) {
+					_, _ = io.WriteString(w, large[:bufferBeforeChunkingSize])
+					fail()
+				}
+			},
+			want: map[string]string{"status": "200", "bytes": "2048"}, absent: []string{"aborted", "stream_end"}},
+		{name: "a last flush that succeeds",
+			handler: func(_ func(), _ func()) http.HandlerFunc {
+				return func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, large) }
+			},
+			flushes: 1,
+			want:    map[string]string{"status": "200", "bytes": "2049"}, absent: []string{"aborted", "stream_end"}},
+		{name: "a writer that cannot flush",
+			handler: func(_ func(), _ func()) http.HandlerFunc {
+				return func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, large) }
+			},
+			plain: true,
+			want:  map[string]string{"status": "200", "bytes": "2049"}, absent: []string{"aborted", "stream_end"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			logged := capture(t)
+			ctx, cancel := context.WithCancel(context.Background())
+			t.Cleanup(cancel)
+			inner := &flushFailing{ResponseRecorder: httptest.NewRecorder(), err: errors.New("the connection broke")}
+			var served http.ResponseWriter = inner
+			if row.plain {
+				served = &writerWithoutReadFrom{header: http.Header{}}
+			}
+			request := httptest.NewRequest(http.MethodGet, "/api/v1/issues", nil).WithContext(ctx)
+			var recovered any
+			func() {
+				defer func() { recovered = recover() }()
+				HandlerFunc("/api/v1/issues", row.handler(func() { inner.failing = true }, cancel)).ServeHTTP(served, request)
+			}()
+			if aborted := recovered == http.ErrAbortHandler; aborted != row.aborted || (recovered != nil && !aborted) {
+				t.Errorf("the handler panicked with %v, want http.ErrAbortHandler: %v", recovered, row.aborted)
+			}
+			if !row.plain && inner.flushes != row.flushes {
+				t.Errorf("the writer was asked for %d flushes, want %d", inner.flushes, row.flushes)
+			}
+			got := line(t, logged)
+			for key, want := range row.want {
+				if value, carried := valueOf(t, got, key); !carried || value != want {
+					t.Errorf("access-log line %q names %s %q (carried %v), want %q", got, key, value, carried, want)
+				}
+			}
+			for _, key := range row.absent {
+				if _, carried := valueOf(t, got, key); carried {
+					t.Errorf("access-log line %q carries %s", got, key)
+				}
+			}
+		})
+	}
+}
+
+// Reading the last flush must not change how an answer is framed. Through a real server, an
+// answer of at most net/http's buffer (bufferBeforeChunkingSize bytes) arrives with a
+// Content-Length equal to its body and no chunked Transfer-Encoding, as it did before the line
+// read a flush, and one over the buffer, or one a handler flushed itself, is chunked, as it was.
+func TestASmallAnswerKeepsItsContentLengthAndALargeOneStaysChunked(t *testing.T) {
+	for _, row := range []struct {
+		name    string
+		size    int
+		flushed bool
+		chunked bool
+	}{
+		{name: "a three byte answer", size: 3},
+		{name: "an answer of exactly the buffer's size", size: bufferBeforeChunkingSize},
+		{name: "an answer one byte over the buffer", size: bufferBeforeChunkingSize + 1, chunked: true},
+		{name: "a small answer its handler flushed", size: 3, flushed: true, chunked: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			logged := capture(t)
+			body := strings.Repeat("y", row.size)
+			server := httptest.NewServer(HandlerFunc("/api/v1/issues", func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = io.WriteString(w, body)
+				if row.flushed {
+					_ = http.NewResponseController(w).Flush()
+				}
+			}))
+			t.Cleanup(server.Close)
+			response, err := http.Get(server.URL + "/api/v1/issues")
+			if err != nil {
+				t.Fatalf("GET: %v", err)
+			}
+			defer response.Body.Close()
+			read, err := io.ReadAll(response.Body)
+			if err != nil || string(read) != body {
+				t.Fatalf("the body is %d bytes (%v), want the %d bytes written", len(read), err, len(body))
+			}
+			chunked := slices.Contains(response.TransferEncoding, "chunked")
+			if chunked != row.chunked {
+				t.Errorf("chunked = %v (Transfer-Encoding %v), want %v", chunked, response.TransferEncoding, row.chunked)
+			}
+			if !row.chunked && response.ContentLength != int64(len(body)) {
+				t.Errorf("Content-Length = %d, want %d, the length of the body", response.ContentLength, len(body))
+			}
+			if row.chunked && response.ContentLength != -1 {
+				t.Errorf("Content-Length = %d on a chunked answer, want none", response.ContentLength)
+			}
+			testwait.Until(t, "the request's line", func() (struct{}, bool) { return struct{}{}, len(accesslogtest.Lines(logged.String())) == 1 })
 		})
 	}
 }

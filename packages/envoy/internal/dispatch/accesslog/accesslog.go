@@ -129,9 +129,11 @@ type callerKey struct{}
 
 // recorder is one request's response writer and its line's facts. It wraps the server's writer
 // rather than replacing it, and carries through the three interfaces Dispatch's handlers take it
-// for: Flusher for the body drain's flush of an answer (api.drainingWriter), Hijacker for the
-// websocket upgrade, and ReaderFrom so an artifact download still streams through the server's own
-// copy.
+// for: Flusher for the body drain's flush of an answer (api.drainingWriter), with FlushError, the
+// error of that flush, which http.ResponseController.Flush reads in place of Flusher's none (a
+// writer that flushes without it hides a failed flush: serveLogged reads it once the handler
+// returns), Hijacker for the websocket upgrade, and ReaderFrom so an artifact download still
+// streams through the server's own copy.
 type recorder struct {
 	http.ResponseWriter
 	// mu guards caller, search and advances fields, which can be recorded from another goroutine,
@@ -157,6 +159,12 @@ type recorder struct {
 	request context.Context
 	// closedByClient is set by MarkClosedByClient, on the handler's goroutine as status is.
 	closedByClient bool
+	// hijacked is set by Hijack once the handler has taken over the connection, so serveLogged
+	// does not flush a hijacked writer after next returns.
+	hijacked bool
+	// flushed is set by FlushError once a layer has flushed the answer, so the answer is already
+	// on the wire (or about to be) and serveLogged reads the flush that follows.
+	flushed bool
 	// timing is what the request spent waiting on others (TimingOf), added from any goroutine.
 	timing Timing
 	// clock is the clock the request is timed on and start the moment it started there: the line's
@@ -288,10 +296,16 @@ func (rec *recorder) ReadFrom(body io.Reader) (int64, error) {
 // writerOnly hides every method of its writer but Write.
 type writerOnly struct{ io.Writer }
 
+// FlushError flushes the underlying response writer and returns its error, so
+// http.ResponseController.Flush sees failures through this layer. It notes that the answer has
+// been flushed, which serveLogged's last flush reads.
+func (rec *recorder) FlushError() error {
+	rec.flushed = true
+	return http.NewResponseController(rec.ResponseWriter).Flush()
+}
+
 func (rec *recorder) Flush() {
-	if flusher, ok := rec.ResponseWriter.(http.Flusher); ok {
-		flusher.Flush()
-	}
+	_ = rec.FlushError()
 }
 
 // Hijack serves the websocket upgrade, which writes its own answer on the connection it takes.
@@ -302,8 +316,11 @@ func (rec *recorder) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 		return nil, nil, http.ErrNotSupported
 	}
 	conn, buffered, err := hijacker.Hijack()
-	if err == nil && rec.status == 0 {
-		rec.status = http.StatusSwitchingProtocols
+	if err == nil {
+		rec.hijacked = true
+		if rec.status == 0 {
+			rec.status = http.StatusSwitchingProtocols
+		}
 	}
 	return conn, buffered, err
 }
@@ -316,7 +333,9 @@ func (rec *recorder) Unwrap() http.ResponseWriter { return rec.ResponseWriter }
 // (`/api/v1/issues/{key}`), mounted once, so the line groups a route's requests together whatever
 // ids their paths carry. A handler that panics (an artifact download whose store fails mid-stream
 // aborts with http.ErrAbortHandler) still writes its line, marked aborted=true, as the panic
-// passes on to net/http. The time the line records is read on the real clock (HandlerOn). The
+// passes on to net/http, unless the request was marked closed by its client (MarkClosedByClient):
+// that line reads 499 and carries no aborted, whether the handler ended its body by panicking or
+// not. The time the line records is read on the real clock (HandlerOn). The
 // line's address is the caller's as Dispatch keys it (auth.ForwardedAddress).
 func Handler(route string, next http.Handler) http.Handler {
 	return HandlerOn(route, next, nil)
@@ -353,14 +372,43 @@ func Refused(w http.ResponseWriter, r *http.Request, refuse http.HandlerFunc) {
 	serveLogged(w, r, RefusedRoute, peerAddress, refuse, clock.Real())
 }
 
+// bufferBeforeChunkingSize is the size of net/http's buffer for an answer's body, 2048 bytes
+// (net/http/server.go, bufferBeforeChunkingSize, go1.27.3): an answer that ends inside it, with
+// nothing flushed, is sent after the handler returns with a Content-Length of its own, and one
+// that a handler flushes, or writes more than it holds, is sent chunked.
+const bufferBeforeChunkingSize = 2048
+
 // serveLogged serves r with next through a recorder the authentication layer names the caller on
-// (Note), and writes the request's line under route once next returns or panics, with the address
-// address reads from r and the time next took on clk.
+// (Note), flushes what next left in the response writer's buffers before writing the line so a
+// failed final write is an early end rather than a whole answer, and writes the request's line
+// under route once next returns or panics, with the address address reads from r and the time
+// next took on clk.
+//
+// It flushes only an answer that is already on the wire or no longer fits net/http's buffer: one
+// that a layer has flushed (recorder.FlushError), or that wrote more than bufferBeforeChunkingSize
+// bytes. A flush before the handler returns makes net/http send every answer that fits the buffer
+// chunked, with no Content-Length, on every route; such a small answer is left to net/http, which
+// sends it with its Content-Length as it always did. Two writes still come after the line and
+// cannot be read here: the one write of such a small answer, which net/http makes in
+// finishRequest after the handler returns, and the 5 bytes (`0\r\n\r\n`) that end a chunked body,
+// which chunkWriter.close writes there.
 func serveLogged(w http.ResponseWriter, r *http.Request, route string, address func(*http.Request) string, next http.Handler, clk clock.Clock) {
 	rec := &recorder{ResponseWriter: w, kind: KindAnonymous, request: r.Context(), clock: clk, start: clk.Now()}
 	completed := false
 	defer func() { rec.write(route, r, address(r), clk.Now(), !completed) }()
 	next.ServeHTTP(rec, r.WithContext(context.WithValue(r.Context(), callerKey{}, rec)))
+	if !rec.hijacked && (rec.flushed || rec.written > bufferBeforeChunkingSize) {
+		if err := http.NewResponseController(rec.ResponseWriter).Flush(); err != nil && !errors.Is(err, http.ErrNotSupported) {
+			if rec.closedByClient || MarkClosedByClient(rec) {
+				completed = true
+				return
+			}
+			if rec.stream.streamed {
+				rec.stream.end = StreamEndWrite
+			}
+			panic(http.ErrAbortHandler)
+		}
+	}
 	completed = true
 }
 
@@ -563,6 +611,18 @@ func (s Stream) End(cause string) {
 	}
 }
 
+// NoteStreamEnd records why an answer's body ended before its last byte (StreamEndDatabase,
+// StreamEndTimeout or StreamEndWrite) on ctx's request's line without marking the answer as a
+// streamed listing: compressAnswers calls it when a gzip trailer fails on any route, so the line
+// names stream_end beside aborted=true without adding stream_fetches to a non-stream route. On a
+// streamed answer, Stream.End and NoteStreamEnd write the same field, and a cancel at or after
+// the stream's deadline still names StreamEndTimeout.
+func NoteStreamEnd(ctx context.Context, cause string) {
+	if rec, _ := ctx.Value(callerKey{}).(*recorder); rec != nil {
+		rec.stream.end = cause
+	}
+}
+
 // Deadline records at, the write deadline the stream set on its connection, on the real clock as
 // a connection's deadline is; a later call replaces it. net/http cancels the request's context
 // when a write fails at that deadline, as it does when the client closes, so from the first call
@@ -617,7 +677,10 @@ func (rec *recorder) timedOut() bool {
 // own context, the server's lifetime - leaves it live. w is the writer a handler was given: the
 // walk follows each layer's Unwrap, as http.ResponseController does, and a writer this package did
 // not wrap, or one that hides what it wraps (api.keyedAnswer, whose answer a key keeps), reports
-// false.
+// false. A route that ends the body it has begun when its client closes (api's streamed issue
+// listing) panics with http.ErrAbortHandler after it marks the request closed, so net/http drops
+// the connection and a client that only half-closed does not read the cut body as whole; the line
+// of a marked request reads 499 and never aborted.
 func MarkClosedByClient(w http.ResponseWriter) bool {
 	for {
 		switch layer := w.(type) {
@@ -663,7 +726,8 @@ func ClosedByClient(w http.ResponseWriter, err error) bool {
 }
 
 // write writes the request's line, at end on the request's clock, aborted where its handler
-// panicked.
+// panicked, except for a request marked closed by its client (MarkClosedByClient), whose line
+// reads 499 and carries no aborted.
 func (rec *recorder) write(route string, r *http.Request, address string, end time.Time, aborted bool) {
 	rec.mu.Lock()
 	kind, id, credential := rec.kind, rec.id, rec.credential
@@ -728,8 +792,10 @@ func (rec *recorder) write(route string, r *http.Request, address string, end ti
 	}
 	if rec.stream.streamed {
 		attrs = rec.streamAttrs(attrs, end, aborted)
+	} else if rec.stream.end != "" {
+		attrs = append(attrs, "stream_end", rec.stream.end)
 	}
-	if aborted {
+	if aborted && !rec.closedByClient {
 		attrs = append(attrs, "aborted", true)
 	}
 	if rec.stream.stopWatch != nil {

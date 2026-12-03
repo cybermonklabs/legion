@@ -1104,6 +1104,14 @@ func (s *server) listIssues(w http.ResponseWriter, r *http.Request) {
 	if inSQL {
 		arguments = append(arguments, page.limit, page.offset)
 	}
+	// An unpaged listing of the present streams its body (streamIssues). A judged route_status
+	// keeps the buffered read: the base refuses it when the roster is unavailable only where
+	// some listed issue has a route, which a stream cannot know before it writes. A read at a
+	// cut and a page keep it too.
+	if page == nil && !atCut && (routeStatus == "" || routeStatus == model.RouteUnknown) && !s.issueStreamBuffered {
+		s.streamIssues(w, r, listQuery, arguments, routeStatus)
+		return
+	}
 	issues, total, ok := s.readIssueListing(w, r, listQuery, arguments, inSQL, routeStatus)
 	if !ok {
 		return

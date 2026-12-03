@@ -184,6 +184,11 @@ type Deps struct {
 	// runs out is followed by one keyword read of searchTimeoutFallbackBudget, the fallback after
 	// the bound. A search at a cut keeps its own split whatever it is (searchBoundsAtACut).
 	SearchHedgeAfter time.Duration
+	// IssueStreamBound bounds the lifetime of one streamed unpaged GET /api/v1/issues listing
+	// (cmd/dispatch: DISPATCH_ISSUE_STREAM_BOUND): its context deadline, its connection write
+	// deadline, and its transaction's idle_in_transaction_session_timeout. Zero keeps
+	// DefaultIssueStreamBound (130 s).
+	IssueStreamBound time.Duration
 	// Files holds uploaded files' bytes outside Postgres (cmd/dispatch: DISPATCH_FILE_STORE_BUCKET);
 	// nil keeps them in each version's row, and a row that still holds bytes is served from the
 	// row either way (files.BackfillRows moves them).
@@ -409,6 +414,8 @@ type DepsInput struct {
 	LegionStatusScope bool
 	// SearchHedgeAfter is DISPATCH_SEARCH_HEDGE_AFTER. See Deps.SearchHedgeAfter.
 	SearchHedgeAfter time.Duration
+	// IssueStreamBound is DISPATCH_ISSUE_STREAM_BOUND. See Deps.IssueStreamBound.
+	IssueStreamBound time.Duration
 	// Files is the uploaded-file store; nil keeps files in Postgres. See Deps.Files.
 	Files            files.Store
 	TestHooksEnabled bool
@@ -538,6 +545,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		AgentSecrets:           agentSecretsClient,
 		LegionStatusScope:      input.LegionStatusScope,
 		SearchHedgeAfter:       input.SearchHedgeAfter,
+		IssueStreamBound:       input.IssueStreamBound,
 		Files:                  input.Files,
 		TestHooksEnabled:       input.TestHooksEnabled,
 		StreamHeartbeat:        heartbeat,
@@ -741,6 +749,22 @@ type server struct {
 	// killed process's pass a window shorter than that process's heartbeat's age. A test that
 	// wrote processes.LiveWindow instead would change the window under every test beside it.
 	processLiveWindow time.Duration
+	// issueStreamBlockSize overrides defaultIssueStreamBlockSize, the number of rows fetched per
+	// cursor block in streamIssues; zero keeps defaultIssueStreamBlockSize (500). Only a test
+	// sets it so a short list spans several blocks or to measure block sizes.
+	issueStreamBlockSize int
+	// issueStreamStatementTimeout overrides defaultIssueStreamStatementTimeout (30 s), the
+	// statement_timeout set locally on the streamed listing's transaction; zero keeps 30 s. Only
+	// a test sets it short to prove a fetch past statement_timeout ends the stream as a fault.
+	issueStreamStatementTimeout time.Duration
+	// issueStreamBuffered sends unpaged GET /api/v1/issues listings down the buffered base path
+	// (readIssueListing + WriteJSON) instead of streaming; false on every deployed server. Only
+	// a test sets it for the buffered heap control and byte-for-byte stream comparison.
+	issueStreamBuffered bool
+	// issueStreamBeforeFetch runs right before each FETCH FORWARD (1-based fetch) in
+	// streamIssues, inside the stream's transaction; nil on every deployed server. Only a test
+	// sets it to hold a fetch, terminate the backend, or trigger a timeout between fetches.
+	issueStreamBeforeFetch func(ctx context.Context, fetch int, tx pgx.Tx) error
 	// rosters is how this process reads and refreshes the stored listener answer every process's
 	// issue reads judge routes against and agents lists list (issue_route_status.go). Only
 	// register gives it non-zero TTLs.

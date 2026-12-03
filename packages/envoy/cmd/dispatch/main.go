@@ -396,6 +396,10 @@ type bootConfig struct {
 	// present lets its meaning statement run before it starts its keyword statement beside it
 	// (api.Deps.SearchHedgeAfter). Zero, unset, is no hedge.
 	SearchHedgeAfter time.Duration
+	// IssueStreamBound is DISPATCH_ISSUE_STREAM_BOUND (issueStreamBound): the wall-clock bound on
+	// one streamed unpaged GET /api/v1/issues listing (api.Deps.IssueStreamBound). Zero, unset,
+	// keeps api.DefaultIssueStreamBound (130 s).
+	IssueStreamBound time.Duration
 	// Embedder is where meaning search embeds text (DISPATCH_EMBEDDER and DISPATCH_AZURE_*),
 	// checked whole; newEmbedder builds its client.
 	Embedder embedderConfig
@@ -2073,6 +2077,9 @@ func resolveBootConfig(env settingValues) (bootConfig, error) {
 	if boot.SearchHedgeAfter, err = searchHedgeAfter(env); err != nil {
 		return bootConfig{}, err
 	}
+	if boot.IssueStreamBound, err = issueStreamBound(env); err != nil {
+		return bootConfig{}, err
+	}
 	for _, setting := range []struct {
 		name   string
 		target *time.Duration
@@ -2647,6 +2654,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.AgentSecretsTokenFile = boot.AgentSecretsTokenFile
 	built.LegionStatusScope = boot.LegionStatusScope
 	built.SearchHedgeAfter = boot.SearchHedgeAfter
+	built.IssueStreamBound = boot.IssueStreamBound
 	built.TestHooksEnabled = boot.TestHooksEnabled
 	built.RouteRosterTTL = boot.RouteRosterTTL
 	built.ListenerTakeoverWindow = boot.ListenerTakeoverWindow
@@ -2845,6 +2853,22 @@ func searchHedgeAfter(env settingValues) (time.Duration, error) {
 	value, err := time.ParseDuration(raw)
 	if err != nil || value <= 0 || value >= api.SearchStatementBound {
 		return 0, fmt.Errorf("DISPATCH_SEARCH_HEDGE_AFTER=%q (expected a positive Go duration below %s, the bound on a search statement, such as 9s; leave it unset for no hedge)", raw, api.SearchStatementBound)
+	}
+	return value, nil
+}
+
+// issueStreamBound reads DISPATCH_ISSUE_STREAM_BOUND, a positive Go duration with whitespace at
+// either end ignored: the wall-clock bound on one streamed unpaged GET /api/v1/issues listing.
+// Unset or empty, it is 0, keeping api.DefaultIssueStreamBound (130 s). Any other value refuses
+// the boot, naming the variable.
+func issueStreamBound(env settingValues) (time.Duration, error) {
+	raw := strings.TrimSpace(env.get("DISPATCH_ISSUE_STREAM_BOUND"))
+	if raw == "" {
+		return 0, nil
+	}
+	value, err := time.ParseDuration(raw)
+	if err != nil || value <= 0 {
+		return 0, fmt.Errorf("DISPATCH_ISSUE_STREAM_BOUND=%q (expected a positive Go duration, such as 130s; leave it unset for the default %s)", raw, api.DefaultIssueStreamBound)
 	}
 	return value, nil
 }

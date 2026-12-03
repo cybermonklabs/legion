@@ -208,8 +208,13 @@ func TestASocketsHeartbeatLeavesTheSessionItWasAdmittedAs(t *testing.T) {
 // A list read with a routed issue reads the listener's session list, and its line says how long
 // that took as roster_wait_ms. The stored copy is stale at every read (a TTL of zero), so the read
 // waits on a fetch from a listener that answers 40 ms late, and its roster_wait_ms is at least
-// that. A list with no routed issue reads no roster, and its line carries 0 there. Both lines
-// count the statements their reads ran.
+// that. The reads that read no roster carry 0 there: a page of a list with no routed issue
+// (readIssueListing reads the roster only for a routed row). The unpaged list streams, and a stream
+// resolves the roster before it holds its connection whether or not a row is routed
+// (routeRosterOrUnknown; the plan's decision "The roster of a streamed listing", round 5 of its
+// review, dispatch://INFRA-7548/comment/cf63abcf-596d-4120-b066-ffdedb88b970), so the unpaged list
+// of a project with no routed issue waits on the listener too: its roster_wait_ms is at least the
+// same 40 ms. All the lines count the statements their reads ran.
 func TestAListReadsLineNamesItsWaitForTheListenersSessions(t *testing.T) {
 	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	const late = 40 * time.Millisecond
@@ -243,16 +248,23 @@ func TestAListReadsLineNamesItsWaitForTheListenersSessions(t *testing.T) {
 	if unrouted.Code != http.StatusOK {
 		t.Fatalf("GET /api/v1/issues?project=ACCESS = %d: %s", unrouted.Code, unrouted.Body.String())
 	}
+	paged := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?project=ACCESS&limit=50", nil, "alice")
+	if paged.Code != http.StatusOK {
+		t.Fatalf("GET /api/v1/issues?project=ACCESS&limit=50 = %d: %s", paged.Code, paged.Body.String())
+	}
 
 	lines := accessLines(t, logged)
-	if len(lines) != 2 {
-		t.Fatalf("two requests wrote %d access-log lines:\n%s", len(lines), strings.Join(lines, "\n"))
+	if len(lines) != 3 {
+		t.Fatalf("three requests wrote %d access-log lines:\n%s", len(lines), strings.Join(lines, "\n"))
 	}
 	if read := accesslogtest.Timings(t, lines[0]); read[3] < late.Milliseconds() || read[1] == 0 {
 		t.Errorf("the routed list's db_ms, db_calls, db_wait_ms and roster_wait_ms = %v, want a roster_wait_ms of at least the listener's %d ms and statements counted", read, late.Milliseconds())
 	}
-	if read := accesslogtest.Timings(t, lines[1]); read[3] != 0 || read[1] == 0 {
-		t.Errorf("the unrouted list's db_ms, db_calls, db_wait_ms and roster_wait_ms = %v, want a roster_wait_ms of 0 and statements counted", read)
+	if read := accesslogtest.Timings(t, lines[1]); read[3] < late.Milliseconds() || read[1] == 0 {
+		t.Errorf("the streamed list of a project with no routed issue: db_ms, db_calls, db_wait_ms and roster_wait_ms = %v, want a roster_wait_ms of at least the listener's %d ms (a stream reads the roster before it holds its connection) and statements counted", read, late.Milliseconds())
+	}
+	if read := accesslogtest.Timings(t, lines[2]); read[3] != 0 || read[1] == 0 {
+		t.Errorf("the unrouted page's db_ms, db_calls, db_wait_ms and roster_wait_ms = %v, want a roster_wait_ms of 0 and statements counted", read)
 	}
 }
 

@@ -33,7 +33,10 @@ var listingStatements = []string{
 
 // listingRequest makes one GET of target as alice on a context trace counts, holds it to 200 OK,
 // and answers the response and the one listing statement the server sent for it, with the
-// arguments it sent: a request that sent none, or more than one, stops the test.
+// arguments it sent: a request that sent none, or more than one, stops the test. A listing is
+// either a bare statement or, for a streamed read, the `declare` whose query is one of
+// listingStatements (speedStatement): the fetches that follow it read the rows of that one
+// statement, and are no listing of their own.
 func listingRequest(t *testing.T, handler http.Handler, trace *speedTrace, target string) (*httptest.ResponseRecorder, speedStatement) {
 	t.Helper()
 	trace.take()
@@ -113,6 +116,9 @@ type forcedPlanReading struct {
 // explain reads statement's plan on the forced plan's connection, with the arguments it was sent
 // with, and stops the test unless the connection ran it at least runs times, every time under the
 // plan it forces: a reading of another plan or of another connection is no reading of this one.
+// The counters are read for the text the server sent (statement.sent, the `declare` of a streamed
+// listing, which is what pg_prepared_statements holds), and the plan for the query inside it
+// (statement.sql), which is prepared and explained as a statement of its own.
 func (p forcedPlan) explain(t *testing.T, statement speedStatement, runs int) forcedPlanReading {
 	t.Helper()
 	ctx := context.Background()
@@ -126,7 +132,7 @@ func (p forcedPlan) explain(t *testing.T, statement speedStatement, runs int) fo
 		t.Fatalf("read the connection's settings: %v", err)
 	}
 	if err := connection.QueryRow(ctx, "select generic_plans, custom_plans from pg_prepared_statements where statement = $1",
-		statement.sql).Scan(&reading.generic, &reading.custom); err != nil {
+		statement.sent).Scan(&reading.generic, &reading.custom); err != nil {
 		t.Fatalf("read how the connection planned the listing: %v", err)
 	}
 	ran, other := reading.custom, reading.generic

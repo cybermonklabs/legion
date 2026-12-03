@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 )
 
 // Dispatch's answers are JSON a page reads whole - an issue's comment list, its event log, a
@@ -38,7 +40,12 @@ const (
 // compressAnswers serves one route so that its answer is gzipped when the request says the caller
 // takes gzip, the answer names a JSON media type (compressibleAnswer), and it is at least
 // compressibleMinimum bytes long. It is mounted around every row of the route table (register),
-// inside the access log, whose line then records the bytes that went on the wire.
+// inside the access log, whose line then records the bytes that went on the wire. An answer whose
+// gzip trailer, or last held bytes, fail to write once the handler has returned is an early end
+// on every route, not a whole answer: the line reads aborted=true and stream_end=write (a client
+// that closed the request before it, or before any deadline a stream recorded, is logged 499
+// instead, and a cancel at or after that deadline is stream_end=timeout), and the connection is
+// dropped, so the client reads a body cut before its trailer.
 //
 // Every answer carries `Vary: Accept-Encoding` whether or not it was compressed, beside the
 // `Vary: Dispatch-Trees` the same loop adds (varyOnDisplayTrees), so no cache between a browser
@@ -67,9 +74,19 @@ func compressAnswers(handler http.HandlerFunc) http.HandlerFunc {
 		answer := &compressingWriter{ResponseWriter: w}
 		handler(answer, r)
 		// Only a handler that returned has an answer to end: one that panics (an artifact
-		// download whose store fails mid-stream aborts with http.ErrAbortHandler) leaves its
-		// connection to be dropped rather than its half-written body to be closed as if whole.
-		answer.finish()
+		// download whose store fails mid-stream, or a broken issue stream, aborts with
+		// http.ErrAbortHandler) leaves its connection to be dropped rather than its half-written
+		// body to be closed as if whole. A failed trailer or final held write after the handler
+		// returns is an early end too (aborted=true, stream_end=write, or stream_end=timeout past
+		// a stream's deadline), unless the client closed the request before any recorded deadline
+		// (499).
+		if err := answer.finish(); err != nil {
+			if accesslog.MarkClosedByClient(w) {
+				return
+			}
+			accesslog.NoteStreamEnd(r.Context(), accesslog.StreamEndWrite)
+			panic(http.ErrAbortHandler)
+		}
 	}
 }
 
@@ -295,7 +312,9 @@ func (w *typedWriter) Write(body []byte) (int, error) {
 // ReadFrom, Flush and Hijack are forwarded so wrapping costs a handler none of the interfaces
 // net/http's own writer offers it: the event stream flushes, an upgrade hijacks, and a file's
 // bytes are copied with ReadFrom. Each names the media type first, since each can be the moment
-// the answer's head goes out.
+// the answer's head goes out. FlushError is Flush that answers the inner writer's error, which
+// http.ResponseController.Flush reads in place of Flusher's none, so a failed flush of the last
+// bytes reaches the access log (accesslog.serveLogged).
 func (w *typedWriter) ReadFrom(body io.Reader) (int64, error) {
 	if !w.wrote {
 		w.wrote = true
@@ -309,14 +328,18 @@ func (w *typedWriter) ReadFrom(body io.Reader) (int64, error) {
 	return io.Copy(w.ResponseWriter, body)
 }
 
-func (w *typedWriter) Flush() {
+func (w *typedWriter) FlushError() error {
 	if !w.wrote {
 		w.wrote = true
 		if answerNamesNoType(w.Header(), http.StatusOK) {
 			w.Header().Set("Content-Type", "application/octet-stream")
 		}
 	}
-	_ = http.NewResponseController(w.ResponseWriter).Flush()
+	return http.NewResponseController(w.ResponseWriter).Flush()
+}
+
+func (w *typedWriter) Flush() {
+	_ = w.FlushError()
 }
 
 func (w *typedWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
@@ -390,18 +413,30 @@ func (w *compressingWriter) ReadFrom(body io.Reader) (int64, error) {
 // writeOnly hides every method of its writer but Write.
 type writeOnly struct{ io.Writer }
 
+// FlushError sends what the answer has so far, making the choice if it is still open, and returns
+// any error from settling, flushing the compressor, or flushing the underlying response writer.
+func (w *compressingWriter) FlushError() error {
+	if !w.settled {
+		if _, err := w.pass(nil, compressibleAnswer(w.Header()) && len(w.held) >= compressibleMinimum); err != nil {
+			return err
+		}
+	}
+	if w.gzip != nil {
+		if w.err != nil {
+			return w.err
+		}
+		if err := w.gzip.Flush(); err != nil {
+			w.err = err
+			return err
+		}
+	}
+	return http.NewResponseController(w.ResponseWriter).Flush()
+}
+
 // Flush sends what the answer has so far, which makes the choice if it is still open: a handler
 // that flushes has bytes it wants on the wire now, and below the threshold they go as they are.
 func (w *compressingWriter) Flush() {
-	if !w.settled {
-		_, _ = w.pass(nil, compressibleAnswer(w.Header()) && len(w.held) >= compressibleMinimum)
-	}
-	if w.gzip != nil && w.err == nil {
-		if err := w.gzip.Flush(); err != nil {
-			w.err = err
-		}
-	}
-	_ = http.NewResponseController(w.ResponseWriter).Flush()
+	_ = w.FlushError()
 }
 
 // Hijack hands over the connection for a handler that writes its own answer on it, the websocket
@@ -425,17 +460,22 @@ func (w *compressingWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 func (w *compressingWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 // finish ends the answer: a compressed one is closed, so its trailer goes out and its compressor
-// returns to the pool, and one still held is written as it stands.
-func (w *compressingWriter) finish() {
+// returns to the pool, and one still held is written as it stands. It returns any write error so
+// compressAnswers turns a failed final write or gzip trailer into an early end rather than letting
+// the request line read as a whole answer.
+func (w *compressingWriter) finish() error {
 	if w.gzip != nil {
-		if err := w.gzip.Close(); err != nil && w.err == nil {
-			w.err = err
-		}
+		err := w.gzip.Close()
 		releaseGzip(w.gzip)
 		w.gzip = nil
-		return
+		if err != nil && w.err == nil {
+			w.err = err
+		}
+		return w.err
 	}
 	if !w.settled {
-		_, _ = w.pass(nil, false)
+		_, err := w.pass(nil, false)
+		return err
 	}
+	return w.err
 }

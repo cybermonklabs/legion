@@ -353,7 +353,8 @@ func (w *successorWriter) Write(body []byte) (int, error) {
 // (GET /api/v1/going/requests/{id}/stream) flushes, and a file's bytes are copied with ReadFrom.
 // ReadFrom and Flush each set the Link first, since each can be the moment the answer's head goes
 // out; Hijack sets none, since past the upgrade the connection's bytes are the handler's frames,
-// not an answer.
+// not an answer. FlushError is Flush that answers the inner writer's error, for
+// http.ResponseController.Flush.
 func (w *successorWriter) ReadFrom(body io.Reader) (int64, error) {
 	w.setLink(http.StatusOK)
 	if from, ok := w.ResponseWriter.(io.ReaderFrom); ok {
@@ -362,9 +363,15 @@ func (w *successorWriter) ReadFrom(body io.Reader) (int64, error) {
 	return io.Copy(w.ResponseWriter, body)
 }
 
-func (w *successorWriter) Flush() {
+// FlushError sets the Link and flushes the inner writer, returning its error so
+// http.ResponseController.Flush sees failures through this outermost /api/v1 layer.
+func (w *successorWriter) FlushError() error {
 	w.setLink(http.StatusOK)
-	_ = http.NewResponseController(w.ResponseWriter).Flush()
+	return http.NewResponseController(w.ResponseWriter).Flush()
+}
+
+func (w *successorWriter) Flush() {
+	_ = w.FlushError()
 }
 
 func (w *successorWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {

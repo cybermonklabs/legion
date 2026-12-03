@@ -244,14 +244,21 @@ func (a *pastAnswer) ReadFrom(body io.Reader) (int64, error) {
 	return io.Copy(writeOnly{a.ResponseWriter}, body)
 }
 
+// FlushError sends what the answer has so far and returns the inner writer's error, unless it is
+// held or refused: a held body goes out whole, once its members are taken out, and a refused
+// answer sends none of the handler's body.
+func (a *pastAnswer) FlushError() error {
+	a.start()
+	if a.held != nil || a.isRefused() {
+		return nil
+	}
+	return http.NewResponseController(a.ResponseWriter).Flush()
+}
+
 // Flush sends what the answer has so far, unless it is held or refused: a held body goes out
 // whole, once its members are taken out, and a refused answer sends none of the handler's body.
 func (a *pastAnswer) Flush() {
-	a.start()
-	if a.held != nil || a.isRefused() {
-		return
-	}
-	_ = http.NewResponseController(a.ResponseWriter).Flush()
+	_ = a.FlushError()
 }
 
 // Unwrap gives http.ResponseController the server's own writer.
