@@ -273,6 +273,21 @@ func verbs(commands []string) []string {
 	return done
 }
 
+// The shim that makes a fix's working copy says so in its hello (Hello2.FixCopy), so the daemon
+// holds no fix's adoption for the turns in the shared working copy, which the adoption leaves
+// alone: a fix's task goes at once beside another role's turn there.
+func TestTheHelloSaysTheShimMakesTheFixCopy(t *testing.T) {
+	path := socketPath(t)
+	daemon := listen(t, path)
+	run(t, config(t, path, newOMP(t)), newClock())
+	p := daemon.accept(t)
+
+	frame := p.next(t)
+	if hello, ok := frame.(shimwire.Hello2); !ok || hello.BootToken != bootToken || !hello.FixCopy {
+		t.Fatalf("the shim's first frame is %#v, want a hello2 with its boot token and fixCopy", frame)
+	}
+}
+
 // The adoption that precedes a fix's task makes the fix's working copy, beside the issue's
 // workspace, on a fresh commit over the head the fix starts from, authored by the role the daemon
 // names, and answers its directory. The issue's workspace is not adopted: its working copy stays
