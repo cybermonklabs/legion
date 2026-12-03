@@ -1211,9 +1211,12 @@ function SelectionHeader({
     () => null
   );
   return (
+    // As tall as Clear selection below 1280 px, where every button keeps its 44 px touch floor
+    // (`styles.css`): the button appears with the first ticked row, and a lower header would grow
+    // under it and move every row of the list (R4).
     // biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the focus handler only notes which control of the header took the focus, for the hand-off when a commit takes that control away (`useFocusPlace`), and the capture handlers only arm that hand-off at a press inside the header (`armOnPress`), so the header needs no role of its own.
     <div
-      className="mb-2 flex min-h-11 items-center gap-x-2 px-[13px] md:min-h-8"
+      className="mb-2 flex min-h-11 items-center gap-x-2 px-[13px] xl:min-h-8"
       {...ARM_ON_PRESS}
       onFocus={noteFocus}
       ref={header}
