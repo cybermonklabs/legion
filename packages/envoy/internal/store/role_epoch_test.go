@@ -76,16 +76,16 @@ func (c *testEpochClock) armWait(target int) <-chan struct{} {
 }
 
 // epochLedger tracks the revisions and epochs observed for a single role key and asserts that
-// epochs never go down and never repeat across distinct holders or raises.
+// epochs never go down and never repeat across distinct holders or raises: each raised epoch must
+// rise above the highest one seen, which already rules out a repeat.
 type epochLedger struct {
 	lastRev   uint64
 	lastEpoch uint64
 	maxEpoch  uint64
-	seen      map[uint64]bool
 }
 
 func newEpochLedger() *epochLedger {
-	return &epochLedger{seen: map[uint64]bool{}}
+	return &epochLedger{}
 }
 
 func (l *epochLedger) recordRaised(t *testing.T, step string, claim RoleClaim) {
@@ -97,13 +97,9 @@ func (l *epochLedger) recordRaised(t *testing.T, step string, claim RoleClaim) {
 	if ep <= l.maxEpoch {
 		t.Fatalf("%s: epoch %d did not rise above previous highest %d (claim %+v)", step, ep, l.maxEpoch, claim)
 	}
-	if l.seen[ep] {
-		t.Fatalf("%s: epoch %d repeated an earlier epoch (claim %+v)", step, ep, claim)
-	}
 	if claim.Revision == 0 {
 		t.Fatalf("%s: revision is 0 (claim %+v), want a stored revision", step, claim)
 	}
-	l.seen[ep] = true
 	l.lastEpoch = ep
 	l.maxEpoch = ep
 	l.lastRev = claim.Revision

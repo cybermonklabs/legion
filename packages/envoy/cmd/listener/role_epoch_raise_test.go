@@ -248,8 +248,13 @@ func TestTheRaiseOperationRaisesEveryStandingClaimAndCountsWhatItLeft(t *testing
 		// refuses an environment without NATS_URLS.
 		stdout, stderr, exit := runRaiseCommand(t, cmdtest.Build(t, "envoy-listener"), []string{}, "--help")
 
-		if help := strings.ToLower(stdout + stderr); exit != 0 || !strings.Contains(help, raiseHelpPhrase) {
+		if exit != 0 || !strings.Contains(strings.ToLower(stdout), raiseHelpPhrase) {
 			t.Fatalf("raise-holder-epochs --help exited %d with %q, want 0 and help saying it runs %s", exit, stdout+stderr, raiseHelpPhrase)
+		}
+		// The flag package prints a flag set's usage to the set's output before Parse answers
+		// flag.ErrHelp, so a command that also prints its help itself writes it twice.
+		if stdout != raiseHolderEpochsHelp || stderr != "" {
+			t.Fatalf("raise-holder-epochs --help wrote %q to standard output and %q to standard error, want its help once on standard output and nothing on standard error", stdout, stderr)
 		}
 	})
 }

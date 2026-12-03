@@ -4106,7 +4106,9 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 // request gave each key, which its role_refusals name the role by (roleEffectRefusals). The
 // request names a role as POST /v1/roles/set takes it, in either form; a key the request states
 // in both forms is held to the lower of the two epochs, so a request never passes on the form it
-// happened to list last. A request that states none answers nil for both.
+// happened to list last, and at an equal epoch it keeps the lexically smaller name, so the name
+// its role_refusals give does not hang on the map's order. A request that states none answers nil
+// for both.
 func statedHolderEpochs(stated map[string]uint64) (store.HolderEpochs, map[string]string) {
 	if len(stated) == 0 {
 		return nil, nil
@@ -4115,7 +4117,7 @@ func statedHolderEpochs(stated map[string]uint64) (store.HolderEpochs, map[strin
 	names := make(map[string]string, len(stated))
 	for name, epoch := range stated {
 		key := store.RoleClaimKeyOf(strings.TrimSpace(name))
-		if held, twice := epochs[key]; twice && held <= epoch {
+		if held, twice := epochs[key]; twice && (held < epoch || (held == epoch && names[key] <= name)) {
 			continue
 		}
 		epochs[key], names[key] = epoch, name

@@ -3024,22 +3024,6 @@ func TestRemoveDoesNotOverwriteNewerWatcherValue(t *testing.T) {
 	}
 }
 
-type racingCreateKeyValue struct {
-	natsgo.KeyValue
-
-	creates           int
-	beforeFirstCreate func()
-}
-
-func (kv *racingCreateKeyValue) Create(key string, value []byte) (uint64, error) {
-	kv.creates++
-	if kv.creates == 1 {
-		kv.beforeFirstCreate()
-		return 0, natsgo.ErrKeyExists
-	}
-	return kv.KeyValue.Create(key, value)
-}
-
 type racingDeleteKeyValue struct {
 	natsgo.KeyValue
 

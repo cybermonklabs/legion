@@ -40,23 +40,7 @@ type earlierReleaseRoleClaim struct {
 // release decoded and leaves the record it writes back.
 func writeAsTheEarlierRelease(t *testing.T, reg *Registry, role string, change func(*earlierReleaseRoleClaim)) {
 	t.Helper()
-	kv := reg.roles().Legacy()
-	entry, err := kv.Get(role)
-	if err != nil {
-		t.Fatalf("the earlier release's read of %s's claim: %v", role, err)
-	}
-	var claim earlierReleaseRoleClaim
-	if err := json.Unmarshal(entry.Value(), &claim); err != nil {
-		t.Fatalf("the earlier release decodes %s: %v", entry.Value(), err)
-	}
-	change(&claim)
-	data, err := json.Marshal(claim)
-	if err != nil {
-		t.Fatalf("encode the earlier release's claim %+v: %v", claim, err)
-	}
-	if _, err := kv.Update(role, data, entry.Revision()); err != nil {
-		t.Fatalf("the earlier release's write of %s's claim: %v", role, err)
-	}
+	writeRoleClaimAs(t, reg, role, "the earlier release", change)
 }
 
 // baseRoleClaim is the claim record as the previous build (e6bc1bf8) reads and writes it:
@@ -79,22 +63,31 @@ type baseRoleClaim struct {
 // decoded (carrying grant_id and dropping holder_epoch) and leaves the record it writes back.
 func writeAsTheBase(t *testing.T, reg *Registry, role string, change func(*baseRoleClaim)) {
 	t.Helper()
+	writeRoleClaimAs(t, reg, role, "the previous build", change)
+}
+
+// writeRoleClaimAs writes role's claim the way writer, an earlier build that stores it as T,
+// does, through reg's role bucket and conditional on the revision it reads: change receives the
+// record writer decoded and leaves the record it writes back. writer names the build in each
+// failure.
+func writeRoleClaimAs[T any](t *testing.T, reg *Registry, role, writer string, change func(*T)) {
+	t.Helper()
 	kv := reg.roles().Legacy()
 	entry, err := kv.Get(role)
 	if err != nil {
-		t.Fatalf("the previous build's read of %s's claim: %v", role, err)
+		t.Fatalf("%s's read of %s's claim: %v", writer, role, err)
 	}
-	var claim baseRoleClaim
+	var claim T
 	if err := json.Unmarshal(entry.Value(), &claim); err != nil {
-		t.Fatalf("the previous build decodes %s: %v", entry.Value(), err)
+		t.Fatalf("%s decodes %s: %v", writer, entry.Value(), err)
 	}
 	change(&claim)
 	data, err := json.Marshal(claim)
 	if err != nil {
-		t.Fatalf("encode the previous build's claim %+v: %v", claim, err)
+		t.Fatalf("encode %s's claim %+v: %v", writer, claim, err)
 	}
 	if _, err := kv.Update(role, data, entry.Revision()); err != nil {
-		t.Fatalf("the previous build's write of %s's claim: %v", role, err)
+		t.Fatalf("%s's write of %s's claim: %v", writer, role, err)
 	}
 }
 

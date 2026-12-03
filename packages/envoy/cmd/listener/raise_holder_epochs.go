@@ -56,12 +56,13 @@ and opens the role bucket alone: it creates no bucket and no stream.
 func runRaiseHolderEpochs(args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("envoy-listener "+raiseHolderEpochsCommand, flag.ContinueOnError)
 	flags.SetOutput(stderr)
-	flags.Usage = func() { fmt.Fprint(flags.Output(), raiseHolderEpochsHelp) }
+	flags.Usage = func() {}
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			fmt.Fprint(stdout, raiseHolderEpochsHelp)
 			return 0
 		}
+		fmt.Fprint(stderr, raiseHolderEpochsHelp)
 		return 2
 	}
 	if flags.NArg() != 0 {
