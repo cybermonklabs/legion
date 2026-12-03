@@ -59,3 +59,5 @@ var _ = declareRow(func(s *server) routeRow {
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{Method: http.MethodPost, Pattern: "/messages", Handler: s.postMessage, Versions: onlyV2}
 })
+
+var _ = declareRoute(routeDecl{Method: http.MethodPost, Pattern: "/api/v1/spec-results", Handler: (*server).recordSpecCheckResult})

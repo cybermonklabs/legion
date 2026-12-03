@@ -29,8 +29,9 @@
 // statement, each of ReadThroughCallers that is reached has its SQL read through its callers, and
 // a function literal of each of GoroutineWork, the work a handler starts on a goroutine of its
 // own, is reached. An entry of a census whose function is gone is reported, at its package's
-// clause, and so is a route declaration whose method, pattern, handler, test-hook mark, versions
-// or INFRA-979 mark the route reader cannot read.
+// clause; so is a stop that names the interface method it implements where no call of that method
+// resolves to it any longer, at its declaration; and so is a route declaration whose method,
+// pattern, handler, test-hook mark, versions or INFRA-979 mark the route reader cannot read.
 package keyedwrite
 
 import (
@@ -80,6 +81,11 @@ type Function struct {
 type Exception struct {
 	Function
 	Reason string
+	// Implements is, for a method the rule stops at because of how the program calls the
+	// interface it implements, that interface method: the file of the interface's package and
+	// "Interface.Method". The entry is stale in a root whose closure holds both packages where no
+	// call of that interface method resolves to the function. Zero for every other entry.
+	Implements Function
 }
 
 // pool is the reason of each statement method of the shared pool in Stops.
@@ -92,27 +98,38 @@ var Stops = []Exception{
 	// token's last use, a sign-in's person and session rows). keyedWrites resolves a keyed
 	// request's caller before its key is claimed and hands the handler that resolution
 	// (resolvedCallerKey), so none of it runs under the key.
-	{Function{"internal/dispatch/api/server.go", "server.optionalActor"}, "the caller is resolved before the key is claimed"},
+	{Function: Function{"internal/dispatch/api/server.go", "server.optionalActor"}, Reason: "the caller is resolved before the key is claimed"},
 	// The pull requests GitHub names for a recorded result's commit, read and stored after that
 	// result's own transaction committed and marked the request's key. The rows are keyed
 	// (repo, number) and hold what GitHub says, so a repeat after a takeover writes exactly the
 	// same rows; a failure is only logged, and the result is never undone for it.
-	{Function{"internal/dispatch/api/results.go", "server.readThroughPullRequests"}, "stores what GitHub says about a commit's pull requests, after the result marked its key"},
+	{Function: Function{"internal/dispatch/api/results.go", "server.readThroughPullRequests"}, Reason: "stores what GitHub says about a commit's pull requests, after the result marked its key"},
 	// A document's newest version at a cut, read in one batch of one or two selects on the bare
 	// pool (versionAtTheCut), only where the context carries a cut: by the text read
 	// (documentText), which the answers of PATCH /api/v2/artifacts/{id} and of the /api/v2
 	// uploads share through artifactRowsV2, by the block route and by the checks' read. At a cut
 	// the store sends the batch in a read-only transaction of its own (store.Pool.SendBatch),
 	// which refuses every write.
-	{Function{"internal/dispatch/api/document_as_of.go", "server.versionAtTheCut"}, "reads at a cut, which no keyed write's context carries"},
-	{Function{"internal/dispatch/store/pool.go", "Pool.Exec"}, pool},
-	{Function{"internal/dispatch/store/pool.go", "Pool.Query"}, pool},
-	{Function{"internal/dispatch/store/pool.go", "Pool.QueryRow"}, pool},
-	{Function{"internal/dispatch/store/pool.go", "Pool.SendBatch"}, pool},
-	{Function{"internal/dispatch/store/pool.go", "Pool.CopyFrom"}, pool},
-	{Function{"internal/dispatch/store/pool.go", "Pool.Begin"}, pool},
-	{Function{"internal/dispatch/store/pool.go", "Pool.BeginTx"}, pool},
-	{Function{"internal/dispatch/store/pool.go", "Pool.begin"}, pool},
+	{Function: Function{"internal/dispatch/api/document_as_of.go", "server.versionAtTheCut"}, Reason: "reads at a cut, which no keyed write's context carries"},
+	{Function: Function{"internal/dispatch/store/pool.go", "Pool.Exec"}, Reason: pool},
+	{Function: Function{"internal/dispatch/store/pool.go", "Pool.Query"}, Reason: pool},
+	{Function: Function{"internal/dispatch/store/pool.go", "Pool.QueryRow"}, Reason: pool},
+	{Function: Function{"internal/dispatch/store/pool.go", "Pool.SendBatch"}, Reason: pool},
+	{Function: Function{"internal/dispatch/store/pool.go", "Pool.CopyFrom"}, Reason: pool},
+	{Function: Function{"internal/dispatch/store/pool.go", "Pool.Begin"}, Reason: pool},
+	{Function: Function{"internal/dispatch/store/pool.go", "Pool.BeginTx"}, Reason: pool},
+	{Function: Function{"internal/dispatch/store/pool.go", "Pool.begin"}, Reason: pool},
+	// The connection a test helper dials for each read (horizontest.Dialed), for a test whose
+	// Dispatch runs as a process. It implements specresults.RowQueryer, so a root whose closure
+	// holds a test that imports horizontest resolves the row write of specresults.Insert to its
+	// QueryRow; but no server path passes it as one: the one server caller of specresults.Insert,
+	// api's recordSpecCheckResult (internal/dispatch/api/spec_results.go), passes the transaction
+	// s.begin opens.
+	{
+		Function:   Function{"internal/dispatch/horizontest/horizontest.go", "dialed.QueryRow"},
+		Reason:     "a test helper's own connection, which no server path passes as a specresults.RowQueryer: the one server caller of specresults.Insert passes the transaction of s.begin(ctx)",
+		Implements: Function{"internal/dispatch/specresults/specresults.go", "RowQueryer.QueryRow"},
+	},
 }
 
 // Allowed are the bare writes a keyed route may make, each with the reason the request's key
@@ -120,13 +137,13 @@ var Stops = []Exception{
 var Allowed = []Exception{
 	// The suggestions a write offered, recorded after that write's own transaction committed and
 	// marked the key; a failure is only logged, and the write is never undone for it.
-	{Function{"internal/dispatch/api/suggestions.go", "server.persistSuggestions"}, "records what a committed write offered, after that write marked its key"},
+	{Function: Function{"internal/dispatch/api/suggestions.go", "server.persistSuggestions"}, Reason: "records what a committed write offered, after that write marked its key"},
 	// The head rows of the pull requests whose links a committed issue write changed, left unread
 	// after that write's transaction committed and marked the key (api's
 	// leaveRelinkedHeadsUnread). It is idempotent, a failure is only logged, and a repeat after a
 	// crash between the commit and it answers KEY_COMMITTED without the mark, which is the stated
 	// process-death limit: the link then reaches the row at the pull request's next event.
-	{Function{"internal/dispatch/delivery/pull_request_heads.go", "Attributor.LeaveLinkedHeadsUnread"}, "leaves the changed links' head rows unread after the issue write committed and marked its key; idempotent, and a failure is only logged"},
+	{Function: Function{"internal/dispatch/delivery/pull_request_heads.go", "Attributor.LeaveLinkedHeadsUnread"}, Reason: "leaves the changed links' head rows unread after the issue write committed and marked its key; idempotent, and a failure is only logged"},
 	// The display tree of a text a committed write stored, written after that write's transaction
 	// marked the key (api's storeDisplayTrees, docs' storeVersionTrees), and the trees a read made
 	// for itself, written after its answer (api's displayTreeReader). Both end in the one
@@ -134,14 +151,14 @@ var Allowed = []Exception{
 	// `on conflict do nothing`, so a repeat after a takeover writes nothing and a row never
 	// written costs a reader one markdown parse; a failure is only logged, and no write is undone
 	// for it.
-	{Function{"internal/dispatch/texttrees/texttrees.go", "Table.StoreModeTrees"}, "stores the reading of a text a committed write stored, idempotent and never undoing that write"},
+	{Function: Function{"internal/dispatch/texttrees/texttrees.go", "Table.StoreModeTrees"}, Reason: "stores the reading of a text a committed write stored, idempotent and never undoing that write"},
 	// The count of this process's queued conditional edits of one document, written again as the
 	// edit leaves the queue (docs.Service.releaseConditionalEdit): bookkeeping of the queue, never
 	// the request's own work, written without the queue lock on a detached context after the
 	// edit. A failure is only logged, the other processes read the last count written until the
 	// next, and an admission deletes the rows of every process that is no member, so a count a
 	// crash left behind is cleared rather than replayed.
-	{Function{"internal/dispatch/docs/conditional_edit_queue.go", "Service.releaseConditionalEdit"}, "writes the queue's own count after the edit, which no key marks"},
+	{Function: Function{"internal/dispatch/docs/conditional_edit_queue.go", "Service.releaseConditionalEdit"}, Reason: "writes the queue's own count after the edit, which no key marks"},
 }
 
 // WritingSQLFunctions is every SQL function the migrations of internal/dispatch/store/migrations
@@ -263,8 +280,7 @@ func run(pass *analysis.Pass) (any, error) {
 		if !route.Keyed() || declaration.Unknown(routes.FieldHandler) {
 			continue
 		}
-		ref := handlerRef(declaration.Handler)
-		handler := p.Func(ref.Path, ref.Name)
+		handler := p.Handler(declaration)
 		if handler == nil {
 			program.Report(pass, declaration.Site, "the rule finds no handler %s for %s, a keyed route", declaration.Handler, route.Name())
 			continue
@@ -274,18 +290,6 @@ func run(pass *analysis.Pass) (any, error) {
 	g.report(pass)
 	g.reportCensus(pass)
 	return nil, nil
-}
-
-// handlerRef is the function a route's handler names by its full name (types.Func.FullName):
-// "(*<path>.server).<name>", or "<path>.<name>" for a function.
-func handlerRef(full string) program.Ref {
-	if recv, method, ok := strings.Cut(strings.TrimPrefix(full, "("), ")."); ok && strings.HasPrefix(full, "(") {
-		recv = strings.TrimPrefix(recv, "*")
-		dot := strings.LastIndex(recv, ".")
-		return program.Ref{Path: recv[:dot], Name: recv[dot+1:] + "." + method}
-	}
-	dot := strings.LastIndex(full, ".")
-	return program.Ref{Path: full[:max(dot, 0)], Name: full[dot+1:]}
 }
 
 // resolve is each function of entries the closure keeps.
@@ -445,6 +449,18 @@ func (g *guard) reportCensus(pass *analysis.Pass) {
 		return functions
 	}
 	each(slices.Concat(exceptions(Stops), exceptions(Allowed)), func(*program.Func, *program.Package, Function) {})
+	for _, stop := range Stops {
+		if stop.Implements == (Function{}) {
+			continue
+		}
+		fn, pkg := g.program.Declaration(stop.File, stop.Name)
+		iface := g.program.Package(program.PackageOf(stop.Implements.File))
+		if fn == nil || iface == nil || g.implements(fn, program.Ref{Path: iface.Path, Name: stop.Implements.Name}) {
+			continue
+		}
+		program.Report(pass, program.Stale(fn, pkg), "keyedwrite.Stops stops at %s as an implementation of %s.%s, and no call of that method in the program resolves to it: point the entry at the interface method it implements now, or delete the entry",
+			fn.Name, iface.Name, stop.Implements.Name)
+	}
 	each(Reached, func(fn *program.Func, pkg *program.Package, _ Function) {
 		if !g.reached[fn] {
 			program.Report(pass, program.Stale(fn, pkg), "the rule does not follow a keyed handler to %s (keyedwrite.Reached), so it would pass by seeing nothing there", fn.Name)
@@ -465,4 +481,17 @@ func (g *guard) reportCensus(pass *analysis.Pass) {
 			program.Report(pass, program.Stale(fn, pkg), "the rule does not follow a keyed handler into the function %s runs on a goroutine of its own (keyedwrite.GoroutineWork)", fn.Name)
 		}
 	})
+}
+
+// implements is whether a call of the interface method method, by its interface's package path
+// and "Interface.Method", resolves to fn in the program.
+func (g *guard) implements(fn *program.Func, method program.Ref) bool {
+	for _, caller := range g.program.Functions {
+		for _, call := range caller.Calls {
+			if call.Call.Names.Interface > 0 && call.Callee == method && slices.Contains(call.Named, fn) {
+				return true
+			}
+		}
+	}
+	return false
 }

@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
+	"github.com/sjawhar/envoy/internal/lint/internal/routes"
 )
 
 // Program is the merged program of a closure: every function its summaries keep, each call
@@ -186,6 +187,24 @@ func (p *Program) Func(path, name string) *Func {
 	return p.byRef[Ref{Path: path, Name: name}]
 }
 
+// Handler is the function that serves declaration, a route of api's table, by the full name the
+// route reader gives its handler (types.Func.FullName: "(*<path>.server).<name>", or
+// "<path>.<name>" for a function); nil where the reader could not read the handler or the closure
+// keeps no such function.
+func (p *Program) Handler(declaration *routes.Declaration) *Func {
+	full := declaration.Handler
+	if full == "" {
+		return nil
+	}
+	if recv, method, ok := strings.Cut(strings.TrimPrefix(full, "("), ")."); ok && strings.HasPrefix(full, "(") {
+		recv = strings.TrimPrefix(recv, "*")
+		dot := strings.LastIndex(recv, ".")
+		return p.Func(recv[:max(dot, 0)], recv[dot+1:]+"."+method)
+	}
+	dot := strings.LastIndex(full, ".")
+	return p.Func(full[:max(dot, 0)], full[dot+1:])
+}
+
 // Declaration is what a census entry that names a function by its file and its name ("F",
 // "Recv.M") finds in the closure: the package of file's directory, nil where the closure holds
 // none, and the function, nil where that package keeps none of the name.
@@ -348,9 +367,10 @@ func appendNew(list []*Func, more ...*Func) []*Func {
 }
 
 // String renders the program, one package after another, " | " between two: "<path in the
-// module> (declares <Declared>, imports <its imports of the module>, copy lock <CopyLock>):
-// <function>; …", then each type of Types as "type <name> {<the names of the methods a call runs
-// something through>}" and each store as "store <variable or field> {<what it holds>}". A
+// module> (declares <Declared>, imports <its imports of the module>, copy lock <CopyLock>, bodies
+// <Bodies, each less the module's path>): <function>; …", then each type of Types as "type <name>
+// {<the names of the methods a call runs something through>}" and each store as "store <variable
+// or field> {<what it holds>}". A
 // function is "<name> {<effects and calls>}", a literal named "<declaring name>.func@<line>". A
 // call is "<index> <what it names>"; then, for a call of an interface method or through a
 // variable or field, "-> <what it runs>"; then "after <the calls that can come before it>",
@@ -391,6 +411,9 @@ func (p *Program) String() string {
 		}
 		if pkg.CopyLock != "" {
 			header += ", copy lock " + strconv.Quote(pkg.CopyLock)
+		}
+		if len(pkg.Bodies) > 0 {
+			header += ", bodies " + strings.ReplaceAll(strings.Join(pkg.Bodies, " "), modulePath+"/", "")
 		}
 		header += ")"
 		if len(functions) > 0 {

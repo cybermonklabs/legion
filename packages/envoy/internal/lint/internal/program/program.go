@@ -157,6 +157,11 @@ type Package struct {
 	// docs; empty in every other. CopyLockAt is that constant's declaration.
 	CopyLock   string
 	CopyLockAt Pos
+	// Bodies are, in the summary of package api, the request types and union arms of its route
+	// table that carry a JSON member body of type string or *string, each as types.TypeString
+	// writes it, sorted: what the decision-block rule reads a route's body off, since the table
+	// names each type alone. Empty in every other summary.
+	Bodies []string
 	// Functions is each function the summary keeps, in the order of the files and of each
 	// file's source, a function literal after the function whose body holds it.
 	Functions []Function

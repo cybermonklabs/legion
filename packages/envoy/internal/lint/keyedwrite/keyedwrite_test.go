@@ -25,7 +25,9 @@ import (
 // alone, at its // want row. What the rule leaves is not: a stop, an allowed write, detached work,
 // reads, a select of SQL functions that write nothing, the shared pool's transaction, a read-only
 // one, the routes that are no keyed route (a GET, a PUT of /api/v1, a DELETE of the INFRA-979
-// tree), and a store a test file makes.
+// tree), and a store a test file makes. Nor is the row write of specresults.Insert, which the test
+// package's root resolves to the QueryRow of horizontest's dialed connection, a stop that names
+// the interface method it implements.
 func TestEachBareWriteAKeyedHandlerReachesIsReported(t *testing.T) {
 	t.Parallel()
 	var want []string
@@ -51,12 +53,13 @@ func TestEachBareWriteAKeyedHandlerReachesIsReported(t *testing.T) {
 }
 
 // The rows of the deleted control TestTheKeyedWriteGuardSeesWhatItGuards, and of the stale entries
-// of the rule's censuses: writeComment renamed (the control's plant) and persistSuggestions and
-// the shared pool's begin gone are reported at their package's clause; a function of
-// keyedwrite.Reached no keyed handler reaches, one of ReadsThroughAPool that reads through no pool
-// statement, one of GoroutineWork that starts nothing, and one of ReadThroughCallers whose SQL is
-// no longer its callers' are reported at their declarations; and a route declaration whose method
-// the route reader cannot read is reported at the method's value.
+// of the rule's censuses: writeComment renamed (the control's plant) and persistSuggestions, the
+// shared pool's begin and horizontest's dialed QueryRow gone are reported at their package's
+// clause; a function of keyedwrite.Reached no keyed handler reaches, one of ReadsThroughAPool
+// that reads through no pool statement, one of GoroutineWork that starts nothing, and one of
+// ReadThroughCallers whose SQL is no longer its callers' are reported at their declarations; and
+// a route declaration whose method the route reader cannot read is reported at the method's
+// value.
 func TestAStaleEntryOfACensusIsReported(t *testing.T) {
 	t.Parallel()
 	expect(t, reported(t, filepath.Join(analysistest.TestData(), "stale"), "github.com/sjawhar/envoy/cmd/tool"),
@@ -67,7 +70,23 @@ func TestAStaleEntryOfACensusIsReported(t *testing.T) {
 		"cmd/tool: internal/dispatch/api/api.go:70: keyedwrite: the rule sees no bare pool statement in api.server.messageDeliveryRoute (keyedwrite.ReadsThroughAPool)",
 		"cmd/tool: internal/dispatch/api/api.go:72: keyedwrite: the rule does not follow a keyed handler into the function api.server.resolveBroadcastSessions runs on a goroutine of its own (keyedwrite.GoroutineWork)",
 		"cmd/tool: internal/dispatch/docs/docs.go:13: keyedwrite: the rule does not read the SQL of docs.Service.documentRooms through its callers (keyedwrite.ReadThroughCallers)",
+		"cmd/tool: internal/dispatch/horizontest/horizontest.go:3: keyedwrite: the rule finds no function horizontest.dialed.QueryRow, which a census of keyedwrite names",
 		"cmd/tool: internal/dispatch/store/pool.go:2: keyedwrite: the rule finds no function store.Pool.begin, which a census of keyedwrite names",
+	)
+}
+
+// A stop that names the interface method it implements is stale where no call of that method
+// resolves to it: horizontest's dialed QueryRow returns no pgx.Row, so the call of
+// specresults.RowQueryer.QueryRow in specresults.Insert resolves to it no longer, and the entry is
+// reported at the method's declaration. The api of this testdata declares none of the functions
+// the other censuses name, each of which is reported gone at api's clause; the row of this test is
+// horizontest's.
+func TestAStopThatNoLongerImplementsItsInterfaceIsReported(t *testing.T) {
+	t.Parallel()
+	got := reported(t, filepath.Join(analysistest.TestData(), "unimplemented"), "github.com/sjawhar/envoy/cmd/tool")
+	got = slices.DeleteFunc(got, func(line string) bool { return !strings.Contains(line, "internal/dispatch/horizontest/") })
+	expect(t, got,
+		"cmd/tool: internal/dispatch/horizontest/horizontest.go:16: keyedwrite: keyedwrite.Stops stops at horizontest.dialed.QueryRow as an implementation of specresults.RowQueryer.QueryRow, and no call of that method in the program resolves to it",
 	)
 }
 
@@ -97,6 +116,9 @@ func TestEveryEntryNamesAFileOfTheModule(t *testing.T) {
 	entries := slices.Concat(keyedwrite.Reached, keyedwrite.ReadsThroughAPool, keyedwrite.ReadThroughCallers, keyedwrite.GoroutineWork)
 	for _, exception := range slices.Concat(keyedwrite.Stops, keyedwrite.Allowed) {
 		entries = append(entries, exception.Function)
+		if exception.Implements != (keyedwrite.Function{}) {
+			entries = append(entries, exception.Implements)
+		}
 	}
 	for _, entry := range entries {
 		if _, err := os.Stat(filepath.Join("..", "..", "..", filepath.FromSlash(entry.File))); err != nil {

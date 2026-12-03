@@ -62,7 +62,8 @@ func TestAPackageOfAnotherModuleHasNoSummary(t *testing.T) {
 // spec-writer check, a call of an interface method its implementation in docs answers, a call of
 // a store writer, writes whose table is built at run time, a write of a projected table, a
 // writer built, and a go statement's copy. A route handler that does nothing a rule reads, and
-// the two checks, are kept all the same.
+// the two checks, are kept all the same. Of api's route table the summary names the request that
+// carries a body string, the comment route's, and not the idle route's, whose body is no string.
 func TestEachEffectIsReadAtItsPlace(t *testing.T) {
 	t.Parallel()
 	analysistest.Run(t, analysistest.TestData(), program.Analyzer,

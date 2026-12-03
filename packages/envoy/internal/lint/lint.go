@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/changelocktakers"
 	"github.com/sjawhar/envoy/internal/lint/copylockorder"
 	"github.com/sjawhar/envoy/internal/lint/copyrule"
+	"github.com/sjawhar/envoy/internal/lint/decisionblock"
 	"github.com/sjawhar/envoy/internal/lint/deletedwriters"
 	"github.com/sjawhar/envoy/internal/lint/errorbody"
 	"github.com/sjawhar/envoy/internal/lint/evalsimports"
@@ -49,8 +50,10 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/searchcallers"
 	"github.com/sjawhar/envoy/internal/lint/senderlocks"
 	"github.com/sjawhar/envoy/internal/lint/specgraphimports"
+	"github.com/sjawhar/envoy/internal/lint/specwriter"
 	"github.com/sjawhar/envoy/internal/lint/storereads"
 	"github.com/sjawhar/envoy/internal/lint/storewriters"
+	"github.com/sjawhar/envoy/internal/lint/v2rawquery"
 )
 
 // Analyzers is every code-rule analyzer of the module, sorted by name. An analyzer that holds no
@@ -65,6 +68,7 @@ var Analyzers = []*analysis.Analyzer{
 	changelocktakers.Analyzer,
 	copylockorder.Analyzer,
 	copyrule.Analyzer,
+	decisionblock.Analyzer,
 	deletedwriters.Analyzer,
 	errorbody.Analyzer,
 	evalsimports.Analyzer,
@@ -98,6 +102,8 @@ var Analyzers = []*analysis.Analyzer{
 	searchcallers.Analyzer,
 	senderlocks.Analyzer,
 	specgraphimports.Analyzer,
+	specwriter.Analyzer,
 	storereads.Analyzer,
 	storewriters.Analyzer,
+	v2rawquery.Analyzer,
 }
