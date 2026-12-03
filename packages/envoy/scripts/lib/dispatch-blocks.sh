@@ -145,17 +145,32 @@ block_id_ref() {
     else [.] | implode | @uri end) | join("")'
 }
 
+# A schema refusal of a stored version gives no blocks. The HTTP status matters as well as the
+# code: /api/v1 also uses DOC_SCHEMA for internal server errors.
+get_version_text() {
+  local path http_status
+  path="/artifacts/$(uri "$id")/text?as_of=$(uri "$1")&blocks=true"
+  if get "$path" http_status >"$2" 2>"$workdir/get.err"; then
+    return 0
+  fi
+  if [[ "$http_status" == 409 ]] &&
+    jq -e '.code == "DOC_SCHEMA" or .code == "DOC_NEWER_CONTENT"' "$workdir/body" >/dev/null 2>&1; then
+    return 1
+  fi
+  cat "$workdir/get.err" >&2
+  fail "reading GET $path failed"
+}
+
 # read_version_text writes version $number's blocks, as the text route answers them at $at, to
 # $workdir/text.json and returns 0; where the route will not read that version (no parser of this
 # build reads it) it returns 1 and sets refused_code to the code the route refused it with, and
 # the version is withheld whole.
 read_version_text() {
   refused_code=""
-  if get "/artifacts/$(uri "$id")/text?as_of=$(uri "$at")&blocks=true" >"$workdir/text.json" 2>"$workdir/get.err"; then
+  if get_version_text "$at" "$workdir/text.json"; then
     return 0
   fi
-  refused_code="$(jq -r '.code // empty' "$workdir/body" 2>/dev/null || true)"
-  [[ -n "$refused_code" ]] || refused_code="HTTP $(sed -n 's/.* answered //p' "$workdir/get.err")"
+  refused_code="$(jq -r '.code' "$workdir/body")"
   return 1
 }
 
@@ -177,7 +192,7 @@ stored_version() {
 # blank lines, so they are applied to that rendering alone and the stored bytes are kept where
 # nothing is withheld.
 cut_version() {
-  local block state other other_at cut_result
+  local block state other other_at live_path cut_result
   blocks ids "$workdir/text.json" >"$workdir/ids"
   : >"$workdir/states.tsv"
   while read -r block; do
@@ -192,11 +207,12 @@ cut_version() {
   blocks texts "$workdir/text.json" "$workdir/visible.ids" >"$workdir/visible.hex"
   blocks wanted "$workdir/text.json" "$workdir/visible.hex" >"$workdir/wanted.hex"
   if [[ -s "$workdir/wanted.hex" ]]; then
-    get "/artifacts/$(uri "$id")/text?blocks=true" >"$workdir/other.json"
+    live_path="/artifacts/$(uri "$id")/text?blocks=true"
+    get "$live_path" >"$workdir/other.json" || fail "reading GET $live_path failed"
     add_visible_texts ""
   fi
   while [[ -s "$workdir/wanted.hex" ]] && IFS=$'\t' read -r other other_at; do
-    if get "/artifacts/$(uri "$id")/text?as_of=$(uri "$other_at")&blocks=true" >"$workdir/other.json" 2>"$workdir/get.err"; then
+    if get_version_text "$other_at" "$workdir/other.json"; then
       add_visible_texts "@v$other"
     fi
   done <"$workdir/others.tsv"

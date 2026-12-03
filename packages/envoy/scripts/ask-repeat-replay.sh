@@ -48,8 +48,8 @@
 #
 # The file holds the project's text: it is written with mode 600, and nothing of it is committed.
 # Only GET requests are made. The default sends one at a time. With --parts 4, four issue workers
-# share a request limit: one until the first 500 requests establish a latency baseline, then at
-# most four. The guard logs its baseline, drops, returns and final request median to stderr.
+# share a limit of four requests in flight from the start. The first 500 requests establish a
+# latency baseline. The guard logs its baseline, drops, returns and final request median to stderr.
 # HTTP 429, HTTP 5xx or a median above twice the baseline drops the limit to one for ten minutes.
 # Three drops in a rolling hour keep it at one. Capture stderr to keep the guard log.
 # stdout gets counts, the requests made and their median time, bytes and the sha256 only. The run
@@ -123,7 +123,6 @@ fail() {
   exit 1
 }
 
-pad() { jq -rn --arg value "$1" "$times"'$value | t'; }
 window_from="$(pad "$from")"
 window_to="$(pad "$to")"
 readonly window_from window_to
@@ -170,33 +169,13 @@ hidden() {
   hidden_count=$((hidden_count + 1))
 }
 
-# list_owner_events PATH FILE writes every event of the owner PATH names (/issues/<key> or
-# /artifacts/<id>) to FILE, one JSON object per line, oldest first.
-list_owner_events() {
-  local after=0 page
-  : >"$2"
-  while :; do
-    page="$(get "$1/events?after=${after}&limit=200")"
-    jq -c '.[]' <<<"$page" >>"$2"
-    (("$(jq length <<<"$page")" == 200)) || break
-    after="$(jq '.[-1].seq' <<<"$page")"
-  done
-}
-
 # list_issues writes each issue of the project made before the window's end as "<key>\t<created_at>",
 # reading the listing one page at a time, and counts in issues_after those made at or after it.
 list_issues() {
-  local offset=0 page count total
-  : >"$workdir/listed.tsv"
-  while :; do
-    page="$(get "/issues?project=$(uri "$project")&limit=250&offset=${offset}")"
-    jq -r --arg to "$window_to" "$times"'.issues[] | (.created_at | t) as $made | "\(.key)\t\($made)\t\($made >= $to)"' \
-      <<<"$page" >>"$workdir/listed.tsv"
-    count="$(jq '.issues | length' <<<"$page")"
-    total="$(jq '.total' <<<"$page")"
-    offset=$((offset + count))
-    ((count > 0 && offset < total)) || break
-  done
+  # shellcheck disable=SC2016 # The $ names belong to jq.
+  list_issue_rows "$project" "$workdir/listed.tsv" \
+    "$times"'.issues[] | (.created_at | t) as $made | "\(.key)\t\($made)\t\($made >= $to)"' \
+    --arg to "$window_to"
   [[ -s "$workdir/listed.tsv" ]] || fail "project $project has no issues"
   awk -F'\t' '$3 == "false" { print $1 "\t" $2 }' "$workdir/listed.tsv" >"$workdir/issues.tsv"
   issues_after="$(awk -F'\t' '$3 != "false"' "$workdir/listed.tsv" | wc -l)"
@@ -541,7 +520,7 @@ export_issue() {
   : >"$workdir/ask-blocks.tsv"
   : >"$workdir/documents.jsonl"
   get "/issues/$(uri "$key")" >"$workdir/issue.json"
-  list_owner_events "/issues/$(uri "$key")" "$workdir/events.jsonl"
+  list_events "$key" "$workdir/events.jsonl"
   # The project of each parent the issue had, read once.
   printf '{' >"$workdir/parent-projects.json"
   separator=""

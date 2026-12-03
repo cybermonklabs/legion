@@ -41,9 +41,9 @@
 # document_search row. It compares the loaded documents' count and the sha256 of each markdown
 # with what it read, and stops on any difference. An agent session then asks --questions questions
 # (50) drawn from the documents' `## ` headings with --seed (7188), each the heading and a
-# question mark, and it prints the p50, p95 and largest read_ms of those asks'
-# near_copy_checks rows (GET /api/v1/near-copy-checks) and how many checks were not made; a check
-# past the 2 s bound is not made, as R3 says.
+# question mark. It requires one timed near_copy_checks row per question, then prints their p50,
+# p95 and largest read_ms and how many checks were not made. A check past the 2 s bound is not
+# made, as R3 says.
 #
 # stdout gets counts, bytes, sums and times only, never a document's text.
 #
@@ -147,7 +147,8 @@ for path in sys.argv[3:]:
             if line.startswith("## ") and line[3:].strip() and line[3:].strip() != "Replaced":
                 found.append(line[3:].strip())
 random.Random(int(sys.argv[1])).shuffle(found)
-print("\n".join(found[: int(sys.argv[2])]))
+for heading in found[: int(sys.argv[2])]:
+    print(heading)
 PY
 
 mkdir "$workdir/docs"
@@ -341,14 +342,27 @@ while IFS= read -r heading; do
   esac
 done <"$workdir/questions"
 
-curl -fsS --max-time 60 -H 'X-Dispatch-User: scan' \
-  "${scratch}/api/v1/near-copy-checks?project=${scratch_project}&limit=1000" >"$workdir/checks.json" ||
-  fail "the near-copy checks could not be read"
+: >"$workdir/checks.jsonl"
+after=""
+while :; do
+  curl -fsS --max-time 60 -H 'X-Dispatch-User: scan' \
+    "${scratch}/api/v1/near-copy-checks?project=${scratch_project}&limit=1000${after}" >"$workdir/checks.json" ||
+    fail "the near-copy checks could not be read${after:+ ($after)}"
+  jq -c '.checks[] | select(.kind == "ask" and .actor_id == "ses_scan_cost")' \
+    "$workdir/checks.json" >>"$workdir/checks.jsonl"
+  cursor="$(jq -r '.next_after // empty' "$workdir/checks.json")"
+  [[ -n "$cursor" ]] || break
+  after="&after=$(uri "$cursor")"
+done
 printf 'questions asked: %d (seed %d; refused %d, created %d)\n' "$asked" "$seed" "$refused" "$created"
-jq -r '[.checks[] | select(.kind == "ask" and .actor_id == "ses_scan_cost")] as $rows
-  | ($rows | map(.read_ms // empty) | sort) as $ms
+jq -ers --argjson asked "$asked" '
+  . as $rows
+  | ($rows | map(.read_ms | numbers) | sort) as $ms
+  | if ($rows | length) != $asked or ($ms | length) != $asked then
+      error("expected \($asked) timed ask checks; found \($rows | length) ask checks, \($ms | length) timed")
+    else . end
   | def rank($p): $ms[([($p * ($ms | length) | ceil) - 1, 0] | max)];
   "checks recorded: \($rows | length)",
   "read_ms p50: \(rank(0.5)), p95: \(rank(0.95)), max: \($ms | last)",
   "checks not made: \([$rows[] | select(.outcome == "not_made")] | length) (\([$rows[] | select(.outcome == "not_made") | .reason] | group_by(.) | map("\(.[0]) \(length)") | join(", ")))"' \
-  "$workdir/checks.json"
+  "$workdir/checks.jsonl"

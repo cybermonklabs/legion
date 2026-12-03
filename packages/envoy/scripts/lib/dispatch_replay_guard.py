@@ -68,9 +68,8 @@ class Guard:
                     if state["resume"] and time.monotonic() >= state["resume"]:
                         state["resume"] = 0
                         self.save(state)
-                        if state["baseline"] is not None:
-                            self.say("return to 4 requests in flight")
-                    serial = state["baseline"] is None or state["resume"] != 0 or state["stay"]
+                        self.say("return to 4 requests in flight")
+                    serial = state["resume"] != 0 or state["stay"]
                     acquired = 0
                     # At one, check all slots so earlier requests must drain. Keep only one
                     # slot, so a request that outlasts the cooldown does not hold up the return.
@@ -98,8 +97,8 @@ class Guard:
     def baseline_line(self, state, partial=False):
         times = state["times"]
         self.say(f"baseline: median={statistics.median(times):.6f}s requests={len(times)} "
-                 f"first={state['first']} last={state['last']}" +
-                 (f" (fewer than {BASELINE_REQUESTS}; remained at one)" if partial else ""))
+                 f"limit=4 in flight first={state['first']} last={state['last']}" +
+                 (f" (fewer than {BASELINE_REQUESTS})" if partial else ""))
 
     def observe(self, path, status, elapsed, started, error):
         ended = timestamp()

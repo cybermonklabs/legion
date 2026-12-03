@@ -393,6 +393,9 @@ jobs:
       - name: Exit test for approve-check.sh (its steps library alone; no stack)
         run: ../../.github/scripts/harness-pool.sh start scripts/approve-check.test.sh bash scripts/approve-check.test.sh
         working-directory: packages/envoy
+      - name: Load guard and version text refusal test for ask-repeat-replay.sh (fake GETs; no stack)
+        run: ../../.github/scripts/harness-pool.sh start scripts/ask-repeat-replay.test.sh bash scripts/ask-repeat-replay.test.sh
+        working-directory: packages/envoy
       # The verdict on the script harnesses the steps above queued: it waits for the last of them,
       # prints each one's log in a group of its own with its wall and CPU seconds, and fails naming
       # each harness that failed (.github/scripts/harness-pool.sh). A job that passed every step

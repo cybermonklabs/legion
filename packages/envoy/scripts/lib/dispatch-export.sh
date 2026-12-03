@@ -85,8 +85,12 @@ dispatch_requests_measure() {
 # caller reading an issue to find out whether it exists expects a 404 and counts it itself, while
 # a caller that expects none still stops on it: both returns are nonzero under `set -e` and
 # `pipefail`.
+#
+# An optional second argument names a variable that receives the HTTP status. It stays empty if
+# curl fails, since the response file can still hold an earlier request's body.
 get() {
   local _get_status _get_answer
+  if (($# > 1)); then printf -v "$2" '%s' ''; fi
   if [[ -n "$_dispatch_guard_dir" ]]; then
     _get_status="$(python3 "$_dispatch_guard_helper" get "$_dispatch_guard_dir" "$1" \
       -H "@$_dispatch_export_auth" -o "$workdir/body" "${base}$1" \
@@ -100,6 +104,7 @@ get() {
       printf '%s\t%s\t%s\t%s\n' "$EPOCHREALTIME" "$_get_status" "${_get_answer#*$'\t'}" "$1" >>"$_dispatch_requests_log"
     fi
   fi
+  if (($# > 1)); then printf -v "$2" '%s' "$_get_status"; fi
   case "$_get_status" in
     2??) cat "$workdir/body" ;;
     404)
@@ -122,16 +127,26 @@ uri() { jq -rn --arg value "$1" '$value | @uri'; }
 # shellcheck disable=SC2034 # The callers interpolate the prelude into their jq programs.
 readonly times='def t: if . == null then . else sub("Z$"; "") | split(".") | .[0] + "." + ((.[1] // "") + "000000")[0:6] + "Z" end;'
 
-# list_issue_keys writes every issue key of PROJECT, whatever its status, to FILE, one key per
-# line, reading the listing one page at a time. A project with no issues ends the run: an export
-# of nothing is a mistake in the arguments, not a result. The locals are named as they are
-# because a caller holds `project` readonly: `local project` on a readonly name fails.
+pad() { jq -rn --arg value "$1" "$times"'$value | t'; }
+
+# list_issue_keys PROJECT FILE writes every issue key, whatever its status, one per line.
+# A project with no issues ends the run: an export of nothing is a mistake, not a result.
 list_issue_keys() {
-  local _keys_project="$1" _keys_file="$2" _keys_offset=0 _keys_page _keys_count _keys_total
+  list_issue_rows "$1" "$2" '.issues[].key'
+  if [[ ! -s "$2" ]]; then
+    printf 'project %s has no issues\n' "$1" >&2
+    exit 1
+  fi
+}
+
+# list_issue_rows PROJECT FILE FILTER [JQ_ARGS...] applies FILTER to each page of issues.
+list_issue_rows() {
+  local _keys_project="$1" _keys_file="$2" _keys_filter="$3" _keys_offset=0 _keys_page _keys_count _keys_total
+  shift 3
   : >"$_keys_file"
   while :; do
     _keys_page="$(get "/issues?project=$(uri "$_keys_project")&limit=250&offset=${_keys_offset}")"
-    jq -r '.issues[].key' <<<"$_keys_page" >>"$_keys_file"
+    jq -r "$@" "$_keys_filter" <<<"$_keys_page" >>"$_keys_file"
     _keys_count="$(jq '.issues | length' <<<"$_keys_page")"
     _keys_total="$(jq '.total' <<<"$_keys_page")"
     _keys_offset=$((_keys_offset + _keys_count))
@@ -139,18 +154,19 @@ list_issue_keys() {
       break
     fi
   done
-  if [[ ! -s "$_keys_file" ]]; then
-    printf 'project %s has no issues\n' "$_keys_project" >&2
-    exit 1
-  fi
 }
 
-# list_events writes every event of issue KEY to FILE, one JSON object per line, oldest first.
+# list_events KEY FILE writes every event of issue KEY, one JSON object per line, oldest first.
 list_events() {
+  list_owner_events "/issues/$(uri "$1")" "$2"
+}
+
+# list_owner_events PATH FILE does the same for an issue or artifact path.
+list_owner_events() {
   local _events_after=0 _events_page
   : >"$2"
   while :; do
-    _events_page="$(get "/issues/$(uri "$1")/events?after=${_events_after}&limit=200")"
+    _events_page="$(get "$1/events?after=${_events_after}&limit=200")"
     jq -c '.[]' <<<"$_events_page" >>"$2"
     (("$(jq length <<<"$_events_page")" == 200)) || break
     _events_after="$(jq '.[-1].seq' <<<"$_events_page")"

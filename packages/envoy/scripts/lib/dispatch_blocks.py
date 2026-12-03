@@ -40,28 +40,33 @@ def level_of(text):
     return len(text) - len(text.lstrip(b"#"))
 
 
+def print_lines(values):
+    for value in sorted(values):
+        print(value)
+
+
 def main(argv):
     command = argv[1]
     if command == "ids":
         # ids TEXT: each established block id of the answer, once.
         _, blocks = blocks_of(argv[2])
-        print("\n".join(sorted({b for b, _, _, _ in blocks if b})))
+        print_lines({b for b, _, _, _ in blocks if b})
     elif command == "texts":
         # texts TEXT IDS: the text of each block of the answer whose established id IDS lists.
         markdown, blocks = blocks_of(argv[2])
         ids = lines_of(argv[3])
-        print("\n".join(sorted({markdown[f:t].hex() for b, _, f, t in blocks if b in ids})))
+        print_lines({markdown[f:t].hex() for b, _, f, t in blocks if b in ids})
     elif command == "wanted":
         # wanted TEXT VISIBLE: the text of each block of the answer with no established id that
         # VISIBLE, the texts of visible established blocks, does not hold.
         markdown, blocks = blocks_of(argv[2])
         visible = lines_of(argv[3])
-        print("\n".join(sorted({markdown[f:t].hex() for b, _, f, t in blocks if not b} - visible)))
+        print_lines({markdown[f:t].hex() for b, _, f, t in blocks if not b} - visible)
     elif command == "candidates":
         # candidates TEXT WANTED: each established id of the answer whose block's text WANTED lists.
         markdown, blocks = blocks_of(argv[2])
         wanted = lines_of(argv[3])
-        print("\n".join(sorted({b for b, _, f, t in blocks if b and markdown[f:t].hex() in wanted})))
+        print_lines({b for b, _, f, t in blocks if b and markdown[f:t].hex() in wanted})
     elif command == "cut":
         # cut VERSION TEXT STATES VISIBLE OUT: writes the markdown to load to OUT and prints
         # "<stored|cut> <hidden> <unverified> <no established id>". STATES is each established id's

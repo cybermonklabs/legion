@@ -91,14 +91,14 @@ dispatch_export_open near-copy-replay
 readonly base workdir
 mkdir "$workdir/issues" "$workdir/events"
 
-pad() { jq -rn --arg value "$1" "$times"'$value | t'; }
 window_from="$(pad "$from")"
 window_to="$(pad "$to")"
 readonly window_from window_to
 
 # Every issue of the project, all statuses.
 list_issue_keys "$project" "$workdir/keys"
-readonly issues_read="$(wc -l <"$workdir/keys")"
+issues_read="$(wc -l <"$workdir/keys")"
+readonly issues_read
 
 # One file per issue: the fields the replay needs, with its primary document's versions (number
 # and time only). is_primary is not set on every artifact row, so the primary document is the one
@@ -184,7 +184,8 @@ while read -r key; do
 done <"$workdir/keys"
 jq -r '.[] | .query' "$workdir/pairs.json" >>"$workdir/queries"
 sort -u "$workdir/queries" -o "$workdir/queries"
-readonly query_count="$(wc -l <"$workdir/queries")"
+query_count="$(wc -l <"$workdir/queries")"
+readonly query_count
 
 # The versions each issue needs: version 1 (the text it was filed with, which a query replays and
 # which is also a candidate's text until its first edit), the latest created at or before the

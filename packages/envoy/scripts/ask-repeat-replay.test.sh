@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Tests the split replay's admission and monitor with fake GET attempts. The clock advances between
-# bursts rather than making the test wait ten minutes or depend on measured network latency.
+# Tests the split replay's admission, monitor and version text refusals with fake GET attempts.
+# The clock advances between bursts, so the test need not wait ten minutes.
 set -euo pipefail
 
 script_dir="$(cd "$(dirname "$0")" && pwd)"
@@ -86,10 +86,12 @@ def fail_once(path, status):
     print(f"PASS: {path} retried HTTP {status} and returned HTTP 200", flush=True)
 
 
-check_limit("before baseline", 1)
-for _ in range(494):
+check_limit("before baseline", 4)
+for _ in range(493):
     assert run("/baseline") == "200"
-assert "baseline: median=0.010000s requests=500" in log.getvalue()
+assert "baseline: median=" not in log.getvalue()
+assert run("/baseline") == "200"
+assert "baseline: median=0.010000s requests=500 limit=4 in flight" in log.getvalue()
 check_limit("after baseline", 4)
 
 fail_once("/unavailable", "503")
@@ -144,3 +146,55 @@ assert "finished: requests=844 median=0.010000s" in log.getvalue(), log.getvalue
 print(log.getvalue(), end="")
 print("PASS: retry exhaustion names the request and stops the export")
 PY
+
+(
+  # shellcheck source-path=SCRIPTDIR source=lib/dispatch-export.sh
+  . "$script_dir/lib/dispatch-export.sh"
+  # shellcheck source-path=SCRIPTDIR source=lib/dispatch-blocks.sh
+  . "$script_dir/lib/dispatch-blocks.sh"
+
+  base=http://127.0.0.1/api/v1
+  _dispatch_guard_dir="" _dispatch_requests_log="" _dispatch_export_auth="$workdir/auth"
+  id=example at=2026-11-01T00:00:00Z
+  text_path="/artifacts/example/text?as_of=$(uri "$at")&blocks=true"
+  fail() { printf '%s\n' "$*" >&2; exit 1; }
+
+  # Leave the last response body in place on a transport error, as curl can.
+  curl() {
+    if [[ "$status" == 000 ]]; then
+      printf 'connection refused\n' >&2
+      return 7
+    fi
+    while [[ "$1" != -o ]]; do shift; done
+    printf '{"code":"%s"}\n' "$code" >"$2"
+    printf '%s\t0.01' "$status"
+  }
+
+  status=409
+  for code in DOC_SCHEMA DOC_NEWER_CONTENT; do
+    if read_version_text; then
+      fail "version text read unexpectedly succeeded for $status $code"
+    fi
+    [[ "$refused_code" == "$code" ]] || fail "wanted a refused version with code $code"
+    printf 'PASS: HTTP %s %s withholds the version\n' "$status" "$code"
+  done
+
+  for status in 401 404 409 429 500 503 000; do
+    code=DOC_SCHEMA
+    [[ "$status" != 409 ]] || code=OTHER_CONFLICT
+    if (read_version_text || exit 0) 2>"$workdir/failure"; then
+      fail "$status $code did not stop the run"
+    fi
+    [[ "$(<"$workdir/failure")" == *"reading GET $text_path failed"* ]] ||
+      fail "$status $code did not name GET $text_path"
+    printf 'PASS: %s stops the run and names the request\n' "$status"
+  done
+
+  printf '{"markdown":"","blocks":[]}\n' >"$workdir/empty.json"
+  : >"$workdir/empty"
+  for operation in ids texts wanted candidates; do
+    blocks "$operation" "$workdir/empty.json" "$workdir/empty" >"$workdir/list"
+    [[ ! -s "$workdir/list" ]] || fail "$operation wrote bytes for an empty list"
+  done
+  printf 'PASS: all four empty block lists write zero bytes\n'
+)
