@@ -2438,7 +2438,7 @@ def race_impossible_tests_of(path: Path) -> set:
     tests = [] if constraint == "race" else [(m.start(), m.group(1)) for m in GO_TEST_FUNC.finditer(code)
                                              if m.group(1) != "TestMain"]
     names = {name for _, name in tests} if constraint == "!race" else set()
-    enclosing = dict(tests)  # the start of a top-level test -> its name
+    enclosing = dict(tests)
     spans = go_top_level_spans(code, path)
     # Each declaration's own line, read from the declaration rather than from the use, so a file
     # that declares the constant and also reads it in a test has that read attributed, not passed

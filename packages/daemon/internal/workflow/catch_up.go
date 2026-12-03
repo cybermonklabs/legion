@@ -354,10 +354,11 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 	if queuedRowCovers(run, *root, issue.Phase) {
 		return nil
 	}
-	row := workers.row(role)
-	// The owed entry's work is sent from row, the ready's read of the rows, which names the
-	// reviewer's round too where the row stores no task and writes the resume task's reports of
-	// the steps before from that read (sendOwedEntry).
+	w, err := e.walk(ctx, tx, issue)
+	if err != nil {
+		return err
+	}
+	row := phaseRowIn(workers.rows, issue, w, role)
 	if OwedEntry(run, *root, row.Entry) {
 		if err := e.sendOwedEntry(ctx, tx, issue, role, row, &workers, startMarks{}); err != nil {
 			return err
@@ -377,7 +378,7 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 	// record holds it, and the reviewer's row.
 	named := role == claim.RoleReviewer
 	if named {
-		resume = namingTheReviewRound(resume, claim.RoleReviewer, stood, workers.row(claim.RoleReviewer))
+		resume = namingTheReviewRound(resume, claim.RoleReviewer, stood, row)
 	}
 	if err := e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: role,
 		Generation: issue.Generation, Phase: issue.Phase, Task: resume, ResumeTask: true, RoundNamed: named}); err != nil {
