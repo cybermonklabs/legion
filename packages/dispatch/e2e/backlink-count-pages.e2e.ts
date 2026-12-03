@@ -1928,12 +1928,6 @@ function expectReadLimits(run: string, { limits }: PageClockTimes): void {
   }
 }
 
-/** The one act whose R43 limit is recorded and does not gate, as `page/row id/width`: today's
- *  page's Answer at 390 px, whose page spends 109 to 141 ms before it sends the save on `main`
- *  as on the head, and which crosses 200 ms on `main` in more runs than on the head. Its runs
- *  print their times on both sides as every other act's do. */
-const R43_RECORDED_ONLY = "today/answer-decline-clarify-ask/390";
-
 /** The backlink count work the head's server has still to do: each mark no count definition has
  *  taken yet, each issue a taken mark still leaves to count, and a fill or a sweep of the newest
  *  definition that has started and not ended. */
@@ -2201,13 +2195,10 @@ test.describe("awaited saves", () => {
           );
           if (clock !== undefined) requireClockValues(name, clock);
           // Against `main` the Job holds the save to main's own time itself, a warm-up run (set
-          // `warm`, before a side's timed runs) is printed and held to nothing, and one act's R43
-          // limit is recorded alone (`R43_RECORDED_ONLY`).
-          if (
-            AWAITED_ON_MAIN ||
-            scheduled.set === "warm" ||
-            `${pageKind}/${row.id}/${width}` === R43_RECORDED_ONLY
-          ) {
+          // `warm`, before a side's timed runs) is printed and held to nothing, and today's page's
+          // acts are held by the Job to main's own time from the click to the drawn result, not
+          // to R43's limits, which bind the new page alone (Verification v26).
+          if (AWAITED_ON_MAIN || scheduled.set === "warm" || pageKind === "today") {
             continue;
           }
           // Soft, so every run is measured and printed before the case fails.
