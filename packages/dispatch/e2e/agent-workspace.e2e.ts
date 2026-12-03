@@ -1,0 +1,504 @@
+import {
+  agentLink,
+  composer,
+  dragPointer,
+  expectOrder,
+  expectPane,
+  expectPaneWidths,
+  liveAddress,
+  navigation,
+  openAtSide,
+  openColumn,
+  openFromAgents,
+  openRow,
+  pane,
+  paneDivider,
+  rowHandle,
+  seedWorkspaceAgents,
+  visitAgents,
+} from "./agent-workspace";
+import { agentRow, pollAgentListEvery, seedUnreadReply, setSessionStopped } from "./agents";
+import { putAgentState } from "./api";
+import { drawnLiveViews } from "./live-views";
+import { expectRailAgents, openAgentFromRail, railAgentRow } from "./rail";
+import { expect, type Locator, type Page, test } from "./test";
+import { centerOf, touchDrag } from "./touch";
+
+test.describe.configure({ mode: "default" });
+
+test.use({ viewport: { width: 1440, height: 900 } });
+
+function expectWidth(locator: Locator, width: number) {
+  return expect.poll(async () => (await locator.boundingBox())?.width).toBe(width);
+}
+
+function expectNoSidewaysScroll(page: Page) {
+  return expect
+    .poll(() => page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth))
+    .toBe(0);
+}
+
+const ROW_HELP = [
+  ["j", "Next open agent"],
+  ["k", "Previous open agent"],
+  ["o", "Open selected agent"],
+  ["Enter", "Open selected agent"],
+  ["Shift+J", "Move selected agent down"],
+  ["Shift+K", "Move selected agent up"],
+] as const;
+const PANE_HELP = [
+  ["s", "Open selected agent to the side"],
+  ["w", "Close active pane"],
+  ["h", "Focus left pane"],
+  ["l", "Focus right pane"],
+  ["Shift+H", "Move active agent to the left pane"],
+  ["Shift+L", "Move active agent to the right pane"],
+] as const;
+
+async function workspaceHelp(page: Page): Promise<Locator> {
+  await page.keyboard.press("?");
+  const help = page.getByRole("dialog", { name: "Keyboard shortcuts" });
+  const scope = help.getByRole("region", { name: "Agent workspace" });
+  await expect(scope, "Keyboard shortcuts must list the Agent workspace commands").toBeVisible();
+  return scope;
+}
+
+// SLOW(>=2s): open eight sessions through the sidebar and Agents page, then drag the column twice.
+test("c1 the open column is separate from pins, resizes, and collapses", async ({ page }) => {
+  const agents = await seedWorkspaceAgents(9);
+  const [first, , , , , , seventh, eighth, pinOnly] = agents;
+  const column = openColumn(page);
+  const left = pane(page, "left");
+
+  // Enter through the pre-existing live route so the base fails on the missing column, not a 404.
+  await page.goto(liveAddress(first));
+  await expect(column, "The agent live route must have an Open agents column").toBeVisible();
+  await left.getByRole("button", { name: "Close left pane" }).click();
+  const area = page.getByTestId("agent-pane-area");
+  await expect(
+    area.getByText("Open an agent from Agents or the sidebar.", { exact: true })
+  ).toBeVisible();
+  await expectOrder(column, []);
+
+  await area.getByRole("link", { name: "Agents", exact: true }).click();
+  for (const agent of [first, pinOnly]) {
+    const row = agentRow(page, agent.id);
+    await expect(row).toBeVisible();
+    await row.getByRole("button", { name: `Pin ${agent.name}`, exact: true }).click();
+  }
+  await expectRailAgents(page, [first.id, pinOnly.id]);
+  await page.goBack();
+  await expectOrder(column, []);
+  await expect(drawnLiveViews(page)).toHaveCount(0);
+  await expectRailAgents(page, [first.id, pinOnly.id]);
+  await expectWidth(column, 240);
+  await expectWidth(area, 807);
+  const [viewBox, columnBox] = await Promise.all([area.boundingBox(), column.boundingBox()]);
+  if (viewBox === null || columnBox === null) {
+    throw new Error("The workspace area and column must have boxes");
+  }
+  expect(viewBox.x + viewBox.width).toBeLessThanOrEqual(columnBox.x);
+
+  await openAgentFromRail(page, first.id);
+  for (const agent of agents.slice(1, 8)) {
+    await visitAgents(page);
+    await openFromAgents(page, agent);
+    await expect(left).toHaveAttribute("data-session-id", agent.id);
+  }
+  await agentLink(openRow(column, seventh), seventh).click();
+  await expectPane(left, seventh);
+  await expectOrder(column, agents.slice(0, 8));
+  await expect(openRow(column, pinOnly)).toHaveCount(0);
+  await seedUnreadReply(first.id);
+  for (const agent of agents.slice(0, 8)) {
+    const row = openRow(column, agent);
+    const state = agent === seventh ? "live" : agent === eighth ? "live 30s" : "asleep";
+    await expect(row.getByText(state, { exact: true })).toBeVisible();
+    await expect(row.getByText(/(?:Left|Right) pane$/)).toHaveCount(agent === seventh ? 1 : 0);
+    await expect(agentLink(row, agent)).toBeVisible();
+    await expect(row.getByRole("img", { name: "Running", exact: true })).toBeVisible();
+    await expect(
+      row.getByRole("button", { name: `Close ${agent.name}`, exact: true })
+    ).toBeEnabled();
+  }
+  await expect(openRow(column, first).getByTitle("New reply 1")).toHaveText("1");
+  const pin = railAgentRow(page, first.id);
+  await expect(agentLink(pin, first)).toBeVisible();
+  await expect(pin.getByRole("img", { name: "Running", exact: true })).toBeVisible();
+  await expect(pin.getByTitle("New reply 1")).toHaveText("1");
+  for (const word of ["live", "live 30s", "asleep"]) {
+    await expect(pin.getByText(word, { exact: true })).toHaveCount(0);
+  }
+
+  const handle = column.getByRole("separator", { name: "Resize open agents" });
+  const start = await centerOf(handle);
+  await dragPointer(page, handle, { x: start.x + 100, y: start.y });
+  await expectWidth(column, 200);
+  await dragPointer(page, handle, { x: start.x - 300, y: start.y });
+  await expectWidth(column, 480);
+  await expect(handle).toBeFocused();
+  await page.keyboard.press("ArrowRight");
+  await expectWidth(column, 456);
+  await handle.dblclick();
+  await expectWidth(column, 240);
+  await column.getByRole("button", { name: "Collapse open agents" }).click();
+  await expect(column).toHaveCount(0);
+  const rail = page.getByRole("complementary", { name: "Collapsed open agents" });
+  await expect(rail.getByRole("button", { name: "Expand open agents" })).toBeVisible();
+  await expect
+    .poll(async () => {
+      const box = await area.boundingBox();
+      return box === null ? null : 1440 - box.x - box.width;
+    })
+    .toBe(80);
+  await expect.poll(async () => (await area.boundingBox())?.width ?? 0).toBeGreaterThan(807);
+  await rail.getByRole("button", { name: "Expand open agents" }).click();
+  await expectWidth(column, 240);
+});
+
+// SLOW(>=2s): navigate four agents, drag a row and the divider, then load a second page and reload the first.
+test("c2 the open order and split survive reload, not a second page in the same context", async ({
+  context,
+  page,
+}) => {
+  const [first, second, third, fourth] = await seedWorkspaceAgents(4);
+  await putAgentState(first.id, { pinned: true });
+  await putAgentState(second.id, { pinned: true });
+  await pollAgentListEvery(context, 500);
+  await page.setViewportSize({ width: 2048, height: 900 });
+  const column = openColumn(page);
+  const workspaceLink = (tab: Page) =>
+    navigation(tab).getByRole("link", { exact: true, name: "Agent workspace" });
+  await page.goto("/");
+  await expectRailAgents(page, [first.id, second.id]);
+  await expect(workspaceLink(page)).toHaveCount(0);
+  await openAgentFromRail(page, first.id);
+  await expectOrder(column, [first]);
+  await visitAgents(page);
+  await openFromAgents(page, second);
+  await expectOrder(column, [first, second]);
+  await visitAgents(page);
+  await openFromAgents(page, third);
+  await expectOrder(column, [first, second, third]);
+  // A column row can open only an agent that this page already opened once.
+  await visitAgents(page);
+  await workspaceLink(page).click();
+  await agentLink(openRow(column, third), third).click();
+  await expectPane(pane(page, "left"), third);
+  await expectOrder(column, [first, second, third]);
+
+  await page.goto(liveAddress(fourth));
+  await expectPane(pane(page, "left"), fourth);
+  await expect(pane(page, "left")).toHaveAttribute("data-active-pane", "true");
+  await expectOrder(column, [first, second, third, fourth]);
+  await openAtSide(column, first).click();
+  await expect(pane(page, "right")).toHaveAttribute("data-active-pane", "true");
+  await agentLink(openRow(column, fourth), fourth).click();
+  await expect(pane(page, "left")).toHaveAttribute("data-active-pane", "true");
+  await expect(page).toHaveURL(liveAddress(fourth, first));
+  await expectOrder(column, [first, second, third, fourth]);
+
+  await dragPointer(page, rowHandle(column, third), await centerOf(openRow(column, first)));
+  await expectOrder(column, [third, first, second, fourth]);
+  const divider = paneDivider(page);
+  const start = await centerOf(divider);
+  await dragPointer(page, divider, { x: start.x + 140, y: start.y });
+  await expect(divider).toHaveAttribute("aria-valuetext", "60% left pane");
+  const dividerX = (await centerOf(divider)).x;
+  await page.reload();
+  await expectPane(pane(page, "left"), fourth);
+  await expectPane(pane(page, "right"), first);
+  await expectOrder(column, [third, first, second, fourth]);
+  await expect(page).toHaveURL(liveAddress(fourth, first));
+  await expect(divider).toHaveAttribute("aria-valuetext", "60% left pane");
+  expect((await centerOf(divider)).x).toBeCloseTo(dividerX, 1);
+
+  // A new page shares sign-in and localStorage with this page, but not its open list.
+  const secondPage = await context.newPage();
+  try {
+    await secondPage.goto("/");
+    await expectRailAgents(secondPage, [first.id, second.id]);
+    await expect(workspaceLink(secondPage)).toHaveCount(0);
+    await secondPage.goto("/agents/workspace");
+    await expect(openColumn(secondPage)).toBeVisible();
+    await expectOrder(openColumn(secondPage), []);
+    await expect(drawnLiveViews(secondPage)).toHaveCount(0);
+    await expectRailAgents(secondPage, [first.id, second.id]);
+  } finally {
+    await secondPage.close();
+  }
+  await expectOrder(column, [third, first, second, fourth]);
+
+  await openRow(column, first)
+    .getByRole("button", { name: `Close ${first.name}`, exact: true })
+    .click();
+  await expectOrder(column, [third, second, fourth]);
+  await expect(
+    drawnLiveViews(page).and(page.locator(`[data-session-id="${first.id}"]`))
+  ).toHaveCount(0);
+  await expectRailAgents(page, [first.id, second.id]);
+  await railAgentRow(page, second.id)
+    .getByRole("button", { name: `Unpin ${second.name} from the sidebar`, exact: true })
+    .click();
+  await expectRailAgents(page, [first.id]);
+  await expectOrder(column, [third, second, fourth]);
+
+  await expect(
+    openRow(column, fourth).getByRole("img", { name: "Running", exact: true })
+  ).toBeVisible();
+  await setSessionStopped(fourth.id, true);
+  await expect(
+    openRow(column, fourth).getByRole("img", { name: "Not running", exact: true })
+  ).toBeVisible();
+  await expectOrder(column, [third, second, fourth]);
+
+  await openRow(column, fourth)
+    .getByRole("button", { name: /^Close / })
+    .click();
+  await expectOrder(column, [third, second]);
+});
+
+// SLOW(>=2s): open the second pane at two widths and change the sidebar between them.
+test("c4 the second pane needs room, and a window that narrows keeps only its row", async ({
+  page,
+}) => {
+  const [first, second] = await seedWorkspaceAgents(2);
+  await putAgentState(second.id, { pinned: true });
+  await page.goto(liveAddress(first));
+  await openAgentFromRail(page, second.id);
+  const column = openColumn(page);
+  const split = openAtSide(column, first);
+  await expect(split, "Open agents rows must offer a second pane when there is room").toBeEnabled();
+  await split.click();
+  await expectPane(pane(page, "left"), second);
+  await expectPane(pane(page, "right"), first);
+  await expectPaneWidths(page, 391.5, 391.5);
+  await expectNoSidewaysScroll(page);
+
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await expect(split).toBeDisabled();
+  await expect(split).toHaveAccessibleDescription("The window is too narrow for two views.");
+  await expect(pane(page, "right")).toHaveCount(0);
+  await expect(openRow(column, first).getByText("asleep", { exact: true })).toBeVisible();
+  await expect(page).toHaveURL(liveAddress(second));
+  await expectNoSidewaysScroll(page);
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(split).toBeEnabled();
+  await expect(pane(page, "right")).toHaveCount(0);
+  await expect(page).toHaveURL(liveAddress(second));
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await expect(split).toBeDisabled();
+  await page.getByRole("button", { name: "Hide sidebar" }).click();
+  await expect(split).toBeEnabled();
+  await split.click();
+  await expectPane(pane(page, "right"), first);
+  await expectPaneWidths(page, 444, 444);
+  await expectNoSidewaysScroll(page);
+});
+
+// SLOW(>=2s): four row or pane moves and real divider drags at two window widths.
+test("c6 pointer controls open, swap, drop, close, and resize panes", async ({ page }) => {
+  const [first, second, third] = await seedWorkspaceAgents(3);
+  for (const agent of [second, third]) await putAgentState(agent.id, { pinned: true });
+  await page.goto(liveAddress(first));
+  await openAgentFromRail(page, second.id);
+  await openAgentFromRail(page, third.id);
+  const left = pane(page, "left");
+  const right = pane(page, "right");
+  const column = openColumn(page);
+  const divider = paneDivider(page);
+
+  await expectOrder(column, [first, second, third]);
+  await left.getByRole("button", { name: "Open next agent to the side" }).click();
+  await expectPane(left, third);
+  await expectPane(right, first);
+  await expect(openRow(column, first).getByText(/Right pane$/)).toBeVisible();
+  await openAtSide(column, second).click();
+  await expectPane(left, second);
+  await expectPane(right, first);
+  await left.getByRole("button", { name: "Move to right pane" }).click();
+  await expectPane(left, first);
+  await expectPane(right, second);
+  const dropPoint = await centerOf(right.getByTestId("agent-view-header"));
+  await dragPointer(page, rowHandle(column, third), dropPoint);
+  await expectPane(left, first);
+  await expectPane(right, third);
+
+  const middle = await centerOf(divider);
+  await dragPointer(page, divider, { x: middle.x + 300, y: middle.y });
+  await expectPaneWidths(page, 393, 390);
+  await dragPointer(page, divider, { x: middle.x - 300, y: middle.y });
+  await expectPaneWidths(page, 390, 393);
+
+  await page.setViewportSize({ width: 2048, height: 900 });
+  await expect(divider).toHaveAttribute("aria-valuemax", "1001");
+  const [leftBox, rightBox] = await Promise.all([left.boundingBox(), right.boundingBox()]);
+  if (leftBox === null || rightBox === null) throw new Error("Cannot resize without both panes");
+  const total = leftBox.width + rightBox.width;
+  const largeMiddle = await centerOf(divider);
+  await dragPointer(page, divider, {
+    x: largeMiddle.x + total * 0.7 - leftBox.width,
+    y: largeMiddle.y,
+  });
+  await expect(divider).toHaveAttribute("aria-valuetext", "70% left pane");
+  const before = (await left.boundingBox())?.width;
+  if (before === undefined) throw new Error("The left pane has no width");
+  await expect(divider).toBeFocused();
+  await page.keyboard.press("ArrowLeft");
+  await expectWidth(left, before - 24);
+  await divider.dblclick();
+  await expect(divider).toHaveAttribute("aria-valuetext", "50% left pane");
+  await expectPaneWidths(page, 695.5, 695.5);
+  await expectNoSidewaysScroll(page);
+
+  await left.getByRole("button", { name: "Close left pane" }).click();
+  await expectPane(left, third);
+  await expect(right).toHaveCount(0);
+  await expectOrder(column, [second, third]);
+  await openAtSide(column, second).click();
+  await right.getByRole("button", { name: "Close right pane" }).click();
+  await expectPane(left, third);
+  await expect(right).toHaveCount(0);
+  await expectOrder(column, [third]);
+});
+
+// SLOW(>=2s): exercise each workspace shortcut and check actual text entry in the composer.
+test("c6 workspace keys act outside the composer and shortcut help lists them", async ({
+  page,
+}) => {
+  const [first, second, third] = await seedWorkspaceAgents(3);
+  for (const agent of [second, third]) await putAgentState(agent.id, { pinned: true });
+  await page.goto(liveAddress(first));
+  await openAgentFromRail(page, second.id);
+  await openAgentFromRail(page, third.id);
+  const left = pane(page, "left");
+  const right = pane(page, "right");
+  const column = openColumn(page);
+  const press = (key: string) => page.keyboard.press(key);
+  const selected = (agent: typeof first) => expect(openRow(column, agent)).toBeFocused();
+
+  await expectOrder(column, [first, second, third]);
+  await press("j");
+  await selected(first);
+  await press("j");
+  await selected(second);
+  await press("k");
+  await selected(first);
+  await press("o");
+  await expectPane(left, first);
+  await press("j");
+  await selected(second);
+  await press("Enter");
+  await expectPane(left, second);
+  await press("j");
+  await selected(third);
+  await press("s");
+  await expectPane(right, third);
+  await press("h");
+  await expect(left).toBeFocused();
+  await press("l");
+  await expect(right).toBeFocused();
+  await press("Shift+H");
+  await expectPane(left, third);
+  await expectPane(right, second);
+  await press("Shift+L");
+  await expectPane(left, second);
+  await expectPane(right, third);
+  await press("k");
+  await selected(second);
+  await press("Shift+J");
+  await expectOrder(column, [first, third, second]);
+  await press("Shift+K");
+  await expectOrder(column, [first, second, third]);
+
+  const text = composer(right);
+  await text.click();
+  const letters = ["j", "k", "o", "s", "w", "h", "l", "Shift+H", "Shift+L", "Shift+J", "Shift+K"];
+  for (const letter of letters) await press(letter);
+  await expect(text).toHaveValue("jkoswhlHLJK");
+  await expect(right).toHaveAttribute("data-active-pane", "true");
+  await expect(text).toBeFocused();
+  await expectOrder(column, [first, second, third]);
+  await expect(page).toHaveURL(liveAddress(second, third));
+
+  await right.focus();
+  const help = await workspaceHelp(page);
+  for (const [key, label] of [...ROW_HELP, ...PANE_HELP]) {
+    const command = help.getByRole("listitem").filter({
+      has: page.getByText(label, { exact: true }),
+    });
+    await expect(command.locator("kbd").and(page.getByText(key, { exact: true }))).toHaveCount(1);
+  }
+  await press("Escape");
+  await expect(help).toHaveCount(0);
+  await press("w");
+  await expectPane(left, second);
+  await expect(right).toHaveCount(0);
+  await expectOrder(column, [first, second]);
+});
+
+// SLOW(>=2s): switch agents on the compact sheet and wait for the sole visible pane.
+test("c1 c4 the phone shows an open-agents sheet and no second-pane control @phone @phone-only", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const [first, second] = await seedWorkspaceAgents(2);
+  await putAgentState(second.id, { pinned: true });
+  await page.goto(liveAddress(first));
+  const trigger = page.getByRole("button", { name: "Open agents", exact: true });
+  await expect(trigger, "The compact header must open the Open agents sheet").toBeVisible();
+  await openAgentFromRail(page, second.id);
+  const left = pane(page, "left");
+  await expectPane(left, second);
+  await expect(page.getByTestId("open-agents-column")).toHaveCount(0);
+  await trigger.tap();
+  const sheet = page.getByRole("dialog", { name: "Open agents", exact: true });
+  await expectOrder(sheet, [first, second]);
+  await expect(openAtSide(sheet, first)).toHaveCount(0);
+  await expect(openAtSide(sheet, second)).toHaveCount(0);
+  await agentLink(openRow(sheet, first), first).tap();
+  await expect(sheet).toHaveCount(0);
+  await expectPane(left, first);
+  await expect(pane(page, "right")).toHaveCount(0);
+  await expect(left.getByRole("button", { name: "Open next agent to the side" })).toHaveCount(0);
+  await expect(paneDivider(page)).toHaveCount(0);
+  await expectNoSidewaysScroll(page);
+});
+
+// SLOW(>=2s): open three phone sessions, lift a row by touch, and open shortcut help.
+test("c6 the phone sheet reorders by touch and omits pane commands @phone @phone-only", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const [first, second, third] = await seedWorkspaceAgents(3);
+  for (const agent of [second, third]) await putAgentState(agent.id, { pinned: true });
+  await page.goto(liveAddress(first));
+  const trigger = page.getByRole("button", { name: "Open agents", exact: true });
+  await expect(trigger, "The compact header must open the Open agents sheet").toBeVisible();
+  await openAgentFromRail(page, second.id);
+  await openAgentFromRail(page, third.id);
+  await trigger.tap();
+  const sheet = page.getByRole("dialog", { name: "Open agents", exact: true });
+  await expectOrder(sheet, [first, second, third]);
+  const from = await centerOf(rowHandle(sheet, third));
+  const to = await centerOf(openRow(sheet, first));
+  await touchDrag(page, from, to, 200);
+  await expectOrder(sheet, [third, first, second]);
+  await expect(sheet.getByRole("button", { name: /to the side/ })).toHaveCount(0);
+  await sheet.getByRole("button", { name: "Close open agents", exact: true }).tap();
+  await expect(sheet).toHaveCount(0);
+  await expect(trigger).toHaveAttribute("aria-expanded", "false");
+  const left = pane(page, "left");
+  await expectPane(left, third);
+  await expect(left.getByRole("button", { name: /pane|to the side/ })).toHaveCount(0);
+  await expect(paneDivider(page)).toHaveCount(0);
+  const help = await workspaceHelp(page);
+  await expect(help.getByText("Next open agent", { exact: true })).toBeVisible();
+  for (const [, label] of PANE_HELP) {
+    await expect(
+      help.getByText(label, { exact: true }),
+      `Phone help must omit ${label}`
+    ).toHaveCount(0);
+  }
+});

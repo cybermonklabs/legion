@@ -7,9 +7,7 @@ import {
 } from "./api";
 import { FRONT_LIVE_VIEW, frontLiveView, readLiveViews } from "./live-views";
 import {
-  closeRail,
   expectRailAgents,
-  expectRailViewState,
   openAgentFromRail,
   openInboxFromRail,
   openRail,
@@ -30,8 +28,8 @@ import { asUser } from "./users";
  * the reader came from rather than the agents they looked at, and a live view hard-loaded for an
  * agent nobody pinned is a page like any other.
  *
- * Every read of what a view is doing is the page's own report (`e2e/live-views.ts`) or the word
- * its rail row shows; the suite never counts frames to guess at it.
+ * Every read of what a view is doing is the page's own report (`e2e/live-views.ts`).
+ * The sidebar checks read pins, names and unread counts independently of that state.
  */
 
 /** The eight sessions these rows pin, by id. Each is a UUID: Dispatch's agent routes refuse
@@ -244,51 +242,8 @@ test("opening all eight pinned agents in turn closes none and refuses none", asy
   }
 });
 
-// Which view is which, in the rail's own words: the one in front is live, the one left last
-// lingers out the watch window, and everything else sleeps. The third agent puts the first to
-// sleep at once - the page says so before any assertion has waited for it.
-// SLOW(>=2s): three live views opened in turn, each rebuilding a forty-turn transcript.
-test("the rail reads live, live 30s and asleep for the views the person has open @phone", async ({
-  browser,
-}) => {
-  await seedPinnedRigs(3);
-  const context = await asUser(browser, "alice");
-  try {
-    const page = await context.newPage();
-    await page.goto("/");
-    await openAgentFromRail(page, RIG_IDS[0]);
-    await expectInFront(page, 0);
-    await openRail(page);
-    await expectRailViewState(page, RIG_IDS[0], "live");
-    await expectRailViewState(page, RIG_IDS[1], "asleep");
-    await closeRail(page);
-
-    await openAgentFromRail(page, RIG_IDS[1]);
-    await expectInFront(page, 1);
-    await openRail(page);
-    await expectRailViewState(page, RIG_IDS[1], "live");
-    await expectRailViewState(page, RIG_IDS[0], "live 30s");
-    await closeRail(page);
-
-    await openAgentFromRail(page, RIG_IDS[2]);
-    await expectInFront(page, 2);
-    // At once, with nothing waited for: the page's own report, read the moment the third view
-    // is in front, already has the first asleep rather than lingering a second time.
-    const views = (await readLiveViews(page)).views;
-    expect(views[RIG_IDS[0]]?.state).toBe("asleep");
-
-    await openRail(page);
-    await expectRailViewState(page, RIG_IDS[2], "live");
-    await expectRailViewState(page, RIG_IDS[1], "live 30s");
-    await expectRailViewState(page, RIG_IDS[0], "asleep");
-  } finally {
-    await context.close();
-  }
-});
-
-// A view that slept holds nothing on the page - no conversation drawn at all - and coming back
-// to it is the session's replay again: its own conversation, and the page saying it is live
-// once more, in the view's header, in the rail's word for it and in its own report.
+// A view that slept holds nothing on the page. Its next viewer sees the session's own replay
+// and the live connection mark.
 // SLOW(>=2s): four live views opened in turn, each rebuilding a forty-turn transcript.
 test("a view that slept comes back with its conversation and says that it came back", async ({
   browser,
@@ -317,17 +272,14 @@ test("a view that slept comes back with its conversation and says that it came b
     await expect
       .poll(async () => (await readLiveViews(page)).views[RIG_IDS[0]]?.state)
       .toBe("live");
-    await openRail(page);
-    await expectRailViewState(page, RIG_IDS[0], "live");
   } finally {
     await context.close();
   }
 });
 
-// A sleeping view costs its row nothing: the rail still names the agent, still says whether it
-// is running, and still counts the replies the person has not read.
-// SLOW(>=2s): a seeded reply and two live views opened to put the first one to sleep.
-test("a sleeping row keeps its name, its running mark and its unread count", async ({
+// The rail still shows the name, running mark and unread count of an agent not on screen.
+// SLOW(>=2s): seed a reply and open two conversations without reading the agent that replied.
+test("a pin keeps its name, running mark and unread count while other views are open", async ({
   browser,
 }) => {
   await seedPinnedRigs(3);
@@ -342,7 +294,6 @@ test("a sleeping row keeps its name, its running mark and its unread count", asy
     await expectInFront(page, 2);
 
     await openRail(page);
-    await expectRailViewState(page, RIG_IDS[0], "asleep");
     const row = railAgentRow(page, RIG_IDS[0]);
     await expect(row.getByRole("link", { exact: true, name: "Rig 1" })).toBeVisible();
     await expect(row.getByRole("img", { exact: true, name: "Running" })).toBeVisible();

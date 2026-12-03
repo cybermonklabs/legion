@@ -6,6 +6,12 @@ paths: [packages/dispatch]
 ---
 The React single-page application. Its new-issue dialog lists the related items that the no-write check finds for the title being typed. That dialog's list (`features/issue/RelatedItems.tsx`) draws one of the check's three forms and nothing after it. It asks the GET form of the related route, which offers no answered question of another project, so the list holds the items of the chosen project alone. An ask among those items is drawn with its state and its latest answer, where the check read them (`features/search/AskHitStatus.tsx`).
 
+`AppShell` mounts the agent workspace beside the router.
+`useAgentWorkspace` (`features/agent-view/agent-workspace.ts`) reads the left session from `/agents/:sessionId/live` and the right session from `?beside=`.
+The open order and pane share are keyed by login in `sessionStorage`, so a second tab does not inherit the first tab's open list.
+Pins stay in the viewer's Dispatch state.
+The pane area's measured width determines whether two 390-pixel panes and their 24-pixel gap fit; on a narrow viewport the second pane closes and its row stays open.
+
 The search palette (`features/search/SearchPalette.tsx`) reports each result a person opens from it, so Dispatch's record of the search names the hit the person went on to read (`dispatch-api`).
 Each `ResultRow` carries the `search_id` and the rank of the answer the list shows (`search.data` of `useTieredSearch`, the keystroke tier's or the full one's), the rank being the hit's 1-based place in that answer's `results` plus its `offset`, not its place on screen, where the groups by owner reorder hits.
 `selectRow` reports a result row before it navigates and closes the bar, through `reportOpenedHit` (`features/search/opened-hits.ts`), which sends `api.reportOpenedHit` (`POST /api/v1/search-records/{id}/opened-hits`) under a new `Idempotency-Key`.

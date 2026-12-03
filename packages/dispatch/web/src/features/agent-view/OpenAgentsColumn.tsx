@@ -266,7 +266,7 @@ export function OpenAgentsColumn({
       style={{ width }}
     >
       <WorkspaceSeparator
-        className="absolute inset-y-0 -left-1 z-10 w-2"
+        className="absolute top-0 -left-1 z-10 h-full w-2"
         controls={OPEN_AGENTS_ID}
         id="open-agents-resizer"
         label="Resize open agents"

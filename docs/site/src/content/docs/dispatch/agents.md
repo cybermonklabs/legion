@@ -259,6 +259,34 @@ at the end of the page, so you can still read what it said: its name opens its l
 An agent's name, on its Agents row (**↗** beside the title) and everywhere else Dispatch names it,
 links to its conversation as it happens, at `/agents/<session>/live`.
 
+### Open agents
+
+The **Open agents** column lists the conversations open in this browser tab.
+It is separate from the sidebar's pinned agents: closing an open conversation does not unpin it.
+Drag a row to reorder the list.
+Drag the column's left edge to change its width, or double-click it to restore the default.
+On a narrow screen, **Open agents** in the header opens the list as a sheet.
+
+Choose **Open to the side** to read two conversations at once.
+Click a pane to give it the keyboard, or choose a row to open that conversation in the active pane.
+Drag the divider to change the panes' widths, or double-click it to make their widths equal.
+Each open conversation keeps its own unsent draft and reading place when it moves to the other pane or sleeps.
+Only visible panes mark replies read.
+
+Two panes need room for at least 390 pixels each.
+If the window gets too narrow, the second pane closes and its conversation stays in the open list.
+When the window has enough room again, open the second pane when you need it.
+With two panes visible, the other conversations in the open list sleep.
+With one pane visible, the conversation you just left can stay live for 30 seconds.
+
+Reloading the tab restores the open order and the divider's share.
+Another tab has its own open list and still shows the same pins.
+The address names the left pane in its path and the right pane in `?beside=<session>`.
+Use that address to open the same two conversations in another tab that has room for them.
+Press `?` outside the message box to see the workspace shortcuts.
+
+### Read and send
+
 - The header holds a link back to **Agents**, the session's name with its
   [running mark](#how-dispatch-shows-an-agent), a pin, and a word on the session: whether this
   Dispatch is connected to the session's conversation, or, while that connection stands, what the

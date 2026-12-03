@@ -318,7 +318,7 @@ export function MountedLiveViews({
   ];
   useKeymap(
     "agent-live",
-    shown
+    shown && !compact
       ? [
           ...rowKeys,
           {
@@ -376,7 +376,9 @@ export function MountedLiveViews({
             when: () => workspace.active === "left" && right !== null,
           },
         ]
-      : []
+      : shown
+        ? rowKeys
+        : []
   );
   useKeymap(
     "dialog",
