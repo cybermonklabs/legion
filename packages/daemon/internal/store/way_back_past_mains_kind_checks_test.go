@@ -16,10 +16,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 )
 
-// Defect C (dispatch://INFRA-4730/comment/b3757738-1eff-4cd1-b134-89bd4c37f642): after the
-// documented ways back to an earlier main release past main's outbox_kind_check migrations and a
-// roll forward, boot (record.RetainLingers) must succeed and outbox_kind_check must equal fresh
-// head's (admitting retention_end).
+// The tester's red test of INFRA-4730 for question C of
+// dispatch://INFRA-4730/comment/b3757738-1eff-4cd1-b134-89bd4c37f642, on the model of main's
+// 20261203030347_outbox_kinds (ruling dispatch://INFRA-4730/comment/7297ef85-bd60-4131-9b31-48403124b484):
+// after the documented ways back to an earlier release of main, 20261203030347 among them, and a
+// roll forward, the boot succeeds (record.RetainLingers over a linger the release before left) and
+// the store admits every kind this release writes, retention_end among them, as a fresh head does.
+// The ways back run this release's own steps first (the way back of 20261203033814_retention_end,
+// then the per-project way back of 20261122154645_issue_facts), then main's own, newest first, for
+// each version the main build lacks.
 func TestTheWayBackPastMainsKindCheckMigrationsAndTheRollForward(t *testing.T) {
 	t.Parallel()
 	const stepOwnerTold, controllerPub, fleetAlerts = 20261128211638, 20261201022639, 20261201074923
@@ -28,12 +33,22 @@ func TestTheWayBackPastMainsKindCheckMigrationsAndTheRollForward(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	kindCheck := func(st *Store) string {
-		var def string
-		if err := st.Pool().QueryRow(ctx, `select pg_get_constraintdef(oid) from pg_constraint where conrelid='outbox'::regclass and conname='outbox_kind_check'`).Scan(&def); err != nil {
+	// kindsOf is the kinds st admits: the rows of outbox_kinds where the table stands, and the
+	// list of outbox_kind_check below 20261203030347, sorted.
+	kindsOf := func(t *testing.T, st *Store) []string {
+		t.Helper()
+		var table *string
+		if err := st.Pool().QueryRow(ctx, `select to_regclass('public.outbox_kinds')::text`).Scan(&table); err != nil {
 			t.Fatal(err)
 		}
-		return def
+		var kinds []string
+		if table != nil {
+			kinds = rowsAsText(t, st, `select kind from public.outbox_kinds order by kind`)
+		} else {
+			kinds = admittedOutboxKinds(t, st)
+		}
+		slices.Sort(kinds)
+		return kinds
 	}
 	sqlState := func(err error) string {
 		var pg *pgconn.PgError
@@ -50,8 +65,12 @@ func TestTheWayBackPastMainsKindCheckMigrationsAndTheRollForward(t *testing.T) {
 	if _, err := fresh.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
-	freshCheck, freshKinds := kindCheck(fresh), admittedOutboxKinds(t, fresh)
-	bLacks := []int{holdsGateVersion, issueFactsVersion, claimsIssueVersion, kindsAfterTheStateEventsVersion, declineWorkKeyVersion}
+	freshKinds := kindsOf(t, fresh)
+	if !slices.Contains(freshKinds, "retention_end") {
+		t.Fatalf("premise: a fresh head admits %v, want retention_end among them", freshKinds)
+	}
+	bLacks := []int{holdsGateVersion, issueFactsVersion, claimsIssueVersion, declineWorkKeyVersion}
+	ownSteps := []string{wayBackOf(t, retentionEndVersion, conversionRelease)}
 	bStep := wayBackOf(t, issueFactsVersion, conversionRelease)
 	doneA, doneB := doneByChecksWayBack(t)
 	type wbStep struct {
@@ -61,6 +80,7 @@ func TestTheWayBackPastMainsKindCheckMigrationsAndTheRollForward(t *testing.T) {
 	}
 	wb := func(v int) wbStep { return wbStep{v, false, wayBackOf(t, v, fmt.Sprint(v))} }
 	steps := []wbStep{
+		wb(migrations.OutboxKinds), wb(mergedIntoIssueBaseVersion),
 		wb(branchRefusalsVersion), wb(pullRequestsByTaskVersion), wb(migrations.TaskCopies), wb(mergedNewWorkVersion),
 		{doneByChecksVersion, true, doneA}, {doneByChecksVersion, false, doneB}, wb(designNewsAgentsVersion),
 		{controllerPub, false, "delete from outbox where kind='project_controller_publish';"},
@@ -68,17 +88,20 @@ func TestTheWayBackPastMainsKindCheckMigrationsAndTheRollForward(t *testing.T) {
 		wb(claimStartWorkVersion), wb(stackedCheckWaitsVersion), wb(podReplacementHoldVersion),
 		wb(dropMergeHoldsVersion), wb(stepOwnerTold), wb(planStepAgentVersion),
 	}
-	// Each main's migration SQL matches the embedded set up to newest minus lacks: the branch's own
-	// versions, and each main version a later merge of main brought in under a number at or below
-	// that main's newest (20261201070351_design_news_agents came to main after e95fb04f and 4e9b03a4).
-	// The ways back run newest first and undo each version a main lacks, main's
-	// 20261202160500_branch_refusals among them for every arm.
-	// 3a202333 is first parent of 71ad531c (added 20261129041016_drop_merge_holds.up.sql).
+	// Each main's migration set is the embedded set up to its newest less what it lacks: this
+	// release's own versions, and each main version a later merge of main brought in under a
+	// number at or below that main's newest (20261201070351_design_news_agents came to main after
+	// e95fb04f and 4e9b03a4). Each count is the number of migration files main's tree holds at that
+	// commit. e6bc1bf8 is the merge of main this head stands on, with 20261203030347; ab9c434a, its
+	// first parent, is the newest main build below 20261203030347; 3a202333 is the first parent of
+	// 71ad531c, which added 20261129041016_drop_merge_holds.
 	for _, m := range []struct {
 		name          string
 		newest, count int
 		lacks         []int
 	}{
+		{"main_at_e6bc1bf8", migrations.OutboxKinds, 227, bLacks},
+		{"main_at_ab9c434a", mergedIntoIssueBaseVersion, 226, bLacks},
 		{"main_at_e95fb04f", mergedNewWorkVersion, 221, append(slices.Clone(bLacks), designNewsAgentsVersion)},
 		{"main_at_4e9b03a4", fleetAlerts, 218, append(slices.Clone(bLacks), stackedCheckWaitsVersion, designNewsAgentsVersion)},
 		{"main_at_3a202333", conflictNoticeVersion, 207, append(slices.Clone(bLacks), planStepAgentVersion, stepOwnerTold, dropMergeHoldsVersion)},
@@ -99,7 +122,7 @@ func TestTheWayBackPastMainsKindCheckMigrationsAndTheRollForward(t *testing.T) {
 			if _, err := st.migrate(ctx, mainSet); err != nil {
 				t.Fatal(err)
 			}
-			mainKinds := admittedOutboxKinds(t, st)
+			mainKinds := kindsOf(t, st)
 			if _, err := st.Migrate(ctx); err != nil {
 				t.Fatal(err)
 			}
@@ -115,6 +138,11 @@ func TestTheWayBackPastMainsKindCheckMigrationsAndTheRollForward(t *testing.T) {
 				}
 			}
 			conn := openWayBackConn(t, st)
+			for _, block := range ownSteps {
+				if _, err := conn.run(t, block, ""); err != nil {
+					t.Fatalf("this release's way back of 20261203033814_retention_end: %v", err)
+				}
+			}
 			for _, p := range projects {
 				if _, err := conn.run(t, strings.ReplaceAll(bStep, rollingBackProject, p), ""); err != nil {
 					t.Fatalf("branch step %s: %v", p, err)
@@ -137,6 +165,9 @@ func TestTheWayBackPastMainsKindCheckMigrationsAndTheRollForward(t *testing.T) {
 			if n, err := st.migrate(ctx, mainSet); err != nil || n != 0 {
 				t.Fatalf("%s Migrate=%d (%v), want 0", m.name, n, err)
 			}
+			if got := kindsOf(t, st); !slices.Equal(got, mainKinds) {
+				t.Errorf("%s: after the ways back the store admits %v, want %v as that main build does", m.name, got, mainKinds)
+			}
 			for _, k := range mainKinds {
 				if err := queue(st, k, "LEGION-208"); err != nil && sqlState(err) != "23505" {
 					t.Errorf("%s queue %s: %v", m.name, k, err)
@@ -148,14 +179,16 @@ func TestTheWayBackPastMainsKindCheckMigrationsAndTheRollForward(t *testing.T) {
 			if _, err := st.Migrate(ctx); err != nil {
 				t.Fatalf("roll forward: %v", err)
 			}
-			if kindCheck(st) != freshCheck {
-				t.Errorf("outbox_kind_check (%s) != fresh head's", m.name)
+			if got := kindsOf(t, st); !slices.Equal(got, freshKinds) {
+				t.Errorf("%s: after the roll forward the store admits %v, want %v as a fresh head does", m.name, got, freshKinds)
 			}
-			if err := queue(st, "retention_end", "LEGION-400"); err != nil {
-				t.Errorf("queue retention_end (%s): SQLSTATE %q: %v", m.name, sqlState(err), err)
+			for _, k := range freshKinds {
+				if err := queue(st, k, "LEGION-400"); err != nil && sqlState(err) != "23505" {
+					t.Errorf("queue %s (%s) after the roll forward: SQLSTATE %q: %v", k, m.name, sqlState(err), err)
+				}
 			}
-			if err := queue(st, "merge_holds_changed", "LEGION-400"); sqlState(err) != "23514" {
-				t.Errorf("queue merge_holds_changed (%s) = %v, want 23514", m.name, err)
+			if err := queue(st, "merge_holds_changed", "LEGION-401"); err == nil || !refusedForItsKind(err) {
+				t.Errorf("queue merge_holds_changed (%s) = %v, want refused by %s", m.name, err, outboxKindKey)
 			}
 			if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
 				_, err := record.RetainLingers(ctx, tx, record.NewStore(), "LEGION", time.Now())
