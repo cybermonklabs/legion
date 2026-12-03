@@ -23,15 +23,14 @@ import (
 // out of the read; it does not keep one role's processes from another's.
 var reviewStagingRoot = "/tmp"
 
-// reviewBounds is what one review read may hold or do before it refuses. Each command's output is
-// held whole by the Runner, so the reader asks Git for an object's size before it asks for the
-// object, and reads at most chunkBytes of objects through one command. A sibling role that rewrites
-// the shared store between those two commands makes the read fail; it cannot change what the read
-// verifies.
+// reviewBounds is what one review read may hold or do before it refuses. The reader asks Git for
+// an object's size before it asks for its bytes, reads at most objectBytes through one command, and
+// stops Git's rendered patch as it reaches patchBytes. A sibling role that rewrites the shared store
+// between the object commands makes the read fail; it cannot change what the read verifies.
 type reviewBounds struct {
 	objectBytes int64 // the largest object, and the most object bytes one command reads
 	readBytes   int64 // the object bytes one read verifies, in all
-	readObjects int   // the objects one read verifies, and the commits one ancestry walk lists
+	readObjects int   // the objects one read verifies, including cached ancestry headers
 	treeEntries int   // the tree entries one diff compares
 	patchBytes  int64 // the rendered diff
 	textBytes   int64 // a larger file diffs as binary
@@ -83,6 +82,7 @@ type reviewObjectStore struct {
 	repo     ghrepo.Repository
 
 	verified    map[string]bool
+	commits     map[string][]string // verified commit parent headers, bounded by readObjects
 	readBytes   int64
 	readObjects int
 	entries     int
@@ -98,11 +98,8 @@ func reviewReaderRunner(git string) (Runner, error) {
 }
 
 // openReviewObjectStore is a store over the shared object store of the workspace dir, whose Git
-// metadata is made under root (newReviewStaging).
-func openReviewObjectStore(ctx context.Context, run Runner, git, dir, root string) (*reviewObjectStore, error) {
-	if !filepath.IsAbs(git) {
-		return nil, fmt.Errorf("review needs an absolute Git executable, got %q", git)
-	}
+// metadata is made beneath the fixed trusted review staging root.
+func openReviewObjectStore(ctx context.Context, run Runner, dir string) (*reviewObjectStore, error) {
 	workspace, err := layoutWorkspace(dir)
 	if err != nil {
 		return nil, err
@@ -121,7 +118,7 @@ func openReviewObjectStore(ctx context.Context, run Runner, git, dir, root strin
 			return nil, fmt.Errorf("review object store path %q is not a directory", path)
 		}
 	}
-	store, err := newReviewStore(ctx, run, root)
+	store, err := newReviewStore(ctx, run, reviewStagingRoot)
 	if err != nil {
 		return nil, err
 	}
@@ -138,7 +135,7 @@ func newReviewStore(ctx context.Context, run Runner, root string) (*reviewObject
 	if err != nil {
 		return nil, err
 	}
-	store := &reviewObjectStore{run: run, metadata: metadata, verified: make(map[string]bool)}
+	store := &reviewObjectStore{run: run, metadata: metadata, verified: make(map[string]bool), commits: make(map[string][]string)}
 	if _, err := store.gitOK(ctx, store.own(), "", "init", "--quiet", "--bare", "--template=", "--object-format=sha1", metadata); err != nil {
 		store.close()
 		return nil, fmt.Errorf("initialize review Git metadata: %w", err)
@@ -198,14 +195,22 @@ func (store *reviewObjectStore) env(objects string) []string {
 // gitRun runs one Git command through the store's runner, reading objects from objects, and
 // answers its result whatever its exit status; err is a command that answered no status.
 func (store *reviewObjectStore) gitRun(ctx context.Context, objects, stdin string, args ...string) (Result, error) {
+	return store.gitRunBounded(ctx, objects, stdin, 0, args...)
+}
+
+func (store *reviewObjectStore) gitRunBounded(ctx context.Context, objects, stdin string, stdoutLimit int64, args ...string) (Result, error) {
 	argv := append(isolatedGit, args...)
-	result, err := store.run.Run(ctx, Command{Argv: argv, Env: store.env(objects), Dir: store.metadata, Stdin: stdin, Timeout: store.run.Timeout()})
+	result, err := store.run.Run(ctx, Command{Argv: argv, Env: store.env(objects), Dir: store.metadata, Stdin: stdin, Timeout: store.run.Timeout(), stdoutLimit: stdoutLimit})
 	return result, answered(argv, result, err)
 }
 
 // gitOK is gitRun for a command that must exit 0.
 func (store *reviewObjectStore) gitOK(ctx context.Context, objects, stdin string, args ...string) (Result, error) {
-	result, err := store.gitRun(ctx, objects, stdin, args...)
+	return store.gitOKBounded(ctx, objects, stdin, 0, args...)
+}
+
+func (store *reviewObjectStore) gitOKBounded(ctx context.Context, objects, stdin string, stdoutLimit int64, args ...string) (Result, error) {
+	result, err := store.gitRunBounded(ctx, objects, stdin, stdoutLimit, args...)
 	if err == nil && result.ExitCode != 0 {
 		err = commandFailure(append(isolatedGit, args...), result)
 	}

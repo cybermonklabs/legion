@@ -70,8 +70,7 @@ const reviewGitGlobalOptions = `      -C | -c | --git-dir | --work-tree | --name
 // subcommand that names --ext-diff or --textconv before a `--` is refused, and so are a range-diff
 // and a format-patch that names --range-diff; and the command runs with `-c core.fsmonitor=false
 // -c core.hooksPath=/dev/null` before its subcommand. The tmux shim runs it at the top level
-// (reviewGitScript), and the image's git wrapper inside its reviewer's branch, two spaces in; a
-// test holds the wrapper to it.
+// (reviewGitScript). The image's Git wrapper applies the settings inside its reviewer branch.
 func reviewerGitRules(indent string) string {
 	rules := `front=
 while [ "$ahead" -gt 0 ]; do

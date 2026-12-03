@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strconv"
 
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
@@ -44,7 +42,7 @@ func ReadReviewPullDiff(ctx context.Context, git, dir, base, head, previous stri
 	if err != nil {
 		return ReviewDiff{}, err
 	}
-	store, err := openReviewObjectStore(ctx, run, git, dir, reviewStagingRoot)
+	store, err := openReviewObjectStore(ctx, run, dir)
 	if err != nil {
 		return ReviewDiff{}, err
 	}
@@ -219,25 +217,21 @@ func (store *reviewObjectStore) parseTree(oid string, tree []byte) (map[string]r
 }
 
 // render has Git write the diff of the trees before and after from the read's own object store,
-// which holds only the objects importChanges verified, into the read's own directory. Git reads no
-// workspace configuration or attributes there, runs no external diff or text conversion, detects
-// no renames, and prints a file larger than reviewLimits.textBytes as binary. A patch larger than
-// reviewLimits.patchBytes is refused before it is read.
+// which holds only the objects importChanges verified, to a private stdout buffer that stops the
+// process at reviewLimits.patchBytes. Git reads no workspace configuration or attributes there,
+// runs no external diff or text conversion, detects no renames, and prints a file larger than
+// reviewLimits.textBytes as binary.
 func (store *reviewObjectStore) render(ctx context.Context, before, after string) ([]byte, error) {
 	if before == after {
 		return nil, nil
 	}
-	patch := filepath.Join(store.metadata, "patch")
-	if _, err := store.gitOK(ctx, store.own(), "", "-c", "core.bigFileThreshold="+strconv.FormatInt(reviewLimits.textBytes, 10),
-		"diff-tree", "-r", "-p", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", "--output="+patch, before, after, "--"); err != nil {
-		return nil, fmt.Errorf("render the verified diff: %w", err)
+	result, err := store.gitOKBounded(ctx, store.own(), "", reviewLimits.patchBytes, "-c", "core.bigFileThreshold="+strconv.FormatInt(reviewLimits.textBytes, 10),
+		"diff-tree", "-r", "-p", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color", before, after, "--")
+	if errors.Is(err, errCommandStdoutTooLarge) {
+		return nil, fmt.Errorf("the rendered diff's output exceeds %w of %d bytes", errReviewTooLarge, reviewLimits.patchBytes)
 	}
-	info, err := os.Stat(patch)
 	if err != nil {
 		return nil, fmt.Errorf("render the verified diff: %w", err)
 	}
-	if info.Size() > reviewLimits.patchBytes {
-		return nil, reviewTooLarge(fmt.Sprintf("the rendered diff's %d bytes", info.Size()), reviewLimits.patchBytes, "bytes")
-	}
-	return os.ReadFile(patch)
+	return result.outputBytes(), nil
 }

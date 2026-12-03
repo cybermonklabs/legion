@@ -66,7 +66,7 @@ func (store *reviewObjectStore) isAncestor(ctx context.Context, ancestor, head s
 // bestCommonAncestors answers the best common ancestors of left and right, none for unrelated
 // histories. Git only orders the walk; only verified commit headers add edges. Parents of a common
 // commit cannot themselves be a best common commit. A walk that lists too few commits to answer is
-// listed again with more, so the usual walk lists few.
+// listed again with more, reusing the verified headers from its shorter prefix.
 func (store *reviewObjectStore) bestCommonAncestors(ctx context.Context, left, right string) ([]string, error) {
 	if !reviewround.IsHead(left) || !reviewround.IsHead(right) {
 		return nil, fmt.Errorf("review needs full commit IDs, got %q and %q", left, right)
@@ -98,7 +98,7 @@ func (store *reviewObjectStore) walk(ctx context.Context, left, right string, li
 	marks[left] |= reviewLeft
 	marks[right] |= reviewRight
 	remaining := len(marks)
-	visit := func(oid string, body []byte) error {
+	visit := func(oid string, parents []string) error {
 		if marks[oid]&reviewVisited != 0 {
 			return fmt.Errorf("invalid review commit walk entry %q", oid)
 		}
@@ -114,17 +114,7 @@ func (store *reviewObjectStore) walk(ctx context.Context, left, right string, li
 				mark |= reviewDominated
 			}
 		}
-		for len(body) > 0 {
-			line, rest, _ := bytes.Cut(body, []byte{'\n'})
-			if len(line) == 0 {
-				break
-			}
-			body = rest
-			found, ok := bytes.CutPrefix(line, []byte("parent "))
-			if !ok {
-				continue
-			}
-			parent := string(found)
+		for _, parent := range parents {
 			prior := marks[parent]
 			if !reviewround.IsHead(parent) || prior&reviewVisited != 0 {
 				return fmt.Errorf("review commit %s has an invalid or out-of-order parent %q", oid, parent)
@@ -144,12 +134,31 @@ func (store *reviewObjectStore) walk(ctx context.Context, left, right string, li
 	}
 	for start := 0; remaining > 0 && start < len(order); start += reviewWalkWindow {
 		window := order[start:min(start+reviewWalkWindow, len(order))]
-		err := store.readEach(ctx, "commit", window, func(i int, body []byte) error { return visit(window[i], body) })
-		if errors.Is(err, errReviewWalkDone) {
-			break
-		}
-		if err != nil {
-			return nil, false, err
+		for from := 0; remaining > 0 && from < len(window); {
+			if parents, verified := store.commits[window[from]]; verified {
+				if err := visit(window[from], parents); err != nil && !errors.Is(err, errReviewWalkDone) {
+					return nil, false, err
+				}
+				from++
+				continue
+			}
+			to := from + 1
+			for to < len(window) {
+				if _, verified := store.commits[window[to]]; verified {
+					break
+				}
+				to++
+			}
+			err := store.readEach(ctx, "commit", window[from:to], func(i int, body []byte) error {
+				oid := window[from+i]
+				parents := reviewCommitParents(body)
+				store.commits[oid] = parents
+				return visit(oid, parents)
+			})
+			if err != nil && !errors.Is(err, errReviewWalkDone) {
+				return nil, false, err
+			}
+			from = to
 		}
 	}
 	switch {
@@ -159,4 +168,19 @@ func (store *reviewObjectStore) walk(ctx context.Context, left, right string, li
 		return nil, true, nil
 	}
 	return nil, false, fmt.Errorf("%w for %s and %s: %s", errIncompleteReviewWalk, left, right, strings.TrimSpace(result.Stderr))
+}
+
+func reviewCommitParents(body []byte) []string {
+	var parents []string
+	for len(body) > 0 {
+		line, rest, _ := bytes.Cut(body, []byte{'\n'})
+		if len(line) == 0 {
+			break
+		}
+		body = rest
+		if parent, ok := bytes.CutPrefix(line, []byte("parent ")); ok {
+			parents = append(parents, string(parent))
+		}
+	}
+	return parents
 }

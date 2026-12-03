@@ -231,8 +231,8 @@ const workspaceReadUsage = "usage: legion launcher workspace-read --roles-dir <d
 // a role's namespace is built over, where every path a role's namespace covers — the roles
 // directory with every role's launcher token among them — and the volume's reviews directory
 // beside the workspace are each an empty filesystem of its own and each jj runs in the role's own
-// user namespace nested in it, so no program a configuration names that jj runs reads what no role
-// may or writes the reviewer's clone. It writes its answer, one JSON object, on its standard
+// user namespace nested in it. A program named by workspace configuration cannot read those
+// covered paths. The command writes one JSON object to standard
 // output (launcher.WorkspaceRead). --microvm tells it the pod runs in a GKE Sandbox microVM, which
 // changes its namespaces' cover at /proc and the check below, as it does the deleter's. With
 // --all-heads it makes the read of every head of a disk a project's pause holds unused in place of

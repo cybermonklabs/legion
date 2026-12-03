@@ -198,10 +198,10 @@ type Config struct {
 	// and end use these reads (keepStartTotals, writeCounts). Nil reads nothing, and an end then
 	// writes neither a set model nor answers.
 	ReadTotals func(ctx context.Context, agents []claim.Token) FactReads
-	// WorkspaceDir locates a role's working copy by repository and name. The name is the issue key
+	// WorkspaceDir locates an issue working copy by repository and name. The name is the issue key
 	// or <KEY>.<part> for a task on its own branch. A task names the recorded repository when
 	// composed and the recipient's repository when sent (WorkingCopyAtSend). Nil, or a lookup that
-	// returns "" for that role, leaves the task's working-copy line branch-only.
+	// returns "", leaves the task's working-copy line branch-only.
 	WorkspaceDir WorkspaceDir
 }
 

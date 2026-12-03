@@ -5018,7 +5018,7 @@ func (r *outbox) ensureReviewObjects(ctx context.Context, key string, repo ghrep
 	store.Lock()
 	defer store.Unlock()
 	origin := workspace.OriginWithToken(workspace.GitHubURL(served), readToken, r.stateDir)
-	return workspace.PrepareReviewObjects(ctx, workspace.NewRunner(workspace.CommandTimeout, r.tools), r.tools["git"], located.Dir, base, head, origin)
+	return workspace.PrepareReviewObjects(ctx, workspace.NewRunner(workspace.CommandTimeout, r.tools), located.Dir, base, head, origin)
 }
 
 // unprovisioned is why key's workspace, working, needs a provision before a launch works in it, or

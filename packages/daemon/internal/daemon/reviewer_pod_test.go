@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -287,10 +288,16 @@ func checkReviewWaitsForReplacement(t *testing.T, contracts sandbox.Contracts, o
 		if c := rig.claimOf(reviewer); c.UpdateRound != "" {
 			t.Fatalf("a later sweep reopened a round over the pod kept for unpushed work: %s", c.UpdateRound)
 		}
-		if err := rig.st.ForgetIdleDecline(rig.ctx, rig.s.plan.project, podUpdateIssue); err != nil {
-			t.Fatal(err)
-		}
+		// Activity after the workspace check makes the decline stale. Keep the row in the
+		// database: the image wait must not depend on an idle release deleting it.
+		rig.clock.advance(time.Second)
+		rig.envoyTurn(reviewer)
+		rig.handle(reviewer, supervise.StreamTurnEnd{Claim: token})
+		rig.settle(reviewer)
 		rig.tick()
+		if lines := loggedLines(t, rig.logs.String(), roundOpensLine); len(lines) != 1 {
+			t.Fatalf("a later turn did not allow a fresh workspace check: got %d round openings, want 1", len(lines))
+		}
 	}
 	rig.awaitPosted(reviewer)
 	if c := rig.claimOf(reviewer); c.UpdateRound != podUpdateRound {

@@ -1528,9 +1528,8 @@ func TestRuntimeOwnedIsWhatTheWorkerContainerIsToldByTheRuntime(t *testing.T) {
 			stamping := workerSpec(t)
 			stamping.IssueTrailer = stamping.Issue
 			// The resumed tree agent is told what holds it to the session it resumes, which no fresh
-			// launch is told (runtime.SessionExclusiveVariable); the reviewer is told its own git, the
-			// head it reviews and the default branch its clone is checked out at (gitConfigEnvFor,
-			// agentEnv).
+			// launch is told (runtime.SessionExclusiveVariable); the reviewer gets the recorded
+			// head and base instead of a private checkout (agentEnv).
 			resuming := stamping
 			resuming.Generation, resuming.BootToken, resuming.ResumeSessionFile = 2, "boot-g2", resumeSession
 			told := map[string]bool{}

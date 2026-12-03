@@ -1,17 +1,15 @@
 package tmux
 
 import (
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/omplaunch"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 )
 
-// innerCommand is the OMP command the shim runs for spec: the launch prefix and invocation,
-// `--model` on the spec's model (runtime.SpawnSpec.OhMyPiModel, which says why every launch names
-// one), `--resume` on the recorded session file when resuming, RPC mode
-// (runtime-tmux.ts:414-431), and `--append-system-prompt` on promptFile, which Oh My Pi reads and
-// appends to its own system prompt. The model is one word quoted for the pane's shell where it
-// needs to be, and `@default`, which the shell reads as it stands, bare as every pane has named it.
+// innerCommand is the Oh My Pi command the shim runs for spec. It names the model and enters
+// RPC mode with the prompt file. A resume names the recorded session file. The reviewer keeps
+// the pane's launch directory on resume. The model is quoted when necessary, and @default is bare.
 func innerCommand(prefix []string, invocation string, spec runtime.SpawnSpec, promptFile string) string {
 	model := spec.OhMyPiModel()
 	if model != runtime.OhMyPiDefaultModel {
@@ -20,6 +18,9 @@ func innerCommand(prefix []string, invocation string, spec runtime.SpawnSpec, pr
 	resume := ""
 	if spec.ResumeSessionFile != "" {
 		resume = " --resume=" + shellprefix.Word(spec.ResumeSessionFile)
+		if spec.Role == claim.RoleReviewer {
+			resume += " --resume-in-cwd"
+		}
 	}
 	return omplaunch.WithPrefix(prefix, invocation) + " --model " + model + resume + " --mode rpc " + omplaunch.SystemPromptArgument(promptFile)
 }

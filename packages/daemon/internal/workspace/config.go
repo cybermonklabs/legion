@@ -81,6 +81,10 @@ type Command struct {
 	Dir     string
 	Stdin   string
 	Timeout time.Duration
+	// stdoutLimit is the private output bound of a caller that reads command output as bytes. A
+	// positive bound stops the process group when its stdout would exceed the bound; that caller
+	// takes Result.stdout so the runner need not copy the bounded output through a string.
+	stdoutLimit int64
 	// Clone is the shared clone whose workspace Dir is, for a jj command run in a workspace's own
 	// directory (RunCheckedIn, which also names Dir with -R): the runner refuses one whose `.jj`
 	// is missing or not a real directory, or whose `.jj/repo` names any other repository
@@ -103,6 +107,37 @@ type Result struct {
 	Stderr   string
 	ExitCode int
 	TimedOut bool
+	// stdout is only the bounded private output Command.stdoutLimit asked the runner to retain.
+	// It leaves Stdout untouched for all ordinary command callers.
+	stdout []byte
+}
+
+func (r Result) outputBytes() []byte {
+	if r.stdout != nil {
+		return r.stdout
+	}
+	return []byte(r.Stdout)
+}
+
+var errCommandStdoutTooLarge = errors.New("workspace command stdout limit exceeded")
+
+// boundedStdout stops the command when accepting a write would pass limit. It retains no bytes
+// beyond limit, and the caller discards its retained prefix when tooLarge is true.
+type boundedStdout struct {
+	// Keep the buffer private so io.Copy cannot bypass Write through Buffer.ReadFrom.
+	buffer   bytes.Buffer
+	limit    int64
+	cancel   context.CancelFunc
+	tooLarge bool
+}
+
+func (b *boundedStdout) Write(p []byte) (int, error) {
+	if int64(len(p)) > b.limit-int64(b.buffer.Len()) {
+		b.tooLarge = true
+		b.cancel()
+		return 0, errCommandStdoutTooLarge
+	}
+	return b.buffer.Write(p)
 }
 
 // Runner is injected so provisioning's exact argv, environment, directory, and timeout are
@@ -278,6 +313,9 @@ func (r execRunner) Run(ctx context.Context, command Command) (Result, error) {
 	if command.Timeout <= 0 {
 		return Result{}, fmt.Errorf("workspace command has no timeout: %s", strings.Join(command.Argv, " "))
 	}
+	if command.stdoutLimit < 0 {
+		return Result{}, fmt.Errorf("workspace command has a negative stdout limit: %s", strings.Join(command.Argv, " "))
+	}
 	// A child with an empty Dir inherits the working directory of the process that starts it, and
 	// a relative Dir resolves against that same directory: either way exec would chdir somewhere
 	// the caller never chose, and a git or jj that searches upward from there opens a repository
@@ -286,8 +324,8 @@ func (r execRunner) Run(ctx context.Context, command Command) (Result, error) {
 	if !filepath.IsAbs(command.Dir) {
 		return Result{}, fmt.Errorf("workspace command names no absolute working directory of its own (%q): %s", command.Dir, strings.Join(command.Argv, " "))
 	}
-	bounded, cancel := context.WithTimeout(ctx, command.Timeout)
-	defer cancel()
+	bounded, cancelDeadline := context.WithTimeout(ctx, command.Timeout)
+	defer cancelDeadline()
 
 	executable, ok := r.tools[command.Argv[0]]
 	if !ok {
@@ -356,13 +394,27 @@ func (r execRunner) Run(ctx context.Context, command Command) (Result, error) {
 		r.enter(child.SysProcAttr)
 	}
 	var stdout, stderr bytes.Buffer
-	child.Stdout = &stdout
+	var limited *boundedStdout
+	if command.stdoutLimit > 0 {
+		limited = &boundedStdout{limit: command.stdoutLimit, cancel: cancelDeadline}
+		child.Stdout = limited
+	} else {
+		child.Stdout = &stdout
+	}
 	child.Stderr = &stderr
 	err = child.Run()
 	if hook := exitedHook.Load(); hook != nil && child.ProcessState != nil {
 		(*hook)(command, child.ProcessState)
 	}
-	result := Result{Stdout: stdout.String(), Stderr: stderr.String()}
+	result := Result{Stderr: stderr.String()}
+	if limited != nil {
+		if limited.tooLarge {
+			return result, errCommandStdoutTooLarge
+		}
+		result.stdout = limited.buffer.Bytes()
+	} else {
+		result.Stdout = stdout.String()
+	}
 	// TimedOut is read before the run's own error is propagated, not after: exec reports a command
 	// whose Cancel succeeded and which then exited cleanly as the context's error (watchCtx), and
 	// procgroup.Err passes context.DeadlineExceeded through, so a git that handles its SIGTERM,

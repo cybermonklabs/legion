@@ -1328,6 +1328,7 @@ A directory there without `.jj` is removed and cloned again; one without `.git` 
 Boot rewrites every store's credential helper to `legion git-credential`.
 
 The reviewer starts outside the issue workspace so its agent does not load project startup files.
+Oh My Pi keeps that launch directory when it resumes a review session.
 `LEGION_WORKSPACE` points to the existing workspace. The reader uses its object store without making another clone or moving the checkout.
 The daemon takes the pull request's base tip from the same GitHub response that confirms its recorded head.
 Before it starts the reviewer, the daemon fills missing commits in the issue's object store with the existing read credential.
@@ -1341,6 +1342,8 @@ A failed verified read reports its reason and does not fall back to the working 
 
 Before the daemon sends a review task or a merge-forward message, it compares the recorded head with the head the current reviewer process received.
 If the head moved, the daemon starts a new process in the same session before sending the message.
+The daemon also compares the head when a reviewer's own turn ends.
+A replacement process uses the daemon's recorded head, which can lag GitHub after a push.
 The claim's row keeps the head each launch was given
 (`claims.review_launch_head`), so a daemon that restarts goes on sending a live reviewer its tasks
 in the pane it found while the head has not moved; only a pane an earlier release launched, whose

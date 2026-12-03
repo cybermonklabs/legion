@@ -132,7 +132,7 @@ func roleWorkspace(ctx context.Context, cfg RoleInitConfig) error {
 			return err
 		}
 		start = reviewerStartDir()
-		if err := makeReviewerStartDir(start); err != nil {
+		if err := workspace.MakeReviewerStartDir(start); err != nil {
 			return err
 		}
 	}
@@ -158,30 +158,10 @@ func prepareReviewObjects(ctx context.Context, dir string) error {
 	run := workspace.NewRunnerEntering(workspace.CommandTimeout, map[string]string{"git": git}, enterRoleUserNamespace(0))
 	// The role's private /tmp is mounted already. The shim has not
 	// created the shared scratch directory named by TMPDIR yet.
-	if err := workspace.PreparePodReviewObjects(ctx, run, git, dir, os.Getenv(workspace.ReviewBaseEnv), head, "/tmp"); err != nil {
+	if err := workspace.PreparePodReviewObjects(ctx, run, dir, os.Getenv(workspace.ReviewBaseEnv), head); err != nil {
 		return fmt.Errorf("prepare the recorded review commits: %w", err)
 	}
 	return os.Setenv(workspace.ReviewGitExecEnv, git)
-}
-
-// makeReviewerStartDir makes the reviewer's start directory, start, mode 0700, where it is not
-// already a directory. A link there is refused rather than followed: the reviewer would start in
-// whatever it names.
-func makeReviewerStartDir(start string) error {
-	switch info, err := os.Lstat(start); {
-	case err == nil && info.Mode()&fs.ModeSymlink != 0:
-		return fmt.Errorf("the reviewer's start directory %s is a link", start)
-	case err == nil && !info.IsDir():
-		return fmt.Errorf("the reviewer's start directory %s is not a directory", start)
-	case err == nil:
-		return nil
-	case !errors.Is(err, fs.ErrNotExist):
-		return fmt.Errorf("the reviewer's start directory %s: %w", start, err)
-	}
-	if err := os.Mkdir(start, 0o700); err != nil {
-		return fmt.Errorf("make the reviewer's start directory: %w", err)
-	}
-	return nil
 }
 
 // coverReviews puts an empty filesystem of the role's own over root, the volume's reviews

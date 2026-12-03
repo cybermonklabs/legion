@@ -46,7 +46,7 @@ Do not substitute an ordinary Git read.
 
 Your process reads only your recorded review head.
 If the pull request stands at another head, end the round with no review, no handoff and no completion.
-The daemon then starts your process again at the pull request's head, on this session.
+The replacement process uses the daemon's recorded head. That record can lag GitHub after a push.
 When the daemon says it started your process again at the recorded head, do there what your earlier turn ended with no review.
 
 The daemon's last two task sentences are `Last reviewed commit: <sha>.` or `Last reviewed commit: none.`, then `Review entry: <n>.` or `Review entry: none.`.

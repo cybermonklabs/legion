@@ -5,9 +5,9 @@ import "slices"
 // DriftKind is one facet of a pod's configuration that PodDrift reads, and so one kind of reason a
 // running pod no longer matches what a pod made now would be built from. Each kind is declared
 // once (DriftDeclarations) as one the pod's roles keep working under, which drains, or one they
-// cannot, which breaks. Breaking drift can open an update round immediately. A
-// launch that waits on compatible pod settings can also open a paced round
-// (DriftKind.StartWaits). Other draining drift leaves the pod on its old configuration
+// cannot, which breaks. Breaking drift can open an update round. A launch that waits
+// on compatible pod settings can also open a round (DriftKind.StartWaits).
+// Both normally use the opening limits. Other draining drift leaves the pod on its old configuration
 // until the usual release or close replaces it. An undeclared kind breaks.
 type DriftKind string
 

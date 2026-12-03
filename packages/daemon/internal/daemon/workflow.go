@@ -1507,9 +1507,8 @@ func workflowAdmission(records record.Store, engine *workflow.Engine, cfg config
 }
 
 // engineWorkspaceDir locates the issue's working copy or a task's sibling working copy in the
-// configured runtime. Every role, including the reviewer, uses that existing workspace; the role
-// argument preserves workflow's role-aware lookup for renderers whose role has no directory. A
-// runtime that refuses the repository supplies no directory.
+// configured runtime. Every issue task uses that existing workspace. A runtime that refuses the
+// repository supplies no directory.
 func engineWorkspaceDir(cfg config.Config) workflow.WorkspaceDir {
 	place := func(repo ghrepo.Repository, issue string) (string, error) {
 		return tmux.WorkspaceDir(cfg.StateDir, repo, issue)
@@ -1517,7 +1516,7 @@ func engineWorkspaceDir(cfg config.Config) workflow.WorkspaceDir {
 	if cfg.Runtime.Name == "kubernetes" {
 		place = sandbox.WorkspaceDir
 	}
-	return func(key string, repo ghrepo.Repository, _ claim.Role) string {
+	return func(key string, repo ghrepo.Repository) string {
 		dir, err := place(repo, key)
 		if err != nil {
 			return ""
@@ -2100,7 +2099,7 @@ func (w *workflowRuntime) workingCopy(_ context.Context, c supervise.Claim, d su
 	if c.WorkingRepository == nil {
 		return d.Task, d.News, nil
 	}
-	task := w.engine.WorkingCopyAtSend(d.Task, c.Issue, *c.WorkingRepository, c.Role)
+	task := w.engine.WorkingCopyAtSend(d.Task, c.Issue, *c.WorkingRepository)
 	if len(d.News) == 0 {
 		return task, d.News, nil
 	}
@@ -2108,7 +2107,7 @@ func (w *workflowRuntime) workingCopy(_ context.Context, c supervise.Claim, d su
 	if err != nil {
 		return "", nil, err
 	}
-	own := w.engine.WorkingCopyAtSend(carried.Task, c.Issue, *c.WorkingRepository, c.Role)
+	own := w.engine.WorkingCopyAtSend(carried.Task, c.Issue, *c.WorkingRepository)
 	if own == carried.Task {
 		return task, d.News, nil
 	}

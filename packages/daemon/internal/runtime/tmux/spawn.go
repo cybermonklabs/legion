@@ -199,9 +199,9 @@ func (r *Runtime) workspaceDir(spec runtime.SpawnSpec) (string, error) {
 // workspace as LEGION_WORKSPACE, which its verified reader and its tools read by that path. A
 // link or a file at that path is refused rather than followed: the pane would start wherever it
 // names.
-func (r *Runtime) startDir(spec runtime.SpawnSpec, workspace string) (string, error) {
+func (r *Runtime) startDir(spec runtime.SpawnSpec, issueDir string) (string, error) {
 	if spec.Role != claim.RoleReviewer {
-		return workspace, nil
+		return issueDir, nil
 	}
 	dir, err := reviewerStartDir(r.stateDir, spec.Issue)
 	if err != nil {
@@ -210,15 +210,8 @@ func (r *Runtime) startDir(spec runtime.SpawnSpec, workspace string) (string, er
 	if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
 		return "", fmt.Errorf("the reviewer's start directory: %w", err)
 	}
-	switch info, err := os.Lstat(dir); {
-	case errors.Is(err, fs.ErrNotExist):
-		if err := os.Mkdir(dir, 0o700); err != nil {
-			return "", fmt.Errorf("the reviewer's start directory: %w", err)
-		}
-	case err != nil:
-		return "", fmt.Errorf("the reviewer's start directory: %w", err)
-	case !info.IsDir():
-		return "", fmt.Errorf("the reviewer's start directory %s is not a directory", dir)
+	if err := workspace.MakeReviewerStartDir(dir); err != nil {
+		return "", err
 	}
 	return dir, nil
 }

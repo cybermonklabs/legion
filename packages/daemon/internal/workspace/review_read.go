@@ -24,7 +24,7 @@ func ReadReviewFile(ctx context.Context, git, dir, head, name string) ([]byte, e
 	if err != nil {
 		return nil, err
 	}
-	store, err := openReviewObjectStore(ctx, run, git, dir, reviewStagingRoot)
+	store, err := openReviewObjectStore(ctx, run, dir)
 	if err != nil {
 		return nil, err
 	}

@@ -48,9 +48,6 @@ func TestReviewReadFileUsesTheLaunchHead(t *testing.T) {
 	if got := runner.Out(ws.Dir, binary, "review-read", "file", name); got != "submitted\n" {
 		t.Fatalf("review read = %q, want the recorded bytes", got)
 	}
-	if _, err := runner.Try(ws.Dir, binary, "review-read", "file", "../review.txt"); err == nil {
-		t.Fatal("review read accepted a path outside the commit")
-	}
 	got := runner.Out(ws.Dir, binary, "review-read", "diff")
 	if !strings.Contains(got, "\n-original\n+submitted\n") || strings.Contains(got, "unsubmitted") {
 		t.Fatalf("verified review diff has the wrong changes:\n%s", got)

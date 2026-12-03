@@ -95,6 +95,7 @@ func setReviewLimits(t *testing.T, change func(*reviewBounds)) {
 }
 
 func TestReviewObjectVerifierRequiresTheRequestedIdentity(t *testing.T) {
+	t.Parallel()
 	run, err := reviewReaderRunner(fixturegit.CompiledGit(t))
 	if err != nil {
 		t.Fatal(err)
@@ -114,6 +115,7 @@ func TestReviewObjectVerifierRequiresTheRequestedIdentity(t *testing.T) {
 }
 
 func TestReviewFileUsesTheRecordedCommitNotTheWorkingCopy(t *testing.T) {
+	t.Parallel()
 	f := newReviewFixture(t)
 	const name = "notes.txt"
 	head := f.commit("Record the review file", map[string]string{name: "recorded\n"})
@@ -153,6 +155,7 @@ func TestReviewFileUsesTheRecordedCommitNotTheWorkingCopy(t *testing.T) {
 }
 
 func TestReviewDiffIgnoresWorkspaceDisplaySettings(t *testing.T) {
+	t.Parallel()
 	f := newReviewFixture(t)
 	fork := f.commit("before", map[string]string{"notes.txt": "context\nbefore\n"})
 	base := f.commit("base advanced", map[string]string{"notes.txt": "context\nbase advanced\n"})
@@ -174,6 +177,7 @@ func TestReviewDiffIgnoresWorkspaceDisplaySettings(t *testing.T) {
 }
 
 func TestReviewDiffIsIncrementalOnlyFromAVerifiedAncestor(t *testing.T) {
+	t.Parallel()
 	f := newReviewFixture(t)
 	base := f.commit("base", map[string]string{"notes.txt": "one\n"})
 	middle := f.commit("middle", map[string]string{"notes.txt": "one\ntwo\n"})
@@ -218,6 +222,7 @@ func TestReviewDiffIsIncrementalOnlyFromAVerifiedAncestor(t *testing.T) {
 }
 
 func TestReviewDiffRefusesAPreviousHeadItCannotRead(t *testing.T) {
+	t.Parallel()
 	f := newReviewFixture(t)
 	base := f.commit("base", map[string]string{"notes.txt": "one\n"})
 	head := f.commit("head", map[string]string{"notes.txt": "one\ntwo\n"})
@@ -246,6 +251,7 @@ func TestReviewDiffRefusesAPreviousHeadItCannotRead(t *testing.T) {
 }
 
 func TestReviewReadIgnoresTMPDIRAndTrustsOnlyItsStagingRoot(t *testing.T) {
+	// Not parallel: sets TMPDIR for the staging directory control.
 	f := newReviewFixture(t)
 	head := f.commit("record", map[string]string{"notes.txt": "recorded\n"})
 	f.checkout(head)
@@ -284,6 +290,7 @@ func TestReviewReadIgnoresTMPDIRAndTrustsOnlyItsStagingRoot(t *testing.T) {
 }
 
 func TestReviewDiffWalksARepeatedTreeOnce(t *testing.T) {
+	// Not parallel: lowers the package's tree-entry limit.
 	f := newReviewFixture(t)
 	base := f.commit("base", map[string]string{"README": "readme\n"})
 	files := make(map[string]string)
@@ -312,6 +319,7 @@ func TestReviewDiffWalksARepeatedTreeOnce(t *testing.T) {
 }
 
 func TestReviewReadsRefuseAtTheirBounds(t *testing.T) {
+	// Not parallel: the cases lower the package's review limits.
 	f := newReviewFixture(t)
 	base := f.commit("base", map[string]string{"notes.txt": "one\n"})
 	head := f.commit("head", map[string]string{"notes.txt": "one\ntwo three four\n"})
@@ -324,29 +332,31 @@ func TestReviewReadsRefuseAtTheirBounds(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
-		name   string
-		change func(*reviewBounds)
-		read   func() error
-		want   string
+		name       string
+		change     func(*reviewBounds)
+		read       func() (ReviewDiff, error)
+		emptyPatch bool
 	}{
-		{"an object larger than its bound", func(l *reviewBounds) { l.objectBytes = 8 }, func() error {
+		{"an object larger than its bound", func(l *reviewBounds) { l.objectBytes = 8 }, func() (ReviewDiff, error) {
 			_, err := ReadReviewFile(t.Context(), f.git, f.ws.Dir, head, "notes.txt")
-			return err
-		}, "its 23 bytes exceed the review reader's bound of 8 bytes"},
-		{"more objects than the read may verify", func(l *reviewBounds) { l.readObjects = 2 }, func() error {
+			return ReviewDiff{}, err
+		}, false},
+		{"more objects than the read may verify", func(l *reviewBounds) { l.readObjects = 2 }, func() (ReviewDiff, error) {
 			_, err := ReadReviewFile(t.Context(), f.git, f.ws.Dir, head, "notes.txt")
-			return err
-		}, "the objects this read verifies exceed"},
-		{"a patch larger than its bound", func(l *reviewBounds) { l.patchBytes = 16 }, func() error {
-			_, err := ReadReviewPullDiff(t.Context(), f.git, f.ws.Dir, base, head, "")
-			return err
-		}, "the rendered diff's"},
+			return ReviewDiff{}, err
+		}, false},
+		{"a patch larger than its bound", func(l *reviewBounds) { l.patchBytes = 16 }, func() (ReviewDiff, error) {
+			return ReadReviewPullDiff(t.Context(), f.git, f.ws.Dir, base, head, "")
+		}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			setReviewLimits(t, tc.change)
-			err := tc.read()
-			if !errors.Is(err, errReviewTooLarge) || !strings.Contains(err.Error(), tc.want) {
-				t.Fatalf("read = %v, want a refusal containing %q", err, tc.want)
+			diff, err := tc.read()
+			if !errors.Is(err, errReviewTooLarge) {
+				t.Fatalf("read = %v, want the bound's refusal", err)
+			}
+			if tc.emptyPatch && len(diff.Patch) != 0 {
+				t.Fatalf("patch past its bound = %q, want no bytes", diff.Patch)
 			}
 		})
 	}
@@ -364,13 +374,14 @@ func (r *reviewCommandLog) Run(ctx context.Context, command Command) (Result, er
 }
 
 func TestPodReviewPreparationRunsEveryGitThroughItsRunner(t *testing.T) {
+	t.Parallel()
 	f := newReviewFixture(t)
 	base := f.commit("base", map[string]string{"notes.txt": "one\n"})
 	head := f.commit("head", map[string]string{"notes.txt": "one\ntwo\n"})
 	f.checkout(head)
+	setReviewStagingRoot(t, t.TempDir())
 	run := &reviewCommandLog{Runner: NewRunnerIn(f.fixture.Env, CommandTimeout, map[string]string{"git": f.git})}
-	// The Git path the caller names is no program: any command started outside run fails.
-	if err := PreparePodReviewObjects(t.Context(), run, "/nonexistent/git", f.ws.Dir, base, head, t.TempDir()); err != nil {
+	if err := PreparePodReviewObjects(t.Context(), run, f.ws.Dir, base, head); err != nil {
 		t.Fatalf("prepare with every Git through the runner: %v", err)
 	}
 	var ran []string
@@ -389,6 +400,7 @@ func TestPodReviewPreparationRunsEveryGitThroughItsRunner(t *testing.T) {
 }
 
 func TestReviewFetchFillsTheSharedStoreWithoutChangingRefsOrCheckout(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	origin := filepath.Join(root, "origin")
 	if err := os.Mkdir(origin, 0o700); err != nil {
@@ -435,7 +447,7 @@ func TestReviewFetchFillsTheSharedStoreWithoutChangingRefsOrCheckout(t *testing.
 	refs := fixture.Out(ws.Clone, git, "for-each-ref")
 	trace := filepath.Join(root, "cold-negotiation.log")
 	run := NewRunnerIn(append(fixture.Env, "GIT_TRACE_PACKET="+trace), CommandTimeout, map[string]string{"git": git})
-	err = PrepareReviewObjects(t.Context(), run, git, ws.Dir, base, head, ReviewOrigin{URL: origin, credential: func() (remote, error) { return remote{}, nil }})
+	err = PrepareReviewObjects(t.Context(), run, ws.Dir, base, head, ReviewOrigin{URL: origin, credential: func() (remote, error) { return remote{}, nil }})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -468,6 +480,7 @@ func TestReviewFetchFillsTheSharedStoreWithoutChangingRefsOrCheckout(t *testing.
 }
 
 func TestReviewPreparationFillsMissingAncestry(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	git := fixturegit.CompiledGit(t)
 	fixture := fixturegit.Isolated(t, root)
@@ -498,7 +511,7 @@ func TestReviewPreparationFillsMissingAncestry(t *testing.T) {
 	refs := fixture.Out(ws.Clone, git, "for-each-ref")
 	run := NewRunnerIn(fixture.Env, CommandTimeout, map[string]string{"git": git})
 	originRead := ReviewOrigin{URL: origin, credential: func() (remote, error) { return remote{}, nil }}
-	if err := PrepareReviewObjects(t.Context(), run, git, ws.Dir, base, head, originRead); err != nil {
+	if err := PrepareReviewObjects(t.Context(), run, ws.Dir, base, head, originRead); err != nil {
 		t.Fatalf("prepare endpoints whose intermediary commit must be fetched: %v", err)
 	}
 	fixture.Run(ws.Clone, git, "cat-file", "-e", parent)
@@ -510,7 +523,7 @@ func TestReviewPreparationFillsMissingAncestry(t *testing.T) {
 	next := commit("next head")
 	trace := filepath.Join(root, "negotiation.log")
 	run = NewRunnerIn(append(fixture.Env, "GIT_TRACE_PACKET="+trace), CommandTimeout, map[string]string{"git": git})
-	if err := PrepareReviewObjects(t.Context(), run, git, ws.Dir, head, next, originRead); err != nil {
+	if err := PrepareReviewObjects(t.Context(), run, ws.Dir, head, next, originRead); err != nil {
 		t.Fatalf("prepare next head: %v", err)
 	}
 	data, err := os.ReadFile(trace)

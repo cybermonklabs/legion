@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
@@ -812,14 +813,23 @@ func (s *supervision) reviewerImageWaitHolds(ctx context.Context, issue string, 
 	}) {
 		return true
 	}
-	// A changed image does not override a decision to keep this pod for its work. An ordinary
-	// release or an explicit replacement can still check that work again.
+	// A changed image does not invalidate a workspace check. A newer start or a live role's
+	// later turn can change the workspace, just as for an idle release.
 	decline, err := s.supervisor.store.LastIdleDecline(ctx, s.plan.project, issue)
 	if err != nil {
 		s.log.Warn("supervise: cannot read the decision to keep the old reviewer pod; no review round opens", "issue", issue, "pod", pod, "error", err)
 		return true
 	}
-	return decline.PodUID == pod && !decline.RetryDue(now)
+	if decline.PodUID != pod || decline.RetryDue(now) {
+		return false
+	}
+	for i := range group {
+		c := &group[i]
+		if decline.StartedSince(c.LastStartRow) || (pods.IdleClaim{State: c.State}).Live() && decline.TurnedSince(c.LastTurnStart) {
+			return false
+		}
+	}
+	return true
 }
 
 // roundOpensLine is the line the sweep writes where it opens a round, naming each of the round's

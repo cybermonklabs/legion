@@ -395,8 +395,7 @@ func Location(stateDir string, repository ghrepo.Repository, issue string) (Work
 	}, nil
 }
 
-// ReviewRoot locates retired review clones under stateDir. Non-reviewer pod
-// roles still cannot see this directory on kept issue volumes.
+// ReviewRoot locates retired review clones for cleanup. Pod roles cannot see this directory.
 func ReviewRoot(stateDir string) string { return filepath.Join(stateDir, "reviews") }
 
 // ReviewLocation locates a retired review clone for cleanup. New reviews use
@@ -407,6 +406,24 @@ func ReviewLocation(stateDir string, repository ghrepo.Repository, issue string)
 		return "", err
 	}
 	return filepath.Join(ReviewRoot(stateDir), repository.Owner(), repository.Name(), filepath.Base(located.Dir)), nil
+}
+
+// MakeReviewerStartDir creates the reviewer's neutral launch directory without following a link.
+func MakeReviewerStartDir(dir string) error {
+	switch info, err := os.Lstat(dir); {
+	case err == nil && info.Mode()&fs.ModeSymlink != 0:
+		return fmt.Errorf("the reviewer's start directory %s is a link", dir)
+	case err == nil && !info.IsDir():
+		return fmt.Errorf("the reviewer's start directory %s is not a directory", dir)
+	case err == nil:
+		return nil
+	case !errors.Is(err, fs.ErrNotExist):
+		return fmt.Errorf("the reviewer's start directory %s: %w", dir, err)
+	}
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		return fmt.Errorf("make the reviewer's start directory: %w", err)
+	}
+	return nil
 }
 
 // stateDirOf is the state directory of a path layoutDepth below it: a workspace, a shared clone

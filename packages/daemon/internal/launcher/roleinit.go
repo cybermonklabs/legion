@@ -41,8 +41,7 @@ func systemPath(path string) string { return filepath.Join(roleSystemRoot, path)
 // reviewerStartDir is the directory a pod reviewer's shim, and so its agent, starts in: one of the
 // role's own temporary filesystem, which holds no repository, so the agent loads no project
 // configuration, extension, hook, command or MCP server of the issue workspace
-// (roleWorkspace). The path is the same in the launcher's view and the role's, which reads it
-// against a resumed session's recorded directory (reviewerResumeHold).
+// (roleWorkspace). The reviewer resumes in this same launch directory.
 func reviewerStartDir() string { return systemPath("tmp/legion-review") }
 
 // RoleCover is the directories of an issue pod's roles container that a role's own namespace and

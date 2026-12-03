@@ -60,6 +60,48 @@ func TestEveryTestCallsParallelOrSaysWhyNot(t *testing.T) {
 	testparallel.Require(t, ".")
 }
 
+func TestReviewerGitKeepsItsSettingsAcrossRuntimes(t *testing.T) {
+	t.Parallel()
+	git, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	shim, err := InstallReviewGit(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	workerGit, err := filepath.Abs("../../docker/git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	for _, wrapper := range []struct{ name, path string }{
+		{"tmux", filepath.Join(shim.Bin, "git")},
+		{"sandbox", workerGit},
+	} {
+		t.Run(wrapper.name, func(t *testing.T) {
+			t.Parallel()
+			for _, item := range []struct{ key, caller, reviewer string }{
+				{"core.fsmonitor", "true", "false"},
+				{"core.hooksPath", "unused-hooks", "/dev/null"},
+			} {
+				args := []string{"-c", item.key + "=" + item.caller, "config", "--get", item.key}
+				cmd := exec.CommandContext(t.Context(), git, args...)
+				cmd.Dir = dir
+				if out, err := cmd.CombinedOutput(); err != nil || strings.TrimSpace(string(out)) != item.caller {
+					t.Fatalf("ordinary Git %s = %q, %v; want %q", item.key, out, err, item.caller)
+				}
+				cmd = exec.CommandContext(t.Context(), wrapper.path, args...)
+				cmd.Dir = dir
+				cmd.Env = append(cmd.Environ(), "LEGION_ROLE=reviewer", "PATH="+shim.Bin+string(filepath.ListSeparator)+filepath.Dir(git))
+				if out, err := cmd.CombinedOutput(); err != nil || strings.TrimSpace(string(out)) != item.reviewer {
+					t.Fatalf("reviewer Git %s = %q, %v; want %q", item.key, out, err, item.reviewer)
+				}
+			}
+		})
+	}
+}
+
 // runUnderAHomeOfThePackagesOwn does the setup the comment above describes, makes the directory the
 // seeded remotes' templates go in (seedTemplates), and removes both afterwards. The removal is
 // deferred, so it also runs when the setup below panics. A run killed by a signal still keeps them,
@@ -122,10 +164,11 @@ func (r *recordingRunner) Timeout() time.Duration { return r.timeout }
 func (r *recordingRunner) Run(ctx context.Context, command Command) (Result, error) {
 	r.mu.Lock()
 	r.commands = append(r.commands, Command{
-		Argv:    append([]string(nil), command.Argv...),
-		Env:     append([]string(nil), command.Env...),
-		Dir:     command.Dir,
-		Timeout: command.Timeout,
+		Argv:        append([]string(nil), command.Argv...),
+		Env:         append([]string(nil), command.Env...),
+		Dir:         command.Dir,
+		Timeout:     command.Timeout,
+		stdoutLimit: command.stdoutLimit,
 	})
 	r.mu.Unlock()
 
@@ -1506,7 +1549,7 @@ func TestAZeroRepositoryNeverReachesTheVolume(t *testing.T) {
 		t.Errorf("Fetch with the zero Repository = %v, want it refused", err)
 	}
 	if calls := run.Calls(); len(calls) != 0 {
-		t.Errorf("the refusals ran %q", calls)
+		t.Errorf("the refusals ran %+v", calls)
 	}
 	entries, err := os.ReadDir(state)
 	if err != nil {

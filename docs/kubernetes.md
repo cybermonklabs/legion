@@ -6104,10 +6104,13 @@ The controller's pod is outside the floor: no round covers it, and its next laun
 
 The contract floor remains the `reviewer-own-clone` entry (id 20261130013039).
 The reviewer's agent starts outside the issue workspace.
+Oh My Pi keeps that launch directory when it resumes a review session.
 `LEGION_WORKSPACE` names that workspace, and reads leave its checkout unchanged.
 Role initialization fills missing pull request commits in the existing object store and refuses an unverifiable launch head or base.
 `legion review-read file` and `legion review-read diff` verify the objects they read without loading the workspace's Git configuration.
 Before sending a task or merge-forward message after the recorded head moves, the daemon starts another reviewer generation in the same session.
+The daemon also checks for a changed recorded head when the reviewer's own turn ends.
+The next generation uses the daemon's record, which can lag GitHub after a push.
 The claim's row keeps the head each launch was given (`claims.review_launch_head` and `claims.review_launch_generation`), so a daemon that restarts goes on sending a live reviewer its tasks in the process it found while the head has not moved; only a process an earlier release launched, whose row records no head, is started again at its next task.
 The task or message goes to that generation once it is ready.
 A relaunch whose launch still gives the reviewer another head is not raised a second time for that head: the task waits, with one error line, until the record holds another head.
@@ -6121,7 +6124,8 @@ A reviewer that already runs in such a pod receives neither a new task nor a hel
 A reviewer waiting below the floor exempts its round from the opening limits, not from a project pause.
 A changed worker image alone does not open a round until a review waits for it.
 That wait uses the ordinary opening limits.
-A pod kept for unpushed work does not get another round for the same image mismatch.
+A pod kept for unpushed work does not get another round for the same image mismatch while that workspace check stands.
+A later role start or a live role's later turn lets the daemon check the workspace again.
 The stale-plugin lane does not restart the reviewer in either pod.
 Other roles can continue in the old pod until replacement.
 After resume, a held conflict notice or merge-forward message can wake a released reviewer without delivering it to the old pod.

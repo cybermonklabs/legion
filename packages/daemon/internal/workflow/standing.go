@@ -38,10 +38,9 @@ type Standing struct {
 func (s Standing) String() string { return s.workingCopy + s.lines + s.owners }
 
 // WorkingCopy is the standing of a start of an issue with no plan rows, its working copy line
-// alone: `Working copy: branch legion/<KEY>, directory <dir>.`, with the directory dir gives the
-// issue's working copy on the recorded repository for the phase's role. A task on a distinct
-// branch names its own working copy (taskWorkingCopy). Without a directory or a valid repository,
-// name only the branch.
+// alone: `Working copy: branch legion/<KEY>, directory <dir>.`. If dir gives a directory on the
+// issue's recorded repository, the line names it. A task on a distinct branch names its own
+// working copy (taskWorkingCopy). Without a directory or a valid repository, name only the branch.
 //
 // The line a task is composed with is the record's at the composing, and the task is kept as
 // composed (record.PhaseRow.EntryTask, the claim's pending delivery) and sent later. So every send
@@ -49,7 +48,7 @@ func (s Standing) String() string { return s.workingCopy + s.lines + s.owners }
 // repository that process was launched on (supervise's Claim.WorkingRepository), and the two are
 // the one writer's words: a correction of the issue's repository
 // (record.Store.CorrectIssueRepository) moves the record at once and the process only at its next
-// launch, so the role is told the workspace it is in, and its next launch moves the directory.
+// launch, so the recipient is told the workspace it is in, and its next launch moves the directory.
 func WorkingCopy(issue record.Issue, dir WorkspaceDir) Standing {
 	return workingCopyOf(issue, issue.Key, dir)
 }
@@ -71,14 +70,14 @@ func taskWorkingCopy(issue record.Issue, branch string, dir WorkspaceDir) (Stand
 	return workingCopyOf(issue, name, dir), nil
 }
 
-// workingCopyOf names the working copy on the issue's recorded repository for its phase's role,
-// or the branch alone when that repository cannot be parsed.
+// workingCopyOf names the working copy on the issue's recorded repository, or the branch alone
+// when that repository cannot be parsed.
 func workingCopyOf(issue record.Issue, name string, dir WorkspaceDir) Standing {
 	repo, err := issue.Repository()
 	if err != nil {
-		return Standing{workingCopy: workingCopyAt(name, ghrepo.Repository{}, "", nil)}
+		return Standing{workingCopy: workingCopyAt(name, ghrepo.Repository{}, nil)}
 	}
-	return Standing{workingCopy: workingCopyAt(name, repo, RoleFor(issue.Phase), dir)}
+	return Standing{workingCopy: workingCopyAt(name, repo, dir)}
 }
 
 // workingCopyName takes the issue key or the name of one of its task working copies from branch.
@@ -93,15 +92,15 @@ func workingCopyName(key, branch string) (string, bool) {
 	return name, true
 }
 
-// WorkspaceDir is the directory the runtime starts a role's process of the issue key in, when
-// it works repo (Config.WorkspaceDir), "" where it names none.
-type WorkspaceDir func(key string, repo ghrepo.Repository, role claim.Role) string
+// WorkspaceDir is the directory the runtime gives an issue working copy by repository and key
+// (Config.WorkspaceDir), "" where it names none.
+type WorkspaceDir func(key string, repo ghrepo.Repository) string
 
 // workingCopyAt formats the working-copy line for an issue key or task name.
-func workingCopyAt(name string, repo ghrepo.Repository, role claim.Role, dir WorkspaceDir) string {
+func workingCopyAt(name string, repo ghrepo.Repository, dir WorkspaceDir) string {
 	where := ""
 	if dir != nil {
-		where = dir(name, repo, role)
+		where = dir(name, repo)
 	}
 	if where == "" {
 		return workingCopyOpening(name) + "."
@@ -135,12 +134,12 @@ const workingCopyDirectory = ", directory "
 const workingCopyEnd = "\n"
 
 // WorkingCopyAtSend is task, a worker's task as this package composed it (task, resumeText) and
-// as it is kept until its send, with the working copy line rewritten from the repository and role
-// of the process the task goes to (the daemon's workingCopy). It preserves the task's named
+// as it is kept until its send, with the working copy line rewritten from the repository of the
+// process the task goes to (the daemon's workingCopy). It preserves the task's named
 // working copy and rewrites only its line. A task without that line is returned unchanged.
-func (e *Engine) WorkingCopyAtSend(task, key string, repo ghrepo.Repository, role claim.Role) string {
+func (e *Engine) WorkingCopyAtSend(task, key string, repo ghrepo.Repository) string {
 	name := keptWorkingCopy(task, key)
-	line := workingCopyAt(name, repo, role, e.cfg.WorkspaceDir)
+	line := workingCopyAt(name, repo, e.cfg.WorkspaceDir)
 	start, end, ok := workingCopyLine(task, name, line)
 	if !ok || task[start:end] == line {
 		return task

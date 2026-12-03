@@ -1072,6 +1072,7 @@ func SessionFromVolume(file, root string) (string, error) {
 // while the start command still names the recorded file (launcherCommand's ResumeFile), by which
 // the launcher looks the session up. A launch that trades nothing names no chosen id:
 // `--resume=<file>` on the recorded session when it resumes, and nothing when it starts one.
+// A reviewer resumes in the launch directory, not the directory recorded in the session.
 //
 // Oh My Pi 18.16.0 reads an `--append-system-prompt` value with no newline as a path and appends
 // that file's contents, so the prompt meets no argv bound however long the deployment's
@@ -1081,13 +1082,10 @@ func SessionFromVolume(file, root string) (string, error) {
 // launch the two roots are the image's own (envoyPlugin, legionPlugin); for an installing launch
 // (l.spec.Plugins set, LEGION-164) they are the pair launcherCommand's install wrapper lands under
 // this generation's own directory (pluginRoots), installed before Oh My Pi starts rather than the
-// image's. Extension discovery stays on either way: a pod runs the
-// repository's .omp/extensions, hooks, TypeScript commands, `extensions:` settings and installed
-// profile plugins exactly as a tmux pane always has (the boot gate's pane lane is built on
-// discovery). Repository code runs in the agent's process, which holds the role's credential grant
-// file, the credential helper and the Envoy seed, and may register a provider; the operator's
-// overlay still outranks the repository's settings by Oh My Pi's own order, and the operator
-// route's `enabledModels` still bounds the session's model. The two plugins are roots the worker
+// image's. Extension discovery stays on. Roles that start in the issue workspace use its project
+// configuration. The reviewer starts outside it and keeps that directory on resume. The operator
+// overlay outranks project settings, and the operator route's `enabledModels` bounds the
+// session's model. The two plugins are roots the worker
 // image leaves unlinked from its profile: Oh My Pi loads a plugin that is both installed and named
 // by --extension twice, which the boot gate's pod lane refuses an image for.
 func (l launch) agentArgv(agent []string) []string {
@@ -1099,6 +1097,7 @@ func (l launch) agentArgv(agent []string) []string {
 		envoy, legion = pluginRoots(pluginGenDir(roleStateHome(l.spec.Role), l.spec.Generation))
 	}
 	argv := append(slices.Clone(agent), "--extension", envoy, "--extension", legion, "--model", l.spec.OhMyPiModel())
+	resuming := true
 	switch {
 	case l.spec.ResumeSession != "":
 		argv = append(argv, "--resume="+l.spec.ResumeSession)
@@ -1106,8 +1105,14 @@ func (l launch) agentArgv(agent []string) []string {
 		argv = append(argv, "--resume", l.omp.session)
 	case l.omp.session != "":
 		argv = append(argv, "--session-id", l.omp.session)
+		resuming = false
 	case l.spec.ResumeSessionFile != "":
 		argv = append(argv, "--resume="+l.spec.ResumeSessionFile)
+	default:
+		resuming = false
+	}
+	if resuming && l.spec.Role == claim.RoleReviewer {
+		argv = append(argv, "--resume-in-cwd")
 	}
 	return append(argv, "--mode", "rpc", "--append-system-prompt", systemPromptPath(l.spec.Generation))
 }
