@@ -149,7 +149,10 @@ function layoutHeadOf(answer: EvalLayoutResponse): Pick<EvalLayoutResponse, "win
  *  window, compare range and delivery freshness, and the delivery view's answer time, so a delta
  *  of another view that moves none of them renders no header. The layout views answer the days
  *  too, and sooner for the kinds whose evals view is held until the first screen has painted: a
- *  project whose only view is such a kind (every source missing) names its days from them. */
+ *  project whose only view is such a kind (every source missing) names its days from them. While
+ *  a facet's narrowing waits for its delivery view (`held`, as `useEvalsViews` reads it), the
+ *  header reads the held delivery view, so the days and the freshness line keep the last answer's
+ *  time until the narrowed view lands. */
 function LiveHeader({
   daemon,
   kinds,
@@ -163,13 +166,33 @@ function LiveHeader({
   scope: EvalsScope;
   state: EvalsUrlState;
 }): ReactNode {
-  // The same queries while the scope and the kinds stand, as each section's (`useEvalsViews`).
+  const narrowing = scope.narrowing ?? "";
+  const held = scope.held ?? narrowing;
+  const holding = held !== narrowing && kinds.includes("delivery");
+  // The same queries while the scope and the kinds stand, as each section's (`useEvalsViews`),
+  // the held delivery view's among them while a narrowing waits.
   const queries = useMemo(
-    () =>
-      kinds.map((kind) => ({ ...evalsViewQuery({ ...scope, kind, offset: 0 }), select: headOf })),
-    [kinds, scope]
+    () => [
+      ...kinds.map((kind) => ({
+        ...evalsViewQuery({ ...scope, kind, offset: 0 }),
+        select: headOf,
+      })),
+      ...(holding
+        ? [
+            {
+              ...evalsViewQuery({ ...scope, kind: "delivery", narrowing: held, offset: 0 }),
+              select: headOf,
+            },
+          ]
+        : []),
+    ],
+    [held, holding, kinds, scope]
   );
-  const heads = useQueries({ queries });
+  const all = useQueries({ queries });
+  const own = all[kinds.indexOf("delivery")];
+  const delivery =
+    holding && own?.data === undefined && own?.isError !== true ? all[kinds.length] : own;
+  const heads = kinds.map((kind, index) => (kind === "delivery" ? delivery : all[index]));
   const layoutQueries = useMemo(
     () =>
       kinds
@@ -182,9 +205,9 @@ function LiveHeader({
   );
   const layouts = useQueries({ queries: layoutQueries });
   const first = (
-    heads.find((view) => view.data !== undefined) ?? layouts.find((view) => view.data !== undefined)
+    heads.find((view) => view?.data !== undefined) ??
+    layouts.find((view) => view.data !== undefined)
   )?.data;
-  const delivery = heads[kinds.indexOf("delivery")];
   const freshness = delivery?.data?.delivery_freshness;
   return (
     <EvalsHeader
