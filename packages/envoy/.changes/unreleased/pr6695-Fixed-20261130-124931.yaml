@@ -28,4 +28,4 @@ body: |-
   keeps the earlier due time and a new generation.
 time: 2026-11-30T12:49:31Z
 custom:
-    Issue: merge-window-link-read
+    Issue: pr6695

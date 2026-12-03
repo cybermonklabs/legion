@@ -4,4 +4,4 @@ body: |-
   The list is empty by default, which leaves the merge window off.
 time: 2026-12-01T13:36:39Z
 custom:
-    Issue: merge-window-repos-input
+    Issue: pr6695

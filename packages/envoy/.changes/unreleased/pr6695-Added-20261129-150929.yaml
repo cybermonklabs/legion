@@ -36,4 +36,4 @@ body: |-
   deliveries also need Merge queues read and the `merge_group` event.
 time: 2026-11-29T15:09:29Z
 custom:
-    Issue: merge-window-check-run
+    Issue: pr6695

@@ -4,4 +4,4 @@ body: |-
   App installation, and HTTP status, including retries and conditional reads.
 time: 2026-12-01T13:53:15Z
 custom:
-    Issue: merge-window-request-counts
+    Issue: pr6695
