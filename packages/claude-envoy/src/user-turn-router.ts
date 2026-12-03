@@ -238,6 +238,12 @@ export interface UserTurnRouterOptions {
   readonly commandWaitingMs?: number
 }
 
+export interface PreparedUserTurn {
+  readonly handoff: () => void | Promise<void>
+  /** A confirmed plain Send or Aside. Only its replay can show it after a close. */
+  readonly acceptedPlain?: DispatchDelivery
+}
+
 export interface UserTurnRouter {
   /**
    * Prepares the frame without handing anything to the host. Undefined keeps its card.
@@ -248,8 +254,8 @@ export interface UserTurnRouter {
   prepare(
     rendered: RenderInboundResult,
     checkRecipient: () => void,
-    startHandoff?: () => void,
-  ): Promise<(() => void | Promise<void>) | undefined>
+    startHandoff: () => void,
+  ): Promise<PreparedUserTurn | undefined>
   /** Takes one of the mod's events, to recognise the row each delivered message turned out to
    *  be, which tags that row on the live view's frames. */
   observe(event: ModEvent): void
@@ -547,12 +553,14 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   }
 
   return {
-    async prepare(rendered, checkRecipient, startHandoff = checkRecipient) {
+    async prepare(rendered, checkRecipient, startHandoff) {
       const btw = rendered.delivery
       if (btw?.mode === "btw") {
-        return () => {
-          startHandoff()
-          runBtw(btw)
+        return {
+          handoff: () => {
+            startHandoff()
+            runBtw(btw)
+          },
         }
       }
       const accept = await accepted(rendered, checkRecipient)
@@ -560,15 +568,20 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       const { delivery, turn } = accept
       if (turn.body.startsWith("/")) {
         // The command starts in order but does not hold the queue until its reply.
-        return () => {
-          startHandoff()
-          void runTyped(delivery, turn.body).catch((error: unknown) => {
-            warn(`a command from Dispatch failed — ${messageFor(error)}`)
-          })
+        return {
+          handoff: () => {
+            startHandoff()
+            void runTyped(delivery, turn.body).catch((error: unknown) => {
+              warn(`a command from Dispatch failed — ${messageFor(error)}`)
+            })
+          },
         }
       }
       // The Envoy event id makes the person's write and the card its resend becomes one write.
-      return () => inject(delivery, turn, rendered.envelope?.event_id, startHandoff)
+      return {
+        acceptedPlain: delivery,
+        handoff: () => inject(delivery, turn, rendered.envelope?.event_id, startHandoff),
+      }
     },
     observe(event) {
       // The Claude Code session was handed this event before the router was (`startAgentStream`,

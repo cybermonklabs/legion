@@ -25,6 +25,14 @@ export interface AcceptedUserTurn {
   readonly mode: "aside" | "steer";
 }
 
+/** Reply for an accepted plain message that the closed session returns for replay. */
+export const MOVED_ACCEPTED_SEND_REPLY =
+  "The session closed before the agent saw this message. The message can reach the agent if this session resumes.";
+
+/** Refusal for a queued BTW that cannot start in the original session. */
+export const MOVED_BTW_REFUSAL =
+  "The message was not sent: this session is no longer the one open here.";
+
 /**
  * Transcript entry recording one attempt of a person's direct message this session delivered, as
  * a card or as a turn: `{ message_id, attempt }`. Written before the card or turn goes out and
@@ -80,6 +88,11 @@ export type TypedInputOutcome =
   | { readonly error: string }
   | { readonly hostVersion: string };
 
+/** The command token at the start of the text, including its slash. */
+export function slashCommandFrom(text: string): string | undefined {
+  return /^\/\S+/.exec(text)?.[0];
+}
+
 /**
  * What the session answers on Dispatch for a person's text, or undefined when there is nothing to
  * say: a prompt, skill or command that printed nothing, and, on a host without `pi.sendUserInput`,
@@ -90,7 +103,7 @@ export type TypedInputOutcome =
  * it to its own bounds and refuses a longer one, and the caller posts that refusal.
  */
 export function typedInputReply(text: string, outcome: TypedInputOutcome): string | undefined {
-  const typed = /^\/\S+/.exec(text)?.[0];
+  const typed = slashCommandFrom(text);
   const command = typed ?? "This message";
   if ("error" in outcome) return `${command} was not run: ${outcome.error}`;
   if ("hostVersion" in outcome) {

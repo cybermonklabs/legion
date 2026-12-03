@@ -54,12 +54,14 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
   const { state, warn } = options
 
   return {
-    async prepare(rendered, checkRecipient, startHandoff = checkRecipient) {
+    async prepare(rendered, checkRecipient, startHandoff) {
       const btw = rendered.delivery
       if (btw?.mode === "btw") {
-        return () => {
-          startHandoff()
-          answerBtw(btw, options.ask, options.reply, warn)
+        return {
+          handoff: () => {
+            startHandoff()
+            answerBtw(btw, options.ask, options.reply, warn)
+          },
         }
       }
       const accepted = await acceptUserTurn({
@@ -82,26 +84,31 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
       if (accepted === undefined) return undefined
       const { delivery, turn } = accepted
       if (turn.body.startsWith("/")) {
-        return () => {
-          startHandoff()
-          const said = typedInputReply(turn.body, { error: CODEX_COMMAND_REFUSAL })
-          if (said !== undefined) {
-            void options.reply(delivery, { body: said }).catch((error: unknown) => {
-              warn(replyWarning(delivery.id, error))
-            })
-          }
+        return {
+          handoff: () => {
+            startHandoff()
+            const said = typedInputReply(turn.body, { error: CODEX_COMMAND_REFUSAL })
+            if (said !== undefined) {
+              void options.reply(delivery, { body: said }).catch((error: unknown) => {
+                warn(replyWarning(delivery.id, error))
+              })
+            }
+          },
         }
       }
-      return () => {
-        startHandoff()
-        options.expect(turn.body, turn.messageId)
-        return options.deliver({
-          content: turn.body,
-          dispatchMessageId: turn.messageId,
-          ...(rendered.envelope?.event_id === undefined
-            ? {}
-            : { eventId: rendered.envelope.event_id }),
-        })
+      return {
+        acceptedPlain: delivery,
+        handoff: () => {
+          startHandoff()
+          options.expect(turn.body, turn.messageId)
+          return options.deliver({
+            content: turn.body,
+            dispatchMessageId: turn.messageId,
+            ...(rendered.envelope?.event_id === undefined
+              ? {}
+              : { eventId: rendered.envelope.event_id }),
+          })
+        },
       }
     },
     observe() {

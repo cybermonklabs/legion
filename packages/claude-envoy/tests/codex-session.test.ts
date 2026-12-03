@@ -589,9 +589,13 @@ describe("the Codex router of a person's messages", () => {
       replies,
       router: {
         async route(rendered: RenderInboundResult) {
-          const write = await router.prepare(rendered, () => undefined)
+          const write = await router.prepare(
+            rendered,
+            () => undefined,
+            () => undefined,
+          )
           if (write === undefined) return false
-          await write()
+          await write.handoff()
           return true
         },
       },

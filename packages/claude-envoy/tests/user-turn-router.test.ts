@@ -243,9 +243,13 @@ async function harness(input: {
     replies,
     router: {
       async route(rendered) {
-        const write = await router.prepare(rendered, () => undefined)
+        const write = await router.prepare(
+          rendered,
+          () => undefined,
+          () => undefined,
+        )
         if (write === undefined) return false
-        await write()
+        await write.handoff()
         return true
       },
     },

@@ -11,3 +11,5 @@ The handoff record's Dispatch read (`src/handoff-record.ts`) names no program of
 `acceptUserTurn` records the handled attempt before it asks Dispatch to accept. Oh My Pi, Claude Code and Codex supply the recipient check.
 The shared step checks the recipient around configuration and passes the check to `DispatchClient` for the first accept POST after authentication is ready.
 Dispatch decides whether to accept and supplies the stored body for the turn.
+The host can use the same candidate check to prepare a reply, but only Dispatch's acceptance authorizes a user turn.
+The host plugins share the reply text for an accepted message returned before handoff and for a side question refused after closure.
