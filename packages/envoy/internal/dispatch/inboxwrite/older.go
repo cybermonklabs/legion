@@ -355,13 +355,17 @@ func reachedBefore(ctx context.Context, tx pgx.Tx, thread thread, at time.Time, 
 					union
 					select older.id, older.login
 					from (
-						select array_agg(m.id::text) filter (where mn.node_kind is null) as ids,
+						select array_agg(m.id::text) filter (where m.unmarked) as ids,
 						       array_agg(case when m.author->>'kind' = 'user' and m.created_at < $2
 						                      then user_threads_login(m.author->>'id') end)
-						         filter (where mn.node_kind is null) as logins
-						from messages m
-						left join message_nodes mn on mn.message_id = m.id
-						where m.in_reply_to::text = tree.id
+						         filter (where m.unmarked) as logins
+						from (
+							select m.id, m.author, m.created_at,
+							       not exists (select 1 from message_nodes mn where mn.message_id = m.id and mn.node_kind is not null) as unmarked
+							from messages m
+							where m.in_reply_to::text = tree.id
+							offset 0
+						) m
 					) unmarked
 					cross join lateral unnest(unmarked.ids, unmarked.logins) as older (id, login)
 				) child

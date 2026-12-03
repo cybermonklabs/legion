@@ -3,8 +3,6 @@ package store
 import (
 	"cmp"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -17,7 +15,9 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-// heldRelations are the 28 relations the migration census holds; keep equal to heldTables.
+// heldRelations are the 28 relations that production's long reads hold below the migration
+// runner's free-share cut (28.0% of samples), so no audited migration may take ACCESS EXCLUSIVE on
+// any of them.
 var heldRelations = []string{
 	"graph_nodes",
 	"artifacts",
@@ -102,14 +102,11 @@ func readOlderMigrations(t *testing.T) map[string]string {
 	return older
 }
 
-// migrationMatchesOlder reports whether migration m appears in older with the same SHA-256 digest.
+// migrationMatchesOlder reports whether migration m appears in older with the same SHA-256 digest
+// (pgmigrate.Load computes m.Checksum as the lower-case hex SHA-256 of m.SQL).
 func migrationMatchesOlder(m pgmigrate.Migration, older map[string]string) bool {
 	want, ok := older[m.Name]
-	if !ok {
-		return false
-	}
-	sum := sha256.Sum256([]byte(m.SQL))
-	return hex.EncodeToString(sum[:]) == want
+	return ok && m.Checksum == want
 }
 
 const (
@@ -163,29 +160,28 @@ func TestOneInboxMigrationsTakeNoAccessExclusiveOnHeldRelations(t *testing.T) {
 	t.Parallel()
 	migrations := shippedMigrations(t)
 	older := readOlderMigrations(t)
+	audited := make(map[string]bool)
+	for _, m := range migrations {
+		if !migrationMatchesOlder(m, older) {
+			audited[m.Name] = true
+		}
+	}
 
 	t.Run("every older migration is embedded", func(t *testing.T) {
-		embedded := make(map[string]pgmigrate.Migration, len(migrations))
+		embedded := make(map[string]bool, len(migrations))
 		for _, m := range migrations {
-			embedded[m.Name] = m
+			embedded[m.Name] = true
 		}
 		for name := range older {
-			if _, ok := embedded[name]; !ok {
+			if !embedded[name] {
 				t.Errorf("%s lists %s, which is not in the embedded migrations", olderMigrationsPath, name)
 			}
 		}
-		auditedCount := 0
-		for _, m := range migrations {
-			if !migrationMatchesOlder(m, older) {
-				auditedCount++
-			}
-		}
-		if auditedCount == 0 {
+		if len(audited) == 0 {
 			t.Errorf("every embedded migration matches %s; nothing would be audited", olderMigrationsPath)
 		}
 		for _, name := range expectedGraphEdgesRestatements {
-			m, ok := embedded[name]
-			if !ok || migrationMatchesOlder(m, older) {
+			if !audited[name] {
 				t.Errorf("expectedGraphEdgesRestatements lists %s, which must be an audited embedded migration", name)
 			}
 		}
@@ -208,7 +204,7 @@ func TestOneInboxMigrationsTakeNoAccessExclusiveOnHeldRelations(t *testing.T) {
 	var graphEdgesAccessExclusive []string
 
 	for _, migration := range migrations {
-		if migrationMatchesOlder(migration, older) {
+		if !audited[migration.Name] {
 			if err := store.applyMigration(ctx, migrations, migration); err != nil {
 				t.Fatalf("apply %s: %v", migration.Name, err)
 			}
@@ -400,12 +396,16 @@ func auditMigrationLocksUnderReader(ctx context.Context, connString string, migr
 	defer execCancel()
 	execDone := make(chan error, 1)
 
-	var observedGranted []migrationLock
+	type observedLockKey struct {
+		oid  uint32
+		mode string
+	}
+	observedGranted := map[observedLockKey]migrationLock{}
 	if migration.NonTransactional {
 		// A concurrent index build releases its ShareUpdateExclusiveLock before ExecNonTransactional
 		// returns. Install a ddl_command_end trigger on the migrator connection to record each
-		// created index's target table OID (pgmigratetest.go:227-241) so the audit reports the real
-		// lock rather than claiming none.
+		// created index's target table OID (as pgmigratetest.CheckTouchedTablesAgainstLocks does)
+		// so the audit reports the real lock rather than claiming none.
 		if _, err := migrator.Exec(ctx, `
 			create temp table one_inbox_lock_audit_targets (relation oid);
 			create function pg_temp.one_inbox_lock_audit_targets() returns event_trigger language plpgsql as $body$
@@ -481,7 +481,9 @@ poll:
 						Granted:   false,
 					})
 				} else if row.Granted && migration.NonTransactional {
-					observedGranted = append(observedGranted, row)
+					if _, existed := existedBefore[row.OID]; existed && lockModeRank(row.Mode) >= lockModeRank("ShareUpdateExclusiveLock") {
+						observedGranted[observedLockKey{oid: row.OID, mode: row.Mode}] = row
+					}
 				}
 			}
 			if len(result.Findings) > 0 {
@@ -518,15 +520,17 @@ poll:
 		return result, fmt.Errorf("read final pg_locks for %s: %w", migration.Name, err)
 	}
 	if migration.NonTransactional {
-		finalRows = append(finalRows, observedGranted...)
+		for _, row := range observedGranted {
+			finalRows = append(finalRows, row)
+		}
 		targetRows, err := migrator.Query(ctx, `select distinct relation from one_inbox_lock_audit_targets`)
 		if err != nil {
 			return result, fmt.Errorf("read concurrent index targets for %s: %w", migration.Name, err)
 		}
+		defer targetRows.Close()
 		for targetRows.Next() {
 			var oid uint32
 			if err := targetRows.Scan(&oid); err != nil {
-				targetRows.Close()
 				return result, fmt.Errorf("scan concurrent index target for %s: %w", migration.Name, err)
 			}
 			if name, existed := existedBefore[oid]; existed {

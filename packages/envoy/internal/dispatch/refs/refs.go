@@ -297,14 +297,15 @@ func (r Replacement) Queue(b *store.WriteBatch) {
 		// where an item has no node yet so the roll tick's citation pass catches it once the node
 		// arrives. A row the source already held conflicts and returns nothing, so a surviving row
 		// keeps the marker it has, or none.
+		const insertRefs = `
+			insert into refs (from_kind, from_id, to_kind, to_id, created_at)
+			select $1, $2, target.kind, target.id, coalesce($5::timestamptz, now())
+			from unnest($3::text[], $4::text[]) as target(kind, id)
+			on conflict (from_kind, from_id, to_kind, to_id) do nothing`
 		switch {
 		case r.scope.held:
 			b.Queue("write reference", `
-				with inserted as (
-					insert into refs (from_kind, from_id, to_kind, to_id, created_at)
-					select $1, $2, target.kind, target.id, coalesce($5::timestamptz, now())
-					from unnest($3::text[], $4::text[]) as target(kind, id)
-					on conflict (from_kind, from_id, to_kind, to_id) do nothing
+				with inserted as (`+insertRefs+`
 					returning from_kind, from_id, to_kind, to_id
 				)
 				insert into ref_tuples_stored (from_kind, from_id, to_kind, to_id)
@@ -312,14 +313,10 @@ func (r Replacement) Queue(b *store.WriteBatch) {
 				where octet_length(to_id) <= $6
 				on conflict do nothing
 			`, r.fromKind, r.fromID, r.kinds, r.ids, r.insertedAt, graphstore.MaxAddressBytes)
-		case r.fromKind == string(ItemComment) || r.fromKind == string(ItemMessage) || r.fromKind == string(ItemAsk):
+		case slices.Contains(itemKinds, ItemKind(r.fromKind)):
 			// kept for one release: inbox-roll-catch-up
 			b.Queue("write reference", `
-				with inserted as (
-					insert into refs (from_kind, from_id, to_kind, to_id, created_at)
-					select $1, $2, target.kind, target.id, coalesce($5::timestamptz, now())
-					from unnest($3::text[], $4::text[]) as target(kind, id)
-					on conflict (from_kind, from_id, to_kind, to_id) do nothing
+				with inserted as (`+insertRefs+`
 					returning from_kind, from_id, to_kind, to_id
 				)
 				insert into refs_item_tuples_owed (from_kind, from_id, to_kind, to_id)
@@ -328,12 +325,7 @@ func (r Replacement) Queue(b *store.WriteBatch) {
 				on conflict do nothing
 			`, r.fromKind, r.fromID, r.kinds, r.ids, r.insertedAt, graphstore.MaxAddressBytes)
 		default:
-			b.Queue("write reference", `
-				insert into refs (from_kind, from_id, to_kind, to_id, created_at)
-				select $1, $2, target.kind, target.id, coalesce($5::timestamptz, now())
-				from unnest($3::text[], $4::text[]) as target(kind, id)
-				on conflict (from_kind, from_id, to_kind, to_id) do nothing
-			`, r.fromKind, r.fromID, r.kinds, r.ids, r.insertedAt)
+			b.Queue("write reference", insertRefs, r.fromKind, r.fromID, r.kinds, r.ids, r.insertedAt)
 		}
 	}
 	queueSettleSourceOwed(b, r.fromKind, r.fromID, r.forms)

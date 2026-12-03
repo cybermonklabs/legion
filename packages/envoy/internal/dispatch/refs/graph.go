@@ -239,11 +239,27 @@ func keyedBlockArm(blockKind, ids, source string) string {
 // reading currentTuple makes). A keyed tuple arm keeps its row while newest.asserted holds and
 // answers the edge at that tuple's time and sequence, as the view's store arms answer it.
 func newestTuple(fromKind, fromID, kind, toKind, toID string) string {
-	return `cross join lateral (` + graphstore.CurrentTupleRead(`t.from_kind, t.from_id, t.kind, t.to_kind, t.to_id`,
-		`t.at, t.legacy_source_seq, t.asserted`,
-		`t.from_kind = `+fromKind+` and t.from_id = `+fromID+` and t.kind = `+kind+`
-					and t.to_kind = `+toKind+` and t.to_id = `+toID+` and t.to_kind <> '`+graphstore.KindValue+`'`) + `
+	return `cross join lateral (` + newestTupleRead("", fromKind, fromID, kind, toKind, toID) + `
 				) newest`
+}
+
+// newestTupleWhen is newestTuple as a left join lateral guarded by guard: when guard is false the
+// lateral returns no row without probing graph_tuples, so an arm over a table whose marker sits in
+// a side table can serve both unmarked and marked rows in one scan of the target index.
+func newestTupleWhen(guard, fromKind, fromID, kind, toKind, toID string) string {
+	return `left join lateral (` + newestTupleRead(guard, fromKind, fromID, kind, toKind, toID) + `
+				) newest on true`
+}
+
+func newestTupleRead(guard, fromKind, fromID, kind, toKind, toID string) string {
+	prefix := ""
+	if guard != "" {
+		prefix = guard + ` and `
+	}
+	return graphstore.CurrentTupleRead(`t.from_kind, t.from_id, t.kind, t.to_kind, t.to_id`,
+		`t.at, t.legacy_source_seq, t.asserted`,
+		prefix+`t.from_kind = `+fromKind+` and t.from_id = `+fromID+` and t.kind = `+kind+`
+					and t.to_kind = `+toKind+` and t.to_id = `+toID+` and t.to_kind <> '`+graphstore.KindValue+`'`)
 }
 
 // storeNodeStands is the view's test of the node a store arm's edge comes from: the store holds
@@ -290,12 +306,7 @@ func keyedRefsArm(blockKind string) string {
 				from refs r
 				left join ref_tuples_stored rts on rts.from_kind = r.from_kind and rts.from_id = r.from_id
 					and rts.to_kind = r.to_kind and rts.to_id = r.to_id
-				left join lateral (` + graphstore.CurrentTupleRead(`t.from_kind, t.from_id, t.kind, t.to_kind, t.to_id`,
-		`t.at, t.legacy_source_seq, t.asserted`,
-		`rts.from_kind is not null and `+inSources+`
-					and t.from_kind = r.from_kind and t.from_id = r.from_id and t.kind = r.kind
-					and t.to_kind = r.to_kind and t.to_id = r.to_id and t.to_kind <> '`+graphstore.KindValue+`'`) + `
-				) newest on true
+				` + newestTupleWhen(`rts.from_kind is not null and `+inSources, `r.from_kind`, `r.from_id`, `r.kind`, `r.to_kind`, `r.to_id`) + `
 				where r.to_kind = '` + blockKind + `' and r.to_id = k.node_id
 				and (rts.from_kind is null or (` + inSources + ` and newest.asserted and ` + storeNodeStands(`r.from_kind`, `r.from_id`) + `))`
 }
@@ -317,12 +328,7 @@ func keyedItemBlockArm(item ItemKind, blockKind string) string {
 				from ` + itemBlockLinks(item) + `
 				left join ` + tables.refNodes + ` rn on rn.` + tables.item + ` = r.` + tables.item + ` and rn.block_id = r.block_id
 					and rn.to_kind = r.to_kind and rn.to_id = r.to_id and rn.kind = r.kind
-				left join lateral (` + graphstore.CurrentTupleRead(`t.from_kind, t.from_id, t.kind, t.to_kind, t.to_id`,
-		`t.at, t.legacy_source_seq, t.asserted`,
-		`rn.block_id is not null and `+carried+`
-					and t.from_kind = rn.node_kind and t.from_id = rn.node_address and t.kind = r.kind
-					and t.to_kind = r.to_kind and t.to_id = r.to_id and t.to_kind <> '`+graphstore.KindValue+`'`) + `
-				) newest on true
+				` + newestTupleWhen(`rn.block_id is not null and `+carried, `rn.node_kind`, `rn.node_address`, `r.kind`, `r.to_kind`, `r.to_id`) + `
 				where r.to_kind = '` + blockKind + `' and r.to_id = k.node_id and ` + itemBlockCurrent + `
 				and (rn.block_id is null or (` + carried + ` and newest.asserted and ` + storeNodeStands(`rn.node_kind`, `rn.node_address`) + `))`
 }

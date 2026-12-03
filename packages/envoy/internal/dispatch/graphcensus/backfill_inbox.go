@@ -311,7 +311,7 @@ func (g *storeGrowth) wrote(ctx context.Context, database *store.Store, wrote in
 	if g.grown < storeGrowthFloor+g.rows/10 {
 		return nil
 	}
-	if _, err := database.Pool.Exec(ctx, `analyze graph_tuples, graph_nodes`); err != nil {
+	if _, err := database.Pool.Exec(ctx, `analyze graph_tuples, graph_nodes, message_nodes, comment_tuples_stored`); err != nil {
 		return fmt.Errorf("analyze the store the backfill has grown: %w", err)
 	}
 	return g.read(ctx, database)
@@ -1801,9 +1801,10 @@ func (kind inboxItemKind) citationsOwedRows() string {
 // citationsQueued is the refs rows out of an item of kind the trigger of migration 20261122100114
 // queued as a build before this one inserted them (refs_item_tuples_owed), each joined to its refs
 // row, r, and read by citationsOwedRows: the rows the block-index tick's catch-up reads in place of
-// refs whole (rollPasses). Every row this release writes for an item holds its row of
-// ref_tuples_stored from its own insert, where its far end fits the store's bound, so the rows the
-// citation pass owes after the backfill are an older build's, and each is queued.
+// refs whole (rollPasses). Every row this release writes for an item whose node is held carries
+// its row of ref_tuples_stored from its own insert, and a row this release writes for an item
+// holding no node yet is queued by refs.Replacement.Queue, so every owed citation after the
+// backfill is queued.
 // kept for one release: inbox-roll-catch-up
 func (kind inboxItemKind) citationsQueued() string {
 	return `

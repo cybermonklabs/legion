@@ -1565,11 +1565,16 @@ func (i ItemIndexing) queueBlocks(b *store.WriteBatch) error {
 		}
 	}
 	if len(namedIDs) > 0 {
+		// kept for one release: inbox-roll-catch-up
 		b.Queue(fmt.Sprintf("name the block nodes of %s %s", kind, itemID), `
-			insert into `+tables.blockNodes+` (`+tables.item+`, block_id, node_kind, node_address)
-			select $1::uuid, id, $2, '`+string(kind)+`/' || $1::uuid::text || '#' || id
-			from unnest($3::text[]) as id
-			on conflict (`+tables.item+`, block_id) do nothing
+			with named as (
+				insert into `+tables.blockNodes+` (`+tables.item+`, block_id, node_kind, node_address)
+				select $1::uuid, id, $2, '`+string(kind)+`/' || $1::uuid::text || '#' || id
+				from unnest($3::text[]) as id
+				on conflict (`+tables.item+`, block_id) do nothing
+			)
+			delete from `+tables.blockNodesOwed+`
+			where `+tables.item+` = $1::uuid and block_id = any($3)
 		`, itemID, BlockNodeKind, namedIDs)
 	}
 	if len(unnamedIDs) > 0 {
@@ -1689,6 +1694,7 @@ func (i ItemIndexing) queueBlockRefs(b *store.WriteBatch) {
 	if len(pairs) == 0 {
 		return
 	}
+	// kept for one release: inbox-roll-catch-up
 	b.Queue(fmt.Sprintf("record the block mentions of %s %s", kind, itemID), `
 		with inserted as (
 			insert into `+tables.refs+` (`+tables.item+`, block_id, from_node, to_kind, to_id, kind, created_at, source_seq)
@@ -1700,14 +1706,23 @@ func (i ItemIndexing) queueBlockRefs(b *store.WriteBatch) {
 			                and r.to_kind = p.to_kind and r.to_id = p.to_id
 			on conflict (`+tables.item+`, block_id, to_kind, to_id, kind) do nothing
 			returning `+tables.item+`, block_id, from_node, to_kind, to_id, kind
+		),
+		named as (
+			insert into `+tables.refNodes+` (`+tables.item+`, block_id, to_kind, to_id, kind, node_kind, node_address)
+			select ins.`+tables.item+`, ins.block_id, ins.to_kind, ins.to_id, ins.kind, $10, ins.from_node
+			from inserted ins
+			join unnest($2::text[], $3::text[], $4::text[], $5::text[], $9::boolean[]) as p (block_id, kind, to_kind, to_id, stated)
+			  on p.block_id = ins.block_id and p.kind = ins.kind and p.to_kind = ins.to_kind and p.to_id = ins.to_id
+			where p.stated
+			on conflict (`+tables.item+`, block_id, to_kind, to_id, kind) do nothing
 		)
-		insert into `+tables.refNodes+` (`+tables.item+`, block_id, to_kind, to_id, kind, node_kind, node_address)
-		select ins.`+tables.item+`, ins.block_id, ins.to_kind, ins.to_id, ins.kind, $10, ins.from_node
-		from inserted ins
-		join unnest($2::text[], $3::text[], $4::text[], $5::text[], $9::boolean[]) as p (block_id, kind, to_kind, to_id, stated)
-		  on p.block_id = ins.block_id and p.kind = ins.kind and p.to_kind = ins.to_kind and p.to_id = ins.to_id
-		where p.stated
-		on conflict (`+tables.item+`, block_id, to_kind, to_id, kind) do nothing
+		delete from `+tables.refNodesOwed+`
+		where `+tables.item+` = $1::uuid
+		  and (block_id, kind, to_kind, to_id) in (
+		      select p.block_id, p.kind, p.to_kind, p.to_id
+		      from unnest($2::text[], $3::text[], $4::text[], $5::text[], $9::boolean[]) as p (block_id, kind, to_kind, to_id, stated)
+		      where p.stated
+		  )
 	`, itemID, blockIDs, kinds, toKinds, toIDs, string(kind), i.at, i.firstIndexing, i.linkNamed, BlockNodeKind)
 	var owedBlocks, owedToKinds, owedToIDs, owedKinds []string
 	for index, pair := range pairs {
