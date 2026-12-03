@@ -2460,7 +2460,7 @@ func (r *keptRun) finishRow(row record.OutboxRow) error {
 func (r *keptRun) retryRow(row record.OutboxRow, runErr error) error {
 	return store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		now := time.Now().UTC()
-		return r.records.RetryOutbox(r.ctx, tx, row.ID, row.LeaseToken, now, runErr.Error(), row.Wait, now)
+		return r.records.RetryOutbox(r.ctx, tx, row.ID, row.LeaseToken, now, runErr.Error(), nil, row.Wait, now)
 	})
 }
 

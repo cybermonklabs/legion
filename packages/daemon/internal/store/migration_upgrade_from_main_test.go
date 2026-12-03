@@ -215,14 +215,16 @@ func TestADatabaseMainMigratedUpgradesWithEveryRowItHolds(t *testing.T) {
 // one deletes the controller notices of two kinds the daemon no longer writes, and 20261126110259
 // rewrites outbox_kind_check over the rows main's daemon left, and so do dispatch://INFRA-3931's
 // state events (20261126163320), dispatch://INFRA-5602's run retros (20261126164240), the removal
-// of the merge holds (20261129041016), the controller publication (20261201022639), the
-// done-by-checks and merged-new-work migrations and then the task copies (20261202072600), whose
-// list, written after every other, is the last word of the check, none of which main has recorded
-// either. Between the run retros and the removal, dispatch://INFRA-4131's outbox waits
-// (20261127174946) add the seven columns of a row's wait to the outbox over those same rows, and
-// after the controller publication 20261201022640 adds controllers.publication_revision. The
-// upgrade applies each of them whatever main's newest version is: Store.apply asks each migration
-// whether its own version is recorded.
+// of the merge holds (20261129041016), the controller publication (20261201022639, beside
+// 20261201022640, which adds controllers.publication_revision), the done-by-checks and
+// merged-new-work migrations and then the task copies (20261202072600), whose list, written after
+// every other, is the last word of the check. Between the run retros and the removal,
+// dispatch://INFRA-4131's outbox waits (20261127174946) add the seven columns of a row's wait to
+// the outbox over those same rows. The stacked merge record and the branch refusals write no such
+// kind list, the outbox kinds write none of the old kind, and the database main migrated holds no
+// migration above migrations.OutboxKinds, which the loop below skips. Main has recorded none of
+// the versions this map names, and the upgrade applies each of them whatever main's newest version
+// is: Store.apply asks each migration whether its own version is recorded.
 var thisBranchsMigrationsMainLacks = map[int]bool{
 	// The baseline predates the stacked merge record, which writes no kind list.
 	mergedIntoIssueBaseVersion: true,
