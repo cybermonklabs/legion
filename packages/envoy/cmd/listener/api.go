@@ -959,7 +959,7 @@ const senderStampReadTimeout = 1 * time.Second
 // 503, and so is a resolution of the holder it names that did not answer.
 func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		record := &requestRecord{logger: logger, line: "listener send", laneKey: "target_session"}
+		record, w := beginMessageRoute(w, r, logger, sendRoute)
 		if r.Method != http.MethodPost {
 			record.refuse(w, http.StatusMethodNotAllowed, outcomeInvalidRequest, "method not allowed")
 			return
@@ -979,6 +979,8 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		body = request.MessageBody
 		targetSession = strings.TrimSpace(request.TargetSession)
 		record.lane = targetSession
+		record.role = request.Role
+		record.source, record.sourceSession = body.Source, body.SourceSession
 		if refusal := sessionNotBound(r, logger, strings.TrimSpace(body.SourceSession)); refusal != "" {
 			record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, refusal, "source_session")
 			return
@@ -1468,7 +1470,7 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		// The topic publish's budget, and the role publish's first resolution and its delivery
 		// window (publishDeliveryWindow), count from arrival on the route's clock.
 		arrived := d.clk().Now()
-		record := &requestRecord{logger: logger, line: "listener publish", laneKey: "topic"}
+		record, w := beginMessageRoute(w, r, logger, publishRoute)
 		if r.Method != http.MethodPost {
 			record.refuse(w, http.StatusMethodNotAllowed, outcomeInvalidRequest, "method not allowed")
 			return
@@ -1481,6 +1483,7 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		// The topic is recorded as the envelope will carry it, untrimmed, so a request refused for
 		// the spelling of its topic records the spelling that was refused.
 		record.lane = request.Topic
+		record.source, record.sourceSession = request.Source, request.SourceSession
 		if refusal := sessionNotBound(r, logger, strings.TrimSpace(request.SourceSession)); refusal != "" {
 			record.refuse(w, http.StatusForbidden, outcomeCapabilityRefused, refusal, "source_session")
 			return
@@ -4280,8 +4283,8 @@ func registerV1Routes(v1 *http.ServeMux, d *listenerDeps, machineID string, logg
 	v1.Handle("/v1/sessions", sessionsHandler(d.registry, d.sessions, d.repositories))
 	v1.Handle("/v1/sessions/", deleteSessionHandler(d, logger))
 	v1.Handle(relaySocketPattern, relaySocketRoute(d.relaySockets))
-	v1.HandleFunc("/v1/messages/send", sendHandler(d, logger))
-	v1.HandleFunc("/v1/messages/publish", publishHandler(d, logger))
+	v1.HandleFunc(sendRoute, sendHandler(d, logger))
+	v1.HandleFunc(publishRoute, publishHandler(d, logger))
 	v1.HandleFunc("/v1", func(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusNotFound, "not found")
 	})

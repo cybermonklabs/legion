@@ -69,6 +69,9 @@ type listenerDeps struct {
 	// handoff hands a send or role publish no live session takes to a stopped Legion agent's
 	// daemon (handOffToLegion); nil hands nothing off.
 	handoff *legionHandoff
+	// keepRoleWithoutSourceSession lets a role publish be kept even when no sender would hear
+	// that its copy expired (roleSend.noHolder). It is set once at startup and defaults to false.
+	keepRoleWithoutSourceSession bool
 	// ciStore is nil on a listener that mounts no GitHub webhook route, the one route that uses it.
 	ciStore *cistore.Store
 	// roleLane is the role lane's own client (bus.ConnectRoleLane), nil in a test that builds the
@@ -993,7 +996,7 @@ func webhookRoutes(cfg *webhook.WebhookConfig, refused *metrics.Counter, opts ..
 	var routes []webhookRoute
 	if github := cfg.GitHub; github != nil {
 		routes = append(routes, webhookRoute{"/webhook/github", func(publisher webhook.Publisher, ciStore *cistore.Store) http.Handler {
-			return webhook.GitHubHandler(github.Secret, github.MentionTrigger, github.ReviewerAppID, github.VerdictAppID, publisher, ciStore, bodies)
+			return webhook.GitHubHandler(github.Secret, github.MentionTrigger, github.VerdictAppID, publisher, ciStore, bodies)
 		}})
 	}
 	if slack := cfg.Slack; slack != nil {
@@ -1265,6 +1268,8 @@ func main() {
 	// meets them.
 	warnIgnoredEnv(logger, "ENVOY_HOST_BRIDGE", "the listener no longer pushes a message to a session's serve port, so it opens no connection this would address")
 	warnIgnoredEnv(logger, "ENVOY_SUBSCRIBE_ALL_TOPICS", "the listener no longer holds a live topics subscription, so there is no such subscription to turn on")
+	keepRoleWithoutSourceSession := os.Getenv("ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION") == "1"
+	logger.Info("listener role publish compatibility", slog.Bool("keep_role_without_source_session", keepRoleWithoutSourceSession))
 	apiToken := os.Getenv("ENVOY_API_TOKEN")
 	oidcIssuer, oidcAudience, err := resolveListenerOIDCConfig(os.Getenv)
 	if err != nil {
@@ -1373,6 +1378,13 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+	var proxyListener net.Listener
+	if port, set := os.LookupEnv("ENVOY_PROXY_PORT"); set {
+		proxyListener, err = listenProxyHTTP(ln.(*net.TCPListener), port, logger)
+		if err != nil {
+			log.Fatal(err)
+		}
+	}
 
 	// Shared state: deps stays nil until the durable consumer binds (/healthz reads it), v1Deps
 	// until /v1 opens (the list gauges read it).
@@ -1472,18 +1484,23 @@ func main() {
 	// that read it.
 	mux.HandleFunc("/readyz", readyzHandler(v1Gate, &v1Deps))
 
-	// Phase 4: Start HTTP server on the listener Phase 2 holds.
+	// Phase 4: Both ports share the same server, routes, auth and shutdown.
 	server := newHTTPServer(mux, storeRequestWaitOr(10*time.Second))
-	fatal := make(chan error, 1)
-	go func() {
-		if err := server.Serve(ln); err != http.ErrServerClosed {
+	fatal := make(chan error, 2)
+	serve := func(listener net.Listener) {
+		if err := server.Serve(listener); err != http.ErrServerClosed {
 			fatal <- err
 		}
-	}()
+	}
+	go serve(ln)
 	listeningAt := time.Now()
 	// The address ln is bound to, whether inherited or bound here, so the line names the port a
 	// kernel chose (PORT=0 or a socket a harness opened on port 0).
 	logger.Info("envoy-listener listening", slog.String("addr", ln.Addr().String()))
+	if proxyListener != nil {
+		go serve(proxyListener)
+		logger.Info("envoy-listener PROXY listening", slog.String("addr", proxyListener.Addr().String()))
+	}
 
 	// Phase 5: Connect to NATS (main goroutine — log.Fatal is safe here). The listener and
 	// Dispatch's server both own ENVOY_NOTIFICATIONS: this client ensures the stream on this
@@ -2025,6 +2042,8 @@ func main() {
 		// A test build's registration budget (storeRequestWait); 0 in every deployed build, which
 		// keeps the route budget.
 		registrationBudget: storeRequestWait(),
+
+		keepRoleWithoutSourceSession: keepRoleWithoutSourceSession,
 	}
 	openV1Routes(v1Gate, ready, &v1Deps, cfg.MachineID, logger, listeningAt)
 
