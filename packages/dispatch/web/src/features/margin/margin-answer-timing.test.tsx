@@ -93,13 +93,15 @@ test("an unanchored ask answered in the issue margin gives its named answer mark
   const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([]);
   // The answer goes through the client's own transport, which opts in to timing and reads the
   // response's timing ID, as in the browser.
-  const fetchAnswer = spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+  async function answerFetch(input: RequestInfo | URL): Promise<Response> {
     const url = new URL(input instanceof Request ? input.url : String(input), location.href);
     if (url.pathname !== `/api/v1/asks/${unanchoredAsk.id}/answer`) {
       throw new Error(`unexpected request ${url.pathname}`);
     }
     return Response.json(answeredAsk, { headers: { [DISPATCH_TIMING_ID]: timingId } });
-  });
+  }
+  answerFetch.preconnect = () => {};
+  const fetchAnswer = spyOn(globalThis, "fetch").mockImplementation(answerFetch);
   const path = buildIssuePath({ key: issue.key, kind: "issue" });
   history.replaceState(null, "", path);
   startBrowserVisit(path, "/issues/:key/*", "issue", issue.key, null);
