@@ -129,6 +129,9 @@ jobs:
       # The checks whose subject is text, in a job with no database: no label term, only
       # the every-job one above, since it is one of the cheapest jobs of the file.
       text_checks: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.text_checks }}
+      # The code-rule analyzers' tests and their vet of packages/envoy, split off text-checks so
+      # they lengthen no pull request's chain of jobs: no label term either, for the same reason.
+      code_rules: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.code_rules }}
       envoy_go_race: ${{ steps.scope.outputs.every_job && 'true' || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'lane:envoy_go_race')) && steps.filter.outputs.envoy_go_race || 'false' }}
       envoy_go_race_api: ${{ steps.scope.outputs.every_job && 'true' || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'lane:envoy_go_race_api')) && steps.filter.outputs.envoy_go_race_api || 'false' }}
       envoy_go_claim_model: ${{ steps.scope.outputs.every_job && 'true' || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'lane:envoy_go_claim_model')) && steps.filter.outputs.envoy_go_claim_model || 'false' }}
@@ -727,6 +730,22 @@ jobs:
       checks: write
     uses: ./.github/workflows/ci-job-text-checks.yaml
     with:
+      # why: .github/ci-notes/ci.md#two-jobs-that-call-one-file
+      job: text-checks
+      ci-ok-changes: ${{ toJSON(needs.changes) }}
+
+  # why: .github/ci-notes/ci.md#the-code-rule-analyzers-job-in-two-legs-beside-text-checks
+  code-rules:
+    needs: changes
+    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (needs.changes.result != 'success' || needs.changes.outputs.code_rules == 'true') }}
+    permissions:
+      contents: read
+      actions: read
+      checks: write
+    uses: ./.github/workflows/ci-job-text-checks.yaml
+    with:
+      # why: .github/ci-notes/ci.md#two-jobs-that-call-one-file
+      job: code-rules
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
   # why: .github/ci-notes/ci.md#the-race-lane-what-it-runs-why-it-is-three-jobs-and-what-is-not-in-it
@@ -1116,6 +1135,7 @@ jobs:
       - envoy-infra-go
       - envoy-infra-build
       - text-checks
+      - code-rules
       - envoy-go-race
       - envoy-go-race-api
       - envoy-go-claim-model

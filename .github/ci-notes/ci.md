@@ -803,19 +803,16 @@ workspace's module files are not on it.
 
 ## text_checks: The text checks of the three Go modules, the Dispatch
 
-The text checks of the three Go modules, the code-rule analyzers' tests and linux
-`go vet -vettool` pass over packages/envoy (`./cmd/code-rules`), the Dispatch API's
-kept static text and migration guards, and the two pure pins of packages/daemon's
-supervise table: the tests whose subject is a file's words or static Go code rules.
-Their job runs packages/envoy/internal/textcheck, packages/envoy/infra/internal/textcheck
-and packages/daemon/internal/textcheck, the packages under packages/envoy/internal/lint
-and packages/envoy/cmd/code-rules, which the three Go lanes leave out of their own runs,
-the linux code-rules vet over packages/envoy, those kept API guard tests by name, and
-those two pins by name, which the daemon-go plain step skips. packages/envoy stays a wide
-root: file_copy_test.go walks every .go file under it (infra included), the code-rules vet
-reads every .go file of the module across its linux tag sets, the kept API guards read its
-SQL migrations and scripts, and the guard step compiles that package's whole test closure,
-which reaches testdata and goldens across the module.
+The text checks of the three Go modules, the Dispatch API's kept static text and
+migration guards, and the two pure pins of packages/daemon's supervise table: the tests whose
+subject is a file's words. Their job runs packages/envoy/internal/textcheck,
+packages/envoy/infra/internal/textcheck and packages/daemon/internal/textcheck,
+which the three Go lanes leave out of their own runs, those kept API guard tests
+by name, and those two pins by name, which the daemon-go plain step skips.
+packages/envoy stays a wide
+root: file_copy_test.go walks every .go file under it (infra included), the kept API guards
+read its SQL migrations and scripts, and the guard step compiles that package's whole test
+closure, which reaches testdata and goldens across the module.
 Of packages/daemon the job reads the .go files its own file_copy_test.go walks,
 the .go files the supervise pins type-check from source - internal/supervise and
 every package of this module it imports - the committed copies
@@ -845,6 +842,18 @@ through the same assertTheExtractIsTheGuidesBlock), the step-variant way back's
 (`packages/daemon/internal/textcheck/kubernetes_doc_extracts_test.go#TestTheKubernetesDocExtractsAreTheGuidesOwnLines`), each committed beside
 the package whose own check reads it. They are .txt files, which the module's `'packages/daemon/**/*.go'` in the `text_checks` filter does
 not match.
+
+## code_rules: The code-rule analyzers' tests and their linux vet of packages/envoy
+
+The code-rule analyzers' tests and their linux vet of packages/envoy (the code-rules job,
+in two legs): `go test` of the packages under packages/envoy/internal/lint and of
+packages/envoy/cmd/code-rules, which the envoy-go legs leave out of their own runs, and
+`go vet -vettool` of ./cmd/code-rules over every package of the module, its tests and tagged
+files included, once per linux tag set .github/scripts/go_build_tags.py reads off the module's
+build constraints. The vet's reads name that script and every .go file of the module, whose
+build constraints the script scans and whose code the analyzers judge, so a pull request that
+changes any .go file under packages/envoy starts the job. The analyzers' testdata is read by
+their own tests and is in their packages' closure.
 
 ## dispatch_memory: `go test -tags memory ./cmd/dispatch`. memory_profile_test.go
 
@@ -1127,7 +1136,7 @@ and whenever that job's own definition does, for the same reason
 The API race job. Not packages/envoy/**, as envoy_go_race has: that root was here
 because internal/dispatch/api's static source guards walked every non-test .go file of
 the module behind `//go:build !race` (the Go source rules are now go/analysis analyzers
-under packages/envoy/internal/lint run by text-checks, and the kept text and migration
+under packages/envoy/internal/lint run by code-rules, and the kept text and migration
 guards — issue_route_writer_guard_test.go, keyed_write_guard_test.go and
 one_expression_guard_test.go — still carry `//go:build !race` so the race build compiles
 none of them and text-checks runs their tests instead),
@@ -1251,8 +1260,8 @@ The router: every check a pull request or the merge queue runs, in one workflow.
 Its first job, `changes`, reads the paths the change touched and selects, through one
 dorny/paths-filter filter per job, the jobs that read those paths; each job runs only when its
 filter matches (lint and priority-conflicts run on every change, and typecheck, test,
-tooling-checks, daemon-go, plugin-pack, step-models-chain, private-names-port, sessions-script
-and text-checks also run when `changes` itself failed). A pull request runs the fast jobs its
+tooling-checks, daemon-go, plugin-pack, step-models-chain, private-names-port, sessions-script,
+text-checks and code-rules also run when `changes` itself failed). A pull request runs the fast jobs its
 paths select, and the merge queue runs a job when the queue's own generator, against the queue's
 base, selects it, except a job whose `if:` admits only a pull request (dispatch-browser-pr,
 dispatch-references and worker-image), which never runs there
@@ -2987,7 +2996,7 @@ scope.
 ## The fail-open jobs, and what they buy while changes is broken
 
 lint, typecheck, test, tooling-checks, daemon-go, plugin-pack, step-models-chain,
-private-names-port, sessions-script and text-checks are jobs ci-ok condenses; main's ruleset
+private-names-port, sessions-script, text-checks and code-rules are jobs ci-ok condenses; main's ruleset
 requires none of their names. Fail-open: when `changes` did not succeed, all of them but lint,
 which runs on every change anyway, run rather than skip. ci-ok fails then anyway (ci-ok.sh), so
 this buys signal: their results while `changes` is broken. The set is main's fail-open typecheck
@@ -2998,7 +3007,9 @@ private-names-port's, the daemon's text checks are text-checks' and `bun test sc
 is sessions-script's, so each of those carries the term too and a suite that moves out of a
 fail-open job takes it with it. step-models-chain took no suite from the test job: it carries
 plugin-pack's term because the two call one file (#two-jobs-that-call-one-file), and its `if:`
-is plugin-pack's with its own output. A re-run of only the failed jobs can leave the jobs
+is plugin-pack's with its own output. code-rules carries text-checks' term for both reasons: the
+code-rule analyzers' steps were text-checks' before they took a job of their own, and the two
+call one file. A re-run of only the failed jobs can leave the jobs
 `changes` then selects skipped, and ci-ok fails a selected job that skipped rather than passing
 with nothing tested: re-run every job instead.
 
@@ -3031,7 +3042,8 @@ for its new half, and a new job takes none either. test and tooling-checks call 
 pi-legion and pi-legion-build call ci-job-pi-legion.yaml, envoy-infra-go and envoy-infra-build
 call ci-job-envoy-infra-go.yaml,
 envoy-e2e-local and envoy-refill, which build the same listener and natsd, call
-ci-job-envoy-e2e-local.yaml, and plugin-pack and step-models-chain call ci-job-plugin-pack.yaml.
+ci-job-envoy-e2e-local.yaml, plugin-pack and step-models-chain call ci-job-plugin-pack.yaml, and
+text-checks and code-rules call ci-job-text-checks.yaml.
 Such a file holds one job per caller and takes a `job` input. Each of its jobs carries exactly
 `if: inputs.job == '<its id>'`, and each caller passes `job: <its own id>`. Each job ends with the
 ci-ok-report step under its own id. A call runs the one job named for its caller, and the other
@@ -3594,7 +3606,10 @@ the called file: a job that failed fails it, and a cancelled one fails it too. A
 `if:` skipped fails nothing, so no job of those files carries an `if:` of its own: each runs
 whenever the call runs. ci-ok.sh then fails a selected caller that did not succeed, and
 `.github/scripts/runner-shutdown.sh` reads the legs' own check runs, under the caller's name,
-for a runner the platform shut down.
+for a runner the platform shut down. code-rules' legs are the one legs job in a file another
+caller shares, ci-job-text-checks.yaml (#two-jobs-that-call-one-file): its `if:` is only
+`inputs.job == 'code-rules'`, which code-rules' own call always meets, so its legs too run
+whenever that call runs, and text-checks' job, skipped under it, fails nothing.
 
 No job of those files waits for the legs only to restate their result: no ruleset requires a
 check-run name of the legs' callers (main's requires `ci-ok` and `pr-title`), and such a job
@@ -3773,16 +3788,48 @@ The per-target compile runs in the lint job's notices step.
 
 ## The checks whose subject is text: each module's internal/textcheck package, the Dispatch
 
-The checks whose subject is text or static Go code rules: each module's internal/textcheck
-package, the code-rule analyzers' tests (`./internal/lint/...` and `./cmd/code-rules/`) and
-linux `go vet -vettool` pass over packages/envoy, the Dispatch API's kept static text and
-migration guards, and the two pure pins of packages/daemon's supervise table. None of them opens
-a database or starts a container, so the job carries no service and no `bun install`, and the
-three Go lanes (daemon-go, envoy-go and envoy-infra-build) leave those packages, those tests and
-those two pins out of their own runs (.github/scripts/ci_job_reads.py builds both sides). Its
-filter names the trees those tests and analyzers read, so it is selected often; its header in
-`.github/workflows/ci-job-text-checks.yaml` records the measured cold and warm times and its
-timeout.
+The checks whose subject is text: each module's internal/textcheck package, the Dispatch API's
+kept static text and migration guards, which read the module's SQL migrations and scripts, and
+the two pure pins of packages/daemon's supervise table. None of them opens a database or starts
+a container, so the job carries no service and no `bun install`, and the three Go lanes
+(daemon-go, envoy-go and envoy-infra-build) leave those packages, those tests and those two pins
+out of their own runs (.github/scripts/ci_job_reads.py builds both sides). Its filter names the
+trees those tests walk, so it is selected often, which is why the job is kept this cheap: five
+`go test` calls — the four that preceded the supervise pins take 4 minutes 4 seconds with an
+empty build cache, and the pins' call adds about a quarter more cold time
+(.github/workflows/ci-job-text-checks.yaml's header).
+
+## The code-rule analyzers' job, in two legs beside text-checks
+
+code-rules runs the code-rule go/analysis analyzers of packages/envoy/internal/lint: their own
+tests (`./internal/lint/...` and `./cmd/code-rules/`), and `go vet -vettool` of ./cmd/code-rules
+over every package of packages/envoy, its tests and tagged files included, once per linux tag set
+.github/scripts/go_build_tags.py prints, so a pull request that changes a .go file under
+packages/envoy fails on a finding and the log names the file, the line and the analyzer. Like
+text-checks it opens no database and starts no container, and envoy-go's legs leave the
+analyzers' packages to it (`.github/go-legs.yaml#elsewhere`, held to ci_job_reads.py's
+LINT_PACKAGES).
+
+The steps were text-checks' at first, and made that job 13 minutes 9 seconds in run 47113660998
+(55 s of tests and 419 s of vet), where text-checks takes about 6 minutes on main. text-checks
+selects every change but one under docs/plans or docs/superpowers, so a pull request waited on
+it, and the chain of jobs of an unlabelled pull request is to stay within 9 minutes at the
+median and grow no longer than main's, and a merge group's job within 18 minutes at the 90th
+percentile (dispatch://INFRA-5794/spec@v29, R5). So the steps are a job of their own beside
+text-checks (dispatch://INFRA-7379/comment/ac9cc359-68af-48d3-88f2-d5c5c1bf20c8), and that job
+runs in two legs, each vetting every other tag set, the first also running the tests:
+one job would take about 491 s, longer than text-checks, and each leg takes about 331 s and
+295 s, shorter than it. The measurements and the arithmetic are in
+.github/workflows/ci-job-text-checks.yaml's header, and the timeout of 17 minutes is three times
+the longer leg.
+
+The job restores no Go cache, for the reason that header gives: go vet's cache of a clean result
+leaves a package's build-ignored files out of its key, and two analyzers read those files, so a
+cache that held an earlier tree's vet results could pass a new finding. Each leg compiles the
+module once, for the first of its tag sets, and the later sets compile and vet again only what
+their one changed tag reaches. The two call one file with text-checks
+(#two-jobs-that-call-one-file), and ci-ok reads the legs through ci.yaml's code-rules
+(#a-job-split-into-legs-is-judged-through-its-caller).
 
 ## The race lane: what it runs, why it is three jobs, and what is not in it
 

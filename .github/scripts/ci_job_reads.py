@@ -230,13 +230,15 @@ INFRA_DARWIN_VET = "Vet envoy-infra for darwin, its live-test tags included"
 
 
 def linux_code_rules_vet_script(workdir):
-    """The run of the linux code-rule vet step in `workdir`: build the code-rules vettool,
-    print its analyzer list, read the tag sets BUILD_TAGS prints for linux/arm64, and vet every
-    package of the module under every set before failing, so one run names every finding."""
+    """The run of the linux code-rule vet step in `workdir`: build the code-rules vettool, print
+    its analyzer list, read the tag sets BUILD_TAGS prints for linux/arm64, take the leg's share of
+    them (every strategy.job-total-th line from the leg's own number on), and vet every package of
+    the module under each of those before failing, so one run names every finding."""
     up = "/".join([".."] * len(Path(workdir).parts))
     return ('go build -o "$RUNNER_TEMP/code-rules" ./cmd/code-rules\n'
             '"$RUNNER_TEMP/code-rules" help\n'
-            f"flags=$(python3 {up}/{BUILD_TAGS} . linux arm64)\n"
+            f"sets=$(python3 {up}/{BUILD_TAGS} . linux arm64)\n"
+            "flags=$(sed -n '${{ matrix.leg }}~${{ strategy.job-total }}p' <<< \"$sets\")\n"
             "status=0\n"
             "while IFS= read -r flag; do\n"
             '  echo "Vetting for linux with $flag"\n'
@@ -248,11 +250,12 @@ def linux_code_rules_vet_script(workdir):
 def linux_code_rules_vet(job, step, workdir):
     """A step that builds ./cmd/code-rules and vets every package of a module, its tests and
     every tagged file included, with the code-rule analyzers as linux/arm64 compiles them. The
-    step loops over the tag sets BUILD_TAGS reads off the module's own build constraints, so it
-    is pinned whole, with one build Run for ./cmd/code-rules and one vet Run per set the script
-    prints for linux/arm64, each carrying the platform and that set; check-ci-filters.sh's rule
-    20 then asks go list whether those vets between them pass over any file linux builds under
-    some tags.
+    step loops over the tag sets BUILD_TAGS reads off the module's own build constraints, each leg
+    of the job's matrix over its share of them, so it is pinned whole, with one build Run for
+    ./cmd/code-rules and one vet Run per set the script prints for linux/arm64, each carrying the
+    platform and that set: the legs between them run every one. check-ci-filters.sh's rule 20
+    then asks go list whether those vets between them pass over any file linux builds under some
+    tags.
 
     The gate reads BUILD_TAGS and every .go file of the module, whose constraints it scans and
     whose code the analyzers judge; linux_code_rules_vet_reads names both for the gate's
@@ -1799,11 +1802,12 @@ ADOPTER_STEP = "Test the route adopter under git and jj"
 ADOPTER_PKGS = [f"./{p}/" for p in ADOPTER_PACKAGES]
 ADOPTER_TEXT = "go test -count=1 -v -timeout 4m " + " ".join(ADOPTER_PKGS)
 
-# The code-rule go/analysis analyzers and their vettool command, which text-checks tests in a
-# step of their own: they need no database, so they run there on every pull request, and that
-# step is their one run. Both the `elsewhere` entries in .github/go-legs.yaml (hold_envoy_legs)
-# and the text-checks step are built from this declaration, so no analyzer package runs in both
-# text-checks and envoy-go's unit legs.
+# The code-rule go/analysis analyzers and their vettool command, which the code-rules job tests in
+# a step of their own beside its vet of the module: they need no database, so they run there on
+# every pull request, and that step is their one run. Both the `elsewhere` entries in
+# .github/go-legs.yaml (hold_envoy_legs) and the code-rules step are built from this declaration,
+# so no analyzer package runs in both code-rules and envoy-go's unit legs.
+CODE_RULES_JOB = "code-rules"
 LINT_PACKAGES = [
     "internal/lint",
     "internal/lint/appendonly",
@@ -2020,7 +2024,7 @@ def hold_envoy_legs(entry: dict, root=ENVOY) -> None:
     ENVOY_RACE_AND_PLAIN names, so each of those runs plain too, and no other runs twice; and
     `elsewhere` is exactly the
     packages other jobs' steps are built here to run, each with that job: envoy-go-natslive's
-    integration suite, the text checks and code-rule analyzers (LINT_PACKAGES), envoy-go-build's
+    integration suite, the text checks, the code-rule analyzers (LINT_PACKAGES), envoy-go-build's
     (NOTE_AND_SPEC_PACKAGES, LISTENERWIRE_PACKAGES) and envoy-go-skips' route adopter
     (ADOPTER_PACKAGES). With go_legs.py's
     own check, every package of the module then runs
@@ -2071,7 +2075,7 @@ def hold_envoy_legs(entry: dict, root=ENVOY) -> None:
                         f"names are {', '.join(both) or 'none'}: make them one set, so each of those runs plain too, "
                         f"and no other runs twice")
     elsewhere = {ENVOY_INTEGRATION_PACKAGE: ENVOY_NATSLIVE_JOB, TEXT_CHECK_PACKAGE: "text-checks"}
-    elsewhere.update({p: "text-checks" for p in LINT_PACKAGES})
+    elsewhere.update({p: CODE_RULES_JOB for p in LINT_PACKAGES})
     elsewhere.update({p: "envoy-go-build" for p in NOTE_AND_SPEC_PACKAGES + LISTENERWIRE_PACKAGES})
     elsewhere.update({p: ENVOY_SKIPS_JOB for p in ADOPTER_PACKAGES})
     if (entry.get(go_legs.ELSEWHERE) or {}) != elsewhere:
@@ -2697,16 +2701,15 @@ DAEMON_STAMPED_GATE_SCRIPT = (
     "-run '^(TestEveryAnswerAtEveryContractIsTheShapeItsRecordDescribes|TestTheRecordSetIsOneRecordPerAnswerPerContract)$'")
 
 
-# The text-check job: the three modules' text checks, the code-rule analyzers' tests and linux
-# vet pass (cmd/code-rules over packages/envoy), and the kept static text and migration guards
-# of internal/dispatch/api. Those API guards read non-Go files and no database, so they belong
-# here rather than in the Postgres-backed suites, and they are the one thing here the job cannot
-# name by package: their package holds the API's own Postgres-backed tests too, so the step
+# The text-check job: the three modules' text checks, and the kept static text and migration
+# guards of internal/dispatch/api. Those API guards read non-Go files and no database, so they
+# belong here rather than in the Postgres-backed suites, and they are the one thing here the job
+# cannot name by package: their package holds the API's own Postgres-backed tests too, so the step
 # selects them by name. The -run list is built from TEXT_CHECK_TESTS, the same declaration that
 # leaves exactly those out of envoy-go's plain step, so neither step can lose one of them or run
-# one twice. Each go test call passes -count=1: these packages read files outside their own
-# modules, which Go's test cache keys on neither, so a cached pass would say nothing about the
-# text as it now stands.
+# one twice. Each call passes -count=1: these packages read files outside their own modules,
+# which Go's test cache keys on neither, so a cached pass would say nothing about the text as it
+# now stands.
 TEXT_CHECK_JOB = "text-checks"
 TEXT_CHECK_PKG = f"./{TEXT_CHECK_PACKAGE}/"
 TEXT_CHECK_TEXT = f"go test -count=1 {TEXT_CHECK_PKG}"
