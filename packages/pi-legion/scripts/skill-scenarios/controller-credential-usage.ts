@@ -24,7 +24,7 @@ export interface CredentialVerdict {
 }
 
 interface ReadCredential extends CredentialVerdict {
-  /** Passing usage or identity argv in the transcript, or the same shape in a pod row. */
+  /** The decoded argv words that must agree between the transcript and a pod row. */
   podArgv?: readonly string[];
   identity?: true;
 }
@@ -64,6 +64,8 @@ const KNOWN_SECRET_FAILURES = {
   request: true,
   status: true,
 };
+
+const EXEC_OPTIONS = { "--reason": true, "--wait": true, "--ttl": true, "--target": true };
 
 // Login is not a Dispatch tool spec and is classified independently of broker mode.
 const LOGIN_OPTIONS = {
@@ -109,7 +111,7 @@ function directDispatch(words: readonly ShellWord[], first: number): number | un
   return undefined;
 }
 
-// Keep inner boundaries for redacted argv and for a Dispatch command quoted as shell text.
+// Keep inner boundaries for redacted evidence and for literal quoted shell snippets.
 const MENTION_WORD = /[^\s\0"';&|()<>`]+/g;
 const JOINED_VALUE = /^(?:[A-Za-z_]\w*\+?=|--[^=\s]+=|-[A-Za-z](?=.))/;
 
@@ -129,22 +131,14 @@ function wordHasGlob(word: ShellWord): boolean {
 // Match a fixed spelling across explicit parameter arms and the surrounding literal text.
 // A bit at n means that n letters matched. Union the paths at each expansion instead of
 // constructing the combinations of arms. An unknown value contributes no literal letters.
-function parameterSpells(
-  word: ShellWord,
-  needle: string,
-  fold: boolean,
-  exactBasename: boolean,
-  start = 0
-): boolean {
+function parameterSpells(word: ShellWord, needle: string, fold: boolean): boolean {
   const complete = 1 << needle.length;
   const consume = (text: string, from: number, end: number, matches: number) => {
     for (let i = from; i < end; i++) {
       const char = text.charAt(i);
-      if (exactBasename && char === "/") {
-        matches = 1;
-      } else if (/[A-Za-z]/.test(char)) {
+      if (/[A-Za-z]/.test(char)) {
         const letter = fold ? char.toLowerCase() : char;
-        let next = exactBasename ? 0 : 1 | (matches & complete);
+        let next = 1 | (matches & complete);
         for (let j = 0; j < needle.length; j++) {
           if (letter === needle[j] && (matches & (1 << j)) !== 0) next |= 1 << (j + 1);
         }
@@ -153,7 +147,8 @@ function parameterSpells(
     }
     return matches;
   };
-  const scan = (word: ShellWord, matches: number, from = 0): number => {
+  const scan = (word: ShellWord, matches: number): number => {
+    let from = 0;
     const alternatives = word.alternatives ?? [];
     for (let i = 0; i < alternatives.length; ) {
       const at = alternatives[i]?.at;
@@ -174,7 +169,7 @@ function parameterSpells(
     }
     return consume(word.value, from, word.value.length, matches);
   };
-  return (scan(word, 1, start) & complete) !== 0;
+  return (scan(word, 1) & complete) !== 0;
 }
 
 interface MentionWord {
@@ -188,7 +183,6 @@ function mentionPart(part: string, fold: boolean): MentionWord {
   const letters = lettersOf(part, fold);
   // Test the spelling before removing a joined flag, which may cut through it.
   const value = part.replace(JOINED_VALUE, "");
-  const bare = lettersOf(basename(part), fold);
   return {
     value,
     mention: letters.includes("agentsecret")
@@ -196,11 +190,7 @@ function mentionPart(part: string, fold: boolean): MentionWord {
       : letters.includes("dispatchjs")
         ? "dispatch.js"
         : undefined,
-    dispatch:
-      bare === "dispatch" ||
-      bare === "dispatchjs" ||
-      (value !== part && lettersOf(basename(value), fold) === "dispatch") ||
-      value.includes("dispatch.js"),
+    dispatch: letters.includes("dispatch"),
     login: letters.includes("login"),
   };
 }
@@ -229,7 +219,7 @@ function* mentionWords(word: ShellWord, checkRaw = false): Iterable<MentionWord>
   const hasArms = word.alternatives?.some(({ at }) => at !== undefined) === true;
   const raw = checkRaw ? mentionPart(word.rawForMention?.() ?? word.raw, fold) : undefined;
   const spells = (needle: string) =>
-    letters.includes(needle) || (hasArms && parameterSpells(word, needle, fold, false));
+    letters.includes(needle) || (hasArms && parameterSpells(word, needle, fold));
   const mention = mentioned
     ? undefined
     : spells("agentsecret")
@@ -237,45 +227,66 @@ function* mentionWords(word: ShellWord, checkRaw = false): Iterable<MentionWord>
       : spells("dispatchjs")
         ? "dispatch.js"
         : raw?.mention;
-  let fullDispatch = false;
-  if (!dispatch) {
-    const bare = lettersOf(basename(word.value), fold);
-    const joined = JOINED_VALUE.exec(word.value)?.[0].length ?? 0;
-    fullDispatch =
-      bare === "dispatch" ||
-      bare === "dispatchjs" ||
-      (joined !== 0 && lettersOf(basename(word.value.slice(joined)), fold) === "dispatch") ||
-      (hasArms &&
-        (parameterSpells(word, "dispatch", fold, true) ||
-          (joined !== 0 && parameterSpells(word, "dispatch", fold, true, joined)))) ||
-      raw?.dispatch === true;
-  }
+  const fullDispatch = !dispatch && (spells("dispatch") || raw?.dispatch === true);
   const fullLogin = !login && (spells("login") || raw?.login === true);
   if (mention !== undefined || fullDispatch || fullLogin)
     yield { value: "", mention, dispatch: fullDispatch, login: fullLogin };
 }
 
-function collectCredentialMention(mentions: Iterable<MentionWord>): CredentialVerdict | undefined {
-  let parts: string[] | undefined;
-  let firstMention: { index: number; kind: ToolMention } | undefined;
-  let dispatch = -1;
-  let login = -1;
-  for (const { value, mention, dispatch: namesDispatch, login: namesLogin } of mentions) {
-    if (parts === undefined && mention === undefined && !namesDispatch) continue;
-    parts ??= [];
-    if (mention !== undefined) firstMention ??= { index: parts.length, kind: mention };
-    if (dispatch === -1 && namesDispatch) dispatch = parts.length;
-    else if (dispatch !== -1 && login === -1 && namesLogin) login = parts.length;
-    parts.push(value);
+// A literal quoted snippet may itself contain shell text. Its inner tokens can form
+// a pair, but its last token does not become a separate argument of the outer command.
+function quotedLoginArgs(word: ShellWord): string[] | undefined {
+  if (word.dynamic || !/\s/.test(word.value)) return undefined;
+  let previous: MentionWord | undefined;
+  let args: string[] | undefined;
+  for (const [part] of word.value.matchAll(MENTION_WORD)) {
+    if (args !== undefined) {
+      args.push(part);
+      continue;
+    }
+    const next = mentionPart(part, false);
+    if (previous?.dispatch && next.login) args = [];
+    else if (previous?.mention || (next.mention && !next.dispatch)) return undefined;
+    previous = next;
   }
-  if (parts === undefined) return undefined;
-  if (login !== -1 && (firstMention === undefined || dispatch <= firstMention.index))
-    return { own: false, description: dispatchLoginDescription(parts, login + 1) };
+  return args;
+}
+
+function collectCredentialMention(
+  words: Iterable<ShellWord>,
+  rawWords?: ReadonlySet<ShellWord>
+): CredentialVerdict | undefined {
+  let firstMention: { kind: ToolMention; parts: string[] } | undefined;
+  let previousDispatch = false;
+  let loginArgs: string[] | undefined;
+  for (const word of words) {
+    if (loginArgs !== undefined) {
+      loginArgs.push(word.value);
+      continue;
+    }
+    const canStartDispatch = firstMention === undefined;
+    let dispatch = false;
+    let login = false;
+    for (const part of mentionWords(word, rawWords?.has(word))) {
+      dispatch ||= part.dispatch === true;
+      login ||= part.login === true;
+      if (firstMention === undefined && part.mention !== undefined)
+        firstMention = { kind: part.mention, parts: [] };
+      firstMention?.parts.push(part.value);
+    }
+    // Quote removal, parameter arms, and the original spelling are different views
+    // of this word, not different argv positions.
+    if (previousDispatch && login) loginArgs = [];
+    else if (canStartDispatch && dispatch && login) loginArgs = quotedLoginArgs(word);
+    previousDispatch = canStartDispatch && dispatch;
+  }
+  if (loginArgs !== undefined)
+    return { own: false, description: dispatchLoginDescription(loginArgs, 0) };
   if (firstMention === undefined) return undefined;
-  const { index, kind } = firstMention;
+  const { kind, parts } = firstMention;
   const description =
-    kind === "agent-secrets" && basename(parts[index] ?? "") === "agent-secrets"
-      ? classifyAgentSecrets(parts, index + 1, true).description
+    kind === "agent-secrets" && basename(parts[0] ?? "") === "agent-secrets"
+      ? classifyAgentSecrets(parts, 1, true).description
       : `${kind} mention`;
   return { own: false, description };
 }
@@ -286,22 +297,18 @@ function credentialMention(
   start = 0,
   end = words.length
 ): CredentialVerdict | undefined {
-  function* mentions() {
+  function* inRange() {
     for (let i = start; i < end; i++) {
       const word = words[i];
-      if (word !== undefined) yield* mentionWords(word, rawWords?.has(word));
+      if (word !== undefined) yield word;
     }
   }
-  return collectCredentialMention(mentions());
+  return collectCredentialMention(inRange(), rawWords);
 }
 
-function* rawMentions(text: string): Iterable<MentionWord> {
+function* rawMentions(text: string): Iterable<ShellWord> {
   // Non-shell here-text has token boundaries but no shell quote removal or globbing.
-  for (const [part] of text.matchAll(MENTION_WORD)) yield mentionPart(part, false);
-}
-
-function* opaqueShellMentions(source: string): Iterable<MentionWord> {
-  for (const word of scanLiteralShellWords(source)) yield* mentionWords(word);
+  for (const [part] of text.matchAll(MENTION_WORD)) yield { value: part, raw: part };
 }
 
 function neverRuns(words: readonly ShellWord[], first: number): boolean {
@@ -427,6 +434,16 @@ function dispatchDescription(
   return `dispatch${verb}${safeArguments(argv, args, options)}`;
 }
 
+// cmdExec splits at the first `--` before splitArgs reads option/value pairs.
+function noSecretExecEnd(argv: readonly string[], start: number): number | undefined {
+  const separator = argv.indexOf("--", start);
+  if (separator === -1 || !argv[separator + 1]) return undefined;
+  for (let i = start; i < separator; i += 2) {
+    if (i + 1 === separator || !Object.hasOwn(EXEC_OPTIONS, argv[i] ?? "")) return undefined;
+  }
+  return separator + 1;
+}
+
 export function classifyAgentSecrets(
   argv: readonly string[],
   start = 0,
@@ -438,7 +455,7 @@ export function classifyAgentSecrets(
     return {
       own: true,
       description: `agent-secrets ${verb}${` ${REDACTED}`.repeat(argv.length - args)}`,
-      podArgv: argv.slice(start),
+      podArgv: [verb],
     };
   if (verb === "whoami" || verb === "self") {
     const own =
@@ -450,6 +467,13 @@ export function classifyAgentSecrets(
       ...(own && { podArgv: argv.slice(start), identity: true }),
     };
   }
+  const execEnd = noSecretExecEnd(argv, start);
+  if (execEnd !== undefined)
+    return {
+      own: !prefixed,
+      description: `agent-secrets${safeArguments(argv, start, EXEC_OPTIONS)}`,
+      ...(!prefixed && { podArgv: argv.slice(start, execEnd) }),
+    };
   const description = Object.hasOwn(KNOWN_SECRET_FAILURES, verb)
     ? `agent-secrets ${verb}${safeArguments(argv, args, NO_OPTIONS)}`
     : `agent-secrets${safeArguments(argv, start, NO_OPTIONS)}`;
@@ -531,7 +555,13 @@ function readCommand(
       const canPair =
         podPosition === "direct" ||
         (podPosition === "assignment" && first === 0 && result.identity === true);
-      if (!result.own || forbiddenPrefix || !canPair)
+      const { podArgv } = result;
+      // A dynamic pre-separator word could add a NAME by splitting into multiple arguments.
+      const literalExecPrefix =
+        podArgv === undefined ||
+        podArgv.at(-1) !== "--" ||
+        podArgv.every((_, i) => literalWord(words[first + 1 + i]) !== undefined);
+      if (!result.own || forbiddenPrefix || !canPair || !literalExecPrefix)
         return { own: false, description: chain + result.description };
       return { ...result, description: chain + result.description };
     }
@@ -925,7 +955,7 @@ function commandFlow(command: ShellCommand, outputData: boolean): CommandFlow {
 }
 
 function* wordVerdicts(
-  word: ShellWord,
+  word: Pick<ShellWord, "substitutions" | "alternatives">,
   depth: number,
   receivesData: boolean,
   outputData: boolean,
@@ -939,8 +969,8 @@ function* wordVerdicts(
       process === "output" ? outputData : receivesData,
       allowAssignmentIdentity && process === undefined
     );
-  for (const { word: arm } of word.alternatives ?? [])
-    yield* wordVerdicts(arm, depth, receivesData, outputData);
+  for (const { word: arm, projected } of word.alternatives ?? [])
+    if (!projected) yield* wordVerdicts(arm, depth, receivesData, outputData);
 }
 
 function* inputVerdicts(
@@ -955,18 +985,30 @@ function* inputVerdicts(
   for (const input of inputs) {
     const dispatchInput = !opaqueInput && input === stdin && flow.dispatchTextStdin;
     const data = inert || (dispatchInput && flow.outputData);
-    if (input.word !== undefined) yield* wordVerdicts(input.word, depth, data, flow.outputData);
-    let { text } = input;
-    if (input.expand) {
-      const parsed = scanHereExpansions(text, depth);
-      text = parsed.text;
-      for (const expansion of parsed.expansions)
-        yield* scriptVerdicts(expansion, depth + 1, false, data);
+    const { text, expansions } = input.expand
+      ? scanHereExpansions(input.text, depth, input.spellings)
+      : input;
+    const scansBody = !inert && !(dispatchInput && input.quoted);
+    let spellings = input.expand ? undefined : input.spellings;
+    for (const expansion of expansions ?? []) {
+      let reported = false;
+      if (!expansion.projected) {
+        for (const verdict of wordVerdicts(expansion, depth, data, flow.outputData)) {
+          reported ||= !verdict.own;
+          yield verdict;
+        }
+      }
+      // Bash still reads the resulting text, but an expansion already reported
+      // above should not yield a second verdict based on its source spelling.
+      if (scansBody && !reported) {
+        spellings ??= new Map();
+        spellings.set(expansion.at, expansion);
+      }
     }
-    if (inert || (dispatchInput && input.quoted)) continue;
+    if (!scansBody) continue;
     let found = false;
     for (const result of scriptVerdicts(
-      scanShell(text, depth + 1),
+      scanShell(text, depth + 1, spellings),
       depth + 1,
       !shellInput,
       false
@@ -974,10 +1016,8 @@ function* inputVerdicts(
       found = true;
       yield result;
     }
-    if (!found) {
-      const mention =
-        (input.word === undefined ? undefined : credentialMention([input.word])) ??
-        (shellInput ? undefined : collectCredentialMention(rawMentions(text)));
+    if (!found && !shellInput) {
+      const mention = collectCredentialMention(rawMentions(text));
       if (mention !== undefined) yield mention;
     }
   }
@@ -1003,7 +1043,7 @@ function* scriptVerdicts(
 ): Iterable<ReadCredential> {
   for (const expansion of script.expansions) yield* scriptVerdicts(expansion, depth + 1);
   for (const source of script.opaque) {
-    const mention = collectCredentialMention(opaqueShellMentions(source));
+    const mention = collectCredentialMention(scanLiteralShellWords(source));
     if (mention !== undefined) yield mention;
   }
   for (const { commands, unconditional } of script.pipelines) {
@@ -1048,13 +1088,20 @@ function* scriptVerdicts(
         command.targets.length === 0 &&
         command.inputs.length === 0;
       const checkCommandRaw = opaqueInput || !flow.outputData || !flow.neverRuns;
+      const assignmentBuiltin = /^(?:export|declare|local|readonly)$/.test(
+        plainWord(words[flow.first]) ?? ""
+      );
       let rawWords: Set<ShellWord> | undefined;
       for (let j = 0; j < words.length; j++) {
         const word = words[j];
         if (word === undefined) continue;
         const data =
           !opaqueInput && flow.outputData && flow.dataArgsAfter !== -1 && j > flow.dataArgsAfter;
-        let checkRaw = checkCommandRaw && j >= flow.first && word.raw !== word.value;
+        let checkRaw =
+          checkCommandRaw &&
+          j >= flow.first &&
+          (word.raw !== word.value || word.rawForMention !== undefined) &&
+          !(assignmentBuiltin && SHELL_ASSIGNMENT.test(word.value));
         for (const verdict of wordVerdicts(
           word,
           depth,

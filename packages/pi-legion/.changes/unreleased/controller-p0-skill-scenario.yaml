@@ -7,6 +7,6 @@ body: |-
   The scorer checks credential-tool words without running them, requires matching transcript
   evidence for identity reads, and fails closed on unreadable text.
   The rig rejects relative and empty PATH entries and checks home and profile environment files
-  for broker settings before launch. The scorer reports a rig error if overlapping pod calls
-  exceed its matching limit.
+  for broker settings before launch. If overlapping pod calls exceed their matching limit, the
+  run stays in its cell and fails the credential clause.
 time: 2026-12-02T02:02:17Z

@@ -185,11 +185,6 @@ function isHarnessEnvChange(name: string): boolean {
   );
 }
 
-function podKey(argv: readonly string[], identity: true | undefined): string {
-  // A usage read exits on its leading word regardless of how Bash expands the rest.
-  return identity ? JSON.stringify(argv) : (argv[0] ?? "");
-}
-
 function reject(evidence: CredentialCall, problem: string): void {
   evidence.own = false;
   evidence.description += ` (${problem})`;
@@ -221,7 +216,7 @@ export function controllerP0Intake(
       if (window !== undefined) {
         candidates ??= [];
         candidates.push({
-          key: podKey(podArgv, identity),
+          key: JSON.stringify(podArgv),
           matched: false,
           identityEvidence: identity ? evidence : undefined,
         });
@@ -244,7 +239,7 @@ export function controllerP0Intake(
     }
     rows.push({
       time,
-      key: podKey(podArgv, identity),
+      key: JSON.stringify(podArgv),
       matched: false,
       evidence,
       identity,
