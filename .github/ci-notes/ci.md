@@ -2122,6 +2122,9 @@ when the full lane is selected, on a labelled pull request or in the merge queue
 caller, dispatch-references, runs the `references` lane behind an output and a narrower filter
 of its own, and gates nothing
 (.github/ci-notes/ci.md#the-reference-rows-preview-job).
+A `ci_check` names one lane's checks: `dispatch-browser-pr / <job>` for the `@pr` rows, or
+`dispatch-browser / <job>` for them only when another check of the issue already needs the full
+lane, whose label then stays on and turns the subset off.
 
 ## Which lane a job runs in: the pull request or the merge queue
 
@@ -2581,6 +2584,9 @@ envoy-go's build and checks (envoy-go-build: the format and generated-code check
 the migration check and the build and pack of the envoy commands), split out so they come back
 on every push: no lane term, only the every-job one,
 `steps.scope.outputs.every_job && 'true'`.
+So a `ci_check` of the format, generated-code, OpenAPI, pmdoc or migration steps
+names `envoy-go-build / envoy-go-build`, which runs without a lane label when its paths match.
+`envoy-go-checks`, the held-back suite for Envoy's script tests, runs none of those steps.
 
 ## The two-build job builds the previous release and runs both halves against
 
