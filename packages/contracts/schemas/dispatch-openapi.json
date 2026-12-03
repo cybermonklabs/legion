@@ -13491,7 +13491,7 @@
     },
     "/api/v1/projects/{key}/results": {
       "get": {
-        "description": "Every result CI jobs wrote for checks of the spec files at ?commit= (40 lowercase hex, else 400 INVALID_QUERY), of ?check= alone when given: {results}, each {id, seq, kind, attestation}, newest first by seq, Dispatch's record order. A results token is refused it. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
+        "description": "Every result CI jobs wrote for checks of the spec files at ?commit= (40 lowercase hex, else 400 INVALID_QUERY), of ?check= alone when given, and every read Dispatch recorded of a CI-results run of the project at that commit, whatever ?check= says: {results, run_reads}. results: each {id, seq, kind, attestation}, newest first by seq, Dispatch's record order. run_reads: each {repository, run_id, attempt, workflow_path, event, outcome, reason_code, reason, results, read_at}, one read of one attempt of a run; outcome is recorded (the read wrote the run's results, results counting them) or refused (the run failed a condition of the read, which wrote none), reason_code and reason are a refusal's code and words and empty on a recorded read, and read_at is when Dispatch recorded the read; newest first by read_at, then the higher run_id, then the higher attempt; [] where Dispatch recorded no read. A results token is refused it. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
         "operationId": "getApiV1ProjectsByKeyResults",
         "parameters": [
           {
@@ -32998,10 +32998,17 @@
               "array",
               "null"
             ]
+          },
+          "run_reads": {
+            "items": {
+              "$ref": "#/components/schemas/SpecCheckRunRead"
+            },
+            "type": "array"
           }
         },
         "required": [
-          "results"
+          "results",
+          "run_reads"
         ],
         "type": "object"
       },
@@ -33041,6 +33048,58 @@
           "attempt",
           "check_run_id",
           "runner_environment"
+        ],
+        "type": "object"
+      },
+      "SpecCheckRunRead": {
+        "properties": {
+          "attempt": {
+            "type": "integer"
+          },
+          "event": {
+            "type": "string"
+          },
+          "outcome": {
+            "enum": [
+              "recorded",
+              "refused"
+            ],
+            "type": "string"
+          },
+          "read_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "reason_code": {
+            "type": "string"
+          },
+          "repository": {
+            "type": "string"
+          },
+          "results": {
+            "type": "integer"
+          },
+          "run_id": {
+            "type": "string"
+          },
+          "workflow_path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "repository",
+          "run_id",
+          "attempt",
+          "workflow_path",
+          "event",
+          "outcome",
+          "reason_code",
+          "reason",
+          "results",
+          "read_at"
         ],
         "type": "object"
       },

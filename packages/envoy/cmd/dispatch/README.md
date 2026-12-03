@@ -3750,6 +3750,12 @@ Rolling back past it is an image rollback alone.
 By hand, `20261201131239_spec_check_run_reads.down.sql` refuses while the table holds a row, saying why, and changes nothing: the results those reads wrote stay in `spec_check_results`, and without the reads' record a release that carries the migration would read each run GitHub still holds the report of again and write its results a second time.
 On an empty table it drops the table and deletes the version row, in one transaction, so the next boot of a release that carries the migration applies it again.
 
+Migration `20261203134531_spec_check_run_reads_commit` builds `spec_check_run_reads_project_commit` on `spec_check_run_reads (project_key, head_sha)`, the index through which `GET /api/v1/projects/{key}/results` reads its `run_reads`, every read recorded of a run of one project at one commit (`specresults.ReadsAt`, Routes below); the table's primary key on `(repository, run_id, attempt)` serves no read by project and commit, so without it each read of the route scans the table.
+The build runs `concurrently`, outside the runner's transaction (`-- pgmigrate:non-transactional`), because each read of a CI-results run writes the table: a concurrent build takes `SHARE UPDATE EXCLUSIVE` and no `ACCESS EXCLUSIVE` lock, so no read or write of the table waits for it.
+A failed build leaves an INVALID index of that name on `spec_check_run_reads`, which the runner drops with `DROP INDEX CONCURRENTLY` and builds again on the next boot.
+Its census answers `0`: an ordinary index refuses and rewrites no row.
+By hand, `20261203134531_spec_check_run_reads_commit.down.sql` drops the index concurrently and keeps the version row, so no boot builds it again; its `.up.sql` statement run by hand does.
+
 Migration `20261117093000_check_results_commit_repo` adds the nullable column `check_results.commit_repo`: the repository the record route took a result's commit to be of, written only where that is a repository the check's issue links a pull request in rather than the one the issue resolves to, and null for every other row, the rows before it included.
 Such a repository is one with an open or merged linked pull request that GitHub said holds the commit, and no other: where a linked read did not answer and no repository is shown to hold the commit, no result is stored at all (`502 GITHUB_UNREADABLE`).
 The results read compares an `after_merge` or `default_branch` result with that repository's branches where the column names one, and reads a `before_merge` result's pull requests through it.
@@ -6876,6 +6882,17 @@ Each item below names a path with its method and identity, then its purpose.
   The two forms do not answer alike: POST is the check an agent runs to ask a question, so it also answers `other_projects`, at most two answered question asks of other projects, and GET answers none of them, because its caller is the dashboard's new-issue dialog ([Search](#search)).
   `400 INVALID_PROJECT` for a key that is not a project key, `404 PROJECT_NOT_FOUND` for an unknown one.
   Both forms' `/api/v2` successor is a `POST`, `POST /api/v2/projects/{key}/related-searches`, which takes the fields in its JSON body, so the `Link` a `GET` answer carries names a route that a `GET` does not reach.
+
+- `/api/v1/projects/{key}/results?commit=&check=` (GET; cookie, trusted header, or bearer)
+
+  Read what Dispatch holds of the checks of the project's spec files at one commit, `commit` 40 lowercase hex characters (`400 INVALID_QUERY` otherwise): `{results, run_reads}`.
+  `results` is every result CI jobs wrote for those checks at the commit, of `check` alone when it is given, each `{id, seq, kind, attestation}`, newest first by `seq`, Dispatch's record order.
+  `run_reads` is every read Dispatch recorded of an attempt of a CI-results run of the project at the commit (`spec_check_run_reads`, `specresults.ReadsAt`), whatever `check` says, so a live driver or an operator reads why Dispatch refused a run without the logs or the database.
+  Each is `{repository, run_id, attempt, workflow_path, event, outcome, reason_code, reason, results, read_at}`: the run's repository in lower case, its id as a string and the attempt read, spelled as a result's `recorder.read` spells them; the path of the run's workflow file and its event as GitHub names them; `outcome`, `recorded` (the read wrote the run's results, `results` counting them) or `refused` (the run failed a condition of the read, which wrote none, and `results` is `0`); `reason_code` and `reason`, a refusal's code and words, each `""` on a recorded read; and `read_at`, when Dispatch recorded the read, RFC 3339 in UTC.
+  They come newest first by `read_at`, then the higher `run_id`, then the higher `attempt`, and `run_reads` is `[]` where Dispatch recorded no read.
+  Both lists are read at one snapshot, so a recorded read's `results` count and the results beside it are of one moment.
+  A client that reads `results` alone reads the answer it read before `run_reads`; `dispatch results --project` prints both.
+  A results token is refused the route (`403 RESULTS_ONLY_TOKEN`).
 
 - `/api/v1/related-checks?project=&source_kind=&from=&to=` (GET; cookie, trusted header, or bearer)
 

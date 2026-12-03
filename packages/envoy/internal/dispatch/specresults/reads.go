@@ -77,6 +77,42 @@ func ReadOf(ctx context.Context, q RowQueryer, key RunKey) (StoredRead, bool, er
 	return read, true, nil
 }
 
+// Queryer is what ReadsAt reads its rows through: a transaction (pgx.Tx) or a pool.
+type Queryer interface {
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+}
+
+// ReadsAt answers every read recorded of a run of project at commit, the commit the run ran at,
+// whatever its repository, run, attempt or outcome, and none where there is none: newest first by
+// the time its row was written, then the higher run first, then the higher attempt first, and by
+// repository where two reads share all three. GET /api/v1/projects/{key}/results answers them as
+// its run_reads, so a refusal is read with its code and words through Dispatch itself. The index
+// spec_check_run_reads_project_commit (20261203134531) serves the read.
+func ReadsAt(ctx context.Context, q Queryer, project, commit string) ([]StoredRead, error) {
+	rows, err := q.Query(ctx, `
+		select repository, run_id, attempt, workflow_path, event, outcome, coalesce(reason_code, ''), coalesce(reason, ''), results, read_at
+		from spec_check_run_reads where project_key = $1 and head_sha = $2
+		order by read_at desc, run_id desc, attempt desc, repository`,
+		project, commit)
+	if err != nil {
+		return nil, fmt.Errorf("read the reads of CI-results runs of %s at %s: %w", project, commit, err)
+	}
+	defer rows.Close()
+	reads := []StoredRead{}
+	for rows.Next() {
+		read := StoredRead{RunRead: RunRead{Project: project, HeadSHA: commit}}
+		if err := rows.Scan(&read.Repository, &read.RunID, &read.Attempt, &read.WorkflowPath, &read.Event,
+			&read.Outcome, &read.Code, &read.Words, &read.Results, &read.ReadAt); err != nil {
+			return nil, fmt.Errorf("read a read of a CI-results run of %s at %s: %w", project, commit, err)
+		}
+		reads = append(reads, read)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the reads of CI-results runs of %s at %s: %w", project, commit, err)
+	}
+	return reads, nil
+}
+
 // RecordRead records read as recorded with rows, every result it wrote: through q, the
 // transaction the caller commits, it inserts first the read's row of spec_check_run_reads, which
 // counts the rows, and then each row of spec_check_results (Insert), whose recorder it sets to

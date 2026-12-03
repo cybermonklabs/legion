@@ -136,6 +136,38 @@ const storedSpecResults = [
   storedSpecResult(42, "fail", "linux", 2),
   storedSpecResult(41, "pass", "", 1),
 ];
+/** The reads Dispatch recorded of ACME's CI-results runs at SPEC_COMMIT, newest first, as the
+ *  read answers them beside the results: a refusal whose words hold a line break and a `##[`,
+ *  which print by the rule of a runner's log, and the recorded read that wrote the two results. */
+const storedRunReads = [
+  {
+    repository: "example-org/example-repo",
+    run_id: "4243",
+    attempt: 1,
+    workflow_path: ".github/workflows/ci-results-push.yaml",
+    event: "push",
+    outcome: "refused",
+    reason_code: "CALLER_NOT_THE_SHAPE",
+    reason: "ci-results-push.yaml holds 2 jobs,\nand the caller holds one: ##[error]",
+    results: 0,
+    read_at: "2026-11-16T10:05:00Z",
+  },
+  {
+    repository: "example-org/example-repo",
+    run_id: "4242",
+    attempt: 2,
+    workflow_path: ".github/workflows/ci-results.yaml",
+    event: "push",
+    outcome: "recorded",
+    reason_code: "",
+    reason: "",
+    results: 2,
+    read_at: "2026-11-16T10:00:00.5Z",
+  },
+];
+/** The run_reads the stand-in answers beside storedSpecResults, none where it is undefined, as a
+ *  Dispatch build before them answers. */
+let specRunReads: unknown[] | undefined = storedRunReads;
 const specResultQueries: string[] = [];
 /** The query of each search the stand-in was asked. */
 const searchQueries: string[] = [];
@@ -615,7 +647,11 @@ const server = Bun.serve({
     }
     if (pathname === "/api/v1/projects/ACME/results" && request.method === "GET") {
       specResultQueries.push(search);
-      return Response.json({ results: storedSpecResults });
+      return Response.json(
+        specRunReads === undefined
+          ? { results: storedSpecResults }
+          : { results: storedSpecResults, run_reads: specRunReads }
+      );
     }
     if (pathname === "/api/v1/search" && request.method === "GET") {
       searchQueries.push(search);
@@ -636,6 +672,7 @@ beforeEach(() => {
   eventLog = { last: 40, served: 40, queries: [] };
   handoffs.length = 0;
   specResultQueries.length = 0;
+  specRunReads = storedRunReads;
   searchQueries.length = 0;
   interests = () => Response.json({ error: "unset" }, { status: 500 });
   roundTrip = keptText;
@@ -1256,7 +1293,7 @@ describe("the dispatch CLI", () => {
     expect(requests).toEqual([]);
   });
 
-  test("dispatch results --project lists each stored result of the commit, one line each, newest first", async () => {
+  test("dispatch results --project lists each stored result of the commit, then each read of its runs, one line each, newest first", async () => {
     const listed = await run(["results", "--project", "ACME", "--commit", SPEC_COMMIT], omp);
     expect(listed.code, listed.stdout).toBe(0);
     expect(listed.stdout).toBe(
@@ -1264,6 +1301,9 @@ describe("the dispatch CLI", () => {
         `Results of ACME at ${SPEC_COMMIT}, newest first:`,
         `- #42 p-1: fail. Job go-checks, leg linux, run 4242 attempt 2, commit ${SPEC_COMMIT}.`,
         `- #41 p-1: pass. Job go-checks, no leg, run 4242 attempt 1, commit ${SPEC_COMMIT}.`,
+        `Reads of CI-results runs of ACME at ${SPEC_COMMIT}, newest first:`,
+        "- run 4243 attempt 1, .github/workflows/ci-results-push.yaml on push: refused, CALLER_NOT_THE_SHAPE: ci-results-push.yaml holds 2 jobs,\\nand the caller holds one: ##\\x5berror]. Read at 2026-11-16T10:05:00Z.",
+        "- run 4242 attempt 2, .github/workflows/ci-results.yaml on push: recorded, 2 results. Read at 2026-11-16T10:00:00.5Z.",
         "",
       ].join("\n")
     );
@@ -1273,11 +1313,38 @@ describe("the dispatch CLI", () => {
       omp
     );
     expect(rows.code, rows.stdout).toBe(0);
-    expect(JSON.parse(rows.stdout)).toEqual(storedSpecResults);
+    expect(rows.stdout).not.toContain("##[");
+    expect(JSON.parse(rows.stdout)).toEqual({
+      results: storedSpecResults,
+      run_reads: storedRunReads,
+    });
     expect(specResultQueries).toEqual([
       `?commit=${SPEC_COMMIT}`,
       `?commit=${SPEC_COMMIT}&check=p-1`,
     ]);
+  });
+
+  // A commit Dispatch recorded no read of a run at says so in one line, and an answer with no
+  // run_reads, a Dispatch build's before them, says that it answered none rather than that there
+  // is none. Each keeps the result lines as they were.
+  test("dispatch results --project says so when no read is recorded, and when Dispatch answers none", async () => {
+    const resultLines = [
+      `Results of ACME at ${SPEC_COMMIT}, newest first:`,
+      `- #42 p-1: fail. Job go-checks, leg linux, run 4242 attempt 2, commit ${SPEC_COMMIT}.`,
+      `- #41 p-1: pass. Job go-checks, no leg, run 4242 attempt 1, commit ${SPEC_COMMIT}.`,
+    ];
+    for (const [reads, line] of [
+      [[], `No read of a CI-results run of ACME at ${SPEC_COMMIT} is recorded.`],
+      [
+        undefined,
+        `Dispatch answered no record of its reads of CI-results runs of ACME at ${SPEC_COMMIT}.`,
+      ],
+    ] as const) {
+      specRunReads = reads === undefined ? undefined : [...reads];
+      const listed = await run(["results", "--project", "ACME", "--commit", SPEC_COMMIT], omp);
+      expect(listed.code, listed.stdout).toBe(0);
+      expect(listed.stdout).toBe([...resultLines, line, ""].join("\n"));
+    }
   });
 
   test.each(["claude", "codex"])("large project results stay whole on %s", async (host) => {
@@ -1288,7 +1355,7 @@ describe("the dispatch CLI", () => {
       const url = new URL(new Request(input, init).url);
       if (url.pathname === "/api/v1/projects/ACME/results") {
         expect(url.searchParams.get("commit")).toBe(SPEC_COMMIT);
-        return Response.json({ results });
+        return Response.json({ results, run_reads: storedRunReads });
       }
       return fetch(input, init);
     }) as typeof fetch;
@@ -1303,7 +1370,7 @@ describe("the dispatch CLI", () => {
       { fetchImpl }
     );
     expect(result.code).toBe(0);
-    expect(JSON.parse(result.stdout)).toEqual(results);
+    expect(JSON.parse(result.stdout)).toEqual({ results, run_reads: storedRunReads });
   });
 
   // No length check stands between the body and Dispatch: the whole text is posted, and what the

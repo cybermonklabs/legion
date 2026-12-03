@@ -17,7 +17,11 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -49,9 +53,35 @@ type specCheckResultsQuery struct {
 	Check string `query:"check"`
 }
 
-// specCheckResults is the body GET /api/v1/projects/{key}/results answers.
+// specCheckResults is the body GET /api/v1/projects/{key}/results answers: the results of the
+// project at the commit, and beside them every read Dispatch recorded of a CI-results run of the
+// project at that commit (specresults.ReadsAt), whatever ?check= keeps of the results, so a
+// refusal is read with its code and words through Dispatch itself. RunReads is a list, empty
+// where Dispatch recorded no read, and never null, as its schema says (nullable false). A client
+// that reads results alone reads the answer it read before RunReads.
 type specCheckResults struct {
-	Results []model.SpecCheckResult `json:"results"`
+	Results  []model.SpecCheckResult `json:"results"`
+	RunReads []specCheckRunRead      `json:"run_reads" nullable:"false"`
+}
+
+// specCheckRunRead is one read Dispatch recorded of an attempt of a CI-results run
+// (spec_check_run_reads): the run's repository (owner/name, lowercased), its id and the attempt
+// read, spelled as the recorder.read of a result that read wrote spells them; the path of the
+// run's own workflow file and its event as GitHub names them; the outcome, recorded (the read
+// wrote the run's results) or refused (the run failed a condition of the read and it wrote
+// none); a refusal's code and words, each the empty string on a recorded read; how many results
+// the read wrote, 0 on a refusal; and when its row was written, in UTC.
+type specCheckRunRead struct {
+	Repository   string    `json:"repository"`
+	RunID        string    `json:"run_id"`
+	Attempt      int       `json:"attempt"`
+	WorkflowPath string    `json:"workflow_path"`
+	Event        string    `json:"event"`
+	Outcome      string    `json:"outcome" enum:"recorded,refused"`
+	ReasonCode   string    `json:"reason_code"`
+	Reason       string    `json:"reason"`
+	Results      int       `json:"results"`
+	ReadAt       time.Time `json:"read_at"`
 }
 
 // recordSpecCheckResult is POST /api/v1/projects/{key}/results. The checks run in this order,
@@ -261,8 +291,10 @@ func jobRefusal(err error) error {
 }
 
 // listSpecCheckResults is GET /api/v1/projects/{key}/results: every stored result of the project
-// at ?commit=, of ?check= alone when it is given, newest first by record number. A results token
-// never reaches it (refuseLimitedToken): it writes results and reads nothing.
+// at ?commit=, of ?check= alone when it is given, newest first by record number, and every read
+// Dispatch recorded of a CI-results run of the project at that commit, whatever ?check= says
+// (readSpecCheckResults). A results token never reaches it (refuseLimitedToken): it writes
+// results and reads nothing.
 func (s *server) listSpecCheckResults(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -273,13 +305,32 @@ func (s *server) listSpecCheckResults(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.InvalidQuery, "commit is the 40-character lowercase hex commit whose results to read")
 		return
 	}
-	rows, err := s.deps.Store.Pool.Query(r.Context(), `
+	answer, err := s.readSpecCheckResults(r.Context(), r.PathValue("key"), commit, check)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	WriteJSON(w, http.StatusOK, answer)
+}
+
+// readSpecCheckResults is the answer of GET /api/v1/projects/{key}/results for project at commit:
+// the stored results, of check alone when it is not empty, and the recorded reads of the
+// project's runs at commit (specresults.ReadsAt), each newest first. Both are read in one
+// read-only transaction at one snapshot, so a recorded read's count of results and the results
+// answered beside it are of one moment, as the read's row and its results commit together
+// (specresults.RecordRead).
+func (s *server) readSpecCheckResults(ctx context.Context, project, commit, check string) (specCheckResults, error) {
+	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return specCheckResults{}, fmt.Errorf("read spec check results: %w", err)
+	}
+	defer tx.Rollback(ctx)
+	rows, err := tx.Query(ctx, `
 		select id::text, seq, attestation from spec_check_results
 		where project_key = $1 and commit_sha = $2 and ($3 = '' or check_id = $3)
-		order by seq desc`, r.PathValue("key"), commit, check)
+		order by seq desc`, project, commit, check)
 	if err != nil {
-		s.writeHandlerError(w, r, fmt.Errorf("read spec check results: %w", err))
-		return
+		return specCheckResults{}, fmt.Errorf("read spec check results: %w", err)
 	}
 	defer rows.Close()
 	answer := specCheckResults{Results: []model.SpecCheckResult{}}
@@ -287,18 +338,27 @@ func (s *server) listSpecCheckResults(w http.ResponseWriter, r *http.Request) {
 		result := model.SpecCheckResult{Kind: model.SpecCheckResultKindRun}
 		var stored []byte
 		if err := rows.Scan(&result.ID, &result.Seq, &stored); err != nil {
-			s.writeHandlerError(w, r, fmt.Errorf("read a spec check result: %w", err))
-			return
+			return specCheckResults{}, fmt.Errorf("read a spec check result: %w", err)
 		}
 		if err := json.Unmarshal(stored, &result.Attestation); err != nil {
-			s.writeHandlerError(w, r, fmt.Errorf("decode a stored spec check result: %w", err))
-			return
+			return specCheckResults{}, fmt.Errorf("decode a stored spec check result: %w", err)
 		}
 		answer.Results = append(answer.Results, result)
 	}
 	if err := rows.Err(); err != nil {
-		s.writeHandlerError(w, r, fmt.Errorf("read spec check results: %w", err))
-		return
+		return specCheckResults{}, fmt.Errorf("read spec check results: %w", err)
 	}
-	WriteJSON(w, http.StatusOK, answer)
+	reads, err := specresults.ReadsAt(ctx, tx, project, commit)
+	if err != nil {
+		return specCheckResults{}, err
+	}
+	answer.RunReads = make([]specCheckRunRead, 0, len(reads))
+	for _, read := range reads {
+		answer.RunReads = append(answer.RunReads, specCheckRunRead{
+			Repository: read.Repository, RunID: strconv.FormatInt(read.RunID, 10), Attempt: int(read.Attempt),
+			WorkflowPath: read.WorkflowPath, Event: read.Event, Outcome: read.Outcome,
+			ReasonCode: read.Code, Reason: read.Words, Results: read.Results, ReadAt: read.ReadAt.UTC(),
+		})
+	}
+	return answer, tx.Commit(ctx)
 }

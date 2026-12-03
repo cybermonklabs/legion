@@ -2700,15 +2700,19 @@ export const dispatchToolSpecs = [
       "With project and commit, the read prints each result that CI jobs stored for checks of " +
       "the project's spec files at that commit, newest first in Dispatch's record order, one " +
       "line each: its record number, the check, the verdict, the job, the leg of the matrix, " +
-      "the run and its attempt, and the commit. check limits the read to one check, and json " +
-      "prints the stored results as JSON. " +
+      "the run and its attempt, and the commit. Then it prints each read that Dispatch recorded " +
+      "of a CI-results run of the project at that commit, newest first, one line each: the run " +
+      "and its attempt, the run's workflow file and event, the outcome, with the code and the " +
+      "reason of a refusal or the count of results a recorded read wrote, and the time of the " +
+      "read. A commit with no recorded read says so. check limits the results to one check and " +
+      "never the reads, and json prints the whole answer, results and run_reads, as JSON. " +
       ISSUE_REFERENCE,
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE).optional(),
       project: z
         .string()
         .describe(
-          "A project key such as ACME. With commit, the read prints the results that CI jobs stored for checks of the project's spec files."
+          "A project key such as ACME. With commit, the read prints the results that CI jobs stored for checks of the project's spec files, and the reads Dispatch recorded of the project's CI-results runs."
         )
         .optional(),
       commit: z
@@ -2720,7 +2724,7 @@ export const dispatchToolSpecs = [
       check: z
         .string()
         .describe(
-          "With project: the id of one check of the spec files, whose results alone the read prints."
+          "With project: the id of one check of the spec files, whose results alone the read prints. The reads of CI-results runs print whole."
         )
         .optional(),
       at: z
@@ -2742,7 +2746,7 @@ export const dispatchToolSpecs = [
       json: z
         .boolean()
         .describe(
-          'Print the full results response as JSON. With issue, this ignores brief and sends the "Left out at <time>:" notice for a historical read to standard error. With project, each stored result is an in-toto statement.'
+          'Print the full results response as JSON. With issue, this ignores brief and sends the "Left out at <time>:" notice for a historical read to standard error. With project, the response is {results, run_reads}, and each stored result is an in-toto statement.'
         )
         .optional(),
     }),
