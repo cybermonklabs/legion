@@ -750,9 +750,12 @@ test("the live editor draws each reference the shared table links whose target e
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
-    await page.goto(`/issues/${world.host.key}/artifacts/${DOCUMENT.slug}`);
-    await expect(documentEditor(page)).toContainText(questionText("q2", DOCUMENT.slug));
-    await expect(connectedDot(page)).toHaveText("connected");
+    const open = async () => {
+      await page.goto(`/issues/${world.host.key}/artifacts/${DOCUMENT.slug}`);
+      await expect(documentEditor(page)).toContainText(questionText("q2", DOCUMENT.slug));
+      await expect(connectedDot(page)).toHaveText("connected");
+    };
+    await open();
     const expected = Object.fromEntries(cases.map((item) => [String(item.index), [...item.drawn]]));
     await expect.poll(() => drawnTitlesByRow(page), { timeout: 60_000 }).toEqual(expected);
     // The editor is the one scope of every row, so the titles a link draws are the same elements
@@ -775,13 +778,22 @@ test("the live editor draws each reference the shared table links whose target e
       documentEditor(page).locator("a.dispatch-reference").filter({ visible: false })
     ).toHaveCount(0);
 
+    // A bare key opens its issue, and the document's stored text is what was written.
+    await documentEditor(page)
+      .locator(`a.dispatch-reference[data-dispatch-href="dispatch://${world.other.key}"]`)
+      .first()
+      .click();
+    await expect(page).toHaveURL(new RegExp(`/issues/${OTHER_KEY}$`));
+    await expect(page.getByRole("heading", { name: world.other.title }).first()).toBeVisible();
+    expect((await getArtifactText(uploaded.artifact.id)).markdown).toBe(stored);
+
     // A `#id` opens this document at its own question, which stands above the fold it is
-    // followed from. Nothing above has scrolled the page, since polls, reads of an element's text
-    // and visibility checks move nothing, so it is followed from where the load left the page.
-    // The line it is followed from is the one the `#id` row was written as. The editor draws a
-    // resolved reference's title in front of the reference's own text, which it keeps and hides,
-    // so the line reads `See <the question>#q2 for the rollout.`: the words around the reference
-    // name the line.
+    // followed from. The bare key left the page on the other issue, so the page loads the
+    // document again first, with the two checks of the first load.
+    await open();
+    // The line the `#id` row was written as. The editor draws a resolved reference's title in
+    // front of the reference's own text, which it keeps and hides, so the line reads
+    // `See <the question>#q2 for the rollout.`: the words around the reference name the line.
     const question = documentEditor(page)
       .locator("p")
       .filter({ hasText: /^See .*#q2 for the rollout\.$/ })
@@ -798,17 +810,6 @@ test("the live editor draws each reference the shared table links whose target e
       new RegExp(`/issues/${HOST_KEY}/artifacts/${DOCUMENT.slug}#b-q2$`)
     );
     await expect(block).toBeInViewport();
-    expect((await getArtifactText(uploaded.artifact.id)).markdown).toBe(stored);
-
-    // A bare key opens its issue, followed from the same page: the jump put the selection in the
-    // question's block, and the editor hides a title only where the selection touches it, so the
-    // key's titles are still drawn. And the document's stored text is what was written.
-    await documentEditor(page)
-      .locator(`a.dispatch-reference[data-dispatch-href="dispatch://${world.other.key}"]`)
-      .first()
-      .click();
-    await expect(page).toHaveURL(new RegExp(`/issues/${OTHER_KEY}$`));
-    await expect(page.getByRole("heading", { name: world.other.title }).first()).toBeVisible();
     expect((await getArtifactText(uploaded.artifact.id)).markdown).toBe(stored);
   } finally {
     await context.close();
