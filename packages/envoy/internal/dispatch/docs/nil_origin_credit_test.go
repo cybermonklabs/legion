@@ -30,11 +30,9 @@ import (
 // both. The second and third tests are the two paths on which a room credits such a commit at
 // all, and both are deterministic on any ygo. A nil-origin commit that changes the room's text is
 // a content change, so one made while a browser is connected is the one that would credit that
-// browser for an edit it never made (before the commit note, a recovery classified every update it
-// could not place as a content change). And a commit classified as no change
-// while a live write is open is measured again by that write's shadow, which stores it as a
-// change with the browsers the room recorded for it wherever the shadow's own render differs
-// (storedClasses).
+// browser for an edit it never made. And a commit classified as no change while a live write is
+// open is measured again by that write's shadow, which stores it as a change with the browsers the
+// room recorded for it wherever the shadow's own render differs (storedClasses).
 
 const (
 	nilOriginParagraph = "Paragraph 0 opens"

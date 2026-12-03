@@ -816,7 +816,7 @@ func (s *Service) docTree(ctx context.Context, artifactID string) (*pmdoc.Node, 
 			unstored, treeErr = s.unstoredShare(artifactID, doc)
 			return
 		}
-		tree, treeErr = s.liveTree(artifactID, doc)
+		tree, treeErr = s.liveTree(doc)
 	})
 	if treeErr != nil {
 		return nil, treeErr

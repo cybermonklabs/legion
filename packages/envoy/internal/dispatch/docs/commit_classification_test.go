@@ -1,13 +1,13 @@
 package docs
 
-// The commit classification tests of dispatch://INFRA-7452 (its plan, sections 3 and 10): every
-// commit a live room makes is classified once, by room instance and commit position, as an
-// independent whole-render replay of the room's own commits says. The test records each class as
-// it is delivered (recordDeliveries, delivery_record_test.go) and each commit the room makes (an
-// update log of its own on the room's document, commitStream), both set up by wrapping the
-// service's load hook, so they are in place the moment each load returns and before ygo hands
-// the room to anyone. The assertions that need a seam only the head has find it by reflection
-// (headMethod), so this file names no identifier the base lacks and runs in both trees.
+// The commit classification tests: every commit a live room makes is classified once, by room
+// instance and commit position, as an independent whole-render replay of the room's own commits
+// says. The test records each class as it is delivered (recordDeliveries, delivery_record_test.go)
+// and each commit the room makes (an update log of its own on the room's document, commitStream),
+// both set up by wrapping the service's load hook, so they are in place the moment each load
+// returns and before ygo hands the room to anyone. The assertions that need a seam only the head
+// has find it by reflection (headMethod), so this file names no identifier the base lacks and runs
+// in both trees.
 
 import (
 	"bytes"
@@ -409,9 +409,8 @@ func (s *commitStream) entriesFrom(from int, origin string) []streamEntry {
 	return matched
 }
 
-// commitNoteJSON is the head's commit note as its JSON says it (local://infra7452-contract.md,
-// "The note's JSON"), decoded into a type of the test's own, so this file names no type only the
-// head has. touched is sorted by (kind, id).
+// commitNoteJSON is the head's commit note as its JSON says it, decoded into a type of the test's
+// own, so this file names no type only the head has. touched is sorted by (kind, id).
 type commitNoteJSON struct {
 	Seq            uint64        `json:"seq"`
 	ContentChanged bool          `json:"contentChanged"`
@@ -1398,7 +1397,7 @@ func liveCommitRows() []liveCommitRow {
 			room.service.unrecordedMarkTTL = 0
 			room.load(t)
 			from, touchesFrom := room.marks(t)
-			tree, err := room.service.liveTree(room.artifactID, room.live(t))
+			tree, err := room.liveTree(t)
 			if err != nil {
 				t.Fatalf("read the room: %v", err)
 			}
@@ -1408,7 +1407,7 @@ func liveCommitRows() []liveCommitRow {
 				touches: []touchExpect{{blocks: []string{ids[4]}}},
 				both: func(t *testing.T) {
 					room.stream.requireOrigins(t, from, originApply)
-					swept, err := room.service.liveTree(room.artifactID, room.live(t))
+					swept, err := room.liveTree(t)
 					if err != nil {
 						t.Fatalf("read the swept room: %v", err)
 					}
@@ -1443,7 +1442,7 @@ func liveCommitRows() []liveCommitRow {
 					if len(room.stream.entries) != stored {
 						t.Errorf("the room logged %d more commits once storeRepair had stored the stamp, want none", len(room.stream.entries)-stored)
 					}
-					stamped, err := room.service.liveTree(room.artifactID, room.live(t))
+					stamped, err := room.liveTree(t)
 					if err != nil {
 						t.Fatalf("read the stamped room: %v", err)
 					}
@@ -1984,12 +1983,12 @@ func heldObserverRow(t *testing.T) classifiedRow {
 
 // TestEveryCommitIntoALiveRoomIsClassifiedOnce holds the class each commit into a live room gets
 // against an independent replay of the room's own commits, by room instance and commit position,
-// for each path into a live room with its real trigger and origin (dispatch://INFRA-7452/spec, R2;
-// its plan, section 10). Each row checks, in both trees, that every logged commit has exactly one
-// delivery at its position and no delivery has no logged commit, with the replay's markdown change,
-// verdict and ask ids there; and, at the head only, the commit note each commit carries
-// (CommitNotesForTest, afterCommitNote), which the base lacks. A base run fails each row's "head
-// only" subtests, each naming what it did not find, and passes its "both trees" subtest.
+// for each path into a live room with its real trigger and origin. Each row checks, in both trees,
+// that every logged commit has exactly one delivery at its position and no delivery has no logged
+// commit, with the replay's markdown change, verdict and ask ids there; and, at the head only, the
+// commit note each commit carries (CommitNotesForTest, afterCommitNote), which the base lacks. A
+// base run fails each row's "head only" subtests, each naming what it did not find, and passes its
+// "both trees" subtest.
 func TestEveryCommitIntoALiveRoomIsClassifiedOnce(t *testing.T) {
 	t.Parallel()
 	for _, row := range liveCommitRows() {
@@ -2277,12 +2276,11 @@ func TestEveryLiveCommitSiteHasARow(t *testing.T) {
 	}
 }
 
-// The read point, fork and publish tests of dispatch://INFRA-7452's plan (section 10): what a read
-// point delivers itself (atPoint, readPoint, forkPoint, treePoint, and the room query's drain), and
-// which state a published write's commit is classified by. Each holds the room's deliveries against
-// the room's own update log and its replay (commitStream.checkDeliveries), as
-// TestEveryCommitIntoALiveRoomIsClassifiedOnce does, and finds each seam only the head has by
-// reflection (headMethod).
+// The read point, fork and publish tests: what a read point delivers itself (atPoint, readPoint,
+// forkPoint, treePoint, and the room query's drain), and which state a published write's commit is
+// classified by. Each holds the room's deliveries against the room's own update log and its replay
+// (commitStream.checkDeliveries), as TestEveryCommitIntoALiveRoomIsClassifiedOnce does, and finds
+// each seam only the head has by reflection (headMethod).
 
 // originDirectPeer is the origin of a browser's update a test applies to the room itself, as
 // editAsPeer and holdPeerEdit apply it: the string "peer".
@@ -2384,7 +2382,7 @@ func checkStoredOnce(t *testing.T, room *classifiedRoom, head int64, from int) [
 }
 
 // TestAReadPointDeliversEveryCommitBeforeIt holds that a read point delivers every commit before it
-// itself, whatever the commits' own observers have done (H4). With every update observer of the
+// itself, whatever the commits' own observers have done. With every update observer of the
 // room held at beforeObserveUpdate, commits A and B land, and the class recorder holds neither. A
 // version's capture (SnapshotVersion: captureLiveTextAndAuthors, readPoint, flushThrough) then runs, and the
 // recorder holds A and B, once each and as the replay classifies them, while the observers are
@@ -3390,29 +3388,29 @@ func warmWriteRows() []warmWriteRow {
 	}
 }
 
-// TestAWarmWritesPublishTakesItsRenderingOnlyOnItsForksState holds H15 of dispatch://INFRA-7452's
-// plan: a warm write's publish takes the write's own rendering exactly where the room's state is
-// the fork's, so the version a warm agent edit makes renders once where its splice declines, and
-// renders from the room's state everywhere else. Each row counts the renders (countRenders) across
-// the write and four resident reads after it (Blocks, TextWithBlocks, TextWithTokenAndBlocks,
-// BlockPath), as dispatch://INFRA-7451's TestAResidentRoomRendersOncePerVersion does, holds the
-// two reads that answer markdown as the replay's, and compares each delivered class with the
-// replay at its position (checkDeliveries). The rows where the publish takes its rendering make at
-// most one render for each operation of the write: an agent edit of a one-paragraph document; one
-// of the 100 KiB prose fixture's footnote definition, which a splice guard declines; a write of two
-// operations; and an agent edit in a room that parked a peer's update and integrated it before the
-// write's fork read, and in one that holds a peer's struct parked on another client's clock, which
-// the publish leaves parked, so the two state vectors are equal. A margin write takes no
-// rendering, and the note renders nothing for its publish, so it and the reads render at most
-// once. The rows where the publish does not take its rendering make the note's whole render on top
-// of the write's, and the two renders of the write's shadow that measures the foreign commit
-// (warmWriteRow.renders): a browser keystroke between the write's fork read and its publish, and a
-// write of two operations whose first publish is followed by ygo's format cleanup commit. These
-// pass in both trees. Two rows are head only, since the base takes the write's rendering in both:
-// a publish that releases a peer's struct parked on the write's own item, so the room's state vector is
-// ahead of the fork's, and a room that holds a parked deletion of the write's own items at the fork
-// read (noPendingDeletes). Each row's noteReused (NoteReusedForTest) rises by one for each publish
-// that takes a rendering and by none for any other: head only.
+// TestAWarmWritesPublishTakesItsRenderingOnlyOnItsForksState holds that a warm write's publish
+// takes the write's own rendering exactly where the room's state is the fork's, so the version a
+// warm agent edit makes renders once where its splice declines, and renders from the room's state
+// everywhere else. Each row counts the renders (countRenders) across the write and four resident
+// reads after it (Blocks, TextWithBlocks, TextWithTokenAndBlocks, BlockPath), as
+// TestAResidentRoomRendersOncePerVersion does, holds the two reads that answer markdown as the
+// replay's, and compares each delivered class with the replay at its position (checkDeliveries).
+// The rows where the publish takes its rendering make at most one render for each operation of the
+// write: an agent edit of a one-paragraph document; one of the 100 KiB prose fixture's footnote
+// definition, which a splice guard declines; a write of two operations; and an agent edit in a room
+// that parked a peer's update and integrated it before the write's fork read, and in one that holds
+// a peer's struct parked on another client's clock, which the publish leaves parked, so the two
+// state vectors are equal. A margin write takes no rendering, and the note renders nothing for its
+// publish, so it and the reads render at most once. The rows where the publish does not take its
+// rendering make the note's whole render on top of the write's, and the two renders of the write's
+// shadow that measures the foreign commit (warmWriteRow.renders): a browser keystroke between the
+// write's fork read and its publish, and a write of two operations whose first publish is followed
+// by ygo's format cleanup commit. These pass in both trees. Two rows are head only, since the base
+// takes the write's rendering in both: a publish that releases a peer's struct parked on the
+// write's own item, so the room's state vector is ahead of the fork's, and a room that holds a
+// parked deletion of the write's own items at the fork read (noPendingDeletes). Each row's
+// noteReused (NoteReusedForTest) rises by one for each publish that takes a rendering and by none
+// for any other: head only.
 func TestAWarmWritesPublishTakesItsRenderingOnlyOnItsForksState(t *testing.T) {
 	// Not parallel: countRenders records every document render the process makes, in the package variable documentRenders.
 	for _, row := range warmWriteRows() {

@@ -24,12 +24,9 @@ type Layout struct {
 type blockFlags uint8
 
 const (
-	// blockHoldsCredited: the block holds a credited block anywhere in it, itself included, as the
-	// tree is read (the walk of WalkCreditedBlocks).
-	blockHoldsCredited blockFlags = 1 << iota
 	// blockHoldsFootnoteDefinition: the block holds a footnote definition anywhere in it, whose
 	// label every block's rendering reads (footnoteLabelSet).
-	blockHoldsFootnoteDefinition
+	blockHoldsFootnoteDefinition blockFlags = 1 << iota
 	// blockChargesSpanCells: the block's tables' spans charged the span budget (tableGrid).
 	blockChargesSpanCells
 	// blockEmptyParagraph: the block is an empty paragraph as written (asWritten), which the
@@ -69,19 +66,6 @@ func renderWithLayout(doc *Node, validate bool) (string, []BlockOffset, *Layout,
 // Blocks is how many top-level blocks the layout's document holds.
 func (l *Layout) Blocks() int {
 	return len(l.ends)
-}
-
-// CreditedBlocks lists, in order, the index of each top-level block holding a credited block - an
-// ask, a decision or a reading (WalkCreditedBlocks) - anywhere in it. The credited blocks of the
-// document are the credited blocks of these blocks, since the document node itself is never one.
-func (l *Layout) CreditedBlocks() []int {
-	var credited []int
-	for index, flags := range l.flags {
-		if flags&blockHoldsCredited != 0 {
-			credited = append(credited, index)
-		}
-	}
-	return credited
 }
 
 // newLayout is a layout about to record blocks top-level blocks, incremental until a check fails.
@@ -146,43 +130,11 @@ func markerClass(block *Node) blockFlags {
 
 const askBlockType = "ask"
 
-// creditedBlock reports whether a node of type typeName is a credited block: a block whose author
-// the document service keeps from the write that introduced it until a settlement reads it - an
-// ask, whose row a settlement opens, and a decision and a reading, whose node a version's index
-// writes with that author. WalkCreditedBlocks visits these and
-// blockHoldsCredited flags a block for them.
-func creditedBlock(typeName string) bool {
-	switch typeName {
-	case askBlockType, "decision", "reading":
-		return true
-	}
-	return false
-}
-
 // holdsBlocks reports whether a node's child can hold a block under it, and so whether a walk over
-// the blocks of a document descends into it: text holds none. WalkAskBlocks, WalkCreditedBlocks and
-// holdsFlags walk by this one rule, so the blocks a layout flags as holding a credited block are
-// exactly the blocks in which WalkCreditedBlocks finds one.
+// the blocks of a document descends into it: text holds none. WalkAskBlocks, HoldsAskBlock and
+// holdsFlags walk by this one rule.
 func holdsBlocks(child *Node) bool {
 	return child.Type != "text"
-}
-
-// WalkCreditedBlocks calls visit with the id of each credited block node holds (creditedBlock), in
-// document order, wherever it stands, node itself included, as WalkAskBlocks walks: the id is the
-// block's BlockIDAttr attribute, "" for a block carrying none.
-func WalkCreditedBlocks(node *Node, visit func(id string)) {
-	if node == nil {
-		return
-	}
-	if creditedBlock(node.Type) {
-		id, _ := node.Attrs[BlockIDAttr].(string)
-		visit(id)
-	}
-	for _, child := range node.Children {
-		if holdsBlocks(child) {
-			WalkCreditedBlocks(child, visit)
-		}
-	}
 }
 
 // WalkAskBlocks calls visit with the id of each ask block node holds, in document order, wherever
@@ -224,16 +176,12 @@ func HoldsAskBlock(node *Node) bool {
 	return false
 }
 
-// holdsFlags reports whether block holds a credited block or a footnote definition, itself
-// included. It walks as WalkCreditedBlocks walks (holdsBlocks), so the credited blocks of a block
-// this flags are the ones that walk finds. asWritten keeps every node that is not inline, so the
-// tree as read and as written answer alike.
+// holdsFlags reports whether block holds a footnote definition, itself included, walking as
+// WalkAskBlocks walks (holdsBlocks). asWritten keeps every node that is not inline, so the tree as
+// read and as written answer alike.
 func holdsFlags(block *Node) blockFlags {
 	var flags blockFlags
-	switch {
-	case creditedBlock(block.Type):
-		flags |= blockHoldsCredited
-	case block.Type == "footnote_definition":
+	if block.Type == "footnote_definition" {
 		flags |= blockHoldsFootnoteDefinition
 	}
 	for _, child := range block.Children {

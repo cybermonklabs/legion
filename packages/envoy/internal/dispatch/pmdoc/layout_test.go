@@ -903,10 +903,10 @@ func TestIncrementalRenderGuards(t *testing.T) {
 	})
 }
 
-// TestIncrementalRenderLayoutRecordsAsksAndSize checks what a layout tells its caller: the blocks
-// holding a credited block - an ask, wherever it stands, and a decision holding a reading - the
-// block count and the bytes it holds.
-func TestIncrementalRenderLayoutRecordsAsksAndSize(t *testing.T) {
+// TestIncrementalRenderLayoutRecordsBlocksAndSize checks what a layout tells its caller of a
+// document holding asks, a decision and a reading: the markdown and block offsets
+// RenderWithBlockOffsets writes, the block count, where each block ends, and the bytes it holds.
+func TestIncrementalRenderLayoutRecordsBlocksAndSize(t *testing.T) {
 	t.Parallel()
 	doc, err := Parse("# Title\n\n:::ask{#a1 urgency=\"high\" multiple=\"false\" state=\"open\"}\nWhich?\n\n- A: a\n- B: b\n:::\n\nText.\n\n> :::ask{#a2 urgency=\"high\" multiple=\"false\" state=\"open\"}\n> Which?\n>\n> - A: a\n> - B: b\n> :::\n\n" +
 		"::::decision{#d1}\nWe chose A.\n\n:::reading{#g1}\nThe agent reads it as A.\n:::\n::::\n")
@@ -920,26 +920,6 @@ func TestIncrementalRenderLayoutRecordsAsksAndSize(t *testing.T) {
 	wantMarkdown, wantOffsets, err := RenderWithBlockOffsets(doc)
 	if err != nil || markdown != wantMarkdown || !reflect.DeepEqual(offsets, wantOffsets) {
 		t.Fatalf("RenderWithLayout differs from RenderWithBlockOffsets: %v", err)
-	}
-	if got := layout.CreditedBlocks(); !slices.Equal(got, []int{1, 3, 4}) {
-		t.Errorf("CreditedBlocks() = %v, want [1 3 4]", got)
-	}
-	// The blocks the layout flags are the blocks WalkCreditedBlocks finds a credited block in: the
-	// agreement the incremental path's credited ids rest on (holdsBlocks).
-	var walked []int
-	var credited []string
-	for index, block := range doc.Children {
-		holds := false
-		WalkCreditedBlocks(block, func(id string) { holds = true; credited = append(credited, id) })
-		if holds {
-			walked = append(walked, index)
-		}
-	}
-	if got := layout.CreditedBlocks(); !slices.Equal(got, walked) {
-		t.Errorf("CreditedBlocks() = %v, WalkCreditedBlocks finds a credited block in blocks %v", got, walked)
-	}
-	if !slices.Equal(credited, []string{"a1", "a2", "d1", "g1"}) {
-		t.Errorf("WalkCreditedBlocks visits %v, want the two asks, the decision and its reading", credited)
 	}
 	if layout.Blocks() != 5 {
 		t.Errorf("Blocks() = %d, want 5", layout.Blocks())

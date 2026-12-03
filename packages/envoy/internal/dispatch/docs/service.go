@@ -2681,7 +2681,7 @@ func (s *Service) backfillBlockIDs(ctx context.Context, artifactID string) Block
 	var cursor *roomCursor
 	slot, update, err := s.applySuppressed(backfillCtx, artifactID, nil, func(doc *crdt.Doc, origin any) error {
 		cursor = s.cursorOf(doc)
-		read, err := s.liveTree(artifactID, doc)
+		read, err := s.liveTree(doc)
 		if err != nil {
 			return err
 		}

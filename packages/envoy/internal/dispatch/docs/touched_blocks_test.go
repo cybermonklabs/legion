@@ -10,10 +10,11 @@ import (
 
 // touchedBlocks is what a transaction touched under a document fragment, as noteChangedTypes
 // records it: blocks lists the top-level blocks it changed something in, each once, and whole says
-// that it changed the fragment itself, touched more blocks than blocks holds (maxTouchedBlocks),
-// or changed something no walk could place in a block. Moved out of production at head because only
-// the shared commit classification test (commit_classification_test.go) calls it; the base tree
-// keeps its own production copies.
+// that it changed the fragment itself, touched more blocks than blocks holds (maxTouchedBlocks), or
+// changed something no walk could place in a block. This file holds the head's form of the
+// touched-block assertion TestEveryCommitIntoALiveRoomIsClassifiedOnce makes (touchWatch,
+// commit_classification_test.go); the base tree's form, with the same names and signatures, is
+// production code in its replica.go.
 type touchedBlocks struct {
 	blocks []crdt.SharedType
 	whole  bool

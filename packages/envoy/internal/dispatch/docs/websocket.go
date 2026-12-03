@@ -1117,12 +1117,12 @@ func (s *Service) observeAskBlocksForUpdate(room string, askBlocks map[string]st
 // decodes the stored history with no origin (bootstrapLoadedState), earlier in the load hook
 // that goes on to open the update log and register this observer, so no observer ever sees it. A
 // nil origin here can therefore only be ygo's own cleanup transaction, which a document commits
-// for itself after a remote delete leaves a text's formatting markers covering no text
-// (reearth/ygo #284): nobody typed it, so neither credit path may name anyone for it. Where its
-// commit note failed, so it counts as a content change, crediting it would hand every connected
-// browser an edit none of them made (INFRA-644); on the
-// shadow path, a cleanup the room measured as no change is stored as a change wherever an open
-// write's shadow measures one (storedClasses), which would store those browsers as its authors.
+// for itself after a remote delete leaves a text's formatting markers covering no text: nobody
+// typed it, so neither credit path may name anyone for it. Where its commit note failed, so it
+// counts as a content change, crediting it would hand every connected browser an edit none of them
+// made; on the shadow path, a cleanup the room measured as no change is stored as a change
+// wherever an open write's shadow measures one (storedClasses), which would store those browsers
+// as its authors.
 func (s *Service) originCreditsNoOne(origin any) bool {
 	if origin == nil {
 		return true

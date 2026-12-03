@@ -99,14 +99,13 @@ func (idle logBaseIdle) String() string {
 }
 
 // TestALoadedRoomKeepsNoLogBase holds that a loaded room drops the base its update log records at
-// the first transaction after the log opens (dispatch://INFRA-7452's plan, H9 and section 10): a
-// room loaded from the store, and one loaded from a socket admission's preload, each left idle
-// after a read-only peer's connection, after warmLiveDocument, and after a peer's update refused
-// over the item cap, with no edit. In each, the room's own drain hands over no base
-// (RoomLogHoldsBaseForTest, head only: a base run fails naming the method, since the base's replica
-// takes the base at its first drain, which an idle room never runs), and the room's first edit
-// afterwards is position 1 with the class the replay gives it (bootstrapRow, checked in both
-// trees).
+// the first transaction after the log opens: a room loaded from the store, and one loaded from a
+// socket admission's preload, each left idle after a read-only peer's connection, after
+// warmLiveDocument, and after a peer's update refused over the item cap, with no edit. In each, the
+// room's own drain hands over no base (RoomLogHoldsBaseForTest, head only: a base run fails naming
+// the method, since the base's replica takes the base at its first drain, which an idle room never
+// runs), and the room's first edit afterwards is position 1 with the class the replay gives it
+// (bootstrapRow, checked in both trees).
 func TestALoadedRoomKeepsNoLogBase(t *testing.T) {
 	t.Parallel()
 	for _, preload := range []bool{false, true} {

@@ -6,7 +6,9 @@ package docs
 // the base tree copies in place of this file. This one records each delivery from the hook every
 // drain hands each entry to (commitHooks.afterClassDelivered), with the entry's commit note, and
 // the class each delivery queued from the hook queueUpdateClass runs (OnClassQueuedForTest). A
-// replay takes no position here (replayTakesAPosition).
+// replay takes no position here (replayTakesAPosition). The room's tree read
+// (classifiedRoom.liveTree) has a body in each file too, since the two trees' Service.liveTree
+// take different arguments.
 
 import (
 	"context"
@@ -15,6 +17,7 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -114,4 +117,10 @@ func (r *deliveryRecord) queued(instance *roomCursor, seq uint64, flags queuedCl
 			return
 		}
 	}
+}
+
+// liveTree reads the tree of the room's resident document (Service.liveTree).
+func (r *classifiedRoom) liveTree(t *testing.T) (*pmdoc.Node, error) {
+	t.Helper()
+	return r.service.liveTree(r.live(t))
 }

@@ -2,12 +2,11 @@ package docs
 
 // TestAskedTextOfAResidentRoomMatchesTheBase holds what the text routes answer for a resident room
 // whose document holds ask blocks (TextWithAsks, KeptText) against the base's answers, which the
-// tests-first commit of dispatch://INFRA-7452 recorded under testdata/asked_text with the flag
-// -record-asked-text on a tree with no production change of that issue (its plan, section 10). The
-// head reads an ask-holding document's tree under the live-document read on each call rather than
-// from a tree its resident entry keeps (section 5), and must answer exactly as the base did. The
-// one assertion that needs a seam only the head has finds it by reflection (headMethod), so this
-// file names no identifier the base lacks.
+// tests-first commit recorded under testdata/asked_text with the flag -record-asked-text on a tree
+// with the base's production code. The head reads an ask-holding document's tree under the
+// live-document read on each call rather than from a tree its resident entry keeps, and must answer
+// exactly as the base did. The one assertion that needs a seam only the head has finds it by
+// reflection (headMethod), so this file names no identifier the base lacks.
 
 import (
 	"bytes"
@@ -30,9 +29,9 @@ import (
 
 // recordAskedText makes TestAskedTextOfAResidentRoomMatchesTheBase write each answer its resident
 // reads give to that answer's file under testdata/asked_text instead of comparing the answer with
-// it. The files are the base's answers: they are recorded on a tree with no production change of
-// dispatch://INFRA-7452 (go test -run '^TestAskedTextOfAResidentRoomMatchesTheBase$' -args
-// -record-asked-text), and every later tree is compared with them.
+// it. The files are the base's answers: they are recorded on a tree with the base's production code
+// (go test -run '^TestAskedTextOfAResidentRoomMatchesTheBase$' -args -record-asked-text), and every
+// later tree is compared with them.
 var recordAskedText = flag.Bool("record-asked-text", false,
 	"write the answers TestAskedTextOfAResidentRoomMatchesTheBase reads to testdata/asked_text instead of comparing them")
 

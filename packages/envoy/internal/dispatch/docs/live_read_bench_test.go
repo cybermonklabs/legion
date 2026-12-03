@@ -27,7 +27,7 @@ func BenchmarkLiveDocumentRead(b *testing.B) {
 			readView func(*Service, *crdt.Doc) (*pmdoc.Node, error)
 		}{
 			{"tree", treeOf, func(s *Service, doc *crdt.Doc) (*pmdoc.Node, error) {
-				return s.liveTree("bench", doc)
+				return s.liveTree(doc)
 			}},
 			{"render", func(doc *crdt.Doc) (*pmdoc.Node, error) {
 				tree, err := treeOf(doc)
@@ -37,7 +37,7 @@ func BenchmarkLiveDocumentRead(b *testing.B) {
 				_, err = documentMarkdown(tree)
 				return tree, err
 			}, func(s *Service, doc *crdt.Doc) (*pmdoc.Node, error) {
-				tree, err := s.liveTree("bench", doc)
+				tree, err := s.liveTree(doc)
 				if err != nil {
 					return nil, err
 				}
@@ -111,7 +111,7 @@ func BenchmarkKeystrokeBesideReads(b *testing.B) {
 			}
 		}},
 		{"readLive", func(service *Service) {
-			if _, err := service.liveTree("bench", live); err != nil {
+			if _, err := service.liveTree(live); err != nil {
 				b.Error(err)
 			}
 		}},
