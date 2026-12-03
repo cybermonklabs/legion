@@ -120,6 +120,17 @@ func TestAReplyKeepsTheCommentItAnswers(t *testing.T) {
 			requireAnswers(t, "the leaf in the issue's comment list", comment.Answers, &middle.ID)
 		}
 	}
+
+	descendant := createThreadComment(t, handler, issue.Key, map[string]any{
+		"body": "Below the leaf.", "reply_to": leaf.ID,
+	}, "bob")
+	createThreadComment(t, handler, issue.Key, map[string]any{
+		"body": "On the root, not the middle comment.", "reply_to": root.ID,
+	}, "alice")
+	focused = readCommentThread(t, handler, middle.ID)
+	if len(focused.Replies) != 2 || focused.Replies[0].ID != leaf.ID || focused.Replies[1].ID != descendant.ID {
+		t.Fatalf("the focused reply's chain = %#v, want %s then %s", focused.Replies, leaf.ID, descendant.ID)
+	}
 }
 
 // A reply that names an ask and no comment answers no comment: its thread hangs under the ask,
@@ -156,6 +167,10 @@ func TestAReplyNamingAnAskAnswersNoComment(t *testing.T) {
 		t.Fatalf("the nested reply's ask_id = %v, want the thread's ask %s", under.AskID, ask.ID)
 	}
 	requireAnswers(t, "a reply under the ask's thread", under.Answers, &onAsk.ID)
+	focused := readCommentThread(t, handler, onAsk.ID)
+	if len(focused.Replies) != 1 || focused.Replies[0].ID != under.ID {
+		t.Fatalf("the focused ask comment's chain = %#v, want %s", focused.Replies, under.ID)
+	}
 }
 
 // A reply that names a block of a comment keeps both pointers: replies_to_block for the block
