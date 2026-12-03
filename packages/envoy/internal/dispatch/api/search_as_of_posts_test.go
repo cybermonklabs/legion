@@ -8,6 +8,7 @@ package api
 
 import (
 	"cmp"
+	"maps"
 	"net/http"
 	"net/url"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 // cutItem is one item of TestAMeaningSearchAtACutReadsEachItemAsItStoodThen: its name in the
@@ -22,32 +24,33 @@ import (
 // ("" for a project document and its comments) and the document a document's comment is on, and
 // what a search at the cut answers of it: whether the meaning search keeps its window (kept),
 // whether the same search narrowed by the test's updated_since keeps it (since), and, for a
-// comment or a message, the edit time it had at the cut (edited, nil for none).
+// comment or a message, the edit time it had at the cut (edited, nil for none). The rest say what
+// the fixture does with it: a comment on the project document (onDocument), the document renamed
+// after the cut, which those comments are on (renamed), a post deleted after the cut (deleted), a
+// post an edit after the cut leaves its text (sameText), and a post whose text an edit or an
+// answer after the cut changes (changedText).
 type cutItem struct {
 	name, kind, id, word string
 	issue, document      string
 	kept, since          bool
 	edited               *time.Time
+
+	onDocument, renamed            bool
+	deleted, sameText, changedText bool
 }
 
-// windowKind is the kind of embeddings the item's windows are, and owner their owner key.
-func (p cutItem) windowKind() string {
-	switch p.kind {
-	case "ask":
-		return "ask_part"
-	case "issue":
-		return "issue"
-	case "document":
-		return "document_block"
-	}
-	return p.kind + "_block"
+// windowKind is the kind of embeddings the item's windows are (searchMeaningArmKinds).
+func (item cutItem) windowKind() string {
+	return searchMeaningArmKinds[item.kind]
 }
 
-func (p cutItem) owner() string {
-	if p.kind == "issue" || p.kind == "document" {
-		return p.id
+// owner is the owner key of the item's windows: an issue's key, a document's id, and a post's
+// `<kind>/<id>` (refs.ItemKind.WindowOwnerKey).
+func (item cutItem) owner() string {
+	if item.kind == "issue" || item.kind == "document" {
+		return item.id
 	}
-	return p.kind + "/" + p.id
+	return refs.ItemKind(item.kind).WindowOwnerKey(item.id)
 }
 
 // TestAMeaningSearchAtACutReadsEachItemAsItStoodThen writes, in one project, three issues, three
@@ -99,36 +102,36 @@ func TestAMeaningSearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 		{name: "the issue that does not change", kind: "issue", id: other.Key, word: "outer", kept: true},
 		{name: "the issue whose status changed after the cut", kind: "issue", id: restated.Key, word: "narrow", kept: true},
 		{name: "the document that does not change", kind: "document", word: "soundingline", kept: true},
-		{name: "the document renamed after the cut", kind: "document", word: "pilotline", kept: true},
+		{name: "the document renamed after the cut", kind: "document", word: "pilotline", kept: true, renamed: true},
 		{name: "the document versioned after the cut", kind: "document", word: "tideline"},
 		{name: "the comment that does not change", kind: "comment", word: "lagoonward", kept: true},
 		{name: "the comment edited before the cut", kind: "comment", word: "atollside", kept: true, since: true},
-		{name: "the comment edited after the cut", kind: "comment", word: "breakerline"},
-		{name: "the comment deleted after the cut", kind: "comment", word: "coralhead"},
+		{name: "the comment edited after the cut", kind: "comment", word: "breakerline", changedText: true},
+		{name: "the comment deleted after the cut", kind: "comment", word: "coralhead", deleted: true},
 		{name: "the comment resolved after the cut", kind: "comment", word: "driftwood", kept: true},
-		{name: "the comment edited after the cut to the same text", kind: "comment", word: "eddyline", kept: true},
+		{name: "the comment edited after the cut to the same text", kind: "comment", word: "eddyline", kept: true, sameText: true},
 		{name: "the comment on the issue that does not change", kind: "comment", word: "foreshore", issue: other.Key, kept: true},
-		{name: "the document's comment that does not change", kind: "comment", word: "fathomline", kept: true},
-		{name: "the document's comment resolved after the cut", kind: "comment", word: "gullyside", kept: true},
+		{name: "the document's comment that does not change", kind: "comment", word: "fathomline", kept: true, onDocument: true},
+		{name: "the document's comment resolved after the cut", kind: "comment", word: "gullyside", kept: true, onDocument: true},
 		{name: "the message that does not change", kind: "message", word: "harbourmouth", kept: true},
 		{name: "the message edited before the cut", kind: "message", word: "inletward", kept: true, since: true},
-		{name: "the message edited after the cut", kind: "message", word: "jettyside"},
-		{name: "the message deleted after the cut", kind: "message", word: "kelpbed"},
-		{name: "the message edited after the cut to the same text", kind: "message", word: "leewardly", kept: true},
+		{name: "the message edited after the cut", kind: "message", word: "jettyside", changedText: true},
+		{name: "the message deleted after the cut", kind: "message", word: "kelpbed", deleted: true},
+		{name: "the message edited after the cut to the same text", kind: "message", word: "leewardly", kept: true, sameText: true},
 		{name: "the message on the issue that does not change", kind: "message", word: "headland", issue: other.Key, kept: true},
 		{name: "the ask that does not change", kind: "ask", word: "moorings", kept: true},
 		{name: "the ask edited before the cut", kind: "ask", word: "narrowsway", kept: true, since: true},
-		{name: "the ask edited after the cut", kind: "ask", word: "outcropping"},
-		{name: "the ask answered after the cut", kind: "ask", word: "passageway"},
+		{name: "the ask edited after the cut", kind: "ask", word: "outcropping", changedText: true},
+		{name: "the ask answered after the cut", kind: "ask", word: "passageway", changedText: true},
 		{name: "the ask resolved after the cut", kind: "ask", word: "quayside", kept: true},
-		{name: "the ask edited after the cut to the same wording", kind: "ask", word: "reefward", kept: true},
+		{name: "the ask edited after the cut to the same wording", kind: "ask", word: "reefward", kept: true, sameText: true},
 		{name: "the ask on the issue that does not change", kind: "ask", word: "shoalwater", issue: other.Key, kept: true},
 	}
 	named := map[string]*cutItem{}
 	var handbook string
 	for _, item := range items {
 		named[item.name] = item
-		if item.kind != "issue" && item.kind != "document" && item.issue == "" && !strings.HasPrefix(item.name, "the document's") {
+		if item.kind != "issue" && item.kind != "document" && item.issue == "" && !item.onDocument {
 			item.issue = w.issue
 		}
 		if item.kind == "issue" {
@@ -138,7 +141,7 @@ func TestAMeaningSearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 		case item.kind == "issue":
 		case item.kind == "document":
 			item.id = document(item.word+".md", item.word)
-			if item.name == "the document renamed after the cut" {
+			if item.renamed {
 				handbook = item.id
 			}
 		case item.kind == "ask":
@@ -146,7 +149,7 @@ func TestAMeaningSearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 		case item.kind == "message":
 			item.id = decodeBody[model.Message](t, asOfWrite(t, w.handler, http.MethodPost, "/api/v1/issues/"+item.issue+"/messages",
 				map[string]any{"body": text(item.word)}, "alice")).ID
-		case item.issue == "":
+		case item.onDocument:
 			item.document = handbook
 			item.id = decodeBody[model.Comment](t, asOfWrite(t, w.handler, http.MethodPost, "/api/v1/artifacts/"+handbook+"/comments",
 				map[string]any{"body": text(item.word)}, "alice")).ID
@@ -248,14 +251,13 @@ func TestAMeaningSearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 			item.owner(), cut.Time(), item.id, item.windowKind(), item.kind).Scan(&embedded, &editedAfter, &newestIsPresent, &thenIsPresent); err != nil {
 			t.Fatalf("read the windows and the versions of %s: %v", item.name, err)
 		}
-		if !embedded && !strings.Contains(item.name, "deleted") {
+		if !embedded && !item.deleted {
 			t.Fatalf("%s has no window embedded at or before the cut: the fixture no longer gives the arm a window to test", item.name)
 		}
-		if strings.Contains(item.name, "to the same") && !editedAfter {
+		if item.sameText && !editedAfter {
 			t.Fatalf("%s was not edited after the cut: its edit time is the case this test reads", item.name)
 		}
-		changedText := strings.HasSuffix(item.name, "edited after the cut") || strings.HasSuffix(item.name, "answered after the cut")
-		if changedText && (!newestIsPresent || thenIsPresent) {
+		if item.changedText && (!newestIsPresent || thenIsPresent) {
 			t.Fatalf("%s: its newest version holds its present text: %v, its version at the cut does: %v; want true and false",
 				item.name, newestIsPresent, thenIsPresent)
 		}
@@ -272,12 +274,8 @@ func TestAMeaningSearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 			search := func(more url.Values) searchAnswer {
 				query := meaning(searchAtCutQuery)
 				query.Set("limit", "50")
-				for key, values := range scope.query {
-					query[key] = values
-				}
-				for key, values := range more {
-					query[key] = values
-				}
+				maps.Copy(query, scope.query)
+				maps.Copy(query, more)
 				at := w.searchAt(t, query, cut)
 				if at.Degraded != "" {
 					t.Fatalf("the search at the cut for %s is degraded (%s): its meaning arms did not run", query.Encode(), at.Degraded)
@@ -311,7 +309,7 @@ func TestAMeaningSearchAtACutReadsEachItemAsItStoodThen(t *testing.T) {
 				if hit.Author == nil || hit.Author.ID != "alice" {
 					t.Errorf("%s at the cut has the author %+v, want alice", item.name, hit.Author)
 				}
-				if !sameTime(hit.EditedAt, item.edited) {
+				if !sameInstant(hit.EditedAt, item.edited) {
 					t.Errorf("%s at the cut has the edit time %v, want %v, its edit time at the cut", item.name, hit.EditedAt, item.edited)
 				}
 			}
@@ -363,9 +361,7 @@ func TestAMeaningSearchAtACutCountsOnlyTheWindowsItsTestKeeps(t *testing.T) {
 	w.fill(t, cut)
 	for _, scope := range []url.Values{{"project": {project}}, {}} {
 		query := meaning(searchAtCutQuery)
-		for key, values := range scope {
-			query[key] = values
-		}
+		maps.Copy(query, scope)
 		at := w.searchAt(t, query, cut)
 		if at.Degraded != "" {
 			t.Fatalf("the search at the cut for %s is degraded (%s): its meaning arms did not run", query.Encode(), at.Degraded)
@@ -377,12 +373,4 @@ func TestAMeaningSearchAtACutCountsOnlyTheWindowsItsTestKeeps(t *testing.T) {
 			}
 		}
 	}
-}
-
-// sameTime reports whether a and b are both nil or both the same instant.
-func sameTime(a, b *time.Time) bool {
-	if a == nil || b == nil {
-		return a == nil && b == nil
-	}
-	return a.Equal(*b)
 }

@@ -40,9 +40,11 @@ import (
 //   - A meaning arm walks its windows nearest first and keeps a window only when its item did not
 //     change after the cut, and only a window embedded at or before the cut (searchAsOfMeaningBody).
 //     A search of one project walks that project's windows alone once the embeddings project_key
-//     fill is done (searchAsOfMeaningScopedQuery); an item, and the issue it belongs to, that did
-//     not change after the cut is read from its present row (searchAsOfRowThen); and each item is
-//     read once, by the test of its window, which carries what the arm projects of it.
+//     fill is done (searchAsOfMeaningScopedQuery). An issue, a comment, an ask or a message that
+//     did not change after the cut is read from its present row, and so is the issue a post or a
+//     document belongs to (searchAsOfRowThen); a document itself is read from the artifacts shadow
+//     whether it changed or not. Each item is read once, by the test of its window, which carries
+//     what the arm projects of it.
 //   - Each hit's snippet comes from the text of its item at the cut (searchAsOfTexts).
 //
 // A search at a cut does not broaden (D2): search_term_stats counts the present text only.
@@ -498,33 +500,27 @@ func searchAsOfQuery(versions store.TextVersions, ranksFirst bool, kinds searchK
 // statement of a search at a cut that names no project, or that names one before the fill is done
 // (meaningStatementAtACut).
 func searchAsOfMeaningQuery(versions store.TextVersions, ranksFirst bool, kinds searchKinds) string {
-	return searchAsOfMeaningQueryWalking(versions, ranksFirst, "", kinds)
+	return searchAsOfMeaningQueryWalking(versions, ranksFirst, meaningEveryProject, kinds)
 }
 
 // searchAsOfMeaningScopedQuery is searchAsOfMeaningQuery with each arm's walk narrowed to the one
-// project $2 names, by the window's own column (searchAsOfWalkProject), as meaningOneProject
-// narrows each candidate CTE at the present: the statement of a search at a cut that names one
-// project once the fill has labelled every window (meaningStatementAtACut). Each arm's test keeps
-// its project predicate on the owner it joins, as searchAsOfMeaningQuery's does, so the walk only
-// leaves out windows that test refuses, and both statements keep the same windows in the same
-// order.
+// project $2 names, by the window's own column (searchAsOfWindows under meaningOneProject), as
+// meaningOneProject narrows each candidate CTE at the present: the statement of a search at a cut
+// that names one project once the fill has labelled every window (meaningStatementAtACut). Each
+// arm's test keeps its project predicate on the owner it joins, as searchAsOfMeaningQuery's does,
+// so the walk only leaves out windows that test refuses, and both statements keep the same windows
+// in the same order.
 func searchAsOfMeaningScopedQuery(versions store.TextVersions, ranksFirst bool, kinds searchKinds) string {
-	return searchAsOfMeaningQueryWalking(versions, ranksFirst, searchAsOfWalkProject, kinds)
+	return searchAsOfMeaningQueryWalking(versions, ranksFirst, meaningOneProject, kinds)
 }
 
-// searchAsOfMeaningQueryWalking is searchAsOfMeaningQuery with walk, the project predicate each
-// arm's walk carries (searchAsOfWindows), empty for none.
-func searchAsOfMeaningQueryWalking(versions store.TextVersions, ranksFirst bool, walk string, kinds searchKinds) string {
+// searchAsOfMeaningQueryWalking is searchAsOfMeaningQuery with each arm's walk reading the
+// windows of scope (searchAsOfWindows): meaningEveryProject for every project's, meaningOneProject
+// for those of the project $2 names.
+func searchAsOfMeaningQueryWalking(versions store.TextVersions, ranksFirst bool, scope meaningProjectScope, kinds searchKinds) string {
 	return searchQOpener(12) + searchAsOfVersions(versions, ranksFirst, searchMeaningSeenParam, kinds) +
-		searchAsOfMeaningBody(searchAsOfLiteral(versions), ranksFirst, walk, kinds.exclusion(), searchMeaningSeenParam, kinds.candidateKinds())
+		searchAsOfMeaningBody(searchAsOfLiteral(versions), ranksFirst, scope, kinds.exclusion(), searchMeaningSeenParam, kinds.candidateKinds())
 }
-
-// searchAsOfWalkProject is the project predicate of each meaning arm's walk in
-// searchAsOfMeaningScopedQuery: the window's own column, as meaningOneProject reads it at the
-// present (migration 20261109120000). Once the fill is done every window carries the project of
-// its item, and no route moves an item between projects (project_scope.go), so a window's present
-// project is its item's project at the cut.
-const searchAsOfWalkProject = " and x.project_key = $2"
 
 // searchAsOfMeaningBody is searchQueryMeaningBody at the cut, a timestamptz literal: each meaning
 // arm keeps a window only when the window was embedded at or before the cut with the query's
@@ -545,8 +541,8 @@ const searchAsOfWalkProject = " and x.project_key = $2"
 // (searchAsOfWindows): the test holds what the arm's joins and filters held, so the arm's limit
 // counts the windows that pass them all, in the same order, and the test carries out of the walk
 // the columns the arm projects of each window it keeps, so no item is read twice.
-// searchAsOfWindows says why it walks so and what that costs. walk is the project predicate each
-// walk carries, empty for none (searchAsOfWalkProject).
+// searchAsOfWindows says why it walks so and what that costs. scope is the projects whose windows
+// each walk reads (searchAsOfWindows).
 //
 // Each test reads the item and the issue it belongs to from their present rows where neither
 // changed after the cut, and from their shadows where one did (searchAsOfRowThen): a comment, an
@@ -567,18 +563,18 @@ const searchAsOfWalkProject = " and x.project_key = $2"
 // candidate CTEs do before their limits, so a node the acting person may not see takes no place
 // in the cut. exclude is the kinds the search leaves out (searchKinds.exclusion), applied where
 // the arms meet as searchQueryMeaningBody applies it.
-func searchAsOfMeaningBody(cut string, ranksFirst bool, walk, exclude string, seen int, kinds searchKinds) string {
+func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScope, exclude string, seen int, kinds searchKinds) string {
 	project := meaningOneProjectJoined.candidateProject
-	issueThen := func(join string) string {
-		return searchAsOfRowThen(join, "issues", "present_issue", "i", "key", asof.IssueUnchangedAfter("present_issue", cut),
+	issueThen := func(optional bool) string {
+		return searchAsOfRowThen(optional, "issues", "present_issue", "i", "key", asof.IssueUnchangedAfter("present_issue", cut),
 			"key", "project_key", "title", "status", "created_by", "updated_at")
 	}
 	issue := `meaning_issue_candidates as (
   select w.item as issue_key, w.item as id, w.kept->>'title' as issue_title, w.kept->>'status' as issue_status,
          (w.kept->>'updated_at')::timestamptz as updated_at, w.distance
-    from ` + searchAsOfWindows("issue", cut, `e.id`, walk,
+    from ` + searchAsOfWindows("issue", cut, `e.id`, scope,
 		`jsonb_build_object('title', i.title, 'status', i.status, 'updated_at', i.updated_at)`, `
-                from public.issues present_issue`+issueThen("cross join")+`
+                from public.issues present_issue`+issueThen(false)+`
                 join text_versions v on v.kind = 'issue' and v.id = i.key
                 left join public.artifacts present_spec on present_spec.issue_key = present_issue.key and present_spec.is_primary, q
                where present_issue.key = e.id
@@ -592,11 +588,11 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, walk, exclude string, se
   select w.kept->>'issue_key' as issue_key, w.item as id, w.window_id, w.covers, w.kept->>'issue_title' as issue_title,
          w.kept->>'issue_status' as issue_status, w.kept->>'owner_project' as owner_project, w.kept->>'owner_slug' as owner_slug,
          w.kept->>'owner_name' as owner_name, (w.kept->>'updated_at')::timestamptz as updated_at, w.distance
-    from ` + searchAsOfWindows("document_block", cut, windowOwnerUUID, walk,
+    from ` + searchAsOfWindows("document_block", cut, windowOwnerUUID, scope,
 		`jsonb_build_object('issue_key', a.issue_key, 'issue_title', i.title, 'issue_status', i.status, 'owner_project', p.key,
                    'owner_slug', a.slug, 'owner_name', a.name, 'updated_at', coalesce(i.updated_at, v.created_at))`, `
                 from artifacts a
-                left join public.issues present_issue on present_issue.key = a.issue_key`+issueThen("left join")+`
+                left join public.issues present_issue on present_issue.key = a.issue_key`+issueThen(true)+`
                 join projects p on p.key = a.project_key
                 join lateral (select v.number, v.created_at from public.artifact_versions v where v.artifact_id = a.id order by v.number desc limit 1) v on true, q
                where a.id = `+windowOwnerUUID+` and a.kind = 'doc'
@@ -605,20 +601,20 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, walk, exclude string, se
 			project("p.key")+searchRowFilters("i.status", "a.created_by", "v.created_at", searchSince), searchWindowLimit) + `
 ),
 ` + searchMeaningDocumentProjection
-	commentThen := searchAsOfRowThen("cross join", "comments", "present_comment", "c", "id", asof.CommentUnchangedAfter("present_comment", cut),
+	commentThen := searchAsOfRowThen(false, "comments", "present_comment", "c", "id", asof.CommentUnchangedAfter("present_comment", cut),
 		"id", "issue_key", "artifact_id", "author", "anchor", "edited_at", "created_at")
 	comment := `meaning_comment_candidates as (
   select w.kept->>'issue_key' as issue_key, (w.kept->>'artifact_id')::uuid as artifact_id, w.kept->'anchor' as anchor, w.item as id,
          w.window_id, w.covers, w.kept->>'issue_title' as issue_title, w.kept->>'issue_status' as issue_status,
          w.kept->>'owner_project' as owner_project, w.kept->>'owner_slug' as owner_slug, w.kept->>'owner_name' as owner_name,
          (w.kept->>'updated_at')::timestamptz as updated_at, w.distance
-    from ` + searchAsOfWindows("comment_block", cut, windowItemUUID, walk,
+    from ` + searchAsOfWindows("comment_block", cut, windowItemUUID, scope,
 		`jsonb_build_object('issue_key', c.issue_key, 'artifact_id', c.artifact_id, 'anchor', c.anchor, 'issue_title', i.title,
                    'issue_status', i.status, 'owner_project', p.key, 'owner_slug', a.slug, 'owner_name', a.name,
                    'updated_at', coalesce(i.updated_at, c.created_at))`, `
                 from public.comments present_comment`+commentThen+`
                 join `+searchAsOfVersionThen("comment", "c", cut)+` on true
-                left join public.issues present_issue on present_issue.key = c.issue_key`+issueThen("left join")+`
+                left join public.issues present_issue on present_issue.key = c.issue_key`+issueThen(true)+`
                 left join artifacts a on a.id = c.artifact_id
                 left join projects p on p.key = a.project_key, q
                where present_comment.id = `+windowItemUUID+`
@@ -627,7 +623,7 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, walk, exclude string, se
 			project(searchMeaningCommentProject)+searchRowFilters("i.status", "c.author", "coalesce(c.edited_at, c.created_at)", searchSince), searchWindowLimit) + `
 ),
 ` + searchMeaningCommentJoinedProjection + ",\n"
-	askThen := searchAsOfRowThen("cross join", "asks", "present_ask", "k", "id", asof.AskUnchangedAfter("present_ask", cut),
+	askThen := searchAsOfRowThen(false, "asks", "present_ask", "k", "id", asof.AskUnchangedAfter("present_ask", cut),
 		"id", "issue_key", "artifact_id", "block_artifact_id", "block_id", "author", "anchor", "edited_at", "created_at")
 	ask := `meaning_ask_candidates as (
   select w.kept->>'issue_key' as issue_key, (w.kept->>'artifact_id')::uuid as artifact_id,
@@ -635,13 +631,13 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, walk, exclude string, se
          w.kept->>'block_id' as block_id, w.window_id, w.covers, w.kept->>'issue_title' as issue_title,
          w.kept->>'issue_status' as issue_status, w.kept->>'owner_project' as owner_project, w.kept->>'owner_slug' as owner_slug,
          w.kept->>'owner_name' as owner_name, (w.kept->>'updated_at')::timestamptz as updated_at, w.distance
-    from ` + searchAsOfWindows("ask_part", cut, windowItemUUID, walk,
+    from ` + searchAsOfWindows("ask_part", cut, windowItemUUID, scope,
 		`jsonb_build_object('issue_key', k.issue_key, 'artifact_id', k.artifact_id, 'block_artifact_id', k.block_artifact_id,
                    'anchor', k.anchor, 'block_id', `+askBlockNodeSQL+`, 'issue_title', i.title, 'issue_status', i.status,
                    'owner_project', p.key, 'owner_slug', a.slug, 'owner_name', a.name, 'updated_at', coalesce(i.updated_at, k.created_at))`, `
                 from public.asks present_ask`+askThen+`
                 join `+searchAsOfVersionThen("ask", "k", cut)+` on true
-                left join public.issues present_issue on present_issue.key = k.issue_key`+issueThen("left join")+`
+                left join public.issues present_issue on present_issue.key = k.issue_key`+issueThen(true)+`
                 left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
                 left join projects p on p.key = a.project_key, q
                where present_ask.id = `+windowItemUUID+`
@@ -650,16 +646,16 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, walk, exclude string, se
 			project("coalesce(i.project_key, p.key)")+searchRowFilters("i.status", "k.author", "coalesce(k.edited_at, k.created_at)", searchSince), searchWindowLimit) + `
 ),
 ` + searchMeaningAskProjection
-	messageThen := searchAsOfRowThen("cross join", "messages", "present_message", "m", "id", asof.MessageUnchangedAfter("present_message", cut),
+	messageThen := searchAsOfRowThen(false, "messages", "present_message", "m", "id", asof.MessageUnchangedAfter("present_message", cut),
 		"id", "issue_key", "author", "edited_at", "created_at")
 	message := `meaning_message_candidates as (
   select w.kept->>'issue_key' as issue_key, w.item as id, w.window_id, w.covers, w.kept->>'issue_title' as issue_title,
          w.kept->>'issue_status' as issue_status, (w.kept->>'updated_at')::timestamptz as updated_at, w.distance
-    from ` + searchAsOfWindows("message_block", cut, windowItemUUID, walk,
+    from ` + searchAsOfWindows("message_block", cut, windowItemUUID, scope,
 		`jsonb_build_object('issue_key', m.issue_key, 'issue_title', i.title, 'issue_status', i.status, 'updated_at', i.updated_at)`, `
                 from public.messages present_message`+messageThen+`
                 join `+searchAsOfVersionThen("message", "m", cut)+` on true
-                join public.issues present_issue on present_issue.key = m.issue_key`+issueThen("cross join")+`, q
+                join public.issues present_issue on present_issue.key = m.issue_key`+issueThen(false)+`, q
                where present_message.id = `+windowItemUUID+`
                  and present_message.deleted_at is null and v.body = present_message.body
                  and `+refs.VisibleKind("message", "m.id::text", searchParam(seen))+
@@ -671,16 +667,16 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, walk, exclude string, se
 }
 
 // searchAsOfWindows is one meaning arm's walk at the cut, under the alias w: the windows of
-// embeddings of kind embedded at or before the cut with the query's model, and of the project walk
-// names where it is not empty (searchAsOfWalkProject), nearest to the query's embedding ($9)
-// first, each kept only when check holds of it, until limit of them are kept. check is the from
-// list and the where clause of a select over the window e: the window's item, its version at the
-// cut, its present row and the arm's filters, which the arm joined and filtered before. kept is
-// what that select answers for a window that passes, a jsonb object of the columns the arm
-// projects of the window's item, its issue and its document (never null: jsonb_build_object
-// answers an object). Each kept window carries its id, its covers, its distance, item, an
-// expression over e that gives the item's key, and kept, so the arm reads no item again for the
-// windows it keeps.
+// embeddings of kind embedded at or before the cut with the query's model, of every project under
+// scope meaningEveryProject and of the project $2 names under meaningOneProject, nearest to the
+// query's embedding ($9) first, each kept only when check holds of it, until limit of them are
+// kept. check is the from list and the where clause of a select over the window e: the window's
+// item, its version at the cut, its present row and the arm's filters, which the arm joined and
+// filtered before. kept is what that select answers for a window that passes, a jsonb object of
+// the columns the arm projects of the window's item, its issue and its document (never null:
+// jsonb_build_object answers an object). Each kept window carries its id, its covers, its
+// distance, item, an expression over e that gives the item's key, and kept, so the arm reads no
+// item again for the windows it keeps.
 //
 // The walk is three levels. The inner one reads the kind's windows with their cheap filters alone,
 // nearest first; OFFSET 0 keeps it a subquery of its own, so the planner pushes no outer test into
@@ -713,9 +709,17 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, walk, exclude string, se
 // select, the planner read the comments first, expecting 1 and getting 1,478, and read all 2,796
 // comment windows again for each of them, so every search with meaning at the corpus's newest
 // event ended at searchStatementBound and answered 503 SEARCH_TIMEOUT.
-func searchAsOfWindows(kind, cut, item, walk, kept, check, limit string) string {
+func searchAsOfWindows(kind, cut, item string, scope meaningProjectScope, kept, check, limit string) string {
+	walk := ""
+	if scope == meaningOneProject {
+		// The window's own column, as meaningOneProject reads it at the present (migration
+		// 20261109120000). Once the fill is done every window carries the project of its item, and
+		// no route moves an item between projects (project_scope.go), so a window's present project
+		// is its item's project at the cut.
+		walk = " and x.project_key = $2"
+	}
 	return `(
-      select k.window_id, k.covers, k.item, k.distance, k.kept
+      select tested.window_id, tested.covers, tested.item, tested.distance, tested.kept
         from (
           select e.id as window_id, e.covers, ` + item + ` as item, e.distance,
                  (select ` + kept + check + `
@@ -728,26 +732,27 @@ func searchAsOfWindows(kind, cut, item, walk, kept, check, limit string) string 
               offset 0
             ) e
           offset 0
-        ) k
-       where k.kept is not null
+        ) tested
+       where tested.kept is not null
        ` + limit + `
     ) w`
 }
 
 // searchAsOfRowThen is the joins that give a meaning arm's test at the cut a row under the alias
 // as, after the test's read of that row's present row (public.<table>) under the alias present by
-// its key: join is "cross join", for a row the test requires, or "left join", for one it may lack
-// (a post's issue, a document's). The first joins unchanged once for the present row: an asof test
-// that no input the row's shadow reads changed after the cut (asof.CommentUnchangedAfter,
-// asof.AskUnchangedAfter, asof.MessageUnchangedAfter, asof.IssueUnchangedAfter). The second
-// gives the row's columns: the present row's where the test holds, and the shadow's at the cut
-// (table, which the store binds to its shadow) where it does not. Each arm of its union is gated
-// by the first join's column alone, which PostgreSQL holds as a one-time filter of that arm, so
-// the shadow is read for a row that changed after the cut and for no other; OFFSET 0 keeps the
-// first join a subquery of its own, so the test is not pulled up into both arms and made twice.
-// Where the present row is missing, as for a comment of no issue, unchanged is null, neither arm
-// answers, and a left join gives the row as null. Every comparison the arm makes with the present
-// row is made either way; only where the row's columns come from moves.
+// its key: a cross join for a row the test requires, and, where optional, a left join for one it
+// may lack (a post's issue, a document's). The first joins unchanged once for the present row,
+// under searchAsOfUnchanged's alias: an asof test that no input the row's shadow reads changed
+// after the cut (asof.CommentUnchangedAfter, asof.AskUnchangedAfter, asof.MessageUnchangedAfter,
+// asof.IssueUnchangedAfter). The second gives the row's columns: the present row's where the test
+// holds, and the shadow's at the cut (table, which the store binds to its shadow) where it does
+// not. Each arm of its union is gated by the first join's column alone, which PostgreSQL holds as
+// a one-time filter of that arm, so the shadow is read for a row that changed after the cut and
+// for no other; OFFSET 0 keeps the first join a subquery of its own, so the test is not pulled up
+// into both arms and made twice. Where the present row is missing, as for a comment of no issue,
+// unchanged is null, neither arm answers, and a left join gives the row as null. Every comparison
+// the arm makes with the present row is made either way; only where the row's columns come from
+// moves.
 //
 // columns are the columns the arm reads of the row. Where the test holds, each of them is the same
 // in the present row as in the shadow:
@@ -770,30 +775,39 @@ func searchAsOfWindows(kind, cut, item, walk, kept, check, limit string) string 
 //     ask.opened that carries them; the shadow takes block_artifact_id from a payload that
 //     carries the block's document, and else from the row.
 //   - an issue's title, status and updated_at: asof.IssueUnchangedAfter says why.
-func searchAsOfRowThen(join, table, present, as, key, unchanged string, columns ...string) string {
+func searchAsOfRowThen(optional bool, table, present, as, key, unchanged string, columns ...string) string {
 	now := make([]string, len(columns))
 	then := make([]string, len(columns))
 	for index, column := range columns {
 		now[index] = present + "." + column
 		then[index] = "x." + column
 	}
-	held, on := as+"_unchanged", ""
-	if join == "left join" {
-		on = " on true"
+	alias, held := searchAsOfUnchanged(as)
+	join, on := "cross join", ""
+	if optional {
+		join, on = "left join", " on true"
 	}
 	return `
-                cross join lateral (select ` + unchanged + ` as unchanged offset 0) ` + held + `
+                cross join lateral (select ` + unchanged + ` as unchanged offset 0) ` + alias + `
                 ` + join + ` lateral (
-                  select ` + strings.Join(now, ", ") + ` where ` + held + `.unchanged
+                  select ` + strings.Join(now, ", ") + ` where ` + held + `
                   union all
-                  select ` + strings.Join(then, ", ") + ` from ` + table + ` x where x.` + key + ` = ` + present + `.` + key + ` and not ` + held + `.unchanged
+                  select ` + strings.Join(then, ", ") + ` from ` + table + ` x where x.` + key + ` = ` + present + `.` + key + ` and not ` + held + `
                 ) ` + as + on
+}
+
+// searchAsOfUnchanged is the alias of the select that searchAsOfRowThen joins its test of a change
+// under, for the row it gives under the alias as, and column, that select's one column, which
+// holds the test.
+func searchAsOfUnchanged(as string) (alias, column string) {
+	alias = as + "_unchanged"
+	return alias, alias + ".unchanged"
 }
 
 // searchAsOfVersionThen is the lateral select that gives a meaning arm's test at the cut, a
 // timestamptz literal, the body of the version that the post aliased post of kind had at the cut
 // in the keyword table, under the alias v, after searchAsOfRowThen has joined the post and its
-// test of a change (<post>_unchanged). The test compares that body with the present text on
+// test of a change (searchAsOfUnchanged). The test compares that body with the present text on
 // either path, as R8 has it.
 //
 // Where the post's asof test holds (searchAsOfRowThen), no state event of the post began after
@@ -808,7 +822,7 @@ func searchAsOfRowThen(join, table, present, as, key, unchanged string, columns 
 // version. Each arm of the union is gated by the test's column alone, as searchAsOfRowThen's
 // arms are, so each window reads one of the two.
 func searchAsOfVersionThen(kind, post, cut string) string {
-	held := post + "_unchanged.unchanged"
+	_, held := searchAsOfUnchanged(post)
 	return `lateral (
                   (select n.body from public.search_text_versions n
                     where ` + held + ` and n.kind = '` + kind + `' and n.id = ` + post + `.id::text and n.started_at <= ` + cut + `

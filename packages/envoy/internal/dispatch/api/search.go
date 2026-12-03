@@ -2453,7 +2453,7 @@ func (s *server) runMeaningSearch(ctx context.Context, parameters searchParamete
 		// The flag is read only where it can change the statement, a search naming one project,
 		// filtered or not (meaningStatementAtACut says why a filter changes nothing at a cut).
 		filled := parameters.project != "" && embeddingProjectKeysFilled(ctx, tx)
-		statement, shape = meaningStatementAtACut(*parameters.versions, parameters, filled)
+		statement, shape = meaningStatementAtACut(parameters, filled)
 	} else {
 		// Each flag is read only where it can change the statement: a filtered search runs the
 		// joined one whatever the fill has reached, and a search naming no project runs the
@@ -2550,8 +2550,8 @@ func meaningStatementForSeveral(statements *searchStatements, filled, filtered b
 	return statements.meaningSeveralJoined, searchShapeMeaningJoined
 }
 
-// meaningStatementAtACut is the meaning statement a search at the cut of versions runs, and the
-// shape that names it on the search's request line (noteShape), filled being what
+// meaningStatementAtACut is the meaning statement a search at the cut of parameters.versions runs,
+// and the shape that names it on the search's request line (noteShape), filled being what
 // embeddingProjectKeysFilled answered in that search's own transaction. A search naming one
 // project once the fill has labelled every window takes searchAsOfMeaningScopedQuery, whose walks
 // read that project's windows alone by `x.project_key = $2`, as meaningStatementFor gives an
@@ -2569,12 +2569,12 @@ func meaningStatementForSeveral(statements *searchStatements, filled, filtered b
 // walk's project predicate leaves out only windows that test refuses. So the scoped statement
 // keeps the windows, in the order, that searchAsOfMeaningQuery keeps for a filtered search too.
 //
-// A search of several projects (searchSeveralProjects) is not answered at a cut: only GET
-// /api/v1/search/results reads at one, GET /api/v2/search-results holds no history (the search
-// handler), and every statement at a cut reads $2 as one project or none. So neither statement
-// has a several-projects form.
-func meaningStatementAtACut(versions store.TextVersions, parameters searchParameters, filled bool) (statement, shape string) {
-	ranksFirst := parameters.ranksFirstAtACut()
+// A search of several projects (searchSeveralProjects) is not answered at a cut: only /api/v1's
+// search routes (GET /api/v1/search and GET /api/v1/search/results) read at one, GET
+// /api/v2/search-results holds no history (the search handler), and every statement at a cut
+// reads $2 as one project or none. So neither statement has a several-projects form.
+func meaningStatementAtACut(parameters searchParameters, filled bool) (statement, shape string) {
+	versions, ranksFirst := *parameters.versions, parameters.ranksFirstAtACut()
 	if parameters.project != "" && filled {
 		return searchAsOfMeaningScopedQuery(versions, ranksFirst, parameters.kinds), searchShapeMeaningAsOfScoped
 	}

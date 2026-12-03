@@ -7,9 +7,7 @@ package api
 import (
 	"cmp"
 	"context"
-	"crypto/sha256"
 	"encoding/binary"
-	"encoding/hex"
 	"fmt"
 	"maps"
 	"math"
@@ -19,7 +17,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"text/tabwriter"
 	"time"
@@ -100,12 +97,13 @@ const cutReadsWindowStream = 3 << 32
 // It sends the same search, of a word no text holds and narrowed to the project with the more
 // issues, through the server twice, at the present with the embeddings project_key fill recorded
 // done and at the cut, and records the meaning statement each run sent, bound to the cut as the
-// store sends it at the cut (cutReadsTracer): the statement the read path picks for each. It then
-// runs each as EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) with the arguments it was sent with, under
-// the meaning scan's settings, once to warm the buffers and once to count them, and reads each
-// meaning arm of the kinds union (meaningArms) for the shared buffers its subtree hit and read. A
-// block a node reads twice counts twice, and a hit counts as a read does, so the count is the
-// plan's work and not the cache's state.
+// store sends it at the cut (cutReadsMeaningStatement): the statement the read path picks for
+// each, meaningScoped at the present and searchAsOfMeaningScopedQuery at the cut. It then runs each
+// as EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) with the arguments it was sent with, under the
+// meaning scan's settings, once to warm the buffers and once to count them, and reads each meaning
+// arm of the kinds union (meaningArms) for the shared buffers its subtree hit and read. A block a
+// node reads twice counts twice, and a hit counts as a read does, so the count is the plan's work
+// and not the cache's state.
 func TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -137,14 +135,21 @@ func TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent(t *testing.T) {
 	}
 	t.Logf("the project searched, %s, holds these windows: %s", project, cutReadsWindowCounts(t, database, project))
 
-	tracer := &cutReadsTracer{}
-	handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: database, tracer: tracer, embedder: embedder})
+	statements := &statementCounter{}
+	handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: database, tracer: statements, embedder: embedder})
 	target := "/api/v1/search/results?" + url.Values{"q": {searchAtCutQuery}, "project": {project}}.Encode()
-	present := tracer.meaningStatementOf(t, handler, target, "")
+	present := cutReadsMeaningStatement(t, statements, handler, target, "")
 	if want := searchKinds(0).statements().meaningScoped; present.SQL != want {
 		t.Fatalf("the search of %s at the present ran a meaning statement other than meaningScoped, the statement the read path picks for one project once the fill is done", project)
 	}
-	atCut := tracer.meaningStatementOf(t, handler, withAsOf(t, target, cut), cut.String())
+	atCut := cutReadsMeaningStatement(t, statements, handler, withAsOf(t, target, cut), cut.String())
+	scoped, err := asof.Bind(searchAsOfMeaningScopedQuery(store.TextVersions{Cut: cut.Time()}, true, searchKinds(0)), cut)
+	if err != nil {
+		t.Fatalf("bind searchAsOfMeaningScopedQuery to the cut: %v", err)
+	}
+	if atCut.SQL != scoped {
+		t.Fatalf("the search of %s at the cut ran a meaning statement other than searchAsOfMeaningScopedQuery, the statement the read path picks at a cut for one project once the fill is done", project)
+	}
 
 	presentArms := cutReadsArmBlocks(t, database, present)
 	cutArms := cutReadsArmBlocks(t, database, atCut)
@@ -162,11 +167,11 @@ func TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent(t *testing.T) {
 		ratio := then.blocks / now.blocks
 		fmt.Fprintf(writer, "%s\t%.0f\t%.0f\t%.0f\t%.0f\t%.2f\t%.0f\t%.0f\t%.2f\n",
 			kind, now.blocks, now.rows, then.blocks, then.rows, ratio, then.walk, then.checked, then.perWindow())
-		bound, perWindow := cutReadsPerWindow[kind]
+		bound, perWindowBound := cutReadsPerWindow[kind]
 		switch {
-		case perWindow && then.perWindow() > bound:
+		case perWindowBound && then.perWindow() > bound:
 			over = append(over, fmt.Sprintf("%s %.2f blocks a window, over %v", kind, then.perWindow(), bound))
-		case !perWindow && ratio > cutReadsBound:
+		case !perWindowBound && ratio > cutReadsBound:
 			over = append(over, fmt.Sprintf("%s %.2f times the present, over %v", kind, ratio, cutReadsBound))
 		default:
 			continue
@@ -181,10 +186,9 @@ func TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent(t *testing.T) {
 }
 
 // loadCutReadsWindows writes one row of embeddings for each window of corpus (windowKinds), as
-// copyWindows writes the synthetic corpus's windows - embedded with identity a second to two
-// minutes after its item last changed, its hashes equal - but with a vector whose cosine with
-// queryVector() is drawn from 0.3 to 0.95: its first component that cosine, and the rest a random
-// direction of the length that makes it a unit vector.
+// copyWindows writes the synthetic corpus's windows (asOfSyntheticCorpus.windowRow), but with a
+// vector whose cosine with queryVector() is drawn from 0.3 to 0.95: its first component that
+// cosine, and the rest a random direction of the length that makes it a unit vector.
 func loadCutReadsWindows(t *testing.T, database *store.Store, corpus *asOfSyntheticCorpus, identity string) {
 	t.Helper()
 	kinds := corpus.windowKinds()
@@ -210,17 +214,9 @@ func loadCutReadsWindows(t *testing.T, database *store.Store, corpus *asOfSynthe
 		for component, value := range components {
 			binary.BigEndian.PutUint32(vector[8+4*component:], math.Float32bits(float32(rest*value)))
 		}
-		text := asOfSyntheticPhrase(random, corpus.words, 6, 12)
-		sum := sha256.Sum256([]byte(text))
-		hash := hex.EncodeToString(sum[:])
-		written := time.UnixMicro(window.text).UTC()
-		embedded := written.Add(time.Duration(1+random.IntN(120)) * time.Second)
-		return []any{of.kind, window.id, text, hash, hash, identity, vector, embedded, written, written,
-			window.covers, corpus.projects[window.project].key}, nil
+		return corpus.windowRow(random, of.kind, window, identity, vector), nil
 	})
-	if _, err := database.Pool.CopyFrom(t.Context(), pgx.Identifier{"public", "embeddings"},
-		[]string{"kind", "id", "text_snapshot", "content_hash", "embedded_hash", "model", "embedding", "embedded_at", "created_at",
-			"pending_since", "covers", "project_key"}, rows); err != nil {
+	if _, err := database.Pool.CopyFrom(t.Context(), pgx.Identifier{"public", "embeddings"}, asOfSyntheticWindowColumns, rows); err != nil {
 		t.Fatalf("load the windows: %v", err)
 	}
 }
@@ -249,40 +245,16 @@ func cutReadsWindowCounts(t *testing.T, database *store.Store, project string) s
 	return strings.Join(counts, ", ")
 }
 
-// cutReadsTracer records the meaning statements the server sends, each with its arguments: the
-// statements that hold meaning_comment_candidates, which only a meaning statement names, at the
-// present as the pool sends it and at a cut as the store binds it (asof.Bind). The query mode the
-// store puts in front of a bound statement's arguments (store's boundArgs) is no argument of the
-// statement, and is left out.
-type cutReadsTracer struct {
-	mu   sync.Mutex
-	sent []explaintest.Statement
-}
-
-func (r *cutReadsTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if !strings.Contains(data.SQL, "meaning_comment_candidates") {
-		return ctx
-	}
-	args := slices.DeleteFunc(slices.Clone(data.Args), func(argument any) bool {
-		_, mode := argument.(pgx.QueryExecMode)
-		return mode
-	})
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.sent = append(r.sent, explaintest.Statement{SQL: data.SQL, Args: args})
-	return ctx
-}
-
-func (r *cutReadsTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
-
-// meaningStatementOf sends GET target as alice and answers the one meaning statement the search
-// sent. It fails the test unless the search answers 200 undegraded, with results, and, where cut
-// is not empty, names cut in Dispatch-As-Of.
-func (r *cutReadsTracer) meaningStatementOf(t *testing.T, handler http.Handler, target, cut string) explaintest.Statement {
+// cutReadsMeaningStatement sends GET target as alice and answers the one meaning statement the
+// search sent, of those statements recorded from before it: the one that holds
+// meaning_comment_candidates, which only a meaning statement names, at the present as the pool
+// sends it and at a cut as the store binds it (asof.Bind). The query mode the store puts in front
+// of a bound statement's arguments (store's boundArgs) is no argument of the statement, and is
+// left out. It fails the test unless the search answers 200 undegraded, with results, and, where
+// cut is not empty, names cut in Dispatch-As-Of.
+func cutReadsMeaningStatement(t *testing.T, statements *statementCounter, handler http.Handler, target, cut string) explaintest.Statement {
 	t.Helper()
-	r.mu.Lock()
-	mark := len(r.sent)
-	r.mu.Unlock()
+	mark := statements.mark()
 	response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET %s: status=%d body=%.600s", target, response.Code, response.Body.String())
@@ -294,12 +266,22 @@ func (r *cutReadsTracer) meaningStatementOf(t *testing.T, handler http.Handler, 
 	if answer.Degraded != "" || len(answer.Results) == 0 {
 		t.Fatalf("GET %s answered degraded %q with %d results: its meaning arms found nothing to read", target, answer.Degraded, len(answer.Results))
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if sent := r.sent[mark:]; len(sent) != 1 {
-		t.Fatalf("GET %s sent %d meaning statements, want 1", target, len(sent))
+	statements.mu.Lock()
+	defer statements.mu.Unlock()
+	var matched []sentStatement
+	for _, sent := range statements.sent[mark:] {
+		if strings.Contains(sent.sql, "meaning_comment_candidates") {
+			matched = append(matched, sent)
+		}
 	}
-	return r.sent[mark]
+	if len(matched) != 1 {
+		t.Fatalf("GET %s sent %d meaning statements, want 1", target, len(matched))
+	}
+	args := slices.DeleteFunc(slices.Clone(matched[0].args), func(argument any) bool {
+		_, mode := argument.(pgx.QueryExecMode)
+		return mode
+	})
+	return explaintest.Statement{SQL: matched[0].sql, Args: args}
 }
 
 // cutReadsArm is what one meaning arm's subtree read: the shared buffers it hit and read, the
