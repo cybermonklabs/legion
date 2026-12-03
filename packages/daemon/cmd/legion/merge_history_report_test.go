@@ -17,13 +17,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
-// thisReleasesNewMigrations are the two versions this release adds that the census reads
-// (20261201223437 and 20261201223438): the merge snapshot's columns (done_by_checks) and the
-// never-merged confirmation with the merge-read outbox kind (merged_new_work). Leaving them out
-// yields a database of every embedded migration below 20261201223437.
+// thisReleasesNewMigrations are the versions a database of the census's older schema lacks: the
+// merge snapshot's columns and issues.tree_generation (20261201223437, done_by_checks), the
+// never-merged confirmation with the merge-read outbox kind (20261201223438, merged_new_work), and
+// the tree's run functions (20261203040055, tree_run), which read the issues.tree_generation that
+// 20261201223437 adds and so cannot apply to a database without it. Leaving them out yields the
+// schema of every embedded migration but these, which has no merge snapshot's columns.
 var thisReleasesNewMigrations = map[int]bool{
 	20261201223437: true,
 	20261201223438: true,
+	20261203040055: true,
 }
 
 // mergeHistoryDatabase is a database of its own, as a URL a daemon's postgres_dsn takes, and a
