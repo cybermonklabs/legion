@@ -578,6 +578,74 @@ func TestATaskSentAgainKeepsItsMarkWhenItsAdoptionNamesAStaleCommit(t *testing.T
 	}
 }
 
+// A turn that starts while the adoption of a task's send runs confirms the task, and tells the
+// claim's untold records by the task's id (confirmCarrying). That confirmation is in doubt while
+// the send's answer is still to come: the turn may be another input's. Where the adoption then
+// brings a stale working copy up to date, leftEdits gives the task a new id, and first takes back
+// what that confirmation told (untellInFlight), in memory and in the store. So the prompt composed
+// under the new id says why the previous process ended as well as where the edits went, and a busy
+// answer to that prompt sends the task again with both sentences.
+//
+// The negative control is leftEdits without the untelling: the prompt then goes without the
+// record's sentence, and so does the task the busy answer sends again.
+func TestAStaleAdoptionUnderATurnThatConfirmedTheTaskStillTellsWhyTheProcessEnded(t *testing.T) {
+	const task = "implement the plan"
+	c := queuedClaim()
+	c.Generation = 1
+	c.EndedWork = EndedWork{At: epoch, Cause: endDisplaced, Generation: 1, Turn: true,
+		Background: true, Kinds: []string{"subagent"}, Reported: true}
+	h := newBareHarness(t)
+	h.token = c.Token
+	h.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) {
+		return runtime.GitIdentity{Name: "legion-implementer[bot]", Email: "7+legion-implementer[bot]@users.noreply.github.com"}, nil
+	}
+	gated := &gatedAdoption{Runtime: h.rt, entered: make(chan string, 1), release: make(chan struct{}, 1)}
+	h.deps.Runtime = gated
+	if err := h.store.PutClaim(h.ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	h.start(c)
+	h.reach(StateRegistered)
+	h.must(RequestDeliver{Claim: testToken, Task: task, Phase: phase.Implementing, Generation: 5})
+	h.rt.AnswerAdoptWorkingCopy(runtime.Adoption{EditsCommits: []string{staleEditsCommit}})
+	want := relaunchSentence(c.EndedWork, true) + "\n\n" + task + "\n\n" + staleEditsSentence([]string{staleEditsCommit})
+
+	if err := h.m.Handle(h.ctx, RequestReady{Claim: testToken, Generation: h.generation(), Session: session}); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "the adoption of the ready's send", gated.entered)
+	before := h.pending().ID
+	if err := h.m.Handle(h.ctx, StreamTurnStart{Claim: testToken}); err != nil {
+		t.Fatal(err)
+	}
+	h.wantEndedTold(true, before, "once the turn that began during the adoption confirmed the task")
+	gated.release <- struct{}{}
+	h.m.Wait()
+	h.rt.AnswerAdoptWorkingCopy(runtime.Adoption{})
+	go func() {
+		for range gated.entered {
+			gated.release <- struct{}{}
+		}
+	}()
+
+	p := h.pending()
+	if p.ID == before {
+		t.Fatalf("the pending task kept its id %s after the adoption named a commit, want a new one", before)
+	}
+	prompts := h.conn.Prompts()
+	if len(prompts) != 1 || prompts[0].DeliveryID != p.ID || prompts[0].Message != want {
+		t.Fatalf("the agent was sent %+v, want one prompt under %s:\n%q", prompts, p.ID, want)
+	}
+	h.wantEndedTold(false, "", "after the adoption gave the task a new id")
+
+	h.must(StreamLateRefusal{Claim: testToken, DeliveryID: p.ID, Error: busyWords, Outcome: runtime.OutcomeAgentBusy})
+	h.mustQuiet(StreamTurnEnd{Claim: testToken})
+	prompts = h.conn.Prompts()
+	if len(prompts) != 2 || prompts[1].Message != want {
+		t.Fatalf("after the busy answer the agent was sent %+v, want the task sent again as\n%q", prompts, want)
+	}
+}
+
 // The role is told where a stale adoption left its edits in the next task it takes, whatever
 // became of the task whose adoption left them. That task's adoption names the commit, and no
 // prompt of it reaches the agent — the prompt is lost on the way — before the task is gone: the

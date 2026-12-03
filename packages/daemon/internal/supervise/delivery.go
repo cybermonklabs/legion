@@ -2579,6 +2579,13 @@ const (
 // and the prompt composed here says again that it is sent again (Delivery.message). The claim goes
 // with the task in the one write below, so the mark and the id the task takes are written
 // together, and a write that fails leaves both in memory for the next decision to write.
+//
+// A turn that started while the adoption ran confirmed the task and told the claim's untold
+// records by the task's id (confirmCarrying), and that confirmation is in doubt while the send's
+// answer is still to come: the turn may be another input's (confirmationInDoubt). So the new id
+// first takes back what that confirmation told (untellInFlight), as interrupted does before its id
+// moves, and the prompt composed here carries those records' sentences again; the same write
+// stores the records untold.
 func (m *Machine) leftEdits(ctx context.Context, send *sending, commits []string, adoptionErr error) (next Delivery, prompt string, outcome leftEditsOutcome) {
 	m.mu.Lock()
 	defer m.unlock()
@@ -2612,6 +2619,7 @@ func (m *Machine) leftEdits(ctx context.Context, send *sending, commits []string
 		return Delivery{}, "", leftEditsUnchanged
 	}
 	was := send.id
+	m.untellInFlight()
 	next = *p
 	next.ID = rotateTaskID(was)
 	*m.claim.Pending = next
