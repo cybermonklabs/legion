@@ -3,6 +3,8 @@ body: |-
   Dispatch can serve Datadog Browser Real User Monitoring settings in the dashboard shell at runtime.
   Dispatch forwards signed-in browsers' batches to Datadog without their cookies, authorization or client address.
   The dashboard times opening an uncached Inbox thread, answering an ask, posting an issue comment and sending in the agent live view, and joins each observed result to its request log line.
+  First-screen timing prefers the browser's actual paint timestamp; the report keeps animation-frame bounds separate.
+  Answer timing includes the issue margin as well as the Conversation tab.
   Original direct Send logs name the message ID and the first attempt's Envoy envelope ID when available.
   Keyed replays return the original message but log neither ID.
   Fresh accept logs name the message ID and both timing fields when the plugin supplies a valid pair.

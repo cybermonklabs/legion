@@ -6,6 +6,7 @@ const FIRST_SCREEN_TARGETS = {
     "#main-content [elementtiming=issue-page-row], #main-content [elementtiming=issue-page-content]",
   live: "#main-content [data-front=true] [elementtiming=agent-live-content]",
 } as const;
+const FIRST_SCREEN_ELEMENT_WAIT_MS = 1_000;
 
 const WRITE_PRESS_ROUTES = {
   "dispatch.agent-live.send": "/api/v1/agents/{session_id}/messages",
@@ -120,8 +121,13 @@ function trackRoutePress(event: Event): void {
   }, 0);
 }
 
-function stillHere(route: RouteVisit): boolean {
-  return visit === route && rumTracking() && location.pathname === route.path && !document.hidden;
+function stillHere(route: RouteVisit, visibility: "visible" | "allow-hidden" = "visible"): boolean {
+  return (
+    visit === route &&
+    rumTracking() &&
+    location.pathname === route.path &&
+    (visibility === "allow-hidden" || !document.hidden)
+  );
 }
 
 function visible(element: Element): boolean {
@@ -147,50 +153,73 @@ function visible(element: Element): boolean {
   return rect.bottom > clip.top && rect.top < clip.bottom;
 }
 
-/** Prefer an Element Timing paint. For reused elements and browsers without it, report the
- * measured upper bound between two visible animation callbacks, not an exact paint time. */
+/** Prefer an Element Timing paint. Otherwise report the measured two-frame upper bound, not
+ * an exact paint. Only first screens hold that bound for a delayed Element Timing entry. */
 function waitForDraw(
   route: RouteVisit,
   since: number,
   root: ParentNode & Node,
   targetOf: string | Element,
   done: (draw: Draw) => void,
-  stopped?: () => void,
-  watchScroll = false
+  {
+    firstScreen = false,
+    stopped,
+    watchScroll = false,
+  }: { firstScreen?: boolean; stopped: () => void; watchScroll?: boolean }
 ): () => void {
   const matches = (element: Element) =>
     typeof targetOf === "string" ? element.matches(targetOf) : element === targetOf;
   let frame = 0;
   let lower: number | undefined;
   let target: Element | undefined;
+  let frameBound: Draw | undefined;
   const observe = new MutationObserver(queue);
-  const finish = () => {
-    if (!drawings.delete(drawn)) return;
+  const finish = (): boolean => {
+    if (!drawings.delete(drawn)) return false;
     observe.disconnect();
+    if (firstScreen) document.removeEventListener("visibilitychange", onVisibilityChange);
     if (watchScroll) window.removeEventListener("scroll", queue, true);
-    cancelAnimationFrame(frame);
+    if (frame !== 0) cancelAnimationFrame(frame);
     clearTimeout(timeout);
-    stopped?.();
+    stopped();
+    return true;
   };
   const output = (draw: Draw) => {
-    finish();
-    done(draw);
+    if (finish()) done(draw);
+  };
+  const reportFrameBound = () => {
+    if (frameBound !== undefined && stillHere(route, "allow-hidden")) output(frameBound);
+    else finish();
+  };
+  const onVisibilityChange = () => {
+    if (document.hidden) reportFrameBound();
   };
   const drawn = (entry: ElementPaint) => {
     if (
       !stillHere(route) ||
       !Number.isFinite(entry.renderTime) ||
       entry.renderTime <= since ||
-      entry.element === null
+      entry.element === null ||
+      !root.contains(entry.element) ||
+      !matches(entry.element) ||
+      !visible(entry.element)
     )
       return;
-    if (root.contains(entry.element) && matches(entry.element) && visible(entry.element)) {
-      output({ at: entry.renderTime, context: { render_source: "element" } });
+    if (
+      frameBound !== undefined &&
+      performance.now() - frameBound.at >= FIRST_SCREEN_ELEMENT_WAIT_MS
+    ) {
+      reportFrameBound();
+      return;
     }
+    output({ at: entry.renderTime, context: { render_source: "element" } });
   };
   const bound = () => {
     frame = 0;
-    if (!stillHere(route)) return finish();
+    if (!stillHere(route)) {
+      finish();
+      return;
+    }
     acceptDraws(elementObserver?.takeRecords() ?? []);
     if (!drawings.has(drawn)) return;
     let result: Element | undefined;
@@ -213,18 +242,29 @@ function waitForDraw(
       queue();
       return;
     }
-    if (target === result && lower !== undefined) {
-      output({ at, context: { render_bound_ms: at - lower, render_source: "frame_bound" } });
-    } else {
+    if (target !== result || lower === undefined) {
       target = result;
       lower = at;
       queue();
+      return;
     }
+    const draw: Draw = {
+      at,
+      context: { render_bound_ms: at - lower, render_source: "frame_bound" },
+    };
+    if (!firstScreen) {
+      output(draw);
+      return;
+    }
+    frameBound = draw;
+    observe.disconnect();
+    clearTimeout(timeout);
+    timeout = setTimeout(reportFrameBound, FIRST_SCREEN_ELEMENT_WAIT_MS);
   };
   function queue() {
-    if (frame === 0) frame = requestAnimationFrame(bound);
+    if (frame === 0 && frameBound === undefined) frame = requestAnimationFrame(bound);
   }
-  const timeout = setTimeout(finish, PRESS_LIMIT_MS);
+  let timeout = setTimeout(finish, PRESS_LIMIT_MS);
   drawings.add(drawn);
   observe.observe(root, {
     attributeFilter: ["aria-hidden", "class", "data-markdown-pending", "elementtiming", "hidden"],
@@ -233,6 +273,7 @@ function waitForDraw(
     childList: true,
     subtree: true,
   });
+  if (firstScreen) document.addEventListener("visibilitychange", onVisibilityChange);
   if (watchScroll) window.addEventListener("scroll", queue, { capture: true, passive: true });
   queue();
   return finish;
@@ -284,13 +325,24 @@ export function startBrowserVisit(
   visit = route;
   startRumView(pattern);
   const main = document.getElementById("main-content");
-  if (screen === undefined || start === undefined || main === null) return;
-  cancelFirstScreen = waitForDraw(route, start, main, FIRST_SCREEN_TARGETS[screen], (draw) =>
-    rumMark("dispatch.first-screen", {
-      ...draw.context,
-      duration_ms: draw.at - start,
-      ...(issueKey === undefined ? {} : { issue_key: issueKey }),
-    })
+  if (screen === undefined || start === undefined || main === null || document.hidden) return;
+  cancelFirstScreen = waitForDraw(
+    route,
+    start,
+    main,
+    FIRST_SCREEN_TARGETS[screen],
+    (draw) =>
+      rumMark("dispatch.first-screen", {
+        ...draw.context,
+        duration_ms: draw.at - start,
+        ...(issueKey === undefined ? {} : { issue_key: issueKey }),
+      }),
+    {
+      firstScreen: true,
+      stopped: () => {
+        cancelFirstScreen = undefined;
+      },
+    }
   );
 }
 
@@ -395,12 +447,17 @@ export function drawNamedResult(
   const request = press.request;
   const main = document.getElementById("main-content");
   if (request === undefined || main === null || !recent(press)) return;
+  const margin =
+    press.name === "dispatch.issue.answer" && typeof target !== "string"
+      ? target.closest("[data-testid=desktop-margin-shell]")
+      : null;
+  const root = margin !== null && margin.parentElement === main.parentElement ? margin : main;
   if (namedDraws.size === PRESS_LIMIT) namedDraws.values().next().value?.();
   const route = press.visit;
   const cancel = waitForDraw(
     route,
     request.at,
-    main,
+    root,
     target,
     (draw) => {
       if (press.request !== request || !recent(press) || isCurrent?.() === false) return;
@@ -443,8 +500,7 @@ export function drawNamedResult(
         ...(route.issueKey === undefined ? {} : { issue_key: route.issueKey }),
       });
     },
-    () => namedDraws.delete(cancel),
-    true
+    { stopped: () => namedDraws.delete(cancel), watchScroll: true }
   );
   namedDraws.add(cancel);
   return cancel;
@@ -606,7 +662,7 @@ export function recordLiveOutput(sessionId: string, id: string, output: LiveOutp
         rumMark("dispatch.display-missing", { count: 1, reason: timing.reason });
       else rumMark("dispatch.display", { ...timing, ...draw.context });
     },
-    () => liveDraws.delete(id)
+    { stopped: () => liveDraws.delete(id) }
   );
   liveDraws.set(id, cancel);
 }

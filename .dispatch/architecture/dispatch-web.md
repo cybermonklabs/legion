@@ -18,12 +18,23 @@ It records no session replay, masks page text and removes the query and fragment
 It posts batches to Dispatch's `/api/v2/rum/forward`, not to Datadog from the browser.
 
 The expert-path marks record the first screen of the Inbox, issue page and agent live view.
+Each first screen uses the main content's Element Timing `renderTime` and marks it as `render_source: element`.
+Once two visible animation frames give an estimate, Dispatch holds that estimate for up to 1 s.
+That window allows for callbacks observed 12 ms and 77 ms after paint without adding the wait to `duration_ms`.
+If no entry arrives in time, or the page becomes hidden first, Dispatch reports the existing estimate as `render_source: frame_bound`.
+If the page becomes hidden before both frames, Dispatch reports no estimate.
+Leaving the view or signing out cancels any pending first-screen mark.
+
 Four named presses measure from the trusted click or key's native timestamp to the first visible result:
 
 - `dispatch.inbox.open`: the selected Reply or Agent row's reading pane draws the thread from its uncached primary read. A cached or already outstanding read does not qualify. A row whose text came with the Inbox needs no extra request.
-- `dispatch.issue.answer`: the ask card draws the completion record from the answer returned by its own Answer submission.
+- `dispatch.issue.answer`: the visible ask card draws the exact completion record from its own Answer submission.
 - `dispatch.issue.comment`: the issue shows the saved comment with the ID returned by its own submission.
 - `dispatch.agent-live.send`: the front live view shows the saved user turn with the ID returned by Send. The pending turn and the agent's reply do not qualify.
+
+The answer can draw in `#main-content` or in the issue details panel beside it, marked `data-testid="desktop-margin-shell"`.
+All other named results draw in `#main-content`.
+Named presses and reply display use the two-frame estimate immediately if Element Timing has not supplied a paint.
 
 The API transport sends `Dispatch-Timing: 1` on the first watched request.
 The mark takes `request_id` from Dispatch's `Dispatch-Timing-Id` response header and includes the fixed `request_route` and the browser's `request_ms` through reading the response body.
