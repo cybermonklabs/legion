@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -47,6 +48,13 @@ import (
 // DISPATCH_BENCH_REFERENCES_ISSUES names issues, those in its order in the place of the ones with
 // the most links, as TestReferencesPlantProductionShape's heavy-keys mode logs their keys, each
 // refused where the database holds no such issue.
+//
+// Where DISPATCH_BENCH_REFERENCES_PLANS names a directory, after the timed pass it writes the
+// whole explained plan and statement (SQL and bound arguments) of each family's slowest call under
+// each plan mode of the pass, and of every call whose subject DISPATCH_BENCH_REFERENCES_PLANS_SUBJECTS
+// names (comma-separated, as the records' subject spells them). Each written plan comes from its
+// own EXPLAIN (ANALYZE, BUFFERS, VERBOSE, SETTINGS, FORMAT JSON) in the same kind of transaction
+// and under the same plan mode, run only for the written calls so the timed readings stay unchanged.
 func TestReferencesStatementsAtProductionSize(t *testing.T) {
 	// Not parallel: its readings are times on the one measurement database, and a test beside it would load the server they time (EXPLAIN ANALYZE).
 	databaseURL := os.Getenv(benchtime.DatabaseURLEnv)
@@ -83,6 +91,9 @@ func TestReferencesStatementsAtProductionSize(t *testing.T) {
 		if err := os.WriteFile(settings.out+".jsonl", run.jsonLines(), 0o644); err != nil {
 			t.Fatalf("write the readings: %v", err)
 		}
+	}
+	if settings.plans != "" {
+		run.writePlans()
 	}
 }
 
@@ -214,6 +225,12 @@ type referencesSizeSettings struct {
 	// issues, where it holds keys (DISPATCH_BENCH_REFERENCES_ISSUES), is the issue sample in its
 	// order, in the place of the issues with the most links.
 	issues []string
+	// plans, where set (DISPATCH_BENCH_REFERENCES_PLANS), names the directory where each family's
+	// slowest plan under each plan mode, and every call's plan for planSubjects, are written.
+	plans string
+	// planSubjects, where set (DISPATCH_BENCH_REFERENCES_PLANS_SUBJECTS), are the subjects, as the
+	// records' subject field spells them, whose every call's plan is written into plans.
+	planSubjects []string
 }
 
 func readReferencesSizeSettings(t *testing.T) referencesSizeSettings {
@@ -221,6 +238,7 @@ func readReferencesSizeSettings(t *testing.T) referencesSizeSettings {
 	settings := referencesSizeSettings{
 		pass:   cmp.Or(os.Getenv("DISPATCH_BENCH_REFERENCES_PASS"), "warm"),
 		out:    os.Getenv("DISPATCH_BENCH_REFERENCES_OUT"),
+		plans:  os.Getenv("DISPATCH_BENCH_REFERENCES_PLANS"),
 		top:    20,
 		random: 200,
 		head:   cmp.Or(os.Getenv("DISPATCH_BENCH_HEAD"), "unknown"),
@@ -244,6 +262,18 @@ func readReferencesSizeSettings(t *testing.T) referencesSizeSettings {
 				t.Fatalf("DISPATCH_BENCH_REFERENCES_ISSUES is %q; it is issue keys, comma-separated, each named once", raw)
 			}
 			settings.issues = append(settings.issues, key)
+		}
+	}
+	if raw := os.Getenv("DISPATCH_BENCH_REFERENCES_PLANS_SUBJECTS"); raw != "" {
+		if settings.plans == "" {
+			t.Fatal("DISPATCH_BENCH_REFERENCES_PLANS_SUBJECTS requires DISPATCH_BENCH_REFERENCES_PLANS")
+		}
+		for subject := range strings.SplitSeq(raw, ",") {
+			subject = strings.TrimSpace(subject)
+			if subject == "" || slices.Contains(settings.planSubjects, subject) {
+				t.Fatalf("DISPATCH_BENCH_REFERENCES_PLANS_SUBJECTS is %q; it is subjects, comma-separated, each named once", raw)
+			}
+			settings.planSubjects = append(settings.planSubjects, subject)
 		}
 	}
 	return settings
@@ -788,11 +818,27 @@ func (run *referencesSizeRun) warm(statement sizeRecorded) {
 // to explain is a failure of the measurement.
 func (run *referencesSizeRun) explain(statement sizeRecorded, mode string) referencesSizeReading {
 	run.t.Helper()
+	raw := run.explainRaw(statement, mode, false)
+	reading, err := readSizeExplain(raw)
+	if err != nil {
+		run.t.Fatalf("read the plan of the %s statement %s: %v", statement.family, sizeStatementID(statement.sql), err)
+	}
+	return reading
+}
+
+// explainRaw runs statement under EXPLAIN (ANALYZE, BUFFERS, [VERBOSE,] SETTINGS, FORMAT JSON)
+// in a read-only transaction it rolls back, under mode (planCustom or planGeneric), and returns
+// the raw JSON EXPLAIN answered.
+func (run *referencesSizeRun) explainRaw(statement sizeRecorded, mode string, verbose bool) []byte {
+	run.t.Helper()
 	tx, err := run.conn.BeginTx(run.ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
 	if err != nil {
 		run.t.Fatalf("begin an explain: %v", err)
 	}
-	const explain = "explain (analyze, buffers, settings, format json) "
+	explain := "explain (analyze, buffers, settings, format json) "
+	if verbose {
+		explain = "explain (analyze, buffers, verbose, settings, format json) "
+	}
 	var raw []byte
 	switch mode {
 	case planCustom:
@@ -829,11 +875,172 @@ func (run *referencesSizeRun) explain(statement sizeRecorded, mode string) refer
 	if err != nil {
 		run.t.Fatalf("explain the %s statement %s (%s plan): %v\n%s", statement.family, sizeStatementID(statement.sql), mode, err, statement.sql)
 	}
-	reading, err := readSizeExplain(raw)
-	if err != nil {
-		run.t.Fatalf("read the plan of the %s statement %s: %v", statement.family, sizeStatementID(statement.sql), err)
+	return raw
+}
+
+// referencesSizePlanDump is one explained plan and its statement written into
+// DISPATCH_BENCH_REFERENCES_PLANS.
+type referencesSizePlanDump struct {
+	Family      string          `json:"family"`
+	PlanMode    string          `json:"plan_mode"`
+	Subject     string          `json:"subject"`
+	Reader      string          `json:"reader"`
+	Form        string          `json:"form"`
+	StatementID string          `json:"statement_id"`
+	PlanningMS  float64         `json:"planning_ms"`
+	ExecutionMS float64         `json:"execution_ms"`
+	SQL         string          `json:"sql"`
+	Args        []any           `json:"args"`
+	Plan        json.RawMessage `json:"plan"`
+}
+
+// writePlans writes, into run.settings.plans, the whole verbose explained plan and statement of
+// each family's slowest call under each plan mode of the pass, and of every call whose subject
+// run.settings.planSubjects names. Each plan is read from its own EXPLAIN (ANALYZE, BUFFERS,
+// VERBOSE, SETTINGS, FORMAT JSON) in the same kind of transaction and under the same plan mode,
+// run once per distinct statement and plan mode among the calls written.
+func (run *referencesSizeRun) writePlans() {
+	run.t.Helper()
+	if err := os.MkdirAll(run.settings.plans, 0o755); err != nil {
+		run.t.Fatalf("create %s: %v", run.settings.plans, err)
 	}
-	return reading
+	type planEntry struct {
+		reading   referencesSizeReading
+		statement sizeRecorded
+		key       string
+		stmtIndex int
+	}
+	type familyMode struct {
+		family, mode string
+	}
+	wantSubject := map[string]bool{}
+	for _, subject := range run.settings.planSubjects {
+		wantSubject[subject] = true
+	}
+	slowest := map[familyMode]planEntry{}
+	var subjectEntries []planEntry
+	for _, call := range run.calls {
+		for stmtIndex, statement := range call.statements {
+			key := sizeStatementKey(statement.sql, statement.args)
+			for _, reading := range run.measured[key] {
+				reading.Subject, reading.Reader, reading.Form, reading.call = call.subject, call.reader, call.form, call.id
+				entry := planEntry{reading: reading, statement: statement, key: key, stmtIndex: stmtIndex}
+				fm := familyMode{reading.Family, reading.Plan}
+				if current, ok := slowest[fm]; !ok || reading.total() > current.reading.total() {
+					slowest[fm] = entry
+				}
+				if wantSubject[call.subject] {
+					subjectEntries = append(subjectEntries, entry)
+				}
+			}
+		}
+	}
+	type stmtMode struct {
+		key, mode string
+	}
+	verbosePlans := map[stmtMode]json.RawMessage{}
+	explainVerbose := func(entry planEntry) json.RawMessage {
+		sm := stmtMode{entry.key, entry.reading.Plan}
+		if raw, ok := verbosePlans[sm]; ok {
+			return raw
+		}
+		raw := json.RawMessage(slices.Clone(run.explainRaw(entry.statement, entry.reading.Plan, true)))
+		verbosePlans[sm] = raw
+		return raw
+	}
+	writeDump := func(name string, entry planEntry) {
+		dump := referencesSizePlanDump{
+			Family:      entry.reading.Family,
+			PlanMode:    entry.reading.Plan,
+			Subject:     entry.reading.Subject,
+			Reader:      entry.reading.Reader,
+			Form:        entry.reading.Form,
+			StatementID: entry.reading.StatementID,
+			PlanningMS:  entry.reading.PlanningMS,
+			ExecutionMS: entry.reading.ExecutionMS,
+			SQL:         entry.statement.sql,
+			Args:        sizeJSONArguments(entry.statement.args),
+			Plan:        explainVerbose(entry),
+		}
+		var buf strings.Builder
+		enc := json.NewEncoder(&buf)
+		enc.SetEscapeHTML(false)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(dump); err != nil {
+			run.t.Fatalf("encode plan %s: %v", name, err)
+		}
+		if err := os.WriteFile(filepath.Join(run.settings.plans, name), []byte(buf.String()), 0o644); err != nil {
+			run.t.Fatalf("write plan %s: %v", name, err)
+		}
+	}
+	keys := make([]familyMode, 0, len(slowest))
+	for fm := range slowest {
+		keys = append(keys, fm)
+	}
+	slices.SortFunc(keys, func(left, right familyMode) int {
+		if c := cmp.Compare(left.family, right.family); c != 0 {
+			return c
+		}
+		return cmp.Compare(left.mode, right.mode)
+	})
+	for _, fm := range keys {
+		name := fmt.Sprintf("%s-%s-%s.json", run.settings.pass, strings.ReplaceAll(fm.family, " ", "-"), fm.mode)
+		writeDump(name, slowest[fm])
+	}
+	for _, entry := range subjectEntries {
+		name := fmt.Sprintf("subject-%s-%s-%s-%s-%s-c%d-s%d.json",
+			sizeSubjectFilenamePart(entry.reading.Subject),
+			run.settings.pass,
+			strings.ReplaceAll(entry.reading.Family, " ", "-"),
+			entry.reading.Plan,
+			entry.reading.Reader,
+			entry.reading.call,
+			entry.stmtIndex,
+		)
+		writeDump(name, entry)
+	}
+	run.t.Logf("wrote %d slowest plans and %d subject plans (%d verbose explains) to %s",
+		len(keys), len(subjectEntries), len(verbosePlans), run.settings.plans)
+}
+
+// sizeJSONArguments is the bound arguments of a statement (without pgx's query options) shaped
+// for readable JSON output: byte slices and non-JSON-marshaling fmt.Stringers become strings.
+func sizeJSONArguments(args []any) []any {
+	bound := sizeBoundArguments(args)
+	out := make([]any, len(bound))
+	for index, argument := range bound {
+		switch value := argument.(type) {
+		case []byte:
+			out[index] = string(value)
+		case json.Marshaler:
+			out[index] = value
+		case fmt.Stringer:
+			out[index] = value.String()
+		default:
+			out[index] = value
+		}
+	}
+	return out
+}
+
+// sizeSubjectFilenamePart turns a reading's subject into a path-safe filename component.
+func sizeSubjectFilenamePart(subject string) string {
+	var out strings.Builder
+	dash := false
+	for _, r := range subject {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '.' || r == '_' || r == '=' || r == '-' {
+			out.WriteRune(r)
+			dash = r == '-'
+		} else if !dash && out.Len() > 0 {
+			out.WriteByte('-')
+			dash = true
+		}
+	}
+	part := strings.TrimRight(out.String(), "-")
+	if part == "" {
+		return "subject"
+	}
+	return part
 }
 
 // sizeBoundArguments is args without the options pgx reads from an argument list rather than
