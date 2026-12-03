@@ -140,6 +140,12 @@ func loadFixture(t testing.TB, pool *store.Pool, tables []copyTable, rows map[st
 	for _, table := range tables {
 		copyText(t, tx, table.name, table.columns, rows[table.name])
 	}
+	// A side table's foreign key to its parent is deferrable and initially deferred, so each copied
+	// row leaves a pending check, and a table with pending checks cannot be altered. The tables are
+	// in parent-first order, so each check passes now.
+	if _, err := tx.Exec(ctx, "set constraints all immediate"); err != nil {
+		t.Fatalf("check the fixture's foreign keys: %v", err)
+	}
 	for _, name := range names {
 		if _, err := tx.Exec(ctx, "alter table "+name+" enable trigger user"); err != nil {
 			t.Fatalf("turn the triggers of %s on: %v", name, err)
