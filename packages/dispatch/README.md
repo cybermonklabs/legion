@@ -1124,9 +1124,12 @@ Use the browser context's init script to observe buffered Element Timing entries
 For each page, compare the first-screen action's `duration_ms` with the main content's `renderTime` from that navigation.
 Require `render_source: element`; a `frame_bound` is not an exact paint.
 
-For the margin answer, seed an ask anchored to text in the issue's spec and answer it from the visible margin on the spec tab.
-The anchored card stays visible after the answer. An unanchored ask can leave **Needs you** without showing a completion card there.
-Match the answer action's `request_id` to the response's `Dispatch-Timing-Id` and to the access log line.
+On an issue, create an ask without an anchor (`POST /api/v1/issues/<KEY>/asks`) that waits on the signed-in user.
+Open `/issues/<KEY>` on the spec tab and answer it from **Needs you** in `[data-testid=desktop-margin-shell]`.
+Delay the answer POST response in the browser to see that the row stays pending. Let the response through with its headers unchanged.
+The row then leaves while the margin stays open. Require one `dispatch.issue.answer` with `render_source: frame_bound` and `render_bound_ms`.
+Match the action's `request_id` to the response's `Dispatch-Timing-Id` and to the access log line.
+Repeat with an ask anchored to text in the spec. Its visible completion record remains the result.
 
 #### Save and validate a report
 

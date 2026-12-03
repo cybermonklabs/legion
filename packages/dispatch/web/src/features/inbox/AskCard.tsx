@@ -77,6 +77,8 @@ export interface AskCardProps {
   documentLink?: boolean;
   /** Called once the server has recorded the reader's answer from this card. */
   onAnswered?: (id: string) => void;
+  /** Keep this open card's Inbox row until its answer returns, rather than removing it on send. */
+  deferRowRemoval?: boolean;
   /** `change` opens the seeded form when the viewer may replace the current answer. */
   mode?: "answer" | "change";
   /** The pressed row's one chance to give its focus to the form opened in `change` mode. */
@@ -150,6 +152,7 @@ export function AskCard({
   getAskThread: getThread = getAskThread,
   initialThread,
   initialThreadUpdatedAt,
+  deferRowRemoval,
   documentLink = true,
   onAnswered,
   mode = "answer",
@@ -163,6 +166,7 @@ export function AskCard({
     answer,
     ask,
     createReply: reply,
+    deferRowRemoval,
     getAskThread: getThread,
     initialThread,
     initialThreadUpdatedAt,

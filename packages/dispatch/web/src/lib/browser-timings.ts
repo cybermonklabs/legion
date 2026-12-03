@@ -153,13 +153,16 @@ function visible(element: Element): boolean {
   return rect.bottom > clip.top && rect.top < clip.bottom;
 }
 
+// A frame-only target returns undefined while pending and null if its surface is gone.
+type DrawTarget = string | Element | (() => Element | null | undefined);
+
 /** Prefer an Element Timing paint. Otherwise report the measured two-frame upper bound, not
  * an exact paint. Only first screens hold that bound for a delayed Element Timing entry. */
 function waitForDraw(
   route: RouteVisit,
   since: number,
   root: ParentNode & Node,
-  targetOf: string | Element,
+  targetOf: DrawTarget,
   done: (draw: Draw) => void,
   {
     firstScreen = false,
@@ -167,8 +170,6 @@ function waitForDraw(
     watchScroll = false,
   }: { firstScreen?: boolean; stopped: () => void; watchScroll?: boolean }
 ): () => void {
-  const matches = (element: Element) =>
-    typeof targetOf === "string" ? element.matches(targetOf) : element === targetOf;
   let frame = 0;
   let lower: number | undefined;
   let target: Element | undefined;
@@ -196,12 +197,15 @@ function waitForDraw(
   };
   const drawn = (entry: ElementPaint) => {
     if (
+      typeof targetOf === "function" ||
       !stillHere(route) ||
       !Number.isFinite(entry.renderTime) ||
       entry.renderTime <= since ||
       entry.element === null ||
       !root.contains(entry.element) ||
-      !matches(entry.element) ||
+      (typeof targetOf === "string"
+        ? !entry.element.matches(targetOf)
+        : entry.element !== targetOf) ||
       !visible(entry.element)
     )
       return;
@@ -223,7 +227,14 @@ function waitForDraw(
     acceptDraws(elementObserver?.takeRecords() ?? []);
     if (!drawings.has(drawn)) return;
     let result: Element | undefined;
-    if (typeof targetOf === "string") {
+    if (typeof targetOf === "function") {
+      const found = targetOf();
+      if (found === null) {
+        finish();
+        return;
+      }
+      result = found;
+    } else if (typeof targetOf === "string") {
       for (const found of root.querySelectorAll(targetOf)) {
         if (!visible(found)) continue;
         result = found;
@@ -353,6 +364,7 @@ export interface NamedPress {
   readonly target: EventTarget | null;
   readonly visit: RouteVisit;
   attempted: boolean;
+  answerRemoval?: NamedAnswerRemoval;
   request?: { id: string; route: PressRoute; at: number; ms: number };
 }
 
@@ -438,20 +450,34 @@ export function finishNamedRequest(
   }
 }
 
+function namedResultRoot(press: NamedPress, target: string | Element): Element | null {
+  const main = document.getElementById("main-content");
+  if (main === null) return null;
+  const margin =
+    press.name === "dispatch.issue.answer" && typeof target !== "string"
+      ? target.closest("[data-testid=desktop-margin-shell]")
+      : null;
+  return margin !== null && margin.parentElement === main.parentElement ? margin : main;
+}
+
 /** Redisplay from a different cache entry, route, or already painted row is not this result. */
 export function drawNamedResult(
   press: NamedPress,
   target: string | Element,
   isCurrent?: () => boolean
 ): (() => void) | undefined {
+  const root = namedResultRoot(press, target);
+  if (root !== null) return waitForNamedResult(press, root, target, isCurrent);
+}
+
+function waitForNamedResult(
+  press: NamedPress,
+  root: Element,
+  target: DrawTarget,
+  isCurrent?: () => boolean
+): (() => void) | undefined {
   const request = press.request;
-  const main = document.getElementById("main-content");
-  if (request === undefined || main === null || !recent(press)) return;
-  const margin =
-    press.name === "dispatch.issue.answer" && typeof target !== "string"
-      ? target.closest("[data-testid=desktop-margin-shell]")
-      : null;
-  const root = margin !== null && margin.parentElement === main.parentElement ? margin : main;
+  if (request === undefined || !recent(press)) return;
   if (namedDraws.size === PRESS_LIMIT) namedDraws.values().next().value?.();
   const route = press.visit;
   const cancel = waitForDraw(
@@ -513,6 +539,44 @@ export function drawNamedAnswer(answer: object, element: Element): (() => void) 
   const press = recordedAnswers.get(answer);
   if (press === undefined) return;
   return drawNamedResult(press, element);
+}
+
+interface NamedAnswerRemoval {
+  readonly row: Element;
+  readonly region: Element;
+}
+
+/** Keep the actual row and review region at the press, not selectors that could match a remount. */
+export function captureNamedAnswerRemoval(press: NamedPress, askId: string): void {
+  if (!(press.target instanceof Element)) return;
+  const row = press.target.closest("[data-margin-item][data-margin-section=needs-you]");
+  if (row === null || row.getAttribute("data-margin-item") !== askId) return;
+  const region = row.closest("[data-margin-review]");
+  if (region !== null) press.answerRemoval = { region, row };
+}
+
+/** An unanchored ask has no completion card here. Its result is the row leaving this region. */
+export function drawNamedAnswerRemoval(answer: object): void {
+  const press = recordedAnswers.get(answer);
+  if (press === undefined) return;
+  // This response can produce a removal mark, never a completion mark.
+  recordedAnswers.delete(answer);
+  if (press.answerRemoval === undefined) return;
+  const { region, row } = press.answerRemoval;
+  const root = namedResultRoot(press, row);
+  if (
+    root === null ||
+    !root.contains(region) ||
+    !region.contains(row) ||
+    row.getAttribute("data-margin-section") !== "needs-you" ||
+    !visible(row)
+  ) {
+    return;
+  }
+  waitForNamedResult(press, root, () => {
+    if (!root.isConnected || !root.contains(region) || !visible(region)) return null;
+    return row.isConnected ? undefined : region;
+  });
 }
 
 /** The same answer was already on the card before the write returned. */

@@ -34,6 +34,8 @@ import { useTooltips } from "../../components/tooltips";
 import { type SubmitGuard, useSubmitGuard } from "../../hooks/useSubmitGuard";
 import {
   beginNamedPress,
+  captureNamedAnswerRemoval,
+  drawNamedAnswerRemoval,
   ignoreNamedAnswer,
   type NamedPress,
   registerNamedWrite,
@@ -78,6 +80,8 @@ interface UseAskAnswerFormOptions {
   initialThreadUpdatedAt?: number;
   /** Called once the server has recorded the reader's answer from this card. */
   onAnswered?: (id: string) => void;
+  /** Keep the open card's Inbox row until its answer returns. */
+  deferRowRemoval?: boolean;
   /** Opens the form for an answer the viewer may change, instead of its completion record. */
   initiallyChanging?: boolean;
   /** Whether the press that opened this card still gives its focus to the initial change. */
@@ -292,6 +296,7 @@ export function useAskAnswerForm({
   answer,
   ask,
   createReply,
+  deferRowRemoval,
   getAskThread,
   initialThread,
   initialThreadUpdatedAt,
@@ -435,11 +440,12 @@ export function useAskAnswerForm({
     onSuccess: (updatedAsk, press) => {
       setFormRefusal(requestRefusalKey(press.ask.id), undefined);
       const changed = changesAnswer(press);
-      if (
-        updatedAsk !== null &&
-        (!drawnFor(press) || displayedAsk.answer?.at === updatedAsk.answer?.at)
-      ) {
-        ignoreNamedAnswer(updatedAsk);
+      if (updatedAsk !== null) {
+        if (!drawnFor(press) || displayedAsk.answer?.at === updatedAsk.answer?.at) {
+          ignoreNamedAnswer(updatedAsk);
+        } else if (press.deferRowRemoval) {
+          drawNamedAnswerRemoval(updatedAsk);
+        }
       }
       if (drawnFor(press)) {
         replacing.current = undefined;
@@ -604,12 +610,20 @@ export function useAskAnswerForm({
       // Each press is answered on its own: the refusal of the last one goes with it.
       setFormRefusal(formRefusalKey, undefined);
       const answerSelection = isApproval || hasOptions ? selected : [];
+      const input = answerAskInput(displayedAsk, answerSelection, text, replacing.current);
+      const timing = beginNamedPress("dispatch.issue.answer", event, displayedAsk.issue_key);
+      const keepRow =
+        deferRowRemoval === true &&
+        displayedAsk.state === "open" &&
+        input.expected_answer_at === undefined;
+      if (keepRow && timing !== undefined) captureNamedAnswerRemoval(timing, ask.id);
       mutation.mutate({
         ask,
         at: pressOn(refusalSurface, formRefusalVersionsOf(displayedAsk)),
-        input: answerAskInput(displayedAsk, answerSelection, text, replacing.current),
+        input,
         questionWords: question.line(),
-        timing: beginNamedPress("dispatch.issue.answer", event, displayedAsk.issue_key),
+        timing,
+        ...(keepRow ? { deferRowRemoval: keepRow } : undefined),
       });
     });
   };

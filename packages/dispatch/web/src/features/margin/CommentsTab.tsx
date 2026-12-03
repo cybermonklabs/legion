@@ -225,6 +225,7 @@ export function MarginAskCard({
       <AskCard
         ask={ask}
         artifactSlug={artifactSlug}
+        deferRowRemoval={section === "needs-you" && owner.kind === "issue" && ask.anchor === null}
         documentLink={false}
         markRead
         owner={owner.kind === "document" ? owner : undefined}
@@ -312,6 +313,7 @@ export function CommentsTab({
         aria-busy={arriving || undefined}
         aria-label="Margin review items"
         className="space-y-3"
+        data-margin-review=""
       >
         {askRows}
         {onRetryAnsweredAsk === undefined ? null : (

@@ -1,4 +1,4 @@
-import { useQueryClient } from "@tanstack/react-query";
+import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 
 import type { WriteBounds, WriteMethod } from "../../api/client";
 import { inboxQuery } from "../../api/queries";
@@ -22,9 +22,9 @@ import {
  * no prop of the Inbox's, so the form registers itself here rather than reporting upward as
  * `SnoozeControl` and `AssignToMe` do.
  *
- * What it is for: `useOutstandingAnswerWrite` below drops the answered row from the `["inbox"]`
- * read the moment the answer goes out, so without this hold the column would hand the selection
- * on at once and unmount the card that wrote - and that card is the only surface a refused
+ * What it is for: `useOutstandingAnswerWrite` below usually drops the row from `["inbox"]`
+ * the moment the answer goes out. Without this hold the column would hand the selection on
+ * at once and unmount the card that wrote - and that card is the only surface a refused
  * answer is shown on, since `useKeyedWrite({inline: true})` lets a refused write go from the
  * store. The hold is the rule a deferred row already follows (`snoozing` in `Inbox.tsx`): the
  * write's own liveness keeps the question where the reader pressed it, released once the server
@@ -52,9 +52,7 @@ export function resetOutstandingAnswers(): void {
   outstanding.clear();
 }
 
-/** The rows the Inbox read held before the write took its ask's row out, kept so a refused write
- *  puts them back. Undefined where the write left the Inbox alone - a change to an answer the
- *  server has already recorded, whose ask has no open row there - and so kept nothing. */
+/** The Inbox rows to restore on refusal. Only an optimistic removal takes a snapshot. */
 type InboxRowsBefore = { readonly rows: InboxRow[] | undefined } | undefined;
 
 /** What every press of an answer or a decline carries: the ask it is of. `retry()` runs the
@@ -63,6 +61,8 @@ type InboxRowsBefore = { readonly rows: InboxRow[] | undefined } | undefined;
  *  takes out of the Inbox and the ask it holds are the press's, whichever ask the card shows. */
 export interface AskPress {
   readonly ask: Ask;
+  /** The open margin card stays in its list until Dispatch returns the answered ask. */
+  readonly deferRowRemoval?: true;
 }
 
 /** What an answer or a decline is written with, beyond what the hold itself does. */
@@ -72,10 +72,7 @@ export interface OutstandingAnswerWriteOptions<TData, TVariables extends AskPres
   /** The method of the request `write` makes (`KeyedWriteMade`). */
   readonly method: WriteMethod;
   readonly write: (variables: TVariables, bounds: WriteBounds) => Promise<TData>;
-  /** Whether a press takes its ask's row out of the Inbox and holds the ask: false for one that
-   *  leaves both alone. Read as each press goes - for its hold on the Inbox's reads, then for the
-   *  removal, in the one step - so a refusal restores exactly what that press took out. Every
-   *  press does by default. */
+  /** False for a press that leaves the Inbox alone. Every press removes its row by default. */
   readonly removesRow?: (variables: TVariables) => boolean;
   /** Called after the row is back, so a refusal the surface reads is read on the restored list. */
   readonly onError?: (error: Error, variables: TVariables, before: InboxRowsBefore) => void;
@@ -83,10 +80,16 @@ export interface OutstandingAnswerWriteOptions<TData, TVariables extends AskPres
   readonly onSuccess?: (data: TData | null, variables: TVariables) => void;
 }
 
+function removeInboxRow(queryClient: QueryClient, id: string): void {
+  queryClient.setQueryData<InboxRow[]>(inboxQuery().queryKey, (current) =>
+    current?.filter((row) => row.id !== id)
+  );
+}
+
 /**
- * The reader's own answer to an ask, or their decline of it, as one write: it takes the ask's
- * row out of the Inbox the moment it goes, puts it back where the server refuses it, and holds
- * the ask here for as long as the answer is theirs to finish.
+ * The reader's own answer to an ask, or their decline of it, as one write. It holds the ask here
+ * while the answer is theirs to finish. It normally removes the row before sending and restores
+ * it on refusal; a press with `deferRowRemoval` removes it only if the response contains the ask.
  *
  * The order is the point, and it is why the two writes share this rather than each keeping its
  * own copy. The hold is registered before the row goes, never a commit after it: the reading
@@ -97,11 +100,10 @@ export interface OutstandingAnswerWriteOptions<TData, TVariables extends AskPres
  * what the reader wrote, so the shell's indicator carries the write only while it is out. The
  * hold lasts the same `pending || failed` liveness the snooze reports its own write by
  * (`SnoozeControl`), let go when the server decides the answer, when the form is reset, and when
- * the card goes. A write that takes the row out holds the Inbox's reads until Dispatch has taken
- * it (`holds`: its answer, or the ask's `ask.answered` or `ask.resolved` event, and at most
- * `SEND_DEADLINE_MS`): one asked before could be answered with the row still in it. The Inbox
- * lists the asks other people open, so the hold ends on the event rather than wait out an answer
- * that is late.
+ * the card goes. A write that removes the row holds the Inbox's reads so a stale read cannot
+ * undo the removal. A live event may end that hold early for an optimistic removal, but not for
+ * a deferred removal: the event's refetch could remove the card before the response arrives.
+ * Both holds are bounded by `SEND_DEADLINE_MS`.
  */
 export function useOutstandingAnswerWrite<TData, TVariables extends AskPress>({
   label,
@@ -118,10 +120,12 @@ export function useOutstandingAnswerWrite<TData, TVariables extends AskPress>({
 > {
   const queryClient = useQueryClient();
   const mutation = useKeyedWrite<TData, TVariables, InboxRowsBefore>({
-    holds: (press) => ({
-      endsOn: askWritten(press.ask.id, ["ask.answered", "ask.resolved"]),
-      keys: removesRow === undefined || removesRow(press) ? [inboxQuery().queryKey] : [],
-    }),
+    holds: (press) => {
+      const keys = removesRow === undefined || removesRow(press) ? [inboxQuery().queryKey] : [];
+      return press.deferRowRemoval
+        ? { keys }
+        : { endsOn: askWritten(press.ask.id, ["ask.answered", "ask.resolved"]), keys };
+    },
     inline: true,
     label,
     method,
@@ -130,21 +134,27 @@ export function useOutstandingAnswerWrite<TData, TVariables extends AskPress>({
       if (removesRow !== undefined && !removesRow(press)) return undefined;
       markAnswerOutstanding(press.ask.id, true);
       await queryClient.cancelQueries({ queryKey: inboxQuery().queryKey });
+      if (press.deferRowRemoval) return undefined;
       const rows = queryClient.getQueryData<InboxRow[]>(inboxQuery().queryKey);
-      queryClient.setQueryData<InboxRow[]>(inboxQuery().queryKey, (current) =>
-        current?.filter((row) => row.id !== press.ask.id)
-      );
+      removeInboxRow(queryClient, press.ask.id);
       return { rows };
     },
     onError: (error, variables, before) => {
       if (before !== undefined) {
         queryClient.setQueryData(inboxQuery().queryKey, before.rows);
+      }
+      if (before !== undefined || variables.deferRowRemoval) {
         void queryClient.invalidateQueries({ queryKey: inboxQuery().queryKey });
       }
       onError?.(error, variables, before);
     },
     onSettled,
-    onSuccess,
+    onSuccess: (data, press) => {
+      // The form may observe the row before it goes. With no response body, its invalidation
+      // reads the actual Inbox instead of assuming the row can be removed.
+      onSuccess?.(data, press);
+      if (press.deferRowRemoval && data !== null) removeInboxRow(queryClient, press.ask.id);
+    },
   });
   // The ask held is the newest press's, the one whose answer is still out or refused.
   useLiveRegistration(livePress(mutation)?.ask.id, markAnswerOutstanding);
