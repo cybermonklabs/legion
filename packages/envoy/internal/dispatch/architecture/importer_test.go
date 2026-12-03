@@ -1261,10 +1261,10 @@ func TestGraphEdgesCarriesTheComponentArms(t *testing.T) {
 
 	rows, err := database.Pool.Query(ctx, `
 		select from_kind, from_id, kind, to_kind, to_id, source_seq is null
-		from `+store.GraphEdgesView+` where from_kind = 'component' order by kind, from_id
+		from graph_edges where from_kind = 'component' order by kind, from_id
 	`)
 	if err != nil {
-		t.Fatalf("read %s: %v", store.GraphEdgesView, err)
+		t.Fatalf("read graph_edges: %v", err)
 	}
 	defer rows.Close()
 	var got []string
@@ -1280,7 +1280,7 @@ func TestGraphEdgesCarriesTheComponentArms(t *testing.T) {
 		got = append(got, fmt.Sprintf("%s %s %s %s %s", fromKind, fromID, kind, toKind, toID))
 	}
 	if err := rows.Err(); err != nil {
-		t.Fatalf("iterate %s: %v", store.GraphEdgesView, err)
+		t.Fatalf("iterate graph_edges: %v", err)
 	}
 	want := []string{
 		"component CORE/api depends_on component CORE/store",
@@ -1651,7 +1651,7 @@ func projectionState(t *testing.T, database *store.Store) string {
 			(select string_agg(s.repo || ' ' || to_jsonb(c)::text, E'\n' order by s.id, c.id)
 			   from components c join architecture_sources s on s.project_key = c.project_key and s.id = c.source_id),
 			(select string_agg(concat_ws(' ', g.from_id, g.kind, g.to_id), E'\n' order by g.from_id, g.kind, g.to_id)
-			   from `+store.GraphEdgesView+` g where g.to_kind = 'component'))
+			   from graph_edges g where g.to_kind = 'component'))
 	`).Scan(&state); err != nil {
 		t.Fatalf("read the projection: %v", err)
 	}

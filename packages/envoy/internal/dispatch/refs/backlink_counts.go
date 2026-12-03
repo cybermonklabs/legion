@@ -286,11 +286,11 @@ func blockRefCarries(fromKind, alias string) string {
 // followed_by, and a decision block's from_ask and decided_by, which the
 // arm renders through the block_refs row of the pair as it renders a block's every other link, and
 // the kinds the view answers from the tuples alone, with no projection row behind them (its store
-// class, migration 20261203125611), which the graph read's store arm reads by the same lists
+// class, migration 20261126050002), which the graph read's store arm reads by the same lists
 // (keyedStoreArm): storeArmPointers out of any node, and storeArmPlacements and authored_by out of
 // a node of the kinds cybermonklabs/legion#4193 adds (graphstore.KindInteraction and the three
 // beside it). It is the list the view's tuple arm renders (migrations 20261109215947,
-// 20261125163554 and 20261203125611) and
+// 20261125163554 and 20261126050002) and
 // the list the announcer writes into server_build_announcements.tuple_kinds (startup.Deps), which
 // is how the release that deletes an old arm of the view reads whether the release a rollback
 // would reach writes that arm's kinds as tuples too. A child that moves another relation into the
@@ -426,9 +426,9 @@ type backlinkArm struct {
 	tupleKind   string
 	projectedIn string
 	// storedFrom makes the arm the store's alone: the current tuples of kind out of a node of one
-	// of these kinds, which store.GraphEdgesView answers from the tuples with no projection row
-	// behind them (its tuple arm's store class, migration 20261203125611). Such an arm reads no
-	// table of its own, so it names no from, where, toID, fromKind or fromID (storedSQL).
+	// of these kinds, which graph_edges answers from the tuples with no projection row behind
+	// them (its tuple arm's store class, migration 20261126050002). Such an arm reads no table
+	// of its own, so it names no from, where, toID, fromKind or fromID (storedSQL).
 	storedFrom []string
 }
 
@@ -683,7 +683,7 @@ var backlinkArms = map[string][]backlinkArm{
 	// triggered, whose count says how many lenses its findings invoked. A finding and a risk are
 	// pointed at by the part_of of a lens invoked on them. Each is an arm of the store alone, the
 	// view's tuple arms answering every one of them, a finding's part_of as the lens_block its own
-	// arm writes (migration 20261203125611).
+	// arm writes (migration 20261126050002).
 	graphstore.KindLens: {
 		{kind: graphstore.TuplePartOf, storedFrom: []string{graphstore.KindLens, graphstore.KindLensBlock, graphstore.KindRisk}},
 		{kind: graphstore.TupleTriggeredBy, storedFrom: []string{graphstore.KindLens}},

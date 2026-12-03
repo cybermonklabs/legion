@@ -39,7 +39,7 @@ import (
 // by panel and `dispatch read` read. It binds $1 the kind "artifact", $2 the document's ref_key
 // and $3 the excluded kinds.
 const mainEdgesInDocument = `select kind, other_kind, other_id, created_at, source_seq, at_block from (select g.kind, g.from_kind, g.from_id, g.created_at, g.source_seq, null::text
-			from ` + store.GraphEdgesView + ` g where g.to_kind = $1 and g.to_id = $2 and not (g.kind = 'mentions' and ((g.from_kind = 'artifact' and exists (
+			from graph_edges g where g.to_kind = $1 and g.to_id = $2 and not (g.kind = 'mentions' and ((g.from_kind = 'artifact' and exists (
 		select 1 from block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
 		and b.artifact_id::text = g.from_id)) or (g.from_kind = 'comment' and exists (
 		select 1 from comment_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
@@ -50,7 +50,7 @@ const mainEdgesInDocument = `select kind, other_kind, other_id, created_at, sour
 		and b.ask_id::text = g.from_id))))
 			union all
 			select g.kind, g.from_kind, g.from_id, g.created_at, g.source_seq, g.to_id
-			from ` + store.GraphEdgesView + ` g where g.to_kind = 'block' and g.to_id in (select d.node_id from document_blocks d join artifacts a on a.id = d.artifact_id where a.ref_key = $2) and not (g.kind = 'mentions' and ((g.from_kind = 'artifact' and exists (
+			from graph_edges g where g.to_kind = 'block' and g.to_id in (select d.node_id from document_blocks d join artifacts a on a.id = d.artifact_id where a.ref_key = $2) and not (g.kind = 'mentions' and ((g.from_kind = 'artifact' and exists (
 		select 1 from block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
 		and b.artifact_id::text = g.from_id)) or (g.from_kind = 'comment' and exists (
 		select 1 from comment_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
@@ -66,10 +66,10 @@ const mainEdgesInDocument = `select kind, other_kind, other_id, created_at, sour
 // Kinds: ["mentions"]}, for GET /api/v1/artifacts/{id}/references. It binds $1 the kind
 // "artifact", $2 the document's ref_key and $3 the kinds.
 const mainEdgesInWholeDocument = `select kind, other_kind, other_id, created_at, source_seq, at_block from (select g.kind, g.from_kind, g.from_id, g.created_at, g.source_seq, null::text
-			from ` + store.GraphEdgesView + ` g where g.to_kind = $1 and g.to_id = $2 and g.from_kind not in ('block', 'comment_block', 'message_block', 'ask_block')
+			from graph_edges g where g.to_kind = $1 and g.to_id = $2 and g.from_kind not in ('block', 'comment_block', 'message_block', 'ask_block')
 			union all
 			select g.kind, g.from_kind, g.from_id, g.created_at, g.source_seq, g.to_id
-			from ` + store.GraphEdgesView + ` g where g.to_kind = 'block' and g.to_id in (select d.node_id from document_blocks d join artifacts a on a.id = d.artifact_id where a.ref_key = $2) and g.from_kind not in ('block', 'comment_block', 'message_block', 'ask_block')
+			from graph_edges g where g.to_kind = 'block' and g.to_id in (select d.node_id from document_blocks d join artifacts a on a.id = d.artifact_id where a.ref_key = $2) and g.from_kind not in ('block', 'comment_block', 'message_block', 'ask_block')
 			union all
 			select r.kind, 'ask', r.ask_id::text, max(r.created_at), max(r.source_seq), null::text
 		from ask_block_refs r
@@ -92,7 +92,7 @@ const mainEdgesInWholeDocument = `select kind, other_kind, other_id, created_at,
 // binds $1 the kind "message", $2 the message's id, $3 the same id, which the statement casts to
 // the uuid the message's blocks are keyed by, and $4 the excluded kinds.
 const mainEdgesInMessage = `select kind, other_kind, other_id, created_at, source_seq, at_block from (select g.kind, g.from_kind, g.from_id, g.created_at, g.source_seq, null::text
-			from ` + store.GraphEdgesView + ` g where g.to_kind = $1 and g.to_id = $2 and not (g.kind = 'mentions' and ((g.from_kind = 'artifact' and exists (
+			from graph_edges g where g.to_kind = $1 and g.to_id = $2 and not (g.kind = 'mentions' and ((g.from_kind = 'artifact' and exists (
 		select 1 from block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
 		and b.artifact_id::text = g.from_id)) or (g.from_kind = 'comment' and exists (
 		select 1 from comment_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
@@ -104,7 +104,7 @@ const mainEdgesInMessage = `select kind, other_kind, other_id, created_at, sourc
 		select r.id::text from messages r where r.replies_to_block in (select b.node_id from message_blocks b where b.message_id = $3::uuid and b.position is not null)))
 			union all
 			select g.kind, g.from_kind, g.from_id, g.created_at, g.source_seq, g.to_id
-			from ` + store.GraphEdgesView + ` g where g.to_kind = 'message_block' and g.to_id in (select b.node_id from message_blocks b where b.message_id = $3::uuid and b.position is not null) and not (g.kind = 'mentions' and ((g.from_kind = 'artifact' and exists (
+			from graph_edges g where g.to_kind = 'message_block' and g.to_id in (select b.node_id from message_blocks b where b.message_id = $3::uuid and b.position is not null) and not (g.kind = 'mentions' and ((g.from_kind = 'artifact' and exists (
 		select 1 from block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
 		and b.artifact_id::text = g.from_id)) or (g.from_kind = 'comment' and exists (
 		select 1 from comment_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
@@ -122,7 +122,7 @@ const mainEdgesInMessage = `select kind, other_kind, other_id, created_at, sourc
 // edge (foldsAnswers). It binds $1 the kind "comment", $2 the comment's id, $3 the same id, which
 // the statement casts to the uuid the comment's blocks are keyed by, and $4 the excluded kinds.
 const mainEdgesInComment = `select kind, other_kind, other_id, created_at, source_seq, at_block from (select g.kind, g.from_kind, g.from_id, g.created_at, g.source_seq, null::text
-			from ` + store.GraphEdgesView + ` g where g.to_kind = $1 and g.to_id = $2 and not (g.kind = 'mentions' and ((g.from_kind = 'artifact' and exists (
+			from graph_edges g where g.to_kind = $1 and g.to_id = $2 and not (g.kind = 'mentions' and ((g.from_kind = 'artifact' and exists (
 		select 1 from block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
 		and b.artifact_id::text = g.from_id)) or (g.from_kind = 'comment' and exists (
 		select 1 from comment_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
@@ -134,7 +134,7 @@ const mainEdgesInComment = `select kind, other_kind, other_id, created_at, sourc
 		select r.id::text from comments r where r.replies_to_block in (select b.node_id from comment_blocks b where b.comment_id = $3::uuid and b.position is not null)))
 			union all
 			select g.kind, g.from_kind, g.from_id, g.created_at, g.source_seq, g.to_id
-			from ` + store.GraphEdgesView + ` g where g.to_kind = 'comment_block' and g.to_id in (select b.node_id from comment_blocks b where b.comment_id = $3::uuid and b.position is not null) and not (g.kind = 'mentions' and ((g.from_kind = 'artifact' and exists (
+			from graph_edges g where g.to_kind = 'comment_block' and g.to_id in (select b.node_id from comment_blocks b where b.comment_id = $3::uuid and b.position is not null) and not (g.kind = 'mentions' and ((g.from_kind = 'artifact' and exists (
 		select 1 from block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
 		and b.artifact_id::text = g.from_id)) or (g.from_kind = 'comment' and exists (
 		select 1 from comment_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
@@ -152,7 +152,7 @@ const mainEdgesInComment = `select kind, other_kind, other_id, created_at, sourc
 // (mainEdgesInAskPanel). It binds $1 the kind "ask", $2 the ask's id and $3 the same id, which
 // the statement casts to the uuid the ask's parts are keyed by.
 const mainEdgesInAsk = `select kind, other_kind, other_id, created_at, source_seq, at_block from (select g.kind, g.from_kind, g.from_id, g.created_at, g.source_seq, null::text
-			from ` + store.GraphEdgesView + ` g where g.to_kind = $1 and g.to_id = $2 and not (g.kind = 'mentions' and ((g.from_kind = 'artifact' and exists (
+			from graph_edges g where g.to_kind = $1 and g.to_id = $2 and not (g.kind = 'mentions' and ((g.from_kind = 'artifact' and exists (
 		select 1 from block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
 		and b.artifact_id::text = g.from_id)) or (g.from_kind = 'comment' and exists (
 		select 1 from comment_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
@@ -164,7 +164,7 @@ const mainEdgesInAsk = `select kind, other_kind, other_id, created_at, source_se
 		select r.id::text from comments r where r.replies_to_block in (select b.node_id from ask_blocks b where b.ask_id = $3::uuid and b.position is not null)))
 			union all
 			select g.kind, g.from_kind, g.from_id, g.created_at, g.source_seq, g.to_id
-			from ` + store.GraphEdgesView + ` g where g.to_kind = 'ask_block' and g.to_id in (select b.node_id from ask_blocks b where b.ask_id = $3::uuid and b.position is not null) and not (g.kind = 'mentions' and ((g.from_kind = 'artifact' and exists (
+			from graph_edges g where g.to_kind = 'ask_block' and g.to_id in (select b.node_id from ask_blocks b where b.ask_id = $3::uuid and b.position is not null) and not (g.kind = 'mentions' and ((g.from_kind = 'artifact' and exists (
 		select 1 from block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
 		and b.artifact_id::text = g.from_id)) or (g.from_kind = 'comment' and exists (
 		select 1 from comment_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
@@ -182,7 +182,7 @@ const mainEdgesInAsk = `select kind, other_kind, other_id, created_at, source_se
 // ask's id, $3 the same id, which the statement casts to the uuid the ask's parts are keyed by,
 // and $4 the excluded kinds, replies_to and part_of.
 const mainEdgesInAskPanel = `select kind, other_kind, other_id, created_at, source_seq, at_block from (select g.kind, g.from_kind, g.from_id, g.created_at, g.source_seq, null::text
-			from ` + store.GraphEdgesView + ` g where g.to_kind = $1 and g.to_id = $2 and not (g.kind = 'mentions' and ((g.from_kind = 'artifact' and exists (
+			from graph_edges g where g.to_kind = $1 and g.to_id = $2 and not (g.kind = 'mentions' and ((g.from_kind = 'artifact' and exists (
 		select 1 from block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
 		and b.artifact_id::text = g.from_id)) or (g.from_kind = 'comment' and exists (
 		select 1 from comment_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
@@ -194,7 +194,7 @@ const mainEdgesInAskPanel = `select kind, other_kind, other_id, created_at, sour
 		select r.id::text from comments r where r.replies_to_block in (select b.node_id from ask_blocks b where b.ask_id = $3::uuid and b.position is not null)))
 			union all
 			select g.kind, g.from_kind, g.from_id, g.created_at, g.source_seq, g.to_id
-			from ` + store.GraphEdgesView + ` g where g.to_kind = 'ask_block' and g.to_id in (select b.node_id from ask_blocks b where b.ask_id = $3::uuid and b.position is not null) and not (g.kind = 'mentions' and ((g.from_kind = 'artifact' and exists (
+			from graph_edges g where g.to_kind = 'ask_block' and g.to_id in (select b.node_id from ask_blocks b where b.ask_id = $3::uuid and b.position is not null) and not (g.kind = 'mentions' and ((g.from_kind = 'artifact' and exists (
 		select 1 from block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
 		and b.artifact_id::text = g.from_id)) or (g.from_kind = 'comment' and exists (
 		select 1 from comment_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
@@ -215,7 +215,7 @@ const mainEdgesInAskPanel = `select kind, other_kind, other_id, created_at, sour
 // b459fa923705 holds it, by a throwaway test that compared readEdgeRows' text for each of those
 // kinds with it, letter for letter. It is the oracle of c-graph-edges' probe case.
 const mainEdgesInIssue = `select kind, other_kind, other_id, created_at, source_seq, at_block from (select g.kind, g.from_kind, g.from_id, g.created_at, g.source_seq, null::text
-			from ` + store.GraphEdgesView + ` g where g.to_kind = $1 and g.to_id = $2 and not (g.kind = 'mentions' and ((g.from_kind = 'artifact' and exists (
+			from graph_edges g where g.to_kind = $1 and g.to_id = $2 and not (g.kind = 'mentions' and ((g.from_kind = 'artifact' and exists (
 		select 1 from block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
 		and b.artifact_id::text = g.from_id)) or (g.from_kind = 'comment' and exists (
 		select 1 from comment_block_refs b where b.to_kind = g.to_kind and b.to_id = g.to_id
@@ -355,9 +355,9 @@ func TestEdgesIntoANodesBlocksAnswerWhatMainsStatementDid(t *testing.T) {
 		}
 		slices.Sort(want)
 		if !slices.Equal(got, want) {
-			t.Errorf("%s's arms that can end at a block are not edgesBlockArms.\nthe view:\n  %s\nthe list:\n  %s\n"+
+			t.Errorf("graph_edges' arms that can end at a block are not edgesBlockArms.\nthe view:\n  %s\nthe list:\n  %s\n"+
 				"List each new arm in edgesBlockArms, read it by the node's block ids in refs.Edges' in read, and write a link of it into each read node's blocks in the fixture.",
-				store.GraphEdgesView, strings.Join(got, "\n  "), strings.Join(want, "\n  "))
+				strings.Join(got, "\n  "), strings.Join(want, "\n  "))
 		}
 	})
 
@@ -570,7 +570,7 @@ func (a edgesBlockArm) String() string {
 // the rows that name no node; comment_block_refs, message_block_refs and ask_block_refs, each
 // joined to its source block, which must hold a position; a comment's reply to a comment's block
 // and to an ask's part, told apart by the ask/ that starts an ask part's node id; a message's
-// reply to a message's block; the store's own arm over graph_tuples (migration 20261203125611),
+// reply to a message's block; the store's own arm over graph_tuples (migration 20261126050007),
 // which answers the links of the block_refs rows that name their node, a block's link and an
 // answered ask's shaped among them (keyedTupleArm), and, as its class store, the relations the
 // store holds with no projection row behind them, a lens's part_of on a block and a risk's
@@ -1123,13 +1123,13 @@ func edgesTargetCounts(t *testing.T, q Queryer, query Query) map[string]int {
 func graphViewBlockArms(t *testing.T, q Queryer) []string {
 	t.Helper()
 	var definition string
-	if err := q.QueryRow(context.Background(), `select pg_get_viewdef('`+store.GraphEdgesView+`'::regclass, true)`).Scan(&definition); err != nil {
-		t.Fatalf("read the %s definition: %v", store.GraphEdgesView, err)
+	if err := q.QueryRow(context.Background(), `select pg_get_viewdef('graph_edges'::regclass, true)`).Scan(&definition); err != nil {
+		t.Fatalf("read the graph_edges definition: %v", err)
 	}
 	arms := parseGraphViewArms(t, definition)
 	texts := strings.Split(strings.TrimSuffix(strings.TrimRight(definition, "\n"), ";"), "\nUNION ALL\n")
 	if len(texts) != len(arms) {
-		t.Fatalf("%s splits into %d arms' texts and %d arms", store.GraphEdgesView, len(texts), len(arms))
+		t.Fatalf("graph_edges splits into %d arms' texts and %d arms", len(texts), len(arms))
 	}
 	var blockKinds []string
 	for _, match := range regexp.MustCompile(`'([a-z_]+)'`).FindAllStringSubmatch(blockNodeKinds, -1) {
@@ -1145,7 +1145,7 @@ func graphViewBlockArms(t *testing.T, q Queryer) []string {
 		}
 		_, from, ok := strings.Cut(texts[index], "\n   FROM ")
 		if !ok {
-			t.Fatalf("arm %d of %s has no FROM line:\n%s", index+1, store.GraphEdgesView, texts[index])
+			t.Fatalf("arm %d of graph_edges has no FROM line:\n%s", index+1, texts[index])
 		}
 		found = append(found, edgesBlockArm{arm: arm, from: "FROM " + strings.Join(strings.Fields(from), " ")}.String())
 	}

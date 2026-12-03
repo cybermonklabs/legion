@@ -1,46 +1,51 @@
--- 20261203125611_graph_edges_store_class.up.sql
+-- 20261126050007_graph_edges_store_class_last.up.sql
 --
--- `graph_edges_20261203125611` is the edge view this build reads in place of `graph_edges`
--- (store.GraphEdgesView). It carries every arm of `graph_edges` as
--- `20261125163554_graph_edges_asks_and_tuple_arm_filter` states it — including the `node_kind is
--- null` tests on the two `asks` arms and the `ask_followers` arm, the tuple arm's joins for an
--- ask's relations, and the tuple arm's sub-select filter before `distinct on` — with two
--- additions:
+-- `graph_edges` restated once more, with every change made to it since 20261109215947
+-- restated it. Three migrations restated the view after that one, each from an arm list without
+-- another's change, and a database runs each version once, in version order, so whichever of the
+-- three ran last would leave the view without the others' changes:
 --
---   - The tuple arm gains the class `store`, which consults no projection row. A tuple is of the
---     class when its kind is `changed_by_run`, `has_kind`, `triggered_by`, `constrained_by` or
---     `prevented_by` out of any node, or `part_of` or `authored_by` out of a node of kind
---     `interaction`, `lens`, `risk` or `constraint`, unless it is out of a finding of a lens,
---     which the arm below answers. The class is tested first (before `block_ref`), so a
---     requirement block's `constrained_by` is not read as a block reference looking for a
---     `block_refs` row that no writer projects it into. The sub-select's filter holds the same
---     condition as one more disjunct, now seven, keeping or dropping whole `distinct on` groups
---     because it reads only `from_kind`, `from_id` and `kind`. An `authored_by` out of any other
---     node — a comment's — stays out of the view, as does a session's, a page's or a block's
---     `part_of`. None of the kinds `20261125163554` cases out of an ask (`anchored_to`,
---     `owned_by`, `followed_by` and `shaped`) is of the class, so each keeps its existing class.
+--   20261126050002_graph_edges_asks_and_store_class: the tuple arm's class `store`, which
+--   consults no projection row and is tested before the class `block_ref`, and one arm after the
+--   tuple arm that answers the relations of that class out of a finding of a lens as
+--   `lens_block`;
 --
---   - One arm more, over the store's current tuples, answers every relation of the class `store`
---     out of a finding of a lens with the literal `from_kind` `lens_block` at the finding's own
---     id. A finding is a node of kind and supertag `block` whose id names its lens,
---     `lens/<uuid>#<block id>`, and the graph addresses it as `lens_block`
---     (`dispatch://lens/<uuid>#b-<id>`), the kind the read registry knows it by. The arm's rules
---     are the tuple arm's: the newest tuple of each relation while that one asserts, out of a node
---     whose state is not `gone`, its to side and dates rendered as the tuple arm renders them. A
---     tuple of those kinds out of a finding falls past the class `store` to the tuple arm's
---     block-reference class, which answers a tuple only while a `block_refs` row of the pair
---     carries the block's node, and no such row names a finding, so no relation is answered twice.
+--   20261120122700_graph_edges_tuple_arm_filter: the tuple arm's sub-select keeps only the kinds
+--   the arm renders before its `distinct on` sorts the tuples, and the outer
+--   `edge.projects is not null` test is gone;
 --
--- `graph_edges` stays exactly as `20261125163554` left it so the release before keeps reading it
--- during a rolling deploy; a later release drops it once nothing reads it. Creating a new view
--- rather than running `create or replace view graph_edges` takes no lock a reader of `graph_edges`
--- or of the tables under it waits on: only `ACCESS SHARE` on the relations it reads, and locks on
--- its own new relation. It reads, refuses and rewrites no row.
+--   20261125163554_graph_edges_asks_and_tuple_arm_filter: 20261125163553's arm list with
+--   20261120122700's filter, its test the six `when` arms of the `projects` case that list has.
+--
+-- A database runs the three in version order: 20261120122700, then 20261125163554, which states
+-- the view with that filter and holds neither the class `store` nor the `lens_block` arm, then
+-- 20261126050002, which states the view from 20261125163553's arm list and so drops the filter.
+-- Each runs this version after all three, so every database ends on this definition.
+--
+-- The definition is 20261125163554's with 20261126050002's two changes: the `projects` case tests
+-- the class `store` first, the sub-select's test holds the same condition as one more disjunct,
+-- now seven, `case edge.projects` answers `store` with true, and the `lens_block` arm follows the
+-- tuple arm. Every other arm, the column list and the order of the arms are 20261125163554's, and
+-- `block_pointer_targets` is as 20261109215947 created it. This is a new migration rather than an
+-- edit of any of the three because a database that ran one of them keeps the definition it wrote
+-- until a later version restates it.
+--
+-- It changes no row a database that ran 20261126050002 alone answered. The sub-select's test reads
+-- the tuple's from_kind, from_id and kind, all columns of the `distinct on` key, so, as
+-- 20261120122700 argues, it keeps or drops a whole group and never changes which tuple of a kept
+-- group is the newest, and the groups it drops are exactly those whose `projects` is null, which
+-- 20261126050002's outer test dropped. The class `store` is tested before `block` here and after
+-- it there, and no tuple is of both, since `in_document` is no kind of the class, so each tuple
+-- keeps its class. Beside 20261125163554's view it answers the rows of the class `store` and the
+-- relations out of a finding, which 20261126050002 answered and 20261125163554 never did.
 --
 -- The three arms over asks and ask_followers, and the tuple arm's three joins to those rows, stay
 -- for one release, as 20261125163553 keeps them: the root's own pull request deletes them.
 -- kept for one release: asks-arms
-create view graph_edges_20261203125611 (from_kind, from_id, kind, to_kind, to_id, created_at, source_seq) as
+--
+-- Re-stating the view holds `graph_edges` ACCESS EXCLUSIVE for the migration's short transaction,
+-- so a reference read waits behind it. Nothing here reads, refuses or rewrites a row.
+create or replace view graph_edges (from_kind, from_id, kind, to_kind, to_id, created_at, source_seq) as
   select from_kind, from_id, kind, to_kind, to_id, created_at, source_seq from refs
   union all
   select 'issue', key, 'child_of', 'issue', parent_key, created_at, null

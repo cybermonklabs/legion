@@ -629,10 +629,10 @@ readonly head_commit="$value"
 pass head "this head serves $head_commit, the commit this checkout stands on, over the database the base release ($base_commit) wrote, the step held"
 sign_in head
 
-# edges_of ASK: the graph_edges_20261203125611 rows out of ask ASK of the three kinds the old arms answer, one a
+# edges_of ASK: the graph_edges rows out of ask ASK of the three kinds the old arms answer, one a
 # line, sorted, in $work/rows.
 edges_of() {
-  rows "select kind || ' ' || to_kind || ':' || to_id from graph_edges_20261203125611
+  rows "select kind || ' ' || to_kind || ':' || to_id from graph_edges
         where from_kind = 'ask' and from_id = '$1' and kind in ('anchored_to', 'owned_by', 'followed_by') order by 1"
 }
 # arm_state ASK: whether the asks row of ASK and its ask_followers rows are marked, and how many
@@ -649,8 +649,8 @@ declare -A edges_before=()
 for ask in "$kept_ask" "$owned_ask"; do
   edges_of "$ask"
   edges_before["$ask"]="$(<"$work/rows")"
-  printf 'graph_edges_20261203125611 over the asks row %s before the backfill:\n%s\n' "$ask" "$(<"$work/rows")"
-  [[ -n "$(<"$work/rows")" ]] || fail edges "graph_edges_20261203125611 answers the asks row $ask the base wrote" "no edge"
+  printf 'graph_edges over the asks row %s before the backfill:\n%s\n' "$ask" "$(<"$work/rows")"
+  [[ -n "$(<"$work/rows")" ]] || fail edges "graph_edges answers the asks row $ask the base wrote" "no edge"
   arm_state "$ask"
   [[ "$answer" =~ ^none:none\ followers_unmarked=[1-9][0-9]*\ tuples=0$ ]] ||
     fail edges "before the backfill the asks row $ask is unmarked and its node states no such tuple" "$answer"
@@ -676,14 +676,14 @@ pass edges "envoy-dispatch backfill-graph-store ran the step's first phase"
 for ask in "$kept_ask" "$owned_ask"; do
   edges_of "$ask"
   [[ "$(<"$work/rows")" == "${edges_before[$ask]}" ]] ||
-    fail edges "after the backfill graph_edges_20261203125611 answers each edge of $ask once, as before" "before: ${edges_before[$ask]}; after: $(<"$work/rows")"
+    fail edges "after the backfill graph_edges answers each edge of $ask once, as before" "before: ${edges_before[$ask]}; after: $(<"$work/rows")"
   arm_state "$ask"
   [[ "$answer" =~ ^ask:$ask\ followers_unmarked=0\ tuples=[1-9][0-9]*$ ]] ||
     fail edges "after the backfill the asks row $ask is marked and its node states the tuples" "$answer"
   printf 'asks row %s after the backfill: %s\n' "$ask" "$answer"
 done
 pass edges "after the backfill the tuple arm answers the marked rows and the old arms, which answer only unmarked rows, do not"
-query edges "read the view graph_edges_20261203125611" "select pg_get_viewdef('graph_edges_20261203125611'::regclass)"
+query edges "read the view graph_edges" "select pg_get_viewdef('graph_edges'::regclass)"
 viewdef="${answer//$'\n'/ }"
 for arm in "anchored_to asks" "owned_by asks" "followed_by ask_followers"; do
   kind="${arm% *}"
@@ -694,8 +694,8 @@ for arm in "anchored_to asks" "owned_by asks" "followed_by ask_followers"; do
       found="$branch"
     fi
   done <<<"${viewdef//UNION ALL/$'\n'}"
-  [[ -n "$found" ]] || fail edges "the old $kind arm over $table still stands in graph_edges_20261203125611" "no such arm in the view"
-  printf 'old arm still in graph_edges_20261203125611: %s\n' "$(tr -s ' ' <<<"$found")"
+  [[ -n "$found" ]] || fail edges "the old $kind arm over $table still stands in graph_edges" "no such arm in the view"
+  printf 'old arm still in graph_edges: %s\n' "$(tr -s ' ' <<<"$found")"
 done
 pass edges "the three old arms still stand in the view"
 census edges census-marked

@@ -250,7 +250,7 @@ func keyedBlockArm(blockKind, ids, source string) string {
 			where ` + source
 }
 
-// keyedTupleArm is store.GraphEdgesView's tuple arm (migration 20261203125611, which builds on
+// keyedTupleArm is graph_edges' tuple arm (migration 20261126050007, which restates
 // 20261125163554's arm with the store's own class beside it, keyedStoreArm) for the edges that
 // end at the block k.node_id, of storage kind blockKind: its class block_ref, the links of the
 // block_refs rows that name their node, read by the row's target through block_refs_to_source as
@@ -276,11 +276,11 @@ func keyedTupleArm(blockKind string) string {
 					where live.kind = b.node_kind and live.id = b.node_address and live.state <> '` + graphstore.StateGone + `')`
 }
 
-// keyedStoreArm is store.GraphEdgesView's two arms of the store alone (migration 20261203125611)
-// for the edges that end at the block k.node_id, of storage kind blockKind: its tuple arm's class
-// store, the relations the view answers from the tuples with no projection row behind them, and
-// the arm beside it that answers the same relations out of a finding of a lens, as lens_block. A
-// lens invoked on the block stands on it by its part_of, and a risk whose check the block is points at
+// keyedStoreArm is graph_edges' two arms of the store alone (migration 20261126050007) for the
+// edges that end at the block k.node_id, of storage kind blockKind: its tuple arm's class store,
+// the relations the view answers from the tuples with no projection row behind them, and the arm
+// beside it that answers the same relations out of a finding of a lens, as lens_block. A lens
+// invoked on the block stands on it by its part_of, and a risk whose check the block is points at
 // it by its prevented_by, so the "in" read of a document or an item lists both at the block, as
 // the view does. Each relation is read by its far end and its kind through graph_tuples_as_of_in:
 // the newest tuple of it, kept while that one asserts (graphstore.CurrentTupleRead), out of a node
@@ -308,7 +308,7 @@ func keyedStoreArm(blockKind string) string {
 // storeArmPointers are the relations keyedStoreArm reads out of a node of any kind: each pointer
 // graphstore.PointerKinds lists, read once, and changed_by_run. changed_by_run is listed because
 // the view's store class answers it from the tuples alone, out of any node, as it answers each
-// pointer (migration 20261203125611), and TupleKinds (backlink_counts.go) reads the store's own
+// pointer (migration 20261126050007), and TupleKinds (backlink_counts.go) reads the store's own
 // kinds from this list and storeArmPlacements. It is no pointer: a write made for a run appends a
 // changed_by_run out of each node it created or changed to the run's interaction (graphstore's
 // changedByRunMarks and queueChangedByRun, in the append QueueWrite and QueueCaused queue), and no
@@ -564,7 +564,7 @@ func readEdgeRows(ctx context.Context, q Queryer, who model.Actor, query Query) 
 			own += ` and not ` + repliesToABlockOf(repliesFrom(item), item, "g", blocks)
 		}
 		arms = `select g.kind, g.from_kind, ` + from + `, g.created_at, g.source_seq, null::text
-			from ` + store.GraphEdgesView + ` g where g.to_kind = ` + kind + ` and g.to_id = (select ` + id + `::text) and ` + own
+			from graph_edges g where g.to_kind = ` + kind + ` and g.to_id = (select ` + id + `::text) and ` + own
 		switch {
 		case document:
 			arms += `
@@ -587,11 +587,11 @@ func readEdgeRows(ctx context.Context, q Queryer, who model.Actor, query Query) 
 		// with no projection row behind it, which names it by its ref_key (edgeFrom), read through
 		// that ref_key.
 		arms = `select g.kind, g.to_kind, g.to_id, g.created_at, g.source_seq, null::text
-			from ` + store.GraphEdgesView + ` g where g.from_kind = ` + kind + ` and g.from_id = ` + id + ` and not ` + heldByABlock("g") +
+			from graph_edges g where g.from_kind = ` + kind + ` and g.from_id = ` + id + ` and not ` + heldByABlock("g") +
 			` and ` + gatedEnd(AnyKind, "g.to_kind", "g.to_id", true, seen) + `
 			union all
 			select g.kind, g.to_kind, g.to_id, g.created_at, g.source_seq, null::text
-			from ` + store.GraphEdgesView + ` g where g.from_kind = ` + kind + ` and g.kind = '` + graphstore.TupleChangedByRun + `'
+			from graph_edges g where g.from_kind = ` + kind + ` and g.kind = '` + graphstore.TupleChangedByRun + `'
 			and g.from_id = (select a.ref_key from artifacts a where a.id = ` + blocks + `::uuid)` +
 			` and ` + gatedEnd(AnyKind, "g.to_kind", "g.to_id", true, seen) + `
 			union all
@@ -601,7 +601,7 @@ func readEdgeRows(ctx context.Context, q Queryer, who model.Actor, query Query) 
 	case query.Direction == "out" && itemBlocks:
 		tables, _ := item.tables()
 		arms = `select g.kind, g.to_kind, g.to_id, g.created_at, g.source_seq, null::text
-			from ` + store.GraphEdgesView + ` g where g.from_kind = ` + kind + ` and g.from_id = ` + id + ` and not ` + heldByABlock("g") +
+			from graph_edges g where g.from_kind = ` + kind + ` and g.from_id = ` + id + ` and not ` + heldByABlock("g") +
 			` and ` + gatedEnd(AnyKind, "g.to_kind", "g.to_id", true, seen) + `
 			union all
 			select r.kind, r.to_kind, r.to_id, r.created_at, r.source_seq, r.from_node
@@ -610,7 +610,7 @@ func readEdgeRows(ctx context.Context, q Queryer, who model.Actor, query Query) 
 			` and ` + gatedKind(item.BlockKind(), "r.from_node", seen) + ` and ` + gatedEnd(AnyKind, "r.to_kind", "r.to_id", true, seen)
 	case query.Direction == "out":
 		arms = `select g.kind, g.to_kind, g.to_id, g.created_at, g.source_seq, null::text
-			from ` + store.GraphEdgesView + ` g where g.from_kind = ` + kind + ` and g.from_id = ` + id +
+			from graph_edges g where g.from_kind = ` + kind + ` and g.from_id = ` + id +
 			` and ` + gatedEnd(AnyKind, "g.to_kind", "g.to_id", true, seen)
 	default:
 		return nil, fmt.Errorf("reference direction %q must be in or out", query.Direction)

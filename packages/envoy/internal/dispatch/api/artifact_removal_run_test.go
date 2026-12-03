@@ -161,11 +161,11 @@ func TestARunListsAndCountsNoDocumentItMadeOnceThatDocumentIsRemoved(t *testing.
 // run makes a blank document on her issue, which the run's ?to= lists and its count counts, and
 // whose ?from= lists the run. The document is retired: its node is stated gone, and its row, its
 // slug and its ref_key stay, so no later document takes its node. The retirement retracts no
-// changed_by_run, and none is owed: every read of the run's edges goes through
-// store.GraphEdgesView, whose tuple arm answers no relation out of a node that is gone
-// (migration 20261203125611, `node.state <> 'gone'`), and the run's count holds each tuple only
-// while the node it goes out of is not gone (refs' liveVisibleNodeOf), so the run's ?to= and its
-// count both leave the document out, and its ?from= lists no run.
+// changed_by_run, and none is owed: every read of the run's edges goes through graph_edges, whose
+// tuple arm answers no relation out of a node that is gone (migration 20261126050002,
+// `node.state <> 'gone'`), and the run's count holds each tuple only while the node it goes out of
+// is not gone (refs' liveVisibleNodeOf), so the run's ?to= and its count both leave the document
+// out, and its ?from= lists no run.
 func TestARunListsAndCountsNoDocumentItMadeOnceThatDocumentIsRetired(t *testing.T) {
 	t.Parallel()
 	rig := newRunDocumentRig(t, "RETIRED")

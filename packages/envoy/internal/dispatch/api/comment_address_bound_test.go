@@ -170,19 +170,19 @@ func requireNoFarEndTuple(t *testing.T, database *store.Store, fromKind, fromID,
 	}
 }
 
-// requireGraphEdge fails unless store.GraphEdgesView answers exactly one edge of kind out of the
-// node to toID: a comment left out of the store keeps its edges through the old comments arm,
-// which reads a row whose node columns are null.
+// requireGraphEdge fails unless graph_edges answers exactly one edge of kind out of the node to
+// toID: a comment left out of the store keeps its edges through the old comments arm, which reads
+// a row whose node columns are null.
 func requireGraphEdge(t *testing.T, database *store.Store, fromKind, fromID, kind, toID string) {
 	t.Helper()
 	var count int
 	if err := database.Pool.QueryRow(context.Background(), `
-		select count(*) from `+store.GraphEdgesView+` where from_kind = $1 and from_id = $2 and kind = $3 and to_id = $4
+		select count(*) from graph_edges where from_kind = $1 and from_id = $2 and kind = $3 and to_id = $4
 	`, fromKind, fromID, kind, toID).Scan(&count); err != nil {
 		t.Fatalf("count the %s edges of %s %s: %v", kind, fromKind, fromID, err)
 	}
 	if count != 1 {
-		t.Fatalf("%s answers %d %s edge(s) of %s %s, want exactly one from the old arm", store.GraphEdgesView, count, kind, fromKind, fromID)
+		t.Fatalf("graph_edges answers %d %s edge(s) of %s %s, want exactly one from the old arm", count, kind, fromKind, fromID)
 	}
 }
 

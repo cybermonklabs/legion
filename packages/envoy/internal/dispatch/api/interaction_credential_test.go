@@ -507,41 +507,40 @@ func requireTheRowProjectsTheNode(t *testing.T, database *store.Store, name, run
 // and over refs and the block tables read it from a column.
 var literalArmKind = regexp.MustCompile(`'([a-z_]+)'::text AS kind`)
 
-// requireTheViewAnswersTheRunsTuplesFromTheStoreAlone reads store.GraphEdgesView out of the
-// catalogue. No arm of it states changed_by_run or authored_by as the literal kind of a source
-// table's rows - the same pattern finds the arms that do state a literal kind, so its zero is
-// read off a search that finds - and every arm that names either kind reads graph_tuples. The
-// tuple arm's class `store` takes changed_by_run out of any node and authored_by out of an
-// interaction, and consults no projection row. The view answers the comment's changed_by_run and
-// the run's authored_by.
+// requireTheViewAnswersTheRunsTuplesFromTheStoreAlone reads graph_edges out of the catalogue. No arm
+// of it states changed_by_run or authored_by as the literal kind of a source table's rows - the
+// same pattern finds the arms that do state a literal kind, so its zero is read off a search that
+// finds - and every arm that names either kind reads graph_tuples. The tuple arm's class `store`
+// takes changed_by_run out of any node and authored_by out of an interaction, and consults no
+// projection row. The view answers the comment's changed_by_run and the run's authored_by.
 func requireTheViewAnswersTheRunsTuplesFromTheStoreAlone(t *testing.T, database *store.Store, run, comment string) {
 	ctx := context.Background()
 	var definition string
-	if err := database.Pool.QueryRow(ctx, `select pg_get_viewdef('`+store.GraphEdgesView+`'::regclass, true)`).Scan(&definition); err != nil {
-		t.Fatalf("read the %s definition: %v", store.GraphEdgesView, err)
+	if err := database.Pool.QueryRow(ctx, `select pg_get_viewdef('graph_edges'::regclass, true)`).Scan(&definition); err != nil {
+		t.Fatalf("read the graph_edges definition: %v", err)
 	}
 	var literal []string
 	for _, match := range literalArmKind.FindAllStringSubmatch(definition, -1) {
 		literal = append(literal, match[1])
 	}
-	t.Logf("the arms of %s that state their kind as a literal state %v", store.GraphEdgesView, literal)
+	t.Logf("the arms of graph_edges that state their kind as a literal state %v", literal)
 	if !slices.Contains(literal, "child_of") {
 		t.Fatalf("the search for an arm's literal kind finds no child_of arm in the view, so it finds nothing:\n%s", definition)
 	}
 	arms := strings.Split(definition, "UNION ALL")
 	for _, kind := range []string{graphstore.TupleChangedByRun, graphstore.TupleAuthoredBy} {
 		if slices.Contains(literal, kind) {
-			t.Errorf("an arm of %s states %s as the literal kind of a source table's rows", store.GraphEdgesView, kind)
+			t.Errorf("an arm of graph_edges states %s as the literal kind of a source table's rows", kind)
 		}
 		for index, arm := range arms {
 			if strings.Contains(arm, "'"+kind+"'::text") && !strings.Contains(arm, "FROM graph_tuples") {
-				t.Errorf("arm %d of %s names %s and reads no graph_tuples:\n%s", index+1, store.GraphEdgesView, kind, arm)
+				t.Errorf("arm %d of graph_edges names %s and reads no graph_tuples:\n%s", index+1, kind, arm)
 			}
 		}
 	}
 	class := strings.Index(definition, "THEN 'store'::text")
 	if class < 0 {
-		t.Fatalf("the tuple arm of %s holds no class store:\n%s", store.GraphEdgesView, definition)
+		t.Fatalf("the tuple arm of graph_edges holds no class store:\n%s", definition)
 	}
 	condition := definition[strings.LastIndex(definition[:class], "WHEN ")+len("WHEN ") : class]
 	t.Logf("the tuple arm classes a tuple store when %s", condition)
@@ -562,14 +561,14 @@ func requireTheViewAnswersTheRunsTuplesFromTheStoreAlone(t *testing.T, database 
 	} {
 		var rows int
 		if err := database.Pool.QueryRow(ctx, `
-			select count(*) from `+store.GraphEdgesView+`
+			select count(*) from graph_edges
 			where from_kind = $1 and from_id = $2 and kind = $3 and to_kind = $4 and to_id = $5
 		`, edge.fromKind, edge.fromID, edge.kind, edge.toKind, edge.toID).Scan(&rows); err != nil {
-			t.Fatalf("read %s out of %s: %v", edge.what, store.GraphEdgesView, err)
+			t.Fatalf("read %s out of graph_edges: %v", edge.what, err)
 		}
-		t.Logf("%s answers %s %d time(s)", store.GraphEdgesView, edge.what, rows)
+		t.Logf("graph_edges answers %s %d time(s)", edge.what, rows)
 		if rows != 1 {
-			t.Errorf("%s answers %s %d times, want once, from its tuple", store.GraphEdgesView, edge.what, rows)
+			t.Errorf("graph_edges answers %s %d times, want once, from its tuple", edge.what, rows)
 		}
 	}
 }
