@@ -50,7 +50,7 @@ Ignore results from older check versions and those Dispatch marks retracted or n
 Before you publish a result in `implementing` and again before you complete the step, review those sources and any draft result.
 Use the draft pull request body if it has not opened.
 Do the work that authorized data and tools make possible, and report what you found.
-Explain why any remaining gap stays open:
+For each remaining gap, either explanation is sufficient:
 
 - Say which access or record is missing, or whose help you need.
   Say whether you requested it.
