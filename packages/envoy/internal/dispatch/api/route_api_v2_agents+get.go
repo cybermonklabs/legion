@@ -14,11 +14,13 @@ var _ = declareRow(func(s *server) routeRow {
 			"last_activity, the time of its newest event, null for none. The newest heartbeat first, then by session " +
 			"id. limit 1 to 200 (default 50) and offset. 503 ENVOY_UNAVAILABLE where " +
 			"Dispatch has no listener configured, 503 ENVOY_REFILLING with a Retry-After while the listener refills " +
-			"its list, and 503 for as long as the listener has not answered.",
+			"its list, and 503 for as long as the listener has not answered. 503 DATABASE_UNAVAILABLE with a " +
+			"Retry-After where the listener answered and Dispatch could not store that answer, since a page is read " +
+			"from the stored copy and is never one of an older answer.",
 		Handler:  s.listAgentsV2,
 		Resource: "agents", Kind: kindCollection, Key: "{session_id}",
 		Query:    agentsV2Query{},
 		Shape:    routeShape{Status: http.StatusOK, Response: page[agentResponse]{}},
-		Refusals: listRefusals(envoyListenerRefusals()...),
+		Refusals: listRefusals(envoyListenerRefusals(agentRosterNotStoredRefusal)...),
 	}
 })

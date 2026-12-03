@@ -40,7 +40,7 @@ const (
 // Which protocol each statement is under, and why:
 //
 //   - Protocol 1 pairs, whose two sides one schema runs: the issue list unpaged and paged, the
-//     project list, agentLastActivity, the issue's children, the five statements of search's
+//     project list, the issue's children, the five statements of search's
 //     document arm - searchQuery, searchQueryMeaning, relatedKeywordQuery, relatedMeaningQuery
 //     and relatedProbeSQL - the newest event under each priority, which the priorities read's
 //     statement (priorityReadQuery) reads among its parts, with a report of the newest event
@@ -50,8 +50,7 @@ const (
 //     ?moved=true, each without and with
 //     events_backlog_moves, with a reading of each walk over the members alone: main's
 //     (memberWalkQuery) and the walk keyed through issues_parent_key (keyedMemberWalkQuery). The
-//     listing and the project list add no migration, agentLastActivity reads
-//     events_session_actor_created_at_idx, which migration 0026 built, the children read walks
+//     listing and the project list add no migration, the children read walks
 //     issues_parent_key, the document arm's older text reads artifact_versions, a table this
 //     release's schema still holds, and the newest event and its keyed walks read issues_pkey,
 //     issues_parent_key and events_issue_key_seq_key, which no
@@ -80,8 +79,8 @@ const (
 //     name for the two related statements that are gated on the arm they share.
 //
 // Every before text is the text the release before this change runs, which this package already
-// holds as an oracle - issue_list_equality_test.go, agent_activity_test.go,
-// issue_children_test.go, document_search_oracle_test.go and search_oracle_test.go - read from
+// holds as an oracle - issue_list_equality_test.go, issue_children_test.go,
+// document_search_oracle_test.go and search_oracle_test.go - read from
 // there rather than copied a second time: two copies of one statement drift apart, and those
 // oracles are what the package's equality tests are held to. The newest event's before text is
 // main's, which priority_newest_event_test.go holds as its oracle in the same way.
@@ -115,10 +114,6 @@ func TestStatementTimings(t *testing.T) {
 	runner.Pair(t, "the project list",
 		benchtime.Statement{SQL: mainProjectList},
 		benchtime.Statement{SQL: projectListQuery})
-
-	runner.Pair(t, "agentLastActivity",
-		benchtime.Statement{SQL: mainAgentLastActivityQuery, Args: []any{subjects.Sessions}},
-		benchtime.Statement{SQL: agentLastActivityQuery, Args: []any{subjects.Sessions}})
 
 	runner.Pair(t, "the issue's children",
 		benchtime.Statement{SQL: mainIssueChildrenQuery, Args: []any{subjects.Issue}},

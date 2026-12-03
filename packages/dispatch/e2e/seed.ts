@@ -51,6 +51,15 @@ const tables = [
   // foreign key reaches it, so the closure below does not find it: a title a row stored would
   // otherwise name a session of the same id in the next row's Delivery and Pipeline pages.
   "session_titles",
+  // The agents lists' kept tables (migrations 20261203100856 and 20261203101214): each session's
+  // open-ask count and newest activity, which triggers on events and asks write, and the stored
+  // roster's sessions with the sent_at of the roster they are, which a trigger on route_roster
+  // writes. No foreign key reaches them, so the closure below does not find them: a row a scenario
+  // left would count an earlier scenario's asks and events for a session of the same id, and list
+  // an earlier scenario's sessions until the next store of the roster.
+  "agent_activity",
+  "agent_roster",
+  "agent_roster_state",
   // Each issue's stored Legion facts, the facts consumer's cursors, the build that last read each
   // project whole (migrations 20261117100000 and 20261117100003), which no foreign key reaches, so
   // the closure below does not find them: a row a scenario stored would show its issue's facts on

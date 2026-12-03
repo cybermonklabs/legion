@@ -20,79 +20,49 @@ type agentResponse struct {
 	LastActivity *string `json:"last_activity"`
 }
 
-// agentOpenAskCounts counts each session's open asks on open issues and on project documents. The
-// count reads the ask's row's state, not its node's: the one writer of an answer state writes the
-// two in one transaction (asks.Settle), so they differ only inside a roll's window, between a
-// process of the release before writing an answer state to the row alone and the decisions step's
-// catch-up tick that states it on the node; R3 holds the reads that show an answer to the node,
-// and a count shows none.
-func (s *server) agentOpenAskCounts(ctx context.Context, sessionIDs []string) (map[string]int, error) {
-	rows, err := s.deps.Store.Pool.Query(ctx, `
-		select a.author->>'id', count(*)::int
-		from asks a
-		left join issues i on i.key = a.issue_key
-		where a.state = 'open'
-			and a.author->>'kind' = 'session'
-			and a.author->>'id' = any($1::text[])
-			and (i.key is null or i.closed_at is null)
-		group by a.author->>'id'
-	`, sessionIDs)
-	if err != nil {
-		return nil, fmt.Errorf("query agent open asks: %w", err)
-	}
-	defer rows.Close()
-
-	counts := make(map[string]int)
-	for rows.Next() {
-		var sessionID string
-		var count int
-		if err := rows.Scan(&sessionID, &count); err != nil {
-			return nil, fmt.Errorf("scan agent open asks: %w", err)
-		}
-		counts[sessionID] = count
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate agent open asks: %w", err)
-	}
-	return counts, nil
-}
-
-// agentLastActivityQuery reads one session's newest event through
-// events_session_actor_created_at_idx, ((actor->>'id'), created_at desc) where the actor is a
-// session, and does that once for each session asked for: an ordered read that stops at its
-// first row. Grouping max(created_at) instead reads every event each session ever wrote to keep
-// one of them — 1,875 rows and 470 buffers to answer five sessions on the measurement database,
-// against 20 buffers here — because Postgres has no index skip scan. The lateral repeats
-// actor->>'kind' = 'session' because that index is partial on it, and it is joined with `cross
-// join`, not a left join: a session with no event is a session the caller's map must not hold,
-// which is what the grouped read answered by returning it no row.
-const agentLastActivityQuery = `
-		select s.id, e.created_at
-		from unnest($1::text[]) s(id)
-		cross join lateral (
-			select created_at
-			from events
-			where actor->>'kind' = 'session' and actor->>'id' = s.id
-			order by created_at desc
-			limit 1
-		) e
+// agentActivityQuery reads the kept counts of the sessions $1 names from agent_activity
+// (migration 20261203100856), one probe of its primary key each: a session's open asks on open
+// issues and on project documents, and the created_at of its newest event. A session that holds
+// no row has neither, which the caller reads as zero asks and no activity. The triggers on events,
+// asks and issues.closed_at keep each row equal to the two reads the agents list made before it
+// (frozenAgentOpenAskCounts and frozenAgentLastActivity, list_pages_test.go, hold them as
+// 5273c550 sent them), for every writer of either build, and the boot's fill counts what was
+// stored before them, so the list answers the same counts without reading a session's asks or
+// events. The count reads the ask row's state, not its node's: the one writer of an answer state
+// writes the two in one transaction (asks.Settle), so they differ only inside a roll's window,
+// between a process of the release before writing an answer state to the row alone and the
+// decisions step's catch-up tick that states it on the node; R3 holds the reads that show an
+// answer to the node, and a count shows none.
+const agentActivityQuery = `
+		select k.session_id, k.open_asks, k.last_activity
+		from agent_activity k
+		where k.session_id = any($1::text[])
 	`
 
-func (s *server) agentLastActivity(ctx context.Context, sessionIDs []string) (map[string]time.Time, error) {
-	rows, err := s.deps.Store.Pool.Query(ctx, agentLastActivityQuery, sessionIDs)
+// agentActivity is a session's kept counts: its open asks, and the time of its newest event, nil
+// for none.
+type agentActivity struct {
+	openAsks     int
+	lastActivity *time.Time
+}
+
+// agentActivities reads agent_activity for every session sessionIDs names, in one statement
+// (agentActivityQuery), answering a map that holds only the sessions with a row.
+func (s *server) agentActivities(ctx context.Context, sessionIDs []string) (map[string]agentActivity, error) {
+	rows, err := s.deps.Store.Pool.Query(ctx, agentActivityQuery, sessionIDs)
 	if err != nil {
 		return nil, fmt.Errorf("query agent activity: %w", err)
 	}
 	defer rows.Close()
 
-	activity := make(map[string]time.Time)
+	activity := make(map[string]agentActivity, len(sessionIDs))
 	for rows.Next() {
 		var sessionID string
-		var createdAt time.Time
-		if err := rows.Scan(&sessionID, &createdAt); err != nil {
+		var kept agentActivity
+		if err := rows.Scan(&sessionID, &kept.openAsks, &kept.lastActivity); err != nil {
 			return nil, fmt.Errorf("scan agent activity: %w", err)
 		}
-		activity[sessionID] = createdAt
+		activity[sessionID] = kept
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate agent activity: %w", err)
@@ -100,16 +70,21 @@ func (s *server) agentLastActivity(ctx context.Context, sessionIDs []string) (ma
 	return activity, nil
 }
 
+// agentAnswerRow is one row of either agents list: session as the listener answered it, with the
+// machine_id standing in for a host the listener did not name, and its kept counts.
+func agentAnswerRow(session envoy.Session, openAsks int, lastActivity *time.Time) agentResponse {
+	// A listener that predates the "host" field (packages/envoy/internal/session's
+	// SessionEntry.Host) answers with none; fall back to the routing machine_id rather than
+	// showing an empty machine on the Agents page during a partial rollout.
+	session.Host = cmp.Or(session.Host, session.MachineID)
+	return agentResponse{Session: session, OpenAsks: openAsks, LastActivity: timestampPtr(lastActivity)}
+}
+
 // listAgents is readable by any authenticated caller: a session picks a target by the
 // capabilities it advertises. Sending to a session without an issue needs the person scope
 // (its route's OAuthScopes), since it writes to someone else's conversation. The list is
-// the stored copy of the listener's sessions every process shares (readRouteRoster, the
-// route_roster row), at most routeRosterTTL (5 s) old, so one listener call serves agents lists
-// and issue reads alike; a listener that did not answer answers 503 for as long as that copy is a
-// silence, a request that ends while it waits on the shared fetch answers 503 saying so, and a
-// failed read of the stored copy answers as the database's error. Once the process is shutting
-// down, a list the drain still serves asks the listener on its own request instead, since the
-// shared fetch runs on the process's lifetime and can no longer answer.
+// the stored copy of the listener's sessions every process shares (agentsRoster), each with its
+// kept counts (agentActivityQuery).
 //
 // The copy carries the unresponsive sessions as well as the live ones, each row with its own
 // `state`, so the Agents page shows a session that missed its heartbeats as stalled rather than
@@ -123,28 +98,35 @@ func (s *server) listAgents(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, rows)
 }
 
-// agentRows is the list both versions of the agents route answer (listAgents says how it is
-// read), newest heartbeat first, then by session id, or the refusal it writes and false.
-func (s *server) agentRows(w http.ResponseWriter, r *http.Request) ([]agentResponse, bool) {
+// agentsRoster is the roster both versions of the agents route list, or the refusal it writes
+// and false: the stored copy of the listener's sessions every process shares (readRouteRoster,
+// the route_roster row), at most routeRosterTTL (5 s) old, so one listener call serves agents
+// lists and issue reads alike. A listener that did not answer answers 503 for as long as that copy
+// is a silence, a request that ends while it waits on the shared fetch answers 503 saying so, and
+// a failed read of the stored copy answers as the database's error. Once the process is shutting
+// down, a list the drain still serves asks the listener on its own request instead, since the
+// shared fetch runs on the process's lifetime and can no longer answer, and stores its answer
+// (fetchAndStoreRouteRoster), so GET /api/v2/agents pages the roster that request accepted.
+func (s *server) agentsRoster(w http.ResponseWriter, r *http.Request) (routeRoster, bool) {
 	if !s.requireAuthenticated(w, r) {
-		return nil, false
+		return routeRoster{}, false
 	}
 	if s.deps.Envoy == nil {
 		writeError(w, r, apicode.EnvoyUnavailable, "ENVOY_URL is not configured")
-		return nil, false
+		return routeRoster{}, false
 	}
 
 	roster, err := s.readRouteRoster(r.Context())
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return nil, false
-	}
-	if !roster.answered && s.lifetime.Err() != nil {
+	if err == nil && !roster.answered && s.lifetime.Err() != nil {
 		// The process is shutting down: the shared fetch runs on its lifetime, so it has ended or
 		// failed at once, and its silence says nothing about the listener. A request the drain
 		// still serves asks the listener on its own context instead, as every agents list did
-		// before the copy existed.
-		roster = s.listRouteRoster(r.Context())
+		// before the copy existed, and stores what it got.
+		roster, err = s.fetchAndStoreRouteRoster(r.Context())
+	}
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return routeRoster{}, false
 	}
 	if !roster.answered {
 		// The roster's reason is the one every process reads, stored on the row beside the
@@ -154,13 +136,26 @@ func (s *server) agentRows(w http.ResponseWriter, r *http.Request) ([]agentRespo
 		// same way).
 		if roster.reason == model.RouteReasonRefilling {
 			writeEnvoyRefilling(w, r, roster.retryAfter)
-			return nil, false
+			return routeRoster{}, false
 		}
 		s.writeEnvoyError(w, r, roster.err)
+		return routeRoster{}, false
+	}
+	return roster, true
+}
+
+// agentRows is GET /api/v1/agents' list (listAgents says how it is read): every session of the
+// roster the request accepted (agentsRoster), newest heartbeat first, then by session id, each
+// with the counts agent_activity keeps for it, read for every listed session in one primary-key
+// statement; or the refusal it writes and false. It answers the roster this process holds, stored
+// or not, so a roster whose store the database refused is still listed, as before the kept rows.
+func (s *server) agentRows(w http.ResponseWriter, r *http.Request) ([]agentResponse, bool) {
+	roster, ok := s.agentsRoster(w, r)
+	if !ok {
 		return nil, false
 	}
 	if len(roster.sessions) == 0 {
-		// Nothing to look up: both aggregates would bind an empty id list and return no rows.
+		// Nothing to look up: the read would bind an empty id list and return no rows.
 		return []agentResponse{}, true
 	}
 	// The roster's list is every read's, so the sort orders a copy of it.
@@ -175,12 +170,7 @@ func (s *server) agentRows(w http.ResponseWriter, r *http.Request) ([]agentRespo
 	for index, session := range sessions {
 		sessionIDs[index] = session.SessionID
 	}
-	openAsks, err := s.agentOpenAskCounts(r.Context(), sessionIDs)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return nil, false
-	}
-	activity, err := s.agentLastActivity(r.Context(), sessionIDs)
+	activity, err := s.agentActivities(r.Context(), sessionIDs)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return nil, false
@@ -188,19 +178,8 @@ func (s *server) agentRows(w http.ResponseWriter, r *http.Request) ([]agentRespo
 
 	rows := make([]agentResponse, 0, len(sessions))
 	for _, session := range sessions {
-		var lastActivity *string
-		if createdAt, ok := activity[session.SessionID]; ok {
-			lastActivity = timestampPtr(&createdAt)
-		}
-		// A listener that predates the "host" field (packages/envoy/internal/session's
-		// SessionEntry.Host) answers with none; fall back to the routing machine_id rather
-		// than showing an empty machine on the Agents page during a partial rollout.
-		session.Host = cmp.Or(session.Host, session.MachineID)
-		rows = append(rows, agentResponse{
-			Session:      session,
-			OpenAsks:     openAsks[session.SessionID],
-			LastActivity: lastActivity,
-		})
+		kept := activity[session.SessionID]
+		rows = append(rows, agentAnswerRow(session, kept.openAsks, kept.lastActivity))
 	}
 	return rows, true
 }

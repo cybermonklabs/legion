@@ -15,6 +15,7 @@ package api
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"slices"
@@ -24,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
@@ -82,14 +84,115 @@ type agentsV2Query struct {
 	pageQuery
 }
 
-// listAgentsV2 answers GET /api/v2/agents: one page of the list GET /api/v1/agents answers whole
-// (agentRows).
+// agentRosterNotStoredRefusal is GET /api/v2/agents' refusal of a page whose request accepted a
+// listener answer the database did not store (listAgentsV2): 503 DATABASE_UNAVAILABLE with a
+// Retry-After, never a page of an older roster.
+var agentRosterNotStoredRefusal = apicode.Refusal{Condition: apicode.AgentRosterNotStored, Code: apicode.DatabaseUnavailable}
+
+// agentRosterNotStoredRetryAfter is that refusal's Retry-After, in whole seconds: the age at which
+// the stored roster goes stale and the next read asks the listener and stores its answer again.
+const agentRosterNotStoredRetryAfter = int(routeRosterTTL / time.Second)
+
+// agentsPageQuery is one page of GET /api/v2/agents in one statement, which answers one row
+// whatever the page holds: the sent_at of the roster agent_roster holds (agent_roster_state, null
+// before any answer is kept), the count of agent_roster's sessions, and each session of the page,
+// $1 sessions from $2 in the agents list's order, the newest heartbeat first, then the session id
+// byte for byte, with its state and its kept counts (agent_activity, migration 20261203100856);
+// an empty page answers that one row with no session. One statement reads all of it in one
+// snapshot, so the total, the page and the sent_at they are checked against are of one stored
+// roster.
+//
+// The page's ids come from agent_roster_last_seen_session alone, an index-only read in the list's
+// order whose offset passes index entries and no row, and only those ids' rows are read, each by
+// agent_roster's primary key, as is each one's agent_activity row: so a page reads at most its own
+// rows of either table, however deep its offset. Each primary-key read is a lateral subquery fenced
+// with `offset 0`, so the planner probes the key for each id of the page rather than reading
+// either table whole to join it, on the plan made for the binds and on the generic one. The total
+// is a count over an index of agent_roster, whose entries the heap is not read for once the table
+// is vacuumed.
+const agentsPageQuery = `
+	select kept.sent_at, (select count(*) from agent_roster), listed.session, coalesce(listed.state, ''),
+	       coalesce(listed.open_asks, 0), listed.last_activity
+	from (values (true)) as one (present)
+	left join agent_roster_state kept on true
+	left join lateral (
+		select page.last_seen, page.session_id, roster.session, roster.state,
+		       activity.open_asks, activity.last_activity
+		from (
+			select r.session_id, r.last_seen
+			from agent_roster r
+			order by r.last_seen desc, r.session_id collate "C"
+			limit $1 offset $2
+		) page
+		cross join lateral (
+			select k.session, k.state from agent_roster k where k.session_id = page.session_id offset 0
+		) roster
+		left join lateral (
+			select a.open_asks, a.last_activity from agent_activity a where a.session_id = page.session_id offset 0
+		) activity on true
+	) listed on true
+	order by listed.last_seen desc, listed.session_id collate "C"`
+
+// listAgentsV2 answers GET /api/v2/agents: one page of the sessions GET /api/v1/agents lists
+// whole, in its order and with its rows byte for byte, read in one statement over agent_roster,
+// the rows the roster's store keeps (agentsPageQuery). The request first accepts a roster as
+// /api/v1 does (agentsRoster: 503 for a silence or a refill), which says only whether the listener
+// answered and which answer the request accepted; the page is never cut from it in Go. Each row
+// is the session as the listener answered it, with the state agent_roster holds and host's
+// fallback to machine_id (agentAnswerRow).
+//
+// The page is of the roster agent_roster holds, the newest answered roster stored, which is the
+// one the request accepted or a newer one stored since. Where it is older, the roster the request
+// accepted was not stored, since the database refused its write (storeRouteRoster), and the page
+// is refused 503 DATABASE_UNAVAILABLE with a Retry-After (agentRosterNotStoredRefusal) rather than
+// answered from a roster older than the request accepted, while /api/v1 lists that roster.
 func (s *server) listAgentsV2(w http.ResponseWriter, r *http.Request) {
-	rows, ok := s.agentRows(w, r)
+	roster, ok := s.agentsRoster(w, r)
 	if !ok {
 		return
 	}
-	WriteJSON(w, http.StatusOK, pageOf(rows, v2Query[agentsV2Query](r).pageQuery))
+	query := v2Query[agentsV2Query](r).pageQuery
+	rows, err := s.deps.Store.Pool.Query(r.Context(), agentsPageQuery, query.Limit, query.Offset)
+	if err != nil {
+		s.writeHandlerError(w, r, fmt.Errorf("read a page of agent_roster: %w", err))
+		return
+	}
+	defer rows.Close()
+	var kept *time.Time
+	var total int
+	items := make([]agentResponse, 0, query.Limit)
+	for rows.Next() {
+		var session []byte
+		var state string
+		var openAsks int
+		var lastActivity *time.Time
+		if err := rows.Scan(&kept, &total, &session, &state, &openAsks, &lastActivity); err != nil {
+			s.writeHandlerError(w, r, fmt.Errorf("scan a page of agent_roster: %w", err))
+			return
+		}
+		if session == nil {
+			continue
+		}
+		var listed envoy.Session
+		if err := json.Unmarshal(session, &listed); err != nil {
+			s.writeHandlerError(w, r, fmt.Errorf("decode a session of agent_roster: %w", err))
+			return
+		}
+		listed.State = state
+		items = append(items, agentAnswerRow(listed, openAsks, lastActivity))
+	}
+	if err := rows.Err(); err != nil {
+		s.writeHandlerError(w, r, fmt.Errorf("read a page of agent_roster: %w", err))
+		return
+	}
+	if kept == nil || kept.Before(roster.sent) {
+		refusal := errorf(apicode.DatabaseUnavailable,
+			"the agent list the listener answered could not be stored; try again in a moment")
+		refusal.retryAfter = agentRosterNotStoredRetryAfter
+		s.writeHandlerError(w, r, refusal)
+		return
+	}
+	WriteJSON(w, http.StatusOK, newPage(items, total, query))
 }
 
 // sessionAnswersV2Query is GET /api/v2/agents/{session_id}/answers's query: the window on at, the

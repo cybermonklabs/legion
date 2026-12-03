@@ -31,7 +31,7 @@ func decodeSeedActor() model.Actor {
 }
 
 // sessionActor is the actor of a session, as events.actor carries one: the shape
-// `events_session_actor_created_at_idx` is partial on and `agentLastActivity` reads.
+// `events_session_actor_created_at_idx` is partial on and `agent_last_activity` reads.
 func sessionActor(session string) string {
 	return fmt.Sprintf(`{"kind":"session","id":%q}`, session)
 }

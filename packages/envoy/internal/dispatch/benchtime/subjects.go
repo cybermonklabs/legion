@@ -34,8 +34,6 @@ type Subjects struct {
 	// AnchoredDocument is the artifact id carrying the most anchored comments: the subject of
 	// every anchor read and of the artifact ask lists.
 	AnchoredDocument string
-	// Sessions are five session ids the agents list reads the last activity of.
-	Sessions []string
 	// EmbeddingModel and QueryVector are the model of Issue's embedding and that embedding as a
 	// pgvector literal, which is the query vector of every meaning arm: a vector drawn around
 	// one of the seed's cluster centres scores above searchMeaningFloor, where a random one does
@@ -101,8 +99,8 @@ func (s Subjects) String() string {
 		sessions = append(sessions, session.String())
 	}
 	return fmt.Sprintf(
-		"project=%s issue=%s anchored_document=%s sessions=%s model=%s query_vector=%d bytes of %s's embedding words=%s/%s/%s probe_lexemes=%d answers_since=%s answer_sessions=[%s]",
-		s.Project, s.Issue, s.AnchoredDocument, strings.Join(s.Sessions, ","),
+		"project=%s issue=%s anchored_document=%s model=%s query_vector=%d bytes of %s's embedding words=%s/%s/%s probe_lexemes=%d answers_since=%s answer_sessions=[%s]",
+		s.Project, s.Issue, s.AnchoredDocument,
 		s.EmbeddingModel, len(s.QueryVector), s.Issue, s.RareWord, s.MediumWord, s.CommonWord,
 		len(s.ProbeLexemes), s.AnswersSince.Format(time.RFC3339Nano), strings.Join(sessions, "; "))
 }
@@ -128,20 +126,6 @@ func bindSubjects(t *testing.T, conn *pgx.Conn) Subjects {
 		from comments c
 		where c.anchor is not null and c.anchor->>'artifact_id' is not null
 		group by 1 order by count(*) desc limit 1`)
-	rows, err := conn.Query(ctx, `
-		select distinct e.actor->>'id'
-		from events e where e.actor->>'kind' = 'session'
-		order by 1 limit 5`)
-	if err != nil {
-		t.Fatalf("read the sessions the agents list reads: %v", err)
-	}
-	subjects.Sessions, err = pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatalf("read the sessions the agents list reads: %v", err)
-	}
-	if len(subjects.Sessions) == 0 {
-		t.Fatal("the database holds no event written by a session, so the agents list has no subject")
-	}
 	// The vector and its model come from the one embeddings row, read by its primary key, so the
 	// model is the one that embedded this vector rather than whichever row a scan met first.
 	if err := conn.QueryRow(ctx, `

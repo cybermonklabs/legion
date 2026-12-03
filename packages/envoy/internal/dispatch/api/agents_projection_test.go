@@ -55,11 +55,11 @@ import (
 // and that corpus is the smallest of the package's seeded ones.
 
 // The sessions the agents projection's rows write as. The asker is a roster session that already
-// holds two open asks and events in the seed, so a trigger that counts its new ask alone, or
-// keeps only the newest of its events, is wrong; the other is no roster session, since a kept
-// count is a session's whatever the roster holds; the quiet session is a roster session the seed
-// gave no event and no ask, so its first write makes its first row; the active one holds one
-// seeded event and two asks the seed opened on a comment thread.
+// holds open asks and events in the seed, so a trigger that counts its new ask alone, or keeps
+// only the newest of its events, is wrong; the other is no roster session, since a kept count is a
+// session's whatever the roster holds; the quiet session is a roster session the seed gave no
+// event and no ask, so its first write makes its first row; the active one holds one seeded event
+// and no open ask.
 var (
 	projectionAsker  = listseed.SessionID(1)
 	projectionQuiet  = listseed.SessionID(4)
@@ -769,7 +769,7 @@ func projectionEventRows() []projectionRow {
 		},
 		{
 			name:  "a truncate of asks",
-			moves: []string{projectionAsker, projectionOther, projectionActive},
+			moves: []string{projectionAsker, projectionOther},
 			write: func(t *testing.T, rig *projectionRig) {
 				execAll(t, rig.database.Pool, "truncate asks", `truncate asks cascade`)
 			},
