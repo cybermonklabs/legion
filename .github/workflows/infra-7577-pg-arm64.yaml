@@ -1,20 +1,20 @@
-name: INFRA-7577 scratch, the PostgreSQL diagnostics smoke job
+name: INFRA-7577 scratch, the G1 PostgreSQL crash repeated on arm64
 
-# A scratch workflow of INFRA-7577 (Dispatch), on a branch of its own that no pull request names. It
-# runs PostgreSQL 18.6 as CI's job 139182217230 ran it (run 45607331306, head 63ddabc1, where the
-# server logged "ResourceOwnerEnlarge called after release started" four times and then
-# "PANIC: ERRORDATA_STACK_SIZE exceeded"): the same runner type, the same image digest, the crash
-# job's service block, setup and connection ceiling.
+# A scratch workflow of INFRA-7577 (Dispatch), on a branch of its own that no pull request names:
+# approach A1 of dispatch://INFRA-7577/artifact/plan-md (version 12). It repeats CI's job
+# 139182217230 (run 45607331306, head 63ddabc1), where PostgreSQL 18.6 logged "ResourceOwnerEnlarge
+# called after release started" four times and then "PANIC: ERRORDATA_STACK_SIZE exceeded": the
+# same runner type, the same commit, the same image digest and service block, its connection
+# ceiling (491) and its whole-package race run, plus the diagnostics every exposure carries
+# (infra-7577-tools/.github/infra-7577/, proven by the smoke job of this branch's first commit): a BACKTRACE: block
+# at each ResourceOwnerEnlarge error, the verbose error format, core dumps, a loaded-module sample,
+# the server log's scan after the tests and, at a recurrence (scanner signature g1 or enlarge), a
+# cancel of this run once its evidence is uploaded.
 #
-# The one job, `smoke`, proves the diagnostics every reproduction job of that issue will carry
-# (infra-7577-tools/.github/infra-7577/) before any round starts:
-#   - an error-time `BACKTRACE:` block that resolves offline, from the Debian dbgsym package alone;
-#   - the core of an aborted backend, which gdb reads with its file and line for each frame;
-#   - the in-job capture and scan of the server log (docker logs --details, then pg-log-scan.py);
-#   - the round's self-stop (stop-round.sh).
-# Every step but the last ends `success`. The last step cancels the run, and so the job ends
-# `cancelled` by its own step; stop-round.sh fails that step when the job still runs 300 s later.
-# Nothing here uploads a core, and the only token, github.token, goes to `gh run cancel` in that step.
+# Arm `package` runs the package as the crash job did. Arm `forcing` adds INFRA-7443's scratch test
+# that cancels the event horizon's statements while databases are copied, dropped and checkpointed
+# beside it, run for the first 20 minutes of the test binary. A job fails only when the server's
+# log holds a hit (any signature); a red test or a lost runner cancels nothing else.
 # The branch is deleted once the run is read.
 #
 # The branch's commit stands on main, not on 63ddabc1, so the push carries only this file and
@@ -26,7 +26,7 @@ on:
 
 permissions:
   contents: read
-  actions: write # only so the last step can cancel this run
+  actions: write # only so a recurrence can cancel this run
 
 concurrency:
   group: infra-7577-pg-arm64.yaml
@@ -36,9 +36,16 @@ env:
   GOPROXY: https://proxy.golang.org|direct
 
 jobs:
-  smoke:
+  arm:
+    name: ${{ matrix.arm }} ${{ matrix.n }}
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 40
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      max-parallel: 10
+      matrix:
+        arm: [package, forcing]
+        n: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
     services:
       postgres:
         image: ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11
@@ -51,13 +58,13 @@ jobs:
           --health-timeout 5s
           --health-retries 5
           --ulimit core=-1
+    env:
+      DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
+      BROKER_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
     steps:
-      # The kernel setting is the runner's, not the container's: a relative pattern puts a core in the
-      # crashing process's working directory, which for a backend is $PGDATA.
       - name: Send a core to the crashing process's working directory
         run: |
           sudo sysctl -w kernel.core_pattern=core.%p
-          cat /proc/sys/kernel/core_pattern
           [ "$(cat /proc/sys/kernel/core_pattern)" = 'core.%p' ]
       # The crash job's head, which no branch holds: the tree every step below builds and tests.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -75,50 +82,64 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
+      - name: Add the forcing test
+        if: matrix.arm == 'forcing'
+        run: cp infra-7577-tools/.github/infra-7577/forcing/horizon_cancel_scratch_test.go packages/envoy/internal/dispatch/api/
       - name: Set the diagnostics' server settings
         run: infra-7577-tools/.github/infra-7577/diag-start.sh alter "${{ job.services.postgres.id }}"
       - name: Size the service for this lane's Dispatch processes
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
       - name: Read the server settings back
         run: infra-7577-tools/.github/infra-7577/diag-start.sh show "${{ job.services.postgres.id }}"
-      - name: Sample the service's connections and loaded modules
+      - name: Sample the service's connections and loaded modules while the API's tests run
         run: nohup infra-7577-tools/.github/infra-7577/diag-sampler.sh "${{ job.services.postgres.id }}" "$RUNNER_TEMP/infra-7577" >/dev/null 2>&1 &
-      - name: Abort a backend while its session is open
-        run: infra-7577-tools/.github/infra-7577/smoke-abort.sh "${{ job.services.postgres.id }}" "$RUNNER_TEMP/infra-7577"
-      - name: Check the scanner's answers for the two captures
-        run: infra-7577-tools/.github/infra-7577/smoke-check.py scan "$RUNNER_TEMP/infra-7577"
-      - name: Read the core and the backtrace
-        run: infra-7577-tools/.github/infra-7577/diag-end.sh "${{ job.services.postgres.id }}" "$RUNNER_TEMP/infra-7577"
-      - name: Check the backtrace and the core
-        run: infra-7577-tools/.github/infra-7577/smoke-check.py backtrace "$RUNNER_TEMP/infra-7577" "${{ job.services.postgres.id }}"
-      - name: Keep the server logs, the samples and the symbolized text
+      - name: Race-test the Dispatch API
+        working-directory: packages/envoy
+        run: |
+          set +e
+          mkdir -p "$RUNNER_TEMP/infra-7577"
+          scripts/database-skips.sh --var DISPATCH_TEST_DATABASE_URL --var BROKER_TEST_DATABASE_URL --race --timeout 70m ./internal/dispatch/api/ > "$RUNNER_TEMP/infra-7577/go.txt" 2>&1
+          code=$?
+          echo "$code" > "$RUNNER_TEMP/infra-7577/go-exit.txt"
+          tail -n 80 "$RUNNER_TEMP/infra-7577/go.txt"
+          grep -h 'infra-7577 forcing:' "$RUNNER_TEMP/infra-7577/go.txt" || true
+          echo "infra-7577: arm=${{ matrix.arm }} n=${{ matrix.n }} go_test_exit=${code} fails=$(grep -c -E -- '--- FAIL|^FAIL github.com/[^ ]+ Test' "$RUNNER_TEMP/infra-7577/go.txt")"
+      - name: Report the service's peak connections
+        if: always()
+        run: |
+          allowed=$(docker exec "${{ job.services.postgres.id }}" psql -U postgres -Atc "show max_connections")
+          if [ -s "$RUNNER_TEMP/infra-7577/pg-connections.txt" ]; then
+            echo "pg connections: the peak of $(sort -n "$RUNNER_TEMP/infra-7577/pg-connections.txt" | tail -n 1) over $(wc -l < "$RUNNER_TEMP/infra-7577/pg-connections.txt") samples, max_connections ${allowed}"
+          else
+            echo "pg connections: UNKNOWN, no sample was taken (max_connections ${allowed})"
+          fi
+      - name: Read the server log, its cores and its backtraces
+        if: always()
+        continue-on-error: true
+        run: infra-7577-tools/.github/infra-7577/diag-end.sh "${{ job.services.postgres.id }}" "$RUNNER_TEMP/infra-7577" "${{ github.run_id }}-${{ matrix.arm }}-${{ matrix.n }}"
+      - name: Keep the server log, the test output, the module sample and the symbolized text
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: infra-7577-smoke
+          name: infra-7577-${{ matrix.arm }}-${{ matrix.n }}
           path: |
-            ${{ runner.temp }}/infra-7577/pg-before.log
-            ${{ runner.temp }}/infra-7577/pg-after.log
             ${{ runner.temp }}/infra-7577/pg.log
-            ${{ runner.temp }}/infra-7577/pg-before.scan.txt
-            ${{ runner.temp }}/infra-7577/pg-after.scan.txt
             ${{ runner.temp }}/infra-7577/pg.scan.txt
+            ${{ runner.temp }}/infra-7577/go.txt
+            ${{ runner.temp }}/infra-7577/go-exit.txt
             ${{ runner.temp }}/infra-7577/pg-connections.txt
             ${{ runner.temp }}/infra-7577/pg-modules.txt
             ${{ runner.temp }}/infra-7577/pg.symbolized.txt
             ${{ runner.temp }}/infra-7577/diag-debug.txt
           retention-days: 14
-      - name: Scan the two stop fixtures
-        run: |
-          for fixture in server-enlarge-derived server-crash-verbose-derived; do
-            python3 infra-7577-tools/.github/infra-7577/pg-log-scan.py --server-log "infra-7577-tools/.github/infra-7577/fixtures/${fixture}.log" --job-id "${fixture}" --server-name postgres > "$RUNNER_TEMP/infra-7577/${fixture}.scan.txt"
-            cat "$RUNNER_TEMP/infra-7577/${fixture}.scan.txt"
-          done
-      # The condition alone over the enlarge fixture must hold (a mismatch exits 1 before any cancel);
-      # then the step itself over the crash fixture cancels this run.
-      - name: Prove the round's stop
+      - name: Stop the round at a recurrence
+        if: always()
         env:
           GH_TOKEN: ${{ github.token }}
+        run: infra-7577-tools/.github/infra-7577/stop-round.sh "$RUNNER_TEMP/infra-7577/pg.scan.txt"
+      - name: Fail on a hit of any signature
+        if: always()
         run: |
-          infra-7577-tools/.github/infra-7577/stop-round.sh --condition-only "$RUNNER_TEMP/infra-7577/server-enlarge-derived.scan.txt"
-          infra-7577-tools/.github/infra-7577/stop-round.sh "$RUNNER_TEMP/infra-7577/server-crash-verbose-derived.scan.txt"
+          line=$(grep 'server=job' "$RUNNER_TEMP/infra-7577/pg.scan.txt" | tail -n 1)
+          echo "$line"
+          case "$line" in *verdict=hit*) exit 1 ;; *verdict=clean*) exit 0 ;; *) echo "infra-7577: the scan gave no verdict" >&2; exit 1 ;; esac
