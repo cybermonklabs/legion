@@ -417,23 +417,29 @@ func (r *run) read(ctx, parent context.Context) ending {
 // at the refused call's result (refusedReply, Malformed).
 //
 // What holds Oh My Pi after the answer ends is a host tool call the engine leaves pending: Oh My Pi
-// calls the model again only once every call of the turn has its result. So a last call that hands
-// the engine a reply, in form or out of it, or a gh, dispatch or web_search call, makes no further
-// model request. On every other path Oh My Pi can start one more model request by itself before
-// stop's abort lands, and nothing at the pin makes it wait for the engine: the retry of a failure it
-// holds transient (retry.enabled, on by default at the pin, which the engine keeps), the
-// malformed-function-call continuation, the call after a message cut at the output bound, and the
-// call after a message whose calls Oh My Pi refused itself (arguments that are no JSON or fail
-// their schema, a tool name it does not hold). After a last call that ended with none of the rules
-// above, Oh My Pi's unexpected-stop continuation of a thinking-only turn, a Codex pause_turn
-// re-sample and a DeepSeek DSML nudge start that request too, and the engine ends the answer at its
-// message_start, counting it. On each path the answer posts nothing; the engine counts as model
-// calls those whose message_start it read while the answer ran, and the tokens of every call Oh My
-// Pi reports before its answer to the abort (afterAbort), a request past the bound among them. A
-// request past the bound that reaches the provider is a model call past the bound, and its tokens
-// are not counted where Oh My Pi reports none of them before that answer. That is the gap
-// dispatch://INFRA-7615 closes: a bound Oh My Pi itself enforces before each main-loop request, in
-// its beforeModelCall gate, which the engine sets once the pin carries it.
+// calls the model again only once every call of the turn has its result. On the last allowed call
+// the engine leaves a reply pending, in form or out of it, and every call of a message whose calls
+// hold no reply, since it ends the answer at that message's message_end before it reads them; a
+// gh, dispatch or web_search call it reads beside a reply it answers with its last-call refusal
+// (startTool), so such a call holds Oh My Pi only where the answer ended before the engine read it.
+// So a last call that hands the engine a reply makes no further model request, nor does one whose
+// calls hold no reply and that Oh My Pi handed over. On every other path Oh My Pi can start one
+// more model request by itself before stop's abort lands, and nothing at the pin makes it wait for
+// the engine: the retry of a failure it holds transient (retry.enabled, on by default at the pin,
+// which the engine keeps), the malformed-function-call continuation, the call after a message cut
+// at the output bound, the call after a message whose calls Oh My Pi refused itself (arguments
+// that are no JSON or fail their schema, a tool name it does not hold), and the call after a last
+// call whose reply Oh My Pi refused and whose other calls the engine answered first. After a last
+// call that ended with none of the rules above, Oh My Pi's unexpected-stop continuation of a
+// thinking-only turn, a Codex pause_turn re-sample and a DeepSeek DSML nudge start that request
+// too, and the engine ends the answer at its message_start, counting it. On each path the answer
+// posts nothing; the engine counts as model calls those whose message_start it read while the
+// answer ran, and the tokens of every call Oh My Pi reports before its answer to the abort
+// (afterAbort), a request past the bound among them. A request past the bound that reaches the
+// provider is a model call past the bound, and its tokens are not counted where Oh My Pi reports
+// none of them before that answer: the pin bounds no prompt's model calls, and that gap is closed
+// only by a bound Oh My Pi itself enforces before each main-loop request, in its beforeModelCall
+// gate, which the engine sets once the pin carries it.
 func (r *run) handle(frame omprpc.Frame) (ending, bool) {
 	switch frame.Type {
 	case omprpc.TypeMessageStart:
@@ -684,11 +690,12 @@ func (r *run) reply(call omprpc.HostToolCall) (ending, bool) {
 // (refused): before the last allowed model call nothing more is done, since Oh My Pi's own error
 // result already asks the model again; on the last allowed model call it ends the answer as
 // Malformed, with Oh My Pi's refusal. The engine reads that result before the next model call's
-// message_start, so the answer ends Malformed whatever Oh My Pi does next; but no host tool call of
-// the turn is left pending to hold Oh My Pi, so the abort that ends the answer (stop) races the
-// model call it starts by itself, a second request may reach the provider, past the bound (the gap
-// dispatch://INFRA-7615 closes), and stop counts what Oh My Pi reports of it before its answer to
-// the abort. Any other result Oh My Pi writes itself for a reply call it never handed over says
+// message_start, so the answer ends Malformed whatever Oh My Pi does next; but where no host tool
+// call of the turn is left pending to hold Oh My Pi, the engine having answered the turn's other
+// calls with its last-call refusal (startTool) or the turn holding no other call, the abort that
+// ends the answer (stop) races the model call Oh My Pi starts by itself, a second request may
+// reach the provider, past the bound, and stop counts what Oh My Pi reports of it before its answer
+// to the abort. Any other result Oh My Pi writes itself for a reply call it never handed over says
 // only that the call was not run, and is no refusal: the one
 // it marks as its own (`__synthetic` in its details, which carry no refusal, omprpc.Details) for
 // each complete call of a model call that failed, was aborted or was cut at the output bound, and
@@ -841,7 +848,7 @@ func (r *run) stop() {
 // tokens it used so far, before that answer (agent-loop.ts at the pin), so an answer that ended at
 // its time bound, by the daemon's End, or at a model call Oh My Pi started past the bound counts
 // that call's tokens and cost too. The call itself was counted at its message_start, or is
-// one Oh My Pi started as the answer ended, which the answer did not make and does not count. Each
+// one Oh My Pi started as the answer ended, which the engine does not count as a model call. Each
 // other frame is read and set aside: the answer is over. ctx bounds the read, and a process whose
 // output ends first ends it.
 func (r *run) afterAbort(ctx context.Context) {

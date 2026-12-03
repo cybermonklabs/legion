@@ -84,7 +84,8 @@ const (
 	// ModelCalls is the model_calls bound: the answer's last allowed model call ended with no reply
 	// in form, or Oh My Pi started a model call past it. Where every call of that last call's message
 	// was one Oh My Pi refused itself, Oh My Pi can start one more model request before the engine's
-	// abort lands (run.handle), a request past the bound: the gap dispatch://INFRA-7615 closes.
+	// abort lands (run.handle), a request past the bound, which only a bound Oh My Pi enforces itself
+	// would stop.
 	ModelCalls Fault = "model_calls"
 	// Length is a run whose last model call was cut at the output_tokens bound, with no reply in
 	// form before it; the engine ends the answer at that call's message_end (run.handle). Oh My Pi
@@ -92,16 +93,19 @@ const (
 	// call's request can reach the provider before the engine's abort lands. The answer posts
 	// nothing; the engine counts no model call of that request, and counts the tokens Oh My Pi
 	// reports of it before its answer to the abort (run.afterAbort). Where the cut call was the last
-	// allowed one, that request is past the bound: the gap dispatch://INFRA-7615 closes.
+	// allowed one, that request is past the bound, which only a bound Oh My Pi enforces itself would
+	// stop.
 	Length Fault = "length"
 	// Malformed is a run that ended after a reply out of form and before any reply in form. On the
 	// last allowed model call, a reply call that reaches the engine out of form is left pending, so
 	// Oh My Pi makes no further model request; a reply call Oh My Pi refused itself, for arguments it
-	// cannot read as a JSON object, ends it too (run.refusedReply), and Oh My Pi then starts its next
-	// model call by itself, so that call's request can reach the provider before the engine's abort
-	// lands. The answer posts nothing; the engine counts no model call of that request, and counts the
-	// tokens Oh My Pi reports of it before its answer to the abort. That request is past the bound: the
-	// gap dispatch://INFRA-7615 closes.
+	// cannot read as a JSON object, ends it too (run.refusedReply), and where no other call of the
+	// turn is left pending, the engine having answered it with its last-call refusal or the turn
+	// holding none, Oh My Pi then starts its next model call by itself, so that call's request can
+	// reach the provider before the engine's abort lands. The answer posts nothing; the engine counts
+	// no model call of that request, and counts the tokens Oh My Pi reports of it before its answer
+	// to the abort. That request is past the bound, which only a bound Oh My Pi enforces itself would
+	// stop.
 	Malformed Fault = "malformed"
 	// NoReply is a run that ended with no reply call at all.
 	NoReply Fault = "no_reply"
@@ -111,10 +115,10 @@ const (
 	// answer's last allowed model call (run.handle), whatever calls it completed, a reply call
 	// among them, which Oh My Pi answers itself as not run and which is no reply out of form
 	// (run.refusedReply). There Oh My Pi can start its try again before the engine's abort lands, a
-	// request past the bound: the answer posts nothing, the engine counts no model call of that
-	// request, and counts the tokens Oh My Pi reports of it before its answer to the abort, and
-	// dispatch://INFRA-7615 closes that gap. A model call whose provider's key command printed no key
-	// (keyCommand) is one.
+	// request past the bound, which only a bound Oh My Pi enforces itself would stop: the answer
+	// posts nothing, the engine counts no model call of that request, and counts the tokens Oh My Pi
+	// reports of it before its answer to the abort. A model call whose provider's key command printed
+	// no key (keyCommand) is one.
 	ProviderError Fault = "provider_error"
 	// CyberPolicy is OpenAI's cyber-policy refusal of the conversation's content, or a request Oh My
 	// Pi held after one: prompt_result's error code cyber_policy, or, on the answer's last allowed
