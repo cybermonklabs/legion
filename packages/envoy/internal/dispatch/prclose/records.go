@@ -30,6 +30,50 @@ type IssuePullRequestClosedEventPayload struct {
 	CommentURL string    `json:"comment_url"`
 }
 
+/*
+The attempt state selects the next step. New posts the comment (201 counts as success).
+Comment unknown searches for the marker, then posts if no comment matches.
+Commented sends the close. Refused retries the step that was refused.
+The fresh read can instead show a person's close, a merge, or a lock or archive.
+
+State           | GitHub's answer    | Test row
+New             | 200                | the comment is posted before the close
+New             | 4xx                | 403 closes nothing and records nothing
+New             | 5xx applied        | comment answer lost: the marker is found and no second comment is posted
+New             | 5xx not applied    | 500 closes nothing, and the next pass closes it
+New             | Closed by a person | GitHub reads it closed: nothing is written
+New             | Merged             | GitHub reads it merged: nothing is written
+New             | Locked or archived | a pull request of an archived repository waits
+New             | Grant missing      | grant without pull_requests write: no mint, no write, the pass does not fail
+Comment unknown | 200                | another author's comment with the marker is not taken as Dispatch's own
+Comment unknown | 4xx                | TestCloseAttemptAnswers: comment unknown / 4xx
+Comment unknown | 5xx applied        | TestCloseAttemptAnswers: comment unknown / 5xx applied
+Comment unknown | 5xx not applied    | TestCloseAttemptAnswers: comment unknown / 5xx not applied
+Comment unknown | Closed by a person | TestCloseAttemptAnswers: comment unknown / closed by a person
+Comment unknown | Merged             | TestCloseAttemptAnswers: comment unknown / merged
+Comment unknown | Locked or archived | the conversation is locked after a lost comment answer, then unlocked: one comment, then the close
+Comment unknown | Grant missing      | TestCloseAttemptAnswers: comment unknown / grant missing
+Commented       | 200                | TestCloseAttemptAnswers: commented / 200
+Commented       | 4xx                | close refused after the comment: the next pass posts no second comment and closes
+Commented       | 5xx applied        | TestACloseGitHubAppliedUnderA5xxAnswerIsRecordedWithItsEvent/done
+Commented       | 5xx not applied    | idle retry records the status it checked before PATCH
+Commented       | Closed by a person | a person closes after an unapplied 5xx
+Commented       | Merged             | TestCloseAttemptAnswers: commented / merged
+Commented       | Locked or archived | TestCloseAttemptAnswers: commented / locked or archived
+Commented       | Grant missing      | TestCloseAttemptAnswers: commented / grant missing
+Commented       | App close, then reopen | the App closes and a person reopens
+Refused         | 200                | close refused after the comment: the next pass posts no second comment and closes
+Refused         | 4xx                | TestCloseAttemptAnswers: refused / 4xx
+Refused         | 5xx applied        | TestCloseAttemptAnswers: refused / 5xx applied
+Refused         | 5xx not applied    | TestCloseAttemptAnswers: refused / 5xx not applied
+Refused         | Closed by a person | the close is refused, a person closes the pull request, and the next pass appends no event
+Refused         | Merged             | TestCloseAttemptAnswers: refused / merged
+Refused         | Locked or archived | TestCloseAttemptAnswers: refused / locked or archived
+Refused         | Grant missing      | a sent close is repaired without the installation grant
+Dropped         | All answers above  | A dropped entry is never a candidate, so Dispatch does not ask GitHub again for it.
+Closed          | All answers above  | A recorded close is never a candidate, so Dispatch does not ask GitHub again for it.
+*/
+
 type attempt struct {
 	id          int64
 	attemptedAt time.Time
@@ -111,8 +155,16 @@ func (c *Closer) dropAttempt(ctx context.Context, id int64) error {
 	return err
 }
 
-func (c *Closer) markCloseSent(ctx context.Context, id int64) error {
-	_, err := c.pool.Exec(ctx, `update pull_request_closes set close_sent_at = now() where id = $1`, id)
+func (c *Closer) markCloseSent(ctx context.Context, row *candidate) error {
+	_, err := c.pool.Exec(ctx, `update pull_request_closes set close_sent_at = now(), status = $2 where id = $1`, row.attempt.id, row.status)
+	if err == nil {
+		row.attempt.status = row.status
+	}
+	return err
+}
+
+func (c *Closer) clearCloseSent(ctx context.Context, id int64) error {
+	_, err := c.pool.Exec(ctx, `update pull_request_closes set close_sent_at = null where id = $1`, id)
 	return err
 }
 
@@ -148,9 +200,7 @@ func (p *pass) recoverComment(ctx context.Context, row *candidate, owner, repo s
 // clock in the since filter. A wider window cannot match another attempt's unique marker.
 const markerSearchSlack = time.Minute
 
-// findCloseComment looks for the App's marker with the read token. A POST GitHub kept but did not
-// answer must not make the next pass post another comment.
-func (p *pass) findCloseComment(ctx context.Context, row candidate, owner, repo string) (githubapp.IssueComment, error) {
+func (p *pass) readAppIdentity(ctx context.Context) error {
 	if p.appID == 0 && p.appIdentityErr == nil {
 		var slug string
 		p.appID, slug, p.appIdentityErr = p.github.AppIdentity(ctx)
@@ -158,8 +208,41 @@ func (p *pass) findCloseComment(ctx context.Context, row candidate, owner, repo 
 			p.appBot = slug + "[bot]"
 		}
 	}
-	if p.appIdentityErr != nil {
-		return githubapp.IssueComment{}, p.appIdentityErr
+	return p.appIdentityErr
+}
+
+// appClose checks the newest close when the pull request is closed, or any close
+// since the App's comment when a sent close may have been followed by a reopen.
+func (p *pass) appClose(ctx context.Context, row candidate, owner, repo string, closed bool) (bool, error) {
+	if err := p.readAppIdentity(ctx); err != nil {
+		return false, err
+	}
+	reader, err := p.github.RepositoryToken(ctx, owner, repo)
+	if err != nil {
+		return false, err
+	}
+	p.eventReads++
+	events, err := p.github.ListIssueCloseEventsSince(ctx, reader, owner, repo, row.number, *row.attempt.commentedAt)
+	if err != nil {
+		return false, err
+	}
+	if closed && len(events) > 1 {
+		events = events[:1]
+	}
+	for i := range events {
+		actor := &events[i].Actor
+		if actor.Login == p.appBot && actor.Type == "Bot" {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// findCloseComment looks for the App's marker with the read token. A POST GitHub kept but did not
+// answer must not make the next pass post another comment.
+func (p *pass) findCloseComment(ctx context.Context, row candidate, owner, repo string) (githubapp.IssueComment, error) {
+	if err := p.readAppIdentity(ctx); err != nil {
+		return githubapp.IssueComment{}, err
 	}
 	reader, err := p.github.RepositoryToken(ctx, owner, repo)
 	if err != nil {

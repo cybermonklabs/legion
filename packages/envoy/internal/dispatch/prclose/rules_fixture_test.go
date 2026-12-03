@@ -57,7 +57,8 @@ type rulesRig struct {
 func newRulesRig(t *testing.T) *rulesRig {
 	t.Helper()
 	pool := storetest.Open(t).Pool
-	fake := &rulesGitHub{t: t, pulls: make(map[int]rulesPull), comments: make(map[int][]rulesComment)}
+	fake := &rulesGitHub{t: t, pulls: make(map[int]rulesPull), comments: make(map[int][]rulesComment),
+		events: make(map[int][]rulesEvent), repos: map[string]rulesRepo{testRepo: {37, 7}}}
 	return &rulesRig{t: t, ctx: t.Context(), pool: pool, broker: events.NewBroker(),
 		github: fake, client: newRulesClient(t, fake), envoy: registry(t, ""), now: time.Now().UTC().Truncate(time.Second)}
 }
@@ -167,12 +168,17 @@ func (r *rulesRig) admission(key string, admission legion.Admission) {
 
 func (r *rulesRig) pull(number int, key string, storedAt, updatedAt time.Time, headRepo string) {
 	r.t.Helper()
-	pull := rulesPull{number: number, key: key, headRepo: headRepo, updated: updatedAt, state: "open"}
+	r.pullInRepo(number, key, storedAt, updatedAt, testRepo, headRepo)
+}
+
+func (r *rulesRig) pullInRepo(number int, key string, storedAt, updatedAt time.Time, repo, headRepo string) {
+	r.t.Helper()
+	pull := rulesPull{number: number, key: key, repo: repo, headRepo: headRepo, updated: updatedAt, state: "open"}
 	r.github.mu.Lock()
 	r.github.pulls[number] = pull
 	r.github.mu.Unlock()
 	must(r.t, delivery.UpsertPullRequestHead(r.ctx, r.pool, r.broker, delivery.PullRequestHead{
-		Repo: testRepo, Number: number, HeadSHA: pull.sha(), HeadRef: "work", BaseRef: "main", State: pull.state,
+		Repo: repo, Number: number, HeadSHA: pull.sha(), HeadRef: "work", BaseRef: "main", State: pull.state,
 		IssueKey: &key, AttributionSource: "title", AttributionComplete: true, Title: pull.title(), URL: pull.url(), EventAt: &storedAt,
 	}))
 }
@@ -277,25 +283,48 @@ func appComment(comment githubapp.IssueComment) rulesComment {
 	return c
 }
 
+type rulesEventActor struct {
+	Login string `json:"login"`
+	Type  string `json:"type"`
+}
+
+type rulesEvent struct {
+	Event     string          `json:"event"`
+	Actor     rulesEventActor `json:"actor"`
+	App       *int64          `json:"performed_via_github_app"`
+	CreatedAt time.Time       `json:"created_at"`
+}
+
+type rulesRepo struct {
+	id, installation int64
+}
+
 type rulesPull struct {
-	number               int
-	key, headRepo, state string
-	updated              time.Time
-	missing              bool
-	locked, baseArchived bool
-	refuseClose          bool
+	number                     int
+	key, repo, headRepo, state string
+	updated                    time.Time
+	missing                    bool
+	locked, baseArchived       bool
+	refuseClose                bool
 }
 
 func (p rulesPull) sha() string   { return fmt.Sprintf("%040x", p.number) }
 func (p rulesPull) title() string { return p.key + ": work" }
 func (p rulesPull) url() string {
-	return fmt.Sprintf("https://github.com/%s/pull/%d", testRepo, p.number)
+	return fmt.Sprintf("https://github.com/%s/pull/%d", p.repo, p.number)
+}
+func (p rulesPull) pullPath() string { return fmt.Sprintf("/repos/%s/pulls/%d", p.repo, p.number) }
+func (p rulesPull) commentsPath() string {
+	return fmt.Sprintf("/repos/%s/issues/%d/comments", p.repo, p.number)
+}
+func (p rulesPull) eventsPath() string {
+	return fmt.Sprintf("/repos/%s/issues/%d/events", p.repo, p.number)
 }
 func pullPath(n int) string     { return fmt.Sprintf("/repos/%s/pulls/%d", testRepo, n) }
 func commentsPath(n int) string { return fmt.Sprintf("/repos/%s/issues/%d/comments", testRepo, n) }
 
 type rulesRequest struct {
-	method, path, body, bearer string
+	method, path, body, bearer, query string
 }
 
 type rulesGitHub struct {
@@ -303,6 +332,10 @@ type rulesGitHub struct {
 	mu                 sync.Mutex
 	pulls              map[int]rulesPull
 	comments           map[int][]rulesComment
+	events             map[int][]rulesEvent
+	repos              map[string]rulesRepo
+	noWriteOn          map[int64]bool
+	eventRefusal       int
 	log                []rulesRequest
 	noWriteGrant       bool
 	noInstallation     bool
@@ -335,6 +368,21 @@ func (f *rulesGitHub) pullState(number int) string {
 	return f.pulls[number].state
 }
 
+func (f *rulesGitHub) personEvent(number int, event string, at time.Time) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.events[number] = append(f.events[number], rulesEvent{Event: event, Actor: rulesEventActor{"someone", "User"}, CreatedAt: at})
+	pull := f.pulls[number]
+	pull.updated = at
+	switch event {
+	case "closed":
+		pull.state = "closed"
+	case "reopened":
+		pull.state = "open"
+	}
+	f.pulls[number] = pull
+}
+
 func (f *rulesGitHub) pullRequests(number int) []rulesRequest {
 	var requests []rulesRequest
 	for _, req := range f.requests() {
@@ -365,50 +413,64 @@ func (f *rulesGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.log = append(f.log, rulesRequest{method: r.Method, path: r.URL.Path, body: string(body), bearer: r.Header.Get("Authorization")})
-	permissions := map[string]string{"pull_requests": "write", "contents": "read", "actions": "read"}
-	if f.noWriteGrant {
-		permissions["pull_requests"] = "read"
-	}
-	repo := map[string]any{"id": 37, "full_name": testRepo}
-	switch r.Method + " " + r.URL.Path {
-	case "GET /app":
+	f.log = append(f.log, rulesRequest{method: r.Method, path: r.URL.Path, body: string(body), bearer: r.Header.Get("Authorization"), query: r.URL.RawQuery})
+	if r.Method == http.MethodGet && r.URL.Path == "/app" {
 		encodeFixture(f.t, w, map[string]any{"id": rulesAppID, "slug": rulesAppSlug})
 		return
-	case "GET /repos/" + testRepo + "/installation":
-		if f.noInstallation {
-			w.WriteHeader(http.StatusNotFound)
+	}
+	for name, repo := range f.repos {
+		path := "/repos/" + name
+		switch r.Method + " " + r.URL.Path {
+		case "GET " + path + "/installation":
+			if f.noInstallation {
+				w.WriteHeader(http.StatusNotFound)
+			} else {
+				encodeFixture(f.t, w, f.installation(repo.installation))
+			}
+			return
+		case "GET " + path:
+			encodeFixture(f.t, w, map[string]any{"id": repo.id, "full_name": name})
 			return
 		}
-		fallthrough
-	case "GET /app/installations/7":
-		encodeFixture(f.t, w, map[string]any{"id": 7, "permissions": permissions})
-		return
-	case "GET /repos/" + testRepo:
-		encodeFixture(f.t, w, repo)
-		return
-	case "POST /app/installations/7/access_tokens":
-		var mint struct {
-			RepositoryIDs []int64           `json:"repository_ids"`
-			Permissions   map[string]string `json:"permissions"`
-		}
-		if err := json.Unmarshal(body, &mint); err != nil {
-			f.t.Errorf("decode token request: %v", err)
+	}
+	if idPath, ok := strings.CutPrefix(r.URL.Path, "/app/installations/"); ok {
+		idText, route, _ := strings.Cut(idPath, "/")
+		id, _ := strconv.ParseInt(idText, 10, 64)
+		switch r.Method + " " + route {
+		case "GET ":
+			encodeFixture(f.t, w, f.installation(id))
+			return
+		case "POST access_tokens":
+			var mint struct {
+				RepositoryIDs []int64           `json:"repository_ids"`
+				Permissions   map[string]string `json:"permissions"`
+			}
+			if err := json.Unmarshal(body, &mint); err != nil {
+				f.t.Errorf("decode token request: %v", err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			if len(mint.RepositoryIDs) == 0 {
+				w.WriteHeader(http.StatusCreated)
+				encodeFixture(f.t, w, map[string]any{"token": rulesTokenName("read-token", id), "expires_at": time.Now().Add(time.Hour), "permissions": mint.Permissions})
+				return
+			}
+			for name, repo := range f.repos {
+				if repo.installation == id && slices.Equal(mint.RepositoryIDs, []int64{repo.id}) {
+					w.WriteHeader(http.StatusCreated)
+					encodeFixture(f.t, w, map[string]any{"token": rulesTokenName("close-token", id), "expires_at": time.Now().Add(time.Hour),
+						"permissions": mint.Permissions, "repositories": []any{map[string]any{"id": repo.id, "full_name": name}}})
+					return
+				}
+			}
+			f.t.Errorf("unexpected repositories for installation %d: %v", id, mint.RepositoryIDs)
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		w.WriteHeader(http.StatusCreated)
-		if len(mint.RepositoryIDs) == 0 {
-			encodeFixture(f.t, w, map[string]any{"token": "read-token", "expires_at": time.Now().Add(time.Hour), "permissions": mint.Permissions})
-		} else {
-			encodeFixture(f.t, w, map[string]any{"token": "close-token", "expires_at": time.Now().Add(time.Hour),
-				"permissions": mint.Permissions, "repositories": []any{repo}})
-		}
-		return
 	}
 	for n, pull := range f.pulls {
 		switch r.Method + " " + r.URL.Path {
-		case "GET " + pullPath(n):
+		case "GET " + pull.pullPath():
 			if f.noInstallation || pull.missing {
 				w.WriteHeader(http.StatusNotFound)
 				return
@@ -428,7 +490,10 @@ func (f *rulesGitHub) serve(w http.ResponseWriter, r *http.Request) {
 				"merged": merged, "locked": pull.locked, "updated_at": pull.updated, "head": map[string]any{"ref": "work", "sha": pull.sha(), "repo": map[string]string{"full_name": pull.headRepo}},
 				"base": map[string]any{"ref": "main", "repo": map[string]any{"archived": pull.baseArchived}}})
 			return
-		case "GET " + commentsPath(n):
+		case "GET " + pull.eventsPath():
+			f.serveEvents(w, r, n)
+			return
+		case "GET " + pull.commentsPath():
 			since, err := time.Parse(time.RFC3339, r.URL.Query().Get("since"))
 			if err != nil {
 				f.t.Errorf("decode comments since: %v", err)
@@ -443,7 +508,7 @@ func (f *rulesGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			}
 			encodeFixture(f.t, w, comments)
 			return
-		case "POST " + commentsPath(n):
+		case "POST " + pull.commentsPath():
 			if f.loseUnstoredAnswer {
 				f.loseUnstoredAnswer = false
 				panic(http.ErrAbortHandler)
@@ -476,7 +541,7 @@ func (f *rulesGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusCreated)
 			encodeFixture(f.t, w, stored)
 			return
-		case "PATCH " + pullPath(n):
+		case "PATCH " + pull.pullPath():
 			if pull.refuseClose {
 				w.WriteHeader(http.StatusForbidden)
 				return
@@ -487,6 +552,8 @@ func (f *rulesGitHub) serve(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			pull.state = "closed"
+			f.events[n] = append(f.events[n], rulesEvent{Event: "closed",
+				Actor: rulesEventActor{rulesAppSlug + "[bot]", "Bot"}, CreatedAt: pull.updated})
 			f.pulls[n] = pull
 			if f.loseCloseAnswer {
 				f.loseCloseAnswer = false
@@ -498,4 +565,60 @@ func (f *rulesGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	githubtest.Unexpected(f.t, w, r)
+}
+
+func (f *rulesGitHub) installation(id int64) map[string]any {
+	permissions := map[string]string{"pull_requests": "write", "contents": "read", "actions": "read", "issues": "read"}
+	if f.noWriteGrant || f.noWriteOn[id] {
+		permissions["pull_requests"] = "read"
+	}
+	return map[string]any{"id": id, "permissions": permissions}
+}
+
+func rulesTokenName(base string, installation int64) string {
+	if installation == 7 {
+		return base
+	}
+	return fmt.Sprintf("%s-%d", base, installation)
+}
+
+func (f *rulesGitHub) serveEvents(w http.ResponseWriter, r *http.Request, number int) {
+	if f.eventRefusal != 0 {
+		w.WriteHeader(f.eventRefusal)
+		return
+	}
+	query := r.URL.Query()
+	perPage, err := strconv.Atoi(query.Get("per_page"))
+	if err != nil || perPage < 1 || perPage > 100 {
+		f.t.Errorf("issue events per_page = %q, want 1–100", query.Get("per_page"))
+		w.WriteHeader(http.StatusBadRequest)
+		return
+	}
+	page := 1
+	if query.Has("page") {
+		page, _ = strconv.Atoi(query.Get("page"))
+	}
+	events := f.events[number]
+	last := max(1, (len(events)+perPage-1)/perPage)
+	if page < 1 || page > last {
+		githubtest.Unexpected(f.t, w, r)
+		return
+	}
+	link := func(rel string, target int) string {
+		return fmt.Sprintf(`<http://%s%s?per_page=%d&page=%d>; rel="%s"`, r.Host, r.URL.Path, perPage, target, rel)
+	}
+	var links []string
+	if page < last {
+		links = append(links, link("next", page+1), link("last", last))
+	}
+	if page > 1 {
+		links = append(links, link("prev", page-1), link("first", 1))
+	}
+	if len(links) != 0 {
+		w.Header().Set("Link", strings.Join(links, ", "))
+	}
+	if len(events) == 0 {
+		events = []rulesEvent{}
+	}
+	encodeFixture(f.t, w, events[(page-1)*perPage:min(page*perPage, len(events))])
 }

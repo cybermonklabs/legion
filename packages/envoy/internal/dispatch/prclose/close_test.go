@@ -710,7 +710,7 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 		r.assertGitHubState(1, "open")
 		r.assertCloseCounts(1, key, 1, 1, 0)
 
-		r.github.amendPull(1, func(p *rulesPull) { p.state = "closed" })
+		r.github.personEvent(1, "closed", r.now.Add(time.Minute))
 		r.pass()
 		r.assertPullMethods(1, http.MethodGet, http.MethodPost, http.MethodPatch, http.MethodGet)
 		r.assertCloseCounts(1, key, 1, 1, 0)
@@ -892,7 +892,7 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 		{name: "crash after the close: the next pass records the close and its event"},
 		{name: "the issue leaves done between the close and its record: the next pass records the close and its event", nextStatus: "in_progress"},
 		{name: "the repository is archived between the close and its record: the next pass records the close and its event", archive: true},
-		{name: "the idle issue changes status between the close and its record: the event keeps the attempt status", startStatus: "in_progress", nextStatus: "done"},
+		{name: "the idle issue changes status between the close and its record: the event keeps the status checked before close", startStatus: "in_progress", nextStatus: "done"},
 		{name: "the head is reattributed between the close and its record: the event stays on the original issue", reattribute: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -941,7 +941,7 @@ func TestACloseHappensOncePerEntryAndAfterAFreshRead(t *testing.T) {
 				must(t, r.pool.QueryRow(r.ctx, `
 					select payload->>'status' from events where issue_key = $1 and type = 'issue.pull_request_closed'`, key).Scan(&recordedStatus))
 				if recordedStatus != status {
-					t.Errorf("close event status = %q, want the attempt's %q", recordedStatus, status)
+					t.Errorf("close event status = %q, want %q from before the close", recordedStatus, status)
 				}
 			}
 		})

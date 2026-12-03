@@ -15,15 +15,23 @@ It tries unfinished attempts with no refusal first, then new status and idle ent
 Locked or archived pull requests are deferred, and a new fork entry is marked dropped.
 Before retrying a write, the step reads the pull request, recovers a missing comment ID from the App's marker, and repairs any completed close before checking eligibility again.
 The marker search starts one minute before the attempt.
-`pull_request_closes` holds one attempt per pull request, issue, rule and entry, with the issue's status when the attempt was recorded.
-Dispatch records a repaired close on the original issue only if it has a comment and Dispatch still has the record that it sent the close request.
-A GitHub 4xx response other than a rate limit clears that record; a 5xx leaves it in place because GitHub may have applied the close.
-It drops merged or otherwise closed attempts that it cannot record as its own, and ends an open attempt that is no longer eligible by dropping it if it has a comment or deleting it if it has none.
+`pull_request_closes` holds one attempt per pull request, issue, rule and entry.
+It saves the issue status that Dispatch checked before its latest close request, or the status when it created the attempt if it sent no close request.
+The close event uses the status saved with the request that closed the pull request, even if the issue moved before repair.
+On a closed pull request with a recorded comment, Dispatch reads GitHub's issue events with its read token.
+It records the close on the original issue only if the newest close event is by the App's bot at or after the comment.
+It drops a merged attempt or a closed attempt without that evidence.
+If Dispatch sent a close and the pull request is open, the same events tell it whether the App closed it and someone reopened it.
+Dispatch records that close without sending a new close request.
+A GitHub 4xx other than a rate limit clears the sent marker.
+A 5xx keeps the marker, which Dispatch clears if the pull request is open and the events show no close by the App.
+If an open attempt is no longer eligible, Dispatch drops it if it has a comment or deletes it if it has none.
 Closed and dropped entries are not retried.
 The comment explains the reason and how to keep the pull request; Dispatch posts it before closing and records the close and the issue's `issue.pull_request_closed` event in one transaction.
 The two GitHub writes use a token for one repository with `pull_requests: write` alone, apart from GitHub's implicit `metadata: read`, minted only after checking the installation's grant.
-A missing write grant is logged once per affected installation per pass and does not fail the pass.
-Once a repository's write grant is known to be missing in a pass, only stored closed heads from that repository get a fresh read for possible repair.
+A missing write grant is kept for the whole installation and logged once per pass without failing it.
+Once Dispatch knows the grant is missing, only a stored closed head or an attempt with a sent close gets a fresh read.
+An attempt whose sent close did not apply costs one fresh read and one issue-events lookup before Dispatch clears the sent marker and skips later reads once it knows the grant is missing.
 The step is off when the setting is unset.
 
 The views in `model.go` are what the Delivery page's reads answer: `GET /api/v1/delivery/timeline` and `GET /api/v2/delivery/timeline`, one row of the INFRA-979 tree that keeps its v1 shape in both versions (`OfINFRA979`, `api/routes_versions.go`), and one run with its jobs at `GET /api/v1/delivery/runs/{id}` and `GET /api/v2/deploy-runs/{id}` (`api/route_api_v2_deploy-runs_{id}+get.go`). The first `legion-envoy` release that carries pull request #4274 serves the `/api/v2` paths; the `/api/v1` paths are deprecated from that release and answer the same until a deployment ends `/api/v1`.

@@ -1,17 +1,26 @@
 -- 20261202061244_pull_request_closes.up.sql
 --
 -- One row per pull request, issue, rule and entry. The stale pull request close
--- pass (internal/dispatch/prclose) keeps the attempt state and the issue's status
--- when it records the attempt. The row's id identifies the comment
--- marker (<!-- dispatch-close: <id> -->), so a retry can find the same comment.
+-- pass (internal/dispatch/prclose) keeps the attempt state. The status is what
+-- Dispatch checked before its newest close request, or the issue's status when
+-- it recorded the attempt if it sent no close request. The close event uses
+-- the status saved with the request that closed the pull request. The row's id
+-- identifies the comment marker (<!-- dispatch-close: <id> -->).
 --
 -- A done or backlog entry is identified by the event that entered the status,
 -- or by null if no event records it. An idle entry is identified by GitHub's
 -- updated_at, stored as both idle_since and entered_at. Closed and dropped
 -- entries are not retried. Refused writes and temporarily unwritable pull
 -- requests are retried after new work, oldest refusal first.
--- close_sent_at marks a close request about to be sent and is cleared if
--- GitHub refuses that request with a 4xx status other than a rate limit.
+-- close_sent_at marks a close request that may have applied. Dispatch clears
+-- it on a non-rate-limit 4xx, or if GitHub reports the pull request open and
+-- its issue events show no close by the App since the attempt's comment.
+-- For a closed pull request with a comment, GitHub's issue events decide
+-- whether the App closed it. If someone reopened a close by the App,
+-- Dispatch records the close without another PATCH.
+-- After a pass finds that an installation lacks the write grant, it reads
+-- only stored closed heads and sent attempts. An unapplied sent close costs
+-- one fresh read and one issue-events lookup before Dispatch clears the marker.
 -- The boot's repository rename pass rewrites repo so attempts follow the pull
 -- request under its new name.
 --

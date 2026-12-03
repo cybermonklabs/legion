@@ -789,10 +789,15 @@ It records the attempt in `pull_request_closes` before writing.
 It posts one comment before the close, naming the Dispatch issue, the rule and how to keep the pull request.
 A retry first reads the pull request and recovers a missing comment ID from the App's marker, starting one minute before the attempt to allow for differences between clocks.
 Before checking whether it can write again, the step repairs an unrecorded close on the original issue, even if attribution or eligibility has changed.
-It repairs a close only if it has a comment and Dispatch still has the record that it sent the close request.
-A GitHub 4xx response other than a rate limit clears that record; a 5xx leaves it in place because GitHub may have applied the close.
-Dispatch records the close and the issue's `issue.pull_request_closed` event in one transaction, using the status saved on the attempt.
-It drops an attempt if the pull request was merged or was closed without that evidence.
+For a closed pull request with a recorded comment, GitHub's issue events decide if Dispatch closed it.
+The newest close event must name the App's bot and be at or after the comment.
+Dispatch drops attempts for merged pull requests and closed pull requests without that evidence.
+If Dispatch sent a close and the pull request is open, it checks the same events for a close by the App.
+If the App closed it and someone reopened it, Dispatch records the close without sending another close request.
+A GitHub 4xx other than a rate limit clears the sent marker.
+A 5xx keeps the marker, which Dispatch clears if the pull request is open and the events show no close by the App.
+Dispatch records the close and the issue's `issue.pull_request_closed` event in one transaction.
+The event uses the issue status that Dispatch checked before the close request, even if the issue changes status before repair.
 If an open pull request is no longer eligible, the step drops an attempt with a posted comment and deletes one without a comment.
 A reopen after a `done` or `backlog` close stays open until the issue enters one of those statuses again.
 Reopening an idle pull request counts as a GitHub update and starts the seven-day wait over.
@@ -802,7 +807,9 @@ The close step uses that token for its ordinary reads and mints a separate token
 The close token covers one repository and grants `pull_requests: write` alone, apart from GitHub's implicit `metadata: read`.
 It stays out of the read-token cache and is reused only for that repository within the pass.
 A missing write grant is logged once per affected installation per pass and skips the writes without failing the pass.
-Once a repository's grant is known to be missing in a pass, only stored closed heads from that repository get a fresh read for possible repair.
+Once the step knows that an installation lacks the grant, it skips fresh reads for that installation except for stored closed heads and attempts with a sent close.
+If a sent close did not apply, the attempt costs one fresh read and one issue-events lookup.
+The step clears the sent marker and skips later reads once it knows the grant is missing.
 If GitHub cannot return a pull request and confirms the App is not installed on its repository, the step skips that repository for the rest of the pass.
 A GitHub rate limit stops the close step; other GitHub refusals are logged for the affected pull request.
 
@@ -4015,7 +4022,8 @@ a recorded result makes one, and so does the read of an issue's results, which s
 whether any open or merged stored pull request has this commit of this repository as its head.
 A new table, as above; its census answers `0`.
 
-Migration `20261202061244_pull_request_closes` records the issue status at attempt creation, the comment ID, when Dispatch marked the close request as sent, and when the attempt was refused, dropped or recorded closed.
+Migration `20261202061244_pull_request_closes` records the comment ID, when Dispatch marked the close request as sent, and when the attempt was refused, dropped or recorded closed.
+It saves the issue status that Dispatch checked before its latest close request, or the status at attempt creation if it sent no close request.
 It keeps one row per pull request, issue, rule and entry, using the issue's status-entry event for `done` and `backlog` or GitHub's last update time for `idle`.
 Its census answers `0`; the previous release neither reads nor writes the table.
 

@@ -64,7 +64,7 @@ const hasPriority = `(cardinality(a.ids) > 0 or cardinality(a.inherited) > 0)`
 // GitHub can be recorded after the issue moves. Refused attempts take turns after new work.
 // A quiet pass does only this read.
 var candidateStatement = `with recursive attempts as materialized (
-	select h.repo, h.number, p.issue_key, p.status, p.rule, h.url, h.state, p.entry_event,
+	select h.repo, h.number, p.issue_key, p.status as attempt_status, p.rule, h.url, h.state, p.entry_event,
 		p.entered_at, p.idle_since, p.id, p.comment_id, p.commented_at, p.attempted_at, p.refused_at,
 		p.close_sent_at is not null as close_sent
 	from pull_request_closes p
@@ -78,7 +78,7 @@ var candidateStatement = `with recursive attempts as materialized (
 ), idle_subjects as (
 	select distinct h.issue_key from new_heads h where $3::boolean and h.event_at < $2
 ), ` + priorityTerms(`idle_subjects s join issues i on i.key = s.issue_key where i.status not in ('done', 'backlog')`) + `, entries as (
-	select h.repo, h.number, h.issue_key, i.status, h.url, entry.id as entry_event,
+	select h.repo, h.number, h.issue_key, h.url, entry.id as entry_event,
 		case when i.status in ('done', 'backlog') then i.status else 'idle' end as rule,
 		case when i.status in ('done', 'backlog') then ` + entryTime + ` else h.event_at end as entered_at,
 		case when i.status not in ('done', 'backlog') then h.event_at end as idle_since
@@ -88,11 +88,11 @@ var candidateStatement = `with recursive attempts as materialized (
 	where i.status = 'done' or (i.status = 'backlog' and ` + entryTime + ` <= $1)
 		or (i.status not in ('done', 'backlog') and h.event_at < $2 and ` + hasPriority + `)
 ), candidates as (
-	select repo, number, issue_key, status, rule, url, state, entry_event, entered_at, idle_since,
-		id, comment_id, commented_at, attempted_at, refused_at, close_sent from attempts
+	select repo, number, issue_key, rule, url, state, entry_event, entered_at, idle_since,
+		id, comment_id, commented_at, attempted_at, refused_at, close_sent, attempt_status from attempts
 	union all
-	select e.repo, e.number, e.issue_key, e.status, e.rule, e.url, 'open', e.entry_event, e.entered_at, e.idle_since,
-		null, null, null, null, null, false from entries e
+	select e.repo, e.number, e.issue_key, e.rule, e.url, 'open', e.entry_event, e.entered_at, e.idle_since,
+		null, null, null, null, null, false, null from entries e
 	where not exists (
 		select 1 from pull_request_closes p
 		where p.repo = e.repo and p.number = e.number and p.issue_key = e.issue_key and p.rule = e.rule
@@ -100,8 +100,8 @@ var candidateStatement = `with recursive attempts as materialized (
 			and (p.closed_at is not null or p.dropped_at is not null)
 	)
 )
-select repo, number, issue_key, status, rule, url, state, entry_event, entered_at, idle_since,
-	id, comment_id, commented_at, attempted_at, close_sent
+select repo, number, issue_key, rule, url, state, entry_event, entered_at, idle_since,
+	id, comment_id, commented_at, attempted_at, close_sent, coalesce(attempt_status, '')
 from candidates
 order by (refused_at is not null), refused_at, (id is null), (rule = 'idle'), entered_at desc, repo, number, id`
 
@@ -116,14 +116,13 @@ func (c *Closer) candidates(ctx context.Context, now time.Time) ([]candidate, er
 		var row candidate
 		var id *int64
 		var attemptedAt *time.Time
-		if err := rows.Scan(&row.repo, &row.number, &row.issue, &row.status, &row.rule, &row.url, &row.storedHeadState,
+		if err := rows.Scan(&row.repo, &row.number, &row.issue, &row.rule, &row.url, &row.storedHeadState,
 			&row.entryEvent, &row.enteredAt, &row.idleSince,
-			&id, &row.attempt.commentID, &row.attempt.commentedAt, &attemptedAt, &row.attempt.closeSent); err != nil {
+			&id, &row.attempt.commentID, &row.attempt.commentedAt, &attemptedAt, &row.attempt.closeSent, &row.attempt.status); err != nil {
 			return nil, fmt.Errorf("scan a pull request close candidate: %w", err)
 		}
 		if id != nil {
 			row.attempt.id, row.attempt.attemptedAt = *id, *attemptedAt
-			row.attempt.status = row.status
 		}
 		candidates = append(candidates, row)
 	}
