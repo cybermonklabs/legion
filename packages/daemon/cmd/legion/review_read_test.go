@@ -12,6 +12,7 @@ import (
 )
 
 func TestReviewReadFileUsesTheLaunchHead(t *testing.T) {
+	t.Parallel()
 	root := t.TempDir()
 	ws, err := workspace.Location(root, ghrepo.MustParse("example/review"), "LEGION-1")
 	if err != nil {

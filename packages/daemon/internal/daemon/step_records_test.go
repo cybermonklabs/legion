@@ -45,6 +45,8 @@ const (
 	// stepRecordsHead is the head of the issue's pull request, which every completion and review
 	// of the walk names.
 	stepRecordsHead = "5e7f00d5a1b2c3d4e5f60718293a4b5c6d7e8f90"
+	// stepRecordsBase is the main tip GitHub returns beside stepRecordsHead.
+	stepRecordsBase = "4e6f10c5a1b2c3d4e5f60718293a4b5c6d7e8f90"
 	// stepRecordsPerson is the account with write access whose reviews decide each round.
 	stepRecordsPerson = "a-person"
 	// stepRecordsModel is the model an agent of the walk answers with until its test gives the

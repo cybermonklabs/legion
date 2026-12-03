@@ -91,7 +91,7 @@ func TestTheReviewersLaunchCommitGitRunsInTheRolesOwnUserNamespace(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	root := t.TempDir()
+	root := namespaceScratch(t, "")
 	bin := filepath.Join(root, "bin")
 	if err := os.MkdirAll(bin, 0o755); err != nil {
 		t.Fatal(err)
@@ -169,6 +169,11 @@ func TestReviewRunnerHelper(t *testing.T) {
 	if err := privateMounts(); err != nil {
 		fmt.Println("helper error:", err)
 		os.Exit(2)
+	}
+	// The host's root is unmapped in this helper. Give the private mount namespace
+	// a /tmp owned by its mapped root, as role-init has in the worker.
+	if err := mountTmpfs("/tmp", "size=1m,mode=0700"); err != nil {
+		t.Fatalf("mount the helper's /tmp: %v", err)
 	}
 	for name, value := range map[string]string{
 		"PATH": plan.Bin + string(os.PathListSeparator) + os.Getenv("PATH"), "LEGION_WORKSPACE": plan.Workspace,

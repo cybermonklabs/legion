@@ -1495,20 +1495,43 @@ func TestNewRefusesOptionsNoPodCouldRun(t *testing.T) {
 	}
 }
 
-// runtimeOwned and the composed names together, with the exchange identity's two where the
-// deployment names an exchange audience (Runtime.specOwned), are exactly what the worker container
-// is told by the runtime itself, a tree agent's, a resumed tree agent's, a Claude Code worker's and
-// the controller's together: every name mainEnvironment sets with Env empty and no secret of the
-// spec's, every optional value configured — the tree agent works a repository the project names,
-// so it is told the issue key it stamps its commits with — under an enrollment that names an
-// exchange audience and under one that names none, which tells no role either exchange variable.
-// A name added to the environment and in no set is one a spec could override; a name left in one
-// of them that the environment no longer sets is one a spec is refused for nothing. The sets are
-// kept apart by what an operator may do with a name, not by who writes the value the container
-// carries: a composed name reaches the container with the operator's own value inside it
-// (roleOperatorEnv), and every launch has a role, so the spend attributes are in every one of
-// these environments. The settings overlays reach a role only where something names one, so the
-// operator here sets its own, as a deployment does, and every environment carries them too.
+// expectStaticEnvironmentReservations confirms that every variable an initial worker
+// environment carries is protected from a launch spec. LEGION_REVIEW_GIT is the one
+// intentional reservation it does not carry: reviewer role-init chooses the compiled git after
+// it prepares the launch's recorded review objects in the role namespace. A launch spec must
+// still not be allowed to provide that value.
+func expectStaticEnvironmentReservations(t testing.TB, what string, carried, reserved map[string]bool) {
+	t.Helper()
+	const roleInitGit = "LEGION_REVIEW_GIT"
+	if !reserved[roleInitGit] || carried[roleInitGit] {
+		t.Errorf("%s must reserve %s without setting it before reviewer role-init", what, roleInitGit)
+	}
+	for name := range carried {
+		if !reserved[name] {
+			t.Errorf("%s carries %s without reserving it from a launch spec", what, name)
+		}
+	}
+	for name := range reserved {
+		if name != roleInitGit && !carried[name] {
+			t.Errorf("%s reserves %s but does not set it in any initial worker environment", what, name)
+		}
+	}
+}
+
+// runtime-owned and composed names together, with the exchange identity's two where the
+// deployment names an exchange audience (Runtime.specOwned), protect the names the runtime places
+// in a worker environment itself. The reviewer is the one exception: role-init supplies
+// LEGION_REVIEW_GIT after it has received the launch's recorded head and base, while specOwned
+// reserves that claim-supplied value from the launch spec. This covers a tree agent, a resumed tree
+// agent, a Claude Code worker and the controller, under an enrollment that names an exchange
+// audience and under one that names none, which tells no role either exchange variable. A name
+// added to the environment and in no reservation is one a spec could override; a name left
+// reserved but absent is refused for nothing. The sets are kept apart by what an operator may do
+// with a name, not by who writes the value the container carries: a composed name reaches the
+// container with the operator's own value inside it (roleOperatorEnv), and every launch has a
+// role, so the spend attributes are in every one of these environments. The settings overlays
+// reach a role only where something names one, so the operator here sets its own, as a deployment
+// does, and every environment carries them too.
 func TestRuntimeOwnedIsWhatTheWorkerContainerIsToldByTheRuntime(t *testing.T) {
 	t.Parallel()
 	for name, agentSecrets := range map[string]*AgentSecrets{
@@ -1541,10 +1564,7 @@ func TestRuntimeOwnedIsWhatTheWorkerContainerIsToldByTheRuntime(t *testing.T) {
 					told[name] = true
 				}
 			}
-			if owned := r.specOwned(); !maps.Equal(told, owned) {
-				t.Errorf("the worker container is told %v by the runtime, and the names a spec may not set are %v",
-					slices.Sorted(maps.Keys(told)), slices.Sorted(maps.Keys(owned)))
-			}
+			expectStaticEnvironmentReservations(t, "the worker container", told, r.specOwned())
 		})
 	}
 }
@@ -2213,24 +2233,25 @@ func TestNewRefusesAProvidersSecretThatIsNoLaunchSecret(t *testing.T) {
 	}
 }
 
-// legionVolumeNames, legionMountPaths, and runtimeOwned with the composed names and the image
-// probe's own (probeOwned) — what CheckPod knows of as Legion's in the operator's pod, the exchange
-// identity's names among them where the deployment names an exchange audience — are exactly what
-// Legion's own pods carry: every volume of every pod a launch or
-// the image probe runs, and every mount and variable of the containers the operator's pieces join
-// (the agent's and the probe's), with every optional piece the runtime adds configured and nothing
-// of a spec's or the operator's but the operator's own settings overlays, a composed name a role
-// is told only where something names one, under an enrollment that names an exchange audience and
+// legionVolumeNames, legionMountPaths, and the runtime's reserved names with the composed names
+// and the image probe's own (probeOwned) — what CheckPod knows of as Legion's in the operator's
+// pod, the exchange identity's names among them where the deployment names an exchange audience —
+// are exactly what Legion's own pods carry, except LEGION_REVIEW_GIT. Reviewer role-init supplies
+// that value in the reviewer's namespace after the pod exists, but it remains reserved from a
+// launch spec. This covers every volume of every pod a launch or the image probe runs, and every
+// mount and initial environment variable of the containers the operator's pieces join (the
+// agent's and the probe's), with every optional piece the runtime adds configured and nothing of a
+// spec's or the operator's but the operator's own settings overlays, a composed name a role is
+// told only where something names one, under an enrollment that names an exchange audience and
 // under one that names none, whose pods carry none of the exchange identity, and under a session
-// store that names a writer audience and one that names none. Among the goldens' cases is a
-// Claude Code worker, which alone is
-// told three of the variables; none of them works a repository the project names, so the worker
-// below, which does, is built here for the one variable such a pod alone carries. The image
-// probe's own names join the names a spec may not set (specOwned) in the variables' list, but
-// specOwned holds none of them: the probe's container carries each and CheckPod refuses each, and
-// no worker carries one, so no spec is refused for it. A piece added
-// to a pod and not to its list is one an operator could collide with unrefused; one left in a
-// list that no pod carries is refused for nothing.
+// store that names a writer audience and one that names none. Among the goldens' cases is a Claude
+// Code worker, which alone is told three of the variables; none of them works a repository the
+// project names, so the worker below, which does, is built here for the one variable such a pod
+// alone carries. The image probe's own names join the names a spec may not set (specOwned) in the
+// variables' list, but specOwned holds none of them: the probe's container carries each and
+// CheckPod refuses each, and no worker carries one, so no spec is refused for it. A piece added to
+// a pod and not to its list is one an operator could collide with unrefused; one left in a list
+// that no pod carries is refused for nothing.
 func TestLegionsOwnNamesAreWhatItsPodsCarry(t *testing.T) {
 	t.Parallel()
 	opts := goldenOptions()
@@ -2309,8 +2330,6 @@ func TestLegionsOwnNamesAreWhatItsPodsCarry(t *testing.T) {
 			// every role's namespace, over the file the worker image makes.
 			mounts[TestPGLogFile] = true
 			exchange := agentSecrets.ExchangeAudience != ""
-			owned := maps.Clone(r.specOwned())
-			maps.Copy(owned, probeOwned)
 			for _, list := range []struct {
 				name    string
 				got     []string
@@ -2318,7 +2337,6 @@ func TestLegionsOwnNamesAreWhatItsPodsCarry(t *testing.T) {
 			}{
 				{"legionVolumeNames", legionVolumeNames(append(slices.Clone(claim.Roles), claim.RoleController), exchange), volumes},
 				{"legionMountPaths", legionMountPaths(exchange), mounts},
-				{"the names a spec may not set, with the image probe's own", slices.Collect(maps.Keys(owned)), env},
 			} {
 				listed := map[string]bool{}
 				for _, entry := range list.got {
@@ -2328,6 +2346,9 @@ func TestLegionsOwnNamesAreWhatItsPodsCarry(t *testing.T) {
 					t.Errorf("%s is %v, and Legion's pods carry %v", list.name, slices.Sorted(maps.Keys(listed)), slices.Sorted(maps.Keys(list.carried)))
 				}
 			}
+			reserved := maps.Clone(r.specOwned())
+			maps.Copy(reserved, probeOwned)
+			expectStaticEnvironmentReservations(t, "Legion's pod containers", env, reserved)
 		})
 	}
 }
