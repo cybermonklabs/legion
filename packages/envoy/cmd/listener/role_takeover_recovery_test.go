@@ -201,7 +201,13 @@ func TestRecoveryLosingPreparationDoesNotBlockLaterCommittedClaim(t *testing.T) 
 			if got := rig.claimThrough(rig.mux, loser, role, ""); got.Code == http.StatusOK {
 				t.Fatalf("the losing claim returned %d: %s", got.Code, got.Body.String())
 			}
-			setTakeoverFaults(t, rig.cfg(), takeoverFaultSet{})
+			records, err := rig.harness.client.TakeoverRecords(t.Context(), role)
+			if err != nil {
+				t.Fatalf("list the losing preparation: %v", err)
+			}
+			if len(records) != 1 || !records[0].Record.Bound {
+				t.Fatalf("the losing preparation records are %+v, want one bound record", records)
+			}
 			receiver := rig.relayed(holder, answerDone)
 			rig.claim(rig.mux, holder, role)
 			live, err := rig.harness.registry.RoleClaim(t.Context(), role)
