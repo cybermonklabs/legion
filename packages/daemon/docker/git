@@ -153,6 +153,7 @@ fi
 
 # Apply the reviewer's Git settings and diff rules. Quote only the global options before the
 # subcommand, then pass the remaining arguments unchanged.
+# The tmux wrapper applies the same policy in internal/workspace/reviewgit.go.
 if [ "$push" -eq 0 ]; then
   front=
   while [ "$ahead" -gt 0 ]; do

@@ -981,7 +981,11 @@ func hasKillPane(argvs [][]string) bool {
 func TestRealTmuxLifecycle(t *testing.T) {
 	r := newRig(t)
 	ctx := testwait.Context(t)
-	spec := r.spec("LEGION-1", "LEGION-1", claim.RoleArchitect)
+	spec := r.spec("LEGION-1", "LEGION-1", claim.RoleReviewer)
+	reviewerDir, err := reviewerStartDir(r.stateDir, spec.Issue)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	loc, err := r.rt.Spawn(ctx, spec)
 	if err != nil {
@@ -1030,7 +1034,7 @@ func TestRealTmuxLifecycle(t *testing.T) {
 		"XDG_STATE_HOME":         filepath.Join(r.stateDir, "home", ".local", "state"),
 		"LEGION_TREE":            "LEGION-1",
 		"LEGION_ISSUE":           "LEGION-1",
-		"LEGION_ROLE":            "architect",
+		"LEGION_ROLE":            "reviewer",
 		"LEGION_GENERATION":      "1",
 		"LEGION_PROJECT":         r.project,
 		"LEGION_DAEMON_URL":      r.daemon.server.URL,
@@ -1099,7 +1103,7 @@ func TestRealTmuxLifecycle(t *testing.T) {
 
 	// One --append-system-prompt value, the claim's prompt file, and the text Oh My Pi takes from
 	// it the whole composed prompt, the addressing text literal.
-	report := readReport(t, r.workspace(spec.Issue), omp)
+	report := readReport(t, reviewerDir, omp)
 	args, _ := report["systemPromptArgs"].([]any)
 	if promptFile := filepath.Join(r.stateDir, "secrets", string(spec.Claim)+"-system-prompt.md"); len(args) != 1 || args[0] != promptFile {
 		t.Errorf("OMP's --append-system-prompt values = %q, want exactly one: the claim's prompt file %s", args, promptFile)
@@ -1124,7 +1128,7 @@ func TestRealTmuxLifecycle(t *testing.T) {
 	awaitGone(t, r.rt, loc, "suspend")
 
 	// Resume: the same session, from the file it registered, in a new incarnation.
-	resumed := r.spec("LEGION-1", "LEGION-1", claim.RoleArchitect)
+	resumed := r.spec("LEGION-1", "LEGION-1", claim.RoleReviewer)
 	resumed.ResumeSessionFile = registration.OmpSessionFile
 	loc2, err := r.rt.Resume(ctx, &loc, resumed)
 	if err != nil {
@@ -1136,7 +1140,7 @@ func TestRealTmuxLifecycle(t *testing.T) {
 	if again := r.daemon.awaitReady(t, resumed.BootToken); again.SessionID != registration.SessionID {
 		t.Errorf("the resumed agent registered as session %s, want %s", again.SessionID, registration.SessionID)
 	}
-	if report := readReport(t, r.workspace(spec.Issue), descendant(t, panePid(t, loc2), "omp")); report["resumed"] != true {
+	if report := readReport(t, reviewerDir, descendant(t, panePid(t, loc2), "omp")); report["resumed"] != true {
 		t.Errorf("the resumed OMP was not started with --resume: %v", report["argv"])
 	}
 
@@ -1185,7 +1189,7 @@ func TestRealTmuxLifecycle(t *testing.T) {
 	// charged nothing and reported. Before R8 this host refused the launch outright unless the
 	// takeover key was set, which left a claim whose session file had gone relaunching into the
 	// same refusal for ever.
-	missing := r.spec("LEGION-1", "LEGION-1", claim.RoleArchitect)
+	missing := r.spec("LEGION-1", "LEGION-1", claim.RoleReviewer)
 	missing.ResumeSessionFile = filepath.Join(r.dir, "no-such-session.jsonl")
 	before = len(r.recorded())
 	if _, err := r.rt.Resume(ctx, &loc2, missing); err == nil || !errors.Is(err, runtime.ErrSessionFileMissing) ||
@@ -1195,6 +1199,30 @@ func TestRealTmuxLifecycle(t *testing.T) {
 	for _, argv := range r.recorded()[before:] {
 		if v := verb(argv); v == "new-window" || v == "split-window" {
 			t.Errorf("a resume of a missing session opened a pane: %q", argv)
+		}
+	}
+}
+
+// A reviewer resume checks the configured invocation before it opens a pane. The configured
+// command below cannot answer --help, so the refusal is observed from Runtime.Resume; a pane
+// opening would be an externally visible partial launch.
+func TestRealTmuxReviewerResumeRefusesAnUnreadInvocationBeforeOpeningAPane(t *testing.T) {
+	r := newRig(t)
+	ctx := testwait.Context(t)
+	rt := r.newRuntime(func(o *Options) {
+		o.Launchers = ompOnly("/bin/false")
+	})
+	spec := r.spec("LEGION-2", "LEGION-2", claim.RoleReviewer)
+	spec.ResumeSessionFile = filepath.Join(r.dir, "recorded", "2026-12-03T00-00-00-000Z_11111111-2222-4333-8444-555555555555.jsonl")
+	writeSession(t, spec.ResumeSessionFile, time.Now())
+
+	before := len(r.recorded())
+	if _, err := rt.Resume(ctx, nil, spec); err == nil || !strings.Contains(err.Error(), "could not be checked for --resume-in-cwd") {
+		t.Fatalf("Resume = %v, want a refusal from the configured invocation", err)
+	}
+	for _, argv := range r.recorded()[before:] {
+		if v := verb(argv); v == "new-window" || v == "split-window" {
+			t.Errorf("a reviewer resume whose invocation could not be checked opened a pane: %q", argv)
 		}
 	}
 }

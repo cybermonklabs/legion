@@ -850,52 +850,49 @@ FLAGS
 Plugin Options:
   --plugin-dir <path>        Load plugin from directory (repeatable)`
 
-// SessionID is taken when a line of Oh My Pi's help names --session-id in its flag column
-// — with its value, after a short flag, or alone at the line's end — and absent when the help
-// lists no such flag, though a description mentions the words or a longer flag begins with them.
-func TestReadSessionIDFlagReadsTheFlagColumnOfTheHelp(t *testing.T) {
+// The one help read recognizes each session flag only when its own flag-table entry defines it:
+// an optional short form, an `=<value>` suffix and a bare flag are accepted; descriptions and
+// longer flags are not.
+func TestReadOmpSessionFlagsRecognizesTheDefinedFlags(t *testing.T) {
 	s := newStubs(t)
 	for name, testCase := range map[string]struct {
-		help, want string
+		help string
+		want OmpSessionFlags
 	}{
-		"the first release with the flag": {withoutSessionID + "\n      --session-id=<value>              Start a new session under this id (a lowercase UUID); refused when a stored session already holds it", bootprobe.SessionIDFlagTaken},
-		"after a short flag":              {withoutSessionID + "\n  -s, --session-id=<value>  Start a new session under this id", bootprobe.SessionIDFlagTaken},
-		"alone at the line's end":         {"FLAGS\n      --session-id", bootprobe.SessionIDFlagTaken},
-		"a release before the flag":       {withoutSessionID, bootprobe.SessionIDFlagAbsent},
-		"the words in a description":      {withoutSessionID + "\n      --fork=<value>   Start a session under a new id, as --session-id does", bootprobe.SessionIDFlagAbsent},
-		"a longer flag":                   {withoutSessionID + "\n      --session-id-file=<value>   Read the session id from a file", bootprobe.SessionIDFlagAbsent},
+		"both flags": {
+			withoutSessionID + "\n      --session-id=<value> Start a session\n      --resume-in-cwd Resume in the current working directory",
+			OmpSessionFlags{SessionID: bootprobe.OmpFlagTaken, ResumeInCWD: bootprobe.OmpFlagTaken},
+		},
+		"both after short flags": {
+			withoutSessionID + "\n  -s, --session-id=<value> Start a session\n  -C, --resume-in-cwd Resume in the current working directory",
+			OmpSessionFlags{SessionID: bootprobe.OmpFlagTaken, ResumeInCWD: bootprobe.OmpFlagTaken},
+		},
+		"only session ID": {
+			withoutSessionID + "\n      --session-id",
+			OmpSessionFlags{SessionID: bootprobe.OmpFlagTaken, ResumeInCWD: bootprobe.OmpFlagAbsent},
+		},
+		"only resume in cwd": {
+			withoutSessionID + "\n      --resume-in-cwd",
+			OmpSessionFlags{SessionID: bootprobe.OmpFlagAbsent, ResumeInCWD: bootprobe.OmpFlagTaken},
+		},
+		"neither on an older release": {
+			withoutSessionID,
+			OmpSessionFlags{SessionID: bootprobe.OmpFlagAbsent, ResumeInCWD: bootprobe.OmpFlagAbsent},
+		},
+		"descriptions mentioning both": {
+			withoutSessionID + "\n      --fork=<value> Start a session as --session-id does\n      --continue Resume in the current working directory",
+			OmpSessionFlags{SessionID: bootprobe.OmpFlagAbsent, ResumeInCWD: bootprobe.OmpFlagAbsent},
+		},
+		"longer flags": {
+			withoutSessionID + "\n      --session-id-file=<value> Read a session ID\n      --resume-in-cwd-file=<value> Read a launch directory",
+			OmpSessionFlags{SessionID: bootprobe.OmpFlagAbsent, ResumeInCWD: bootprobe.OmpFlagAbsent},
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			img := s.image()
 			img.Launch = scriptedOmp(t, "omp/18.18.6", testCase.help, 0)
-			got, err := ReadOmpSessionFlags(context.Background(), img)
-			if err != nil || got.SessionID != testCase.want {
-				t.Errorf("session-id capability = %q, %v, want %q", got.SessionID, err, testCase.want)
-			}
-		})
-	}
-}
-
-// A reviewer resume must keep its launch directory rather than trusting the session's saved
-// directory. The configured invocation's help is the only reliable capability source: both
-// supported and unsupported fork revisions print the same version.
-func TestReadResumeInCWDFlagReadsTheFlagColumnOfTheHelp(t *testing.T) {
-	s := newStubs(t)
-	for name, testCase := range map[string]struct {
-		help, want string
-	}{
-		"the first release with the flag": {withoutSessionID + "\n      --resume-in-cwd  Resume in the current working directory", bootprobe.ResumeInCWDFlagTaken},
-		"after a short flag":              {withoutSessionID + "\n  -C, --resume-in-cwd  Resume in the current working directory", bootprobe.ResumeInCWDFlagTaken},
-		"an older release":                {withoutSessionID, bootprobe.ResumeInCWDFlagAbsent},
-		"the words in a description":      {withoutSessionID + "\n      --fork=<value>  Resume in the current working directory", bootprobe.ResumeInCWDFlagAbsent},
-		"a longer flag":                   {withoutSessionID + "\n      --resume-in-cwd-file=<value>  Read the launch directory", bootprobe.ResumeInCWDFlagAbsent},
-	} {
-		t.Run(name, func(t *testing.T) {
-			img := s.image()
-			img.Launch = scriptedOmp(t, "omp/18.18.6", testCase.help, 0)
-			got, err := ReadOmpSessionFlags(context.Background(), img)
-			if err != nil || got.ResumeInCWD != testCase.want {
-				t.Errorf("resume-in-cwd capability = %q, %v, want %q", got.ResumeInCWD, err, testCase.want)
+			if got, err := ReadOmpSessionFlags(context.Background(), img); err != nil || got != testCase.want {
+				t.Errorf("ReadOmpSessionFlags = %+v, %v, want %+v", got, err, testCase.want)
 			}
 		})
 	}

@@ -350,8 +350,8 @@ func runProbeImage(ctx context.Context, f *probeImageFlags, args []string, stdou
 	case err != nil && ctx.Err() != nil:
 		noVerdict = append(noVerdict, "omp-session-id: "+err.Error(), "omp-resume-in-cwd: "+err.Error())
 	case err != nil:
-		sessionFlags.SessionID = bootprobe.SessionIDFlagUnread
-		sessionFlags.ResumeInCWD = bootprobe.ResumeInCWDFlagUnread
+		sessionFlags.SessionID = bootprobe.OmpFlagUnread
+		sessionFlags.ResumeInCWD = bootprobe.OmpFlagUnread
 		fmt.Fprintf(stderr, "legion probe-image: whether Oh My Pi takes --session-id not read; the OK line says omp-session-id=%s, which a daemon that sets runtime.kubernetes.agent_secrets.exchange_audience refuses: %v\n",
 			sessionFlags.SessionID, err)
 		fmt.Fprintf(stderr, "legion probe-image: whether Oh My Pi takes --resume-in-cwd not read; the OK line says omp-resume-in-cwd=%s, which a daemon whose worker_backends.reviewer is omp refuses: %v\n",

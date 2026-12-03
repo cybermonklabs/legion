@@ -250,37 +250,48 @@ const ompVersionMark = "omp-version="
 const OmpVersionUnread = "unread"
 
 // sessionIDFlagMark carries, on the OK line, whether the image's Oh My Pi takes --session-id
-// (capabilities.ReadOmpSessionFlags): SessionIDFlagTaken, SessionIDFlagAbsent, or
-// SessionIDFlagUnread.
+// (capabilities.ReadOmpSessionFlags): OmpFlagTaken, OmpFlagAbsent, or OmpFlagUnread.
 const sessionIDFlagMark = "omp-session-id="
 
-// The omp-session-id mark's states: Oh My Pi's `--help` lists --session-id as a flag; its help was
-// read and lists no such flag; or the probe could not read its help. The probe writes one onto
-// the OK line and the daemon's probe Sandbox switches on the one it reads back, so both ends spell
-// the state here. A daemon that sets runtime.kubernetes.agent_secrets.exchange_audience starts each
-// new Oh My Pi role with `--session-id <id>`, so its probe Sandbox passes only an image whose line
-// says SessionIDFlagTaken; unread is the probe's own failure to tell, and passes no more than
-// absent does. A CLI that predates the check prints no mark.
-const (
-	SessionIDFlagTaken  = "taken"
-	SessionIDFlagAbsent = "absent"
-	SessionIDFlagUnread = "unread"
-)
-
 // resumeInCWDFlagMark carries, on the OK line, whether the image's Oh My Pi takes
-// --resume-in-cwd (capabilities.ReadOmpSessionFlags): ResumeInCWDFlagTaken,
-// ResumeInCWDFlagAbsent, or ResumeInCWDFlagUnread.
+// --resume-in-cwd (capabilities.ReadOmpSessionFlags): OmpFlagTaken, OmpFlagAbsent, or
+// OmpFlagUnread.
 const resumeInCWDFlagMark = "omp-resume-in-cwd="
 
-// The omp-resume-in-cwd mark's states: Oh My Pi's `--help` lists --resume-in-cwd as a flag; its
-// help was read and lists no such flag; or the probe could not read its help. A reviewer resumes
-// only with this flag so it remains in its isolated launch directory rather than falling back to
-// the saved session directory. A CLI that predates the check prints no mark.
+// OmpFlagState is one state both Oh My Pi session flags carry on an OK line.
+type OmpFlagState = string
+
+// OmpFlagTaken says help listed the flag; OmpFlagAbsent says valid help did not; and OmpFlagUnread
+// says the probe could not read help. A CLI that predates a mark carries no state.
 const (
-	ResumeInCWDFlagTaken  = "taken"
-	ResumeInCWDFlagAbsent = "absent"
-	ResumeInCWDFlagUnread = "unread"
+	OmpFlagTaken  OmpFlagState = "taken"
+	OmpFlagAbsent OmpFlagState = "absent"
+	OmpFlagUnread OmpFlagState = "unread"
 )
+
+// OmpFlagRefusal describes an OK line's evidence about flag. It distinguishes valid help that
+// lacks the flag, unread help, and an absent mark from an older Legion CLI, retaining a version the
+// older line did report. The caller adds why its role needs the flag and that role's remedy.
+func OmpFlagRefusal(version, mark, state, flag string) string {
+	knownVersion := version != "" && version != OmpVersionUnread
+	omp := "its Oh My Pi, whose version the probe could not read,"
+	if knownVersion {
+		omp = "its Oh My Pi, " + version + ","
+	}
+	switch state {
+	case OmpFlagAbsent:
+		return omp + " does not take " + flag + " (" + mark + "=absent: its help lists no such flag)"
+	case OmpFlagUnread:
+		return "the probe could not read whether " + omp + " takes " + flag + " (" + mark + "=unread: the log tail says why)"
+	case "":
+		if knownVersion {
+			return fmt.Sprintf("its legion CLI predates the %s mark, but its OK line reports Oh My Pi %s, so nothing shows that it takes %s", mark, version, flag)
+		}
+		return fmt.Sprintf("its legion CLI predates the %s mark and reports no Oh My Pi version, so nothing shows that its Oh My Pi takes %s", mark, flag)
+	default:
+		return fmt.Sprintf("its OK line says %s=%s for %s, where the daemon requires %s=taken", mark, state, omp, mark)
+	}
+}
 
 // OKLine is the line OKPrefix begins: the OMP invocation probed, the session-storage mark
 // (SessionStorageProbed once the session-storage probe passed, or SessionStorageSkipped in the
@@ -288,15 +299,14 @@ const (
 // (AgentModelsResolved or AgentModelsSkipped), the capabilities mark (CapabilitiesAll or
 // CapabilitiesBrowserSkipped), the model-fallback mark (ModelFallbackOn, ModelFallbackOff, or
 // ModelFallbackUnread), the omp-version mark (Oh My Pi's own version, or OmpVersionUnread), the
-// omp-session-id mark (SessionIDFlagTaken, SessionIDFlagAbsent, or SessionIDFlagUnread), the
-// omp-resume-in-cwd mark (ResumeInCWDFlagTaken, ResumeInCWDFlagAbsent, or
-// ResumeInCWDFlagUnread), and the daemon API contract the image's plugin declared, last. The
-// version is Oh My Pi's own words, so each whitespace run in it is written as one underscore and
-// the mark stays one token; an empty one is written OmpVersionUnread. The daemon's probe Sandbox
-// passes the image only on a line that confirms the daemon's own contract (ConfirmedContract) with
-// the extensions mark (ExtensionsDiscovered), the agents' models resolved (AgentModels), the whole
+// omp-session-id and omp-resume-in-cwd marks (each OmpFlagTaken, OmpFlagAbsent, or
+// OmpFlagUnread), and the daemon API contract the image's plugin declared, last. The version is
+// Oh My Pi's own words, so each whitespace run in it is written as one underscore and the mark
+// stays one token; an empty one is written OmpVersionUnread. The daemon's probe Sandbox passes the
+// image only on a line that confirms the daemon's own contract (ConfirmedContract) with the
+// extensions mark (ExtensionsDiscovered), the agents' models resolved (AgentModels), the whole
 // capability list checked (Capabilities: CapabilitiesAll) and, under an exchange audience,
-// --session-id taken (SessionIDFlag: SessionIDFlagTaken), whichever state its session-storage mark
+// --session-id taken (SessionIDFlag: OmpFlagTaken), whichever state its session-storage mark
 // carries. A deployment whose reviewer runs on OMP also requires --resume-in-cwd taken
 // (ResumeInCWDFlag). It keeps the model-fallback mark (ModelFallback) in its ImageReport, and logs
 // the omp-version, omp-session-id, and omp-resume-in-cwd marks with the pass.

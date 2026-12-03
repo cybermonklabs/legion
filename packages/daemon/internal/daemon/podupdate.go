@@ -822,29 +822,29 @@ func (s *supervision) reviewerImageWaitHolds(ctx context.Context, issue string, 
 	return decline.Stands(reviewerImageIdleView(group, pod), now)
 }
 
-// reviewerImageWaits is whether the image round has a live reviewer to serve. A delivery wait
-// remains recorded until another delivery touches the reviewer, so it cannot itself prove that the
-// review still stands. The current task or pending message is checked through the same phase
-// predicate that drops phase work before delivery. A launch already refused for this pod is current
-// until its start says otherwise.
+// reviewerImageWaits is whether the image round has a live reviewer to serve. The remembered
+// delivery supplies the phase and run of a held message; a current pending task supplies its own.
+// Each is accepted only through the workflow's phase predicate. A launch already refused for this
+// pod is current until its start says otherwise.
 func (s *supervision) reviewerImageWaits(ctx context.Context, issue string, group []supervise.Claim, pod, round string) bool {
 	for _, c := range group {
 		if c.Role == claim.RoleReviewer && awaitsRoundPod(c, round) && s.reviewerImageStartHolds(ctx, c) {
 			return true
 		}
 	}
-	if s.reviewerPods == nil || !s.reviewerPods.waitsFor(issue, pod) {
+	waiting, found := s.reviewerPods.waitingDelivery(issue, pod)
+	if !found {
 		return false
 	}
 	for _, c := range group {
 		if c.Role != claim.RoleReviewer {
 			continue
 		}
-		task := supervise.Delivery{Phase: phase.Reviewing, Generation: c.Generation}
-		switch {
-		case c.Pending != nil && c.Pending.StillWorked(c.Generation, phase.Reviewing, c.State):
-			task = *c.Pending
-		case !c.MessageMarked():
+		task := waiting
+		if pending := c.Pending; pending != nil && pending.Phase == phase.Reviewing && !pending.NewsOnly &&
+			(pending.ConfirmedAt.IsZero() || c.State == supervise.StateWorking) {
+			task = *pending
+		} else if task.Phase != phase.Reviewing || task.Generation != 0 {
 			continue
 		}
 		if s.reviewerImageTaskHolds(ctx, c, task) {
@@ -857,7 +857,7 @@ func (s *supervision) reviewerImageWaits(ctx context.Context, issue string, grou
 // reviewerImageStartHolds is whether a reviewer launch refused for the pod still belongs to work
 // its issue has not left. An operator start has no phase and remains a real pending launch.
 func (s *supervision) reviewerImageStartHolds(ctx context.Context, c supervise.Claim) bool {
-	if c.Start.Phase == "" || s.plan.phaseHolds == nil {
+	if c.Start.Phase == "" {
 		return true
 	}
 	return s.reviewerImageTaskHolds(ctx, c, supervise.Delivery{Phase: c.Start.Phase, Generation: c.Start.Generation})

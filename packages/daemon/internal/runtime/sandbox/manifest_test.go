@@ -1528,8 +1528,8 @@ func TestRuntimeOwnedIsWhatTheWorkerContainerIsToldByTheRuntime(t *testing.T) {
 			stamping := workerSpec(t)
 			stamping.IssueTrailer = stamping.Issue
 			// The resumed tree agent is told what holds it to the session it resumes, which no fresh
-			// launch is told (runtime.SessionExclusiveVariable); the reviewer gets the recorded
-			// head and base instead of a private checkout (agentEnv).
+			// launch is told (runtime.SessionExclusiveVariable); the reviewer gets its recorded head
+			// and base through agentEnv.
 			resuming := stamping
 			resuming.Generation, resuming.BootToken, resuming.ResumeSessionFile = 2, "boot-g2", resumeSession
 			told := map[string]bool{}
@@ -3922,6 +3922,10 @@ func TestAgentArgvCarriesTheConfiguredModel(t *testing.T) {
 	modelled := workerSpec(t)
 	modelled.Model = "checker-model"
 	named := launchOf(t, r, modelled)
+	reviewer := testSpec(t, otherToken, claim.RoleReviewer, testTree)
+	reviewerFresh := launchOf(t, r, reviewer)
+	reviewer.Generation, reviewer.BootToken, reviewer.ResumeSessionFile = 2, "boot-reviewer-g2", resumeSession
+	reviewerResumed := launchOf(t, r, reviewer)
 	for _, tc := range []struct {
 		name string
 		l    launch
@@ -3933,6 +3937,12 @@ func TestAgentArgvCarriesTheConfiguredModel(t *testing.T) {
 		{"a launch that resumes one", resumed, append(slices.Clone(r.agent),
 			"--extension", envoyPlugin, "--extension", legionPlugin, "--model", "@default",
 			"--resume="+resumeSession, "--mode", "rpc", "--append-system-prompt", systemPromptPath(resumed.spec.Generation))},
+		{"a fresh reviewer", reviewerFresh, append(slices.Clone(r.agent),
+			"--extension", envoyPlugin, "--extension", legionPlugin, "--model", "@default",
+			"--mode", "rpc", "--append-system-prompt", systemPromptPath(reviewerFresh.spec.Generation))},
+		{"a reviewer that resumes", reviewerResumed, append(slices.Clone(r.agent),
+			"--extension", envoyPlugin, "--extension", legionPlugin, "--model", "@default",
+			"--resume="+resumeSession, "--resume-in-cwd", "--mode", "rpc", "--append-system-prompt", systemPromptPath(reviewerResumed.spec.Generation))},
 		{"a launch whose spec names its role's model", named, append(slices.Clone(r.agent),
 			"--extension", envoyPlugin, "--extension", legionPlugin, "--model", "checker-model",
 			"--mode", "rpc", "--append-system-prompt", systemPromptPath(named.spec.Generation))},

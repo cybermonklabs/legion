@@ -42,6 +42,7 @@ func TestReviewerGitAllowsOrdinaryDiffsButRefusesUnsupportedDiffModes(t *testing
 				{"diff", "--ext-diff", base, head},
 				{"diff", "--textconv", base, head},
 				{"range-diff", base + ".." + head, base + ".." + head},
+				{"format-patch", "--range-diff=" + base + ".." + head, base + ".." + head},
 			} {
 				got, err := run(args...)
 				var exit *exec.ExitError

@@ -1253,15 +1253,14 @@ var undefinedFlag = regexp.MustCompile(`(?:unknown flag|flag provided but not de
 // providers Secret holding another seed. An image whose CLI predates a flag the probe command
 // passes stops at the flags, and its Failed pod is refused naming the flag its CLI lacks. When the
 // runtime's agent secrets name an exchange audience, the line must also say the image's Oh My Pi
-// takes --session-id (bootprobe.SessionIDFlag: bootprobe.SessionIDFlagTaken), which every new Oh
-// My Pi role of such a deployment starts with: a help that lists no such flag, a help the probe
-// could not read, and a line from a CLI of this contract that predates the mark are each refused
-// (sessionIDRefusal); with none, the mark is never judged. When the deployment's reviewer runs on
-// Oh My Pi, the line must also say the image takes --resume-in-cwd
-// (bootprobe.ResumeInCWDFlag: bootprobe.ResumeInCWDFlagTaken), which prevents a reviewer resume
-// from falling back to the saved session directory. The passing outcome's Report carries the line's
-// model-fallback mark, which the daemon keeps; the pass's log line carries that mark and the
-// omp-version, omp-session-id, and omp-resume-in-cwd marks.
+// takes --session-id (bootprobe.SessionIDFlag: bootprobe.OmpFlagTaken), which every new Oh My Pi
+// role of such a deployment starts with: a help that lists no such flag, a help the probe could
+// not read, and a line from a CLI of this contract that predates the mark are each refused; with
+// none, the mark is never judged. When the deployment's reviewer runs on Oh My Pi, the line must
+// also say the image takes --resume-in-cwd (bootprobe.ResumeInCWDFlag: bootprobe.OmpFlagTaken),
+// which prevents a reviewer resume from falling back to the saved session directory. The passing
+// outcome's Report carries the line's model-fallback mark, which the daemon keeps; the pass's log
+// line carries that mark and the omp-version, omp-session-id, and omp-resume-in-cwd marks.
 func (r *Runtime) judge(name, digest string, pod *corev1.Pod, logTail string, logErr error, contract int, requireResumeInCWD bool) bootprobe.Outcome {
 	if why := kubeletFailure(pod); why != "" {
 		// Whatever the container wrote before the kubelet ended it is quoted when it could be read.
@@ -1336,75 +1335,23 @@ func (r *Runtime) judge(name, digest string, pod *corev1.Pod, logTail string, lo
 		}
 	}
 	version, sessionID, resumeInCWD := bootprobe.OmpVersion(logTail), bootprobe.SessionIDFlag(logTail), bootprobe.ResumeInCWDFlag(logTail)
-	if r.agentSecrets != nil && r.agentSecrets.ExchangeAudience != "" && sessionID != bootprobe.SessionIDFlagTaken {
-		return imageRefusal(digest, "%s — log tail: %s", sessionIDRefusal(name, version, sessionID), logTail)
+	if r.agentSecrets != nil && r.agentSecrets.ExchangeAudience != "" && sessionID != bootprobe.OmpFlagTaken {
+		return imageRefusal(digest, "pod %s Succeeded, but %s; runtime.kubernetes.agent_secrets.exchange_audience is set, so the daemon starts each new Oh My Pi role with --session-id <id> "+
+			"and resumes one by its recorded file with --resume <id>, and an Oh My Pi without the flag stops at it (unknown flag: --session-id), so no role would start: "+
+			"use a worker image built with an Oh My Pi that takes --session-id (the cybermonklabs/oh-my-pi releases from v18.18.6-sami.20261117-074351) and a legion that reports it, "+
+			"or unset runtime.kubernetes.agent_secrets.exchange_audience — log tail: %s",
+			name, bootprobe.OmpFlagRefusal(version, "omp-session-id", sessionID, "--session-id"), logTail)
 	}
-	if requireResumeInCWD && resumeInCWD != bootprobe.ResumeInCWDFlagTaken {
-		return imageRefusal(digest, "%s — log tail: %s", resumeInCWDRefusal(name, version, resumeInCWD), logTail)
+	if requireResumeInCWD && resumeInCWD != bootprobe.OmpFlagTaken {
+		return imageRefusal(digest, "pod %s Succeeded, but %s; worker_backends.reviewer is omp, so a reviewer resume needs --resume-in-cwd to keep its launch directory rather than falling back to the saved session directory: "+
+			"use a worker image built with an Oh My Pi that takes --resume-in-cwd (the cybermonklabs/oh-my-pi releases from v18.18.6-sami.20261203-024609) and a legion that reports it, "+
+			"or put worker_backends.reviewer on claude — log tail: %s",
+			name, bootprobe.OmpFlagRefusal(version, "omp-resume-in-cwd", resumeInCWD, "--resume-in-cwd"), logTail)
 	}
 	report := bootprobe.ImageReport{ModelFallback: bootprobe.ModelFallback(logTail)}
 	r.log.Info("sandbox runtime: the worker image passed its probe", "image", r.image, "sandbox", name, "model-fallback", report.ModelFallback,
 		"omp-version", version, "omp-session-id", sessionID, "omp-resume-in-cwd", resumeInCWD, "log", logTail)
 	return bootprobe.Outcome{Passed: true, Report: report}
-}
-
-// sessionIDRefusal is why judge refuses, under runtime.kubernetes.agent_secrets.exchange_audience,
-// probe pod name's OK line when its omp-session-id mark, flag, does not say the image's Oh My Pi
-// takes --session-id: what the line says of that Oh My Pi (flag and its omp-version mark,
-// version, each "" from a legion CLI that predates them), why the setting needs the flag, and the
-// remedy. Under the setting every new Oh My Pi role of a pod that carries the exchange identity
-// starts with `--session-id <id>`, and one it resumes by its recorded file with `--resume <id>`
-// (launch.agentArgv), and an Oh My Pi that does not define the flag stops at it (`Error: unknown
-// flag: --session-id`), so no role of any pod would start. Oh My Pi's version cannot say which it
-// is — every release of the fork's 18.18.6 line prints omp/18.18.6 — so the probe reads the flag
-// off Oh My Pi's help, and a help it could not read passes no more than one that lists no flag.
-func sessionIDRefusal(name, version, flag string) string {
-	omp := "its Oh My Pi, " + version + ","
-	if version == "" || version == bootprobe.OmpVersionUnread {
-		omp = "its Oh My Pi, whose version the probe could not read,"
-	}
-	var what string
-	switch flag {
-	case bootprobe.SessionIDFlagAbsent:
-		what = omp + " does not take --session-id (omp-session-id=absent: its help lists no such flag)"
-	case bootprobe.SessionIDFlagUnread:
-		what = "the probe could not read whether " + omp + " takes --session-id (omp-session-id=unread: the log tail says why)"
-	case "":
-		what = "its legion CLI predates the omp-session-id mark and reports no Oh My Pi version, so nothing shows that its Oh My Pi takes --session-id"
-	default:
-		what = fmt.Sprintf("its OK line for %s says omp-session-id=%s, where the daemon's probe requires %s", omp, flag, bootprobe.SessionIDFlagTaken)
-	}
-	return fmt.Sprintf("pod %s Succeeded, but %s; runtime.kubernetes.agent_secrets.exchange_audience is set, so the daemon starts each new Oh My Pi role with --session-id <id> "+
-		"and resumes one by its recorded file with --resume <id>, and an Oh My Pi without the flag stops at it (unknown flag: --session-id), so no role would start: "+
-		"use a worker image built with an Oh My Pi that takes --session-id (the cybermonklabs/oh-my-pi releases from v18.18.6-sami.20261117-074351) and a legion that reports it, "+
-		"or unset runtime.kubernetes.agent_secrets.exchange_audience", name, what)
-}
-
-// resumeInCWDRefusal is why judge refuses, for a deployment whose reviewer uses OMP, a selected
-// image whose OK line does not say its Oh My Pi takes --resume-in-cwd. The reviewer must use that
-// flag on every resume to stay in its isolated launch directory; omitting it would instead let OMP
-// use the recorded session's directory, so this refusal does not permit a fallback. As with
-// --session-id, Oh My Pi's version cannot distinguish the fork revisions, so the probe reads its
-// help.
-func resumeInCWDRefusal(name, version, flag string) string {
-	omp := "its Oh My Pi, " + version + ","
-	if version == "" || version == bootprobe.OmpVersionUnread {
-		omp = "its Oh My Pi, whose version the probe could not read,"
-	}
-	var what string
-	switch flag {
-	case bootprobe.ResumeInCWDFlagAbsent:
-		what = omp + " does not take --resume-in-cwd (omp-resume-in-cwd=absent: its help lists no such flag)"
-	case bootprobe.ResumeInCWDFlagUnread:
-		what = "the probe could not read whether " + omp + " takes --resume-in-cwd (omp-resume-in-cwd=unread: the log tail says why)"
-	case "":
-		what = "its legion CLI predates the omp-resume-in-cwd mark and reports no Oh My Pi version, so nothing shows that its Oh My Pi takes --resume-in-cwd"
-	default:
-		what = fmt.Sprintf("its OK line for %s says omp-resume-in-cwd=%s, where the daemon's probe requires %s", omp, flag, bootprobe.ResumeInCWDFlagTaken)
-	}
-	return fmt.Sprintf("pod %s Succeeded, but %s; worker_backends.reviewer is omp, so a reviewer resume needs --resume-in-cwd to keep its launch directory rather than falling back to the saved session directory: "+
-		"use a worker image built with an Oh My Pi that takes --resume-in-cwd (the cybermonklabs/oh-my-pi releases from v18.18.6-sami.20261203-024609) and a legion that reports it, "+
-		"or put worker_backends.reviewer on claude", name, what)
 }
 
 // unreadableMounts is gVisor's wording when the container's mounts cannot be handed to the

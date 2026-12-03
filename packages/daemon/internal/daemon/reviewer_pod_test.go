@@ -192,7 +192,7 @@ func TestAReviewerInAPodBelowTheFloorIsHandedNothingThere(t *testing.T) {
 			t.Parallel()
 			pods := newReviewerPods(nil, contracts, quietLogger())
 			pods.pods = scriptedPodContracts(tc.pod, tc.live)
-			err := pods.waits(tc.c)
+			err := pods.waits(tc.c, supervise.Delivery{Phase: phase.Reviewing, Generation: 1})
 			if (err != nil) != tc.holding || pods.behind(tc.c) != tc.holding || pods.waitsFor(podUpdateIssue, "pod-a") != tc.holding {
 				t.Fatalf("waits = %v, behind %v, waitsFor %v; want each holding: %v", err, pods.behind(tc.c), pods.waitsFor(podUpdateIssue, "pod-a"), tc.holding)
 			}
@@ -266,6 +266,22 @@ func TestAnOldReviewerImageOpensOnlyForCurrentReviewerWork(t *testing.T) {
 		})
 		rig.settle(reviewer)
 	}
+	holdMergeForwardLanding := func(t *testing.T, rig *podUpdateRig) {
+		t.Helper()
+		message := record.MergeForwardMessage{Role: reviewer, Step: record.MergeForwardLanded, Head: "c0de", Landed: "d00d",
+			Base: "main", Phase: phase.Reviewing, PullRequest: 42, Why: record.ConflictCheckNotGreen}
+		row := mustOutboxRow(t, podUpdateIssue, message, rig.clock.Now())
+		held := heldMessage{issue: record.Issue{Key: podUpdateIssue, Tree: podUpdateIssue, Repo: podUpdateRepo, Phase: phase.Reviewing},
+			phase: message.Phase, token: rig.tokens[reviewer], role: reviewer,
+			what: "the merge-forward landing of " + podUpdateIssue, message: message.Message(podUpdateIssue, podUpdateRepo),
+			attributes: []any{"row", row.ID}, claimEnded: "ended", delivered: "delivered"}
+		if err := rig.lane.deliverHeld(rig.ctx, row, held); !errors.Is(err, wait.ErrWaiting) || !routineWait(err) {
+			t.Fatalf("the current merge-forward landing in the old-image pod = %v, want a routine wait", err)
+		}
+		if c := rig.claimOf(reviewer); c.Pending != nil {
+			t.Fatalf("the reviewer after the held landing has pending %+v, want no task", c.Pending)
+		}
+	}
 
 	t.Run("a current review", func(t *testing.T) {
 		rig := imageRig(t, readyWorker(reviewer))
@@ -274,6 +290,54 @@ func TestAnOldReviewerImageOpensOnlyForCurrentReviewerWork(t *testing.T) {
 		rig.awaitPosted(reviewer)
 		if c := rig.claimOf(reviewer); c.UpdateRound != podUpdateRound {
 			t.Fatalf("the current reviewer's old-image pod is in round %q, want %s", c.UpdateRound, podUpdateRound)
+		}
+	})
+	t.Run("a current review after its third launch", func(t *testing.T) {
+		rig := imageRig(t, readyWorker(reviewer))
+		startReview(t, rig)
+		rig.displacedInto(reviewer, podUpdatePod)
+		rig.displacedInto(reviewer, podUpdatePod)
+		if c := rig.claimOf(reviewer); c.Generation != 3 || c.Pending == nil || c.Pending.Generation != 1 {
+			t.Fatalf("the relaunched reviewer = generation %d with pending %+v, want launch 3 still holding review run 1", c.Generation, c.Pending)
+		}
+		rig.tick()
+		rig.awaitPosted(reviewer)
+		if c := rig.claimOf(reviewer); c.UpdateRound != podUpdateRound {
+			t.Fatalf("the third reviewer launch's current review opened round %q, want %s", c.UpdateRound, podUpdateRound)
+		}
+	})
+	t.Run("a current merge-forward landing without a pending task", func(t *testing.T) {
+		rig := imageRig(t, readyWorker(reviewer))
+		setPodUpdatePhase(t, rig, phase.Reviewing)
+		holdMergeForwardLanding(t, rig)
+		rig.tick()
+		rig.awaitPosted(reviewer)
+		if c := rig.claimOf(reviewer); c.UpdateRound != podUpdateRound {
+			t.Fatalf("the held merge-forward landing opened round %q, want %s", c.UpdateRound, podUpdateRound)
+		}
+	})
+	t.Run("a merge-forward landing the issue left", func(t *testing.T) {
+		rig := imageRig(t, readyWorker(reviewer))
+		setPodUpdatePhase(t, rig, phase.Reviewing)
+		holdMergeForwardLanding(t, rig)
+		setPodUpdatePhase(t, rig, phase.Implementing)
+		rig.tick()
+		rig.awaitPosted(reviewer)
+		if c := rig.claimOf(reviewer); c.UpdateRound != "" {
+			t.Fatalf("the held landing left in implementing opened image-only round %q", c.UpdateRound)
+		}
+	})
+	t.Run("a current non-review task", func(t *testing.T) {
+		rig := imageRig(t, readyWorker(reviewer))
+		setPodUpdatePhase(t, rig, phase.Implementing)
+		rig.handle(reviewer, supervise.RequestDeliver{
+			Claim: rig.tokens[reviewer], Task: "Implement the requested change.", Phase: phase.Implementing, Generation: 1,
+		})
+		rig.settle(reviewer)
+		rig.tick()
+		rig.awaitPosted(reviewer)
+		if c := rig.claimOf(reviewer); c.UpdateRound != "" {
+			t.Fatalf("the reviewer's current non-review task opened image-only round %q", c.UpdateRound)
 		}
 	})
 	t.Run("a review phase the issue left", func(t *testing.T) {
@@ -338,7 +402,7 @@ func checkReviewWaitsForReplacement(t *testing.T, contracts sandbox.Contracts, o
 		PullRequest: 42, Why: record.ConflictCheckNotGreen}
 	row := mustOutboxRow(t, podUpdateIssue, hold, rig.clock.Now())
 	held := heldMessage{issue: record.Issue{Key: podUpdateIssue, Tree: podUpdateIssue, Repo: podUpdateRepo, Phase: phase.Reviewing},
-		token: token, role: reviewer, what: "the merge-forward hold of " + podUpdateIssue,
+		phase: hold.Phase, token: token, role: reviewer, what: "the merge-forward hold of " + podUpdateIssue,
 		message: hold.Message(podUpdateIssue, podUpdateRepo), attributes: []any{"row", row.ID},
 		claimEnded: "ended", delivered: "delivered"}
 	if err := rig.lane.deliverHeld(rig.ctx, row, held); !errors.Is(err, wait.ErrWaiting) || !routineWait(err) {

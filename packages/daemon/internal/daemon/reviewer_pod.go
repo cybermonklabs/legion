@@ -11,6 +11,7 @@ import (
 	"sync"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -23,9 +24,9 @@ const reviewerPodReplacedLine = "supervise: the issue pod is replaced before its
 const reviewerPodImageReplacedLine = "supervise: the issue pod is replaced before its reviewer starts, because it runs an image other than the configured one"
 
 // reviewerPods is the daemon's reviewer floor rule: whether a reviewer's issue pod is below the
-// floor, and, by issue, the pod a reviewer waits on to be replaced, which the update-round sweep
-// reads (waitsFor). It keeps nothing in the store: a restarted daemon holds the reviewer again,
-// and records the pod again.
+// floor, and, by issue, the pod and delivery a reviewer waits on to be replaced, which the
+// update-round sweep reads (waitsFor, waitingDelivery). It keeps nothing in the store: a restarted
+// daemon holds the reviewer again, and records the pod and delivery again.
 type reviewerPods struct {
 	// pods is the Sandbox runtime's reading of the contract an issue's live pod records its maker
 	// at ((*sandbox.Runtime).IssuePodContract), nil under a runtime that runs no issue pods.
@@ -34,11 +35,17 @@ type reviewerPods struct {
 	log       *slog.Logger
 
 	mu      sync.Mutex
-	waiting map[string]string
+	waiting map[string]reviewerPodWait
+}
+
+type reviewerPodWait struct {
+	pod        string
+	phase      phase.Phase
+	generation uint64
 }
 
 func newReviewerPods(rt runtime.Runtime, contracts sandbox.Contracts, log *slog.Logger) *reviewerPods {
-	p := &reviewerPods{contracts: contracts, log: log, waiting: map[string]string{}}
+	p := &reviewerPods{contracts: contracts, log: log, waiting: map[string]reviewerPodWait{}}
 	if sandboxRuntime, ok := rt.(*sandbox.Runtime); ok {
 		p.pods = sandboxRuntime.IssuePodContract
 	}
@@ -77,8 +84,8 @@ func (p *reviewerPods) awaitsFloorRound(c supervise.Claim) bool {
 	return blocked && reason.Kind == runtime.DriftFloor && live.Pod == uid
 }
 
-// waits holds tasks and messages until a compatible reviewer pod starts.
-func (p *reviewerPods) waits(c supervise.Claim) error {
+// waits holds a delivery until a compatible reviewer pod starts.
+func (p *reviewerPods) waits(c supervise.Claim, delivery supervise.Delivery) error {
 	if p == nil || c.Role != claim.RoleReviewer {
 		return nil
 	}
@@ -89,7 +96,7 @@ func (p *reviewerPods) waits(c supervise.Claim) error {
 		p.mu.Unlock()
 		return nil
 	}
-	p.note(c.Issue, pod)
+	p.note(c.Issue, pod, delivery)
 	if reason.Kind == runtime.DriftReviewerImage {
 		return routineWaiting{err: wait.Errorf("the review of %s waits for its pod's update round: %s", c.Issue, reason.Text)}
 	}
@@ -97,13 +104,14 @@ func (p *reviewerPods) waits(c supervise.Claim) error {
 		c.Issue, p.contracts.Floor, pod.Pod, reason.Text)}
 }
 
-// note records pod as the one issue's reviewer waits on to be replaced, and writes the line the
+// note records the delivery and pod a reviewer waits on to be replaced, and writes the line the
 // first time a reviewer waits on that pod: the issue, the pod, the contract the pod records and
 // the floor.
-func (p *reviewerPods) note(issue string, pod sandbox.PodContract) {
+func (p *reviewerPods) note(issue string, pod sandbox.PodContract, delivery supervise.Delivery) {
 	p.mu.Lock()
-	first := p.waiting[issue] != pod.Pod
-	p.waiting[issue] = pod.Pod
+	held, found := p.waiting[issue]
+	first := !found || held.pod != pod.Pod
+	p.waiting[issue] = reviewerPodWait{pod: pod.Pod, phase: delivery.Phase, generation: delivery.Generation}
 	p.mu.Unlock()
 	if !first {
 		return
@@ -122,13 +130,22 @@ func (p *reviewerPods) note(issue string, pod sandbox.PodContract) {
 // waitsFor is whether a reviewer of issue waits for pod, the pod the issue's claims record, to be
 // replaced. It reads and changes nothing.
 func (p *reviewerPods) waitsFor(issue, pod string) bool {
+	_, waiting := p.waitingDelivery(issue, pod)
+	return waiting
+}
+
+// waitingDelivery is the delivery a reviewer waits on pod to receive. It reads and changes nothing.
+func (p *reviewerPods) waitingDelivery(issue, pod string) (supervise.Delivery, bool) {
 	if p == nil {
-		return false
+		return supervise.Delivery{}, false
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	held, ok := p.waiting[issue]
-	return ok && held == pod
+	if !ok || held.pod != pod {
+		return supervise.Delivery{}, false
+	}
+	return supervise.Delivery{Phase: held.phase, Generation: held.generation}, true
 }
 
 // keepOnly drops what is recorded for every issue but issues, sorted, the issues with a live
@@ -139,7 +156,7 @@ func (p *reviewerPods) keepOnly(issues []string) {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	maps.DeleteFunc(p.waiting, func(issue, _ string) bool {
+	maps.DeleteFunc(p.waiting, func(issue string, _ reviewerPodWait) bool {
 		_, found := slices.BinarySearch(issues, issue)
 		return !found
 	})
@@ -168,7 +185,7 @@ func (s *supervision) reviewerWaitsOnFloor(issue string, group []supervise.Claim
 		}
 	}
 	if s.reviewerPods != nil {
-		s.reviewerPods.note(issue, recorded)
+		s.reviewerPods.note(issue, recorded, supervise.Delivery{})
 	}
 	return true
 }

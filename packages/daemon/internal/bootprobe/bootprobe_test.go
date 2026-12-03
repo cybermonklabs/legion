@@ -302,16 +302,16 @@ func TestRunEndsARateLimitWaitWhenItsContextEnds(t *testing.T) {
 // mark, the omp-version mark, the omp-session-id mark, the omp-resume-in-cwd mark, then the
 // contract last.
 func TestOKLineCarriesTheMarksAndTheContract(t *testing.T) {
-	if got, want := OKLine("/opt/omp/bin/omp", 3, SessionStorageProbed, AgentModelsResolved, CapabilitiesAll, ModelFallbackOff, "omp/18.18.6", SessionIDFlagTaken, ResumeInCWDFlagTaken), "probe-image: OK (/opt/omp/bin/omp) session-storage=probed extensions=discovered agent-models=resolved capabilities=checked model-fallback=off omp-version=omp/18.18.6 omp-session-id=taken omp-resume-in-cwd=taken daemon-api-version=3"; got != want {
+	if got, want := OKLine("/opt/omp/bin/omp", 3, SessionStorageProbed, AgentModelsResolved, CapabilitiesAll, ModelFallbackOff, "omp/18.18.6", OmpFlagTaken, OmpFlagTaken), "probe-image: OK (/opt/omp/bin/omp) session-storage=probed extensions=discovered agent-models=resolved capabilities=checked model-fallback=off omp-version=omp/18.18.6 omp-session-id=taken omp-resume-in-cwd=taken daemon-api-version=3"; got != want {
 		t.Errorf("OKLine = %q, want %q", got, want)
 	}
-	if got, want := OKLine("/opt/omp/bin/omp", 3, SessionStorageProbed, AgentModelsResolved, CapabilitiesAll, ModelFallbackUnread, OmpVersionUnread, SessionIDFlagUnread, ResumeInCWDFlagUnread), "probe-image: OK (/opt/omp/bin/omp) session-storage=probed extensions=discovered agent-models=resolved capabilities=checked model-fallback=unread omp-version=unread omp-session-id=unread omp-resume-in-cwd=unread daemon-api-version=3"; got != want {
+	if got, want := OKLine("/opt/omp/bin/omp", 3, SessionStorageProbed, AgentModelsResolved, CapabilitiesAll, ModelFallbackUnread, OmpVersionUnread, OmpFlagUnread, OmpFlagUnread), "probe-image: OK (/opt/omp/bin/omp) session-storage=probed extensions=discovered agent-models=resolved capabilities=checked model-fallback=unread omp-version=unread omp-session-id=unread omp-resume-in-cwd=unread daemon-api-version=3"; got != want {
 		t.Errorf("OKLine = %q, want %q", got, want)
 	}
-	if got, want := OKLine("/opt/omp/bin/omp", 3, SessionStorageProbed, AgentModelsSkipped, CapabilitiesBrowserSkipped, ModelFallbackOn, "omp/18.18.6", SessionIDFlagAbsent, ResumeInCWDFlagAbsent), "probe-image: OK (/opt/omp/bin/omp) session-storage=probed extensions=discovered agent-models=skipped capabilities=browser-skipped model-fallback=on omp-version=omp/18.18.6 omp-session-id=absent omp-resume-in-cwd=absent daemon-api-version=3"; got != want {
+	if got, want := OKLine("/opt/omp/bin/omp", 3, SessionStorageProbed, AgentModelsSkipped, CapabilitiesBrowserSkipped, ModelFallbackOn, "omp/18.18.6", OmpFlagAbsent, OmpFlagAbsent), "probe-image: OK (/opt/omp/bin/omp) session-storage=probed extensions=discovered agent-models=skipped capabilities=browser-skipped model-fallback=on omp-version=omp/18.18.6 omp-session-id=absent omp-resume-in-cwd=absent daemon-api-version=3"; got != want {
 		t.Errorf("OKLine = %q, want %q", got, want)
 	}
-	if got, want := OKLine("/opt/omp/bin/omp", 3, SessionStorageSkipped, AgentModelsResolved, CapabilitiesAll, ModelFallbackOff, "omp/18.18.6", SessionIDFlagTaken, ResumeInCWDFlagTaken), "probe-image: OK (/opt/omp/bin/omp) session-storage=skipped extensions=discovered agent-models=resolved capabilities=checked model-fallback=off omp-version=omp/18.18.6 omp-session-id=taken omp-resume-in-cwd=taken daemon-api-version=3"; got != want {
+	if got, want := OKLine("/opt/omp/bin/omp", 3, SessionStorageSkipped, AgentModelsResolved, CapabilitiesAll, ModelFallbackOff, "omp/18.18.6", OmpFlagTaken, OmpFlagTaken), "probe-image: OK (/opt/omp/bin/omp) session-storage=skipped extensions=discovered agent-models=resolved capabilities=checked model-fallback=off omp-version=omp/18.18.6 omp-session-id=taken omp-resume-in-cwd=taken daemon-api-version=3"; got != want {
 		t.Errorf("OKLine = %q, want %q", got, want)
 	}
 }
@@ -326,15 +326,15 @@ func TestOKLineKeepsTheOmpVersionOneToken(t *testing.T) {
 		{"only whitespace", " \t ", OmpVersionUnread},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
-			line := OKLine("/opt/omp/bin/omp", 3, SessionStorageProbed, AgentModelsResolved, CapabilitiesAll, ModelFallbackOff, testCase.version, SessionIDFlagTaken, ResumeInCWDFlagTaken)
+			line := OKLine("/opt/omp/bin/omp", 3, SessionStorageProbed, AgentModelsResolved, CapabilitiesAll, ModelFallbackOff, testCase.version, OmpFlagTaken, OmpFlagTaken)
 			if got := OmpVersion(line); got != testCase.want {
 				t.Errorf("OmpVersion(%q) = %q, want %q", line, got, testCase.want)
 			}
-			if got := SessionIDFlag(line); got != SessionIDFlagTaken {
-				t.Errorf("SessionIDFlag(%q) = %q, want the mark after the version read whole: %q", line, got, SessionIDFlagTaken)
+			if got := SessionIDFlag(line); got != OmpFlagTaken {
+				t.Errorf("SessionIDFlag(%q) = %q, want the mark after the version read whole: %q", line, got, OmpFlagTaken)
 			}
-			if got := ResumeInCWDFlag(line); got != ResumeInCWDFlagTaken {
-				t.Errorf("ResumeInCWDFlag(%q) = %q, want the mark after the version read whole: %q", line, got, ResumeInCWDFlagTaken)
+			if got := ResumeInCWDFlag(line); got != OmpFlagTaken {
+				t.Errorf("ResumeInCWDFlag(%q) = %q, want the mark after the version read whole: %q", line, got, OmpFlagTaken)
 			}
 		})
 	}
@@ -353,9 +353,9 @@ func TestExtensionsDiscoveredReadsTheMarkOnAnOKLine(t *testing.T) {
 		name, output string
 		want         bool
 	}{
-		{"the mark, among other output", "[legion] probe retried\n" + OKLine("/opt/omp/bin/omp", 5, SessionStorageProbed, AgentModelsResolved, CapabilitiesAll, ModelFallbackOff, "omp/18.18.6", SessionIDFlagTaken, ResumeInCWDFlagTaken) + "\n", true},
-		{"the mark on a build-time probe's line", OKLine("/opt/omp/bin/omp", 5, SessionStorageProbed, AgentModelsSkipped, CapabilitiesAll, ModelFallbackOn, "omp/18.18.6", SessionIDFlagAbsent, ResumeInCWDFlagAbsent), true},
-		{"a boot run's line", OKLine("/opt/omp/bin/omp", 3, SessionStorageSkipped, AgentModelsResolved, CapabilitiesAll, ModelFallbackOff, "omp/18.18.6", SessionIDFlagTaken, ResumeInCWDFlagTaken), true},
+		{"the mark, among other output", "[legion] probe retried\n" + OKLine("/opt/omp/bin/omp", 5, SessionStorageProbed, AgentModelsResolved, CapabilitiesAll, ModelFallbackOff, "omp/18.18.6", OmpFlagTaken, OmpFlagTaken) + "\n", true},
+		{"the mark on a build-time probe's line", OKLine("/opt/omp/bin/omp", 5, SessionStorageProbed, AgentModelsSkipped, CapabilitiesAll, ModelFallbackOn, "omp/18.18.6", OmpFlagAbsent, OmpFlagAbsent), true},
+		{"a boot run's line", OKLine("/opt/omp/bin/omp", 3, SessionStorageSkipped, AgentModelsResolved, CapabilitiesAll, ModelFallbackOff, "omp/18.18.6", OmpFlagTaken, OmpFlagTaken), true},
 		{"a CLI that predates the discovery-on pod lane", oldOKLine, false},
 		{"a CLI that predates the agent-model check", "probe-image: OK (/opt/omp/bin/omp) session-storage=probed daemon-api-version=5", false},
 		{"the mark on a line that is not the OK line", "[legion] extensions=discovered agent-models=resolved daemon-api-version=5", false},
@@ -377,9 +377,9 @@ func TestAgentModelsReadsTheMarkOnAnOKLine(t *testing.T) {
 	for _, testCase := range []struct {
 		name, output, want string
 	}{
-		{"resolved, among other output", "[legion] probe retried\n" + OKLine("/opt/omp/bin/omp", 5, SessionStorageProbed, AgentModelsResolved, CapabilitiesAll, ModelFallbackOff, "omp/18.18.6", SessionIDFlagTaken, ResumeInCWDFlagTaken) + "\n", AgentModelsResolved},
-		{"skipped", OKLine("/opt/omp/bin/omp", 5, SessionStorageProbed, AgentModelsSkipped, CapabilitiesAll, ModelFallbackOn, "omp/18.18.6", SessionIDFlagAbsent, ResumeInCWDFlagAbsent), AgentModelsSkipped},
-		{"a boot run's line", OKLine("/opt/omp/bin/omp", 3, SessionStorageSkipped, AgentModelsResolved, CapabilitiesAll, ModelFallbackOff, "omp/18.18.6", SessionIDFlagTaken, ResumeInCWDFlagTaken), AgentModelsResolved},
+		{"resolved, among other output", "[legion] probe retried\n" + OKLine("/opt/omp/bin/omp", 5, SessionStorageProbed, AgentModelsResolved, CapabilitiesAll, ModelFallbackOff, "omp/18.18.6", OmpFlagTaken, OmpFlagTaken) + "\n", AgentModelsResolved},
+		{"skipped", OKLine("/opt/omp/bin/omp", 5, SessionStorageProbed, AgentModelsSkipped, CapabilitiesAll, ModelFallbackOn, "omp/18.18.6", OmpFlagAbsent, OmpFlagAbsent), AgentModelsSkipped},
+		{"a boot run's line", OKLine("/opt/omp/bin/omp", 3, SessionStorageSkipped, AgentModelsResolved, CapabilitiesAll, ModelFallbackOff, "omp/18.18.6", OmpFlagTaken, OmpFlagTaken), AgentModelsResolved},
 		{"a CLI that predates the capability check", oldOKLine, AgentModelsResolved},
 		{"a CLI that predates the check", "probe-image: OK (/opt/omp/bin/omp) session-storage=probed daemon-api-version=5", ""},
 		{"the mark on a line that is not the OK line", "[legion] agent-models=resolved daemon-api-version=5", ""},
@@ -403,11 +403,11 @@ func TestCapabilityMarksAreReadFromTheOKLine(t *testing.T) {
 		capabilities string
 		fallback     string
 	}{
-		{"fallback off, among other output", "probe-image: capability browser: present (chromium)\n" + OKLine("/opt/omp/bin/omp", 5, SessionStorageProbed, AgentModelsResolved, CapabilitiesAll, ModelFallbackOff, "omp/18.18.6", SessionIDFlagTaken, ResumeInCWDFlagTaken) + "\n", CapabilitiesAll, ModelFallbackOff},
-		{"fallback on", OKLine("/opt/omp/bin/omp", 5, SessionStorageProbed, AgentModelsResolved, CapabilitiesAll, ModelFallbackOn, "omp/18.18.6", SessionIDFlagTaken, ResumeInCWDFlagTaken), CapabilitiesAll, ModelFallbackOn},
-		{"fallback unread", OKLine("/opt/omp/bin/omp", 5, SessionStorageProbed, AgentModelsResolved, CapabilitiesAll, ModelFallbackUnread, "omp/18.18.6", SessionIDFlagTaken, ResumeInCWDFlagTaken), CapabilitiesAll, ModelFallbackUnread},
-		{"the browser row skipped", OKLine("/opt/omp/bin/omp", 5, SessionStorageProbed, AgentModelsSkipped, CapabilitiesBrowserSkipped, ModelFallbackOn, "omp/18.18.6", SessionIDFlagTaken, ResumeInCWDFlagTaken), CapabilitiesBrowserSkipped, ModelFallbackOn},
-		{"a boot run's line", OKLine("/opt/omp/bin/omp", 3, SessionStorageSkipped, AgentModelsResolved, CapabilitiesAll, ModelFallbackOff, "omp/18.18.6", SessionIDFlagTaken, ResumeInCWDFlagTaken), CapabilitiesAll, ModelFallbackOff},
+		{"fallback off, among other output", "probe-image: capability browser: present (chromium)\n" + OKLine("/opt/omp/bin/omp", 5, SessionStorageProbed, AgentModelsResolved, CapabilitiesAll, ModelFallbackOff, "omp/18.18.6", OmpFlagTaken, OmpFlagTaken) + "\n", CapabilitiesAll, ModelFallbackOff},
+		{"fallback on", OKLine("/opt/omp/bin/omp", 5, SessionStorageProbed, AgentModelsResolved, CapabilitiesAll, ModelFallbackOn, "omp/18.18.6", OmpFlagTaken, OmpFlagTaken), CapabilitiesAll, ModelFallbackOn},
+		{"fallback unread", OKLine("/opt/omp/bin/omp", 5, SessionStorageProbed, AgentModelsResolved, CapabilitiesAll, ModelFallbackUnread, "omp/18.18.6", OmpFlagTaken, OmpFlagTaken), CapabilitiesAll, ModelFallbackUnread},
+		{"the browser row skipped", OKLine("/opt/omp/bin/omp", 5, SessionStorageProbed, AgentModelsSkipped, CapabilitiesBrowserSkipped, ModelFallbackOn, "omp/18.18.6", OmpFlagTaken, OmpFlagTaken), CapabilitiesBrowserSkipped, ModelFallbackOn},
+		{"a boot run's line", OKLine("/opt/omp/bin/omp", 3, SessionStorageSkipped, AgentModelsResolved, CapabilitiesAll, ModelFallbackOff, "omp/18.18.6", OmpFlagTaken, OmpFlagTaken), CapabilitiesAll, ModelFallbackOff},
 		{"a CLI that predates the capability check", oldOKLine, "", ""},
 		{"the marks on a line that is not the OK line", "[legion] capabilities=checked model-fallback=on daemon-api-version=5", "", ""},
 		{"the marks after the contract", "probe-image: OK (/opt/omp/bin/omp) daemon-api-version=5 capabilities=checked model-fallback=on", "", ""},
@@ -436,10 +436,10 @@ func TestOmpMarksAreReadFromTheOKLine(t *testing.T) {
 		name, output                  string
 		version, sessionID, resumeCWD string
 	}{
-		{"taken, among other output", "probe-image: capability browser: present (chromium)\n" + OKLine("/opt/omp/bin/omp", 5, SessionStorageProbed, AgentModelsResolved, CapabilitiesAll, ModelFallbackOff, "omp/18.18.6", SessionIDFlagTaken, ResumeInCWDFlagTaken) + "\n", "omp/18.18.6", SessionIDFlagTaken, ResumeInCWDFlagTaken},
-		{"both absent", OKLine("/opt/omp/bin/omp", 5, SessionStorageProbed, AgentModelsResolved, CapabilitiesAll, ModelFallbackOff, "omp/18.18.6", SessionIDFlagAbsent, ResumeInCWDFlagAbsent), "omp/18.18.6", SessionIDFlagAbsent, ResumeInCWDFlagAbsent},
-		{"both unread", OKLine("/opt/omp/bin/omp", 5, SessionStorageProbed, AgentModelsResolved, CapabilitiesAll, ModelFallbackOff, OmpVersionUnread, SessionIDFlagUnread, ResumeInCWDFlagUnread), OmpVersionUnread, SessionIDFlagUnread, ResumeInCWDFlagUnread},
-		{"a boot run's line", OKLine("/opt/omp/bin/omp", 3, SessionStorageSkipped, AgentModelsResolved, CapabilitiesAll, ModelFallbackOff, "omp/18.18.6", SessionIDFlagTaken, ResumeInCWDFlagTaken), "omp/18.18.6", SessionIDFlagTaken, ResumeInCWDFlagTaken},
+		{"taken, among other output", "probe-image: capability browser: present (chromium)\n" + OKLine("/opt/omp/bin/omp", 5, SessionStorageProbed, AgentModelsResolved, CapabilitiesAll, ModelFallbackOff, "omp/18.18.6", OmpFlagTaken, OmpFlagTaken) + "\n", "omp/18.18.6", OmpFlagTaken, OmpFlagTaken},
+		{"both absent", OKLine("/opt/omp/bin/omp", 5, SessionStorageProbed, AgentModelsResolved, CapabilitiesAll, ModelFallbackOff, "omp/18.18.6", OmpFlagAbsent, OmpFlagAbsent), "omp/18.18.6", OmpFlagAbsent, OmpFlagAbsent},
+		{"both unread", OKLine("/opt/omp/bin/omp", 5, SessionStorageProbed, AgentModelsResolved, CapabilitiesAll, ModelFallbackOff, OmpVersionUnread, OmpFlagUnread, OmpFlagUnread), OmpVersionUnread, OmpFlagUnread, OmpFlagUnread},
+		{"a boot run's line", OKLine("/opt/omp/bin/omp", 3, SessionStorageSkipped, AgentModelsResolved, CapabilitiesAll, ModelFallbackOff, "omp/18.18.6", OmpFlagTaken, OmpFlagTaken), "omp/18.18.6", OmpFlagTaken, OmpFlagTaken},
 		{"a CLI that predates the marks", lineBeforeTheOmpMarks, "", "", ""},
 		{"a CLI that predates the capability check", oldOKLine, "", "", ""},
 		{"the marks on a line that is not the OK line", "[legion] omp-version=omp/18.18.6 omp-session-id=taken omp-resume-in-cwd=taken daemon-api-version=5", "", "", ""},
@@ -460,6 +460,30 @@ func TestOmpMarksAreReadFromTheOKLine(t *testing.T) {
 	}
 }
 
+// The two session flags have one state vocabulary. A refusal tells apart help that listed no
+// flag, help the probe could not read, and an older OK line that carried no mark; the last one
+// preserves a version the older line did carry.
+func TestOmpFlagRefusalNamesTheEvidenceStateAndVersion(t *testing.T) {
+	for _, testCase := range []struct {
+		name, version, mark, state, flag, want string
+	}{
+		{"absent", "omp/18.18.6", "omp-resume-in-cwd", OmpFlagAbsent, "--resume-in-cwd",
+			"its Oh My Pi, omp/18.18.6, does not take --resume-in-cwd (omp-resume-in-cwd=absent: its help lists no such flag)"},
+		{"unread", "omp/18.18.6", "omp-resume-in-cwd", OmpFlagUnread, "--resume-in-cwd",
+			"the probe could not read whether its Oh My Pi, omp/18.18.6, takes --resume-in-cwd (omp-resume-in-cwd=unread: the log tail says why)"},
+		{"older mark with known version", "omp/18.18.6", "omp-resume-in-cwd", "", "--resume-in-cwd",
+			"its legion CLI predates the omp-resume-in-cwd mark, but its OK line reports Oh My Pi omp/18.18.6, so nothing shows that it takes --resume-in-cwd"},
+		{"older mark and unread version", OmpVersionUnread, "omp-resume-in-cwd", "", "--resume-in-cwd",
+			"its legion CLI predates the omp-resume-in-cwd mark and reports no Oh My Pi version, so nothing shows that its Oh My Pi takes --resume-in-cwd"},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			if got := OmpFlagRefusal(testCase.version, testCase.mark, testCase.state, testCase.flag); got != testCase.want {
+				t.Errorf("OmpFlagRefusal = %q, want %q", got, testCase.want)
+			}
+		})
+	}
+}
+
 // The daemon reads the contract an image confirmed from the probe pod's log. Only an OK line that
 // ends with the contract token confirms one, a boot run's line as the image build's; a CLI that
 // predates the contract check prints none.
@@ -470,9 +494,9 @@ func TestConfirmedContractReadsOnlyTheContractTokenOnAnOKLine(t *testing.T) {
 		contract int
 		ok       bool
 	}{
-		{"the line among other output", "[legion] OMP pi.agents probe failed transiently\n" + OKLine("/opt/omp/bin/omp", 3, SessionStorageProbed, AgentModelsResolved, CapabilitiesAll, ModelFallbackOff, "omp/18.18.6", SessionIDFlagTaken, ResumeInCWDFlagTaken) + "\n", 3, true},
-		{"another number", OKLine("/opt/omp/bin/omp", 12, SessionStorageProbed, AgentModelsSkipped, CapabilitiesAll, ModelFallbackOn, "omp/18.18.6", SessionIDFlagAbsent, ResumeInCWDFlagAbsent), 12, true},
-		{"a boot run's line", OKLine("/opt/omp/bin/omp", 3, SessionStorageSkipped, AgentModelsResolved, CapabilitiesAll, ModelFallbackOff, "omp/18.18.6", SessionIDFlagTaken, ResumeInCWDFlagTaken), 3, true},
+		{"the line among other output", "[legion] OMP pi.agents probe failed transiently\n" + OKLine("/opt/omp/bin/omp", 3, SessionStorageProbed, AgentModelsResolved, CapabilitiesAll, ModelFallbackOff, "omp/18.18.6", OmpFlagTaken, OmpFlagTaken) + "\n", 3, true},
+		{"another number", OKLine("/opt/omp/bin/omp", 12, SessionStorageProbed, AgentModelsSkipped, CapabilitiesAll, ModelFallbackOn, "omp/18.18.6", OmpFlagAbsent, OmpFlagAbsent), 12, true},
+		{"a boot run's line", OKLine("/opt/omp/bin/omp", 3, SessionStorageSkipped, AgentModelsResolved, CapabilitiesAll, ModelFallbackOff, "omp/18.18.6", OmpFlagTaken, OmpFlagTaken), 3, true},
 		{"a CLI that predates the capability check", oldOKLine, 5, true},
 		{"a CLI that predates the contract check", "probe-image: OK (/opt/omp/bin/omp) session-storage=probed", 0, false},
 		{"a CLI that predates the session-storage probe", "probe-image: OK (/opt/omp/bin/omp)", 0, false},

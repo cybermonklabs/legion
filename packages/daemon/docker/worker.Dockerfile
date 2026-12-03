@@ -2138,9 +2138,10 @@ ARG GH_STACK_TOOL
 # one `probe-image: capability <name>: <status> (<detail>)` line per row, then
 # `probe-image: OK (/opt/omp/bin/omp) session-storage=probed extensions=discovered
 # agent-models=skipped capabilities=checked model-fallback=on omp-version=omp/<version>
-# omp-session-id=<taken|absent|unread> daemon-api-version=<N>` — `on` here is
-# Oh My Pi's own default for retry.modelFallback, since the build runs under no operator overlay; a
-# probe pod reads the operator's value — and a build whose image lacks a capability fails here, the
+# omp-session-id=<taken|absent|unread> omp-resume-in-cwd=<taken|absent|unread>
+# daemon-api-version=<N>` — the two flag marks come from one `omp --help`; `on` is Oh My Pi's
+# own default for retry.modelFallback because the build runs under no operator overlay; a probe
+# pod reads the operator's value — and a build whose image lacks a capability fails here, the
 # probe naming every failure. The daemon's probe Sandbox runs it again at every boot with its own
 # contract, on the pod baseline and under the operator's pod, resolving every agent's model, and
 # refuses an agent-models=skipped result, before any claim runs on the image

@@ -245,12 +245,12 @@ func (store *reviewObjectStore) readEach(ctx context.Context, kind string, oids 
 		return err
 	}
 	for start := 0; start < len(oids); {
-		end, bytes := start, int64(0)
-		for end < len(oids) && end-start < reviewChunkObjects && (end == start || sizes[end] <= reviewLimits.objectBytes-bytes) {
-			bytes += sizes[end]
+		end, chunkBytes := start, int64(0)
+		for end < len(oids) && end-start < reviewChunkObjects && (end == start || sizes[end] <= reviewLimits.objectBytes-chunkBytes) {
+			chunkBytes += sizes[end]
 			end++
 		}
-		bodies, err := store.readChunk(ctx, kind, oids[start:end], sizes[start:end], bytes)
+		bodies, err := store.readChunk(ctx, kind, oids[start:end], sizes[start:end], chunkBytes)
 		if err != nil {
 			return err
 		}

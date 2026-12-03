@@ -312,7 +312,7 @@ func imageProbe(cfg config.Config, references promptrefs.Names) (sandbox.ImagePr
 	return sandbox.ImageProbe{
 		Contract: api.DaemonAPIVersion(), Budget: budget, Retry: imageProbeRetry,
 		RoleReferences:     references,
-		RequireResumeInCWD: requiresResumeInCWD(cfg),
+		RequireResumeInCWD: cfg.BackendFor(claim.RoleReviewer) == runtime.BackendOmp,
 		Resources:          resources,
 	}, nil
 }

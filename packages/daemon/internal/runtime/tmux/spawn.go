@@ -191,14 +191,13 @@ func (r *Runtime) workspaceDir(spec runtime.SpawnSpec) (string, error) {
 	return dir, nil
 }
 
-// startDir is the directory spec's pane starts its agent in: workspace, the directory
-// workspaceDir gave, for every role but the reviewer, and for the reviewer its own directory
-// under the state directory (reviewerStartDir), made here, mode 0700. That directory holds no
-// repository, so the reviewer's Oh My Pi or Claude Code loads no project configuration,
-// extension, hook, command or MCP server of the issue workspace; the pane is still told the
-// workspace as LEGION_WORKSPACE, which its verified reader and its tools read by that path. A
-// link or a file at that path is refused rather than followed: the pane would start wherever it
-// names.
+// startDir is the directory spec's pane starts its agent in: issueDir, the directory its caller
+// found for every role but the reviewer, and for the reviewer its own directory under the state
+// directory (reviewerStartDir), made here, mode 0700. That directory holds no repository, so the
+// reviewer's Oh My Pi or Claude Code loads no project configuration, extension, hook, command or
+// MCP server of the issue workspace; the pane is still told the workspace as LEGION_WORKSPACE,
+// which its verified reader and its tools read by that path. A link or a file at that path is
+// refused rather than followed: the pane would start wherever it names.
 func (r *Runtime) startDir(spec runtime.SpawnSpec, issueDir string) (string, error) {
 	if spec.Role != claim.RoleReviewer {
 		return issueDir, nil
@@ -595,6 +594,16 @@ func (r *Runtime) awaitGone(ctx context.Context, loc runtime.Locator) error {
 // the search runs as the user Oh My Pi runs as, so what that user cannot read holds no session Oh
 // My Pi could resume, and the search skips it as holding none (newestOneFolderDown). Whenever it
 // skipped any, whatever it found, the launch names each one it skipped, with why, in one warning.
+// launchEnvironment is the inherited environment a launcher reads. A session lookup reads the
+// pane and operator values; the pre-launch capability check additionally sees the role's own
+// environment, as the pane would.
+func (r *Runtime) launchEnvironment(overrides map[string]string) map[string]string {
+	env := maps.Clone(r.paneEnv)
+	maps.Copy(env, r.operatorEnv)
+	maps.Copy(env, overrides)
+	return env
+}
+
 func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
 	if err := validateSpawnSpec(spec, r.providerKeys, r.operatorEnv); err != nil {
 		return runtime.Locator{}, err
@@ -619,9 +628,7 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 	}
 	harness := runtime.Backends[backend].Name
 	paneSessions := func() (string, error) {
-		env := maps.Clone(r.paneEnv)
-		maps.Copy(env, r.operatorEnv)
-		dir, err := launcher.SessionsDir(spec, Host{StateDir: r.stateDir, Legion: r.legion}, env, startDir)
+		dir, err := launcher.SessionsDir(spec, Host{StateDir: r.stateDir, Legion: r.legion}, r.launchEnvironment(nil), startDir)
 		if err != nil {
 			return "", fmt.Errorf("the pane's %s sessions directory: %w", harness, err)
 		}
@@ -673,12 +680,11 @@ func (r *Runtime) launch(ctx context.Context, spec runtime.SpawnSpec) (runtime.L
 	// Only a reviewer resuming through OMP needs --resume-in-cwd. Probe the exact invocation now,
 	// after the session lookup and before any launch files are written, so an older host OMP
 	// refuses this resume without interrupting an already-live non-reviewer pane.
-	if checker, ok := launcher.(reviewerResumeChecker); ok {
-		env := maps.Clone(r.paneEnv)
-		maps.Copy(env, r.operatorEnv)
-		maps.Copy(env, spec.Env)
-		if err := checker.checkReviewerResume(ctx, spec, env, startDir); err != nil {
-			return runtime.Locator{}, fmt.Errorf("resume %s: %w", spec.Claim, err)
+	if spec.Role == claim.RoleReviewer && spec.ResumeSessionFile != "" {
+		if checker, ok := launcher.(reviewerResumeChecker); ok {
+			if err := checker.checkReviewerResume(ctx, spec, r.launchEnvironment(spec.Env), startDir); err != nil {
+				return runtime.Locator{}, fmt.Errorf("resume %s: %w", spec.Claim, err)
+			}
 		}
 	}
 	if err := makePaneHome(r.stateDir); err != nil {

@@ -983,7 +983,7 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	// Nor is a claim whose task the daemon holds back for a reason the claim does not record
 	// (Deps.DeliveryWaits): a reviewer whose process runs in a pod below the contract floor is
 	// handed its task in the pod that replaces it, once its process runs there and is ready.
-	if m.deps.DeliveryWaits != nil && m.deps.DeliveryWaits(m.claim) != nil {
+	if m.deps.DeliveryWaits != nil && m.deps.DeliveryWaits(m.claim, *p) != nil {
 		return nil
 	}
 	// Nor is a reviewer handed anything by a process launched at another head than the one its

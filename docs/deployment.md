@@ -1328,8 +1328,9 @@ A directory there without `.jj` is removed and cloned again; one without `.git` 
 Boot rewrites every store's credential helper to `legion git-credential`.
 
 The reviewer starts outside the issue workspace so its agent does not load project startup files.
-Resuming a reviewer requires Oh My Pi with `--resume-in-cwd`, first present in `v18.18.6-sami.20261203-024609`.
-This flag keeps the launch directory instead of the directory from the saved session.
+A reviewer resumed through Oh My Pi uses `--resume-in-cwd`, first present in `v18.18.6-sami.20261203-024609`.
+This flag keeps the launch directory instead of the directory from the saved session. A Kubernetes
+deployment whose reviewer backend is Oh My Pi accepts only a worker probe reporting `omp-resume-in-cwd=taken`.
 `LEGION_WORKSPACE` points to the existing workspace. The reader uses its object store without making another clone or moving the checkout.
 The daemon takes the pull request's base tip from the same GitHub response that confirms its recorded head.
 Before it starts the reviewer, the daemon fills missing commits in the issue's object store with the existing read credential.

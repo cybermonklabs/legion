@@ -26,11 +26,12 @@ import (
 type Image struct {
 	// Launch is the Oh My Pi invocation as a shell fragment: every check runs it as
 	// `exec <Launch> <args>` under `sh -c` (launch), and ReadModelFallback's and CheckOverlays'
-	// errors name it as it stands. Two callers build it. `legion probe-image` gives its --omp or
+	// errors name it as it stands. Three callers build it. `legion probe-image` gives its --omp or
 	// LEGION_OMP_PATH, a path, as one shell word (shellprefix.Word). The daemon's boot gate
-	// (daemon.go) gives omplaunch.ResolveInvocation's invocation with the operator's
-	// OmpLaunchPrefix before it (omplaunch.WithPrefix), as a pane launches Oh My Pi. The shell
-	// parses it as a pod's shim parses its launch, so a prefix runs as it would there.
+	// (daemon.go) and the tmux reviewer's resume check (runtime/tmux/launcher.go) give
+	// omplaunch.ResolveInvocation's invocation with the operator's OmpLaunchPrefix before it
+	// (omplaunch.WithPrefix), as a pane launches Oh My Pi. The shell parses it as a pod's shim
+	// parses its launch, so a prefix runs as it would there.
 	Launch string
 	// Shown is Launch as a refusal names it, when the daemon's launch prefix is in Launch: its
 	// program and how many arguments follow (omplaunch.WithPrefixShown), never an argument, which
@@ -180,23 +181,20 @@ func ReadOmpVersion(ctx context.Context, img Image) (string, error) {
 	return first, nil
 }
 
-// sessionIDFlag is a line of Oh My Pi's `--help` that defines --session-id: its flags table's flag
-// column, after an optional short flag (`  -r, --resume=<value>`), names the whole flag, followed
-// by `=<value>`, a space or the line's end. A description that mentions the words, and a longer
-// flag that begins with them, are not it.
-var sessionIDFlag = regexp.MustCompile(`(?m)^[ \t]*(?:-\w,[ \t]+)?--session-id(?:[=\s]|$)`)
+// ompFlag is one line of Oh My Pi's `--help` that defines a long flag in its flags table. The
+// optional short flag precedes it (`  -r, --resume=<value>`); its value, whitespace or line end
+// follows it. A description that mentions a flag, and a longer flag beginning with it, do not
+// match.
+var ompFlag = regexp.MustCompile(`(?m)^[ \t]*(?:-\w,[ \t]+)?--([a-z][a-z0-9-]*)(?:[=\s]|$)`)
 
-// resumeInCWDFlag matches the help's flag column, not a description or a longer flag.
-var resumeInCWDFlag = regexp.MustCompile(`(?m)^[ \t]*(?:-\w,[ \t]+)?--resume-in-cwd(?:[=\s]|$)`)
-
-// OmpSessionFlags holds the presence of each session flag in one help response.
+// OmpSessionFlags holds the presence of both session flags in one help response.
 type OmpSessionFlags struct {
-	SessionID, ResumeInCWD string
+	SessionID, ResumeInCWD bootprobe.OmpFlagState
 }
 
-// ReadOmpSessionFlags reads both session flags from one help invocation. Oh My Pi prints the
-// same version across fork revisions that support different flags. An error names the command
-// and its output. Callers distinguish an unread help response from a flag absent in valid help.
+// ReadOmpSessionFlags reads both session flags from one help invocation. Oh My Pi prints the same
+// version across fork revisions that support different flags. An error names the command and its
+// output. Callers distinguish an unread help response from a flag absent in valid help.
 func ReadOmpSessionFlags(ctx context.Context, img Image) (OmpSessionFlags, error) {
 	const args = "--help"
 	r, err := img.answer(ctx, args)
@@ -206,12 +204,14 @@ func ReadOmpSessionFlags(ctx context.Context, img Image) (OmpSessionFlags, error
 	if strings.TrimSpace(r.stdout) == "" {
 		return OmpSessionFlags{}, fmt.Errorf("%s %s printed no help: %s", img.shown(), args, r.output())
 	}
-	flags := OmpSessionFlags{SessionID: bootprobe.SessionIDFlagAbsent, ResumeInCWD: bootprobe.ResumeInCWDFlagAbsent}
-	if sessionIDFlag.MatchString(r.stdout) {
-		flags.SessionID = bootprobe.SessionIDFlagTaken
-	}
-	if resumeInCWDFlag.MatchString(r.stdout) {
-		flags.ResumeInCWD = bootprobe.ResumeInCWDFlagTaken
+	flags := OmpSessionFlags{SessionID: bootprobe.OmpFlagAbsent, ResumeInCWD: bootprobe.OmpFlagAbsent}
+	for _, match := range ompFlag.FindAllStringSubmatch(r.stdout, -1) {
+		switch match[1] {
+		case "session-id":
+			flags.SessionID = bootprobe.OmpFlagTaken
+		case "resume-in-cwd":
+			flags.ResumeInCWD = bootprobe.OmpFlagTaken
+		}
 	}
 	return flags, nil
 }

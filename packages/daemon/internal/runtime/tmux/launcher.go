@@ -99,7 +99,7 @@ func (l ompLauncher) checkReviewerResume(ctx context.Context, spec runtime.Spawn
 	if err != nil {
 		return fmt.Errorf("the configured Oh My Pi invocation %s could not be checked for --resume-in-cwd: %w", image.Shown, err)
 	}
-	if flags.ResumeInCWD != bootprobe.ResumeInCWDFlagTaken {
+	if flags.ResumeInCWD != bootprobe.OmpFlagTaken {
 		return fmt.Errorf("the configured Oh My Pi invocation %s does not advertise --resume-in-cwd; this reviewer resume must keep its launch directory rather than fall back to the saved session directory: "+
 			"install an Oh My Pi that takes --resume-in-cwd (the cybermonklabs/oh-my-pi releases from v18.18.6-sami.20261203-024609)",
 			image.Shown)

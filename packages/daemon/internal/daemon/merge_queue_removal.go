@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -156,31 +157,32 @@ func (r *outbox) mergeQueueRemoval(ctx context.Context, row record.OutboxRow, pa
 		r.log.Info("outbox merge-queue removal finished undelivered: the issue left merging at that head", append(attributes, "why", left)...)
 		return nil
 	}
-	return r.deliverHeld(ctx, row, heldMessage{issue: issue, token: token, role: claim.RoleMerger,
+	return r.deliverHeld(ctx, row, heldMessage{issue: issue, phase: issue.Phase, token: token, role: claim.RoleMerger,
 		what: "the merge-queue removal of " + row.Issue, message: payload.Message(row.Issue, pr.Repo), attributes: attributes,
 		claimEnded: "outbox merge-queue removal finished undelivered: the merger's claim has failed or retired",
 		delivered:  "outbox merge-queue removal delivered to the merger"})
 }
 
 // heldMessage is one message a row delivers to a role of its issue and holds until a session of
-// that role takes it (deliverHeld): the issue, the role's claim token and the role, what names the
-// message in the row's waits and errors ("the merge-queue removal of LEGION-208"), the text
-// published, the attributes of the row's log lines, and the two lines the delivery itself logs: the
-// row's end on a claim that failed or retired, and the delivery. Each message is for the session
-// of the role's current launch: it is published only once that launch has registered its session,
-// and while the role's claim has no launch yet the row waits for the claim's first launch to
-// register its session, whatever the listener would answer. It is delivered unless the listener
-// names a session other than the one the claim records (deliverHeld). end, where set, is the row's
-// end itself, which deletes the row: end's delivered argument says whether the row was delivered,
-// and told is the launch the delivery reached, or zero if none is known. A merge-forward ask
-// sets creditUnnamedHolder to credit the launch read before a publish whose answer names no
-// holder. A conflict notice leaves it unset so that an unconfirmed recipient can still be told.
-// A nil end leaves the row's end to its settle.
+// that role takes it (deliverHeld): the issue, the message's phase, the role's claim token and
+// role, what names the message in the row's waits and errors ("the merge-queue removal of
+// LEGION-208"), the text published, the attributes of the row's log lines, and the two lines the
+// delivery itself logs: the row's end on a claim that failed or retired, and the delivery. Each
+// message is for the session of the role's current launch: it is published only once that launch
+// has registered its session, and while the role's claim has no launch yet the row waits for the
+// claim's first launch to register its session, whatever the listener would answer. It is
+// delivered unless the listener names a session other than the one the claim records
+// (deliverHeld). end, where set, is the row's end itself, which deletes the row: end's delivered
+// argument says whether the row was delivered, and told is the launch the delivery reached, or
+// zero if none is known. A merge-forward ask sets creditUnnamedHolder to credit the launch read
+// before a publish whose answer names no holder. A conflict notice leaves it unset so that an
+// unconfirmed recipient can still be told. A nil end leaves the row's end to its settle.
 // A held message tells no launch below sentLaunch, the launch the row was sent at
 // (record.MergeForwardMessage.SentLaunch). The row ends undelivered there and logs toldAlready.
 // Zero sets no minimum.
 type heldMessage struct {
 	issue               record.Issue
+	phase               phase.Phase
 	token               claim.Token
 	role                claim.Role
 	what                string
@@ -254,7 +256,7 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 	}
 	var reviewerWait error
 	if m.role == claim.RoleReviewer && r.supervisor != nil && r.supervisor.deps.DeliveryWaits != nil {
-		reviewerWait = r.supervisor.deps.DeliveryWaits(held.Claim)
+		reviewerWait = r.supervisor.deps.DeliveryWaits(held.Claim, supervise.Delivery{Phase: m.phase})
 		if reviewerWait != nil && !held.Released() {
 			return reviewerWait
 		}

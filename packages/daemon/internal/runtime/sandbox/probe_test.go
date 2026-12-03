@@ -311,7 +311,7 @@ func wantContains(t *testing.T, err error, wants ...string) {
 // agents' models resolved, the capability list checked, model fallback off, and an Oh My Pi
 // omp/18.18.6 whose help lists --session-id and --resume-in-cwd.
 func okLine(contract int) string {
-	return bootprobe.OKLine("/opt/omp/bin/omp", contract, bootprobe.SessionStorageSkipped, bootprobe.AgentModelsResolved, bootprobe.CapabilitiesAll, "off", "omp/18.18.6", bootprobe.SessionIDFlagTaken, bootprobe.ResumeInCWDFlagTaken)
+	return bootprobe.OKLine("/opt/omp/bin/omp", contract, bootprobe.SessionStorageSkipped, bootprobe.AgentModelsResolved, bootprobe.CapabilitiesAll, "off", "omp/18.18.6", bootprobe.OmpFlagTaken, bootprobe.OmpFlagTaken)
 }
 
 // Role references whose encoding the image's Decode refuses would fail the probe pod, and the
@@ -520,7 +520,7 @@ func TestProbeImageReportsTheModelFallbackMark(t *testing.T) {
 			g := newProbeRig(t, nil)
 			g.succeeds("probe-image: capability eval-js: present (Oh My Pi is its JavaScript runtime, and the launch probes ran it)\n" +
 				"probe-image: capability model-fallback: reported (the daemon reports it from the image probe's read at boot, or the plugin gate's under tmux)\n" +
-				bootprobe.OKLine("/opt/omp/bin/omp", 3, bootprobe.SessionStorageProbed, bootprobe.AgentModelsResolved, bootprobe.CapabilitiesAll, mark, "omp/18.18.6", bootprobe.SessionIDFlagTaken, bootprobe.ResumeInCWDFlagTaken) + "\n")
+				bootprobe.OKLine("/opt/omp/bin/omp", 3, bootprobe.SessionStorageProbed, bootprobe.AgentModelsResolved, bootprobe.CapabilitiesAll, mark, "omp/18.18.6", bootprobe.OmpFlagTaken, bootprobe.OmpFlagTaken) + "\n")
 
 			report, err := g.r.ProbeImage(g.ctx, probeOptions(t))
 
@@ -547,7 +547,7 @@ func TestProbeImagePassesTheLinesOfEitherRun(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			g := newProbeRig(t, nil)
 			g.succeeds("probe-image: capability eval-js: present (Oh My Pi is its JavaScript runtime, and the launch probes ran it)\n" +
-				bootprobe.OKLine("/opt/omp/bin/omp", 3, testCase.sessionStorage, bootprobe.AgentModelsResolved, bootprobe.CapabilitiesAll, bootprobe.ModelFallbackOff, "omp/18.18.6", bootprobe.SessionIDFlagTaken, bootprobe.ResumeInCWDFlagTaken) + "\n")
+				bootprobe.OKLine("/opt/omp/bin/omp", 3, testCase.sessionStorage, bootprobe.AgentModelsResolved, bootprobe.CapabilitiesAll, bootprobe.ModelFallbackOff, "omp/18.18.6", bootprobe.OmpFlagTaken, bootprobe.OmpFlagTaken) + "\n")
 
 			report, err := g.r.ProbeImage(g.ctx, probeOptions(t))
 
@@ -606,6 +606,10 @@ func ompLine(version, sessionID, resumeInCWD string) string {
 // of those three.
 const lineBeforeTheOmpMarks = "probe-image: OK (/opt/omp/bin/omp) session-storage=probed extensions=discovered agent-models=resolved capabilities=checked model-fallback=off daemon-api-version=3"
 
+// knownVersionWithoutResumeInCWD is an older OK line from the first CLI that reported its Oh My
+// Pi version and --session-id capability, before it reported --resume-in-cwd.
+const knownVersionWithoutResumeInCWD = "probe-image: OK (/opt/omp/bin/omp) session-storage=probed extensions=discovered agent-models=resolved capabilities=checked model-fallback=off omp-version=omp/18.18.6 omp-session-id=taken daemon-api-version=3"
+
 // Under an exchange audience every new Oh My Pi role starts with --session-id, so the probe passes
 // only an image whose OK line says its Oh My Pi takes it: a help that lists no such flag, a help
 // the probe could not read, and an older image's line, which carries neither omp mark, are each
@@ -623,11 +627,11 @@ func TestProbeImageRefusesAnOhMyPiWithoutSessionIDUnderAnExchangeAudience(t *tes
 		name, log string
 		want      string
 	}{
-		{"a help that lists no --session-id", ompLine("omp/18.18.6", bootprobe.SessionIDFlagAbsent, bootprobe.ResumeInCWDFlagTaken),
+		{"a help that lists no --session-id", ompLine("omp/18.18.6", bootprobe.OmpFlagAbsent, bootprobe.OmpFlagTaken),
 			"Succeeded, but its Oh My Pi, omp/18.18.6, does not take --session-id (omp-session-id=absent: its help lists no such flag)"},
-		{"a help the probe could not read", ompLine("omp/18.18.6", bootprobe.SessionIDFlagUnread, bootprobe.ResumeInCWDFlagTaken),
+		{"a help the probe could not read", ompLine("omp/18.18.6", bootprobe.OmpFlagUnread, bootprobe.OmpFlagTaken),
 			"Succeeded, but the probe could not read whether its Oh My Pi, omp/18.18.6, takes --session-id (omp-session-id=unread: the log tail says why)"},
-		{"a help and a version the probe could not read", ompLine(bootprobe.OmpVersionUnread, bootprobe.SessionIDFlagUnread, bootprobe.ResumeInCWDFlagTaken),
+		{"a help and a version the probe could not read", ompLine(bootprobe.OmpVersionUnread, bootprobe.OmpFlagUnread, bootprobe.OmpFlagTaken),
 			"Succeeded, but the probe could not read whether its Oh My Pi, whose version the probe could not read, takes --session-id"},
 		{"an older image's OK line, with neither mark", lineBeforeTheOmpMarks,
 			"Succeeded, but its legion CLI predates the omp-session-id mark and reports no Oh My Pi version, so nothing shows that its Oh My Pi takes --session-id"},
@@ -660,11 +664,11 @@ func TestProbeImagePassesAnOhMyPiThatTakesSessionIDOrNoExchangeAudience(t *testi
 		version, sessionID string
 		resumeInCWD        string
 	}{
-		{"--session-id taken under an exchange audience", exchangeKeyed(), ompLine("omp/18.18.6", bootprobe.SessionIDFlagTaken, bootprobe.ResumeInCWDFlagTaken), "omp/18.18.6", bootprobe.SessionIDFlagTaken, bootprobe.ResumeInCWDFlagTaken},
-		{"no --session-id and no agent secrets", withOptions(func(*Options) {}), ompLine("omp/18.18.6", bootprobe.SessionIDFlagAbsent, bootprobe.ResumeInCWDFlagTaken), "omp/18.18.6", bootprobe.SessionIDFlagAbsent, bootprobe.ResumeInCWDFlagTaken},
+		{"--session-id taken under an exchange audience", exchangeKeyed(), ompLine("omp/18.18.6", bootprobe.OmpFlagTaken, bootprobe.OmpFlagTaken), "omp/18.18.6", bootprobe.OmpFlagTaken, bootprobe.OmpFlagTaken},
+		{"no --session-id and no agent secrets", withOptions(func(*Options) {}), ompLine("omp/18.18.6", bootprobe.OmpFlagAbsent, bootprobe.OmpFlagTaken), "omp/18.18.6", bootprobe.OmpFlagAbsent, bootprobe.OmpFlagTaken},
 		{"no --session-id under an enrollment with no exchange audience", withOptions(func(o *Options) {
 			o.AgentSecrets = &AgentSecrets{URL: "https://secrets.internal.example", Audience: "agent-secrets", TokenExpiry: time.Hour}
-		}), ompLine("omp/18.18.6", bootprobe.SessionIDFlagAbsent, bootprobe.ResumeInCWDFlagTaken), "omp/18.18.6", bootprobe.SessionIDFlagAbsent, bootprobe.ResumeInCWDFlagTaken},
+		}), ompLine("omp/18.18.6", bootprobe.OmpFlagAbsent, bootprobe.OmpFlagTaken), "omp/18.18.6", bootprobe.OmpFlagAbsent, bootprobe.OmpFlagTaken},
 		{"an older image's OK line, with neither mark, and no exchange audience", withOptions(func(*Options) {}), lineBeforeTheOmpMarks, "", "", ""},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -697,17 +701,21 @@ func TestProbeImagePassesAnOhMyPiThatTakesSessionIDOrNoExchangeAudience(t *testi
 func TestProbeImageRequiresResumeInCWDOnlyForAnOMPReviewer(t *testing.T) {
 	t.Parallel()
 	for _, testCase := range []struct {
-		name, flag, want string
-		require          bool
+		name, log, want string
+		require         bool
 	}{
-		{"a selected image with the flag", bootprobe.ResumeInCWDFlagTaken, "", true},
-		{"a selected OMP reviewer image without the flag", bootprobe.ResumeInCWDFlagAbsent,
+		{"a selected image with the flag", ompLine("omp/18.18.6", bootprobe.OmpFlagTaken, bootprobe.OmpFlagTaken), "", true},
+		{"a selected OMP reviewer image without the flag", ompLine("omp/18.18.6", bootprobe.OmpFlagTaken, bootprobe.OmpFlagAbsent),
 			"does not take --resume-in-cwd (omp-resume-in-cwd=absent: its help lists no such flag)", true},
-		{"an older image while the reviewer uses another backend", bootprobe.ResumeInCWDFlagAbsent, "", false},
+		{"a selected OMP reviewer image whose help was unread", ompLine("omp/18.18.6", bootprobe.OmpFlagTaken, bootprobe.OmpFlagUnread),
+			"could not read whether its Oh My Pi, omp/18.18.6, takes --resume-in-cwd (omp-resume-in-cwd=unread: the log tail says why)", true},
+		{"an older resume mark with a known version", knownVersionWithoutResumeInCWD,
+			"predates the omp-resume-in-cwd mark, but its OK line reports Oh My Pi omp/18.18.6", true},
+		{"an older image while the reviewer uses another backend", ompLine("omp/18.18.6", bootprobe.OmpFlagTaken, bootprobe.OmpFlagAbsent), "", false},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			g := newProbeRig(t, nil)
-			g.succeeds(ompLine("omp/18.18.6", bootprobe.SessionIDFlagTaken, testCase.flag) + "\n")
+			g.succeeds(testCase.log + "\n")
 			probe := probeOptionsToDeadline(t)
 			probe.RequireResumeInCWD = testCase.require
 
@@ -762,11 +770,11 @@ func TestProbeImageRefusesWhatTheProbePodAnswered(t *testing.T) {
 				"legion probe-image: capability browser is missing: /nonexistent/chromium (PUPPETEER_EXECUTABLE_PATH) --version: fork/exec /nonexistent/chromium: no such file or directory")
 		}, []string{"Failed (container probe terminated", "exit code 1", "capability browser is missing"}},
 		{"a build-time probe's result", func(g *probeRig) {
-			g.succeeds(bootprobe.OKLine("/opt/omp/bin/omp", 3, bootprobe.SessionStorageProbed, bootprobe.AgentModelsSkipped, bootprobe.CapabilitiesAll, "off", "omp/18.18.6", bootprobe.SessionIDFlagTaken, bootprobe.ResumeInCWDFlagTaken))
+			g.succeeds(bootprobe.OKLine("/opt/omp/bin/omp", 3, bootprobe.SessionStorageProbed, bootprobe.AgentModelsSkipped, bootprobe.CapabilitiesAll, "off", "omp/18.18.6", bootprobe.OmpFlagTaken, bootprobe.OmpFlagTaken))
 		},
 			[]string{"without resolving the prompt-named agents' models (its OK line's agent-models mark: skipped, where the daemon's probe requires resolved)"}},
 		{"a probe that left the browser row unchecked", func(g *probeRig) {
-			g.succeeds(bootprobe.OKLine("/opt/omp/bin/omp", 3, bootprobe.SessionStorageProbed, bootprobe.AgentModelsResolved, bootprobe.CapabilitiesBrowserSkipped, "off", "omp/18.18.6", bootprobe.SessionIDFlagTaken, bootprobe.ResumeInCWDFlagTaken))
+			g.succeeds(bootprobe.OKLine("/opt/omp/bin/omp", 3, bootprobe.SessionStorageProbed, bootprobe.AgentModelsResolved, bootprobe.CapabilitiesBrowserSkipped, "off", "omp/18.18.6", bootprobe.OmpFlagTaken, bootprobe.OmpFlagTaken))
 		},
 			[]string{"Succeeded without checking the whole capability list (its OK line's capabilities mark: browser-skipped, where the daemon's probe requires checked)"}},
 		{"a CLI that predates the discovery-on pod lane", func(g *probeRig) {
