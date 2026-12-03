@@ -18,7 +18,6 @@ import {
   type LegionDaemonClient,
 } from "@legion/pi-shared/daemon-client";
 import { currentSessionID } from "@legion/pi-shared/dispatch-session-id";
-import { nextFallbackModel } from "@legion/pi-shared/fallback-chain";
 import { findPushedBranchHead, paneHandoffReport } from "@legion/pi-shared/handoff-record";
 import { matchInjectedUserTurn } from "@legion/pi-shared/injected-user-turns";
 import {
@@ -267,10 +266,10 @@ export default function legionExtension(pi: PiApi): void {
     const claim = claimSession.capability(context.sessionManager.getSessionId());
     return ownerAccepting && claim?.role === "architect";
   };
-  // Every Legion role falls back down Oh My Pi's model chain when a provider's content filter
-  // refuses its turn (INFRA-956 R1), the architect and the controller included, so the model
-  // fallback gates on the session holding a Legion claim of any kind rather than on
-  // `phaseWorkerSession`, which excludes an architect and serves the phase reminder alone.
+  // Every Legion role records a provider's content filter that refuses its turn with Oh My Pi
+  // (INFRA-956 R1), the architect and the controller included, so the model fallback gates on the
+  // session holding a Legion claim of any kind rather than on `phaseWorkerSession`, which
+  // excludes an architect and serves the phase reminder alone.
   const legionClaimSession = (context: CommandContext | SessionContext): boolean => {
     const sessionID = context.sessionManager.getSessionId();
     return (
@@ -278,9 +277,9 @@ export default function legionExtension(pi: PiApi): void {
       controllerSession.isClaimedSession(sessionID)
     );
   };
-  // A `task` subagent walks its own chain and must not move the pane's model, and a session with
-  // no claim is nobody's Legion role; the subagent check is the same one session_start asks, so
-  // it is settled by the time any of these hooks runs.
+  // A `task` subagent is its own session, whose failures Oh My Pi records as its own, and a
+  // session with no claim is nobody's Legion role; the subagent check is the same one
+  // session_start asks, so it is settled by the time any of these hooks runs.
   const modelFallbackSession = async (context: SessionContext): Promise<boolean> =>
     !(await checkSubagentSession(context)) && legionClaimSession(context);
   // The claim this pane holds, read live from whatever session the pane is on: the reminder's
@@ -344,15 +343,11 @@ export default function legionExtension(pi: PiApi): void {
     log: logger,
   });
 
-  // The model fallback (src/model-fallback.ts): the plugin's own step down the chain for a content
-  // filter the host left where it is. Oh My Pi keeps every cooldown and makes every return; the
-  // plugin keeps no clock, no record and no return.
-  const modelFallback = createModelFallback({
-    setModel: async (model) => (await pi.setModel?.(model)) === true,
-    now: () => Date.now(),
-    nextModel: nextFallbackModel,
-    log: logger,
-  });
+  // The model fallback (src/model-fallback.ts): a content filter the host left where it is, which
+  // the plugin records with Oh My Pi as a failure of the model that served the turn. Oh My Pi's
+  // router keeps every cooldown and chooses every route; the plugin keeps no clock, no deadline
+  // and no record of its own, and sets no model.
+  const modelFallback = createModelFallback({ log: logger });
 
   // The host's own classifier of a `cyber_policy` refusal, read as a string-literal import when
   // the first refusal comes, since the module exists only inside Oh My Pi and `bun test` has no
@@ -923,19 +918,11 @@ export default function legionExtension(pi: PiApi): void {
     return messages === undefined ? undefined : { messages };
   });
 
-  // The host walked this session's own fallback chain, and keeps that fallback's cooldown and
-  // return. The event's own reason says whether a content filter earned the walk, and a settled
-  // turn says so for a host build whose event carries none (src/model-fallback.ts).
-  pi.on("retry_fallback_applied", async (event, context) => {
-    if (!(await modelFallbackSession(context))) return;
-    modelFallback.hostWalked(event, context);
-  });
-
-  // A turn that has settled: a content filter the host did not walk is walked here, and any other
-  // end leaves the model where it is.
+  // A turn that has settled: a content filter the host left where it is is recorded with Oh My Pi
+  // here, and any other end records nothing.
   pi.on("agent_end", async (event, context) => {
     if (!(await modelFallbackSession(context))) return;
-    await modelFallback.turnSettled(event, context);
+    modelFallback.turnSettled(event, context);
   });
 
   // Mirrors envoy.ts: only a switch reports why the session changed; a branch or a tree

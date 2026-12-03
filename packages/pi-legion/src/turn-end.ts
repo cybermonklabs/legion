@@ -11,9 +11,9 @@ import type { AgentEndEvent, AgentEndMessage } from "@legion/pi-shared/pi-types"
  * end sets neither flag (`AgentEndEvent`), so it reads as settled here.
  *
  * Both readers of a settled turn ask this one question, so they never disagree about what a turn
- * is: the model fallback, which would step the session down twice (`./model-fallback`), and the
- * turn-outcome report, which would count each refused step of a fallback walk as one more refused
- * turn (`./turn-outcome`).
+ * is: the model fallback, which would record a refusal Oh My Pi goes on from
+ * (`./model-fallback`), and the turn-outcome report, which would count each refused step of a
+ * fallback walk as one more refused turn (`./turn-outcome`).
  */
 export function turnGoesOn(event: AgentEndEvent): boolean {
   return event.willContinue === true && event.awaitingAsyncWork !== true;

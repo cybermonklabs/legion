@@ -399,7 +399,9 @@ type TestPi = {
   readonly sendUserMessage: PiApi["sendUserMessage"];
   readonly appendEntry: PiApi["appendEntry"];
   readonly setSessionName: PiApi["setSessionName"];
-  readonly setModel: PiApi["setModel"];
+  /** The host's `pi.setModel`, which this repository's `PiApi` no longer declares: the plugin
+   * sets no model (R4 of dispatch://LINUX-2309/spec), so a call shows in `models.set`. */
+  readonly setModel: (model: HostModel) => Promise<boolean>;
   readonly getActiveTools: () => readonly string[];
   readonly setActiveTools: (tools: string[]) => Promise<void>;
   readonly on: (
@@ -556,26 +558,34 @@ type AppendedEntry = {
  * process and a `/new` clears its title in place. `set` records each `pi.setSessionName` call. */
 type HostTitle = { name?: string; source?: "auto" | "user"; readonly set: string[] };
 
-/** The session's model as the pinned host holds it, for the model fallback
- * (`src/model-fallback.ts`). `set` records each `pi.setModel` call; `answers` is what that call
- * answers, false being a model this session holds no credential for; `current` is the selector
- * the session runs now; `unresolvable` are the selectors `ctx.models.resolve` answers nothing
- * for; `suppressed` are the ones the host itself holds suppressed; and `changes` are the
- * `model_change` entries each accepted switch appended, as the host appends one with the
- * ordinary role (`session/model-controls.ts:327-331` at the pinned tag). */
+/** The session's model as Oh My Pi's router holds it, for the model fallback
+ * (`src/model-fallback.ts`): `current` is the route serving the session, `failures` are the
+ * `ctx.models.recordFailure` calls the router was given, in order, and `set` records each
+ * `pi.setModel` call, which the plugin never makes. */
 type HostModels = {
   readonly set: HostModel[];
-  answers: boolean;
   current: string;
-  readonly unresolvable: Set<string>;
-  readonly suppressed: Set<string>;
-  readonly changes: unknown[];
+  readonly failures: { readonly model: string; readonly failure: unknown }[];
 };
 
 /** A selector as the host resolves it. */
 function hostModel(selector: string): HostModel {
   const [provider, id] = selector.split("/");
   return { provider: provider ?? "", id: id ?? "" };
+}
+
+/** A pane's `ctx.models` on the router's host: `current` names `models.current`, and
+ * `recordFailure` records into `models.failures` and answers a five-minute cooldown. */
+function routerModels(models: HostModels): NonNullable<SessionContext["models"]> {
+  return {
+    list: () => [],
+    current: () => hostModel(models.current),
+    resolve: (spec) => hostModel(spec),
+    recordFailure: (model, failure) => {
+      models.failures.push({ model: `${model.provider}/${model.id}`, failure });
+      return Date.now() + 300_000;
+    },
+  };
 }
 
 async function createPi(
@@ -621,14 +631,7 @@ async function createPi(
   const sentUserMessages: string[] = [];
   const sentUserMessageOptions: unknown[] = [];
   const entries: AppendedEntry[] = [];
-  const models: HostModels = {
-    set: [],
-    answers: true,
-    current: "anthropic/claude-opus-5-5",
-    unresolvable: new Set(),
-    suppressed: new Set(),
-    changes: [],
-  };
+  const models: HostModels = { set: [], current: "anthropic/claude-opus-5-5", failures: [] };
   const title: HostTitle = { set: [] };
   const activeTools = ["read", "task", "wait"];
   const property = (): ZodNumberProperty => ({
@@ -680,16 +683,6 @@ async function createPi(
     },
     setModel: async (model) => {
       models.set.push(model);
-      if (!models.answers) return false;
-      const selector = `${model.provider}/${model.id}`;
-      models.changes.push({
-        type: "model_change",
-        id: `model-change-${models.changes.length + 1}`,
-        model: selector,
-        role: "default",
-        resolvedModelIsFallback: false,
-      });
-      models.current = selector;
       return true;
     },
     on: (eventName, handler) => {
@@ -1134,22 +1127,10 @@ async function claimPane(options: {
     ...base,
     sessionManager: {
       ...base.sessionManager,
-      // What the session was resumed with, then the `model_change` every accepted `pi.setModel`
-      // appended, in the order the host's branch holds them.
-      getBranch: () => [...(options.branch ?? []), ...fixture.models.changes],
+      // What the session was resumed with.
+      getBranch: () => [...(options.branch ?? [])],
     },
-    models: {
-      list: () => [],
-      current: () => hostModel(fixture.models.current),
-      resolve: (spec) => (fixture.models.unresolvable.has(spec) ? undefined : hostModel(spec)),
-    },
-    modelRegistry: {
-      // The chain walk reaches Oh My Pi's own modules, which resolve only inside it, so no test
-      // pane walks one; the lookup is here because the runner refuses a host without it.
-      find: () => undefined,
-      hasProvider: () => true,
-      isSelectorSuppressed: (selector) => fixture.models.suppressed.has(selector),
-    },
+    models: routerModels(fixture.models),
     setInterval: (callback) => {
       intervals.push(callback);
     },
@@ -9125,22 +9106,32 @@ describe.skipIf(skip)("the recreated-workspace notice", () => {
 });
 
 // The model fallback (src/model-fallback.ts) as the entry wires it: every Legion role gets it, the
-// architect included. Oh My Pi keeps every cooldown and makes every return, so the entry writes
-// no record of its own into the transcript, reads none back, and no hook of its moves the model.
+// architect and the controller included. Oh My Pi's router keeps every cooldown and chooses every
+// route, so the entry records a content filter that ends a settled turn with Oh My Pi
+// (`ctx.models.recordFailure`, of the route that served the turn) and does nothing else: it sets
+// no model, writes no record of its own into the transcript and reads none back (R4 of
+// dispatch://LINUX-2309/spec).
 describe("the model fallback", () => {
   const OPUS = "anthropic/claude-opus-5-5";
   const SONNET = "anthropic/claude-sonnet-5";
   /** The custom entry type an earlier build of this plugin wrote its cooldown record under. */
   const EARLIER_RECORD = "legion-model-fallback";
-  /** The `model_change` Oh My Pi appends before it emits `retry_fallback_applied` for a walk of
-   * the session's own chain (`fallback-event.ts` in sjawhar/dotfiles). */
-  const walked = {
-    type: "model_change",
-    id: "mc-fallback",
-    model: SONNET,
-    role: "fallback",
-    resolvedModelIsFallback: true,
-  };
+  /** Anthropic's refusal text, as the provider ends a turn with it. */
+  const REFUSAL_TEXT = "Refusal (reasoning_extraction): no";
+  /** A settled turn a content filter ended after the model sent text, which Oh My Pi leaves where
+   * it is; a new reply object each time, as each run's own reply is. */
+  const refused = () => ({
+    messages: [
+      {
+        role: "assistant",
+        content: [{ type: "text", text: "Looking at it." }],
+        stopReason: "error",
+        errorMessage: REFUSAL_TEXT,
+      },
+    ],
+  });
+  /** The one failure the router is given for a refusal of `route`. */
+  const failureOf = (route: string) => ({ model: route, failure: { reason: REFUSAL_TEXT } });
   const records = (pane: { readonly entries: readonly AppendedEntry[] }) =>
     pane.entries.filter((saved) => saved.customType === EARLIER_RECORD);
   /** Every hook of the entry that an earlier build made its return from, run once. */
@@ -9153,18 +9144,29 @@ describe("the model fallback", () => {
   };
 
   // One rule for every fallback (dispatch://LINUX-2296/comment/7ff463a6-225f-4e14-9e4b-3f213e7eff98):
-  // the host's walk is the host's to cool and to return from.
-  test("an architect's own session takes the host's walk, writes nothing and moves no model", async () => {
-    const pane = await bootPane({ role: "architect", issue: "REPO-42", branch: [walked] });
-    pane.models.current = SONNET;
+  // the router cools the route that failed and chooses the next run's.
+  test("an architect's settled refusal is one failure recorded with Oh My Pi, and the entry sets no model and writes nothing", async () => {
+    const pane = await bootPane({ role: "architect", issue: "REPO-42" });
 
-    await pane.handlers.get("retry_fallback_applied")?.(
-      { from: OPUS, to: SONNET, role: "default" },
-      pane.context
-    );
+    await hook(pane.handlers, "agent_end")(refused(), pane.context);
     await runHooks(pane, pane.context);
 
+    expect(pane.models.failures).toEqual([failureOf(OPUS)]);
+    expect(pane.models.set).toEqual([]);
     expect(records(pane)).toEqual([]);
+  });
+
+  test("a refusal of the route the router moved the session to is that route's failure, and a clean turn records nothing", async () => {
+    const pane = await bootPane({ role: "implementer", issue: "REPO-43" });
+    pane.models.current = SONNET;
+
+    await hook(pane.handlers, "agent_end")(refused(), pane.context);
+    await hook(pane.handlers, "agent_end")(
+      { messages: [{ role: "assistant", stopReason: "stop" }] },
+      pane.context
+    );
+
+    expect(pane.models.failures).toEqual([failureOf(SONNET)]);
     expect(pane.models.set).toEqual([]);
   });
 
@@ -9179,118 +9181,89 @@ describe("the model fallback", () => {
     },
   };
 
-  test("a relaunched worker takes no return from a record an earlier build wrote", async () => {
-    const pane = await bootPane({
-      role: "implementer",
-      issue: "REPO-43",
-      branch: [walked, recorded],
-    });
+  test("a relaunched worker takes no return from a record an earlier build wrote, and records its own refusal with Oh My Pi", async () => {
+    const pane = await bootPane({ role: "implementer", issue: "REPO-43", branch: [recorded] });
     pane.models.current = SONNET;
 
     await runHooks(pane, pane.context);
-
     expect(pane.models.set).toEqual([]);
+
+    await hook(pane.handlers, "agent_end")(refused(), pane.context);
+    expect(pane.models.failures).toEqual([failureOf(SONNET)]);
     expect(records(pane)).toEqual([]);
   });
 
-  /** The model the session ran on before that walk, as the branch records it. */
-  const ranOn = {
-    type: "model_change",
-    id: "mc-opus",
-    timestamp: new Date(Date.now() - 3 * 3_600_000).toISOString(),
-    model: OPUS,
-    role: "default",
-    resolvedModelIsFallback: false,
-  };
-  /** The same walk as a branch written before this process started holds it: two hours back. */
-  const walkedTwoHoursAgo = {
-    ...walked,
-    timestamp: new Date(Date.now() - 2 * 3_600_000).toISOString(),
-  };
+  /** The `model_change` entries an earlier build's fallback left on a branch: the model the
+   * session ran on, and the host's walk off it two hours back. */
+  const earlierFallback = [
+    {
+      type: "model_change",
+      id: "mc-opus",
+      timestamp: new Date(Date.now() - 3 * 3_600_000).toISOString(),
+      model: OPUS,
+      role: "default",
+      resolvedModelIsFallback: false,
+    },
+    {
+      type: "model_change",
+      id: "mc-fallback",
+      timestamp: new Date(Date.now() - 2 * 3_600_000).toISOString(),
+      model: SONNET,
+      role: "fallback",
+      resolvedModelIsFallback: true,
+    },
+  ];
 
-  test("a session already on a fallback when this build starts is neither armed nor moved back", async () => {
-    const pane = await bootPane({
-      role: "implementer",
-      issue: "REPO-43",
-      branch: [ranOn, walkedTwoHoursAgo],
-    });
-    pane.models.current = SONNET;
-
-    await runHooks(pane, pane.context);
-
-    expect(records(pane)).toEqual([]);
-    expect(pane.models.set).toEqual([]);
-  });
-
-  test("a session change onto a branch that sits on a fallback moves no model", async () => {
+  test("a session change onto a branch an earlier fallback left moves no model, and the session's refusal is recorded", async () => {
     const pane = await bootPane({ role: "implementer", issue: "REPO-43" });
     pane.models.current = SONNET;
     const landed: SessionContext = {
       ...pane.context,
-      sessionManager: {
-        ...pane.context.sessionManager,
-        getBranch: () => [ranOn, walkedTwoHoursAgo, ...pane.models.changes],
-      },
+      sessionManager: { ...pane.context.sessionManager, getBranch: () => earlierFallback },
     };
 
     await pane.handlers.get("session_switch")?.({ reason: "switch" }, landed);
     await runHooks(pane, landed);
+    await hook(pane.handlers, "agent_end")(refused(), landed);
 
+    expect(pane.models.set).toEqual([]);
+    expect(pane.models.failures).toEqual([failureOf(SONNET)]);
     expect(records(pane)).toEqual([]);
-    expect(pane.models.set).toEqual([]);
   });
 
-  test("a session that holds no Legion claim moves no model", async () => {
-    const pane = await claimPane({ role: "implementer", issue: "REPO-43", branch: [walked] });
-    pane.models.current = SONNET;
+  test("a session that holds no Legion claim records nothing, and a claimed one records its refusal", async () => {
+    const unclaimed = await claimPane({ role: "implementer", issue: "REPO-43" });
+    await hook(unclaimed.handlers, "agent_end")(refused(), unclaimed.context);
+    expect(unclaimed.models.failures).toEqual([]);
+    expect(unclaimed.models.set).toEqual([]);
+    expect(unclaimed.entries).toEqual([]);
 
-    await pane.handlers.get("retry_fallback_applied")?.(
-      { from: OPUS, to: SONNET, role: "default" },
-      pane.context
-    );
-    await pane.handlers.get("context")?.({ messages: [] }, pane.context);
-
-    expect(pane.entries).toEqual([]);
-    expect(pane.models.set).toEqual([]);
+    const claimed = await bootPane({ role: "implementer", issue: "REPO-44" });
+    await hook(claimed.handlers, "agent_end")(refused(), claimed.context);
+    expect(claimed.models.failures).toEqual([failureOf(OPUS)]);
   });
 
-  // A controller resumed on a fallback registers its claim from a command, not at
-  // `session_start`; the claim reads nothing of the fallback back, and the host makes the return.
-  test("neither controller claim command reads a fallback back or moves the model", async () => {
-    for (const command of ["legion-controller-start", "legion-claim-controller"]) {
-      const sessionId = `ses_controller_${command}`;
-      const controller = await launchedController({ sessionId });
-      const base = controller.context(sessionId);
-      const session: SessionContext = {
-        ...base,
-        sessionManager: {
-          ...base.sessionManager,
-          getBranch: () => [ranOn, walkedTwoHoursAgo, ...controller.models.changes],
-        },
-        models: {
-          list: () => [],
-          current: () => hostModel(controller.models.current),
-          resolve: (spec) => hostModel(spec),
-        },
-      };
-      controller.models.current = SONNET;
-      await controller.handlers.get("session_start")?.({}, session);
+  // A controller registers its claim from its start command, not at `session_start`; its
+  // refusals are recorded with Oh My Pi as any role's are, and nothing moves its model.
+  test("a controller's refusal is recorded with Oh My Pi once its start command claims it, and no model is set", async () => {
+    const sessionId = "ses_controller_fallback";
+    const controller = await launchedController({ sessionId });
+    const base = controller.context(sessionId);
+    const session: SessionContext = {
+      ...base,
+      sessionManager: { ...base.sessionManager, getBranch: () => earlierFallback },
+      models: routerModels(controller.models),
+    };
+    controller.models.current = SONNET;
+    await controller.handlers.get("session_start")?.({}, session);
 
-      if (command === "legion-controller-start") {
-        expect(await runStartCommand(controller, session)).toEqual([]);
-      } else {
-        const claimCommand = controller.commands.find((each) => each.name === command);
-        if (claimCommand === undefined) throw new Error(`${command} was not registered`);
-        await claimCommand.handler("", commandContext(session));
-      }
-      await runHooks(controller, session);
+    expect(await runStartCommand(controller, session)).toEqual([]);
+    await runHooks(controller, session);
+    await hook(controller.handlers, "agent_end")(refused(), session);
 
-      expect({ command, records: records(controller), set: controller.models.set }).toEqual({
-        command,
-        records: [],
-        set: [],
-      });
-    }
+    expect(controller.models.failures).toEqual([failureOf(SONNET)]);
+    expect(records(controller)).toEqual([]);
+    expect(controller.models.set).toEqual([]);
   });
 });
 
