@@ -170,18 +170,19 @@ func TestMigrationTaskCopiesKeepsEachTaskAndEveryOutboxKind(t *testing.T) {
 
 // The way back of 20261202072600, the last paragraph of its header (migrations.WayBack), leaves the
 // schema of the release before: each column, constraint, function, index and version recorded of a
-// database migrated through every version but this one and the two above it,
-// 20261202072700_pull_requests_by_task and 20261202200000_task_held, which the store here, migrated
-// through this version, never applied (schemaShape), so the kind check it writes again is the list
-// of 20261201223438_merged_new_work. On a database at this version that holds a queued task_branch
-// row and an issue_branch row, a task with its branch and the needs whose join conflicted, and the
-// names its generation gave, the way back deletes the task_branch row and keeps the other, writes
-// the kind check again so that it refuses task_branch and admits every other kind the lanes run and
-// the three of the close wait that no lane runs (verifyingOutboxKinds), drops plan_tasks.branch,
-// plan_tasks.join_conflicts and plan_branches and keeps the task, and deletes the version row. The
-// roll forward's Migrate then applies the file again over the rows queued meanwhile: the task reads
-// no branch and no conflicted join, the generation that holds it has given the issue's branch
-// alone, as to the one task of a plan of one, and the outbox queues a task_branch row again.
+// database migrated through every embedded version below this one (migrateThrough), and none of
+// the versions above it, whatever later parts add there, since the store here, migrated through
+// this version, never applied any of them (schemaShape), so the kind check it writes again is the
+// list of 20261201223438_merged_new_work. On a database at this version that holds a queued
+// task_branch row and an issue_branch row, a task with its branch and the needs whose join
+// conflicted, and the names its generation gave, the way back deletes the task_branch row and
+// keeps the other, writes the kind check again so that it refuses task_branch and admits every
+// other kind the lanes run and the three of the close wait that no lane runs
+// (verifyingOutboxKinds), drops plan_tasks.branch, plan_tasks.join_conflicts and plan_branches and
+// keeps the task, and deletes the version row. The roll forward's Migrate then applies the file
+// again over the rows queued meanwhile: the task reads no branch and no conflicted join, the
+// generation that holds it has given the issue's branch alone, as to the one task of a plan of one,
+// and the outbox queues a task_branch row again.
 //
 // The control: a way back that writes the kind check again with task_branch still in it, where a
 // task_branch row is queued after the way back.
@@ -226,7 +227,7 @@ func TestTheTaskCopiesWayBackLeavesTheReleaseBeforesSchemaAndTheMigrationApplies
 		}
 	}
 	released := emptyStore(t)
-	migrateAllBut(t, released, migrations.TaskCopies, pullRequestsByTaskVersion, taskHeldVersion)
+	migrateThrough(t, released, migrations.TaskCopies-1)
 	if got, want := schemaShape(t, store), schemaShape(t, released); !slices.Equal(got, want) {
 		extra, missing := shapeDiff(got, want)
 		t.Fatalf("the store after the way back is not the store the release before migrated:\nit holds besides: %q\nit lacks: %q", extra, missing)
