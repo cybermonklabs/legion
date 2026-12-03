@@ -63,7 +63,8 @@ const cutoverMergerTold = "The cutover from a Legion build with the phase `await
 //     holds for the operator. The owners' read answers no live claim, which the boot relaunches
 //     onto this daemon's plugin and whose ready gives it its phase's task (readyWorkerTask), and
 //     no failed claim, which waits for the architect.
-//   - its pull request record is open: the merger merges an open pull request, and the architect
+//   - the record of the pull request of its task that merges is open
+//     (record.Store.MergePullRequestRow): the merger merges an open pull request, and the architect
 //     is told of one closed unmerged.
 //   - the merger's phase row holds a READY head (HandoffCommit): the old build moved the issue
 //     to awaiting_merge on that completion.
@@ -147,7 +148,7 @@ func (e *Engine) cutoverStoppedMerger(ctx context.Context, tx pgx.Tx, owner susp
 	if issue.Phase != phase.Merging || owner.run.Claim.SuspendedBy != supervise.SuspendedByReleased {
 		return false, nil
 	}
-	pr, err := e.store.PullRequestRow(ctx, tx, issue.Key)
+	pr, err := e.store.MergePullRequestRow(ctx, tx, issue.Key)
 	if err != nil || pr == nil || pr.State != record.PullRequestOpen {
 		return false, err
 	}
