@@ -410,8 +410,9 @@ export function AskBody({
    *  `data-ask-answer` and its number keys find options by `data-ask-option`. The box grows
    *  with its text up to half the window
    *  (`growingField`), so a reason that Dispatch wrote after a form refusal shows whole and Answer
-   *  stays on the screen. Under 1280 px it is two of its lines tall at least, the area's `rows` as
-   *  the reply box draws them, which `growingField` gives it. */
+   *  stays on the screen. Below `xl` with a coarse pointer, under the touch floor, it is two of
+   *  its lines tall at least, the area's `rows` as the reply box draws them, which `growingField`
+   *  gives it. */
   const answerArea = (
     <AskAnswerArea
       actions={answerActions}

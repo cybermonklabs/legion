@@ -665,11 +665,12 @@ function ComponentRow({
                   {parents.map((parent) => parent.title).join(" / ")}
                 </p>
               )}
-              {/* Phone styles.css makes every `a` inline-flex: as an inline-level box a `block`
-                  link shrink-wraps to its nowrap title and widens the page, and a nowrap title
-                  straight inside an inline-flex link is an anonymous flex item that cannot
-                  shrink. So the link is a flex item (its width comes from the flex algorithm)
-                  and the title a `min-w-0` item that truncates inside it. */}
+              {/* Below 1280 px, where a pointer of the device is coarse, `styles.css` makes the
+                  link inline-flex. As an inline-level box a `block` link shrink-wraps to its
+                  nowrap title and widens the page. A nowrap title straight inside an inline-flex
+                  link is an anonymous flex item that cannot shrink. So the link is a flex item
+                  (its width comes from the flex algorithm) and the title a `min-w-0` item
+                  that truncates inside it. */}
               <div className="flex min-w-0">
                 <Link
                   className={`flex min-h-11 min-w-0 flex-1 items-center py-2 font-medium md:min-h-0 md:py-0 ${textPrimaryOnSurface} ${linkHoverText}`}
