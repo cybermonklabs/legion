@@ -507,7 +507,7 @@ func (e *Engine) mergedEntry(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	if err := e.closeEarlierCheck(ctx, tx, issue); err != nil {
 		return issue, nil, err
 	}
-	merger, err := e.phaseRow(ctx, tx, issue.Key, claim.RoleMerger)
+	merger, err := e.phaseRow(ctx, tx, issue, claim.RoleMerger)
 	if err != nil {
 		return issue, nil, err
 	}

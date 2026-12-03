@@ -159,11 +159,12 @@ func TestTheMigrationOfMergedNewWork(t *testing.T) {
 // stranding its own version. Block B has taken the done-by-checks version row, so the statements
 // that read the defects table and restore the two kind checks are guarded off, and the
 // unconditional deletes, the column drop and the version-row delete still run. The store is
-// migrated through 20261203040055_tree_run, and the ways back of the six migrations above this one
-// in that store run first, newest first, as a rollback runs them: the tree run's, the outbox kinds'
-// 20261203030347, the stacked merge record's 20261203030000_merged_into_issue_base, the branch
-// refusals', 20261202072700_pull_requests_by_task's and then the task copies'. The store holds no
-// migration above 20261203040055, whose own way back would run before theirs. So the release before
+// migrated through 20261203194037_tree_run, and the ways back of the seven migrations above this
+// one in that store run first, newest first, as a rollback runs them: the tree run's, the phase
+// step key's 20261203085337, the outbox kinds' 20261203030347, the stacked merge record's
+// 20261203030000_merged_into_issue_base, the branch refusals',
+// 20261202072700_pull_requests_by_task's and then the task copies'. The store holds no migration
+// above 20261203194037, whose own way back would run before theirs. So the release before
 // done-by-checks is the database of every migration below 20261201223437.
 //
 // It fails on the migration before the guard: the way back's first notice reads the dropped
@@ -176,6 +177,9 @@ func TestTheWayBackOfMergedNewWorkRunsAfterTheDoneByChecksBlocks(t *testing.T) {
 	blockA, blockB := doneByChecksWayBack(t)
 	conn := openWayBackConn(t, store)
 	runTheTreeRunWayBack(t, conn)
+	if _, err := conn.run(t, wayBackOf(t, phaseStepKeyVersion, phaseStepKeyRelease), ""); err != nil {
+		t.Fatalf("run the way back of %s, which runs before this one: %v", phaseStepKeyRelease, err)
+	}
 	runTheOutboxKindsWayBack(t, conn)
 	runTheMergedIntoIssueBaseWayBack(t, conn)
 	if _, err := conn.run(t, wayBackOf(t, branchRefusalsVersion, branchRefusalsRelease), ""); err != nil {

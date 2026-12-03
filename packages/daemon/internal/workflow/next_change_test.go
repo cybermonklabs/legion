@@ -455,6 +455,76 @@ func TestAComputedFailStartsTheNextChangeOfARoot(t *testing.T) {
 	}
 }
 
+// A next change of an issue whose implementer ran a step of its task and then its retro starts,
+// and its clear leaves the implementer one row. The implementer keeps a phases row for each place
+// of the task it ran, its step's and its retro's at place 0 (record.RoleRowAt), and the change's
+// clear takes the step from each row it clears (record.Store.ClearChangeGeneration), so it folds
+// the two first into the row with the highest entry, the retro's, whose number the role's next
+// entry rises above, and clears its report. A child's own architect is folded the same way. A
+// tree root's architect runs on the tree's run, which the change leaves, so each of its rows
+// stands as it was, with its step and its entry's task. Without the fold the clear fails on the
+// key of phases, and the read that starts the change fails with it; a fold over every row of the
+// root folds its architect's rows too.
+func TestANextChangeLeavesTheImplementerOfAStepAndItsRetroOneRow(t *testing.T) {
+	t.Parallel()
+	type kept struct {
+		role      claim.Role
+		task      string
+		place     int
+		entry     int64
+		entryTask string
+		completed bool
+	}
+	seeded := []record.PhaseRow{
+		{Role: claim.RoleImplementer, Claim: "implementer", StepTask: "t", StepPlace: 1, HandoffCommit: headOne, Entry: 2, EntryTask: "Implement the change."},
+		{Role: claim.RoleImplementer, Claim: "implementer", StepTask: "t", StepPlace: 0, HandoffCommit: headTwo, Entry: 4, EntryTask: "Write the retro."},
+		{Role: claim.RoleArchitect, Claim: "architect", StepTask: "t", StepPlace: 3, Entry: 3, EntryTask: "Accept the first step."},
+		{Role: claim.RoleArchitect, Claim: "architect", StepTask: "t", StepPlace: 5, Entry: 5, EntryTask: "Accept the last step."},
+	}
+	implementer := kept{claim.RoleImplementer, "", 0, 4, "", false}
+	for _, tc := range []struct {
+		name   string
+		issue  string
+		merged func(*testing.T, *waitRig)
+		merge  string
+		want   []kept
+	}{
+		{name: "a child", issue: waitChild, merged: mergedChild, merge: waitChildMerge,
+			want: []kept{{claim.RoleArchitect, "", 0, 5, "", false}, implementer}},
+		{name: "a tree root", issue: waitRoot, merged: mergedRoot, merge: waitRootMerge,
+			want: []kept{{claim.RoleArchitect, "t", 3, 3, "Accept the first step.", false}, {claim.RoleArchitect, "t", 5, 5, "Accept the last step.", false}, implementer}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newWaitRig(t, "")
+			tc.merged(t, rig)
+			for _, row := range seeded {
+				row.Issue = tc.issue
+				seedPhase(t, rig.pool, row)
+			}
+
+			rig.read(tc.issue, answerOf(tc.issue, nil, failing("c-after", tc.merge)))
+
+			rig.started(tc.issue, changeGeneration, 1)
+			var rows []record.PhaseRow
+			seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+				var err error
+				rows, err = record.NewStore().Phases(t.Context(), tx, tc.issue)
+				return err
+			})
+			var got []kept
+			for _, row := range rows {
+				if row.Role == claim.RoleImplementer || row.Role == claim.RoleArchitect {
+					got = append(got, kept{row.Role, row.StepTask, row.StepPlace, row.Entry, row.EntryTask, row.Completed()})
+				}
+			}
+			if !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("the implementer's and the architect's rows of %s after its next change = %+v, want %+v", tc.issue, got, tc.want)
+			}
+		})
+	}
+}
+
 // memberRows is everything of key a root's next change must leave: the record, its phase rows, its
 // pull request, its gate and its claims, each row as JSON.
 func memberRows(t *testing.T, rig *waitRig, key string) map[string][]string {
@@ -462,7 +532,7 @@ func memberRows(t *testing.T, rig *waitRig, key string) map[string][]string {
 	rows := map[string][]string{}
 	for table, query := range map[string]string{
 		"issues":        "select to_jsonb(t)::text from issues t where key = $1",
-		"phases":        "select to_jsonb(t)::text from phases t where issue = $1 order by role",
+		"phases":        "select to_jsonb(t)::text from phases t where issue = $1 order by role, step_task, step_place",
 		"pull_requests": "select to_jsonb(t)::text from pull_requests t where issue = $1",
 		"design_gates":  "select to_jsonb(t)::text from design_gates t where issue = $1 order by step",
 		"claims":        "select to_jsonb(t)::text from claims t where issue = $1 order by role",

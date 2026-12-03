@@ -281,7 +281,7 @@ func TestAReleaseLeavesEachClosedIssueClosed(t *testing.T) {
 // the release before re-admits the root, which raises its generation and leaves tree_generation as
 // it was, and a delivery rendered then names the root's new generation. design_news_credits reads
 // generation, since this migration leaves the functions as the migrations below it define them, so
-// the item counts. The store stops below 20261203040055_tree_run, whose functions read the tree's
+// the item counts. The store stops below 20261203194037_tree_run, whose functions read the tree's
 // run instead (TestTheTreeRunMigrationReadsTheTreesRun).
 func TestADesignNewsItemAtARootsNewGenerationCounts(t *testing.T) {
 	t.Parallel()
@@ -339,19 +339,19 @@ func seedTheWait(t *testing.T, store *Store, project string) {
 // block A for the one project, then block B. Block A prints the list a person keeps, the issue that
 // stood in verifying and its open defect, moves that issue to merging with status retro, and deletes
 // the rows the release before cannot decode and keeps every other. The test migrates the store
-// through 20261203040055_tree_run, and the ways back of the seven migrations above this one in
-// that store run first, newest first: 20261203040055_tree_run's, which gives each pod row of the
-// outbox its root's generation, 3, the outbox kinds' 20261203030347, which replaced
-// outbox_kind_check with a foreign key and writes the check again from its table,
-// 20261203030000_merged_into_issue_base's, 20261202160500_branch_refusals' and
-// 20261202072700_pull_requests_by_task's, which write no check, the task copies', which wrote the
-// check last, and 20261201223438_merged_new_work's, which changes this migration's table of
-// defects. The store holds no migration above 20261203040055, whose own way back would run before
-// theirs. Block B then leaves the store exactly as the store of every migration below this one,
-// which is the store the release before boots on: each column, constraint, function, index and
-// version recorded. That includes 20261201022639's outbox check, with project_controller_publish
-// among its kinds. A difference shows what the block leaves of this migration or what it takes
-// from the earlier store.
+// through 20261203194037_tree_run, and the ways back of the eight migrations above this one in
+// that store run first, newest first: 20261203194037_tree_run's, which gives each pod row of the
+// outbox its root's generation, 3, 20261203085337_phase_step_key's, which writes the key (issue,
+// role) of phases again, the outbox kinds' 20261203030347, which replaced outbox_kind_check with a
+// foreign key and writes the check again from its table, 20261203030000_merged_into_issue_base's,
+// 20261202160500_branch_refusals' and 20261202072700_pull_requests_by_task's, which write no
+// check, the task copies', which wrote the check last, and 20261201223438_merged_new_work's, which
+// changes this migration's table of defects. The store holds no migration above 20261203194037,
+// whose own way back would run before theirs. Block B then leaves the store exactly as the store
+// of every migration below this one, which is the store the release before boots on: each column,
+// constraint, function, index and version recorded. That includes 20261201022639's outbox check,
+// with project_controller_publish among its kinds. A difference shows what the block leaves of
+// this migration or what it takes from the earlier store.
 //
 // The negative control is block B without its drop of pending_task_deliveries.start_at: the store
 // then holds that column, which the store it is compared with lacks.
@@ -363,6 +363,9 @@ func TestTheWayBackOfDoneByChecks(t *testing.T) {
 	blockA, blockB := doneByChecksWayBack(t)
 	conn := openWayBackConn(t, store)
 	runTheTreeRunWayBack(t, conn)
+	if _, err := conn.run(t, wayBackOf(t, phaseStepKeyVersion, phaseStepKeyRelease), ""); err != nil {
+		t.Fatalf("run the way back of %s, which runs before this one: %v", phaseStepKeyRelease, err)
+	}
 	runTheOutboxKindsWayBack(t, conn)
 	runTheMergedIntoIssueBaseWayBack(t, conn)
 	if _, err := conn.run(t, wayBackOf(t, branchRefusalsVersion, branchRefusalsRelease), ""); err != nil {
@@ -427,6 +430,9 @@ func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 		seedTheWait(t, store, "OTHER")
 		conn := openWayBackConn(t, store)
 		runTheTreeRunWayBack(t, conn)
+		if _, err := conn.run(t, wayBackOf(t, phaseStepKeyVersion, phaseStepKeyRelease), ""); err != nil {
+			t.Fatalf("run the way back of %s, which runs before this one: %v", phaseStepKeyRelease, err)
+		}
 		runTheOutboxKindsWayBack(t, conn)
 		runTheMergedIntoIssueBaseWayBack(t, conn)
 		if _, err := conn.run(t, wayBackOf(t, branchRefusalsVersion, branchRefusalsRelease), ""); err != nil {
@@ -511,10 +517,10 @@ func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 // schema a fresh database of this release holds: each column, constraint, function, index and
 // version recorded. The migrations it lacks are this one and each above it, merged_new_work,
 // task_copies, pull_requests_by_task, branch_refusals, merged_into_issue_base, the outbox kinds',
-// tree_run and any later one, and the upgrade applies them in version order, as a fresh database
-// does. A database of every migration below 20261202072600_task_copies is compared in
-// migration_20261202072600_test.go, migration_20261202072700_test.go builds a database through the
-// version below 20261202072700_pull_requests_by_task and migrates it, and a database that lacks
+// phase_step_key, tree_run and any later one, and the upgrade applies them in version order, as a
+// fresh database does. A database of every migration below 20261202072600_task_copies is compared
+// in migration_20261202072600_test.go, migration_20261202072700_test.go builds a database through
+// the version below 20261202072700_pull_requests_by_task and migrates it, and a database that lacks
 // the outbox kinds alone, as their way back leaves one, is rolled forward and compared with the
 // store migrated through them in migration_20261203030347_test.go.
 func TestADatabaseMainMigratedEndsAtTheSchemaOfAFreshDatabase(t *testing.T) {

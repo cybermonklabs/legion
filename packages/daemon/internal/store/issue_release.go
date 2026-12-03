@@ -343,7 +343,9 @@ func claimWorkedSince(since string) string {
 //
 //   - at the boundary, where no role process of the pod has been stopped yet, a task, notice,
 //     message or start of the issue addressed to a role of the pod that the release did not
-//     queue itself. One below the release's own rows was queued by a transaction already in
+//     queue itself, a start that waits for its pod excepted (pods.StartWaitsForPodSQL), since
+//     the next pod is the one that serves it.
+//     One below the release's own rows was queued by a transaction already in
 //     flight when the mark was written; one above them was queued once the mark stood, while
 //     every role still ran. Either way the pod is the one that must answer it, so the release
 //     goes rather than the pod. A start queued for news alone, and a worker start that waits for
@@ -593,14 +595,15 @@ func (s *Store) issueRelease(ctx context.Context, project string, release IssueR
 		// news alone nor a worker start that still waits for an admission slot its issue does not
 		// hold cancels the teardown: each wakes the claim this release suspended when it runs, as
 		// any start wakes one, and the role comes back with its news or its task in the pod that
-		// replaces this one. The release reads every other queued start row where IssueSuspension
-		// reads only a production check's look and the retro after a close's starts, and needs no
-		// other narrowing: the read above has already returned a cancel for an issue that is not
-		// pods.InWorkflowNotLingering, so this predicate runs only for an issue still in the
-		// workflow under a live tree, where the outbox's start fence declines nothing and a queued
-		// start row really is a start, or for a pod a retro after a close holds, where the starts
-		// queued are the retro's own and its wakes, which the outbox runs. The cause is the one a
-		// role stop reads for it.
+		// replaces this one. Nor does a start that waits because the pod was built before its role:
+		// it starts in that pod. The release reads every other queued start row where
+		// IssueSuspension reads only a production check's look and the retro after a close's
+		// starts, and needs no other narrowing: the read above has already returned a cancel for an
+		// issue that is not pods.InWorkflowNotLingering, so this predicate runs only for an issue
+		// still in the workflow under a live tree, where the outbox's start fence declines nothing
+		// and a queued start row really is a start, or for a pod a retro after a close holds, where
+		// the starts queued are the retro's own and its wakes, which the outbox runs. The cause is
+		// the one a role stop reads for it.
 		//
 		// The one start passed over is a wake's own: a start that names no phase, waits for no
 		// slot and carries the wake's kind (wakeStartRow), of a role in the mark's suspended set

@@ -1,4 +1,4 @@
--- 20261203040055_tree_run.up.sql — the tree's run, issues.tree_generation, becomes what the design
+-- 20261203194037_tree_run.up.sql — the tree's run, issues.tree_generation, becomes what the design
 -- news functions and the step's run witness read, so a root's next change, which raises the root's
 -- generation alone, ends no run of its tree's members and of its tree's architect.
 --
@@ -73,7 +73,7 @@
 --   where i.key = issue_key
 -- $$;
 -- drop function if exists design_news_current(text, text, bigint, bigint);
--- delete from schema_version where version = 20261203040055;
+-- delete from schema_version where version = 20261203194037;
 -- commit;
 update issues set tree_generation = generation;
 

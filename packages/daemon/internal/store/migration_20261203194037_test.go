@@ -10,7 +10,7 @@ import (
 
 // treeRunVersion is the version of the migration this file tests, so the tests can name the store
 // of the release before it whatever lands beside it.
-const treeRunVersion = 20261203040055
+const treeRunVersion = 20261203194037
 
 // treeRunRelease names the release whose way back the migration's header carries, as a failure to
 // read that block names it.
@@ -79,14 +79,14 @@ func TestTheTreeRunMigrationReadsTheTreesRun(t *testing.T) {
 }
 
 // The way back of the release that reads the tree's run, run as the migration's header and its
-// rollback file, docs/rollbacks/20261203040055_tree_run.md, carry it: one transaction, here on a
+// rollback file, docs/rollbacks/20261203194037_tree_run.md, carry it: one transaction, here on a
 // connection of its own. The store holds a root on its next change, at generation 4 with its tree's
 // run at 3, a child at work, and for the child a suspension, a release and a workspace check that
 // name the tree's run 3, beside a notice of the release before. The way back gives each of the three
 // pod rows the tree generation the release before reads, the root's generation 4, keeps the notice
 // and every issue as it was, tree_generation included, and leaves the store exactly the store the
 // release before migrated, every migration below this one. The store is migrated through
-// 20261203040055 and no migration above it, whose own way back would run before this one. The
+// 20261203194037 and no migration above it, whose own way back would run before this one. The
 // header says each statement runs again with no error, so the block runs a second time and must
 // leave the store as the first run left it. The roll forward then applies this migration again, and
 // no migration above it: the schema is the one this release migrated, and each row's
