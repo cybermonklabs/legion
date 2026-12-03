@@ -45,10 +45,10 @@ same step before and after its change, and compares the two rows.
 | `delivery.go` | The join of writes, database commits and receipts into delivery latencies, and `lost-pairs.json` (Sessions, below) |
 | `sample.go` | The 5 s sampler: CPU, RSS, Postgres connections, goroutines, pool waiters, Dispatch's `/metrics`, NATS `/varz`, and the heap every 15 s under `-heap-samples`. The transaction-id probe. |
 | `metrics.go` | The parser of Dispatch's Prometheus `/metrics` text, and its summary for the Pools and admission table |
-| `lockprobe.go` | The one-second sampler of the commit-order lock |
+| `locktimes.go` | The summary of Dispatch's advisory-lock timers for the Advisory locks table |
 | `locksampler.go` | The 1 s sampler of every ungranted lock in `pg_locks` |
 | `xactsampler.go` | The 10 ms sampler of `pg_stat_activity` that times how long each Dispatch transaction holds a transaction id (`-xact-interval`) |
-| `pgpoll.go` | The poll loop of the lock probes and the transaction-id hold sampler (`pollPG`) and of the room sampler (`poll`), and the error policy of the probes' reads, which the 5 s sampler shares: failed reads are counted, the first three are logged, and so is their total past three |
+| `pgpoll.go` | The poll loop of the ungranted-lock sampler and the transaction-id hold sampler (`pollPG`) and of the room sampler (`poll`), and the error policy of the probes' reads, which the 5 s sampler shares: failed reads are counted, the first three are logged, and so is their total past three |
 | `live.go` | The dashboard live sockets' reader of `GET /ws/live` event frames, and the live frame latencies |
 | `editors.go` | The browser-editor workload: Yjs peers on the document websocket, the relay latency and the durable-latency probe (Editors, below) |
 | `rooms.go` | The document rooms' measurements: the 100 ms sampler of the connections rooms hold, and the window's readings of the proxy's wire counts, `dispatch_rooms` and `artifact_versions` (Document rooms, below) |
@@ -165,7 +165,6 @@ cd packages/envoy && (rc=0; for p in $(bash loadtest/vm/vm.test.sh --parts); do 
 | `LOADTEST_LISTENER_PORT` | `B + 4 + 10k` | The Envoy listener port. |
 | `LOADTEST_DISPATCH_PORT` | `B + 5 + 10k` | The Dispatch HTTP port. |
 | `LOADTEST_PPROF_PORT` | `B + 6 + 10k` | The Dispatch pprof port (`DISPATCH_PPROF_PORT`). |
-| `LOADTEST_METRICS_PORT` | `B + 7 + 10k` | The port the harness uses for #2402's `/metrics` listener. `stack.sh` sets `DISPATCH_METRICS_ADDR=127.0.0.1:<port>` and the 5 s sampler tries to scrape it. This tree's Dispatch does not listen there (Pools and admission, below). |
 | `LOADTEST_ENVOY_PROXY_PORT` | `B + 9 + 10k` | The port of `envoy_proxy`, the latency proxy in front of the listener (`--envoy-rtt`). |
 | `LOADTEST_PORT_RANGE_FILE` | `/proc/sys/net/ipv4/ip_local_port_range` | The file the ephemeral range is read from, which decides `B` and the ports `stack.sh` refuses (below). Another file is for a test of a range this machine does not have. |
 | `LOADTEST_PROXY_RTT` | `1ms` | The round trip that the proxy adds, as a Go duration. Read when the proxy starts. |
@@ -216,9 +215,10 @@ the old base is caught there until a `setup` moves it.
 `stack.sh setup` writes the ports into `$LOADTEST_ROOT/stack.json`, and `stack.sh status` prints
 them with the path of that file. A later `setup` keeps the ports the file records and moves only
 those whose variable the environment sets and those inside the ephemeral range, and it refuses to
-move or drop a port while a stack process runs. It adds a port that `stack.json` lacks even then:
-a `stack.json` written before `ports.metrics` existed gets it at the next `setup`, while the stack
-keeps running. `start` refuses a port that another process holds: it names the process when this
+move or drop a port while a stack process runs. It adds a port that `stack.json` lacks even then,
+while the stack keeps running. A `stack.json` that still holds `ports.metrics`, the retired port
+of `DISPATCH_METRICS_ADDR`, drops it at the next `setup` once the stack is stopped. `start`
+refuses a port that another process holds: it names the process when this
 PID namespace can see it, and says that it cannot see one when another Legion role of the pod, in
 its own PID namespace, holds the port.
 
@@ -399,7 +399,7 @@ failed), `meta.json` and `samples.json`. Then it exits with status 1, naming the
 `events.commits_error`. `run-step.sh` renders `TABLES.md` for diagnosis, where every cell that
 depends on those rows shows `-` and the step name carries the mark `(commit rows not read)` (The
 tables, below), and exits with status 1; `run-series.sh` stops there. The other reads of the
-database (the lock probe, the ungranted-lock sampler, the 5 s sampler's `pg_stat_activity`, the
+database (the ungranted-lock sampler, the 5 s sampler's `pg_stat_activity`, the
 transaction-id probe and the Postgres version in `meta.json`) feed none of those columns. A failure
 of one of them marks its own table, or `meta.json`, and the step does not fail.
 
@@ -854,16 +854,15 @@ The processes:
   (`DISPATCH_IDENTITY=header:X-Dispatch-User`, `DISPATCH_IDENTITY_HEADER_TRUSTED=1`). It reaches
   the stack's listener (`ENVOY_URL`) and NATS. It gets no `AWS_*` variables, so it calls no
   embedding model. `DISPATCH_WEB_DIST` is an empty directory. `DISPATCH_PPROF_PORT` is the pprof
-  port. The harness sets `DISPATCH_METRICS_ADDR=127.0.0.1:<metrics port>` for #2402's server-side
-  Prometheus listener. This tree's Dispatch ignores the variable, so the 5 s sampler records each
-  scrape as a failed read and the metric columns stay empty (Pools and admission, below).
+  port. Dispatch serves `/metrics` on its API port, which the 5 s sampler scrapes (Pools and
+  admission, and Advisory locks, below).
 - **The listener's latency proxy** (`envoy_proxy`), only under `LOADTEST_ENVOY_RTT` (run-step.sh
   `--envoy-rtt`): `loadgen proxy -rtt <d>` from `LOADTEST_ENVOY_PROXY_PORT` to the listener.
   Dispatch's `ENVOY_URL` names it; `loadgen` reaches the listener directly. `reset` starts it
   before Dispatch, and stops an earlier one first. Its log is `$LOADTEST_ROOT/logs/envoy-proxy.out`.
 
 `stack.json` holds the stack name (`loadtest-<random>`), the two random tokens, every port
-(`ports.metrics` included) and every pid, and how the running Dispatch was started: `pg_direct`,
+and every pid, and how the running Dispatch was started: `pg_direct`,
 `envoy_rtt` and `dispatch_log`. It is mode 600. `loadgen` reads every endpoint and token from it.
 
 ## The seed
@@ -2324,8 +2323,8 @@ and have its kind's primary type. Only primary events on issue topics are timed.
   - After the grace period, `loadgen` reads `pg_xact_commit_timestamp(xmin)` of the rows whose
     marker is one of the run's in-window writes, its nonce included. This needs
     `track_commit_timestamp = on`.
-  - The trigger runs inside the transaction and inside the commit-order lock that it measures. Its
-    cost is one small insert, with no round trip.
+  - The trigger runs inside the transaction that it measures. Its cost is one small insert, with no
+    round trip.
   - The value compares a time from `loadgen`'s clock with a time from Postgres's clock. On the local
     stack both are the box's clock. Elsewhere the column needs the generator and Postgres on one
     clock.
@@ -2649,7 +2648,7 @@ divided by 100 ticks per second and by the seconds between the two samples.
 | `heap live MiB p50 / max` | MiB | Dispatch's live heap, read every 15 s under `-heap-samples`: the in-use bytes of its heap profile (`/debug/pprof/heap`, the sum of `inuse_space`), a sampled estimate, not runtime.MemStats `HeapInuse`. `-` for a step run without that flag, which is the default: it read no heap (Why the harness reads no heap profile in the window, below). A step of an older run, whose `summary.json` holds `resources.heap_inuse_mib` (runtime.MemStats `HeapInuse` from `?debug=1`) in its place, shows that with the mark `(MemStats HeapInuse, older run)`, and a note under the table says it is a different metric. | `resources.heap_live_mib`, or an older run's `resources.heap_inuse_mib` |
 | `goroutines p50 / max` | count | Dispatch's goroutines, from `/debug/pprof/goroutine?debug=1`. | `resources.goroutines` |
 | `goroutines waiting for a pool connection p50 / max` | count | Dispatch's goroutines with a pgx pool `Acquire` frame (puddle) in their stack. | `resources.pool_acquire_goroutines` |
-| `Postgres connections max` | count | The highest number of `pg_stat_activity` rows for database `dispatch`. It includes up to 5 connections of `loadgen`: the sampler, the lock probe, the ungranted-lock sampler, the transaction-id hold sampler and the transaction-id probe; a step with editors adds 2 (the room sampler and the durable probe), and the window's two readings of `artifact_versions` hold 1 for a moment each. | `resources.pg_conns_total.max` |
+| `Postgres connections max` | count | The highest number of `pg_stat_activity` rows for database `dispatch`. It includes up to 4 connections of `loadgen`: the sampler, the ungranted-lock sampler, the transaction-id hold sampler and the transaction-id probe; a step with editors adds 2 (the room sampler and the durable probe), and the window's two readings of `artifact_versions` hold 1 for a moment each. | `resources.pg_conns_total.max` |
 | `connections waiting on a lock p50` | count | The p50 of `dispatch` connections with state `active` and wait event type `Lock`, over the samples that saw at least one. `0` when no sample saw one. An advisory lock wait has this type. | `resources.pg_conns_by_state["active\|Lock"]` |
 | `Dispatch CPU-s per operation` | CPU-seconds | Dispatch's mean cores divided by the operation rate. An operation is a committed write or a sent request in the window. `-` when the commit rows were not read. | `resources.dispatch_cpu_s_per_op` |
 | `pod CPU throttled periods / ms` | count / ms | How often and how long CFS stopped the processes of the pod `loadgen run` runs in over the window for passing that pod's CPU quota, from its `cpu.stat` at the window's start and end (Throttling, Environment, above): on the local stack that pod is the server's too, so a cell other than `0 / 0` means the pinned server was stopped with the rest of the pod for part of the window; on a cluster copy it is the runner pod alone, and Dispatch's throttling is `cgroup.json`'s `throttled_s`; `-` means `cpu.stat` was not read (`null`, never 0). | `resources.cpu_throttled_periods`, `resources.cpu_throttled_ms` |
@@ -2704,17 +2703,19 @@ leave it off where Dispatch's CPU is (a replay that compares one build against a
 
 ### Pools and admission
 
-The 5 s sampler tries to scrape #2402's Prometheus endpoint (`GET <metrics>/metrics`, the port
-that `DISPATCH_METRICS_ADDR` names). It keeps every `dispatch_*` series it reads in `samples.json`
-`metrics`. The table uses the in-window samples (as Resources, above). A maximum is over the
-samples whose scrape worked; a delta is the last such sample minus the first, and needs
-two. A series that the first sample lacks counts from 0 there: a pool that opens on first use has
-no series until it opens. A scrape that fails (the GET fails or answers other than 200, the text
-does not parse, or it holds no `dispatch_*` series) counts as a failed read and a skipped metrics
-sample. This tree's Dispatch does not serve the endpoint, so the table shows zero scraped samples
-and `-` in the columns for the metrics themselves. A skipped scrape is not one of the failed
-reads of the Resources mark. `run.log` shows the first three failed scrapes and their total.
-Under `-allow-foreign` without `-metrics`, every sample is skipped.
+The 5 s sampler scrapes Dispatch's own Prometheus endpoint (`GET <metrics>/metrics`, by default
+the stack's Dispatch API port, where the server serves it). It keeps every `dispatch_*` and
+`envoy_dispatch_advisory_lock_*` series it reads in `samples.json` `metrics`. The table uses the
+in-window samples (as Resources, above). A maximum is over the samples whose scrape worked; a
+delta is the last such sample minus the first, and needs two. A series that the first sample
+lacks counts from 0 there: a pool that opens on first use has no series until it opens. A scrape
+that fails (the GET fails or answers other than 200, the text does not parse, or it holds none of
+those series) counts as a failed read and a skipped metrics sample. This tree's Dispatch serves
+none of the `dispatch_*` series this table reads, so the columns for the metrics themselves read
+`-`; its scrapes count as scraped, since they hold the lock timers (Advisory locks, below). A
+skipped scrape is not one of the failed reads of the Resources mark. `run.log` shows the first
+three failed scrapes and their total. Under `-allow-foreign` without `-metrics`, every sample is
+skipped.
 
 | Column | Unit | What it shows | Source |
 | --- | --- | --- | --- |
@@ -2751,40 +2752,32 @@ Under `-allow-foreign` without `-metrics`, every sample is skipped.
 | `pull requests/s all / session` | per second | The pull requests on the stream's consumers, then those on session consumers. | `resources.pull_requests_per_s`, `resources.session_pull_requests_per_s` |
 | `JetStream API requests/s` | per second | The JetStream API requests (`/jsz` `api.total`). | `resources.js_api_per_s` |
 
-### Commit-order lock
+### Advisory locks
 
-The lock probe reads once a second from 20 s after the window start to the window end. When the
-window is shorter than 20 s, it starts at the window start. The lock is Dispatch's database-wide
-advisory lock `0x4449535041544348` (`internal/dispatch/events/broker.go`), which orders event
-commits.
-It read every 20 ms before INFRA-988 measured what that cost on the instance it was measuring:
-68,062 calls in one 1x hour for 2,938 s of database time, 7.3% of every statement the window ran
-and about 0.82 of one of the instance's 8 cores.
+Dispatch's advisory-lock registry (`internal/dispatch/store/advisorystore`) times each lock its Go
+code takes, in the process, and serves two histograms on `/metrics`, labelled by the lock's
+registry row alone: `envoy_dispatch_advisory_lock_wait_seconds`, the time of the lock statement,
+and `envoy_dispatch_advisory_lock_hold_seconds`, from the grant to the end of its transaction, to
+the rollback of the savepoint it was taken under, or to the unlock of a session lock. A lock that
+only SQL takes (in a migration's function or trigger) has no series. The table reads, for each
+lock whose waits or holds moved, the deltas of the two histograms from the first to the last
+in-window sample whose scrape worked, as the Pools and admission table reads its deltas, and
+needs two such samples. A series that the first sample lacks counts from 0. A step with no lock
+series in its scrapes (a Dispatch build before the registry, or every scrape skipped) has one
+row of `-`.
 
 | Column | Unit | What it shows | Source |
 | --- | --- | --- | --- |
-| `step` | name | The step name, with the mark `(1 failed read)` or `(<n> failed reads)` when the probe had failed reads. | `config.step`, `commit_order_lock.errors` |
-| `time held` | percent | The share of samples in which a backend held the lock. | `commit_order_lock.held_fraction` |
-| `waiters p50 / max` | count | The backends that wait for the lock, per sample. | `commit_order_lock.waiters` |
-| `hold ms p50 / p90 / p99` | ms | Hold durations. One hold is a run of samples with the same holder pid and transaction start. It lasts from its first sample to the sample that ends it. A hold that is open at the last sample is not counted. The resolution is the sample interval. | `commit_order_lock.hold_ms` |
-| `holds seen` | count | The holds counted for `hold ms`. | `commit_order_lock.holds_observed` |
-| `what the holder was doing (share of held samples)` | text, percent | Up to four holder states, most frequent first, each with its share of held samples. A state is `<state> (<wait event type>:<wait event>)`, or `active: <query>` with the query cut to 70 characters. `idle in transaction (Client:ClientRead)` means that Postgres waits for Dispatch to send the next statement. | `commit_order_lock.holder_doing` (up to 12 entries) |
+| `step` | name | The step name. | `config.step` |
+| `lock` | name | The registry row's name, one row per lock, by name. | the key of `advisory_locks` |
+| `waits` | count | The waits observed in the window: the delta of the wait histogram's `+Inf` bucket. | `advisory_locks.<lock>.wait.count` |
+| `wait ms p50 / p99` | ms | The upper bounds of the wait buckets that hold the 50th and the 99th percentile (the lower nearest rank, as every percentile here). `>3,600,000` when one is in the `+Inf` bucket. `-` with no wait. | `advisory_locks.<lock>.wait.p50_ms`, `.p99_ms`, `.above_ms` |
+| `holds` | count | The holds that ended in the window. | `advisory_locks.<lock>.hold.count` |
+| `hold ms p50 / p99` | ms | The same for the hold buckets. | `advisory_locks.<lock>.hold.p50_ms`, `.p99_ms`, `.above_ms` |
 
-**The failed-reads mark.** `(<n> failed reads)`, or `(1 failed read)`, after the step name, in this
-table, the ungranted-locks table and the transaction-id holds table, means that n of that probe's
-reads (of `pg_locks`; of `pg_stat_activity` for the transaction-id hold sampler) failed: a failed
-query, or a failed connect, which counts as one and leaves the probe with no sample.
-`commit_order_lock.errors`, `ungranted_locks.errors` and `xid_holds.errors` count them, and
-`run.log` shows the first three of each probe and their total. The probe's samples miss those
-reads, so its shares are over the reads that worked, and a row with no sample reads `-`, not 0: a
-probe that failed is never shown as a lock nobody held. `TABLES.md` repeats this under the table
-when a row has the mark. The transaction-ids table uses the mark `(1 failed read)` for its probe
-(Transaction ids, below). None of these probes feeds the committed, receipt or delivery columns, so
-a failed read marks its own table and does not fail the step.
-
-When the event-lock change removes the commit-order lock, this table reads 0 by construction. No
-backend can hold or wait for a lock that Dispatch does not take. The ungranted-locks table
-(Ungranted locks, below) is then the measure of lock waits.
+The buckets are 1, 2, 5, 10, 20, 50, 100, 200 and 500 ms, 1, 2, 5, 10, 30 and 60 s, 5, 30 and 60
+minutes, so 20 ms and 50 ms are bounds. A label is a row's name, never a key, so a lock that
+several writes take (a project's owner lock) counts all of them in one row.
 
 ### Delivery from sending, and live socket frames
 
@@ -2826,21 +2819,22 @@ The columns below are the same for either stream; `config.dashboard` names which
 
 ### Ungranted locks
 
-The ungranted-lock sampler reads `pg_locks` once a second, from the same start to the same end as the
-lock probe (Commit-order lock, above). It reads over a direct Postgres connection, not through the
-proxy. Each sample lists every heavyweight lock that a backend waits for (`granted` is false). The
-sampler groups these waits by lock type, target and mode.
+The ungranted-lock sampler reads `pg_locks` once a second from 20 s after the window start to the
+window end; when the window is shorter than 20 s, it starts at the window start. It reads over a
+direct Postgres connection, not through the proxy. Each sample lists every heavyweight lock that a
+backend waits for (`granted` is false). The sampler groups these waits by lock type, target and
+mode.
 
 The target names the lock:
 
-- `commit_order_lock`: Dispatch's commit-order advisory lock (Commit-order lock, above).
 - `notify_commit_lock`: the commit lock of Postgres's `NOTIFY`. It is the `object` lock on database
   0 that `PreCommit_Notify` takes.
 - A relation name, for a `relation` or `tuple` lock. For a relation in another database, `loadgen`
   reads the name after the step, with one short connection to that database. When that read
   fails, the target is `<database>:<oid>`.
 - `row_wait`, for a `transactionid` lock: a wait for a row that another transaction locked.
-- `<classid>:<objid>`, for another advisory lock.
+- `<classid>:<objid>`, for an advisory lock. Dispatch's own advisory locks are named, with their
+  waits and holds, in the Advisory locks table (above).
 - The ids of the lock, joined by `:`, for any other lock.
 
 For each wait, the sampler records the waiter's statement and the statement of its first blocker.
@@ -2848,16 +2842,27 @@ The first blocker is the backend with the lowest pid that holds the same lock, g
 `pg_locks` read. For a relation lock, that holder can hold a mode that does not conflict with the
 wait. Each statement is the `query` of `pg_stat_activity`, cut to 80 characters.
 
-The sampler reads once a second, as the lock probe now does, because each read costs Postgres CPU
-on the box it measures. Read every 20 ms with about 45 waiters at 1x, one read took 75 to 180 ms
-of a Postgres backend, and 1x committed 0.29 to 0.82 events/s, against 1.63 to 1.81 without the
-sampler, on the same build and seed (2026-10-27). The lock probe kept its own 20 ms until
-INFRA-988 measured the same effect on it (Commit-order lock, above). It never calls
-`pg_blocking_pids`, which takes exclusive access to Postgres's lock manager.
+The sampler reads once a second because each read costs Postgres CPU on the box it measures. Read
+every 20 ms with about 45 waiters at 1x, one read took 75 to 180 ms of a Postgres backend, and 1x
+committed 0.29 to 0.82 events/s, against 1.63 to 1.81 without the sampler, on the same build and
+seed (2026-10-27). It never calls `pg_blocking_pids`, which takes exclusive access to Postgres's
+lock manager.
+
+**The failed-reads mark.** `(<n> failed reads)`, or `(1 failed read)`, after the step name, in this
+table and the transaction-id holds table, means that n of that probe's reads (of `pg_locks`; of
+`pg_stat_activity` for the transaction-id hold sampler) failed: a failed query, or a failed
+connect, which counts as one and leaves the probe with no sample. `ungranted_locks.errors` and
+`xid_holds.errors` count them, and `run.log` shows the first three of each probe and their total.
+The probe's samples miss those reads, so its shares are over the reads that worked, and a row with
+no sample reads `-`, not 0: a probe that failed is never shown as a lock nobody waited for.
+`TABLES.md` repeats this under the table when a row has the mark. The transaction-ids table uses
+the mark `(1 failed read)` for its probe (Transaction ids, below). None of these probes feeds the
+committed, receipt or delivery columns, so a failed read marks its own table and does not fail the
+step.
 
 | Column | Unit | What it shows | Source |
 | --- | --- | --- | --- |
-| `step` | name | The step name, with the mark `(1 failed read)` or `(<n> failed reads)` when the sampler had failed reads (Commit-order lock, above). | `config.step`, `ungranted_locks.errors` |
+| `step` | name | The step name, with the mark `(1 failed read)` or `(<n> failed reads)` when the sampler had failed reads (above). | `config.step`, `ungranted_locks.errors` |
 | `samples with an ungranted lock` | percent | The share of samples that saw at least one ungranted lock. | `ungranted_locks.share_of_samples_with_any_ungranted` |
 | `locks waited for: type target mode, samples with a waiter, waiters p50 / max` | text, percent, count | Up to four groups. The group with a waiter in the most samples comes first. Each group shows its lock type, target and mode. Then it shows the share of samples with at least one waiter in the group. Then it shows the waiters per sample, p50 / max. A sample with no waiter in the group counts as 0. | `ungranted_locks.groups[]`: `locktype`, `target`, `mode`, `share_of_samples_with_waiter`, `waiters_p50`, `waiters_max` |
 | `top waiter query → first blocker query (count), per lock` | text, count | One entry for each group of the column before, in the same order. The entry is the most frequent pair of waiter statement and first-blocker statement, then the number of waits with that pair. `(none)` is an empty statement: the sampler found no blocker, or the backend had no statement text. | `ungranted_locks.groups[].top_pairs[0]`: `waiter_query`, `blocker_query`, `count` |
@@ -2870,7 +2875,7 @@ step whose sampler took no sample has `-` in every cell.
 
 | Column | Unit | What it shows | Source |
 | --- | --- | --- | --- |
-| `step` | name | The step name, with the mark `(1 failed read)` when the transaction-id probe's connect or one of its two reads failed (Commit-order lock, above). | `config.step`, `resources.xid_read_error` |
+| `step` | name | The step name, with the mark `(1 failed read)` when the transaction-id probe's connect or one of its two reads failed (Ungranted locks, above). | `config.step`, `resources.xid_read_error` |
 | `transaction ids per s` | transaction ids per second | The transaction ids that Postgres assigned per second in the window, in all databases of the server. The transaction-id probe reads the next transaction id (`pg_snapshot_xmax(pg_current_snapshot())`) at the window start and at the window end. It divides the difference by the seconds between the two reads. The probe assigns no transaction id itself. `-` with the mark when a read failed (`resources.xid_read_error` holds the error, and `run.log` shows it); `-` alone when `resources` is null. | `resources.xids_per_s` |
 
 ### Transaction-id holds
@@ -2895,7 +2900,7 @@ that a read saw.
 
 | Column | Unit | What it shows | Source |
 | --- | --- | --- | --- |
-| `step` | name | The step name, with the mark `(<n> failed reads)` when the sampler had failed reads (Commit-order lock, above). | `config.step`, `xid_holds.errors` |
+| `step` | name | The step name, with the mark `(<n> failed reads)` when the sampler had failed reads (Ungranted locks, above). | `config.step`, `xid_holds.errors` |
 | `interval ms (samples/s)` | ms, reads per second | The interval, then the reads per second that the sampler made: the reads minus one, divided by the seconds from the first read to the last. Below 1,000 / interval, slow reads made it skip slots (`pgpoll.go`). `off` when `--xact-interval 0` turned the sampler off. | `xid_holds.interval_ms`, `xid_holds.samples_per_s` |
 | `xid holders / committed events` | count | The transactions counted (above), then the committed writes of the window. | `xid_holds.xid_holders`, `xid_holds.committed_events` (`events.committed`) |
 | `xid hold ms` | ms, p50 / p99 / max | From the transaction's first read with a transaction id to its last, plus one interval. A hold that one read saw is one interval. | `xid_holds.xid_hold_ms` |
@@ -3031,14 +3036,13 @@ window's start and at its end; the columns are the differences.
 **Connections held by rooms.** In a step with editors only, a sampler reads every 100 ms, from the
 window's start to its end, over its own direct connection (`loadgen-room-sampler`), the backends
 of database `dispatch` that hold or wait for a single-key advisory lock (`pg_locks`,
-`locktype = 'advisory'`, `objsubid = 1`) other than the events commit-order lock
-`0x4449535041544348` (`internal/dispatch/events/broker.go`), together with the backends that are
-not idle and whose statement names `doc_updates`. `loadgen`'s own backends are left out. A step
-without editors runs no such sampler, so its load is the one the other tables measured before the
-sampler existed: each read of `pg_locks` costs Postgres CPU (Ungranted locks, above). Its failed
-reads, a failed connect counting as one, mark the row `(<n> failed reads)` as the other probes'
-failed reads do (Commit-order lock, above); `rooms.connections.errors` counts them, and `run.log`
-shows the first three and their total.
+`locktype = 'advisory'`, `objsubid = 1`), together with the backends that are not idle and whose
+statement names `doc_updates`. `loadgen`'s own backends are left out. A step without editors runs
+no such sampler, so its load is the one the other tables measured before the sampler existed: each
+read of `pg_locks` costs Postgres CPU (Ungranted locks, above). Its failed reads, a failed connect
+counting as one, mark the row `(<n> failed reads)` as the other probes' failed reads do (Ungranted
+locks, above); `rooms.connections.errors` counts them, and `run.log` shows the first three and
+their total.
 
 **Batches.** `loadgen run` reads Dispatch's `dispatch_rooms` from the profiler's `/debug/vars` at
 the window's start and end. A build that serves no `dispatch_rooms` reads `not served by this
@@ -3133,7 +3137,7 @@ is given. The guard stops a mistaken target before the first write:
    `-pg` that does not start with `postgres://` or `postgresql://` (case-sensitive, as pgx checks
    it) or that pgx's own parser (`pgconn.ParseConfig`) refuses. Each is refused by its name and
    the reason alone, never the value or pgx's error, since an error that printed the value would
-   print its credentials. `-metrics` is the base URL the sampler uses to request #2402's `/metrics`.
+   print its credentials. `-metrics` is the base URL the sampler requests Dispatch's `/metrics` from.
    Under `-allow-foreign` without it, the sampler scrapes no metrics, never the local stack's.
 2. No credential is taken on the command line, where every user of the machine reads every
    argument of every process (`/proc/<pid>/cmdline`, `ps -eo args`) for as long as it runs, here
@@ -3239,7 +3243,7 @@ Compare the right rows:
 - The CPU profile covers the whole window. The report took 30 s.
 - The goroutine dump and the heap profile come at the end of the window, outside the CPU profile.
   The report took the dump inside the profile (its bias 6).
-- The lock probe runs from 20 s into the window to its end. The report sampled for 60 s.
+- The ungranted-lock sampler runs from 20 s into the window to its end. The report sampled for 60 s.
 - Postgres CPU counts only the stack's postmaster, its children and its exited children. The
   report summed every process named `postgres` on the box.
 - The request generator caps at 25,000 requests in flight. The report capped at 4,000.
@@ -3269,12 +3273,10 @@ a letter or digit), naming the variable. With none of the three set (a person ru
 `cluster.sh` by hand), `up` says so in one note, `state.json` records `session` null, and no pod
 carries the label.
 
-#2402's server change serves `/metrics` at `DISPATCH_METRICS_ADDR` (`:6062`, the Service
-`dispatch-metrics`). The copy passes that address as `-metrics` to its `loadgen` commands. On a
-build with that change, each step's `samples.json` and tables carry the per-pool and admission
-series (admitted units in flight, queues, and the request pool's in-use and waiting connections).
-This tree's Dispatch does not serve that endpoint. The harness records each scrape as a failed
-read, so those metric columns stay empty.
+Dispatch serves `/metrics` on its API port, so the copy passes the Dispatch API Service
+(`http://dispatch.<namespace>.svc:8766`) as `-metrics` to its `loadgen` commands, and each step's
+`samples.json` and Advisory locks table carry the lock timers. This tree's Dispatch serves none of
+the `dispatch_*` per-pool and admission series, so those metric columns stay empty.
 
 ### Prerequisites
 
@@ -3856,7 +3858,7 @@ the worker pod.
 | `replay-prepared.json` | `replay-prepare`'s record: `template`, `manifest`, `seed_dump_sha256`, `bundle_tar_zst_sha256`, `bundle_meta_sha256`, `dispatch_commit`, `dispatch_image`, `migration_before`, `migration_after`, `schema_version` (`/healthz`'s), `checksum` (`loadgen replay-checksum` of the template), `postgres_version`, `prepared_at`, and `seconds` for `inputs`, `stream`, `restore`, `migrate`, `backfill`, `quiet`, `vacuum`, `checksum` and `total`. |
 | `TABLES.md` | The tables (The tables, above) of every step, in the order the steps ran. |
 | `STORED-ORDER.md` | The stored-order check (above): the commit its `envoy-dispatch` was built from, the commit `browsertype` was built from, and one row for each step, in the order the steps ran, with `since`, the exit, the counts, the typed call's counts (`none` for a step that typed into no document) and the typing (`sent`, or `none`). |
-| `curves/CURVES.md`, `curves/curves.csv` | One row per step: the six series (delivery latency, throughput, CPU, memory, database connections, database CPU), pool waiters, commit-order lock waiters, failed rows, the Pass table, and the control's and the 4 vCPU step's comparisons. The memory series' Go heap is `heap_live_mib_p50` and `heap_live_mib_max` ("Go heap live … (heap profile)"), the heap profile's in-use bytes from `resources.heap_live_mib`; an older run's step, whose `summary.json` holds runtime.MemStats `HeapInuse` (`resources.heap_inuse_mib`), fills `memstats_heap_inuse_mib_p50` and `memstats_heap_inuse_mib_max` ("MemStats HeapInuse … (older run)") instead, so the two metrics never share a column. |
+| `curves/CURVES.md`, `curves/curves.csv` | One row per step: the six series (delivery latency, throughput, CPU, memory, database connections, database CPU), pool waiters, failed rows, the Pass table, and the control's and the 4 vCPU step's comparisons. The memory series' Go heap is `heap_live_mib_p50` and `heap_live_mib_max` ("Go heap live … (heap profile)"), the heap profile's in-use bytes from `resources.heap_live_mib`; an older run's step, whose `summary.json` holds runtime.MemStats `HeapInuse` (`resources.heap_inuse_mib`), fills `memstats_heap_inuse_mib_p50` and `memstats_heap_inuse_mib_max` ("MemStats HeapInuse … (older run)") instead, so the two metrics never share a column. |
 | `curves/KNEES.md` | The knee series' failed steps, each listed as `not judged (failed: <kinds>)`, then each knee: the criteria it tripped, its bracket, the measured limit and the evidence files. |
 | `curves/refine.txt` | The refinement's factors, one per line. Empty when no knee needs another step. |
 | `curves/TREND.md` | Only with an hour step: the trend of Dispatch's cores, working set and Go heap over minutes 5 to 60. The heap series is `Go heap live MiB (heap profile)`, or, from an older run's `samples.json` (`heap_inuse`), `MemStats HeapInuse MiB (older run)`. |
@@ -4545,7 +4547,7 @@ leaves half:
 - A run of `loadgen run -allow-foreign` against another stack, with every endpoint and token flag
   and its own seed, gets:
   - no `/proc` CPU or RSS columns, because it has no pids,
-  - no Pools and admission metric readings unless `-metrics` points to an endpoint that serves #2402's metrics,
+  - no Pools and admission or Advisory locks readings unless `-metrics` points to a Dispatch that serves `/metrics`,
   - no committed counts, issue-topic receipts, delivery latencies or recovery verdicts at all when
     its database lacks `public.loadtest_event_commits`. The read of the commit rows fails, every
     cell that depends on them shows `-` with the mark `(commit rows not read)` (The tables,

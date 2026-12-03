@@ -1,0 +1,100 @@
+package main
+
+import (
+	"encoding/json"
+	"math"
+	"os"
+	"strings"
+	"testing"
+	"time"
+)
+
+// fixtureSamples reads testdata/metrics_advisory_locks.txt, two scrapes of /metrics from a server
+// built at INFRA-7303's head, taken before and after two creates in one project that queued behind
+// its rank lock for 2 s, as in-window samples of the 5 s sampler.
+func fixtureSamples(t *testing.T) []sample {
+	t.Helper()
+	text, err := os.ReadFile("testdata/metrics_advisory_locks.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var scrapes []string
+	for line := range strings.Lines(string(text)) {
+		if strings.HasPrefix(line, "# scrape ") {
+			scrapes = append(scrapes, "")
+		}
+		if len(scrapes) > 0 {
+			scrapes[len(scrapes)-1] += line
+		}
+	}
+	if len(scrapes) != 2 {
+		t.Fatalf("the fixture holds %d scrapes, want 2", len(scrapes))
+	}
+	at := time.Date(2026, 12, 3, 18, 0, 0, 0, time.UTC)
+	var ss []sample
+	for i, scrape := range scrapes {
+		m, err := parseMetrics(strings.NewReader(scrape), metricsPrefixes...)
+		if err != nil {
+			t.Fatalf("scrape %d: %v", i+1, err)
+		}
+		ss = append(ss, sample{At: at.Add(time.Duration(i) * 5 * time.Second), InWindow: true, Metrics: m})
+	}
+	return ss
+}
+
+// The report reads each lock the window moved, by its row's name, from the deltas of the two
+// histograms between the first and the last in-window sample (dispatch://INFRA-7303/spec#b-r-timers).
+// The fixture's creates each took the project's owner lock and the rank lock; the server's own
+// passes took others in the same seconds. A lock taken only before the first scrape (the boot's
+// migration lock) did not move, so the report leaves it out.
+func TestTheReportSummarizesLockWaitsAndHoldsByName(t *testing.T) {
+	ss := fixtureSamples(t)
+	if _, booted := ss[0].Metrics[`envoy_dispatch_advisory_lock_wait_seconds_count{lock="migration"}`]; !booted {
+		t.Fatal("the fixture's first scrape holds no migration lock series; the case of a lock that did not move reads nothing")
+	}
+	got := summarizeAdvisoryLocks(ss)
+	ms := func(v float64) *float64 { return &v }
+	want := map[string]advisoryLockTimes{
+		"owner-lock/project": {Wait: lockTimer{Count: 2, P50Ms: ms(2), P99Ms: ms(2)}, Hold: lockTimer{Count: 2, P50Ms: ms(200), P99Ms: ms(200)}},
+		"issue-rank":         {Wait: lockTimer{Count: 2, P50Ms: ms(1), P99Ms: ms(1)}, Hold: lockTimer{Count: 2, P50Ms: ms(100), P99Ms: ms(100)}},
+		"owner-lock/issue":   {Wait: lockTimer{Count: 2, P50Ms: ms(50), P99Ms: ms(50)}, Hold: lockTimer{Count: 2, P50Ms: ms(1), P99Ms: ms(1)}},
+		"document-room":      {Wait: lockTimer{Count: 2, P50Ms: ms(1), P99Ms: ms(1)}, Hold: lockTimer{Count: 2, P50Ms: ms(200), P99Ms: ms(200)}},
+		"duty-lease":         {Wait: lockTimer{Count: 3, P50Ms: ms(1), P99Ms: ms(1)}, Hold: lockTimer{Count: 4, P50Ms: ms(20), P99Ms: ms(100)}},
+		"search-items":       {Wait: lockTimer{Count: 2, P50Ms: ms(1), P99Ms: ms(1)}, Hold: lockTimer{Count: 2, P50Ms: ms(5), P99Ms: ms(5)}},
+	}
+	gotJSON, _ := json.Marshal(got)
+	wantJSON, _ := json.Marshal(want)
+	if string(gotJSON) != string(wantJSON) {
+		t.Fatalf("advisory_locks = %s\nwant %s", gotJSON, wantJSON)
+	}
+
+	md := renderTables([]stepData{{name: "fixture", sum: summary{Config: summaryConfig{Step: "fixture"}, AdvisoryLocks: got}}, {name: "none", sum: summary{Config: summaryConfig{Step: "none"}}}})
+	text := section(md, "Advisory locks")
+	for _, row := range []string{
+		"| fixture | owner-lock/project | 2 | 2 / 2 | 2 | 200 / 200 |",
+		"| fixture | duty-lease | 3 | 1 / 1 | 4 | 20 / 100 |",
+		"| none | - | - | - | - | - |",
+	} {
+		if !strings.Contains(text, row+"\n") {
+			t.Errorf("the Advisory locks table lacks %q:\n%s", row, text)
+		}
+	}
+	checkRowWidths(t, md)
+
+	// One scrape gives no delta, so no reading.
+	if one := summarizeAdvisoryLocks(ss[:1]); one != nil {
+		t.Errorf("one in-window scrape reads %v, want none", one)
+	}
+}
+
+// A wait past the last finite bound reads as above it, never as a bound it did not reach.
+func TestALockTimerPastItsLastBoundReadsAsAbove(t *testing.T) {
+	inf := math.Inf(1)
+	timer := summarizeLockTimer([]histBucket{{0.001, 0}, {3600, 1}, {inf, 4}})
+	if timer.Count != 4 || timer.P50Ms != nil || timer.P99Ms != nil || timer.AboveMs == nil || *timer.AboveMs != 3_600_000 {
+		t.Fatalf("a timer whose percentiles are in +Inf reads %+v, want count 4, no p50 or p99, above 3,600,000 ms", timer)
+	}
+	if got := timer.percentiles(); got != ">3,600,000 / >3,600,000" {
+		t.Fatalf("its cell reads %q", got)
+	}
+}

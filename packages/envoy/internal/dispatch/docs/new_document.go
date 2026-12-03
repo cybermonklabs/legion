@@ -291,6 +291,11 @@ func CreateDocument(ctx context.Context, documents API, row NewArtifact, markdow
 	if err != nil {
 		return model.Artifact{}, WrittenText{}, err
 	}
+	if row.IssueKey == nil {
+		// No other transaction can hold the owner lock of a document that no issue owns and that
+		// this transaction creates: the lock-order recorder takes its takes as a class of their own.
+		ctx = advisorystore.CreatedOwner(ctx, store.ArtifactOwner(artifact.ID).LockKey())
+	}
 	written, err := WriteDocumentText(withVersionedSeed(ctx), documents, artifact.ID, markdown, row.CreatedBy, nil, true, nil)
 	if err != nil {
 		return model.Artifact{}, WrittenText{}, err

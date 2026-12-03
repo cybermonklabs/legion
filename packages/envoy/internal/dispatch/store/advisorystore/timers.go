@@ -47,10 +47,15 @@ type attempt struct {
 	granted     bool
 	ownerGrant  string
 	ownerGrants map[string]struct{}
+	site        string // the take's call site, while the recorder runs
 }
 
 func newAttempt(t Take) *attempt {
-	return &attempt{take: t, metrics: activeMetrics.Load()}
+	a := &attempt{take: t, metrics: activeMetrics.Load()}
+	if recording() {
+		a.site = callSite()
+	}
+	return a
 }
 
 func (a *attempt) context(ctx context.Context) context.Context {
@@ -62,7 +67,7 @@ func (a *attempt) context(ctx context.Context) context.Context {
 
 func (a *attempt) untraced() {
 	if !a.traced && a.metrics != nil && !a.started.IsZero() {
-		a.finish(nil, nil, time.Now(), true, false)
+		a.finish(nil, nil, nil, time.Now(), true, false)
 	}
 }
 
@@ -99,9 +104,9 @@ func (t *Take) members(yield func(int, lockID) bool) {
 }
 
 // finish runs at the take's own result, while the connection still belongs to this operation.
-// An order recorder can see the held rows here before any new grant enters the tracker, and
-// capture the corresponding call site in newAttempt (which runs at a direct take or at queue time).
-func (a *attempt) finish(conn *pgx.Conn, state *connection, at time.Time, ok, inBatch bool) {
+// The order recorder sees the held rows here before any new grant enters the tracker; the call
+// site it names was captured in newAttempt (which runs at a direct take or at queue time).
+func (a *attempt) finish(ctx context.Context, conn *pgx.Conn, state *connection, at time.Time, ok, inBatch bool) {
 	if a.done {
 		return
 	}
@@ -116,6 +121,11 @@ func (a *attempt) finish(conn *pgx.Conn, state *connection, at time.Time, ok, in
 	}
 	var waits uint8
 	var holds [3]*hold
+	rec := state != nil && recording()
+	var held, takes []Taken
+	if rec {
+		held = state.heldClasses()
+	}
 	for idx, id := range t.members {
 		id.mode = mode
 		row, key := id.row, id.key
@@ -138,6 +148,10 @@ func (a *attempt) finish(conn *pgx.Conn, state *connection, at time.Time, ok, in
 			if a.metrics != nil {
 				h.metric = a.metrics.hold
 			}
+			if rec {
+				h.class, h.site = classOf(ctx, row, key), a.site
+				takes = append(takes, Taken{h.class, h.site})
+			}
 			holds[idx] = h
 		}
 		h := holds[idx]
@@ -153,6 +167,9 @@ func (a *attempt) finish(conn *pgx.Conn, state *connection, at time.Time, ok, in
 			// ReadyForQuery says the statement's implicit transaction has already ended.
 			h.end(at)
 		}
+	}
+	if len(takes) != 0 {
+		write(Record{Takes: takes, Held: held, Tried: t.statement.Mode == Tried})
 	}
 }
 
@@ -181,6 +198,8 @@ type hold struct {
 	started time.Time
 	metric  *metrics.Histogram
 	ended   atomic.Bool // the test-hook connection's cleanup can end it from another goroutine
+	// class and site are the lock-order recorder's (Taken), set only while it runs.
+	class, site string
 }
 
 func (h *hold) end(at time.Time) {
@@ -444,7 +463,7 @@ func (tracer) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.Trac
 func (tracer) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
 	s := tracked(conn)
 	if a, _ := ctx.Value(attemptKey{}).(*attempt); a != nil && a.take.statement.SQL == s.querySQL {
-		a.finish(conn, s, time.Now(), data.Err == nil, false)
+		a.finish(ctx, conn, s, time.Now(), data.Err == nil, false)
 	}
 	if data.Err == nil {
 		s.command(s.querySQL, data.CommandTag.String())
@@ -480,7 +499,7 @@ func (tracer) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, data pgx.Trac
 		q := s.batch.QueuedQueries[s.batchIndex]
 		s.batchIndex++
 		if a := ctx.Value(batchKey{}).(*Batch).takes[q]; a != nil {
-			a.finish(conn, s, time.Now(), data.Err == nil, true)
+			a.finish(ctx, conn, s, time.Now(), data.Err == nil, true)
 		}
 	}
 	if data.Err == nil {

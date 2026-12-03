@@ -16,10 +16,10 @@ import (
 )
 
 // roomConnectionsQuery counts, in one read, the backends of database dispatch that hold rooms'
-// connections: those that hold or wait for a single-key advisory lock other than the events
-// commit-order lock ($1, $2: its classid and objid), and those not idle whose statement names
-// doc_updates; then how many of them are not on Dispatch's room pools (dispatch-room-appends,
-// dispatch-rooms) or its compaction pool (dispatch-compaction), the shared pool's share.
+// connections: those that hold or wait for a single-key advisory lock, and those not idle whose
+// statement names doc_updates; then how many of them are not on Dispatch's room pools
+// (dispatch-room-appends, dispatch-rooms) or its compaction pool (dispatch-compaction), the
+// shared pool's share.
 // The query uses the part of application_name after the last slash as the pool name.
 // A prefix from DATABASE_URL (for example, <name>/dispatch-rooms) does not change the pool.
 // loadgen's own backends (application_name loadgen-*) are left out.
@@ -28,7 +28,6 @@ with held as (
   select l.pid from pg_locks l
   where l.locktype = 'advisory' and l.objsubid = 1
     and l.database = (select oid from pg_database where datname = current_database())
-    and not (l.classid = $1 and l.objid = $2)
   union
   select a.pid from pg_stat_activity a
   where a.datname = current_database() and a.state is distinct from 'idle' and a.query ilike '%doc\_updates%')
@@ -64,7 +63,7 @@ func (s *roomSampler) loop(ctx context.Context, url string, from, to time.Time, 
 	defer conn.Close(context.Background())
 	s.errors = poll(ctx, from, to, roomSamplerInterval, "room sampler", lg, func(ctx context.Context) error {
 		var r roomSample
-		if err := conn.QueryRow(ctx, roomConnectionsQuery, commitOrderLockClassID, commitOrderLockObjID).Scan(&r.held, &r.shared); err != nil {
+		if err := conn.QueryRow(ctx, roomConnectionsQuery).Scan(&r.held, &r.shared); err != nil {
 			return err
 		}
 		s.samples = append(s.samples, r)
