@@ -259,17 +259,16 @@ func storeNodeStands(kind, id string) string {
 					where live.kind = ` + kind + ` and live.id = ` + id + ` and live.state <> '` + graphstore.StateGone + `')`
 }
 
-// keyedTupleArm is graph_edges' tuple arm (migration 20261125163554, restated by 20261126045005)
-// for the edges that end at
-// the block k.node_id, of storage kind blockKind: the links of the block_refs rows that name their
-// node, read by the row's target through block_refs_to_source as the arm beside it reads the rows
-// that name none. Such a row is the projection of the tuple of the node it names (node_kind and
-// node_address), a block's link or an answered ask's shaped, and while the row stands the view
-// answers the edge from that node, as the tuple states it: while the newest tuple of its relation
-// asserts (newestTuple), while the node is not gone (storeNodeStands), and, for a pointer, while
-// block_ref_listed lists its target among the targets its attribute declares now. Its time and its
-// sequence are that tuple's, as the view answers them. The source's visibility is the read's
-// filter of a source, as for every other arm.
+// keyedTupleArm is the tuple arm of store.GraphEdgesView (migration 20261126045005) for the edges
+// that end at the block k.node_id, of storage kind blockKind: the links of the block_refs rows
+// that name their node, read by the row's target through block_refs_to_source as the arm beside
+// it reads the rows that name none. Such a row is the projection of the tuple of the node it
+// names (node_kind and node_address), a block's link or an answered ask's shaped, and while the
+// row stands the view answers the edge from that node, as the tuple states it: while the newest
+// tuple of its relation asserts (newestTuple), while the node is not gone (storeNodeStands), and,
+// for a pointer, while block_ref_listed lists its target among the targets its attribute declares
+// now. Its time and its sequence are that tuple's, as the view answers them. The source's
+// visibility is the read's filter of a source, as for every other arm.
 func keyedTupleArm(blockKind string) string {
 	return `select b.node_kind, b.node_address, b.kind, b.to_kind, b.to_id, newest.at, newest.legacy_source_seq
 				from block_refs b
@@ -279,14 +278,14 @@ func keyedTupleArm(blockKind string) string {
 				and ` + storeNodeStands(`b.node_kind`, `b.node_address`)
 }
 
-// keyedCitationArm is the store's own arm of graph_edges (its citation, migration 20261126045005)
-// for an item's mention that ends at the block k.node_id: the refs rows of an ask, a comment or a
-// message that hold tuples_stored, read by target through refs_to as the refs arm beside it reads
-// the rows that hold it false. Such a row is the projection of the mention its item's node states
-// (citationCarries), and the view answers the edge from that node while the newest tuple of the
-// relation asserts (newestTuple) and the node is not gone (storeNodeStands), at that tuple's time
-// and sequence. A row of any other source or kind that holds tuples_stored is no edge of the view,
-// and none of this arm.
+// keyedCitationArm is the store's own arm of store.GraphEdgesView (its citation, migration
+// 20261126045005) for an item's mention that ends at the block k.node_id: the refs rows of an
+// ask, a comment or a message that hold tuples_stored, read by target through refs_to as the refs
+// arm beside it reads the rows that hold it false. Such a row is the projection of the mention
+// its item's node states (citationCarries), and the view answers the edge from that node while
+// the newest tuple of the relation asserts (newestTuple) and the node is not gone
+// (storeNodeStands), at that tuple's time and sequence. A row of any other source or kind that
+// holds tuples_stored is no edge of the view, and none of this arm.
 func keyedCitationArm(blockKind string) string {
 	sources := make([]string, len(itemKinds))
 	for index, item := range itemKinds {
@@ -301,14 +300,14 @@ func keyedCitationArm(blockKind string) string {
 }
 
 // keyedItemBlockTupleArm is the view's store arm of every item's blocks (migration
-// 20261126045003, restated by 20261126045005) for the links a block of an item of kind holds
-// that end at the block k.node_id: the rows of the kind's link table that name their block's
-// node, read by target as the arm over the rows that name none reads them, while the block
-// holding the link stands at a position (itemBlockLinks, itemBlockCurrent). Such a row is the
-// projection of the link its block's node states (itemLinkCarries), whose address the item kind's
-// prefix names, and the view answers the edge from that block, under the item's block kind, while
-// the newest tuple of the relation asserts (newestTuple) and the node is not gone
-// (storeNodeStands), at that tuple's time and sequence.
+// 20261126045005) for the links a block of an item of kind holds that end at the block
+// k.node_id: the rows of the kind's link table that name their block's node, read by target as
+// the arm over the rows that name none reads them, while the block holding the link stands at a
+// position (itemBlockLinks, itemBlockCurrent). Such a row is the projection of the link its
+// block's node states (itemLinkCarries), whose address the item kind's prefix names, and the view
+// answers the edge from that block, under the item's block kind, while the newest tuple of the
+// relation asserts (newestTuple) and the node is not gone (storeNodeStands), at that tuple's time
+// and sequence.
 func keyedItemBlockTupleArm(item ItemKind, blockKind string) string {
 	return `select '` + item.BlockKind() + `', r.node_address, r.kind, r.to_kind, r.to_id, newest.at, newest.legacy_source_seq
 				from ` + itemBlockLinks(item) + `
@@ -318,7 +317,7 @@ func keyedItemBlockTupleArm(item ItemKind, blockKind string) string {
 				and ` + storeNodeStands(`r.node_kind`, `r.node_address`)
 }
 
-// blockRepliesArm is graph_edges' arm of the replies to a block of an item of kind owner, keyed
+// blockRepliesArm is the view's arm of the replies to a block of an item of kind owner, keyed
 // by the block's node id k.node_id through the replies' partial index on replies_to_block
 // (comments_replies_to_block, messages_replies_to_block), over the replies whose pointers the
 // store does not hold (repliesNotStored). A comment answers a comment's block and an ask's part,
@@ -332,13 +331,12 @@ func blockRepliesArm(owner ItemKind) string {
 }
 
 // keyedReplyTupleArm is the view's store arm of the replies to a block of an item of kind owner
-// (migrations 20261126045001 and 20261126045002, restated by 20261126045005): the replies whose
-// pointers the store holds (repliesStored), read by the block they name through the replies'
-// partial index on replies_to_block as blockRepliesArm reads the rest. Such a row is the
-// projection of the replies_to tuple its node states to the block's node, of kind block, which
-// the view renders under owner's block kind, and the view answers the edge while the newest tuple
-// of the relation asserts (newestTuple) and the node is not gone (storeNodeStands), at that
-// tuple's time and sequence.
+// (migration 20261126045005): the replies whose pointers the store holds (repliesStored), read by
+// the block they name through the replies' partial index on replies_to_block as blockRepliesArm
+// reads the rest. Such a row is the projection of the replies_to tuple its node states to the
+// block's node, of kind block, which the view renders under owner's block kind, and the view
+// answers the edge while the newest tuple of the relation asserts (newestTuple) and the node is
+// not gone (storeNodeStands), at that tuple's time and sequence.
 func keyedReplyTupleArm(owner ItemKind) string {
 	replies := repliesFrom(owner)
 	tables, _ := replies.tables()
@@ -426,7 +424,7 @@ func blockKindAt(kind string) string {
 	return "block"
 }
 
-// Edges reads a node's edges from graph_edges, newest first, with the other end of each
+// Edges reads a node's edges from store.GraphEdgesView, newest first, with the other end of each
 // resolved to a node and an excerpt of its text. An edge whose other end no longer exists is
 // omitted, and so is one whose other end is a node kind this build does not know; on a
 // document's read, so is one at a block that no longer exists. An edge whose other end is a
@@ -500,20 +498,20 @@ func resolveEdges(ctx context.Context, q Queryer, who model.Actor, query Query) 
 	return edges, nil
 }
 
-// readEdgeRows reads the rows a query lists, as arms over graph_edges that its filters then
-// narrow. A document's, comment's, message's or ask's read adds the edges at its blocks — an
+// readEdgeRows reads the rows a query lists, as arms over store.GraphEdgesView that its filters
+// then narrow. A document's, comment's, message's or ask's read adds the edges at its blocks — an
 // ask's parts among them (see Query) — and every inbound read lists an item's mention from the
 // block holding it (heldByABlock). A whole-document read lists each citer by its item instead,
 // an ask citing the document from a part included (asksCitingTheDocument).
 //
 // An inbound read's arm over the node's blocks reads the node's current block ids once, and then
-// each link table by its index of targets for each id (keyedBlockArm), never graph_edges with
+// each link table by its index of targets for each id (keyedBlockArm), never the view with
 // to_id in those ids: the planner does not push that set into the view's arms, so that form read
 // refs by to_kind alone and hash-joined every block of that kind before a semi-join kept the
 // node's own. Measured at --scale 1 with jit off, it took 165 of the 166 ms of the statement for
 // the seed's root message with the most replies and 205 of the 261 ms of the one for the seed's
 // anchored document, and it grew with every block link of that kind in the database. The arm over
-// the node itself reads graph_edges by to_kind and to_id, which reach each arm's index.
+// the node itself reads the view by to_kind and to_id, which reach each arm's index.
 //
 // Every arm carries the visibility predicate of the end it answers, bound from the registry
 // (visibility.go) and never applied to the rows in Go: an edge whose far end who may not see is
@@ -522,7 +520,7 @@ func resolveEdges(ctx context.Context, q Queryer, who model.Actor, query Query) 
 // over the same ends (BacklinkCounts).
 //
 // The node's own kind is written into the statement as a literal and only its id is bound, as
-// the count writes the kind it counts for (backlinkCountSQL). graph_edges is a union of
+// the count writes the kind it counts for (backlinkCountSQL). The view is a union of
 // arms, most of which fix their from_kind and to_kind as literals of their own, and a kind the
 // statement states lets the planner throw every arm that cannot match away before it plans it.
 // With the kind bound instead, it can only do that while it plans for the values in hand, so
@@ -569,7 +567,7 @@ func readEdgeRows(ctx context.Context, q Queryer, who model.Actor, query Query) 
 			own += ` and not ` + repliesToABlockOf(repliesFrom(item), item, "g", blocks)
 		}
 		arms = `select g.kind, g.from_kind, g.from_id, g.created_at, g.source_seq, null::text
-			from graph_edges g where g.to_kind = ` + kind + ` and g.to_id = ` + id + ` and ` + own
+			from ` + store.GraphEdgesView + ` g where g.to_kind = ` + kind + ` and g.to_id = ` + id + ` and ` + own
 		switch {
 		case document:
 			arms += `
@@ -589,7 +587,7 @@ func readEdgeRows(ctx context.Context, q Queryer, who model.Actor, query Query) 
 		}
 	case query.Direction == "out" && document:
 		arms = `select g.kind, g.to_kind, g.to_id, g.created_at, g.source_seq, null::text
-			from graph_edges g where g.from_kind = ` + kind + ` and g.from_id = ` + id + ` and not ` + heldByABlock("g") + `
+			from ` + store.GraphEdgesView + ` g where g.from_kind = ` + kind + ` and g.from_id = ` + id + ` and not ` + heldByABlock("g") + `
 			and ` + VisibleEnd("g.to_kind", "g.to_id", true, seen) + `
 			union all
 			select b.kind, b.to_kind, b.to_id, b.created_at, b.source_seq, b.from_node
@@ -598,7 +596,7 @@ func readEdgeRows(ctx context.Context, q Queryer, who model.Actor, query Query) 
 	case query.Direction == "out" && itemBlocks:
 		tables, _ := item.tables()
 		arms = `select g.kind, g.to_kind, g.to_id, g.created_at, g.source_seq, null::text
-			from graph_edges g where g.from_kind = ` + kind + ` and g.from_id = ` + id + ` and not ` + heldByABlock("g") + `
+			from ` + store.GraphEdgesView + ` g where g.from_kind = ` + kind + ` and g.from_id = ` + id + ` and not ` + heldByABlock("g") + `
 			and ` + VisibleEnd("g.to_kind", "g.to_id", true, seen) + `
 			union all
 			select r.kind, r.to_kind, r.to_id, r.created_at, r.source_seq, r.from_node
@@ -607,7 +605,7 @@ func readEdgeRows(ctx context.Context, q Queryer, who model.Actor, query Query) 
 			and ` + VisibleKind(item.BlockKind(), "r.from_node", seen) + ` and ` + VisibleEnd("r.to_kind", "r.to_id", true, seen)
 	case query.Direction == "out":
 		arms = `select g.kind, g.to_kind, g.to_id, g.created_at, g.source_seq, null::text
-			from graph_edges g where g.from_kind = ` + kind + ` and g.from_id = ` + id + `
+			from ` + store.GraphEdgesView + ` g where g.from_kind = ` + kind + ` and g.from_id = ` + id + `
 			and ` + VisibleEnd("g.to_kind", "g.to_id", true, seen)
 	default:
 		return nil, fmt.Errorf("reference direction %q must be in or out", query.Direction)

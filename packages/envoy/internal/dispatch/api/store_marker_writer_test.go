@@ -166,7 +166,7 @@ func TestARestoredItemBlockIsAnsweredOnceThroughout(t *testing.T) {
 	for _, restore := range []struct {
 		name string
 		conn execer
-		// restored is how many times graph_edges answers the block's part_of once it is restored.
+		// restored is how many times the edge view answers the block's part_of once it is restored.
 		restored int
 	}{
 		{"by an older build", older, 1},
@@ -177,7 +177,7 @@ func TestARestoredItemBlockIsAnsweredOnceThroughout(t *testing.T) {
 			partOf := func(when string, want int) {
 				t.Helper()
 				if got := countEdges(t, database, commentBlocks.addressForm, "comment/"+comment.ID+"#b2", "part_of", "comment", comment.ID); got != want {
-					t.Errorf("%s, graph_edges answers block b2's part_of %d time(s), want %d", when, got, want)
+					t.Errorf("%s, the edge view answers block b2's part_of %d time(s), want %d", when, got, want)
 				}
 			}
 			partOf("as written", 1)

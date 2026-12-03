@@ -150,12 +150,12 @@ func TestAMessageWritesItsPointersAsTuples(t *testing.T) {
 	}
 	var placements int
 	if err := database.Pool.QueryRow(ctx, `
-		select count(*) from graph_edges where from_kind = 'message' and kind in ($1, $2, $3, $4)
+		select count(*) from `+store.GraphEdgesView+` where from_kind = 'message' and kind in ($1, $2, $3, $4)
 	`, graphstore.TuplePartOf, graphstore.TupleAddressedTo, graphstore.TupleAuthoredBy, graphstore.TupleBroadcastID).Scan(&placements); err != nil {
-		t.Fatalf("count the message edges graph_edges renders no arm of: %v", err)
+		t.Fatalf("count the message edges the edge view renders no arm of: %v", err)
 	}
 	if placements != 0 {
-		t.Fatalf("graph_edges answers %d part_of, addressed_to, authored_by or broadcast_id edges out of a message, want none: the view renders a message's replies_to alone", placements)
+		t.Fatalf("the edge view answers %d part_of, addressed_to, authored_by or broadcast_id edges out of a message, want none: the view renders a message's replies_to alone", placements)
 	}
 
 	// Three replies answer the root - two from the tuples, one from the old arm - and two answer
@@ -175,7 +175,7 @@ func TestAMessageWritesItsPointersAsTuples(t *testing.T) {
 		}
 		listed := viewBacklinks(t, database, count.kind, count.id)
 		if counted[count.id] != count.want || listed != count.want {
-			t.Errorf("the %s %s is counted %d and listed %d times by graph_edges, want %d", count.kind, count.id, counted[count.id], listed, count.want)
+			t.Errorf("the %s %s is counted %d and listed %d times by the edge view, want %d", count.kind, count.id, counted[count.id], listed, count.want)
 		}
 	}
 }
@@ -220,14 +220,14 @@ func requireMessageWrite(t *testing.T, database *store.Store, id, eventType, wha
 	}
 }
 
-// requireRepliesAnsweredOnce fails unless graph_edges answers exactly the replies_to edges want
-// lists out of message id, each written to_kind:to_id, once each and dated by the row's own
-// created_at, whichever arm answers it.
+// requireRepliesAnsweredOnce fails unless store.GraphEdgesView answers exactly the replies_to
+// edges want lists out of message id, each written to_kind:to_id, once each and dated by the row's
+// own created_at, whichever arm answers it.
 func requireRepliesAnsweredOnce(t *testing.T, database *store.Store, what, id string, want []string) {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
 		select g.to_kind || ':' || g.to_id, g.created_at = m.created_at
-		from graph_edges g join messages m on m.id::text = g.from_id
+		from `+store.GraphEdgesView+` g join messages m on m.id::text = g.from_id
 		where g.from_kind = 'message' and g.from_id = $1 and g.kind = $2
 	`, id, graphstore.TupleRepliesTo)
 	if err != nil {
@@ -242,7 +242,7 @@ func requireRepliesAnsweredOnce(t *testing.T, database *store.Store, what, id st
 			t.Fatalf("%s: scan a replies_to edge of %s: %v", what, id, err)
 		}
 		if !dated {
-			t.Errorf("%s: graph_edges dates %s's replies_to %s otherwise than its row", what, id, edge)
+			t.Errorf("%s: the edge view dates %s's replies_to %s otherwise than its row", what, id, edge)
 		}
 		got = append(got, edge)
 	}
@@ -252,12 +252,12 @@ func requireRepliesAnsweredOnce(t *testing.T, database *store.Store, what, id st
 	slices.Sort(got)
 	want = slices.Sorted(slices.Values(append([]string{}, want...)))
 	if !slices.Equal(got, want) {
-		t.Fatalf("%s: graph_edges answers %s's replies_to %v, want %v once each", what, id, got, want)
+		t.Fatalf("%s: the edge view answers %s's replies_to %v, want %v once each", what, id, got, want)
 	}
 }
 
 // itemBlockReads are, for each item kind whose blocks a list of its backlinks shows as the
-// item's own, the blocks table, its column naming the item and the address form graph_edges
+// item's own, the blocks table, its column naming the item and the address form the edge view
 // names such a block by.
 var itemBlockReads = map[string]struct{ table, item, form string }{
 	graphstore.KindMessage: {"message_blocks", "message_id", "message_block"},
@@ -265,20 +265,21 @@ var itemBlockReads = map[string]struct{ table, item, form string }{
 	graphstore.KindAsk:     {"ask_blocks", "ask_id", "ask_block"},
 }
 
-// viewBacklinks is how many rows graph_edges lists at the node kind/id, and, for a message, a
-// comment or an ask, at each of its current blocks, which a list of the item's backlinks shows as
-// the item's own: the reading refs.BacklinkCounts is held to (refs' backlinkCountOracle).
+// viewBacklinks is how many rows store.GraphEdgesView lists at the node kind/id, and, for a
+// message, a comment or an ask, at each of its current blocks, which a list of the item's
+// backlinks shows as the item's own: the reading refs.BacklinkCounts is held to (refs'
+// backlinkCountOracle).
 func viewBacklinks(t *testing.T, database *store.Store, kind, id string) int {
 	t.Helper()
-	statement := `select count(*) from graph_edges where to_kind = $1 and to_id = $2`
+	statement := `select count(*) from ` + store.GraphEdgesView + ` where to_kind = $1 and to_id = $2`
 	if blocks, ok := itemBlockReads[kind]; ok {
 		statement = `select (` + statement + `) + (
-			select count(*) from graph_edges g join ` + blocks.table + ` part on part.node_id = g.to_id and part.position is not null
+			select count(*) from ` + store.GraphEdgesView + ` g join ` + blocks.table + ` part on part.node_id = g.to_id and part.position is not null
 			where g.to_kind = '` + blocks.form + `' and part.` + blocks.item + `::text = $2)`
 	}
 	var listed int
 	if err := database.Pool.QueryRow(context.Background(), statement, kind, id).Scan(&listed); err != nil {
-		t.Fatalf("count the graph_edges rows at %s %s: %v", kind, id, err)
+		t.Fatalf("count the %s rows at %s %s: %v", store.GraphEdgesView, kind, id, err)
 	}
 	return listed
 }

@@ -276,20 +276,20 @@ func requireKeyedTupleReads(t *testing.T, keys *explaintest.IndexKeys, what stri
 // and the dangling-citation counter's moved_to sources read their tuples out of the nodes the log
 // holds (currentOutOfNodes, statedOutOfNodes) through graph_tuples_current alone, an index of the
 // store's set, in three keyed scans: the walk's first node of each kind, the walk's next node past
-// each one, and the probe of each node's tuples of those kinds. graph_edges' answer of each tie the
-// census holds it to (graphEdgesOut) is read node by node, through exactly two probes of
-// graph_tuples, each keyed by the node's id: the view's tuple arm on graph_tuples_as_of_out, keyed
-// by the node's kind and its id, and the arm over an item's blocks on graph_tuples_current, keyed
-// by (block, the node's id, the tie's kind). That second arm is migration 20261126045003's: it
-// answers a block at an item's address under a from_kind it reads off the address
-// (comment_block, message_block, ask_block), and PostgreSQL drops an arm from a plan only where
-// the read's value and the arm's are both constants, so a read that binds from_kind as each node's
-// kind keeps it; the reply arms render their kind as the constant replies_to (20261126045001,
-// 20261126045002), and every other kind's read drops them. A third probe, or one not keyed by the
-// node's id, fails this; so does the item block arm's probe answering a row for a node that is no
-// block, which it cannot, no block's address being an ask's id. A plan that keys the kind alone
-// reads every tuple of that kind, and reads them again for each node. The census holds the view's
-// answer of each tie it answers, each by name.
+// each one, and the probe of each node's tuples of those kinds. store.GraphEdgesView's answer of
+// each tie the census holds it to (graphEdgesOut) is read node by node, through exactly two probes
+// of graph_tuples, each keyed by the node's id: the view's tuple arm on graph_tuples_as_of_out,
+// keyed by the node's kind and its id, and the arm over an item's blocks on graph_tuples_current,
+// keyed by (block, the node's id, the tie's kind). That second arm answers a block at an item's
+// address under a from_kind it reads off the address (comment_block, message_block, ask_block),
+// and PostgreSQL drops an arm from a plan only where the read's value and the arm's are both
+// constants, so a read that binds from_kind as each node's kind keeps it; the reply arms render
+// their kind as the constant replies_to, and every other kind's read drops them (migration
+// 20261126045005). A third probe, or one not keyed by the node's id, fails this; so does the item
+// block arm's probe answering a row for a node that is no block, which it cannot, no block's
+// address being an ask's id. A plan that keys the kind alone reads every tuple of that kind, and
+// reads them again for each node. The census holds the view's answer of each tie it answers, each
+// by name.
 func TestTheCensusReadsTheStoresLogThroughItsIndexes(t *testing.T) {
 	database := storetest.Open(t)
 	keys := explaintest.NewIndexKeys(database.Pool)
@@ -324,7 +324,7 @@ func TestTheCensusReadsTheStoresLogThroughItsIndexes(t *testing.T) {
 		}
 	}
 
-	// The six ties graph_edges answers, each with the tuple kind its read keys.
+	// The six ties the edge view answers, each with the tuple kind its read keys.
 	edgeKinds := map[string]string{
 		refs.TupleShaped + edgeSuffix:           refs.TupleShaped,
 		refs.TupleFromAsk + edgeSuffix:          refs.TupleFromAsk,
@@ -335,17 +335,17 @@ func TestTheCensusReadsTheStoresLogThroughItsIndexes(t *testing.T) {
 	}
 	var edges []string
 	for _, held := range projections {
-		if held.table != "graph_edges" {
+		if held.table != store.GraphEdgesView {
 			continue
 		}
 		edges = append(edges, held.name)
 		kind, known := edgeKinds[held.name]
 		if !known {
-			t.Errorf("the census holds graph_edges' answer of %s, which this test names no tuple kind of", held.name)
+			t.Errorf("the census holds the edge view's answer of %s, which this test names no tuple kind of", held.name)
 			continue
 		}
 		plan := planWithoutSeqScans(t, database, held.rows)
-		requireKeyedTupleReads(t, keys, "graph_edges' "+held.name, plan)
+		requireKeyedTupleReads(t, keys, store.GraphEdgesView+"' "+held.name, plan)
 		var probes []string
 		for _, scan := range explaintest.IndexScans(t, plan) {
 			if strings.HasPrefix(scan.Index, "graph_tuples") {
@@ -358,13 +358,13 @@ func TestTheCensusReadsTheStoresLogThroughItsIndexes(t *testing.T) {
 			"graph_tuples_current ((from_kind = 'block'::text) AND (from_id = n.id) AND (kind = '" + kind + "'::text))",
 		}
 		if !slices.Equal(probes, want) {
-			t.Errorf("graph_edges' %s reads graph_tuples through %q, want exactly the tuple arm's and the item block arm's probes %q, each keyed by the node's id: %s",
-				held.name, probes, want, plan)
+			t.Errorf("%s' %s reads graph_tuples through %q, want exactly the tuple arm's and the item block arm's probes %q, each keyed by the node's id: %s",
+				store.GraphEdgesView, held.name, probes, want, plan)
 		}
 	}
 	slices.Sort(edges)
 	if names := slices.Sorted(maps.Keys(edgeKinds)); !slices.Equal(edges, names) {
-		t.Errorf("the census holds graph_edges' answer of %v, want the six ties it answers, %v", edges, names)
+		t.Errorf("the census holds the edge view's answer of %v, want the six ties it answers, %v", edges, names)
 	}
 
 	// The item block arm's probe finds nothing for a node that is no block: no block's address is
@@ -375,7 +375,7 @@ func TestTheCensusReadsTheStoresLogThroughItsIndexes(t *testing.T) {
 	writeTestTuples(t, database, []graphstore.Node{graphstore.AskNode(ask, "CORE", nil, censusWriter, time.Now().UTC())}, nil)
 	analyzed := 0
 	for _, held := range projections {
-		if held.table != "graph_edges" || !slices.Contains(strings.Split(held.nodeKind, ", "), graphstore.KindAsk) {
+		if held.table != store.GraphEdgesView || !slices.Contains(strings.Split(held.nodeKind, ", "), graphstore.KindAsk) {
 			continue
 		}
 		analyzed++
@@ -391,16 +391,16 @@ func TestTheCensusReadsTheStoresLogThroughItsIndexes(t *testing.T) {
 			}
 		}
 		if len(general) != 1 || general[0].Loops < 1 {
-			t.Errorf("graph_edges' %s read of ask %s runs its tuple arm probe %v, want once at least, so the bound below is read for that node: %s",
-				held.name, ask, general, plan)
+			t.Errorf("%s' %s read of ask %s runs its tuple arm probe %v, want once at least, so the bound below is read for that node: %s",
+				store.GraphEdgesView, held.name, ask, general, plan)
 		}
 		if len(item) != 1 {
-			t.Errorf("graph_edges' %s read of ask %s has the item block arm probes %+v, want one: %s",
-				held.name, ask, item, plan)
+			t.Errorf("%s' %s read of ask %s has the item block arm probes %+v, want one: %s",
+				store.GraphEdgesView, held.name, ask, item, plan)
 		}
 	}
 	if analyzed == 0 {
-		t.Fatal("the census holds no tie of graph_edges an ask holds, so no read above was analyzed")
+		t.Fatalf("the census holds no tie of %s an ask holds, so no read above was analyzed", store.GraphEdgesView)
 	}
 }
 
@@ -658,9 +658,9 @@ func TestTheCensusCountsATieEdgePastTheBoundApart(t *testing.T) {
 	}
 	var answered int
 	if err := database.Pool.QueryRow(ctx, `
-		select count(*) from graph_edges where from_kind = 'block' and from_id = $1 and kind = 'shaped' and to_id = $2
+		select count(*) from `+store.GraphEdgesView+` where from_kind = 'block' and from_id = $1 and kind = 'shaped' and to_id = $2
 	`, decision, far).Scan(&answered); err != nil || answered != 1 {
-		t.Fatalf("graph_edges answers the shaped row past the bound %d time(s) (%v), want once, so this test would hold nothing", answered, err)
+		t.Fatalf("the edge view answers the shaped row past the bound %d time(s) (%v), want once, so this test would hold nothing", answered, err)
 	}
 	report := storeCensusOf(t, database)
 	requireTheCensusAgrees(t, "the census of a shaped row past the bound", report)

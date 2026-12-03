@@ -6,9 +6,9 @@
 --   node_address   its `id` there, the message's own id.
 -- The pair is also the row's marker. A row that names its node is one whose writer stated its
 -- pointers in the store - replies_to, part_of, addressed_to and broadcast_id - and who wrote it
--- (graphstore.MessageFacts, graphstore.AuthorFacts), so graph_edges answers its replies_to edges
--- from the tuples (migration 20261126045001). A row an older build inserts during a roll names
--- none, and its old arms answer it until the backfill takes it once.
+-- (graphstore.MessageFacts, graphstore.AuthorFacts), so the edge view answers its replies_to
+-- edges from the tuples (migration 20261126045005). A row an older build inserts during a roll
+-- names none, and its old arms answer it until the backfill takes it once.
 --
 -- And messages learns whether this release recorded the message in its thread:
 --   threads_recorded   true for every row this release writes (api's createStoredMessage,

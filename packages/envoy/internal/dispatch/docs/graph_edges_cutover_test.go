@@ -175,8 +175,8 @@ const previousGraphEdges = "previous_graph_edges"
 // children moved any arm: every arm it states reads its own table, the three over an ask's
 // relations, the two over messages, the five over what a comment answers and the seven over an
 // item's blocks and citations among them, which askArmsMovedBy and inboxArmsMovedBy moved since
-// (migrations 20261125163553, 20261126045001, 20261126045002 and 20261126045003), so the whole
-// view is held to it over every row the store and the tables hold between them.
+// (migrations 20261125163553 and 20261126045005), so the whole view is held to it over every row
+// the store and the tables hold between them.
 const previousGraphEdgesMigration = "../store/migrations/20261105014808_comments_answers.up.sql"
 
 // The view answers each row exactly once, from the arm the row itself decides, and reads what the
@@ -226,12 +226,12 @@ func TestGraphEdgesLosesEveryArmOverAMovedKind(t *testing.T) {
 	database, service := blockIndexService(t)
 	ctx := context.Background()
 
-	read := readViewArms(t, database, "graph_edges")
-	t.Logf("graph_edges has %d arms:\n  %s", len(read), strings.Join(armReport(read), "\n  "))
+	read := readViewArms(t, database, store.GraphEdgesView)
+	t.Logf("%s has %d arms:\n  %s", store.GraphEdgesView, len(read), strings.Join(armReport(read), "\n  "))
 	if want := armRelations(graphEdgesArms); !slices.Equal(armRelations(read), want) {
-		t.Fatalf("graph_edges reads %v; this test declares %v.\nAn arm over a source column is a kind that would have to be moved twice: "+
+		t.Fatalf("%s reads %v; this test declares %v.\nAn arm over a source column is a kind that would have to be moved twice: "+
 			"write the kind's tuples and let the store's own arm answer it, or declare the new arm here with the child that takes it.",
-			armRelations(read), want)
+			store.GraphEdgesView, armRelations(read), want)
 	}
 	moved := append(movedArms(t, read, movedArmsDeletedBy, "", 4), movedArms(t, read, askArmsDeletedBy, inboxArmsMovedBy, 13)...)
 	stores := storeArms(t, read)
@@ -530,11 +530,11 @@ func storeArms(t *testing.T, read []graphEdgesArm) []movedArm {
 		stores = append(stores, movedArm{place: index + 1, graphEdgesArm: arm})
 	}
 	if len(stores) == 0 {
-		t.Fatal("graph_edges has no arm over graph_tuples")
+		t.Fatalf("%s has no arm over graph_tuples", store.GraphEdgesView)
 	}
 	if split[itemBlocksLeftOut] != 1 || split[itemBlocksAlone] != 1 {
-		t.Errorf("graph_edges holds %d arms over graph_tuples that leave the item blocks' tuples out and %d that read them alone, want one of each splitting the block tuples",
-			split[itemBlocksLeftOut], split[itemBlocksAlone])
+		t.Errorf("%s holds %d arms over graph_tuples that leave the item blocks' tuples out and %d that read them alone, want one of each splitting the block tuples",
+			store.GraphEdgesView, split[itemBlocksLeftOut], split[itemBlocksAlone])
 	}
 	return stores
 }
@@ -600,7 +600,7 @@ func (r graphEdgesReading) answering(edge graphEdge) (view int, arms []int, tupl
 func readEachArm(t *testing.T, database *store.Store, stage string, moved, stores []movedArm) graphEdgesReading {
 	t.Helper()
 	reading := graphEdgesReading{
-		view:     graphEdgeRows(t, database, "graph_edges"),
+		view:     graphEdgeRows(t, database, store.GraphEdgesView),
 		previous: graphEdgeRows(t, database, previousGraphEdges),
 		arms:     make([][]graphEdgeRow, len(moved)),
 	}
@@ -609,7 +609,7 @@ func readEachArm(t *testing.T, database *store.Store, stage string, moved, store
 		reading.tuple = append(reading.tuple, armAnswers(t, database, arm)...)
 		places = append(places, fmt.Sprint(arm.place))
 	}
-	requireSameEdges(t, stage, "graph_edges answers it", reading.view, "the previous release's view reads it", reading.previous)
+	requireSameEdges(t, stage, store.GraphEdgesView+" answers it", reading.view, "the previous release's view reads it", reading.previous)
 	unmarked := make([][]graphEdgeRow, len(moved))
 	var marked []graphEdgeRow
 	for _, row := range reading.previous {
@@ -926,7 +926,7 @@ func subSelectFirstRelation(t *testing.T, arm int, lines []string) string {
 			}
 		}
 	}
-	t.Fatalf("arm %d of graph_edges opens a sub-select that names no relation:\n%s", arm, strings.Join(lines, "\n"))
+	t.Fatalf("arm %d of the view opens a sub-select that names no relation:\n%s", arm, strings.Join(lines, "\n"))
 	return ""
 }
 
@@ -1887,9 +1887,9 @@ func TestTheAsksArmsAnswerEachRowOnce(t *testing.T) {
 	database, service := blockIndexService(t)
 	ctx := context.Background()
 
-	read := readViewArms(t, database, "graph_edges")
+	read := readViewArms(t, database, store.GraphEdgesView)
 	if want := armRelations(graphEdgesArms); !slices.Equal(armRelations(read), want) {
-		t.Fatalf("graph_edges reads %v; this test declares %v", armRelations(read), want)
+		t.Fatalf("%s reads %v; this test declares %v", store.GraphEdgesView, armRelations(read), want)
 	}
 	asked := movedArms(t, read, askArmsDeletedBy, askArmsMovedBy, 3)
 	moved := append(movedArms(t, read, movedArmsDeletedBy, "", 4), asked...)

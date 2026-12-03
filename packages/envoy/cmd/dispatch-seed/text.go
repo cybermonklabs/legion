@@ -87,10 +87,11 @@ func (p *seedPlan) mentionText(kindIndex, nth int) string {
 // message, the one reference that names a session, an agent's session by its address
 // (`dispatch://agent/<id>`). The item index reads that reference as a mention of an identity and
 // appends a `mentions` tuple out of the message's node to the session (refs.IndexItem), which
-// graph_edges' identity arm answers (migration 20261126045004) and the backlink count of a session
-// reads. A message is where the seed names a party because no other writer of its source owes
-// more: the server delivers a message or a comment to a person it names, and a comment's session
-// or role is a delivery route its comment_mentions row holds, neither of which the seed writes.
+// the edge view's identity arm answers (migration 20261126045005) and the backlink count of a
+// session reads. A message is where the seed names a party because no other writer of its source
+// owes more: the server delivers a message or a comment to a person it names, and a comment's
+// session or role is a delivery route its comment_mentions row holds, neither of which the seed
+// writes.
 func (p *seedPlan) messageMention(index int) string {
 	message := p.messages[index]
 	var mentions []string

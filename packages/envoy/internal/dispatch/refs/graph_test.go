@@ -33,6 +33,14 @@ import (
 // and the head would then agree however the head's statement changed. The ids a capture bound are
 // not in any text: every statement binds them.
 
+// mainOverTheView is main's statement with the edge view it reads named store.GraphEdgesView: main
+// reads graph_edges, which a database of this build keeps as the release before left it beside the
+// view this build reads (migration 20261126045005), so each comparison runs main's text and the
+// head's over the one view. The text is otherwise main's, letter for letter.
+func mainOverTheView(main string) string {
+	return strings.ReplaceAll(main, "from graph_edges g ", "from "+store.GraphEdgesView+" g ")
+}
+
 // mainEdgesInDocument is readEdgeRows' in read of a document by its ref_key, Query{Direction:
 // "in", Kind: "artifact", WholeDocuments: false, ExcludeKinds: ["part_of"]}: the Query
 // GET /api/v1/references?to=<document> sends with no ?kind=, which the issue page's Referenced
@@ -637,8 +645,8 @@ func (a edgesBlockArm) String() string {
 	return a.arm.String() + ": " + strings.Join(strings.Fields(a.from), " ")
 }
 
-// edgesBlockArms is the arms that can end at a block as migration 20261126045005 defines the view
-// graph_edges: the arms of graph_edges whose to_kind
+// edgesBlockArms is the arms that can end at a block as migration 20261126045005 defines
+// store.GraphEdgesView: the arms of the view whose to_kind
 // is a column or one of blockNodeKinds. Over the projection tables they are refs; block_refs,
 // whose typed pointer is listed only where block_ref_listed allows its target; comment_block_refs,
 // message_block_refs and ask_block_refs, each joined to its source block, which must hold a
@@ -962,7 +970,7 @@ func edgeStatementRows(t *testing.T, q Queryer, statement recordedStatement) []e
 // and none of read.hidden, and the head's rows are main's, in order.
 func requireMainsRows(t *testing.T, q Queryer, read edgesRead) {
 	t.Helper()
-	want := edgeStatementRows(t, q, recordedStatement{sql: read.main, args: read.mainArgs})
+	want := edgeStatementRows(t, q, recordedStatement{sql: mainOverTheView(read.main), args: read.mainArgs})
 	answered := map[edgeKey]bool{}
 	for _, key := range want {
 		answered[key] = true
@@ -1308,13 +1316,13 @@ func edgesTargetCounts(t *testing.T, q Queryer, query Query) map[string]int {
 func graphViewBlockArms(t *testing.T, q Queryer) []string {
 	t.Helper()
 	var definition string
-	if err := q.QueryRow(context.Background(), `select pg_get_viewdef('graph_edges'::regclass, true)`).Scan(&definition); err != nil {
-		t.Fatalf("read the graph_edges definition: %v", err)
+	if err := q.QueryRow(context.Background(), `select pg_get_viewdef($1::regclass, true)`, store.GraphEdgesView).Scan(&definition); err != nil {
+		t.Fatalf("read the %s definition: %v", store.GraphEdgesView, err)
 	}
 	arms := parseGraphViewArms(t, definition)
 	texts := strings.Split(strings.TrimSuffix(strings.TrimRight(definition, "\n"), ";"), "\nUNION ALL\n")
 	if len(texts) != len(arms) {
-		t.Fatalf("graph_edges splits into %d arms' texts and %d arms", len(texts), len(arms))
+		t.Fatalf("%s splits into %d arms' texts and %d arms", store.GraphEdgesView, len(texts), len(arms))
 	}
 	var blockKinds []string
 	for _, match := range regexp.MustCompile(`'([a-z_]+)'`).FindAllStringSubmatch(blockNodeKinds, -1) {

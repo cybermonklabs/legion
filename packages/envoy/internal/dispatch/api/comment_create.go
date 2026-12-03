@@ -1649,9 +1649,9 @@ type commentStoreWrite struct {
 	// the edge the bound would drop (R22).
 	unprojected bool
 	// pointersStored is whether the write states the comment's pointers (statePointers), which
-	// is what the row's tuples_stored holds from its insert: graph_edges answers the pointers of
+	// is what the row's tuples_stored holds from its insert: the edge view answers the pointers of
 	// a row that holds true from the tuples, and of any other row from the old arms over comments
-	// (migration 20261126045002).
+	// (migration 20261126045005).
 	pointersStored bool
 }
 

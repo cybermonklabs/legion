@@ -77,7 +77,7 @@ func TestSeedAtASmallScale(t *testing.T) {
 	t.Run("every ask has the event its reader resolves", func(t *testing.T) {
 		assertEveryAskHasItsOpeningEvent(t, first)
 	})
-	t.Run("every arm of graph_edges holds rows", func(t *testing.T) {
+	t.Run("every arm of the edge view holds rows", func(t *testing.T) {
 		assertEveryGraphArmHoldsRows(t, first)
 	})
 	t.Run("the store census reads no difference and every comment its author", func(t *testing.T) {
@@ -724,21 +724,20 @@ func assertStoreCensusAgrees(t *testing.T, database *store.Store) {
 }
 
 // graphArmCount guards that the census reads every arm. It is the arm list of
-// 20261126045005_graph_edges_identity_and_tuple_arm_filter, the last migration to restate
-// graph_edges: the 27 arms 20261105014808 restated it with, the comment answers arm among them,
-// the one arm over the store's current tuples 20261109215947 adds, the arm over a message's reply
-// to a message's block that 20261126045001 adds, the two arms over a comment's reply to a comment's
-// block and to an ask's part that 20261126045002 adds, the one arm over every item's blocks, a
-// comment's, a message's and an ask's, that 20261126045003 adds, and the identity arm over a
-// mention of a person, a session or a role that 20261126045004 adds. 20261125163553 adds none, and
-// 20261126045005 adds none either: it keeps 20261126045004's list and carries 20261120122700's
-// filter of the tuple arm, as 20261125163554 carries it over 20261125163553's. Each of the fifteen
-// arms over a kind the store now writes answers only the rows of its table that name no node, each
-// of the five over what a comment answers only the rows whose pointers are no tuples, and the refs
-// arm only the rows that hold no tuples_stored; the seed names the node of every row it writes but
-// an ask's and an ask follower's, states every comment's pointers and every item's citations, so
-// an arm of those may answer nothing here (armGatedPerRow). The identity arm answers the first
-// message's mention of a session (messageMention), which the item index states.
+// store.GraphEdgesView, which 20261126045005_graph_edges_20261126045005 creates: the 27 arms
+// 20261105014808 restated graph_edges with, the comment answers arm among them, the one arm over
+// the store's current tuples 20261109215947 adds, and five more arms over the tuples - the arm
+// over a message's reply to a message's block, the two arms over a comment's reply to a comment's
+// block and to an ask's part, the one arm over every item's blocks, a comment's, a message's and
+// an ask's, and the identity arm over a mention of a person, a session or a role. 20261125163553
+// adds none, and neither does 20261120122700's filter of the tuple arm, which 20261125163554 and
+// the view both carry. Each of the fifteen arms over a kind the store now writes answers only the
+// rows of its table that name no node, each of the five over what a comment answers only the rows
+// whose pointers are no tuples, and the refs arm only the rows that hold no tuples_stored; the
+// seed names the node of every row it writes but an ask's and an ask follower's, states every
+// comment's pointers and every item's citations, so an arm of those may answer nothing here
+// (armGatedPerRow). The identity arm answers the first message's mention of a session
+// (messageMention), which the item index states.
 const graphArmCount = 33
 
 var (
@@ -751,39 +750,39 @@ var (
 // and over refs, to the rows whose tuples_stored is false.
 var armGatedPerRow = regexp.MustCompile(`node_kind IS NULL|\bNOT (?:[a-z_]+\.)?tuples_stored\b`)
 
-// assertEveryGraphArmHoldsRows runs each arm of graph_edges as its own query and holds it to at
-// least one row, and holds each (kind, to_kind) pair the view's literals define to a non-zero
-// count in the view itself. The arms come from pg_get_viewdef, the view's own text, not from a
-// list in this test and not from the seed's fixture: an arm a later migration adds is covered the
-// day it lands. An arm the store answers for may hold no row of its own, since every row the seed
-// writes names its node and every comment it writes holds its pointers as tuples; its pair is still
-// held to a count in the view, which is where the store's arm answers those rows.
+// assertEveryGraphArmHoldsRows runs each arm of store.GraphEdgesView as its own query and holds it
+// to at least one row, and holds each (kind, to_kind) pair the view's literals define to a
+// non-zero count in the view itself. The arms come from pg_get_viewdef, the view's own text, not
+// from a list in this test and not from the seed's fixture: an arm a later migration adds is
+// covered the day it lands. An arm the store answers for may hold no row of its own, since every
+// row the seed writes names its node and every comment it writes holds its pointers as tuples; its
+// pair is still held to a count in the view, which is where the store's arm answers those rows.
 func assertEveryGraphArmHoldsRows(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
 	var definition string
-	if err := database.Pool.QueryRow(ctx, `select pg_get_viewdef('graph_edges', true)`).Scan(&definition); err != nil {
-		t.Fatalf("read the graph_edges definition: %v", err)
+	if err := database.Pool.QueryRow(ctx, `select pg_get_viewdef($1::regclass, true)`, store.GraphEdgesView).Scan(&definition); err != nil {
+		t.Fatalf("read the %s definition: %v", store.GraphEdgesView, err)
 	}
 	arms := strings.Split(definition, "UNION ALL")
 	if len(arms) != graphArmCount {
-		t.Fatalf("graph_edges has %d arms, not the %d migration 20261126045005 restates it with; read the view and update the test",
-			len(arms), graphArmCount)
+		t.Fatalf("%s has %d arms, not the %d migration 20261126045005 creates it with; read the view and update the test",
+			store.GraphEdgesView, len(arms), graphArmCount)
 	}
 	pairs := map[[2]string]bool{}
 	for index, arm := range arms {
 		arm = strings.TrimSuffix(strings.TrimSpace(arm), ";")
 		var rows int
 		if err := database.Pool.QueryRow(ctx, `select count(*) from (`+arm+`) arm`).Scan(&rows); err != nil {
-			t.Fatalf("count arm %d of graph_edges: %v\n%s", index+1, err, arm)
+			t.Fatalf("count arm %d of %s: %v\n%s", index+1, store.GraphEdgesView, err, arm)
 		}
 		switch {
 		case rows > 0:
 		case armGatedPerRow.MatchString(arm):
-			t.Logf("arm %d of graph_edges answers no row: it answers the rows of its table the store does not hold, and the seed writes every row into the store, so the store's own arm answers them:\n%s",
-				index+1, arm)
+			t.Logf("arm %d of %s answers no row: it answers the rows of its table the store does not hold, and the seed writes every row into the store, so the store's own arm answers them:\n%s",
+				index+1, store.GraphEdgesView, arm)
 		default:
-			t.Errorf("arm %d of graph_edges holds no row:\n%s", index+1, arm)
+			t.Errorf("arm %d of %s holds no row:\n%s", index+1, store.GraphEdgesView, arm)
 		}
 		kind := armKindLiteral.FindStringSubmatch(arm)
 		toKind := armToKindLiteral.FindStringSubmatch(arm)
@@ -792,10 +791,10 @@ func assertEveryGraphArmHoldsRows(t *testing.T, database *store.Store) {
 		}
 	}
 	if len(pairs) == 0 {
-		t.Fatal("no arm of graph_edges names its kind and its target kind as literals")
+		t.Fatalf("no arm of %s names its kind and its target kind as literals", store.GraphEdgesView)
 	}
 	rows, err := database.Pool.Query(ctx, `
-		select kind, to_kind, count(*) from graph_edges group by 1, 2
+		select kind, to_kind, count(*) from `+store.GraphEdgesView+` group by 1, 2
 	`)
 	if err != nil {
 		t.Fatalf("group the graph edges: %v", err)
@@ -814,7 +813,7 @@ func assertEveryGraphArmHoldsRows(t *testing.T, database *store.Store) {
 	}
 	for pair := range pairs {
 		if counted[pair] == 0 {
-			t.Errorf("graph_edges holds no %s edge to a %s", pair[0], pair[1])
+			t.Errorf("%s holds no %s edge to a %s", store.GraphEdgesView, pair[0], pair[1])
 		}
 	}
 	// Every node kind the backlink count resolves must be the target of a mention as well, which

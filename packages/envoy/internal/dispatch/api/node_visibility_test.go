@@ -574,7 +574,7 @@ type recordedRead struct {
 
 // storeTableRead matches a statement reading one of the node and tuple store's own tables: the
 // nodes, the tuples and the edge view over them, which every visibility predicate reads too.
-var storeTableRead = regexp.MustCompile(`(?i)\b(?:from|join)\s+(?:graph_nodes|graph_tuples|graph_edges)\b`)
+var storeTableRead = regexp.MustCompile(`(?i)\b(?:from|join)\s+(?:graph_nodes|graph_tuples|` + regexp.QuoteMeta(store.GraphEdgesView) + `)\b`)
 
 // requirePredicatesInSQL holds every read the second person made to the predicate sitting in its
 // SQL, statement by statement:

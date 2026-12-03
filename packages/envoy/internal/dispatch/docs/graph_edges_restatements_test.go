@@ -3,11 +3,9 @@ package docs
 import (
 	"context"
 	"io"
-	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 	"testing"
 
@@ -16,26 +14,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// graphEdgesMigrations is where the migrations that state graph_edges are, and
-// graphEdgesFirstStoreRestatement the first of them whose tuple arm reads the store: every
-// restatement from it on is held below to answering no row the view does not.
+// graphEdgesMigrations is where the migrations that state the edge views are, and
+// graphEdgesFirstStoreRestatement the first statement of graph_edges whose tuple arm reads the
+// store: store.GraphEdgesView is held below to answering every row each statement from it on
+// answers.
 const (
 	graphEdgesMigrations            = "../store/migrations"
 	graphEdgesFirstStoreRestatement = "20261109215947"
 )
 
-// graphEdgesHeads are the restatements two lines of migrations each ended with before they were
-// merged, each re-stating the whole view from its own arm list: the one that moved the asks into
-// the store and keeps only the kinds the tuple arm renders before it sorts them, and the one that
-// moved the messages, the comments' pointers and every item's blocks into the store and added the
-// identity arm. The last restatement states both, and the view it leaves answers exactly what the
-// two answered between them. A later merge of two such lines names its own two heads here. The
-// second line's migrations are numbered after the first's (20261126045001 to 20261126045005 after
-// 20261125163554), so the union is the last migration of the two.
-var graphEdgesHeads = []string{
-	"20261125163554_graph_edges_asks_and_tuple_arm_filter.up.sql",
-	"20261126045004_graph_edges_identity_mentions.up.sql",
-}
+// graphEdgesViewStatement opens the statement that creates store.GraphEdgesView.
+const graphEdgesViewStatement = "create view " + store.GraphEdgesView + " "
 
 // restatedViewName is the view a restatement's own statement is created as beside graph_edges.
 func restatedViewName(file string) string {
@@ -48,67 +37,80 @@ func restatedViewName(file string) string {
 // than from a list, so a restatement a later change adds is held the day it lands.
 func graphEdgesRestatements(t *testing.T) []string {
 	t.Helper()
+	return migrationsStating(t, graphEdgesStatement, graphEdgesFirstStoreRestatement)
+}
+
+// migrationsStating is every timestamped migration from the version from on whose text holds
+// statement, in the order a database applies them.
+func migrationsStating(t *testing.T, statement, from string) []string {
+	t.Helper()
 	entries, err := os.ReadDir(graphEdgesMigrations)
 	if err != nil {
 		t.Fatalf("read the migrations: %v", err)
 	}
 	timestamped := regexp.MustCompile(`^\d{14}_.*\.up\.sql$`)
-	var restated []string
+	var stating []string
 	for _, entry := range entries {
 		name := entry.Name()
-		if !timestamped.MatchString(name) || name[:14] < graphEdgesFirstStoreRestatement {
+		if !timestamped.MatchString(name) || name[:14] < from {
 			continue
 		}
 		text, err := os.ReadFile(filepath.Join(graphEdgesMigrations, name))
 		if err != nil {
 			t.Fatalf("read %s: %v", name, err)
 		}
-		if strings.Contains(string(text), graphEdgesStatement) {
-			restated = append(restated, name)
+		if strings.Contains(string(text), statement) {
+			stating = append(stating, name)
 		}
 	}
-	return restated
+	return stating
 }
 
-// Each restatement of graph_edges replaces the whole view, and a database applies the migrations
-// it has not recorded in version order, so the view it ends with is the last restatement's alone:
-// an arm or a test an earlier one added lasts only where the last states it again. Over one store
-// and one set of tables that exercises every arm - the documents, comments, message and ask the
-// cutover fixture writes (seedGraphEdgeFixture), the asks and followers of the asks fixture
-// (seedAskArmsFixture), the mentions of a person, an agent's session and a role out of a
-// document's block, a comment and a message, and an issue's child, its blocking issue and its
-// components - each restatement's own statement is created as a view beside graph_edges, and at
-// each of three readings - before the backfill, with one document's store unwritten and the rows
-// written before the store unmarked; after it; and beside rows the previous release wrote - the
-// test holds:
-//   - graph_edges answers every row each restatement from the store's first on answers, as often,
-//     with its time and its causing write: no restatement's arm was dropped by a later one;
-//   - graph_edges answers exactly the rows the two heads (graphEdgesHeads) answer between them,
-//     each as often as the head that answers it most;
-//   - across the three readings every arm of graph_edges and of each head answers a row, so
-//     neither comparison passes over an arm the fixture left empty.
+// store.GraphEdgesView is a view of its own beside graph_edges, which every statement of
+// graph_edges replaced whole: an arm or a test an earlier statement added lasts in the view only
+// where the view states it again. Over one store and one set of tables that exercises every arm -
+// the documents, comments, message and ask the cutover fixture writes (seedGraphEdgeFixture), the
+// asks and followers of the asks fixture (seedAskArmsFixture), the mentions of a person, an
+// agent's session and a role out of a document's block, a comment and a message, and an issue's
+// child, its blocking issue and its components - each statement of graph_edges from the store's
+// first on but the last, which graph_edges is, is created as a view beside it, and at each of
+// three readings - before the backfill, with one document's store unwritten and the rows written
+// before the store unmarked; after it; and beside rows the previous release wrote - the test
+// holds:
+//   - store.GraphEdgesView answers every row graph_edges and each of those statements answers, as
+//     often, with its time and its causing write: the view dropped no arm of any of them;
+//   - across the three readings every arm of store.GraphEdgesView and of graph_edges answers a
+//     row, so the comparison passes over no arm the fixture left empty.
 //
-// It holds as well that the last restatement is no head: the union of the two must date after
-// both, or a database that ran the heads in version order would end on one of them.
+// It holds as well that graph_edges stays as the release before left it: exactly one migration
+// creates store.GraphEdgesView, its version is the view's own name's, and it dates after every
+// statement of graph_edges.
 func TestGraphEdgesAnswersEveryRowEachRestatementOfItAnswered(t *testing.T) {
 	database, service := blockIndexService(t)
 	ctx := context.Background()
 
-	restated := graphEdgesRestatements(t)
-	for _, head := range graphEdgesHeads {
-		if !slices.Contains(restated, head) {
-			t.Fatalf("the head %s states no graph_edges among the restatements %v", head, restated)
-		}
+	created := migrationsStating(t, graphEdgesViewStatement, "")
+	if len(created) != 1 {
+		t.Fatalf("the migrations %v create %s, want exactly one", created, store.GraphEdgesView)
 	}
-	if last := restated[len(restated)-1]; slices.Contains(graphEdgesHeads, last) {
-		t.Fatalf("the last restatement of graph_edges is the head %s, which states one line's arms alone: the union of %v must date after both",
-			last, graphEdgesHeads)
+	if version := strings.TrimPrefix(store.GraphEdgesView, "graph_edges_"); created[0][:14] != version {
+		t.Fatalf("%s creates %s, want the migration of the view's own version, %s", created[0], store.GraphEdgesView, version)
+	}
+	restated := graphEdgesRestatements(t)
+	if len(restated) == 0 {
+		t.Fatalf("no migration from %s on states graph_edges", graphEdgesFirstStoreRestatement)
+	}
+	if last := restated[len(restated)-1]; last[:14] >= created[0][:14] {
+		t.Fatalf("%s states graph_edges at or after %s, which creates %s: graph_edges must stay as the release before left it",
+			last, created[0], store.GraphEdgesView)
 	}
 	earlier := restated[:len(restated)-1]
+	older := []string{"graph_edges"}
 	for _, file := range earlier {
 		createViewFrom(t, database, filepath.Join(graphEdgesMigrations, file), restatedViewName(file))
+		older = append(older, restatedViewName(file))
 	}
-	t.Logf("graph_edges is %s's; held to %v", restated[len(restated)-1], earlier)
+	t.Logf("%s is %s's, graph_edges %s's; held to %v", store.GraphEdgesView, created[0], restated[len(restated)-1], older)
 
 	fixture := seedGraphEdgeFixture(t, database, service)
 	seedAskArmsFixture(t, database, service)
@@ -116,10 +118,7 @@ func TestGraphEdgesAnswersEveryRowEachRestatementOfItAnswered(t *testing.T) {
 	seedStructuralRows(t, database)
 	unwriteTheStoreOfADocument(t, database, graphEdgeLegacyRefKey)
 
-	views := []string{"graph_edges"}
-	for _, head := range graphEdgesHeads {
-		views = append(views, restatedViewName(head))
-	}
+	views := []string{store.GraphEdgesView, "graph_edges"}
 	arms := make(map[string][]movedArm, len(views))
 	answered := make(map[string][]int, len(views))
 	for _, view := range views {
@@ -144,37 +143,17 @@ func TestGraphEdgesAnswersEveryRowEachRestatementOfItAnswered(t *testing.T) {
 		if reading.first != nil {
 			reading.first()
 		}
-		view := graphEdgeRows(t, database, "graph_edges")
+		view := graphEdgeRows(t, database, store.GraphEdgesView)
 		if len(view) == 0 {
-			t.Fatalf("%s: graph_edges answers no row, so this test would prove nothing", reading.stage)
+			t.Fatalf("%s: %s answers no row, so this test would prove nothing", reading.stage, store.GraphEdgesView)
 		}
 		viewCounts := edgeCounts(view)
-		// Each head is one of the earlier restatements, so its counts are the ones read here.
-		perFile := make(map[string]map[string]int, len(earlier))
-		for _, file := range earlier {
-			perFile[file] = edgeCounts(graphEdgeRows(t, database, restatedViewName(file)))
-			for row, count := range perFile[file] {
+		for _, name := range older {
+			for row, count := range edgeCounts(graphEdgeRows(t, database, name)) {
 				if viewCounts[row] < count {
-					t.Errorf("%s: %q: %s answers it %d times, and graph_edges %d: a later restatement dropped what that one answers",
-						reading.stage, row, file, count, viewCounts[row])
+					t.Errorf("%s: %q: %s answers it %d times, and %s %d: the view dropped what that statement answers",
+						reading.stage, row, name, count, store.GraphEdgesView, viewCounts[row])
 				}
-			}
-		}
-		heads := map[string]int{}
-		for _, head := range graphEdgesHeads {
-			for row, count := range perFile[head] {
-				heads[row] = max(heads[row], count)
-			}
-		}
-		for _, row := range slices.Sorted(maps.Keys(viewCounts)) {
-			if viewCounts[row] != heads[row] {
-				t.Errorf("%s: %q: graph_edges answers it %d times, and the heads %v at most %d",
-					reading.stage, row, viewCounts[row], graphEdgesHeads, heads[row])
-			}
-		}
-		for _, row := range slices.Sorted(maps.Keys(heads)) {
-			if viewCounts[row] == 0 {
-				t.Errorf("%s: %q: the heads answer it %d times at most, and graph_edges never", reading.stage, row, heads[row])
 			}
 		}
 		// An arm that has answered a row at an earlier reading is held already.
@@ -190,7 +169,7 @@ func TestGraphEdgesAnswersEveryRowEachRestatementOfItAnswered(t *testing.T) {
 	for _, view := range views {
 		for index, arm := range arms[view] {
 			if answered[view][index] == 0 {
-				t.Errorf("arm %d of %s (%s) answers no row at any reading, so neither comparison holds it to anything:\n%s",
+				t.Errorf("arm %d of %s (%s) answers no row at any reading, so the comparison holds it to nothing:\n%s",
 					arm.place, view, arm.relation, arm.text)
 			}
 		}

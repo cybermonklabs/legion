@@ -5,11 +5,11 @@
 -- to read it by, as 20261111043200 says of comments, whose sibling index on document_blocks
 -- (20261111043000) carries the measurement.
 --
--- The same index serves two reads of this release. graph_edges' tuple arm, and refs.BacklinkCounts
--- beside it, answer a message's replies_to only while a messages row names the message's node
--- (migration 20261126045001), one probe of this index per edge. And a btree holds the rows whose
--- columns are null, so the walk over the rows that name no node, the rows the old arms still
--- answer, reads them through it rather than through every row of messages.
+-- The same index serves two reads of this release. The edge view's tuple arm, and
+-- refs.BacklinkCounts beside it, answer a message's replies_to only while a messages row names the
+-- message's node (migration 20261126045005), one probe of this index per edge. And a btree holds
+-- the rows whose columns are null, so the walk over the rows that name no node, the rows the old
+-- arms still answer, reads them through it rather than through every row of messages.
 --
 -- It is a performance index: no constraint and no later migration depends on it. A failed
 -- concurrent build leaves an INVALID index of this name on messages, which the runner drops with

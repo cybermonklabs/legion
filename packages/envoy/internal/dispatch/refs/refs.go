@@ -1,6 +1,6 @@
 // Package refs indexes Dispatch links and reads the reference graph. Mentions are derived from
 // source text into refs; structural relations stay in the columns that own them and the
-// graph_edges view unions both into one typed edge relation. Artifact targets use ref_key
+// edge view unions both into one typed edge relation. Artifact targets use ref_key
 // (`<issue-or-project>/<slug>`, or `agent/<session id>/<slug>` for an agent's conversation) so
 // every owner's documents and files share one address; artifact sources are the artifact uuid.
 // Closure reads an issue's references one hop in each direction: every node the issue's own
@@ -87,11 +87,11 @@ type Replacement struct {
 // (ItemScope), with the item's citations planned beside the rows: for an item whose node the store
 // holds, each row the insert writes is the item's citation, a `mentions` tuple out of the item's
 // node - the kind every refs row holds - to the row's own far end, and the row holds tuples_stored
-// from its own insert (migration 20261116135959), which is what graph_edges reads to answer it from
-// that tuple rather than from its refs arm (migration 20261126045003). A row it deletes that held
-// tuples_stored is retracted; a row that held none had no tuple to retract. A surviving row keeps
-// its marker and earns nothing: a row an older build wrote for the item keeps false, and the refs
-// arm keeps answering it. An item the store holds no node of and a far end past the store's
+// from its own insert (migration 20261116135959), which is what the edge view reads to answer it
+// from that tuple rather than from its refs arm (migration 20261126045005). A row it deletes that
+// held tuples_stored is retracted; a row that held none had no tuple to retract. A surviving row
+// keeps its marker and earns nothing: a row an older build wrote for the item keeps false, and the
+// refs arm keeps answering it. An item the store holds no node of and a far end past the store's
 // address bound state no tuple and hold false. Every row it inserts takes `at` as its created_at,
 // and every tuple is dated by `at`, the moment of the write whose text it indexes, made by the
 // item's maker; an asserted one takes the source_seq the write's event stamps on its row
@@ -934,7 +934,7 @@ func Outgoing(ctx context.Context, q Queryer, who model.Actor, artifactID string
 		       a.id::text, a.issue_key, coalesce(a.project_key, ''), a.session_id, coalesce(a.ref_key, ''), coalesce(a.slug, ''), coalesce(a.name, ''), coalesce(a.kind, ''), coalesce(a.is_primary, false),
 		       coalesce(a.created_by, '{}'::jsonb), coalesce(a.created_at, timestamptz 'epoch'),
 		       coalesce(v.number, 0), coalesce(v.named, false), v.summary, coalesce(v.authors, '[]'::jsonb), coalesce(v.created_at, timestamptz 'epoch'), `+model.VersionSize+`, v.mime, v.sha256
-		from graph_edges e
+		from `+store.GraphEdgesView+` e
 		left join document_blocks d on e.to_kind = 'block' and d.node_id = e.to_id
 		left join artifacts a on a.ref_key = case e.to_kind when 'artifact' then e.to_id when 'block' then split_part(d.node_id, '#', 1) end
 		left join artifact_versions v on v.artifact_id = a.id

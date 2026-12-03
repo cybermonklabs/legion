@@ -466,8 +466,8 @@ func requireADeletedBlockStaysGone(t *testing.T, database *store.Store, artifact
 // source_seq is the tuple's legacy_source_seq.
 var tupleUnderTheView = []string{"from_kind", "from_id", "kind", "to_kind", "to_id", "at", "legacy_source_seq"}
 
-// requireViewColumnsOverTuples reads graph_edges' own column list and holds every column of it
-// against the column of graph_tuples under it, by position and not word for word.
+// requireViewColumnsOverTuples reads store.GraphEdgesView's own column list and holds every column
+// of it against the column of graph_tuples under it, by position and not word for word.
 //
 // The names alone cannot show two columns of the tuple arm selected out of order: a union takes
 // its column names from the view's own list and its values by position, so an arm selecting
@@ -479,15 +479,15 @@ var tupleUnderTheView = []string{"from_kind", "from_id", "kind", "to_kind", "to_
 func requireViewColumnsOverTuples(t *testing.T, database *store.Store, comment string) {
 	t.Helper()
 	ctx := context.Background()
-	view := relationColumns(t, database, "graph_edges")
+	view := relationColumns(t, database, store.GraphEdgesView)
 	tuple := relationColumns(t, database, "graph_tuples")
 	if len(view) != len(tupleUnderTheView) {
-		t.Fatalf("graph_edges declares %v, and %v are the tuple columns under it: a column of the view has no column of the tuple under it",
-			view, tupleUnderTheView)
+		t.Fatalf("%s declares %v, and %v are the tuple columns under it: a column of the view has no column of the tuple under it",
+			store.GraphEdgesView, view, tupleUnderTheView)
 	}
 	for position, column := range tupleUnderTheView {
 		if !slices.Contains(tuple, column) {
-			t.Fatalf("graph_edges declares %s and graph_tuples holds no %s under it", view[position], column)
+			t.Fatalf("%s declares %s and graph_tuples holds no %s under it", store.GraphEdgesView, view[position], column)
 		}
 	}
 
@@ -508,16 +508,16 @@ func requireViewColumnsOverTuples(t *testing.T, database *store.Store, comment s
 	// The row is found by the one value no other edge holds, in whichever text column the arm
 	// put it, so an arm that moved a column still answers its row for the comparison below.
 	rendered, names := oneRow(t, tx, `
-		select * from graph_edges where $1 in (from_kind, from_id, kind, to_kind, to_id)
+		select * from `+store.GraphEdgesView+` where $1 in (from_kind, from_id, kind, to_kind, to_id)
 	`, target)
 	if !slices.Equal(names, view) {
-		t.Fatalf("a row of graph_edges names its columns %v, and the view declares %v", names, view)
+		t.Fatalf("a row of %s names its columns %v, and the view declares %v", store.GraphEdgesView, names, view)
 	}
 	stated, _ := oneRow(t, tx, `select `+strings.Join(tupleUnderTheView, ", ")+` from graph_tuples where seq = $1`, seq)
 	for position, column := range view {
 		if !sameColumnValue(rendered[position], stated[position]) {
-			t.Errorf("graph_edges' %s (column %d) renders %v, and the tuple's %s under it holds %v",
-				column, position+1, rendered[position], tupleUnderTheView[position], stated[position])
+			t.Errorf("%s' %s (column %d) renders %v, and the tuple's %s under it holds %v",
+				store.GraphEdgesView, column, position+1, rendered[position], tupleUnderTheView[position], stated[position])
 		}
 	}
 }

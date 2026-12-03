@@ -73,6 +73,15 @@ const StoreMarkerWriterSetting = "dispatch.store_marker_writer"
 // DSNSetting names the setting Dispatch's DSN comes from, as the store's refusals name it (pgdsn).
 const DSNSetting = "DATABASE_URL"
 
+// GraphEdgesView is the edge view this build reads: graph_edges_20261126045005, which migration
+// 20261126045005 creates beside graph_edges under a name of its own, the version of the migration
+// that states it. A change to the view's arms creates a view of its own name the same way rather
+// than restating graph_edges: `create view` of a name no relation holds takes ACCESS SHARE on the
+// tables the view reads and no lock on graph_edges, which the release before reads during a roll
+// and after a rollback and which stays as that release left it. Every reader and test of this
+// build in Go names the view through this constant.
+const GraphEdgesView = "graph_edges_20261126045005"
+
 // Open connects to databaseURL and verifies the database is reachable. The pool's size is
 // sharedPoolSize: how many connections Dispatch may hold is a property of Dispatch, not of the
 // string that names its database. Every connection it opens scans timestamptz in UTC

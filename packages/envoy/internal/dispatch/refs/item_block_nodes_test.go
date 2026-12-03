@@ -130,8 +130,8 @@ func TestAnOlderBuildSkipsItemBlockRows(t *testing.T) {
 	var stored []string
 	if err := tx.QueryRow(ctx, `
 		select coalesce(array_agg(distinct kind order by kind), '{}') from (
-			select from_kind as kind from graph_edges where from_id like 'comment/%' or from_id like 'message/%' or from_id like 'ask/%'
-			union all select to_kind from graph_edges where to_id like 'comment/%' or to_id like 'message/%' or to_id like 'ask/%'
+			select from_kind as kind from `+store.GraphEdgesView+` where from_id like 'comment/%' or from_id like 'message/%' or from_id like 'ask/%'
+			union all select to_kind from `+store.GraphEdgesView+` where to_id like 'comment/%' or to_id like 'message/%' or to_id like 'ask/%'
 			union all select to_kind from refs where to_id like 'comment/%' or to_id like 'message/%' or to_id like 'ask/%'
 		) ends`).Scan(&stored); err != nil {
 		t.Fatalf("read the kinds item blocks are stored under: %v", err)
@@ -147,8 +147,8 @@ func TestAnOlderBuildSkipsItemBlockRows(t *testing.T) {
 	// The previous release's resolveNodes, which skips a kind its registry resolves no node of,
 	// every other end of those edges and no item block; this build resolves the blocks.
 	rows, err := tx.Query(ctx, `
-		select from_kind, from_id from graph_edges where from_kind in ('comment', 'message', 'ask', 'comment_block', 'message_block', 'ask_block')
-		union select to_kind, to_id from graph_edges where to_kind in ('issue', 'comment_block', 'message_block', 'ask_block')`)
+		select from_kind, from_id from `+store.GraphEdgesView+` where from_kind in ('comment', 'message', 'ask', 'comment_block', 'message_block', 'ask_block')
+		union select to_kind, to_id from `+store.GraphEdgesView+` where to_kind in ('issue', 'comment_block', 'message_block', 'ask_block')`)
 	if err != nil {
 		t.Fatalf("read the edges' ends: %v", err)
 	}

@@ -530,18 +530,18 @@ func TestARetypeBetweenAnAskAndADecisionMovesItsShapedTie(t *testing.T) {
 					t.Fatalf("%s: the shaped rows are %v, want %v", when, shaped, want)
 				}
 				rows, err := database.Pool.Query(ctx, `
-					select from_kind || ':' || from_id from graph_edges
+					select from_kind || ':' || from_id from `+store.GraphEdgesView+`
 					where kind = $1 and to_kind = $2 and to_id = $3 order by 1
 				`, TupleShaped, specTarget.Kind, specTarget.ID)
 				if err != nil {
-					t.Fatalf("%s: read the shaped edges graph_edges answers: %v", when, err)
+					t.Fatalf("%s: read the shaped edges the edge view answers: %v", when, err)
 				}
 				edges, err := pgx.CollectRows(rows, pgx.RowTo[string])
 				if err != nil {
-					t.Fatalf("%s: read the shaped edges graph_edges answers: %v", when, err)
+					t.Fatalf("%s: read the shaped edges the edge view answers: %v", when, err)
 				}
 				if want := []string{kind + ":" + id}; !slices.Equal(edges, want) {
-					t.Errorf("%s: graph_edges answers the shaped edges %v into %s, want %v", when, edges, specTarget.ID, want)
+					t.Errorf("%s: the edge view answers the shaped edges %v into %s, want %v", when, edges, specTarget.ID, want)
 				}
 				for _, node := range [...][2]string{{graphstore.KindAsk, ask}, {BlockNodeKind, document.address("a1")}} {
 					var want []string

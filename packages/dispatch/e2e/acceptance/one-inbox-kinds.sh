@@ -130,6 +130,9 @@ readonly origin="${base%%://*}://${base_host%%/*}"
 # shellcheck disable=SC2153 # these are the caller's inputs, checked by name above
 readonly project="$PROJECT"
 readonly database_url="$ISSUE_DATABASE_URL"
+# The edge view this build reads (store.GraphEdgesView), which migration 20261126045005 creates
+# beside graph_edges; graph_edges stays as the release before left it.
+readonly graph_edges_view=graph_edges_20261126045005
 [[ "$FAKE_ENVOY_PORT" =~ ^[0-9]+$ ]] || {
   printf 'one-inbox-kinds.sh: FAKE_ENVOY_PORT is %s, not a port number\n' "$FAKE_ENVOY_PORT" >&2
   usage
@@ -798,19 +801,19 @@ retract_arm() {
   local column="$9" column_sql="${10}" edge tuple before after restated hint=""
   edge="from_kind = '$edge_from' and from_id = '$from' and kind = '$kind' and to_kind = '$edge_to' and to_id = '$to'"
   tuple="from_kind = '$tuple_from' and from_id = '$from' and kind = '$kind' and to_kind = '$tuple_to' and to_id = '$to'"
-  query retractions "$name: read it before the retraction" "select count(*) from graph_edges where $edge"
+  query retractions "$name: read it before the retraction" "select count(*) from $graph_edges_view where $edge"
   before="$answer"
   query retractions "$name: retract its tuple" "
     insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
     values ('$tuple_from', '$from', '$kind', '$tuple_to', '$to', clock_timestamp(), '$actor'::jsonb, 0, false)"
   query retractions "$name: read it after the retraction" \
-    "select (select count(*) from graph_edges where $edge) || '|' || ($column_sql)"
+    "select (select count(*) from $graph_edges_view where $edge) || '|' || ($column_sql)"
   after="$answer"
   query retractions "$name: state its tuple again" "
     insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, legacy_source_seq, asserted)
     select from_kind, from_id, kind, to_kind, to_id, at, who, 0, legacy_source_seq, true
     from graph_tuples where $tuple and asserted order by seq desc limit 1"
-  query retractions "$name: read it once its tuple is stated again" "select count(*) from graph_edges where $edge"
+  query retractions "$name: read it once its tuple is stated again" "select count(*) from $graph_edges_view where $edge"
   restated="$answer"
   [[ "${after%%|*}" == 0 ]] || hint=": an arm over $column answers it while its tuple is retracted"
   [[ "$before|$after|$restated" == "1|0|1|1" ]] ||
@@ -946,7 +949,7 @@ in_one_transaction() {
 # arm_sql EDGE TUPLE MARKER-SQL: the select of `<how often graph_edges answers the relation EDGE
 # names>|<how many tuples TUPLE names>|<what the row reads through MARKER-SQL>`.
 arm_sql() {
-  printf '%s' "select (select count(*) from graph_edges where $1) || '|' || (select count(*) from graph_tuples where $2)
+  printf '%s' "select (select count(*) from $graph_edges_view where $1) || '|' || (select count(*) from graph_tuples where $2)
            || '|' || coalesce(($3), '(no row)')"
 }
 
@@ -1206,7 +1209,7 @@ artifact_citation_section() {
   # Answered once, while its row holds no tuples_stored and the store states no citation out of
   # the document under either of the ids it goes by: the refs arm is the one that answers it.
   want_value "$section" "the document's citation is answered once, by the refs arm" "1|false|0" "
-    select (select count(*) from graph_edges
+    select (select count(*) from $graph_edges_view
             where from_kind = 'artifact' and from_id = '$document' and kind = 'mentions'
               and to_kind = 'issue' and to_id = '$cited') || '|'
            || (select tuples_stored::text from refs

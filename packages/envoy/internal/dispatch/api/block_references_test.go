@@ -353,7 +353,7 @@ func TestAVersionWriteNamesATargetWhoseBlockCountChanged(t *testing.T) {
 		t.Helper()
 		var got int
 		if err := database.Pool.QueryRow(context.Background(), `
-			select count(*) from graph_edges where from_kind = 'block' and to_kind = 'issue' and to_id = $1
+			select count(*) from `+store.GraphEdgesView+` where from_kind = 'block' and to_kind = 'issue' and to_id = $1
 		`, target.Key).Scan(&got); err != nil {
 			t.Fatalf("count block citations: %v", err)
 		}

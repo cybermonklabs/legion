@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // heldTuples is the store side of a kind held triple by triple (projection.tuples): every
@@ -185,28 +186,28 @@ func tieProjection(kind, note string, holders ...string) projection {
 // tie that a table projects: shaped_edge beside shaped.
 const edgeSuffix = "_edge"
 
-// edgeProjection is one tie of decisions, readings and asks as graph_edges answers it, held
-// triple by triple (projection.tuples) as tieProjection holds block_refs: each row is an edge the
-// view answers out of a node of one of holders (graphEdgesOut), as the triple of that node, kind
-// and its far end, against every tuple of kind a live node of one of holders states now. So an
-// edge the view answers that no tuple states is a row no tuple states, a tuple the view answers no
-// edge for is a tuple no row projects, and an edge that reaches the wrong node reads as both.
+// edgeProjection is one tie of decisions, readings and asks as store.GraphEdgesView answers it,
+// held triple by triple (projection.tuples) as tieProjection holds block_refs: each row is an edge
+// the view answers out of a node of one of holders (graphEdgesOut), as the triple of that node,
+// kind and its far end, against every tuple of kind a live node of one of holders states now. So
+// an edge the view answers that no tuple states is a row no tuple states, a tuple the view answers
+// no edge for is a tuple no row projects, and an edge that reaches the wrong node reads as both.
 //
-// The view's newest definition (store/migrations/20261126045005_graph_edges_identity_and_tuple_arm_filter.up.sql,
-// which states these ties' arms as 20261125163554 does - 20261125163553's with 20261120122700's
-// filter of the tuple arm - and the Inbox's arms beside them) answers each of these ties from one
-// arm, which the projection row decides. For a row that names its
-// node, the tuple arm answers the newest tuple of the triple while it asserts, out of a node not
-// gone: shaped, from_ask and decided_by out of a block node, and shaped out of an ask's node, while
-// a block_refs row of that node, kind and far end stands (a block's pointer only while its target
-// is of a type the attribute lists, and shaped, from_ask and decided_by list none); anchored_to
-// and owned_by out of an ask's node while an asks row names that node; and followed_by while the
-// ask_followers row of that ask and that session names it. For a row that names no node, which a
-// process of the release before wrote, an old arm answers the row alone: the block_refs arm its
-// link, the two asks arms its anchored_to and owned_by, and the ask_followers arm its
-// followed_by. No arm answers a reading's part_of or an ask's part_of (the tuple arm answers a
-// block's in_document, as its part_of to its document), so the parent of a reading has no kind
-// here, and an ask's placement is held by its owned_by alone (ask_parent_edge).
+// The view (store/migrations/20261126045005_graph_edges_20261126045005.up.sql, which states these
+// ties' arms as 20261125163554 does - 20261125163553's with 20261120122700's filter of the tuple
+// arm - and the Inbox's arms beside them) answers each of these ties from one arm, which the
+// projection row decides. For a row that names its node, the tuple arm answers the newest tuple of
+// the triple while it asserts, out of a node not gone: shaped, from_ask and decided_by out of a
+// block node, and shaped out of an ask's node, while a block_refs row of that node, kind and far
+// end stands (a block's pointer only while its target is of a type the attribute lists, and
+// shaped, from_ask and decided_by list none); anchored_to and owned_by out of an ask's node while
+// an asks row names that node; and followed_by while the ask_followers row of that ask and that
+// session names it. For a row that names no node, which a process of the release before wrote, an
+// old arm answers the row alone: the block_refs arm its link, the two asks arms its anchored_to
+// and owned_by, and the ask_followers arm its followed_by. No arm answers a reading's part_of or
+// an ask's part_of (the tuple arm answers a block's in_document, as its part_of to its document),
+// so the parent of a reading has no kind here, and an ask's placement is held by its owned_by
+// alone (ask_parent_edge).
 //
 // unmarked is a predicate over the node n and its edge that holds where an old arm answers the
 // edge from a row that names no node - an asks or ask_followers row a process of the release
@@ -218,7 +219,7 @@ const edgeSuffix = "_edge"
 // that kind counts beside it.
 func edgeProjection(name, kind, note, unmarked, pastBound string, holders ...string) projection {
 	return projection{
-		name: name, nodeKind: strings.Join(holders, ", "), table: "graph_edges", note: note, emptyAgrees: true,
+		name: name, nodeKind: strings.Join(holders, ", "), table: store.GraphEdgesView, note: note, emptyAgrees: true,
 		rows:      graphEdgesOut(kind, unmarked, holders...),
 		tuples:    heldTuples(`t.kind = '`+kind+`'`, holders...),
 		pastBound: pastBound,
@@ -228,29 +229,29 @@ func edgeProjection(name, kind, note, unmarked, pastBound string, holders ...str
 // askRowUnmarked and followerRowUnmarked are edgeProjection's unmarked predicates of the ask's
 // own relations and of its followers: the asks row of the node, or the ask_followers row of the
 // node and the edge's session, names no node, so the view answers the edge from its old arm. Each
-// probes the index graph_edges' old arms are probed through (asks_id_text, ask_followers_ask_id_text).
+// probes the index the view's old arms are probed through (asks_id_text, ask_followers_ask_id_text).
 const (
 	askRowUnmarked      = `exists (select 1 from asks k where k.id::text = n.id and k.node_kind is null)`
 	followerRowUnmarked = `exists (select 1 from ask_followers f
 		where f.ask_id::text = n.id and f.session_id = edge.to_id and f.node_kind is null)`
 )
 
-// graphEdgesOut is the row side of an edgeProjection kind: every edge of kind graph_edges answers
-// out of a node of one of holders that is not gone - the nodes its tuple arm answers out of -
-// read node by node, the view probed with the node's kind and id, as refs.Edges probes it with
-// both bound, but an edge unmarked (a predicate over n and edge, empty for none) says an old arm
-// answers from a row that names no node. The probe ends in `offset 0`, the fence the view's own
-// probes take: without it the planner pulls the probe up into the join, and an arm that is a
+// graphEdgesOut is the row side of an edgeProjection kind: every edge of kind store.GraphEdgesView
+// answers out of a node of one of holders that is not gone - the nodes its tuple arm answers out
+// of - read node by node, the view probed with the node's kind and id, as refs.Edges probes it
+// with both bound, but an edge unmarked (a predicate over n and edge, empty for none) says an old
+// arm answers from a row that names no node. The probe ends in `offset 0`, the fence the view's
+// own probes take: without it the planner pulls the probe up into the join, and an arm that is a
 // subquery - the tuple arm's newest tuple of each triple - takes the node's kind and id as a
 // filter over every tuple of that kind rather than as the keys of its index, read again for each
 // node. Fenced, each arm keys its own index with the node's kind and id. An edge an old arm
 // answers out of a row whose ask the store holds no node of yet is no row of this read either.
 func graphEdgesOut(kind, unmarked string, holders ...string) string {
 	read := `
-		select 'graph_edges ' || n.kind || ':' || n.id, n.kind, n.id, edge.kind, edge.to_kind, edge.to_id
+		select '` + store.GraphEdgesView + ` ' || n.kind || ':' || n.id, n.kind, n.id, edge.kind, edge.to_kind, edge.to_id
 		from graph_nodes n
 		cross join lateral (
-			select e.kind, e.to_kind, e.to_id from graph_edges e
+			select e.kind, e.to_kind, e.to_id from ` + store.GraphEdgesView + ` e
 			where e.from_kind = n.kind and e.from_id = n.id and e.kind = '` + kind + `'
 			offset 0
 		) edge

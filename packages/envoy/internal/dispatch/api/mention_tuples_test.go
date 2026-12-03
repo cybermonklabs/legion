@@ -232,7 +232,7 @@ func mentionsAreTuples(t *testing.T) {
 		var sources []string
 		if err := database.Pool.QueryRow(ctx, `
 			select count(*), coalesce(array_agg(distinct from_kind order by from_kind), '{}')
-			from graph_edges where to_kind = $1 and to_id = $2
+			from `+store.GraphEdgesView+` where to_kind = $1 and to_id = $2
 		`, identity.kind, identity.id).Scan(&listed, &sources); err != nil {
 			t.Fatalf("list the edges into %s:%s: %v", identity.kind, identity.id, err)
 		}

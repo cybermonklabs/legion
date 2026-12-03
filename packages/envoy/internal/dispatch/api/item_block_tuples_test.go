@@ -307,19 +307,20 @@ func requireRetracted(t *testing.T, database *store.Store, what, kind, id, issue
 	}
 }
 
-// requireEdgeOnce fails unless graph_edges answers the edge exactly once.
+// requireEdgeOnce fails unless store.GraphEdgesView answers the edge exactly once.
 func requireEdgeOnce(t *testing.T, database *store.Store, what, fromKind, fromID, kind, toKind, toID string) {
 	t.Helper()
 	if answered := countEdges(t, database, fromKind, fromID, kind, toKind, toID); answered != 1 {
-		t.Errorf("graph_edges answers %s (%s %s -%s-> %s %s) %d times, want once", what, fromKind, fromID, kind, toKind, toID, answered)
+		t.Errorf("the edge view answers %s (%s %s -%s-> %s %s) %d times, want once", what, fromKind, fromID, kind, toKind, toID, answered)
 	}
 }
 
-// requireEdgeAbsent fails unless graph_edges answers no mentions of issue out of fromKind:fromID.
+// requireEdgeAbsent fails unless store.GraphEdgesView answers no mentions of issue out of
+// fromKind:fromID.
 func requireEdgeAbsent(t *testing.T, database *store.Store, what, fromKind, fromID, issue string) {
 	t.Helper()
 	if answered := countEdges(t, database, fromKind, fromID, "mentions", "issue", issue); answered != 0 {
-		t.Errorf("graph_edges answers %s %d times, want none", what, answered)
+		t.Errorf("the edge view answers %s %d times, want none", what, answered)
 	}
 }
 
@@ -327,7 +328,7 @@ func countEdges(t *testing.T, database *store.Store, fromKind, fromID, kind, toK
 	t.Helper()
 	var answered int
 	if err := database.Pool.QueryRow(context.Background(), `
-		select count(*) from graph_edges
+		select count(*) from `+store.GraphEdgesView+`
 		where from_kind = $1 and from_id = $2 and kind = $3 and to_kind = $4 and to_id = $5
 	`, fromKind, fromID, kind, toKind, toID).Scan(&answered); err != nil {
 		t.Fatalf("count the edges of %s:%s: %v", fromKind, fromID, err)

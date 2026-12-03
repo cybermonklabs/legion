@@ -141,12 +141,12 @@ func TestACommentWritesItsPointersAsTuples(t *testing.T) {
 	}
 	var placements int
 	if err := database.Pool.QueryRow(ctx, `
-		select count(*) from graph_edges where from_kind = 'comment' and kind = $1
+		select count(*) from `+store.GraphEdgesView+` where from_kind = 'comment' and kind = $1
 	`, graphstore.TuplePartOf).Scan(&placements); err != nil {
 		t.Fatalf("count the part_of edges out of a comment: %v", err)
 	}
 	if placements != 0 {
-		t.Fatalf("graph_edges answers %d part_of edges out of a comment, want none: no arm answered a comment's placement before", placements)
+		t.Fatalf("the edge view answers %d part_of edges out of a comment, want none: no arm answered a comment's placement before", placements)
 	}
 
 	// Each node the pointers reach is counted as the view lists it, the store's answers and the
@@ -170,7 +170,7 @@ func TestACommentWritesItsPointersAsTuples(t *testing.T) {
 		}
 		listed := viewBacklinks(t, database, count.kind, count.id)
 		if counted[count.id] != listed || listed < count.least {
-			t.Errorf("the %s %s is counted %d and listed %d times by graph_edges, want the two equal and at least %d",
+			t.Errorf("the %s %s is counted %d and listed %d times by the edge view, want the two equal and at least %d",
 				count.kind, count.id, counted[count.id], listed, count.least)
 		}
 	}
@@ -293,14 +293,14 @@ func insertOlderComment(t *testing.T, database *store.Store, statement string, a
 	return id
 }
 
-// requireCommentPointersAnsweredOnce fails unless graph_edges answers exactly the replies_to and
-// answers edges want lists out of comment id, each written kind>to_kind:to_id, once each and dated
-// by the row's own created_at, whichever arm answers it.
+// requireCommentPointersAnsweredOnce fails unless store.GraphEdgesView answers exactly the
+// replies_to and answers edges want lists out of comment id, each written kind>to_kind:to_id,
+// once each and dated by the row's own created_at, whichever arm answers it.
 func requireCommentPointersAnsweredOnce(t *testing.T, database *store.Store, what, id string, want []string) {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
 		select g.kind || '>' || g.to_kind || ':' || g.to_id, g.created_at = c.created_at
-		from graph_edges g join comments c on c.id::text = g.from_id
+		from `+store.GraphEdgesView+` g join comments c on c.id::text = g.from_id
 		where g.from_kind = 'comment' and g.from_id = $1 and g.kind in ($2, $3)
 	`, id, graphstore.TupleRepliesTo, graphstore.TupleAnswers)
 	if err != nil {
@@ -315,7 +315,7 @@ func requireCommentPointersAnsweredOnce(t *testing.T, database *store.Store, wha
 			t.Fatalf("%s: scan a pointer edge of %s: %v", what, id, err)
 		}
 		if !dated {
-			t.Errorf("%s: graph_edges dates %s's %s otherwise than its row", what, id, edge)
+			t.Errorf("%s: the edge view dates %s's %s otherwise than its row", what, id, edge)
 		}
 		got = append(got, edge)
 	}
@@ -325,7 +325,7 @@ func requireCommentPointersAnsweredOnce(t *testing.T, database *store.Store, wha
 	slices.Sort(got)
 	want = slices.Sorted(slices.Values(append([]string{}, want...)))
 	if !slices.Equal(got, want) {
-		t.Fatalf("%s: graph_edges answers %s's pointers %v, want %v once each", what, id, got, want)
+		t.Fatalf("%s: the edge view answers %s's pointers %v, want %v once each", what, id, got, want)
 	}
 }
 

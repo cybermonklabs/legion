@@ -410,7 +410,7 @@ func scanFixture(t *testing.T, tx pgx.Tx, what, statement string, args ...any) s
 // nothing points at, which must be absent from every answer.
 func viewBacklinkTargets(t *testing.T, q Queryer, toKind string) []string {
 	t.Helper()
-	rows, err := q.Query(context.Background(), `select distinct to_id from graph_edges where to_kind = $1 order by to_id`, toKind)
+	rows, err := q.Query(context.Background(), `select distinct to_id from `+store.GraphEdgesView+` where to_kind = $1 order by to_id`, toKind)
 	if err != nil {
 		t.Fatalf("read the %s nodes the view points at: %v", toKind, err)
 	}
@@ -451,7 +451,8 @@ func backlinkExclusionCases(toKind string) [][]string {
 
 // A count read arm by arm is the view's count. For every node kind this build resolves, under no
 // exclusion and under each exclusion the kind's arms carry, BacklinkCounts answers exactly what
-// the whole view answers over the same addresses (docstest.ViewBacklinkCountSQL over graph_edges).
+// the whole view answers over the same addresses (docstest.ViewBacklinkCountSQL over
+// store.GraphEdgesView).
 //
 // The fixture's rows make the comparison able to fail rather than merely agree: one node is
 // pointed at through several arms, so a dropped arm shows as a lower count; the issue cited
@@ -469,7 +470,7 @@ func TestBacklinkCountsReadArmByArmAgreeWithTheView(t *testing.T) {
 	var arms int
 	if err := pool.QueryRow(ctx, `
 		select count(*) from (
-			select distinct g.from_kind, g.kind from graph_edges g where g.to_kind = 'issue' and g.to_id = $1
+			select distinct g.from_kind, g.kind from `+store.GraphEdgesView+` g where g.to_kind = 'issue' and g.to_id = $1
 		) pair
 	`, fixture.manyArms).Scan(&arms); err != nil {
 		t.Fatalf("count the arms pointing at %s: %v", fixture.manyArms, err)
@@ -500,7 +501,7 @@ func TestBacklinkCountsReadArmByArmAgreeWithTheView(t *testing.T) {
 			if err != nil {
 				t.Fatalf("count %s backlinks excluding %v: %v", toKind, exclusions, err)
 			}
-			want := docstest.ViewBacklinkCounts(t, pool, "graph_edges", toKind, ids, nodeKinds, exclusions)
+			want := docstest.ViewBacklinkCounts(t, pool, store.GraphEdgesView, toKind, ids, nodeKinds, exclusions)
 			if !maps.Equal(counts, want) {
 				t.Errorf("%s backlink counts excluding %v = %v; the view says %v", toKind, exclusions, counts, want)
 			}
@@ -756,7 +757,7 @@ var graphViewArms = []graphViewArm{
 	// reads true: every select item of it is a column, so it is a mention arm to this test, and
 	// mentionBacklinkArms reads graph_tuples for exactly that reason.
 	{table: "graph_tuples"},
-	// The store's arm of a mention of a person, a session or a role (migration 20261126045004),
+	// The store's arm of a mention of a person, a session or a role (migration 20261126045005),
 	// its kind the literal mentions, so a read of any other kind drops it from its plan, and its
 	// far end a column of its sub-select: the count reads it as identityMentionArms' tupleSQL.
 	{table: "graph_tuples", kind: "mentions"},
@@ -770,18 +771,18 @@ var graphViewArms = []graphViewArm{
 	{table: "comments", fromKind: "comment", kind: "replies_to", toKind: "comment_block"},
 	{table: "comments", fromKind: "comment", kind: "replies_to", toKind: "ask_block"},
 	{table: "messages", fromKind: "message", kind: "replies_to", toKind: "message_block"},
-	// The store's arm of a message's reply to a message's block (migration 20261126045001,
-	// re-stated by 20261126045004), which renders that one relation under its address form: its
-	// kind and its to_kind are the literals replies_to and message_block, so a read of any other
-	// kind drops it from its plan, and the count reads it as the message_block arm's tupleSQL.
+	// The store's arm of a message's reply to a message's block (migration 20261126045005), which
+	// renders that one relation under its address form: its kind and its to_kind are the literals
+	// replies_to and message_block, so a read of any other kind drops it from its plan, and the
+	// count reads it as the message_block arm's tupleSQL.
 	{table: "graph_tuples", kind: "replies_to", toKind: "message_block"},
 	// The store's arms of a comment's reply to a comment's block and to an ask's part (migration
-	// 20261126045002, re-stated by 20261126045004), each rendering that one relation under its
-	// address form and its kind and its to_kind as literals, which read as the arm over a
-	// message's block does, and the count reads each as its block kind's tupleSQL.
+	// 20261126045005), each rendering that one relation under its address form and its kind and its
+	// to_kind as literals, which read as the arm over a message's block does, and the count reads
+	// each as its block kind's tupleSQL.
 	{table: "graph_tuples", kind: "replies_to", toKind: "comment_block"},
 	{table: "graph_tuples", kind: "replies_to", toKind: "ask_block"},
-	// The store's arm of every item's blocks (migration 20261126045003), rendering a comment's, a
+	// The store's arm of every item's blocks (migration 20261126045005), rendering a comment's, a
 	// message's and an ask's blocks' part_of and links under the item's block address form, chosen
 	// by the address's prefix: every select item is a column of its sub-select, so it reads as the
 	// tuple arm does, and the count reads it as each item kind's part_of arm's tupleSQL and the one
@@ -789,10 +790,10 @@ var graphViewArms = []graphViewArm{
 	{table: "graph_tuples"},
 }
 
-// The view cannot gain an arm the count does not know. graph_edges' own text is parsed back into
-// one descriptor per arm and held to graphViewArms, and graphViewArms is held to the count's
-// declarations: every literal-kind arm to an entry of backlinkArms, every column-kind arm to one
-// of the five tables mentionBacklinkArms reads, and every literal source kind to a kind
+// The view cannot gain an arm the count does not know. store.GraphEdgesView's own text is parsed
+// back into one descriptor per arm and held to graphViewArms, and graphViewArms is held to the
+// count's declarations: every literal-kind arm to an entry of backlinkArms, every column-kind arm
+// to one of the five tables mentionBacklinkArms reads, and every literal source kind to a kind
 // nodeRegistry resolves, which is what makes BacklinkCounts' source filter on the refs arm alone
 // exact.
 func TestTheGraphViewGainsNoArmTheBacklinkCountDoesNotKnow(t *testing.T) {
@@ -800,17 +801,17 @@ func TestTheGraphViewGainsNoArmTheBacklinkCountDoesNotKnow(t *testing.T) {
 	fixture := newBacklinkFixture(t)
 	var definition string
 	if err := fixture.database.Pool.QueryRow(context.Background(),
-		`select pg_get_viewdef('graph_edges'::regclass, true)`).Scan(&definition); err != nil {
-		t.Fatalf("read the graph_edges definition: %v", err)
+		`select pg_get_viewdef($1::regclass, true)`, store.GraphEdgesView).Scan(&definition); err != nil {
+		t.Fatalf("read the %s definition: %v", store.GraphEdgesView, err)
 	}
 
 	got := parseGraphViewArms(t, definition)
 	gotText, wantText := armTexts(got), armTexts(graphViewArms)
 	if !slices.Equal(gotText, wantText) {
-		t.Fatalf("graph_edges' arms are not the arms this test knows.\nthe view:\n  %s\nthis test:\n  %s\n"+
+		t.Fatalf("%s' arms are not the arms this test knows.\nthe view:\n  %s\nthis test:\n  %s\n"+
 			"Declare each new arm in backlinkArms (or, when its to_kind is a column, in mentionBacklinkArms), "+
 			"add it to graphViewArms in this test, and fill it in newBacklinkFixture.",
-			strings.Join(gotText, "\n  "), strings.Join(wantText, "\n  "))
+			store.GraphEdgesView, strings.Join(gotText, "\n  "), strings.Join(wantText, "\n  "))
 	}
 
 	// An arm whose to_kind is a literal is a structural arm, and backlinkArms must declare it
@@ -898,7 +899,7 @@ func parseGraphViewArms(t *testing.T, definition string) []graphViewArm {
 	body := strings.TrimSuffix(strings.TrimRight(definition, "\n"), ";")
 	var arms []graphViewArm
 	for index, text := range strings.Split(body, "\nUNION ALL\n") {
-		where := fmt.Sprintf("arm %d of graph_edges", index+1)
+		where := fmt.Sprintf("arm %d of %s", index+1, store.GraphEdgesView)
 		lines := strings.Split(text, "\n")
 		if !strings.HasPrefix(lines[0], " SELECT ") {
 			t.Fatalf("%s does not open with a SELECT: %q", where, lines[0])
