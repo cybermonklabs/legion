@@ -1,2 +1,37 @@
 # The CI App of this repository and the check runs that prove a renamed one: dispatch://INFRA-7388/spec#b-r-name-map.
 app_id: 15368
+checks:
+  "daemon-go / daemon-go":
+    - "daemon-go / daemon-go (leg 1)"
+    - "daemon-go / daemon-go (leg 2)"
+    - "daemon-go / daemon-go (leg 3)"
+  "daemon-go / daemon-go-race":
+    - "daemon-go / daemon-go-race (leg 1)"
+    - "daemon-go / daemon-go-race (leg 2)"
+    - "daemon-go / daemon-go-race (leg 3)"
+    - "daemon-go / daemon-go-race (leg 4)"
+  "envoy-go / envoy-go":
+    - "envoy-go / envoy-go (leg 1)"
+    - "envoy-go / envoy-go (leg 2)"
+    - "envoy-go / envoy-go (leg 3)"
+    - "envoy-go / envoy-go (leg 4)"
+    - "envoy-go / envoy-go (leg 5)"
+    - "envoy-go / envoy-go (alone)"
+    - "envoy-go / envoy-go (race-impossible)"
+    - "envoy-go / envoy-go (skip counter)"
+    - "envoy-go / envoy-go (natslive)"
+  "envoy-go-race / envoy-go-race":
+    - "envoy-go-race / envoy-go-race (leg 1)"
+    - "envoy-go-race / envoy-go-race (leg 2)"
+    - "envoy-go-race / envoy-go-race (leg 3)"
+    - "envoy-go-race / envoy-go-race (leg 4)"
+    - "envoy-go-race / envoy-go-race (leg 5)"
+    - "envoy-go-race / envoy-go-race (leg 6)"
+  "envoy-go-race-api / envoy-go-race-api":
+    - "envoy-go-race-api / envoy-go-race-api (leg 1)"
+    - "envoy-go-race-api / envoy-go-race-api (leg 2)"
+    - "envoy-go-race-api / envoy-go-race-api (leg 3)"
+  "envoy-go-race-docs / envoy-go-race-docs":
+    - "envoy-go-race-docs / envoy-go-race-docs (leg 1)"
+    - "envoy-go-race-docs / envoy-go-race-docs (leg 2)"
+    - "envoy-go-race-docs / envoy-go-race-docs (leg 3)"

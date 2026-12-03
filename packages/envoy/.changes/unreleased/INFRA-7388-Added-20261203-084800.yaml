@@ -10,7 +10,11 @@ body: |-
   notes of the same sync import; a process reads and logs a refused file once, and lists the
   same refused blob again with no read. A stored version logs `dispatch: imported the CI checks map`.
   A failed GitHub read of the file fails the sync so the next trigger reads that commit again.
-  This repository also gains `.dispatch/ci-checks.yaml` naming GitHub Actions (`app_id: 15368`).
+  This repository also gains `.dispatch/ci-checks.yaml`: it names GitHub Actions (`app_id: 15368`),
+  and maps each of the six aggregate Go check names that #6578 removed (`daemon-go / daemon-go`,
+  `daemon-go / daemon-go-race`, `envoy-go / envoy-go`, `envoy-go-race / envoy-go-race`,
+  `envoy-go-race-api / envoy-go-race-api`, `envoy-go-race-docs / envoy-go-race-docs`) to the jobs
+  that run its legs now, so a check that names one resolves at every head.
 time: 2026-12-03T08:48:00Z
 custom:
     Issue: INFRA-7388
