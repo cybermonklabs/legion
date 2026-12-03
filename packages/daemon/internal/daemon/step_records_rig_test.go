@@ -574,7 +574,7 @@ func (r *stepRecordsRig) publishReviewBy(number int, head, state, author, footer
 	if err != nil {
 		t.Fatal(err)
 	}
-	subject := fmt.Sprintf("notifications.github.%s.pr.%d.review", strings.ReplaceAll(strings.ToLower(repository), "/", "."), number)
+	subject := fmt.Sprintf("notifications.github.%s.pr.%d.review", subjectRepoOf(repository), number)
 	return r.publish(subject, "github", fmt.Sprintf("review-%d-%d", number, r.reviews), string(payload))
 }
 

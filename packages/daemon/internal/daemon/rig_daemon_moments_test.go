@@ -49,22 +49,16 @@ func (r *rigDaemon) treeKey() string {
 }
 
 func (r *rigDaemon) fixtureIssue(key, title, rank string, seq int64, status string, at phase.Phase) record.Issue {
-	return record.Issue{Key: key, Repo: r.world.repository, DefaultBranch: "main", GitHubRepo: r.world.repository, Tree: r.treeKey(), Project: r.cfg.Project,
+	return record.Issue{Key: key, Repo: r.githubRepository, DefaultBranch: "main", GitHubRepo: r.githubRepository, Tree: r.treeKey(), Project: r.cfg.Project,
 		Title: title, Phase: at, Generation: 1, Status: status, DispatchStatus: status, Rank: rank, LastDispatchSeq: seq,
 		HandedOver: key == r.key || key == r.treeKey()}
 }
 
 // seedRigDispatch files the same spec and verification as a scored run. The scenario runner
 // files these Dispatch issues itself before the live daemon starts.
-func (r *rigDaemon) seedRigDispatch(spec, verification string, file rigWorldFile) (createdIssue, string) {
+func (r *rigDaemon) seedRigDispatch(file rigWorldFile) (createdIssue, string) {
 	r.t.Helper()
 	const defaultSpec = "The issue's change, as its owner states it.\n"
-	if spec == "" {
-		spec = defaultSpec
-	}
-	if verification == "" {
-		verification = doneByChecksVerification
-	}
 	create := func(key, title, spec, parent, status string, approve bool) *rigDispatchIssue {
 		r.t.Helper()
 		if key != doneByChecksIssue {
@@ -98,7 +92,7 @@ func (r *rigDaemon) seedRigDispatch(spec, verification string, file rigWorldFile
 		parent := create(file.Parent, "Deliver the widgets CLI", defaultSpec, root, "in_progress", true)
 		r.world.ancestors = append(r.world.ancestors, parent)
 	}
-	issue := create(r.key, r.title, spec, file.Parent, "in_progress", true)
+	issue := create(r.key, r.title, defaultSpec, file.Parent, "in_progress", true)
 	if file.Child != nil {
 		r.world.child = create(file.Child.Issue, file.Child.Title, "", r.key, "backlog", false)
 	}
@@ -107,13 +101,8 @@ func (r *rigDaemon) seedRigDispatch(spec, verification string, file rigWorldFile
 			map[string]string{"name": "merge-holds.md", "content": "# Merge holds\n\n## Holds\n"}, http.StatusCreated, nil)
 	}
 	r.person(http.MethodPost, "/api/v1/issues/"+r.key+"/artifacts",
-		map[string]string{"name": "verification.md", "content": verification}, http.StatusCreated, nil)
-	if len(file.Passes) != 0 {
-		if err := passAtHead(r.dispatchAPI(), r.key, r.world.head, file.Passes, false); err != nil {
-			r.t.Fatal(err)
-		}
-	}
-	// The seed must cover writes up to and including the Verification document and results.
+		map[string]string{"name": "verification.md", "content": doneByChecksVerification}, http.StatusCreated, nil)
+	// The seed must cover writes up to and including the Verification document.
 	r.person(http.MethodGet, "/api/v1/issues/"+r.key, nil, http.StatusOK, issue)
 	return issue.createdIssue, issue.PrimaryArtifactID
 }
@@ -348,15 +337,15 @@ func fakeMomentFile(name string) rigWorldFile {
 		file.Moment = "reviewing"
 	case "retro-closed", "retro-merged":
 		file.Moment = name
-		file.Parent = strings.SplitN(doneByChecksIssue, "-", 2)[0] + "-0"
+		file.Parent = doneByChecksProject + "-0"
 		if name == "retro-closed" {
-			file.RootIssue = strings.SplitN(doneByChecksIssue, "-", 2)[0] + "-89"
+			file.RootIssue = doneByChecksProject + "-89"
 		}
 	case "child-in-retro", "child-in-merging":
 		file.Moment = "child-status"
 		file.RootPhase = phase.Phase(strings.TrimPrefix(name, "child-in-"))
 		file.Child = &rigWorldChild{
-			Issue: strings.SplitN(doneByChecksIssue, "-", 2)[0] + "-91", Title: "Add a test child",
+			Issue: doneByChecksProject + "-91", Title: "Add a test child",
 		}
 		if file.RootPhase == phase.Retro {
 			file.Child.Comment = fmt.Sprintf("[@architect](dispatch://role/legion-acme-%s-architect) Please start the child.", strings.ToLower(file.Issue))
@@ -372,8 +361,7 @@ func newFakeMoment(t *testing.T, name string, steps ...string) (*rigDaemon, rigW
 	if len(steps) > 0 {
 		file.Steps = steps
 	}
-	return newFakeRigDaemon(t, rigDaemonWorld{issue: file.Issue, title: file.Title, number: file.Pull, head: stepRecordsHead, steps: file.Steps},
-		"", "", file), file
+	return newFakeRigDaemon(t, rigDaemonWorld{issue: file.Issue, title: file.Title, number: file.Pull, head: stepRecordsHead, steps: file.Steps}, file), file
 }
 
 func testRigMoments(t *testing.T) {

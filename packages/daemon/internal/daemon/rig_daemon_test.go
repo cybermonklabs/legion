@@ -190,7 +190,6 @@ type rigDaemonWorld struct {
 	child        *rigDispatchIssue
 	number       int
 	head, base   string
-	repository   string
 	steps        []string
 }
 
@@ -221,10 +220,10 @@ func newRigDaemon(t *testing.T, steps []string, base string) *rigDaemon {
 	t.Helper()
 	return newFakeRigDaemon(t, rigDaemonWorld{
 		issue: doneByChecksIssue, title: doneByChecksTitle, number: doneByChecksPull, head: stepRecordsHead, base: base, steps: steps,
-	}, "", "", rigWorldFile{})
+	}, rigWorldFile{})
 }
 
-func newFakeRigDaemon(t *testing.T, world rigDaemonWorld, specText, verification string, file rigWorldFile) *rigDaemon {
+func newFakeRigDaemon(t *testing.T, world rigDaemonWorld, file rigWorldFile) *rigDaemon {
 	t.Helper()
 	natsURL := workflowNATS(t)
 	// The proof creates the stream the daemon consumes before Dispatch starts.
@@ -251,7 +250,7 @@ func newFakeRigDaemon(t *testing.T, world rigDaemonWorld, specText, verification
 		"deploy_repo": liveRepo, "deploy_workflow_path": ".github/workflows/deploy.yaml", "production_job_names": []string{"deploy"},
 		"pr_checks_workflow_path": ".github/workflows/ci.yaml", "population_authors": []string{stepRecordsPerson},
 	}, http.StatusOK, nil)
-	handed, spec := r.seedRigDispatch(specText, verification, file)
+	handed, spec := r.seedRigDispatch(file)
 	r.built = &built{}
 	o := fakeRuntime(r.rt, r.built)
 	r.configureMoment(&o, file)
@@ -292,10 +291,7 @@ func rigDaemonOver(t *testing.T, proof liveProof, dispatch *scratchDispatch, sta
 	if r.world.base == "" {
 		r.world.base = "main"
 	}
-	if r.world.repository == "" {
-		r.world.repository = liveRepo
-	}
-	r.stepRecordsRig.githubRepository = r.world.repository
+	r.stepRecordsRig.githubRepository = standIn.options.repository
 	// Dispatch checks that a result's commit exists before it records the world's passes.
 	r.standIn.openOn(r.number, claim.IssueBranch(r.key), r.world.head, r.world.base)
 	return r
@@ -311,7 +307,7 @@ func (r *rigDaemon) start(o overrides, handed createdIssue, spec string) {
 	t.Helper()
 	r.seedAt(handed.Rank, handed.LastSeq, spec)
 	opened := r.publishPull(r.number, "opened")
-	t.Logf("GitHub opened pull request #%d of %s from %s at %s: envelope %s", r.number, r.world.repository, claim.IssueBranch(r.key), r.world.head, opened)
+	t.Logf("GitHub opened pull request #%d of %s from %s at %s: envelope %s", r.number, r.githubRepository, claim.IssueBranch(r.key), r.world.head, opened)
 	r.bootRig(o)
 	r.worker(claim.RoleArchitect)
 }

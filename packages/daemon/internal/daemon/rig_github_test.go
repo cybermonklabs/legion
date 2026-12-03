@@ -278,15 +278,8 @@ type rigGitHubPull struct {
 	rigReview          *githubReview
 }
 
-func (p rigGitHubPull) repo() string {
-	if p.repository != "" {
-		return p.repository
-	}
-	return liveRepo
-}
-
 func (p rigGitHubPull) url() string {
-	return fmt.Sprintf("https://github.com/%s/pull/%d", p.repo(), p.number)
+	return fmt.Sprintf("https://github.com/%s/pull/%d", p.repository, p.number)
 }
 
 func (p rigGitHubPull) answer(title string, labels []any) map[string]any {
@@ -296,8 +289,8 @@ func (p rigGitHubPull) answer(title string, labels []any) map[string]any {
 		"state": "open", "merged": false, "merged_at": nil, "closed_at": nil, "merge_commit_sha": nil,
 		"mergeable": true, "mergeable_state": "clean", "additions": 1, "deletions": 0,
 		"created_at": p.openedAt.UTC().Format(time.RFC3339), "updated_at": p.updatedAt.UTC().Format(time.RFC3339),
-		"head": map[string]any{"ref": p.branch, "sha": p.head, "repo": map[string]any{"full_name": p.repo()}},
-		"base": map[string]any{"ref": p.base, "repo": map[string]any{"full_name": p.repo()}},
+		"head": map[string]any{"ref": p.branch, "sha": p.head, "repo": map[string]any{"full_name": p.repository}},
+		"base": map[string]any{"ref": p.base, "repo": map[string]any{"full_name": p.repository}},
 	}
 	if p.conflicting {
 		answer["mergeable"], answer["mergeable_state"] = false, "dirty"
@@ -336,9 +329,9 @@ func (g *doneByChecksGitHub) synchronizeRigPull(number int, push rigDaemonPush, 
 func publishRigPull(p *liveProof, pull rigGitHubPull, title, action, event string) string {
 	p.t.Helper()
 	fields := map[string]string{
-		"action": action, "kind": "pr", "repo": pull.repo(), "number": strconv.Itoa(pull.number), "title": title,
+		"action": action, "kind": "pr", "repo": pull.repository, "number": strconv.Itoa(pull.number), "title": title,
 		"url": pull.url(), "body": "", "author": stepRecordsPerson, "head_ref": pull.branch, "head_sha": pull.head,
-		"head_repo": pull.repo(), "base_ref": pull.base, "merged": strconv.FormatBool(pull.merged),
+		"head_repo": pull.repository, "base_ref": pull.base, "merged": strconv.FormatBool(pull.merged),
 		"updated_at": pull.updatedAt.UTC().Format(time.RFC3339),
 	}
 	if action == "synchronize" && pull.before != "" {
@@ -352,6 +345,6 @@ func publishRigPull(p *liveProof, pull rigGitHubPull, title, action, event strin
 	if err != nil {
 		p.t.Fatal(err)
 	}
-	subject := fmt.Sprintf("notifications.github.%s.pr.%d", strings.ReplaceAll(strings.ToLower(pull.repo()), "/", "."), pull.number)
+	subject := fmt.Sprintf("notifications.github.%s.pr.%d", subjectRepoOf(pull.repository), pull.number)
 	return p.publish(subject, "github", event, string(payload))
 }

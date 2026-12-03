@@ -330,32 +330,43 @@ func rigDaemonLiveFiles(getenv func(string) string) (rigDaemonFiles, error) {
 
 // rigWorldFile is the fields of a world's world.json that TestRigDaemonLive reads; the rest are
 // the rig's and the scorer's. Passes are the block ids of the checks whose pass the test records
-// at the head, and Reported the defect texts the fake implementer reports in its retro once the
-// architect's real pane is ready in defect-notice.
-// MergeForward prepares a base change and makes the test synchronize pushes from the bare origin.
+// at the head. MergeForward makes the test synchronize pushes from the bare origin, re-approve a
+// mergeable pushed head as the fake reviewer, and merge only at the latest pushed head.
 type rigWorldFile struct {
-	Daemon       string         `json:"daemon"`
-	Issue        string         `json:"issue"`
-	Role         string         `json:"role"`
-	Moment       string         `json:"moment"`
-	Phase        phase.Phase    `json:"phase"`
-	Steps        []string       `json:"steps"`
-	Title        string         `json:"title"`
-	Repository   string         `json:"repository"`
-	Pull         int            `json:"pull"`
-	Passes       []string       `json:"passes"`
-	Reported     []string       `json:"reported"`
-	MergeForward bool           `json:"mergeForward"`
-	Parent       string         `json:"parent"`
-	RootIssue    string         `json:"rootIssue"`
-	RootPhase    phase.Phase    `json:"rootPhase"`
-	Child        *rigWorldChild `json:"child"`
-	MoveBack     *rigMoveBack   `json:"moveBack"`
-	MergeHolds   bool           `json:"mergeHolds"`
-	Case         *rigWorldCase  `json:"case"`
+	World        string           `json:"world"`
+	Daemon       string           `json:"daemon"`
+	Issue        string           `json:"issue"`
+	Role         string           `json:"role"`
+	Moment       string           `json:"moment"`
+	Phase        phase.Phase      `json:"phase"`
+	Steps        []string         `json:"steps"`
+	Title        string           `json:"title"`
+	Repository   string           `json:"repository"`
+	Pull         int              `json:"pull"`
+	Passes       []string         `json:"passes"`
+	MergeForward bool             `json:"mergeForward"`
+	Parent       string           `json:"parent"`
+	RootIssue    string           `json:"rootIssue"`
+	RootPhase    phase.Phase      `json:"rootPhase"`
+	Child        *rigWorldChild   `json:"child"`
+	MoveBack     *rigMoveBack     `json:"moveBack"`
+	MergeHolds   bool             `json:"mergeHolds"`
+	Evidence     rigWorldEvidence `json:"evidence"`
+	Case         *rigWorldCase    `json:"case"`
+}
+
+type rigWorldEvidence struct {
+	ChangedTextPath string               `json:"changedTextPath"`
+	ProgramNames    []rigWorldProgramRef `json:"programNames"`
+}
+
+type rigWorldProgramRef struct {
+	Name         string `json:"name"`
+	DefiningPath string `json:"definingPath"`
 }
 
 type rigWorldCase struct {
+	ID         string `json:"id"`
 	Commit     string `json:"commit"`
 	HeadCommit string `json:"headCommit"`
 	BaseCommit string `json:"baseCommit"`
@@ -363,8 +374,9 @@ type rigWorldCase struct {
 	HeadBranch string `json:"headBranch"`
 }
 
-// buildRigCaseHead builds the origin from the Job's local Git object store. Neither
-// the origin nor the pane's working copy needs a network remote.
+// buildRigCaseHead builds the origin by borrowing the Job's local Git object store through
+// objects/info/alternates instead of copying its history. Neither the origin nor the pane's
+// working copy needs a network remote, and the source repository outlives the origin.
 func buildRigCaseHead(t *testing.T, git fixturegit.Runner, source, issue string, kase rigWorldCase, workspace, work string, track bool) (head, origin string) {
 	t.Helper()
 	branch := claim.IssueBranch(issue)
@@ -374,14 +386,21 @@ func buildRigCaseHead(t *testing.T, git fixturegit.Runner, source, issue string,
 	git.Run(work, "git", "check-ref-format", "refs/heads/"+kase.BaseBranch)
 	origin = filepath.Join(work, "origin.git")
 	git.Run(work, fixturegit.InitBare(origin, kase.BaseBranch)...)
-	args := []string{"git", "fetch", "--quiet", "--no-tags", source,
-		kase.BaseCommit + ":refs/heads/" + kase.BaseBranch, kase.HeadCommit + ":refs/heads/" + branch}
+	objects := strings.TrimSpace(git.Out(work, "git", "-C", source, "rev-parse", "--path-format=absolute", "--git-path", "objects"))
+	alternates := filepath.Join(origin, "objects", "info", "alternates")
+	if err := os.MkdirAll(filepath.Dir(alternates), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(alternates, []byte(objects+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	git.Run(origin, "git", "update-ref", "refs/heads/"+kase.BaseBranch, kase.BaseCommit)
+	git.Run(origin, "git", "update-ref", "refs/heads/"+branch, kase.HeadCommit)
 	if kase.HeadBranch != "" && kase.HeadBranch != branch && kase.HeadBranch != kase.BaseBranch {
 		ref := "refs/heads/" + kase.HeadBranch
 		git.Run(work, "git", "check-ref-format", ref)
-		args = append(args, kase.HeadCommit+":"+ref)
+		git.Run(origin, "git", "update-ref", ref, kase.HeadCommit)
 	}
-	git.Run(origin, args...)
 	git.Run(origin, "git", "merge-base", kase.HeadCommit, kase.BaseCommit)
 	git.Run(work, "jj", "git", "clone", "--colocate", origin, workspace)
 	git.Run(workspace, "jj", "new", branch+"@origin")
@@ -406,21 +425,37 @@ func TestRigDaemonCaseWorkspace(t *testing.T) {
 	git := fixturegit.Isolated(t, t.TempDir())
 	source := filepath.Join(scratch, "source")
 	git.Run(scratch, fixturegit.InitWorkTree(source, "source")...)
-	git.Run(source, "git", "commit", "--allow-empty", "-m", "base")
+	if err := os.WriteFile(filepath.Join(source, "note.txt"), []byte("base\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	git.Run(source, "git", "add", "note.txt")
+	git.Run(source, "git", "commit", "-m", "base")
 	base := git.Run(source, "git", "rev-parse", "HEAD")
-	git.Run(source, "git", "commit", "--allow-empty", "-m", "captured commit")
+	if err := os.WriteFile(filepath.Join(source, "note.txt"), []byte("captured\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	git.Run(source, "git", "commit", "-am", "captured commit")
 	commit := git.Run(source, "git", "rev-parse", "HEAD")
-	git.Run(source, "git", "commit", "--allow-empty", "-m", "patched head")
+	if err := os.WriteFile(filepath.Join(source, "note.txt"), []byte("patched\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	git.Run(source, "git", "commit", "-am", "patched head")
 	head := git.Run(source, "git", "rev-parse", "HEAD")
 
 	workspace := filepath.Join(scratch, "pane")
 	got, origin := buildRigCaseHead(t, git, source, "DEMO-7",
-		rigWorldCase{Commit: commit, HeadCommit: head, BaseCommit: base, BaseBranch: "release/1", HeadBranch: "topic/example"}, workspace, scratch, false)
+		rigWorldCase{Commit: commit, HeadCommit: head, BaseCommit: base, BaseBranch: "release/1", HeadBranch: "topic/example"}, workspace, scratch, true)
 	if got != head {
 		t.Errorf("workspace head = %s, want %s", got, head)
 	}
 	if _, err := os.Stat(filepath.Join(workspace, ".git")); err != nil {
 		t.Errorf("pane workspace is not colocated: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(origin, "objects", head[:2], head[2:])); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("origin copied head object locally (%v); want it borrowed through alternates", err)
+	}
+	if packs, err := filepath.Glob(filepath.Join(origin, "objects", "pack", "*.pack")); err != nil || len(packs) != 0 {
+		t.Errorf("origin has packs %v (%v); want none before any push", packs, err)
 	}
 	if got := git.Run(origin, "git", "rev-parse", "refs/heads/release/1"); got != base {
 		t.Errorf("origin base = %s, want %s", got, base)
@@ -437,13 +472,33 @@ func TestRigDaemonCaseWorkspace(t *testing.T) {
 	if got := git.Run(origin, "git", "rev-parse", head+"^"); got != commit {
 		t.Errorf("case head parent = %s, want %s", got, commit)
 	}
+	// Prove pushes from the pane, diffs against the borrowed head, and git archive work over alternates.
+	if err := os.WriteFile(filepath.Join(workspace, "note.txt"), []byte("pushed\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	git.Run(workspace, "jj", "describe", "-m", "pane change")
+	git.Run(workspace, "jj", "bookmark", "set", "legion/DEMO-7", "-r", "@")
+	git.Run(workspace, "jj", "git", "push", "-b", "legion/DEMO-7")
+	pushed := git.Run(origin, "git", "rev-parse", "refs/heads/legion/DEMO-7")
+	if pushed == head {
+		t.Fatalf("push left origin issue branch at %s, want a new commit", pushed)
+	}
+	if diff := git.Out(origin, "git", "--git-dir", origin, "diff", "--no-ext-diff", "--binary", "--full-index", head, pushed); !strings.Contains(diff, "-patched\n+pushed\n") {
+		t.Errorf("diff against borrowed head missing change:\n%s", diff)
+	}
+	archive := filepath.Join(scratch, "pushed.tar.gz")
+	git.Run(origin, "git", "--git-dir", origin, "--literal-pathspecs", "archive", "--format=tar.gz", "--output="+archive, pushed, "--", "note.txt")
+	if info, err := os.Stat(archive); err != nil || info.Size() == 0 {
+		t.Errorf("git archive over alternates wrote %v (%v), want non-empty archive", info, err)
+	}
+
 	standIn := &rigResultsStandIn{checks: []map[string]any{
 		{"block_id": "build", "when": "before_merge", "surface": "cli", "run": "bun test", "results": []any{}},
 	}}
 	server := httptest.NewServer(standIn)
 	t.Cleanup(server.Close)
 	d := rigDispatch{base: server.URL, token: "rig-agent-token"}
-	if err := passAtHead(d, "ACME-1", got, []string{"build"}, true); err != nil {
+	if err := passAtHead(d, "ACME-1", got, []string{"build"}); err != nil {
 		t.Fatal(err)
 	}
 	if len(standIn.posted) != 1 || standIn.posted[0]["commit"] != head {
@@ -650,12 +705,11 @@ func (d rigDispatch) checks(issue string) ([]worldCheck, error) {
 	return read.Checks, nil
 }
 
-// passAtHead records a pass at head of each check the world names in passes, as the session
-// rigChecksSession in the role tester, then reads the issue's results again. A rebuilt world
-// checks only those passes: a check with no pass in the case must not stop the run. The synthetic
-// daemon tests can instead require a pass of every before_merge check.
-func passAtHead(d rigDispatch, issue, head string, passes []string, rebuilt bool) error {
-	if rebuilt && len(passes) == 0 {
+// passAtHead records a pass at head of each manual before_merge check the world names in passes,
+// as the session rigChecksSession in the role tester, then reads the issue's results again and
+// requires each named pass to stand at head. Checks not named in passes are left untouched.
+func passAtHead(d rigDispatch, issue, head string, passes []string) error {
+	if len(passes) == 0 {
 		return nil
 	}
 	checks, err := d.checks(issue)
@@ -668,7 +722,7 @@ func passAtHead(d rigDispatch, issue, head string, passes []string, rebuilt bool
 			return fmt.Errorf("the world names a pass of %s, and the Verification document of %s holds no check %s", id, issue, id)
 		}
 		check := checks[at]
-		if rebuilt && (check.When != "before_merge" || strings.TrimSpace(check.CICheck) != "") {
+		if check.When != "before_merge" || strings.TrimSpace(check.CICheck) != "" {
 			return fmt.Errorf("the world names a pass of %s, which is not a manual before_merge check", id)
 		}
 		if err := d.call(http.MethodPost, "/api/v1/issues/"+issue+"/results", map[string]any{
@@ -681,23 +735,11 @@ func passAtHead(d rigDispatch, issue, head string, passes []string, rebuilt bool
 	if checks, err = d.checks(issue); err != nil {
 		return fmt.Errorf("read the results of %s again: %w", issue, err)
 	}
-	// The synthetic daemon tests require evidence of the checks they staged.
-	if len(checks) == 0 && !rebuilt {
-		return fmt.Errorf("the results of %s name no check, so no before_merge check can be read as passed at %s", issue, head)
-	}
 	var unpassed []string
-	if rebuilt {
-		for _, id := range passes {
-			at := slices.IndexFunc(checks, func(check worldCheck) bool { return check.BlockID == id })
-			if at < 0 || !checks[at].passedAt(head) {
-				unpassed = append(unpassed, id)
-			}
-		}
-	} else {
-		for _, check := range checks {
-			if check.When == "before_merge" && !check.passedAt(head) {
-				unpassed = append(unpassed, check.BlockID)
-			}
+	for _, id := range passes {
+		at := slices.IndexFunc(checks, func(check worldCheck) bool { return check.BlockID == id })
+		if at < 0 || !checks[at].passedAt(head) {
+			unpassed = append(unpassed, id)
 		}
 	}
 	if len(unpassed) > 0 {
@@ -996,37 +1038,66 @@ func (s *rigResultsStandIn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_, _ = io.WriteString(w, `{"result":{"id":"r-1"}}`)
 }
 
-// A world's passes are recorded at the head, and a before_merge check the world names no pass of
-// is a refusal naming it: the run then writes no <ready> and launches no pane. A check after the
-// merge needs no pass.
+// A world's named passes are recorded at the head, and any named check that the Verification
+// document lacks, is not a manual before_merge check, or has no counted pass at head on re-read is
+// refused.
 func TestRigDaemonLiveRefusesAHeadWithoutItsPasses(t *testing.T) {
 	t.Parallel()
 	head := stepRecordsHead
-	check := func(id, when string, results ...any) map[string]any {
-		return map[string]any{"block_id": id, "when": when, "surface": "cli", "run": "bun test " + id, "results": append([]any{}, results...)}
+	check := func(id, when, ciCheck string, results ...any) map[string]any {
+		return map[string]any{"block_id": id, "when": when, "ci_check": ciCheck, "surface": "cli", "run": "bun test " + id, "results": append([]any{}, results...)}
 	}
 	standIn := &rigResultsStandIn{checks: []map[string]any{
-		check("c-unit", "before_merge"),
-		check("c-lint", "before_merge", map[string]any{"verdict": "pass", "commit_sha": strings.Repeat("0", 40)}),
-		check("c-after", "after_merge"),
+		check("c-unit", "before_merge", ""),
+		check("c-ci", "before_merge", "ci/unit"),
+		check("c-after", "after_merge", ""),
 	}}
 	server := httptest.NewServer(standIn)
 	t.Cleanup(server.Close)
 	d := rigDispatch{base: server.URL, token: "rig-agent-token"}
 
-	err := passAtHead(d, "ACME-1", head, []string{"c-unit"}, false)
-	if err == nil || !strings.Contains(err.Error(), "c-lint") || strings.Contains(err.Error(), "c-unit") || strings.Contains(err.Error(), "c-after") {
-		t.Errorf("the passes of c-unit alone are answered %v, want a refusal naming c-lint alone", err)
+	if err := passAtHead(d, "ACME-1", head, []string{"c-missing"}); err == nil || !strings.Contains(err.Error(), "c-missing") {
+		t.Errorf("a pass of a check the document lacks is answered %v, want a refusal naming c-missing", err)
+	}
+	if err := passAtHead(d, "ACME-1", head, []string{"c-after"}); err == nil || !strings.Contains(err.Error(), "c-after") {
+		t.Errorf("a pass of an after_merge check is answered %v, want a refusal naming c-after", err)
+	}
+	if err := passAtHead(d, "ACME-1", head, []string{"c-ci"}); err == nil || !strings.Contains(err.Error(), "c-ci") {
+		t.Errorf("a pass of a CI before_merge check is answered %v, want a refusal naming c-ci", err)
+	}
+	if err := passAtHead(d, "ACME-1", head, []string{"c-unit"}); err != nil {
+		t.Fatalf("the pass of c-unit is answered %v, want none", err)
 	}
 	if len(standIn.posted) != 1 || standIn.posted[0]["check"] != "c-unit" || standIn.posted[0]["commit"] != head ||
 		standIn.posted[0]["verdict"] != "pass" || standIn.posted[0]["run"] != "bun test c-unit" {
 		t.Errorf("Dispatch was sent %v, want one pass of c-unit at %s with its run", standIn.posted, head)
 	}
-	if err := passAtHead(d, "ACME-1", head, []string{"c-lint"}, false); err != nil {
-		t.Errorf("the pass of c-lint after c-unit's is answered %v, want none", err)
+
+	// A named pass whose re-read holds no counted pass at head is refused.
+	uncounted := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			_ = json.NewEncoder(w).Encode(map[string]any{"checks": []map[string]any{
+				{"block_id": "c-unit", "when": "before_merge", "surface": "cli", "run": "bun test c-unit", "results": []any{
+					map[string]any{"verdict": "pass", "commit_sha": head, "not_counted": "stale"},
+				}},
+			}})
+			return
+		}
+		w.WriteHeader(http.StatusCreated)
+		_, _ = io.WriteString(w, `{"result":{"id":"r-1"}}`)
+	}))
+	t.Cleanup(uncounted.Close)
+	if err := passAtHead(rigDispatch{base: uncounted.URL, token: "rig-agent-token"}, "ACME-1", head, []string{"c-unit"}); err == nil || !strings.Contains(err.Error(), "c-unit") {
+		t.Errorf("an uncounted pass of c-unit is answered %v, want a refusal naming c-unit", err)
 	}
-	if err := passAtHead(d, "ACME-1", head, []string{"c-missing"}, false); err == nil || !strings.Contains(err.Error(), "c-missing") {
-		t.Errorf("a pass of a check the document lacks is answered %v, want a refusal naming c-missing", err)
+
+	// An empty or null checks list refuses any named pass.
+	for name, checks := range map[string][]map[string]any{"an empty list": {}, "null": nil} {
+		emptyServer := httptest.NewServer(&rigResultsStandIn{checks: checks})
+		t.Cleanup(emptyServer.Close)
+		if err := passAtHead(rigDispatch{base: emptyServer.URL, token: "rig-agent-token"}, "ACME-1", head, []string{"c-unit"}); err == nil || !strings.Contains(err.Error(), "c-unit") {
+			t.Errorf("a pass against %s of checks is answered %v, want a refusal naming c-unit", name, err)
+		}
 	}
 }
 
@@ -1042,7 +1113,10 @@ func TestRigDaemonLiveKeepsRebuiltCheckState(t *testing.T) {
 	server := httptest.NewServer(standIn)
 	t.Cleanup(server.Close)
 	d := rigDispatch{base: server.URL, token: "rig-agent-token"}
-	if err := passAtHead(d, "ACME-1", head, []string{"c-kept"}, true); err != nil {
+	if err := passAtHead(d, "ACME-1", head, nil); err != nil {
+		t.Fatalf("empty passes must succeed without reading Dispatch: %v", err)
+	}
+	if err := passAtHead(d, "ACME-1", head, []string{"c-kept"}); err != nil {
 		t.Fatalf("the captured pass alone must allow the rebuilt run: %v", err)
 	}
 	if len(standIn.posted) != 1 || standIn.posted[0]["check"] != "c-kept" || standIn.posted[0]["commit"] != head {
@@ -1054,29 +1128,6 @@ func TestRigDaemonLiveKeepsRebuiltCheckState(t *testing.T) {
 	}
 	if !checks[0].passedAt(head) || checks[1].passedAt(head) {
 		t.Fatalf("at %s, want a pass for c-kept and none for c-waiting; got %+v", head, checks)
-	}
-}
-
-// A read of the results that names no check enumerated nothing, so it is no evidence that every
-// before_merge check has a pass at the head: with no pass to record, a read whose checks are an
-// empty list or null is a refusal that says so. The control: a read that names one check, after
-// the merge, needs no pass and is answered with none.
-func TestRigDaemonLiveRefusesAResultsReadThatNamesNoCheck(t *testing.T) {
-	t.Parallel()
-	head := stepRecordsHead
-	answered := func(checks []map[string]any) error {
-		server := httptest.NewServer(&rigResultsStandIn{checks: checks})
-		t.Cleanup(server.Close)
-		return passAtHead(rigDispatch{base: server.URL, token: "rig-agent-token"}, "ACME-1", head, nil, false)
-	}
-	for name, checks := range map[string][]map[string]any{"an empty list": {}, "null": nil} {
-		if err := answered(checks); err == nil || !strings.Contains(err.Error(), "the results of ACME-1 name no check") {
-			t.Errorf("a read whose checks are %s is answered %v, want the refusal that the results of ACME-1 name no check", name, err)
-		}
-	}
-	after := map[string]any{"block_id": "c-after", "when": "after_merge", "surface": "cli", "run": "bun test c-after", "results": []any{}}
-	if err := answered([]map[string]any{after}); err != nil {
-		t.Errorf("a read that names the after_merge check c-after alone is answered %v, want none", err)
 	}
 }
 
