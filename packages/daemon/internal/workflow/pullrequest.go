@@ -308,11 +308,7 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 		// askMergeState).
 		return intake.Result{}, nil
 	}
-	row, err := e.phaseRow(ctx, tx, issue.Key, claim.RoleImplementer)
-	if err != nil || !row.Completed() {
-		return intake.Result{}, err
-	}
-	return intake.Result{}, e.implementationReady(ctx, tx, *issue, row, &pr)
+	return intake.Result{}, e.heldImplementationReady(ctx, tx, *issue, &pr)
 }
 
 // pullRequestSynchronized records the pull request's new head and what the move leaves standing
@@ -332,8 +328,9 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 // the branch to the recorded head, still names the push its move took, by its sender, while a head
 // run is open (classify.NameMove): an arrival whose synchronize said it moved from a head the
 // record never held waits for it. Late, it records that alone, and moves and sets nothing else. In
-// implementing a head that arrives once the implementer has completed is the pull request its
-// completion waited for.
+// implementing a head that arrives at the commit the implementer's held completion reports is the
+// pull request that completion waited for, and a head at any other commit moves nothing
+// (heldImplementationReady).
 //
 // A head that moves off the one a merge forward was asked of is that merge landing, in whatever
 // phase the issue stands (mergeForwardLanded, dispatch://INFRA-4374 R1): the record keeps the new
@@ -393,11 +390,7 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 		}
 		return intake.Result{}, e.reaskRound(ctx, tx, *issue, pr, prior, byPush)
 	case phase.Implementing:
-		row, err := e.phaseRow(ctx, tx, issue.Key, claim.RoleImplementer)
-		if err != nil || !row.Completed() {
-			return intake.Result{}, err
-		}
-		return intake.Result{}, e.implementationReady(ctx, tx, *issue, row, pr)
+		return intake.Result{}, e.heldImplementationReady(ctx, tx, *issue, pr)
 	}
 	return intake.Result{}, nil
 }

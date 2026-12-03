@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+    An implementer's completion that the daemon took while no pull request was recorded for the
+    issue, as it does when GitHub cannot be read, now moves the issue on only once a pull request
+    is open at the commit that completion reports. A pull request opened or pushed at another head
+    moved the issue on it, and the next step's task then named a commit the pull request did not
+    hold. An implementer's completion whose branch's open pull request stands at another head is
+    refused `HANDOFF_NO_PULL_REQUEST`, naming both heads, and nothing is recorded: the same
+    completion is taken once the pull request's head is its commit.
+time: 2026-12-03T08:08:48Z
+custom:
+    Issue: held-completion-own-head

@@ -1516,9 +1516,25 @@ func undecidedReason(row record.PhaseRow, pr record.PullRequest) string {
 // (TriggerImplementationReady: a record closed without merging, or none, moves nothing). It
 // reads no CI result: a settlement that arrived while the implementer worked moved nothing and
 // moves nothing now, since the roles were told what it said when it arrived (checks,
-// dispatch://INFRA-714/spec R1).
+// dispatch://INFRA-714/spec R1). A pull request event moves the issue on a completion recorded
+// before it only through heldImplementationReady.
 func (e *Engine) implementationReady(ctx context.Context, tx pgx.Tx, issue record.Issue, row record.PhaseRow, pr *record.PullRequest) error {
 	return e.transition(ctx, tx, issue, TriggerImplementationReady, "", row, pr, "")
+}
+
+// heldImplementationReady moves issue on the completion its implementer's row holds once a pull
+// request event leaves pr, the pull request it recorded for the issue, at that completion's commit
+// (record.PhaseRow.HandoffCommit, the head its handoff record names), which the next step's task
+// names. Such a completion was taken while no pull request it moves on was recorded, as one the
+// route applied with GitHub unread can be (api's implementationPullRequest). A pull request
+// opened, reopened or moved to another head moves nothing: the completion waits for one at its
+// own commit, or for the implementer's next completion.
+func (e *Engine) heldImplementationReady(ctx context.Context, tx pgx.Tx, issue record.Issue, pr *record.PullRequest) error {
+	row, err := e.phaseRow(ctx, tx, issue.Key, claim.RoleImplementer)
+	if err != nil || !row.Completed() || row.HandoffCommit != pr.HeadSHA {
+		return err
+	}
+	return e.implementationReady(ctx, tx, issue, row, pr)
 }
 
 // settleRound acts on what issue's review round comes to (reviewRound, with row its reviewer's and
