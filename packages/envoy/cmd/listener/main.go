@@ -1028,7 +1028,11 @@ var (
 
 // listenerDialOptions returns bus.WithPromptReconnect where promptReconnectBuild is
 // 1. A build that set it to anything else is a broken build, and stops.
-// It also returns bus.WithSilentCutPingInterval where the build sets that interval.
+// It also returns bus.WithSilentCutPingInterval where the build sets that interval, and
+// bus.WithRequestWait where the build's route budget is above production
+// (listenerRequestWaitOptions). main hands them to every bus client the listener connects: the
+// main client, the role lane and the session-consumer connection through its start
+// (natsStart.extra), and an edge listener's relay-socket client.
 func listenerDialOptions() []bus.ConnectOption {
 	var options []bus.ConnectOption
 	switch promptReconnectBuild {
@@ -1041,7 +1045,7 @@ func listenerDialOptions() []bus.ConnectOption {
 	if listenerSilentCutPingInterval > 0 {
 		options = append(options, bus.WithSilentCutPingInterval(listenerSilentCutPingInterval))
 	}
-	return options
+	return append(options, listenerRequestWaitOptions()...)
 }
 
 // reportsPublishBusCalls is whether this binary logs each topic publish's bus call as it starts

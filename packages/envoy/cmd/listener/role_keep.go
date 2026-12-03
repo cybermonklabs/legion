@@ -962,7 +962,7 @@ type keptRoleHandover struct {
 // the record decides, since a copy whose hour ended needs no holder to end; that walk ends the
 // handover only where it drained the lane, and there it writes a WARN line naming the resolution
 // that failed, since no read of the record follows to say why the walk had no holder. That record
-// is read under listenerClaimLeaderReadTimeout and not under ctx, since a handover whose window
+// is read under listenerClaimReadTimeout and not under ctx, since a handover whose window
 // ended inside a read still decides by the record whether that read's failure is carried out; the
 // listener's shutdown, which cancels ctx, is asked before the read and after it.
 //
@@ -1529,7 +1529,7 @@ func roleKeepDrainHolds(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 }
 
 // readRoleClaimHolder reads role's claim record from the role bucket stream's leader
-// (store.Registry.RoleClaimFromLeader, within ctx and listenerClaimLeaderReadTimeout, whichever
+// (store.Registry.RoleClaimFromLeader, within ctx and listenerClaimReadTimeout, whichever
 // ends first; that bound is roleHolderReadTimeout in every build but the SIGTERM test's), and
 // returns the session it names, empty for a role no record claims. It is the read the
 // session relay makes before it delivers a role message (takeOverFrame) and the read the kept lane
@@ -1539,7 +1539,7 @@ func roleKeepDrainHolds(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 // replicated bucket a copy that has not applied a takeover answers the previous holder's claim,
 // and the relay would hand that holder a role message the new holder never receives.
 func readRoleClaimHolder(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string) (string, error) {
-	readCtx, cancel := clock.WithShownTimeout(cfg.clk(), ctx, listenerClaimLeaderReadTimeout)
+	readCtx, cancel := clock.WithShownTimeout(cfg.clk(), ctx, listenerClaimReadTimeout)
 	defer cancel()
 	claim, err := cfg.registry.RoleClaimFromLeader(readCtx, role)
 	if err != nil {

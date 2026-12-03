@@ -47,18 +47,24 @@ func shortBudgetListenerBinary(t testing.TB) string {
 }
 
 // heldWindowsListenerBinary builds the listener with promptListenerBuildFlags and with
-// laneForwardTimeoutBuild, claimLeaderReadTimeoutBuild and sendRequestBudgetBuild at 1000h: far
+// laneForwardTimeoutBuild, claimReadTimeoutBuild and sendRequestBudgetBuild at 1000h: far
 // longer than any test binary runs, and far inside what a time.Duration, or a time that far on,
 // can hold.
 // TestListenerSIGTERMIsAnOrderedShutdown holds a role lane forward and a session relay's claim
 // read across the signal, and with these windows neither can end inside a step the test holds, so
 // only the shutdown ends them: the forward once the test releases it, after the lane's drain closed
-// the lane's connection, and the claim read when the shutdown stops the relay. With
+// the lane's connection, and the claim read when the shutdown stops the relay.
+// claimReadTimeoutBuild bounds the role lane's direct get of each message's claim
+// (roleLaneClaims.RoleClaim) too, so that read does not end 2 s into a step the test waits on. With
 // sendRequestBudgetBuild at 1000h, the setup routes' (/v1/interests/subscribe and /v1/roles/set)
 // budgets and the bounds they take through sendRequestBound, and the HTTP server's write timeout,
 // outlast the test binary too, so neither the registration nor the claim of the test's setup ends
-// on a listener window. Tests must not decide their verdict by any of their values.
+// on one of them. The longer budget also lengthens, by the same factor, the wait nats.go gives each
+// JetStream request of the JetStream contexts the bus opens for the listener's bus clients
+// (listenerRequestWaitOptions); a bucket call through a context a package opened with a MaxWait of
+// its own, the store's and the session registry's among them, keeps its 10 s. Tests must not
+// decide their verdict by any of their values.
 func heldWindowsListenerBinary(t testing.TB) string {
 	t.Helper()
-	return listenerTestBinary(t, " -X main.laneForwardTimeoutBuild=1000h -X main.claimLeaderReadTimeoutBuild=1000h -X main.sendRequestBudgetBuild=1000h")
+	return listenerTestBinary(t, " -X main.laneForwardTimeoutBuild=1000h -X main.claimReadTimeoutBuild=1000h -X main.sendRequestBudgetBuild=1000h")
 }

@@ -827,9 +827,10 @@ const sendRequestBudget = contracts.ListenerCallTimeout * 7 / 10
 // ("-X main.sendRequestBudgetBuild=350ms", shortBudgetListenerBinary), so a row whose request must
 // run out of its budget in an outage is answered within that budget rather than 3.5 s; or longer
 // ("-X main.sendRequestBudgetBuild=1000h", heldWindowsListenerBinary), so the routes and the
-// bounds they take through sendRequestBound outlast the test binary on a loaded node. No verdict
-// reads the overridden value. It is empty in every other build, and a build that set it to no
-// positive duration stops at the start.
+// bounds they take through sendRequestBound, and the bus clients' wait for each JetStream request
+// (listenerRequestWaitOptions), outlast the test binary on a loaded node. No verdict reads the
+// overridden value. It is empty in every other build, and a build that set it to no positive
+// duration stops at the start.
 var sendRequestBudgetBuild string
 
 // listenerSendRequestBudget is the route budget this binary runs with: sendRequestBudget, or
@@ -848,6 +849,23 @@ func sendRequestBound(bound time.Duration) time.Duration {
 		return bound
 	}
 	return max(time.Nanosecond, time.Duration(float64(bound)*float64(listenerSendRequestBudget)/float64(sendRequestBudget)))
+}
+
+// listenerRequestWaitOptions are the options that set how long nats.go waits for the answer to
+// each JetStream request it runs for one of this listener's bus clients (bus.WithRequestWait): in
+// a build whose route budget is above production (heldWindowsListenerBinary), bus.RequestTimeout
+// scaled by that budget's factor (sendRequestBound), so such a request does not end at 10 s inside
+// a step that build's test waits on; none in production or in a build whose budget is shorter
+// (shortBudgetListenerBinary), whose clients keep the bus's 10 s. listenerDialOptions hands them to
+// every bus client the listener connects. They reach the JetStream contexts the bus opens for a
+// client, which bus.WithRequestWait names, and neither a JetStream context a package opens on the
+// client's connection with a MaxWait of its own (store.Open, session.OpenSessionRegistry) nor a
+// deadline the bus arms from bus.RequestTimeout itself.
+func listenerRequestWaitOptions() []bus.ConnectOption {
+	if listenerSendRequestBudget <= sendRequestBudget {
+		return nil
+	}
+	return []bus.ConnectOption{bus.WithRequestWait(sendRequestBound(bus.RequestTimeout))}
 }
 
 // sendSessionReadTimeout bounds the send route's read of the target session from the bucket, so a

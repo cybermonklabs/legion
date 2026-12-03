@@ -496,11 +496,12 @@ func sessionIsLive(state session.State) bool { return state == session.Live }
 
 // roleHolderReadTimeout bounds each of the role paths' session-bucket reads, well inside the
 // listener's 10 s HTTP write timeout (main.go) and the 10 s JetStream MaxWait the read would
-// otherwise wait out, and each claim read the role lane and the kept lane make outside any
-// request (roleLaneClaims, and readRoleClaimHolder through listenerClaimLeaderReadTimeout). A
-// resolution's read (roleHolderSessions.Holder, roleLaneClaims) is bounded by its caller's context
-// as well, and so ends at the earlier of the two; the role lane's resolution holds no deadline of
-// its own, so each of its two reads has the whole of this bound.
+// otherwise wait out, and, as listenerClaimReadTimeout in every build that does not set
+// claimReadTimeoutBuild, each claim read the role lane and the kept lane make outside any request
+// (roleLaneClaims, readRoleClaimHolder). A resolution's read (roleHolderSessions.Holder,
+// roleLaneClaims) is bounded by its caller's context as well, and so ends at the earlier of the
+// two; the role lane's resolution holds no deadline of its own, so each of its two reads has the
+// whole of its bound.
 //
 // A role path's read times this bound on the clock of the code that makes it
 // (clock.WithShownTimeout, in liveSessionEntry, bucketSessionEntry and each read of its own), so a
@@ -523,16 +524,19 @@ func sessionIsLive(state session.State) bool { return state == session.Live }
 // (handOffToLegion), which passes clock.Real.
 const roleHolderReadTimeout = 2 * time.Second
 
-// claimLeaderReadTimeoutBuild is a test build's bound of a read of a role's claim from the role
-// bucket stream's leader (readRoleClaimHolder), as time.ParseDuration reads it, which
-// TestListenerSIGTERMIsAnOrderedShutdown sets with -ldflags
-// "-X main.claimLeaderReadTimeoutBuild=1000h" (heldWindowsListenerBinary), so the session relay's
-// claim read that test holds across the signal ends when the shutdown stops the relay and not 2 s
-// into a step the test holds; no verdict reads the value. It is empty in every other build, and a
+// claimReadTimeoutBuild is a test build's bound of a read of a role's claim, as time.ParseDuration
+// reads it: the reads from the role bucket stream's leader that readRoleClaimHolder makes, the
+// session relay's and a kept-lane handover's among them, and the direct gets of the role bucket
+// through roleLaneClaims.RoleClaim, the role lane's and the task relay's. The SIGTERM test
+// (TestListenerSIGTERMIsAnOrderedShutdown) sets it with -ldflags
+// "-X main.claimReadTimeoutBuild=1000h" (heldWindowsListenerBinary), so the session relay's claim
+// read that test holds across the signal ends when the shutdown stops the relay and not 2 s into a
+// step the test holds, and the role lane's claim reads of the messages the test sends do not end
+// 2 s into a step it waits on; no verdict reads the value. It is empty in every other build, and a
 // build that set it to no positive duration stops at the start.
-var claimLeaderReadTimeoutBuild string
+var claimReadTimeoutBuild string
 
-// listenerClaimLeaderReadTimeout is the bound of readRoleClaimHolder this binary runs with:
-// roleHolderReadTimeout, or claimLeaderReadTimeoutBuild in a test build that set it. Every other
-// read keeps roleHolderReadTimeout.
-var listenerClaimLeaderReadTimeout = listenerBuildDuration("claimLeaderReadTimeoutBuild", claimLeaderReadTimeoutBuild, roleHolderReadTimeout)
+// listenerClaimReadTimeout is the bound of a read of a role's claim this binary runs with, through
+// readRoleClaimHolder and through roleLaneClaims.RoleClaim: roleHolderReadTimeout, or
+// claimReadTimeoutBuild in a test build that set it. No other read takes it.
+var listenerClaimReadTimeout = listenerBuildDuration("claimReadTimeoutBuild", claimReadTimeoutBuild, roleHolderReadTimeout)
