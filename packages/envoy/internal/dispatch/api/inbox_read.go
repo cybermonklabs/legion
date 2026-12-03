@@ -190,20 +190,22 @@ const inboxReadMarkAgentReplies = `
 	on conflict do nothing
 	returning session_id, reply_id::text`
 
-// inboxReadStatementTimeout bounds every statement of the mark-all's transaction. One request
-// marking the acceptance seed - 600 unread Reply threads and 20 Agent threads for one login -
-// takes 30 to 43 ms end to end on the test database, of which the ordered lock pass is 7 to 10
-// (the same seed takes 24 to 33 ms without it), so ten seconds leaves better than two orders of
-// magnitude of headroom for a busier server and cuts no honest request off. The ceiling
-// matters because this transaction holds its owners' locks in shared mode: every comment, answer and
-// issue message on those owners waits behind a statement that hangs, so one that cannot finish
-// is better killed, which rolls the transaction back and frees them. The dismissal's transaction
-// (dismissInboxThreads) holds the same locks and takes the same bound.
+// inboxReadStatementTimeout bounds every statement of the mark-all's transaction, its lock waits
+// included (store.ExecLockWait and store.QueueLockWait keep any bound the transaction set of its
+// own). One request marking the acceptance seed - 600 unread Reply threads and 20 Agent threads
+// for one login - takes 30 to 43 ms end to end on the test database, of which the ordered lock
+// pass is 7 to 10 (the same seed takes 24 to 33 ms without it), so ten seconds leaves better than
+// two orders of magnitude of headroom for a busier server and cuts no honest request off. The
+// ceiling matters because this transaction holds its owners' locks in shared mode: every comment,
+// answer and issue message on those owners waits behind a statement that hangs, so one that cannot
+// finish is better killed, which rolls the transaction back and frees them. The dismissal's
+// (dismissInboxThreads) and the marks' (writeMarksIn) transactions hold the same locks and take
+// the same bound.
 const inboxReadStatementTimeout = 10 * time.Second
 
-// boundInboxStatements is the statement the mark-all's and the dismissal's transactions open with:
-// every statement after it is bounded by inboxReadStatementTimeout, unless a test set a bound of
-// its own (server.inboxStatementBound).
+// boundInboxStatements is the statement the mark-all's, the dismissal's and the marks'
+// transactions open with: every statement after it, each lock wait included, is bounded by
+// inboxReadStatementTimeout, unless a test set a bound of its own (server.inboxStatementBound).
 func (s *server) boundInboxStatements() string {
 	return fmt.Sprintf("set local statement_timeout = '%dms'", cmp.Or(s.inboxStatementBound, inboxReadStatementTimeout).Milliseconds())
 }

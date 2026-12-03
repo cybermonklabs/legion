@@ -111,14 +111,14 @@ func ProbeRestores(batch *pgx.Batch, seen *[]time.Duration) *pgx.Batch {
 }
 
 // WithoutStatementTimeout runs write in a transaction of its own on db with its statement_timeout
-// off (store.NoStatementTimeout), transaction-local, so no pooled connection carries it on: for a
-// corpus's write of a size no statement of production's writes, which the role's default
-// (store.RoleStatementTimeout) would cut on a busy machine, while the code under test keeps it.
+// off, transaction-local, so no pooled connection carries it on: for a corpus's write of a size no
+// statement of production's writes, which the role's default (store.RoleStatementTimeout) would
+// cut on a busy machine, while the code under test keeps it.
 func WithoutStatementTimeout(ctx context.Context, db interface {
 	Begin(context.Context) (pgx.Tx, error)
 }, write func(pgx.Tx) error) error {
 	return pgx.BeginFunc(ctx, db, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, store.NoStatementTimeout); err != nil {
+		if _, err := tx.Exec(ctx, `select set_config('statement_timeout', '0', true)`); err != nil {
 			return fmt.Errorf("turn the statement_timeout off: %w", err)
 		}
 		return write(tx)

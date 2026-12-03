@@ -370,8 +370,9 @@ func noteOwnerLockMode(legacy bool) {
 // The statement after the lock takes a fresh snapshot, which holds every commit of that holder.
 // LockOwnerAndRead sends the two in one round trip.
 //
-// The lock's wait runs with no statement_timeout, and the read after it under the bound in force
-// before (lockOwnersAt): the owner's writer may hold the lock past the role's default.
+// The lock's wait lifts the session's default statement_timeout while keeping any bound the
+// transaction set of its own, and the read after it runs under the bound in force before
+// (lockOwnersAt): the owner's writer may hold the lock past the role's default.
 //
 // A transaction that locks several owners takes them all through LockOwners, which orders them by
 // lock key. Taking the lock again in the transaction that holds it returns at once.
@@ -404,12 +405,13 @@ func LockOwners(ctx context.Context, q OwnerLocker, owners ...Owner) error {
 // fleet read. With no earlier build in the fleet the lock is that one statement, which assigns the
 // transaction no transaction id.
 //
-// At a level that waits, the lock's statement waits with no statement_timeout, set for it alone
-// and given back after it in its round trip (QueueLockWait): the owner's writer may rightly hold
-// the lock past the role's default - a block-index pass over a large document holds it for tens
-// of seconds - and a write that waited for it would otherwise fail where it succeeds once the
-// writer lets go. The read the lock guards runs under the bound in force before. A try waits for
-// nothing and runs alone, under that bound.
+// At a level that waits, the lock's statement lifts the session's default statement_timeout while
+// keeping any bound the transaction set of its own, for that statement alone and given back after
+// it in its round trip (QueueLockWait): the owner's writer may rightly hold the lock past the
+// role's default - a block-index pass over a large document holds it for tens of seconds - and a
+// write that waited for it would otherwise fail where it succeeds once the writer lets go. The
+// read the lock guards runs under the bound in force before. A try waits for nothing and runs
+// alone, under that bound.
 //
 // Only a test reads the fleet read it answers: raceWriter (ownerlock_fleet_test.go), whose writers
 // in the owner lock's races run at once and so each need their own transaction's answer, which
@@ -465,9 +467,9 @@ func lockOwnersAt(ctx context.Context, q OwnerLocker, level *ownerLockLevel, own
 }
 
 // waitFor reads, from results, the answers of the owner lock statement at level and of the
-// statements QueueLockWait queued around it: the settings that lift the statement_timeout before
-// it (readBeforeBound), the lock's own rows (scan), and the setting that gives the earlier bound
-// back after it.
+// statements QueueLockWait queued around it: the settings that lift the default statement_timeout
+// before it (readBeforeBound), the lock's own rows (scan), and the setting that gives the earlier
+// bound back after it.
 func (level *ownerLockLevel) waitFor(results pgx.BatchResults, owners []Owner, keys []string) ([]Owner, bool, error) {
 	if err := readBeforeBound(results); err != nil {
 		return nil, false, err
@@ -593,8 +595,9 @@ func (o Owner) rowKey() (string, bool) {
 // on the row and never take the advisory lock. It answers the owners it holds: every one of owners,
 // or at a level that skips, in owners' order, those whose row it took, so an owner whose row a
 // writer of that build holds, or that has no row, is left out. At a level that waits, the row
-// locks wait with no statement_timeout, as the advisory lock before them does (lockOwnersAt), and
-// read runs under the bound in force before them.
+// locks lift the session's default statement_timeout while keeping any bound the transaction set
+// of its own, as the advisory lock before them does (lockOwnersAt), and read runs under the bound
+// in force before them.
 func lockOwnerRows(ctx context.Context, q OwnerLocker, level *ownerLockLevel, owners []Owner, read *guardedRead) ([]Owner, error) {
 	locks := ownerRowLocks(owners, level)
 	var taken map[Owner]bool
@@ -606,7 +609,7 @@ func lockOwnerRows(ctx context.Context, q OwnerLocker, level *ownerLockLevel, ow
 		waits := !level.skips && len(locks) > 0
 		restore := func() {}
 		if waits {
-			restore = QueueNoStatementTimeout(batch)
+			restore = QueueLiftDefaultStatementTimeout(batch)
 		}
 		for _, lock := range locks {
 			batch.Queue(lock.statement, lock.keys)

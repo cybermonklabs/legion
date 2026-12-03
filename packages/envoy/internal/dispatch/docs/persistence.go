@@ -932,6 +932,14 @@ type connectionSource interface {
 // CaptureSnapshot, PruneAfter, Delete through withRoomLock, and a compaction's write - take their
 // connection from source; a room's browser updates take the same two locks on a connection of the
 // rooms' own instead (appendRoomTx), and so wait for no request's connection.
+//
+// When wait is true, the lock's wait lifts the session's default statement_timeout while keeping
+// any bound the session set of its own: the lock's holder - a live write, a settlement, a repair
+// or a room's batch - may rightly hold it past the role's default, and a wait that default cut
+// would fail a writer or end a failed room's eviction before the holder commits (passRoomLock).
+// The set_config (store.LiftDefaultStatementTimeout) and the lock go as one pipeline on conn,
+// which holds no transaction, so Postgres runs them in one implicit transaction of their own, and
+// the transaction-local setting ends with the wait: fn's statements run under the bound conn had.
 func (p *PgVersioned) lockRoom(ctx context.Context, room string, wait bool, source connectionSource, fn func(*pgxpool.Conn) error) error {
 	conn, ctx, release, err := p.holdRoom(ctx, room, wait, func(ctx context.Context) (*pgxpool.Conn, error) {
 		conn, err := source.Acquire(ctx)
@@ -945,7 +953,10 @@ func (p *PgVersioned) lockRoom(ctx context.Context, room string, wait bool, sour
 	}
 	defer release()
 	if wait {
-		if _, err := conn.Exec(ctx, `select pg_advisory_lock(hashtext($1))`, room); err != nil {
+		batch := &pgx.Batch{}
+		batch.Queue(store.LiftDefaultStatementTimeout)
+		batch.Queue(`select pg_advisory_lock(hashtext($1))`, room)
+		if err := conn.SendBatch(ctx, batch).Close(); err != nil {
 			return fmt.Errorf("lock document room: %w", err)
 		}
 	} else {

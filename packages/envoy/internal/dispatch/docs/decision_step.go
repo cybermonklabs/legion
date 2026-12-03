@@ -152,19 +152,19 @@ func (s *DecisionStep) acquireStepConn(ctx context.Context) (*stepConn, error) {
 // leaves release to unlock it, or to close the connection where Postgres does not answer that the
 // unlock freed it.
 //
-// A wait runs with no statement_timeout: the lock's holder is another process running the step,
-// a booting one among them, which may rightly hold it past the role's default, and a wait that
-// bound cut would fail this process's boot during a roll. The set_config that lifts it
-// (store.NoStatementTimeout) and the lock go as one pipeline on a connection that holds no
-// transaction, so Postgres runs them in one implicit transaction of their own, and the setting,
-// transaction-local, ends with the wait: the connection's later statements run under the bound it
-// had.
+// A wait lifts the session's default statement_timeout while keeping any bound the session set of
+// its own: the lock's holder is another process running the step, a booting one among them, which
+// may rightly hold it past the role's default, and a wait that bound cut would fail this process's
+// boot during a roll. The set_config that lifts the default (store.LiftDefaultStatementTimeout)
+// and the lock go as one pipeline on a connection that holds no transaction, so Postgres runs them
+// in one implicit transaction of their own, and the setting, transaction-local, ends with the
+// wait: the connection's later statements run under the bound it had.
 // kept for one release: decisions-step
 func (c *stepConn) lock(ctx context.Context, key int64, wait bool) (bool, error) {
 	c.held = key
 	if wait {
 		batch := &pgx.Batch{}
-		batch.Queue(store.NoStatementTimeout)
+		batch.Queue(store.LiftDefaultStatementTimeout)
 		batch.Queue(`select pg_advisory_lock($1)`, key)
 		if err := c.conn.SendBatch(ctx, batch).Close(); err != nil {
 			return false, err

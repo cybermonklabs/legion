@@ -664,9 +664,11 @@ const personMarksLockNamespace int32 = 0x4D41524B
 // prune; a write of several marks takes each item's rows in item order. A write that holds the
 // lock alone therefore runs before or after every other of the same person's, waiting here
 // holding nothing; two people's never share such a row. It is held to the commit, as every
-// transaction-scoped advisory lock is. The wait runs with no statement_timeout, and the
-// transaction's later statements under the bound in force before (store.ExecLockWait): the other
-// write of the person's marks holds the lock through its whole transaction.
+// transaction-scoped advisory lock is. The wait lifts the session's default statement_timeout
+// while keeping any bound the transaction set of its own - such as the Inbox's 10 s
+// (boundInboxStatements) - and the transaction's later statements run under the bound in force
+// before (store.ExecLockWait): another write of the person's marks holds the lock through its
+// whole transaction.
 func lockPersonMarks(ctx context.Context, tx pgx.Tx, login string, mode personMarksLock) error {
 	var err error
 	if mode == marksBesideTheInbox {
