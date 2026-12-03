@@ -1,5 +1,5 @@
 import { hashKey, queryOptions, useQueries, useQuery } from "@tanstack/react-query";
-import { useMemo, useRef } from "react";
+import { createContext, useContext, useLayoutEffect, useMemo, useRef } from "react";
 
 import { api } from "../../api/client";
 import { primarySpec, roleDocument } from "../../api/issue-cache";
@@ -175,6 +175,16 @@ function treeReferences(root: TreeNode, asks: readonly TreeAsk[] = []): string[]
 /** The set of addresses the batched names read is given until the gate first opens: none, and
  *  the same empty set on every render, so the read's options are made once meanwhile. */
 const NO_REFS: readonly string[] = [];
+
+/**
+ * Where a caller of `useIssueTree` tells the page that the names its tree is built from have
+ * settled: answered or failed (`useIssueTree`). The batched names read is asked under the set of
+ * addresses the whole tree holds, which only a tree can say, so what that read has done is known
+ * where a tree is built; the page's first frame waits on it (`slots/first-frame.tsx`) and builds
+ * no tree, so it is told, through the one function `FirstFrameGate` provides here. A caller with
+ * no page above it tells nobody.
+ */
+export const NamesSettledContext = createContext<(() => void) | undefined>(undefined);
 
 /**
  * The last value given other than undefined: the one given while there is one, and the last one
@@ -538,6 +548,17 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
     [extra, naming, refs]
   );
   usePublishReferenceNames(published);
+  // The page's first frame waits until the names the tree is built from have settled, so no row
+  // draws with a reference's address and then again with its name, and no sentence of In short
+  // draws after the first row: both batched names reads, the one more that names what a typed
+  // block's words cite included, whose answer builds the whole tree again (`root`) and every row
+  // with it. A names read that failed leaves no names to wait for (`namesFailure`). Told in the
+  // layout phase of the commit that holds the answer, which is also the commit that publishes it.
+  const namesSettled = namesFailure !== undefined || (namesHeld && moreAnswered);
+  const tellNamesSettled = useContext(NamesSettledContext);
+  useLayoutEffect(() => {
+    if (namesSettled) tellNamesSettled?.();
+  }, [namesSettled, tellNamesSettled]);
   const root = useMemo(
     () =>
       named === undefined || named === first

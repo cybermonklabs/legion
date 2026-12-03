@@ -1,18 +1,24 @@
-import { afterEach, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient } from "@tanstack/react-query";
 import { act, type RenderResult, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { ReactNode } from "react";
+import { Profiler, type ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
+import { displayTree } from "../../../__tests__/display-trees";
 import { nextFrame } from "../../../__tests__/frames";
 import { api } from "../../../api/client";
 import type { ArtifactBlock } from "../../../api/types";
 import { decision } from "../../decision-card/decision-fixture";
 import { DESKTOP_WIDTH } from "../../margin/margin-fixture";
+import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { parseIssuePath } from "../../refs/page-routes";
+import { buildDispatchReference } from "../../refs/routes";
+import { IssueContentsPane } from "../contents-frame";
 import { decisionsRead, issueDetails } from "../decisions-filter/decisions-fixtures";
-import { TWO_THREADS } from "../outline-fixtures";
+import * as issueTree from "../issue-tree";
+import { readComment, TWO_THREADS } from "../outline-fixtures";
+import { CONTROL_LABELS } from "../page-words";
 import { ProvidersSlot } from "./providers";
 import { StageSlot } from "./stage";
 import { AppProviders, stubReads } from "./stage-fixtures";
@@ -211,3 +217,260 @@ test("a view turned on after the page's first frame draws in the frame it is tur
     view.unmount();
   }
 });
+
+// The page's first frame waits for the names under every filter (`first-frame.tsx`), so what the
+// names give draws with the rows in the frame in which they first draw. The cases below hold the
+// batched names read out, and record the page after every commit React makes of it
+// (`Profiler`'s `onRender` runs once the commit has changed the DOM).
+
+beforeAll(async () => {
+  await warmMarkdownRenderer();
+});
+
+/** The address of the spec's block `id`. */
+const specBlock = (id: string) =>
+  buildDispatchReference({ block: { id }, key: ISSUE.key, kind: "artifact", slug: "spec" });
+
+/** The summary, whose first sentence cites a statement, which In short draws by the statement's
+ *  name. */
+const SUMMARY_WORDS = `What this is, by ${specBlock("r1")}. Why it matters. What is different when done.`;
+const STATEMENT_WORDS = "Every node is whole";
+
+/** What the batched names read answers for each block it is asked for. */
+function namedBlocks(refs: readonly string[]) {
+  return {
+    targets: refs
+      .filter((ref) => ref.includes("#b-"))
+      .map((ref) => {
+        const words = ref === specBlock("sum") ? SUMMARY_WORDS : STATEMENT_WORDS;
+        return { gone: false, kind: "block", name: words, ref, text_tree: displayTree(words) };
+      }),
+  };
+}
+
+/** The page's view row, the Contents pane and the stage at the address the router holds, as the
+ *  page's root lays them out (`IssueOutlinePage.tsx`). */
+function PageWithPane(): ReactNode {
+  const { pathname, search } = useLocation();
+  const route = parseIssuePath(pathname, search);
+  if (route === undefined) throw new Error(`${pathname} names no route`);
+  return (
+    <ProvidersSlot issue={ISSUE} route={route}>
+      <ViewRowSlot issue={ISSUE} route={route} />
+      <div className="flex">
+        <IssueContentsPane issue={ISSUE} route={route} />
+        <div className="flex-1">
+          <StageSlot issue={ISSUE} route={route} />
+        </div>
+      </div>
+    </ProvidersSlot>
+  );
+}
+
+/** What the page holds after one commit: the rows its view drew, the controls of its view row,
+ *  the sentences of In short, the Contents pane and what the pane says, and each row's words. */
+interface Commit {
+  readonly controls: number;
+  readonly pane: string | undefined;
+  readonly rows: readonly string[];
+  readonly sentences: number;
+}
+
+function commitOfPage(): Commit {
+  return {
+    controls: document.querySelectorAll("[data-filter-row] button").length,
+    pane: document.querySelector('[data-testid="issue-contents"]')?.textContent ?? undefined,
+    rows: [
+      ...document.querySelectorAll(
+        '[data-node-row]:not([data-node-type="issue"]), [data-plan-label]'
+      ),
+    ].map((row) => row.textContent ?? ""),
+    sentences: document.querySelectorAll('[data-testid="issue-three-things"] li').length,
+  };
+}
+
+/** Draws the page at `preset` at 1440 px, so the pane stands, with every read answering at once
+ *  but the names, which `release` answers; `commits` holds the page after each commit. */
+async function drawWithNamesHeld(preset: "conversation" | "spec") {
+  const reads = stubReads();
+  const widthBefore = testWindow.innerWidth;
+  testWindow.happyDOM.setViewport({ width: DESKTOP_WIDTH });
+  const held = Promise.withResolvers<void>();
+  const names = spyOn(api, "getReferenceTargets").mockImplementation(((refs: readonly string[]) =>
+    held.promise.then(() => namedBlocks(refs))) as never);
+  reads.push(
+    names,
+    spyOn(api, "getArtifactBlocks").mockImplementation(
+      (id: string) =>
+        Promise.resolve(
+          id === "artifact-spec"
+            ? [
+                requirementBlock("r1"),
+                requirementBlock("r2"),
+                { ...requirementBlock("sum"), type: "callout" },
+              ]
+            : []
+        ) as never
+    ),
+    // A comment that cites a statement, whose words in the row are the statement's name.
+    spyOn(api, "listComments").mockResolvedValue([
+      ...TWO_THREADS,
+      { ...readComment("cites", 5), body: `See ${specBlock("r1")} first.` },
+    ] as never)
+  );
+  restore = () => {
+    testWindow.happyDOM.setViewport({ width: widthBefore });
+    for (const read of reads) read.mockRestore();
+  };
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const commits: Commit[] = [];
+  const view = render(
+    <MemoryRouter initialEntries={[`/issues/${ISSUE.key}/${preset}`]}>
+      <AppProviders client={client}>
+        <Profiler id="page" onRender={() => commits.push(commitOfPage())}>
+          <PageWithPane />
+        </Profiler>
+      </AppProviders>
+    </MemoryRouter>
+  );
+  // The names are asked for once every other read of the tree has answered.
+  await waitFor(() => expect(names, "the names were never read").toHaveBeenCalled());
+  for (let frame = 0; frame < 3; frame += 1) await act(() => nextFrame());
+  return {
+    client,
+    commits,
+    names,
+    release: () => act(async () => held.resolve()),
+    unmount: () => view.unmount(),
+  };
+}
+
+test("with the names read out the page draws no row, no control, no Contents pane and no sentence of In short, and once it answers draws them all in one commit, the rows with the words the names give", async () => {
+  const page = await drawWithNamesHeld("conversation");
+  try {
+    expect(
+      page.commits.filter(
+        ({ controls, pane, rows, sentences }) =>
+          rows.length > 0 || controls > 0 || sentences > 0 || pane !== undefined
+      ),
+      "the page drew a row, a control, the pane or a sentence while the names read was out"
+    ).toEqual([]);
+    const before = page.commits.length;
+
+    await page.release();
+    await waitFor(() => expect(page.commits.at(-1)?.rows.length).toBeGreaterThan(0));
+    const after = page.commits.slice(before);
+    const first = after.find(({ rows }) => rows.length > 0);
+    expect(
+      after.filter(
+        ({ controls, pane, rows, sentences }) =>
+          rows.length > 0 !== controls > 0 ||
+          rows.length > 0 !== sentences > 0 ||
+          rows.length > 0 !== (pane !== undefined)
+      ),
+      "a commit drew rows without the controls, the sentences or the pane, or the reverse"
+    ).toEqual([]);
+    expect(
+      first?.rows.some((row) => row.includes(STATEMENT_WORDS)),
+      "the first commit that drew the rows drew the cited statement by its address, not its name"
+    ).toBe(true);
+  } finally {
+    page.unmount();
+  }
+});
+
+test("under Spec the pane draws nothing before the page's first frame, and its first commit draws the Statements index", async () => {
+  const page = await drawWithNamesHeld("spec");
+  try {
+    expect(
+      page.commits.filter(({ pane }) => pane !== undefined),
+      "the pane drew while the names read was out"
+    ).toEqual([]);
+    const before = page.commits.length;
+
+    await page.release();
+    await waitFor(() => expect(page.commits.at(-1)?.pane).toBeDefined());
+    const first = page.commits.slice(before).find(({ pane }) => pane !== undefined);
+    expect(
+      first?.pane,
+      "the pane's first commit drew another view's index, or none, in the Statements' place"
+    ).toContain(CONTROL_LABELS.index_spec);
+    expect(first?.sentences, "the pane drew In short's sentences after its first commit").toBe(3);
+    expect(
+      first?.pane,
+      "the pane's first commit drew the statement its sentence cites by its address"
+    ).toContain(STATEMENT_WORDS);
+  } finally {
+    page.unmount();
+  }
+});
+
+test("the page's gate builds no tree: its provider holds every read of the tree and builds none, where a view row beside it builds one", async () => {
+  const reads = stubReads();
+  const builds = spyOn(issueTree, "buildIssueTree");
+  reads.push(builds);
+  restore = () => {
+    for (const read of reads) read.mockRestore();
+  };
+  const draw = (children: ReactNode) => {
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const route = parseIssuePath(`/issues/${ISSUE.key}/conversation`, "");
+    if (route === undefined) throw new Error("no route");
+    return {
+      client,
+      view: render(
+        <MemoryRouter initialEntries={[`/issues/${ISSUE.key}/conversation`]}>
+          <AppProviders client={client}>
+            <ProvidersSlot issue={ISSUE} route={route}>
+              {children}
+            </ProvidersSlot>
+          </AppProviders>
+        </MemoryRouter>
+      ),
+    };
+  };
+  const alone = draw(null);
+  try {
+    // Every read the tree's rows come from, asked for by the gate and answered.
+    await waitFor(() => expect(api.listIssueMessages).toHaveBeenCalled());
+    for (let frame = 0; frame < 5; frame += 1) await act(() => nextFrame());
+    expect(alone.client.isFetching(), "a read is still out").toBe(0);
+    expect(builds.mock.calls.length, "the provider built a tree").toBe(0);
+  } finally {
+    alone.view.unmount();
+  }
+  const route = parseIssuePath(`/issues/${ISSUE.key}/conversation`, "");
+  if (route === undefined) throw new Error("no route");
+  const beside = draw(<ViewRowSlot issue={ISSUE} route={route} />);
+  try {
+    await waitFor(() => expect(builds.mock.calls.length).toBeGreaterThan(0));
+  } finally {
+    beside.view.unmount();
+  }
+});
+
+// Every read answered, the page renders a bounded number of times and stops: a render or a
+// request that keeps coming would keep the page changing for as long as it is open, which the
+// rows that read the page twice a poll apart (`settledValue`) would never see agree.
+test.each(["conversation", "spec"] as const)(
+  "under %s, once every read has answered, the page renders a bounded number of times and then neither renders nor asks for anything in the frames after",
+  async (preset) => {
+    const page = await drawWithNamesHeld(preset);
+    try {
+      await page.release();
+      await waitFor(() => expect(page.commits.at(-1)?.controls).toBeGreaterThan(0));
+      for (let frame = 0; frame < 10; frame += 1) await act(() => nextFrame());
+      const commits = page.commits.length;
+      const asked = page.names.mock.calls.length;
+      for (let frame = 0; frame < 40; frame += 1) await act(() => nextFrame());
+      expect(page.client.isFetching(), "a read is out").toBe(0);
+      expect(page.commits.length - commits, "the page rendered with every read answered").toBe(0);
+      expect(
+        page.names.mock.calls.length - asked,
+        "the page asked for names again with every read answered"
+      ).toBe(0);
+    } finally {
+      page.unmount();
+    }
+  }
+);

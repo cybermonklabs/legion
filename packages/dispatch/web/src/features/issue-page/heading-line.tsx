@@ -278,7 +278,13 @@ export function HeadingLine({
       stale = true;
       read();
     };
-    read();
+    // The first reading is made in the next frame, after every write of this commit: made here
+    // it measured the line and the heads with the rows of a long conversation just inserted, the
+    // browser calculated the page's style and laid it out for it (about 60 ms of the first
+    // draw), and every later write of the commit made it do both again. The groups it reads are
+    // the ones held now (`readWith`), so the effect below reads nothing more.
+    readWith.current = offered.current;
+    later();
     return () => {
       cancelAnimationFrame(frame);
       rows.disconnect();

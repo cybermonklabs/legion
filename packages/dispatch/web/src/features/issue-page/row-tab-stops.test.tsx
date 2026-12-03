@@ -561,3 +561,86 @@ test("useOutOfTabOrder marks each kept scroller with data-kept-scroller, and no 
     restore();
   }
 });
+
+/** One row of a long conversation: a box holding a code block that scrolls and a link. */
+function CodeRow(): ReactNode {
+  const box = useRef<HTMLDivElement>(null);
+  useOutOfTabOrder(box, true);
+  return (
+    <div data-code-row="" ref={box}>
+      <pre style={{ overflowX: "auto" }}>bun run e2e</pre>
+      <a href="/issues/CORE-1">CORE-1</a>
+    </div>
+  );
+}
+
+const CODE_ROWS = 12;
+
+/** The rows of one commit: what a long conversation mounts at its first draw. */
+function ManyCodeRows(): ReactNode {
+  return (
+    <>
+      {Array.from({ length: CODE_ROWS }, (_unused, at) => (
+        // biome-ignore lint/suspicious/noArrayIndexKey: the rows are identical and never move.
+        <CodeRow key={at} />
+      ))}
+    </>
+  );
+}
+
+// A row that read the style of its scrollers after the rows before it had written their tab
+// indexes made the browser calculate the whole page's style and lay it out again for each row that
+// holds a code block or a table: 8 recalculations and 8 layouts, 680 to 750 ms of the 2 s in
+// which a conversation of 1161 rows first draws. happy-dom lays nothing out, so the cost is not
+// what this case reads: it reads the order of the reads and the writes, which is what decides it.
+// The browser calculates style once for all the reads that come before any write, and again for
+// each read that follows one.
+test("the rows one commit mounts read every style before any of them writes a tab index", () => {
+  const events: string[] = [];
+  const reading = window.getComputedStyle;
+  const styles = spyOn(window, "getComputedStyle").mockImplementation(((
+    element: Element,
+    pseudo?: string | null
+  ) => {
+    events.push("read");
+    return reading.call(window, element, pseudo);
+  }) as never);
+  const descriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "tabIndex");
+  if (descriptor?.get === undefined || descriptor.set === undefined) {
+    throw new Error("tabIndex is no accessor of HTMLElement here");
+  }
+  const { get, set } = descriptor;
+  Object.defineProperty(HTMLElement.prototype, "tabIndex", {
+    ...descriptor,
+    get() {
+      return get.call(this);
+    },
+    set(value: number) {
+      events.push("write");
+      set.call(this, value);
+    },
+  });
+  try {
+    const view = draw(<ManyCodeRows />);
+    try {
+      expect(
+        events.filter((event) => event === "read"),
+        "a row read no style of its code block"
+      ).toHaveLength(CODE_ROWS);
+      expect(events.includes("write"), "no row took its controls out of the tab order").toBe(true);
+      expect(
+        events.lastIndexOf("read") < events.indexOf("write"),
+        "a row read a style after another row wrote a tab index"
+      ).toBe(true);
+      // Every row's controls are out of the tab order by the time the commit returns.
+      expect(
+        [...view.container.querySelectorAll("a, pre")].filter((control) => !outOfTabOrder(control))
+      ).toHaveLength(0);
+    } finally {
+      view.unmount();
+    }
+  } finally {
+    Object.defineProperty(HTMLElement.prototype, "tabIndex", descriptor);
+    styles.mockRestore();
+  }
+});

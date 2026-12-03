@@ -55,6 +55,7 @@ import { isFilter } from "./presets";
 import { abortOnReaderAct } from "./reader-acts";
 import type { SlotProps } from "./slot-props";
 import { ContentsSentences, ContentsSlot } from "./slots/contents";
+import { useFirstFrame } from "./slots/first-frame";
 import { specSummary } from "./spec-summary";
 
 /** The width the Contents pane may stand beside the content column from (R8, R14, design part
@@ -127,9 +128,9 @@ function measuredFit(box: Element | null): PaneFit {
   );
 }
 
-/** Reads the widths again, watches Details' box where it has changed - the margin's code loads
- *  after the page's first paint - and tells every reader where the pane's fit moved. */
-function readFrameWidths(): void {
+/** Watches Details' box where it has changed - the margin's code loads after the page's first
+ *  paint - and answers it. Reads no size, so it makes the browser lay nothing out. */
+function watchDetailsBox(): Element | null {
   const box = document.querySelector(DETAILS_BOX);
   if (box !== detailsBox) {
     detailsSizes?.disconnect();
@@ -140,16 +141,28 @@ function readFrameWidths(): void {
       detailsSizes.observe(box);
     }
   }
-  const next = measuredFit(box);
+  return box;
+}
+
+/** Reads the widths again, watches Details' box where it has changed, and tells every reader
+ *  where the pane's fit moved. */
+function readFrameWidths(): void {
+  const next = measuredFit(watchDetailsBox());
   if (next.stands === frameFit?.stands && next.width === frameFit.width) return;
   frameFit = next;
   for (const listener of widthListeners) listener();
 }
 
+/** Adds a reader. The first reads the widths. One that comes while others stand finds them read
+ *  and kept current - by the window's resize, and by the observer of Details' box - so it reads
+ *  them again only where Details' box is another one: a reading measures Details' box, which
+ *  makes the browser lay the whole page out, and the readers that mount in the commit that draws
+ *  the rows of a conversation (the Outline control's) did so with every row just inserted. */
 function subscribeFrameWidths(listener: () => void): () => void {
   widthListeners.add(listener);
-  if (widthListeners.size === 1) window.addEventListener("resize", readFrameWidths);
-  readFrameWidths();
+  const first = widthListeners.size === 1;
+  if (first) window.addEventListener("resize", readFrameWidths);
+  if (first || document.querySelector(DETAILS_BOX) !== detailsBox) readFrameWidths();
   return () => {
     widthListeners.delete(listener);
     if (widthListeners.size > 0) return;
@@ -249,10 +262,14 @@ export interface PaneState {
 }
 
 /** The shell opening or closing Details, which the frame's widths are read again at, before the
- *  browser paints. */
+ *  browser paints. A caller that mounts reads none: the subscription that goes with it reads
+ *  them (`subscribeFrameWidths`), where they have not been read. */
 function useDetailsToggleRead(): void {
   const detailsOpen = useMarginDrawer()?.open;
+  const seen = useRef(detailsOpen);
   useLayoutEffect(() => {
+    if (detailsOpen === seen.current) return;
+    seen.current = detailsOpen;
     if (detailsOpen !== undefined) readFrameWidths();
   }, [detailsOpen]);
 }
@@ -430,8 +447,15 @@ export function IssueContentsPane(props: SlotProps): ReactNode {
   const address = issueAddress(route, search, hash, primarySpec(issue)?.slug);
   const pane = usePane();
   const drawn = drawsContents(address.preset) && pane.stands;
+  // The pane draws nothing before the page's first frame (`useFirstFrame`), the frame in which
+  // the view's rows first draw, and then draws the open view's own index in it. Drawn before, it
+  // stood 283 to 400 ms before the column under Spec, its first list Conversation's Contents
+  // with the Focus branch control, and became Statements, with In short's counts and sentences,
+  // once the reads that give them had answered.
+  const firstFrame = useFirstFrame();
+  const shown = drawn && firstFrame;
   const box = useRef<HTMLElement>(null);
-  usePaneOnScreen(box, drawn);
+  usePaneOnScreen(box, shown);
   // Whether the pane gave way to Details while it stands open: its closing then draws the pane
   // again, which the reader's close opened, with the focus on its line.
   const detailsOpen = useMarginDrawer()?.open === true;
@@ -444,7 +468,7 @@ export function IssueContentsPane(props: SlotProps): ReactNode {
     if (gaveWay.current && !detailsOpen) focusPaneLine();
     gaveWay.current = false;
   }, [detailsOpen, drawn, pane.fits]);
-  if (!drawn) return null;
+  if (!shown) return null;
   return (
     <aside
       aria-label={CONTROL_LABELS.contents}
@@ -655,7 +679,10 @@ export function ThreeThingsAbove({
     primarySpec(props.issue)?.slug
   );
   const stands = usePaneStands();
-  if (stands || !drawsContents(preset) || (preset === "spec" && view)) return null;
+  // Nothing above the view's first row before the page's first frame, the frame in which its
+  // rows first draw: In short's sentences came after it and pushed the first row down.
+  const firstFrame = useFirstFrame();
+  if (!firstFrame || stands || !drawsContents(preset) || (preset === "spec" && view)) return null;
   return <ThreeThingsOf filter={filter} issue={props.issue} />;
 }
 

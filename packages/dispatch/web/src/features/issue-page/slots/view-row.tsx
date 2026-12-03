@@ -43,10 +43,10 @@ import { useFirstFrame, useOnceTrue } from "./first-frame";
  * differ. It is never drawn at 0 or while that read has not answered.
  *
  * The row hands its counts over in one frame (design part 5, "A count that comes after the first
- * paint"), at the page's first frame (`useFirstFrame`, `first-frame.ts`), which `ProvidersSlot`
- * computes once for the page: once the tree's reads, the reader's login and, under `?q=`, the
- * names have answered or failed and the page's typeface has arrived. Each view's own slot reads
- * the same value before it draws a row (`view-spec.tsx`, `view-plan.tsx`,
+ * paint"), at the page's first frame (`useFirstFrame`, `first-frame.tsx`), which `ProvidersSlot`
+ * computes once for the page (`FirstFrameGate`): once the tree's reads, the reader's login and
+ * the names have answered or failed, under any filter, and the page's typeface has arrived. Each
+ * view's own slot reads the same value before it draws a row (`view-spec.tsx`, `view-plan.tsx`,
  * `view-verification.tsx`, `view-decisions.tsx`, `body.tsx`), so under Conversation and the four
  * filters the row draws its controls, with their counts, in the frame in which the view's rows
  * first draw, whichever reads each view's body draws from, and a view turned on after that frame

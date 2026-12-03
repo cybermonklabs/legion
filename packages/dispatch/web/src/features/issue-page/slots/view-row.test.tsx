@@ -632,27 +632,34 @@ test("under a words filter the view row of an issue that holds no node draws no 
   }
 });
 
-// With no filter on a count reads no words, so nothing waits on the names: the row draws the real
-// counts while the names read is still out.
-test("with no filter the view row draws the real counts while the names read is out", async () => {
+// With no filter on a count reads no words, but the row draws in the page's first frame, which
+// waits for the names under every filter (`slots/first-frame.tsx`): the names answering builds
+// every row of the view again, and In short's sentences come with them. So the row draws no
+// control while the names read is out, and its real counts once it has answered.
+test("with no filter the view row draws no control while the names read is out, and the real counts once it has answered", async () => {
   const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
   const client = newClient();
   const reads = answerReads();
-  // The names read, held out for the whole case.
-  reads.names.mockReturnValue(Promise.withResolvers<never>().promise);
+  // The names read, held out until the case answers it.
+  const names = Promise.withResolvers<{ targets: ReferenceTarget[] }>();
+  reads.names.mockReturnValue(names.promise as never);
   const view = renderViewRow(client);
   try {
     await waitFor(() => expect(reads.names, "the names were never read").toHaveBeenCalled());
-    await waitFor(() =>
-      expect(
-        drawnCounts(view.container),
-        "the row did not draw the real counts with no filter on and the names read out"
-      ).toEqual(ANSWERED_COUNTS)
-    );
+    expect(client.isFetching(), "a read other than the names' is still out").toBe(1);
+    expectHeld(view, "with no filter on and the names read out");
     expect(
       client.isFetching({ queryKey: ["reference-targets"] }),
       "the names read is not out"
     ).toBe(1);
+
+    await act(async () => names.resolve({ targets: [] }));
+    await waitFor(() =>
+      expect(
+        drawnCounts(view.container),
+        "the row did not draw the real counts with no filter on once the names read had answered"
+      ).toEqual(ANSWERED_COUNTS)
+    );
   } finally {
     view.unmount();
     restoreMatchMedia();

@@ -435,8 +435,11 @@ function focusedRow(): string | null {
   return document.activeElement?.getAttribute("data-node-id") ?? null;
 }
 
+/** Presses Steps once the body has drawn it: under the page's providers the body draws at the
+ *  page's first frame, which waits for the names (`slots/first-frame.tsx`), a task after the
+ *  first render even where every other read is held. */
 async function showSteps(view: RenderResult): Promise<void> {
-  await userEvent.click(view.getByRole("button", { name: PLAN_WORDS.steps }));
+  await userEvent.click(await view.findByRole("button", { name: PLAN_WORDS.steps }));
 }
 
 /** What the cell at a chart row's right says of why the step has no bar. */

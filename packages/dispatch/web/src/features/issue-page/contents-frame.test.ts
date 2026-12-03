@@ -1,8 +1,13 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { renderHook } from "@testing-library/react";
+import { createElement, type ReactNode } from "react";
 
 import { frameAndTasks } from "../../__tests__/frames";
-import { focusPaneLine, paneFit } from "./contents-frame";
+import { api } from "../../api/client";
+import { focusPaneLine, paneFit, usePane } from "./contents-frame";
 import { PLACE_LINE } from "./IssueContents";
+import { DETAILS_ATTRIBUTE } from "./margin-slot";
 
 /**
  * The Contents pane's width and where it gives way (design part 3): 25 % of the window within 280
@@ -94,4 +99,42 @@ test("the pane leaves a focus it did not give where it is as the place moves", a
   markPlace(pane, "second");
   await frameAndTasks();
   expect(document.activeElement, "the pane took back a focus it did not give").toBe(control);
+});
+
+// The pane's fit is read for the whole page once (`readFrameWidths`), and measuring Details' box
+// makes the browser lay the page out. A reader that mounts while others stand - the Outline
+// control, drawn in the commit that draws the rows of a conversation - found the fit read and
+// kept current, and measured the box again with every one of those rows just inserted: two
+// layouts, about 220 ms at 390 px.
+test("a reader of the pane's fit that mounts while another stands measures Details' box no more", () => {
+  const box = document.createElement("aside");
+  box.setAttribute(DETAILS_ATTRIBUTE, "");
+  document.body.append(box);
+  const measured = spyOn(box, "getBoundingClientRect");
+  const login = spyOn(api, "whoAmI").mockResolvedValue({
+    event_head: "0",
+    kind: "user",
+    login: "alice",
+  });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const wrapper = ({ children }: { children: ReactNode }) =>
+    createElement(QueryClientProvider, { client }, children);
+  const first = renderHook(() => usePane(), { wrapper });
+  try {
+    const once = measured.mock.calls.length;
+    expect(once, "the first reader measured nothing").toBeGreaterThan(0);
+    const second = renderHook(() => usePane(), { wrapper });
+    try {
+      expect(
+        measured.mock.calls.length,
+        "a reader that mounted beside the first measured Details' box again"
+      ).toBe(once);
+    } finally {
+      second.unmount();
+    }
+  } finally {
+    first.unmount();
+    measured.mockRestore();
+    login.mockRestore();
+  }
 });

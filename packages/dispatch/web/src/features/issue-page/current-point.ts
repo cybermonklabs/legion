@@ -317,7 +317,12 @@ export function useWatchReaderPlace(addressed: string | undefined): void {
     };
     const watch = () => {
       frame = 0;
-      const published = getComputedStyle(document.documentElement);
+      // The two heights are published on the document element's own style
+      // (`identity-block.ts`, `IssueComposer.tsx`), so its inline declaration holds the value a
+      // computed style would answer, and reading it forces no style calculation from script: the
+      // computed read made the browser calculate the style of the whole page at this pass, which
+      // runs as the rows of a long conversation first draw.
+      const published = document.documentElement.style;
       const height = (property: string) =>
         Math.round(Number.parseFloat(published.getPropertyValue(property)) || 0);
       const next = `-${height(IDENTITY_HEIGHT_PROPERTY)}px 0px -${height(FOOT_HEIGHT_PROPERTY)}px 0px`;

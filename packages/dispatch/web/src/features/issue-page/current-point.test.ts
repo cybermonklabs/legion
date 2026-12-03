@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, renderHook } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
@@ -12,7 +12,9 @@ import {
   placeOnScreen,
   pointMarks,
   useCurrentPoint,
+  useWatchReaderPlace,
 } from "./current-point";
+import { FOOT_HEIGHT_PROPERTY, IDENTITY_HEIGHT_PROPERTY } from "./identity-block";
 import type { TreeNode } from "./issue-tree";
 import { type OutlineWriter, OutlineWriterProvider, useOutlineWriter } from "./outline-writer";
 import type { NodeType } from "./page-words";
@@ -455,4 +457,48 @@ test("the reader's place is the top row, at the page's end too, and the address'
   expect(placeOnScreen({ addressed: "r2", shown })).toBe("r2");
   expect(placeOnScreen({ addressed: "r9", shown })).toBe("r1");
   expect(placeOnScreen({ addressed: undefined, shown: [] })).toBeUndefined();
+});
+
+// The watch reads the band's and the box's heights as the rows of a long conversation first draw,
+// and a computed style read there made the browser calculate the style of the whole page. Both
+// heights stand on the document element's own style (`identity-block.ts`, `IssueComposer.tsx`),
+// which holds what a computed read would answer.
+test("the watch of the reader's place reads the band's and the box's heights from the document element's own style, and no computed style", () => {
+  const root = document.documentElement;
+  root.style.setProperty(IDENTITY_HEIGHT_PROPERTY, "56px");
+  root.style.setProperty(FOOT_HEIGHT_PROPERTY, "80px");
+  const page = document.createElement("div");
+  page.setAttribute("data-issue-page", "");
+  document.body.append(page);
+  const margins: (string | undefined)[] = [];
+  const original = globalThis.IntersectionObserver;
+  globalThis.IntersectionObserver = class {
+    constructor(_report: IntersectionObserverCallback, options?: IntersectionObserverInit) {
+      margins.push(options?.rootMargin);
+    }
+    disconnect(): void {}
+    observe(): void {}
+    takeRecords(): IntersectionObserverEntry[] {
+      return [];
+    }
+    unobserve(): void {}
+  } as unknown as typeof IntersectionObserver;
+  const styles = spyOn(window, "getComputedStyle");
+  try {
+    const watch = renderHook(() => useWatchReaderPlace(undefined));
+    expect(margins, "the watch's observer took no margin from the published heights").toEqual([
+      "-56px 0px -80px 0px",
+    ]);
+    expect(
+      styles.mock.calls.filter(([element]) => element === root),
+      "the watch read the document element's computed style"
+    ).toHaveLength(0);
+    watch.unmount();
+  } finally {
+    styles.mockRestore();
+    globalThis.IntersectionObserver = original;
+    page.remove();
+    root.style.removeProperty(IDENTITY_HEIGHT_PROPERTY);
+    root.style.removeProperty(FOOT_HEIGHT_PROPERTY);
+  }
 });

@@ -5198,7 +5198,10 @@ test("a page that hands the row no editor gets no caret: the editing ends and th
       "the row handed no editor did not say its editor could not open"
     ).toBe(KEY_REPORTS.editor_closed)
   );
-  expect(view.edited.at(-1), "the editing did not end").toBeUndefined();
+  // The report is drawn in the commit that ends the editing, and the page is told the editing
+  // ended by the effect that commit leaves (`useNodeEditing`'s `onEditing(undefined)`), which
+  // React runs a task after the commit where nothing else in it asks for the effects at once.
+  await waitFor(() => expect(view.edited.at(-1), "the editing did not end").toBeUndefined());
   expect(
     editable.contains(window.getSelection()?.anchorNode ?? null),
     "a caret went into an editor the row was never handed"
@@ -9296,17 +9299,18 @@ test("under a words filter the outline says nothing holds the words once the nam
   }
 });
 
-// With no filter on the outline's line reads no words, so it does not wait on the names. The
-// spec holds its summary alone, which is no row of the outline, so the issue holds nothing to
-// draw, and the outline says so while the names read is still out. That read names the issue's
-// own key, which the root's words write, and the summary's address.
-test("with no filter the outline says the issue holds nothing while the names read is out", async () => {
+// With no filter on the outline's line reads no words, but the body draws at the page's first
+// frame, which waits for the names under every filter (`slots/first-frame.tsx`): the names
+// answering builds every row again, so the outline draws nothing, and says nothing, until they
+// have answered. The spec holds its summary alone, which is no row of the outline, so the issue
+// holds nothing to draw, and the outline says so in the frame the names arrive in. That read
+// names the issue's own key, which the root's words write, and the summary's address.
+test("with no filter the outline says nothing while the names read is out, and says the issue holds nothing once it has answered", async () => {
   setViewport(1440);
   const blocks = spyOnSpecBlock("callout");
-  // The names read, held out for the whole case.
-  const names = spyOn(api, "getReferenceTargets").mockReturnValue(
-    Promise.withResolvers<never>().promise
-  );
+  // The names read, held out until the case answers it.
+  const held = Promise.withResolvers<never>();
+  const names = spyOn(api, "getReferenceTargets").mockReturnValue(held.promise);
   try {
     const { client, view } = renderAddressedBody(
       buildIssuePath({ key: KEY, kind: "issue" }),
@@ -9315,16 +9319,23 @@ test("with no filter the outline says the issue holds nothing while the names re
       issueDetails()
     );
     await waitFor(() => expect(names, "the names were never read").toHaveBeenCalled());
-    await waitFor(() =>
-      expect(
-        view.container.textContent,
-        "the outline did not say the issue holds nothing with no filter on and the names read out"
-      ).toContain(EMPTY_STATE_LINES.conversation)
-    );
+    await nextFrame();
+    expect(
+      view.container.textContent,
+      "the outline said the issue holds nothing with the names read out"
+    ).not.toContain(EMPTY_STATE_LINES.conversation);
     expect(
       client.isFetching({ queryKey: ["reference-targets"] }),
       "the names read is not out"
     ).toBe(1);
+
+    await act(async () => held.resolve({ targets: [] } as never));
+    await waitFor(() =>
+      expect(
+        view.container.textContent,
+        "the outline did not say the issue holds nothing once the names read had answered"
+      ).toContain(EMPTY_STATE_LINES.conversation)
+    );
   } finally {
     blocks.mockRestore();
     names.mockRestore();

@@ -6,6 +6,7 @@ import {
   useLayoutEffect,
   useMemo,
   useRef,
+  useState,
 } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 
@@ -361,6 +362,58 @@ function scrollerName(scroller: HTMLElement): string {
 }
 
 /**
+ * One row's pass over the controls of its box (`useOutOfTabOrder`), in two halves: the first
+ * reads every style and every size the pass depends on and answers the second, which writes the
+ * tab indexes, names, roles and marks. The reads write nothing, so the passes of every row a
+ * commit mounts run all their reads, in one style calculation and one layout, before any of them
+ * writes (`runTabPasses`). Each row running its own, its reads after the writes of the rows
+ * before it, made the browser calculate the whole page's style again for each row that holds a
+ * code block or a table: 8 recalculations of about 10,000 elements and 8 layouts, 680 to 750 ms
+ * of the 2 s in which a conversation of 1161 rows first draws.
+ */
+type TabPass = () => () => void;
+
+/** The passes asked for and not yet run, in the order they were asked. */
+const waitingPasses = new Set<TabPass>();
+
+/** Whether a microtask that runs the waiting passes is queued, and whether a commit has been
+ *  asked to run them (`askTabPass`). Both end with the run. */
+let microtaskQueued = false;
+let commitAsked = false;
+
+/** Runs every waiting pass: all their reads, then all their writes. */
+function runTabPasses(): void {
+  microtaskQueued = false;
+  commitAsked = false;
+  if (waitingPasses.size === 0) return;
+  const passes = [...waitingPasses];
+  waitingPasses.clear();
+  for (const write of passes.map((read) => read())) write();
+}
+
+/**
+ * Asks for `pass` to run, with every other pass asked for beside it, before the browser paints,
+ * so no tab stop shows for a frame. Asked from a layout effect (`inCommit`), it runs in the
+ * commit that `inCommit` draws next: React makes that commit as the one that asked ends, in the
+ * same task and once the layout effects of every row have asked, so a test that draws a row
+ * finds its controls out of the tab order as it returns. `inCommit` is called once for the whole
+ * commit. A microtask runs the waiting passes too, and finds none where that commit ran them: it
+ * runs the pass of a row that was gone before the commit drew again, and those of changes the
+ * page makes outside a commit, which a document's mutation observers report together.
+ */
+function askTabPass(pass: TabPass, inCommit?: () => void): void {
+  waitingPasses.add(pass);
+  if (!microtaskQueued) {
+    microtaskQueued = true;
+    queueMicrotask(runTabPasses);
+  }
+  if (inCommit !== undefined && !commitAsked) {
+    commitAsked = true;
+    inCommit();
+  }
+}
+
+/**
  * Keeps every control inside `box` out of the tab order while `out` holds: the ones it is drawn
  * with, and the ones that arrive after - a reference's link once its target answers, a picture
  * once it loads - as they arrive. An element that scrolls its own content is one too, since
@@ -387,6 +440,12 @@ export function useOutOfTabOrder(
   out: boolean,
   { keepScrollers = false }: { readonly keepScrollers?: boolean } = {}
 ): void {
+  // Draws this caller again in the commit after the one in which the first row asked for its
+  // pass, which runs the passes of that whole commit (`askTabPass`).
+  const [asked, ask] = useState(0);
+  useLayoutEffect(() => {
+    if (asked > 0) runTabPasses();
+  }, [asked]);
   useLayoutEffect(() => {
     const element = box.current;
     if (!out || element === null) return;
@@ -408,15 +467,19 @@ export function useOutOfTabOrder(
     };
     // With `keepScrollers` a scroller's tab stop rests on whether its content runs past its box,
     // which a change of its size, or of the box's width, can turn either way with no change to the
-    // box's children: the pass runs again on either.
+    // box's children: the pass runs again on either, at once and alone: the observer's report
+    // comes after the page has laid itself out, so its reads cost no layout.
     const sized = new Set<HTMLElement>();
     const sizes =
       keepScrollers && typeof ResizeObserver !== "undefined"
-        ? new ResizeObserver(() => untab())
+        ? new ResizeObserver(() => {
+            waitingPasses.delete(pass);
+            pass()();
+          })
         : undefined;
-    const untab = (): void => {
-      // Every style and every size is read before any tab index is written, so the reads cost
-      // one style pass and one layout.
+    const pass: TabPass = () => {
+      // Every style and every size is read before any tab index is written, here and in every
+      // other row's pass of the batch (`runTabPasses`).
       const scrollers = [...element.querySelectorAll<HTMLElement>(SCROLLABLE)].filter(scrolls);
       const kept = new Map<HTMLElement, string>(
         keepScrollers
@@ -429,50 +492,55 @@ export function useOutOfTabOrder(
               .map((scroller) => [scroller, scrollerName(scroller)] as const)
           : []
       );
-      for (const control of element.querySelectorAll<HTMLElement>(FOCUSABLE)) {
-        if (!kept.has(control) && control.tabIndex !== -1) control.tabIndex = -1;
-      }
-      // An element that is no control reads `tabIndex` -1 with no `tabindex` of its own, and a
-      // scroller can too, so a scroller is read by its attribute.
-      for (const scroller of scrollers) {
-        const name = kept.get(scroller);
-        if (name === undefined) {
-          if (scroller.getAttribute("tabindex") !== "-1") scroller.tabIndex = -1;
-          giveBack(scroller);
-          continue;
+      return () => {
+        for (const control of element.querySelectorAll<HTMLElement>(FOCUSABLE)) {
+          if (!kept.has(control) && control.tabIndex !== -1) control.tabIndex = -1;
         }
-        if (!named.has(scroller)) {
-          named.set(scroller, {
-            label: scroller.getAttribute("aria-label"),
-            role: scroller.getAttribute("role"),
-          });
+        // An element that is no control reads `tabIndex` -1 with no `tabindex` of its own, and a
+        // scroller can too, so a scroller is read by its attribute.
+        for (const scroller of scrollers) {
+          const name = kept.get(scroller);
+          if (name === undefined) {
+            if (scroller.getAttribute("tabindex") !== "-1") scroller.tabIndex = -1;
+            giveBack(scroller);
+            continue;
+          }
+          if (!named.has(scroller)) {
+            named.set(scroller, {
+              label: scroller.getAttribute("aria-label"),
+              role: scroller.getAttribute("role"),
+            });
+          }
+          if (scroller.getAttribute("tabindex") !== "0") scroller.tabIndex = 0;
+          if (!scroller.hasAttribute(KEPT_SCROLLER)) scroller.setAttribute(KEPT_SCROLLER, "");
+          if (scroller.getAttribute("aria-label") !== name) {
+            scroller.setAttribute("aria-label", name);
+          }
+          if (scroller.localName !== "table" && scroller.getAttribute("role") !== "region") {
+            scroller.setAttribute("role", "region");
+          }
         }
-        if (scroller.getAttribute("tabindex") !== "0") scroller.tabIndex = 0;
-        if (!scroller.hasAttribute(KEPT_SCROLLER)) scroller.setAttribute(KEPT_SCROLLER, "");
-        if (scroller.getAttribute("aria-label") !== name) scroller.setAttribute("aria-label", name);
-        if (scroller.localName !== "table" && scroller.getAttribute("role") !== "region") {
-          scroller.setAttribute("role", "region");
+        // Watches each scroller of the box once, since watching one again reports it again, and
+        // lets go of one that has left the box.
+        if (sizes === undefined) return;
+        for (const scroller of sized) {
+          if (element.contains(scroller)) continue;
+          sizes.unobserve(scroller);
+          sized.delete(scroller);
         }
-      }
-      // Watches each scroller of the box once, since watching one again reports it again, and
-      // lets go of one that has left the box.
-      if (sizes === undefined) return;
-      for (const scroller of sized) {
-        if (element.contains(scroller)) continue;
-        sizes.unobserve(scroller);
-        sized.delete(scroller);
-      }
-      for (const scroller of scrollers) {
-        if (sized.has(scroller)) continue;
-        sizes.observe(scroller);
-        sized.add(scroller);
-      }
+        for (const scroller of scrollers) {
+          if (sized.has(scroller)) continue;
+          sizes.observe(scroller);
+          sized.add(scroller);
+        }
+      };
     };
     sizes?.observe(element);
-    untab();
-    const watching = new MutationObserver(untab);
+    askTabPass(pass, () => ask((count) => count + 1));
+    const watching = new MutationObserver(() => askTabPass(pass));
     watching.observe(element, { childList: true, subtree: true });
     return () => {
+      waitingPasses.delete(pass);
       watching.disconnect();
       sizes?.disconnect();
       for (const scroller of named.keys()) giveBack(scroller);
