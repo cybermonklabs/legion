@@ -137,7 +137,7 @@ func leftovers(t *testing.T, dir string) []string {
 func install(t *testing.T, dir, tag string, body []byte) ([]string, error) {
 	t.Helper()
 	var logged []string
-	err := InstallServed(bound(t), ServedInstall{Dir: dir, Tag: tag, Body: body, Start: procgroup.NoReaper, Log: func(format string, args ...any) {
+	_, err := InstallServed(bound(t), ServedInstall{Dir: dir, Tag: tag, Body: body, Start: procgroup.NoReaper, Log: func(format string, args ...any) {
 		logged = append(logged, format)
 	}})
 	return logged, err
@@ -575,7 +575,8 @@ func TestAHelpRunThatEndsWithNoExitIsRefusedNamingWhy(t *testing.T) {
 			defer cancel()
 			done := make(chan error, 1)
 			go func() {
-				done <- InstallServed(ctx, ServedInstall{Dir: dir, Tag: theTag, Body: body, Start: procgroup.NoReaper, Log: func(string, ...any) {}})
+				_, err := InstallServed(ctx, ServedInstall{Dir: dir, Tag: theTag, Body: body, Start: procgroup.NoReaper, Log: func(string, ...any) {}})
+				done <- err
 			}()
 			var pid int
 			testwait.WithinPolling(t, 10*time.Second, testwait.Poll, "the --help run to write its pid", func() bool {
@@ -927,7 +928,7 @@ func TestTheInstallsRunOfTheCheckStartsThroughItsStarter(t *testing.T) {
 		dir := filepath.Join(t.TempDir(), "leak-check")
 		var started []*exec.Cmd
 		var exitAtDone *os.ProcessState
-		err := InstallServed(bound(t), ServedInstall{Dir: dir, Tag: theTag, Body: served(t, wholeCheck(t, answersItsHelp)),
+		_, err := InstallServed(bound(t), ServedInstall{Dir: dir, Tag: theTag, Body: served(t, wholeCheck(t, answersItsHelp)),
 			Start: func(cmd *exec.Cmd) (func(), error) {
 				started = append(started, cmd)
 				return func() { exitAtDone = cmd.ProcessState }, cmd.Start()
@@ -948,7 +949,7 @@ func TestTheInstallsRunOfTheCheckStartsThroughItsStarter(t *testing.T) {
 	t.Run("a start the starter refuses", func(t *testing.T) {
 		dir := filepath.Join(t.TempDir(), "leak-check")
 		refused := errors.New("the guard refused the start")
-		err := InstallServed(bound(t), ServedInstall{Dir: dir, Tag: theTag, Body: served(t, wholeCheck(t, answersItsHelp)),
+		_, err := InstallServed(bound(t), ServedInstall{Dir: dir, Tag: theTag, Body: served(t, wholeCheck(t, answersItsHelp)),
 			Start: func(*exec.Cmd) (func(), error) { return nil, refused }})
 		if want := "the served check could not be run: " + refused.Error(); err == nil || err.Error() != want || !errors.Is(err, refused) {
 			t.Fatalf("install = %v, want %q", err, want)
@@ -963,7 +964,7 @@ func TestTheInstallsRunOfTheCheckStartsThroughItsStarter(t *testing.T) {
 	t.Run("no starter", func(t *testing.T) {
 		parent := t.TempDir()
 		dir := filepath.Join(parent, "leak-check")
-		err := InstallServed(bound(t), ServedInstall{Dir: dir, Tag: theTag, Body: served(t, wholeCheck(t, answersItsHelp))})
+		_, err := InstallServed(bound(t), ServedInstall{Dir: dir, Tag: theTag, Body: served(t, wholeCheck(t, answersItsHelp))})
 		if want := "the pod's launcher named no starter for the check's run"; err == nil || err.Error() != want {
 			t.Fatalf("install = %v, want %q", err, want)
 		}
@@ -1000,7 +1001,11 @@ func TestTheServedChecksHelpIsReadFromItsStandardOutputAlone(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			launcher := "#!/bin/sh\nprintf '%s' " + shQuote(string(usage)) + "\n" + diagnostics + "exit 1\n"
+			// A help that names --build-bytecode (leak-check-v39's) has the install run it next
+			// (buildServedBytecode); this stand-in answers it as the check does under an
+			// interpreter that builds no pair, exit 0 with nothing written, so the row reads the
+			// help alone.
+			launcher := "#!/bin/sh\nif [ \"$1\" = --build-bytecode ]; then exit 0; fi\nprintf '%s' " + shQuote(string(usage)) + "\n" + diagnostics + "exit 1\n"
 			dir := filepath.Join(t.TempDir(), "leak-check")
 			if _, err := install(t, dir, tag, served(t, wholeCheck(t, launcher))); err != nil {
 				t.Fatalf("install of %s with usage on stdout and diagnostics on stderr failed: %v", tag, err)

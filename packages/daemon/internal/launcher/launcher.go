@@ -1221,6 +1221,10 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 	// carried, when this launcher serves it, and the environment as it is when it does not
 	// (metadataEnv).
 	env = metadataEnv(env, m.metadataAddress)
+	// The shared check's bytecode pair: the one this launcher's install built, over whatever the
+	// daemon's start command or the container carried, and none where it built none or the role
+	// is told no deployment checker (bytecodeCheckerEnv).
+	env = bytecodeCheckerEnv(env, m.check.bytecodeChecker())
 	// The agent's preload: named to a generation under role-init in a microVM pod, whose shim
 	// hands it to the agent alone, and taken out everywhere else (agentPreloadEnv).
 	env = agentPreloadEnv(env, m.namespaced && m.cfg.MicroVM)

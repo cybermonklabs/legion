@@ -254,9 +254,9 @@ type ServedInstall struct {
 	Body []byte
 	// Log receives the install's one line where it replaced what Dir held. Nil logs nothing.
 	Log func(format string, args ...any)
-	// Start starts the install's one run of the check (verifyServed), and is required: the pod's
-	// launcher passes the starter that holds the run out of its PID 1 reaper, and any other caller
-	// procgroup.NoReaper (procgroup.Starter says why there is no default).
+	// Start starts the install's runs of the check (verifyServed, buildServedBytecode), and is
+	// required: the pod's launcher passes the starter that holds each run out of its PID 1 reaper,
+	// and any other caller procgroup.NoReaper (procgroup.Starter says why there is no default).
 	Start procgroup.Starter
 }
 
@@ -266,10 +266,12 @@ func (in ServedInstall) logf(format string, args ...any) {
 	}
 }
 
-// InstallServed installs the check the daemon served into in.Dir. The pod's launcher runs it once
-// for the pod, before any role starts; every role's shim then reads the install (Installed). A
-// caller that guards gh calls of its own outside a pod may run it the same way, into a directory
-// of its own (in.Dir).
+// InstallServed installs the check the daemon served into in.Dir, and answers the bytecode pair
+// the install built (BytecodeCheckerVar's value, `<cache tag>:<digest>`), "" where it built none.
+// The pod's launcher runs it once for the pod, before any role starts, and tells every role it
+// then starts that pair (internal/launcher's bytecodeCheckerEnv); every role's shim then reads the
+// install (Installed). A caller that guards gh calls of its own outside a pod may run it the same
+// way, into a directory of its own (in.Dir).
 //
 // The steps are in this order, and the order is the point:
 //
@@ -278,35 +280,38 @@ func (in ServedInstall) logf(format string, args ...any) {
 //     which pin it is in one step;
 //  3. the verification, run on the staging copy, so a check that does not answer never becomes
 //     the check this pod writes with;
-//  4. whatever the directory held moved aside, the staging copy renamed into place — atomic within
+//  4. the bytecode, built on the staging copy where the check's --help names --build-bytecode
+//     (buildServedBytecode), so the pair lands with the module it was built from and no role
+//     ever finds the module without the pair the launcher tells it;
+//  5. whatever the directory held moved aside, the staging copy renamed into place — atomic within
 //     the directory's own filesystem — and what was moved aside removed.
 //
-// Every failure leaves the directory as it was and the staging directory removed. Each error is
-// the pod's own sentence of what happened, which the launcher hands the daemon as the cause
-// (Cause). The whole install runs under installBound.
-func InstallServed(ctx context.Context, in ServedInstall) error {
+// Every failure leaves the directory as it was and the staging directory removed, and answers no
+// pair. Each error is the pod's own sentence of what happened, which the launcher hands the daemon
+// as the cause (Cause). The whole install runs under installBound.
+func InstallServed(ctx context.Context, in ServedInstall) (string, error) {
 	if !shimwire.ValidLeakCheckTag(in.Tag) {
-		return fmt.Errorf("the pod's launcher was served the tag %q, which is not of the published shape leak-check-v<n>", in.Tag)
+		return "", fmt.Errorf("the pod's launcher was served the tag %q, which is not of the published shape leak-check-v<n>", in.Tag)
 	}
 	if in.Dir == "" {
-		return errors.New("the pod's launcher named no directory to install the check into")
+		return "", errors.New("the pod's launcher named no directory to install the check into")
 	}
 	if in.Start == nil {
-		return errors.New("the pod's launcher named no starter for the check's run")
+		return "", errors.New("the pod's launcher named no starter for the check's run")
 	}
 	dir := in.Dir
 	ctx, cancel := context.WithTimeout(ctx, installBound)
 	defer cancel()
 	parent := filepath.Dir(dir)
 	if err := os.MkdirAll(parent, 0o755); err != nil {
-		return fmt.Errorf("the install directory's parent could not be made: %w", err)
+		return "", fmt.Errorf("the install directory's parent could not be made: %w", err)
 	}
 	// Beside the final directory, so the rename below is a rename within one filesystem, and
 	// hidden, so a half-unpacked directory is never mistaken for the install by a reader looking
 	// at the scratch.
 	staging, err := os.MkdirTemp(parent, ".leak-check-install-")
 	if err != nil {
-		return fmt.Errorf("the staging directory could not be made: %w", err)
+		return "", fmt.Errorf("the staging directory could not be made: %w", err)
 	}
 	// The parent is under the scratch every role writes, so a role can swap it for a fifo: the
 	// staging directory, and what is moved aside below, are removed without a plain open of it.
@@ -316,22 +321,29 @@ func InstallServed(ctx context.Context, in ServedInstall) error {
 		err = errors.New("it holds no file")
 	}
 	if err != nil {
-		return fmt.Errorf("the pod's launcher could not unpack the check the daemon served: %w", err)
+		return "", fmt.Errorf("the pod's launcher could not unpack the check the daemon served: %w", err)
 	}
 	// The tag is read, never run; programfile.Write writes it as each member is, with os.O_EXCL:
 	// a file a role left at its path, a fifo or a symlink, fails the write rather than being opened.
 	if err := programfile.Write(filepath.Join(staging, tagFile), os.O_EXCL, 0o644, strings.NewReader(in.Tag+"\n")); err != nil {
-		return fmt.Errorf("the installed tag could not be recorded: %w", err)
+		return "", fmt.Errorf("the installed tag could not be recorded: %w", err)
 	}
-	if err := verifyServed(ctx, in.Start, filepath.Join(staging, checkName), parent); err != nil {
-		return err
+	help, err := verifyServed(ctx, in.Start, filepath.Join(staging, checkName), parent)
+	if err != nil {
+		return "", err
+	}
+	bytecode := ""
+	if strings.Contains(help, "--build-bytecode") {
+		if bytecode, err = buildServedBytecode(ctx, in.Start, staging, parent); err != nil {
+			return "", err
+		}
 	}
 	// 0700 is what MkdirTemp makes; 0755 lets every reader in. The roles of a pod run as one user,
 	// which owns the install, so the mode decides nothing between them: every role can write the
 	// install as well as read it. That is why a role's guard under the deployment's digest runs a
 	// private copy of the bytes it hashed rather than the install itself (Guard.sharedCheck).
 	if err := os.Chmod(staging, 0o755); err != nil {
-		return fmt.Errorf("the staged install could not be made readable: %w", err)
+		return "", fmt.Errorf("the staged install could not be made readable: %w", err)
 	}
 	if _, err := os.Lstat(dir); err == nil {
 		// Something is in the way — an install of another tag, one of the same tag a restarted
@@ -348,19 +360,19 @@ func InstallServed(ctx context.Context, in ServedInstall) error {
 		aside := staging + ".replaced"
 		defer func() { _ = rolefile.RemoveTree(aside) }()
 		if err := os.Rename(dir, aside); err != nil {
-			return fmt.Errorf("%s could not be moved aside: %w", held, err)
+			return "", fmt.Errorf("%s could not be moved aside: %w", held, err)
 		}
 		if err := os.Rename(staging, dir); err != nil {
 			_ = os.Rename(aside, dir)
-			return fmt.Errorf("the staged install could not be moved to %s: %w", dir, err)
+			return "", fmt.Errorf("the staged install could not be moved to %s: %w", dir, err)
 		}
 		in.logf("the install of %s replaced %s", in.Tag, held)
-		return nil
+		return bytecode, nil
 	}
 	if err := os.Rename(staging, dir); err != nil {
-		return fmt.Errorf("the staged install could not be moved to %s: %w", dir, err)
+		return "", fmt.Errorf("the staged install could not be moved to %s: %w", dir, err)
 	}
-	return nil
+	return bytecode, nil
 }
 
 // unpackServed writes the served body into dir and answers how many files it wrote. The body
@@ -429,8 +441,9 @@ func mkdirShared(target string) error {
 }
 
 // verifyServed runs the freshly unpacked check once, before anything may use it, in the one shape
-// that costs nothing and reads nothing of anyone's: `public-leak-check.sh --help`. start starts
-// that run (ServedInstall.Start).
+// that costs nothing and reads nothing of anyone's: `public-leak-check.sh --help`, and answers
+// what that run printed on standard output, which InstallServed reads for --build-bytecode. start
+// starts that run (ServedInstall.Start).
 //
 // It runs with a clean environment: PATH from this process's own, and HOME and TMPDIR set to the
 // install's parent, which is also its working directory, and nothing else. The run is not in a
@@ -448,12 +461,13 @@ func mkdirShared(target string) error {
 // missing, so the check could not start` and exits 2, as does one whose /usr/bin/python3 will not
 // start. Measured on 2026-11-27 (leak-check-v15, leak-check-v21, leak-check-v33) and on
 // 2026-12-03 (leak-check-v39), `--help` of each tag a deployment pins printed its usage, both
-// shapes in one line, on standard output and nothing on standard error. So an install that cannot
-// name its own shapes on standard output is a failed install, and a check that answers nothing at
-// all is the same failure: this pod would otherwise run with a PUBLIC_LEAK_CHECK that refuses
-// every write it is asked about. A failure quotes what the check said on standard error first,
-// where a check says why it could not start, and then what it said on standard output.
-func verifyServed(ctx context.Context, start procgroup.Starter, check, parent string) error {
+// shapes in one line, on standard output and nothing on standard error; leak-check-v39's names
+// `--build-bytecode` as well. So an install that cannot name its own shapes on standard output is
+// a failed install, and a check that answers nothing at all is the same failure: this pod would
+// otherwise run with a PUBLIC_LEAK_CHECK that refuses every write it is asked about. A failure
+// quotes what the check said on standard error first, where a check says why it could not start,
+// and then what it said on standard output.
+func verifyServed(ctx context.Context, start procgroup.Starter, check, parent string) (string, error) {
 	cmd := exec.CommandContext(ctx, check, "--help")
 	procgroup.Configure(cmd)
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + parent, "TMPDIR=" + parent}
@@ -464,15 +478,103 @@ func verifyServed(ctx context.Context, start procgroup.Starter, check, parent st
 	said := stderr.String() + "\n" + stdout.String()
 	// A context that ended killed the run itself, so its end, not the kill, is the cause.
 	if err := cmp.Or(ctx.Err(), procgroup.Said(runErr, said)); err != nil {
-		return fmt.Errorf("the served check could not be run: %w", err)
+		return "", fmt.Errorf("the served check could not be run: %w", err)
 	}
 	answer := stdout.String()
 	for _, shape := range []string{"check-public-text", "gh-guard"} {
 		if !strings.Contains(answer, shape) {
-			return fmt.Errorf("the served check did not answer: its --help names no %s shape: %s", shape, firstLine(said))
+			return "", fmt.Errorf("the served check did not answer: its --help names no %s shape: %s", shape, firstLine(said))
 		}
 	}
-	return nil
+	return answer, nil
+}
+
+// buildServedBytecode runs `public-leak-check.sh --build-bytecode` on the staged check at staging,
+// in the environment and working directory verifyServed runs `--help` in, started by start, and
+// answers the pair it built (BytecodeCheckerVar's value), "" where it built none. The check's own
+// README says what the run does (leak-check-v39's --help, "THE BYTECODE"): it writes
+// __pycache__/public_leak_check.<cache tag>.pyc of the module beside it, a checked hash-based
+// bytecode (PEP 552), and beside it the hash file public_leak_check.<cache tag>.sha256, the two
+// `sha256sum` lines of the module and of the bytecode; under Python 3.9 and 3.10, which build other
+// bytes each time, it builds none and exits 0.
+//
+// The run must exit 0, or the install fails, naming what the check said. With no __pycache__ after
+// it, the interpreter built none, and the install lands without a pair: every role then runs the
+// module from source, as before. Otherwise __pycache__ must hold exactly one pair, regular files
+// of one cache tag (validCacheTag) and nothing else, and that pair must be of the staged module
+// (readHeldBytecode): anything else fails the install rather than land a pair no role may run. The
+// __pycache__ is made 0755, as every directory of the install is (mkdirShared), whatever umask
+// the check ran under.
+func buildServedBytecode(ctx context.Context, start procgroup.Starter, staging, parent string) (string, error) {
+	cmd := exec.CommandContext(ctx, filepath.Join(staging, checkName), "--build-bytecode")
+	procgroup.Configure(cmd)
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + parent, "TMPDIR=" + parent}
+	cmd.Dir = parent
+	var stdout, stderr strings.Builder
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	runErr := procgroup.Run(cmd, start)
+	said := stderr.String() + "\n" + stdout.String()
+	if err := cmp.Or(ctx.Err(), procgroup.Said(procgroup.Err(runErr), said)); err != nil {
+		return "", fmt.Errorf("the served check could not build its bytecode: %w", err)
+	}
+	if status := cmd.ProcessState.ExitCode(); status != 0 {
+		return "", fmt.Errorf("the served check could not build its bytecode: --build-bytecode exited %d: %s", status, firstLine(said))
+	}
+	pycache := filepath.Join(staging, bytecodeDir)
+	info, err := os.Lstat(pycache)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return "", nil
+	case err != nil:
+		return "", fmt.Errorf("the served check's bytecode could not be read: %w", err)
+	case !info.IsDir():
+		return "", fmt.Errorf("the served check's bytecode is no directory at %s (%s)", bytecodeDir, info.Mode())
+	}
+	if err := os.Chmod(pycache, 0o755); err != nil {
+		return "", fmt.Errorf("the served check's bytecode could not be made readable: %w", err)
+	}
+	entries, err := os.ReadDir(pycache)
+	if err != nil {
+		return "", fmt.Errorf("the served check's bytecode could not be read: %w", err)
+	}
+	// The cache tag is the hash file's: public_leak_check.<tag>.sha256. The directory must then hold
+	// that file and its bytecode, both regular files, and nothing else.
+	tag, names := "", make([]string, 0, len(entries))
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+		if found, ok := strings.CutPrefix(entry.Name(), strings.TrimSuffix(checkProgram, ".py")+"."); ok {
+			if found, ok = strings.CutSuffix(found, ".sha256"); ok && validCacheTag(found) {
+				tag = found
+			}
+		}
+	}
+	pycName, sumsName := bytecodeNames(tag)
+	regular := 0
+	for _, entry := range entries {
+		if (entry.Name() == pycName || entry.Name() == sumsName) && entry.Type().IsRegular() {
+			regular++
+		}
+	}
+	if tag == "" || len(entries) != 2 || regular != 2 {
+		return "", fmt.Errorf("the served check built no one bytecode pair: its %s holds %q", bytecodeDir, names)
+	}
+	program, err := readManifestFile(staging, checkProgram)
+	if err != nil {
+		return "", fmt.Errorf("the served check's bytecode could not be read: %w", err)
+	}
+	pyc, err := readManifestFile(pycache, pycName)
+	if err != nil {
+		return "", fmt.Errorf("the served check's bytecode could not be read: %w", err)
+	}
+	sums, err := readManifestFile(pycache, sumsName)
+	if err != nil {
+		return "", fmt.Errorf("the served check's bytecode could not be read: %w", err)
+	}
+	spec := tag + ":" + bytecodeDigest(tag, pyc, sums)
+	if _, err := readHeldBytecode(staging, spec, program); err != nil {
+		return "", fmt.Errorf("the served check's bytecode is not of its own module: %w", err)
+	}
+	return spec, nil
 }
 
 // firstLine is the first line printed holds that is not blank, which is what a refusal quotes of a
@@ -506,11 +608,15 @@ func firstLine(printed string) string {
 // With a pin and CheckerVar it answers a *SetupFailure, naming the pin and what the install holds,
 // each as shownText shows it, where the check is absent, where its tag file cannot be read (naming
 // why), where the install records no tag, where it records another tag, and where the install's
-// manifest digest (manifestSHA256: the launcher script, the program, the must-pass lines and the
+// manifest digest (readHeldCheck: the launcher script, the program, the must-pass lines and the
 // README) is not the deployment's or cannot be read: a role whose check is not the pin's, or not
-// the one the deployment named by its manifest digest (Setting.ManifestSHA256), runs no agent. The
-// reason a refused tag file gives is rolefile's own sentence, which names the tag file's path as
-// written, and not as shownText shows it.
+// the one the deployment named by its manifest digest (Setting.ManifestSHA256), runs no agent.
+// Where env also names the pair the pod's launcher built (BytecodeCheckerVar), the install must
+// hold that pair, built from the program the manifest digest just held (readHeldBytecode), or the
+// answer is a *SetupFailure naming why: a role whose pair is missing, or one another role wrote
+// or changed, runs no agent, before its first guarded call. The reason a refused tag file gives is
+// rolefile's own sentence, which names the tag file's path as written, and not as shownText shows
+// it.
 func Installed(env []string, dir string) (string, error) {
 	pin := value(env, TagVariable)
 	if pin == "" || !configured(env) {
@@ -536,14 +642,20 @@ func Installed(env []string, dir string) (string, error) {
 			Why: fmt.Sprintf("%s=%s, and the install at %s is of %s", TagVariable, shownText(pin), shownText(dir), shownText(tag))}
 	}
 	checker := value(env, CheckerVar)
-	held, err := manifestSHA256(check)
+	held, err := readHeldCheck(check)
 	switch {
 	case err != nil:
 		return "", &SetupFailure{What: installWhat,
 			Why: fmt.Sprintf("%s=%s, and the manifest of the install at %s cannot be read to compare with %s=%s: %v", TagVariable, shownText(pin), shownText(dir), CheckerVar, shownText(checker), err)}
-	case !strings.EqualFold(held, checker):
+	case !strings.EqualFold(held.digest, checker):
 		return "", &SetupFailure{What: installWhat,
-			Why: fmt.Sprintf("%s=%s, and the install at %s has the manifest digest %s, not the deployment's %s=%s", TagVariable, shownText(pin), shownText(dir), held, CheckerVar, shownText(checker))}
+			Why: fmt.Sprintf("%s=%s, and the install at %s has the manifest digest %s, not the deployment's %s=%s", TagVariable, shownText(pin), shownText(dir), held.digest, CheckerVar, shownText(checker))}
+	}
+	if bytecode := value(env, BytecodeCheckerVar); bytecode != "" {
+		if _, err := readHeldBytecode(held.dir, bytecode, held.files[checkProgram]); err != nil {
+			return "", &SetupFailure{What: installWhat,
+				Why: fmt.Sprintf("%s=%s, and the install at %s holds no bytecode pair of %s=%s: %v", TagVariable, shownText(pin), shownText(dir), BytecodeCheckerVar, shownText(bytecode), err)}
+		}
 	}
 	return check, nil
 }

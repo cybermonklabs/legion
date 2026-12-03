@@ -235,6 +235,17 @@ var runtimeOwnedComposedExchangeOrBroker = func() map[string]bool {
 	return names
 }()
 
+// launcherOwned are the variables the pod's launcher sets itself on every role it starts, and no
+// runtime does: leakguard.BytecodeCheckerVar, the bytecode pair of the shared leak check its
+// install built (internal/launcher's bytecodeCheckerEnv), which it sets over whatever a start
+// command or the container carried, and takes out where it built none. podVariables names each, so
+// CheckPod refuses it in runtime.kubernetes.pod.env and as a provider key, which the shim exports
+// into the agent's environment after the launcher's own and so would replace the launcher's
+// value. It stays out of runtimeOwned and specOwned, as probeOwned does, since no worker container
+// carries it as the runtime builds it; a spec's own value is taken out by the launcher before the
+// role starts.
+var launcherOwned = map[string]bool{leakguard.BytecodeCheckerVar: true}
+
 // specOwned is every variable a launch spec may not set under r (runtime.ValidateSpawnSpec): the
 // runtime's own and the composed ones, the exchange identity's two where the deployment names
 // an exchange audience (exchangeOwned), and DISPATCH_TOKEN_BROKER where it sets

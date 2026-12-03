@@ -62,11 +62,12 @@ func TestInstallServedAnswersAParentSwappedForAFifo(t *testing.T) {
 		}
 		var swapped error
 		err := returnsWithoutAWriter(t, func() string { return scratch }, "the install", func() error {
-			return InstallServed(bound(t), ServedInstall{Dir: dir, Tag: theTag, Body: body, Start: procgroup.NoReaper, Log: func(format string, _ ...any) {
+			_, err := InstallServed(bound(t), ServedInstall{Dir: dir, Tag: theTag, Body: body, Start: procgroup.NoReaper, Log: func(format string, _ ...any) {
 				if strings.Contains(format, "replaced") {
 					swapped = swap(scratch, out)
 				}
 			}})
+			return err
 		})
 		if swapped != nil || err != nil {
 			t.Fatalf("the swap answered %v and the install %v, want both nil", swapped, err)
