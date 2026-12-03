@@ -170,7 +170,7 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 		if err != nil {
 			return err
 		}
-		path, err := e.checkPathAtClose(ctx, tx, issue, mergedPR)
+		path, err := e.checkPathAtClose(ctx, tx, mergedPR)
 		if err != nil {
 			return err
 		}
@@ -194,7 +194,7 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 	merged := status == "done" && pr != nil && pr.State == record.PullRequestMerged
 	var path stackedCheckPath
 	if merged {
-		path, err = e.checkPathAtClose(ctx, tx, issue, pr)
+		path, err = e.checkPathAtClose(ctx, tx, pr)
 		if err != nil {
 			return err
 		}
@@ -400,28 +400,29 @@ func (e *Engine) LeaveUnslotted(ctx context.Context, tx pgx.Tx, root record.Issu
 }
 
 // checkPathAtClose finds what the check will use or wait for before the close retires claims.
-func (e *Engine) checkPathAtClose(ctx context.Context, tx pgx.Tx, issue record.Issue, pr *record.PullRequest) (stackedCheckPath, error) {
+func (e *Engine) checkPathAtClose(ctx context.Context, tx pgx.Tx, pr *record.PullRequest) (stackedCheckPath, error) {
 	if pr == nil || pr.State != record.PullRequestMerged {
 		return stackedCheckPath{}, nil
 	}
-	if mergedIntoNonDefaultBase(issue, pr) {
-		return e.stackedMergePath(ctx, tx, issue, pr)
+	if pr.MergedIntoIssueBase {
+		return e.stackedMergePath(ctx, tx, pr, nil)
 	}
 	return stackedCheckPath{carrier: pr}, nil
 }
 
-// openCheckIfMerged opens the production check on the merge that reached the default branch.
-// If that merge is still owed, it records the branch the check waits for instead, on pr, the
-// merged pull request the caller read.
+// openCheckIfMerged opens the production check on the carrying merge when the project checks
+// production. If that merge is still owed, it records a wait on pr only when a checking role
+// is configured. With neither a carrier nor a wait, it records nothing and logs the missing
+// path if pr is merged and the project checks production.
 func (e *Engine) openCheckIfMerged(ctx context.Context, tx pgx.Tx, issue record.Issue, pr *record.PullRequest, path stackedCheckPath, wake bool) error {
 	if path.waitFor != "" && e.checkRole() != "" {
-		e.logOnCommit(ctx, "workflow: production check waits for the pull request's base to merge into the default branch",
+		e.logOnCommit(ctx, "workflow: production check waits for a later merge to carry the change past other issues' branches",
 			"issue", issue.Key, "pullRequest", pr.Number, "base", path.waitFor, "defaultBranch", issue.DefaultBranch)
 		return e.store.SetStackedCheckWait(ctx, tx, issue.Key, pr.Branch, path.waitFor, path.after)
 	}
 	if path.carrier == nil {
 		if pr != nil && pr.State == record.PullRequestMerged && e.checkRole() != "" {
-			e.logOnCommit(ctx, "workflow: the recorded merges could not be followed to the default branch, so no production check opened",
+			e.logOnCommit(ctx, "workflow: the recorded merges could not be followed, so no production check opened",
 				"issue", issue.Key, "pullRequest", pr.Number, "base", pr.Base, "defaultBranch", issue.DefaultBranch, "mergedAt", pr.MergedAt)
 		}
 		return nil
@@ -432,8 +433,9 @@ func (e *Engine) openCheckIfMerged(ctx context.Context, tx pgx.Tx, issue record.
 // closeCheckOfARunThatLeft closes an earlier run's open production check as not run.
 // On done, it keeps the check open for replacement if the pull request is merged and both
 // its merge and the check path's merge differ from the earlier check's merge.
-// The check path can use a direct merge to the default branch or a later merge of the base
-// that reaches the default branch. A wait for a base or a missing path cannot replace the check.
+// The check path can use the issue's own merge or, for a stacked merge, a later merge of the
+// base that carries the change out of other issues' branches. A wait or a missing path cannot
+// replace the check.
 // A root whose tree an operator holds leaves through leaveUnderOperator, which skips
 // openCheckIfMerged. A check kept for replacement stays open in that branch.
 //
@@ -452,7 +454,7 @@ func (e *Engine) closeCheckOfARunThatLeft(ctx context.Context, tx pgx.Tx, issue 
 			return err
 		}
 		if pr != nil && pr.State == record.PullRequestMerged && !e.checksMerge(*check, *pr) {
-			path, err := e.checkPathAtClose(ctx, tx, issue, pr)
+			path, err := e.checkPathAtClose(ctx, tx, pr)
 			if err != nil {
 				return err
 			}
@@ -479,8 +481,11 @@ func (e *Engine) closeAwaitingMerge(ctx context.Context, tx pgx.Tx, merged recor
 		return nil
 	}
 	pr, err := e.store.PullRequestRow(ctx, tx, merged.Key)
-	if err != nil || pr == nil || pr.State != record.PullRequestMerged || mergedIntoNonDefaultBase(merged, pr) {
+	if err != nil || pr == nil || pr.State != record.PullRequestMerged {
 		return err
+	}
+	if pr.MergedIntoIssueBase {
+		return nil
 	}
 	waiting, err := e.closeMerged(ctx, tx, merged, pr)
 	if err != nil || len(waiting) > 0 {
