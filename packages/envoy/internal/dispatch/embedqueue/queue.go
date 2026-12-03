@@ -756,10 +756,10 @@ func scanPending(ctx context.Context, deps Deps) (pending []pendingRow, settled 
 const (
 	// scanStatementTimeout is the statement_timeout of scanPending's statement, past the role's
 	// default.
-	scanStatementTimeout = 140 * time.Second // twice 67 s, the top of the band production's longest fell in (16.8 to 67 s), rounded up to 10 s (Query Insights, 2026-10-21..2026-12-02)
+	scanStatementTimeout = 140 * time.Second // twice 67 s, the top of the band production's longest fell in (16.8 to 67 s), rounded up to 10 s (Query Insights)
 	// commitStatementTimeout is the statement_timeout of commitEmbeddings' statement, past the
 	// role's default.
-	commitStatementTimeout = 110 * time.Second // twice 53.2 s, production's longest, rounded up to 10 s (Query Insights and pg_stat_statements, 2026-10-28..2026-12-02)
+	commitStatementTimeout = 110 * time.Second // twice 53.2 s, production's longest, rounded up to 10 s (Query Insights and pg_stat_statements)
 )
 
 // boundOnPool runs one statement of the queue's, sql with args, on deps' pool under a

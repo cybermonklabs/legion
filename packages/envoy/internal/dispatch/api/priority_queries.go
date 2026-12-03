@@ -514,7 +514,7 @@ func (s *server) readPriorities(ctx context.Context, projects []string, summary 
 
 // priorityReadStatementTimeout is the statement_timeout of the full read's statement
 // (priorityReadQuery), past the role's default.
-const priorityReadStatementTimeout = 70 * time.Second // twice 32.3 s, production's longest, rounded up to 10 s (Query Insights and pg_stat_statements, 2026-10-28..2026-12-02)
+const priorityReadStatementTimeout = 70 * time.Second // twice 32.3 s, production's longest, rounded up to 10 s (Query Insights and pg_stat_statements)
 
 // priorityReadBatch is the pipeline of the full read's statement, priorityReadQuery for ids and
 // projects scanned into answer, behind the statements that run it read-only under

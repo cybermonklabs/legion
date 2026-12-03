@@ -309,7 +309,7 @@ func judgeSuggestionPageInTransaction(ctx context.Context, pool *store.Pool, saf
 // suggestionPageStatementTimeout is the statement_timeout of each statement of a page's
 // transaction (beginSuggestionPage), past the role's default: the rules a page runs read every
 // suggestion its events can touch.
-const suggestionPageStatementTimeout = 140 * time.Second // twice 67 s, the top of the band production's longest fell in (16.8 to 67 s), rounded up to 10 s (Query Insights, 2026-10-21..2026-12-02)
+const suggestionPageStatementTimeout = 140 * time.Second // twice 67 s, the top of the band production's longest fell in (16.8 to 67 s), rounded up to 10 s (Query Insights)
 
 // beginSuggestionPage opens the transaction one page of the sweep is judged in, under
 // suggestionPageStatementTimeout (beginBounded).

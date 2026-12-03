@@ -876,7 +876,7 @@ func writeWindows(ctx context.Context, tx pgx.Tx, kind, ownerKey string, windows
 
 // windowsStatementTimeout is the statement_timeout of writeWindows' statement, past the role's
 // default.
-const windowsStatementTimeout = 150 * time.Second // twice 70.5 s, production's longest, rounded up to 10 s (Query Insights and pg_stat_statements, 2026-10-28..2026-12-02)
+const windowsStatementTimeout = 150 * time.Second // twice 70.5 s, production's longest, rounded up to 10 s (Query Insights and pg_stat_statements)
 
 // queueWindows is writeWindows' one statement queued on a write phase's batch, for a writer that
 // decides the windows before it writes anything and sends its writes as one batch: the delete of

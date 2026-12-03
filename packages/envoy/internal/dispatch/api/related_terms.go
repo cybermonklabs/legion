@@ -346,7 +346,7 @@ func refreshSearchTermStats(ctx context.Context, pool *store.Pool, project strin
 // searchTermRefreshStatementTimeout is the statement_timeout of each statement of a project's
 // refresh (beginSearchTermRefresh), past the role's default: its step, and a full rebuild, read
 // every queued item or every item of the project.
-const searchTermRefreshStatementTimeout = 140 * time.Second // twice 67 s, the top of the band production's longest fell in (16.8 to 67 s), rounded up to 10 s (Query Insights, 2026-10-21..2026-12-02)
+const searchTermRefreshStatementTimeout = 140 * time.Second // twice 67 s, the top of the band production's longest fell in (16.8 to 67 s), rounded up to 10 s (Query Insights)
 
 // beginSearchTermRefresh opens the transaction a project's refresh runs in, under
 // searchTermRefreshStatementTimeout (beginBounded).

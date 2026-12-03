@@ -178,8 +178,8 @@ func TestARequestTheRouterRefusesForItsForwardedForWritesOneLine(t *testing.T) {
 // line behind routes.New: an API route of the table, the document socket's upgrade, the live
 // socket, each /auth route, the GitHub proxy, the dev sign-in, an unmatched path, a path under an
 // ended /api/v1 and a request refused for its X-Forwarded-For. Each writes one line and charges it
-// once, on the ledger the router was built with (AppContextOptions.Shares), to the caller R4
-// orders, keyed as the line names it: a signed-in person by the login, and a request whose
+// once, on the ledger the router was built with (AppContextOptions.Shares), to its caller, keyed
+// as the line names it: a signed-in person by the login, and a request whose
 // credential names no caller by the line's address, which behind a trusted proxy is the client its
 // X-Forwarded-For names. The charge is the line's own db_ms.
 func TestEveryLineTheRouterWritesIsCharged(t *testing.T) {

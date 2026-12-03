@@ -400,7 +400,7 @@ func recordSources(ctx context.Context, database *store.Store, recorded *int64) 
 // foreignRowsStatementTimeout is the statement_timeout of the read foreignRowsExist makes, past the
 // role's default: a store that holds no row of another identity reads every row of the covered
 // kinds before it answers.
-const foreignRowsStatementTimeout = 280 * time.Second // twice 135.7 s, production's longest, rounded up to 10 s (Query Insights and pg_stat_statements, 2026-10-28..2026-12-02)
+const foreignRowsStatementTimeout = 280 * time.Second // twice 135.7 s, production's longest, rounded up to 10 s (Query Insights and pg_stat_statements)
 
 // foreignRowsExist reports whether any row of the covered kinds (coverageKinds) carries an
 // identity other than identity: a vector another model or place made, or a row dead under one.

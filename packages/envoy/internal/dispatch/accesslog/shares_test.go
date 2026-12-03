@@ -178,11 +178,10 @@ func TestEveryEntryPointThatWritesTheLineChargesItsCaller(t *testing.T) {
 	}
 }
 
-// The ledger's minutes, row by row as the plan's state table gives them: a share line names each
-// caller above a tenth of the minute that ended, strictly, largest first; a request is charged to
-// the minute its line is written in; only the current minute and the one before are held; a jump
-// of the clock reports each held minute that ended once; and a loop whose context ended logs
-// nothing more while the counter keeps the time.
+// The ledger's minutes: a share line names each caller above a tenth of the minute that ended,
+// strictly, largest first; a request is charged to the minute its line is written in; only the
+// current minute and the one before are held; a jump of the clock reports each held minute that
+// ended once; and a loop whose context ended logs nothing more while the counter keeps the time.
 func TestCallerShares(t *testing.T) {
 	t.Run("1: a caller above a tenth is logged and one below is not", func(t *testing.T) {
 		rig := newLedgerRig(t)
@@ -318,14 +317,14 @@ func TestTheCounterOfEachKindRisesByTheTimeChargedToIt(t *testing.T) {
 	}
 }
 
-// Each request's time is charged to the caller R4 orders: a signed-in person by the login, a
+// Each request's time is charged to its caller in order: a signed-in person by the login, a
 // session by its id whichever credential named or proved it, a personal or Kubernetes
 // service-account token by its own id (never its owner or subject, so two tokens of one owner or
 // one service account take two keys), and a request whose credential names no caller or no token
 // id - the shared token alone, no credential, a broker token proving no session, or a token with
 // an empty id - by the address the line writes, which behind a trusted proxy is the client its
 // X-Forwarded-For names, never the proxy.
-func TestTheChargeKeysEachCredentialAsR4Orders(t *testing.T) {
+func TestTheChargeKeysEachCredentialByItsCaller(t *testing.T) {
 	trusted := []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8")}
 	direct := func(*testing.T) *http.Request { return httptest.NewRequest(http.MethodGet, "/r", nil) }
 	const serviceSubject = "system:serviceaccount:example-ns:example-worker"

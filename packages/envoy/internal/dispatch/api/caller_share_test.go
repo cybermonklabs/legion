@@ -129,11 +129,11 @@ func seedShareProject(t *testing.T, handler http.Handler) string {
 	}](t, created).Key
 }
 
-// TestEachCallersShareOfDatabaseTimeIsChargedCountedAndLoggedAndNoneIsRefused is the unit part of
-// c-caller-share: for every caller kind R4 names (person, session named in the actor, session a
-// broker token proves, personal token by its id with two tokens of one owner, service-account token
-// by its jti, and address for the shared token with no session and for a request with no
-// credential), caller A holds more than 10% of the minute's database time and caller B holds less;
+// TestEachCallersShareOfDatabaseTimeIsChargedCountedAndLoggedAndNoneIsRefused checks every caller
+// kind (person, session named in the actor, session a broker token proves, personal token by its
+// id with two tokens of one owner, service-account token by its jti, and address for the shared
+// token with no session and for a request with no credential): caller A holds more than 10% of the
+// minute's database time and caller B holds less;
 // after the clock passes the minute, one share line names A's kind, key, db_ms and share (two
 // lines carrying two keys for two tokens of one owner), no share line names B, the /metrics counter
 // of A's kind rose by the sum of db_ms on that kind's access lines to within 1 ms a line, and every

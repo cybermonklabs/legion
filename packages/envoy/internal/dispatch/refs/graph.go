@@ -550,7 +550,7 @@ func readEdgeRows(ctx context.Context, q BatchQueryer, who model.Actor, query Qu
 
 // edgesStatementTimeout is the statement_timeout of readEdgeRows' statement, the edges a
 // reference read lists, past the role's default.
-const edgesStatementTimeout = 120 * time.Second // twice 59.7 s, production's longest, rounded up to 10 s (Query Insights and pg_stat_statements, 2026-10-28..2026-12-02)
+const edgesStatementTimeout = 120 * time.Second // twice 59.7 s, production's longest, rounded up to 10 s (Query Insights and pg_stat_statements)
 
 func foldsAnswers(query Query) bool {
 	return query.Kind == "comment" &&

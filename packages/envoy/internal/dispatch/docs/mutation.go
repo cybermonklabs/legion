@@ -2936,7 +2936,7 @@ func versionInsert(artifactID, markdown string, authors []model.Actor, number in
 
 // versionInsertStatementTimeout is the statement_timeout of a document version's insert
 // (versionInsert), past the role's default.
-const versionInsertStatementTimeout = 150 * time.Second // twice 73.3 s, production's longest, rounded up to 10 s (Query Insights and pg_stat_statements, 2026-10-28..2026-12-02)
+const versionInsertStatementTimeout = 150 * time.Second // twice 73.3 s, production's longest, rounded up to 10 s (Query Insights and pg_stat_statements)
 
 // versionSlot numbers and dates the next version of artifactID tx writes: through the ledger tx's
 // writes are queued on (Ledger.NextVersion), which counts the versions it has queued and not yet

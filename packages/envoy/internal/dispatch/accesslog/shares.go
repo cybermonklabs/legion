@@ -46,8 +46,8 @@ var chargeKindNames = [chargeKinds]string{"person", "session", "token", "address
 
 func (k chargeKind) String() string { return chargeKindNames[k] }
 
-// chargeKey is the kind and key the request's database time is charged to, R4's order of the
-// caller: a signed-in person by the login the line names; else a session by the id the line names,
+// chargeKey is the kind and key the request's database time is charged to, in order: a signed-in
+// person by the login the line names; else a session by the id the line names,
 // whether named in the request's actor or proved by a broker token; else a personal token or
 // Kubernetes service-account token by its own id (agent_tokens.id or agent_read_tokens.id, or
 // verified jti else bound pod uid), never its owner or subject; else the address the line names

@@ -804,7 +804,7 @@ func (owner wholeTextOwner) listOwners(ctx context.Context, pool *store.Pool, af
 
 // ownersStatementTimeout is the statement_timeout of the read of a kind's window owners (owners),
 // past the role's default.
-const ownersStatementTimeout = 140 * time.Second // twice 67 s, the top of the band production's longest fell in (16.8 to 67 s), rounded up to 10 s (Query Insights, 2026-10-21..2026-12-02)
+const ownersStatementTimeout = 140 * time.Second // twice 67 s, the top of the band production's longest fell in (16.8 to 67 s), rounded up to 10 s (Query Insights)
 
 // ownersRead is the pipeline listOwners sends on the pool: owners past after, at most limit of
 // them, collected into keys, behind the statements that run the read read-only under
@@ -1283,7 +1283,7 @@ func versionEventID(ctx context.Context, tx pgx.Tx, owner artifactOwner, artifac
 
 // versionEventStatementTimeout is the statement_timeout of versionEventID's read, past the role's
 // default.
-const versionEventStatementTimeout = 140 * time.Second // twice 67 s, the top of the band production's longest fell in (16.8 to 67 s), rounded up to 10 s (Query Insights, 2026-10-21..2026-12-02)
+const versionEventStatementTimeout = 140 * time.Second // twice 67 s, the top of the band production's longest fell in (16.8 to 67 s), rounded up to 10 s (Query Insights)
 
 // stampVersionEvent queues on b the stamp that gives the edges a re-index of version inserted the
 // source_seq of eventID, the event that recorded that version (versionEventID). A version write

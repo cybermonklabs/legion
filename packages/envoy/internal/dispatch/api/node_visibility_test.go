@@ -43,7 +43,7 @@ type privateNodeFixture struct {
 	// recorder keeps the statements of a read made on a recording context (recordingKey), a
 	// pipeline's one by one: the fixture's store is traced through it, so a route's statements
 	// are read as the route issued them.
-	recorder *pipelineRecorder
+	recorder *statementRecorder
 	issue    string
 	specID   string
 	refKey   string
@@ -60,29 +60,6 @@ type privateNodeFixture struct {
 	// be made under a session the broker verified as well as under a cookie and a token.
 	broker *ciphertokentest.StubBroker
 }
-
-// pipelineRecorder is a statementRecorder that also keeps each statement of a pipeline a
-// recorded read sends, one by one: a read can send its statement in a pipeline between the
-// statements that set its statement_timeout and give it back (refs.BacklinkCounts, the edges of
-// refs.Edges, store.QueueStatementTimeout), and the predicate is held in that statement as in one
-// sent alone.
-type pipelineRecorder struct{ statementRecorder }
-
-func (r *pipelineRecorder) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
-	if ctx.Value(recordingKey{}) == nil {
-		return ctx
-	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	for _, queued := range data.Batch.QueuedQueries {
-		r.statements = append(r.statements, recordedStatement{SQL: queued.SQL, Args: queued.Arguments})
-	}
-	return ctx
-}
-
-func (*pipelineRecorder) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
-
-func (*pipelineRecorder) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
 // author and reader are the two people of this test: the one who owns the private node and one
 // who owns none of it and acts for every read below.
@@ -867,7 +844,7 @@ func seedPrivateNode(t *testing.T, private bool) privateNodeFixture {
 	t.Helper()
 	ctx := context.Background()
 	embedder := &fakeEmbedder{vectors: map[string][]float32{privateNodePhrase: queryVector()}}
-	recorder := &pipelineRecorder{}
+	recorder := &statementRecorder{}
 	database := storetest.TracedStore(t, storetest.Open(t), recorder)
 	// The broker-token rig's server is the package's one test server with the broker check
 	// wired to a stub broker, so a read can present a session the broker verified.

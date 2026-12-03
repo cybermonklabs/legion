@@ -1839,7 +1839,7 @@ var (
 )
 
 // serviceTokenClaims are the verified claims beyond oidc.Claims read from a Kubernetes projected
-// service-account token to key its database-time charge (R4): its jti, else the bound pod's uid
+// service-account token to key its database-time charge: its jti, else the bound pod's uid
 // under kubernetes.io.
 type serviceTokenClaims struct {
 	JTI        string `json:"jti"`
