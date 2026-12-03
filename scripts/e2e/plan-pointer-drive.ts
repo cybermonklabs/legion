@@ -59,6 +59,13 @@ import {
 } from "node:fs";
 import path from "node:path";
 import type { EditArtifactResponse, EditOp } from "@legion/contracts";
+// By path: the root package does not depend on @legion/contracts, so bun resolves no value from
+// it here. The type import above is erased before the driver runs.
+import {
+  IDEMPOTENCY_ANSWER_NOT_KEPT,
+  IDEMPOTENCY_KEY_COMMITTED,
+  IDEMPOTENCY_KEY_IN_FLIGHT,
+} from "../../packages/contracts/src/dispatch-api-constants";
 import {
   createHandoff,
   createIssue,
@@ -66,6 +73,7 @@ import {
   createPlanReview,
   createProject,
   editArtifact,
+  latestVersion,
 } from "../../packages/dispatch/e2e/api";
 import { workerPane } from "../../packages/pi-legion/scripts/skill-scenarios/daemon-pane";
 
@@ -308,14 +316,61 @@ function writeJsonWhole(file: string, value: unknown): void {
   renameSync(part, file);
 }
 
-/** How many times one edit of plan.md is made when Dispatch answers that its document service
- *  is unavailable. */
+/** How many times one edit of plan.md is sent when Dispatch answers that its document service
+ *  is unavailable, or that the edit's first attempt under its key is still running. */
 const editAttempts = 5;
 
-/** The one answer an edit of plan.md is made again for: the status and the code together, as
- *  `packages/dispatch/e2e/api.ts` writes a refusal (`<method> <path> failed: <status> <body>`).
- *  A 400 or a 409 whose body quotes `DOC_SERVICE_UNAVAILABLE` is another answer, and it stands. */
-const unavailable = / failed: 503 .*DOC_SERVICE_UNAVAILABLE/;
+/** A refusal's status and the `code` of its JSON body, which is undefined where the body is not
+ *  such JSON. */
+interface Refusal {
+  code: string | undefined;
+  status: number;
+}
+
+/** The refusal the message `packages/dispatch/e2e/api.ts` throws for one names
+ *  (`<method> <path> failed: <status> <body>`), or undefined where the message is no refusal,
+ *  such as a fetch that failed. */
+function refusalOf(why: string): Refusal | undefined {
+  const refused = / failed: (\d{3}) (.*)$/s.exec(why);
+  if (refused === null) return undefined;
+  let body: unknown;
+  try {
+    body = JSON.parse(refused[2]);
+  } catch {
+    body = undefined;
+  }
+  const code = typeof body === "object" && body !== null ? Reflect.get(body, "code") : undefined;
+  return { code: typeof code === "string" ? code : undefined, status: Number(refused[1]) };
+}
+
+/** Whether an edit of plan.md refused with `refusal` is sent again under its key: on
+ *  `503 DOC_SERVICE_UNAVAILABLE`, and on `409 KEY_IN_FLIGHT`, a first attempt under the key
+ *  still running. It reads the status and the code together: a 400 or a 409 that is
+ *  `DOC_SERVICE_UNAVAILABLE` is another answer, and it stands. */
+function sentAgain(refusal: Refusal): boolean {
+  return (
+    (refusal.status === 503 && refusal.code === "DOC_SERVICE_UNAVAILABLE") ||
+    (refusal.status === 409 && refusal.code === IDEMPOTENCY_KEY_IN_FLIGHT)
+  );
+}
+
+/** The end of an edit of plan.md that landed under its key with no answer to read: refused
+ *  unless plan.md reads back at `version`. `answer` names what Dispatch answered, for the line
+ *  either way. */
+async function editLanded(
+  artifact: string,
+  version: number,
+  whose: string,
+  answer: string
+): Promise<void> {
+  const readBack = await latestVersion(artifact);
+  if (readBack !== version) {
+    fail(`${whose} answered ${answer}, and plan.md reads back at version ${readBack}`);
+  }
+  process.stderr.write(
+    `plan-pointer-drive.ts: ${whose} answered ${answer}, and plan.md reads back at version ${readBack}\n`
+  );
+}
 
 /** One edit of plan.md, refused when it did not apply every op or did not mint `version`, whose
  *  summary is that version's own. The e2e client types the answer as `{ applied }` alone, so the
@@ -325,9 +380,14 @@ const unavailable = / failed: 503 .*DOC_SERVICE_UNAVAILABLE/;
  *  Dispatch answers an edit `503 DOC_SERVICE_UNAVAILABLE` while its document service is between
  *  states, which one seed of twelve runs met: the edit is made again, up to `editAttempts`
  *  times and a second apart, because a seed that stops there costs a whole combination of runs
- *  and says nothing about the rule under test. The retry reads the status and the code together
- *  (`unavailable`), since another status whose body quotes that code is a different answer and
- *  stands at the first. Every other refusal stands at the first answer too.
+ *  and says nothing about the rule under test. Every attempt is sent under the one
+ *  `Idempotency-Key` the call makes, since a 503 can follow a commit: a repeat with no key would
+ *  then apply the ops a second time. Under the key, Dispatch answers the repeat of an edit that
+ *  landed with its stored answer, with `409 KEY_COMMITTED` where it kept none, or with a 2xx
+ *  whose body is `ANSWER_NOT_KEPT` where it gives no copy of it; in the last two the edit is
+ *  taken as landed once plan.md reads back at `version` (`editLanded`). A repeat while the
+ *  first attempt still runs is `409 KEY_IN_FLIGHT`, and it is made again as a 503 is
+ *  (`sentAgain`). Every other refusal stands at the first answer.
  */
 async function editPlan(
   artifact: string,
@@ -335,25 +395,35 @@ async function editPlan(
   version: number,
   whose: string
 ): Promise<void> {
+  const idempotencyKey = crypto.randomUUID();
   for (let attempt = 1; ; attempt += 1) {
     let edited: EditArtifactResponse;
     try {
       edited = (await editArtifact(
         artifact,
         { ops, summary: `revision ${version}` },
-        { as: "agent" }
+        { as: "agent", idempotencyKey }
       )) as EditArtifactResponse;
     } catch (error) {
       const why = error instanceof Error ? error.message : String(error);
-      if (attempt >= editAttempts || !unavailable.test(why)) {
+      const refusal = refusalOf(why);
+      if (refusal?.status === 409 && refusal.code === IDEMPOTENCY_KEY_COMMITTED) {
+        await editLanded(artifact, version, whose, `KEY_COMMITTED at attempt ${attempt}`);
+        return;
+      }
+      if (attempt >= editAttempts || refusal === undefined || !sentAgain(refusal)) {
         fail(`${whose} was refused: ${why}`);
       }
       process.stderr.write(
-        `plan-pointer-drive.ts: ${whose} answered DOC_SERVICE_UNAVAILABLE,` +
+        `plan-pointer-drive.ts: ${whose} answered ${refusal.status} ${refusal.code},` +
           ` attempt ${attempt} of ${editAttempts}\n`
       );
       await Bun.sleep(1000);
       continue;
+    }
+    if (Reflect.get(edited, "code") === IDEMPOTENCY_ANSWER_NOT_KEPT) {
+      await editLanded(artifact, version, whose, `ANSWER_NOT_KEPT at attempt ${attempt}`);
+      return;
     }
     if (edited.applied !== ops.length || edited.version?.number !== version) {
       fail(`${whose} applied ${JSON.stringify(edited)}`);
