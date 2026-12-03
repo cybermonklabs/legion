@@ -1,11 +1,16 @@
 package workflow
 
 import (
+	"context"
+	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -94,5 +99,117 @@ func assertStartAgent(t *testing.T, pool *pgxpool.Pool, key string, role claim.R
 	}
 	if got := starts[len(starts)-1].Agent; got != agent {
 		t.Fatalf("the %s's latest start of %s names the agent %q, want %q", role, key, got, agent)
+	}
+}
+
+// Each of the four starts of a step's worker the daemon makes outside a transition names the
+// agent of the step the issue stands in (record.SuperviseRequest.Agent, stepAgent): the send of
+// the work an entry owes (sendOwedEntry), the phase's task a ready worker level with its entry is
+// given (readyWorkerTask), the boot's resume of a suspended owner (startSuspendedOwner) and the
+// silence repair (repairSilence). In `implementer reviewer tester` the implementer's starts name
+// step:1:a and the tester's step:3:a, so the claim each start reaches records that agent as its
+// session's and resumes its session where it holds that agent already, beginning one of its own
+// where its session is another agent's; that end is driven through the outbox by the daemon
+// package's TestAnOwedEntryStartCarriesItsStepsAgentToTheClaim. The fault the new behaviour fixes:
+// each of these starts named no agent, so the claim took whatever session it held. The control:
+// naming "" again in any one of the four fails that start's case at assertStartAgent.
+func TestEachResumeStartNamesItsStepsAgent(t *testing.T) {
+	t.Parallel()
+
+	t.Run("the send of an owed entry", func(t *testing.T) {
+		t.Parallel()
+		pool := migratedPool(t)
+		engine := testEngine(config.DesignGateRootIssues, nil)
+		issue := stepRoot(t, pool, phase.Implementing)
+		seedRunningPlan(t, pool, issue.Key, issue.Generation, 1, "implementer", "reviewer", "tester")
+		row := record.PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Entry: 4,
+			EntryTask: "Continue root. Issue: " + issue.Key + ". Phase: implementing."}
+		factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+			return engine.SendOwedEntry(ctx, tx, issue, claim.RoleImplementer, row)
+		})
+		assertStartAgent(t, pool, issue.Key, claim.RoleImplementer, "step:1:a")
+	})
+
+	t.Run("a ready worker level with its entry", func(t *testing.T) {
+		t.Parallel()
+		pool := migratedPool(t)
+		seedIssue(t, pool, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+			Tree: "LEGION-209", Project: "LEGION", Title: "a child", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U", HandedOver: true})
+		seedSlot(t, pool, record.Slot{Issue: "LEGION-209", Index: 0})
+		seedRunningPlan(t, pool, "LEGION-209", 1, 3, "implementer", "reviewer", "tester")
+		seedPhaseWorker(t, pool, "LEGION-209", claim.RoleTester, "")
+		if _, err := intake.ApplyFact(t.Context(), pool, "supervise", "supervise:tester:2:ready",
+			intake.ClaimReady{Issue: "LEGION-209", Role: claim.RoleTester, Launch: 2},
+			testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+			t.Fatalf("apply the ready: %v", err)
+		}
+		assertStartAgent(t, pool, "LEGION-209", claim.RoleTester, "step:3:a")
+	})
+
+	t.Run("the boot's resume of a suspended owner", func(t *testing.T) {
+		t.Parallel()
+		pool := migratedPool(t)
+		seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+			Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U", HandedOver: true})
+		seedSlot(t, pool, record.Slot{Issue: "LEGION-208", Index: 0})
+		seedRunningPlan(t, pool, "LEGION-208", 1, 1, "implementer", "reviewer", "tester")
+		seedSuspendedClaim(t, pool, "LEGION-208", claim.RoleImplementer)
+		if _, err := intake.ApplyFact(t.Context(), pool, "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1},
+			testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
+			t.Fatalf("apply the boot: %v", err)
+		}
+		assertStartAgent(t, pool, "LEGION-208", claim.RoleImplementer, "step:1:a")
+	})
+
+	t.Run("the silence repair", func(t *testing.T) {
+		t.Parallel()
+		pool := migratedPool(t)
+		seedSilence(t, pool, aSilentTester())
+		seedRunningPlan(t, pool, silenceIssue, 1, 3, "implementer", "reviewer", "tester")
+		if err := applySilence(t, pool, testEngine(config.DesignGateRootIssues, nil), aSilenceOf(claim.RoleTester, 1)); err != nil {
+			t.Fatalf("apply the silence: %v", err)
+		}
+		assertStartAgent(t, pool, silenceIssue, claim.RoleTester, "step:3:a")
+	})
+}
+
+// seedRunningPlan writes the plan key's owner gave for its run generation as seedStepsPlan does,
+// with its one task a running at place, so the issue reads the step at that place as its running
+// step (record.Issue.Running) and a reader of the issue's phase finds that step's worker.
+func seedRunningPlan(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, place int, words ...string) {
+	t.Helper()
+	v := record.PlanVersion{Issue: key, Generation: generation, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
+		GivenBy: claim.Token(treeRoleToken(t, key, claim.RoleArchitect)), GivenAt: stepClock}
+	task := record.PlanTask{Issue: key, Generation: generation, Task: "a", PlanVersion: 2, BlockText: "Build the widget.",
+		State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: place}}
+	roles := plan.BuiltinRoles()
+	steps := make([]record.PlanStep, 0, len(words))
+	for i, word := range words {
+		role, agentKey, _ := strings.Cut(word, ":")
+		steps = append(steps, record.PlanStep{Issue: key, Generation: generation, Task: "a", Position: i + 1, Role: role,
+			AgentKey: agentKey, Type: roles[role].Type})
+	}
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		return record.NewStore().PutPlan(t.Context(), tx, v, []record.PlanTask{task}, steps)
+	})
+}
+
+// seedSuspendedClaim records role's claim of key suspended by the daemon, as the idle release or
+// a stop leaves it, so the boot's resume by rule starts it (startSuspendedOwner).
+func seedSuspendedClaim(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role) {
+	t.Helper()
+	project, err := claim.ProjectToken("LEGION")
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := claim.NewToken(project, key, role)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(t.Context(), `insert into claims (token, project, tree, issue, role, generation, session, session_file,
+		state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, suspended_by)
+		values ($1, $2, $3, $3, $4, 1, 'ses', '/sessions/ses.jsonl', 'suspended', 0, 0, 0, 0, 'daemon')`,
+		string(token), project, key, string(role)); err != nil {
+		t.Fatalf("seed the suspended %s of %s: %v", role, key, err)
 	}
 }

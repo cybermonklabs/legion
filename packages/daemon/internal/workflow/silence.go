@@ -209,11 +209,15 @@ func (e *Engine) repairSilence(ctx context.Context, tx pgx.Tx, issue, root recor
 			return err
 		}
 	} else {
-		resume, err := e.ResumeTask(ctx, tx, issue)
+		w, err := e.walk(ctx, tx, issue)
 		if err != nil {
 			return err
 		}
-		if err := e.started(ctx, tx, issue, fact.Role, "", resume, 0, startMarks{resumeTask: true, reasserts: true}); err != nil {
+		resume, err := e.resumeTaskAt(ctx, tx, issue, w)
+		if err != nil {
+			return err
+		}
+		if err := e.started(ctx, tx, issue, fact.Role, stepAgent(w, issue), resume, 0, startMarks{resumeTask: true, reasserts: true}); err != nil {
 			return err
 		}
 	}

@@ -757,14 +757,17 @@ func (e *Engine) sendOwedEntry(ctx context.Context, tx pgx.Tx, issue record.Issu
 	marks startMarks) error {
 	marks.stored = row.EntryTask != ""
 	marks.reasserts = true
+	w, err := e.walk(ctx, tx, issue)
+	if err != nil {
+		return err
+	}
 	work := row.EntryTask
 	if work == "" {
-		var err error
-		if work, err = e.ResumeTask(ctx, tx, issue); err != nil {
+		if work, err = e.resumeTaskAt(ctx, tx, issue, w); err != nil {
 			return err
 		}
 	}
-	return e.started(ctx, tx, issue, role, "", work, row.Entry, marks)
+	return e.started(ctx, tx, issue, role, stepAgent(w, issue), work, row.Entry, marks)
 }
 
 // entryWork is the task the worker of row's entry was given for it, as it was composed, before the
@@ -916,11 +919,13 @@ type startMarks struct {
 // own marks. It is the one place a start of a phase worker is built, so a reader
 // asking what such a row carries reads this request and no other, and a field added here
 // reaches every one of those starts. agent is the agent of the step the start is a run of
-// (record.SuperviseRequest.Agent, plan.AgentID), which the caller reads from the walk at the place
-// the start is for (stepAgent), "" for a start that names none: a resume that hands the role work
-// it is already on takes the session its claim holds, and a walk with no plan rows names none. The
-// claim a named start reaches begins the agent's session where its session is another agent's
-// (supervise.Claim.SessionAgent). It goes through startOrOwe, so the worker comes back on
+// (record.SuperviseRequest.Agent, plan.AgentID), which every caller reads from the walk at the
+// place the start is for (stepAgent), a resume that hands the role work it is already on among
+// them. It is "" only where stepAgent names none: an issue whose key records no steps, a walk with
+// no plan rows, the merge, and a step of the key owner. The claim a named start reaches records
+// that agent as its session's, resuming its session where it holds that agent already and beginning
+// a session of its own where its session is another agent's (supervise.Claim.SessionAgent, R8). It
+// goes through startOrOwe, so the worker comes back on
 // the one row that carries its new task, and that row waits for the issue's admission slot where
 // the phase it starts holds one: a transition's start into a phase that keeps a slot puts a
 // worker to work on the change, which is exactly what the cap counts. The issue carries the
@@ -1517,20 +1522,8 @@ func resumeText(issue record.Issue, at Standing) string {
 
 // ResumeTask is the resume task of the worker of issue's phase, standing where the record holds
 // its work (standingPart): the working copy the runtime gives it (Config.WorkspaceDir) and, for an
-// issue with plan rows, its task and its step. It is the one place every resume the engine sends
-// is composed: the promotion's start of a mid-phase worker (StartPromotedWorker, through
-// resumeTaskOn), an owed entry sent with no task (sendOwedEntry), the boot's resume by rule, the
-// cutover's repair of a merger, the catch-up's resume and the silence repair.
-//
-// It answers the task as a start sends it, with the base-merge sentence where issue is a parent in
-// testing (withBaseMergeRun): every testing task of a parent asks for the round on the head merged
-// with its base's tip, and the resume task is no exception, since each of those starts hands it to
-// a session that may have read none of the task that first asked. It reads the phase issue stands
-// in and not the role that works it: the architect's phases, admitted and accepting, are not
-// testing, so their resume task takes no sentence. A re-admitted tree's promotion
-// (StartPromotedWorker) composes the resume task alone (resumeTaskOn) and its start decorates it
-// (enter), and the admission pass's hold of a phase whose row holds no task it can keep
-// (entryWork) composes it alone too (resumeText), which the return decorates once.
+// issue with plan rows, its task and its step. It reads the walk of issue's run and answers
+// resumeTaskAt on it.
 //
 // It is exported for the tests of other packages that hold a start's task to the resume task
 // (internal/admit's re-admission cases, internal/daemon's resume, silence and upgrade cases), as
@@ -1541,6 +1534,26 @@ func (e *Engine) ResumeTask(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 	if err != nil {
 		return "", err
 	}
+	return e.resumeTaskAt(ctx, tx, issue, w)
+}
+
+// resumeTaskAt is the resume task of issue's phase on w, the walk of its run as its caller read
+// it, as a start sends it. It is the one place every resume the engine sends is composed but the
+// promotion's and the admission pass's hold, below: an owed entry sent with no task
+// (sendOwedEntry), the boot's resume by rule and the cutover's repair of a merger through it, the
+// catch-up's resume and the silence repair, each of which names its start's agent from the same
+// walk (stepAgent).
+//
+// It answers the task with the base-merge sentence where issue is a parent in testing
+// (withBaseMergeRun): every testing task of a parent asks for the round on the head merged with
+// its base's tip, and the resume task is no exception, since each of those starts hands it to a
+// session that may have read none of the task that first asked. It reads the phase issue stands
+// in and not the role that works it: the architect's phases, admitted and accepting, are not
+// testing, so their resume task takes no sentence. A re-admitted tree's promotion
+// (StartPromotedWorker) composes the resume task alone (resumeTaskOn) and its start decorates it
+// (enter), and the admission pass's hold of a phase whose row holds no task it can keep
+// (entryWork) composes it alone too (resumeText), which the return decorates once.
+func (e *Engine) resumeTaskAt(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk) (string, error) {
 	work, err := e.resumeTaskOn(ctx, tx, issue, w)
 	if err != nil {
 		return "", err
