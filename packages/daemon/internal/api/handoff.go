@@ -653,8 +653,8 @@ func staleCompletion(issue string, current, serving uint64, pending *supervise.D
 //     this read, so GitHub's trouble never blocks it; the per-issue read records the pull request
 //     when it finds one. The fact says GitHub went unread (intake.HandoffComplete.GitHubUnread),
 //     so the workflow moves the issue on it only on a pull request the record holds open at its
-//     commit, or merged, and holds it otherwise until a pull request event brings one there
-//     (workflow's heldImplementationReady).
+//     commit, or merged, and holds it otherwise until a pull request event records one open at
+//     its commit (workflow's heldImplementationReady).
 //
 // A completion the workflow refuses whatever GitHub shows reads nothing: the route calls this only
 // for one that is not already applied (eventID, its key, read with intake.Applied), whose tree does
