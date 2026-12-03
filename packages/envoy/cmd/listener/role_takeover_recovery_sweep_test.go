@@ -841,7 +841,7 @@ func runTakeoverRecoveryCohort(t *testing.T, age time.Duration, records int) []r
 		beforeFinished := finished
 		before := recoveryClusterAPIErrors(t, cluster)
 		sweepPassEnded(ctx, cfg, sweep)
-		reads := wire.count(cfg.client)
+		reads := wire.countClient(cfg.client)
 		if records != 0 && (reads.claims != 0 || reads.previous != 0) {
 			t.Fatalf("empty-subject recovery sweep %d read claims=%d former-holders=%d, want the scan finish to require neither", pass+1, reads.claims, reads.previous)
 		}
@@ -869,7 +869,7 @@ func runTakeoverRecoveryCohort(t *testing.T, age time.Duration, records int) []r
 					t.Fatalf("remove the scan consumer before the next scheduled sweep: %v", err)
 				}
 			}
-			_ = wire.count(cfg.client)
+			_ = wire.countClient(cfg.client)
 		}
 	}
 	return result

@@ -64,16 +64,6 @@ func (b *takeoverRecoveryRequestBudget) used() int {
 	return b.requests
 }
 
-func logTakeoverRecoveryBudget(cfg listenerDeliveryHandlerConfig, phase string, budget *takeoverRecoveryRequestBudget) {
-	if cfg.logger == nil {
-		return
-	}
-	cfg.logger.LogEvent(slog.LevelWarn, "listener takeover recovery budget",
-		slog.String("phase", phase),
-		slog.String("budget", fmt.Sprintf("%p", budget)),
-		slog.Int("used", budget.used()))
-}
-
 // takeoverRecoverySweepState remembers records that still need a former-holder scan. It is owned
 // by one kept-role sweep loop.
 type takeoverRecoverySweepState struct {
@@ -242,7 +232,6 @@ func takeoverRecoveryScanConsumerMatches(info *jetstream.ConsumerInfo, created t
 // A changed stream, consumer, or partial pull preserves positive headers but proves no subject absent.
 func scanTakeoverRecoverySubjects(ctx context.Context, cfg listenerDeliveryHandlerConfig, budget *takeoverRecoveryRequestBudget, name, attempt string, subjects []string) (takeoverRecoverySubjectScan, error) {
 	result := takeoverRecoverySubjectScan{present: make(map[string]struct{})}
-	logTakeoverRecoveryBudget(cfg, "scan-entry", budget)
 	if len(subjects) == 0 {
 		result.complete = true
 		return result, nil
@@ -344,7 +333,6 @@ func scanTakeoverRecoverySubjects(ctx context.Context, cfg listenerDeliveryHandl
 			return result, nil
 		}
 	}
-	logTakeoverRecoveryBudget(cfg, "scan-after-exact-subjects", budget)
 	if !budget.take() {
 		return result, nil
 	}
@@ -426,7 +414,6 @@ func scheduleTakeoverRecovery(ctx context.Context, cfg listenerDeliveryHandlerCo
 	budget := newTakeoverRecoveryRequestBudget()
 	work := &takeoverRecoverySweepWork{budget: budget, present: map[string]struct{}{}}
 	capacityReported := false
-	logTakeoverRecoveryBudget(cfg, "finish-entry", budget)
 scanBatches:
 	for batchIndex, batch := range state.nextBatches(subjects) {
 		if batchIndex == len(names) {
@@ -479,7 +466,6 @@ scanBatches:
 			}
 		}
 	}
-	logTakeoverRecoveryBudget(cfg, "finish-end", budget)
 	present := slices.Collect(maps.Keys(work.present))
 	slices.Sort(present)
 	for _, subject := range present {
