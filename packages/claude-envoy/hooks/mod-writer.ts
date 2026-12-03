@@ -414,6 +414,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     // two cross (`./mod-protocol`, `ModEvent`).
     send({
       kind: "append",
+      at: Date.now(),
       uuid: answer.uuid,
       door: "note",
       origin: { kind: "plugin", name: MOD_PLUGIN_NAME },

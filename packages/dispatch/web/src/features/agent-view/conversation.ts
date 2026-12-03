@@ -30,9 +30,8 @@ export type AgentStreamContextFrame = Extract<AgentStreamFrame, { kind: "context
  *
  * Every frame is a whole snapshot of one message, so applying them is last-writer-wins by the
  * session's monotonic `seq`: a frame that lost a race is dropped rather than overwriting a newer
- * snapshot of the same message. Order in the thread is the host's timestamp, then the
- * publisher's insertion order. Preserve the existing ID tie-break for older frames that
- * lack the insertion order, so late snapshots and replay agree.
+ * snapshot of the same message. The thread is ordered by journal sort time (or the host time)
+ * and then by the publisher's position. Older frames without positions break ties by id.
  */
 export interface AgentConversation {
   readonly messages: readonly AgentStreamMessage[];
@@ -143,6 +142,16 @@ export function isRenderableFrame(value: unknown): value is AgentStreamFrame {
   // Read as the frame it claims to be; every field below is checked before anything trusts it.
   const frame = value as AgentStreamFrame;
   if (frame.v !== 1 || typeof frame.seq !== "number") return false;
+  if (frame.kind === "conversation-cleared") return Number.isSafeInteger(frame.seq);
+  if (
+    (frame.kind === "message" || frame.kind === "tool-result") &&
+    frame.conversationSeq !== undefined &&
+    (!Number.isSafeInteger(frame.conversationSeq) ||
+      frame.conversationSeq <= 0 ||
+      frame.conversationSeq >= frame.seq)
+  ) {
+    return false;
+  }
   if (frame.kind === "tool-result") {
     const { result } = frame;
     return (
@@ -186,6 +195,7 @@ export function isRenderableFrame(value: unknown): value is AgentStreamFrame {
   const { message } = frame;
   if (message === undefined || message === null) return false;
   if (typeof message.id !== "string" || typeof message.at !== "number") return false;
+  if (message.sortAt !== undefined && !Number.isFinite(message.sortAt)) return false;
   if (message.order !== undefined && !Number.isSafeInteger(message.order)) return false;
   if (message.role !== "user" && message.role !== "assistant") return false;
   if (message.model !== undefined && typeof message.model !== "string") return false;
@@ -210,9 +220,39 @@ export function isRenderableFrame(value: unknown): value is AgentStreamFrame {
   });
 }
 
-export function applyFrame(state: AgentConversation, frame: unknown): AgentConversation {
-  if (!isRenderableFrame(frame)) return state;
+/** The time used to place a stream message, not necessarily the time drawn on the turn. */
+export function streamSortTime(message: AgentStreamMessage): number {
+  return message.sortAt ?? message.at;
+}
+
+function clearConversation(state: AgentConversation, fence: number): AgentConversation {
+  if (fence <= (state.applied.conversation ?? 0)) return state;
+  const applied: Record<string, number> = { conversation: fence };
+  for (const [id, seq] of Object.entries(state.applied)) {
+    if (id === "conversation") continue;
+    if ((!id.startsWith("m:") && !id.startsWith("t:")) || seq > fence) applied[id] = seq;
+  }
+  return {
+    ...state,
+    applied,
+    messages: state.messages.filter((message) => Object.hasOwn(applied, `m:${message.id}`)),
+    results: Object.fromEntries(
+      Object.entries(state.results).filter(([id]) => Object.hasOwn(applied, `t:${id}`))
+    ),
+  };
+}
+
+export function applyFrame(previous: AgentConversation, frame: unknown): AgentConversation {
+  if (!isRenderableFrame(frame)) return previous;
+  if (frame.kind === "conversation-cleared") return clearConversation(previous, frame.seq);
+  const state =
+    (frame.kind === "message" || frame.kind === "tool-result") &&
+    frame.conversationSeq !== undefined
+      ? clearConversation(previous, frame.conversationSeq)
+      : previous;
+  const cleared = state.applied.conversation ?? 0;
   if (frame.kind === "tool-result") {
+    if (frame.seq <= cleared) return state;
     const key = `t:${frame.result.toolCallId}`;
     if ((state.applied[key] ?? 0) >= frame.seq) return state;
     return {
@@ -251,6 +291,7 @@ export function applyFrame(state: AgentConversation, frame: unknown): AgentConve
     const { context: _cleared, ...rest } = state;
     return { ...rest, applied };
   }
+  if (frame.seq <= cleared) return state;
   const key = `m:${frame.message.id}`;
   if ((state.applied[key] ?? 0) >= frame.seq) return state;
   // A settled message is final, whatever sequence number a later snapshot carries. The host
@@ -258,15 +299,18 @@ export function applyFrame(state: AgentConversation, frame: unknown): AgentConve
   // late streaming snapshot is the one with the higher number; letting it win would leave a
   // finished turn rendered as still streaming.
   const index = state.messages.findIndex((message) => message.id === frame.message.id);
-  if (state.messages[index]?.streaming === false && frame.message.streaming) {
+  if (index !== -1 && !state.messages[index]?.streaming && frame.message.streaming) {
     return { ...state, applied: { ...state.applied, [key]: frame.seq } };
   }
   const messages = [...state.messages];
   if (index === -1) messages.push(frame.message);
   else messages[index] = frame.message;
   messages.sort((left, right) => {
-    if (left.at !== right.at) return left.at - right.at;
-    return (left.order ?? 0) - (right.order ?? 0) || left.id.localeCompare(right.id);
+    return (
+      streamSortTime(left) - streamSortTime(right) ||
+      (left.order ?? 0) - (right.order ?? 0) ||
+      left.id.localeCompare(right.id)
+    );
   });
   return {
     ...state,
@@ -336,7 +380,7 @@ export function toThreadMessages(state: AgentConversation): KeyedMessage[] {
 /**
  * The model the session is currently running, for the live view's header: the most recent
  * assistant turn's own report, whatever it is. A session whose client never reports one shows
- * nothing here rather than a guess. `state.messages` is kept sorted ascending by `at`
+ * nothing here rather than a guess. `state.messages` is kept in conversation order
  * (`applyFrame`), so walking from the end finds the newest assistant entry first;
  * `Array.prototype.findLast` would read the same way but needs ES2023, past this package's ES2022
  * `lib`.

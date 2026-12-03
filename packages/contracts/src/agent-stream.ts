@@ -75,8 +75,10 @@ export interface AgentStreamMessage {
   readonly role: "user" | "assistant";
   /** The host's own timestamp for the message, in epoch milliseconds. */
   readonly at: number;
-  /** The publisher's insertion order for equal timestamps, unchanged across snapshots.
-   *  Older version-1 publishers omit it. Unlike `seq`, this is not a freshness counter. */
+  /** When the journal's order differs from the host timestamps, use this time to sort, not draw. */
+  readonly sortAt?: number;
+  /** The publisher's position for equal sort times. Older version-1 publishers omit it.
+   *  Unlike `seq`, this is not a freshness counter. */
   readonly order?: number;
   readonly parts: readonly AgentStreamPart[];
   readonly streaming: boolean;
@@ -185,13 +187,24 @@ export type AgentStreamFrame =
       readonly v: typeof AGENT_STREAM_PROTOCOL;
       readonly kind: "message";
       readonly seq: number;
+      /** The latest conversation-cleared seq, so a replacement can arrive before its marker. */
+      readonly conversationSeq?: number;
       readonly message: AgentStreamMessage;
     }
   | {
       readonly v: typeof AGENT_STREAM_PROTOCOL;
       readonly kind: "tool-result";
       readonly seq: number;
+      /** As on a message frame. */
+      readonly conversationSeq?: number;
       readonly result: AgentStreamToolResult;
+    }
+  /** Replaces the conversation on the same subject. Only conversation frames newer than this
+   *  fence belong to the replacement; header state is unaffected. Older viewers ignore it. */
+  | {
+      readonly v: typeof AGENT_STREAM_PROTOCOL;
+      readonly kind: "conversation-cleared";
+      readonly seq: number;
     }
   | AgentStreamSettings
   /**

@@ -551,6 +551,38 @@ function userFrame(seq: number, at: number, text: string, dispatchMessageId?: st
   } as const satisfies AgentStreamFrame;
 }
 
+test("the live thread keeps journal order when it merges stored messages", async () => {
+  const at = Date.parse("2026-09-27T21:16:15.120Z");
+  const first = userFrame(1, at, "Context first");
+  const second = userFrame(2, at - 2, "Previously timestamped card");
+  renderLiveView({
+    agentState: {},
+    messages: [
+      {
+        message: message("later", "Stored later", { created_at: "2026-09-27T21:16:15.1208Z" }),
+        replies: [],
+      },
+      {
+        message: message("earlier", "Stored earlier", { created_at: "2026-09-27T21:16:15.1201Z" }),
+        replies: [],
+      },
+    ],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    replay: [
+      { ...second, message: { ...second.message, order: 2, sortAt: at } },
+      { ...first, message: { ...first.message, order: 1 } },
+    ],
+  });
+
+  const thread = await screen.findByTestId("agent-thread");
+  await within(thread).findByText("Previously timestamped card");
+  expect(
+    within(thread)
+      .getAllByTestId("agent-message-user")
+      .map((node) => node.textContent)
+  ).toEqual(["Context first", "Previously timestamped card", "Stored earlier", "Stored later"]);
+});
+
 // A person's direct message becomes the session's own user turn, so the session streams it as a
 // user message tagged with its Dispatch id, and Dispatch stores it too. It shows once, where the
 // session took it, and a message another person sent still names its author.

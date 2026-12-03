@@ -5,9 +5,13 @@ paths: [packages/contracts, packages/envoy/internal/contracts]
 ---
 The language-neutral source of truth for event envelopes, subjects, the Dispatch API types (among them `SearchAsk`, the answer state a search hit for an ask carries), and the Dispatch specs the `dispatch` command is built from. `bun run gen:go` writes Go files from it into three packages: `packages/envoy/internal/contracts`, `packages/envoy/listenerwire` and `packages/envoy/internal/dispatch/pmdoc`. `packages/envoy/internal/contracts` is the Go package of this component. Many packages of `packages/envoy` import it directly, among them `cmd/listener`, `internal/bus`, `internal/cistore`, `internal/session`, `internal/store`, `internal/mcpbridge` and `internal/dispatch/outbox`, so it belongs to this component even though it sits inside `packages/envoy`.
 
-`src/agent-stream.ts` keeps the live conversation wire format at version 1. The optional message
-`order` breaks equal-timestamp ties and stays fixed across the publisher's snapshots of that
-message. Frame `seq` still decides whether an update is newer.
+`src/agent-stream.ts` keeps the live conversation wire format at version 1.
+The optional message `sortAt` places a row without changing the displayed `at`.
+The optional `order` breaks ties.
+Frame `seq` still decides whether an update is newer.
+The `conversation-cleared` frame uses its `seq` to exclude older conversation frames on the same subject.
+Replacement messages and tool results carry that number as `conversationSeq` so the browser can apply the clear before a late marker.
+Older viewers can ignore the additions and still draw the version-1 messages they know.
 
 It holds types of the related-item check's result, among them `Suggestions` with its outcome and search mode, `SearchAsk` and `DecisionBlockCheck`. It also holds `RelatedChecksReport`, the report of the recorded checks that `GET /api/v1/related-checks` answers. It also holds the `dispatch_related` spec, which runs the check on a text. That check writes no issue, ask or suggestion, and it records no check. Where the project has no `search_term_totals` row, the check can start a refresh of the project's term statistics, and that refresh writes them (`ensureSearchTermStats`). `Suggestions` has no `decision` field, and `WriteSuggestion` no `answered_by` and no `answered_at`. `Suggestions` holds the items of the project the check searched (`related`). Among the checks that can fill the `other_projects` field of `Suggestions` are the check of an ask create, of a new decision block, and of the `POST` form of the related route, which `dispatch related` calls. That field holds at most two answered question asks of other projects, and each item names in its owner the project it belongs to. `RelatedChecksReport` carries `other_project_offers` too. It counts the ask creates of a window whose check offered such a question and recorded that offer (`relatedChecksOffersQuery`). A new decision block's offers reach no row, so that count leaves them out. The `dispatch_related` spec's description tells an agent what the tool lists, and it claims no past decision.
 

@@ -301,14 +301,21 @@ async function runStep(input: TurnStepInput): Promise<TurnStepInput> {
   return requested
 }
 
-/** The step snapshot the server reads once the step is whole, with everything sent before it -
- *  the hello, the model and the step's streaming snapshots - passed over. */
+/** The settled snapshot, after checking that it kept the producer time of the draft. */
 async function finishedStep(): Promise<Extract<ModEvent, { kind: "step" }>> {
   const { server } = started()
+  let draftAt: number | undefined
   for (;;) {
     const next = await server.events.next()
     if (next.done === true) throw new Error("the link ended before the step was whole")
-    if (next.value.kind === "step" && next.value.done) return next.value
+    if (next.value.kind !== "step") continue
+    const { at, done } = next.value
+    expect(at).toEqual(expect.any(Number))
+    if (done) {
+      expect(at).toBe(draftAt)
+      return next.value
+    }
+    draftAt = at
   }
 }
 
@@ -499,6 +506,7 @@ test("a message handed to a running turn is a row, reported as the row this plug
   expect(written).toEqual({ as: "row", uuid: appendedRow(1) })
 
   const row = await rowReported(appendedRow(1))
+  expect(row.at).toEqual(expect.any(Number))
   // The door and the origin the engine gives a plugin's own append, and the stamp the server
   // claims the row by: `message` says this row is the one message became, which is the one
   // `isMeta` row the live view draws (`../src/mod-session.ts`, `appendedRow`). Another
@@ -651,7 +659,9 @@ test("an idle session takes the message as its prompt, answered as a prompt and 
   expect(appends.length).toBe(stored)
   // The prompt's own row is claimed and stamped all the same: that stamp is what the live view
   // reads such a row by (`ModEvent`'s `wrote`).
-  expect((await rowReported(`prompt-row-${promptRows}`)).wrote).toBe("message")
+  const row = await rowReported(`prompt-row-${promptRows}`)
+  expect(row.wrote).toBe("message")
+  expect(row.at).toEqual(expect.any(Number))
   // Without `asUser`: nobody at this session typed a card. A person's own words go with it.
   expect(submits[sent]).toEqual({ asUser: false, text: card })
   await turn("turn-after-card", 1)

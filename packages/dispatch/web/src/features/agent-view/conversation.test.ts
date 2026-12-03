@@ -103,6 +103,48 @@ describe("the live conversation", () => {
     expect(toThreadMessages(replay)).toEqual(toThreadMessages(live));
   });
 
+  test("a late conversation clear removes abandoned frames without removing its replacement", () => {
+    const clear = { kind: "conversation-cleared", seq: 10, v: 1 } as const;
+    const newerClear = { ...clear, seq: 20 };
+    const result = (seq: number) => ({
+      kind: "tool-result",
+      result: { at: 60, isError: false, output: "done", toolCallId: `c${seq}`, toolName: "read" },
+      seq,
+      v: 1,
+    });
+    const commands = { commands: [], kind: "commands", seq: 1, v: 1 };
+    const retained = message(21, "same-id", 60, "Selected branch", false);
+    const draft = {
+      ...message(21, "same-id", 60, "Draft in replacement", true),
+      conversationSeq: 20,
+    };
+    const firstBranch = applyFrames(EMPTY_CONVERSATION, [
+      commands,
+      clear,
+      message(11, "same-id", 10, "Earlier settled row", false),
+    ]);
+    expect(toThreadMessages(applyFrame(firstBranch, draft))[0]?.status).toEqual({
+      type: "running",
+    });
+    const state = applyFrames(EMPTY_CONVERSATION, [
+      commands,
+      message(5, "same-id", 10, "Replaced row", false),
+      message(6, "abandoned", 20, "Abandoned branch", false),
+      result(7),
+      clear,
+      message(11, "old-replacement", 50, "Earlier branch", false),
+      retained,
+      result(22),
+      newerClear,
+      clear,
+      result(19),
+      message(19, "late", 80, "Frame received late", false),
+    ]);
+    const replay = applyFrames(EMPTY_CONVERSATION, [newerClear, retained, result(22), commands]);
+    expect(toThreadMessages(state).map((entry) => entry.id)).toEqual(["same-id"]);
+    expect(state).toEqual(replay);
+  });
+
   test("a tool result finds its call whichever order the two arrive in", () => {
     const call: AgentStreamFrame = {
       kind: "message",
@@ -160,6 +202,18 @@ describe("a settled message in the thread", () => {
     expect(state.messages).toHaveLength(1);
     expect(toThreadMessages(state)[0]?.status).toEqual({ reason: "stop", type: "complete" });
     expect(toThreadMessages(state)[0]?.content).toEqual([{ text: "Hello there", type: "text" }]);
+  });
+
+  test("a legacy frame with no streaming field stays settled", () => {
+    const legacy = {
+      kind: "message",
+      message: { at: 50, id: "a50", parts: [{ text: "Done", type: "text" }], role: "assistant" },
+      seq: 1,
+      v: 1,
+    } as const;
+    const state = applyFrames(EMPTY_CONVERSATION, [legacy, message(2, "a50", 50, "Draft", true)]);
+    expect(toThreadMessages(state)[0]?.content).toEqual(legacy.message.parts);
+    expect(toThreadMessages(state)[0]?.status).toEqual({ reason: "stop", type: "complete" });
   });
 });
 

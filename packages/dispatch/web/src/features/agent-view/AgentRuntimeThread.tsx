@@ -17,6 +17,7 @@ import {
   type AgentConversation,
   type DispatchTurn,
   dispatchTurns,
+  streamSortTime,
   toThreadMessages,
   turnSaysBody,
 } from "./conversation";
@@ -187,9 +188,8 @@ export function AgentRuntimeThread({
     // Dispatch's side of the conversation, interleaved with the stream by time: what the session
     // wrote is its reply, what the viewer wrote is theirs, and anything anyone else sent the
     // session (another human's direct message, an issue message, another agent) says who. The
-    // stream's times are whole milliseconds, so the merge below compares milliseconds; the stored
-    // messages carry microseconds, so they are put in time order first, and the stable merge keeps
-    // that order between two stored messages in one millisecond.
+    // Put stored messages in microsecond order before merging. The merge compares milliseconds
+    // between sources, keeps each source's own order, and places stream turns first on a tie.
     const dispatch: KeyedMessage[] = messagesOfReads
       .filter((message) => !taken.has(message.id) && !answersReportedCommand(message))
       .sort((left, right) => compareTimestamps(left.created_at, right.created_at))
@@ -222,9 +222,24 @@ export function AgentRuntimeThread({
           role: "user" as const,
         };
       });
-    return [...streamed, ...dispatch].sort(
-      (left, right) => (left.createdAt?.getTime() ?? 0) - (right.createdAt?.getTime() ?? 0)
-    );
+    const merged: KeyedMessage[] = [];
+    let storedIndex = 0;
+    for (const [index, message] of streamed.entries()) {
+      const row = conversation.messages[index];
+      const at = row === undefined ? (message.createdAt?.getTime() ?? 0) : streamSortTime(row);
+      let next = dispatch[storedIndex];
+      while (next !== undefined && (next.createdAt?.getTime() ?? 0) < at) {
+        merged.push(next);
+        storedIndex += 1;
+        next = dispatch[storedIndex];
+      }
+      merged.push(message);
+    }
+    for (; storedIndex < dispatch.length; storedIndex += 1) {
+      const next = dispatch[storedIndex];
+      if (next !== undefined) merged.push(next);
+    }
+    return merged;
   }, [conversation, sessionId, stored, viewer]);
 
   // `MountedLiveViews` keys each view by its session, so this component never outlives a move to

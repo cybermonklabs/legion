@@ -6,11 +6,14 @@ paths: [packages/pi-envoy]
 ---
 The Oh My Pi plugin every session loads (`@sjawhar/pi-envoy`): Envoy subscriptions and delivery, the `dispatch` command on every shell's `PATH`, the per-request context (the `dispatch-first` skill at the head of every model request, and at the tail of each main-loop request, never of a side turn, the handoff prompt or a remote compaction's request, what people wrote to the session in the last 72 hours, read from Dispatch's `GET /api/v1/agents/{session_id}/answers` through `@legion/envoy-client/session-answers`, a subagent reading its parent's), and the eight skills every session with Dispatch reads (the Dispatch and Envoy skills, `asd-ste100`, `outside-message`, `plain-words`, and `agent-secrets`, the secrets broker's client). It publishes the in-process interface in `pi-shared` that the Legion plugin claims its roles through. It takes the session's messages from the listener's relay of the session's own durable consumer, asked for at every registration and acknowledged once the session wrote the message (`packages/envoy/docs/architecture.md`, "Session consumers"); that relay subject is the one subject it receives on, and a registration the listener can give no consumer is refused by name, which leaves the session with Envoy inbound unavailable until a later heartbeat gets one. It dials NATS with the client's shared connection options (a ping every 10 s, so a frozen path is left within 30 s) and registers as `plugin` `@sjawhar/pi-envoy` with its package version as `plugin_version`.
 
-For the agent live view, the plugin reads ordinary message notifications and projects the active branch's other conversation records before the next main-loop response or when a viewer asks for the stream.
-It orders these records by the time the host adds them to the transcript, not by the earlier time a queued command could finish.
-On restart it reads the retained branch, not records before the compaction cut or a later clear.
+For the agent live view, the plugin reads ordinary message notifications and the active branch's committed records.
+Committed rows follow journal order even when wrapper and message timestamps disagree.
+The view keeps the original display timestamp and the same message ID when a draft settles.
+On restart or a branch move, it reads the context retained after the latest compaction or clear.
+When the selected history changes under the same session ID, the plugin clears the old history and announces the bounded replacement.
 Background results, workspace recreation notices, and tool roster notices show their visible text.
 Hidden notices, developer and hook context, terminal commands that enter context, file mentions, context notes, continuation and date reminders, summaries, and recorded Dispatch answers show their origin without private content or metadata.
+This includes nested custom messages written by the host's migration of legacy hook records.
 The live view shows the source of the Dispatch-first instructions when the plugin first inserts them in the main conversation.
 Those instructions have no transcript record, so a restarted plugin does not infer an insertion from the transcript.
 The stream does not reconstruct transient answers used only during compaction or context notes before the retained cut.

@@ -4,15 +4,24 @@
 // which gives it the link and the session's NATS connection, and it reaches nothing of that
 // server's: a subject is a string, and every collaborator arrives as an option.
 import {
+  AGENT_STREAM_LIMITS,
   AGENT_STREAM_WATCH_INTERVAL_MS,
   type AgentStreamCommand,
   type AgentStreamControlMessage,
   agentStreamFramesSubject,
 } from "@legion/contracts"
 import { messageFor } from "@legion/envoy-client/errors"
-import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
+import {
+  type AgentStreamPosition,
+  AgentStreamPublisher,
+  agentStreamKey,
+} from "@legion/pi-shared/agent-stream"
 import type { ModConfigRow, ModEffort, ModEvent } from "../hooks/mod-protocol"
-import { claudeAgentStreamCommands, createClaudeAgentStream } from "./agent-stream-claude"
+import {
+  type ClaudeAgentStreamDeps,
+  claudeAgentStreamCommands,
+  createClaudeAgentStream,
+} from "./agent-stream-claude"
 import { rememberBounded } from "./bounded-set"
 import type { ChannelConnection } from "./channel-topics"
 import {
@@ -20,7 +29,21 @@ import {
   followClaudeTranscriptEvents,
 } from "./claude-transcript-events"
 import { controlSubscription } from "./control-subscription"
+import type { waitForTranscript } from "./legion-claim"
 import type { ModLink } from "./mod-link"
+
+interface StepAnchor {
+  readonly key: string
+  position?: AgentStreamPosition
+}
+
+type ProjectedRow = [
+  subject: string,
+  message: Parameters<ClaudeAgentStreamDeps["record"]>[1],
+  streaming: boolean,
+  dispatchId: string | undefined,
+  anchor: string | StepAnchor | undefined,
+]
 
 /** How long the live view waits for the mod to answer one of its reads (`$.session.model()`,
  *  `$.config.list()`, `$.command.list()`). Each is served out of the session's own memory, so a
@@ -43,6 +66,15 @@ export const LIVE_VIEW_READ_FAILED = "the live view could not read this session'
  */
 const AGENT_STREAM_SEEN_ROWS_MAX = 512
 
+/** Recent UUIDs cover the gap between journal writes and socket events in either direction. */
+function rememberJournalEntry<T>(map: Map<string, T>, uuid: string, value: T): void {
+  map.set(uuid, value)
+  if (map.size > AGENT_STREAM_SEEN_ROWS_MAX) {
+    const oldest = map.keys().next().value
+    if (oldest !== undefined) map.delete(oldest)
+  }
+}
+
 export interface AgentStreamOptions {
   /** The link to this session's Claude Code mod (`./mod-link`): its events are the conversation,
    *  and its `$` calls are what the header's two frames are built from. */
@@ -53,7 +85,11 @@ export interface AgentStreamOptions {
   /** The session id the Agents page knows this session by, which both subjects name. */
   readonly sessionId: string
   /** The configuration directory and Claude's own id, which may differ from the Envoy id. */
-  readonly transcript?: { readonly configDir: string; readonly sessionId: string }
+  readonly transcript?: {
+    readonly configDir: string
+    readonly sessionId: string
+    readonly discover?: typeof waitForTranscript
+  }
   /**
    * Whether the stream follows the session's id through a `/clear`. Claude Code mints a new one on
    * `/clear` and the channel rebinds to it (`adoptHandoff`), so the two are the same id; the
@@ -108,7 +144,7 @@ export interface AgentStreamOptions {
 }
 
 export interface AgentStreamRunner {
-  /** Stop answering the control subject. The mod's events end with the link itself. */
+  /** Stop the transcript reader and control subject. The input observer ends with the mod link. */
   readonly stop: () => void
   /** Read the session's model and levels again and publish them: a pick has just changed one,
    *  and the header must show it before the reply naming it reaches the page. */
@@ -156,12 +192,19 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     ? session
     : (link.sessionId() ?? options.transcript?.sessionId)
   let transcript: ClaudeTranscriptFollower | undefined
+  /** One read-through at a time. Hold only projected rows, never the mod's raw events. */
+  let journalRead: { readonly rows: ProjectedRow[]; full: boolean } | undefined
   let awaitsSessionEvent =
     !options.followsSessionId &&
     options.transcript !== undefined &&
     runtimeSession !== options.transcript.sessionId
   let lastStepTurn: string | undefined
   let lastStepIndex: number | undefined
+  let stepAnchor: StepAnchor | undefined
+  const positions = new Map<string, AgentStreamPosition>()
+  const awaitingPosition = new Map<string, (string | StepAnchor)[]>()
+  let order = 0
+  const nextOrder = (): number => ++order
   /** The viewer's control subject, on the session's connection now (`./control-subscription`). */
   const control = controlSubscription({
     connection: options.connection,
@@ -174,11 +217,73 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
   const publisher = new AgentStreamPublisher({
     now,
     publish: (subject, payload) => control.publish(subject, payload),
+    ...(options.transcript === undefined ? {} : { nextOrder }),
   })
+  const placeTarget = (target: string | StepAnchor, position: AgentStreamPosition): void => {
+    if (typeof target === "string") {
+      publisher.reposition(framesSubject(), target, position)
+    } else if (target.position === undefined) {
+      // A streamed step may have several response rows. Only the first match places it.
+      target.position = position
+      publisher.reposition(framesSubject(), target.key, position)
+    }
+  }
+  const matchPosition = (uuid: string, target: string | StepAnchor): void => {
+    const position = positions.get(uuid)
+    if (position !== undefined) {
+      placeTarget(target, position)
+    } else {
+      const waiting = awaitingPosition.get(uuid)
+      if (waiting === undefined) rememberJournalEntry(awaitingPosition, uuid, [target])
+      else waiting.push(target)
+    }
+  }
+  const publishRow = (
+    subject: string,
+    message: ProjectedRow[1],
+    streaming: boolean,
+    dispatchId: string | undefined,
+    anchor: string | StepAnchor | undefined,
+  ): void => {
+    if (message.role === "event" && seenTranscriptRows.has(message.id)) return
+    const position = typeof anchor === "string" ? positions.get(anchor) : anchor?.position
+    if (
+      publisher.record(subject, message, streaming, dispatchId, position) &&
+      typeof anchor === "string" &&
+      position === undefined
+    ) {
+      const key = agentStreamKey(message)
+      if (key !== null) matchPosition(anchor, key)
+    }
+  }
   const stream = createClaudeAgentStream({
     isPane: options.isPane === true,
     now,
-    publisher,
+    record: (subject, message, streaming, dispatchId, source) => {
+      let anchor: string | StepAnchor | undefined
+      if (transcript !== undefined && source.at !== undefined && Number.isFinite(source.at)) {
+        if (source.kind === "append") {
+          anchor = source.uuid
+        } else {
+          if (stepAnchor === undefined) {
+            const key = agentStreamKey(message)
+            if (key !== null) stepAnchor = { key }
+          }
+          anchor = stepAnchor
+        }
+      }
+      if (journalRead === undefined || journalRead.full) {
+        publishRow(subject, message, streaming, dispatchId, anchor)
+        return
+      }
+      journalRead.rows.push([subject, message, streaming, dispatchId, anchor])
+      if (journalRead.rows.length === AGENT_STREAM_LIMITS.historyMessages) {
+        // A slow disk must not grow this queue or hold new frames indefinitely.
+        journalRead.full = true
+        for (const row of journalRead.rows) publishRow(...row)
+        journalRead.rows.length = 0
+      }
+    },
     ...(options.appendedRow === undefined ? {} : { appendedRow: options.appendedRow }),
     ...(options.runsCommandRow === undefined ? {} : { runsCommandRow: options.runsCommandRow }),
     ...(options.runsUnreadPrompt === undefined
@@ -197,6 +302,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
    *  both as the Oh My Pi pump keeps them. */
   let viewerAttached = false
   let commandsRefreshedOnWatchAt = Number.NEGATIVE_INFINITY
+  let reannounce = false
   /** Whether the mod has said anything at all, which is when its reads are first worth making. */
   let primed = false
 
@@ -215,6 +321,16 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
 
   const framesSubject = (): string => agentStreamFramesSubject(session)
 
+  const stopTranscript = (): void => {
+    const owner = transcript
+    transcript = undefined
+    journalRead = undefined
+    positions.clear()
+    awaitingPosition.clear()
+    stepAnchor = undefined
+    owner?.stop()
+  }
+
   const follow = (): void => {
     if (
       options.transcript === undefined ||
@@ -223,16 +339,59 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     ) {
       return
     }
-    transcript = followClaudeTranscriptEvents(
+    const owner = followClaudeTranscriptEvents(
       options.transcript.configDir,
       runtimeSession,
-      (event) => {
-        if (seenTranscriptRows.has(event.id)) return
+      (uuid, sortAt) => {
+        if (control.stopped || transcript !== owner) return undefined
+        const kept = positions.get(uuid)
+        if (kept !== undefined) return kept
+        // Physically later rows get greater tie-breaks even when Claude's timestamp goes back.
+        const position = { order: nextOrder(), sortAt }
+        rememberJournalEntry(positions, uuid, position)
+        const waiting = awaitingPosition.get(uuid)
+        if (waiting !== undefined) {
+          awaitingPosition.delete(uuid)
+          for (const target of waiting) placeTarget(target, position)
+        }
+        return position
+      },
+      ({ event, position }) => {
+        if (control.stopped || transcript !== owner || seenTranscriptRows.has(event.id)) return
         rememberBounded(seenTranscriptRows, event.id, AGENT_STREAM_SEEN_ROWS_MAX)
-        publisher.record(framesSubject(), event, false)
+        publisher.record(framesSubject(), event, false, undefined, position)
+      },
+      (rows) => {
+        if (control.stopped || transcript !== owner) return
+        for (const { event } of rows) {
+          rememberBounded(seenTranscriptRows, event.id, AGENT_STREAM_SEEN_ROWS_MAX)
+        }
+        publisher.backfill(framesSubject(), rows)
       },
       warn,
+      options.transcript.discover,
     )
+    transcript = owner
+  }
+
+  const readThrough = (): void => {
+    if (journalRead !== undefined) return
+    const pending = transcript?.flush()
+    if (pending === undefined) return
+    const read = { rows: [] as ProjectedRow[], full: false }
+    journalRead = read
+    void pending
+      .then(() => {
+        if (journalRead !== read || control.stopped) return
+        journalRead = undefined
+        for (const row of read.rows) publishRow(...row)
+      })
+      .catch((error: unknown) => {
+        if (journalRead === read) journalRead = undefined
+        if (!control.stopped) {
+          warn(`the live view could not read the journal head — ${messageFor(error)}`)
+        }
+      })
   }
 
   const publishSettings = (): void => {
@@ -309,7 +468,11 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     const arming = !publisher.watched
     publisher.noteViewer()
     viewerAttached = true
-    if (arming) publisher.publishState(agentStreamFramesSubject(forSession))
+    if (arming || reannounce) publisher.publishState(agentStreamFramesSubject(forSession))
+    if (reannounce) {
+      reannounce = false
+      publisher.publishReplacement(agentStreamFramesSubject(forSession))
+    }
     return answer
   }
 
@@ -317,24 +480,27 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
    *  previous one, and a viewer opening the new id must not be served it. */
   const moveTo = (next: string): void => {
     if (control.stopped || next === runtimeSession) return
-    // A fixed Envoy id keeps its viewer, not its old conversation or transcript reader.
-    const keepViewer = !options.followsSessionId && publisher.watched
-    transcript?.stop()
-    transcript = undefined
+    const sameSubject = !options.followsSessionId
+    stopTranscript()
     runtimeSession = next
     if (options.followsSessionId) session = next
     seenTranscriptRows.clear()
     lastStepTurn = undefined
     lastStepIndex = undefined
-    publisher.reset()
     stream.reset()
-    if (keepViewer) publisher.noteViewer()
-    viewerAttached = keepViewer
-    commandsRefreshedOnWatchAt = Number.NEGATIVE_INFINITY
-    // `reset` dropped the two header frames with the conversation; what the mod already said
-    // still holds, so they are put back under the new id rather than read again.
-    publishSettings()
-    publishCommands()
+    if (sameSubject) {
+      publisher.replaceConversation(framesSubject())
+      // The next watch also covers a viewer that did not receive the clearing frame.
+      reannounce = true
+      publishSettings()
+    } else {
+      publisher.reset()
+      viewerAttached = false
+      reannounce = false
+      commandsRefreshedOnWatchAt = Number.NEGATIVE_INFINITY
+      publishSettings()
+      publishCommands()
+    }
     // The old id's control subject goes at once, and the new id's is taken once the connection
     // may take it (`AgentStreamOptions.admitted`): a later `/clear` before then takes its own.
     if (options.followsSessionId) control.moved()
@@ -379,22 +545,25 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       if (firstStep) {
         lastStepTurn = event.turnId
         lastStepIndex = event.index
+        stepAnchor = undefined
+      }
+      if (event.kind === "turn-start" || event.kind === "turn-complete") stepAnchor = undefined
+      if (
+        event.kind === "append" &&
+        event.door === "response" &&
+        stepAnchor !== undefined &&
+        stepAnchor.position === undefined
+      ) {
+        matchPosition(event.uuid, stepAnchor)
       }
       const runtimeDelivery =
         event.kind === "append" &&
         event.door === "delivery" &&
         event.origin.kind !== "composer" &&
         event.origin.kind !== "peer"
-      if (firstStep || runtimeDelivery) {
-        // Read the rows already on disk before a new response or possible duplicate delivery.
-        // Do not wait for discovery or scan the file on each snapshot of the same step.
-        const owner = transcript
-        const pending = owner?.flush()
-        if (pending !== undefined) {
-          await pending
-          if (control.stopped || transcript !== owner) continue
-        }
-      }
+      // Read through an already-followed file before a response or delivery is drawn. Only the
+      // projected frames wait; the next event still reaches the input router immediately.
+      if (firstStep || runtimeDelivery) readThrough()
       if (event.kind === "append" && seenTranscriptRows.has(event.uuid)) continue
       stream.record(framesSubject(), event)
       // A step is the one event that can change the thinking level, and the model event is the
@@ -402,9 +571,21 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       if (event.kind === "step" || event.kind === "model") publishSettings()
     }
   })()
-  void reading.catch((error: unknown) => {
-    warn(`the live view stopped reading this session's events — ${messageFor(error)}`)
-  })
+  void reading
+    .finally(() => {
+      try {
+        if (!control.stopped && journalRead !== undefined) {
+          for (const row of journalRead.rows) publishRow(...row)
+        }
+      } finally {
+        stopTranscript()
+      }
+    })
+    .catch((error: unknown) => {
+      if (!control.stopped) {
+        warn(`the live view stopped reading this session's events — ${messageFor(error)}`)
+      }
+    })
 
   control.start()
 
@@ -419,10 +600,11 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     },
     stop(): void {
       control.stop()
-      transcript?.stop()
+      stopTranscript()
     },
     useConnection(next: ChannelConnection): void {
       // A NATS reconnection changes where a frame goes, not which Claude transcript owns it.
+      reannounce = true
       control.useConnection(next)
     },
     sessionAdopted(previous: string, next: string): void {

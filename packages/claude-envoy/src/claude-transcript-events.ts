@@ -1,6 +1,10 @@
 import { AGENT_STREAM_LIMITS, capAgentStreamText } from "@legion/contracts"
 import { messageFor } from "@legion/envoy-client/errors"
-import type { AgentStreamEvent } from "@legion/pi-shared/agent-stream"
+import type {
+  AgentStreamEvent,
+  AgentStreamPosition,
+  PositionedAgentStreamEvent,
+} from "@legion/pi-shared/agent-stream"
 import { followTranscript, type TranscriptFollower } from "./codex/codex-transcript"
 import { waitForTranscript } from "./legion-claim"
 
@@ -35,27 +39,12 @@ function fields(value: unknown): Record<string, unknown> | undefined {
 }
 
 /** Project only main-loop events whose conversation record is not supplied by the mod. */
-function readEvent(line: string, sessionId: string): AgentStreamEvent | undefined {
-  let raw: unknown
-  try {
-    raw = JSON.parse(line)
-  } catch {
-    return undefined
-  }
-  const row = fields(raw)
-  if (
-    row === undefined ||
-    row["sessionId"] !== sessionId ||
-    row["isSidechain"] === true ||
-    row["agentId"] !== undefined ||
-    typeof row["uuid"] !== "string" ||
-    typeof row["timestamp"] !== "string"
-  ) {
-    return undefined
-  }
-  const timestamp = Date.parse(row["timestamp"])
-  if (!Number.isFinite(timestamp)) return undefined
-  const base = { role: "event", id: row["uuid"], timestamp } as const
+function readEvent(
+  row: Record<string, unknown>,
+  id: string,
+  timestamp: number,
+): AgentStreamEvent | undefined {
+  const base = { role: "event", id, timestamp } as const
 
   if (row["type"] === "user") {
     // Claude persists the input to the follow-up turn here. The raw queue and SDK notice are
@@ -111,27 +100,69 @@ function readEvent(line: string, sessionId: string): AgentStreamEvent | undefine
 }
 
 export interface ClaudeTranscriptFollower {
+  /** Cancel discovery as well as an open file follower. */
   stop(): void
+  /** Read through the current journal head once discovery and initial catch-up have finished. */
   flush(): Promise<void> | undefined
 }
 
 export function followClaudeTranscriptEvents(
   configDir: string,
   sessionId: string,
-  record: (event: AgentStreamEvent) => void,
+  place: (uuid: string, sortAt: number) => AgentStreamPosition | undefined,
+  record: (row: PositionedAgentStreamEvent) => void,
+  backfill: (rows: readonly PositionedAgentStreamEvent[]) => void,
   warn: (message: string) => void,
+  discover: typeof waitForTranscript = waitForTranscript,
 ): ClaudeTranscriptFollower | undefined {
   if (!SESSION_UUID.test(sessionId)) return undefined
   const abort = new AbortController()
   let follower: TranscriptFollower | undefined
-  void waitForTranscript(configDir, sessionId, abort.signal)
+  let sortAt = Number.NEGATIVE_INFINITY
+  let initial: Map<string, PositionedAgentStreamEvent> | undefined = new Map()
+  void discover(configDir, sessionId, abort.signal)
     .then((path) => {
       if (abort.signal.aborted) return
       follower = followTranscript(
         path,
         (line) => {
-          const event = readEvent(line, sessionId)
-          if (event !== undefined) record(event)
+          if (abort.signal.aborted) return
+          let raw: unknown
+          try {
+            raw = JSON.parse(line)
+          } catch {
+            return
+          }
+          const row = fields(raw)
+          if (
+            row === undefined ||
+            row["sessionId"] !== sessionId ||
+            row["isSidechain"] === true ||
+            row["agentId"] !== undefined ||
+            typeof row["timestamp"] !== "string"
+          ) {
+            return
+          }
+          const timestamp = Date.parse(row["timestamp"])
+          if (!Number.isFinite(timestamp)) return
+          sortAt = Math.max(sortAt, timestamp)
+          const id = row["uuid"]
+          if (typeof id !== "string" || id === "") return
+          // `place` is called in file order for every candidate, even when no event is exposed.
+          const position = place(id, sortAt)
+          if (position === undefined) return
+          const event = readEvent(row, id, timestamp)
+          if (event === undefined) return
+          if (initial === undefined) {
+            record({ event, position })
+            return
+          }
+          if (initial.has(event.id)) return
+          initial.set(event.id, { event, position })
+          if (initial.size > AGENT_STREAM_LIMITS.historyMessages) {
+            const oldest = initial.keys().next()
+            if (!oldest.done) initial.delete(oldest.value)
+          }
         },
         {
           name: "Claude Code",
@@ -140,6 +171,12 @@ export function followClaudeTranscriptEvents(
           },
         },
       )
+      return follower.caughtUp.then(() => {
+        if (abort.signal.aborted || initial === undefined) return
+        const caughtUp = [...initial.values()]
+        initial = undefined
+        backfill(caughtUp)
+      })
     })
     .catch((error: unknown) => {
       if (!abort.signal.aborted) {
@@ -148,9 +185,10 @@ export function followClaudeTranscriptEvents(
     })
   return {
     stop() {
+      initial = undefined
       abort.abort()
       follower?.stop()
     },
-    flush: () => follower?.flush(),
+    flush: () => (initial === undefined ? follower?.flush() : undefined),
   }
 }

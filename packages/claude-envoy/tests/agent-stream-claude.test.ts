@@ -91,7 +91,8 @@ function harness(options: HarnessOptions = {}): Harness {
   const stream = createClaudeAgentStream({
     isPane: options.isPane === true,
     now,
-    publisher,
+    record: (subject, message, streaming, dispatchId) =>
+      publisher.record(subject, message, streaming, dispatchId),
     ...(options.appendedRow === undefined ? {} : { appendedRow: options.appendedRow }),
     ...(options.runsCommandRow === undefined ? {} : { runsCommandRow: options.runsCommandRow }),
     ...(options.runsUnreadPrompt === undefined
@@ -497,11 +498,21 @@ test("a foreign plugin note names its source and a claimed Envoy card stays ordi
       uuid: "row-theirs",
     }),
   )
+  feed(
+    appendRow("notice", [{ text: "Public plugin announcement", type: "text" }], {
+      origin: { kind: "plugin", name: "sample" },
+      uuid: "row-public",
+    }),
+  )
 
   const kept = messages(live.replay())
   expect(kept.map((message) => message.parts)).toEqual([
     [{ text: card, type: "text" }],
     [{ text: "Claude Code plugin spike-mod3p:", type: "text" }],
+    [
+      { text: "Claude Code plugin sample:", type: "text" },
+      { text: "Public plugin announcement", type: "text" },
+    ],
   ])
   expect(
     live.published.filter((frame) => frame.kind === "message").map((frame) => frame.message),
@@ -783,10 +794,7 @@ test("a terminal rename keeps its command echo and names the separate engine not
 
   expect(messages(live.replay()).map((message) => message.parts)).toEqual([
     [{ text: "/rename m1 rename probe", type: "text" }],
-    [
-      { text: "Claude Code:", type: "text" },
-      { text: reminder, type: "text" },
-    ],
+    [{ text: "Claude Code:", type: "text" }],
   ])
 })
 
@@ -1038,14 +1046,8 @@ test("Claude tool messages and engine deliveries name their source before the re
   )
   const kept = messages(live.replay())
   expect(kept.map((message) => message.parts)).toEqual([
-    [
-      { text: "Claude Code tool SampleTool:", type: "text" },
-      { text: "Sample tool context\n[attachment]", type: "text" },
-    ],
-    [
-      { text: "Claude Code:", type: "text" },
-      { text: "Sample runtime delivery", type: "text" },
-    ],
+    [{ text: "Claude Code tool SampleTool:", type: "text" }],
+    [{ text: "Claude Code:", type: "text" }],
     [{ text: "I saw the contexts.", type: "text" }],
   ])
   expect(

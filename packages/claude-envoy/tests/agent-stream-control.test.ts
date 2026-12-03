@@ -25,6 +25,7 @@ import {
   startAgentStream,
 } from "../src/agent-stream-runner"
 import { sessionAdmission } from "../src/channel-connection"
+import { waitForTranscript } from "../src/legion-claim"
 import type { ModLink } from "../src/mod-link"
 import { FakeNats, useScratchState, waitFor } from "./channel-session-harness"
 
@@ -188,7 +189,7 @@ function running(
 const replayRequest = { type: "replay", v: AGENT_STREAM_PROTOCOL } as const
 const watchRequest = { type: "watch", v: AGENT_STREAM_PROTOCOL } as const
 
-function prompt(uuid: string, text: string): ModEvent {
+function prompt(uuid: string, text: string): Extract<ModEvent, { kind: "append" }> {
   return {
     door: "prompt",
     kind: "append",
@@ -221,7 +222,7 @@ function conversation(frames: readonly AgentStreamFrame[]): AgentStreamMessage[]
   return frames.flatMap((frame) => (frame.kind === "message" ? [frame.message] : []))
 }
 
-function answer(turnId: string, text: string): ModEvent {
+function answer(turnId: string, text: string): Extract<ModEvent, { kind: "step" }> {
   return {
     done: true,
     index: 0,
@@ -454,6 +455,197 @@ test("Claude guarded context shows its source without private attachment payload
   }
 })
 
+test("a task delivery before discovery stays private and delayed mod snapshots keep source order", async () => {
+  const configDir = await transcriptState()
+  const path = transcriptPath(configDir, SESSION)
+  await mkdir(dirname(path), { recursive: true })
+  const discovered = Promise.withResolvers<string>()
+  const live = running(undefined, SESSION, {
+    now: () => 9_000,
+    transcript: { configDir, discover: () => discovered.promise, sessionId: SESSION },
+  })
+  const summary = "Background work finished."
+  const wrapper = [
+    "<task-notification>",
+    "<task-id>task-record</task-id>",
+    "<output-file>private-task-path</output-file>",
+    `<summary>${summary}</summary>`,
+    "</task-notification>",
+  ].join("\n")
+  try {
+    await live.control(SESSION, watchRequest)
+    live.mod.push(
+      {
+        ...prompt("task", wrapper),
+        door: "delivery",
+        origin: { kind: "engine" },
+      },
+      { ...prompt("prompt", "The user's input."), at: 1_001 },
+      { ...answer("turn", "First step."), at: 1_003 },
+      { ...answer("turn", "Second step."), at: 1_003, index: 1 },
+    )
+    await settle()
+    expect(live.observed).toHaveLength(4)
+    expect(conversation(live.frames(SESSION)).map((row) => row.at)).toEqual([1_001, 1_003, 1_003])
+    expect(JSON.stringify(live.frames(SESSION))).not.toContain("private-task-path")
+    await writeFile(
+      path,
+      journalLine(SESSION, "task", 1_002, {
+        message: { content: wrapper, role: "user" },
+        origin: { kind: "task-notification" },
+        promptSource: "system",
+        turnOrigin: "task_notification",
+        type: "user",
+      }) +
+        journalLine(SESSION, "after-steps", 1_004, {
+          attachment: { type: "date" },
+          type: "attachment",
+        }),
+    )
+    discovered.resolve(path)
+    await waitFor(
+      async () => conversation(live.frames(SESSION)).length === 5,
+      "the bounded journal catch-up",
+    )
+    await live.control(SESSION, replayRequest, "_INBOX.delayed")
+    const replay = conversation(live.answered("_INBOX.delayed")?.frames ?? [])
+    expect(
+      replay.map((row) => [row.at, ...row.parts.map((part) => "text" in part && part.text)]),
+    ).toEqual([
+      [1_001, "The user's input."],
+      [1_002, "Claude Code task notification:", summary],
+      [1_003, "First step."],
+      [1_003, "Second step."],
+      [1_004, "Claude Code date context:"],
+    ])
+    expect(new Set(replay.map((row) => row.id)).size).toBe(5)
+    expect(
+      conversation(live.frames(SESSION)).sort(
+        (left, right) => left.at - right.at || (left.order ?? 0) - (right.order ?? 0),
+      ),
+    ).toEqual(replay)
+    expect(JSON.stringify(replay)).not.toContain("private-task-path")
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
+test("Claude journal positions reconcile late file and socket rows in live view and replay", async () => {
+  const configDir = await transcriptState()
+  const path = transcriptPath(configDir, SESSION)
+  await mkdir(dirname(path), { recursive: true })
+  const discovered = Promise.withResolvers<string>()
+  const live = running(undefined, SESSION, {
+    now: () => 9_000,
+    transcript: { configDir, discover: () => discovered.promise, sessionId: SESSION },
+  })
+  const privateText = "private-journal-only-text"
+  const nativeMessage = (uuid: string, at: number, role: "user" | "assistant") =>
+    journalLine(SESSION, uuid, at, { message: { content: privateText, role }, type: role })
+  const context = (uuid: string, at: number, type: string) =>
+    journalLine(SESSION, uuid, at, {
+      attachment: { snapshot: privateText, type },
+      type: "attachment",
+    })
+  const response = (uuid: string): Extract<ModEvent, { kind: "append" }> => ({
+    at: 1_004,
+    door: "response",
+    kind: "append",
+    message: {
+      content: [{ text: privateText, type: "text" }],
+      role: "assistant",
+      type: "assistant",
+    },
+    origin: { kind: "unclassified" },
+    uuid,
+  })
+  const settled = () => {
+    const latest = new Map<string, Extract<AgentStreamFrame, { kind: "message" }>>()
+    for (const frame of live.frames(SESSION)) {
+      if (frame.kind === "message" && frame.seq > (latest.get(frame.message.id)?.seq ?? 0)) {
+        latest.set(frame.message.id, frame)
+      }
+    }
+    return [...latest.values()].sort(({ message: left }, { message: right }) => {
+      return (
+        (left.sortAt ?? left.at) - (right.sortAt ?? right.at) ||
+        (left.order ?? 0) - (right.order ?? 0) ||
+        left.id.localeCompare(right.id)
+      )
+    })
+  }
+  const shown = (frames: readonly AgentStreamFrame[]) =>
+    conversation(frames).map((row) => [
+      row.at,
+      ...row.parts.map((part) => "text" in part && part.text),
+    ])
+  try {
+    await live.control(SESSION, watchRequest)
+    live.mod.push(
+      { ...prompt("socket-first", "First input."), at: 1_001 },
+      { ...answer("turn", "Draft."), at: 1_004, done: false },
+      response("response-first"),
+      response("response-second"),
+      { ...answer("turn", "One assistant step."), at: 1_004 },
+    )
+    await settle()
+    const before = settled()
+    expect(shown(before)).toEqual([
+      [1_001, "First input."],
+      [1_004, "One assistant step."],
+    ])
+    await writeFile(
+      path,
+      nativeMessage("socket-first", 1_001, "user") +
+        context("same-time", 1_001, "date") +
+        nativeMessage("response-first", 1_003, "assistant") +
+        context("backwards-time", 1_000, "environment") +
+        nativeMessage("response-second", 1_002, "assistant"),
+    )
+    discovered.resolve(path)
+    await waitFor(async () => settled().length === 4, "late discovery to place existing rows")
+    expect(shown(settled())).toEqual([
+      [1_001, "First input."],
+      [1_001, "Claude Code date context:"],
+      [1_004, "One assistant step."],
+      [1_000, "Claude Code environment context:"],
+    ])
+    const ids = settled()
+      .filter((frame) => before.some((old) => old.message.id === frame.message.id))
+      .map((frame) => frame.message.id)
+    expect(ids).toEqual(before.map((frame) => frame.message.id))
+
+    await appendFile(
+      path,
+      nativeMessage("file-first", 1_005, "user") + context("late-socket-context", 1_005, "date"),
+    )
+    await waitFor(
+      async () => settled().some((frame) => frame.message.id === "e:late-socket-context"),
+      "the journal row to arrive before its matching prompt",
+    )
+    live.mod.push({ ...prompt("file-first", "Second input."), at: 1_005 })
+    await settle()
+    await live.control(SESSION, replayRequest, "_INBOX.journal-position")
+    const replay = live.answered("_INBOX.journal-position")?.frames ?? []
+    expect(shown(replay)).toEqual([
+      [1_001, "First input."],
+      [1_001, "Claude Code date context:"],
+      [1_004, "One assistant step."],
+      [1_000, "Claude Code environment context:"],
+      [1_005, "Second input."],
+      [1_005, "Claude Code date context:"],
+    ])
+    expect(replay.filter((frame) => frame.kind === "message")).toEqual(settled())
+    expect(settled().every((frame) => !frame.message.streaming)).toBe(true)
+    expect(JSON.stringify(live.frames(SESSION))).not.toContain(privateText)
+    expect(JSON.stringify(replay)).not.toContain(privateText)
+  } finally {
+    live.runner.stop()
+    live.mod.close()
+  }
+})
+
 test("Claude transcript replay keeps only the latest events inside the history limit", async () => {
   const configDir = await transcriptState()
   const path = transcriptPath(configDir, SESSION)
@@ -482,6 +674,7 @@ test("Claude transcript replay keeps only the latest events inside the history l
     const frames = live.answered("_INBOX.bounded")?.frames ?? []
     const kept = conversation(frames)
     expect(kept).toHaveLength(AGENT_STREAM_LIMITS.historyMessages)
+    expect(conversation(live.frames(SESSION))).toEqual(kept)
     expect(kept[0]?.id).toBe("e:context-10")
     expect(kept.at(-1)?.id).toBe(`e:context-${count - 1}`)
     expect(Buffer.byteLength(JSON.stringify(frames))).toBeLessThanOrEqual(
@@ -503,9 +696,17 @@ test("a fixed Envoy id follows only the active Claude transcript across clear re
   await writeFile(path, notice(SESSION, "same-row-id", "Old Claude source"))
   await writeFile(nextPath, notice(CLEARED, "same-row-id", "New Claude source"))
   const id = "fixed-envoy-id"
+  const readers: AbortSignal[] = []
   const live = running(undefined, id, {
     followsSessionId: false,
-    transcript: { configDir, sessionId: SESSION },
+    transcript: {
+      configDir,
+      sessionId: SESSION,
+      discover: (dir, sessionId, signal) => {
+        readers.push(signal)
+        return waitForTranscript(dir, sessionId, signal)
+      },
+    },
   })
   try {
     await live.control(id, watchRequest)
@@ -520,8 +721,15 @@ test("a fixed Envoy id follows only the active Claude transcript across clear re
       async () => conversation(live.frames(id)).length === 2,
       "the adopted Claude transcript under the fixed Envoy id",
     )
+    expect(readers.map((signal) => signal.aborted)).toEqual([true, false])
+    const liveFrames = live.frames(id)
+    const clear = liveFrames.find((frame) => frame.kind === "conversation-cleared")
+    const published = liveFrames.filter((frame) => frame.kind === "message")
+    expect(clear?.seq).toBeGreaterThan(published[0]?.seq ?? 0)
+    expect(published[1]?.seq).toBeGreaterThan(clear?.seq ?? 0)
     expect([...live.nats.subscriptions.keys()]).toEqual([agentStreamControlSubject(id)])
     await live.control(id, replayRequest, "_INBOX.fixed")
+    expect(live.answered("_INBOX.fixed")?.frames[0]).toEqual(clear)
     const replay = conversation(live.answered("_INBOX.fixed")?.frames ?? [])
     expect(replay.map((row) => row.parts)).toEqual([
       [
@@ -544,6 +752,7 @@ test("a fixed Envoy id follows only the active Claude transcript across clear re
     )
     expect(swappedMessageIds()).toEqual(["e:after-reconnect"])
     live.runner.stop()
+    expect(readers.map((signal) => signal.aborted)).toEqual([true, true])
     await appendFile(nextPath, notice(CLEARED, "after-stop", "Stopped Claude source"))
     expect(swappedMessageIds()).toEqual(["e:after-reconnect"])
   } finally {

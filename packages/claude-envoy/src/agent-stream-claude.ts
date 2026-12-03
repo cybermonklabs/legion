@@ -6,13 +6,8 @@
  * shares (`@legion/pi-shared/agent-stream`), and builds the two frames that describe the session
  * rather than its conversation: its model and thinking level, and its slash commands.
  *
- * It owns one piece of state the publisher cannot own for it. The publisher derives a message's
- * ring slot from the message itself — an assistant message's slot is its timestamp — so every
- * snapshot of one streaming step has to carry the one timestamp that step was first seen at, and
- * two steps must never carry the same one. The allocation below does both: a step's timestamp is
- * kept under `(turnId, index)` for as long as the session lasts, and each new one is at least one
- * millisecond past the last handed out, so two steps that start inside one millisecond still land
- * in two slots.
+ * A step's snapshots share its identity and first displayed timestamp. Older mods have no
+ * stamp, so those steps receive distinct timestamps from the receiver's clock for identity.
  *
  * Nothing here opens a socket or knows about NATS: a subject is a string its caller passes in.
  */
@@ -24,7 +19,6 @@ import {
 } from "@legion/contracts"
 import {
   type AgentStreamEvent,
-  type AgentStreamPublisher,
   type AgentStreamSettingsState,
   modelReference,
 } from "@legion/pi-shared/agent-stream"
@@ -97,6 +91,7 @@ interface ClaudeStreamPart {
 interface ClaudeStreamMessage {
   readonly role: "assistant" | "user" | "toolResult"
   readonly timestamp: number
+  readonly streamId?: string
   readonly content: string | readonly ClaudeStreamPart[]
   readonly provider?: string
   readonly model?: string
@@ -105,6 +100,8 @@ interface ClaudeStreamMessage {
   readonly toolName?: string
   readonly isError?: boolean
 }
+
+type StreamInput = ClaudeStreamMessage | AgentStreamEvent
 
 /** The effort the last `turn.step` of the session ran under, and the model it ran on. Claude Code
  *  names no effort for a model that has none, so the absent `effort` is the fact that there is no
@@ -115,9 +112,16 @@ interface ObservedEffort {
 }
 
 export interface ClaudeAgentStreamDeps {
-  readonly publisher: AgentStreamPublisher
-  /** The clock a step's timestamp is allocated from, and every other message is stamped with. */
+  /** The receiver's clock for mods that do not stamp their events. */
   readonly now: () => number
+  /** Hold projected frames during an active journal read without delaying the mod observer. */
+  readonly record: (
+    subject: string,
+    message: StreamInput,
+    streaming: boolean,
+    dispatchMessageId: string | undefined,
+    source: Extract<ModEvent, { kind: "append" | "step" }>,
+  ) => void
   /**
    * Whether this session is a Legion pane rather than a terminal one. A pane is seeded with one
    * command before anything else happens in it (`PANE_SEEDED_COMMAND`), which is the daemon
@@ -251,6 +255,18 @@ function contextOrigin(origin: ModAppendOrigin): string | undefined {
   }
 }
 
+/** An older engine may deliver the task wrapper as a user-shaped row. Its persisted task input
+ *  is the only public copy. A person quoting the same wrapper is not an engine delivery. */
+function isRuntimeTaskDelivery(event: Extract<ModEvent, { kind: "append" }>): boolean {
+  if (event.door !== "delivery" || event.origin.kind !== "engine") return false
+  const text = claudeRowText(event.message.content).trim()
+  return (
+    text.startsWith("<task-notification>") &&
+    text.endsWith("</task-notification>") &&
+    /<(?:task-id|tool-use-id|output-file|status)>/.test(text)
+  )
+}
+
 /** The command the daemon's bridge seeds a fresh Legion pane with before anything else
  *  (`packages/daemon/internal/claudebridge/bridge.go:210-213`), which names the pane. */
 const PANE_SEEDED_COMMAND = "/rename"
@@ -320,35 +336,27 @@ export function claudeAgentStreamCommands(
 }
 
 export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgentStream {
-  const { isPane, publisher, now } = deps
-  /** The timestamp each `(turnId, index)` step was first seen at, which is its ring slot. */
-  const stepAt = new Map<string, number>()
-  /** The last timestamp handed to a step, so the next one is strictly past it. */
+  const { isPane, record, now } = deps
+  /** Each snapshot keeps the first time and identity of its step. */
+  const steps = new Map<string, { readonly timestamp: number; readonly streamId?: string }>()
+  /** Older mods do not stamp steps. Their timestamp also supplies their legacy frame id. */
   let allocated = 0
   let observed: ObservedEffort | undefined
   /** The effort the last pick put in force, which is the effort the mod puts on every later
    *  request that names an effort of its own, until a step disagrees or another pick changes it. */
   let picked: ModEffort | undefined
 
-  /** The timestamp this step keeps for every snapshot of it. */
-  const timestampFor = (turnId: string, index: number): number => {
-    const key = `${turnId}\u0000${index}`
-    const kept = stepAt.get(key)
+  const positionFor = (event: Extract<ModEvent, { kind: "step" }>) => {
+    const key = `${event.turnId}:${event.index}`
+    const kept = steps.get(key)
     if (kept !== undefined) return kept
-    const at = Math.max(now(), allocated + 1)
-    allocated = at
-    stepAt.set(key, at)
-    return at
-  }
-
-  const record = (
-    subject: string,
-    message: ClaudeStreamMessage,
-    streaming: boolean,
-    /** The Dispatch message this row delivered, where it is one. */
-    dispatchMessageId?: string,
-  ): void => {
-    publisher.record(subject, message, streaming, dispatchMessageId)
+    const sourceTime = event.at !== undefined && Number.isFinite(event.at)
+    if (!sourceTime) allocated = Math.max(now(), allocated + 1)
+    const position = sourceTime
+      ? { streamId: `a:claude:${key}`, timestamp: event.at }
+      : { timestamp: allocated }
+    steps.set(key, position)
+    return position
   }
 
   /** One row of the conversation as the viewer draws it: never streaming, since a row arrives
@@ -356,11 +364,28 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
    *  delivered where it is one. */
   const recordRow = (
     subject: string,
-    uuid: string,
+    event: Extract<ModEvent, { kind: "append" }>,
     role: "assistant" | "user",
     content: readonly ClaudeStreamPart[],
+    timestamp: number,
   ): void => {
-    record(subject, { content, role, tag: uuid, timestamp: now() }, false, deps.tagFor?.(uuid))
+    const { at, uuid } = event
+    const stamped = at !== undefined && Number.isFinite(at)
+    const streamId =
+      role === "assistant" || stamped ? `${role === "user" ? "u" : "a"}:claude:${uuid}` : undefined
+    record(
+      subject,
+      {
+        content,
+        role,
+        tag: uuid,
+        timestamp,
+        ...(streamId === undefined ? {} : { streamId }),
+      },
+      false,
+      deps.tagFor?.(uuid),
+      event,
+    )
   }
 
   /** One `turn.step` snapshot as the assistant message of that step. */
@@ -400,9 +425,11 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
         model: event.model,
         provider: CLAUDE_PROVIDER,
         role: "assistant",
-        timestamp: timestampFor(event.turnId, event.index),
+        ...positionFor(event),
       },
       !event.done,
+      undefined,
+      event,
     )
   }
 
@@ -413,7 +440,8 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
     // into a slot of its own: publishing both shows the viewer the same answer twice.
     if (door === "response") return
     // Use the persisted task record, which carries the timestamp and task origin.
-    if (origin.kind === "task-notification") return
+    if (origin.kind === "task-notification" || isRuntimeTaskDelivery(event)) return
+    const timestamp = event.at !== undefined && Number.isFinite(event.at) ? event.at : now()
     // A command's records and a picture's storage path add no message. Guard those before
     // giving any foreign meta row a source label.
     if (
@@ -452,7 +480,7 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
       if (isPane && isPaneSeededRename(claudeRowText(message.content))) return
       if (!foreignMeta) {
         const content = message.content.map(partOf)
-        if (content.some(shows)) recordRow(subject, uuid, "user", content)
+        if (content.some(shows)) recordRow(subject, event, "user", content, timestamp)
         return
       }
     }
@@ -469,11 +497,13 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
             content: claudeRowText(block["content"]),
             isError: block["is_error"] === true,
             role: "toolResult",
-            timestamp: now(),
+            timestamp,
             toolCallId,
             ...(origin.tool === undefined ? {} : { toolName: origin.tool }),
           },
           false,
+          undefined,
+          event,
         )
       }
       return
@@ -494,7 +524,7 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
         // this stream. Drawn, a `/cost` the person sent put `/cost` and `/usage` in front of
         // them as two messages of theirs, measured live on 2.1.310 (INFRA-1026).
         if (deps.runsCommandRow?.(uuid) === true) return
-        recordRow(subject, uuid, "user", [{ text: line, type: "text" }])
+        recordRow(subject, event, "user", [{ text: line, type: "text" }], timestamp)
         return
       }
       if (isCommandBookkeeping(message.content)) return
@@ -523,21 +553,21 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
           }
           if (content === "") return
         }
-        const event: AgentStreamEvent = {
+        const projected: AgentStreamEvent = {
           ...(content !== "" && { content }),
           id: uuid,
           origin: source,
           role: "event",
-          timestamp: now(),
+          timestamp,
         }
-        publisher.record(subject, event, false)
+        record(subject, projected, false, undefined, event)
         return
       }
       if (foreignMeta) return
     }
     const content = message.content.map(partOf)
     if (!content.some(shows)) return
-    recordRow(subject, uuid, roleOf(message), content)
+    recordRow(subject, event, roleOf(message), content, timestamp)
   }
 
   return {
@@ -583,7 +613,8 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
       }
     },
     reset(): void {
-      stepAt.clear()
+      steps.clear()
+      allocated = 0
       observed = undefined
       picked = undefined
     },

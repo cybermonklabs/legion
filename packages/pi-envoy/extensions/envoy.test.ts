@@ -18161,6 +18161,18 @@ console.log(JSON.stringify(args));
         },
         { id: "11e8e2c3", message: developer, timestamp, type: "message" },
         {
+          id: "5eed0001",
+          message: {
+            content: "private migrated hook context",
+            customType: "legacy-hook",
+            display: false,
+            role: "custom",
+            timestamp: at,
+          },
+          timestamp,
+          type: "message",
+        },
+        {
           customType: "envoy-answers-sent",
           data: { after: "developer@10", blocks: [sessionAnswersFailureLine("private error")] },
           id: "75936617",
@@ -18192,6 +18204,7 @@ console.log(JSON.stringify(args));
         ["e:omp:99327c11", ["Oh My Pi tool roster notice:", "The tool roster changed."]],
         ["e:omp:c1269466", ["Envoy notice:"]],
         ["e:omp:11e8e2c3", ["Oh My Pi developer context:"]],
+        ["e:omp:5eed0001", ["Oh My Pi plug-in or hook context:"]],
         ["e:omp:75936617", ["Envoy Dispatch answers context:"]],
         ["a10", ["Acknowledged."]],
       ];
@@ -18225,11 +18238,24 @@ console.log(JSON.stringify(args));
         timestamp: timestamp(100),
         type: "custom",
       });
+      branch.push({
+        id: "envoy-card",
+        message: {
+          content: "Card body",
+          customType: "envoy-message",
+          details: { event_id: "fixture" },
+          display: true,
+          role: "custom",
+          timestamp: 90,
+        },
+        timestamp: timestamp(110),
+        type: "message",
+      });
       branch.push(
         {
           id: "included-shell",
           message: { excludeFromContext: false, role: "bashExecution", timestamp: 10 },
-          timestamp: timestamp(101),
+          timestamp: timestamp(95),
           type: "message",
         },
         {
@@ -18240,15 +18266,71 @@ console.log(JSON.stringify(args));
         }
       );
       const replay = await replayedFrames("inbox-idle-conversation");
-      const conversation = replay.flatMap((frame) =>
-        frame.kind === "message"
-          ? frame.message.parts.flatMap((part) => ("text" in part ? [part.text] : []))
-          : []
-      );
+      const conversation = replay.flatMap((frame) => {
+        if (frame.kind !== "message") return [];
+        const first = frame.message.parts[0];
+        return [[frame.message.at, first?.type === "text" && first.text.split("\n", 1)[0]]];
+      });
       expect(conversation).toEqual([
-        "Oh My Pi date and directory reminder:",
-        "Oh My Pi shell execution:",
+        [100, "Oh My Pi date and directory reminder:"],
+        [90, "Envoy message:"],
+        [95, "Oh My Pi shell execution:"],
       ]);
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    });
+
+    test("selecting another branch replaces the watched and replayed conversation", async () => {
+      const entry = (id: string, text: string) => ({
+        content: text,
+        customType: "async-result",
+        display: true,
+        id,
+        timestamp: new Date(100).toISOString(),
+        type: "custom_message",
+      });
+      const root = entry("root", "Common branch");
+      const abandoned = entry("abandoned", "Abandoned branch");
+      const retained = entry("selected", "Selected branch");
+      const branch = [root, abandoned];
+      const { context, fixture } = await bootDirectSession("selected-conversation-branch", {
+        branch,
+        entries: [root, abandoned, retained],
+      });
+      await attachViewer();
+      const liveFrames = () =>
+        natsState.published
+          .filter((item) => item.subject === framesSubject)
+          .map((item) => JSON.parse(new TextDecoder().decode(item.data)) as AgentStreamFrame);
+      const publications = liveFrames().length;
+      await fixture.handlers.get("session_tree")?.({ newLeafId: abandoned.id }, context);
+      expect(
+        liveFrames()
+          .slice(publications)
+          .some((frame) => frame.kind === "conversation-cleared")
+      ).toBe(false);
+
+      branch.splice(1, 1, retained);
+      await fixture.handlers.get("session_tree")?.({ newLeafId: retained.id }, context);
+      await fixture.handlers.get("message_update")?.(
+        {
+          message: {
+            content: "A late draft from the abandoned branch",
+            role: "assistant",
+            timestamp: 99,
+          },
+        },
+        context
+      );
+      const selected = liveFrames()
+        .slice(publications)
+        .filter((frame) => frame.kind === "conversation-cleared" || frame.kind === "message");
+      expect(
+        selected.map((frame) => (frame.kind === "message" ? frame.message.id : frame.kind))
+      ).toEqual(["conversation-cleared", "e:omp:root", "e:omp:selected"]);
+      const replay = await replayedFrames("inbox-selected-branch");
+      expect(
+        replay.filter((frame) => frame.kind === "conversation-cleared" || frame.kind === "message")
+      ).toEqual(selected);
       await fixture.handlers.get("session_shutdown")?.({}, context);
     });
 

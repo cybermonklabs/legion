@@ -487,7 +487,7 @@ function createLink(): SessionLink {
     readonly message: ModAppendMessage
   }): void => {
     const wrote = arrived.door === "prompt" ? writer.claimRow(arrived.message.content) : undefined
-    send({ kind: "append", ...arrived, ...(wrote === undefined ? {} : { wrote }) })
+    send({ kind: "append", at: Date.now(), ...arrived, ...(wrote === undefined ? {} : { wrote }) })
   }
 
   return {
@@ -660,9 +660,12 @@ export function register(on: On): void {
     // ("their work shows as the parent's tool call").
     if (ofSubagent(e)) return yield* next(request)
     const step: StepParts = { parts: [], blocks: new Map() }
+    let at: number | undefined
     const snapshot = (done: boolean, stopReason?: ModStopReason): void => {
+      at ??= Date.now()
       link.send({
         kind: "step",
+        at,
         turnId: request.turnId,
         index: request.index,
         model: request.model,

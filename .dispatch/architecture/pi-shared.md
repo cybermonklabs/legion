@@ -9,8 +9,11 @@ The private workspace package both Oh My Pi plugins bundle (`@legion/pi-shared`)
 `src/agent-stream.ts` keeps a bounded conversation ring in the session process. Runtime adapters
 can give it a settled event with a stable source ID, a source label, and optional public content.
 The ring sends the label as the first text part, caps the event body, and substitutes placeholders
-for images and other non-text parts. It does not serialize host details or change the protocol
-version. New message snapshots carry the ring slot's first position separately from their later
-update sequence.
+for images and other non-text parts.
+It does not serialize host details or change the protocol version.
+For a journal with out-of-order timestamps, the ring orders committed rows by journal position without changing their display times.
+An adapter that reads a journal separately can supply a position or correct an existing snapshot under the same ID.
+The same ring replaces a conversation when a host changes its selected history without changing the session ID.
+It keeps the latest clearing frame in replay so late frames cannot restore abandoned rows.
 
 The handoff record's Dispatch read (`src/handoff-record.ts`) names no program of its own: its caller passes the `User-Agent` it sends, so a harness's `legion` tool names itself. That read still calls `/api/v1`, which is deprecated from the first `legion-envoy` release that carries pull request #4274, the release that first serves `/api/v2`, and which ends at the instant a deployment sets in `DISPATCH_API_V1_END`; the `User-Agent` is how Dispatch's access log tells such a caller apart until it moves.
