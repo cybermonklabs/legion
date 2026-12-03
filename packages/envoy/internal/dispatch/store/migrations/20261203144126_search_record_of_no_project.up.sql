@@ -8,8 +8,12 @@
 -- the projects of its results are of those projects, and an open viewer who does not see one of
 -- them read them. A record whose search named more projects than it kept is already held to a
 -- viewer who sees every project of the deployment, since it cannot name the rest. The replacement
--- holds a record that names no project to that same rule, or to its maker by the strict match
--- (dispatch_search_record_maker_is_viewer). With no project private every open viewer sees every
+-- holds a record that names no project to that same rule, or to its maker: by the strict match
+-- (dispatch_search_record_maker_is_viewer) for a caller that names a person or a session, and, for
+-- a caller that names neither (the shared token, a service, a results run, an anonymous request),
+-- a viewer that names neither, as every request of such a credential is, so the shared token still
+-- opens a hit of its own search while a project is private, as it does with every project public
+-- (api's TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCaller). With no project private every open viewer sees every
 -- project, and the policy's fast path (an open viewer while no project is private) passes before
 -- the function is called, so nothing changes there. Every other arm is the function as
 -- 20261202081226 wrote it, with the same arguments, result, language, volatility, cost, security
@@ -38,6 +42,9 @@ as $$
 					or (public.dispatch_viewer_open() and not exists (
 						select 1 from public.projects held where held.key = named.key and held.visibility = 'private'))))
 			else public.dispatch_search_record_maker_is_viewer($2, $3)
+				or (public.dispatch_viewer_person() is null and public.dispatch_viewer_session() is null
+					and not coalesce($2 in ('session', 'user', 'token')
+						or ($2 = 'broker-token' and not (starts_with($3, 'service:') or starts_with($3, 'ci-results:'))), false))
 				or not exists (select 1 from public.projects every_project where not public.dispatch_sees_project(every_project.key)) end
 		and (coalesce(($1->>'project_count')::int, 0) <= jsonb_array_length(coalesce($1->'projects', '[]'::jsonb))
 			or not exists (select 1 from public.projects every_project where not public.dispatch_sees_project(every_project.key))), false)

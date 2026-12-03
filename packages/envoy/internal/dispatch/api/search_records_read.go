@@ -120,20 +120,23 @@ func searchRecordSeenSQL(alias, viewerParam string) string {
 }
 
 // searchRecordMakerSQL is true where the viewer viewerParam binds made the search_records row
-// alias names, as search_records' policy matches its maker (dispatch_search_record_maker_is_viewer):
-// a session's search by the viewer's session, and a person's browser's, a personal token's and a
-// broker token's that acts for a person by the viewer's person, each login in its canonical form.
-// A record of a caller that names neither has no maker among the viewers.
+// alias names, as search_records' policy matches its maker for a record of no project
+// (dispatch_search_record_visible, 20261203144126): a session's search by the viewer's session, and
+// a person's browser's, a personal token's and a broker token's that acts for a person by the
+// viewer's person, each login in its canonical form; and the search of a caller that names neither
+// (the shared token, a service, a results run, an anonymous request) by a viewer that names
+// neither, as every request of such a credential is.
 func searchRecordMakerSQL(alias, viewerParam string) string {
 	caller, kind := alias+".caller_id", alias+".caller_kind"
 	person := `public.dispatch_canonical_login(` + caller + `) = ` + access.ViewerPerson(viewerParam)
+	namesNoViewer := `(` + access.ViewerPerson(viewerParam) + ` is null and ` + viewerParam + `::jsonb->>'session' is null)`
 	return `coalesce(case
 		when ` + kind + ` = ` + store.QuoteLiteral(accesslog.KindSession) + ` then ` + caller + ` = ` + viewerParam + `::jsonb->>'session'
 		when ` + kind + ` in (` + store.QuoteLiteral(accesslog.KindUser) + `, ` + store.QuoteLiteral(accesslog.KindToken) + `) then ` + person + `
 		when ` + kind + ` = ` + store.QuoteLiteral(accesslog.KindBrokerToken) + `
-			then not (starts_with(` + caller + `, ` + store.QuoteLiteral(serviceLoginPrefix) + `)
-				or starts_with(` + caller + `, ` + store.QuoteLiteral(brokerResultsWriterPrefix) + `)) and ` + person + `
-		else false end, false)`
+			then case when starts_with(` + caller + `, ` + store.QuoteLiteral(serviceLoginPrefix) + `)
+				or starts_with(` + caller + `, ` + store.QuoteLiteral(brokerResultsWriterPrefix) + `) then ` + namesNoViewer + ` else ` + person + ` end
+		else ` + namesNoViewer + ` end, false)`
 }
 
 // searchRecordsList is the read's page: 100 records where a request names no limit, and 500 at
