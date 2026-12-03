@@ -45,8 +45,8 @@ var settledFields = settledHead(fixHead, "build=succeeded", "unit=failed")
 // job runs, and k-ci and k-ci2, which a CI job runs.
 var fixChecks = []string{"k-unit", "k-ci", "k-ci2"}
 
-// fixRig is LEGION-208 on the plan its owner gave, or on the project's default steps, whose first
-// step started in this release, so its task takes a fix, and every fact applied through engine.
+// fixRig is LEGION-208 on the plan its owner gave, or on the project's default steps, its run
+// marked as one that takes a fix (newFixRig), and every fact applied through engine.
 type fixRig struct {
 	t      *testing.T
 	pool   *pgxpool.Pool
@@ -240,9 +240,10 @@ func TestAFixesCITaskGetsOneRepairAssignmentInBothOrders(t *testing.T) {
 	}
 }
 
-// An issue with no plan its owner gave walks the default steps this release writes at its first
-// step, and those take a fix: a failure while its review runs starts one, at the implementer's
-// place.
+// An issue with no plan its owner gave walks the project's default steps (Config.DefaultSteps),
+// which its first step stores as its run's walk, and its run, marked as newFixRig marks every run
+// of these tests, takes a fix as a run on its owner's plan does: a failure while its review runs
+// starts a fix at the implementer's place, and the fix reads the check's job first.
 func TestAnIssueOnTheDefaultStepsGetsAFix(t *testing.T) {
 	t.Parallel()
 	r := newFixRig(t, engineRunningByDefault(t, "implementer", "reviewer"), nil, TriggerImplementationReady)

@@ -4109,9 +4109,11 @@ func designReview(decision DecisionKind) bool {
 //
 // `ci-failed` is a check that a CI job runs failing at the head of a task where no fix takes the
 // failure, which the task's owner is told of once for that check at that head
-// (Store.TellOwnerOnce): its reason names the check and the head and,
-// where a fix ran for it, that its one fix ended. No earlier release decodes it, so the way back
-// of migration 20261130205630_fix_beside_steps deletes its unsent rows.
+// (Store.TellOwnerOnce), in workflow's ciFailedNotice: its reason names the check, quoted, and the
+// head, what keeps a fix from it, which is that no fix takes it and, where a fix ran for it, that
+// its one fix ended (endFailure), or that no branch beside the task can be named (refuseFixName),
+// and what the owner can decide. No earlier release decodes it, so the way back of migration
+// 20261130205630_fix_beside_steps deletes its unsent rows.
 //
 // `workspace-kept` (WorkspaceKeptNotice) is a pod no role runs in that the daemon keeps for its
 // disk, or a pod an update round kept for its disk; `workspace-taken` (WorkspaceTakenNotice) is a

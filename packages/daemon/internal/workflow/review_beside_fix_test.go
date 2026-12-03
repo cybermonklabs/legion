@@ -143,9 +143,10 @@ func TestAPushOfTheFixReasksNoReview(t *testing.T) {
 }
 
 // The control, kept: beside the fix only the commit the review step started at decides beside the
-// pull request's head. A review whose footer names Z, neither X nor Y, is refused as today, and the
-// issue stays in reviewing with the refusal kept for the stuck notice; and with no fix beside the
-// review, a review of X is refused at Y, as today.
+// pull request's head. A review whose footer names Z, neither X nor Y, is refused as a footer that
+// names a commit other than the head Y, and the issue stays in reviewing with the refusal kept for
+// the stuck notice; and with no fix beside the review only the head decides, so a review of X is
+// refused the same way, at Y.
 func TestAReviewOfAnotherHeadStillWaits(t *testing.T) {
 	t.Parallel()
 	r := besideTheFix(t)

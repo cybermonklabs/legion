@@ -2021,7 +2021,7 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 		return err
 	}
 	d := *m.claim.Pending
-	token, generation, role, loc := m.claim.Token, m.claim.Generation, m.claim.Role, m.claim.Locator
+	token, issue, generation, role, loc := m.claim.Token, m.claim.Issue, m.claim.Generation, m.claim.Role, m.claim.Locator
 	adopting := m.adopts(d)
 	prompt, carried := d.message(m.claim)
 	m.carried.abandoned = m.carried.abandoned || carried.abandoned
@@ -2037,20 +2037,24 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 	m.goroutines++
 	go func() {
 		// The send runs on a goroutine of its own, so its adoption, its prompt and its outcome's
-		// decision share one fresh context, one after another.
+		// decision share one fresh context, one after another. The goroutine holds no lock of the
+		// machine, so it reads only what this decision took of the claim and writes nothing of the
+		// machine: what the adoption learned of the pod reaches the machine with the outcome, whose
+		// decision records it (fenceOutcome).
 		working := m.worker()
+		var fixCopyPod string
 		var err error
 		if adopting {
-			err = m.adopt(working, role, loc, &d)
+			fixCopyPod, err = m.adopt(working, token, issue, role, loc, &d)
 		}
 		if err == nil {
 			sending, cancel := context.WithTimeout(working, m.deps.Timeouts.RPC)
 			err = conn.Prompt(sending, d.ID, prompt)
 			cancel()
 		}
-		var ev Event = PromptAcked{Claim: token, Generation: generation, DeliveryID: d.ID}
+		var ev Event = PromptAcked{Claim: token, Generation: generation, DeliveryID: d.ID, FixCopyPod: fixCopyPod}
 		if err != nil {
-			ev = PromptRefused{Claim: token, Generation: generation, DeliveryID: d.ID, Err: err}
+			ev = PromptRefused{Claim: token, Generation: generation, DeliveryID: d.ID, Err: err, FixCopyPod: fixCopyPod}
 		}
 		if err := m.Handle(working, ev); err != nil {
 			m.log.Error("supervise: prompt outcome", "delivery", d.ID, "error", err)
@@ -2225,32 +2229,40 @@ func (m *Machine) issueInTurn(copies WorkingCopies) (claim.Token, bool) {
 // adopted the task's working copy as it always did; the task must not run there, so the send fails
 // with an error that wraps runtime.ErrAdoptionUnsupported, which the refusal charges nothing
 // (table.go's refused), and that pod is asked no such adoption again (awaitsNewerShim).
-func (m *Machine) adopt(ctx context.Context, role claim.Role, loc *runtime.Locator, d *Delivery) error {
+//
+// adopt runs on the send's goroutine, which holds no lock of the machine, so it reads none of the
+// machine's claim, which a decision may write meanwhile (a rebuild's build among them): the claim's
+// token, issue, role and locator are the ones startSend took under the lock. Nor does it write
+// anything of the machine. An answer that echoes the fix's working copy answers the pod (podOf)
+// whose shim made it, "" where d names no fix's commit, and the send's outcome carries the pod to
+// the decision that records it (Machine.fixCopyPod, fenceOutcome).
+func (m *Machine) adopt(ctx context.Context, token claim.Token, issue string, role claim.Role, loc *runtime.Locator, d *Delivery) (string, error) {
 	if loc == nil {
-		return fmt.Errorf("adopt the working copy of %s: the claim has no locator", m.claim.Token)
+		return "", fmt.Errorf("adopt the working copy of %s: the claim has no locator", token)
 	}
-	id, err := m.deps.Identity(ctx, role, m.claim.Issue)
+	id, err := m.deps.Identity(ctx, role, issue)
 	if err != nil {
-		return fmt.Errorf("%w: the git identity of %s: %w", runtime.ErrIdentityUnavailable, m.claim.Token, err)
+		return "", fmt.Errorf("%w: the git identity of %s: %w", runtime.ErrIdentityUnavailable, token, err)
 	}
 	started := m.deps.Clock.Now()
 	adoption := runtime.Adoption{FixFrom: d.FixFrom, MoveTo: d.MoveTo, FixBranch: d.FixBranch}
 	adopted, err := m.deps.Runtime.AdoptWorkingCopy(ctx, *loc, id, adoption)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if (d.FixFrom != "" && adopted.FixDir == "") || adopted.MovedTo != d.MoveTo {
-		return fmt.Errorf("%w: adopt the working copy of %s for delivery %s naming fixFrom %q, fixBranch %q and moveTo %q: the shim answered fixDir %q and movedTo %q",
-			runtime.ErrAdoptionUnsupported, m.claim.Token, d.ID, d.FixFrom, d.FixBranch, d.MoveTo, adopted.FixDir, adopted.MovedTo)
+		return "", fmt.Errorf("%w: adopt the working copy of %s for delivery %s naming fixFrom %q, fixBranch %q and moveTo %q: the shim answered fixDir %q and movedTo %q",
+			runtime.ErrAdoptionUnsupported, token, d.ID, d.FixFrom, d.FixBranch, d.MoveTo, adopted.FixDir, adopted.MovedTo)
 	}
+	fixCopyPod := ""
 	if d.FixFrom != "" {
 		// The pod's shim makes the fix's copy, so a later fix's adoption there waits only for the
 		// turns in that copy (copiesOf).
-		m.fixCopyPod = podOf(loc)
+		fixCopyPod = podOf(loc)
 	}
 	m.log.Info("supervise: the working copy was adopted for the phase task",
 		"delivery", d.ID, "phase", string(d.Phase), "identity", id.Name, "took", m.deps.Clock.Now().Sub(started))
-	return nil
+	return fixCopyPod, nil
 }
 
 // confirmCarrying records that the pending delivery's turn started: the claim and the delivery
