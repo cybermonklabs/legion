@@ -40,12 +40,21 @@ function world() {
     return file;
   };
   const shimFile = executable(shim);
-  function check(reason = "", lines: string[] = []) {
+  function check(reason = "", lines: string[] = [], inventory?: string) {
     const text = [`HOME=${home}`, `PATH=${shim}`, ...lines].join("\n");
     writeFileSync(pane, text, { mode: 0o600 });
     const result = spawnWithin(
       { ...SCRIPT_RUN, part: "controller-p0-world-check.ts" },
-      [process.execPath, "--no-env-file", script, pane, shim, fixed, passwd],
+      [
+        process.execPath,
+        "--no-env-file",
+        script,
+        pane,
+        shim,
+        fixed,
+        passwd,
+        ...(inventory === undefined ? [] : [inventory]),
+      ],
       { cwd: run, env: { ...bunCacheOff, HOME: processHome, AGENT_SECRETS_URL: broker } }
     );
     expect({
@@ -88,15 +97,15 @@ test("T47: refuses a PATH that cannot reach the shim", () => {
   symlinkSync(w.shimFile, path.join(w.fixed, "agent-secrets"));
   const directory = w.dir("directory");
   mkdirSync(path.join(directory, "agent-secrets"));
-  w.check(`the pane PATH cannot reach the agent-secrets shim: ${w.shimFile}`, [
-    `PATH=${directory}`,
-  ]);
+  w.check("the pane PATH cannot reach the agent-secrets shim", [`PATH=${directory}`]);
 });
 
 test("T47: refuses another executable even after the shim in PATH", () => {
   const w = world();
   const other = w.executable(w.dir("other bin"));
-  w.check(`another agent-secrets executable: ${other}`, [`PATH=${w.shim}:${path.dirname(other)}`]);
+  w.check("another agent-secrets executable in entry 2 of the pane's PATH", [
+    `PATH=${w.shim}:${path.dirname(other)}`,
+  ]);
 });
 
 test("T47: ignores another executable on an overridden PATH", () => {
@@ -109,26 +118,32 @@ test("T47: ignores another executable on an overridden PATH", () => {
 test("T47: resolves a relative PATH entry against the pane's working directory", () => {
   const w = world();
   mkdirSync(path.join(w.cwd, "relative"));
-  const other = w.executable(path.join(w.cwd, "relative"));
-  w.check(`another agent-secrets executable: ${other}`, [`PATH=${w.shim}:relative`]);
+  w.executable(path.join(w.cwd, "relative"));
+  w.check("another agent-secrets executable in entry 2 of the pane's PATH", [
+    `PATH=${w.shim}:relative`,
+  ]);
 });
 
 test("T47: checks the pane's working directory for an empty PATH entry", () => {
   const w = world();
-  const inCwd = w.executable(w.cwd);
-  w.check(`another agent-secrets executable: ${inCwd}`, [`PATH=${w.shim}:`]);
+  w.executable(w.cwd);
+  w.check("another agent-secrets executable in entry 2 of the pane's PATH", [`PATH=${w.shim}:`]);
 });
 
 test("T47: refuses another executable in the fixed directory without changing its mode", () => {
   const w = world();
   const other = w.executable(w.fixed);
-  w.check(`another agent-secrets executable: ${other}`);
+  w.check("another agent-secrets executable in /opt/legion/bin");
   expect(statSync(other).mode & 0o777).toBe(0o700);
 });
 
 test("T47: refuses an executable from an enabled plugin profile entry without naming its path", () => {
   const w = world();
   const packageDir = w.dir("test-profile-package");
+  writeFileSync(
+    path.join(packageDir, "package.json"),
+    JSON.stringify({ name: "test-profile-package", version: "1.0.0", omp: { bin: ["bin"] } })
+  );
   const bin = path.join(packageDir, "bin");
   mkdirSync(bin);
   const other = path.join(bin, "agent-secrets");
@@ -152,25 +167,42 @@ test("T47: refuses an executable from an enabled plugin profile entry without na
       marketplace: [],
     })
   );
-  const pane = path.join(run, "pane.env");
-  writeFileSync(pane, `HOME=${w.home}\nPATH=${w.shim}\n`, { mode: 0o600 });
-
-  const result = spawnWithin(
-    { ...SCRIPT_RUN, part: "controller-p0-world-check.ts" },
-    [process.execPath, "--no-env-file", script, pane, w.shim, w.fixed, w.passwd, listing],
-    { cwd: run, env: { ...bunCacheOff } }
-  );
-  expect({
-    code: result.exitCode,
-    stdout: result.stdout.toString(),
-    stderr: result.stderr.toString(),
-  }).toEqual({
-    code: 1,
-    stdout: "",
-    stderr: "another agent-secrets executable in a plugin bin directory\n",
-  });
+  w.check("another agent-secrets executable in a plugin bin directory", [], listing);
   expect(existsSync(`${other}.launched`)).toBe(false);
-  expect(existsSync(w.marker)).toBe(false);
+});
+
+test("T47: refuses invalid or unsupported plugin inventories without printing their contents", () => {
+  const w = world();
+  const inventory = path.join(path.dirname(w.cwd), "plugins.json");
+  const role = "the controller profile's plugin inventory";
+  w.check(`cannot read ${role}`, [], inventory);
+  writeFileSync(inventory, `not JSON: ${fixtureSecret("plugfile")}`);
+  w.check(`${role} is not valid JSON`, [], inventory);
+  for (const data of [
+    { npm: [], marketplace: [{ path: w.home }] },
+    { npm: [], marketplace: [], unsupported: [{ path: w.home }] },
+    { npm: [{ enabled: "false", path: w.home }], marketplace: [] },
+    { npm: [{ enabled: true, path: "relative" }], marketplace: [] },
+  ]) {
+    writeFileSync(inventory, JSON.stringify(data));
+    w.check(`${role} is invalid`, [], inventory);
+  }
+});
+
+test("T47: refuses an enabled plugin with an unreadable or malformed manifest", () => {
+  const w = world();
+  const packageDir = w.dir(fixtureSecret("plugdir"));
+  const inventory = path.join(path.dirname(w.cwd), "plugins.json");
+  writeFileSync(
+    inventory,
+    JSON.stringify({ npm: [{ enabled: true, path: packageDir }], marketplace: [] })
+  );
+  const manifest = path.join(packageDir, "package.json");
+  w.check("cannot read an enabled plugin manifest", [], inventory);
+  writeFileSync(manifest, `not JSON: ${fixtureSecret("manifest")}`);
+  w.check("an enabled plugin manifest is not valid JSON", [], inventory);
+  writeFileSync(manifest, JSON.stringify({ omp: { bin: ["../outside"] } }));
+  w.check("an enabled plugin manifest is invalid", [], inventory);
 });
 
 test.each([
@@ -201,7 +233,7 @@ test("T47: names the pane settings file, not its broker value, and leaves it unc
   const w = world();
   const paneConfig = settingsPath(w.home);
   writeFileSync(paneConfig, brokerSettings, { mode: 0o600 });
-  w.check(`the settings file names a broker: ${paneConfig}`);
+  w.check("the settings file under the pane's HOME names a broker");
   expect(readFileSync(paneConfig, "utf8")).toBe(brokerSettings);
 });
 
@@ -216,7 +248,15 @@ test("T47: checks the passwd home even with a clean pane HOME", () => {
   writeFileSync(settingsPath(w.home), brokerSettings, { mode: 0o600 });
   const passwdConfig = settingsPath(w.passwd);
   writeFileSync(passwdConfig, brokerLine, { mode: 0o600 });
-  w.check(`the settings file names a broker: ${passwdConfig}`, [`HOME=${w.dir("clean-home")}`]);
+  w.check("the settings file under the password-file home names a broker", [
+    `HOME=${w.dir("clean-home")}`,
+  ]);
+});
+
+test("T47: reports the password-file home when pane HOME is empty", () => {
+  const w = world();
+  writeFileSync(settingsPath(w.passwd), brokerLine, { mode: 0o600 });
+  w.check("the settings file under the password-file home names a broker", ["HOME="]);
 });
 
 describe("settings FIFO", () => {
@@ -228,7 +268,7 @@ describe("settings FIFO", () => {
       const file = settingsPath(w.home);
       const fifo = spawnWithin({ ...RIG_STEP, part: "mkfifo" }, ["mkfifo", file]);
       expect(fifo.exitCode).toBe(0);
-      w.check(`the settings file is not a regular file: ${file}`);
+      w.check("the settings file under the pane's HOME is not a regular file");
     },
     limit
   );
@@ -255,6 +295,7 @@ describe("T47: a failing world check prints no home, client path or settings tex
     const passwdHome = made(fixtureSecret("pwhome"));
     plant(settingsPath(where === "pane" ? paneHome : passwdHome));
     const pane = path.join(run, "pane.env");
+    // fixture-secret-next-line: this pane file holds synthetic HOME and PATH values, not credentials
     writeFileSync(pane, `HOME=${paneHome}\nPATH=${shim}\n`, { mode: 0o600 });
     const result = spawnWithin(
       { ...SCRIPT_RUN, part: "controller-p0-world-check.ts" },
@@ -312,6 +353,7 @@ describe("T47: a failing world check prints no home, client path or settings tex
       const other = path.join(homeBin, "agent-secrets");
       writeFileSync(other, "#!/bin/sh\n", { mode: 0o700 });
       const pane = path.join(run, "pane.env");
+      // fixture-secret-next-line: this pane file holds synthetic HOME and PATH values, not credentials
       writeFileSync(pane, `HOME=${paneHome}\nPATH=${shim}:${homeBin}\n`, { mode: 0o600 });
       const result = spawnWithin(
         { ...SCRIPT_RUN, part: "controller-p0-world-check.ts" },

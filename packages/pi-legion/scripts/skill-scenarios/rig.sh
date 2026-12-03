@@ -2894,12 +2894,42 @@ capture_controller_envoy() {
   ) || fail "could not capture the controller's Envoy sends"
 }
 
-# controller_session NAME runs a fresh controller from the label's launch and keeps the proxy's
-# write records. The tick starts its turn; no RPC start prompt or activity report is expected.
+# controller_profile_plugin BOUND ARGS... runs a plugin command without opening a session.
+# Match launch_rpc's cwd and literal pane exports. Resolve the programs before reading pane PATH.
+controller_profile_plugin() {
+  (
+    set +x
+    local bound=$1 omp timer
+    shift
+    omp=$(rig_omp "$pin" "$pin_sha256") || exit 1
+    timer=$(type -P timeout) || exit 1
+    [[ $omp = /* ]] || omp=$PWD/$omp
+    [[ $timer = /* ]] || timer=$PWD/$timer
+    # shellcheck disable=SC2016 # the clean Bash expands its own variables
+    env -i "$BASH" -c '
+      cd -- "$1" || exit 1
+      export -n PWD OLDPWD
+      mapfile -t vars <"$2" || exit 1
+      for var in "${vars[@]}"; do export "$var"; done
+      export -n SHLVL
+      shift 2
+      exec "$@"
+    ' bash "$R/cwd" "$R/pane.env" "$timer" "$bound" "$omp" plugin "$@" </dev/null
+  ) 2>/dev/null
+}
+
+# controller_plugin_inventory BOUND FILE keeps the listing private.
+controller_plugin_inventory() {
+  (umask 077 && controller_profile_plugin "$1" list --json >"$2") 2>/dev/null ||
+    fail "cannot list plugins in the controller profile"
+}
+
+# controller_session NAME FIXED_CLIENT_DIR runs a fresh controller from the label's launch.
+# It keeps the proxy's write records. The tick starts the turn without an RPC start prompt.
+# A controller does not report activity.
 controller_session() {
   local fixture=$R/fixture.json project port rpc_reports_activity=0 rpc_controller_started_ms=''
   local timeout_seconds=${SKILL_SCENARIOS_TIMEOUT:-1500}
-  local passwd_entry passwd_home world_error
   project=$(jq -er .project "$fixture")
   mkdir -p "$R/texts" "$R/state"
   (umask 077 && mkdir "$R/secrets" && openssl rand -hex 16 >"$R/secrets/boot")
@@ -2915,12 +2945,18 @@ controller_session() {
   controller_launch "$fixture" "http://127.0.0.1:$port"
   cp "$(jq -r .systemPromptFile "$R/texts/launch-answer.json")" "$R/system-prompt.md"
   route_scored_model "$1" "$timeout_seconds"
-  passwd_entry=$(getent passwd "$UID" 2>/dev/null) ||
-    fail "could not determine the password-database home for the current user"
-  IFS=: read -r _ _ _ _ _ passwd_home _ <<<"$passwd_entry"
-  [[ $passwd_home = /* ]] || fail "could not determine the password-database home for the current user"
-  world_error=$(bun --no-env-file "$here/controller-p0-world-check.ts" "$R/pane.env" \
-    "$R/bin" /opt/legion/bin "$passwd_home" 2>&1) || fail "$world_error"
+  (
+    set +x
+    local inventory=$R/secrets/controller-plugins.json world_error passwd_entry passwd_home
+    passwd_entry=$(getent passwd "$UID" 2>/dev/null) ||
+      fail "could not determine the password-database home for the current user"
+    IFS=: read -r _ _ _ _ _ passwd_home _ <<<"$passwd_entry"
+    [[ $passwd_home = /* ]] || fail "could not determine the password-database home for the current user"
+    trap 'rm -f -- "$inventory" 2>/dev/null' EXIT
+    controller_plugin_inventory "$timeout_seconds" "$inventory"
+    world_error=$(bun --no-env-file "$here/controller-p0-world-check.ts" "$R/pane.env" \
+      "$R/bin" "$2" "$passwd_home" "$inventory" 2>&1) || fail "$world_error"
+  ) || exit 1
   launch_rpc "$timeout_seconds"
   capture_controller_envoy "$rpc_controller_started_ms" "$R/envoy-sent.jsonl"
   seed_ts capture-controller-p0 "$fixture" "$R"
@@ -2966,7 +3002,7 @@ run_controller_p0() {
   cp "$here/worlds/controller-p0/fixtures.json" "$R/fixtures.json"
   own_dispatch project "$co"
   seed_ts controller-p0 "$R/fixture.json" "$project"
-  controller_session "$1"
+  controller_session "$1" /opt/legion/bin
 }
 
 # Where a label manifest's patch and text files are named from (controls/patches/README.md).

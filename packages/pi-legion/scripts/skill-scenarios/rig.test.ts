@@ -22,12 +22,17 @@ import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { skipWithout } from "@legion/test-fixtures/host-tools";
 import { fileLimit, spawnWithin, type Wait } from "@legion/test-fixtures/row-clock";
-import { memoryRoot, temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import {
+  memoryRoot,
+  temporaryDirectories,
+  temporaryDirectory,
+} from "@legion/test-fixtures/temporary-directories";
 import { argMaxForceHolds } from "../../../../scripts/e2e/lib/arg-max-force";
 import { ownGroup, untilExecDone } from "../../../../scripts/e2e/lib/own-group";
 import { procRootOf } from "../../../../scripts/e2e/lib/proc-root";
 import { rowWaits } from "../../../../scripts/e2e/lib/row-waits";
 import { scriptAssignments, scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
+import { readPluginBinDirs } from "./controller-p0-world-check";
 import { DAEMON_MODULE, workerPane } from "./daemon-pane";
 import { OWNER_WALK_STAGES } from "./owner-walk";
 import { RIG_WORLD } from "./rig-world";
@@ -5855,19 +5860,50 @@ writeFileSync(path.join(runs, name, "row.json"), JSON.stringify({ outcome: "scor
       path.join(launcher, "rig.sh"),
       [
         "set -euo pipefail",
-        defs("fail", "map_run", "controller_session"),
+        defs(
+          "fail",
+          "map_run",
+          "controller_profile_plugin",
+          "controller_plugin_inventory",
+          "controller_session"
+        ),
         String.raw`
 work=$SKILL_SCENARIOS_WORK maps=$SKILL_SCENARIOS_WORK/maps here=$SCENARIOS co=$SCENARIOS
 R=$(map_run "$2-$SKILL_SCENARIOS_FAMILY-$3-$4")
 daemon_pid=1 proxy_pid=1 dispatch_port=1
-mkdir -p "$R/bin" "$R/cwd" "$R/logs" "$R/control-home/.config/agent-secrets"
+profile=fixture-profile pin=fixture-pin pin_sha256=fixture-digest
+mkdir -p "$R/bin" "$R/cwd" "$R/fixed" "$R/logs" "$R/control-home/.config/agent-secrets"
 printf '{"project":"W012345678"}\n' >"$R/fixture.json"
-printf 'AGENT_SECRETS_URL=https://not-a-broker.invalid/final-home\n' >"$R/control-home/.config/agent-secrets/config"
+case "$WORLD_CASE" in
+  pane|passwd)
+    printf 'AGENT_SECRETS_URL=https://not-a-broker.invalid/final-home\n' >"$R/control-home/.config/agent-secrets/config"
+    ;;
+esac
+cat >"$R/omp" <<'OMP'
+#!/bin/sh
+[ "$*" = 'plugin list --json' ] || exit 2
+[ "$HOME/../cwd" -ef . ] || exit 2
+[ -z "$OMP_CONFIG_ROOT" ] || exit 2
+profile_dir="$HOME/.omp/profiles/$OMP_PROFILE"
+IFS= read -r listing <"$profile_dir/plugin-list.json" || exit 2
+printf '%s\n' "$listing"
+if [ -f "$profile_dir/fail-listing" ]; then
+  printf '%s\n' "$HOME" >&2
+  exit 1
+fi
+OMP
+chmod 700 "$R/omp"
+rig_omp() {
+  [ "$*" = 'fixture-pin fixture-digest' ] || return 2
+  printf '%s\n' "$R/omp"
+}
 start_process() { printf 'listening on http://127.0.0.1:19000\n' >"$R/logs/$1.log"; }
 await_start() { :; }
 base_env() {
-  mkdir -p "$R/home"
-  printf 'HOME=%s\nPATH=%s\n' "$R/home" "$R/bin" >"$R/pane.env"
+  local profile_dir="$R/home/.omp/profiles/$profile"
+  mkdir -p "$profile_dir" "$R/tmp"
+  printf 'HOME=%s\nPATH=%s\nOMP_PROFILE=%s\n' "$R/home" "$R/bin" "$profile" >"$R/pane.env"
+  printf '{"npm":[],"marketplace":[]}\n' >"$profile_dir/plugin-list.json"
 }
 standins() { :; }
 pod_standins() {
@@ -5875,23 +5911,48 @@ pod_standins() {
   chmod 700 "$R/bin/agent-secrets"
 }
 controller_launch() {
-  printf 'HOME=%s\n' "$R/control-home" >>"$R/pane.env"
+  local profile_dir="$R/control-home/.omp/profiles/final-profile"
+  mkdir -p "$profile_dir"
+  printf 'HOME=%s\nOMP_PROFILE=final-profile\n' "$R/control-home" >>"$R/pane.env"
+  case "$WORLD_CASE" in
+    plugin)
+      mkdir -p "$R/profile-package/tools"
+      printf '{"name":"profile-only","version":"1.0.0","omp":{"bin":["tools"]}}\n' >"$R/profile-package/package.json"
+      printf '#!/bin/sh\nexit 1\n' >"$R/profile-package/tools/agent-secrets"
+      chmod 700 "$R/profile-package/tools/agent-secrets"
+      jq -cn --arg path "$R/profile-package" \
+        '{npm:[{name:"profile-only",version:"1.0.0",$path,enabled:true,manifest:{version:"1.0.0"},enabledFeatures:null}],marketplace:[]}' >"$profile_dir/plugin-list.json"
+      ;;
+    *)
+      printf '{"npm":[],"marketplace":[]}\n' >"$profile_dir/plugin-list.json"
+      ;;
+  esac
+  if [ "$WORLD_CASE" = listing ]; then
+    : >"$profile_dir/fail-listing"
+  fi
   printf '{"systemPromptFile":"%s"}\n' "$R/fixture.json" >"$R/texts/launch-answer.json"
 }
 getent() {
   [ "$*" = "passwd $UID" ] || exit 2
-  [ "$PASSWD_AVAILABLE" = yes ] || return 2
+  [ "$WORLD_CASE" != passwd ] || return 2
   printf 'fixture:x:%s:1::%s:/bin/bash\n' "$UID" "$PASSWD_HOME"
 }
 route_scored_model() { :; }
 launch_rpc() { : >"$R/launched"; }
 capture_controller_envoy() { :; }
 seed_ts() { :; }
-controller_session "$3"
+controller_session "$3" "$R/fixed"
 `,
       ].join("\n")
     );
-    for (const [n, passwd] of ["yes", "no"].entries()) {
+    const failures = [
+      ["pane", "the settings file under the pane's HOME names a broker"],
+      ["passwd", "could not determine the password-database home for the current user"],
+      ["plugin", "another agent-secrets executable in a plugin bin directory"],
+      ["listing", "cannot list plugins in the controller profile"],
+    ] as const;
+
+    for (const [n, [worldCase, reason]] of failures.entries()) {
       const name = `controller-p0-claude-head-${n + 1}`;
       const attempt = bash(
         [
@@ -5906,15 +5967,12 @@ controller_session "$3"
           SKILL_SCENARIOS_WORK: work,
           SCENARIOS: scenarios,
           PASSWD_HOME: passwdHome,
-          PASSWD_AVAILABLE: passwd,
+          WORLD_CASE: worldCase,
+          OMP_CONFIG_ROOT: "/not-the-run-profile",
         }
       );
       expect(attempt.code).toBe(0);
       const run = realpathSync(path.join(work, "maps/runs", name));
-      const reason =
-        passwd === "yes"
-          ? `the settings file names a broker: ${run}/control-home/.config/agent-secrets/config`
-          : "could not determine the password-database home for the current user";
       const row = path.join(run, "row.json");
       expect({
         row: existsSync(row) ? JSON.parse(readFileSync(row, "utf8")) : null,
@@ -5933,8 +5991,155 @@ controller_session "$3"
         stderr: `skill-scenarios: ${reason}\n`,
       });
       expect(readFileSync(path.join(run, "rig-error.txt"), "utf8")).toBe(`${reason}\n`);
+      expect(existsSync(path.join(run, "secrets/controller-plugins.json"))).toBe(false);
     }
   });
+
+  const profileOmp = process.env.LEGION_TEST_OMP;
+  const controllerProfileWork = temporaryDirectories("rig-controller-profile", { root: workRoot });
+  const pluginCommands: Wait = {
+    part: "read plugin inventories before and after disabling Envoy",
+    // One script bound each for setup, the first list, disable, and the second list.
+    boundMs: 4 * SCRIPT_RUN.boundMs,
+  };
+  const skipProfileOmp = profileOmp === undefined && process.env.GITHUB_ACTIONS !== "true";
+  if (skipProfileOmp)
+    console.error(
+      "UNKNOWN: rig.test.ts's controller profile inventory row needs pinned Oh My Pi (LEGION_TEST_OMP); it does not run here"
+    );
+
+  test.skipIf(skipProfileOmp)(
+    "T47: reads the bin directories of a real controller profile before and after disabling Envoy",
+    () => {
+      if (profileOmp === undefined) throw new Error("LEGION_TEST_OMP is unset on GitHub Actions");
+      const rigWork = controllerProfileWork();
+      const label = "controller-plugins";
+      const run = path.join(rigWork, "run");
+      const env = {
+        ...process.env,
+        HOME: operatorHome,
+        MISE_DATA_DIR: miseData ?? path.join(developerHome, ".local/share/mise"),
+        BASH_ENV: undefined,
+        ENV: undefined,
+        OMP_CONFIG_ROOT: undefined,
+        OMP_CONFIG_DIR: undefined,
+        PI_CONFIG_DIR: undefined,
+        OMP_CODING_AGENT_DIR: undefined,
+        PI_CODING_AGENT_DIR: undefined,
+        OMP_PROFILE: undefined,
+        PI_PROFILE: undefined,
+        PI_CONFIG_FILES: undefined,
+        XDG_DATA_HOME: undefined,
+        XDG_STATE_HOME: undefined,
+        XDG_CONFIG_HOME: undefined,
+        SKILL_SCENARIOS_WORK: rigWork,
+        SKILL_SCENARIOS_OMP: profileOmp,
+        SKILL_SCENARIOS_MODEL: "standin",
+        SKILL_SCENARIOS_SUPERPOWERS: undefined,
+      };
+      const profileStep = (wait: Wait, argv: string[], cwd: string) => {
+        const { exitCode } = spawnWithin(wait, argv, { cwd, env });
+        if (exitCode !== 0) throw new Error(`${wait.part} failed (exit ${exitCode})`);
+      };
+      profileStep(
+        { ...RIG_STEP, part: "rig.sh profile" },
+        ["bash", path.join(scenarios, "rig.sh"), "profile", label, root],
+        root
+      );
+      profileStep(
+        pluginCommands,
+        [
+          "bash",
+          "-c",
+          [
+            "set -euo pipefail",
+            defs(
+              "fail",
+              "label_dir",
+              "load_label",
+              "owner_only",
+              "base_env",
+              "pinned_omp",
+              "pinned_omp_sha256",
+              "rig_omp",
+              "controller_profile_plugin",
+              "controller_plugin_inventory"
+            ),
+            String.raw`
+work=$SKILL_SCENARIOS_WORK maps=$SKILL_SCENARIOS_WORK/maps R=$1 bound=$3
+load_label "$2"
+mkdir -p "$R/cwd"
+base_env
+controller_plugin_inventory "$bound" "$R/tmp/enabled.json"
+controller_profile_plugin "$bound" disable @sjawhar/pi-envoy >/dev/null
+controller_plugin_inventory "$bound" "$R/tmp/disabled.json"
+`,
+          ].join("\n"),
+          "-",
+          run,
+          label,
+          String(SCRIPT_RUN.boundMs / 1000),
+        ],
+        rigWork
+      );
+
+      const enabled = path.join(run, "tmp/enabled.json");
+      const disabled = path.join(run, "tmp/disabled.json");
+      const labelDir = realpathSync(path.join(rigWork, "maps/profiles", label));
+      const envoyBin = path.join(labelDir, "pi-envoy/bin");
+      const legionEnabled = (inventory: string) =>
+        (
+          JSON.parse(readFileSync(inventory, "utf8")).npm as { name: string; enabled: boolean }[]
+        ).some((plugin) => plugin.name === "@sjawhar/pi-legion" && plugin.enabled === true);
+      expect(readPluginBinDirs(enabled)).toEqual([envoyBin]);
+      expect(legionEnabled(enabled)).toBe(true);
+      expect(readPluginBinDirs(disabled)).toEqual([]);
+      expect(legionEnabled(disabled)).toBe(true);
+
+      // Keep both real listings. Give the world check a client only the enabled listing can reach.
+      const home = path.join(run, "home");
+      const shim = path.join(run, "bin");
+      const fixed = path.join(run, "fixed");
+      const pane = path.join(run, "pane.env");
+      mkdirSync(shim);
+      mkdirSync(fixed);
+      appendFileSync(pane, `PATH=${shim}\n`);
+      writeFileSync(path.join(shim, "agent-secrets"), "#!/bin/sh\nexit 1\n", { mode: 0o700 });
+      writeFileSync(path.join(envoyBin, "agent-secrets"), "#!/bin/sh\nexit 1\n", {
+        flag: "wx",
+        mode: 0o700,
+      });
+      for (const inventory of [enabled, disabled]) {
+        const result = spawnWithin(
+          { ...SCRIPT_RUN, part: "controller-p0-world-check.ts" },
+          [
+            process.execPath,
+            "--no-env-file",
+            path.join(scenarios, "controller-p0-world-check.ts"),
+            pane,
+            shim,
+            fixed,
+            home,
+            inventory,
+          ],
+          { cwd: run, env: { ...bunCacheOff } }
+        );
+        expect({
+          code: result.exitCode,
+          stdout: result.stdout.toString(),
+          stderr: result.stderr.toString(),
+        }).toEqual({
+          code: inventory === enabled ? 1 : 0,
+          stdout: "",
+          stderr:
+            inventory === enabled
+              ? "another agent-secrets executable in a plugin bin directory\n"
+              : "",
+        });
+      }
+    },
+    rowLimit(RIG_STEP, pluginCommands, SCRIPT_RUN, SCRIPT_RUN)
+  );
 
   test.each([...SCORED_SCENARIOS])(
     "controller-p0 T32: every scored command takes %s and plain batch refuses it",

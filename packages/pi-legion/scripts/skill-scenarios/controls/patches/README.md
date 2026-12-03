@@ -92,10 +92,15 @@ the `head` label's checkout. `replace` requires the #6622 text to occur exactly 
 without that text cannot produce the control. The rest of the skill and the daemon launch are the
 same in both labels.
 
-Run both scored labels in the build Job image without the real `agent-secrets` client. Before
-starting the controller, the rig checks the final pane's `PATH` and `/opt/legion/bin`, and checks for
-broker settings in the pane environment and under both the pane's `HOME` and the current user's
-password-database home. A failed check produces a `rig-error` row without starting a session.
+Run both scored labels in the build Job image without the real `agent-secrets` client.
+Before starting the controller, the rig checks the final pane's `PATH` and `/opt/legion/bin`.
+It runs the label's pinned `omp plugin list --json` under the final pane environment and from the controller's working directory.
+It checks the `omp.bin` directories from the installed `package.json` of each enabled plugin in the listing.
+The rig stops if the listing fails, if it cannot interpret the listing, or if it cannot read or interpret a listed enabled plugin's manifest.
+
+The rig checks for broker settings in the pane environment and in the settings files under the pane's `HOME` and the password-file home.
+A failed check produces a `rig-error` row without starting a session.
+The diagnostic identifies the source by role or the variable by name, without printing values, discovered paths or text from either settings file.
 The rig does not hide installed clients or change their settings.
 
 | Frozen file | Commit | Git blob |
