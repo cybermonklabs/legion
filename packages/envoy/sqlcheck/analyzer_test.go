@@ -50,6 +50,12 @@ func TestSQLOwnerRefusesADynamicSQLCall(t *testing.T) {
 	runFixture(t, "", "./alphastore")
 }
 
+// The wire connection under a pooled or dedicated one runs SQL too, and a
+// handler reaches it through the store with no pgx import (dispatch://INFRA-7373 R1).
+func TestSQLOwnerRefusesAnSQLCallOnTheWireConnection(t *testing.T) {
+	runFixture(t, "", "./apiwire")
+}
+
 func TestSQLOwnerRefusesAForeignWriteInsideAStore(t *testing.T) {
 	runFixture(t, "", "./alphastore")
 }

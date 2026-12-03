@@ -802,14 +802,6 @@ type server struct {
 	// renewal lands between its aging and the read it makes, and one whose key must stay inside its
 	// lease however long the machine takes sets the lease to the run's time left or past it.
 	requestKeyLease, requestKeyRenewal, requestKeyRunLimit time.Duration
-	// messageClaimLapse replaces the lapse of a sender's claim on a targeted message's delivery
-	// attempt (model.DeliveryClaimLapse, a minute), which every read of a message_deliveries claim
-	// in this package judges it by (messageClaimFreeSQL) and the delivery sweep waits an attempt
-	// out for (owedMessageAttempt); zero, which every server the deployment builds leaves it, keeps
-	// that. Only a test sets it, so a claim staged at the database's now() stays live for a span
-	// the test chose rather than one a loaded machine can outrun, and a claim staged past that
-	// span reads as lapsed.
-	messageClaimLapse time.Duration
 	// resultsClock replaces the clock a results read (GET /api/v1/issues/{key}/results, GET
 	// /api/v2/issues/{key}/checks) reads each moment from (resultsNow); nil, which every server
 	// the deployment builds leaves it, means time.Now. Only a test sets it, so a read past the span
@@ -2891,27 +2883,6 @@ func (s *server) clock() clock.Clock {
 		return s.deps.Clock
 	}
 	return clock.Real()
-}
-
-// messageClaimLapseInterval is the lapse of a sender's claim on a targeted message's delivery
-// attempt as a Postgres interval literal in whole seconds: model.DeliveryClaimLapseInterval, or
-// messageClaimLapse's on a server a test set it on.
-func (s *server) messageClaimLapseInterval() string {
-	if s.messageClaimLapse > 0 {
-		return fmt.Sprintf("interval '%d seconds'", int64(s.messageClaimLapse/time.Second))
-	}
-	return model.DeliveryClaimLapseInterval
-}
-
-// messageClaimFreeSQL is model.DeliveryClaimFreeSQL under this server's lapse of a targeted
-// message's delivery claim (messageClaimLapseInterval): true of an attempt no sender holds, never
-// claimed or claimed more than that lapse ago. Every read of a message_deliveries claim in this
-// package judges it so; a comment_deliveries claim is judged by model.DeliveryClaimFreeSQL itself.
-func (s *server) messageClaimFreeSQL() string {
-	if s.messageClaimLapse > 0 {
-		return model.DeliveryClaimFreeAfterSQL(s.messageClaimLapseInterval())
-	}
-	return model.DeliveryClaimFreeSQL
 }
 
 func (s *server) begin(ctx context.Context) (pgx.Tx, error) {

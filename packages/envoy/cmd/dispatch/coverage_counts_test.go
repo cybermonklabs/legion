@@ -301,6 +301,7 @@ var devEmbedderOptions = dispatchOptions{Env: map[string]string{
 // recount waits for a table lock. The recount leaves the same counts as the frozen statements,
 // both with and without an embedder.
 func TestTheServerReadsCoverageCountsBeforeItsFirstRecountEnds(t *testing.T) {
+	t.Parallel()
 	for _, run := range []struct {
 		name, host string
 		options    dispatchOptions
@@ -328,7 +329,7 @@ func TestTheServerReadsCoverageCountsBeforeItsFirstRecountEnds(t *testing.T) {
 			}
 
 			endHold(t, hold)
-			process.waitForLog(t, 30*time.Second, coverageRecountedLine)
+			process.awaitLog(t, coverageRecountedLine)
 			requireCoverageIsMains(t, server, database)
 		})
 	}
@@ -344,7 +345,7 @@ func TestTheCoverageRouteAnswersFoldBehindPastTheBound(t *testing.T) {
 	database := coverageDatabase(t)
 	process := startDispatchProcess(t, database.Pool.Config().ConnString())
 	process.waitHealthy(t)
-	process.waitForLog(t, 30*time.Second, coverageRecountedLine)
+	process.awaitLog(t, coverageRecountedLine)
 	conn, err := database.Pool.Acquire(ctx)
 	if err != nil {
 		t.Fatalf("acquire the connection that holds the counts lock: %v", err)
@@ -374,7 +375,7 @@ func TestTheCoverageRouteAnswersItsTimeoutAt503(t *testing.T) {
 		"DISPATCH_TEST_COVERAGE_STATEMENT_TIMEOUT": "200ms",
 	}})
 	process.waitHealthy(t)
-	process.waitForLog(t, 30*time.Second, coverageRecountedLine)
+	process.awaitLog(t, coverageRecountedLine)
 	coverageHold(t, database, "search_coverage_counts")
 	requireCoverageRefused(t, coverageServer{dispatchProcess: process}, "SEARCH_COVERAGE_TIMEOUT", "200ms")
 }
