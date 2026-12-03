@@ -1131,6 +1131,19 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			record.refuse(w, http.StatusConflict, outcomeSessionStopped, "the session is stopped")
 			return
 		}
+		// Only Dispatch's existing verified identity can add content, and only on a direct
+		// store for this session. A hand-off, shared-token fallback, or older recipient
+		// still takes the original text and references.
+		if request.DispatchAttachments != "" && item.Source == "dispatch" && item.SourceSession == "" &&
+			item.Role == "" && d.dispatchPrincipal != "" && verifiedPrincipal(r) == d.dispatchPrincipal {
+			capabilities := known.Capabilities
+			if hasEntry {
+				capabilities = target.Capabilities
+			}
+			if hasCapability(capabilities, listenerwire.DispatchInlineAttachmentsCapability) {
+				item.DispatchAttachments = request.DispatchAttachments
+			}
+		}
 		duplicate, err := publishHeld(ctx, d.client, d.client.PublishAckWithin, record, senderOf(r, item), &item)
 		if err != nil {
 			record.refuseBusUnavailable(w, err)
@@ -1149,14 +1162,17 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		if state == sessionStateNoReceiver {
 			answered = ""
 		}
+		attachmentsStored := !duplicate && item.DispatchAttachments != ""
+		item.DispatchAttachments = ""
 		record.accept(w, listenerwire.SendResponse{
-			Envelope:       item,
-			ExpectsReply:   expectsReplyAnswer(body.ExpectsReply, item.ExpectsReply),
-			Recipient:      targetSession,
-			RecipientState: answered,
-			State:          state,
-			LastSeen:       lastSeen,
-			Duplicate:      duplicate,
+			Envelope:                  item,
+			ExpectsReply:              expectsReplyAnswer(body.ExpectsReply, item.ExpectsReply),
+			Recipient:                 targetSession,
+			RecipientState:            answered,
+			State:                     state,
+			LastSeen:                  lastSeen,
+			Duplicate:                 duplicate,
+			DispatchAttachmentsStored: attachmentsStored,
 		})
 	}
 }

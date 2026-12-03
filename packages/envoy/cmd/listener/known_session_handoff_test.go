@@ -9,10 +9,12 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/legionagents"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // legionAgentEntry is the registry's entry for a phase worker of the Legion project infra.
@@ -129,6 +131,117 @@ func TestASendToAStoppedLegionAgentTheKnownStoreHoldsIsHandedToItsDaemon(t *test
 	notAnswering.requireAnswer(t, "a send to the stopped Legion agent of a project that said answering: false", sessionStateStopped, session.Gone)
 	requireHandoffs(1, "the send to a project that does not answer")
 	requireStored(2, "the send to a project that does not answer")
+}
+
+func TestAddressedDispatchAttachmentsStayOffTheHandoffAndHTTPReply(t *testing.T) {
+	t.Parallel()
+	rig := newKnownSessionRig(t)
+	const target = "ses_addressed_attachment"
+	const principal = "system:serviceaccount:dispatch:example-dispatch"
+	useDispatchPrincipal(rig.deps, principal)
+	withLegionAgent(t, rig.deps, legionAgentEntry(target, "INFRA-204", "implementer"))
+	rig.register(t, target, map[string]any{"capabilities": []string{"steer", listenerwire.DispatchInlineAttachmentsCapability}})
+	rig.stop(t, target)
+	rig.record(t, target)
+
+	const message = "Please inspect the notes."
+	const ref = "dispatch://agent/" + target + "/artifact/notes-txt@v1"
+	const payload = `{"body":"` + message + ` ` + ref + `","delivery":{"attempt":1,"mode":"steer"}}`
+	const data = "cHJpdmF0ZQ=="
+	const attachments = `[{"name":"notes.txt","media_type":"text/plain","size":7,"data":"` + data + `"}]`
+	subject := contracts.LegacyAgentSubject(target)
+	send := func(key string, handoff, verified bool) listenerwire.SendResponse {
+		t.Helper()
+		request := sendRequest(t, target, map[string]any{
+			"source": "dispatch", "source_session": "", "message": message, "payload": payload,
+			"dispatch_attachments": attachments, "idempotency_key": key, "handoff": handoff,
+		})
+		if verified {
+			request = request.WithContext(withVerifiedPrincipal(request.Context(), principal))
+		}
+		recorder := httptest.NewRecorder()
+		rig.mux.ServeHTTP(recorder, request)
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("%s status = %d; want 200, body %s", key, recorder.Code, recorder.Body)
+		}
+		if raw := recorder.Body.String(); strings.Contains(raw, `"dispatch_attachments"`) || strings.Contains(raw, data) {
+			t.Fatalf("%s HTTP reply exposed attachments: %s", key, raw)
+		}
+		var result listenerwire.SendResponse
+		if err := json.Unmarshal(recorder.Body.Bytes(), &result); err != nil {
+			t.Fatal(err)
+		}
+		if result.Payload != payload || result.PayloadSummary != message {
+			t.Fatalf("%s HTTP reply lost the base text or reference", key)
+		}
+		return result
+	}
+	assertHandoff := func(want uint64) {
+		t.Helper()
+		count, raw := handoffs(t, rig.harness.client, target)
+		if count != want {
+			t.Fatalf("stored %d hand-offs; want %d", count, want)
+		}
+		envelope := decodeHandoff(t, raw).Envelope
+		if strings.Contains(string(envelope), `"dispatch_attachments"`) || strings.Contains(string(envelope), data) {
+			t.Fatal("retained hand-off exposed addressed attachments")
+		}
+		var item contracts.Envelope
+		if err := json.Unmarshal(envelope, &item); err != nil {
+			t.Fatal(err)
+		}
+		if item.Payload != payload || item.PayloadSummary != message {
+			t.Fatal("retained hand-off lost the base text or reference")
+		}
+	}
+	lastStored := func() contracts.Envelope {
+		t.Helper()
+		last, err := rig.harness.client.JS().GetLastMsg(bus.Stream, subject)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var item contracts.Envelope
+		if err := json.Unmarshal(last.Data, &item); err != nil {
+			t.Fatal(err)
+		}
+		return item
+	}
+
+	if answer := send("handed-off", true, true); answer.DispatchAttachmentsStored || answer.State != "" {
+		t.Fatal("the HTTP hand-off should report no state and no attachment acknowledgement")
+	}
+	assertHandoff(1)
+	if count := rig.storedOn(t, subject); count != 0 {
+		t.Fatalf("HTTP hand-off also stored %d messages on the addressed subject", count)
+	}
+	if answer := send("direct", false, true); !answer.DispatchAttachmentsStored || answer.State != sessionStateStopped {
+		t.Fatal("a new direct store for the capable stopped session should acknowledge attachments")
+	}
+	item := lastStored()
+	if item.Topic != subject || item.Payload != payload || item.DispatchAttachments != attachments {
+		t.Fatal("the addressed subject did not retain the base payload and separate attachment field")
+	}
+	if answer := send("direct", false, true); !answer.Duplicate || answer.DispatchAttachmentsStored {
+		t.Fatal("a duplicate must not acknowledge a new attachment store")
+	}
+
+	// A listener seeing a stored copy after the target stopped can offer it to the
+	// daemon. This path starts with bytes on the envelope, unlike the HTTP hand-off.
+	handed, err := rig.deps.handoff.handOffToLegion(t.Context(), legionHandoffTarget{session: target, envelope: item})
+	if err != nil || handed == nil {
+		t.Fatalf("offer the addressed copy to the daemon: handed off=%t, error=%v", handed != nil, err)
+	}
+	assertHandoff(2)
+	if answer := send("unverified", false, false); answer.DispatchAttachmentsStored || lastStored().DispatchAttachments != "" {
+		t.Fatal("a caller without Dispatch's verified identity should store only the base")
+	}
+
+	rig.register(t, target, map[string]any{"capabilities": []string{"steer"}})
+	rig.stop(t, target)
+	rig.record(t, target)
+	if answer := send("old-recipient", false, true); answer.DispatchAttachmentsStored || lastStored().DispatchAttachments != "" {
+		t.Fatal("a recipient without the capability should store only the base")
+	}
 }
 
 // markedSendAnswer is one marked send's answer as the tests below read it: the status and raw

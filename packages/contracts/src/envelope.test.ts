@@ -57,17 +57,20 @@ describe("EnvelopeSchema", () => {
   });
 
   test("accepts optional envelope fields", () => {
+    const dispatchAttachments = `[{"name":"notes.txt","media_type":"text/plain","size":1,"data":"YQ=="}]`;
     const item = EnvelopeSchema.parse(
       buildEnvelope({
         source_session: "ses_456",
         expires_at: Date.now() + 60_000,
         payload_ref: "nats://payloads/evt-1",
+        dispatch_attachments: dispatchAttachments,
       })
     );
 
     expect(item).toMatchObject({
       source_session: "ses_456",
       payload_ref: "nats://payloads/evt-1",
+      dispatch_attachments: dispatchAttachments,
     });
     expect(typeof item.expires_at).toBe("number");
   });

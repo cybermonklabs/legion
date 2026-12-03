@@ -263,6 +263,8 @@ type SendInput struct {
 	// is made on that identity only (WithAccountTokenFile or WithGoogleIdentity, Send); a client
 	// that presents no identity refuses it (ErrNoListenerIdentity) and logs it at Error.
 	Role string
+	// DispatchAttachments is separate from the base payload and is never used by EnvelopeMessage.
+	DispatchAttachments string
 }
 
 // SendResult identifies the listener envelope emitted for a successful delivery. Duplicate
@@ -283,10 +285,11 @@ type SendInput struct {
 // EnvelopeID names the copy the lane holds: the message reaches the session that holds the role,
 // live, through the lane's walk, and the delivery records it sent like any other.
 type SendResult struct {
-	EnvelopeID string
-	Recipient  string
-	Duplicate  bool
-	State      string
+	EnvelopeID                string
+	Recipient                 string
+	Duplicate                 bool
+	State                     string
+	DispatchAttachmentsStored bool
 }
 
 // Client reads live session metadata from the Envoy listener.
@@ -1025,8 +1028,9 @@ func (c *Client) Send(ctx context.Context, input SendInput) (SendResult, error) 
 			Payload:        message.Payload,
 			IdempotencyKey: input.IdempotencyKey,
 		},
-		TargetSession: input.TargetSession,
-		ConnectedOnly: input.ConnectedOnly,
+		TargetSession:       input.TargetSession,
+		ConnectedOnly:       input.ConnectedOnly,
+		DispatchAttachments: input.DispatchAttachments,
 	}
 	if message.Urgency != "" {
 		send.Urgency = &message.Urgency
@@ -1094,7 +1098,7 @@ func (c *Client) Send(ctx context.Context, input SendInput) (SendResult, error) 
 	}
 	return SendResult{
 		EnvelopeID: answer.EventID, Recipient: answer.Recipient, Duplicate: answer.Duplicate,
-		State: answer.State,
+		State: answer.State, DispatchAttachmentsStored: answer.DispatchAttachmentsStored,
 	}, nil
 }
 

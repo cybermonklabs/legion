@@ -186,6 +186,9 @@ function UserMessage(): ReactNode {
     (state) => readDispatchMarks(state.message.metadata.custom).author?.issue
   );
   const { deleted, edited } = useCorrection();
+  const omissions = useAuiState(
+    (state) => readDispatchMarks(state.message.metadata.custom).attachmentOmissions
+  );
   const turn = useTurnKey();
   if (actor !== undefined) {
     return (
@@ -209,6 +212,22 @@ function UserMessage(): ReactNode {
         className={`max-w-[80%] rounded-xl px-3 py-2 text-sm ${surfaceMutedBg} ${textPrimaryOnCanvas}`}
       >
         <CorrectedParts deleted={deleted} />
+        {deleted === null && omissions && omissions.length > 0 ? (
+          <div
+            className={`mt-2 border-t pt-2 text-xs ${borderDefault} ${textMutedOnSurfaceMuted}`}
+            data-testid="agent-attachment-omissions"
+          >
+            <p className="font-semibold">Files not included in this delivery:</p>
+            <p className="mt-1 break-words whitespace-pre-wrap">
+              {omissions
+                .map(
+                  ({ name, media_type, size, reason }) =>
+                    `${name} (${media_type}, ${size} bytes)${reason ? ` — ${reason}` : ""}`
+                )
+                .join("\n")}
+            </p>
+          </div>
+        ) : null}
       </div>
     </div>
   );

@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/outbox/copyrule"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // ResolvedMention binds a canonical mention to the session that owned it when the comment was
@@ -94,7 +95,7 @@ func (s *server) resolveMentionTarget(
 	}
 	item.title = resolved.Title
 	item.inlineAttachments = resolveError == "" && route.Kind == "session" && route.ID == sessionID &&
-		hasCapability(resolved.Capabilities, inlineAttachmentCapability)
+		hasCapability(resolved.Capabilities, listenerwire.DispatchInlineAttachmentsCapability)
 	item.attemptSessionID = sessionID
 	item.ResolveError = resolveError
 	// A missing session is not a resolved target, even though the legacy message delivery
@@ -118,11 +119,12 @@ func (s *server) resolveMentionTarget(
 // listener's refusal of a send marked with a role no session holds live, which kept nothing
 // (dispatchenvoy.ErrRoleNotKept). The sender can let the delivery sweep retry the same attempt.
 type sendOutcome struct {
-	envelopeID  *string
-	duplicate   bool
-	queued      bool
-	failure     string
-	roleNotKept bool
+	envelopeID        *string
+	duplicate         bool
+	queued            bool
+	failure           string
+	roleNotKept       bool
+	attachmentsStored bool
 }
 
 // sendResolvedDelivery sends one already-resolved delivery and reports what the listener did.
@@ -159,7 +161,7 @@ type sendOutcome struct {
 // (lookUpRoleHolderReply).
 func (s *server) sendResolvedDelivery(
 	ctx context.Context, target ResolvedMention, route, body, idempotencyKey string, urgency *string,
-	wanted contracts.ExpectsReply, frame []byte, connectedOnly bool,
+	wanted contracts.ExpectsReply, frame []byte, connectedOnly bool, dispatchAttachments string,
 ) sendOutcome {
 	if target.ResolveError != "" {
 		return sendOutcome{failure: target.ResolveError}
@@ -171,6 +173,7 @@ func (s *server) sendResolvedDelivery(
 		*target.SessionID, target.Delivery, body, idempotencyKey, urgency, wanted, frame, connectedOnly,
 	)
 	input.Role = routeRole(route)
+	input.DispatchAttachments = dispatchAttachments
 	send, err := s.deps.Envoy.Send(ctx, input)
 	if errors.Is(err, dispatchenvoy.ErrReceiptTimeout) {
 		return sendOutcome{failure: receiptTimeoutText}
@@ -192,7 +195,7 @@ func (s *server) sendResolvedDelivery(
 	if send.Duplicate {
 		return sendOutcome{duplicate: true, queued: queued}
 	}
-	return sendOutcome{envelopeID: &send.EnvelopeID, queued: queued}
+	return sendOutcome{envelopeID: &send.EnvelopeID, queued: queued, attachmentsStored: send.DispatchAttachmentsStored}
 }
 
 // routeRole is the role route names, for a route to a role ("role:<role>"), and "" for every
@@ -912,7 +915,7 @@ func (s *server) deliverResolvedCommentMention(
 		}
 		// A comment mention is never the live view's model and thinking switch, so it asks for no
 		// connected session: a stopped session the listener knows takes it when it runs again.
-		outcome = s.sendResolvedDelivery(ctx, target, target.Target, stored.Body, key, nil, wanted, frame, false)
+		outcome = s.sendResolvedDelivery(ctx, target, target.Target, stored.Body, key, nil, wanted, frame, false, "")
 		return outcome.failure
 	}
 	if decided && claimed.pending.SessionID == nil {

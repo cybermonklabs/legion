@@ -38,7 +38,7 @@ import { answerAgentMessages, answerAgentStates } from "../../__tests__/send-ans
 import { userOnFakeClock } from "../../__tests__/user";
 import { AGENT_LIST_REFILLING, ApiError, api, NetworkError } from "../../api/client";
 import { liveSocketFor } from "../../api/live-socket";
-import type { Agent, Message, MessageRead, UserAgentStates } from "../../api/types";
+import type { Agent, Message, MessageDelivery, MessageRead, UserAgentStates } from "../../api/types";
 import { messageDeliveryFields } from "../agents/delivery-fixture";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -592,6 +592,83 @@ test("a person's message the session took as its own turn shows once, still nami
       .getAllByTestId("agent-message-other")
       .map((node) => node.textContent)
   ).toEqual(["aliceAlice here: status?"]);
+});
+
+test("the sender sees the latest delivery's omitted files on the stored or streamed turn", async () => {
+  const omission = {
+    media_type: "text/plain",
+    name: "[notes](https://example.com).txt",
+    reason: "Too large to carry in this delivery.",
+    size: 196609,
+  };
+  const attempt = (
+    id: string,
+    number: number,
+    overrides: Partial<MessageDelivery> = {}
+  ): MessageDelivery => ({
+    ...messageDeliveryFields(),
+    attempt: number,
+    created_at: "2026-09-27T21:16:15Z",
+    delivery: "steer",
+    envelope_id: `${id}-${number}`,
+    error: null,
+    message_id: id,
+    reply_id: null,
+    session_id: SESSION,
+    state: "sent",
+    ...overrides,
+  });
+  const fixture = [
+    ["stored", "Still the stored copy."],
+    ["streamed", "The session took this turn."],
+  ] as const;
+  const messages = fixture.map(([id, body]) => ({
+    message: message(id, body, {
+      deliveries: [
+        attempt(id, 1, { attachment_omissions: [{ ...omission, name: "earlier.txt" }] }),
+        attempt(id, 2, { attachment_omissions: [omission] }),
+        attempt(id, 3, { duplicate: true, envelope_id: null }),
+        attempt(id, 4, { envelope_id: null, state: "failed" }),
+      ],
+    }),
+    replies: [],
+  }));
+  renderLiveView({
+    agentState: {},
+    messages: [
+      ...messages,
+      {
+        message: message("plain", "All files fit this time.", {
+          deliveries: [attempt("plain", 1, { attachment_omissions: [omission] }), attempt("plain", 2)],
+        }),
+        replies: [],
+      },
+    ],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    replay: [
+      userFrame(1, Date.parse("2026-09-27T21:16:16Z"), "The session took this turn.", "streamed"),
+    ],
+  });
+
+  const thread = await screen.findByTestId("agent-thread");
+  await waitFor(() => {
+    const turns = within(thread).getAllByTestId("agent-message-user");
+    expect(turns.map((turn) => turn.getAttribute("data-message-id"))).toEqual([
+      "dispatch:stored",
+      "dispatch:plain",
+      "dispatch:streamed",
+    ]);
+  });
+  const notices = within(thread).getAllByTestId("agent-attachment-omissions");
+  expect(
+    notices.map((notice) => notice.closest("[data-message-id]")?.getAttribute("data-message-id"))
+  ).toEqual(["dispatch:stored", "dispatch:streamed"]);
+  for (const notice of notices) {
+    expect(
+      within(notice).getByText(`${omission.name} (text/plain, 196609 bytes) — ${omission.reason}`)
+    ).toBeDefined();
+    expect(within(notice).queryByRole("link")).toBeNull();
+  }
 });
 
 // Any bus client can publish on a session's frames subject, so a tag is a claim about which

@@ -7,7 +7,7 @@ import type { AgentStreamCommand, MessageDeliveryMode } from "@legion/contracts"
 import { isShellCommandReport } from "@legion/contracts/agent-stream";
 import { type ReactNode, useCallback, useLayoutEffect, useMemo } from "react";
 
-import type { Message, MessageRead } from "../../api/types";
+import type { Message, MessageDelivery, MessageRead } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
 import type { SessionSends } from "../conversation/useSessionSends";
 import { isViewer } from "../refs/actor";
@@ -35,6 +35,28 @@ function otherAuthor(message: Message, viewer: string | undefined): DispatchAuth
   return isViewer(message.author, viewer)
     ? undefined
     : { actor: message.author, issue: message.issue_key ?? undefined };
+}
+
+/** A failed or duplicate retry does not replace the record of a delivery that went out. */
+function attachmentOmissions(
+  message: Message,
+  sessionId: string,
+  viewer: string | undefined
+): MessageDelivery["attachment_omissions"] {
+  if (!isViewer(message.author, viewer)) return undefined;
+  let latest: MessageDelivery | undefined;
+  for (const attempt of message.deliveries ?? []) {
+    if (
+      attempt.session_id === sessionId &&
+      !attempt.duplicate &&
+      (attempt.delivery === "steer" || attempt.delivery === "aside") &&
+      (attempt.state === "sent" || attempt.state === "queued" || attempt.accepted_as === "user_turn") &&
+      (latest === undefined || attempt.attempt > latest.attempt)
+    ) {
+      latest = attempt;
+    }
+  }
+  return latest?.attachment_omissions;
 }
 
 /** The id a stored Dispatch message is rendered under, which a streamed turn that took that
@@ -172,6 +194,7 @@ export function AgentRuntimeThread({
       return {
         ...message,
         metadata: dispatchMetadata({
+          attachmentOmissions: attachmentOmissions(source, sessionId, viewer),
           author: otherAuthor(source, viewer),
           turn: dispatchId(source.id),
         }),
@@ -218,7 +241,11 @@ export function AgentRuntimeThread({
           content,
           createdAt,
           id,
-          metadata: dispatchMetadata({ ...corrected, author: otherAuthor(message, viewer) }),
+          metadata: dispatchMetadata({
+            ...corrected,
+            attachmentOmissions: attachmentOmissions(message, sessionId, viewer),
+            author: otherAuthor(message, viewer),
+          }),
           role: "user" as const,
         };
       });

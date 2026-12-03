@@ -209,6 +209,9 @@ type MessageBody struct {
 	Handoff *bool `json:"handoff,omitempty"`
 }
 
+// DispatchInlineAttachmentsCapability is advertised by sessions that consume the addressed field.
+const DispatchInlineAttachmentsCapability = "dispatch-inline-attachments"
+
 // SendRequest is the body of POST /v1/messages/send: a message for one session.
 type SendRequest struct {
 	MessageBody
@@ -230,6 +233,9 @@ type SendRequest struct {
 	// a SourceSession and 404, with nothing kept, when it names none, as a role publish that names
 	// no source session is, its RoleRefusal carrying Code CodeRoleNotKept. Absent, nothing changes.
 	Role string `json:"role,omitempty"`
+	// DispatchAttachments holds the compact JSON attachment array for an addressed Dispatch
+	// send. The listener only puts it on the target's own envelope, never in Payload.
+	DispatchAttachments string `json:"dispatch_attachments,omitempty"`
 }
 
 // PublishRequest is the body of POST /v1/messages/publish. With no live role holder and no
@@ -339,6 +345,9 @@ type SendResponse struct {
 	// known-session record's last write.
 	LastSeen  int64 `json:"last_seen,omitempty"`
 	Duplicate bool  `json:"duplicate,omitempty"`
+	// DispatchAttachmentsStored is true only if this request's direct stored copy carries
+	// DispatchAttachments. A hand-off, duplicate or older listener leaves it out.
+	DispatchAttachmentsStored bool `json:"dispatch_attachments_stored,omitempty"`
 }
 
 // KeptSendResponse is the send route's 202 for a send marked with a role (SendRequest.Role) whose

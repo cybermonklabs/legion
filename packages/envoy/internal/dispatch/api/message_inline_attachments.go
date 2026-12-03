@@ -17,9 +17,8 @@ import (
 )
 
 const (
-	inlineAttachmentCapability = "dispatch-inline-attachments"
-	inlineAttachmentRawLimit   = 192 << 10
-	// The frame rides as a JSON string in a 1 MiB NATS envelope. Leave room for
+	inlineAttachmentRawLimit = 192 << 10
+	// Bound the two JSON strings inside the 1 MiB NATS envelope. Leave room for
 	// the other envelope fields, including the subject, summary and headers.
 	inlineAttachmentEscapedLimit = (1 << 20) - (16 << 10)
 	// One preparation (including the metadata read) cannot run out the attempt's claim.
@@ -28,6 +27,7 @@ const (
 	inlineAttachmentTooLarge    = "Too large to carry in this delivery."
 	inlineAttachmentUnreadable  = "This file could not be read."
 	inlineAttachmentUnavailable = "This file version could not be found."
+	inlineAttachmentNotStored   = "This delivery did not include the file."
 	inlineAttachmentDefaultType = "application/octet-stream"
 )
 
@@ -181,12 +181,34 @@ func (s *server) readInlineAttachment(ctx context.Context, file inlineAttachment
 	return base64.StdEncoding.EncodeToString(body), true
 }
 
-func (s *server) inlineAttachmentFrame(ctx context.Context, session string, pending pendingMessageDelivery) ([]byte, []model.AttachmentOmission) {
-	base := pending.frame
+// preparedInlineAttachments holds the wire string and a separate record of every file. An
+// empty reason means the string includes its content, not that the listener accepted it.
+type preparedInlineAttachments struct {
+	wire  string
+	files []model.AttachmentOmission
+}
+
+// omissions consumes the metadata after the final listener answer, so retries need not
+// reopen files. The listener's acknowledgement is the only proof that content was stored.
+func (p preparedInlineAttachments) omissions(stored bool) []model.AttachmentOmission {
+	omitted := p.files[:0]
+	for _, file := range p.files {
+		if file.Reason == "" {
+			if stored {
+				continue
+			}
+			file.Reason = inlineAttachmentNotStored
+		}
+		omitted = append(omitted, file)
+	}
+	return omitted
+}
+
+func (s *server) prepareInlineAttachments(ctx context.Context, session string, pending pendingMessageDelivery) preparedInlineAttachments {
 	message := pending.message
 	refs := inlineAttachmentRefs(message.Body, session)
 	if len(refs) == 0 {
-		return base, nil
+		return preparedInlineAttachments{}
 	}
 	when := message.CreatedAt
 	if message.EditedAt != nil {
@@ -206,15 +228,13 @@ func (s *server) inlineAttachmentFrame(ctx context.Context, session string, pend
 		}
 	}
 
-	return s.packInlineAttachments(readCtx, base, candidates)
+	return s.packInlineAttachments(readCtx, pending.frame, candidates)
 }
 
-const inlineAttachmentField = `,"attachments":`
-
-func (s *server) packInlineAttachments(ctx context.Context, base []byte, candidates []inlineAttachmentFile) ([]byte, []model.AttachmentOmission) {
-	// The base is already compact Go JSON, so each quote or backslash grows by one byte
-	// when put inside a JSON string. The attachment field and array need their own space.
-	remaining := inlineAttachmentEscapedLimit - len(base) - len(inlineAttachmentField) - 4
+func (s *server) packInlineAttachments(ctx context.Context, base []byte, candidates []inlineAttachmentFile) preparedInlineAttachments {
+	// The base is compact Go JSON, so quotes and backslashes each grow by one byte
+	// when put inside the payload string. Count the quotes and syntax of both fields.
+	remaining := inlineAttachmentEscapedLimit - len(base) - len(`,"payload":"","dispatch_attachments":"[]"`)
 	for _, b := range base {
 		if b == '"' || b == '\\' {
 			remaining--
@@ -255,7 +275,7 @@ func (s *server) packInlineAttachments(ctx context.Context, base []byte, candida
 
 	rawRemaining := int64(inlineAttachmentRawLimit)
 	var attachments []inlineAttachment
-	var omissions []model.AttachmentOmission
+	prepared := preparedInlineAttachments{files: make([]model.AttachmentOmission, 0, len(candidates))}
 	for _, file := range candidates {
 		if file.Reason == "" { // same immutable version as an earlier reference
 			continue
@@ -274,22 +294,14 @@ func (s *server) packInlineAttachments(ctx context.Context, base []byte, candida
 				}
 			}
 		}
-		if file.Data == nil {
-			omissions = append(omissions, file.AttachmentOmission)
-		}
+		prepared.files = append(prepared.files, file.AttachmentOmission)
 		if file.inFrame {
 			attachments = append(attachments, file.inlineAttachment)
 		}
 	}
-	if len(attachments) == 0 {
-		return base, omissions
+	if len(attachments) != 0 {
+		encoded, _ := json.Marshal(attachments) // only strings and integers
+		prepared.wire = string(encoded)
 	}
-	encoded, _ := json.Marshal(attachments) // only strings and integers
-	// Keep the base untouched: a take-over can re-resolve to a session without the
-	// capability, and the unknown-session publisher always sends the base alone.
-	frame := make([]byte, 0, len(base)+len(inlineAttachmentField)+len(encoded))
-	frame = append(frame, base[:len(base)-1]...)
-	frame = append(frame, inlineAttachmentField...)
-	frame = append(frame, encoded...)
-	return append(frame, '}'), omissions
+	return prepared
 }

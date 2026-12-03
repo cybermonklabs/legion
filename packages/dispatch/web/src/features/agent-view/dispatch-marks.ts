@@ -1,4 +1,5 @@
 import type { ThreadMessageLike } from "@assistant-ui/react";
+import type { AttachmentOmission } from "@legion/contracts";
 
 import type { Actor } from "../../api/types";
 import type { PostDeletion } from "../refs/post-marks";
@@ -29,6 +30,7 @@ export interface DispatchAuthor {
  * place.
  */
 export interface DispatchMarks {
+  readonly attachmentOmissions?: readonly AttachmentOmission[];
   readonly author?: DispatchAuthor;
   readonly deleted?: PostDeletion;
   readonly dispatch?: true;
@@ -72,6 +74,9 @@ function readDeleted(value: unknown): PostDeletion | undefined {
 /** Reads the marks back from a message's `metadata.custom`. */
 export function readDispatchMarks(custom: Readonly<Record<string, unknown>>): DispatchMarks {
   return {
+    attachmentOmissions: Array.isArray(custom.attachmentOmissions)
+      ? (custom.attachmentOmissions as readonly AttachmentOmission[])
+      : undefined,
     author: readAuthor(custom.author),
     deleted: readDeleted(custom.deleted),
     dispatch: custom.dispatch === true ? true : undefined,

@@ -18,6 +18,15 @@ import {
  * broadcast that groups many sends into one, and the payloads of every `message.*` event.
  */
 
+const AttachmentOmissionSchema = z
+  .strictObject({
+    media_type: z.string(),
+    name: z.string(),
+    reason: z.string().optional(),
+    size: z.number().int().nonnegative(),
+  })
+  .readonly();
+
 export const messageDeliveryFields = {
   message_id: z.string(),
   attempt: z.number().int().positive(),
@@ -60,6 +69,8 @@ export const messageDeliveryFields = {
    */
   accepted_as: z.literal("user_turn").nullable().optional(),
   accepted_at: z.string().nullable().optional(),
+  /** Files not carried by this delivery attempt. The record never includes their contents. */
+  attachment_omissions: z.array(AttachmentOmissionSchema).optional(),
 };
 
 export const MessageDeliverySchema = z.strictObject(messageDeliveryFields).readonly();

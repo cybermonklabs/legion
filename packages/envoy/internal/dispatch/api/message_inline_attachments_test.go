@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 type recordingInlineFileStore struct {
@@ -53,20 +54,27 @@ func uploadInlineAttachment(t *testing.T, handler http.Handler, route, name, med
 func TestDirectSendInlineAttachments(t *testing.T) {
 	t.Parallel()
 	const session = "s1"
-	sends := make(chan listenerSendBody, 4)
+	sends := make(chan listenerwire.SendRequest, 4)
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/"+session:
 			_, _ = w.Write([]byte(`{"session_id":"s1","title":"planner","capabilities":["aside","steer","btw","dispatch-inline-attachments"]}`))
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-			var send listenerSendBody
+			var send listenerwire.SendRequest
 			if err := json.NewDecoder(r.Body).Decode(&send); err != nil {
 				t.Errorf("decode addressed listener send: %v", err)
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
 			sends <- send
-			_, _ = w.Write([]byte(`{"event_id":"envelope-1","recipient":"s1"}`))
+			switch {
+			case strings.HasPrefix(send.Message, "Old listener:"):
+				_, _ = w.Write([]byte(`{"event_id":"envelope-1","recipient":"s1"}`))
+			case strings.HasPrefix(send.Message, "Duplicate:"):
+				_, _ = w.Write([]byte(`{"event_id":"envelope-1","recipient":"s1","duplicate":true}`))
+			default:
+				_, _ = w.Write([]byte(`{"event_id":"envelope-1","recipient":"s1","dispatch_attachments_stored":true}`))
+			}
 		default:
 			http.NotFound(w, r)
 		}
@@ -137,7 +145,7 @@ func TestDirectSendInlineAttachments(t *testing.T) {
 	assertAttempt(message.Deliveries[0])
 	assertSend := func(mode string, attempt int) {
 		t.Helper()
-		var send listenerSendBody
+		var send listenerwire.SendRequest
 		select {
 		case send = <-sends:
 		default:
@@ -147,6 +155,7 @@ func TestDirectSendInlineAttachments(t *testing.T) {
 			t.Fatalf("send target=%q key=%q; want the original body for session %s in %s", send.TargetSession, send.IdempotencyKey, session, mode)
 		}
 		envelope := contracts.AgentSendEnvelope(send.TargetSession, send.IdempotencyKey, contracts.Message{Source: send.Source, Text: send.Message, Payload: send.Payload})
+		envelope.DispatchAttachments = send.DispatchAttachments
 		if envelope.Topic != contracts.LegacyAgentSubject(session) {
 			t.Fatalf("envelope subject = %q, want session %s's subject", envelope.Topic, session)
 		}
@@ -159,13 +168,26 @@ func TestDirectSendInlineAttachments(t *testing.T) {
 				Attempt int    `json:"attempt"`
 				Mode    string `json:"mode"`
 			} `json:"delivery"`
-			Attachments []inlineAttachment `json:"attachments"`
+			Event struct {
+				Payload struct {
+					Body string `json:"body"`
+				} `json:"payload"`
+			} `json:"event"`
 		}
 		if err := json.Unmarshal([]byte(*send.Payload), &frame); err != nil {
-			t.Fatalf("decode private payload: %v", err)
+			t.Fatalf("decode base payload: %v", err)
 		}
 		if frame.Delivery.Attempt != attempt || frame.Delivery.Mode != mode {
 			t.Fatalf("frame delivery = %+v, want attempt %d in %s", frame.Delivery, attempt, mode)
+		}
+		if frame.Event.Payload.Body != body || strings.Contains(*send.Payload, `"attachments"`) ||
+			strings.Contains(*send.Payload, `"attachment_omissions"`) ||
+			strings.Contains(*send.Payload, base64.StdEncoding.EncodeToString(notes)) {
+			t.Fatal("base payload must keep the full message and references without attachment data or omissions")
+		}
+		var attachments []inlineAttachment
+		if err := json.Unmarshal([]byte(send.DispatchAttachments), &attachments); err != nil {
+			t.Fatalf("decode addressed attachments: %v", err)
 		}
 		want := []inlineAttachment{
 			{AttachmentOmission: model.AttachmentOmission{Name: "notes.txt", MediaType: textType, Size: int64(len(notes))}, Data: new(base64.StdEncoding.EncodeToString(notes))},
@@ -176,10 +198,10 @@ func TestDirectSendInlineAttachments(t *testing.T) {
 			{AttachmentOmission: model.AttachmentOmission{Name: "fits.bin", MediaType: binaryType, Size: int64(len(remaining))}, Data: new(base64.StdEncoding.EncodeToString(remaining))},
 			{AttachmentOmission: wantOmissions[2]},
 		}
-		if len(frame.Attachments) != len(want) {
-			t.Fatalf("private frame has %d attachments, want %d in reference order", len(frame.Attachments), len(want))
+		if len(attachments) != len(want) {
+			t.Fatalf("addressed envelope has %d attachments, want %d in reference order", len(attachments), len(want))
 		}
-		for i, got := range frame.Attachments {
+		for i, got := range attachments {
 			if got.AttachmentOmission != want[i].AttachmentOmission || (got.Data == nil) != (want[i].Data == nil) || deref(got.Data) != deref(want[i].Data) {
 				t.Errorf("attachment %d = %+v (data present: %t), want %+v (data present: %t)", i, got.AttachmentOmission, got.Data != nil, want[i].AttachmentOmission, want[i].Data != nil)
 			}
@@ -196,7 +218,8 @@ func TestDirectSendInlineAttachments(t *testing.T) {
 
 	assertNoPrivatePayload := func(label, raw string) {
 		t.Helper()
-		if strings.Contains(raw, `"attachments"`) || strings.Contains(raw, `"data"`) || strings.Contains(raw, base64.StdEncoding.EncodeToString(notes)) {
+		if strings.Contains(raw, `"dispatch_attachments"`) || strings.Contains(raw, `"attachments"`) ||
+			strings.Contains(raw, `"data"`) || strings.Contains(raw, base64.StdEncoding.EncodeToString(notes)) {
 			t.Errorf("%s exposed the private payload", label)
 		}
 	}
@@ -248,12 +271,46 @@ func TestDirectSendInlineAttachments(t *testing.T) {
 	}
 	select {
 	case send := <-sends:
-		if send.Payload == nil {
-			t.Fatal("BTW lost its base frame")
+		if send.Payload == nil || send.DispatchAttachments != "" {
+			t.Fatal("BTW must carry only its base frame")
 		}
 		assertNoPrivatePayload("BTW", *send.Payload)
 	default:
 		t.Fatal("BTW was not delivered")
+	}
+
+	// A successful legacy answer proves only the ordinary text went out; a duplicate
+	// proves nothing about which files the earlier stored copy carried.
+	for _, row := range []struct {
+		prefix    string
+		duplicate bool
+		omissions []model.AttachmentOmission
+	}{
+		{"Old listener:", false, []model.AttachmentOmission{{
+			Name: "notes.txt", MediaType: textType, Size: int64(len(notes)), Reason: inlineAttachmentNotStored,
+		}}},
+		{"Duplicate:", true, nil},
+	} {
+		text := row.prefix + " " + first
+		response := postAgentMessage(t, handler, session, map[string]any{"body": text, "delivery": "aside"}, "alice")
+		if response.Code != http.StatusCreated {
+			t.Fatalf("%s status=%d body=%s", row.prefix, response.Code, response.Body.String())
+		}
+		attempts := decodeBody[model.Message](t, response).Deliveries
+		if len(attempts) != 1 || attempts[0].State != "sent" || attempts[0].Duplicate != row.duplicate ||
+			!slices.Equal(attempts[0].AttachmentOmissions, row.omissions) {
+			t.Fatalf("%s attempts = %+v, want sent with duplicate=%t and omissions=%+v", row.prefix, attempts, row.duplicate, row.omissions)
+		}
+		select {
+		case send := <-sends:
+			if send.DispatchAttachments == "" || send.Payload == nil || !strings.Contains(*send.Payload, first) {
+				t.Fatalf("%s send lost the addressed attachments or base reference", row.prefix)
+			}
+			assertNoPrivatePayload(row.prefix+" base payload", *send.Payload)
+		default:
+			t.Fatalf("%s was not sent", row.prefix)
+		}
+		assertNoPrivatePayload(row.prefix+" HTTP response", response.Body.String())
 	}
 }
 
@@ -281,7 +338,7 @@ func TestUnknownSessionQueueHasNoInlineAttachments(t *testing.T) {
 		t.Fatalf("unknown session: %d queued, %d listener sends, %d file reads; want only the queue", len(queued), len(sent), len(bucket.reads))
 	}
 	assertQueuedEnvelope(t, queued[0], "s1", message, 1, "steer")
-	if strings.Contains(queued[0].Payload, `"attachments"`) {
+	if queued[0].DispatchAttachments != "" || strings.Contains(queued[0].Payload, `"attachments"`) {
 		t.Fatal("unknown session's queue carried attachments")
 	}
 }
@@ -332,21 +389,20 @@ func TestInlineAttachmentEscapedBudget(t *testing.T) {
 		}},
 		versionID: "stored-version",
 	}}
-	frame, omitted := (&server{}).packInlineAttachments(t.Context(), base, files)
+	prepared := (&server{}).packInlineAttachments(t.Context(), base, files)
+	omitted := prepared.omissions(true)
 	if !slices.Equal(omitted, []model.AttachmentOmission{want}) {
 		t.Fatalf("omissions = %+v; want %+v", omitted, want)
 	}
-	var payload struct {
-		Attachments []inlineAttachment `json:"attachments"`
-	}
-	if err := json.Unmarshal(frame, &payload); err != nil {
+	var attachments []inlineAttachment
+	if err := json.Unmarshal([]byte(prepared.wire), &attachments); err != nil {
 		t.Fatal(err)
 	}
-	if len(payload.Attachments) != 1 || payload.Attachments[0].Data != nil || payload.Attachments[0].AttachmentOmission != want {
-		t.Fatal("the private frame should describe the omitted file without data")
+	if len(attachments) != 1 || attachments[0].Data != nil || attachments[0].AttachmentOmission != want {
+		t.Fatal("the addressed field should describe the omitted file without data")
 	}
-	wrapped, err := json.Marshal(string(frame))
-	if err != nil || len(wrapped)-2 > inlineAttachmentEscapedLimit {
-		t.Fatalf("escaped frame length = %d (err %v), want at most %d", len(wrapped)-2, err, inlineAttachmentEscapedLimit)
+	wrapped, err := json.Marshal(contracts.Envelope{Payload: string(base), DispatchAttachments: prepared.wire})
+	if err != nil || len(wrapped) >= 1<<20 {
+		t.Fatalf("encoded envelope length = %d (err %v), want less than 1 MiB", len(wrapped), err)
 	}
 }

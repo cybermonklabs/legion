@@ -83,3 +83,6 @@ The ten indexes are `events_issue_state` (`20261120004315`, the newest state of 
 `events_repo_project` (`20261120140005`) serves no read in this release.
 The index stays with the table `repo_projects`, which this release still holds: the release that drops the table can drop the index too.
 `internal/dispatch/store/README.md` gives each index's key and the read that it serves.
+
+For a direct delivery to a session that cannot read Dispatch, the listener client sends file content separately from the event payload.
+The event log and the message history carry the stored message and its references, not the file contents.

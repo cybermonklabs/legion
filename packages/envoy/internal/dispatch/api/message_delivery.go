@@ -332,8 +332,8 @@ type pendingMessageDelivery struct {
 	// frame is built from it and the send carries its body, so neither carries text an edit or a
 	// delete that committed while the claim waited on its lock took away.
 	message model.Message
-	// attachmentOmissions are what the final listener try did not carry, if it sent a
-	// private frame. The base frame and the unknown-session queue never carry them.
+	// attachmentOmissions are what the final confirmed listener send did not carry.
+	// They are stored on the attempt only, never in the base delivery or a receipt.
 	attachmentOmissions []model.AttachmentOmission
 }
 
@@ -904,24 +904,25 @@ func (s *server) deliverMessageResuming(
 	wanted := contracts.ExpectsReplyOptional
 	takeover := s.newTakeoverRetry()
 	var outcome sendOutcome
-	var preparedFrame []byte
-	var preparedOmissions []model.AttachmentOmission
+	var prepared preparedInlineAttachments
+	attachmentsPrepared := false
 	// held is whether this sender still holds the attempt's claim when its tries end. A renew that
 	// found the attempt answered or taken meanwhile ends them holding nothing, and then nothing is
 	// queued: the settle below reads what the row holds now.
 	held := true
 	err = takeover.retry(ctx,
 		func() string {
-			frame := pending.frame
-			pending.attachmentOmissions = nil
+			var attachmentWire string
 			if session := inlineAttachmentSession(message, pending.resolved, actor); session != "" {
-				if preparedFrame == nil {
-					preparedFrame, preparedOmissions = s.inlineAttachmentFrame(ctx, session, pending)
+				if !attachmentsPrepared {
+					prepared = s.prepareInlineAttachments(ctx, session, pending)
+					attachmentsPrepared = true
 				}
-				frame, pending.attachmentOmissions = preparedFrame, preparedOmissions
+				attachmentWire = prepared.wire
 			}
 			outcome = s.sendResolvedDelivery(
-				ctx, pending.resolved, messageTarget(message.Target), message.Body, key, pending.urgency, wanted, frame, connectedOnly,
+				ctx, pending.resolved, messageTarget(message.Target), message.Body, key, pending.urgency, wanted,
+				pending.frame, connectedOnly, attachmentWire,
 			)
 			return outcome.failure
 		},
@@ -936,6 +937,9 @@ func (s *server) deliverMessageResuming(
 	)
 	if err != nil {
 		return model.MessageDelivery{}, err
+	}
+	if held && outcome.failure == "" && !outcome.duplicate {
+		pending.attachmentOmissions = prepared.omissions(outcome.attachmentsStored)
 	}
 	if held && outcome.roleNotKept {
 		waiting, ok, err := s.awaitRoleHolder(ctx, message, pending)
@@ -959,7 +963,6 @@ func (s *server) deliverMessageResuming(
 		}
 		if held {
 			outcome = s.queueForUnknownSession(ctx, message, pending, key, wanted, outcome.failure)
-			pending.attachmentOmissions = nil
 		}
 	}
 	return s.completeMessageDelivery(ctx, message, actor, pending, outcome)

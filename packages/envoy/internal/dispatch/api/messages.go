@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -837,6 +838,17 @@ func (t messageReplyThread) payload(
 	message model.Message,
 	changes model.ReferenceChanges,
 ) model.MessageEventPayload {
+	// Attempts returned by the HTTP conversation may name omitted files. Events and delivery
+	// payloads keep the text and references, but never carry those notices.
+	for _, attempt := range message.Deliveries {
+		if len(attempt.AttachmentOmissions) > 0 {
+			message.Deliveries = slices.Clone(message.Deliveries)
+			for i := range message.Deliveries {
+				message.Deliveries[i].AttachmentOmissions = nil
+			}
+			break
+		}
+	}
 	payload := model.MessageEventPayload{
 		Message:                 message,
 		ReferenceChangesPayload: model.NewReferenceChangesPayload(changes),

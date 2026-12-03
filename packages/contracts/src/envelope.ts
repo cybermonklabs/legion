@@ -77,6 +77,8 @@ export const EnvelopeSchema = z.object({
   payload_summary: z.string().min(1),
   payload: z.string().optional(),
   payload_ref: z.string().optional(),
+  /** Compact JSON attachment array, carried only to the addressed Dispatch session. */
+  dispatch_attachments: z.string().optional(),
   trace_id: z.string().min(1),
   sender: z
     .object({

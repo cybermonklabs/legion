@@ -30,6 +30,7 @@
     "payload_summary": { "type": "string", "minLength": 1 },
     "payload_ref": { "type": "string" },
     "payload": { "type": "string" },
+    "dispatch_attachments": { "type": "string" },
     "trace_id": { "type": "string", "minLength": 1 },
     "sender": {
       "type": "object",
