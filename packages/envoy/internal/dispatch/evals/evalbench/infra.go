@@ -100,6 +100,16 @@ type projectHistory struct {
 	issues  []plannedIssue
 }
 
+// chainRepo is the repository issue's chain names: its own, else its nearest ancestor's that names
+// one, "" where none does (refs.IssueRepoTerms' repo.owned, which the attribution reads as
+// delivery.ResolvedCandidate's Owned).
+func (h projectHistory) chainRepo(issue plannedIssue) string {
+	for issue.repo == "" && issue.parent >= 0 {
+		issue = h.issues[issue.parent]
+	}
+	return issue.repo
+}
+
 // projectFixture is one project the load writes at INFRA's size: its key and name, its three
 // repositories, its default repository first, which issues and pull requests name as INFRA's do
 // (three in five pull requests, a third of the issues), its deploy repositories, the repositories
@@ -241,6 +251,12 @@ func planIssues(spec Spec, fixture projectFixture) projectHistory {
 			issue.repo = fixture.repos[1]
 		case u < 0.70:
 			issue.repo = fixture.repos[2]
+		}
+		if spec.OneProject && issue.repo == fixture.repos[2] {
+			// The one-project fixture's pull requests are in its first two repositories alone,
+			// each in the repository its issue's chain names (oneProjectRepo), so an issue of the
+			// third folds into the second, as a pull request of the third does.
+			issue.repo = fixture.repos[1]
 		}
 		// About a third of the issues are children of a recent root, one level down.
 		if len(roots) > 0 && rng.Float64() < 0.35 {

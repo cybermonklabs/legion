@@ -25,16 +25,22 @@ import (
 // deploy repository, INFRA's default, and one other.
 var OneProjectRepos = Repos[:2]
 
-// oneProjectRepo is the repository the one-project fixture writes a pull request the full
-// fixture draws into repo to, naming issue ("" for none): the third of Repos folds into the
-// second, and one outside the deploy repository that names no issue moves into the deploy
-// repository, since it would count for no project there (root R27: a pull request with no issue
-// counts for the project whose default repository is its repository).
-func oneProjectRepo(repo, issue string) string {
-	if repo == Repos[0] || issue == "" {
-		return Repos[0]
+// oneProjectRepo is the repository the one-project fixture writes a pull request to, given chain,
+// the repository its issue's chain names ("" where neither the issue nor an ancestor names one),
+// and issue ("" for none). The attribution counts a pull request for its issue's project only
+// where that issue's chain names the pull request's own repository, or names none and the pull
+// request is in the project's default repository (delivery.ResolvedCandidate's Owned and
+// OwnedHere, evals' attributionListOf): a candidate whose issue names another repository is
+// passed over, as Dispatch's attribution passes it over before it writes an issue_key. So a pull
+// request naming an issue goes where that issue's chain names, the second of Repos where it names
+// the second (the issues of the third fold into it, planIssues), and the deploy repository, INFRA's
+// default, otherwise; and one that names no issue goes to the deploy repository too, since it
+// counts for the project whose default repository is its repository (root R27).
+func oneProjectRepo(chain, issue string) string {
+	if issue != "" && chain == Repos[1] {
+		return Repos[1]
 	}
-	return Repos[1]
+	return Repos[0]
 }
 
 // oneProjectWindows are the windows CheckOneProject holds to merged pull requests of both
@@ -50,8 +56,10 @@ type OneProjectChecks struct {
 	Infra    bool
 	// PullRequests is how many pull requests it holds; OutsideRepos how many are in neither of
 	// OneProjectRepos, OutsideAuthors how many an author outside the population rule wrote, and
-	// NotCounting how many count for no project or for another (an issue of no INFRA issue, or no
-	// issue outside INFRA's default repository).
+	// NotCounting how many count for no project or for another: one naming no issue outside
+	// INFRA's default repository, one naming an issue of no INFRA issue, and one whose issue's
+	// chain names another repository than its own, or names none while it is outside INFRA's
+	// default repository, which the attribution passes over (oneProjectRepo).
 	PullRequests, OutsideRepos, OutsideAuthors, NotCounting int64
 	// Runs is how many runs it holds; OutsideDeployRepo how many are in another repository,
 	// DeploysOffMain how many deploy runs are not on main, which the base reads deploys from, and
@@ -74,7 +82,15 @@ func CheckOneProject(ctx context.Context, pool *store.Pool, now time.Time) (OneP
 		       (select count(*) from delivery_pull_requests where author <> all($4::text[])),
 		       (select count(*) from delivery_pull_requests p
 		         where case when p.issue_key is null then p.repo <> $2
-		                    else not exists (select 1 from issues i where i.key = p.issue_key and i.project_key = $1) end),
+		                    else not exists (
+		                      with recursive chain (repo, parent, depth) as (
+		                        select i.repo, i.parent_key, 0 from issues i where i.key = p.issue_key and i.project_key = $1
+		                        union all
+		                        select a.repo, a.parent_key, c.depth + 1 from chain c
+		                        join issues a on a.key = c.parent and a.project_key = $1
+		                        where c.repo is null and c.depth < 32)
+		                      select 1 from chain c
+		                      where c.repo = p.repo or (c.repo is null and c.parent is null and p.repo = $2)) end),
 		       (select count(*) from delivery_runs),
 		       (select count(*) from delivery_runs where repo <> $2),
 		       (select count(*) from delivery_runs where kind = $5 and head_branch <> 'main'),

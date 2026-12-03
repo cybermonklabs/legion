@@ -195,6 +195,7 @@ func planPullRequests(spec Spec, history projectHistory) []plannedPR {
 		pr.additions, pr.deletions = int32(1+rng.IntN(400)), int32(rng.IntN(200))
 		pr.rework = rng.Float64() < reworkShare
 		pr.session = fmt.Sprintf("s-helper-%02d", rng.IntN(helperSessions))
+		chain := ""
 		if rng.Float64() < 0.85 {
 			// An issue opened in the fortnight before the pull request and not closed before
 			// it merged, by a few draws among them.
@@ -204,12 +205,13 @@ func planPullRequests(spec Spec, history projectHistory) []plannedPR {
 				issue := history.issues[first+rng.IntN(last-first)]
 				if issue.closed == nil || !issue.closed.Before(pr.merged) {
 					pr.issue, pr.session = issue.key, "s-implementer-"+issue.key
+					chain = history.chainRepo(issue)
 					break
 				}
 			}
 		}
 		if spec.OneProject {
-			pr.repo = oneProjectRepo(pr.repo, pr.issue)
+			pr.repo = oneProjectRepo(chain, pr.issue)
 		}
 	}
 	// Numbers rise with creation within each repository, as GitHub's do.
