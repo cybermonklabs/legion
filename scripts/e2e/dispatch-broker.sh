@@ -74,7 +74,7 @@ check=prerequisites
 refuse() { echo "FAIL $check: $*" >&2; exit 2; }
 fail() { echo "FAIL $check: $*" >&2; exit 1; }
 
-[ -n "${LEGION_TEST_PG_DSN:-}" ] ||
+[ -n "${LEGION_TEST_PG_DSN:+set}" ] ||
   refuse "LEGION_TEST_PG_DSN is required: it names the PostgreSQL the broker and Dispatch run on (postgres://<user>@<host>:<port>/<database>?sslmode=disable). This script starts no database."
 for tool in bun go psql python3; do
   command -v "$tool" >/dev/null || fail "$tool is not on PATH"
@@ -88,9 +88,10 @@ done
 # shellcheck source-path=SCRIPTDIR source=lib/loopback-dsn.sh
 . "$root/scripts/e2e/lib/loopback-dsn.sh"
 unset PGHOSTADDR PGSERVICE PGSERVICEFILE
-# require_loopback_dsn assigns db_host the host libpq reads, or its own refusal line.
+# require_loopback_env assigns db_host the host libpq reads, or its own refusal line. It is given
+# the variable's name alone (lib/loopback-dsn.sh's header), so a run under `bash -x` traces no DSN.
 db_host=''
-require_loopback_dsn db_host LEGION_TEST_PG_DSN "$LEGION_TEST_PG_DSN" "this run creates and drops databases there" ||
+require_loopback_env db_host LEGION_TEST_PG_DSN "this run creates and drops databases there" ||
   refuse "$db_host"
 echo "PostgreSQL at $db_host (LEGION_TEST_PG_DSN, not printed); BROKER_TEST_DATABASE_URL is set to it"
 if [ ! -d "$root/node_modules" ]; then
@@ -98,7 +99,14 @@ if [ ! -d "$root/node_modules" ]; then
   (cd "$root" && bun install) || fail "bun install at $root failed"
 fi
 
-export BROKER_TEST_DATABASE_URL=$LEGION_TEST_PG_DSN
+# The export runs with the shell's xtrace off for itself (`local -`), as lib/loopback-dsn.sh's
+# readers do, so a run under `bash -x` traces no DSN here either.
+export_broker_dsn() {
+  local -
+  set +x
+  export BROKER_TEST_DATABASE_URL=$LEGION_TEST_PG_DSN
+}
+export_broker_dsn
 # -run '^$' runs none of the package's tests, and -benchtime 1x runs each check's benchmark once:
 # each run of its body is the whole check. checks names the check each benchmark runs, under the
 # name runRigCheck gives it.
