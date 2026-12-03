@@ -496,11 +496,12 @@ case_prepare_stack_migration_set() {
 
 # case_seed_corpus_order: `stack.sh seed --corpus dispatch-seed` writes in the plan's order
 # (common.sh seed_writes, whose steps stack.sh's seed_step runs and this case records): Dispatch
-# starts on the database the seed builds, and its boot migrates it; then cmd/dispatch-seed runs at
-# scale 1 with --no-migrate from the tree of the Dispatch build (bin/envoy-dispatch.json's
+# starts on the database the seed builds, and its boot migrates it, then stops; then cmd/dispatch-seed
+# runs at scale 1 with --no-migrate from the tree of the Dispatch build (bin/envoy-dispatch.json's
 # dispatch_src), as that build was made (GOWORK=off and GOTOOLCHAIN=local for an export of
-# LOADTEST_DISPATCH_COMMIT under the root's dispatch-src); then loadgen seed, seed-refs, seed-lists
-# and seed-finish, the last write, and Dispatch stops. Without a corpus no dispatch-seed and no
+# LOADTEST_DISPATCH_COMMIT under the root's dispatch-src), with no server beside it; then Dispatch
+# starts again for loadgen seed, seed-refs, seed-lists and seed-finish, the last write, and stops.
+# Without a corpus no dispatch-seed and no
 # seed-lists run. A build record with no dispatch_src is refused by name.
 case_seed_corpus_order() {
   local dir="${temporary_dir}/seed-corpus" rc tree want
@@ -525,7 +526,9 @@ EOF
   }
   seed_order dispatch-seed
   want="step start-dispatch
+step stop-dispatch
 go cwd=$tree GOWORK=off GOTOOLCHAIN=local run ./cmd/dispatch-seed --database-url postgres://postgres@127.0.0.1:10000/dispatch?sslmode=disable --scale 1 --no-migrate
+step start-dispatch
 step seed
 step seed-refs
 step seed-lists

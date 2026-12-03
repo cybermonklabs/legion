@@ -1088,18 +1088,21 @@ dispatch_seed_tree() {
 # names, with --no-migrate: the database is the one the build's own boot has migrated, so the
 # template holds exactly that build's migrations, at the base and at the head alike. A tree that
 # build_dispatch_at exported under $ROOT/dispatch-src is run as it was built, with GOWORK=off and
-# GOTOOLCHAIN=local; the checkout's own tree is run as setup builds it. Its output goes to LOG.
+# GOTOOLCHAIN=local; the checkout's own tree is run as setup builds it. Its output goes to LOG and,
+# line by line, to stderr, so a run whose disk is gone (a Job's pod) still has it in its log.
 run_dispatch_seed() {
   local tree=$1 url=$2 log=$3
   local -a env=()
   case $tree in "$ROOT"/dispatch-src/*) env=(GOWORK=off GOTOOLCHAIN=local) ;; esac
-  (cd -- "$tree" && env "${env[@]}" go run ./cmd/dispatch-seed --database-url "$url" --scale 1 --no-migrate) >"$log" 2>&1
+  (set -o pipefail; cd -- "$tree" && env "${env[@]}" go run ./cmd/dispatch-seed --database-url "$url" --scale 1 --no-migrate 2>&1 | tee "$log" >&2)
 }
 
 # seed_writes CORPUS: the seed's writes, in their order, on the database the seed builds
 # (README.md, "The seed"): Dispatch starts on it, and its boot migrates it; with CORPUS
-# dispatch-seed, cmd/dispatch-seed fills it from the build's own tree (run_dispatch_seed) while
-# Dispatch serves it; then the stack's own seed through the API (loadgen seed), its references
+# dispatch-seed, Dispatch stops, cmd/dispatch-seed fills the database from the build's own tree
+# (run_dispatch_seed) with no server's loops writing beside it (cmd/dispatch-seed's Seed: "rather
+# than by booting a server, whose loops would write to the data set it is building"), and Dispatch
+# starts again; then the stack's own seed through the API (loadgen seed), its references
 # (loadgen seed-refs), with CORPUS the list seed and the people's tokens (loadgen seed-lists), and
 # last loadgen seed-finish, which waits for the outbox and the block index and installs the commit
 # recorder; then Dispatch stops. Each step but the corpus's is seed_step NAME, which stack.sh
@@ -1109,9 +1112,11 @@ seed_writes() {
   seed_step start-dispatch
   if [ "$corpus" = dispatch-seed ]; then
     tree=$(dispatch_seed_tree "$ROOT/bin/envoy-dispatch.json") || exit 1
+    seed_step stop-dispatch
     note "filling the database with cmd/dispatch-seed --scale 1 --no-migrate from $tree (about 80 minutes, cmd/dispatch/README.md); log $ROOT/logs/dispatch-seed-corpus.log"
     run_dispatch_seed "$tree" "$(seed_database_url)" "$ROOT/logs/dispatch-seed-corpus.log" ||
       die "cmd/dispatch-seed failed; see $ROOT/logs/dispatch-seed-corpus.log"
+    seed_step start-dispatch
   fi
   seed_step seed
   seed_step seed-refs

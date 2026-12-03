@@ -981,16 +981,18 @@ with the lists at the sizes its page tests bound, so `stack.sh seed --corpus dis
 writes, on the database the seed builds, in this order (`common.sh` `seed_writes`;
 `common.test.sh` holds it):
 
-1. Dispatch starts on the new database, and its own boot migrates it.
+1. Dispatch starts on the new database, and its own boot migrates it; then it stops.
 2. `cmd/dispatch-seed --scale 1 --no-migrate`, run with `go run` from the tree the Dispatch build was
    made from (`bin/envoy-dispatch.json`'s `dispatch_src`: the checkout, or the export of
-   `LOADTEST_DISPATCH_COMMIT`, run as it was built, with `GOWORK=off GOTOOLCHAIN=local`), while that
-   Dispatch serves the database: ten times production's row counts (10 projects `SEED1` to `SEED10`,
+   `LOADTEST_DISPATCH_COMMIT`, run as it was built, with `GOWORK=off GOTOOLCHAIN=local`), with no
+   server on the database, since a server's loops would write beside the data set it builds
+   (`cmd/dispatch-seed`'s `Seed`): ten times production's row counts (10 projects `SEED1` to `SEED10`,
    20,000 issues, 370,000 comments, 1,250,000 events, 80,000 asks, 2,000 sessions;
    `cmd/dispatch/README.md`, "A large test database", which gives about 80 minutes and 14 GB). So
    the template holds exactly the selected build's migrations, at the base commit and at the head
-   alike, and the seed command is that commit's own (log `$LOADTEST_ROOT/logs/dispatch-seed-corpus.log`).
-3. `loadgen seed` and `loadgen seed-refs`, as above, in their own projects `LGA` to `LGD`, so
+   alike, and the seed command is that commit's own. Its output goes to
+   `$LOADTEST_ROOT/logs/dispatch-seed-corpus.log` and to stderr, so a Job's log keeps it too.
+3. Dispatch starts again; `loadgen seed` and `loadgen seed-refs`, as above, in their own projects `LGA` to `LGD`, so
    `seed.json` is theirs and every write kind of the default mix has its targets.
 4. `loadgen seed-lists` (log `$LOADTEST_ROOT/logs/seed-lists.log`): the list seed
    (`internal/dispatch/store/storetest/listseed`, the one body the page tests seed) by SQL, over a

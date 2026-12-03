@@ -43,8 +43,22 @@
 # other status) runs again from the start.
 set -euo pipefail
 
+# fail WHY: the harness failed. Every log the run has written so far (this script's and the
+# stack's) goes to the run's prefix as logs.tgz first, so the failure's own words outlive the pod,
+# whose disk goes with it; a copy that fails is said and does not hide the failure itself.
 fail() {
   printf 'lists-run: FAILED: %s\n' "$*" >&2
+  if [ -n "${bucket:-}" ] && [ -d "${work:-}" ]; then
+    local dirs=()
+    [ ! -d "$work/out" ] || dirs+=(out)
+    [ ! -d "$work/root/logs" ] || dirs+=(root/logs)
+    if ((${#dirs[@]} > 0)) && tar -C "$work" -czf "$work/logs.tgz" "${dirs[@]}" 2>/dev/null &&
+      gcloud storage cp --quiet "$work/logs.tgz" "$bucket/logs.tgz" >/dev/null 2>&1; then
+      printf 'lists-run: the logs are at %s/logs.tgz\n' "$bucket" >&2
+    else
+      printf 'lists-run: the logs could not be copied to %s\n' "$bucket" >&2
+    fi
+  fi
   exit 4
 }
 note() { printf 'lists-run: %s\n' "$*" >&2; }
