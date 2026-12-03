@@ -31,6 +31,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
@@ -58,6 +59,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsurl"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 // signInEnvironment is a cookie-identity boot environment with all four sign-in settings.
@@ -1424,6 +1426,7 @@ func jsonObjectKeys(t *testing.T, raw json.RawMessage) []string {
 func TestHealthzReportsWhetherThisProcessPublishesTheOutbox(t *testing.T) {
 	t.Parallel()
 	_, url := testnats.Start(t)
+	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	database := storetest.Open(t)
 	type process struct {
 		outbox  *outbox.Outbox
@@ -1432,7 +1435,7 @@ func TestHealthzReportsWhetherThisProcessPublishesTheOutbox(t *testing.T) {
 	}
 	start := func(database *store.Store) *process {
 		t.Helper()
-		client, err := bus.ConnectOwningStream([]string{url})
+		client, err := bus.Connect([]string{url})
 		if err != nil {
 			t.Fatalf("connect NATS: %v", err)
 		}

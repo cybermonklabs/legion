@@ -797,7 +797,8 @@ func TestShutdownWaitsForAnIntakeHandlerBeforeClosingThePool(t *testing.T) {
 		t.Fatalf("seed the delivery settings: %v", err)
 	}
 	_, natsURL := testnats.Start(t)
-	publisher, err := bus.ConnectOwningStream([]string{natsURL})
+	bustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{})
+	publisher, err := bus.Connect([]string{natsURL})
 	if err != nil {
 		t.Fatalf("connect the publisher: %v", err)
 	}
@@ -950,8 +951,8 @@ func TestAPanicAfterTheIntakesStartEndsTheProcess(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	_, natsURL := testnats.Start(t)
-	// The publisher owns the stream, as the server's does, so the intakes bind their durables.
-	publisher, err := bus.ConnectOwningStream([]string{natsURL})
+	bustest.ProvisionStream(t, []string{natsURL}, testnatsstream.Settings{})
+	publisher, err := bus.Connect([]string{natsURL})
 	if err != nil {
 		t.Fatalf("connect the publisher: %v", err)
 	}

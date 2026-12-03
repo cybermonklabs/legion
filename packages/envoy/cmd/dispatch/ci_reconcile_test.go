@@ -20,7 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
-	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -190,9 +190,7 @@ func makeCIStateBucket(t *testing.T, natsURL string) {
 	t.Helper()
 	conn := testnats.Connect(t, natsURL)
 	t.Cleanup(conn.Close)
-	if _, err := cistore.Open(t.Context(), conn, logging.New("ci-reconcile-test"), cistore.WithTTL(time.Hour)); err != nil {
-		t.Fatalf("make the CI state bucket: %v", err)
-	}
+	listenertest.OpenCIStore(t, conn, cistore.WithTTL(time.Hour))
 }
 
 // startCIReconcileGitHub is the loopback GitHub the process's App calls go to, so none leaves

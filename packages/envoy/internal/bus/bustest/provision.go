@@ -2,6 +2,7 @@ package bustest
 
 import (
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
@@ -31,6 +32,21 @@ func SetStreamSubjects(t testing.TB, js natsgo.JetStreamContext, subjects []stri
 	before := info.Config
 	after := before
 	after.Subjects = subjects
+	testnats.UpdateStream(t, js, after)
+	return before
+}
+
+// SetStreamDuplicateWindow plants a duplicate-window drift an owner would repair and returns
+// the previous configuration.
+func SetStreamDuplicateWindow(t testing.TB, js natsgo.JetStreamContext, window time.Duration) natsgo.StreamConfig {
+	t.Helper()
+	info, err := js.StreamInfo(bus.Stream)
+	if err != nil {
+		t.Fatalf("read %s before changing its duplicate window: %v", bus.Stream, err)
+	}
+	before := info.Config
+	after := before
+	after.Duplicates = window
 	testnats.UpdateStream(t, js, after)
 	return before
 }

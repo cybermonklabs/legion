@@ -1,0 +1,127 @@
+//go:build multiprocess
+
+package main
+
+import (
+	"encoding/json"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
+)
+
+// A publishing Dispatch leaves the notification stream's settings and identity alone at boot,
+// on reconnect, and after an owner would have run its keeper. The last phase repairs the
+// planted duplicate-window drift with the listener's provisioner, proving the second observer
+// would have seen that same write had Dispatch made it.
+func TestADispatchServerChangesNoSettingOfAProvisionedStream(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	srv, url := multiprocessNATS(t)
+	urls := []string{url}
+	_, js := streamCheckBus(t, url)
+	const shortWindow = time.Minute
+	original := bustest.SetStreamDuplicateWindow(t, js, shortWindow)
+	before := logStreamWitnessConfig(t, js, "before Dispatch starts")
+	if before.Config.Duplicates != shortWindow || original.Duplicates <= shortWindow {
+		t.Fatalf("duplicate window drift: got %s from %s, want a decrease to %s", before.Config.Duplicates, original.Duplicates, shortWindow)
+	}
+
+	proxy := testnats.StartProxy(t, url)
+	first := testnats.WatchStreamWrites(t, url)
+	p := startDispatchProcessWith(t, databaseURLOf(t, database), dispatchOptions{
+		NATSURL: proxy.URL(), NoStream: true, Env: map[string]string{"ENVOY_STREAM_MAX_BYTES": "1048576"},
+	})
+	p.waitHealthy(t)
+	project := uniqueProjectKey(t, "STR")
+	p.createProject(t, project, "Stream ownership witness")
+	keyA, _ := p.createIssueIn(t, project, "Issue A", "Written before NATS restarts.")
+	seqA := waitForStreamWitnessIssue(t, js, before.State.LastSeq, keyA)
+	t.Logf("issue A (%s) reached stream sequence %d", keyA, seqA)
+	if got := first.Take(t); len(got) != 0 {
+		t.Fatalf("Dispatch's startup wrote streams: %v", got)
+	}
+
+	proxy.Cut()
+	p.waitForHealth(t, 30*time.Second, "nats false after the proxy cut", func(health healthBody) bool {
+		return health.OK && health.NATS != nil && !*health.NATS
+	})
+	srv.Stop(t)
+	srv.Start(t)
+	// The first observer cannot reconnect. Start its replacement before any Dispatch connection
+	// through the proxy can reach the restarted server.
+	second := testnats.WatchStreamWrites(t, url)
+	_, js = streamCheckBus(t, url)
+	proxy.Restore()
+	p.waitForHealth(t, 30*time.Second, "nats true after the proxy is restored", func(health healthBody) bool {
+		return health.OK && health.NATS != nil && *health.NATS
+	})
+	// An owner would have reconciled on reconnect or on a keeper tick by the end of this span.
+	time.Sleep(70 * time.Second)
+
+	keyB, _ := p.createIssueIn(t, project, "Issue B", "Written after NATS restarts.")
+	seqB := waitForStreamWitnessIssue(t, js, seqA, keyB)
+	t.Logf("issue B (%s) reached stream sequence %d, after A at %d", keyB, seqB, seqA)
+	after := logStreamWitnessConfig(t, js, "after reconnect and the keeper interval")
+	if !reflect.DeepEqual(before.Config, after.Config) || !before.Created.Equal(after.Created) {
+		t.Errorf("Dispatch did not leave the stream configuration and creation time unchanged")
+	}
+	for _, subject := range second.Take(t) {
+		if strings.HasSuffix(subject, "."+bus.Stream) {
+			t.Errorf("Dispatch wrote the notification stream after reconnect: %s", subject)
+		}
+	}
+
+	repaired := bustest.ProvisionStream(t, urls, testnatsstream.Settings{})
+	if repaired.Duplicates != original.Duplicates {
+		t.Errorf("the listener's provisioner left the duplicate window at %s, want %s", repaired.Duplicates, original.Duplicates)
+	}
+	got := second.Take(t)
+	if want := "$JS.API.STREAM.UPDATE." + bus.Stream; !slices.Contains(got, want) {
+		t.Fatalf("the second observer recorded %v, want the listener's provisioner to send %s", got, want)
+	}
+	t.Logf("the second observer recorded the listener's provisioner repairing the drift: %v", got)
+}
+
+func logStreamWitnessConfig(t *testing.T, js natsgo.JetStreamContext, when string) *natsgo.StreamInfo {
+	t.Helper()
+	info, err := js.StreamInfo(bus.Stream)
+	if err != nil {
+		t.Fatalf("read the notification stream %s: %v", when, err)
+	}
+	config, err := json.Marshal(info.Config)
+	if err != nil {
+		t.Fatalf("encode the notification stream configuration %s: %v", when, err)
+	}
+	t.Logf("%s %s: created %s, .config %s", bus.Stream, when, info.Created.Format(time.RFC3339Nano), config)
+	return info
+}
+
+// waitForStreamWitnessIssue reads by sequence, so proving publication does not create a consumer
+// and issue B must appear strictly after issue A.
+func waitForStreamWitnessIssue(t *testing.T, js natsgo.JetStreamContext, head uint64, key string) uint64 {
+	t.Helper()
+	forms := contracts.TopicForms(contracts.LegacyDispatchIssueSubject(key, "issue.created"))
+	var seq uint64
+	testwait.WithinPolling(t, outboxDeliveryWithin, 100*time.Millisecond, key+"'s issue.created on the notification stream", func() bool {
+		for _, message := range readStreamMessagesFrom(t, js, head) {
+			if slices.Contains(forms, message.subject) {
+				seq = message.seq
+				return true
+			}
+		}
+		return false
+	})
+	return seq
+}

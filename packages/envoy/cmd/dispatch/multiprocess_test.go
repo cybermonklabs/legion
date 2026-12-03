@@ -58,6 +58,7 @@ import (
 	"github.com/reearth/ygo/encoding"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -79,6 +80,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/listenertest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/serverwait"
 	"github.com/sjawhar/envoy/internal/session"
@@ -87,6 +89,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 // start starts both processes on the pair's database and NATS, each on a port held for it from the
@@ -147,7 +150,7 @@ func (p *dispatchPair) startProcessSettling(t *testing.T, env map[string]string,
 	t.Helper()
 	proxy := testnats.StartProxy(t, p.nats)
 	process := startDispatchProcessWith(t, p.databaseURL(t),
-		dispatchOptions{NATSURL: proxy.URL(), SigningKey: multiprocessSigningKey, Env: env, SettleDelay: settle})
+		dispatchOptions{NATSURL: proxy.URL(), NoStream: true, SigningKey: multiprocessSigningKey, Env: env, SettleDelay: settle})
 	p.proxies[process] = proxy
 	return process
 }
@@ -381,16 +384,8 @@ func newSessionRig(t *testing.T, natsURL string) *sessionRig {
 	t.Helper()
 	conn := testnats.Connect(t, natsURL)
 	t.Cleanup(conn.Close)
-	roles, err := envoystore.Open(t.Context(), conn)
-	if err != nil {
-		t.Fatalf("open the role registry: %v", err)
-	}
-	t.Cleanup(roles.StopWatch)
-	sessions, err := session.OpenSessionRegistry(t.Context(), conn)
-	if err != nil {
-		t.Fatalf("open the session registry: %v", err)
-	}
-	t.Cleanup(sessions.StopWatch)
+	roles := listenertest.OpenRoleRegistry(t, conn)
+	sessions := listenertest.OpenSessionRegistry(t, conn)
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.MaxIdleConnsPerHost = writesInFlight
 	t.Cleanup(transport.CloseIdleConnections)
@@ -883,11 +878,12 @@ const (
 	sentBatch       = "sent batch"
 )
 
-// healthReport is what a process's /healthz says of NATS and of the outbox. OutboxPublisher is nil
-// when the body has no such field.
+// healthReport is what a process's /healthz says of NATS, stream presence and the outbox.
+// OutboxPublisher is nil when the body has no such field.
 type healthReport struct {
-	NATS            *bool `json:"nats"`
-	OutboxPublisher *bool `json:"outbox_publisher"`
+	NATS            *bool     `json:"nats"`
+	MissingStreams  *[]string `json:"missing_streams"`
+	OutboxPublisher *bool     `json:"outbox_publisher"`
 }
 
 // publishing reports whether the report says the process publishes the outbox.
@@ -950,6 +946,50 @@ func waitForPublisher(t *testing.T, pair *dispatchPair, within time.Duration) (*
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
+}
+
+// Both processes use the stream, even though only one publishes the outbox. The standby
+// must report a lost stream and its return without taking the publisher hold.
+func TestEveryProcessOfAPairReportsALostStream(t *testing.T) {
+	t.Parallel()
+	dispatchSlots.reserve(t, 2)
+	pair := startPair(t, nil)
+	waitForPublisher(t, pair, takeOverWithin)
+	_, js := streamCheckBus(t, pair.nats)
+
+	waitForBoth := func(want []string) {
+		t.Helper()
+		matches := func(report healthReport, err error) bool {
+			return err == nil && report.NATS != nil && *report.NATS &&
+				report.MissingStreams != nil && slices.Equal(*report.MissingStreams, want)
+		}
+		describe := func(report healthReport, err error) string {
+			if err != nil {
+				return err.Error()
+			}
+			if report.MissingStreams == nil {
+				return "missing_streams null or absent"
+			}
+			return fmt.Sprintf("missing_streams %q", *report.MissingStreams)
+		}
+		var a, b healthReport
+		var errA, errB error
+		if !testwait.Holds(15*time.Second, 100*time.Millisecond, func() bool {
+			a, errA = pair.a.readHealthReport()
+			b, errB = pair.b.readHealthReport()
+			return matches(a, errA) && matches(b, errB)
+		}) {
+			t.Fatalf("both processes did not report nats true and missing_streams %q: A: %s; B: %s\n%s",
+				want, describe(a, errA), describe(b, errB), outputs{{"A", pair.a}, {"B", pair.b}})
+		}
+		pair.requireRunning(t)
+	}
+
+	waitForBoth([]string{})
+	bustest.RemoveStream(t, js)
+	waitForBoth([]string{bus.Stream})
+	bustest.ProvisionStream(t, []string{pair.nats}, testnatsstream.Settings{})
+	waitForBoth([]string{})
 }
 
 // signal sends the process sig and returns when it was sent.
@@ -1924,7 +1964,7 @@ func TestAPublisherKilledMidBatchAndRestartedPublishesTheIssuesCommentsInOrderWi
 	proxy := testnats.StartProxy(t, pair.nats)
 	tap := startNATSTap(t, proxy.URL())
 	killed := startDispatchProcessWith(t, pair.databaseURL(t),
-		dispatchOptions{NATSURL: tap.url, SigningKey: multiprocessSigningKey})
+		dispatchOptions{NATSURL: tap.url, NoStream: true, SigningKey: multiprocessSigningKey})
 	var restarted *dispatchProcess
 	t.Cleanup(func() {
 		if !t.Failed() {
@@ -2414,30 +2454,21 @@ func requireCommentsPublished(t *testing.T, pair *dispatchPair, holder *testSess
 // every agent subject, and lets it capture them all again when the returned func is called or
 // the test ends. A forward to any other session is then stored nowhere, so nothing acknowledges
 // it and the batch that sent it waits out its window, which is the shape a forward goes
-// unanswered in; the session's own core subscription is handed it all the same. The processes'
-// keepers leave the narrowed list alone: a keeper puts back only a subject of this binary's that
-// no subject the stream holds overlaps (bus.keptSubjects), and a holder's agent subject overlaps
-// notifications.agent.>.
+// unanswered in; the session's own core subscription is handed it all the same.
 func narrowAgentCapture(t *testing.T, js natsgo.JetStreamContext, holders ...string) func() {
 	t.Helper()
 	info, err := js.StreamInfo(bus.Stream)
 	if err != nil {
 		t.Fatalf("read the notification stream: %v", err)
 	}
-	capturing, narrowed := info.Config, info.Config
-	narrowed.Subjects = slices.DeleteFunc(slices.Clone(capturing.Subjects), func(subject string) bool {
+	narrowed := slices.DeleteFunc(slices.Clone(info.Config.Subjects), func(subject string) bool {
 		return subject == contracts.AgentTopicPrefix+">"
 	})
 	for _, holder := range holders {
-		narrowed.Subjects = append(narrowed.Subjects, contracts.LegacyAgentSubject(holder))
+		narrowed = append(narrowed, contracts.LegacyAgentSubject(holder))
 	}
-	update := func(config *natsgo.StreamConfig, what string) {
-		if _, err := js.UpdateStream(config); err != nil {
-			t.Fatalf("%s the stream's agent subjects: %v", what, err)
-		}
-	}
-	update(&narrowed, "narrow")
-	restore := sync.OnceFunc(func() { update(&capturing, "restore") })
+	before := bustest.SetStreamSubjects(t, js, narrowed)
+	restore := sync.OnceFunc(func() { bustest.SetStreamSubjects(t, js, before.Subjects) })
 	t.Cleanup(restore)
 	return restore
 }
@@ -2737,15 +2768,15 @@ func TestAProcessStoppedWhileWaitingForAdmissionReleasesItsDurables(t *testing.T
 	// over 30 s on a loaded one, so the three starts share one binary built here, before the refusal,
 	// and the standby's own boot is all that budget spends.
 	binary := cmdtest.Build(t, "envoy-dispatch")
-	peer := startDispatchProcessWith(t, pair.databaseURL(t), dispatchOptions{NATSURL: pair.nats, SigningKey: multiprocessSigningKey, Binary: binary})
+	peer := startDispatchProcessWith(t, pair.databaseURL(t), dispatchOptions{NATSURL: pair.nats, NoStream: true, SigningKey: multiprocessSigningKey, Binary: binary})
 	peer.waitHealthy(t)
 
-	waiting := startDispatchProcessWith(t, pair.databaseURL(t), dispatchOptions{NATSURL: pair.nats, SigningKey: "a-key-the-peer-does-not-share", Env: app, Binary: binary})
+	waiting := startDispatchProcessWith(t, pair.databaseURL(t), dispatchOptions{NATSURL: pair.nats, NoStream: true, SigningKey: "a-key-the-peer-does-not-share", Env: app, Binary: binary})
 	waiting.waitForLog(t, 30*time.Second, registryRefusalLine)
 	for _, durable := range deliveryDurables {
 		waiting.waitForLog(t, 10*time.Second, `msg="dispatch delivery: NATS consumer bound"`, "name="+durable)
 	}
-	standby := startDispatchProcessWith(t, pair.databaseURL(t), dispatchOptions{NATSURL: pair.nats, SigningKey: multiprocessSigningKey, Env: app, Binary: binary})
+	standby := startDispatchProcessWith(t, pair.databaseURL(t), dispatchOptions{NATSURL: pair.nats, NoStream: true, SigningKey: multiprocessSigningKey, Env: app, Binary: binary})
 	for _, durable := range deliveryDurables {
 		standby.waitForLog(t, 10*time.Second, `msg="dispatch delivery: NATS consumer held by another process; standing by"`, "name="+durable)
 	}
@@ -4360,7 +4391,7 @@ func TestALeasedLoopRunsOnceAcrossAStaggeredStart(t *testing.T) {
 	env := githubAppEnv(t, fake.URL())
 
 	pair.a = startDispatchProcessWith(t, pair.databaseURL(t), dispatchOptions{
-		NATSURL: pair.nats, SigningKey: multiprocessSigningKey, Env: env,
+		NATSURL: pair.nats, NoStream: true, SigningKey: multiprocessSigningKey, Env: env,
 	})
 	pair.a.waitHealthy(t)
 	pair.a.waitForLog(t, 60*time.Second, leaseRan, "lease=webhook-redelivery")
@@ -4371,7 +4402,7 @@ func TestALeasedLoopRunsOnceAcrossAStaggeredStart(t *testing.T) {
 	}
 
 	pair.b = startDispatchProcessWith(t, pair.databaseURL(t), dispatchOptions{
-		NATSURL: pair.nats, SigningKey: multiprocessSigningKey, Env: env,
+		NATSURL: pair.nats, NoStream: true, SigningKey: multiprocessSigningKey, Env: env,
 	})
 	pair.b.waitHealthy(t)
 	deadline := time.Now().Add(60 * time.Second)
@@ -4562,12 +4593,12 @@ func TestAProcessWhoseKeySetALivePeerDoesNotShareRefusesToStart(t *testing.T) {
 		{"a process with no key, which minted one in its data dir", ""},
 	} {
 		process := startDispatchProcessWith(t, pair.databaseURL(t),
-			dispatchOptions{NATSURL: pair.nats, SigningKey: refused.key})
+			dispatchOptions{NATSURL: pair.nats, NoStream: true, SigningKey: refused.key})
 		requireRefusedToStart(t, process, refused.name)
 	}
 
 	rotating := startDispatchProcessWith(t, pair.databaseURL(t), dispatchOptions{
-		NATSURL: pair.nats, SigningKey: multiprocessSigningKey + " a-key-of-its-own",
+		NATSURL: pair.nats, NoStream: true, SigningKey: multiprocessSigningKey + " a-key-of-its-own",
 	})
 	rotating.waitHealthy(t)
 	var registered int
@@ -4607,7 +4638,7 @@ func TestAProcessThatResumesBesideAPeerWhoseKeySetItDoesNotShareDoesNotServeBesi
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
 	pair := newPair(t)
-	frozen := startDispatchProcessWith(t, pair.databaseURL(t), dispatchOptions{NATSURL: pair.nats, SigningKey: multiprocessSigningKey, OwnProcessGroup: true})
+	frozen := startDispatchProcessWith(t, pair.databaseURL(t), dispatchOptions{NATSURL: pair.nats, NoStream: true, SigningKey: multiprocessSigningKey, OwnProcessGroup: true})
 	frozen.waitHealthy(t)
 	if err := frozen.Cmd.Process.Signal(syscall.SIGSTOP); err != nil {
 		t.Fatalf("freeze the first process: %v", err)
@@ -4628,7 +4659,7 @@ func TestAProcessThatResumesBesideAPeerWhoseKeySetItDoesNotShareDoesNotServeBesi
 		return live, len(live) == 0
 	})
 
-	other := startDispatchProcessWith(t, pair.databaseURL(t), dispatchOptions{NATSURL: pair.nats, SigningKey: "a-key-of-its-own"})
+	other := startDispatchProcessWith(t, pair.databaseURL(t), dispatchOptions{NATSURL: pair.nats, NoStream: true, SigningKey: "a-key-of-its-own"})
 	other.waitHealthy(t)
 	if err := frozen.Cmd.Process.Signal(syscall.SIGCONT); err != nil {
 		t.Fatalf("resume the first process: %v", err)
@@ -4747,10 +4778,10 @@ func TestAKeyRotationKeepsPeopleSignedInAcrossTwoProcesses(t *testing.T) {
 	issuer.EnableCodeFlow(issuer.PublishKey(t, "signing-key"), cookieClientID, cookieClientSecret, loopbackCallback)
 	pair := newPair(t)
 	pair.a = startDispatchProcessWith(t, pair.databaseURL(t), dispatchOptions{
-		NATSURL: pair.nats, SigningKey: rotationK1 + " " + rotationK0, Env: cookieSignIn(issuer),
+		NATSURL: pair.nats, NoStream: true, SigningKey: rotationK1 + " " + rotationK0, Env: cookieSignIn(issuer),
 	})
 	pair.b = startDispatchProcessWith(t, pair.databaseURL(t), dispatchOptions{
-		NATSURL: pair.nats, SigningKey: rotationK0 + " " + rotationK1, Env: cookieSignIn(issuer),
+		NATSURL: pair.nats, NoStream: true, SigningKey: rotationK0 + " " + rotationK1, Env: cookieSignIn(issuer),
 	})
 	pair.a.waitHealthy(t)
 	pair.b.waitHealthy(t)
@@ -4886,7 +4917,7 @@ func TestAStagedKeyRotationAcrossThreeAppliesKeepsPeopleSignedIn(t *testing.T) {
 	start := func(setting string) *dispatchProcess {
 		t.Helper()
 		process := startDispatchProcessWith(t, pair.databaseURL(t), dispatchOptions{
-			NATSURL: pair.nats, SigningKey: setting, Env: cookieSignIn(issuer), Binary: binary,
+			NATSURL: pair.nats, NoStream: true, SigningKey: setting, Env: cookieSignIn(issuer), Binary: binary,
 		})
 		process.waitHealthy(t)
 		return process
@@ -5010,7 +5041,7 @@ func TestTwoProcessesAnnounceTheirBuildOnce(t *testing.T) {
 	start := func(binary string) *dispatchProcess {
 		t.Helper()
 		process := startDispatchProcessWith(t, pair.databaseURL(t), dispatchOptions{
-			NATSURL: pair.nats, SigningKey: multiprocessSigningKey, Binary: binary,
+			NATSURL: pair.nats, NoStream: true, SigningKey: multiprocessSigningKey, Binary: binary,
 		})
 		process.waitHealthy(t)
 		return process

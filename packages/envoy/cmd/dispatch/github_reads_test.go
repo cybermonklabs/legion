@@ -123,7 +123,7 @@ func TestHealthzNamesAFailedGitHubReadAndItsCause(t *testing.T) {
 	}
 
 	withoutApp := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
-		NATSURL: natsURL, SigningKey: gitHubReadsSigningKey,
+		NATSURL: natsURL, NoStream: true, SigningKey: gitHubReadsSigningKey,
 	})
 	withoutApp.waitHealthy(t)
 	answer := withoutApp.readHealthz(t, testwait.Context(t))
