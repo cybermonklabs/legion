@@ -396,6 +396,7 @@ packages/envoy:
       - internal/cmdtest                        # 1 s
       - agentloop                               # 1 s
       - internal/testwait                       # 1 s
+      - internal/nettimeout                     # 0.4 s (run 47023265243, leg 6 job 143973261621)
       - internal/dispatch/itemblocks
       - internal/dispatch/auth
       - internal/dispatch/specgraph/specgraphtest
