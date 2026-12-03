@@ -991,18 +991,20 @@ describe("stdin read by two flags", () => {
     }
   });
 
+  /** An upload call with every required field, then `rest`. */
+  const upload = (...rest: string[]): string[] => [
+    "artifact",
+    "--issue",
+    "DSP-1",
+    "--name",
+    "a.txt",
+    ...rest,
+  ];
+
   // `dispatch artifact --path` names a local file that the upload opens as it sends, not one that
   // `read` takes, so a path there that names stdin reads it as the upload goes out: beside a `-file`
   // flag that took stdin first, the upload sends an empty file. `--path -` names the local file `-`.
   test("an upload's --path that names stdin is a reader beside a -file flag", () => {
-    const upload = (...rest: string[]): string[] => [
-      "artifact",
-      "--issue",
-      "DSP-1",
-      "--name",
-      "a.txt",
-      ...rest,
-    ];
     for (const path of stdinPaths.filter((stdinPath) => stdinPath !== "-")) {
       expect(
         parseCommand(upload("--path", path, "--summary-file", "-"), recordingReads().io),
@@ -1035,6 +1037,83 @@ describe("stdin read by two flags", () => {
         dryRun: false,
       }
     );
+  });
+
+  // `--path-file` gives `--path` its text, which the upload opens as it sends, so a text that is
+  // one of the paths that name stdin makes `--path-file` a stdin reader as `--path` given it is.
+  // `--path-file -` whose text names stdin reads stdin twice: for the text, then for the upload.
+  test("an upload's --path-file whose text names stdin is a reader too", () => {
+    for (const path of stdinPaths.filter((stdinPath) => stdinPath !== "-")) {
+      /** stdin holds "x", and the file `p` holds `path`. */
+      const pathInFile = {
+        readText: (read: string): string => {
+          if (read === "p") return path;
+          if (stdinPaths.includes(read)) return "x";
+          throw new Error(`unexpected read ${read}`);
+        },
+      };
+      expect(
+        parseCommand(upload("--path-file", "p", "--summary-file", "-"), pathInFile),
+        path
+      ).toEqual({
+        kind: "refused",
+        tool: "dispatch_artifact",
+        problems: [
+          expect.stringMatching(
+            /^--path-file .+ and --summary-file - both read stdin; only one flag can$/
+          ),
+        ],
+      });
+      expect(
+        parseCommand(upload("--summary-file", "-", "--path-file", "p"), pathInFile),
+        path
+      ).toEqual({
+        kind: "refused",
+        tool: "dispatch_artifact",
+        problems: [
+          expect.stringMatching(
+            /^--summary-file - and --path-file .+ both read stdin; only one flag can$/
+          ),
+        ],
+      });
+      expect(parseCommand(upload("--path-file", "p"), pathInFile), path).toEqual({
+        kind: "call",
+        tool: "dispatch_artifact",
+        args: { issue: "DSP-1", name: "a.txt", path },
+        dryRun: false,
+      });
+
+      /** stdin holds `path`. */
+      const pathOnStdin = {
+        readText: (read: string): string => {
+          if (read === "-") return path;
+          throw new Error(`unexpected read ${read}`);
+        },
+      };
+      expect(parseCommand(upload("--path-file", "-"), pathOnStdin), path).toEqual({
+        kind: "refused",
+        tool: "dispatch_artifact",
+        problems: [
+          expect.stringMatching(
+            /^--path-file .+ and --path-file .+ both read stdin; only one flag can$/
+          ),
+        ],
+      });
+    }
+    /** stdin holds "x", and the file `p` holds "-", which names the local file `-`. */
+    const dashInFile = {
+      readText: (read: string): string => {
+        if (read === "p") return "-";
+        if (read === "-") return "x";
+        throw new Error(`unexpected read ${read}`);
+      },
+    };
+    expect(parseCommand(upload("--path-file", "p", "--summary-file", "-"), dashInFile)).toEqual({
+      kind: "call",
+      tool: "dispatch_artifact",
+      args: { issue: "DSP-1", name: "a.txt", path: "-", summary: "x" },
+      dryRun: false,
+    });
   });
 });
 
