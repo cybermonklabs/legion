@@ -20,11 +20,17 @@ const SETTINGS = `INSERT INTO delivery_settings (
  *  first of them, by completion, whose run GitHub created after the merge. These fixtures' main is
  *  linear, so that is the first deploy whose commit holds the merge: the row the reconcile's
  *  attribution step stores in pull_request_deploys, which every reader of a pull request's deploy
- *  reads. deliverytest.ShipAsALinearHistory writes the same for the Go tests. Both statements skip
- *  what an earlier fixture of the same database recorded, so two fixtures can be seeded together. */
+ *  reads. deliverytest.ShipAsALinearHistory writes the same for the Go tests. A deploy's commit is
+ *  40 lower-case hexadecimal characters (deploys_commit_sha_check) and these fixtures' heads are
+ *  short, so a head that is not a whole commit is recorded as the run id in hexadecimal, padded
+ *  with zeros to 40, as the Go seed does; a pull request whose merge commit is none or empty is
+ *  attributed under its number written the same way. Both statements skip what an earlier fixture
+ *  of the same database recorded, so two fixtures can be seeded together. */
 const SHIP_AS_A_LINEAR_HISTORY = [
   `INSERT INTO deploys (repo, program, commit_sha, deployed_at, source, run_id, url, recorded_by, run_completed_at, fanned_out_at)
-   SELECT lower(s.deploy_repo), 'delivery', r.head_sha, job.completed_at, 'delivery_run', r.run_id, '',
+   SELECT lower(s.deploy_repo), 'delivery',
+     CASE WHEN r.head_sha ~ '^[0-9a-f]{40}$' THEN r.head_sha ELSE lpad(to_hex(r.run_id), 40, '0') END,
+     job.completed_at, 'delivery_run', r.run_id, '',
      ${SEED_ACTOR}, job.completed_at, job.completed_at
    FROM delivery_runs r
    CROSS JOIN delivery_settings s
@@ -39,7 +45,7 @@ const SHIP_AS_A_LINEAR_HISTORY = [
    WHERE r.repo = s.deploy_repo AND r.kind = 'deploy' AND r.head_branch = 'main'
    ON CONFLICT DO NOTHING`,
   `INSERT INTO pull_request_deploys (repo, number, merge_sha, deploy_id)
-   SELECT lower(pr.repo), pr.number, coalesce(pr.merge_commit_sha, lpad(to_hex(pr.number), 40, '0')), holder.id
+   SELECT lower(pr.repo), pr.number, coalesce(nullif(pr.merge_commit_sha, ''), lpad(to_hex(pr.number), 40, '0')), holder.id
    FROM delivery_pull_requests pr
    CROSS JOIN delivery_settings s
    CROSS JOIN LATERAL (

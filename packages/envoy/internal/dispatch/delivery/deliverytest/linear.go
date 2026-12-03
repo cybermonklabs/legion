@@ -26,10 +26,11 @@ func ShipAsALinearHistory(t testing.TB, pool *store.Pool) {
 	if err != nil {
 		t.Fatalf("read the delivery settings: %v", err)
 	}
-	for _, table := range []string{"pull_request_deploys", "deploys"} {
-		if _, err := pool.Exec(ctx, "delete from "+table); err != nil {
-			t.Fatalf("clear %s: %v", table, err)
-		}
+	if _, err := pool.Exec(ctx, `delete from pull_request_deploys`); err != nil {
+		t.Fatalf("clear pull_request_deploys: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `delete from deploys`); err != nil {
+		t.Fatalf("clear deploys: %v", err)
 	}
 	epoch := time.Unix(0, 0)
 	runs, err := delivery.ReadApplyRows(ctx, pool, settings, epoch)

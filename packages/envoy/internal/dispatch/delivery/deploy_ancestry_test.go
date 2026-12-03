@@ -386,39 +386,3 @@ func TestAHoldUnknownLeavesThePullRequestListed(t *testing.T) {
 		t.Fatalf("acme/widgets#1 is deployed by %d, want %d, the first deploy that holds its merge", got, first)
 	}
 }
-
-// TestAnUnreadableRepositoryCostsOneCallAPassAndTheOthersAreStillAttributed: 101 pull requests of
-// a repository GitHub cannot answer for, one more than a pass's call allowance, merged before a
-// pull request of a readable repository: each pass asks about the first of them alone, one call,
-// and leaves all of them listed, and the first pass still attributes the readable repository's
-// pull request, with one call more.
-func TestAnUnreadableRepositoryCostsOneCallAPassAndTheOthersAreStillAttributed(t *testing.T) {
-	t.Parallel()
-	rig := newAttributionRig(t)
-	merged := time.Now().Add(-48 * time.Hour)
-	unreadable := attributionPassCalls + 1
-	rig.deployed(t, "acme/gadgets", "renderer", commitNumbered(1), merged.Add(time.Hour))
-	for number := 1; number <= unreadable; number++ {
-		rig.merged(t, "acme/gadgets", number, commitNumbered(1000+number), merged.Add(time.Duration(number)*time.Second))
-		rig.compares.answer(commitNumbered(1), commitNumbered(1000+number), answerFails)
-	}
-	rig.merged(t, "acme/widgets", 1, commitNumbered(2001), merged.Add(time.Hour))
-	holder := rig.deployed(t, "acme/widgets", "renderer", commitNumbered(2), merged.Add(2*time.Hour))
-	rig.compares.answer(commitNumbered(2), commitNumbered(2001), answerBehind)
-	before := 0
-	for pass, want := range []int{2, 1} {
-		rig.pass(t)
-		total, _ := rig.compares.calls()
-		if total-before != want {
-			t.Fatalf("pass %d made %d calls, want %d: one for acme/gadgets, which GitHub cannot answer for, and one for each other pull request it can attribute", pass+1, total-before, want)
-		}
-		before = total
-		if got := rig.deployOf(t, "acme/widgets", 1); got != holder {
-			t.Fatalf("after pass %d acme/widgets#1 is deployed by %d, want %d", pass+1, got, holder)
-		}
-		pending, err := listUnattributedPullRequests(rig.ctx, rig.pool, attributionPassPullRequests)
-		if err != nil || len(pending) != unreadable {
-			t.Fatalf("after pass %d the pull requests left to attribute number %d, %v: want acme/gadgets's %d", pass+1, len(pending), err, unreadable)
-		}
-	}
-}

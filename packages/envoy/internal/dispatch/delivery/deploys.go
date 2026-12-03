@@ -95,11 +95,13 @@ func notifyDeployFanOut(ctx context.Context, tx pgx.Tx) error {
 // later (FanOutDeploys).
 //
 // A deploy that names a generation is keyed by (repository, program, generation): the same
-// generation again answers the stored row and records nothing, a generation below the program's
-// newest is DeployNotNewest, and any other generation records a new deploy whatever its commit, so
-// a roll of the same build with a new config opens a new observation window. A deploy with no
-// generation keeps the rule of the senders deployed before generations: the current deploy's
-// commit again records nothing, and a deployed_at before the current deploy's is DeployNotNewest.
+// generation again answers the stored row and records nothing; a generation below the program's
+// newest, or a deployed_at before the current deploy's, is DeployNotNewest, so a new generation it
+// records is the program's current deploy; and any other generation records a new deploy whatever
+// its commit, so a roll of the same build with a new config opens a new observation window. A
+// deploy with no generation keeps the rule of the senders deployed before generations: the current
+// deploy's commit again records nothing, and a deployed_at before the current deploy's is
+// DeployNotNewest.
 func RecordDeploy(ctx context.Context, pool *store.Pool, deploy model.Deploy) (model.Deploy, bool, error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -126,17 +128,16 @@ func RecordDeploy(ctx context.Context, pool *store.Pool, deploy model.Deploy) (m
 		if newest != nil && *deploy.Generation < *newest {
 			return model.Deploy{}, false, &DeployNotNewest{NewestGeneration: newest}
 		}
-	} else {
-		current, err := currentDeploy(ctx, tx, deploy.Repo, deploy.Program)
-		if err != nil {
-			return model.Deploy{}, false, err
-		}
-		if current.ID != 0 && current.Commit == deploy.Commit {
-			return current, false, nil
-		}
-		if current.ID != 0 && deploy.DeployedAt.Before(current.DeployedAt) {
-			return model.Deploy{}, false, &DeployNotNewest{Current: current}
-		}
+	}
+	current, err := currentDeploy(ctx, tx, deploy.Repo, deploy.Program)
+	if err != nil {
+		return model.Deploy{}, false, err
+	}
+	if deploy.Generation == nil && current.ID != 0 && current.Commit == deploy.Commit {
+		return current, false, nil
+	}
+	if current.ID != 0 && deploy.DeployedAt.Before(current.DeployedAt) {
+		return model.Deploy{}, false, &DeployNotNewest{Current: current}
 	}
 	actor, err := json.Marshal(deploy.RecordedBy)
 	if err != nil {
