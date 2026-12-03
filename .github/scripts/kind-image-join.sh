@@ -35,10 +35,10 @@ read -r want _ <worker-image.tar.sha256 || true
 [[ ! -e worker-image.tar ]] || fail "worker-image.tar is here already, so the parts would be appended to it"
 
 # Each part is appended to the archive and deleted only once its append succeeded, so the disk
-# never holds the image twice; the archive is hashed once it is whole, so it is read twice, once
-# to write it and once to hash it. A failed cat, rm or sha256sum ends the join and deletes the
-# archive, so no partial archive is left: the part whose append failed stays, as does every later
-# part.
+# never holds the image twice; the archive is hashed once it is whole, so the image is read twice:
+# from the parts to write the archive, and from the archive to hash it. A failed cat, rm or
+# sha256sum ends the join and deletes the archive, so no partial archive is left: the part whose
+# cat or rm failed stays, as does every later part.
 trap 'rm -f worker-image.tar' EXIT
 for part in "${parts[@]}"; do
   cat "$part" >>worker-image.tar
