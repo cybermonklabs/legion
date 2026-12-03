@@ -634,11 +634,18 @@ type RepoNote struct {
 	PostedAt     time.Time
 }
 
-// Hold is a held issue's hold: the phase it left, and why it is held when the hold has a reason.
-// An issue whose phase is not held has none, so ending a hold (Issue.Hold = nil) ends its reason.
+// Hold is a held issue's hold: the phase it left, why it is held when the hold has a reason, and
+// when it began where the record holds that (Since). An issue whose phase is not held has none, so
+// ending a hold (Issue.Hold = nil) ends its reason.
+//
+// Since is read from issue_holds, which each of the engine's three moves into held writes
+// (workflow's holdBegan, Store.MarkHoldBegan): a failed claim's hold, the stop of a task and a
+// parent's hold before its retro. PutIssue never writes it: a hold that began before the release
+// that keeps the time, and one a test writes by hand, carries none.
 type Hold struct {
 	From   phase.Phase
 	Reason HoldReason
+	Since  *time.Time
 }
 
 // HoldReason is why a held issue is held.
@@ -1090,6 +1097,25 @@ func (i Issue) StepOfAgent(agent claim.Agent) (RunningStep, bool) {
 // for every role.
 func (i Issue) StepIsOf(role claim.Role) bool {
 	return i.Phase != phase.Step || i.RunsAt(phase.Step, role)
+}
+
+// TakesWork says whether step, a running step of the issue, takes work: no step does while the
+// issue is held, whose hold holds each step it runs, and of the others each one whose role is not
+// the architect does, since the architect's steps (the owner's acceptance) are its own turn rather
+// than a worker's.
+func (i Issue) TakesWork(step RunningStep) bool {
+	return i.Hold == nil && step.Role != claim.RoleArchitect
+}
+
+// FirstOpenStep is the first of the issue's steps that take work (TakesWork), in task id order,
+// and false where none does, with no slice built.
+func (i Issue) FirstOpenStep() (RunningStep, bool) {
+	for _, step := range i.Running {
+		if i.TakesWork(step) {
+			return step, true
+		}
+	}
+	return RunningStep{}, false
 }
 
 // EventMark places a Dispatch event in its issue's event log: its sequence on the issue (Seq) and
@@ -1875,6 +1901,9 @@ type PullRequest struct {
 	// MergedAt is GitHub's merge time, not the time the daemon received the observation.
 	// It is zero when no merge time has been recorded.
 	MergedAt time.Time
+	// MergedIntoIssueBase records whether the merge went into another issue's pull request branch.
+	// It is decided when the merge is recorded, not from the base's later state.
+	MergedIntoIssueBase bool
 }
 
 // StackedCheckWait is a close whose check waits for the queried branch to merge after After, and
@@ -2792,6 +2821,12 @@ type Slot struct {
 	Issue      string
 	Index      int
 	AdmittedAt time.Time
+	// WaitsSince is when the holder began to wait on another issue while it keeps the slot
+	// (blockers.KeptWaits), and nil while it waits on none or where the record holds no such
+	// time. The admission pass writes it when the holder's waits go from none to some and clears
+	// it when they end (Store.MarkSlotWait), on a row of slot_waits that goes with the slot's.
+	// PutSlot never writes it.
+	WaitsSince *time.Time
 }
 
 // OutboxRow is one effect that has not yet been completed. A claimed row carries a non-empty
@@ -2846,6 +2881,17 @@ type Handover struct {
 	Tree       string
 	Generation uint64
 	Cancelled  bool
+}
+
+// HandOverHolds says whether a hand-over's status write (HandOverStatusRow, write) still holds its
+// fence over the records read in one transaction: the child issue still in the tree its hand-over
+// record names, that record (handover) uncancelled and of the tree and linger the write names, and
+// the tree's root lingering at that generation. A record the read found none of (nil) holds
+// nothing. The daemon's executor reads it before the write; intake enforces the durable fence
+// again when the write's event arrives.
+func HandOverHolds(issue, root *Issue, handover *Handover, write StatusWrite) bool {
+	return issue != nil && handover != nil && !handover.Cancelled && root != nil && issue.Tree == handover.Tree &&
+		handover.Tree == write.HandOverTree && handover.Generation == write.HandOverLinger && root.LingersAt(handover.Generation)
 }
 
 // ReleaseRetry is the bounded wait for a released todo child whose parent event has not reached the
@@ -2992,6 +3038,14 @@ type Store interface {
 	// unrecorded key matches no row and writes nothing, which is what a fact of an issue the
 	// daemon does not run must do.
 	MarkIssueMoved(ctx context.Context, tx pgx.Tx, key string, at time.Time) error
+	// MarkHoldBegan records at as when key's hold began (Hold.Since), on its row of issue_holds,
+	// replacing the time of any hold before it. It is the one writer of that row, and its callers
+	// are the engine's three moves into held (workflow's holdBegan): a failed claim's hold
+	// (claimFailed), the stop of a task (stopTask) and a parent's hold before its retro
+	// (holdBeforeRetro), each in the transaction that writes the hold. A write that keeps an issue
+	// already held in held does not call it, so the hold keeps the moment it began. PutIssue names
+	// the row nowhere, so no copy of an issue read before the hold can write its time away.
+	MarkHoldBegan(ctx context.Context, tx pgx.Tx, key string, at time.Time) error
 	// MarkTreeStalledTold records at as the movement the daemon has told root's tree stopped
 	// for (Issue.TreeStalledToldAt), the one writer of that column: the admission pass hands it
 	// the tree's newest movement in the transaction that queues the notice, and PutIssue names
@@ -3311,6 +3365,16 @@ type Store interface {
 	// converts. A claim on no issue — the project's own controller holds one — is left out by the
 	// query, since it stands in no tree and the measure could place it nowhere.
 	ProjectClaims(ctx context.Context, tx pgx.Tx, project string) ([]TreeClaim, error)
+	// HolderClaims is every role of the project's issues holding a slot, as a slot holder's
+	// state reads one (HolderClaim), in no order and never nil: each claim of the project on
+	// such an issue, with the oldest start of its role the outbox holds and the wake of a
+	// released pod coming back for it, and each role of such an issue the outbox holds a start
+	// of that no claim of the project is on. It is what the admission pass reads for the slots
+	// reading of the tick notice, and what the daemon's state source reads for its projection,
+	// so the two read a holder's roles through one statement. The slots are the ones the
+	// caller's transaction holds. project is the claim project token (claim.ProjectToken), as
+	// ProjectClaims takes it.
+	HolderClaims(ctx context.Context, tx pgx.Tx, project string) ([]HolderClaim, error)
 	// AddParkedDecision keeps a relayed decision under the issue it was decided on, for the next
 	// start or catch-up of the tree that issue stands in. A ref that issue already keeps keeps its
 	// newest decision: a later one, by At, replaces it, KEPT again, so a changes request the
@@ -3442,12 +3506,16 @@ type Store interface {
 	// task reached no architect tells nothing and hands over instead (ReleaseKeptClaims).
 	ForgetKeptDecisions(ctx context.Context, tx pgx.Tx, tree string, kept KeptDecisions, row int64) error
 	// ClaimSession is the session claims records for token, "" and no error when the token holds
-	// no row. The workflow reads it for the claim the daemon starts the reviewer under (workflow's
-	// reviewerToken), in the reviewer's first round as in every later one, to tell the reviewer's
+	// no row. The workflow reads it for the claim of the worker on the reviewer's step (workflow's
+	// reviewersClaim), in the reviewer's first round as in every later one, to tell the reviewer's
 	// own review from another review-App session's by the Legion footer each carries
 	// (PullRequestReview.LegionSession). The session is recorded there when the reviewer's agent
 	// registers; the claim the outbox makes holds none until then.
 	ClaimSession(ctx context.Context, tx pgx.Tx, token claim.Token) (string, error)
+	// IssueClaims is every stored claim of issue in project (the claims' project token), in any
+	// state, with its stored role, ordered by token: what a walk over every claim of an issue
+	// reads (workflow's claimTargets), so each row it writes names one stored claim.
+	IssueClaims(ctx context.Context, tx pgx.Tx, project, issue string) ([]IssueClaim, error)
 	// ClearGeneration empties the facts one generation of issue owns: a merged or closed pull
 	// request, the last generation's reading of a still-open one (the next generation runs on the
 	// same branch and pull request), its design gates with what their holders took of them
@@ -3814,6 +3882,13 @@ type Store interface {
 	Slots(ctx context.Context, tx pgx.Tx) ([]Slot, error)
 	PutSlot(ctx context.Context, tx pgx.Tx, slot Slot) error
 	ReleaseSlot(ctx context.Context, tx pgx.Tx, issue string) error
+	// MarkSlotWait records whether issue's slot holder waits on another issue while it keeps the
+	// slot (Slot.WaitsSince). Where waits is true it writes at on a row of slot_waits, and only
+	// where no row stands, so the wait keeps the moment it began; where waits is false it deletes
+	// the row. Its one caller is the admission pass (admit's markSlotWaits), which calls it for
+	// each holder whose waits went from none to some or from some to none. A slot given back
+	// takes its row with it.
+	MarkSlotWait(ctx context.Context, tx pgx.Tx, issue string, waits bool, at time.Time) error
 	// ReleaseSlotForWait takes issue's slot away because it waits on another issue and records
 	// that it did, in one statement: the row is deleted and Issue.ReleasedForWaitAt set to at, so
 	// no pass can ever read a row gone with no mark, which would say the issue never started, or
@@ -4444,17 +4519,23 @@ func rowAbove(row, than *PhaseRow) bool {
 
 // WorkerClaim is the claim of the agent that works role's step of issue now, read from the record:
 // the claim role's row now names (PhaseRowOf, PhaseRow.Claim) while that row runs a step of the
-// issue's plan (StepTask set). A step's agent can be the agent of a key, whose claim is the one it
-// started on an earlier step of another role, so a role's own token does not name it. Every other
-// row gives that token, claim.NewToken(project, issue, role): an issue with no plan rows, a row a
-// new generation cleared (ClearGeneration clears StepTask and keeps Claim), a row that names no
-// claim, and a role with no row. project is the project's token, as claim.NewToken takes it.
+// issue's plan (StepTask set), where that claim is a claim of project (claim.Token.Project). A
+// step's agent can be the agent of a key, whose claim is the one it started on an earlier step of
+// another role, so a role's own token does not name it. A row of another project's issue on a
+// shared database names that project's claim, which this daemon does not run, so taking it would
+// let a request of this daemon rewrite that claim. Every other row gives the role's own token,
+// claim.NewToken(project, issue, role): an issue with no plan rows, a row a new generation cleared
+// (ClearGeneration clears StepTask and keeps Claim), a row that names no claim, a row that names
+// another project's claim, and a role with no row. project is the project's token, as
+// claim.NewToken takes it.
 // claim.NewToken takes a role the deployment defines as it takes one of Legion's six: of roles, it
 // refuses only a name claim.IsRole refuses (the controller's, the sub-owner's or a name outside the
 // role grammar), and WorkerClaim yields that refusal.
 func WorkerClaim(project, issue string, role claim.Role, rows []PhaseRow) (claim.Token, error) {
 	if row := PhaseRowOf(rows, role); row.StepTask != "" && row.Claim != "" {
-		return row.Claim, nil
+		if of, ok := row.Claim.Project(); ok && of == project {
+			return row.Claim, nil
+		}
 	}
 	return claim.NewToken(project, issue, role)
 }
@@ -4465,6 +4546,23 @@ func WorkerClaim(project, issue string, role claim.Role, rows []PhaseRow) (claim
 func WorkerClaimOf(project, issue string, role claim.Role, entries map[PhaseRole]PhaseEntry) (claim.Token, error) {
 	entry := entries[PhaseRole{Issue: issue, Role: role}]
 	return WorkerClaim(project, issue, role, []PhaseRow{{Issue: issue, Role: role, Claim: entry.Claim, StepTask: entry.StepTask}})
+}
+
+// PhaseReader reads an issue's phases rows (Store.Phases), what ReadWorkerClaim needs of a store.
+type PhaseReader interface {
+	Phases(ctx context.Context, tx pgx.Tx, issue string) ([]PhaseRow, error)
+}
+
+// ReadWorkerClaim is WorkerClaim over issue's phases rows as tx reads them: the claim of the agent
+// that works role's step of issue now, read in the caller's transaction. It is the reader of that
+// claim for a caller that holds no rows of its own (internal/api's workerToken), so it reads the
+// rows and the rule as every other reader does.
+func ReadWorkerClaim(ctx context.Context, phases PhaseReader, tx pgx.Tx, project, issue string, role claim.Role) (claim.Token, error) {
+	rows, err := phases.Phases(ctx, tx, issue)
+	if err != nil {
+		return "", fmt.Errorf("read the phases rows of %s: %w", issue, err)
+	}
+	return WorkerClaim(project, issue, role, rows)
 }
 
 // EntriesDiffer is whether entry, the one a claim serves (supervise.Claim.ServingAt, which api's

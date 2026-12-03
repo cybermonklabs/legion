@@ -618,7 +618,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		if err := queueNewIssueAdvances(r.Context(), tx, &batch, key, advances, actor, time.Now().UTC()); err != nil {
+		if err := queueNewIssueAdvances(r.Context(), tx, &batch, key, advances, actor, s.clock().Now().UTC()); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}

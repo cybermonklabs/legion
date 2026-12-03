@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"slices"
 
 	"github.com/jackc/pgx/v5"
 
@@ -166,7 +167,7 @@ func (e *Engine) suspendedPhaseOwners(ctx context.Context, tx pgx.Tx) (phaseOwne
 	for _, issue := range issues {
 		byKey[issue.Key] = issue
 	}
-	facts, err := record.ReadLineFacts(ctx, tx, e.store, e.cfg.Project, issues, e.cfg.Steps)
+	facts, err := record.ReadLineFactsUnder(ctx, tx, e.store, e.cfg.Project, issues, e.cfg.Steps, e.cfg.SlotRule)
 	if err != nil {
 		return phaseOwners{}, err
 	}
@@ -196,16 +197,25 @@ func (e *Engine) suspendedPhaseOwners(ctx context.Context, tx pgx.Tx) (phaseOwne
 			continue
 		}
 		// Each running step's worker is an owner of its own, read at the phase its step runs as
-		// (IssueAtStep), and one role that works two of them is answered once (OpenRoleSteps).
-		project, err := claim.ProjectToken(issue.Project)
+		// (IssueAtStep), and one role that works two of them is answered once (OpenRoleSteps). The
+		// worker is the claim the record gives the role's step (record.WorkerClaim, over one read
+		// of the issue's phases rows), so a suspended agent on a step of another role is found
+		// under its own claim, and one claim that works the steps of two roles is answered once,
+		// for the first.
+		workers, err := e.workersOf(ctx, tx, issue)
 		if err != nil {
 			return phaseOwners{}, err
 		}
+		var answered []claim.Token
 		for _, step := range steps {
-			token, err := claim.NewToken(project, issue.Key, step.Role)
+			token, err := workers.of(step.Role)
 			if err != nil {
 				return phaseOwners{}, err
 			}
+			if slices.Contains(answered, token) {
+				continue
+			}
+			answered = append(answered, token)
 			run, err := e.store.RoleRun(ctx, tx, token, issue.Key, step.Role, issue.Generation)
 			if err != nil {
 				return phaseOwners{}, err
@@ -242,7 +252,7 @@ func (e *Engine) suspendedPhaseOwners(ctx context.Context, tx pgx.Tx) (phaseOwne
 // the resume task's start sets it here.
 func (e *Engine) startSuspendedOwner(ctx context.Context, tx pgx.Tx, owner suspendedOwner, row record.PhaseRow) (behind bool, err error) {
 	if OwedEntry(owner.run, owner.root, row.Entry) {
-		return true, e.sendOwedEntry(ctx, tx, owner.issue, owner.role, row, startMarks{ruleResume: true})
+		return true, e.sendOwedEntry(ctx, tx, owner.issue, owner.role, row, nil, startMarks{ruleResume: true})
 	}
 	resume, err := e.ResumeTask(ctx, tx, owner.issue)
 	if err != nil {
@@ -257,7 +267,7 @@ func (e *Engine) startSuspendedOwner(ctx context.Context, tx pgx.Tx, owner suspe
 // under. A root whose tree still runs is left where it stands by closeMerged, which owns that
 // rule, and the sweep tells nobody of the wait: a restart must not repeat the architect's
 // notice, and a root can now wait for days across many boots.
-// The sweep skips merges into known non-default bases.
+// The sweep skips merges into the branches of other issues' pull requests.
 func (e *Engine) sweepMerged(ctx context.Context, tx pgx.Tx) error {
 	issues, err := e.store.Issues(ctx, tx)
 	if err != nil {
@@ -275,10 +285,13 @@ func (e *Engine) sweepMerged(ctx context.Context, tx pgx.Tx) error {
 			continue
 		}
 		issue, err := e.store.Issue(ctx, tx, listed.Key)
-		if err != nil || issue == nil || !awaitsMerge(*issue) || mergedIntoNonDefaultBase(*issue, pr) {
+		if err != nil || issue == nil || !awaitsMerge(*issue) {
 			if err != nil {
 				return err
 			}
+			continue
+		}
+		if pr.MergedIntoIssueBase {
 			continue
 		}
 		waiting, err := e.closeMerged(ctx, tx, *issue, pr)
