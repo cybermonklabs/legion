@@ -660,6 +660,7 @@ test("rebuild shows checkout diagnostics and suppresses patch diagnostics", asyn
         expect(checkoutFailure.stderr.toString()).toMatch(
           new RegExp(`^fatal: .*${kase.commit}`, "m")
         );
+        expect(checkoutFailure.stderr.toString()).toContain("git checkout exited");
       },
     }
   );
