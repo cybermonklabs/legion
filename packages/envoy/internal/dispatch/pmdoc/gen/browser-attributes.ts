@@ -1,6 +1,5 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { setBlockIdGenerator } from "@legion/proof-editor";
 import { createHeadlessProof, withBlockIds } from "@legion/proof-editor/headless";
 import type { Node as ProseMirrorNode } from "prosemirror-model";
 import { prosemirrorToYXmlFragment } from "y-prosemirror";
@@ -73,7 +72,6 @@ const fixtures = [
 function capture(name: string, block: ProseMirrorNode) {
   let blockNumber = 0;
   const mint = () => `b-${String(++blockNumber).padStart(6, "0")}`;
-  setBlockIdGenerator(mint);
   const doc = withBlockIds(node("doc", null, [block]), mint);
   const ydoc = new Y.Doc();
   ydoc.clientID = 1;
