@@ -57,10 +57,10 @@ type roleForReader struct {
 // architect's phase, where the stop ends no process (Engine.taskStopped, at admitted as at
 // accepting), or answers the issue's own phase for the architect's completion there, as its reader
 // took the issue's phase while RoleFor named no role (phase.Of), or reads only the phases of a
-// plan's steps, which admitted never is (reportsBefore, and Engine.startAtFirstStep and
-// Engine.startReady, which read their task's first step: a planner's or an implementer's, as
-// plan.Supported holds every task to an
-// implementer step with each tester, reviewer and acceptance step after it, and
+// plan's steps, which admitted never is (reportsBefore, taskWorks, Walk.endingRole on a task with
+// plan rows, and Engine.startAtFirstStep and Engine.startReady, which read their task's first
+// step: a planner's or an implementer's, as plan.Supported holds every task to an implementer step
+// with each tester, reviewer and acceptance step after it, and
 // record.StoredPlan.Running, which reads the phase of the step, the retro or the merge a running
 // task stands at, and answers an error for a task that stands at no act), or reads the retro's
 // own phase or the phase of the last step of a parent's task, neither of which is admitted
@@ -113,6 +113,9 @@ var roleForReaders = map[readerSite]roleForReader{
 	{file: "internal/workflow/effects.go", fn: "RoleFor"}:                   {calls: 1, test: "TestRoleForAnswersEveryPhaseOfPhaseAll"},
 	{file: "internal/workflow/effects.go", fn: "backwardMoveReason"}:        {calls: 1, test: "TestArchitectUnchangedByABackwardMoveFromAdmitted"},
 	{file: "internal/workflow/engine.go", fn: "backwardRefusal"}:            {calls: 1, test: "TestArchitectUnchangedByABackwardMoveFromAdmitted"},
+	// The role the hooks of a task's line work, read on the phases of its steps, its retro and its
+	// merge, which admitted never is (taskWorks).
+	{file: "internal/workflow/hooks.go", fn: "taskWorks"}: {calls: 1, test: "TestTwoTasksOfTwoRolesKeepTheirOwnCounts"},
 	// The role of the step at a task's place, of the phase's role on a run with no plan rows: what
 	// R9's exemption reads (samePhaseExempt) only past record.OpenChildHolds, the role whose step a
 	// move of the task ends and the role it starts (Engine.transition), whose notice of the move out

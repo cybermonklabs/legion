@@ -676,3 +676,62 @@ func TestTheReturnFromChildrenStartsNoTaskOfAnotherRoleThatHoldsNoStart(t *testi
 		t.Fatalf("%s after the return stands in %s holding %+v, want implementing, where its tasks put it, holding nothing", root.Key, back.Phase, back.ChildrenWait)
 	}
 }
+
+// Two tasks of one issue keep their own counts of returns, whatever the roles of their steps: of
+// tasks a, `implementer reviewer`, at its review, and b, `implementer tester`, at its test, b's
+// test fails once and a's review requests changes three times. a counts 3 rounds and 3 passes, b 1
+// pass; the owner is told review_round_cap once, in a notice that names task a. With the hook a
+// deployment runs that names none (config.DefaultHooks: implementer, tester and reviewer), a's
+// fifth return prompts the implementer and the reviewer, each prompt naming task a, and no tester:
+// a has no tester step.
+//
+// The fault it catches is counts that one task shares with another (its control,
+// ctl-task-counts.patch: the counts read and written for the plan's first task whatever the task,
+// which raises a's passes to 4 with b's one return), and a hook that prompts a role a has no step
+// of (its control, ctl-hook-roles.patch: taskWorks answering true for every role, under which the
+// tester is prompted too).
+func TestTwoTasksOfTwoRolesKeepTheirOwnCounts(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Testing)
+	seedTasks(t, pool, root.Key, root.Generation,
+		planTask{id: "a", steps: []string{"implementer", "reviewer"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: stepPlace(2)},
+		planTask{id: "b", steps: []string{"implementer", "tester"}, agents: []claim.Agent{"implementer", "tester"}, state: record.TaskRunning, place: stepPlace(2)},
+		planTask{id: "c", steps: []string{"implementer:c"}, agents: []claim.Agent{"implementer"}, needs: []string{"a", "b"}, state: record.TaskWaiting})
+
+	taskMoves(t, pool, engine, root.Key, "b", TriggerTesterFailed, "the widget breaks")
+	taskMoves(t, pool, engine, root.Key, "a", TriggerReviewRejected, changesBody)
+	for range 2 {
+		taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
+		taskMoves(t, pool, engine, root.Key, "a", TriggerReviewRejected, changesBody)
+	}
+
+	tasks := tasksOf(t, pool, engine, root.Key)
+	if a := tasks["a"].Counts; a.Rounds != 3 || a.Pass != 3 {
+		t.Fatalf("task a counts %d rounds and %d passes, want 3 and 3: its own three returns", a.Rounds, a.Pass)
+	}
+	if b := tasks["b"].Counts; b.Pass != 1 {
+		t.Fatalf("task b counts %d passes, want 1: its own one return", b.Pass)
+	}
+	capped := "task a: Issue reached review_round_cap=3: 3 rounds counted, 0 conflict rounds not counted."
+	if notices := noticesOf(t, pool, root.Key, "pr-blocked"); len(notices) != 1 || notices[0].Reason != capped {
+		t.Fatalf("the pr-blocked notices of %s = %+v, want the one of review_round_cap naming task a: %q", root.Key, notices, capped)
+	}
+
+	for range 2 {
+		taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
+		taskMoves(t, pool, engine, root.Key, "a", TriggerReviewRejected, changesBody)
+	}
+
+	prompted := map[claim.Role]int{}
+	for _, prompt := range hookPrompts(t, pool) {
+		if !strings.HasPrefix(prompt.Prompt, "task a: ") {
+			t.Fatalf("the hook prompt %+v names no task a: want each prompt of a's fifth return to name task a", prompt)
+		}
+		prompted[prompt.Role]++
+	}
+	if want := map[claim.Role]int{claim.RoleImplementer: 1, claim.RoleReviewer: 1}; !reflect.DeepEqual(prompted, want) {
+		t.Fatalf("the hook prompted %v at a's fifth return, want a's implementer and a's reviewer once each: %v", prompted, want)
+	}
+}
