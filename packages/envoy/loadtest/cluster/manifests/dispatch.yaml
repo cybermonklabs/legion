@@ -110,14 +110,13 @@ spec:
       containers:
         - name: envoy-dispatch
           image: __ENVOY_IMAGE__
-          # @incluster
-          command: [/usr/local/bin/envoy-dispatch]
-          # @end
           # @cloudsql
           # Compose DATABASE_URL from the Secret's four parts in pgx's keyword/value form, the
           # password single-quoted as pgdsn reads it (\ -> \\, ' -> \'), then exec Dispatch. The
           # parts are the DSN secretKeyRef env below; none is an argument of this command.
-          command: [/bin/sh, -ec]
+          # @end
+          command: __DISPATCH_COMMAND__
+          # @cloudsql
           args:
             - |
               esc() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/'"'"'/\\'"'"'/g'; }

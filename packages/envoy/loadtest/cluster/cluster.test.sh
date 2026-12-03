@@ -3017,7 +3017,7 @@ pass "db-size and redeploy refuse a run whose state.json a cluster.sh from befor
   source "$cluster"
   NS=$ns
   digest=sha256:$(printf '%064d' 7)
-  values=(NAMESPACE=loadtest RUN_ID=lt-20261028t120000-abcd STORAGE_CLASS=premium-rwo DISPATCH_NAME=dispatch DISPATCH_ROLE=dispatch DISPATCH_BUILD=
+  values=(NAMESPACE=loadtest RUN_ID=lt-20261028t120000-abcd STORAGE_CLASS=premium-rwo DISPATCH_NAME=dispatch DISPATCH_ROLE=dispatch DISPATCH_BUILD= "DISPATCH_COMMAND=[/usr/local/bin/envoy-dispatch]"
     "OIDC_ISSUER=http://oidc-issuer.$ns.svc:8080"
     "ENVOY_IMAGE=ghcr.io/cybermonklabs/legion/envoy@$digest" "LISTENER_IMAGE=ghcr.io/cybermonklabs/legion/envoy@$digest"
     "PG_IMAGE=mirror.gcr.io/pgvector/pgvector@$digest" "SOCAT_IMAGE=mirror.gcr.io/alpine/socat@$digest"
@@ -5473,8 +5473,7 @@ mkdir -p "$LOADTEST_CLUSTER_ROOT/$dead_run/logs"
   source "$cluster"
   NS=$ns
   set_run "$dead_run"
-  export FAKE_FAST_SLEEP=0.1
-  start_daemon heartbeat
+  FAKE_FAST_SLEEP=0.1 start_daemon heartbeat
 ) 2>"$tmp/dead-start.err" &
 dead_start=$!
 # dead_daemon_ended: the daemon logged use_run's refusal, and no live child of the starting shell
@@ -5506,10 +5505,8 @@ jq -n --arg ns "$ns" '{namespace: $ns}' >"$monitor_dir/state.json"
   source "$cluster"
   NS=$ns
   set_run "$monitor_run"
-  # shellcheck disable=SC2030 # the export is for this daemon subshell's own children (start_daemon)
-  export FAKE_FAST_SLEEP=0.1 FAKE_SLEEP_GATE=$fake/root-slowstart.gate
   set -m
-  start_daemon heartbeat
+  FAKE_FAST_SLEEP=0.1 FAKE_SLEEP_GATE=$fake/root-slowstart.gate start_daemon heartbeat
 ) 2>"$tmp/monitor-start.err" &
 monitor_start=$!
 monitor_rc=0
@@ -6046,6 +6043,10 @@ pass "copy resumes: after a failed multiply, copy --resume skips the clone's ran
 # calls (kubectl.log is one ordered log; base is its line count after up). The fake loadgen never
 # runs: scrape-processes, pg-statements, run, judge-input and job-files are recorded by the fake and
 # answered, so the parts assert the order and shape of the calls cluster.sh makes, not a real run.
+
+# Reset FAKE_FAST_SLEEP at the top level before the replay-mix helpers (it is already unset here),
+# so shellcheck does not tie replay_mix_setup's own FAKE_FAST_SLEEP to an earlier test's subshell.
+unset FAKE_FAST_SLEEP
 
 # replay_mix_setup ROOT: up --database cloudsql; sets run, run_dir and base.
 replay_mix_setup() {
