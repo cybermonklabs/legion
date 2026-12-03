@@ -64,17 +64,17 @@ const itemOwnerLockRule = "Every writer of a comment, a message, an ask or one o
 // tells the next why their write is safe, and whoever adds an entry writes the reason the entry
 // above theirs is written in - the lock named, and the caller or helper that takes it.
 //
-// Eighteen entries take no owner lock - seven exceptions, since cmd/dispatch-seed's three loaders
+// Nineteen entries take no owner lock - seven exceptions, since cmd/dispatch-seed's three loaders
 // share one, the boot rename pass's three statement builders share another, the migration
-// runners' four writers of their version tables share a third and the broker's hold store's five
-// writers share a fourth - and each says why. Everything else on the list holds the item's owner,
-// which is what makes the advisory lock at refs.LockItemOwner enough: those that take it in a
-// transaction they open are rows of the lock table, which proves it by holding it
-// (item_row_owner_lock_test.go), and those that write inside a transaction their caller opened
-// rest on the lock that caller took, which no test here or there drives; the gap map
-// (itemRowLockNoRow) names each with why, and TestTheLockTablePlacesEveryWriterTheCensusNames
-// keeps every entry in one of the two. That any of them still takes or holds it is read off no
-// entry here.
+// runners' four writers of their version tables share a third, the broker's hold store's five
+// writers share a fourth and rebuild-refs' two writers share a fifth - and each says why.
+// Everything else on the list holds the item's owner, which is what makes the advisory lock at
+// refs.LockItemOwner enough: those that take it in a transaction they open are rows of the lock
+// table, which proves it by holding it (item_row_owner_lock_test.go), and those that write inside
+// a transaction their caller opened rest on the lock that caller took, which no test here or
+// there drives; the gap map (itemRowLockNoRow) names each with why, and
+// TestTheLockTablePlacesEveryWriterTheCensusNames keeps every entry in one of the two. That any
+// of them still takes or holds it is read off no entry here.
 var itemRowWriters = map[string]map[string]string{
 	"cmd/dispatch-seed/write_deliveries.go": {
 		"transitionAsk": "the ask's owner lock, which its one caller holds: the delivery batch " +
@@ -212,6 +212,13 @@ var itemRowWriters = map[string]map[string]string{
 			"table, which no owner lock covers",
 		"settleOwedStatement": "the source's owner lock, which the drain holds when it settles " +
 			"a row (stillOwed); its table is an owed queue, no item row",
+		"settleQueues": "writes nothing itself: it builds the settle of the drained queues " +
+			"(DrainedQueues) that a write's own statement carries (queueSettleSourceOwed, " +
+			"ItemIndexing.queueRecordIndexed, ForgetDocument), inside that write's transaction " +
+			"and under its lock; its tables are those queues, no item row",
+		"sweepOrphans": "none, under rebuild-refs' exception (RebuildAll, its one caller): it " +
+			"deletes the rows of the drained queues whose source no longer exists; its tables " +
+			"are those queues, no item row",
 	},
 	"internal/dispatch/refs/refs.go": {
 		"queueStamp": "the source's owner lock, which every caller holds before its write phase; " +
@@ -472,9 +479,12 @@ var itemRowLockNoRow = map[string]map[string]string{
 		"RunIdentityChecks":              itemRowNoOwnerLock,
 	},
 	"internal/dispatch/refs/rebuild.go": {
-		"RebuildAll": itemRowNoOwnerLock,
+		"RebuildAll":   itemRowNoOwnerLock,
+		"sweepOrphans": itemRowNoOwnerLock,
 		// The drain's settle runs under the owner lock the drain took for the row it settles.
 		"settleOwedStatement": itemRowCallersTransaction,
+		// The drained queues' settle is carried by the statement of a write that holds the owner.
+		"settleQueues": itemRowCallersTransaction,
 	},
 	"internal/dispatch/store/repo_rename_pass.go": {
 		"collisions": itemRowNoOwnerLock,
