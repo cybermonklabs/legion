@@ -24,10 +24,11 @@ const (
 	Bookkeeping = sqlclass.Bookkeeping
 )
 
-// The statement census at acca2ab8b1ac7490942272ea7c17d9684417ba1b counted
-// 10,996 distinct texts sent by the server's tests (testdata/classof_sent.tsv.gz).
+// The statement censuses at acca2ab8b1ac7490942272ea7c17d9684417ba1b and
+// b3772561232c0cf2768b36519de72dcfc3494c1b counted 11,130 distinct texts sent by the
+// server's tests (testdata/classof_sent.tsv.gz).
 // The spec sets the bound at twice that count, with a minimum of 4,096.
-const classCacheBound = max(4096, 2*10996)
+const classCacheBound = max(4096, 2*11130)
 
 var statementClasses = classCache{entries: make(map[string]statementClass)}
 
