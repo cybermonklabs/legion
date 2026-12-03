@@ -613,6 +613,50 @@ func TestTheStopAnswersOnlyAfterTheWithdrawalCommits(t *testing.T) {
 	}
 }
 
+func TestTheStopRouteRecordsAWithdrawalIfTheClientDisconnectsBeforeTheReply(t *testing.T) {
+	t.Parallel()
+	const turnID = "turn"
+	client, disconnect := context.WithCancel(t.Context())
+	defer disconnect()
+	published := make(chan [2]string, 1)
+	replies := make(chan agentstream.Frame, 1)
+	defer close(replies)
+	source := interruptSource{Memory: agentstream.NewMemory(), answer: func(ctx context.Context, session, turn string) (agentstream.Frame, error) {
+		published <- [2]string{session, turn}
+		frame := <-replies
+		// Do not let a ready reply win a race with a canceled wait.
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		return frame, nil
+	}}
+	handler, database, _ := newTestServer(t, testServerOptions{agentStream: source, envoyURL: withdrawalListenerURL(t)})
+	message := sendWithdrawalMessage(t, handler, "", interruptTestSession)
+	request := newDispatchRequest(t, http.MethodPost, "/api/v1"+interruptTestPath, agentInterruptInput{TurnID: turnID}, "alice")
+	response := httptest.NewRecorder()
+	returned := make(chan struct{})
+	go func() {
+		defer close(returned)
+		handler.ServeHTTP(response, request.WithContext(client))
+	}()
+
+	if got := testwait.Receive(t, "the published stop request", published); got != [2]string{interruptTestSession, turnID} {
+		t.Fatalf("published stop = %v, want %s on %s", got, turnID, interruptTestSession)
+	}
+	disconnect()
+	replies <- agentstream.Frame(`{"v":1,"outcome":"stopped","withdrawn":["` + message.ID + `"]}`)
+	testwait.Receive(t, "the handler to finish after the session replies", returned)
+
+	expectInterrupt(t, response, turnID, agentstream.Stopped, []string{message.ID}, "")
+	if got := readWithdrawnMessage(t, handler, message.ID).Deliveries; len(got) != 1 || got[0].WithdrawnAt == nil {
+		t.Fatalf("delivery attempts = %+v, want one with a committed withdrawal", got)
+	}
+	want := model.MessageWithdrawnEventPayload{MessageID: message.ID, Attempt: 1, SessionID: interruptTestSession, Target: "session:" + interruptTestSession, TurnID: turnID}
+	if got := withdrawalEvents(t, database); len(got) != 1 || got[0].Payload != want {
+		t.Fatalf("withdrawal events = %+v, want one with payload %+v", got, want)
+	}
+}
+
 func TestTheStopRouteLogsOneLineForEachStop(t *testing.T) {
 	// Not parallel: it swaps the default logger (logtest.SetDefault).
 	fake := clocktest.New(time.Now())

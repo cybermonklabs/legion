@@ -136,9 +136,9 @@ export function isTypableCommandName(name: string): boolean {
 }
 
 /**
- * The model and thinking level the session runs now, as its own `/model` and `/effort` report them
- * (INFRA-195): the whole state each time it changes, kept in every replay after any `turn` frame
- * and before the context slot and `commands`. A person switches by sending `/model <provider/id>`
+ * The model and thinking level the session runs now, as its own `/model` and `/effort` report them:
+ * the whole state each time it changes, kept in every replay after any `turn` frame and before
+ * the context slot and `commands`. A person switches by sending `/model <provider/id>`
  * or `/effort <level>`, which the session runs as typed input. This frame only shows the result.
  */
 export interface AgentStreamSettingsReported {

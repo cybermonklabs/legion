@@ -17,7 +17,8 @@ Only `cannot_stop` includes `reason`.
 
 No responder, a reply past the five-second deadline, or an invalid reply returns `409 AGENT_NO_ANSWER`.
 A missing or failed relay returns `503 STREAM_UNAVAILABLE`.
-Dispatch commits the withdrawals from a `stopped` answer before replying, even if an unkeyed client disconnects after the session answers.
+An unkeyed client disconnect does not cancel the wait or the withdrawal write.
+Dispatch commits the withdrawals from a `stopped` answer before replying.
 After the result and any withdrawal attempt, Dispatch starts separate work to read plugin details from the listener registry and log the stop.
 The bounded registry lookup does not delay the HTTP response.
 

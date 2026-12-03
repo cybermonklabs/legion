@@ -46,12 +46,7 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 		writeError(w, r, apicode.SessionIDInput, problem)
 		return
 	}
-	var input agentInterruptInput
-	if requestAPIVersion(r) == apiV2 {
-		input = v2Body[agentInterruptInput](r)
-	} else if !s.decodeOptionalJSON(w, r, &input) {
-		return
-	}
+	input := v2Body[agentInterruptInput](r)
 	if !agentstream.ValidTurnID(input.TurnID) {
 		writeError(w, r, apicode.InterruptInput, fmt.Sprintf("turn_id must contain 1 to %d characters", contracts.AgentStreamTurnIDChars))
 		return
@@ -61,7 +56,7 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	ctx := r.Context()
+	ctx := outlivingTheClient(r)
 	wait, cancel := clock.WithTimeout(ctx, time.Duration(contracts.AgentStreamInterruptAnswerMS)*time.Millisecond)
 	frame, err := s.deps.AgentStream.Interrupt(wait, sessionID, input.TurnID)
 	elapsed := clock.Now().Sub(started)
@@ -99,13 +94,9 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 	outcome = string(answer.Outcome)
 	response := agentInterruptResponse{TurnID: input.TurnID, Outcome: answer.Outcome, Reason: answer.Reason}
 	if answer.Outcome == agentstream.Stopped {
-		// The session already stopped. Keep its receipt even if an unkeyed client left.
-		write := outlivingTheClient(r)
-		if write.Done() == nil {
-			var cancelWrite context.CancelFunc
-			write, cancelWrite = clock.WithTimeout(write, s.keyedRunLimit())
-			defer cancelWrite()
-		}
+		// Recording has its own timeout and still respects any keyed deadline on ctx.
+		write, cancelWrite := clock.WithTimeout(ctx, s.keyedRunLimit())
+		defer cancelWrite()
 		var withdrawn []string
 		withdrawn, counts, err = s.recordWithdrawals(write, actor, sessionID, input.TurnID, answer.Withdrawn)
 		if err != nil {

@@ -2594,9 +2594,6 @@ The pre-deploy census ("Pre-deploy census" below) is unchanged by that rule and 
 it is taken before any migration of the release applies, and a census that refuses fails the deploy before the service moves.
 The rule in brief is `internal/dispatch/store/README.md`, beside the migrations directory rather than in it, since the loader below refuses a set holding a file named anything else.
 
-Migration `20261203072649_message_delivery_withdrawal` adds nullable `message_deliveries.withdrawn_at` without rewriting rows.
-Previous builds name their delivery columns and keep reading and writing them during a roll.
-
 **A column that holds a credential, or a hash of one, is on the list of columns that the deployment's read-only database login does not read before the release that adds it reaches that deployment's production.**
 A migration that adds such a column names it, in its pull request, to whoever keeps that list, so that it is on the list by then.
 That login reads each table a later migration adds from the moment the table exists, so a column that is not on the list is readable through it from the first deploy of the release that adds it.
@@ -6062,14 +6059,14 @@ The route list further below (each path with its method, identity and purpose) i
 `POST /api/v1/agents/{session_id}/interrupts` and `POST /api/v2/agents/{session_id}/interrupts` use the caller rules of the corresponding send route.
 They require a session UUID and `{turn_id}` from the live view.
 Dispatch sends a request for that turn on the session's core NATS control subject.
-It waits up to 5 seconds for a reply on a subject scoped to that session.
+Dispatch waits up to 5 seconds for a reply on a subject scoped to that session, even if an unkeyed client disconnects.
 
 `200` echoes `turn_id` and the session's outcome.
 `stopped` always includes `withdrawn`, even when empty.
 The IDs name attempts to that session whose withdrawal is recorded, in the order reported by the session and without duplicates.
 Dispatch skips malformed IDs, unknown messages and messages with no attempt to that session.
 Each new withdrawal marks only the latest attempt to that session and appends one quiet `message.withdrawn` receipt.
-Dispatch commits these writes before replying, even if an unkeyed client disconnects after the session answers.
+Dispatch commits these writes before replying.
 The receipt reaches the browser feed but is not sent to Envoy.
 A previously marked attempt still appears in the answer but receives no new write.
 

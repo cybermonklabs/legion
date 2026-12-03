@@ -413,11 +413,11 @@ function noStopButton(): void {
   expect(composer.queryByRole("button", { name: "Stopping…" })).not.toBeInTheDocument();
 }
 
-function taggedTurn(id: string, text: string): AgentStreamFrame {
+function taggedTurn(id: string, text: string, at = "2026-09-27T21:16:15Z"): AgentStreamFrame {
   return {
     kind: "message",
     message: {
-      at: Date.parse("2026-09-27T21:16:15Z"),
+      at: Date.parse(at),
       dispatchMessageId: id,
       id: `stream-${id}`,
       parts: [{ text, type: "text" }],
@@ -613,6 +613,34 @@ describe("Stop", () => {
   test("12: a withdrawal for another session does not mark this one", async () => {
     openStopView({ messages: [withdrawnRead("m1", "Sent to another session", OTHER)] });
     await screen.findByText("Sent to another session");
+    expect(screen.queryByText("Not run")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Send again" })).not.toBeInTheDocument();
+  });
+
+  test("a later attempt to the same session clears Not run from its streamed turn", async () => {
+    const command = "!echo hello";
+    const read = withdrawnRead("m1", command);
+    const [first] = read.message.deliveries ?? [];
+    if (first === undefined) throw new Error("Expected a withdrawn delivery attempt");
+    const view = openStopView({ messages: [read] });
+    expect(await screen.findByText("Not run")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Send again" })).toBeInTheDocument();
+
+    const { withdrawn_at: _withdrawnAt, ...prior } = first;
+    const second = {
+      ...prior,
+      accepted_at: "2026-09-27T21:16:19Z",
+      attempt: 2,
+      created_at: "2026-09-27T21:16:18Z",
+      envelope_id: "envelope-m1-retry",
+    };
+    await view.storeThread([
+      { ...read, message: { ...read.message, deliveries: [first, second] } },
+    ]);
+    view.frame(taggedTurn("m1", `${command}\n\nThe retried shell report.`, "2026-09-27T21:16:20Z"));
+
+    expect(await screen.findByText("The retried shell report.")).toBeInTheDocument();
+    expect(screen.getAllByTestId("agent-message-user")).toHaveLength(1);
     expect(screen.queryByText("Not run")).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Send again" })).not.toBeInTheDocument();
   });

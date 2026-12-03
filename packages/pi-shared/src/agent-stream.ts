@@ -185,6 +185,7 @@ const EMPTY_COMMANDS: readonly AgentStreamCommand[] = [];
 
 interface ListedCommands {
   readonly commands: readonly AgentStreamCommand[];
+  readonly commandJson: readonly string[];
   /** UTF-8 bytes of each prefix, including the commas between commands but not the brackets. */
   readonly prefixBytes: readonly number[];
 }
@@ -519,6 +520,8 @@ export class AgentStreamPublisher {
   #fitListed: ListedCommands | undefined;
   /** The latest turn frame, absent until the owner first reports one. */
   #turn: AgentStreamTurnFrame | undefined;
+  /** The turn state as JSON, without the frame envelope and with its keys ordered. */
+  #turnJson: string | undefined;
   /** The session's model and thinking level, as last published; undefined until first read. */
   #settings: AgentStreamSettingsState | undefined;
   #settingsSeq = 0;
@@ -590,6 +593,7 @@ export class AgentStreamPublisher {
     this.#commands = undefined;
     this.#fitListed = undefined;
     this.#turn = undefined;
+    this.#turnJson = undefined;
     this.#settings = undefined;
     this.#settingsJson = undefined;
     this.#context = undefined;
@@ -598,16 +602,12 @@ export class AgentStreamPublisher {
 
   /** Keeps the latest turn state for replay and sends a change at once while watched. */
   setTurn(subject: string, state: AgentStreamTurnState): void {
-    const previous = this.#turn;
-    if (
-      previous !== undefined &&
-      previous.running === state.running &&
-      previous.turnId === state.turnId &&
-      previous.stoppable === state.stoppable &&
-      previous.reason === state.reason
-    ) {
-      return;
-    }
+    // A caller can report the same state with its properties in a different order.
+    const json = JSON.stringify(
+      Object.fromEntries(Object.entries(state).sort(([left], [right]) => left.localeCompare(right)))
+    );
+    if (json === this.#turnJson) return;
+    this.#turnJson = json;
     this.#seq += 1;
     this.#turn = { ...state, kind: "turn", seq: this.#seq, v: AGENT_STREAM_PROTOCOL };
     if (this.watched) this.#deps.publish(subject, JSON.stringify(this.#turn));
@@ -625,6 +625,7 @@ export class AgentStreamPublisher {
   setCommands(subject: string, commands: readonly AgentStreamCommand[]): void {
     const seen = new Set<string>();
     const listed: AgentStreamCommand[] = [];
+    const commandJson: string[] = [];
     const prefixBytes = [0];
     let bytes = 0;
     for (const command of commands) {
@@ -644,11 +645,13 @@ export class AgentStreamPublisher {
         }),
         ...(command.terminalOnly === true && { terminalOnly: true as const }),
       };
-      bytes += jsonBytes(normalized) + (listed.length === 0 ? 0 : 1);
+      const json = JSON.stringify(normalized);
+      bytes += encoder.encode(json).length + (listed.length === 0 ? 0 : 1);
+      commandJson.push(json);
       prefixBytes.push(bytes);
       listed.push(normalized);
     }
-    this.#listedCommands = { commands: listed, prefixBytes };
+    this.#listedCommands = { commandJson, commands: listed, prefixBytes };
     this.#fitCommands(subject);
   }
 
@@ -753,9 +756,10 @@ export class AgentStreamPublisher {
       settings -
       context -
       emptyBytes;
-    const { commands, prefixBytes } = listed;
+    const { commandJson, commands, prefixBytes } = listed;
     const previous = this.#commands;
-    const sameList = listed === this.#fitListed;
+    const previousList = this.#fitListed;
+    const sameList = listed === previousList;
     // Start at the last fit for this list. A small change in room usually leaves its length alone.
     let count = sameList ? (previous?.length ?? 0) : commands.length;
     while (count > 0 && (prefixBytes[count] ?? Infinity) > limit) count -= 1;
@@ -764,16 +768,7 @@ export class AgentStreamPublisher {
     if (
       previous?.length === count &&
       (sameList ||
-        previous.every((command, index) => {
-          const next = commands[index];
-          return (
-            next !== undefined &&
-            command.name === next.name &&
-            command.source === next.source &&
-            command.description === next.description &&
-            command.terminalOnly === next.terminalOnly
-          );
-        }))
+        previous.every((_, index) => previousList?.commandJson[index] === commandJson[index]))
     ) {
       return;
     }

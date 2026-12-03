@@ -293,6 +293,7 @@
   - TestTheStopRouteAnswersEachOutcomeTheSessionGives
   - TestTheStopRouteAnswersNoAnswerForASilentAbsentOrUnreadableSession
   - TestTheStopRouteLogsOneLineForEachStop
+  - TestTheStopRouteRecordsAWithdrawalIfTheClientDisconnectsBeforeTheReply
   - TestTheStopRouteRefusesABodyWithNoTurnOrAnOversizedTurn
   - TestTheStopRouteRefusesASessionIDThatIsNoUUIDBeforeAnySubject
   - TestTheStopRouteWithNoRelayIsStreamUnavailable

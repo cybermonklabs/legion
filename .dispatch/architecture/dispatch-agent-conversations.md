@@ -19,15 +19,16 @@ The session reads it with `parseAgentStreamInterrupt`. It answers on that reply 
 The stop can affect only the named turn, not a new turn that starts before the request reaches the session.
 `parseAgentStreamInterruptAnswer` reads `AgentStreamInterruptAnswer`, a v1 reply with `outcome`: `stopped` with `withdrawn` (0 to 100 Dispatch message ids), `nothing_to_stop`, or `cannot_stop` with `reason`.
 Dispatch returns `{turn_id, outcome, withdrawn?, reason?}` with the fields for that outcome.
+If an unkeyed client disconnects, Dispatch continues waiting within the same deadline.
 If no valid reply arrives within `AGENT_STREAM_INTERRUPT_ANSWER_MS` (5,000 ms), Dispatch returns `409 AGENT_NO_ANSWER`.
 See [Contracts](contracts.md#agent-stream-stop-protocol) for the wire limits and fixture.
 
 The session's transcript stays on its host. Dispatch stores only the withdrawal on its own delivery record.
 For each reported withdrawal, it sets `message_deliveries.withdrawn_at` on the latest attempt to the stopped session, never on an attempt to another session.
 The database column is null on attempts a stop did not withdraw. An attempt already marked withdrawn produces no new write or event.
-Dispatch commits the marks before answering, even if the client disconnects after the session answers.
+Dispatch commits the marks before answering.
 Each new mark appends a quiet `message.withdrawn` event with `{message_id, attempt, session_id, target, turn_id}`.
 Dispatch keeps the event in the log and the browser feed. Envoy does not deliver it.
 HTTP delivery responses omit `withdrawn_at` on attempts a stop did not withdraw and include the withdrawal time on attempts it withdrew.
 The bus decoder accepts absence or `null` as no withdrawal.
-The live view reads the marks from Dispatch, so a second viewer or a reload also shows which messages did not run.
+The live view reads the latest attempt to the viewed session. A second viewer or a reload shows the same mark.
