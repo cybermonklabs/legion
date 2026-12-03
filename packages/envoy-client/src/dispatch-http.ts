@@ -3546,7 +3546,8 @@ export class DispatchClient {
   }
 
   /** Every result CI jobs stored for checks of `project`'s spec files at `commit`, of `check`
-   *  alone when it is given, newest first in Dispatch's record order. */
+   *  alone when it is given, newest first in Dispatch's record order, and in `run_reads` every
+   *  read Dispatch recorded of a CI-results run of the project at `commit`, whatever `check` says. */
   async specCheckResults(
     project: string,
     commit: string,

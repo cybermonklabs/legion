@@ -647,11 +647,7 @@ const server = Bun.serve({
     }
     if (pathname === "/api/v1/projects/ACME/results" && request.method === "GET") {
       specResultQueries.push(search);
-      return Response.json(
-        specRunReads === undefined
-          ? { results: storedSpecResults }
-          : { results: storedSpecResults, run_reads: specRunReads }
-      );
+      return Response.json({ results: storedSpecResults, run_reads: specRunReads });
     }
     if (pathname === "/api/v1/search" && request.method === "GET") {
       searchQueries.push(search);
@@ -1293,7 +1289,7 @@ describe("the dispatch CLI", () => {
     expect(requests).toEqual([]);
   });
 
-  test("dispatch results --project lists each stored result of the commit, then each read of its runs, one line each, newest first", async () => {
+  test("dispatch results --project lists each stored result of the commit, one line each, newest first", async () => {
     const listed = await run(["results", "--project", "ACME", "--commit", SPEC_COMMIT], omp);
     expect(listed.code, listed.stdout).toBe(0);
     expect(listed.stdout).toBe(
@@ -1301,9 +1297,6 @@ describe("the dispatch CLI", () => {
         `Results of ACME at ${SPEC_COMMIT}, newest first:`,
         `- #42 p-1: fail. Job go-checks, leg linux, run 4242 attempt 2, commit ${SPEC_COMMIT}.`,
         `- #41 p-1: pass. Job go-checks, no leg, run 4242 attempt 1, commit ${SPEC_COMMIT}.`,
-        `Reads of CI-results runs of ACME at ${SPEC_COMMIT}, newest first:`,
-        "- run 4243 attempt 1, .github/workflows/ci-results-push.yaml on push: refused, CALLER_NOT_THE_SHAPE: ci-results-push.yaml holds 2 jobs,\\nand the caller holds one: ##\\x5berror]. Read at 2026-11-16T10:05:00Z.",
-        "- run 4242 attempt 2, .github/workflows/ci-results.yaml on push: recorded, 2 results. Read at 2026-11-16T10:00:00.5Z.",
         "",
       ].join("\n")
     );
@@ -1313,38 +1306,85 @@ describe("the dispatch CLI", () => {
       omp
     );
     expect(rows.code, rows.stdout).toBe(0);
-    expect(rows.stdout).not.toContain("##[");
-    expect(JSON.parse(rows.stdout)).toEqual({
-      results: storedSpecResults,
-      run_reads: storedRunReads,
-    });
+    expect(JSON.parse(rows.stdout)).toEqual(storedSpecResults);
     expect(specResultQueries).toEqual([
       `?commit=${SPEC_COMMIT}`,
       `?commit=${SPEC_COMMIT}&check=p-1`,
     ]);
   });
 
-  // A commit Dispatch recorded no read of a run at says so in one line, and an answer with no
-  // run_reads, a Dispatch build's before them, says that it answered none rather than that there
-  // is none. Each keeps the result lines as they were.
-  test("dispatch results --project says so when no read is recorded, and when Dispatch answers none", async () => {
-    const resultLines = [
-      `Results of ACME at ${SPEC_COMMIT}, newest first:`,
-      `- #42 p-1: fail. Job go-checks, leg linux, run 4242 attempt 2, commit ${SPEC_COMMIT}.`,
-      `- #41 p-1: pass. Job go-checks, no leg, run 4242 attempt 1, commit ${SPEC_COMMIT}.`,
-    ];
-    for (const [reads, line] of [
-      [[], `No read of a CI-results run of ACME at ${SPEC_COMMIT} is recorded.`],
+  // --reads lists Dispatch's recorded reads of CI-results runs at the commit in place of results,
+  // or the run_reads array with --json; an empty list says none is recorded, and an answer with no
+  // run_reads (a Dispatch build before them) prints the same one-line notice in text and with
+  // --json alike.
+  test("dispatch results --project --reads lists each recorded read of the commit, or says none", async () => {
+    const listed = await run(
+      ["results", "--project", "ACME", "--commit", SPEC_COMMIT, "--reads"],
+      omp
+    );
+    expect(listed.code, listed.stdout).toBe(0);
+    expect(listed.stdout).toBe(
       [
-        undefined,
-        `Dispatch answered no record of its reads of CI-results runs of ACME at ${SPEC_COMMIT}.`,
-      ],
-    ] as const) {
-      specRunReads = reads === undefined ? undefined : [...reads];
-      const listed = await run(["results", "--project", "ACME", "--commit", SPEC_COMMIT], omp);
-      expect(listed.code, listed.stdout).toBe(0);
-      expect(listed.stdout).toBe([...resultLines, line, ""].join("\n"));
+        `Reads of CI-results runs of ACME at ${SPEC_COMMIT}, newest first:`,
+        "- run 4243 attempt 1, .github/workflows/ci-results-push.yaml on push: refused, CALLER_NOT_THE_SHAPE: ci-results-push.yaml holds 2 jobs,\\nand the caller holds one: ##\\x5berror]. Read at 2026-11-16T10:05:00Z.",
+        "- run 4242 attempt 2, .github/workflows/ci-results.yaml on push: recorded, 2 results. Read at 2026-11-16T10:00:00.5Z.",
+        "",
+      ].join("\n")
+    );
+
+    const rows = await run(
+      ["results", "--project", "ACME", "--commit", SPEC_COMMIT, "--reads", "--json"],
+      omp
+    );
+    expect(rows.code, rows.stdout).toBe(0);
+    expect(rows.stdout).not.toContain("##[");
+    expect(JSON.parse(rows.stdout)).toEqual(storedRunReads);
+
+    specRunReads = [];
+    const emptyText = await run(
+      ["results", "--project", "ACME", "--commit", SPEC_COMMIT, "--reads"],
+      omp
+    );
+    expect(emptyText.code, emptyText.stdout).toBe(0);
+    expect(emptyText.stdout).toBe(
+      `No read of a CI-results run of ACME at ${SPEC_COMMIT} is recorded.\n`
+    );
+    const emptyJson = await run(
+      ["results", "--project", "ACME", "--commit", SPEC_COMMIT, "--reads", "--json"],
+      omp
+    );
+    expect(emptyJson.code, emptyJson.stdout).toBe(0);
+    expect(JSON.parse(emptyJson.stdout)).toEqual([]);
+
+    specRunReads = undefined;
+    const missingNotice = `Dispatch answered no record of its reads of CI-results runs of ACME at ${SPEC_COMMIT}.\n`;
+    for (const argv of [
+      ["results", "--project", "ACME", "--commit", SPEC_COMMIT, "--reads"],
+      ["results", "--project", "ACME", "--commit", SPEC_COMMIT, "--reads", "--json"],
+    ]) {
+      const missing = await run(argv, omp);
+      expect(missing.code, missing.stdout).toBe(0);
+      expect(missing.stdout).toBe(missingNotice);
     }
+
+    expect(specResultQueries).toEqual(Array(6).fill(`?commit=${SPEC_COMMIT}`));
+  });
+
+  test("dispatch results refuses --reads with --check or --issue before any request", async () => {
+    const withCheck = await run(
+      ["results", "--project", "ACME", "--commit", SPEC_COMMIT, "--reads", "--check", "p-1"],
+      omp
+    );
+    expect(withCheck.code, withCheck.stdout).toBe(2);
+    expect(withCheck.stdout).toContain("--reads");
+    expect(withCheck.stdout).toContain("--check");
+
+    const withIssue = await run(["results", "--issue", "DSP-1", "--reads"], omp);
+    expect(withIssue.code, withIssue.stdout).toBe(2);
+    expect(withIssue.stdout).toContain("reads");
+
+    expect(specResultQueries).toEqual([]);
+    expect(requests).toEqual([]);
   });
 
   test.each(["claude", "codex"])("large project results stay whole on %s", async (host) => {
@@ -1370,7 +1410,7 @@ describe("the dispatch CLI", () => {
       { fetchImpl }
     );
     expect(result.code).toBe(0);
-    expect(JSON.parse(result.stdout)).toEqual({ results, run_reads: storedRunReads });
+    expect(JSON.parse(result.stdout)).toEqual(results);
   });
 
   // No length check stands between the body and Dispatch: the whole text is posted, and what the

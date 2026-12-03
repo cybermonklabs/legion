@@ -6891,7 +6891,7 @@ Each item below names a path with its method and identity, then its purpose.
   Each is `{repository, run_id, attempt, workflow_path, event, outcome, reason_code, reason, results, read_at}`: the run's repository in lower case, its id as a string and the attempt read, spelled as a result's `recorder.read` spells them; the path of the run's workflow file and its event as GitHub names them; `outcome`, `recorded` (the read wrote the run's results, `results` counting them) or `refused` (the run failed a condition of the read, which wrote none, and `results` is `0`); `reason_code` and `reason`, a refusal's code and words, each `""` on a recorded read; and `read_at`, when Dispatch recorded the read, RFC 3339 in UTC.
   They come newest first by `read_at`, then the higher `run_id`, then the higher `attempt`, and `run_reads` is `[]` where Dispatch recorded no read.
   Both lists are read at one snapshot, so a recorded read's `results` count and the results beside it are of one moment.
-  A client that reads `results` alone reads the answer it read before `run_reads`; `dispatch results --project` prints both.
+  A client that reads `results` alone reads the answer it read before `run_reads`; `dispatch results --project` prints `results` as before, and with `--reads` prints `run_reads` instead (the `run_reads` array with `--json`).
   A results token is refused the route (`403 RESULTS_ONLY_TOKEN`).
 
 - `/api/v1/related-checks?project=&source_kind=&from=&to=` (GET; cookie, trusted header, or bearer)

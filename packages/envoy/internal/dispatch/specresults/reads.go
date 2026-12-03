@@ -39,6 +39,16 @@ type RunKey struct {
 	RunID, Attempt int64
 }
 
+// SpecCheckRead is k in the wire shape of model.SpecCheckRead: the repository lowercased, the
+// run id as decimal text, and the attempt as an int.
+func (k RunKey) SpecCheckRead() model.SpecCheckRead {
+	return model.SpecCheckRead{
+		Repository: strings.ToLower(k.Repository),
+		RunID:      strconv.FormatInt(k.RunID, 10),
+		Attempt:    int(k.Attempt),
+	}
+}
+
 // RunRead is what Dispatch read of the run whose read it records: its key, the project whose
 // default repository the run is of, the path of the run's own workflow file and its event as
 // GitHub names them, and the commit the run ran at.
@@ -57,17 +67,28 @@ type StoredRead struct {
 	ReadAt               time.Time
 }
 
+// storedReadColumns is the column list of spec_check_run_reads scanned by scanStoredRead.
+const storedReadColumns = `repository, run_id, attempt, project_key, workflow_path, event, head_sha, outcome, coalesce(reason_code, ''), coalesce(reason, ''), results, read_at`
+
+func scanStoredRead(row pgx.Row) (StoredRead, error) {
+	var read StoredRead
+	err := row.Scan(
+		&read.Repository, &read.RunID, &read.Attempt,
+		&read.Project, &read.WorkflowPath, &read.Event, &read.HeadSHA,
+		&read.Outcome, &read.Code, &read.Words, &read.Results, &read.ReadAt,
+	)
+	return read, err
+}
+
 // ReadOf answers the read recorded under key, and false where Dispatch has recorded no read of
 // that run and attempt. A reader asks it before it reads GitHub, so a run already read costs no
 // request; the write that follows (RecordRead, RefuseRead) is what decides, since another reader
 // can record the run in between.
 func ReadOf(ctx context.Context, q RowQueryer, key RunKey) (StoredRead, bool, error) {
-	read := StoredRead{RunRead: RunRead{RunKey: RunKey{Repository: strings.ToLower(key.Repository), RunID: key.RunID, Attempt: key.Attempt}}}
-	err := q.QueryRow(ctx, `
-		select project_key, workflow_path, event, head_sha, outcome, coalesce(reason_code, ''), coalesce(reason, ''), results, read_at
-		from spec_check_run_reads where repository = $1 and run_id = $2 and attempt = $3`,
-		read.Repository, read.RunID, read.Attempt,
-	).Scan(&read.Project, &read.WorkflowPath, &read.Event, &read.HeadSHA, &read.Outcome, &read.Code, &read.Words, &read.Results, &read.ReadAt)
+	read, err := scanStoredRead(q.QueryRow(ctx,
+		`select `+storedReadColumns+` from spec_check_run_reads where repository = $1 and run_id = $2 and attempt = $3`,
+		strings.ToLower(key.Repository), key.RunID, key.Attempt,
+	))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return StoredRead{}, false, nil
 	}
@@ -89,26 +110,22 @@ type Queryer interface {
 // its run_reads, so a refusal is read with its code and words through Dispatch itself. The index
 // spec_check_run_reads_project_commit (20261203134531) serves the read.
 func ReadsAt(ctx context.Context, q Queryer, project, commit string) ([]StoredRead, error) {
-	rows, err := q.Query(ctx, `
-		select repository, run_id, attempt, workflow_path, event, outcome, coalesce(reason_code, ''), coalesce(reason, ''), results, read_at
+	rows, err := q.Query(ctx,
+		`select `+storedReadColumns+`
 		from spec_check_run_reads where project_key = $1 and head_sha = $2
 		order by read_at desc, run_id desc, attempt desc, repository`,
 		project, commit)
 	if err != nil {
 		return nil, fmt.Errorf("read the reads of CI-results runs of %s at %s: %w", project, commit, err)
 	}
-	defer rows.Close()
-	reads := []StoredRead{}
-	for rows.Next() {
-		read := StoredRead{RunRead: RunRead{Project: project, HeadSHA: commit}}
-		if err := rows.Scan(&read.Repository, &read.RunID, &read.Attempt, &read.WorkflowPath, &read.Event,
-			&read.Outcome, &read.Code, &read.Words, &read.Results, &read.ReadAt); err != nil {
-			return nil, fmt.Errorf("read a read of a CI-results run of %s at %s: %w", project, commit, err)
-		}
-		reads = append(reads, read)
-	}
-	if err := rows.Err(); err != nil {
+	reads, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (StoredRead, error) {
+		return scanStoredRead(row)
+	})
+	if err != nil {
 		return nil, fmt.Errorf("read the reads of CI-results runs of %s at %s: %w", project, commit, err)
+	}
+	if reads == nil {
+		return []StoredRead{}, nil
 	}
 	return reads, nil
 }
@@ -195,8 +212,6 @@ func readRecorder(key RunKey, run oauthwire.Run) model.SpecCheckRecorder {
 	return model.SpecCheckRecorder{
 		Session:   ReadSession,
 		Principal: oauthwire.ResultPrincipal(run.Repository, run.Workflow),
-		Read: model.SpecCheckRead{
-			Repository: strings.ToLower(key.Repository), RunID: strconv.FormatInt(key.RunID, 10), Attempt: int(key.Attempt),
-		},
+		Read:      key.SpecCheckRead(),
 	}
 }

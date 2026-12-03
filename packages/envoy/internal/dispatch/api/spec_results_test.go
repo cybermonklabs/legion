@@ -412,11 +412,11 @@ func passOf(check string) map[string]any {
 	return map[string]any{"commit": specResultsCommit, "check": check, "verdict": "pass", "observed": "ok  \texample.com/m/p\t0.01s"}
 }
 
-// read is every stored result of project ACME at commit, of check when it is not empty, as the
-// route answers a person.
-func (r *specResultsRig) read(t *testing.T, commit, check string) []model.SpecCheckResult {
+// getResults is GET /api/v1/projects/{key}/results of project at commit, of check when it is not
+// empty, as a person reads it, failing the test unless the status is 200.
+func (r *specResultsRig) getResults(t *testing.T, project, commit, check string) (string, *httptest.ResponseRecorder) {
 	t.Helper()
-	path := "/api/v1/projects/" + specResultsProject + "/results?commit=" + commit
+	path := "/api/v1/projects/" + project + "/results?commit=" + commit
 	if check != "" {
 		path += "&check=" + check
 	}
@@ -424,6 +424,14 @@ func (r *specResultsRig) read(t *testing.T, commit, check string) []model.SpecCh
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET %s: status=%d body=%s", path, response.Code, response.Body.String())
 	}
+	return path, response
+}
+
+// read is every stored result of project ACME at commit, of check when it is not empty, as the
+// route answers a person.
+func (r *specResultsRig) read(t *testing.T, commit, check string) []model.SpecCheckResult {
+	t.Helper()
+	_, response := r.getResults(t, specResultsProject, commit, check)
 	return decodeBody[struct {
 		Results []model.SpecCheckResult `json:"results"`
 	}](t, response).Results
@@ -1499,14 +1507,7 @@ type wireRunRead struct {
 // run_reads every member of runReadMembers and no other.
 func (r *specResultsRig) readWhole(t *testing.T, project, commit, check string) (map[string]json.RawMessage, []model.SpecCheckResult, []wireRunRead) {
 	t.Helper()
-	path := "/api/v1/projects/" + project + "/results?commit=" + commit
-	if check != "" {
-		path += "&check=" + check
-	}
-	response := r.asPerson(t, http.MethodGet, path, nil)
-	if response.Code != http.StatusOK {
-		t.Fatalf("GET %s: status=%d body=%s", path, response.Code, response.Body.String())
-	}
+	path, response := r.getResults(t, project, commit, check)
 	members := decodeBody[map[string]json.RawMessage](t, response)
 	if names := slices.Sorted(maps.Keys(members)); !slices.Equal(names, []string{"results", "run_reads"}) {
 		t.Fatalf("GET %s answers the members %v, want results and run_reads: %s", path, names, response.Body.String())
@@ -1556,13 +1557,11 @@ func TestTheReadAnswersEachRecordedReadOfTheCommit(t *testing.T) {
 		}
 	}
 	committed := func(write func(tx pgx.Tx)) {
-		tx, err := rig.database.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatalf("begin: %v", err)
-		}
-		defer tx.Rollback(ctx)
-		write(tx)
-		if err := tx.Commit(ctx); err != nil {
+		t.Helper()
+		if err := pgx.BeginFunc(ctx, rig.database.Pool, func(tx pgx.Tx) error {
+			write(tx)
+			return nil
+		}); err != nil {
 			t.Fatalf("commit: %v", err)
 		}
 	}

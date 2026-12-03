@@ -17,7 +17,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
@@ -72,9 +71,7 @@ type specCheckResults struct {
 // none); a refusal's code and words, each the empty string on a recorded read; how many results
 // the read wrote, 0 on a refusal; and when its row was written, in UTC.
 type specCheckRunRead struct {
-	Repository   string    `json:"repository"`
-	RunID        string    `json:"run_id"`
-	Attempt      int       `json:"attempt"`
+	model.SpecCheckRead
 	WorkflowPath string    `json:"workflow_path"`
 	Event        string    `json:"event"`
 	Outcome      string    `json:"outcome" enum:"recorded,refused"`
@@ -355,8 +352,8 @@ func (s *server) readSpecCheckResults(ctx context.Context, project, commit, chec
 	answer.RunReads = make([]specCheckRunRead, 0, len(reads))
 	for _, read := range reads {
 		answer.RunReads = append(answer.RunReads, specCheckRunRead{
-			Repository: read.Repository, RunID: strconv.FormatInt(read.RunID, 10), Attempt: int(read.Attempt),
-			WorkflowPath: read.WorkflowPath, Event: read.Event, Outcome: read.Outcome,
+			SpecCheckRead: read.SpecCheckRead(),
+			WorkflowPath:  read.WorkflowPath, Event: read.Event, Outcome: read.Outcome,
 			ReasonCode: read.Code, Reason: read.Words, Results: read.Results, ReadAt: read.ReadAt.UTC(),
 		})
 	}

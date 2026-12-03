@@ -56,11 +56,30 @@ function specCheckResultLine(result: SpecCheckResult): string {
   return `- #${result.seq} ${printable(predicate.check)}: ${printable(predicate.verdict)}. Job ${printable(predicate.job)}, ${leg}, run ${printable(predicate.run.run_id)} attempt ${predicate.run.attempt}, commit ${printable(commit)}.`;
 }
 
+/** The stored results section of `dispatch results --project`: one line each, newest first as
+ *  Dispatch serves them, or one line when none is stored; or the results array as JSON with
+ *  `json`. */
+function specCheckResultsOutput(
+  project: string,
+  commit: string,
+  check: string | undefined,
+  results: SpecCheckResult[],
+  json: boolean
+): string {
+  if (json) return printableJson(JSON.stringify(results, null, 2));
+  const what = check === undefined ? project : `check ${printable(check)} of ${project}`;
+  if (results.length === 0) return `No result of ${what} is stored at ${printable(commit)}.`;
+  return [
+    `Results of ${what} at ${printable(commit)}, newest first:`,
+    ...results.map(specCheckResultLine),
+  ].join("\n");
+}
+
 /** One read Dispatch recorded of an attempt of a CI-results run at the commit, as `dispatch
- *  results --project` lists it: the run and its attempt, the run's workflow file and event, the
- *  outcome, with a refusal's code and words or a recorded read's count of the results it wrote,
- *  and when Dispatch recorded the read. Each field is Dispatch's or GitHub's text, so each prints
- *  by the rule of a runner's log (`printable`), as a result line does. */
+ *  results --project --reads` lists it: the run and its attempt, the run's workflow file and
+ *  event, the outcome, with a refusal's code and words or a recorded read's count of the results
+ *  it wrote, and when Dispatch recorded the read. Each field is Dispatch's or GitHub's text, so
+ *  each prints by the rule of a runner's log (`printable`), as a result line does. */
 function specCheckRunReadLine(read: SpecCheckRunRead): string {
   const run = `run ${printable(read.run_id)} attempt ${printable(String(read.attempt))}, ${printable(read.workflow_path)} on ${printable(read.event)}`;
   const outcome =
@@ -70,27 +89,32 @@ function specCheckRunReadLine(read: SpecCheckRunRead): string {
   return `- ${run}: ${outcome}. Read at ${printable(read.read_at)}.`;
 }
 
-/** The section of `dispatch results --project` that lists the reads Dispatch recorded of the
- *  project's CI-results runs at the commit, whatever check the results are narrowed to, newest
- *  first as Dispatch serves them: one line when it recorded none, and another when the answer
- *  holds no `run_reads`, which a Dispatch build before them does not answer. */
-function specCheckRunReadsText(
+/** `dispatch results --project --reads`: the reads Dispatch recorded of the project's CI-results
+ *  runs at the commit, newest first as Dispatch serves them, or the `run_reads` array as JSON with
+ *  `json`; one line when none is recorded, and another when the answer holds no `run_reads`, which
+ *  a Dispatch build before them does not answer, in text and with `json` alike. */
+function specCheckRunReadsOutput(
   project: string,
   commit: string,
-  reads: SpecCheckRunRead[] | undefined
-): string[] {
+  reads: SpecCheckRunRead[] | undefined,
+  json: boolean
+): string {
   const at = `of ${printable(project)} at ${printable(commit)}`;
-  if (reads === undefined)
-    return [`Dispatch answered no record of its reads of CI-results runs ${at}.`];
-  if (reads.length === 0) return [`No read of a CI-results run ${at} is recorded.`];
-  return [`Reads of CI-results runs ${at}, newest first:`, ...reads.map(specCheckRunReadLine)];
+  if (reads === undefined) {
+    return `Dispatch answered no record of its reads of CI-results runs ${at}.`;
+  }
+  if (json) return printableJson(JSON.stringify(reads, null, 2));
+  if (reads.length === 0) return `No read of a CI-results run ${at} is recorded.`;
+  return [`Reads of CI-results runs ${at}, newest first:`, ...reads.map(specCheckRunReadLine)].join(
+    "\n"
+  );
 }
 
 /** `dispatch results --project`: every result CI jobs stored for checks of the project's spec
- *  files at one commit, one line each, newest first as Dispatch serves them, then every read
- *  Dispatch recorded of the project's CI-results runs at that commit, a refusal with its code and
- *  words; or the whole answer, `{results, run_reads}`, as JSON with `json`. Each prints by the
- *  rule of a runner's log (runner-log.ts). */
+ *  files at one commit, one line each, newest first as Dispatch serves them, or the stored
+ *  results array as JSON with `json`; with `reads`, each read Dispatch recorded of the project's
+ *  CI-results runs at that commit instead, or their `run_reads` array as JSON with `json`. Each
+ *  prints by the rule of a runner's log (runner-log.ts). */
 export async function specCheckResultsCommand(
   client: DispatchClient,
   args: Record<string, unknown>
@@ -98,20 +122,18 @@ export async function specCheckResultsCommand(
   const project = stringArg(args, "project");
   const commit = stringArg(args, "commit");
   const check = optionalString(args, "check");
+  const json = optionalBoolean(args, "json") === true;
   const answer = await client.specCheckResults(project, commit, check);
+  if (optionalBoolean(args, "reads") === true) {
+    const reads: SpecCheckRunRead[] | undefined = answer.run_reads;
+    return {
+      text: specCheckRunReadsOutput(project, commit, reads, json),
+      details: { project, commit, reads: reads?.length ?? 0 },
+    };
+  }
   const results = answer.results ?? [];
-  const what = check === undefined ? project : `check ${printable(check)} of ${project}`;
-  const text =
-    optionalBoolean(args, "json") === true
-      ? printableJson(JSON.stringify(answer, null, 2))
-      : [
-          ...(results.length === 0
-            ? [`No result of ${what} is stored at ${printable(commit)}.`]
-            : [
-                `Results of ${what} at ${printable(commit)}, newest first:`,
-                ...results.map(specCheckResultLine),
-              ]),
-          ...specCheckRunReadsText(project, commit, answer.run_reads ?? undefined),
-        ].join("\n");
-  return { text, details: { project, commit, results: results.length } };
+  return {
+    text: specCheckResultsOutput(project, commit, check, results, json),
+    details: { project, commit, results: results.length },
+  };
 }
