@@ -29,13 +29,10 @@ type IssueAssignee struct {
 	Seq             int64
 }
 
-// ApprovalsRead is what the boot's read of Dispatch gives the approvals signal: each ask Dispatch
-// lists open on an issue and each kept ask that read found closed, the assignee of each issue
-// listed, and the project's default assignee as the read of the project's open asks answered it, at
-// that read's own time (DefaultAt), "" where Dispatch answered none (a Dispatch before the member,
-// or a project it stores no default of). DefaultSeq is the sequence of the newest settings event of
-// the default assignee the store held when the read began (DefaultAssigneeSeq), so the read's
-// default is kept only where no settings event was kept since.
+// ApprovalsRead is what the boot's read of Dispatch supplies to KeepApprovalsRead: open asks and
+// kept asks found closed, issue assignees, and the project's default assignee at DefaultAt
+// ("" when absent; see dispatch.OpenAsks). DefaultSeq is the DefaultAssigneeSeq read before
+// querying Dispatch so the read's default is written only if no settings event landed since.
 type ApprovalsRead struct {
 	Asks            []ApprovalAsk
 	Assignees       []IssueAssignee
@@ -44,14 +41,12 @@ type ApprovalsRead struct {
 	DefaultSeq      int64
 }
 
-// NoDefaultAssignee is why the approvals signal of a project cannot be computed while no default
-// assignee of the project is known: Dispatch's read of the project's open asks answered none (a
-// Dispatch before the member), and no event that moves it has arrived.
+// NoDefaultAssignee is the Approvals.Unrecorded reason when Dispatch returned no default assignee
+// and no settings event has arrived yet.
 const NoDefaultAssignee = "Dispatch has not given the project's default assignee: its read of the project's open asks carries none, and no change of it has arrived"
 
-// ApprovalsNotRead is why the approvals signal of a project cannot be computed from the first boot
-// of the release that keeps its inputs until that boot's read of Dispatch succeeds: nothing of the
-// asks open before the boot is kept until then, so a count would leave them out.
+// ApprovalsNotRead is the Approvals.Unrecorded reason from the first boot until the boot's read of
+// Dispatch succeeds, so asks open before boot are not omitted.
 const ApprovalsNotRead = "the daemon has not yet read the project's open asks from Dispatch since it began keeping them"
 
 // Approvals is the approvals signal's input as the store holds it for a project: the id of each
@@ -71,12 +66,8 @@ func (a Approvals) Value() signals.Value {
 	return signals.Value{Recorded: true, Value: float64(len(a.Waiting))}
 }
 
-// KeepAskEvent keeps event, one event of an ask of project's issue at seq in its issue's Dispatch
-// event log, as signals.NextAsk turns the kept ask by it. An event at or below the sequence the ask
-// was last changed at is older than what the store holds, and changes nothing: the same event
-// brought twice (by the stream and by the boot's catch-up), an older one delivered after a newer,
-// and one the boot's read already stands past are each kept once and in order. An event NextAsk
-// changes nothing by (a comment on an ask no event made) writes nothing.
+// KeepAskEvent updates approval_asks via signals.NextAsk; Store.KeepAskEvent states the contract.
+// Events at or below the stored sequence, or that NextAsk ignores, write nothing.
 func (s *Postgres) KeepAskEvent(ctx context.Context, tx pgx.Tx, project string, event signals.AskEvent, seq int64) error {
 	if event.Ask == "" || seq < 1 {
 		return fmt.Errorf("keep the ask event %+v of %s at %d: it needs an ask and a positive sequence", event, project, seq)
@@ -99,12 +90,8 @@ func (s *Postgres) KeepAskEvent(ctx context.Context, tx pgx.Tx, project string, 
 	return s.putApprovalAsks(ctx, tx, project, []ApprovalAsk{{Ask: next, Seq: seq}}, false)
 }
 
-// putApprovalAsks writes asks over the kept rows of their ids where a kept row's sequence is below
-// the ask's, or, where inclusive, at or below it: an event must be newer than what the row holds,
-// and the boot's read may restate the event its sequence is. A row that holds the ask as given is
-// left alone, so a read that restates what the store holds writes nothing. One statement writes
-// them all, so no id may repeat among them. An ask it writes is a write admission reads
-// (RecordsWritten), so the fact's pass counts it.
+// putApprovalAsks upserts asks whose sequence advances past (or, if inclusive, meets) the stored row.
+// Unchanged rows are skipped so only actual changes count toward RecordsWritten; ids must be unique.
 func (s *Postgres) putApprovalAsks(ctx context.Context, tx pgx.Tx, project string, asks []ApprovalAsk, inclusive bool) error {
 	if len(asks) == 0 {
 		return nil
@@ -129,8 +116,7 @@ func (s *Postgres) putApprovalAsks(ctx context.Context, tx pgx.Tx, project strin
 	return nil
 }
 
-// KeepIssueAssignee keeps the assignee of issue of project, "" for none, as its issue event at seq
-// named it, where no newer event of the issue named one.
+// KeepIssueAssignee writes assignee via putIssueAssignees; Store.KeepIssueAssignee states the contract.
 func (s *Postgres) KeepIssueAssignee(ctx context.Context, tx pgx.Tx, project string, assignee IssueAssignee) error {
 	return s.putIssueAssignees(ctx, tx, project, []IssueAssignee{assignee}, false)
 }
@@ -187,14 +173,8 @@ func (s *Postgres) KeepDefaultAssignee(ctx context.Context, tx pgx.Tx, project, 
 	return nil
 }
 
-// KeepApprovalsRead keeps read, the boot's read of Dispatch for project: each ask and each
-// assignee where no event newer than the sequence the read stood at is kept (an event that landed
-// while the read ran, already kept, stands), and the default assignee, where Dispatch answered
-// one, where no settings event was kept since the read began (read.DefaultSeq): such an event is
-// newer than, or the same as, what the read gives. The read's default keeps the sequence of the
-// newest settings event kept, so an older one delivered after it changes nothing, and a default
-// the store holds already keeps the moment it was first kept, so a read that restates every row
-// the store holds writes none.
+// KeepApprovalsRead applies read to approval_asks, issue_assignees and project_default_assignees;
+// Store.KeepApprovalsRead and ApprovalsRead state the contract.
 func (s *Postgres) KeepApprovalsRead(ctx context.Context, tx pgx.Tx, project string, read ApprovalsRead) error {
 	asks := newestEach(read.Asks, func(a ApprovalAsk) (string, int64) { return a.ID, a.Seq })
 	for _, ask := range asks {
@@ -245,9 +225,7 @@ func newestEach[T any](items []T, keyOf func(T) (string, int64)) []T {
 	})
 }
 
-// OpenApprovalAsks is each ask of project the store holds open, by ask id: the asks the boot reads
-// the issues of beside those Dispatch lists open, so one that closed while the daemon was down is
-// found closed.
+// OpenApprovalAsks reads project's open rows from approval_asks in id order; Store.OpenApprovalAsks states the contract.
 func (s *Postgres) OpenApprovalAsks(ctx context.Context, tx pgx.Tx, project string) ([]ApprovalAsk, error) {
 	rows, err := tx.Query(ctx, "select ask, issue, open, human, asked_of, seq from approval_asks where project = $1 and open order by ask", project)
 	if err != nil {
@@ -264,9 +242,7 @@ func (s *Postgres) OpenApprovalAsks(ctx context.Context, tx pgx.Tx, project stri
 	return asks, nil
 }
 
-// DefaultAssigneeSeq is the sequence of the newest settings event of project's default assignee
-// the store holds, 0 where it holds none or only the boot's read of it: what the boot's read
-// carries (ApprovalsRead.DefaultSeq), read before it reads Dispatch.
+// DefaultAssigneeSeq reads project's stored default-assignee sequence; Store.DefaultAssigneeSeq states the contract.
 func (s *Postgres) DefaultAssigneeSeq(ctx context.Context, tx pgx.Tx, project string) (int64, error) {
 	var seq int64
 	err := tx.QueryRow(ctx, "select seq from approval_default_assignees where project = $1", project).Scan(&seq)
@@ -276,11 +252,8 @@ func (s *Postgres) DefaultAssigneeSeq(ctx context.Context, tx pgx.Tx, project st
 	return seq, nil
 }
 
-// ApprovalsOf is the approvals signal's input of project as the store holds it: not recorded, with
-// the reason, where the boot's read of Dispatch failed (SetSignalInputReadError) or no default
-// assignee of the project is known (NoDefaultAssignee); else each open ask kept that the approvals
-// signal counts, by the signal's one definition (signals.Ask.WaitsOnDefaultOf, which
-// signals.ApprovalState counts by too).
+// ApprovalsOf reads project's approvals input from the store using signals.Ask.WaitsOnDefaultOf;
+// Store.ApprovalsOf states the contract.
 func (s *Postgres) ApprovalsOf(ctx context.Context, tx pgx.Tx, project string) (Approvals, error) {
 	_, _, readError, err := s.SignalInputStatus(ctx, tx, project, signals.Approvals)
 	if err != nil {

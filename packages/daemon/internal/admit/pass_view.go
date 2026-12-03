@@ -19,8 +19,7 @@ type PassView struct {
 // fact the pass ran in has committed (store.OnCommit), so a pass whose fact rolls back is never
 // seen. It is a test seam, as UseClock is: the tests of admission by signals count the passes
 // that commit and read the kind of each through it. The daemon registers none, and an admission
-// with no observer gathers no view. It is a setter rather than a parameter of New for the reason
-// UseExperiments is.
+// with no observer gathers no view. Setter (see UseExperiments).
 func (a *Admission) UsePassObserver(observe func(PassView)) {
 	a.observer = observe
 }

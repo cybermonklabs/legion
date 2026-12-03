@@ -3,45 +3,14 @@
 -- against, and the turns of each claim, which say where a host that reports no requests left the
 -- record incomplete.
 --
--- The headroom (signals.ProviderAt) is a minute's uncached input tokens over the project's own
--- limit in force in it. Each host of a session of the project (the Oh My Pi plugin, the Claude
--- Code bridge) reports each request soon after it ends (POST /legion/v1/claims/model-requests,
--- intake.ModelRequests), and admission keeps it in the fact's own transaction, before that fact's
--- pass (admit's keepSignalFacts, record.Store.KeepModelRequests):
---
---   - model_requests is one row per request: the claim and launch generation whose host reported
---     it and the host's own id of it, which name it once (a request two reports carry is one row),
---     the session it ran in, the model, when it ended (which places it in its own UTC minute), its
---     uncached input tokens (null where the host did not learn them), and whether its model is one
---     whose tokens count against the limit (signal_token_model_pattern, as the daemon was
---     configured when it kept the row, so a changed selector reads no row again). A later report
---     of the request with a later end (the Claude Code bridge's, where a block of the request came
---     after its report) moves the row to that end, and its tokens to that end's minute; an earlier
---     or equal end moves nothing. No prompt, answer or text of an error is kept.
---   - model_request_minutes is one row per project and UTC minute that holds a kept request: the
---     uncached input tokens of that minute's counted requests, as ProviderMinutes reads them, and
---     how many of those requests the host reported with no token count (untold). A minute with an
---     untold request is not held, so its headroom reads as not recorded, never as the tokens of
---     its other requests. Each request a write keeps adds to its minute's row in the same
---     statement, a request moved to a later minute leaves its earlier minute's row in that
---     statement too, and a request kept already adds nothing, so a read of an hour reads 60 rows
---     rather than every request of the hour; the same prune deletes both.
---   - signal_token_limits is one row per project and moment the daemon's configured token limit
---     (signal_token_limit_per_minute) took a value: each boot writes one where the limit differs
---     from the latest row's, null for none. A minute is read against the row in force at its start,
---     so a changed limit never reads an earlier minute again.
---   - claim_turns is one row per turn of a claim, from the claim's own turn edges (claims'
---     last_turn_start and last_turn_end, which every write of the claim carries,
---     store.Store.PutClaim): the project token, the claim, its generation, the plugin contract its
---     host registered with, when the turn began and when it ended (null while it runs). A host of
---     a contract before the one that reports model requests spends tokens no report names, so each
---     minute such a turn overlaps reads as not recorded, never as zero (record.Postgres's
---     ProviderMinutes); the claim's contract is kept on the row, and the read compares it.
+-- Adds four tables for the provider headroom signal (signals.ProviderAt, record.Store.ProviderMinutes):
+--   - model_requests and model_request_minutes: kept requests and per-minute rollups
+--     (record.Store.KeepModelRequests, admit's keepSignalFacts).
+--   - signal_token_limits: configured token limits over time (record.Store.KeepTokenLimit).
+--   - claim_turns: per-turn intervals recorded by store's keepClaimTurn on store.Store.PutClaim.
 --
 -- Every time is a host's, the machines' clock's or the daemon's clock's, never a column default.
--- This migration copies into claim_turns the turn each claim is in as it runs (state working, its
--- last turn's start after its last turn's end, as store's keepClaimTurn opens a turn), since its
--- start was written before the table existed and its end will be written after.
+-- This migration backfills currently running turns into claim_turns (matching store's keepClaimTurn).
 --
 -- The migration adds four tables and changes none that an earlier release reads, so a daemon of
 -- the release before runs over the migrated database, as a rollback leaves it: it keeps nothing

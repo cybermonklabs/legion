@@ -2,29 +2,11 @@
 -- kills signal of admission by signals, and the moment the daemon began keeping each input of a
 -- signal.
 --
--- The kills signal (signals.KillsAt) is the count of the memory kills of a project's issue pods in
--- the hour before a moment (signals.KillSpan): each process an issue pod's memory guard ended, and
--- each its microVM kernel stopped, of a role or of no role, as the pod's launcher reported it
--- (shimwire.LauncherMemoryKill, intake.MemoryGuardKill). Admission keeps each report in the fact's
--- own transaction, before that fact's admission pass (admit's keepSignalFacts,
--- record.Store.KeepMemoryKill), so the pass reads the kill it was run for:
---
---   - memory_kills is one row per kill: the project the issue pod is of, the kill's identity, the
---     guard's or the guest watch's id and its count of kills (the report's guard and sequence,
---     which is also the identity the fact is applied once under,
---     `memory-guard-kill:<guard>:<sequence>`), the moment the launcher's watch named the kill (the
---     report's at, so a report a reconnected launcher sends late counts at its own moment), its
---     cause as the wire spells it ('' for the guard's own kill, 'kernel', 'kernel-protected'), and
---     whether the process was of no role. A report kept twice is one row. The rows the reads need
---     are the kills of the hour before the moment read and after it, so the index is by project and
---     time, and each keep deletes the project's kills an hour or more older than the moment it
---     keeps at, which no read needs again.
---   - signal_inputs is one row per project and input of a signal: kept_since, the moment the
---     daemon began keeping that input for the project. A signal that counts its input over a span
---     is recorded only from that moment plus its span, so a series that was not kept reads as not
---     recorded rather than as zero. The admission of the first boot of a release that keeps the
---     input writes the row (intake.DaemonBooted, record.Store.BeginSignalInput) and no later boot
---     moves it. This release writes the row of the input 'kills' (signals.Kills).
+-- Adds two tables written by admit's keepSignalFacts:
+--   - memory_kills: one row per issue-pod memory kill (record.Store.KeepMemoryKill,
+--     signals.KillsAt, shimwire.LauncherMemoryKill), indexed by (project, at).
+--   - signal_inputs: one row per project and signal input recording kept_since
+--     (record.Store.BeginSignalInput, record.Store.SignalInputStatus).
 --
 -- Every time is written by the daemon, never by a column default: a kill's is the moment its
 -- report names (memory_kills.at), and kept_since is the daemon's clock's.

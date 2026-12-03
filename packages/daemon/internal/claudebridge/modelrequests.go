@@ -24,8 +24,7 @@ const requestWindow = 15 * time.Second
 // is due, for the reason modelRequests' doc gives (a fresh request).
 const requestSendMargin = 2 * time.Second
 
-// requestDueAfter is how long after a fresh request's end the window is due for it,
-// requestSendMargin short of requestWindow (modelRequests' doc).
+// requestDueAfter is requestWindow minus requestSendMargin (modelRequests' doc).
 const requestDueAfter = requestWindow - requestSendMargin
 
 // requestReportTimeout bounds one report's call, as reportTimeout bounds a turn outcome's: a call
@@ -136,8 +135,8 @@ var errRequestReportTimeout = fmt.Errorf("the daemon gave no answer within the r
 //     at once, and put-back requests follow their rule.
 //   - Claude Code's end. Once Claude Code has ended, by its own exit or the bridge's stop, and the
 //     bridge has read its stdout (Run), the bridge closes every open request and sends every
-//     pending request at once (exit), put-back requests included: the fresh ones and the put-back
-//     ones each in chunks of at most 200, each a call of its own with its requestReportTimeout,
+//     pending request at once (exit), put-back requests included: fresh and put-back requests
+//     each go in 200-request chunks, each its own call with requestReportTimeout,
 //     none waiting for a report on its way, and it drops what a flush drops. Before it exits, it
 //     waits (wait) for every open call to end, its own and every report already on its way,
 //     within one bound of requestReportTimeout: each call ends by its own, and those on their

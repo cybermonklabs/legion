@@ -750,11 +750,8 @@ type Admission struct {
 	// tick notice carries the same reading (record.Notice.Slots). Absent where the daemon read
 	// none.
 	Slots *SlotsReading `json:"slots,omitempty"`
-	// Signals is admission by signals (S2 of dispatch://INFRA-5899): whether it is on and who set
-	// the switch, and each of the five series as the live signals read it at the state's moment,
-	// its value or why the daemon cannot compute it, its limit and who set it, whether it holds
-	// admission and since when, with the provider's minutes of the last hour (SignalsReading).
-	// Absent where the daemon runs no workflow, which admits nothing.
+	// Signals is the live admission-by-signals reading (SignalsReading / store.SignalsReading);
+	// absent where the daemon runs no workflow.
 	Signals *SignalsReading `json:"signals,omitempty"`
 	// SignalChanges is the newest entries of the project's record of changes of admission by
 	// signals (S6), newest first, at most store.SignalChangesShown of them: `[]` before the first.
@@ -796,8 +793,7 @@ type SlotsReading = record.SlotsReading
 // which admission's live signals build (admit.LiveSignals.State), declared once.
 type SignalsReading = store.SignalsReading
 
-// SignalChange is one entry of the record of changes of admission by signals, with exactly the
-// nine members of S6. It is store.SignalChange, the record's own entry, declared once.
+// SignalChange aliases store.SignalChange (S6's nine-field change entry), declared once.
 type SignalChange = store.SignalChange
 
 // MarshalJSON keeps `active`, `waiting`, `trees`, `blocked`, `held` and `signalChanges` arrays on
@@ -2416,12 +2412,8 @@ type ObservedWorker struct {
 	Claim ObservedClaim `json:"claim"`
 }
 
-// observedOf is state's observed view, issue for issue: each member Dispatch observes, as the full
-// view serves it, and the full view's daemon block, settings and admission block, the last but for
-// its slots reading (Admission.Slots) and its reading of admission by signals (Admission.Signals),
-// which only the full view serves. It is the one reading of which members of the full view the
-// observed view carries: the route serves the observed view through it (shaping.go's
-// observedFor), and the observed view's golden is written through it (TestObservedStateGolden).
+// observedOf projects state into ObservedState (stripping Admission.Slots and Admission.Signals
+// and narrowing issues to ObservedIssue), used by shaping.go's observedFor and TestObservedStateGolden.
 func observedOf(state State) ObservedState {
 	admission := state.Admission
 	admission.Slots, admission.Signals = nil, nil

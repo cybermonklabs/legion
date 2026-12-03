@@ -3834,9 +3834,7 @@ type source struct {
 	// which State serves as each root's `architectStalls`; nil for a daemon with no workflow,
 	// which weighs no architect and serves no arm.
 	architectStalls func(context.Context, pgx.Tx) (map[string][]record.ArchitectStallArm, error)
-	// signals is admission by signals as the state shows it at a moment (admit.LiveSignals.State
-	// over the workflow's own live signals), which State serves as `admission.signals`; nil for a
-	// daemon with no workflow, which admits nothing and serves no reading.
+	// signals reads `admission.signals` via admit.LiveSignals.State; nil for a daemon with no workflow.
 	signals func(context.Context, pgx.Tx, time.Time) (store.SignalsReading, error)
 	// stateRun is the id of this daemon run, the `run` every state message it publishes carries
 	// (workflowRuntime.stateRun), which State serves as `daemon.stateRun`; empty for a daemon with
@@ -4538,10 +4536,7 @@ func (s *source) ObservedState(ctx context.Context, tx pgx.Tx) (api.State, []sup
 	}
 	observed.Daemon = s.daemonInfo(version, boots, firstBootAt, published)
 	observed.Settings = s.settings
-	// The observed view's admission block is the full state's (api.ObservedState), the P0 bound in
-	// force and the newest entries of the record of changes of admission by signals included, and
-	// its slots reading and its reading of admission by signals alone left out: only the full state
-	// serves those.
+	// Fill P0Bound and SignalChanges for api.ObservedState (omitting Slots and Signals).
 	if observed.Admission.P0Bound, err = s.p0BoundView(ctx, tx); err != nil {
 		return api.State{}, nil, err
 	}

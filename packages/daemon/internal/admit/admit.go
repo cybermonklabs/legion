@@ -174,9 +174,7 @@ type Admission struct {
 	live        *LiveSignals
 	armDeadline func(record.SignalDeadline)
 
-	// tokenLimit and tokenModels are the project's model provider as the daemon is configured
-	// (UseModelRequests): the token limit a minute each boot records (0 for none) and the models
-	// whose tokens count against it, nil for every model.
+	// tokenLimit and tokenModels hold the model provider config registered by UseModelRequests.
 	tokenLimit  int64
 	tokenModels *regexp.Regexp
 
@@ -2983,10 +2981,8 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 	if err := a.tellStalledTrees(ctx, tx, issues, facts, slots, line, dropped, rows, floor, gate); err != nil {
 		return 0, released, err
 	}
-	// Whether the pass may start an issue below P0 that takes a slot (signals.StartsBelowP0), in
-	// the mode capHold decides such a start in: the rule's (record.SlotRule.SignalsMode) where the
-	// gate decides by signals, and the cap alone (signals.Off) where it does not. afterSignalPass
-	// hands it to commitDeadline, which states the rule it serves.
+	// Compute startsBelowP0 (signals.StartsBelowP0) for commitDeadline via afterSignalPass,
+	// using record.SlotRule.SignalsMode when the gate admits by signals (signals.Off otherwise).
 	mode := signals.Off
 	if gate.bySignals {
 		mode = facts.Rule.SignalsMode(gate.snapshot.Mode)

@@ -33,9 +33,7 @@ type SignalSwitch struct {
 	stored store.SignalSettings
 }
 
-// StoreSignalSettings is the settings a person set (store.SignalSettingsTx), the daemon's own: a
-// fresh project is off with no limit, and each change a person makes is in force from the pass of
-// the fact it is applied as (intake.SignalSettingChanged).
+// StoreSignalSettings reads a project's signal switch and limits from store.SignalSettingsTx.
 type StoreSignalSettings struct{}
 
 func (StoreSignalSettings) SignalSwitch(ctx context.Context, tx pgx.Tx, project string) (SignalSwitch, error) {
@@ -114,8 +112,7 @@ func (r LiveReading) Deadline() (signals.Crossing, bool) {
 type LiveSignals struct {
 	admission *Admission
 	settings  SignalSettings
-	// reporting is the first plugin contract whose host reports its model requests: a turn of a
-	// host below it leaves its minutes absent (record.Store.ProviderMinutes).
+	// reporting is the plugin contract floor passed to record.Store.ProviderMinutes.
 	reporting int
 }
 
@@ -263,8 +260,7 @@ func spanCoverage(what string, since time.Time, kept bool, span time.Duration, a
 	return coverage, ""
 }
 
-// queue is the merge queue's wait at at, in hours (signals.QueueAt), over every kept event of each
-// pull request that stands in the queue or left it in the 6 hours before at.
+// queue reads the merge queue wait at at (signals.QueueAt) over record.Store.QueueEventsAt.
 func (l *LiveSignals) queue(ctx context.Context, tx pgx.Tx, at time.Time, limit *float64) (SeriesReading, error) {
 	a := l.admission
 	since, kept, readError, err := a.store.SignalInputStatus(ctx, tx, a.project, signals.Queue)
@@ -312,9 +308,8 @@ func (l *LiveSignals) kills(ctx context.Context, tx pgx.Tx, at time.Time, limit 
 	return series, nil
 }
 
-// provider is the provider's headroom at at (signals.ProviderAt), over the project's minutes from
-// the minute that starts at from to the end of the minute under way
-// (record.Store.ProviderMinutes), as Reading says, and those minutes.
+// provider reads the provider's headroom at at (signals.ProviderAt) and its ProviderMinutes
+// through the minute under way (see Reading).
 func (l *LiveSignals) provider(ctx context.Context, tx pgx.Tx, at, from time.Time, headroomLimit *float64) (SeriesReading, record.ProviderMinutes, error) {
 	a := l.admission
 	current := at.Truncate(time.Minute)

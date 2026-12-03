@@ -959,23 +959,15 @@ type manager struct {
 	// its container's first process, which runs none, and in a microVM pod's launcher, an issue
 	// pod's or the controller's, which runs the guest watch instead (serveMemoryGuard).
 	memoryGuard *memoryguard.Guard
-	// memoryReports is the queue of the kill reports of this role's processes that no connection
-	// has carried yet (queueMemoryKill, newRoleReports). reportWriter is the connection they go
-	// on, this role's current one from its state frame on, nil while none is up; reportsCarried
-	// is whether that connection's acknowledgement says the daemon behind it knows the report:
-	// guard settings for a gVisor pod's launcher, KernelKills for a microVM pod's (serve,
-	// openMemoryReports); reportsNoRole is whether it says, beside that, that the daemon knows a
-	// report of a process of no role (NoRoleKills), which makes the connection one the pod's
-	// reports of no role may go on (noRoleReports). These fields, and the queue's reports and
-	// in-flight sequence, are guarded by mu, so the carrier and the head are selected together.
+	// memoryReports queues this role's unsent kill reports (newRoleReports); reportWriter,
+	// reportsCarried and reportsNoRole track the active connection and its ack capabilities
+	// (see openMemoryReports and shimwire.LauncherHelloAck), all guarded by mu.
 	memoryReports  killReportQueue
 	reportWriter   *shimwire.Writer
 	reportsCarried bool
 	reportsNoRole  bool
-	// noRoleReports is the pod's one queue of the reports of processes of no role, which every
-	// role manager of an issue pod's container shares and which sends on the connection of one of
-	// them (serveMemoryGuard, newNoRoleReports). It is nil in the controller pod's single-role
-	// form, where every process is the controller's, and in a launcher that runs no watch.
+	// noRoleReports is the pod's shared queue for no-role kill reports (newNoRoleReports);
+	// nil in single-role controller pods or when no memory watch runs.
 	noRoleReports *killReportQueue
 	// volumeTrimSettings is what the latest acknowledgement of this role handed the pod's cache
 	// trimmer, and nil when it handed none (shimwire.LauncherHelloAck.VolumeTrim): on nil the

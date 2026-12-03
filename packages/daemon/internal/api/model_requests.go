@@ -10,34 +10,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 )
 
-// modelRequests is a host's report of the model requests of the sessions it runs for one launch of
-// a claim (claim.ModelRequestsRequest): the role's own session, each subagent's it starts, or the
-// controller's. The daemon keeps each request once, by the claim, the launch generation and the
-// request's own id, in the minute it ended, for the provider's headroom, and answers
-// every id of the batch kept once its fact applied: each is held, new or held already, or ended
-// before the hour of minutes any read reaches again, which the store keeps as nothing
-// (record.Store.KeepModelRequests), so the host sends none of them again. A host whose reports could
-// not reach the daemon for an hour so forgets the requests no read counts any more, rather than
-// sending them again for ever.
-//
-// The body is decoded strictly, so a member the request does not name — a prompt, an answer, an
-// error's text, the cache reads, a project — is refused with the whole body: the project is the
-// claim's. The caller is authenticated exactly as a turn outcome's is (reportCaller): the Oh My Pi
-// plugin by the claim's secret, the Claude Code bridge by its launch's boot token. The controller
-// the daemon launches (`controller: daemon`) is a claim like any role's; the operator's
-// (`controller: operator`) holds no claim the daemon supervises, and names its own token,
-// claim.ControllerToken, with the session and the secret its registration was issued, which are
-// checked against the controller record as the controller's grants are (modelRequestsByController).
-// The generation is the authenticated launch's: a body naming another is refused as stale.
-//
-// The batch is one fact (intake.ModelRequests) under an id that names the claim, the generation
-// and the batch's ids. The id only names the fact: the fact keeps no processed mark (intake's
-// keepsMark), which would be a row for ever for each report, so nothing reads the id for a
-// duplicate. A batch sent again applies again and keeps nothing twice, since the store keeps each
-// request once by the claim, the generation and its id; a batch carrying an id already held keeps
-// that id's first report, but for a later end, to which the store moves the request
-// (record.Store.KeepModelRequests): the Claude Code bridge reports a request again with the end of
-// a block of it that came after its report.
+// modelRequests handles POST /legion/v1/claims/model-requests (claim.ModelRequestsRequest).
+// It strictly decodes the body, authenticates the caller via reportCaller (or
+// modelRequestsByController for `controller: operator` using claim.ControllerToken), verifies the
+// launch generation, applies one intake.ModelRequests fact (without a processed mark; see
+// record.Store.KeepModelRequests for deduplication, later-end updates and retention), and responds
+// with claim.ModelRequestsResponse (AnswerModelRequests).
 func (s *server) modelRequests(w http.ResponseWriter, r *http.Request) {
 	var req claim.ModelRequestsRequest
 	if !s.readBody(w, r, &req, s.claimSecretCheck) || !s.requireGeneration(w, r, req.Generation) {

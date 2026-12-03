@@ -90,14 +90,9 @@ func noteRowsWritten(ctx context.Context, tag pgconn.CommandTag) {
 	}
 }
 
-// NoteSignalsMoved keeps the mark of RecordsWritten for a fact whose kept input of a signal moved
-// what an admission pass records, by the series-moved pass rule admission alone decides (admit's
-// signalsMoved): a hold of a series against the last committed pass's, or a value a pass would
-// write against the last written one. A report of model requests and the edge of a slot holder's
-// turn keep their input with no mark of their own, so a fact that moved neither runs no pass. A
-// person's change of a setting of admission by signals (store.ChangeSignalSettingTx) keeps it too
-// where the change moved a setting, which every series' hold reads. A ctx that keeps no writes
-// keeps nothing.
+// NoteSignalsMoved marks ctx as having written a record admission reads (RecordsWritten).
+// Called by admit's signalsMoved and store.ChangeSignalSettingTx when a signal input or setting
+// moves what a pass reads; a ctx that tracks no writes keeps nothing.
 func NoteSignalsMoved(ctx context.Context) {
 	noteRecordWrite(ctx)
 }

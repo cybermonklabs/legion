@@ -796,17 +796,10 @@ func (q *killReportQueue) linef(format string, args ...any) {
 	q.logf("%s", fmt.Sprintf(format, args...))
 }
 
-// openMemoryReports makes writer, this role's new connection, the one the kill reports of this
-// role's processes go on, and sends the reports waiting for it. serve calls it after the
-// connection's state frame, so the daemon reads the role's state first. carried is whether the
-// connection's acknowledgement says the daemon behind it knows the report (serve): guard settings
-// for a gVisor pod's launcher, KernelKills for a microVM pod's. A daemon that does not know the
-// report may close a connection on a frame it does not know, or tell a role of the kernel's kill
-// in the guard's words, so where carried is false every report waiting then, and each made while
-// that connection is up, is dropped with a line rather than sent. noRole is whether it also says
-// the daemon knows a report of a process of no role (NoRoleKills, beside what carried asks), which
-// makes the connection one the pod's reports of no role can go on, and those waiting for such a
-// connection are sent then too (noRoleReports.sendWaiting).
+// openMemoryReports attaches writer for this role's kill reports after its state frame and flushes
+// queued reports (plus noRoleReports when present). carried (MemoryGuard or KernelKills) and noRole
+// (NoRoleKills) come from shimwire.LauncherHelloAck; reports that an active connection cannot carry
+// are dropped with a log line rather than sent.
 func (m *manager) openMemoryReports(writer *shimwire.Writer, carried, noRole bool) {
 	m.mu.Lock()
 	m.reportWriter, m.reportsCarried, m.reportsNoRole = writer, carried, noRole
@@ -831,29 +824,11 @@ func (m *manager) reportCarrier() (*shimwire.Writer, string) {
 	return nil, "this connection's acknowledgement carries no memory guard settings, so the daemon behind it may not know the report"
 }
 
-// newNoRoleReports is an issue pod's one queue of the reports of the processes of no role its
-// watch stopped (serveMemoryGuard's sink): a process no role-init is the ancestor of and that
-// shares no role-init's PID namespace, such as the test database's server or what a `kubectl exec`
-// started. managers are the pod's roles, in the order of its role list. The watch writes its
-// `ended` line for such a kill as for a role's, and the daemon counts every kill an issue pod's
-// lines name, so the report goes to the daemon too, marked as of no role
-// (shimwire.LauncherMemoryKill.NoRole); but no role's connection is its own,
-// so it waits here, at most maxWaitingMemoryKills of them as a role's queue keeps, and goes once,
-// oldest first, on the connection of the first role of the pod's role list whose acknowledgement
-// says the daemon behind it knows a report of no role (manager.reportsNoRole). That first role is
-// the issue's architect, whose connection lasts the pod's life (serveVolumeTrim).
-//
-// A daemon that does not know the report would tell the role whose connection carried it of a
-// kill that was not its own, so a report is never written on any other connection. Where no
-// connection is up, the report waits for one. Where connections are up and none of them can carry
-// it, which is a daemon built before the report (its acknowledgement carries no noRoleKills) or
-// the controller's pod in the roles-dir form, which the daemon keeps no kill of, every report
-// waiting then is dropped with the launcher's own line rather than kept for a daemon that may
-// never come; the `ended` line in the pod's log stays.
-//
-// Its lines are the launcher's own, behind no role's prefix, written through logf. The queue has a
-// lock of its own, which it takes before the managers' when it looks for a carrier
-// (noRoleCarrier). A manager never calls a queue's sender under the manager's lock.
+// newNoRoleReports builds the pod's shared queue for shimwire.LauncherMemoryKill.NoRole reports
+// (capacity maxWaitingMemoryKills). Reports wait while no role connection is up, send once oldest
+// first on the first manager in managers whose connection supports NoRoleKills
+// (shimwire.LauncherHelloAck.NoRoleKills), or drop with a log line via logf when connections are up
+// but none carries NoRoleKills. The queue's lock always precedes any manager lock (noRoleCarrier).
 func newNoRoleReports(managers []*manager, logf func(format string, args ...any)) *killReportQueue {
 	return &killReportQueue{
 		label:   noRoleReportLabel,

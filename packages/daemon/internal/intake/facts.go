@@ -808,8 +808,7 @@ func (f DispatchApprovalMoved) namedIssue() (string, bool) { return f.Key, true 
 // the approvals signal: ask.asked_of, which hands the ask to another person, and an ask.edited
 // that moves no approval request, which still carries the ask's state and asked_of. Turn is the
 // event as that signal reads it, and Mark its place in the issue's Dispatch event log; admission
-// keeps the ask by it (record.Store.KeepAskEvent), and the workflow and the blockers mirror do
-// nothing for it.
+// keeps the ask via record.Store.KeepAskEvent (ignored by workflow and blockers).
 type DispatchAskTurn struct {
 	Key  string
 	Turn signals.AskEvent
@@ -982,14 +981,9 @@ type ProjectResumed struct{}
 
 func (ProjectResumed) namedIssue() (string, bool) { return "", false }
 
-// SignalDeadline is the firing of a project's one deadline of admission by signals, the moment a
-// signal that admission by signals reads would cross its limit with no event, applied as a
-// synthetic fact and never decoded from an event. At is that moment, and Fence the fence of the
-// committed deadline the timer was armed for (record.SignalDeadline). Admission promotes on it as a
-// pass of kind deadline (signals.PassDeadline); the workflow engine and the blockers mirror do
-// nothing for it. The daemon applies it under an event id that names the project and the fence
-// (daemon's signalDeadlineEventID). admit's commitDeadline states when the deadline is written and
-// the timer armed, and which firing runs its pass.
+// SignalDeadline is a synthetic firing of the project's signal deadline (At and Fence from
+// record.SignalDeadline), applied under daemon's signalDeadlineEventID. Admission runs a
+// signals.PassDeadline pass when commitDeadline's rules allow; workflow and blockers ignore it.
 type SignalDeadline struct {
 	At    time.Time
 	Fence int64
@@ -1006,12 +1000,8 @@ func (SignalDeadline) namedIssue() (string, bool) { return "", false }
 // (daemon's turnEdgeEventID). It keeps no processed mark (keepsMark), so an edge told again
 // applies again, which keeps nothing twice.
 //
-// Admission keeps nothing of it, since the claim is the record, and, where the claim's issue holds
-// a slot and the project is not paused, runs its pass only where the series-moved pass rule finds a
-// series moved against the last committed pass (admit's signalsMoved), the idle share alone while
-// admission by signals is off. Where such an edge runs none while admission by signals is on,
-// admission hands the deadline to admit's commitDeadline as a writer that runs no pass (admit's
-// signalFactMoved); commitDeadline states the rule. The workflow does nothing with it.
+// Admission keeps nothing (the claim is the record) and delegates pass gating and deadline
+// updates to admit's signalFactMoved and commitDeadline. Workflow ignores it.
 type TurnEdge struct {
 	Claim claim.Token
 	Issue string
@@ -1021,14 +1011,9 @@ type TurnEdge struct {
 
 func (TurnEdge) namedIssue() (string, bool) { return "", false }
 
-// SignalSettingChanged is a person's change of a setting of admission by signals (S3): the switch
-// turned on or off, or the limit of one series set or cleared, with who made it, when and the
-// person's cited reason (store.SignalSettingChange). The operator's and the controller's routes
-// apply it once they have checked it (api's changeSignals), under an id of the request's own, and
-// it is never decoded from an event. Admission writes the setting and its entry of the record of
-// changes in the fact's transaction, before the fact's pass, where the change moves the setting,
-// so that pass and every one after it admit by the change with no restart; a change to the value
-// the setting holds already writes nothing and runs no pass. The workflow does nothing with it.
+// SignalSettingChanged is a synthetic fact carrying a validated store.SignalSettingChange from
+// api's changeSignals. Admission applies it in the fact's transaction via admit's
+// keepSignalSetting (store.ChangeSignalSettingTx); workflow ignores it.
 type SignalSettingChanged struct {
 	Change store.SignalSettingChange
 }
@@ -1481,11 +1466,9 @@ type QueueBootStatus struct {
 
 func (QueueBootStatus) namedIssue() (string, bool) { return "", false }
 
-// DispatchDefaultAssignee is Dispatch's settings.project_default_assignee.updated of the daemon's
-// project: the project's default assignee became Assignee, a login, at Seq in the project's own
-// Dispatch event log, at At, Dispatch's time of the event. Every ask with no asked_of person on an
-// issue with no assignee waits on that person, so admission keeps it for the approvals signal
-// (record.Store.KeepDefaultAssignee); the workflow and the blockers mirror do nothing for it.
+// DispatchDefaultAssignee is Dispatch's settings.project_default_assignee.updated for the project:
+// Assignee at Seq and At in the project's Dispatch event log. Admission records it via
+// record.Store.KeepDefaultAssignee; workflow and blockers ignore it.
 type DispatchDefaultAssignee struct {
 	Assignee string
 	Seq      int64
@@ -1494,13 +1477,9 @@ type DispatchDefaultAssignee struct {
 
 func (DispatchDefaultAssignee) namedIssue() (string, bool) { return "", false }
 
-// ApprovalsBootRead is one boot read of Dispatch for the approvals signal, never decoded from an
-// event: the open asks of the project's issues with an ask open, each with the person it was
-// handed to and whose turn it is as Dispatch's read of the issue's asks answers them, those
-// issues' assignees, and the project's default assignee as Dispatch's read of the project's
-// open asks answers it (record.ApprovalsRead), applied as one fact. A failed read carries why in
-// ReadError and nothing read, so the approvals signal reads as not recorded with that reason until
-// a read succeeds; a read that succeeded clears it (record.Store.SetSignalInputReadError).
+// ApprovalsBootRead is a synthetic fact carrying one boot read of Dispatch (record.ApprovalsRead,
+// built by daemon's readApprovalsOnce) or its failure in ReadError. Admission applies it via
+// record.Store.KeepApprovalsRead and record.Store.SetSignalInputReadError.
 type ApprovalsBootRead struct {
 	Read      record.ApprovalsRead
 	ReadError string
@@ -2114,17 +2093,10 @@ type ClaimWriteRefused struct {
 
 func (f ClaimWriteRefused) namedIssue() (string, bool) { return f.Issue, true }
 
-// MemoryGuardKill is one process an issue pod's memory guard ended with SIGKILL because the pod
-// was near its memory limit, or, in a microVM pod, one that the pod's own kernel stopped because
-// the pod ran out of memory (the report's Cause, shimwire.MemoryKillCauseKernel, or
-// shimwire.MemoryKillCauseKernelProtected for a process that runs the role's session), as the pod's
-// launcher reported it on the connection of the role whose process it was, or, for a process of
-// no role (the report's NoRole), on the connection of one role of the pod
-// (shimwire.LauncherMemoryKill). It is never decoded from an event: the launcher's frame reaches
-// the runtime, and the daemon's Kubernetes wiring applies one fact per report under the id
-// `memory-guard-kill:<guard>:<sequence>`, which names the kill once, so a report the launcher sent
-// twice is applied once (INFRA-3557). For the kernel's kill, <guard> is the id of the launcher's
-// guest watch (memoryguard.Guest).
+// MemoryGuardKill is a synthetic fact for an issue pod's launcher memory-kill report
+// (shimwire.LauncherMemoryKill), applied by daemon's Kubernetes wiring under
+// `memory-guard-kill:<guard>:<sequence>` so retries apply once (INFRA-3557). For kernel kills,
+// <guard> is the launcher's guest watch id (memoryguard.Guest).
 //
 // Issue, Token and PodUID are the launcher session's own (the issue its pod is of, the claim of
 // the role the connection authenticated for, and that pod), never anything the report says.
@@ -2175,9 +2147,8 @@ func (ControllerMemoryGuardKill) namedIssue() (string, bool) { return "", false 
 // which keeps nothing twice. Claim and Generation are the authenticated launch's, never anything
 // the body says; the project is the claim's, admission's own.
 //
-// Admission keeps each request once, by the claim, the generation and the request's own id, in
-// the fact's transaction before its pass (admit's keepSignalFacts), so a request two batches carry
-// is kept once. The workflow does nothing with it.
+// Admission keeps the requests via record.Store.KeepModelRequests (admit's keepSignalFacts);
+// workflow ignores it.
 type ModelRequests struct {
 	Claim      claim.Token
 	Generation uint64
@@ -2531,11 +2502,9 @@ type Handler interface {
 // nothing where it sets it. A PlanGiven applies whatever its mark (factApplies), so its Unspent
 // changes only what a release before reads, which decides by the mark alone.
 //
-// Changed is a handler's word that the fact moved what it asks to move, as the fact's own
-// transaction found it: a person's change of a setting of admission by signals
-// (SignalSettingChanged) that moved the setting, where a change to the value it holds already
-// moves nothing. Its route answers it, so a change made by another fact before this one's
-// transaction is never read as this one's.
+// Changed reports that the fact moved its target state in its own transaction (e.g.
+// SignalSettingChanged; see store.ChangeSignalSettingTx), so the route answers whether this
+// request moved it rather than a concurrent fact.
 type Result struct {
 	Refusal   *Refusal
 	Duplicate bool

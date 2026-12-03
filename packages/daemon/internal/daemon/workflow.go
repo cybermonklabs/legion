@@ -76,10 +76,8 @@ type workflowRuntime struct {
 	// signals is the project's live signals, which each pass admits by and the state reads at each
 	// read (admit.LiveSignals.State).
 	signals *admit.LiveSignals
-	// signalTimer is the project's one timer of its deadline of admission by signals, which the
-	// admission arms (admit's commitDeadline states when), and signalDue hands each deadline it
-	// fires to the runtime's loop that applies it (runSignalDeadline), the newest one in place of
-	// one not yet applied.
+	// signalTimer is the project's admit.DeadlineTimer (armed per admit's commitDeadline);
+	// signalDue delivers its newest unapplied firing to runSignalDeadline.
 	signalTimer *admit.DeadlineTimer
 	signalDue   chan record.SignalDeadline
 	// Nil for a workflow that authenticates with dispatch_token_file.
@@ -933,11 +931,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	engineCfg.Clock = clock
 	engineCfg.ExperimentSource = source
 	w.engine = workflow.New(w.records, engineCfg, log)
-	// Each pass admits below P0 by the live signals, read in its own transaction from what the
-	// daemon keeps of their inputs (admit.LiveSignals), while the project's settings turn admission
-	// by signals on; beside each pass admission keeps the record of changes of what it computed of
-	// each series and the project's one deadline, which this runtime's timer fires
-	// (runSignalDeadline). The state reads the same live signals at each read (signals.State).
+	// Wire live signals and the signal deadline timer (admit.Admission.UseLiveSignals, runSignalDeadline).
 	w.signalDue = make(chan record.SignalDeadline, 1)
 	w.signalTimer = admit.NewDeadlineTimer(w.signalDeadlineDue)
 	if w.admission, w.signals, err = workflowAdmission(w.records, w.engine, cfg, clock, log, w.signalTimer.Arm); err != nil {
@@ -1552,13 +1546,7 @@ func workflowAdmission(records record.Store, engine *workflow.Engine, cfg config
 	// legion.yaml's P0 bound is the bound every pass admits under while no value set while the
 	// daemon runs stands (admit's UseP0Bound, config.Config.AdmissionP0Bound).
 	admission.UseP0Bound(cfg.AdmissionP0Bound)
-	// Each pass admits below P0 by the live signals, read in its own transaction from what the
-	// daemon keeps of their inputs (admit.LiveSignals), while the project's settings turn admission
-	// by signals on; a fresh project is off with no limit, and each change a person makes on the
-	// operator's or the controller's route is in force from its own fact's pass
-	// (admit.StoreSignalSettings). Beside each pass admission keeps the record of changes of what it
-	// computed of each series and the project's one deadline, which armSignalDeadline arms. One call
-	// builds the live signals and registers both (UseLiveSignals).
+	// Register live signals, change recording and deadline arming (admit.Admission.UseLiveSignals).
 	live := admission.UseLiveSignals(admit.StoreSignalSettings{}, api.ModelRequestsContract(), armSignalDeadline)
 	return admission, live, nil
 }
@@ -2899,15 +2887,9 @@ func (w *workflowRuntime) runBooted(ctx context.Context, bootID int64) {
 	}, func(attempt int, wait time.Duration, err error) {
 		w.log.Error("legion daemon could not apply its boot; retrying", "attempt", attempt, "retryIn", wait, "error", err)
 	})
-	// The boot's reads of GitHub's merge queue and of Dispatch's open asks follow the boot fact,
-	// each on the same backoff, until a read succeeds or the daemon stops: the fact records that
-	// the queue and the approvals are kept from now on, and each read says what stood in them, so
-	// a source the boot could not read is not left unread until the next boot, and its signal reads
-	// as not recorded, with the reason of the last failed read, until one succeeds. Each read logs
-	// its own failure, and is named by the boot and its attempt, so no read's facts are taken for
-	// another's as already applied. They run beside each other, so a source that does not answer
-	// leaves the other's signal no less recorded, and each takes a hold mark of its own
-	// (store.ForConcurrentWorker), as the daemon's loops do.
+	// Run boot reads for merge queue (readQueueOnce) and open asks (readApprovalsOnce) concurrently
+	// on retryUntilApplied backoff, each keyed by "<bootID>.<attempt>" with its own
+	// store.ForConcurrentWorker context so a failure in one does not block the other.
 	var reads sync.WaitGroup
 	for _, read := range []func(ctx context.Context, id string) error{w.readQueueOnce, w.readApprovalsOnce} {
 		reads.Go(func() {

@@ -16,71 +16,28 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/signals"
 )
 
-// keepSignalFacts keeps what fact carries of an input of a signal of admission by signals, in the
-// fact's own transaction and before the fact's admission pass (Apply), so the pass the fact runs
-// reads what it kept, and the fact, the rows it kept and the pass commit together or not at all.
-// The fact's processed mark (intake.ApplyFact, MarkProcessed) makes a fact delivered twice a
-// duplicate that reaches no handler, but for a report of model requests and a turn edge, which keep
-// none (intake's keepsMark), and each row is keyed by its source's own identity as well, so a fact
-// is kept once however it arrives.
+// keepSignalFacts stores signal inputs carried by fact in the fact's own transaction, before its
+// admission pass (Apply), so the pass reads what the fact kept and both commit or roll back
+// together. Duplicate delivery is guarded by intake's processed mark (except facts intake's
+// keepsMark skips) and by each table's source key.
 //
-//   - intake.MemoryGuardKill: the memory kill of an issue pod of the project, of a role's process or
-//     of one of no role, by the guard or by the pod's kernel, kept at the report's own moment
-//     (record.Store.KeepMemoryKill), whatever the workflow does with it: the engine runs first and
-//     tells the role, or tells no role where the process was of none or the daemon records no such
-//     issue, but the kill counts either way, as the issue pod's launcher line of it does.
-//     intake.ControllerMemoryGuardKill keeps nothing: a kill in the controller's pod does not
-//     count.
-//   - intake.PullRequestEnqueued, intake.PullRequestDequeued and intake.PullRequestMerged: a pull
-//     request of an issue of the project, on that issue's branch, moved in the merge queue. The
-//     notification carries no time of the move, so each queues a record.QueueTimelineRead, which
-//     the outbox runs outside the fact lock to read GitHub's timeline of the pull request, whose
-//     events carry GitHub's own id and time. A pull request of another project and one on a branch
-//     that names no issue queues none (queueTimelineOf).
-//   - intake.QueueTimeline: GitHub's merge-queue events of one pull request, kept once each by
-//     GitHub's event id (record.Store.KeepQueueEvents), so a timeline read by a webhook's row and
-//     one read by the boot are kept once. A timeline GitHub answered is gone (Gone) forgets the
-//     events kept of the pull request under its repository or the name a configured rename pairs
-//     with it (record.Store.ForgetQueuePull).
-//   - intake.QueueBootStatus: why the boot's read of GitHub's merge queue failed, or that it
-//     succeeded (record.Store.SetSignalInputReadError), so the queue signal reads as not recorded
-//     with that reason where a read failed, and never as an empty queue.
-//   - each fact of an ask event (intake.AskTurnOf: an ask opened, restored, answered or resolved,
-//     handed back, edited, handed to a person, or replied to): the ask as signals.NextAsk turns it
-//     by the event, kept at the event's sequence in its issue's Dispatch event log
-//     (record.Store.KeepAskEvent), so an older event delivered after a newer one, or one event
-//     read from two paths (the stream and the boot's catch-up), changes nothing.
-//   - intake.DispatchIssue that shows the issue's assignee: that person, at the observation's
-//     sequence (record.Store.KeepIssueAssignee).
-//   - intake.DispatchDefaultAssignee: the project's default assignee as Dispatch's settings event
-//     moved it, at its sequence in the project's event log (record.Store.KeepDefaultAssignee).
-//   - intake.ApprovalsBootRead: the boot's read of Dispatch, its asks, assignees and default
-//     assignee, each kept where no newer event of it was (record.Store.KeepApprovalsRead), and the
-//     read's outcome (record.Store.SetSignalInputReadError), so the approvals signal reads as not
-//     recorded with the reason where the read failed.
-//   - intake.DaemonBooted: each boot records that this daemon keeps the kills, the queue, the
-//     model requests and the approvals from now on, where no earlier boot recorded it
-//     (record.Store.BeginSignalInput), so each signal that counts over a span is recorded from the
-//     first boot of the release that keeps its input plus that span (signals.KillSpan,
-//     signals.QueueExitSpan), and not before, where nothing was kept. The model requests are the
-//     input of the provider's headroom, under signals.Provider. The boot records the configured
-//     token limit too (record.Store.KeepTokenLimit), which each minute from then on is read
-//     against.
-//   - intake.ModelRequests: one report of a host's model requests, each kept once by the claim,
-//     its launch generation and the request's own id, marked counted where the configured model
-//     selector takes its model (record.Store.KeepModelRequests), with no mark of a write of its
-//     own: the series-moved pass rule (signalFactMoved) decides whether the report runs the pass,
-//     and what it hands to commitDeadline where it runs none. The fact keeps no processed mark
-//     (intake's keepsMark): the request's own key keeps it once.
-//   - intake.TurnEdge: the start or end of a turn of a claim, which the claim itself records, so
-//     nothing is kept, nor any processed mark; where the claim's issue holds a slot, the
-//     series-moved pass rule decides whether it runs the pass, as for a report. A claim of an
-//     issue that holds none moves no series.
-//   - intake.SignalSettingChanged: a person's change of the switch or of a limit, which Apply keeps
-//     itself (keepSignalSetting) since the fact answers whether it moved the setting.
+// Dispatch by fact type:
+//   - intake.MemoryGuardKill -> record.Store.KeepMemoryKill (regardless of workflow outcome;
+//     intake.ControllerMemoryGuardKill is ignored).
+//   - intake.PullRequestEnqueued/Dequeued/Merged -> queueTimelineOf/queueTimelineRead.
+//   - intake.QueueTimeline -> record.Store.KeepQueueEvents or ForgetQueuePull when Gone.
+//   - intake.QueueBootStatus -> record.Store.SetSignalInputReadError.
+//   - intake.AskTurnOf facts -> record.Store.KeepAskEvent.
+//   - intake.DispatchIssue (with assignee) -> record.Store.KeepIssueAssignee.
+//   - intake.DispatchDefaultAssignee -> record.Store.KeepDefaultAssignee.
+//   - intake.ApprovalsBootRead -> record.Store.KeepApprovalsRead and SetSignalInputReadError.
+//   - intake.DaemonBooted -> record.Store.BeginSignalInput (kills, queue, provider, approvals) and
+//     KeepTokenLimit.
+//   - intake.ModelRequests -> record.Store.KeepModelRequests, gated by signalFactMoved.
+//   - intake.TurnEdge -> gated by signalFactMoved when the claim's issue holds a slot.
+//   - intake.SignalSettingChanged -> handled in Apply via keepSignalSetting.
 //
-// Every other keep marks its write where its statement changed a row, so the fact runs the pass
-// by the pass rule (Apply), and a duplicate, which changes none, runs none.
+// Other keeps mark RecordsWritten when they modify a row (Apply's pass rule).
 func (a *Admission) keepSignalFacts(ctx context.Context, tx pgx.Tx, fact intake.Fact) error {
 	if turn, seq, ok := intake.AskTurnOf(fact); ok {
 		return a.store.KeepAskEvent(ctx, tx, a.project, turn, seq)
@@ -152,12 +109,9 @@ func (a *Admission) keepSignalFacts(ctx context.Context, tx pgx.Tx, fact intake.
 	return nil
 }
 
-// UseModelRequests registers the project's model provider as the daemon's configuration gives it
-// (config.Project.Provider): limit, the uncached input tokens a minute the project may spend (0
-// for none), which each boot records for the minutes from then on, and models, the models whose
-// tokens count against it, nil for every model, which decides whether each request a report
-// carries is counted as it is kept. It is a setter rather than a parameter of New for the reason
-// UseExperiments is.
+// UseModelRequests configures the project's model provider (config.Project.Provider): limit
+// (uncached input tokens per minute, 0 for none) and models (compiled selector, nil for all).
+// Setter (see UseExperiments).
 func (a *Admission) UseModelRequests(limit int64, models *regexp.Regexp) {
 	a.tokenLimit, a.tokenModels = limit, models
 }
@@ -197,17 +151,9 @@ func (a *Admission) queueTimelineOf(ctx context.Context, tx pgx.Tx, repo string,
 	return a.queueTimelineRead(ctx, tx, repo, number, pr.Branch, move)
 }
 
-// queueTimelineRead queues a record.QueueTimelineRead of pull request number of repo for the move
-// notified when branch names an issue of this project (intake.ProjectBranchIssue), keyed by that
-// issue so the project's daemon alone runs it. MinCount is how many events of the move's direction
-// GitHub's timeline must hold before the read accepts that it shows the move
-// (record.QueueProgress.Needs), which is what makes a read made before GitHub's timeline caught up
-// a read made again. It counts the moves the store has kept, those whose events the 6-hour delete
-// removed among them (record.Store.QueueProgressOf), so a re-entry long after the pull request's
-// last exit, and the exit after it, each need one more than the timeline showed before. A pull
-// request the store has kept no move of, such as one whose moves came before the first boot of the
-// release that keeps them, has no count to need one more than, so its read is Unkept: it accepts
-// only a timeline whose newest move is of the notified direction.
+// queueTimelineRead enqueues a record.QueueTimelineRead when branch names an issue of this project
+// (intake.ProjectBranchIssue), deriving MinCount and Unkept from record.Store.QueueProgressOf
+// (see record.QueueProgress.Needs and record.QueueTimelineRead).
 func (a *Admission) queueTimelineRead(ctx context.Context, tx pgx.Tx, repo string, number int, branch string, move record.QueueMove) error {
 	issue, ok := intake.ProjectBranchIssue(branch, a.project)
 	if !ok || repo == "" || number < 1 {

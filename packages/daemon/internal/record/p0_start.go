@@ -21,9 +21,8 @@ func (r SlotRule) StartsOutsideCap(issue Issue) bool {
 	return r.OrMain().StartsNow && issue.StartsNow()
 }
 
-// BelowP0 says whether admission reads issue as below P0 (Issue.StartsNow, the one reading of P0):
-// the entries admission by signals decides (SignalsLet). A P0 issue the cap counts, under a rule
-// that starts none outside it, starts as it does with admission by signals off (S4).
+// BelowP0 says whether admission reads issue as below P0 (Issue.StartsNow): the entries
+// admission by signals decides (SlotRule.SignalsLet; admit's capHold states how P0 entries start).
 func BelowP0(issue Issue) bool {
 	return !issue.StartsNow()
 }

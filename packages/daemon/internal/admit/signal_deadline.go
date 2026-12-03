@@ -15,9 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// The project's one deadline of admission by signals (S5): its write (commitDeadline, whose doc
-// states every rule of the deadline, its timer and the pause), the check of a firing
-// (deadlineRuns, deadlineFires) and the timer (DeadlineTimer).
+// Signal deadline writing (commitDeadline), firing checks (deadlineRuns), and timer (DeadlineTimer).
 
 // SignalHeldStartLine is the line of each start a signal held at a pass (S4), once its fact
 // commits: the issue, the signal and part (store.SignalPart), its value and its limit.
@@ -32,7 +30,7 @@ const SignalHeldStartLine = "admission: a signal held a start"
 // deadline, which commitDeadline writes and hands to arm (commitDeadline states when). It answers
 // the live signals, which the state reads (LiveSignals.State). Registering both at once is what
 // keeps a pass from keeping the live signals of a reading its gate never read (afterSignalPass).
-// It is a setter rather than a parameter of New for the reason UseExperiments is.
+// Setter (see UseExperiments).
 func (a *Admission) UseLiveSignals(settings SignalSettings, reporting int, arm func(record.SignalDeadline)) *LiveSignals {
 	live := &LiveSignals{admission: a, settings: settings, reporting: reporting}
 	a.UseSignals(live.Read)

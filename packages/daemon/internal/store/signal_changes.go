@@ -12,15 +12,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/signals"
 )
 
-// The record of changes of admission by signals (S6 of dispatch://INFRA-5899): per project, one
-// entry for each change a reader of the signals sees, each of the nine members S6 names, as
-// migrations/20261126072843_signal_settings.up.sql defines them (signal_changes). A person's change
-// of the switch or of a limit writes its entry with the setting (ChangeSignalSettingTx); each
-// admission pass writes the entries of the holds and the values it computed (admit's
-// writeSignalChanges). The ids of a project rise by one for each entry, given out in the
-// transaction that writes the entries (signal_change_ids), so a reader sees a lost entry as a gap
-// and a rolled-back transaction leaves none. The state carries the newest SignalChangesShown, and
-// each state the daemon publishes the entries SignalChangesForPublishTx chooses.
+// Signal change log (S6 of dispatch://INFRA-5899, table signal_changes): written by
+// ChangeSignalSettingTx and admit's writeSignalChanges via AppendSignalChangesTx, and read by
+// SignalChangesTx and SignalChangesForPublishTx / PublishedSignalChangesTx.
 
 // SignalChangeKind is what an entry records the change of.
 type SignalChangeKind string
@@ -240,12 +234,10 @@ func readSignalChanges(ctx context.Context, tx pgx.Tx, project, query string, ar
 	return entries, nil
 }
 
-// SignalsReading is the state's `admission.signals` (S2): whether admission by signals is on, who
-// set the switch last, when and why (null before a person first did), each of the five series in
-// the order of signals.Names() as the live signals read it at the state's moment
-// (SignalSeriesReading), and the provider's record of the last hour (ProviderReading). Every
-// reading is computed at the read from what the daemon keeps of the inputs, never from an entry of
-// the record; only since is read from the record. admit's LiveSignals.State builds it.
+// SignalsReading is the state's `admission.signals` (S2), built by admit's LiveSignals.State:
+// switch state and setter (as in SignalSettingsView), live readings of the five series
+// (SignalSeriesReading) computed from kept inputs (only Since reads the change log), and
+// ProviderReading for the past hour.
 type SignalsReading struct {
 	On       bool                  `json:"on"`
 	Switch   *SignalSet            `json:"switch"`
@@ -253,13 +245,9 @@ type SignalsReading struct {
 	Provider ProviderReading       `json:"provider"`
 }
 
-// SignalSeriesReading is one series of SignalsReading: its signal and part (SignalPart), its value,
-// or null with the reason the daemon cannot compute it (absent), its limit (null for none) with
-// its last change (null before a person first set or cleared it), whether it holds admission now
-// (never while admission by signals is off, nor where its value cannot be computed), and since
-// when it stands as it does: the moment of the record's newest holds entry of the series where
-// that entry says what the series does now, and null where no committed pass recorded it so, a
-// hold no pass has dated yet.
+// SignalSeriesReading is one series of SignalsReading: signal and part (SignalPart), live value
+// or Absent reason, limit and setter (as in SignalLimitView), whether it currently holds
+// admission, and Since from the newest holds entry matching its current hold (null if undated).
 type SignalSeriesReading struct {
 	Signal   string     `json:"signal"`
 	Part     *string    `json:"part"`
@@ -280,10 +268,8 @@ type ProviderReading struct {
 	Minutes []ProviderMinuteReading `json:"minutes"`
 }
 
-// ProviderMinuteReading is one minute of ProviderReading: its start, whether every request of it is
-// known to have been reported (held; the headroom of a minute that is not is absent), the uncached
-// input tokens of the models the project counts, and the token limit in force when it began (0 for
-// none).
+// ProviderMinuteReading is one whole minute of ProviderReading (from record.Store.ProviderMinutes):
+// its start, whether all requests were reported (Held), counted tokens, and active token limit (0 for none).
 type ProviderMinuteReading struct {
 	At                  time.Time `json:"at"`
 	Held                bool      `json:"held"`

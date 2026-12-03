@@ -779,10 +779,8 @@ func (m *memoryGuardKills) bind(pool *store.Pool, handlers []intake.Handler) {
 
 // killed applies one kill of issue's pod as one intake fact (runtime.MemoryGuardKilled), crediting
 // it to token, the role whose connection carried the report, and to podUID, the pod that launcher
-// runs in, both the session's and never the report's. A report of a process of no role
-// (shimwire.LauncherMemoryKill.NoRole) is the same fact, credited the same way: token is then only
-// the connection it came on, and the workflow tells no role of it. Admission keeps every such kill
-// for the project's kills signal in the fact's transaction (admit's keepSignalFacts). It runs on
+// runs in, both the session's and never the report's (see intake.MemoryGuardKill and admit's
+// keepSignalFacts for NoRole handling and signal recording). It runs on
 // the launcher's own frame loop under that loop's bounded context, so an apply that cannot be made
 // is returned to the launcher session, which logs it and drops the report. Every launcher's frame
 // loop runs beside the others and beside the daemon's own loops, so each report applies under a

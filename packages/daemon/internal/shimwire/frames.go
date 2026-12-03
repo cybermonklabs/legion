@@ -255,15 +255,12 @@ type LauncherHelloAck struct {
 	// ignores it and sends its guard's reports where MemoryGuard came. It is left out when false,
 	// so an acknowledgement without it is the bytes an older daemon writes.
 	KernelKills bool `json:"kernelKills,omitempty"`
-	// NoRoleKills says the daemon reads a launcher_memory_kill whose NoRole is set as the kill of a
-	// process of no role of an issue pod: it keeps it for the pod's issue's project as it keeps a
-	// role's kill, and tells no role of it. The daemon sets it on every issue pod launcher's
-	// acknowledgement and never on the controller pod's, whose kills it keeps none of. A launcher
-	// sends a report of no role only on a connection whose acknowledgement carries it, beside what
-	// that launcher's reports of a role need there (MemoryGuard for a gVisor pod's, KernelKills for
-	// a microVM pod's), so a daemon built before it, which sends no member and would tell the role
-	// whose connection carried such a report of a kill that was not its own, is never sent one. It
-	// is left out when false, so an acknowledgement without it is the bytes an older daemon writes.
+	// NoRoleKills says the daemon accepts LauncherMemoryKill.NoRole reports from an issue pod:
+	// it keeps them for the kills signal and notifies no role. Set on every issue pod launcher's
+	// ack and never on the controller pod's. A launcher sends a NoRole report only on a connection
+	// whose ack sets NoRoleKills beside its role-kill ack capability (MemoryGuard for gVisor,
+	// KernelKills for microVM), so an older daemon never attributes a no-role kill to a role.
+	// Omitted when false so older daemons see identical bytes.
 	NoRoleKills bool `json:"noRoleKills,omitempty"`
 }
 

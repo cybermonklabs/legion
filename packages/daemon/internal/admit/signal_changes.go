@@ -12,18 +12,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// The record of changes of admission by signals (S6) as admission writes it. A person's change of
-// the switch or of a limit writes the setting and its entry together, in the transaction of the
-// fact it is applied as (keepSignalSetting, store.ChangeSignalSettingTx), before that fact's pass,
-// so each change is kept with who made it and why even while the project is paused, and the pass
-// that follows computes the limit and the switch the newest entry of each holds. Each admission
-// pass then writes, from its own reading of the five series (the reading its gate read, Read) and
-// whether it gave out or took back a slot, the entries of what it computed against the newest
-// entry of each series and kind (writeSignalChanges, passChanges): each hold that changed, with the
-// value of that series beside it, and each other value that moved by its series' step from the
-// last one written. The newest entries are the last committed pass's, which the series-moved pass rule
-// for a report and a turn edge compares with too (signalsMoved). No clock writes an entry: only a
-// pass that runs does.
+// Recording admission-by-signals changes (S6): setting changes run via keepSignalSetting,
+// pass entries via passChanges/writeSignalChanges, and report/turn pass gating via signalsMoved.
 
 // SignalHoldLine is the line of each change of a series' hold, once the pass that changed it
 // commits: the series by its signal and part, whether it holds now, its value and its limit.
@@ -86,10 +76,8 @@ func lastValue(newest store.SeriesEntries) *signals.Value {
 	}
 }
 
-// signalsMoved is the series-moved pass rule (signals.SeriesMoved), which decides whether a report
-// of model requests or the edge of a slot holder's turn runs an admission pass, applied to each
-// series of reading against newest, the record's newest entries of each series: the hold and the
-// value of the last committed pass that moved it. It says whether any series moved.
+// signalsMoved applies signals.SeriesMoved to each series in reading against the record's newest
+// committed entries, reporting whether any series moved.
 func signalsMoved(reading LiveReading, newest map[string]store.SeriesEntries) bool {
 	for _, series := range reading.Series {
 		last := newest[series.Name]
@@ -172,11 +160,8 @@ func valueOrAbsent(series SeriesReading) any {
 	return series.Absent
 }
 
-// keepSignalSetting writes a person's change of a setting of admission by signals and its entry
-// (store.ChangeSignalSettingTx) in the fact's transaction, and answers whether it moved the
-// setting. Where it did it keeps the mark that runs the fact's pass (record.NoteSignalsMoved),
-// which reads the change, and writes one line once the fact commits; a change to the value the
-// setting holds already writes nothing and runs no pass.
+// keepSignalSetting applies change via store.ChangeSignalSettingTx in the fact's transaction.
+// If it moved the setting, it marks record.NoteSignalsMoved and logs SignalSettingLine on commit.
 func (a *Admission) keepSignalSetting(ctx context.Context, tx pgx.Tx, change store.SignalSettingChange) (bool, error) {
 	changed, err := store.ChangeSignalSettingTx(ctx, tx, a.project, change)
 	if err != nil || !changed {

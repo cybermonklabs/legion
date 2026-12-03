@@ -86,9 +86,8 @@ func FirstChange(at time.Time, moments []time.Time, binds func(time.Time) bool) 
 	return time.Time{}, false
 }
 
-// KeepsDue says whether a writer of a project's deadline at at leaves the committed deadline, due
-// at due (set false for none), as it stands, startsBelowP0 saying whether the writer may start an
-// issue below P0 that takes a slot (StartsBelowP0). admit's commitDeadline states the rule.
+// KeepsDue reports whether a deadline writer at at leaves a due deadline unchanged
+// (startsBelowP0 from StartsBelowP0); admit's commitDeadline states the rule.
 func KeepsDue(due time.Time, set bool, at time.Time, startsBelowP0 bool) bool {
 	return set && !at.Before(due) && !startsBelowP0
 }

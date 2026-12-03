@@ -267,9 +267,7 @@ type ModelRequestsRequest struct {
 	Requests   []ModelRequest `json:"requests"`
 }
 
-// Caller is the identity the body named, and false when it named both or neither. api's
-// modelRequests reads it and hands it to the shared check of a report's caller (api's
-// reportCaller).
+// Caller returns the embedded caller via callerOf, for api's reportCaller.
 func (r ModelRequestsRequest) Caller() (TurnOutcomeCaller, bool) {
 	return callerOf(r.AgentCaller, r.BootCaller)
 }
@@ -322,9 +320,8 @@ func ModelRequestProblem(request ModelRequest) string {
 // ended before it is kept as nothing and answered kept, so its host sends it no more.
 const ModelRequestsSpan = time.Hour
 
-// ModelRequestsResponse is the daemon's answer to a report: every id of the batch the daemon now
-// holds, new or held already. What a host does with these and the rest is in its reporter's
-// header (claudebridge's modelRequests, packages/pi-legion/src/model-requests.ts).
+// ModelRequestsResponse answers POST /legion/v1/claims/model-requests with the batch's kept
+// request ids (see host reporter docs for how hosts handle Kept and retries).
 type ModelRequestsResponse struct {
 	Kept []string `json:"kept"`
 }

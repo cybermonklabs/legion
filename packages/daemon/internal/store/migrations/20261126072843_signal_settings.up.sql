@@ -1,27 +1,11 @@
 -- 20261126072843_signal_settings.up.sql — each project's settings of admission by signals, and its
 -- record of the changes a reader of the signals sees (S3 and S6 of dispatch://INFRA-5899).
 --
---   - signal_settings is one row per project and setting: the switch ('switch', value 1 on and 0
---     off) and the limit of each of the five series by its name of signals.Names() (value null
---     for a limit a person cleared), each with who set it last (the controller with its session, or
---     the operator with none, as project_pauses holds a pause's actor), when, and the person's cited
---     reason. A project with no row is a fresh project: admission by signals off and no limit.
---     Admission writes a row in the transaction of the fact a person's change applies as, where the
---     change moves it (store.ChangeSignalSettingTx), and each pass reads the rows in its own.
---   - signal_changes is one row per entry of the project's record of changes: its id, which rises
---     by one for each entry of the project so a reader sees a lost entry as a gap, its moment, the
---     signal and part it is of (both null for the switch, the part set for the provider's headroom
---     alone), what changed ('value', 'limit', 'holds' or 'switch'), the new value (1 or 0 for
---     a hold and the switch, null for a cleared limit and for a value the daemon cannot compute),
---     the reason it cannot (set for such a value alone), and who changed a limit or the switch and
---     why (set for those two alone). The setting's change writes its entry in the same transaction
---     (store.ChangeSignalSettingTx), and each admission pass writes the entries of the holds and
---     values it computed (admit's writeSignalChanges), so the rows a pass reads as the newest of
---     each series are the last committed pass's.
---   - signal_change_ids is one row per project: the last id its record gave out. Each write takes
---     its ids from it in its own transaction (store.AppendSignalChangesTx), so the ids of one
---     project are contiguous: a transaction rolled back gives its ids back with its entries, as no
---     sequence would.
+-- Adds three tables for signal settings and change history:
+--   - signal_settings: per-project switch and series limits (store.SignalSettings,
+--     store.ChangeSignalSettingTx).
+--   - signal_changes: per-project change entries (store.SignalChange, admit's writeSignalChanges).
+--   - signal_change_ids: per-project contiguous id counter (store.AppendSignalChangesTx).
 --
 -- Every time is the daemon's clock's, never a column default. The migration adds three tables and
 -- changes none that an earlier release reads, so a daemon of the release before runs over the

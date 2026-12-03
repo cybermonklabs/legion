@@ -870,8 +870,8 @@ func resolvedOnly(changed []string) bool {
 // askPayload is what the daemon reads of an ask.* event's payload, which is the ask itself
 // (Dispatch's model.AskEventPayload and AskEditEventPayload): what the approvals signal reads of
 // it (askTurnPayload), the author of an opening, settlement's restored mark, an approval request's
-// document with the version it now names and the version its agent last handed to the person, and
-// a close's resolution (Dispatch's model.AskResolution), which says why a resolved ask needs no
+// document and versions (askVersions), and a close's resolution (Dispatch's model.AskResolution),
+// which says why a resolved ask needs no
 // human answer and carries the person's note and Dispatch's own words apart.
 type askPayload struct {
 	askTurnPayload

@@ -4194,8 +4194,7 @@ type Store interface {
 	RoleClaims(ctx context.Context, tx pgx.Tx, tokens []claim.Token) (map[claim.Token]*RoleClaim, error)
 	// KeepMemoryKill keeps report, one memory kill of an issue pod of project, once by its guard
 	// and sequence, at the report's own moment, and deletes the project's kills an hour or more
-	// before now, which no read counts again. Admission calls it in the fact's own transaction,
-	// before that fact's pass (admit's keepSignalFacts).
+	// before now, which no read counts again (called by admit's keepSignalFacts).
 	KeepMemoryKill(ctx context.Context, tx pgx.Tx, project string, report shimwire.LauncherMemoryKill, now time.Time) error
 	// MemoryKillsAfter is the moment of each kill of project kept later than after, oldest first:
 	// what the kills signal of a moment reads, with after an hour before it.
@@ -4207,8 +4206,7 @@ type Store interface {
 	// each by GitHub's event id, in GitHub's order among events of one second, keeps how many
 	// entries and exits of it the store has kept, and deletes the events of the pull requests of
 	// project that left the queue 6 hours or more before now, which no read counts again, and
-	// never their counts. Admission calls it in the fact's own transaction, before that fact's
-	// pass (admit's keepSignalFacts).
+	// never their counts (called by admit's keepSignalFacts).
 	KeepQueueEvents(ctx context.Context, tx pgx.Tx, project string, events []signals.QueueEvent, now time.Time) error
 	// QueueEventsAt is every kept merge-queue event of each pull request of project that stands in
 	// the queue or left it in the 6 hours before at, ordered for signals.WaitsOf: what the queue
@@ -4217,9 +4215,7 @@ type Store interface {
 	// OpenQueuePulls lists each pull request of project whose newest kept merge-queue event enters
 	// the queue (an open wait), which the boot reads the timeline of.
 	OpenQueuePulls(ctx context.Context, tx pgx.Tx, project string) ([]OpenQueuePull, error)
-	// QueueProgressOf is what the store holds of one pull request's merge-queue moves, over the
-	// counts and the events kept under any of the repository names given; the counts hold the
-	// moves whose events the 6-hour delete removed.
+	// QueueProgressOf reads a pull request's QueueProgress over any of the repository names given.
 	QueueProgressOf(ctx context.Context, tx pgx.Tx, project string, repos []string, number int) (QueueProgress, error)
 	// ForgetQueuePull deletes the kept merge-queue events of one pull request under any of the
 	// repository names given, whose timeline GitHub answers is not there, and keeps its counts.
@@ -4233,8 +4229,7 @@ type Store interface {
 	SignalInputStatus(ctx context.Context, tx pgx.Tx, project, input string) (time.Time, bool, string, error)
 	// KeepAskEvent keeps one event of an ask of project's issue, at its sequence in the issue's
 	// Dispatch event log, as signals.NextAsk turns the kept ask by it, where it is newer than the
-	// event the kept ask was last changed by. Admission calls it in the fact's own transaction,
-	// before that fact's pass (admit's keepSignalFacts), as it does each method below that keeps.
+	// event the kept ask was last changed by (called by admit's keepSignalFacts).
 	KeepAskEvent(ctx context.Context, tx pgx.Tx, project string, event signals.AskEvent, seq int64) error
 	// KeepIssueAssignee keeps the assignee of an issue of project, as its issue event named it,
 	// where no newer event of the issue named one.

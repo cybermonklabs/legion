@@ -2184,10 +2184,8 @@ func claimWriteRefusedReason(issue string, fact intake.ClaimWriteRefused, tellsA
 // shimwire.MemoryKillCauseGuard, the only other cause the launcher session lets through
 // (shimwire.LauncherMemoryKill.Validate). The line logged names the cause.
 //
-// A kill of a process of no role (the report's NoRole), which the launcher reports on the
-// connection of one role of the pod, was no role's process, so no role is told of it: the fact is
-// logged and nothing more. Admission keeps it, as it keeps a role's kill (admit's
-// keepSignalFacts), whatever this handler does.
+// A NoRole kill (shimwire.LauncherMemoryKill.NoRole) is logged without notifying any role;
+// admission still keeps it (admit's keepSignalFacts).
 //
 // An issue the daemon does not record has no role of the workflow's to tell, so the fact is
 // logged and no role is told; admission keeps the kill all the same.

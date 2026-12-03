@@ -86,24 +86,10 @@ func queueTimelineGone(err error) bool {
 // and the fact is kept once however many reads, boots and rows see an event (admit's
 // keepSignalFacts).
 //
-// A read GitHub refuses or does not answer is read again after the runtime's wait, or after
-// GitHub's Retry-After when that is longer (readAgainAfter), for as long as it fails: a move
-// dropped here leaves an exit unkept, and the pull request would read as the longest wait of the
-// queue until the next boot. The one exception is GitHub answering that the timeline is not there
-// (queueTimelineGone), which no read repairs: it is logged, and the events kept of the pull
-// request are forgotten (intake.QueueTimeline's Gone), as the boot's read forgets them
-// (readQueueOnce), so no entry of it is left open for good. A read GitHub answers whose timeline
-// does not show the notified move (record.QueueTimelineRead.Shows), holding fewer moves in the
-// notified direction than the row needs (MinCount), since the timeline is behind the notification,
-// is read again up to mergeStateLadderReads attempts in all, as the merge-queue read reads a state
-// GitHub has not computed yet; the last attempt keeps what the timeline holds, which is every event
-// GitHub shows and no event the daemon made up. A row of a pull request the store had kept no move
-// of (Unkept) needs instead that the timeline's newest move is of the notified direction, an entry
-// after the last exit or an exit after the last entry: its count needs 1, which the moves before
-// the store kept any meet. A pull request that left the queue before its entry's read ran shows
-// an exit last, so that read is read again to the end of the ladder and then keeps what it shows,
-// the entry and the exit, which its exit's own read, whose newest move is that exit, keeps as
-// well; neither waits longer than the ladder.
+// Transient GitHub errors retry after readAgainAfter (respecting Retry-After). A 404/410
+// (queueTimelineGone) logs and applies intake.QueueTimeline with Gone=true (record.Store.ForgetQueuePull).
+// When payload.Shows reports the timeline has not caught up yet, the row retries up to
+// mergeStateLadderReads attempts, keeping whatever GitHub returns on the final attempt.
 func (r *outbox) queueTimelineRead(ctx context.Context, row record.OutboxRow, payload record.QueueTimelineRead) error {
 	if r.readQueueTimeline == nil || r.mergeStateWait == nil {
 		return errors.New("queue timeline read executor has no read of a pull request's timeline from GitHub")
@@ -297,20 +283,11 @@ func (w *workflowRuntime) queueTargets(ctx context.Context) ([]queueBranch, []re
 	return targets, open, nil
 }
 
-// readQueueOnce is one read of GitHub's merge queue as it stands, which id names (the boot and its
-// read, so no read's facts are taken for another's as already applied): the live queue of each
-// repository and target branch that serves the project's pull requests (queueTargets), paged, finds
-// the pull requests of the project that are queued (intake.ProjectBranchIssue); the timeline of each
-// of those, and of each pull request the store holds an open wait of that the queue no longer
-// shows, is read (readQueueTimeline) and applied as the same fact a webhook's row applies
-// (intake.QueueTimeline). A timeline GitHub answers is not there (queueTimelineGone) is logged, the
-// events kept of its pull request are forgotten (intake.QueueTimeline's Gone), as the outbox's read
-// forgets them, and the read goes on to the next pull request: no later read answers otherwise, so
-// an open wait of it would fail every boot's read for good. It answers nil where every read
-// succeeded and the first failure otherwise, which it has logged, and applies
-// intake.QueueBootStatus either way: a failed read records its reason, which keeps the queue
-// unrecorded, and is never taken for a queue with no entry, and a read that succeeded clears it.
-// The boot makes it until it succeeds (runBooted).
+// readQueueOnce reads GitHub's live merge queue for every target returned by queueTargets, then
+// reads each queued or stored open-wait pull request's timeline via readQueueTimeline and applies
+// intake.QueueTimeline (or Gone=true on queueTimelineGone, continuing to the next PR).
+// It records the outcome via intake.QueueBootStatus (clearing ReadError on success) and returns
+// nil or the first error for runBooted to retry.
 func (w *workflowRuntime) readQueueOnce(ctx context.Context, id string) error {
 	status := func(readError string) {
 		fact := intake.QueueBootStatus{ReadError: readError}

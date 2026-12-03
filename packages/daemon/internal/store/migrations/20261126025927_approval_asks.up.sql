@@ -1,34 +1,13 @@
 -- 20261126025927_approval_asks.up.sql — the asks of each project's issues, each issue's assignee
 -- and the project's default assignee, kept for the approvals signal of admission by signals.
 --
--- The approvals signal is the count of the asks open on a project's issues that wait on a person,
--- that person being the project's default assignee: an ask waits on its asked_of person, else its
--- issue's assignee, else the project's default assignee (signals.WaitsOnDefault), and an ask's
--- turn is what its events leave it (signals.NextAsk). Admission keeps each in the fact's own
--- transaction, before that fact's admission pass (admit's keepSignalFacts), from Dispatch's events
--- as the Dispatch consumer decodes them and from the boot's read of Dispatch (intake.ApprovalsBootRead):
---
---   - approval_asks is one row per ask of a project's issues: its issue, whether it is open,
---     whether it waits on a person rather than an agent, the person its asked_of names ('' for
---     none), and the sequence, in its issue's Dispatch event log, of the event that last changed
---     it (for an ask the boot read, the sequence its issue stood at when the read began). A closed
---     ask keeps its row, so an older event of it delivered later (a redelivery) is refused by that
---     sequence rather than taken for a new ask. A read of the signal reads the open asks alone, by
---     the partial index, so it is bounded by the asks open and never by the project's history.
---   - approval_assignees is one row per issue of a project whose assignee an event or the boot's
---     listing named: the person ('' for none) and the sequence of the issue's event, or of its
---     listing, that named it.
---   - approval_default_assignees is one row per project whose default assignee is known: the person,
---     the sequence of Dispatch's settings.project_default_assignee.updated event that set it in the
---     project's own event log (0 where only the boot's read of Dispatch gave it, which carries no
---     sequence of that log), and the time of that event or of that read. A project with no row has
---     no default assignee known, and its approvals signal reads as not recorded, never as 0.
---
--- An event is kept only where its sequence is above the one its row holds, so an event delivered
--- twice or after a newer one changes nothing; the boot's read of an ask or an assignee where its
--- sequence is at least that one, and of the default assignee where no settings event was kept since
--- the read began. Each row so ends at the newest state Dispatch recorded, whatever order the stream
--- and the boot's read bring them in.
+-- Adds three tables for the approvals signal (signals.WaitsOnDefault, signals.NextAsk), written
+-- by admit's keepSignalFacts (record.Store.KeepAskEvent, KeepIssueAssignee, KeepDefaultAssignee,
+-- KeepApprovalsRead):
+--   - approval_asks: one row per ask (record.ApprovalAsk), with a partial index on open rows so
+--     reads stay bounded by open asks while closed rows fence older redeliveries.
+--   - approval_assignees: one row per issue (record.IssueAssignee).
+--   - approval_default_assignees: one row per project (record.ApprovalsRead, DefaultAssigneeSeq).
 --
 -- Every time is written from Dispatch's own times, never by a column default.
 --

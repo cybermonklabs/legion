@@ -25,24 +25,13 @@ import (
 //   - the project's open asks of issues and its default assignee, read in one statement of
 //     Dispatch's (OpenAsks), which finds the issues with an ask open, children and issues the
 //     workflow records nothing of among them;
-//   - the open asks of each such issue and of each issue the store holds an ask open of
-//     (IssueAsks), each with the person it was handed to and whose turn it is as Dispatch computes
-//     them, at the sequence the issue's listing stood at, which is never above the sequence the
-//     read of its asks stands at. An ask the store holds open that its issue no longer lists open
-//     closed while the daemon was down, and is kept closed at that sequence.
+//   - the open asks of each such issue and of each stored open ask (IssueAsks), read at the issue's
+//     listing sequence; stored asks no longer open on Dispatch are closed at that sequence.
 //
-// The events of an ask the stream delivers after, or while, the read ran are kept by their own
-// sequence in the issue's log (record.Store.KeepAskEvent), and the read is kept where no event past
-// its sequence was (record.Store.KeepApprovalsRead): an event that landed during the read stands,
-// one older than the read changes nothing, and one newer is applied over it. The default assignee
-// is kept where no settings event was kept since the read began, the sequence the store held then
-// being read first; a Dispatch that answers none leaves the one kept, or none, which keeps the
-// signal unrecorded.
-//
-// It answers nil where every read succeeded and the first failure otherwise, which it has logged.
-// A failed one applies its reason alone, which keeps the approvals signal unrecorded rather than
-// reading a count from a partial read; a read that succeeded clears it. The boot makes it until it
-// succeeds (runBooted).
+// Results are applied via record.Store.KeepApprovalsRead (see record.ApprovalsRead for sequence
+// fencing). On failure, readApprovalsOnce logs the error, records it via intake.ApprovalsBootRead
+// so the signal stays unrecorded, and returns the error for runBooted to retry; on success it
+// clears ReadError and returns nil.
 func (w *workflowRuntime) readApprovalsOnce(ctx context.Context, id string) error {
 	eventID := fmt.Sprintf("boot-approvals:%s:%s", w.dispatchProject, id)
 	failed := func(why string, err error) error {

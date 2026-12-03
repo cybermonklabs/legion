@@ -13,13 +13,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// The settings of admission by signals (S3 of dispatch://INFRA-5899): a person turns admission by
-// signals on or off and sets or clears the limit of each series, through the operator's route
-// (`legion project signals`) or through the controller's on the person's cited word. Each route
-// checks the change whole and answers the reason it refuses one, changing nothing; a change it
-// takes is applied as a fact (intake.SignalSettingChanged), which admission writes with its entry
-// of the record of changes in the fact's transaction before that fact's pass, so the change is in
-// force at once and a restart keeps it.
+// Operator and controller HTTP routes for changing signal settings (S3; see store.SignalSettings
+// and store.ChangeSignalSettingTx). Valid requests apply intake.SignalSettingChanged.
 
 // The actions of a change of admission by signals.
 const (

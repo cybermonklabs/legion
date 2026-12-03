@@ -19,32 +19,9 @@ type ModelRequestsReport struct {
 	Requests   []claim.ModelRequest
 }
 
-// KeepModelRequests keeps the requests of report as rows of model_requests: each once by the
-// claim, the generation and the request's own id, so a request two reports carry, or one report
-// delivered twice, is one row and the first one kept stays as it was kept, but for its end. Each
-// row keeps the session, the model, when the request ended, its uncached input tokens or none,
-// and whether counts takes its model (the project's signal_token_model_pattern as the daemon was
-// configured when it kept it), so a changed selector reads no kept request again. It takes the
-// wire's own request, as KeepMemoryKill takes the wire's frame.
-//
-// A request reported again with a later end moves to that end: the Claude Code bridge sends every
-// open request at each window, and sends one again under its id with the later end when a later
-// block of it arrives (claudebridge's modelRequests). The request's tokens, or its count among
-// the requests of no token count (untold), leave the minute of its earlier end and join that of
-// its later one, so each request counts in the minute of its last block, never of a block before
-// it. An earlier or equal end moves nothing, so a retry of an older report never takes a request
-// back.
-//
-// A request that ended before the first minute a read at now or later reaches
-// (modelRequestsReach) is kept as no row, since no read counts it: a host that could not report it
-// for an hour still has it answered kept (api's modelRequests) and sends it no more. It then
-// deletes every request of project that ended before that minute, so the rows a read meets stay
-// bounded by an hour of requests rather than the project's whole history.
-//
-// It keeps no mark of a write admission reads (RecordsWritten), whatever it keeps: a report comes
-// every few seconds from every session, and most change no hold and no value a pass would record,
-// so admission decides by the series-moved pass rule whether the report runs the pass (admit's
-// signalsMoved, NoteSignalsMoved).
+// KeepModelRequests writes report into model_requests and model_request_minutes and prunes requests
+// older than modelRequestsReach(now); Store.KeepModelRequests states the contract.
+// It does not mark RecordsWritten because admission gates passes via admit's NoteSignalsMoved.
 func (s *Postgres) KeepModelRequests(ctx context.Context, tx pgx.Tx, project string, report ModelRequestsReport, counts func(model string) bool, now time.Time) error {
 	reach := modelRequestsReach(now)
 	batch := &pgx.Batch{}
@@ -101,16 +78,8 @@ func modelRequestsReach(now time.Time) time.Time {
 	return now.UTC().Truncate(time.Minute).Add(-claim.ModelRequestsSpan)
 }
 
-// KeepTokenLimit records limit, the project's token limit a minute (signal_token_limit_per_minute,
-// 0 where the daemon's configuration names none), as the limit of each of project's minutes that
-// begins at or after at, where it differs from the limit in force at at: each boot of the daemon
-// calls it with its configuration's limit (admit's keepSignalFacts on intake.DaemonBooted), so a
-// minute is read against the limit configured when it began and a changed limit reads no earlier
-// minute again. A limit it records is a write admission reads (RecordsWritten).
-//
-// It then deletes every limit of the project older than the one in force at the first minute a
-// read at at or later reaches (modelRequestsReach), which no such minute reads. Only a boot adds a
-// limit, so a boot is when one can be left behind.
+// KeepTokenLimit appends limit to signal_token_limits and prunes limits older than
+// modelRequestsReach(at); Store.KeepTokenLimit states the contract. A written row counts toward RecordsWritten.
 func (s *Postgres) KeepTokenLimit(ctx context.Context, tx pgx.Tx, project string, limit int64, at time.Time) error {
 	var kept *int64
 	if limit > 0 {
@@ -175,22 +144,9 @@ func (m ProviderMinutes) Untold(start time.Time) int64 {
 	return m.untold[start.Unix()]
 }
 
-// ProviderMinutes is project's provider record of each whole UTC minute that begins in [from, to):
-// its uncached input tokens of the models the project counts, and the token limit in force when
-// it began (0 for none, under which its headroom is not recorded). Each request counts in the
-// minute it ended in, as KeepModelRequests sums it into that minute's row (model_request_minutes),
-// so the read is of at most one row a minute; to is a minute's start, as every reader passes it.
-//
-// A minute is held only where every request of it is known to have been reported (Reported): from
-// the first whole minute at or after the moment the daemon began keeping the requests (the
-// provider's row of signal_inputs, which one boot of this release writes), and where no turn of a
-// claim whose host reports no requests overlaps it. Such a host is one that registered with a
-// plugin contract below reporting, the first contract whose host reports its model requests
-// (api.ModelRequestsContract): its turn's tokens reach no report, so each minute from its start to
-// its end, or on while it runs, is absent, never zero. A minute is held only where its host told
-// the tokens of each counted request of it, too (Untold): a request reported with no token count
-// leaves its minute's tokens unknown, so that minute is absent, never the sum of its other
-// requests. A held minute in which no request ran is zero.
+// ProviderMinutes reads project's provider record over [from, to) from model_request_minutes,
+// signal_inputs, signal_token_limits and claim turns; Store.ProviderMinutes and ProviderMinutes
+// state the contract.
 func (s *Postgres) ProviderMinutes(ctx context.Context, tx pgx.Tx, project string, from, to time.Time, reporting int) (ProviderMinutes, error) {
 	read := ProviderMinutes{minutes: map[int64]signals.Minute{}, untold: map[int64]int64{}}
 	since, kept, _, err := s.SignalInputStatus(ctx, tx, project, signals.Provider)
@@ -283,7 +239,7 @@ func (l tokenLimits) at(minute time.Time) int64 {
 	return limit
 }
 
-// tokenLimits reads the limits of project in force at some minute of [first, to).
+// tokenLimits queries signal_token_limits for project over [first, to).
 func (s *Postgres) tokenLimits(ctx context.Context, tx pgx.Tx, project string, first, to time.Time) (tokenLimits, error) {
 	rows, err := tx.Query(ctx, `select since, coalesce(token_limit, 0) from signal_token_limits where project = $1 and since < $3
 		and since >= coalesce((select max(since) from signal_token_limits where project = $1 and since <= $2), '-infinity')

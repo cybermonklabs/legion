@@ -22,8 +22,8 @@ import (
 // by. Where it answers true, the pass decides each entry below P0 that takes a slot of the cap by
 // the rule's own half (record.SlotRule.SignalsLet), in the mode the rule gives for the snapshot
 // (record.SlotRule.SignalsMode). The start of a P0 issue outside the cap is decided by the P0
-// bound alone, and no pass takes a slot from a holder because a signal is over its limit. It is a
-// setter rather than a parameter of New for the reason UseExperiments is.
+// bound alone, and no pass takes a slot from a holder because a signal is over its limit.
+// Setter (see UseExperiments).
 func (a *Admission) UseSignals(read func(ctx context.Context, tx pgx.Tx, at time.Time) (signals.Snapshot, bool, error)) {
 	a.signalRead = read
 }
