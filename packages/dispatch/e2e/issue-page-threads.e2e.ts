@@ -55,7 +55,7 @@ import {
 } from "./issue-page-g";
 import { childrenSection, expectActivePreset, focusedNodeId, focusInside } from "./issue-page-i";
 import { composer, composerTarget, outlineEnd, panelEntry, replyFromRow } from "./issue-page-l";
-import { historyItem } from "./issue-page-m";
+import { historyItem, historyPanel } from "./issue-page-m";
 import {
   agentsPages,
   allFirstPages,
@@ -1780,7 +1780,10 @@ test("/threads, /threads/<id> and the address of a message only Threads draws op
       threadsView(page),
       `${daemonPath} opens Threads where the history draws it`
     ).toHaveCount(0);
-    await expect(marginShell(page), `${daemonPath} does not open Details`).toBeVisible();
+    // The history is the sidebar's History group now (the design's 11.2), so the address opens
+    // no drawer over the page: it draws the whole history there, with its turn marked.
+    await expect(marginShell(page), `${daemonPath} opened a drawer over the page`).toBeHidden();
+    await expect(historyPanel(page), `${daemonPath} drew no history`).toBeVisible();
     const turn = historyItem(page, seed.messages.daemon);
     await expect(turn, `${daemonPath} does not mark its turn in the history`).toHaveAttribute(
       "aria-current",

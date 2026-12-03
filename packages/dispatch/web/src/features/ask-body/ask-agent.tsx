@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 
 import type { Actor, AskResolution } from "../../api/types";
+import { usePageWords } from "../../components/tooltips";
 import { pageAvatar, surfaceMutedStrongBg } from "../../theme/classes";
 import { textSecondaryOnSurface } from "../../theme/shell-classes";
 import type { AgentNames } from "../conversation/CachedAuthor";
@@ -32,12 +33,16 @@ export function AskAvatar({
   tone?: AskPalette;
 }): ReactNode {
   const text = useAgentText();
+  // Inside `NoTooltips` the initials are the author's name in short, so they carry the page's
+  // mark of a value, as the name beside them does (`page-structure.ts`'s `authorText`, R21).
+  const page = usePageWords();
   return (
     <span
       aria-hidden="true"
       className={`grid size-5 shrink-0 place-items-center text-xs font-semibold ${
         actor.kind === "session" ? "rounded-md" : "rounded-full"
       } ${AVATAR_TONES[tone]}`}
+      {...page?.authorText}
     >
       {text.initials(actor)}
     </span>

@@ -7,7 +7,7 @@ import { dsGhostControl, MoreIcon } from "../../components/design-controls";
 import { useTooltips } from "../../components/tooltips";
 import { dsCardHead, dsOrangeText, dsRedText, pageHairBorder, pageMenu } from "../../theme/classes";
 import { pageInkText, pageMutedText } from "../../theme/shell-classes";
-import { ASK_CARD_WORDS } from "../ask-body/ask-body-words";
+import { ASK_CARD_WORDS, ASK_KIND_WORDS } from "../ask-body/ask-body-words";
 import { issuePriority } from "../issue/issue-priority";
 import { PriorityControl } from "../issue/PriorityControl";
 import { StatusIcon } from "../issue/StatusIcon";
@@ -66,12 +66,6 @@ export interface AskCardHead {
 
 export type AskKind = "approval" | "decision" | "question";
 
-const KIND_WORDS: Record<AskKind, string> = {
-  approval: "Approval request",
-  decision: "Decision",
-  question: "Question",
-};
-
 const KIND_GLYPHS: Record<AskKind, string> = { approval: "✓", decision: "◆", question: "?" };
 
 /** The words of a snooze where a phone's head holds Snooze's clock alone (the design's Part 2,
@@ -113,7 +107,7 @@ export function KindLabel({ kind }: { kind: AskKind }): ReactNode {
       data-ask-kind={kind}
     >
       <KindMark kind={kind} />
-      {KIND_WORDS[kind]}
+      {ASK_KIND_WORDS[kind]}
     </span>
   );
 }

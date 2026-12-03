@@ -1537,11 +1537,31 @@ test("an issue opened by a link lands on Dashboard with its question waiting, an
         .first();
       await expect(link, `the Inbox draws no link to ${seeded.key} at ${at}`).toBeVisible();
       await link.click();
+      // Below 1280 px a row of the Inbox opens in place, in the reading view the list gives way
+      // to (INFRA-5200), and the issue is one more press away: the link the card's head draws
+      // for it. That link is the issue's own address, which opens Dashboard with its waiting
+      // items (R2), so the reader moves on to Conversation from there, as they do from the
+      // parent's outline below. From 1280 px the row's own link opens the question's address,
+      // which names a node, and the page opens Conversation on it at once.
+      if (!new RegExp(`/issues/${seeded.key}\\b`).test(page.url())) {
+        await page.locator(`a[href$="/issues/${seeded.key}"]`).first().click();
+      }
       // Where the press landed, so one run says whether the Inbox's link opened the issue at
       // all or left the reader in the Inbox.
       await expect(page, `the Inbox's link to ${seeded.key} opened no issue at ${at}`).toHaveURL(
         new RegExp(`/issues/${seeded.key}\\b`)
       );
+      if (new RegExp(`/issues/${seeded.key}$`).test(page.url())) {
+        await expect(waiting, `the Inbox's link drew no Dashboard at ${at}`).toBeVisible();
+        await expect(
+          questionItem,
+          `the waiting question is not drawn on Dashboard at ${at}`
+        ).toBeVisible();
+        await focusThePage(page);
+        await page.keyboard.press("t");
+        await page.keyboard.press("c");
+        await expect(page).toHaveURL(new RegExp(`${presetPath(seeded.key, "conversation")}$`));
+      }
       await expectIssuePageDrawn(page);
       await expectOpeningLanded(page);
       await expect
@@ -4696,6 +4716,11 @@ test("the keys of a row's editor move its caret and edit inside the node's own b
 }) => {
   test.setTimeout(120_000);
   const { context, page, seeded } = await openTree(browser);
+  // The sidebar stands beside the body from 1280 px up (the design's 11.2) and takes 352 px of
+  // the column, so a statement that was one line in `openTree`'s 1280 px window wraps there,
+  // and one ArrowDown no longer moves from its last line. The window is widened by the
+  // sidebar's column, so the body is as wide as it was and the statement is one line again.
+  await page.setViewportSize({ height: 900, width: 1632 });
   try {
     await expectTreeDrawn(page);
     const specSlug = (await getArtifact(seeded.specArtifactId)).slug;

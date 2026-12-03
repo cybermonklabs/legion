@@ -13,6 +13,7 @@ import { useNavigate } from "react-router-dom";
 import { whoAmIQuery } from "../../api/queries";
 import type { Artifact, DisplayTree } from "../../api/types";
 import { textMutedOnCanvas } from "../../theme/classes";
+import { thePageLeftItThere, whereTheReaderIs } from "../doc/readers-place";
 import { ISSUE_SIDEBAR_ATTRIBUTE } from "../issue/IssueSidebar";
 import { EditedMark } from "../refs/PostMarks";
 import { buildIssuePath } from "../refs/page-routes";
@@ -1478,9 +1479,27 @@ function CrumbName({ node }: { node: TreeNode }): ReactNode {
 export function holdOnScreen(row: HTMLElement): AbortController {
   const hold = abortOnReaderAct();
   if (typeof ResizeObserver === "undefined") return hold;
+  // Where this hold last left the page. A landing of the page's own takes the reader somewhere
+  // else through the same place-keeping (`moveTheBox`, which records where it left the page):
+  // the address of a turn of the history brings that turn into view, and the sidebar holds the
+  // history in the page's flow now (the design's 11.2), so that landing scrolls the very page
+  // this hold would pull back - measured on `/issues/<key>/messages/<id>` of a long turn, where
+  // the landing scrolled 1,418 px down and the next change of the body's height brought it
+  // 1,341 px back, leaving the turn's head 1,333 px below the view. The hold ends there: the
+  // page put the reader where they asked to be. A growth above the row moves the row and not
+  // the page's scroll, which is the case this hold is for, and is still put back.
+  let left = whereTheReaderIs(null);
   const grown = new ResizeObserver(() => {
-    if (row.contains(document.activeElement)) bringOnScreen(row);
-    else hold.abort();
+    if (!row.contains(document.activeElement)) {
+      hold.abort();
+      return;
+    }
+    if (thePageLeftItThere(null) && whereTheReaderIs(null) !== left) {
+      hold.abort();
+      return;
+    }
+    bringOnScreen(row);
+    left = whereTheReaderIs(null);
   });
   grown.observe(document.body);
   hold.signal.addEventListener("abort", () => grown.disconnect());

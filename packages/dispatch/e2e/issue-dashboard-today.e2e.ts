@@ -422,13 +422,13 @@ test("each item is acted on in place and leaves the list and the count", async (
 
   // The approval request, answered with the card's own Approve: build (a) of
   // dispatch://INFRA-6758 draws the ask card on every item of Dashboard (the design's Part 2,
-  // 9.2), and an approval's controls are the shared chip's - "Approve v3", with Request
-  // changes beside it - not a radio of the body's options with Answer under them
-  // (`doc/ApprovalChip.tsx`).
+  // 9.2), and while a document of the request still waits on the reader the card answers it
+  // with the request's own two options, "Approve" and "Request changes", under the thread -
+  // not a radio of those options with Answer under them, and not the chip's "Approve v3",
+  // which the chip carries only once no document waits (`inbox/ApprovalRequestReview.tsx`,
+  // the design's Part 2, 9.2 row 10d).
   const request: WaitingItem = { id: seed.asks.approval.id, kind: "approval" };
-  await itemOf(waiting, request)
-    .getByRole("button", { name: /^Approve v\d+$/ })
-    .click();
+  await itemOf(waiting, request).getByRole("button", { exact: true, name: "Approve" }).click();
   await gone(request);
   await expect
     .poll(async () => (await getArtifact(seed.specArtifactId)).approval?.state)
@@ -805,7 +805,13 @@ test("every text node of Dashboard is a number, a name, a time, a declared word 
   await expect(panel.getByRole("region", { exact: true, name: "Agents at work" })).toBeVisible();
 
   const drawn = await panel.evaluate((root) => {
-    const found: { text: string; time: boolean; where: string }[] = [];
+    const found: {
+      hidden: boolean;
+      priority: boolean;
+      text: string;
+      time: boolean;
+      where: string;
+    }[] = [];
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
       const parent = node.parentElement;
@@ -822,12 +828,27 @@ test("every text node of Dashboard is a number, a name, a time, a declared word 
               attribute.value === "" ? attribute.name : `${attribute.name}=${attribute.value}`
             ),
         ].join(" ");
-      const near = parent.closest("[data-testid], [data-ask-card], [data-dashboard-item]");
+      // Every element from the text's own up to the card or item it stands in, so one run says
+      // exactly which part draws a text no list explains.
+      const path: string[] = [];
+      for (
+        let node: Element | null = parent;
+        node !== null && node !== root;
+        node = node.parentElement
+      ) {
+        path.push(marks(node));
+        if (node.matches("[data-ask-card], [data-dashboard-item]")) break;
+      }
       found.push({
+        // A text a screen reader skips, which the card draws for the eye alone: its avatar's
+        // initials (`ask-body/ask-agent.tsx`'s `AskAvatar`, `aria-hidden`).
+        hidden: parent.closest('[aria-hidden="true"]') !== null,
+        // The priority badge of a card's head, which says the level the issue works at as "P"
+        // and its number (`features/issue/PriorityControl.tsx`, `data-priority-control`).
+        priority: parent.closest("[data-ask-priority], [data-priority-control]") !== null,
         text,
         time: parent.closest("time") !== null,
-        where:
-          near === null || near === parent ? marks(parent) : `${marks(parent)} in ${marks(near)}`,
+        where: path.join(" in "),
       });
     }
     return found;
@@ -837,8 +858,31 @@ test("every text node of Dashboard is a number, a name, a time, a declared word 
   // A reference in a record's words is drawn by its target's name, which a chip cuts to its
   // room with an ellipsis: the words before it are the target's own.
   const cut = (text: string) => text.replace(/…$/u, "");
-  const explained = ({ text, time }: { text: string; time: boolean }) =>
+  // The initials the card's bylines draw: the first letter of a word of a name the seed wrote
+  // (`refs/AgentName.tsx`'s `agentInitials`, which takes the first two words of the name).
+  const initials = new Set(
+    seed.names.flatMap((name) => name.split(/\s+/).map((word) => (word[0] ?? "").toUpperCase()))
+  );
+  const explained = ({
+    hidden,
+    priority,
+    text,
+    time,
+  }: {
+    hidden: boolean;
+    priority: boolean;
+    text: string;
+    time: boolean;
+  }) =>
     time ||
+    // The avatar over a byline, which a screen reader skips because the name stands beside it
+    // (the design's Part 2, 9.2 rows 4 and 8): the initials of that name, and no word.
+    (hidden &&
+      text.length <= 2 &&
+      [...text].every((letter) => initials.has(letter.toUpperCase()))) ||
+    // The priority badge says "P" and the issue's level, which is a number: its letter is the
+    // badge's own mark and no word of any list (the design's 9.2, the card's head).
+    (priority && /^P\d*\W*$/u.test(text)) ||
     // The shared approval control's actions name the version they approve, the same on every
     // surface (`doc/ApprovalChip.tsx`, R5).
     /^Approve v\d+$/.test(text) ||

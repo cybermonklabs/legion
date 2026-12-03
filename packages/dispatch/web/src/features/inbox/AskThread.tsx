@@ -84,6 +84,10 @@ function AskReply({
   unread?: boolean;
 }): ReactNode {
   const reference = itemRoute("comment", comment, owner);
+  // Inside `NoTooltips` a reply draws in the page's colours, as the rest of the card does
+  // (`AskCard`'s palette): its byline quiet, its words the ink, its avatar the page's tile
+  // (dispatch://INFRA-3940 R13, the design's Part 2, 9.2 row 8).
+  const tooltips = useTooltips();
   return (
     // No fill and no indent around a reply: the thread is a run of bylines on the card's own
     // ground, each reply under the one before it in time order (CR-4).
@@ -98,8 +102,10 @@ function AskReply({
           design's Part 2, 9.2 row 8). The "·" stands in one unbreakable run with the spaces
           beside it, so a byline that wraps never starts or ends a line with one (the design's
           Part 5, 22.3). */}
-      <p className={`flex min-h-7 min-w-0 items-center gap-2 text-xs ${textMutedOnSurface}`}>
-        <AskAvatar actor={comment.author} />
+      <p
+        className={`flex min-h-7 min-w-0 items-center gap-2 text-xs ${tooltips ? textMutedOnSurface : ON_PAGE.quiet}`}
+      >
+        <AskAvatar actor={comment.author} tone={tooltips ? "main" : "page"} />
         {unread ? (
           <span
             aria-label="Unread"
@@ -122,7 +128,7 @@ function AskReply({
           <CopyRefButton className="ds-control ml-auto h-7 min-h-0! max-md:h-9" route={reference} />
         )}
       </p>
-      <div className={`mt-1 ${textPrimaryOnSurface}`}>
+      <div className={`mt-1 ${tooltips ? textPrimaryOnSurface : ON_PAGE.ink}`}>
         <PostBody
           deleted={postDeletion(comment)}
           markdown={comment.body}

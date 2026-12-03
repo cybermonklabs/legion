@@ -46,10 +46,10 @@ import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 import {
-  ASK_APPROVAL_WORDS,
   ASK_DECLINE_WORDS,
   ASK_FORM_WORDS,
   ASK_HAND_ON_WORDS,
+  ASK_KIND_WORDS,
   ASK_LINE_WORDS,
 } from "../web/src/features/ask-body/ask-body-words";
 import {
@@ -315,10 +315,10 @@ test("Dashboard is the first tab and each of its numbers is the seed's", async (
       await expect(card).toContainText(seed.decisions.author);
     }
 
-    // The question asked at urgency high draws that urgency's word beside its kind.
-    const urgent = itemOf(waiting, { id: seed.asks.urgent, kind: "question" }).locator(
-      "[data-ask-body]"
-    );
+    // The question asked at urgency high draws that urgency's word beside its kind. The card's
+    // head holds both now - the kind with its mark, then the urgency word (the design's Part 2,
+    // 9.2 row 1) - so the item is read whole and not its body alone.
+    const urgent = itemOf(waiting, { id: seed.asks.urgent, kind: "question" });
     await expect(urgent).toContainText(URGENCY_LABELS.high);
     expect(
       await wordsBeside(urgent, NODE_TYPE_NAMES.ask, URGENCY_LABELS.high),
@@ -578,13 +578,13 @@ test("the header counts Dashboard's items on every view and drops one per act", 
     };
 
     // The approval request, answered with the card's own Approve: Dashboard draws the ask card
-    // on every item now (the design's Part 2, 9.2), and an approval's controls are the shared
-    // chip's - "Approve v3", with Request changes beside it - not a radio of the body's options
-    // with Answer under them (`doc/ApprovalChip.tsx`).
+    // on every item now (the design's Part 2, 9.2), and while a document of the request still
+    // waits on the reader the card answers it with the request's own two options, "Approve"
+    // and "Request changes", under the thread - not a radio of those options with Answer under
+    // them, and not the chip's "Approve v3", which the chip carries only once no document
+    // waits (`inbox/ApprovalRequestReview.tsx`, the design's Part 2, 9.2 row 10d).
     const request: WaitingItem = { id: seed.asks.approval.id, kind: "approval" };
-    await itemOf(waiting, request)
-      .getByRole("button", { name: /^Approve v\d+$/ })
-      .click();
+    await itemOf(waiting, request).getByRole("button", { exact: true, name: "Approve" }).click();
     await gone(request);
 
     // The stale Verification approval, approved again at the newest version.
@@ -697,20 +697,23 @@ test("Details on a focused ask reads that ask and its references", async ({ brow
     await expect(answer).toBeFocused();
 
     // The facts of the row the reader is on stand in the sidebar's own group, which is always
-    // drawn and stands behind no panel (the design's 11.2), so they read the question as they
-    // draw it; the Details control and the drawer it opened are gone (11.4).
+    // drawn and stands behind no panel (the design's 11.2), so they draw the question as the
+    // focus reaches it; the Details control and the drawer it opened are gone (11.4). They draw
+    // it from the read the page already holds - R8's one read of the issue's asks with their
+    // threads, which every card on the page is seeded from
+    // (`issue-page/AskRowCard.tsx`, `dashboard-support.ts`'s `namedByR8`) - so they send no
+    // read of their own: a read for each ask the reader focuses is a read R8 does not name.
     const facts = issueSidebar(page).getByTestId("focused-node-facts");
     await expect(facts, "the sidebar draws no facts of the focused question").toHaveAttribute(
       "data-focused-node",
       ask
     );
     await expect(answer, "drawing the question's facts took the focus off it").toBeFocused();
-    await expect
-      .poll(askReads, {
-        message: `the facts of the focused question sent no GET /api/v1/asks/${ask}`,
-      })
-      .toBeGreaterThan(0);
     await expect(facts).toContainText(new RegExp(`\\b${NODE_TYPE_NAMES.ask}\\b`, "i"));
+    expect(
+      askReads(),
+      `the facts of the focused question sent GET /api/v1/asks/${ask}, which the page's one read of its asks already holds`
+    ).toBe(0);
 
     // What references the ask is read when the reader opens it, and not before.
     const references = facts.locator("section[data-node-references] > button[aria-expanded]");
@@ -1015,8 +1018,12 @@ test("every text Dashboard draws carries one mark, the page's on its labels and 
   await phase(browser, seeded, async (page, seed) => {
     const waiting = waitingOf(issuePage(page));
     const roles = SEEDED_LEGION.roles.filter((role) => role.state !== "retired");
-    // Dashboard's own words, and the words of the ask body, the decision card and a thread item
-    // that the first five items draw between them.
+    // Dashboard's own words, and the words of the ask card, the decision card and a thread item
+    // that the first five items draw between them: two threads, the stale approval and the
+    // approval request, whose card names its kind in its head (`ASK_KIND_WORDS`, the design's
+    // Part 2, 9.2 row 1), and a decision. The card answers an approval request with the
+    // request's own two options and no Answer, and it hands a question on with "Asked of", so
+    // both of those words stand with the questions, below the first five.
     const labels = [
       DASHBOARD_WORDS.parts.phase,
       DASHBOARD_WORDS.parts.waiting,
@@ -1027,9 +1034,7 @@ test("every text Dashboard draws carries one mark, the page's on its labels and 
       ...roles.map((role) => ROLE_WORDS[role.state] ?? ""),
       DASHBOARD_WORDS.thread_link,
       PRESET_NAMES.verification,
-      ASK_APPROVAL_WORDS.requested,
-      ASK_HAND_ON_WORDS.asked_of,
-      ASK_FORM_WORDS.answer,
+      ASK_KIND_WORDS.approval,
       DECISION_STATE_WORDS.waiting_review,
       DECISION_ACT_WORDS.keep,
     ];
@@ -1055,14 +1060,21 @@ test("every text Dashboard draws carries one mark, the page's on its labels and 
         chrome: [...labels, DASHBOARD_WORDS.next_five, ...authorLine.chrome],
       });
 
-      // Every item: the questions below the first five add the urgency word, an option, and the
-      // kind's word, which stands on a question's line alone - an approval request's line names
-      // its own kind, "Approval requested", and never "question" beside it (c-fixes row 13).
+      // Every item: the questions below the first five add the urgency word, an option, the
+      // kind's word, which the card's head draws on every card, Answer, which sends a
+      // question's answer, and "Asked of", the line that hands a question on.
       await nextFive(waiting).click();
       await expectItemsDrawn(waiting, seed.items, `every item ${at}`);
       await expectMarked(page, seed, `every item ${at}`, {
         author: [...values, seed.asks.byOption.option, ...authorLine.author],
-        chrome: [...labels, ASK_LINE_WORDS.kind, ASK_LINE_WORDS.urgency.high, ...authorLine.chrome],
+        chrome: [
+          ...labels,
+          ASK_KIND_WORDS.question,
+          ASK_LINE_WORDS.urgency.high,
+          ASK_HAND_ON_WORDS.asked_of,
+          ASK_FORM_WORDS.answer,
+          ...authorLine.chrome,
+        ],
       });
     }
   });

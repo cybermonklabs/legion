@@ -32,7 +32,7 @@ import {
   pageWordsText,
 } from "../../theme/classes";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
-import { moveTheScroll } from "../doc/readers-place";
+import { moveTheScroll, placingPort } from "../doc/readers-place";
 import { ISSUE_SIDEBAR_ATTRIBUTE } from "../issue/IssueSidebar";
 import { useAgentText } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
@@ -44,6 +44,7 @@ import { ReferenceHostIs } from "../refs/reference-host";
 import { namesBlockByLine, useKnownReferences } from "../refs/reference-names";
 import { parseNodeReference, referenceHref } from "../refs/routes";
 import { DIALOG_RETURN_ATTRIBUTE } from "../shell/useDialog";
+import { overlaps } from "../shell/ViewportAnchor";
 import { AskRowCard, useRowAsk } from "./AskRowCard";
 import { agentRoleWord } from "./agent-role";
 import { type Clamp, clampRedrawn, sameClamp, watchClamp } from "./clamp-measurer";
@@ -558,6 +559,15 @@ export const NODE_ROW_LAYOUT = {
  * focus, so a row taller than the screen would be put at its top under the band and the
  * page would open scrolled past its header. Read when the row is placed rather than as a
  * cause of placing it, so the row turning back to placing itself moves nothing at that moment.
+ *
+ * A growth under a row the reader can no longer see moves nothing: the row keeps a place only
+ * while part of it stands in the band the page places content in (`overlaps`, the rule every
+ * keeper of a place on this page yields by - the history's anchor, Details' hold). The page is
+ * one box now, the sidebar's history in its flow (the design's 11.2), so a landing of the
+ * page's own - the address of a turn, which brings that turn into view - and a reader's wheel
+ * both leave the focused row far above the view, and pulling the page back to it would undo
+ * what the reader asked for. The landing of the focus itself is no such change: it brings the
+ * row on screen from wherever it stands.
  */
 export function useRowOnScreen(
   row: RefObject<HTMLElement | null>,
@@ -589,7 +599,12 @@ export function useRowOnScreen(
     };
     place();
     if (typeof ResizeObserver === "undefined") return;
-    const grown = new ResizeObserver(place);
+    const grown = new ResizeObserver(() => {
+      const box = element.getBoundingClientRect();
+      // A row with no height of its own is no row the reader can be looking elsewhere than:
+      // nothing is measured, so it is placed as it always was.
+      if (box.height === 0 || overlaps(box, placingPort(null))) place();
+    });
     grown.observe(element);
     return () => grown.disconnect();
   }, [below, focused, row]);

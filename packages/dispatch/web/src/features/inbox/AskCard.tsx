@@ -9,7 +9,7 @@ import type {
   CreateCommentInput,
   OpenAskOwner,
 } from "../../api/types";
-import { useTooltips } from "../../components/tooltips";
+import { usePageWords, useTooltips } from "../../components/tooltips";
 import { compareTimestamps } from "../../lib/timestamps";
 import { dsCardFrame } from "../../theme/classes";
 import { AskBody } from "../ask-body/AskBody";
@@ -202,6 +202,12 @@ export function AskCard({
   // issue page's rows, `issue-page/AskRowCard.tsx`), and `main`'s everywhere else: no host of
   // the card hands a palette, so the card reads the one the surface it stands on is drawn in.
   const palette = useTooltips() ? "main" : "page";
+  // Inside `NoTooltips` the card stands on the issue page, whose reader of words takes each
+  // text by its mark - the page's own words, or a value somebody wrote (R21,
+  // `issue-page/page-structure.ts`). The body marks what it draws with that page's two marks,
+  // as Dashboard's other parts do, and with none on every other surface. The card reads them
+  // from the surface, as it reads the palette: no host hands them.
+  const marks = usePageWords() ?? undefined;
   // The thread's own "still open?" wording must track the post-answer ask, not the possibly
   // stale prop passed to this instance: `completed` renders before an invalidated `ask` prop
   // round-trips down from the parent.
@@ -336,6 +342,7 @@ export function AskCard({
       frame={frame}
       framed
       markRecord={answerIsNewest ? markNewest : undefined}
+      marks={marks}
       onAnswered={onAnswered}
       owner={askOwner}
       palette={palette}

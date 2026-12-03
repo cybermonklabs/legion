@@ -3,8 +3,9 @@ import type { ReactNode } from "react";
 
 import type { Artifact, AskApproval, AskApprovalDocument } from "../../api/types";
 import { approvalPillClassName } from "../../components/Pill";
-import { successText, textMutedOnCanvas } from "../../theme/classes";
-import { textSecondaryOnCanvas } from "../../theme/shell-classes";
+import { useTooltips } from "../../components/tooltips";
+import { pageStateText, successText, textMutedOnCanvas } from "../../theme/classes";
+import { pageMutedText, pageQuietText, textSecondaryOnCanvas } from "../../theme/shell-classes";
 import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
 import { ASK_APPROVAL_WORDS } from "../ask-body/ask-body-words";
 import { ApprovalChip } from "../doc/ApprovalChip";
@@ -42,6 +43,17 @@ export const APPROVAL_REQUEST_WORDS = Object.freeze({
     written_after: ", written after this request, awaits a new request from the agent.",
   } as const),
 } as const);
+
+/** Each colour the request's state draws inside `NoTooltips`, the new issue page's: a
+ *  document's name in the page's muted ink, its version and what it awaits in the quiet grey,
+ *  and an approved document in the page's passed colour. They stand in a table, as the card's
+ *  other parts' do, because `theme/text-on-background.test.ts` pairs each text class with the
+ *  nearest ground of the same file across both branches of a ternary. */
+const ON_PAGE = {
+  approved: pageStateText.passed,
+  name: pageMutedText,
+  quiet: pageQuietText,
+} as const;
 
 /** One document an approval request covers, at the version the request names, whether it
  *  stands approved at that version, and the latest version it has: each undefined while its
@@ -181,6 +193,10 @@ export function ApprovalState({
 }): ReactNode {
   const approval = ask.kind === "approval" ? ask.approval : undefined;
   const documents = useRequestDocuments(approval, artifact !== undefined);
+  // Inside `NoTooltips` the state draws in the page's colours, as the rest of the card does
+  // (`AskCard`'s palette, dispatch://INFRA-3940 R13): the document's name in the muted ink, its
+  // version and what it awaits quiet, and an approved document in the page's passed colour.
+  const tooltips = useTooltips();
   if (approval === undefined) {
     return null;
   }
@@ -192,6 +208,8 @@ export function ApprovalState({
   );
   const moved = ask.waiting_on === "agent" && since.length > 0;
   const named = (document: AskApprovalDocument, version: number) => `${document.name} v${version}`;
+  // The two colours a document's version and state draw in, on `main`'s surface and the page's.
+  const quiet = tooltips ? textMutedOnCanvas : ON_PAGE.quiet;
   // The chip carries the two actions only once every document of the request has been read:
   // while a read is out no document is known to wait, and a chip that drew them then had the
   // reader's Approve beside the question for a moment and under the thread after it (row 26).
@@ -210,7 +228,10 @@ export function ApprovalState({
         />
       )}
       {moved ? (
-        <p className={`basis-full text-xs ${textMutedOnCanvas}`} data-approval-moved="">
+        <p
+          className={`basis-full text-xs ${tooltips ? textMutedOnCanvas : ON_PAGE.quiet}`}
+          data-approval-moved=""
+        >
           {`${APPROVAL_REQUEST_WORDS.moved.last_requested} ${documents
             .map(({ document }) => named(document, document.version))
             .join(" and ")}`}
@@ -228,10 +249,12 @@ export function ApprovalState({
       >
         {documents.map(({ approved, document }) => (
           <li data-request-document={document.artifact_id} key={document.artifact_id}>
-            <span className={`font-medium ${textSecondaryOnCanvas}`}>{document.name}</span>{" "}
-            <span className={textMutedOnCanvas}>v{document.version}</span>
+            <span className={`font-medium ${tooltips ? textSecondaryOnCanvas : ON_PAGE.name}`}>
+              {document.name}
+            </span>{" "}
+            <span className={quiet}>v{document.version}</span>
             {approved === undefined ? null : (
-              <span className={approved ? successText : textMutedOnCanvas}>
+              <span className={approved ? (tooltips ? successText : ON_PAGE.approved) : quiet}>
                 {` · ${approved ? APPROVAL_REQUEST_WORDS.approved : APPROVAL_REQUEST_WORDS.awaiting}`}
               </span>
             )}

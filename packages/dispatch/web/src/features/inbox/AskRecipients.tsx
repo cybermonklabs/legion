@@ -12,13 +12,20 @@ import type { Ask, AskFollower, IssueDetails, Subscriber } from "../../api/types
 import { ChevronIcon } from "../../components/DisclosureToggle";
 import { dsGhostControl } from "../../components/design-controls";
 import { QueryError } from "../../components/QueryError";
+import { useTooltips } from "../../components/tooltips";
 import { useIsHuman } from "../../hooks/useIsHuman";
-import { textMutedOnSurface } from "../../theme/shell-classes";
+import { pageQuietText, textMutedOnSurface } from "../../theme/shell-classes";
 import { RouteReachUnknownMarker, UnreachableRouteMarker } from "../issue/RouteReach";
 import { UnsubscribeDialog } from "../issue/UnsubscribeDialog";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { sessionChipClassName, sessionRemoveButtonClassName } from "../refs/SessionChip";
 import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
+
+/** Each colour this control draws inside `NoTooltips`, the new issue page's: its line in the
+ *  page's quiet grey. It stands in a table, as the card's other parts' do, because
+ *  `theme/text-on-background.test.ts` pairs each text class with the nearest ground of the same
+ *  file across both branches of a ternary. */
+const ON_PAGE = { quiet: pageQuietText } as const;
 
 const removeAskFollower = (askId: string, sessionId: string, bounds: WriteBounds): Promise<void> =>
   api.removeAskFollower(askId, sessionId, bounds);
@@ -261,6 +268,9 @@ export function AskRecipients({
   });
   const subscriberRows = subscribersQuery.data ?? EMPTY_SUBSCRIBERS;
   const text = useAgentText();
+  // Inside `NoTooltips` the control draws in the page's quiet grey, as the rest of the card's
+  // line does (dispatch://INFRA-3940 R13; `AskBody`'s `ON_PAGE`).
+  const tooltips = useTooltips();
   const { count, issueRows, routeSession, subscribers, unknownRoute } = reachRows({
     claimant,
     followers,
@@ -352,7 +362,7 @@ export function AskRecipients({
       {/* A ghost control of the design language's one height (its Part 5, 21.2 rule 3). */}
       <button
         aria-expanded={open}
-        className={`${dsGhostControl} ${textMutedOnSurface}`}
+        className={`${dsGhostControl} ${tooltips ? textMutedOnSurface : ON_PAGE.quiet}`}
         onClick={() => setOpen((shown) => !shown)}
         type="button"
       >

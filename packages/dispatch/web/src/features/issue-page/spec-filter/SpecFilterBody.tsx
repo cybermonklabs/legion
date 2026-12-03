@@ -38,7 +38,7 @@ import {
   pageMutedText,
   pageQuietText,
 } from "../../../theme/shell-classes";
-import { moveTheScroll } from "../../doc/readers-place";
+import { moveTheScroll, placingPort } from "../../doc/readers-place";
 import { issueDecisionsQuery } from "../../doc/spec-marks";
 import { useAgentText } from "../../refs/AgentName";
 import { blockFragment } from "../../refs/block-reference";
@@ -50,6 +50,7 @@ import {
   parseNodeReference,
 } from "../../refs/routes";
 import { appKeymap } from "../../shell/keymap";
+import { overlaps } from "../../shell/ViewportAnchor";
 import { agentRoleWord } from "../agent-role";
 import { conversationPath } from "../decisions-filter/decisions-parts";
 import { useDocumentAdmissions } from "../document-admission";
@@ -981,7 +982,14 @@ function useOnScreenUnderHeads(
     };
     place();
     if (typeof ResizeObserver === "undefined") return;
-    const grown = new ResizeObserver(place);
+    // As in `useRowOnScreen`, a later change of the item's height moves nothing while the
+    // reader can no longer see the item: a landing of the page's own, or a scroll of theirs,
+    // took them elsewhere, and clearing the heads would pull the page back to the item.
+    const grown = new ResizeObserver(() => {
+      const box = element.getBoundingClientRect();
+      // An item with no height of its own is measured by nothing, and is placed as it was.
+      if (box.height === 0 || overlaps(box, placingPort(null))) place();
+    });
     grown.observe(element);
     return () => grown.disconnect();
   }, [focused, item]);

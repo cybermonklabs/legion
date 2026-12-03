@@ -47,6 +47,15 @@ export const ASK_CARD_WORDS = Object.freeze({
   urgency: "Urgency:",
 } as const);
 
+/** The word the card's head draws for each kind, beside its mark (the design's Part 2, 9.2
+ *  row 1; `inbox/AskFrameHead.tsx`'s `KindLabel`). It stands here, with the card's other words,
+ *  so a reader of the words - a browser row among them - names them without loading the head. */
+export const ASK_KIND_WORDS = Object.freeze({
+  approval: "Approval request",
+  decision: "Decision",
+  question: "Question",
+} as const);
+
 /** The body's first line and the line under it: the kind of every ask, the urgency word a
  *  caller that sets `urgencyWord` has drawn beside it, who asked, the label of where the ask
  *  stands, and whose turn it is. The header draws the same asker and label on a record and on a
