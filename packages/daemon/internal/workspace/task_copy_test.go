@@ -70,6 +70,152 @@ func TestATasksWorkingCopyIsAWorkspaceOfTheIssuesClone(t *testing.T) {
 	}
 }
 
+// ProvisionTask matches Provision's checkout-marker contract: once `jj sparse reset` succeeds it
+// removes `.jj/legion-checkout`, a retry after a stopped checkout that left the marker resets the
+// unfinished workspace and re-provisions it cleanly (recording its creation and leaving no partial
+// files behind), and a leftover marker on a whole working copy is removed without checking out
+// again.
+func TestProvisionTaskRemovesItsCheckoutMarkerAndRecoversAnUnfinishedCheckout(t *testing.T) {
+	t.Parallel()
+	const branch = "legion/WIDGETS-42.d"
+
+	t.Run("removes the marker once its checkout finishes", func(t *testing.T) {
+		t.Parallel()
+		ctx := context.Background()
+		run := newLocalRunner(t)
+		req := provisionRequest(t)
+		issue, err := Provision(ctx, run, req)
+		if err != nil {
+			t.Fatalf("Provision: %v", err)
+		}
+		pushRemoteBranch(t, run.remote, branch, "d.txt")
+
+		working, err := ProvisionTask(ctx, ctx, run, issue.Dir, branch, req.Log)
+		if err != nil {
+			t.Fatalf("ProvisionTask: %v", err)
+		}
+		if whole, err := CheckedOut(ctx, run, working); err != nil || !whole {
+			t.Fatalf("CheckedOut after ProvisionTask = %t, %v; want true", whole, err)
+		}
+		if marked, err := HasCheckoutMarker(working.Dir); err != nil || marked {
+			t.Errorf("HasCheckoutMarker after ProvisionTask = %t, %v; want false", marked, err)
+		}
+		if _, ok, err := Created(working.Dir); err != nil || !ok {
+			t.Errorf("Created after ProvisionTask = %t, %v; want recorded", ok, err)
+		}
+
+		before := len(run.Calls())
+		if _, err := ProvisionTask(ctx, ctx, run, issue.Dir, branch, req.Log); err != nil {
+			t.Fatalf("second ProvisionTask: %v", err)
+		}
+		for _, call := range run.Calls()[before:] {
+			if commandWith(call.Argv, "jj", "sparse", "reset") {
+				t.Errorf("second ProvisionTask ran `jj sparse reset` again on an already checked-out working copy")
+			}
+		}
+	})
+
+	t.Run("resets and finishes an unfinished checkout left marked on retry", func(t *testing.T) {
+		t.Parallel()
+		ctx := context.Background()
+		run := newLocalRunner(t)
+		req := provisionRequest(t)
+		issue, err := Provision(ctx, run, req)
+		if err != nil {
+			t.Fatalf("Provision: %v", err)
+		}
+		pushRemoteBranch(t, run.remote, branch, "d.txt")
+		tree := map[string]string{
+			"alpha.txt": "alpha content\n",
+			"half.txt":  "first half\nsecond half\n",
+		}
+		pushTreeFiles(t, run.remote, branch, tree)
+
+		partial := t.TempDir()
+		if err := os.WriteFile(filepath.Join(partial, "half.txt"), []byte("first half\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		record := filepath.Join(t.TempDir(), "marker.txt")
+		realTools := run.tools
+		run.tools = cutShortCheckoutTools(t, record, partial)
+
+		_, err = ProvisionTask(ctx, ctx, run, issue.Dir, branch, req.Log)
+		run.tools = realTools
+		if err == nil {
+			t.Fatal("first ProvisionTask succeeded despite cut-short checkout stand-in")
+		}
+		if got := readCheckoutRecord(t, record); got != "present" {
+			t.Fatalf("the cut-short checkout recorded .jj/%s as %q, want present", checkoutMarkerFile, got)
+		}
+		taskDir, err := TaskDir(issue.Dir, branch)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Remove the creation record too, standing in for a crash between writeCheckoutMarker and
+		// RecordCreated: only a full reset and re-creation writes it back.
+		if err := os.Remove(filepath.Join(taskDir, ".jj", createdFile)); err != nil {
+			t.Fatalf("remove %s to stand in for a crash before RecordCreated: %v", createdFile, err)
+		}
+
+		working, err := ProvisionTask(ctx, ctx, run, issue.Dir, branch, req.Log)
+		if err != nil {
+			t.Fatalf("second ProvisionTask: %v", err)
+		}
+		if whole, err := CheckedOut(ctx, run, working); err != nil || !whole {
+			t.Fatalf("CheckedOut after retry ProvisionTask = %t, %v; want true", whole, err)
+		}
+		if marked, err := HasCheckoutMarker(working.Dir); err != nil || marked {
+			t.Errorf("HasCheckoutMarker after retry ProvisionTask = %t, %v; want false", marked, err)
+		}
+		if _, ok, err := Created(working.Dir); err != nil || !ok {
+			t.Errorf("Created after retry ProvisionTask = %t, %v; want recorded by reset+createWorkspace", ok, err)
+		}
+		for rel, want := range tree {
+			got, err := os.ReadFile(filepath.Join(working.Dir, rel))
+			if err != nil || string(got) != want {
+				t.Errorf("%s after retry ProvisionTask = %q (%v), want %q", rel, got, err, want)
+			}
+		}
+		if diff := strings.TrimSpace(runSetup(t, working.Dir, "jj", "diff", "--summary", "-R", working.Dir)); diff != "" {
+			t.Errorf("jj diff --summary after retry ProvisionTask = %q, want empty", diff)
+		}
+		if _, err := os.Lstat(removingPath(working.Dir)); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("stale aside directory %s = %v, want ErrNotExist", removingPath(working.Dir), err)
+		}
+	})
+
+	t.Run("removes a leftover marker on an already checked-out working copy", func(t *testing.T) {
+		t.Parallel()
+		ctx := context.Background()
+		run := newLocalRunner(t)
+		req := provisionRequest(t)
+		issue, err := Provision(ctx, run, req)
+		if err != nil {
+			t.Fatalf("Provision: %v", err)
+		}
+		pushRemoteBranch(t, run.remote, branch, "d.txt")
+		working, err := ProvisionTask(ctx, ctx, run, issue.Dir, branch, req.Log)
+		if err != nil {
+			t.Fatalf("ProvisionTask: %v", err)
+		}
+		if err := writeCheckoutMarker(working.Dir); err != nil {
+			t.Fatalf("plant leftover marker: %v", err)
+		}
+		before := len(run.Calls())
+		if _, err := ProvisionTask(ctx, ctx, run, issue.Dir, branch, req.Log); err != nil {
+			t.Fatalf("second ProvisionTask over leftover marker: %v", err)
+		}
+		if marked, err := HasCheckoutMarker(working.Dir); err != nil || marked {
+			t.Errorf("HasCheckoutMarker after second ProvisionTask = %t, %v; want false", marked, err)
+		}
+		for _, call := range run.Calls()[before:] {
+			if commandWith(call.Argv, "jj", "sparse", "reset") {
+				t.Errorf("second ProvisionTask ran `jj sparse reset` on an already checked-out working copy")
+			}
+		}
+	})
+}
+
 // A task's branch that origin does not have makes no working copy: the branch is on GitHub from
 // the task's start, so its absence is refused by name, and no workspace starts at the default
 // branch in its place.

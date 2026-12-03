@@ -627,6 +627,15 @@ func ProvisionTask(ctx, checkout context.Context, run Runner, issueWorkspace, br
 		return Workspace{}, err
 	}
 	defer unlockCopy()
+	// Lstat, so a link left at the aside path is found, and removed rather than followed.
+	aside := removingPath(task.Dir)
+	if _, err := os.Lstat(aside); err == nil {
+		if err := rolefile.RemoveTree(aside); err != nil {
+			return Workspace{}, fmt.Errorf("provision workspace %s: clear a stale removal-in-progress directory: %w", task.Dir, err)
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return Workspace{}, fmt.Errorf("provision workspace %s: read whether a removal-in-progress directory is there: %w", task.Dir, err)
+	}
 	exists, err := pathExists(task.Dir)
 	if err != nil {
 		return Workspace{}, err
@@ -650,16 +659,34 @@ func ProvisionTask(ctx, checkout context.Context, run Runner, issueWorkspace, br
 	}
 	store := &storeLock{locker: lock, held: true}
 	defer store.unlock()
-	unfinished := !exists
+	unfinished, marked := !exists, false
 	if exists {
-		if err := restoreGitWorktree(ctx, run, task, log); err != nil {
-			return Workspace{}, err
-		}
 		whole, err := CheckedOut(ctx, run, task)
 		if err != nil {
 			return Workspace{}, err
 		}
 		unfinished = !whole
+		if whole {
+			// A crash between the checkout's end and the marker's removal can leave the marker
+			// behind on a finished workspace; remove it so it never marks a later sparse clear.
+			err = removeCheckoutMarker(task.Dir)
+		} else {
+			marked, err = HasCheckoutMarker(task.Dir)
+		}
+		if err != nil {
+			return Workspace{}, err
+		}
+	}
+	if marked {
+		if err := resetUnfinishedWorkspace(ctx, run, task); err != nil {
+			return Workspace{}, err
+		}
+		exists = false
+	}
+	if exists {
+		if err := restoreGitWorktree(ctx, run, task, log); err != nil {
+			return Workspace{}, err
+		}
 	} else {
 		// The fetch takes no snapshot of the clone's working copy (onClone), as provisioning's own
 		// fetch takes none.
@@ -676,8 +703,20 @@ func ProvisionTask(ctx, checkout context.Context, run Runner, issueWorkspace, br
 	// The checkout writes the working copy alone, and holds jj's lock of it for as long as
 	// CheckoutTimeout, so it runs with the clone's lock let go and the working copy's own held.
 	store.unlock()
+	// A workspace-reset renamed the old workspace aside; delete it before the checkout, so the
+	// space it held is free before the new tree is written.
+	if marked {
+		if err := rolefile.RemoveTree(aside); err != nil {
+			return Workspace{}, fmt.Errorf("reset workspace %s: remove its directory: %w", task.Dir, err)
+		}
+	}
 	if unfinished {
 		if _, err := runCheckedInWithin(checkout, run, task, CheckoutTimeout, []string{"jj", "sparse", "reset"}); err != nil {
+			return Workspace{}, fmt.Errorf("check out workspace %s: %w", task.Dir, err)
+		}
+		// A workspace that carried no marker (an agent cleared its patterns) has none to remove,
+		// which removeCheckoutMarker takes as done.
+		if err := removeCheckoutMarker(task.Dir); err != nil {
 			return Workspace{}, fmt.Errorf("check out workspace %s: %w", task.Dir, err)
 		}
 	}
