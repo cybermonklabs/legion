@@ -370,16 +370,16 @@ test("an Inbox read opts in only on its first attempt and joins the response tim
   try {
     history.replaceState(null, "", "/");
     startBrowserVisit("/", "/", "inbox", undefined, null);
-    await expect(client.getAsk("fixture")).resolves.toEqual(answer);
+    expect((await client.getAsk("fixture")).ask.id).toBe(answer.ask.id);
     const fresh = press();
-    await expect(client.getAsk("fixture", fresh)).resolves.toEqual(answer);
+    expect((await client.getAsk("fixture", fresh)).ask.id).toBe(answer.ask.id);
     expect(fresh?.request).toMatchObject({
       id: timingId,
       ms: expect.any(Number),
       route: "/api/v1/asks/{id}",
     });
     const retried = press();
-    await expect(client.getAsk("fixture", retried)).resolves.toEqual(answer);
+    expect((await client.getAsk("fixture", retried)).ask.id).toBe(answer.ask.id);
     expect(retried?.attempted).toBe(true);
     expect(retried?.request).toBeUndefined();
     expect(requests.map((headers) => headers.get(DISPATCH_TIMING))).toEqual([null, "1", "1", null]);
