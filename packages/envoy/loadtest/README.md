@@ -1085,8 +1085,8 @@ it left unwritable that the map does not already hold is counted as skipped — 
 reports as skipped is what the plan still lacks, and the run goes on. A write that landed with no
 answer to give (`409 KEY_COMMITTED`, or a replayed 2xx reading `ANSWER_NOT_KEPT`) is no refusal:
 the run reads what it made back from its route's own list (the project's issues, the issue's
-documents or comments) by its title, name or body, records it and counts it written. Only one
-that read finds nothing is counted, as `LANDED_UNREAD`.
+documents or comments) by its title, name or body, records it and counts it written. One whose
+read finds nothing, finds more than one element, or whose GET fails is counted as `LANDED_UNREAD`.
 
 **The map is a table of `public`, and every statement of this package names the schema of every
 Dispatch table it reads.** Postgres's default `search_path` is `"$user", public`, so a schema

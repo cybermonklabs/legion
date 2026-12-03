@@ -31,9 +31,7 @@ type seedSent struct{ key, body string }
 // whose transaction committed before its answer was lost is, and the repeat under its key makes
 // nothing: it is answered 409 KEY_COMMITTED, or a replayed 201 reading ANSWER_NOT_KEPT, and
 // neither answer carries what the write made. The seed goes on, and reads the issue's key and
-// document, or the comment's id, back from the stand-in's lists (both issue and comment creates
-// are exercised under KEY_COMMITTED and replayed 201 ANSWER_NOT_KEPT, the latter being both ok
-// and landed).
+// document, or the comment's id, back from the stand-in's lists.
 //
 // The pre-seeded row runs seed once first against the stand-in so GET /api/v1/issues lists the
 // earlier run's issues ahead of the second run's, then lands the second run's first issue create

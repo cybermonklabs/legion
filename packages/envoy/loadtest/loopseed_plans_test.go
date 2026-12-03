@@ -19,8 +19,10 @@ import (
 // title with the other plan's issue for that proposal. A landed issue create of the second plan
 // (409 KEY_COMMITTED) is then read back from the project's own issue list, which holds the first
 // plan's issues too, as the second plan's own issue, and every object of that proposal hangs off
-// it; a resume of the second plan finds that issue under the same title and writes nothing again.
-// Both plans share one stand-in, so its issue list holds both plans' issues, as Dispatch's does.
+// it. A resume after a crash between Dispatch's commit of that create and the id map's write sends
+// the create again, which lands with no answer, and the run reads the second plan's own issue back
+// by its title, which every run of one plan shares and no other plan's issue has. Both plans share
+// one stand-in, so its issue list holds both plans' issues, as Dispatch's does.
 func TestASecondLoopPlanOntoASeededProjectReadsBackItsOwnIssue(t *testing.T) {
 	t.Parallel()
 	rows := loopTestRows()[:1]
@@ -30,9 +32,11 @@ func TestASecondLoopPlanOntoASeededProjectReadsBackItsOwnIssue(t *testing.T) {
 
 	stub := newLoopStub(t)
 	// onIssue is the issue each write was sent to, by its idempotency key, read off the request's
-	// path (/api/v1/issues/<key>/...).
+	// path (/api/v1/issues/<key>/...); issueSends is how many requests the stand-in took under
+	// plan B's issue create's key.
 	var mu sync.Mutex
 	onIssue := map[string]string{}
+	issueSends := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if rest, ok := strings.CutPrefix(r.URL.Path, "/api/v1/issues/"); ok && r.Method == http.MethodPost {
 			if issue, _, found := strings.Cut(rest, "/"); found {
@@ -49,8 +53,16 @@ func TestASecondLoopPlanOntoASeededProjectReadsBackItsOwnIssue(t *testing.T) {
 			stub.serve(w, r)
 			return
 		}
-		// Plan B's issue create lands, and the answer the run is given holds nothing of it.
-		stub.serve(httptest.NewRecorder(), r)
+		// Plan B's issue create lands on its first request, and the answer the run is given holds
+		// nothing of it; a repeat under its key makes nothing and is answered alike, as Dispatch
+		// answers a key whose write committed.
+		mu.Lock()
+		issueSends++
+		first := issueSends == 1
+		mu.Unlock()
+		if first {
+			stub.serve(httptest.NewRecorder(), r)
+		}
 		w.WriteHeader(http.StatusConflict)
 		_ = json.NewEncoder(w).Encode(map[string]any{"error": "landed", "code": contracts.IdempotencyKeyCommitted})
 	}))
@@ -100,10 +112,27 @@ func TestASecondLoopPlanOntoASeededProjectReadsBackItsOwnIssue(t *testing.T) {
 	}
 	mu.Unlock()
 
-	// A resume of plan B reads back the same issue under the same title and writes nothing again.
+	// A resume after a crash between Dispatch's commit of plan B's issue create and the id map's
+	// write holds every path of plan B but that issue's. It sends the create again, which lands
+	// with no answer, and reads plan B's own issue back by its title, which every run of one plan
+	// shares and no other plan's issue has, from the list that holds plan A's issue too.
+	idsResume := newLoopMemIDs()
+	for path, local := range idsB.all() {
+		if path == loopIssuePath(0) {
+			continue
+		}
+		// A loop path begins with its kind (loopIssuePath and the rest).
+		kind, _, _ := strings.Cut(path, ".")
+		if err := idsResume.put(context.Background(), kind, path, local); err != nil {
+			t.Fatal(err)
+		}
+	}
+	idsResume.reload()
 	before := len(stub.made)
-	idsB.reload()
-	wResume := writer(planB, idsB)
+	mu.Lock()
+	sentBefore := issueSends
+	mu.Unlock()
+	wResume := writer(planB, idsResume)
 	if err := wResume.run(context.Background(), 1); err != nil {
 		t.Fatalf("plan B's resume: %v", err)
 	}
@@ -113,7 +142,13 @@ func TestASecondLoopPlanOntoASeededProjectReadsBackItsOwnIssue(t *testing.T) {
 	if after := len(stub.made); after != before {
 		t.Errorf("plan B's resume made %d objects, want none", after-before)
 	}
-	if again, _ := idsB.get(loopIssuePath(0)); again != issueB {
-		t.Errorf("plan B's resume holds issue %s for proposal 0, want %s", again, issueB)
+	if again, _ := idsResume.get(loopIssuePath(0)); again != issueB {
+		t.Errorf("plan B's resume holds issue %q for proposal 0, want %s", again, issueB)
+	}
+	mu.Lock()
+	sent := issueSends - sentBefore
+	mu.Unlock()
+	if sent != 1 {
+		t.Errorf("plan B's resume sent its issue create %d times, want once", sent)
 	}
 }
