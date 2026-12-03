@@ -2636,32 +2636,31 @@ describe("the project-timeline recompute summary", () => {
   });
 });
 
-describe("phase C refresher day reads", () => {
+describe("phase C refresher naming", () => {
   const drive = ["MARK phase C began_unix_us=1000", "MARK phase C ended_unix_us=2000"];
   const page = (at: number, tail: string) => `msg="${LOGGED.page}" read_unix_us=${at} ${tail}`;
 
-  test("counts and times each kind and reports fallback counts and the largest kept size", () => {
+  test("counts the pages read inside phase C and times their naming", () => {
     const lines = [
-      page(999, "day_reads=kept naming_ms=999 kept_bytes=999"),
-      page(1000, "day_reads=kept naming_ms=10 kept_bytes=100"),
-      page(1200, "day_reads=kept naming_ms=20 kept_bytes=300"),
-      page(1400, "day_reads=full fallback=K1 naming_ms=30 kept_bytes=400"),
-      page(1600, "day_reads=full fallback=K1 naming_ms=50 kept_bytes=200"),
-      page(1800, "day_reads=full fallback=cap naming_ms=70 kept_bytes=0"),
-      page(2000, "day_reads=full fallback=K5 naming_ms=999 kept_bytes=999"),
-      'msg="another step" read_unix_us=1500 day_reads=kept naming_ms=999 kept_bytes=999',
+      page(999, "naming_ms=999"),
+      page(1000, "naming_ms=10"),
+      page(1200, "naming_ms=20"),
+      page(1400, "naming_ms=30"),
+      page(1600, "naming_ms=50"),
+      page(1800, "naming_ms=70"),
+      page(2000, "naming_ms=999"),
+      page(1700, "day_reads_ms=5"),
+      'msg="another step" read_unix_us=1500 naming_ms=999',
     ];
     expect(daysReadLine(lines, drive)).toBe(
-      "RESULT tab recompute daysread phase=C kept=2 kept_naming_ms_median=15.0 " +
-        "kept_naming_ms_p90=19.0 kept_naming_ms_max=20.0 full=3 full_naming_ms_median=50.0 " +
-        "full_naming_ms_p90=66.0 full_naming_ms_max=70.0 fallbacks=[K1:2,cap:1] max_kept_bytes=400"
+      "RESULT tab recompute daysread phase=C pages=5 naming_ms_median=30.0 naming_ms_p90=62.0 naming_ms_max=70.0"
     );
   });
 
-  test("does not count another phase and distinguishes missing bounds from an empty sample", () => {
+  test("distinguishes missing bounds from an empty sample", () => {
     expect(daysReadLine([], ["MARK phase C began_unix_us=1000"])).toBeNull();
-    expect(daysReadLine([], drive)).toContain(
-      "full_naming_ms_max=none fallbacks=[] max_kept_bytes=0"
+    expect(daysReadLine([], drive)).toBe(
+      "RESULT tab recompute daysread phase=C pages=0 naming_ms_median=none naming_ms_p90=none naming_ms_max=none"
     );
   });
 });

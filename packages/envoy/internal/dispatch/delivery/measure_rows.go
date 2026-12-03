@@ -512,11 +512,6 @@ type Deploys struct {
 	since time.Time
 }
 
-// EarlierFrom returns the lower bound of the earlier window, when it precedes from.
-func (d Deploys) EarlierFrom(from time.Time) (time.Time, bool) {
-	return d.since, len(d.Applies) > 0 && d.since.Before(from)
-}
-
 // ReadDeploys reads Deploys for [from, to) in q. The earlier rows start at since: the latest
 // creation among the deploys that succeeded before the first of Applies completed
 // (ReadLatestShipBefore; the beginning of time where none did), since a pull request merged before

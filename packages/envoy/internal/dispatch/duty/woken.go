@@ -41,9 +41,6 @@ type WokenLoop struct {
 	// retry is what keeps a wake from being lost to the other process's pass, which may have read
 	// before the change that woke this one; the loop keeps trying until a pass of its own runs.
 	Retry time.Duration
-	// LeaseMissed runs on the loop's goroutine if an attempt did not take its lease.
-	// A loop without a lease never calls it.
-	LeaseMissed func()
 	// Clock is the time the loop's one timer and its gaps run on (MinGap, a pass's due time, a
 	// held attempt's Retry wait): clock.Real when nil, and production runs on the real clock. A
 	// test sets a clocktest.Fake, which moves the loop past a gap or a due time only when the test
@@ -216,9 +213,6 @@ func (l WokenLoop) run(ctx context.Context, exclusive ExclusiveFunc) {
 			owed, due = false, next
 			notBefore = started.Add(l.MinGap)
 			continue
-		}
-		if l.LeaseMissed != nil {
-			l.LeaseMissed()
 		}
 		if ctx.Err() != nil {
 			return

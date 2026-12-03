@@ -448,39 +448,10 @@ func newReadShipping(applied delivery.ApplyRows, settings delivery.DeliverySetti
 	return &readShipping{index: delivery.NewShippingIndex(applies), runs: runs}
 }
 
-// deliveryDayInputs holds the rows one day builds from, before attribution and containment
-// produce day rows. The refresher can keep these inputs, not the result of naming or writing.
-type deliveryDayInputs struct {
-	day       time.Time
-	prs       []delivery.DeliveryPullRequest
-	refused   *delivery.RefusedWindow
-	repos     []repoReads
-	attribute attribution
-	checkJobs bool
-}
-
-func (in deliveryDayInputs) build(repos []keptRepo) deliveryRead {
-	read := deliveryReadOf(in.day, repos, in.prs, in.refused, in.repos, in.attribute)
-	read.checkJobsUnread = !in.checkJobs
-	return read
-}
-
-func (s *Store) readDeliveryDays(ctx context.Context, repos []keptRepo, days []time.Time, applyRows map[string]*delivery.ApplyRows,
-	postedRows map[string]postedRecord, checkJobs bool) ([]deliveryRead, error) {
-	inputs, err := s.readDeliveryDayInputs(ctx, repos, days, applyRows, postedRows, checkJobs)
-	if err != nil || len(inputs) == 0 {
-		return nil, err
-	}
-	built := make([]deliveryRead, len(inputs))
-	for i, input := range inputs {
-		built[i] = input.build(repos)
-	}
-	return built, nil
-}
-
-// readDeliveryDayInputs reads the inputs of each of days (UTC midnights, in order and each once),
-// with each of repos as the deploy repository under its own rule (keptRepo.rule). It also reads
-// their attribution, and answers index-aligned with days. Its reads answer, for each
+// readDeliveryDays reads the delivery and CI rows of each of days (UTC midnights, in order and
+// each once), with each of repos as the deploy repository under its own rule (keptRepo.rule), and
+// attributes each to its projects: answers index-aligned with days. Its reads answer, for each
+// day, what the delivery routes' read of a window of that day answers with that repository as the
 // deploy repository: the day's deploys and the rows before the day their shipped sets read
 // (delivery.ReadDeploys), the pull requests merged in the day (delivery.ListPullRequestsInWindow)
 // and the deploy runs created from the day's start on that can ship them (the routes' bound,
@@ -514,8 +485,8 @@ func (s *Store) readDeliveryDays(ctx context.Context, repos []keptRepo, days []t
 // it reads no job of a PR-checks run (delivery.ReadCIDays), and each day's read says so
 // (deliveryRead.checkJobsUnread): its PR-checks runs, their refusals and what attributes them are
 // read as before, and its rows of pr-ci hold the runs' series alone.
-func (s *Store) readDeliveryDayInputs(ctx context.Context, repos []keptRepo, days []time.Time, applyRows map[string]*delivery.ApplyRows,
-	postedRows map[string]postedRecord, checkJobs bool) ([]deliveryDayInputs, error) {
+func (s *Store) readDeliveryDays(ctx context.Context, repos []keptRepo, days []time.Time, applyRows map[string]*delivery.ApplyRows,
+	postedRows map[string]postedRecord, checkJobs bool) ([]deliveryRead, error) {
 	if len(days) == 0 {
 		return nil, nil
 	}
@@ -593,7 +564,7 @@ func (s *Store) readDeliveryDayInputs(ctx context.Context, repos []keptRepo, day
 		times.attribution += time.Since(attributed)
 	}
 
-	inputs := make([]deliveryDayInputs, len(days))
+	built := make([]deliveryRead, len(days))
 	// shipping is each repository's deploys among the apply runs its days take their part of
 	// (readShipping), judged and indexed once for every day of the read, as ComputeAtRead judges
 	// its own: from applyRows where it holds them, else from the read's own (DaysDeploys.Applies),
@@ -637,9 +608,10 @@ func (s *Store) readDeliveryDayInputs(ctx context.Context, repos []keptRepo, day
 			dayReads[i].deploys, dayReads[i].applies, dayReads[i].ci = one.deploys.Deploys[d], applies, one.ci[d].CIRows
 			dayReads[i].refused, dayReads[i].ciRefused = refusal, one.ci[d].Refused
 		}
-		inputs[d] = deliveryDayInputs{day: day, prs: prs[d], refused: refused[d], repos: dayReads, attribute: attribute, checkJobs: checkJobs}
+		built[d] = deliveryReadOf(day, repos, prs[d], refused[d], dayReads, attribute)
+		built[d].checkJobsUnread = !checkJobs
 	}
-	return inputs, nil
+	return built, nil
 }
 
 // deliveryReadOf is the day's rows from what a read of the day holds: prs, the pull requests merged

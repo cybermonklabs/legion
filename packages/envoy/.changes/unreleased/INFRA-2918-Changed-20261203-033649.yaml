@@ -1,8 +1,0 @@
-kind: Changed
-body: |-
-  The Evals tab refresher reuses day inputs across bursts of deploy job changes and reads the
-  changed jobs again before rebuilding the day rows. It records when it must read days in full
-  and how many bytes it keeps between pages.
-time: 2026-12-03T03:36:49.000000000Z
-custom:
-    Issue: INFRA-2918

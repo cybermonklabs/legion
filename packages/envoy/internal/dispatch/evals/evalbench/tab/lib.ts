@@ -4105,7 +4105,7 @@ export function timelineCli(argv: readonly string[]): number {
   return 0;
 }
 
-/** Summarizes the logged refresher pages during phase C, before its undo. */
+/** Summarizes the naming time of the refresher pages logged during phase C, before its undo. */
 export function daysReadLine(server: readonly string[], drive: readonly string[]): string | null {
   const boundary = (key: "began" | "ended"): number | null => {
     const marker = new RegExp(`^MARK phase C ${key}_unix_us=(\\d+)$`);
@@ -4118,34 +4118,20 @@ export function daysReadLine(server: readonly string[], drive: readonly string[]
   const began = boundary("began");
   const ended = boundary("ended");
   if (began === null || ended === null || ended < began) return null;
-  const reads = { kept: [] as number[], full: [] as number[] };
-  const fallbacks = new Map<string, number>();
-  let bytes = 0;
+  const naming: number[] = [];
   for (const line of server) {
     if (!line.includes(`msg=${JSON.stringify(LOGGED.page)}`)) continue;
     const page = loggedOf(line, LOGGED.page);
     const at = page.number("read_unix_us") || page.number("pass_began_unix_us");
-    const naming = page.number("naming_ms");
-    const kind = page.text("day_reads");
-    if (at === null || at < began || at >= ended || naming === null) continue;
-    if (kind !== "kept" && kind !== "full") continue;
-    reads[kind].push(naming);
-    bytes = Math.max(bytes, page.number("kept_bytes") ?? 0);
-    if (kind === "full") {
-      const fallback = page.text("fallback") || "none";
-      fallbacks.set(fallback, (fallbacks.get(fallback) ?? 0) + 1);
-    }
+    const took = page.number("naming_ms");
+    if (at === null || at < began || at >= ended || took === null) continue;
+    naming.push(took);
   }
-  const timing = (kind: "kept" | "full"): string => {
-    const values = reads[kind];
-    return (
-      `${kind}=${values.length} ${kind}_naming_ms_median=${ms(quantileOf(values, 0.5))} ` +
-      `${kind}_naming_ms_p90=${ms(quantileOf(values, 0.9))} ` +
-      `${kind}_naming_ms_max=${ms(values.length === 0 ? null : Math.max(...values))}`
-    );
-  };
-  const cases = [...fallbacks.keys()].sort().map((key) => `${key}:${fallbacks.get(key)}`);
-  return `RESULT tab recompute daysread phase=C ${timing("kept")} ${timing("full")} fallbacks=[${cases.join(",")}] max_kept_bytes=${bytes}`;
+  return (
+    `RESULT tab recompute daysread phase=C pages=${naming.length} ` +
+    `naming_ms_median=${ms(quantileOf(naming, 0.5))} naming_ms_p90=${ms(quantileOf(naming, 0.9))} ` +
+    `naming_ms_max=${ms(naming.length === 0 ? null : Math.max(...naming))}`
+  );
 }
 
 function daysReadCli(argv: readonly string[]): number {

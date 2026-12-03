@@ -171,11 +171,15 @@ type refresh struct {
 	walkFirst map[walkKey]map[evalKey]time.Time
 	walkFrom  map[walkKey]time.Time
 	since     map[string]LegionSince
-	// Reads and write markers start empty on every page. The burst keeps only inputs: a later
-	// page still names and writes each day again, even when it builds the day from kept inputs.
-	// The walk starts with empty markers too, and gets its inputs from its own reads.
-	// deployRepos is read after the page's changes, so the first run of a repository can bring
-	// in its rows.
+	// reads, done and unowned hold for one page (page sets them anew) and then the walks: a page
+	// writes a day once, from one read of it, and a change to that day committed after the read
+	// is on a later page, which must read and write the day again. Kept for the whole pass, they
+	// would let that page skip the day while its cursor moved past the change, and the day would
+	// stand stale until another change named it. The walk sets done anew too, since it computes
+	// every day it reaches, a day a page wrote included. deployRepos is the page's one read of the
+	// repositories whose rows of the evals that read the deploy repository are kept
+	// (readDeployRepos), made after the page has read its changes, so a repository whose first run
+	// is among them has its rows written.
 	reads       map[time.Time]deliveryRead
 	done        map[builtDay]bool
 	unowned     map[string]bool
@@ -186,9 +190,7 @@ type refresh struct {
 	skipCheckJobs bool
 	// serving is the page's one read of the serving records (servingNext): what tells a day the
 	// stored rows are whole through from one they are not.
-	serving   map[walkKey]servingState
-	keptReads *keptDayReads // the loop's burst, nil when keeping is off
-	dayPage   *keptDayPage  // only set for the delivery work of a page
+	serving map[walkKey]servingState
 	// release is the loop's watch of the release rule (releaseWatch), which load takes from the
 	// loop's seeding; rebuilding is the rebuild that is building, as the pass's walks read it
 	// (rebuildDays); and staging, while a rebuild's walk builds a batch, the days it built, which
@@ -246,7 +248,9 @@ type refresh struct {
 // pull requests it attributed, summed over the page's reads (dayReadTimes), which split the time
 // from the read of the changes to the first write of the delivery rows (dispatch://INFRA-2918,
 // the recompute at ten times the rate); the time of its naming's reads of the days an item of the
-// days it names left (nameLeft, refresh.nameLeft), which the day reads leave out; and, of its first
+// days it names left (nameLeft, refresh.nameLeft), which the day reads leave out; the time its
+// delivery work spent naming the days it writes before it wrote them, its day reads included
+// (naming, which the line states with nameLeft added, as naming_ms); and, of its first
 // write of the delivery rows, when the rows and the members ended, how many members it wrote in
 // how many runs, and what its fold of the stored figures timed and counted (dayWriteTimes).
 //
@@ -260,23 +264,20 @@ type refresh struct {
 // first write of a family is the page's first, which delivery and legion state too, and the
 // page's reads of the delivery days hold its checkpoints' reads with its own.
 type pageTimes struct {
-	after, through            int64
-	changes                   int
-	read                      time.Time
-	delivery, legion          dayWriteTimes
-	spans                     int
-	committed                 time.Time
-	reads                     dayReadTimes
-	dayReads                  time.Duration
-	nameLeft                  time.Duration
-	keptJobs, rejudge, naming time.Duration
-	dayReadKind, fallback     string
-	keptDays                  int
-	keptBytes                 int64
-	rewrites                  int
-	rewrite                   rewriteTimes
-	rewriteTotal              time.Duration
-	checkpoint                struct{ delivery, legion dayWriteTimes }
+	after, through   int64
+	changes          int
+	read             time.Time
+	delivery, legion dayWriteTimes
+	spans            int
+	committed        time.Time
+	reads            dayReadTimes
+	dayReads         time.Duration
+	nameLeft         time.Duration
+	naming           time.Duration
+	rewrites         int
+	rewrite          rewriteTimes
+	rewriteTotal     time.Duration
+	checkpoint       struct{ delivery, legion dayWriteTimes }
 }
 
 // dayWrite is where a write of walk's day rows records its times (writeDaysAs): on the page's trace,
@@ -343,10 +344,6 @@ func (r *refresh) logPage() {
 	rewrite := &trace.rewrite
 	slog.Log(ctx, level, "dispatch: the eval day-row refresher read a page of changes",
 		"after", trace.after, "through", trace.through, "changes", trace.changes,
-		"day_reads", trace.dayReadKind, "fallback", trace.fallback,
-		"kept_days", trace.keptDays, "kept_bytes", trace.keptBytes,
-		"kept_jobs_ms", Milliseconds(trace.keptJobs), "rejudge_ms", Milliseconds(trace.rejudge),
-		"naming_ms", Milliseconds(trace.naming),
 		"pass_began_unix_us", UnixMicros(r.report.parts.began), "read_unix_us", UnixMicros(trace.read),
 		"delivery_began_unix_us", UnixMicros(trace.delivery.began), "delivery_rows_unix_us", UnixMicros(trace.delivery.rows),
 		"delivery_members_unix_us", UnixMicros(trace.delivery.members), "delivery_folded_unix_us", UnixMicros(trace.delivery.folded),
@@ -359,7 +356,7 @@ func (r *refresh) logPage() {
 		"legion_committed_unix_us", UnixMicros(trace.legion.committed),
 		"spans", trace.spans, "page_committed_unix_us", UnixMicros(trace.committed), "ended_unix_us", ended.UnixMicro(),
 		"attribution_ms", Milliseconds(trace.reads.attribution), "day_reads_ms", Milliseconds(trace.dayReads-trace.reads.attribution),
-		"name_left_ms", Milliseconds(trace.nameLeft),
+		"name_left_ms", Milliseconds(trace.nameLeft), "naming_ms", Milliseconds(trace.naming+trace.nameLeft),
 		"attributed_prs", trace.reads.pullRequests,
 		"rewrites", trace.rewrites, "rewrite_began_unix_us", UnixMicros(rewrite.began),
 		"rewrite_reads_ms", Milliseconds(rewrite.reads), "rewrite_deploys_read_ms", Milliseconds(rewrite.deploysRead),
@@ -566,8 +563,7 @@ type pageWork struct {
 	kept, keptWas []keptRepo
 	// defaults is the projects' default repositories commitPage publishes, nil where every project's
 	// stands published (syncDefaults, defaults.go).
-	defaults          *defaultsMove
-	publishedDefaults map[string]string
+	defaults *defaultsMove
 }
 
 // pullRequestRef is a pull request's row by its key; runRef a run's.
@@ -713,13 +709,7 @@ func (w *pageWork) restarts(projects []string) []walkKey {
 // changes, judged page by page, finds the cursor lost once the retention has passed since the last
 // read of the whole log, a prune having taken changes after it meanwhile. The rows are built as of
 // the pass's moment (now), whatever the page's reading.
-func (r *refresh) page(ctx context.Context, safe int64, limit int) (_ bool, pageErr error) {
-	defer func() {
-		if pageErr != nil && r.keptReads != nil {
-			*r.keptReads = keptDayReads{}
-		}
-		r.dayPage = nil
-	}()
+func (r *refresh) page(ctx context.Context, safe int64, limit int) (bool, error) {
 	r.beginPage()
 	parts := &r.report.parts
 	parts.pages++
@@ -734,10 +724,6 @@ func (r *refresh) page(ctx context.Context, safe int64, limit int) (_ bool, page
 	// read is how many changes the page read after its cursor, -1 where it read none (no cursor
 	// stood, or it was lost and moved to the head).
 	read := -1
-	var pageChanges []delivery.Change
-	if slog.Default().Enabled(ctx, slog.LevelInfo) {
-		r.trace = &pageTimes{after: cursors.changes.Seq, dayReadKind: "full", fallback: "K1"}
-	}
 	if !committed {
 		head, err := delivery.ChangesHead(ctx, r.store.database.Pool)
 		if err != nil {
@@ -765,15 +751,14 @@ func (r *refresh) page(ctx context.Context, safe int64, limit int) (_ bool, page
 				return false, fmt.Errorf("read the delivery changes after %d: %w", after.Seq, err)
 			}
 			moved.changes = after.Through(changes, limit, checked)
-			pageChanges = changes
 			for _, change := range changes {
 				work.addChange(change)
 			}
 			full = len(changes) == limit
 			parts.changes += len(changes)
 			read = len(changes)
-			if r.trace != nil {
-				r.trace.read = time.Now()
+			if slog.Default().Enabled(ctx, slog.LevelInfo) {
+				r.trace = &pageTimes{after: after.Seq, through: moved.changes.Seq, changes: len(changes), read: time.Now()}
 			}
 		}
 		parts.mark(partChanges)
@@ -804,10 +789,6 @@ func (r *refresh) page(ctx context.Context, safe int64, limit int) (_ bool, page
 		}
 		parts.mark(partEvents)
 	}
-	if r.trace != nil {
-		r.trace.through, r.trace.changes = moved.changes.Seq, max(read, 0)
-	}
-	r.beginKeptDays(work, cursors.changes.Seq, read)
 	if work.settings {
 		// The settings moved: the first days this pass read before were read under the old ones,
 		// so each is read again.
@@ -838,9 +819,6 @@ func (r *refresh) page(ctx context.Context, safe int64, limit int) (_ bool, page
 		return false, err
 	}
 	parts.mark(partDefaults)
-	if err := r.prepareKeptDays(ctx, work, pageChanges); err != nil {
-		return false, err
-	}
 	rebuilds, err := r.apply(ctx, work)
 	if intake != nil {
 		rebuilds = append(rebuilds, intake.spans...)
@@ -848,7 +826,6 @@ func (r *refresh) page(ctx context.Context, safe int64, limit int) (_ bool, page
 	if err != nil {
 		return false, err
 	}
-	r.finishKeptDays(work, moved.changes.Seq)
 	// Ordinarily the failure writes precede the cursors, so a failed write leaves its input
 	// changes to be read again. A page publishing a selection must use it after the commit.
 	afterPublish := work.defaults != nil || work.record
@@ -1144,9 +1121,6 @@ const owedRounds = 3
 // Where such a day moves what other days hold, they are written with it in a commit of their own
 // (commitSpans).
 func (r *refresh) writeOwed(ctx context.Context) error {
-	// Owed days after the commit may have been named by writes newer than the page's cursor.
-	// They must not reuse or populate the burst's reads.
-	r.dayPage = nil
 	for range owedRounds {
 		owed, err := r.store.owedDays(ctx, r.owners)
 		if err != nil || len(owed) == 0 {
@@ -1213,25 +1187,6 @@ func (r *refresh) applyDelivery(ctx context.Context, w *pageWork, owed []owedDay
 		family = deliveryBesideChecks
 	}
 	defer func() { r.skipCheckJobs = false }()
-	if r.dayPage != nil && !r.skipCheckJobs {
-		for _, in := range r.keptReads.days {
-			if !in.input.checkJobs {
-				r.dropKeptDays("K13")
-				break
-			}
-		}
-	}
-	span, err := r.nameAndWriteDelivery(ctx, w, owed, besides, served, family)
-	if err == errRepeatNaming {
-		// A cap or new owner can appear in any naming round, including nameLeft.
-		// No delivery rows have been written yet. Name every day again from full reads.
-		clear(r.reads)
-		return r.nameAndWriteDelivery(ctx, w, owed, besides, served, family)
-	}
-	return span, err
-}
-
-func (r *refresh) nameAndWriteDelivery(ctx context.Context, w *pageWork, owed []owedDay, besides []string, served *time.Time, family dayFamily) (*spanWrite, error) {
 	began := time.Now()
 	if len(besides) > 0 {
 		family = family.less(besides...)
@@ -1827,27 +1782,6 @@ func (r *refresh) readDays(ctx context.Context, days []time.Time, applies map[st
 	if err != nil {
 		return err
 	}
-	page := r.dayPage
-	if applies != nil || posted != nil {
-		page = nil
-	}
-	if page != nil && page.fallback == "" {
-		full := unread[:0]
-		for _, day := range unread {
-			if held, ok := r.keptReads.days[day]; ok {
-				page.used = true
-				if err := r.rememberDayRead(held.input.build(kept)); err != nil {
-					return err
-				}
-			} else {
-				full = append(full, day)
-			}
-		}
-		unread = full
-		if len(unread) == 0 {
-			return nil
-		}
-	}
 	// The refresher's reads of its delivery days reuse and fill the attribution cache.
 	if !r.store.attributionCacheOff {
 		ctx = withAttributionCache(ctx)
@@ -1856,40 +1790,22 @@ func (r *refresh) readDays(ctx context.Context, days []time.Time, applies map[st
 	if r.trace != nil {
 		ctx, began = withDayReadTimes(ctx, &r.trace.reads), time.Now()
 	}
-	inputs, err := r.store.readDeliveryDayInputs(ctx, kept, unread, applies, posted, !r.skipCheckJobs)
-	if err == nil {
-		for _, in := range inputs {
-			err = r.rememberDayRead(in.build(kept))
-			if err != nil {
-				break
-			}
-			if page != nil && page.collect && !r.keepDay(in) && page.used {
-				err = errRepeatNaming
-				break
-			}
-		}
-	}
+	reads, err := r.store.readDeliveryDays(ctx, kept, unread, applies, posted, !r.skipCheckJobs)
 	if r.trace != nil {
 		r.trace.dayReads += time.Since(began)
 	}
-	return err
-}
-
-func (r *refresh) rememberDayRead(read deliveryRead) error {
-	for _, window := range read.refused {
-		slog.Warn("dispatch: the eval day-row refresher drops a delivery day's rows of the evals a window past the bound decides",
-			"day", read.Day.Format(time.DateOnly), "window", window.Window(), "repo", window.Repo, "bound", window.Bound,
-			"evals", strings.Join(window.evals, ","), "reason", window.String())
+	if err != nil {
+		return err
 	}
-	before := len(r.owners)
-	r.noteOwners(read.owners())
-	if page := r.dayPage; page != nil && page.fallback == "" && len(r.owners) != before {
-		r.dropKeptDays("K10")
-		if page.used {
-			return errRepeatNaming
+	for i, read := range reads {
+		for _, window := range read.refused {
+			slog.Warn("dispatch: the eval day-row refresher drops a delivery day's rows of the evals a window past the bound decides",
+				"day", read.Day.Format(time.DateOnly), "window", window.Window(), "repo", window.Repo, "bound", window.Bound,
+				"evals", strings.Join(window.evals, ","), "reason", window.String())
 		}
+		r.noteOwners(read.owners())
+		r.reads[unread[i]] = read
 	}
-	r.reads[read.Day] = read
 	return nil
 }
 
