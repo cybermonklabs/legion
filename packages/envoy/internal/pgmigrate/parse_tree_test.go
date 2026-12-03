@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -762,7 +761,7 @@ func TestTheTypedReaderRefusesEveryTextAfterATrap(t *testing.T) {
 	ctx := testwait.Context(t)
 	goTool, err := exec.LookPath("go")
 	if err != nil {
-		goTool = filepath.Join(runtime.GOROOT(), "bin", "go")
+		t.Fatalf("the go tool is needed to build testdata/trapchild: %v", err)
 	}
 	binary := filepath.Join(t.TempDir(), "trapchild")
 	// go test runs a package's tests in the package's directory, so the build reads its testdata.
