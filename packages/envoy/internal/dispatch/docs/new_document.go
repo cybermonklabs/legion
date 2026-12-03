@@ -22,9 +22,9 @@ import (
 // batch in the write phase.
 
 // ArtifactColumns is the canonical artifact column list ScanArtifact reads. role is read through
-// coalesce because model.Artifact carries it as "" when the document plays no role, and retired_at
-// as whether it is set (model.Artifact.Retired).
-const ArtifactColumns = `id::text, issue_key, project_key, session_id, ref_key, slug, name, kind, is_primary, coalesce(role, ''), created_by, created_at, retired_at is not null`
+// coalesce because model.Artifact carries it as "" when the document plays no role, and
+// model.Artifact.Retired as whether artifact_retirements holds a row for the document.
+const ArtifactColumns = `id::text, issue_key, project_key, session_id, ref_key, slug, name, kind, is_primary, coalesce(role, ''), created_by, created_at, exists (select 1 from artifact_retirements r where r.artifact_id = artifacts.id)`
 
 // ScanArtifact reads ArtifactColumns; extra receives the columns a row carries after them. A
 // session-owned artifact's project is "".

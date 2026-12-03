@@ -78,8 +78,8 @@ var errRetirementReason = errors.New("docs: a retirement needs a reason")
 // its own broker after its commit.
 var retirementEvents = events.NewBroker()
 
-// RetireDocument retires the document artifactID, any document, inside tx: it sets
-// artifacts.retired_at and clears the document's role, states the document's
+// RetireDocument retires the document artifactID, any document, inside tx: it inserts a row into
+// artifact_retirements and clears the document's role, states the document's
 // artifact node gone, appends one document.retired event naming the reason, and supersedes the
 // approval the document holds, which it reports. The document keeps its row, its versions, its
 // reviews, its comments, its block texts and its slug, so its versions stay readable and a
@@ -120,8 +120,9 @@ func RetireDocument(ctx context.Context, tx pgx.Tx, artifactID string, actor mod
 	var createdAt time.Time
 	var retired bool
 	if err := tx.QueryRow(ctx, `
-		select ref_key, coalesce(role, ''), session_id, created_by, created_at, retired_at is not null
-		from artifacts where id = $1
+		select a.ref_key, coalesce(a.role, ''), a.session_id, a.created_by, a.created_at,
+		       exists (select 1 from artifact_retirements r where r.artifact_id = a.id)
+		from artifacts a where a.id = $1
 	`, artifactID).Scan(&refKey, &role, &session, &createdBy, &createdAt, &retired); err != nil {
 		return Retirement{}, fmt.Errorf("read the document to retire: %w", err)
 	}
@@ -132,8 +133,11 @@ func RetireDocument(ctx context.Context, tx pgx.Tx, artifactID string, actor mod
 	if err != nil {
 		return Retirement{}, err
 	}
-	if _, err := tx.Exec(ctx, `update artifacts set retired_at = now(), role = null where id = $1`, artifactID); err != nil {
+	if _, err := tx.Exec(ctx, `insert into artifact_retirements (artifact_id) values ($1)`, artifactID); err != nil {
 		return Retirement{}, fmt.Errorf("retire the document: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `update artifacts set role = null where id = $1`, artifactID); err != nil {
+		return Retirement{}, fmt.Errorf("clear the retired document's role: %w", err)
 	}
 	superseded, err := standingApproval(ctx, tx, artifactID)
 	if err != nil {
@@ -156,11 +160,11 @@ func RetireDocument(ctx context.Context, tx pgx.Tx, artifactID string, actor mod
 	return Retirement{Event: event, SupersededApproval: superseded}, nil
 }
 
-// documentRetired is whether the document whose id is room is retired (artifacts.retired_at),
+// documentRetired is whether the document whose id is room is retired (artifact_retirements),
 // read from q.
 func documentRetired(ctx context.Context, q Queryer, room string) (bool, error) {
 	var retired bool
-	if err := q.QueryRow(ctx, `select retired_at is not null from artifacts where id = $1`, room).Scan(&retired); err != nil {
+	if err := q.QueryRow(ctx, `select exists (select 1 from artifact_retirements r where r.artifact_id = a.id) from artifacts a where a.id = $1`, room).Scan(&retired); err != nil {
 		return false, fmt.Errorf("read whether the document is retired: %w", err)
 	}
 	return retired, nil

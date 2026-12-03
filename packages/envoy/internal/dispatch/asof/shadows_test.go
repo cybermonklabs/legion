@@ -18,9 +18,9 @@ import (
 // shadowedTables are the tables the plan's decision 2 gives a shadow, events among them, and
 // graph_tuples, whose shadow holds no row at any cut (emptyAtEveryCut).
 var shadowedTables = []string{
-	"events", "issues", "asks", "comments", "messages", "artifacts", "artifact_versions",
-	"artifact_reviews", "check_results", "check_result_retractions", "issue_links",
-	"issue_external_links", "issue_components", "priority_tuples", "projects",
+	"events", "issues", "asks", "comments", "messages", "artifacts", "artifact_retirements",
+	"artifact_versions", "artifact_reviews", "check_results", "check_result_retractions",
+	"issue_links", "issue_external_links", "issue_components", "priority_tuples", "projects",
 	"ask_followers", "comment_deliveries", "message_deliveries", "graph_tuples",
 }
 
@@ -246,6 +246,13 @@ func seedEveryShadowedTable(t *testing.T, w world) {
 	}
 	w.exec(`insert into artifact_versions (artifact_id, number, markdown, created_at) values ($1, 1, 'The spec of every table.', $2)`, spec, made)
 	w.event(issueOwned("ASOF-1"), "artifact.created", alice, map[string]any{"artifact": map[string]any{"id": spec}}, made)
+	var retiredDoc string
+	if err := w.database.Pool.QueryRow(ctx, `
+		insert into artifacts (issue_key, project_key, slug, name, kind, created_by, created_at)
+		values ('ASOF-1', 'ASOF', 'retired-md', 'retired.md', 'doc', $1, $2) returning id::text`, w.encode(alice), made).Scan(&retiredDoc); err != nil {
+		t.Fatalf("insert a retired document: %v", err)
+	}
+	w.exec(`insert into artifact_retirements (artifact_id, retired_at) values ($1, $2)`, retiredDoc, made)
 	w.exec(`insert into artifact_reviews (artifact_id, version, state, actor, created_at) values ($1, 1, 'approved', $2, $3)`,
 		spec, w.encode(alice), made)
 	var result string
@@ -1029,9 +1036,10 @@ func TestAnArtifactRenamedAfterTheCutCarriesItsOldName(t *testing.T) {
 	}
 }
 
-// A retirement clears the document's role and records the role it held in its document.retired
-// event (docs.RetireDocument), so at a cut before the retirement the document stands with that
-// role and no retired_at, and at a cut after it, with neither.
+// A retirement clears the document's role, inserts its artifact_retirements row and records the
+// role it held in its document.retired event (docs.RetireDocument), so at a cut before the
+// retirement the document stands with that role and no retirement row, and at a cut after it, with
+// no role and a retirement row.
 func TestADocumentRetiredAfterTheCutHoldsItsRoleAtTheCut(t *testing.T) {
 	w := newWorld(t)
 	ctx := context.Background()
@@ -1048,7 +1056,8 @@ func TestADocumentRetiredAfterTheCutHoldsItsRoleAtTheCut(t *testing.T) {
 		t.Fatalf("insert the plan document: %v", err)
 	}
 	retired := when(t, "2026-11-10T12:00:00Z")
-	w.exec(`update artifacts set retired_at = $2, role = null where id = $1`, id, retired)
+	w.exec(`insert into artifact_retirements (artifact_id, retired_at) values ($1, $2)`, id, retired)
+	w.exec(`update artifacts set role = null where id = $1`, id)
 	w.event(issueOwned(key), model.DocumentRetiredEventType, alice, model.DocumentRetiredEventPayload{
 		ArtifactID: id, RefKey: key, Name: "plan.md", Role: "plan", Reason: "folded into the spec",
 	}, retired)
@@ -1062,7 +1071,9 @@ func TestADocumentRetiredAfterTheCutHoldsItsRoleAtTheCut(t *testing.T) {
 		{"2026-11-10T13:00:00Z", nil, true},
 	} {
 		t.Run(row.cut, func(t *testing.T) {
-			rows, err := w.database.Pool.Query(atCut(t, row.cut), `select id::text, role, retired_at from artifacts where issue_key = $1`, key)
+			rows, err := w.database.Pool.Query(atCut(t, row.cut), `
+				select a.id::text, a.role, exists (select 1 from artifact_retirements r where r.artifact_id = a.id) as retired
+				from artifacts a where a.issue_key = $1`, key)
 			read := scanAll(t, rows, err)
 			if len(read) != 1 || read[0]["id"] != id {
 				t.Fatalf("the shadow's documents of %s at the cut = %v, want the plan document alone", key, read)
@@ -1070,8 +1081,8 @@ func TestADocumentRetiredAfterTheCutHoldsItsRoleAtTheCut(t *testing.T) {
 			if read[0]["role"] != row.role {
 				t.Errorf("the document's role at the cut = %v, want %v", read[0]["role"], row.role)
 			}
-			if got := read[0]["retired_at"] != nil; got != row.retired {
-				t.Errorf("the document is retired at the cut: %t, want %t", got, row.retired)
+			if got := read[0]["retired"]; got != row.retired {
+				t.Errorf("the document is retired at the cut: %v, want %t", got, row.retired)
 			}
 		})
 	}

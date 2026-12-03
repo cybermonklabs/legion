@@ -45,11 +45,16 @@ func TestDecisionsDocumentsAndDecisionsDocumentOfAnswerTheSameDocuments(t *testi
 		}
 		var id string
 		if err := tx.QueryRow(ctx, `
-			insert into artifacts (issue_key, project_key, slug, name, kind, role, created_by, retired_at)
-			values ($1, $2, $3, $3, $4, $5, '{"kind":"user","id":"alice"}', case when $6 then now() end)
+			insert into artifacts (issue_key, project_key, slug, name, kind, role, created_by)
+			values ($1, $2, $3, $3, $4, $5, '{"kind":"user","id":"alice"}')
 			returning id::text
-		`, owner, c.project, c.slug, c.kind, c.role, c.retired).Scan(&id); err != nil {
+		`, owner, c.project, c.slug, c.kind, c.role).Scan(&id); err != nil {
 			t.Fatalf("%s: store the document: %v", c.name, err)
+		}
+		if c.retired {
+			if _, err := tx.Exec(ctx, `insert into artifact_retirements (artifact_id) values ($1::uuid)`, id); err != nil {
+				t.Fatalf("%s: retire the document: %v", c.name, err)
+			}
 		}
 		var listed, named bool
 		if err := tx.QueryRow(ctx, `select exists (select 1 from decisions_documents() d where d.id = $1::uuid)`, id).Scan(&listed); err != nil {

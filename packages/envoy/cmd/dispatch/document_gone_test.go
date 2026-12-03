@@ -365,7 +365,7 @@ func TestNoReadReachesTheDecisionsDocument(t *testing.T) {
 	}
 	t.Logf("/healthz answers decisions_step_owed 0 after the step's passes")
 	var retired bool
-	if err := database.QueryRow(ctx, `select role, retired_at is not null from artifacts where id = $1::uuid`, decisions).Scan(&role, &retired); err != nil || role != nil || !retired {
+	if err := database.QueryRow(ctx, `select a.role, exists (select 1 from artifact_retirements r where r.artifact_id = a.id) from artifacts a where a.id = $1::uuid`, decisions).Scan(&role, &retired); err != nil || role != nil || !retired {
 		t.Fatalf("after the conversion the document reads role %v and retired %t (%v), want no role and retired", role, retired, err)
 	}
 	var refKey string

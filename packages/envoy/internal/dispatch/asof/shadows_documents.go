@@ -9,15 +9,13 @@ package asof
 //     keys it.
 //   - last_seq: the newest seq of the document's own events at the cut, as the append sets it; 0
 //     for a document whose events are its issue's.
-//   - retired_at: the row's where the retirement was at or before the cut, else null: a document
-//     retired since stands at the cut, and every list at the cut holds it.
-//   - role: the row's, but for a document retired after the cut, whose retirement cleared its
-//     role (docs.RetireDocument): the role its first document.retired event records it held
-//     (model.DocumentRetiredEventPayload.Role), null where that event names none. The event is
-//     its owner's, an issue's or the project document's own, and is read through the owner's
-//     index (events_outbox_owner); only a document retired after the cut reads it. A role is set
-//     from the slug, at the insert or at the first version a release with the column writes
-//     (api/artifacts.go), and only the retirement clears it.
+//   - role: the row's, but for a document retired after the cut (public.artifact_retirements),
+//     whose retirement cleared its role (docs.RetireDocument): the role its first document.retired
+//     event records it held (model.DocumentRetiredEventPayload.Role), null where that event names
+//     none. The event is its owner's, an issue's or the project document's own, and is read
+//     through the owner's index (events_outbox_owner); only a document retired after the cut reads
+//     it. A role is set from the slug, at the insert or at the first version a release with the
+//     column writes (api/artifacts.go), and only the retirement clears it.
 //   - Every other column: the row's. No write changes slug, kind, is_primary, created_by,
 //     project_key, ref_key or session_id.
 //
@@ -44,13 +42,23 @@ func artifactsShadow(cut string) string {
 		coalesce((select e.seq from public.events e where e.artifact_id = a.id and e.created_at <= ` + cut + `
 			order by e.seq desc limit 1), 0) as last_seq,
 		a.session_id as session_id,
-		case when a.retired_at > ` + cut + ` then (
+		case when exists (
+			select 1 from public.artifact_retirements r
+			where r.artifact_id = a.id and r.retired_at > ` + cut + `
+		) then (
 			select nullif(r.payload->>'role', '') from public.events r
 			where r.type = 'document.retired'
 				and coalesce(r.issue_key, r.artifact_id::text, r.project_key) = coalesce(a.issue_key, a.id::text)
 				and r.payload->>'artifact_id' = a.id::text
-			order by r.id limit 1) else a.role end as role,
-		case when a.retired_at <= ` + cut + ` then a.retired_at end as retired_at
+			order by r.id limit 1) else a.role end as role
 	from public.artifacts a
 	where a.created_at <= ` + cut
+}
+
+// artifactRetirementsShadow is decision 2's artifact_retirements: each retirement recorded at or
+// before the cut (retired_at, the retiring transaction's now()). A document retired after the cut
+// has no row here, so it stands at the cut and every list at the cut holds it. Every column is the
+// row's own, and nothing updates a retirement row.
+func artifactRetirementsShadow(cut string) string {
+	return "select * from public.artifact_retirements where retired_at <= " + cut
 }

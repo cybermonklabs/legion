@@ -721,7 +721,7 @@ func logTo(logger *slog.Logger) *slog.Logger {
 // artifactOwner is what a write to a document reads of it: its issue (nil for a project's own
 // document), its project, and, where lockArtifactOwner loaded it, its slug, name, whether it is
 // its issue's spec (Primary) and whether it is retired (Retired); another reader may set the owner
-// fields alone. Retired (artifacts.retired_at, RetireDocument) is read in the statement after the
+// fields alone. Retired (artifact_retirements, RetireDocument) is read in the statement after the
 // owner's lock, which the retirement takes too: a writer that holds the lock reads a retirement
 // that committed before it, and no retirement commits until the writer's transaction ends.
 type artifactOwner struct {
@@ -751,7 +751,7 @@ func lockArtifactOwner(ctx context.Context, tx pgx.Tx, artifactID string) (artif
 	}
 	if owner.IssueKey == nil {
 		if err := store.LockOwnerAndRead(ctx, tx, store.ArtifactOwner(artifactID), `
-			select retired_at is not null from artifacts where id = $1 and issue_key is null
+			select exists (select 1 from artifact_retirements r where r.artifact_id = a.id) from artifacts a where a.id = $1 and a.issue_key is null
 		`, []any{artifactID}, &owner.Retired); err != nil {
 			return artifactOwner{}, false, fmt.Errorf("lock and read document artifact: %w", err)
 		}
@@ -759,7 +759,7 @@ func lockArtifactOwner(ctx context.Context, tx pgx.Tx, artifactID string) (artif
 	}
 	var open bool
 	if err := store.LockOwnerAndRead(ctx, tx, store.IssueOwner(*owner.IssueKey), `
-		select i.closed_at is null, a.retired_at is not null
+		select i.closed_at is null, exists (select 1 from artifact_retirements r where r.artifact_id = a.id)
 		from issues i, artifacts a where i.key = $1 and a.id = $2
 	`, []any{*owner.IssueKey, artifactID}, &open, &owner.Retired); err != nil {
 		return artifactOwner{}, false, fmt.Errorf("lock and read document issue: %w", err)
@@ -2946,12 +2946,12 @@ func (s *Service) recheckResidentIssues(ctx context.Context) {
 
 // residentArtifactsStatement reads which of the documents in $1 still have an artifacts row that
 // is not retired. It reads no kind: a row whose kind changed is no removal, and only a row that
-// has gone, or one a retirement marked (artifacts.retired_at, RetireDocument), is one
+// has gone, or one a retirement marked (artifact_retirements, RetireDocument), is one
 // (recheckRemovedRooms). $1 holds the resident rooms' own names, which are canonical uuids
 // because the admission refuses a socket whose room is spelled any other way (ServeHTTP): every
 // element is cast to uuid here, and one Postgres could not read as a uuid would error the whole
 // statement, taking the answer for every other room with it.
-const residentArtifactsStatement = `select id::text from artifacts where id = any($1::uuid[]) and retired_at is null`
+const residentArtifactsStatement = `select a.id::text from artifacts a where a.id = any($1::uuid[]) and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id)`
 
 // recheckRemovedRooms is the removal lane's work after each LISTEN stands: a removal or a
 // retirement notified while the hub had no connection reached nobody, and nothing says it again -

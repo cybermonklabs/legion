@@ -31,7 +31,8 @@ import (
 //     section's move and the Keep carried onto the decision's node, with the keeper's node, under
 //     the spec's event, and the decision_keeps row that projects the Keep (writeFacts), and last
 //     the decisions document's retirement (RetireDocument, writeRetiredNode): its artifact node
-//     stated gone, its artifacts row, the document.retired and the node's facts under it;
+//     stated gone, its artifact_retirements row and artifacts role clear, the document.retired
+//     and the node's facts under it;
 //   - the catch-up of a follow a process of the release before recorded (asks.CatchUpFollower,
 //     run by catchUpAsk): the issue's owner lock, the ask's row, the follower row marked, and the
 //     session's node and the ask node's followed_by under that build's ask.follower_added, an event
@@ -214,11 +215,17 @@ func conversionPath(t *testing.T) (*docsWriterRig, docsWriter) {
 				takes: []docsTableLock{{"graph_nodes", docsRowExclusiveMode}},
 			},
 			{
-				name: "the retired document's row", order: docsProjectionStep, names: "the retired document's node",
+				name: "the retired document's retirement row", order: docsProjectionStep, names: "the retired document's node",
+				hold:  holdDocsTableWrites("artifact_retirements"),
+				at:    "insert into artifact_retirements",
+				takes: []docsTableLock{{"artifact_retirements", docsRowExclusiveMode}},
+			},
+			{
+				name: "the retired document's role cleared", order: docsProjectionStep, names: "the retired document's node",
 				hold: gatedDocsWrites(r, "update", "artifacts", func() string {
-					return "new.id = " + docsLiteral(decisions) + "::uuid and new.retired_at is not null"
+					return "new.id = " + docsLiteral(decisions) + "::uuid and new.role is null"
 				}),
-				at:    "update artifacts set retired_at",
+				at:    "update artifacts set role = null",
 				takes: []docsTableLock{{"artifacts", docsRowExclusiveMode}},
 			},
 			docsGatedEventStep(r, retirement, model.DocumentRetiredEventType),
@@ -292,7 +299,7 @@ func conversionPath(t *testing.T) (*docsWriterRig, docsWriter) {
 						return fmt.Errorf("the third phase did %+v, want %s's section a decision and its decisions document retired", done, converted)
 					}
 					var gone bool
-					if err := r.database.Pool.QueryRow(ctx, `select retired_at is not null from artifacts where id = $1`, retired).Scan(&gone); err != nil || !gone {
+					if err := r.database.Pool.QueryRow(ctx, `select exists (select 1 from artifact_retirements where artifact_id = $1)`, retired).Scan(&gone); err != nil || !gone {
 						return fmt.Errorf("the decisions document of %s reads retired %v (%v), want it retired", converted, gone, err)
 					}
 					return nil

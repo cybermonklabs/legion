@@ -154,7 +154,7 @@ func (issue *restoreIssue) requireRetiredAndOwedNothing(decisions string) {
 	t.Helper()
 	ctx := context.Background()
 	var retired bool
-	if err := issue.database.Pool.QueryRow(ctx, `select retired_at is not null from artifacts where id = $1`, decisions).Scan(&retired); err != nil || !retired {
+	if err := issue.database.Pool.QueryRow(ctx, `select exists (select 1 from artifact_retirements where artifact_id = $1)`, decisions).Scan(&retired); err != nil || !retired {
 		t.Errorf("the decisions document reads retired %v (%v), want retired", retired, err)
 	}
 	if census, err := ReadDecisionsCensus(ctx, issue.database.Pool); err != nil || census.Documents != 0 || census.UnconvertedSections != 0 {

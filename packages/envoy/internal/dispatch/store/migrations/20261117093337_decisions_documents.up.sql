@@ -6,13 +6,13 @@
 -- documents it owes that work through this one function, and so do its count of what it owes,
 -- the census's lines and the two commands that run it by hand (graphcensus.ReadRestoreWork).
 -- The rule is written twice: here, and in refs.DecisionsDocumentOf, which spells the same
--- predicate over artifacts by its bare name, since a statement read at a past time names
--- artifacts through its shadow (asof) and a function's body reads the table itself. A change to
--- one is a change to both.
+-- predicate over artifacts and artifact_retirements by their bare names, since a statement read at
+-- a past time names both through their shadows (asof) and a function's body reads the tables
+-- themselves. A change to one is a change to both.
 --
 -- decisions_documents() answers (id, issue_key, ref_key) of each document of an issue that plays
 -- the role decisions, or, for a document stored before the role existed, whose role is null and
--- whose slug is decisions-md, and that is not retired (artifacts.retired_at null): a retired
+-- whose slug is decisions-md, and that is not retired (no row in artifact_retirements): a retired
 -- document holds nothing the step owes, and its retirement cleared its role, so its slug alone
 -- would otherwise find it again. A document a project holds, and a file, is none.
 --
@@ -29,6 +29,7 @@ create function decisions_documents()
   as $$
     select a.id, a.issue_key, a.ref_key
     from artifacts a
-    where a.issue_key is not null and a.kind = 'doc' and a.retired_at is null
+    where a.issue_key is not null and a.kind = 'doc'
+      and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id)
       and (a.role = 'decisions' or (a.role is null and a.slug = 'decisions-md'))
   $$;

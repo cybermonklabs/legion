@@ -2180,7 +2180,7 @@ func participantsOrEmpty(participants []model.Actor) []model.Actor {
 // issue's documents (docs.RetireDocument), and its own address and id still read it.
 const issueArtifactsStatement = `
 		select ` + docs.ArtifactColumns + `
-		from artifacts where issue_key = $1 and retired_at is null order by created_at, id
+		from artifacts where issue_key = $1 and not exists (select 1 from artifact_retirements r where r.artifact_id = artifacts.id) order by created_at, id
 	`
 
 func (s *server) loadArtifacts(ctx context.Context, q queryer, issueKey string) ([]model.Artifact, error) {
@@ -2401,14 +2401,14 @@ func isArtifactNotFound(err error) bool {
 func (s *server) loadDocumentReferences(ctx context.Context, q queryer, target artifactTarget) ([]model.Artifact, error) {
 	query := `
 		select ` + docs.ArtifactColumns + `
-		from artifacts where issue_key = $1 and kind = 'doc' and retired_at is null order by created_at, id`
+		from artifacts where issue_key = $1 and kind = 'doc' and not exists (select 1 from artifact_retirements r where r.artifact_id = artifacts.id) order by created_at, id`
 	value := target.Project
 	if target.IssueKey != nil {
 		value = *target.IssueKey
 	} else {
 		query = `
 			select ` + docs.ArtifactColumns + `
-			from artifacts where project_key = $1 and issue_key is null and kind = 'doc' and retired_at is null order by created_at, id`
+			from artifacts where project_key = $1 and issue_key is null and kind = 'doc' and not exists (select 1 from artifact_retirements r where r.artifact_id = artifacts.id) order by created_at, id`
 	}
 	rows, err := q.Query(ctx, query, value)
 	if err != nil {
@@ -2881,10 +2881,12 @@ func isSpecDocument(artifact model.Artifact) bool {
 // plays no role (documentPlays). A project document never plays a role, whatever its slug.
 // `alias` is empty where the query names no alias.
 func documentRolePredicate(alias, role string) string {
+	table := "artifacts"
 	if alias != "" {
+		table = alias
 		alias += "."
 	}
-	return `(` + alias + `role = '` + role + `' or (` + alias + `role is null and ` + alias + `retired_at is null and ` +
+	return `(` + alias + `role = '` + role + `' or (` + alias + `role is null and not exists (select 1 from artifact_retirements r where r.artifact_id = ` + table + `.id) and ` +
 		alias + `issue_key is not null and ` + alias + `slug = '` + model.RoleDocumentSlugs[role] + `'))`
 }
 
@@ -2949,14 +2951,14 @@ func readRetiredDocumentRefusal(ctx context.Context, q queryer, artifact model.A
 
 // refuseRetiredUnderOwnerLock is retiredDocumentRefusal's answer for artifact, named name by a
 // write of new text, where its row reads retired in tx, and nil where it does not. tx holds the lock
-// of the document's owner, which docs.RetireDocument takes before it sets retired_at
+// of the document's owner, which docs.RetireDocument takes before it writes artifact_retirements
 // (lockArtifactOwner) and which the write holds to its commit, so a retirement either committed
 // before this read and is read here, or waits for the write to end. A write's first test of the row
 // (model.Artifact.Retired) runs before that lock and spares the work for a document retired before
 // the request came; this read is the one that decides.
 func refuseRetiredUnderOwnerLock(ctx context.Context, tx pgx.Tx, artifact model.Artifact, name string) error {
 	var retired bool
-	if err := tx.QueryRow(ctx, `select retired_at is not null from artifacts where id = $1`, artifact.ID).Scan(&retired); err != nil {
+	if err := tx.QueryRow(ctx, `select exists (select 1 from artifact_retirements r where r.artifact_id = $1)`, artifact.ID).Scan(&retired); err != nil {
 		return fmt.Errorf("read whether the document is retired: %w", err)
 	}
 	if !retired {

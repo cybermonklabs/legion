@@ -1153,7 +1153,7 @@ for kind in two_asks issue_level body; do
   pass kinds "the section $heading ($kind) is the decision $decision: its heading id, its links as shaped, no from_ask, a citation of each of its asks (${further_asks[$kind]}), uncertainty high and the reason: ${further_cause[$kind]}"
 done
 query kinds "read whether the decisions document of $issue_a is retired" \
-  "select (retired_at is not null)::text from artifacts where id = '$decisions_a'"
+  "select exists (select 1 from artifact_retirements where artifact_id = '$decisions_a')::text"
 [[ "$answer" == true ]] || fail kinds "the decisions.md of $issue_a, holding a section of each further kind, retires" "retired: $answer"
 pass kinds "the decisions.md of $issue_a, which held a section of each of R9's four further kinds, is retired"
 

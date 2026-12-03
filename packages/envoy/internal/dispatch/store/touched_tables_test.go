@@ -15,7 +15,7 @@ import (
 // migration left off the list leaves its tables unmeasured.
 var thisChildsMigrations = []string{
 	"20261117002006_block_moved_to.up.sql",
-	"20261117002045_artifacts_retired_at.up.sql",
+	"20261117002045_artifact_retirements.up.sql",
 	"20261117093337_decisions_documents.up.sql",
 	"20261125163550_asks_node.up.sql",
 	"20261125163551_asks_node_index.up.sql",

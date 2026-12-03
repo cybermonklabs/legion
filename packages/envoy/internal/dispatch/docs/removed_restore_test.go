@@ -230,7 +230,7 @@ func TestTheRestoreTakesBackOnlyWhatNoPersonRemoved(t *testing.T) {
 		t.Fatalf("MovedTo(%s) = %+v, %t (%v), want the ask's own address %s", heading, reached, ok, err, want)
 	}
 	var retired bool
-	if err := issue.database.Pool.QueryRow(ctx, `select retired_at is not null from artifacts where id = $1`, decisions).Scan(&retired); err != nil || !retired {
+	if err := issue.database.Pool.QueryRow(ctx, `select exists (select 1 from artifact_retirements where artifact_id = $1)`, decisions).Scan(&retired); err != nil || !retired {
 		t.Fatalf("the decisions document reads retired %t (%v), want it retired", retired, err)
 	}
 	owed, err := countDecisionStepOwed(ctx, issue.database.Pool)

@@ -412,7 +412,7 @@ func (s *Service) restoreIssueDecisions(ctx context.Context, tx pgx.Tx, issue st
 	}
 	spec, found, err := readIssueDocument(ctx, tx, `
 		select `+issueDocumentColumns+` from artifacts a
-		where a.issue_key = $1 and a.is_primary and a.kind = 'doc' and a.retired_at is null
+		where a.issue_key = $1 and a.is_primary and a.kind = 'doc' and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id)
 	`, issue)
 	if err != nil {
 		return result, fmt.Errorf("read the spec of %s: %w", issue, err)
@@ -439,7 +439,7 @@ func (s *Service) restoreIssueDecisions(ctx context.Context, tx pgx.Tx, issue st
 	if err := tx.QueryRow(ctx, `
 		select coalesce((select a.ref_key from artifacts a
 		                 join document_block_versions owed on owed.artifact_id = a.id and owed.version is null
-		                 where a.issue_key = $1 and a.kind = 'doc' and a.retired_at is null
+		                 where a.issue_key = $1 and a.kind = 'doc' and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id)
 		                 order by a.created_at, a.id limit 1), '')
 	`, issue).Scan(&owing); err != nil {
 		return result, fmt.Errorf("read whether the documents of %s owe their block index: %w", issue, err)
@@ -573,7 +573,7 @@ func (r *issueRestore) readState(ctx context.Context) error {
 	}
 	documents, err := r.tx.Query(ctx, `
 		select `+issueDocumentColumns+` from artifacts a
-		where a.issue_key = $1 and a.kind = 'doc' and a.retired_at is null
+		where a.issue_key = $1 and a.kind = 'doc' and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id)
 		order by a.created_at, a.id
 	`, r.issue)
 	if err != nil {
@@ -595,7 +595,7 @@ func (r *issueRestore) readState(ctx context.Context) error {
 	blocks, err := r.tx.Query(ctx, `
 		select b.artifact_id::text, b.block_id, b.type from document_blocks b
 		join artifacts a on a.id = b.artifact_id
-		where a.issue_key = $1 and a.kind = 'doc' and a.retired_at is null and (b.artifact_id = $2::uuid or b.type = 'ask')
+		where a.issue_key = $1 and a.kind = 'doc' and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id) and (b.artifact_id = $2::uuid or b.type = 'ask')
 	`, r.issue, r.spec.id)
 	if err != nil {
 		return fmt.Errorf("read the blocks of the documents of %s: %w", r.issue, err)

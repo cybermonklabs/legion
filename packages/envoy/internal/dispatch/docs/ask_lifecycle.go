@@ -49,7 +49,7 @@ var errSettleJoined = errors.New("docs: an issue's documents settle outside ever
 // WriteIssueAskStates writes them. Leaving a retired document out of the list is the cheap first
 // pick, not the read that decides: WriteIssueAskStates reads each document's retirement again
 // under its owner's lock before it writes into it (retiredUnderOwnerLock).
-const issueDocumentIDs = `select id::text from artifacts where issue_key = $1 and kind = 'doc' and retired_at is null order by id`
+const issueDocumentIDs = `select a.id::text from artifacts a where a.issue_key = $1 and a.kind = 'doc' and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id) order by a.id`
 
 // issueDocumentRooms lists every document of the issue $1, a retired one too, in id order: the
 // order SettleIssueDocuments settles them. A retired document's settlement stores the updates it

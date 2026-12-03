@@ -356,7 +356,7 @@ func TestTheConversionTurnsEachSectionIntoANodeOrARuleDeletesIt(t *testing.T) {
 	}
 	var retired bool
 	var role *string
-	if err := issue.database.Pool.QueryRow(context.Background(), `select retired_at is not null, role from artifacts where id = $1`, decisions).Scan(&retired, &role); err != nil || !retired || role != nil {
+	if err := issue.database.Pool.QueryRow(context.Background(), `select exists (select 1 from artifact_retirements r where r.artifact_id = a.id), a.role from artifacts a where a.id = $1`, decisions).Scan(&retired, &role); err != nil || !retired || role != nil {
 		t.Errorf("the decisions document reads retired %v role %v (%v), want retired with no role", retired, role, err)
 	}
 	var authored int

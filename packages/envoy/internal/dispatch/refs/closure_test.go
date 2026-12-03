@@ -912,11 +912,14 @@ func TestTheReferencesReadListsTheIssueOfARetiredDocumentOnce(t *testing.T) {
 		t.Helper()
 		var id, refKey string
 		if err := tx.QueryRow(ctx, `
-			insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by, retired_at)
-			values ('CORE-2', 'CORE', $1, $1, 'doc', false, '{"kind":"user","id":"alice"}', now())
+			insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
+			values ('CORE-2', 'CORE', $1, $1, 'doc', false, '{"kind":"user","id":"alice"}')
 			returning id::text, ref_key
 		`, slug).Scan(&id, &refKey); err != nil {
 			t.Fatalf("create the retired document %s: %v", slug, err)
+		}
+		if _, err := tx.Exec(ctx, `insert into artifact_retirements (artifact_id) values ($1::uuid)`, id); err != nil {
+			t.Fatalf("retire document %s: %v", slug, err)
 		}
 		return id, refKey
 	}

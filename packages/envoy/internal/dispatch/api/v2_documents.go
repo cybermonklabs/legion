@@ -386,7 +386,7 @@ func (list *artifactList) where(condition string) {
 // the /api/v1 lists leave it out (issueArtifactsStatement), while its slug still reads it.
 func (list *artifactList) bySlugOrStanding(slug string) {
 	if slug == "" {
-		list.where("retired_at is null")
+		list.where("not exists (select 1 from artifact_retirements r where r.artifact_id = artifacts.id)")
 		return
 	}
 	placeholder := list.argument(slug)

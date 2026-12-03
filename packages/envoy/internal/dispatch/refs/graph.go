@@ -911,14 +911,15 @@ const RetiredDecisionsSlug = "decisions-md"
 // for the issue, the oldest, by created_at and then id. Every read that names the issue's decisions
 // document - the issue's decisions_artifact_id, the Decisions read's `document` and the decisions
 // step's restore - selects through it, so for an issue that holds two they name the same one.
-// It spells the function's predicate (migration 20261117093337) over `artifacts` by its bare name
-// rather than calling it: a function's body reads the table itself, while a statement read at a
-// past time names artifacts through its shadow (asof), which answers the row and its retirement
-// as they stood then. The two copies are one rule: a change to one is a change to both.
+// It spells the function's predicate (migration 20261117093337) over `artifacts` and
+// `artifact_retirements` by their bare names rather than calling it: a function's body reads the
+// tables themselves, while a statement read at a past time names both through their shadows
+// (asof), which answer the row and its retirement as they stood then. The two copies are one rule:
+// a change to one is a change to both.
 // kept for one release: decisions-documents-fn
 func DecisionsDocumentOf(issue string) string {
 	return `from artifacts a
-		where a.issue_key = ` + issue + ` and a.kind = 'doc' and a.retired_at is null
+		where a.issue_key = ` + issue + ` and a.kind = 'doc' and not exists (select 1 from artifact_retirements r where r.artifact_id = a.id)
 		  and (a.role = 'decisions' or (a.role is null and a.slug = '` + RetiredDecisionsSlug + `'))
 		order by a.created_at, a.id limit 1`
 }
@@ -927,7 +928,7 @@ func DecisionsDocumentOf(issue string) string {
 // is its latest version, by that version's authors. It belongs to its issue, else to the session
 // whose conversation owns it, else (a project document) to no node.
 //
-// The address of a retired document of an issue (artifacts.retired_at, docs.RetireDocument),
+// The address of a retired document of an issue (artifact_retirements, docs.RetireDocument),
 // `dispatch://KEY/artifact/<slug>` read by its ref_key, resolves to the issue KEY, whose node it
 // answers in the document's place: the document plays no part in
 // its issue any more, and a citation of it stays valid and reaches what took its place, the issue
@@ -940,7 +941,7 @@ func loadArtifactNodes(ctx context.Context, q Queryer, who model.Actor, _ string
 	}
 	rows, err := q.Query(ctx, `
 		select a.id::text, a.ref_key, a.issue_key, coalesce(a.project_key, ''), a.session_id, a.slug, a.name, a.kind, a.is_primary,
-		       a.created_by, a.created_at, latest.authors, latest.created_at, a.retired_at is not null
+		       a.created_by, a.created_at, latest.authors, latest.created_at, exists (select 1 from artifact_retirements r where r.artifact_id = a.id)
 		from artifacts a
 		left join lateral (
 			select v.authors, v.created_at from artifact_versions v

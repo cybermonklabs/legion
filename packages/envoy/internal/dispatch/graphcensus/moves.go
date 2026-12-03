@@ -50,7 +50,7 @@ type RestoreWork struct {
 // issue_key, ref_key): the catalog function decisions_documents()
 // (20261117093337_decisions_documents.up.sql), which spells a decisions document by its role or,
 // for one stored before the role existed, by its slug. A retired document is none of them
-// (artifacts.retired_at): it holds nothing the restore owes. refs.DecisionsDocumentOf spells the
+// (artifact_retirements): it holds nothing the restore owes. refs.DecisionsDocumentOf spells the
 // same predicate over artifacts by its bare name, for a statement read at a past time (asof), and
 // refs' TestDecisionsDocumentsAndDecisionsDocumentOfAnswerTheSameDocuments holds the two equal.
 // kept for one release: decisions-documents-fn

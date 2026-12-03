@@ -324,10 +324,14 @@ func TestTheDanglingCounterReadsBothSetsAroundAMove(t *testing.T) {
 		t.Fatalf("a move whose moved_to is retracted reads the moved set %v, want its two citations %v", moved, wantMoved)
 	}
 
-	// The document retired, as docs.RetireDocument retires it - retired_at set and its role
-	// cleared - in the transaction that emptied it: the citations of its address still dangle.
-	if _, err := database.Pool.Exec(ctx, `update artifacts set retired_at = now(), role = null where id = $1::uuid`, fixture.decisions.id); err != nil {
-		t.Fatalf("retire the decisions document: %v", err)
+	// The document retired, as docs.RetireDocument retires it - its artifact_retirements row
+	// written and its role cleared - in the transaction that emptied it: the citations of its
+	// address still dangle.
+	if _, err := database.Pool.Exec(ctx, `insert into artifact_retirements (artifact_id) values ($1::uuid)`, fixture.decisions.id); err != nil {
+		t.Fatalf("record the decisions document's retirement: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `update artifacts set role = null where id = $1::uuid`, fixture.decisions.id); err != nil {
+		t.Fatalf("clear the decisions document's role: %v", err)
 	}
 	if moved, _ = danglingOf(t, database, declining()); !reflect.DeepEqual(moved, wantMoved) {
 		t.Fatalf("once the decisions document is retired the moved set reads %v, want the move's two citations %v still", moved, wantMoved)

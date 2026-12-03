@@ -102,7 +102,7 @@ func TestRetireDocument(t *testing.T) {
 	}
 	var role *string
 	var retired bool
-	if err := database.Pool.QueryRow(ctx, `select role, retired_at is not null from artifacts where id = $1`, verification.ID).Scan(&role, &retired); err != nil {
+	if err := database.Pool.QueryRow(ctx, `select a.role, exists (select 1 from artifact_retirements r where r.artifact_id = a.id) from artifacts a where a.id = $1`, verification.ID).Scan(&role, &retired); err != nil {
 		t.Fatalf("read the retired row: %v", err)
 	}
 	if role != nil || !retired {
