@@ -67,7 +67,7 @@ func TestTaskNumberSurvivesAStoreRestartWithEveryColumn(t *testing.T) {
 func TestMigrationTaskNumbersAddsTheTakeColumnsAndFillsOnlyTurnStarted(t *testing.T) {
 	t.Parallel()
 	st := emptyStore(t)
-	migrateThrough(t, st, taskNumbersVersion-1)
+	migrateAllBut(t, st, taskNumbersVersion)
 	execTaskNumbersSQL(t, st, `insert into claims (token, project, tree, issue, role, generation, session, session_file,
 		state, serving_generation, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
 		values ('confirmed', 'legion', 'LEGION-209', 'LEGION-209', 'implementer', 1, 'ses_done', '', 'working', 1, 0, 0, 0, 0),
@@ -99,7 +99,7 @@ func TestMigrationTaskNumbersWayBackLetsTheReleaseBeforeReadAndReArmsTheFill(t *
 	t.Parallel()
 	ctx := t.Context()
 	st := emptyStore(t)
-	migrateThrough(t, st, taskNumbersVersion-1)
+	migrateAllBut(t, st, taskNumbersVersion)
 	execTaskNumbersSQL(t, st, `insert into claims (token, project, tree, issue, role, generation, session, session_file,
 		state, failure_cause, pending_cause, launch_failures, prompt_failures, prompt_retires, uncertain_streak)
 		values ('failed', 'legion', 'LEGION-209', 'LEGION-209', 'implementer', 1, 'ses_failed', '', 'failed', 'never_registered', '', 0, 0, 0, 0),

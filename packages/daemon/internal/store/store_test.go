@@ -810,12 +810,12 @@ func migrateThrough(t *testing.T, store *Store, version int) {
 	}
 }
 
-// aboveEveryOther is the five migration versions that stand above every other embedded migration,
+// aboveEveryOther is the six migration versions that stand above every other embedded migration,
 // in version order: 20261201223437_done_by_checks, 20261201223438_merged_new_work,
-// 20261202072600_task_copies, 20261202072700_pull_requests_by_task and
+// 20261202072600_task_copies, 20261202072700_pull_requests_by_task, 20261202105859_task_numbers and
 // 20261202160500_branch_refusals. A test that leaves them out builds a database of every migration
 // below 20261201223437.
-var aboveEveryOther = []int{doneByChecksVersion, mergedNewWorkVersion, migrations.TaskCopies, pullRequestsByTaskVersion, branchRefusalsVersion}
+var aboveEveryOther = []int{doneByChecksVersion, mergedNewWorkVersion, migrations.TaskCopies, pullRequestsByTaskVersion, taskNumbersVersion, branchRefusalsVersion}
 
 // phaseRowOf is the phases row of role on issue, read through st as the record reads it, and the
 // zero row where it holds none (record.PhaseRowOf). The migration tests read a row through the

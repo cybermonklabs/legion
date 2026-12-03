@@ -339,9 +339,11 @@ func seedTheWait(t *testing.T, store *Store, project string) {
 // the rows the release before cannot decode and keeps every other. The test builds the store of
 // every embedded migration but this one and the three above it whose ways back run first, newest
 // first: 20261202160500_branch_refusals, 20261202072600_task_copies and
-// 20261201223438_merged_new_work. The fourth above it, 20261202072700_pull_requests_by_task,
-// touches only pull_requests and pull_request_settled_heads, so that store and the store the way
-// back leaves both hold it, and its way back is left out (runTheTaskCopiesWayBack). Of the three,
+// 20261201223438_merged_new_work. The fourth and fifth above it, 20261202072700_pull_requests_by_task
+// and 20261202105859_task_numbers, touch only pull_requests and pull_request_settled_heads, and
+// columns of claims, pending_task_deliveries and outbox that this way back names nowhere, so that
+// store and the store the way back leaves both hold them, and their ways back are left out
+// (runTheTaskCopiesWayBack). Of the three,
 // only 20261201223438_merged_new_work changes this migration's table of defects, and
 // 20261202072600_task_copies writes outbox_kind_check last. Block B puts back that store exactly:
 // each column, constraint, function, index and version recorded. So the check that store holds on
@@ -492,9 +494,10 @@ func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 
 // A database of every migration below 20261201223437, upgraded with this release, ends at the
 // schema a fresh database of this release holds: each column, constraint, function, index and
-// version recorded. This migration and the four above it (merged_new_work, task_copies,
-// pull_requests_by_task and branch_refusals) are the versions that database lacks, and all five
-// stand above every other embedded migration, so the upgrade applies them last, in version order,
+// version recorded. This migration and the five above it (merged_new_work, task_copies,
+// pull_requests_by_task, task_numbers and branch_refusals) are the versions that database lacks,
+// and all six stand above every other embedded migration, so the upgrade applies them last, in
+// version order,
 // as a fresh database does. Were one of them below another migration that writes one of the same
 // objects, the fresh database would end at that other migration's text and the upgraded one at its
 // own, and the two lines are what this test prints. A database of every migration below
