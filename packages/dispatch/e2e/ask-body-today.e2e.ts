@@ -1556,6 +1556,10 @@ interface Control {
 interface Reading {
   readonly controls: readonly Control[];
   readonly sharedAskBody: boolean;
+  /** The state words the card's head names, one for each `[data-ask-state-label]` it draws
+   *  (`ask-body/AskHeader.tsx`): "Answered", "Declined", "Withdrawn". `main` drew the same word
+   *  in a badge of its own, whose test id the compare maps onto these (`RESOLUTION_BADGE`). */
+  readonly states?: readonly string[];
   readonly testIds: readonly string[];
   readonly words: readonly string[];
 }
@@ -1610,12 +1614,17 @@ async function inspect(root: Locator, data: AskTodaySeed): Promise<Reading> {
         .map((node) => node.getAttribute("data-testid"))
         .filter((id): id is string => id !== null),
       sharedAskBody: element.matches(bodySelector) || element.querySelector(bodySelector) !== null,
+      // The word the card's head names the state with, where it names one.
+      states: [...element.querySelectorAll("[data-ask-state-label]")]
+        .map((node) => (node.textContent ?? "").trim())
+        .filter((word) => word !== ""),
       text,
     };
   }, BODY);
   return {
     controls,
     sharedAskBody: drawn.sharedAskBody,
+    states: drawn.states.map((word) => normalize(word, data)),
     testIds: drawn.ids.map((id) => normalize(id, data)),
     words: drawn.text.map((line) => normalize(line, data)),
   };
@@ -1631,6 +1640,7 @@ async function inspectAsk(root: Locator, data: AskTodaySeed): Promise<Reading> {
     return {
       controls: [...first.controls, ...opened.controls],
       sharedAskBody: opened.sharedAskBody,
+      states: [...new Set([...(first.states ?? []), ...(opened.states ?? [])])],
       testIds: [...new Set([...first.testIds, ...opened.testIds])],
       words: [...new Set([...first.words, ...opened.words])],
     };
@@ -1777,6 +1787,10 @@ async function collectInventory(page: Page, data: AskTodaySeed): Promise<Invento
   return { reads, records };
 }
 
+/** The test id `main`'s card put on the badge that said how a settled question closed. This
+ *  card names that state once in its head instead (`compareInventory`). */
+const RESOLUTION_BADGE = "ask-resolution-badge";
+
 const OLD_DECLINE =
   "The question closes with no answer. Dispatch tells the agent that asked to decide without one.";
 const NEW_DECLINE =
@@ -1820,6 +1834,21 @@ function compareInventory(before: Inventory, after: Inventory): void {
       }
     }
     for (const id of old.testIds) {
+      if (id === RESOLUTION_BADGE) {
+        // `main`'s card drew how a settled question closed in a badge of its own; this card
+        // names it once in its head instead, as the card's state (`ask-body/AskHeader.tsx`'s
+        // `data-ask-state-label`, `inbox/AskFrameHead.tsx`'s `data-ask-state`;
+        // dispatch://INFRA-6758/comment/9d21f1bd-ca68-4678-895d-1819530de5be, CR-1 and CR-3).
+        // The mapping holds only while the head names a state and names it with a word the
+        // badge said, so a head that draws none, or another word, is a loss.
+        const said = (now.states ?? []).filter((word) => old.words.includes(word));
+        if (said.length === 0) {
+          losses.push(
+            `${part}: the head names no state of ${JSON.stringify(old.words)} in place of ${id}`
+          );
+        }
+        continue;
+      }
       if (!now.testIds.includes(id)) losses.push(`${part}: test id ${id}`);
     }
     const text = now.words.join(" ");

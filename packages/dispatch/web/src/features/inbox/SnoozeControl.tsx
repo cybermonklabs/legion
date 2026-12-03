@@ -10,6 +10,7 @@ import { QueryError } from "../../components/QueryError";
 import { useTooltips } from "../../components/tooltips";
 import { badgeLow, dsLinkText, textMutedOnCanvas } from "../../theme/classes";
 import { secondaryButtonCompact } from "../../theme/shell-classes";
+import { ASK_SNOOZE_WORDS } from "../ask-body/ask-body-words";
 import { badgeSelectBadge, badgeSelectOverlay, badgeSelectWrapper } from "../issue/badge-select";
 import { Timestamp } from "../refs/Timestamp";
 import { useLiveRegistration } from "../writes/useKeyedWrite";
@@ -64,7 +65,10 @@ export function SnoozeControl({
   const failure = write.failed ? (
     <div className="basis-full">
       <QueryError
-        message={write.error ?? `Could not snooze ${label}.`}
+        message={
+          write.error ??
+          `${ASK_SNOOZE_WORDS.refusal.before} ${label}${ASK_SNOOZE_WORDS.refusal.after}`
+        }
         onRetry={write.retry}
         retrying={write.pending}
       />
@@ -79,8 +83,8 @@ export function SnoozeControl({
   const pendingLabel = !write.pending
     ? undefined
     : write.pendingUntil === null
-      ? "Un-snoozing…"
-      : "Snoozing…";
+      ? ASK_SNOOZE_WORDS.ending
+      : ASK_SNOOZE_WORDS.starting;
 
   if (snoozedUntil !== null && look === "design") {
     const indefinite = isIndefinite(snoozedUntil);
@@ -89,27 +93,27 @@ export function SnoozeControl({
         <span
           className={`inline-flex h-7 min-w-0 items-center gap-1 text-sm max-md:h-9 ${dsLinkText}`}
           data-inbox-snoozed-until={snoozedUntil}
-          title={indefinite ? "Snoozed until you clear it" : undefined}
+          title={indefinite ? ASK_SNOOZE_WORDS.until_cleared : undefined}
         >
           <ClockIcon paused={indefinite} />
           <span className="max-md:sr-only">
             {indefinite ? (
-              "Snoozed until you clear it"
+              ASK_SNOOZE_WORDS.until_cleared
             ) : (
               <>
-                Back <Timestamp at={snoozedUntil} />
+                {ASK_SNOOZE_WORDS.back} <Timestamp at={snoozedUntil} />
               </>
             )}
           </span>
         </span>
         <button
-          aria-label={`Un-snooze ${label}`}
+          aria-label={`${ASK_SNOOZE_WORDS.un_snooze} ${label}`}
           className={dsGhostControl}
           disabled={write.pending}
           onClick={() => write.submit(null)}
           type="button"
         >
-          {pendingLabel ?? "Un-snooze"}
+          {pendingLabel ?? ASK_SNOOZE_WORDS.un_snooze}
         </button>
         {failure}
       </>
@@ -119,14 +123,17 @@ export function SnoozeControl({
   if (look === "design") {
     return (
       <>
-        <span className={dsGhostSelectBox} title={tooltips ? `Snooze ${label}` : undefined}>
+        <span
+          className={dsGhostSelectBox}
+          title={tooltips ? `${ASK_SNOOZE_WORDS.snooze} ${label}` : undefined}
+        >
           <ClockIcon />
           <span aria-hidden="true" className="max-md:sr-only">
-            {pendingLabel ?? "Snooze"}
+            {pendingLabel ?? ASK_SNOOZE_WORDS.snooze}
           </span>
           <ChevronDownIcon className="max-md:hidden" />
           <select
-            aria-label={`Snooze ${label}`}
+            aria-label={`${ASK_SNOOZE_WORDS.snooze} ${label}`}
             className={dsOverlaySelect}
             data-inbox-snooze=""
             onChange={(event) => {
@@ -135,7 +142,7 @@ export function SnoozeControl({
             }}
             value=""
           >
-            <option value="">Snooze…</option>
+            <option value="">{ASK_SNOOZE_WORDS.snooze_more}</option>
             {SNOOZE_PRESETS.map((preset) => (
               <option key={preset.id} value={preset.id}>
                 {preset.label}
@@ -153,21 +160,21 @@ export function SnoozeControl({
       <>
         <span className={`text-xs ${textMutedOnCanvas}`} data-inbox-snoozed-until={snoozedUntil}>
           {isIndefinite(snoozedUntil) ? (
-            "Snoozed until you clear it"
+            ASK_SNOOZE_WORDS.until_cleared
           ) : (
             <>
-              Back <Timestamp at={snoozedUntil} />
+              {ASK_SNOOZE_WORDS.back} <Timestamp at={snoozedUntil} />
             </>
           )}
         </span>
         <button
-          aria-label={`Un-snooze ${label}`}
+          aria-label={`${ASK_SNOOZE_WORDS.un_snooze} ${label}`}
           className={secondaryButtonCompact}
           disabled={write.pending}
           onClick={() => write.submit(null)}
           type="button"
         >
-          {pendingLabel ?? "Un-snooze"}
+          {pendingLabel ?? ASK_SNOOZE_WORDS.un_snooze}
         </button>
         {failure}
       </>
@@ -178,10 +185,10 @@ export function SnoozeControl({
     <>
       <span className={badgeSelectWrapper}>
         <span aria-hidden="true" className={`${badgeSelectBadge} ${badgeLow.bg} ${badgeLow.text}`}>
-          {pendingLabel ?? "Snooze"}
+          {pendingLabel ?? ASK_SNOOZE_WORDS.snooze}
         </span>
         <select
-          aria-label={`Snooze ${label}`}
+          aria-label={`${ASK_SNOOZE_WORDS.snooze} ${label}`}
           className={badgeSelectOverlay}
           data-inbox-snooze=""
           onChange={(event) => {
@@ -190,7 +197,7 @@ export function SnoozeControl({
           }}
           value=""
         >
-          <option value="">Snooze…</option>
+          <option value="">{ASK_SNOOZE_WORDS.snooze_more}</option>
           {SNOOZE_PRESETS.map((preset) => (
             <option key={preset.id} value={preset.id}>
               {preset.label}

@@ -61,8 +61,12 @@ function landEntry(
   target: HTMLElement,
   entry: HTMLElement | null
 ): void {
+  // Details' view: the box's own where one of its own scrolls the history, else the band the
+  // page places content in, since the sidebar holds the history in the page's flow (the
+  // design's 11.2).
   const box = scrollingAncestor(target);
-  const tall = box !== null && target.getBoundingClientRect().height > box.clientHeight;
+  const view = box === null ? placingPort(null) : box.getBoundingClientRect();
+  const tall = target.getBoundingClientRect().height > view.bottom - view.top;
   placeInView(target, { block: tall ? "start" : "center" });
   anchor?.keepRow(entry, target === entry ? undefined : target);
 }

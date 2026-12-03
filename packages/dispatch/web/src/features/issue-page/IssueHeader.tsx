@@ -98,8 +98,9 @@ export function IssueHeader({
   // "Order"): the one width the header already reads, the width it scrolls away at.
   const narrowHeader = useMediaQuery(HEADER_SCROLLS_QUERY);
   const header = useRef<HTMLElement | null>(null);
-  // The agents that follow the issue, read only once the reader has opened the "⋯" that lists
-  // them (the design's 11.4): a page that never opens it makes no such read.
+  // The agents that follow the issue, read as the reader opens the "⋯" that lists them (the
+  // design's 11.4: the menu "reads it only when opened"), so the action's own words count them
+  // while the menu is open and a page that never opens it makes no such read.
   const [followingAsked, setFollowingAsked] = useState(false);
   const [followingOpen, setFollowingOpen] = useState(false);
   const subscribers = useIssueSubscribers(issue.key, followingAsked);
@@ -224,6 +225,7 @@ export function IssueHeader({
           actions={actions}
           controls={controls}
           issueKey={issue.key}
+          onActionsOpen={() => setFollowingAsked(true)}
           parent={issue.parent}
           project={issue.project}
         />

@@ -775,7 +775,7 @@ export function IssueHistory({
       tabIndex={-1}
     >
       <h2
-        className={`text-sm font-semibold outline-none ${pageInkText}`}
+        className={`text-xs leading-4 font-semibold outline-none ${pageInkText}`}
         ref={heading}
         tabIndex={-1}
         {...pageChrome}

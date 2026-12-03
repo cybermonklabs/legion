@@ -37,10 +37,16 @@ export type SidebarGroupTitle =
 export function SidebarGroup({
   children,
   id,
+  ownHeading = true,
   title,
 }: {
   children: ReactNode;
   id?: string;
+  /** Whether the group draws the heading itself. False where its content draws that heading -
+   *  the history's own, which the page's landings and the reader's keys reach
+   *  (`IssueHistory`), and the focused row's facts (`FocusedNodeFacts`) - so the group is named
+   *  once and holds one heading, not two of the same words. */
+  ownHeading?: boolean;
   title: SidebarGroupTitle;
 }): ReactNode {
   return (
@@ -50,7 +56,9 @@ export function SidebarGroup({
       data-sidebar-group={title}
       id={id}
     >
-      <h2 className={`text-xs leading-4 font-semibold ${textPrimaryOnSurface}`}>{title}</h2>
+      {ownHeading ? (
+        <h2 className={`text-xs leading-4 font-semibold ${textPrimaryOnSurface}`}>{title}</h2>
+      ) : null}
       {children}
     </section>
   );

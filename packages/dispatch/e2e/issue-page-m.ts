@@ -607,10 +607,11 @@ export function drawnInstant(page: Page, at: string): Promise<string> {
 }
 
 /**
- * What keeps a value of a run from being read whole, one line each, or none: Details' box, the
- * nearest box above the history that scrolls it, scrolling sideways; and each run's value wider
- * than its own box, standing out past a side of Details' box, or cut by an ellipsis or a line
- * clamp on it or inside it.
+ * What keeps a value of a run from being read whole, one line each, or none: the box the
+ * history scrolls in - the nearest box above it that scrolls, or the page itself where none
+ * does, since the sidebar holds the history in the page's own flow (the design's Part 2, 11.2)
+ * - scrolling sideways; and each run's value wider than its own box, standing out past a side
+ * of that box, or cut by an ellipsis or a line clamp on it or inside it.
  */
 export function runValuesUnread(page: Page): Promise<string[]> {
   return historyPanel(page).evaluate((history) => {
@@ -618,12 +619,17 @@ export function runValuesUnread(page: Page): Promise<string[]> {
     while (box !== null && !["auto", "scroll"].includes(getComputedStyle(box).overflowY)) {
       box = box.parentElement;
     }
-    if (box === null) return ["the history is in no box that scrolls"];
     const found: string[] = [];
-    if (box.scrollWidth > box.clientWidth) {
-      found.push(`Details scrolls sideways: ${box.scrollWidth} px in ${box.clientWidth} px`);
+    const scrolls = box ?? document.documentElement;
+    if (scrolls.scrollWidth > scrolls.clientWidth) {
+      found.push(
+        `the history's box scrolls sideways: ${scrolls.scrollWidth} px in ${scrolls.clientWidth} px`
+      );
     }
-    const sides = box.getBoundingClientRect();
+    const sides =
+      box === null
+        ? { left: 0, right: document.documentElement.clientWidth }
+        : box.getBoundingClientRect();
     for (const value of history.querySelectorAll<HTMLElement>("[data-step-field] > dd")) {
       const field = value.parentElement?.getAttribute("data-step-field");
       const run = value.closest("[data-step-run]")?.getAttribute("data-step-run");

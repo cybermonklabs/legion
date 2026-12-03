@@ -206,16 +206,23 @@ export async function openDetails(page: Page): Promise<void> {
  *  "Show the history", which draws the whole list in their place (the design's Part 2, 11.2),
  *  so a row that reads the log, the runs, the handoffs or the Legion block presses it. Opens the
  *  sidebar first where the page folds it, and does nothing where the whole list is drawn
- *  already - an address of the history draws it at once (`details-more.tsx`). */
+ *  already - an address of the history draws it at once (`details-more.tsx`). The group's own
+ *  read of its three events draws the control, so this waits for whichever of the two the group
+ *  is at rather than passing over a group whose read is still out. */
 export async function showWholeHistory(page: Page): Promise<void> {
   await openDetails(page);
+  const whole = page.getByTestId("issue-history");
   const showHistory = issueSidebar(page).getByRole("button", {
     exact: true,
     name: CONTROL_LABELS.show_history,
   });
-  if ((await showHistory.count()) === 0) return;
+  await expect(
+    whole.or(showHistory).first(),
+    "the History group drew neither the whole list nor Show the history"
+  ).toBeVisible();
+  if (await whole.isVisible()) return;
   await showHistory.click();
-  await expect(page.getByTestId("issue-history"), "Show the history drew no history").toBeVisible();
+  await expect(whole, "Show the history drew no history").toBeVisible();
 }
 
 /** Folds the sidebar's groups away again, where the page folds them; where it does not they

@@ -1537,6 +1537,11 @@ test("an issue opened by a link lands on Dashboard with its question waiting, an
         .first();
       await expect(link, `the Inbox draws no link to ${seeded.key} at ${at}`).toBeVisible();
       await link.click();
+      // Where the press landed, so one run says whether the Inbox's link opened the issue at
+      // all or left the reader in the Inbox.
+      await expect(page, `the Inbox's link to ${seeded.key} opened no issue at ${at}`).toHaveURL(
+        new RegExp(`/issues/${seeded.key}\\b`)
+      );
       await expectIssuePageDrawn(page);
       await expectOpeningLanded(page);
       await expect

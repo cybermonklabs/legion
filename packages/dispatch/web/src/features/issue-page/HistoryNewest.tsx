@@ -3,7 +3,12 @@ import { type ReactNode, useMemo } from "react";
 
 import { api } from "../../api/client";
 import type { IssueDetails, UserState } from "../../api/types";
-import { focusVisibleRing, pageMutedText, pageQuietText } from "../../theme/shell-classes";
+import {
+  focusVisibleRing,
+  pageInkText,
+  pageMutedText,
+  pageQuietText,
+} from "../../theme/shell-classes";
 import { dateKey } from "../activity/activity-model";
 import { writePin } from "../issue/pin-write";
 import { eventItemId, isPinnedEvent, stateForIssue } from "../issue/pins";
@@ -90,15 +95,27 @@ export function HistoryNewest({
       }).flatMap((day) => day.entries),
     [events, issue.artifacts, issue.created_at, issueState.last_read_seq, today]
   );
+  const heading = (
+    // The group's own 12 px heading (the design's Part 2, 11.2), which the whole list draws
+    // itself once "Show the history" has opened it (`IssueHistory`): the group holds one
+    // heading in either state, not two of the same words (`SidebarGroup`'s `ownHeading`).
+    <h2 className={`text-xs leading-4 font-semibold ${pageInkText}`} {...pageChrome}>
+      {CONTROL_LABELS.history}
+    </h2>
+  );
   if (events === undefined) {
     return (
-      <p className={`text-xs ${pageQuietText}`} {...pageChrome}>
-        {ANSWER_LINES.loading_history}
-      </p>
+      <>
+        {heading}
+        <p className={`text-xs ${pageQuietText}`} {...pageChrome}>
+          {ANSWER_LINES.loading_history}
+        </p>
+      </>
     );
   }
   return (
     <div className="flex min-w-0 flex-col gap-2">
+      {heading}
       <ol
         aria-label={CONTROL_LABELS.history_list}
         className="flex min-w-0 flex-col"

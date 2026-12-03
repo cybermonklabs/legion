@@ -2,7 +2,7 @@ import { Component, type ReactNode, type RefObject } from "react";
 
 import { CONTROL, controlIn } from "../../components/control-names";
 import { pressArmed, pressMadeIn, scrollToNearest } from "../../components/focus-place";
-import { moveTheBox, whereTheReaderIs } from "../doc/readers-place";
+import { moveTheBox, placingPort, whereTheReaderIs } from "../doc/readers-place";
 import { refPreviewCardContains, refPreviewOpenedIn } from "../refs/ref-preview-card";
 import { PANEL_ATTRIBUTE } from "./keymap";
 
@@ -242,22 +242,21 @@ const READER_SCROLL_ACTS = ["keydown", "pointercancel", "pointerdown", "pointeru
 // gap, heading, or composer - in which case this probes downward first, then upward, in small
 // steps: a content change lands between two rows more often than exactly on one, and probing
 // downward first means the answer for a point in the gap is consistently "whichever row is
-// below", matching reading order. What is visible is the window's own box, or `scroller`'s when
-// the rows scroll in one: a list scrolled inside an element reaches above and below that
-// element's edges, not the window's, and probing a point the scroller clips lands on whatever
+// below", matching reading order. What is visible is the window's own box, or `box` where the
+// anchor keeps a place in one: a list scrolled inside an element reaches above and below that
+// element's edges, not the window's, and probing a point that box clips lands on whatever
 // covers it instead.
 function rowAtCenter(
   root: HTMLElement,
   selector: string,
-  scroller: HTMLElement | null
+  box: Pick<DOMRect, "bottom" | "left" | "right" | "top"> | null
 ): HTMLElement | null {
   const rect = root.getBoundingClientRect();
-  const box = scroller === null ? null : scroller.getBoundingClientRect();
   const visibleLeft = Math.max(rect.left, box?.left ?? 0);
   const visibleRight = Math.min(rect.right, box?.right ?? window.innerWidth);
   const x = (visibleLeft + visibleRight) / 2;
-  const visibleTop = Math.max(rect.top, box === null ? 0 : box.top);
-  const visibleBottom = Math.min(rect.bottom, box === null ? window.innerHeight : box.bottom);
+  const visibleTop = Math.max(rect.top, box?.top ?? 0);
+  const visibleBottom = Math.min(rect.bottom, box?.bottom ?? window.innerHeight);
   const y = (visibleTop + visibleBottom) / 2;
   const hit = (offset: number): HTMLElement | null =>
     document.elementFromPoint(x, y + offset)?.closest<HTMLElement>(selector) ?? null;
@@ -594,9 +593,11 @@ export class ViewportAnchor extends Component<
    *  row's card shrinks by a card's height one commit before the list drops the row, and the
    *  reader's row ended exactly that far out.
    *
-   *  Kept only where the host names a `scroller`. Where the rows scroll in the document the
-   *  browser's own scroll anchoring covers that drift, and a cached place there would only undo
-   *  a scroll whose event has not arrived yet. In a named box `contentResized` stands in for it:
+   *  Kept only where this anchor keeps a place in a box: one the host names, or the page where
+   *  the host names none and takes its box over (`boxElement`). Where the rows scroll in the
+   *  document and the host leaves it to the browser's own anchoring, that anchoring covers that
+   *  drift, and a cached place there would only undo a scroll whose event has not arrived yet.
+   *  In the box this anchor keeps a place in, `contentResized` stands in for it:
    *  beside the browser's own anchoring there, which keeps a node of its own choosing rather than
    *  the reader's row, or alone where the host takes the box over (`ownsScrollAnchoring`).
    *
@@ -701,17 +702,44 @@ export class ViewportAnchor extends Component<
     this.ownsBox = props.ownsScrollAnchoring === true;
   }
 
-  /** The box the host named, while it holds one: what this anchor reads its offset from and
-   *  what it moves. Null where the rows scroll in the document, which is the window's own
-   *  scroll and the browser's own anchoring. */
+  /** The box the host named, while it holds one: what this anchor moves and reads its offset
+   *  from. Null where the rows scroll in the document, which is the window's own scroll; where
+   *  the host takes its box over, that document is the page, and the page is then this anchor's
+   *  own box (`boxElement`). */
   private scrollerElement(): HTMLElement | null {
     return this.props.scroller?.current ?? null;
   }
 
-  /** What the reader can see of the rows: the box the host named, cut to the window, else the
-   *  window. */
+  /** The element of the box this anchor keeps a place in: the box the host named, or the page's
+   *  root where the host names none and takes its box over - the new issue page's sidebar holds
+   *  the history in the page's own flow (the design's Part 2, 11.2), so the page is the box
+   *  there. Null where the rows scroll in the document and the host leaves the browser's own
+   *  anchoring to it. */
+  private boxElement(): HTMLElement | null {
+    return this.props.scroller?.current ?? (this.ownsBox ? document.documentElement : null);
+  }
+
+  /** What the reader can see of the rows in that box: the named box's own rect, or, where the
+   *  page is the box, the band the page places content in - the window less its
+   *  `scroll-padding`, which keeps the band that stays at the top of the screen clear of
+   *  whatever a scroll brings into view (`placingPort`). Null where there is no such box. */
+  private boxView(): Pick<DOMRect, "bottom" | "left" | "right" | "top"> | null {
+    const named = this.scrollerElement();
+    if (named !== null) return named.getBoundingClientRect();
+    if (!this.ownsBox) return null;
+    return { ...placingPort(null), left: 0, right: window.innerWidth };
+  }
+
+  /** How far down that box the reader is: its own scroll offset, the window's where the page is
+   *  the box. */
+  private boxOffset(): number {
+    return whereTheReaderIs(this.scrollerElement());
+  }
+
+  /** What the reader can see of the rows: the box this anchor keeps a place in, cut to the
+   *  window, else the window. */
   private view(): View {
-    const box = this.scrollerElement()?.getBoundingClientRect();
+    const box = this.boxView();
     return {
       bottom: Math.min(window.innerHeight, box?.bottom ?? window.innerHeight),
       top: Math.max(0, box?.top ?? 0),
@@ -881,7 +909,7 @@ export class ViewportAnchor extends Component<
   private keepPlace(named: NamedPlace | null): void {
     const place = named === null || this.boxClaimed() ? null : this.placeToKeep(named);
     this.held = place;
-    const box = this.ownsBox ? this.scrollerElement() : null;
+    const box = this.ownsBox ? this.boxElement() : null;
     if (place === null || box === null) {
       this.releaseBox();
       return;
@@ -924,11 +952,11 @@ export class ViewportAnchor extends Component<
 
   /** The place `keepPlace` keeps for `named`, measured as it stands now: at the row named, or,
    *  where the rule `rowToKeep` applies to that row (`keptOnlyInView`), at the row the rule gives.
-   *  Null where that rule finds no row in view, and where the rows scroll in the document. */
+   *  Null where that rule finds no row in view, and where the rows scroll in the document and
+   *  this anchor keeps no place in it (`boxView`). */
   private placeToKeep({ host, inner: within, row: named, via }: NamedPlace): HeldPlace | null {
-    const scroller = this.scrollerElement();
-    if (scroller === null) return null;
-    const box = scroller.getBoundingClientRect();
+    const box = this.boxView();
+    if (box === null) return null;
     const row = this.keptOnlyInView(via) ? this.rowToKeep(named, box) : named;
     if (row === null) return null;
     let inner: HeldPlace["inner"] = null;
@@ -941,7 +969,7 @@ export class ViewportAnchor extends Component<
       hostRow: host ? row : null,
       id: this.idOf(row),
       inner,
-      offset: scroller.scrollTop,
+      offset: this.boxOffset(),
       top: row.getBoundingClientRect().top,
     };
   }
@@ -965,7 +993,7 @@ export class ViewportAnchor extends Component<
    * keeps (`current()`). It reads the layout, so `interacted()`, which a parent may call on every
    * render, leaves it to its callers.
    */
-  private rowToKeep(place: HTMLElement, box: DOMRect): HTMLElement | null {
+  private rowToKeep(place: HTMLElement, box: Pick<DOMRect, "bottom" | "top">): HTMLElement | null {
     if (overlaps(place.getBoundingClientRect(), box)) return place;
     let inPart: HTMLElement | null = null;
     for (const row of this.root?.querySelectorAll<HTMLElement>(`[${this.props.item}]`) ?? []) {
@@ -1028,25 +1056,27 @@ export class ViewportAnchor extends Component<
 
   /** The kept top of the row `id` (with an element kept in it, the row's top that puts that
    *  element back at its own: `held`), while it is still the place the reader saw: the box
-   *  the host named has not moved since, or moved only because the browser pulled it back to
-   *  its end (`pulledBack`), and the row is still in the group it was saved in. Null otherwise,
-   *  and the caller measures the row. */
+   *  this anchor keeps the place in has not moved since, or moved only because the browser
+   *  pulled it back to its end (`pulledBack`), and the row is still in the group it was saved
+   *  in. Null otherwise, and the caller measures the row. */
   private heldTop(id: string, group: string | null): number | null {
     const held = this.held;
-    const scroller = this.scrollerElement();
-    if (held === null || scroller === null) return null;
-    const unmoved = held.offset === scroller.scrollTop || this.pulledBack(held.offset, scroller);
+    if (held === null) return null;
+    const unmoved = held.offset === this.boxOffset() || this.pulledBack(held.offset);
     const holds = held.id === id && held.group === group && unmoved;
     return holds ? held.top : null;
   }
 
-  /** True when `scroller` sits at its end at a lower offset than `savedAt`, the one it was at
+  /** True when the box sits at its end at a lower offset than `savedAt`, the one it was at
    *  when the place was kept: its content shrank by more than the room that was left below the
    *  view, and the browser pulled the scroll back to the new end. The reader did not move the
    *  view there, so their place is still the kept one. A scroll of their own never looks like
    *  this: one up leaves the end, and one down raises the offset. */
-  private pulledBack(savedAt: number, scroller: HTMLElement): boolean {
-    const { clientHeight, scrollHeight, scrollTop } = scroller;
+  private pulledBack(savedAt: number): boolean {
+    const box = this.boxElement();
+    if (box === null) return false;
+    const { clientHeight, scrollHeight } = box;
+    const scrollTop = this.boxOffset();
     // A pixel of slack: `scrollHeight` and `clientHeight` are rounded to whole pixels, and
     // `scrollTop` is not.
     return scrollTop < savedAt && scrollTop >= scrollHeight - clientHeight - 1;
@@ -1062,9 +1092,8 @@ export class ViewportAnchor extends Component<
    *  by as far as the row does. */
   private restampHeld(id: string, from: number, to: number): void {
     const held = this.held;
-    const scroller = this.scrollerElement();
-    if (held === null || scroller === null || held.id !== id || held.top !== from) return;
-    held.offset = scroller.scrollTop;
+    if (held === null || held.id !== id || held.top !== from) return;
+    held.offset = this.boxOffset();
     held.top = to;
     if (held.inner !== null) held.inner.top += to - from;
   }
@@ -1181,8 +1210,8 @@ export class ViewportAnchor extends Component<
     const mine = scroller === null ? event.target === document : event.target === scroller;
     if (!mine) return;
     if (this.ownScroll.take(whereTheReaderIs(scroller))) return;
-    if (scroller !== null && this.ownsBox) {
-      this.ownedScrolled(scroller);
+    if (this.ownsBox) {
+      this.ownedScrolled();
       return;
     }
     // The browser pulling the box back to its end after its content shrank is no scroll of the
@@ -1194,7 +1223,7 @@ export class ViewportAnchor extends Component<
     // recorded there too and stays the host's, with the element it names inside its row: a
     // pull-back is no act of the reader's to end it.
     const held = this.held;
-    if (held !== null && scroller !== null && this.pulledBack(held.offset, scroller)) {
+    if (held !== null && this.pulledBack(held.offset)) {
       this.contentResized();
       const hostRow = this.held?.hostRow ?? null;
       if (hostRow !== null) {
@@ -1221,12 +1250,12 @@ export class ViewportAnchor extends Component<
    *  place a key landed the focus at scrolls the box in its own resize observation
    *  (`details-more.tsx`), and recording the place at that scroll's event took the row the
    *  pointer rested on then, or none, for the reader's. */
-  private ownedScrolled(scroller: HTMLElement): void {
+  private ownedScrolled(): void {
     const reader = this.readerScrolls() && (this.actedSinceClaim || !this.boxClaimed());
     this.contentResized();
     const held = this.held;
-    if (held !== null && held.offset === scroller.scrollTop) return;
-    if (!reader || (held !== null && this.pulledBack(held.offset, scroller))) {
+    if (held !== null && held.offset === this.boxOffset()) return;
+    if (!reader || (held !== null && this.pulledBack(held.offset))) {
       this.rebaseHeld();
       return;
     }
@@ -1273,10 +1302,10 @@ export class ViewportAnchor extends Component<
     this.watchOwnedBox(inner?.element ?? element);
     // Nothing is ever held without a box (`keepPlace`), and a row in another group than the one
     // it was kept in was relocated rather than shifted.
-    const scroller = this.scrollerElement();
-    if (scroller === null || this.groupOf(element) !== held.group) return;
-    const offset = scroller.scrollTop;
-    const holds = held.offset === offset || this.pulledBack(held.offset, scroller);
+    const view = this.boxView();
+    if (view === null || this.groupOf(element) !== held.group) return;
+    const offset = this.boxOffset();
+    const holds = held.offset === offset || this.pulledBack(held.offset);
     if (!holds && !this.ownsBox) return;
     const at = element.getBoundingClientRect();
     const own = inner === null ? at : inner.element.getBoundingClientRect();
@@ -1289,8 +1318,9 @@ export class ViewportAnchor extends Component<
         // no longer sees it (`rowToKeep`): nothing moves here, and the scroll's own event keeps
         // the place again (`ownedScrolled`).
         const left = keptAt - scrolled;
-        const box = scroller.getBoundingClientRect();
-        if (drift === -scrolled || !overlaps({ bottom: left + own.height, top: left }, box)) return;
+        if (drift === -scrolled || !overlaps({ bottom: left + own.height, top: left }, view)) {
+          return;
+        }
         drift += scrolled;
         if (inner !== null) inner.top -= scrolled;
       }
@@ -1304,13 +1334,13 @@ export class ViewportAnchor extends Component<
     // whole way leaves the place where the change left it, which is where the reader now sees it:
     // kept at the top it was put back to, the next change would scroll the row back there once
     // the box had room, a move of its own the reader never asked for.
-    const short = drift - (scroller.scrollTop - offset);
+    const short = drift - (this.boxOffset() - offset);
     if (short === 0 || !this.ownsBox) return;
     held.top += short;
     if (inner !== null) inner.top += short;
     // A row the change left wholly outside the view is no place the reader sees: the place is
     // kept again by the rule `rowToKeep` states.
-    if (!overlaps(element.getBoundingClientRect(), scroller.getBoundingClientRect())) {
+    if (!overlaps(element.getBoundingClientRect(), view)) {
       this.rebaseHeld();
     }
   };
@@ -1514,16 +1544,16 @@ export class ViewportAnchor extends Component<
   }
 
   /** The row a commit will anchor to: the row `named()` gives, put through the rule `rowToKeep`
-   *  states where the rows scroll in the box the host named and the rule applies to that row
+   *  states where this anchor keeps a place in a box and the rule applies to that row
    *  (`keptOnlyInView`; `view` where the rule put another row in its stead, and null where no row
    *  is in view), so a commit never moves the box for such a row while the reader cannot see it.
    *  Layout reads. The box that scrolls is `scroller`'s element while the host gave one and it
-   *  holds one, else the window, and `componentDidUpdate` moves whichever this read. */
+   *  holds one, else the page, and `componentDidUpdate` moves whichever this read. */
   current(): (AnchorRow & { row: HTMLElement }) | null {
     const named = this.named();
-    const box = this.scrollerElement();
+    const box = this.boxView();
     if (named === null || box === null || !this.keptOnlyInView(named.via)) return named;
-    const row = this.rowToKeep(named.row, box.getBoundingClientRect());
+    const row = this.rowToKeep(named.row, box);
     if (row === named.row) return named;
     return row === null ? null : { id: this.idOf(row), row, via: "view" };
   }
@@ -1538,11 +1568,12 @@ export class ViewportAnchor extends Component<
     return this.ownsBox && this.focusHoldsList() ? this.centerRow() : null;
   }
 
-  /** True where the focus is on an element of the box the host named that holds this whole list,
-   *  the root included: the reader's keys scroll the box from there, over the list. */
+  /** True where the focus is on an element of the box this anchor keeps a place in that holds
+   *  this whole list, the root included: the reader's keys scroll the box from there, over the
+   *  list. Where the page is that box, any element that holds the list is such an element. */
   private focusHoldsList(): boolean {
     const active = document.activeElement;
-    const box = this.scrollerElement();
+    const box = this.boxElement();
     const root = this.root;
     return (
       active !== null &&
@@ -1567,14 +1598,16 @@ export class ViewportAnchor extends Component<
   }
 
   /** The row nearest the list's visible centre, once the box that scrolls - the one the host
-   *  named while it holds one, else the window - is scrolled off its top; null before then, and
-   *  where no row is at the centre (a hit-test probe: layout reads). */
+   *  named while it holds one, else the page - is scrolled off its top; null before then, and
+   *  where no row is at the centre (a hit-test probe: layout reads). Where the page is the box
+   *  this keeps the reader's place in the list for a change anywhere above it in the page,
+   *  which `issue-page-i.e2e.ts`'s "a read that drops the focused row with no act of the
+   *  reader's" reads as a scroll it did not ask for; leaving it out cost four rows of
+   *  `issue-page-m` their place, so the centre stands and that row is the open question. */
   private centerRow(): (AnchorRow & { row: HTMLElement }) | null {
     const root = this.root;
-    if (root === null) return null;
-    const scroller = this.scrollerElement();
-    if (whereTheReaderIs(scroller) <= 0) return null;
-    const row = rowAtCenter(root, `[${this.props.item}]`, scroller);
+    if (root === null || this.boxOffset() <= 0) return null;
+    const row = rowAtCenter(root, `[${this.props.item}]`, this.boxView());
     return row === null ? null : { id: this.idOf(row), row, via: "center" };
   }
 
@@ -1588,7 +1621,7 @@ export class ViewportAnchor extends Component<
     if (!this.ownsBox || held === null || held.hostRow !== null) {
       return null;
     }
-    return this.scrollerElement() === null ? null : this.rowById(held.id);
+    return this.boxView() === null ? null : this.rowById(held.id);
   }
 
   /** Keeps the place of `row`, a row of this list, for the host, while no act of the reader's
@@ -1621,22 +1654,22 @@ export class ViewportAnchor extends Component<
    *  control's own place with it, and a host's keep never takes its place. A hand on a row wholly
    *  outside the view names no place the reader can see (`overlaps`), and the host's row is kept
    *  then. Anything that is not a row of this list lets the host's place go, as null does. Where
-   *  the rows scroll in the document nothing is kept, as nothing is for the reader there, and
-   *  while another keeper claims the box nothing is kept either (`claimBox`). */
+   *  the rows scroll in the document and the host leaves the browser's own anchoring to it
+   *  nothing is kept, as nothing is for the reader there, and while another keeper claims the
+   *  box nothing is kept either (`claimBox`). */
   keepRow(row: HTMLElement | null, element?: Element): void {
     const root = this.root;
-    const scroller = this.scrollerElement();
+    const view = this.boxView();
     if (
       row === null ||
       root === null ||
-      scroller === null ||
+      view === null ||
       rowWithin(root, `[${this.props.item}]`, row) !== row
     ) {
       if (this.held !== null && this.held.hostRow !== null) this.keepPlace(null);
       return;
     }
     const hand = this.interacted();
-    const view = scroller.getBoundingClientRect();
     if (hand !== null && overlaps(hand.row.getBoundingClientRect(), view)) return;
     this.keepPlace({ host: true, inner: element ?? null, row, via: "kept" });
   }

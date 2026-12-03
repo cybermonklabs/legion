@@ -902,7 +902,7 @@ export function IssueSidebarGroups({
           />
         </SidebarRow>
         <SidebarRow label="Components">
-          <IssueComponentsLine inRow issue={issue} />
+          <IssueComponentsLine inRow issue={issue} max={listMax} />
         </SidebarRow>
         {/* Every document and file of the issue, each opening its own address, 10 at a time and
             3 on a phone. */}

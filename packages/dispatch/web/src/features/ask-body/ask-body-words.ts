@@ -215,6 +215,29 @@ export const ASK_RECORD_WORDS = Object.freeze({
   option_selected: "Selected",
 } as const);
 
+/** The words of the card's own Snooze (`inbox/SnoozeControl.tsx`), which every surface that
+ *  draws the card draws with it - the Inbox's rows and its pane head, and the head of the card
+ *  on the new issue page and its Dashboard (the design's Part 2, 9.2 row 3). `label` is the row
+ *  the control names, which the host gives. */
+export const ASK_SNOOZE_WORDS = Object.freeze({
+  /** Before the moment a snoozed ask comes back: "Back in 13 hours". */
+  back: "Back",
+  /** While the write that ends a snooze is out. */
+  ending: "Un-snoozing…",
+  /** The refusal, around the row the control names: "Could not snooze HAC-1." */
+  refusal: Object.freeze({ after: ".", before: "Could not snooze" } as const),
+  /** The control that opens the presets, and its own name, before the row's: "Snooze HAC-1". */
+  snooze: "Snooze",
+  /** The empty pick of the presets. */
+  snooze_more: "Snooze…",
+  /** While the write that starts a snooze is out. */
+  starting: "Snoozing…",
+  /** A snooze with no moment, which only the reader ends. */
+  until_cleared: "Snoozed until you clear it",
+  /** The control that ends a snooze, and its own name, before the row's. */
+  un_snooze: "Un-snooze",
+} as const);
+
 /** The tables of other files this list reads where they are: how a closed question was closed,
  *  and each urgency's word. */
 export const ASK_SHARED_WORDS = Object.freeze({

@@ -108,7 +108,7 @@ import {
   contentsPane,
   gotoIssue,
   issuePage,
-  marginShell,
+  issueSidebar,
   openMenu,
   phase,
   presetChooser,
@@ -577,14 +577,14 @@ test("the header counts Dashboard's items on every view and drops one per act", 
       ).toHaveText(counted(left));
     };
 
-    // The approval request, answered with Approve.
+    // The approval request, answered with the card's own Approve: Dashboard draws the ask card
+    // on every item now (the design's Part 2, 9.2), and an approval's controls are the shared
+    // chip's - "Approve v3", with Request changes beside it - not a radio of the body's options
+    // with Answer under them (`doc/ApprovalChip.tsx`).
     const request: WaitingItem = { id: seed.asks.approval.id, kind: "approval" };
-    // The new page's Dashboard draws the ask body with its options until build (a) of
-    // dispatch://INFRA-6758 draws the card there.
     await itemOf(waiting, request)
-      .getByRole("radio", { name: /^Approve/ })
-      .check();
-    await itemOf(waiting, request).getByRole("button", { exact: true, name: "Answer" }).click();
+      .getByRole("button", { name: /^Approve v\d+$/ })
+      .click();
     await gone(request);
 
     // The stale Verification approval, approved again at the newest version.
@@ -695,26 +695,21 @@ test("Details on a focused ask reads that ask and its references", async ({ brow
     await expect(answer, "the question's item draws no answer box").toHaveCount(1);
     await answer.focus();
     await expect(answer).toBeFocused();
-    await expectLoadSettled(reads);
-    expect(askReads(), "Dashboard read the focused question before Details opened").toBe(0);
 
-    // Details, opened by its control, which leaves the focus where it is, reads the ask and draws
-    // its facts.
-    const control = page.getByTestId("issue-details-control");
-    await expect(control, "the page draws no Details control").toHaveCount(1);
-    await control.click();
-    await expect(marginShell(page), "the Details control opened no Details").toBeVisible();
-    await expect(answer, "opening Details took the focus off the question").toBeFocused();
-    await expect
-      .poll(askReads, {
-        message: `opening Details on the focused question sent no GET /api/v1/asks/${ask}`,
-      })
-      .toBeGreaterThan(0);
-    const facts = marginShell(page).getByTestId("focused-node-facts");
-    await expect(facts, "Details draws no facts of the focused question").toHaveAttribute(
+    // The facts of the row the reader is on stand in the sidebar's own group, which is always
+    // drawn and stands behind no panel (the design's 11.2), so they read the question as they
+    // draw it; the Details control and the drawer it opened are gone (11.4).
+    const facts = issueSidebar(page).getByTestId("focused-node-facts");
+    await expect(facts, "the sidebar draws no facts of the focused question").toHaveAttribute(
       "data-focused-node",
       ask
     );
+    await expect(answer, "drawing the question's facts took the focus off it").toBeFocused();
+    await expect
+      .poll(askReads, {
+        message: `the facts of the focused question sent no GET /api/v1/asks/${ask}`,
+      })
+      .toBeGreaterThan(0);
     await expect(facts).toContainText(new RegExp(`\\b${NODE_TYPE_NAMES.ask}\\b`, "i"));
 
     // What references the ask is read when the reader opens it, and not before.

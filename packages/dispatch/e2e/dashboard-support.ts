@@ -143,7 +143,11 @@ export function namedByR8(seed: DashboardSeed, method: string, sent: URL): boole
     case `${issue}/summary`:
       return query === "";
     case `${issue}/asks`:
-      return query === "state=open";
+      // Dashboard draws the ask card on every question and approval it lists (the design's
+      // Part 2, 9.2), and the card's body is the question's own thread: one read of the
+      // issue's questions with their threads for the whole list, not one per card
+      // (`issue-page/AskRowCard.tsx`).
+      return query === "state=open" || query === "state=all&thread=1";
     case "/api/v1/me/replies":
       return query === `issue=${seed.key}&state=unread`;
     case `${issue}/comments`:

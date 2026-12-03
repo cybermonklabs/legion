@@ -8,6 +8,15 @@ const SIDEBAR = "[data-issue-sidebar]";
  *  names (from 761 to 1279 px, `SidebarFold`). */
 const FOLD = "[data-sidebar-fold] button[aria-controls]";
 
+/** Opens the sidebar where the page has folded it to one line of its group names, from 761 to
+ *  1279 px (`SidebarFold`), as a reader's press of that line does: what a key or an address
+ *  opens in the sidebar is drawn inside the fold, and is drawn nowhere while it is shut. Does
+ *  nothing at every other width, where the groups are always drawn. */
+export function openSidebarFold(): void {
+  const fold = document.querySelector<HTMLElement>(FOLD);
+  if (fold !== null && fold.getAttribute("aria-expanded") === "false") fold.click();
+}
+
 /**
  * Opens the sidebar at the row `label` names and presses the first control of it that takes a
  * press: the header's "⋯" reaches the Parent row's editor this way (the design's 11.3), as a
@@ -17,8 +26,7 @@ const FOLD = "[data-sidebar-fold] button[aria-controls]";
  * the fold opens first; the row is reached two frames on, after the groups have mounted.
  */
 export function openSidebarRow(label: string): void {
-  const fold = document.querySelector<HTMLElement>(FOLD);
-  if (fold !== null && fold.getAttribute("aria-expanded") === "false") fold.click();
+  openSidebarFold();
   requestAnimationFrame(() =>
     requestAnimationFrame(() => {
       const row = document.querySelector<HTMLElement>(`${SIDEBAR} [data-sidebar-row="${label}"]`);

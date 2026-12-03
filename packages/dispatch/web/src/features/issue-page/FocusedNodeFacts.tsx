@@ -47,7 +47,6 @@ import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { DetailsErrorLine, retryRead, useRetryHandOff } from "./details-error";
 import type { FocusedNode } from "./focused-node";
 import { recipient } from "./history-model";
-import { useMarginDrawer } from "./margin-slot";
 import { NodeReferences } from "./node-references/NodeReferences";
 import { useOutlineWriter } from "./outline-writer";
 import { authorText, PROPERTY_LABELS, pageChrome } from "./page-structure";
@@ -216,10 +215,12 @@ function AskerHandles({ asker }: { asker: Actor }): ReactNode {
  * with each one's thread (`GET /api/v1/issues/{key}/asks?thread=1`, under `["asks", key,
  * "thread"]`), the thread is that read's, watched and never asked for, so it costs no request.
  * Where it does not, the thread is the question's own read (`askThreadQuery`,
- * `GET /api/v1/asks/{id}`), sent only while Details is open, and once for each question: it
+ * `GET /api/v1/asks/{id}`), sent as these facts draw the question and once for each question:
+ * the facts stand in the sidebar, which is always drawn and stands behind no panel (the
+ * design's Part 2, 11.2), so the read is the group's own cost for the row the reader is on. It
  * never goes stale on its own, and an event that changes the question reads it again
  * (`api/event-refresh.ts`). It is asked again as every read of the app is (`queryRetry`), and a
- * read that still failed is said with Retry, as Details says each of its failed reads.
+ * read that still failed is said with Retry, as the sidebar says each of its failed reads.
  */
 function AskThreadFacts({
   askId,
@@ -231,10 +232,6 @@ function AskThreadFacts({
   firstControl: () => HTMLElement | null | undefined;
   issueKey: string;
 }): ReactNode {
-  // Outside the shell no drawer holds the panel and it is always open; on the issue page it is
-  // the Details drawer, which opens shut.
-  const drawer = useMarginDrawer();
-  const open = drawer === undefined || drawer.open;
   // The key and the read are those of `ConversationTab.tsx`'s read of the issue's questions with
   // their threads (`["asks", key, "thread"]`): an observer that sends no read (`enabled: false`)
   // shares that read only while the two keys are equal, and with any other key it holds nothing
@@ -247,7 +244,7 @@ function AskThreadFacts({
     queryKey: ["asks", issueKey, "thread"],
   });
   const held = threads.data?.find((row) => row.id === askId);
-  const own = useQuery({ ...askThreadQuery(askId), enabled: open && held === undefined });
+  const own = useQuery({ ...askThreadQuery(askId), enabled: held === undefined });
   const ask = held ?? own.data?.ask;
   const thread = held?.thread ?? own.data;
   // Retry is never disabled while it reads again, since Chromium drops the focus of a focused

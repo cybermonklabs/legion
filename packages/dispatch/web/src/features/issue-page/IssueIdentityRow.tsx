@@ -27,6 +27,7 @@ export function IssueIdentityRow({
   actions,
   controls,
   issueKey,
+  onActionsOpen,
   parent,
   project,
 }: {
@@ -34,7 +35,8 @@ export function IssueIdentityRow({
   /** The header's own controls at the right of the tree, before the "⋯": Pin and Close issue. */
   controls: ReactNode;
   issueKey: string;
-  /** The issue this one sits under, from which the whole chain above it is read. */
+  /** Told as a press opens the "⋯" (`IssueActionsMenu`'s `onOpen`). */
+  onActionsOpen?: () => void;
   parent: string | null;
   project: string;
 }): ReactNode {
@@ -140,7 +142,7 @@ export function IssueIdentityRow({
       {/* The header's own acts, at the right of the tree (the design's 11.1 row 9): Pin and
           Close issue, then the "⋯" with the acts a reader needs rarely. */}
       {controls}
-      <IssueActionsMenu actions={actions} />
+      <IssueActionsMenu actions={actions} onOpen={onActionsOpen} />
     </div>
   );
 }

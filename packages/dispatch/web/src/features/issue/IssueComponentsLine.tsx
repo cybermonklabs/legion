@@ -5,7 +5,7 @@ import { Link } from "react-router-dom";
 import { api } from "../../api/client";
 import { projectArchitectureSourcesQuery } from "../../api/queries";
 import type { IssueComponents, IssueDetails } from "../../api/types";
-import { CappedGroup } from "../../components/CappedGroup";
+import { CappedGroup, LAYOUT_GROUP_MAX } from "../../components/CappedGroup";
 import { QueryError } from "../../components/QueryError";
 import {
   type PageWords,
@@ -125,16 +125,19 @@ export const COMPONENT_CHIP = "[data-component-chip]";
  *
  * Inside `NoTooltips` (`components/tooltips.tsx`, the new issue page) it says that page's
  * words with their marks and carries no `title`. There `inRow` draws it as the value of a row
- * of Details, which draws the label: no `Components:` of its own, a line that wraps, and each
+ * of the sidebar, which draws the label: no `Components:` of its own, a line that wraps, each
  * component named by its title from the architecture read, which it then makes as soon as the
- * issue names a component.
+ * issue names a component, and `max` of them before a "+N" that shows the rest, as every
+ * group of the sidebar is capped (the design's Part 2, 11.2: "Up to 10, then '+N'", and 3 on
+ * a phone).
  */
 export function IssueComponentsLine({
   inRow = false,
   issue,
   limit,
+  max = LAYOUT_GROUP_MAX,
 }: {
-  /** Whether the line is the value of a row of the new issue page's Details. It acts inside
+  /** Whether the line is the value of a row of the new issue page's sidebar. It acts inside
    *  `NoTooltips` alone. */
   inRow?: boolean;
   issue: Pick<
@@ -142,11 +145,13 @@ export function IssueComponentsLine({
     "components" | "components_reason_tree" | "key" | "project" | "status" | "title"
   >;
   /** How many chips the line draws, the first of its components and then of its retired ones
-   *  as one list, for a host that draws the control that shows the next ones (the new issue
-   *  page's Details): each chip past them is hidden, and each chip carries
-   *  `data-component-chip`, by which that host finds it in the list's order. With none, every
-   *  chip is drawn, and none carries that mark. */
+   *  as one list, for a host that draws the control that shows the next ones: each chip past
+   *  them is hidden, and each chip carries `data-component-chip`, by which that host finds it
+   *  in the list's order. With none, the line caps them itself (`max`) and draws the "+N". */
   limit?: number;
+  /** The cap the line draws its own "+N" at, where no host gives a `limit`: the layout rule's
+   *  10, and the 3 a phone's sidebar asks for. */
+  max?: number;
 }): ReactNode {
   const tooltips = useTooltips();
   const page = usePageWords();
@@ -257,21 +262,25 @@ export function IssueComponentsLine({
         <span className={page === null ? quiet : `min-w-0 ${quiet}`} {...page?.pageChrome}>
           {page === null ? "None" : page.CONTROL_LABELS.components_none} —{" "}
           {/* Inside `NoTooltips` the reason is a value, with the author's mark, on a wrapper,
-              since the renderer takes no class. */}
+              since the renderer takes no class. The wrapper is the node's words, so a link the
+              renderer draws for a reference in the reason takes the words' own ink rather than
+              the app's link blue (`styles.css`, `[data-node-words] .dispatch-markdown`; part
+              G's R4, ruling 5). */}
           {page === null ? (
             reasonBody
           ) : (
-            <span className={value} {...page.authorText}>
+            <span className={value} data-node-words="" {...page.authorText}>
               {reasonBody}
             </span>
           )}
         </span>
-      ) : page === null ? (
-        <CappedGroup className="contents" label="components" name="components">
+      ) : limit !== undefined ? (
+        // A host that gives a `limit` draws the control that shows the rest itself.
+        chips
+      ) : (
+        <CappedGroup className="contents" label="components" max={max} name="components">
           {chips}
         </CappedGroup>
-      ) : (
-        chips
       )}
       {inheritedFrom}
       {/* Whether the line is editable is the answer of the project's architecture sources. On

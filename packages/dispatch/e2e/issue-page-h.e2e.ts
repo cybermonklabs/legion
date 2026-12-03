@@ -17,7 +17,6 @@ import {
   PROGRESS_NOUNS,
   ROLE_STATE_WORDS,
 } from "../web/src/features/issue-page/page-words";
-import { PAGE_SIZE } from "../web/src/features/issue-page/show-more-fixture";
 import { priorityTriggerName } from "../web/src/features/priorities/IssuePriorityLine";
 import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import { setLiveSessions } from "./agents";
@@ -117,11 +116,27 @@ const AXE_TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa"];
  *  `dueDateTextControlName`). */
 const CONTROL_NAME_WORDS = { ANSWER_LINES, CONTROL_LABELS };
 
-/** The page's ink, the grey of a link's underline, as the prototype's `.lnk` draws them, and
- *  the quieter grey of a row's name. */
+/** The page's ink and the grey a link of its prose is underlined in, as the prototype's `.lnk`
+ *  draws them. */
 const INK = "rgb(28, 25, 23)";
 const UNDERLINE = "rgb(168, 162, 158)";
-const QUIET = "rgb(120, 113, 108)";
+
+/** The blue the page draws a link in (`linkText`): "Blue only for links, focus, the selected
+ *  item and the unread dot" (Part 5, 21.2 rule 7). */
+const LINK = "oklch(0.5 0.134 242.749)";
+
+/** The secondary ink the page draws a quiet control in (`textSecondaryHoverToPrimary`), which
+ *  "Referenced by (N)" at the foot of the page takes (the design's 11.3). */
+const CONTROL_INK = "oklch(0.372 0.044 257.287)";
+
+/** The ink the sidebar draws a value in (`textPrimaryOnSurface`), where the page's prose takes
+ *  `INK`. */
+const SIDEBAR_INK = "oklch(0.208 0.042 265.755)";
+
+/** The muted ink the sidebar draws a field's label in (`textMutedOnSurface`), which the design
+ *  gives the 12 px label of a field (11.2). Details' rows drew their names in the page's own
+ *  quiet grey. */
+const SIDEBAR_QUIET = "oklch(0.554 0.046 257.417)";
 
 /** The page's reads of Dispatch from now on: every URL it asked for, decoded, and whether none
  *  is still out. Only `fetch` and `xhr` count, so the live socket never holds a read open. */
@@ -679,7 +694,10 @@ test("every property with a value is visible in Details at every width @phone", 
     // Each issue that waits on ONE, by its key as the way to it and its own title after it.
     for (const [index, key] of seeded.keys.blocks.entries()) {
       const link = detailsRow(page, PROPERTY_LABELS.blocks).getByRole("link", {
-        name: new RegExp(`\\b${key}\\b`, "u"),
+        // The link's name is its status word, its key, its status word and its title, with no
+        // space between them, so the key is matched where it stands and no longer key begins
+        // with it (`DET-4` is not `DET-40`).
+        name: new RegExp(`${key}(?!\\d)`, "u"),
       });
       await expect(link, `Blocks draws no ${key}`).toHaveCount(1);
       await expect(link, `Blocks draws ${key} without its title`).toContainText(
@@ -715,30 +733,44 @@ test("every property with a value is visible in Details at every width @phone", 
     await page.setViewportSize(viewportAt(1440));
     await gotoIssue(page, `/issues/${one}/conversation`);
     await openDetails(page);
+    // A field of the sidebar, as the design draws it: "its 12 px label, then its value" (11.2),
+    // the label 7 rem wide in the page's muted ink, 12 px between the two columns (Part 3's
+    // spacing scale), and the value at 14 px on 20 px. The row draws no rule and no padding of
+    // its own: the design splits the sidebar by group, not by row (11.2), where Details drew a
+    // 1 px line under every row with 8 px above and below it.
     const row = await detailsRow(page, PROPERTY_LABELS.parent).evaluate((element) => {
       const style = getComputedStyle(element);
       const name = element.firstElementChild;
+      const value = element.lastElementChild;
+      const typeOf = (part: Element | null) => {
+        const parts = part === null ? null : getComputedStyle(part);
+        return parts === null ? "" : `${parts.fontSize}/${parts.lineHeight}`;
+      };
       return {
         borderBottomWidth: style.borderBottomWidth,
         columnGap: style.columnGap,
-        fontSize: style.fontSize,
-        lineHeight: style.lineHeight,
         name: Math.round(name?.getBoundingClientRect().width ?? 0),
         nameColour: name === null ? "" : getComputedStyle(name).color,
+        nameType: typeOf(name),
         paddingBottom: style.paddingBottom,
         paddingTop: style.paddingTop,
+        valueType: typeOf(value),
       };
     });
     expect(row).toEqual({
-      borderBottomWidth: "1px",
-      columnGap: "10px",
-      fontSize: "14px",
-      lineHeight: "20px",
+      borderBottomWidth: "0px",
+      columnGap: "12px",
       name: 112,
-      nameColour: QUIET,
-      paddingBottom: "8px",
-      paddingTop: "8px",
+      nameColour: SIDEBAR_QUIET,
+      nameType: "12px/16px",
+      paddingBottom: "0px",
+      paddingTop: "0px",
+      valueType: "14px/20px",
     });
+    // A label of the sidebar's Labels group is the page's own pill (`pillClassName("label")`,
+    // Part 5, 21.2's units): no rule around it, 12 px on 16 px in 500, 8 px of room each side
+    // on the design's spacing scale (Part 3, 15.1), and fully rounded. Details drew a chip of
+    // its own, ruled, 12 px on 18 px, with 7 px each side and a 6 px radius.
     const chip = await detailsRow(page, PROPERTY_LABELS.labels)
       .getByText(TWENTY_LABELS[0] ?? "", { exact: true })
       .evaluate((element) => {
@@ -755,35 +787,47 @@ test("every property with a value is visible in Details at every width @phone", 
           lineHeight: style.lineHeight,
           paddingLeft: style.paddingLeft,
           paddingRight: style.paddingRight,
-          radius: style.borderTopLeftRadius,
+          rounded: Number.parseFloat(style.borderTopLeftRadius) >= element.clientHeight / 2,
         };
       });
     expect(chip).toEqual({
-      border: ["1px", "1px", "1px", "1px"],
+      border: ["0px", "0px", "0px", "0px"],
       fontSize: "12px",
       fontWeight: "500",
-      lineHeight: "18px",
-      paddingLeft: "7px",
-      paddingRight: "7px",
-      radius: "6px",
+      lineHeight: "16px",
+      paddingLeft: "8px",
+      paddingRight: "8px",
+      rounded: true,
     });
-    const links: readonly (readonly [string, Locator])[] = [
+    // Each part with the ink its place gives it. A value of a sidebar group is a link of the
+    // page's own blue, underlined in it ("Blue only for links, focus, the selected item and the
+    // unread dot", Part 5, 21.2 rule 7); a pin stands in the page's prose, where a link is the
+    // ink underlined in the grey 3 px under the words, as the prototype's `.lnk` draws it; and
+    // "Referenced by (N)" at the foot of the page is no link but one of the page's quiet
+    // controls, in its secondary ink (`IssueReferencedBy`, the design's 11.3).
+    const inTheSidebar = { colour: LINK, offset: "auto", underline: LINK };
+    const onThePage = { colour: INK, offset: "3px", underline: UNDERLINE };
+    const quietControl = { colour: CONTROL_INK, offset: "auto", underline: CONTROL_INK };
+    const links: readonly (readonly [string, Locator, typeof inTheSidebar])[] = [
       [
         "the parent",
         detailsRow(page, PROPERTY_LABELS.parent).getByRole("link", { exact: true, name: parent }),
+        inTheSidebar,
       ],
       [
+        // The blocker is one link - status mark, key, status word and title (11.2) - so it is
+        // named by the key it holds.
         "a blocker's key",
         detailsRow(page, PROPERTY_LABELS.blocked_by).getByRole("link", {
-          exact: true,
-          name: three,
+          name: new RegExp(`${three}(?!\\d)`, "u"),
         }),
+        inTheSidebar,
       ],
-      ["a key of Blocks", blocking.first()],
-      ["a pin", pinsList(page).getByRole("link").first()],
-      ["Referenced by's control", referencedBy],
+      ["a key of Blocks", blocking.first(), inTheSidebar],
+      ["a pin", pinsList(page).getByRole("link").first(), onThePage],
+      ["Referenced by's control", referencedBy, quietControl],
     ];
-    for (const [what, link] of links) {
+    for (const [what, link, drawn] of links) {
       const colours = await link.evaluate((element) => {
         const style = getComputedStyle(element);
         return {
@@ -792,20 +836,17 @@ test("every property with a value is visible in Details at every width @phone", 
           underline: style.textDecorationColor,
         };
       });
-      expect(colours, `${what} is not the ink, underlined in the grey 3 px under it`).toEqual({
-        colour: INK,
-        offset: "3px",
-        underline: UNDERLINE,
-      });
+      expect(colours, `${what} is not drawn and underlined in its place's ink`).toEqual(drawn);
     }
-    // Who opened the issue and who holds its claim are drawn by `AgentName`, which draws a
-    // session's link in the ink inside `NoTooltips` (its underline is `AgentName`'s own, which
-    // this row does not read): alice opened ONE, a person, so her name is words; the planner's
-    // claim is a session's link.
-    for (const [what, name] of [
+    // Who opened the issue and who holds its claim. The opener is words of the sidebar's own
+    // value ink; the claim's holder is a session's link, which `AgentName` draws in the page's
+    // ink inside `NoTooltips` (its underline is `AgentName`'s own, which this row does not
+    // read).
+    for (const [what, name, ink] of [
       [
         "the opener",
         detailsRow(page, PROPERTY_LABELS.opened_by).getByText("alice", { exact: true }),
+        SIDEBAR_INK,
       ],
       [
         "the claim's holder",
@@ -813,24 +854,29 @@ test("every property with a value is visible in Details at every width @phone", 
           exact: true,
           name: PLANNER_TITLE,
         }),
+        INK,
       ],
     ] as const) {
       expect(
         await name.evaluate((element) => getComputedStyle(element).color),
-        `${what} in Details is not the ink`
-      ).toBe(INK);
+        `${what} is not drawn in the ink its place gives it`
+      ).toBe(ink);
     }
+    // A document of the Code group is a link, so it is drawn in the page's link blue (21.2
+    // rule 7) and carries no underline until the pointer rests on it, where Details drew its
+    // entries in the ink.
     expect(
       await documents.first().evaluate((element) => getComputedStyle(element).color),
-      "a document's entry in Details is not the ink"
-    ).toBe(INK);
+      "a document of the Code group is not drawn in the link's blue"
+    ).toBe(LINK);
     expect(
       await documents.evaluateAll((entries) =>
         entries.map((entry) => getComputedStyle(entry).textDecorationLine)
       ),
-      "a document's entry in Details is underlined"
-    ).toEqual(Array.from({ length: PAGE_SIZE }, () => "none"));
-    const approve = detailsRow(page, PROPERTY_LABELS.approval).getByRole("button", {
+      "a document of the Code group is underlined at rest"
+      // The group shows 10 of them here, and then its "+N" (the design's 11.2).
+    ).toEqual(Array.from({ length: LAYOUT_GROUP_MAX }, () => "none"));
+    const approve = marginSection(page, "Review").getByRole("button", {
       exact: true,
       name: "Approve",
     });
@@ -1130,7 +1176,7 @@ test("each control in Details saves and reads back", async ({ browser }) => {
     // Each issue of the row is one link: its status mark, key, status word and title (the
     // design's 11.2), so it is named by the key it holds and its key is what is bold in it.
     const blocker = detailsRow(page, PROPERTY_LABELS.blocked_by).getByRole("link", {
-      name: new RegExp(`\\b${three}\\b`, "u"),
+      name: new RegExp(`${three}(?!\\d)`, "u"),
     });
     await expect(blocker).toBeVisible();
     expect(
@@ -1143,7 +1189,10 @@ test("each control in Details saves and reads back", async ({ browser }) => {
 
     // (12) THREE's priority, added and removed through the priorities' picker.
     await reopen(three);
-    await expect(detailsRow(page, PROPERTY_LABELS.advances)).toHaveCount(0);
+    // The row stands whether the issue advances a priority or none ("every group shows even
+    // when a value is empty", the design's 11.2): with none it draws no priority and its
+    // control is Add a priority, where Details drew no row at all.
+    await expect(detailsRow(page, PROPERTY_LABELS.advances).getByRole("link")).toHaveCount(0);
     await togglePriority(
       page,
       marginSlot(page).getByRole("button", { name: priorityTriggerName(three, true) }),
@@ -1167,23 +1216,35 @@ test("each control in Details saves and reads back", async ({ browser }) => {
     );
     await expect.poll(async () => (await getIssue(three)).advances?.length ?? 0).toBe(0);
     await reopen(three);
-    await expect(detailsRow(page, PROPERTY_LABELS.advances)).toHaveCount(0);
+    await expect(detailsRow(page, PROPERTY_LABELS.advances).getByRole("link")).toHaveCount(0);
 
     // (13) Approval: its two controls where no request waits on alice, and bob's reason.
-    await expect(detailsRow(page, PROPERTY_LABELS.approval)).toContainText(CHANGES_REASON);
+    // The approval stands in the sidebar's Review group (the design's 11.2), and the reviewer's
+    // reason is one press away: the chip opens the document's reviews, where the reason stands
+    // (11.3, "Each field's editor: the field itself"; `doc/ApprovalChip.tsx`). Details drew the
+    // reason in its Approval row.
+    await marginSection(page, "Review").locator("[data-approval-artifact]").click();
+    const reviews = page.getByRole("dialog", { name: "Reviews" });
+    await expect(reviews).toContainText(CHANGES_REASON);
+    await reviews.getByRole("button", { exact: true, name: "Close" }).click();
+    await expect(reviews).toHaveCount(0);
     await reopen(one);
-    const approval = detailsRow(page, PROPERTY_LABELS.approval);
+    const approval = marginSection(page, "Review");
     await expect(approval.getByRole("button", { exact: true, name: "Approve" })).toBeVisible();
     await approval.getByRole("button", { exact: true, name: "Request changes" }).click();
     await expect(page.getByRole("dialog")).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(page.getByRole("dialog")).toHaveCount(0);
     await reopen(two);
+    // Every approval that is no draft draws both controls, whoever its request waits on
+    // (Verification v62 row 34; root R13, "Every control the page offers today it keeps"):
+    // TWO's spec has a request of the planner's, so the group draws them for it too, where
+    // Details drew them only while a request waited on the reader.
     await expect(
-      detailsRow(page, PROPERTY_LABELS.approval).getByRole("button", {
+      marginSection(page, "Review").getByRole("button", {
         name: /^(Approve|Request changes)$/,
       })
-    ).toHaveCount(0);
+    ).toHaveCount(2);
 
     // (14) The claim, released.
     await reopen(one);
@@ -1192,7 +1253,9 @@ test("each control in Details saves and reads back", async ({ browser }) => {
       .click();
     await expect.poll(async () => (await getIssue(one)).claim).toBeNull();
     await reopen(one);
-    await expect(detailsRow(page, PROPERTY_LABELS.claim)).toContainText(CONTROL_LABELS.none);
+    // The row says "No one" where no agent holds the issue, its own word for an empty claim,
+    // where a row with no value of its own says "None" (`IssueSidebarGroups`).
+    await expect(detailsRow(page, PROPERTY_LABELS.claim)).toContainText("No one");
 
     // Last, a closed issue: `l` leaves Details shut, and Details offers nothing to write.
     await patchIssue(two, { status: "done" });

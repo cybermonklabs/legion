@@ -32,6 +32,7 @@ import { useMarginDrawer } from "./margin-slot";
 import { useOutlineReads } from "./outline-reads";
 import { CONTROL_LABELS, issueStatusWord } from "./page-words";
 import { scrollingAncestor } from "./scroll-box";
+import { openSidebarFold } from "./sidebar-reach";
 import { useFollowing } from "./slots/following";
 import { firstUsableIn } from "./usable-control";
 
@@ -164,6 +165,11 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
     if (reachedFor.current === following) return;
     reachedFor.current = opensPanel ? following : undefined;
     if (!opensPanel) return;
+    // From 761 to 1279 px the page folds the sidebar to one line of its group names, and what
+    // the address opens there is drawn inside that fold: it opens first, as a reader's press of
+    // the line does (`SidebarFold`, the design's 11.2). At every other width the groups are
+    // drawn already and this does nothing.
+    openSidebarFold();
     // At the sidebar's Collaborators row, its control focused, and kept where it lands while
     // the rows above it grow (`useLandedPlaceHold`). The sidebar holds every property now (the
     // design's 11.2), so the row is reached there and not in a panel; a frame on, so the
@@ -180,6 +186,13 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
   // history - `/activity`, a handoff, `/steps`, a turn - draws the whole list at once.
   const [showAll, setShowAll] = useState(false);
   const drawsHistory = showAll || opensHistory;
+  // What an address opened stays open while the reader is on the page: the group offers no
+  // control that folds the whole list away again, and a move to a view, a filter or a row's own
+  // address is no word of theirs to fold what they opened (11.2; 11.4, where the panel's own
+  // Close was "the later word for as long as they stay there").
+  useEffect(() => {
+    if (opensHistory) setShowAll(true);
+  }, [opensHistory]);
   // The whole list is drawn: its reads - the log, the threads, the runs, the handoffs' bodies -
   // are made only then, so the group costs one read of three events until the press.
   const open = drawsHistory;

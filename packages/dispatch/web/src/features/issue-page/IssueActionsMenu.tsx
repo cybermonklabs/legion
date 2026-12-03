@@ -49,11 +49,16 @@ import { CONTROL_LABELS } from "./page-words";
 export function IssueActionsMenu({
   actions,
   extra,
+  onOpen,
 }: {
   actions: readonly IssueAction[];
   /** What the menu holds under its actions, which is no act of its own: Copy reference, whose
    *  control copies and says so in its own place (`CopyRefButton`). */
   extra?: ReactNode;
+  /** Told each time a press of the control opens the group, so what one of its actions names is
+   *  read then and not before: the agents that follow the issue are counted in the action's own
+   *  words once the reader opens this menu (the design's 11.4, "reads it only when opened"). */
+  onOpen?: () => void;
 }): ReactNode {
   const [open, setOpen] = useState(false);
   const panelId = useId();
@@ -109,7 +114,10 @@ export function IssueActionsMenu({
         aria-expanded={open}
         aria-label={CONTROL_LABELS.issue_actions}
         className={pageHeaderControl}
-        onClick={() => setOpen((shown) => !shown)}
+        onClick={() => {
+          if (!open) onOpen?.();
+          setOpen((shown) => !shown);
+        }}
         ref={control}
         type="button"
       >

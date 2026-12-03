@@ -123,7 +123,7 @@ export function SidebarSlot({ issue, place }: SlotProps & { place: SidebarPlace 
         <IssueSidebarGroups
           after={
             <>
-              <SidebarGroup title="The row you are on">
+              <SidebarGroup ownHeading={false} title="The row you are on">
                 <DetailsFocusedNode issue={issue} state={state} />
               </SidebarGroup>
               <SidebarGroup title="Your pins">
@@ -136,7 +136,7 @@ export function SidebarSlot({ issue, place }: SlotProps & { place: SidebarPlace 
                   issueKey={issue.key}
                 />
               </SidebarGroup>
-              <SidebarGroup title="History">
+              <SidebarGroup ownHeading={false} title="History">
                 <DetailsHistory issue={issue} state={state} />
               </SidebarGroup>
             </>

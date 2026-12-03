@@ -67,6 +67,18 @@ import type { CheckWhen, DeliveryAttemptState, ResultCommitStands } from "@legio
 import { MAX_ISSUE_ADVANCES, MAX_ISSUE_BLOCKERS } from "@legion/contracts/dispatch-api-constants";
 
 import type { Actor } from "../../api/types";
+import {
+  ASK_APPROVAL_WORDS,
+  ASK_CARD_WORDS,
+  ASK_DECLINE_WORDS,
+  ASK_FORM_WORDS,
+  ASK_HAND_ON_WORDS,
+  ASK_LINE_WORDS,
+  ASK_LINK_WORDS,
+  ASK_RECORD_WORDS,
+  ASK_SHARED_WORDS,
+  ASK_SNOOZE_WORDS,
+} from "../ask-body/ask-body-words";
 import { DUE_DATE_REFUSAL_WORDS } from "../issue/due-date-words";
 import { issueStatuses, statusLabel, statusText } from "../project/board-model";
 import { ASK_RESOLUTION_WORDS, isViewer } from "../refs/actor";
@@ -1622,11 +1634,36 @@ export const ANSWER_SOURCES: readonly unknown[] = freeze([
 export const ANSWER_PHRASES: readonly string[] = freeze(ANSWER_SOURCES.flatMap(phrasesIn));
 
 /**
- * Everything the page's own chrome may say, as the declarations above say it. `DECLARED_WORDS`
- * is derived from this list and from nothing else, so a word added to a name, a label or a line
- * joins the set by itself, and a word added nowhere is not in it.
+ * The card's own words (`ask-body/ask-body-words.ts`), which the page draws wherever it draws
+ * the card: the question and approval items of its Dashboard, and the cards of its margin. The
+ * card is the same card on every surface (the design's Part 2, 9.2), so its head's Snooze and
+ * its state are its list's words and not this page's chrome: they join what the page may show
+ * without joining what it says unasked or in answer to a press.
  */
-const WORD_SOURCES: readonly unknown[] = [...UNASKED_SOURCES, ...ANSWER_SOURCES];
+const ASK_CARD_SOURCES: readonly unknown[] = freeze([
+  ASK_APPROVAL_WORDS,
+  ASK_CARD_WORDS,
+  ASK_DECLINE_WORDS,
+  ASK_FORM_WORDS,
+  ASK_HAND_ON_WORDS,
+  ASK_LINE_WORDS,
+  ASK_LINK_WORDS,
+  ASK_RECORD_WORDS,
+  ASK_SHARED_WORDS,
+  ASK_SNOOZE_WORDS,
+]);
+
+/**
+ * Everything the page's own chrome may say, as the declarations above say it, and everything
+ * the card it draws may say (`ASK_CARD_SOURCES`). `DECLARED_WORDS` is derived from this list
+ * and from nothing else, so a word added to a name, a label or a line joins the set by itself,
+ * and a word added nowhere is not in it.
+ */
+const WORD_SOURCES: readonly unknown[] = [
+  ...UNASKED_SOURCES,
+  ...ANSWER_SOURCES,
+  ...ASK_CARD_SOURCES,
+];
 
 /**
  * Every word the page's own chrome may show, lowercase and sorted, with no word that appears in

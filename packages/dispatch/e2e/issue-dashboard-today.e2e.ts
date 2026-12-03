@@ -420,14 +420,15 @@ test("each item is acted on in place and leaves the list and the count", async (
     )
   ).not.toHaveCount(0);
 
-  // The approval request, answered with Approve.
+  // The approval request, answered with the card's own Approve: build (a) of
+  // dispatch://INFRA-6758 draws the ask card on every item of Dashboard (the design's Part 2,
+  // 9.2), and an approval's controls are the shared chip's - "Approve v3", with Request
+  // changes beside it - not a radio of the body's options with Answer under them
+  // (`doc/ApprovalChip.tsx`).
   const request: WaitingItem = { id: seed.asks.approval.id, kind: "approval" };
-  // Today's Dashboard draws the ask body with its options, not the card: build (a) of
-  // dispatch://INFRA-6758 makes it the card, and the card's own Approve comes with it.
   await itemOf(waiting, request)
-    .getByRole("radio", { name: /^Approve/ })
-    .check();
-  await itemOf(waiting, request).getByRole("button", { exact: true, name: "Answer" }).click();
+    .getByRole("button", { name: /^Approve v\d+$/ })
+    .click();
   await gone(request);
   await expect
     .poll(async () => (await getArtifact(seed.specArtifactId)).approval?.state)
@@ -804,13 +805,30 @@ test("every text node of Dashboard is a number, a name, a time, a declared word 
   await expect(panel.getByRole("region", { exact: true, name: "Agents at work" })).toBeVisible();
 
   const drawn = await panel.evaluate((root) => {
-    const found: { text: string; time: boolean }[] = [];
+    const found: { text: string; time: boolean; where: string }[] = [];
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
       const parent = node.parentElement;
       const text = (node.textContent ?? "").replace(/\s+/g, " ").trim();
       if (parent === null || text === "" || !parent.checkVisibility()) continue;
-      found.push({ text, time: parent.closest("time") !== null });
+      // Where it stands, so one run says which part draws a text no list explains: the
+      // element's own tag and marks, and the nearest marked element around it.
+      const marks = (element: Element) =>
+        [
+          element.tagName.toLowerCase(),
+          ...[...element.attributes]
+            .filter((attribute) => attribute.name.startsWith("data-"))
+            .map((attribute) =>
+              attribute.value === "" ? attribute.name : `${attribute.name}=${attribute.value}`
+            ),
+        ].join(" ");
+      const near = parent.closest("[data-testid], [data-ask-card], [data-dashboard-item]");
+      found.push({
+        text,
+        time: parent.closest("time") !== null,
+        where:
+          near === null || near === parent ? marks(parent) : `${marks(parent)} in ${marks(near)}`,
+      });
     }
     return found;
   });
@@ -829,7 +847,7 @@ test("every text node of Dashboard is a number, a name, a time, a declared word 
     ) ||
     records.some((record) => record.includes(cut(text)));
   expect(
-    drawn.filter((node) => !explained(node)).map((node) => node.text),
+    drawn.filter((node) => !explained(node)).map((node) => `${node.text} (${node.where})`),
     "Dashboard draws text that is no number, name, time, declared word or record's text"
   ).toEqual([]);
   expect(

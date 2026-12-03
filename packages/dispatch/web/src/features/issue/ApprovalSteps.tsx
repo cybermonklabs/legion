@@ -220,11 +220,14 @@ function StepReason({ entry }: { entry: StepEntry }): ReactNode {
         <>
           {" · "}
           {/* Inside `NoTooltips` the reason is a value: it carries the author's mark and breaks
-              anywhere, on a wrapper, since the renderer takes no class. */}
+              anywhere, on a wrapper, since the renderer takes no class. The wrapper is the
+              node's words, so a link the renderer draws for a reference in the reason takes the
+              words' own ink rather than the app's link blue (`styles.css`,
+              `[data-node-words] .dispatch-markdown`; part G's R4, ruling 5). */}
           {page === null ? (
             reasonBody
           ) : (
-            <span className={VALUE_WRAPS} {...page.authorText}>
+            <span className={VALUE_WRAPS} data-node-words="" {...page.authorText}>
               {reasonBody}
             </span>
           )}
