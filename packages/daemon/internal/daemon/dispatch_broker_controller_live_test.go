@@ -350,7 +350,7 @@ func brokerDaemonPublishesProjectController(t *testing.T) {
 	requireRevision(requireSession("").Revision, *beforeReboot.Revision)
 	w.stop()
 	st, w = boot(cfg, brokerTransport)
-	queued(1) // No registration or mint occurred on this boot.
+	queued(1)
 	runOnce(outboxOf(w))
 	queued(0)
 	beforeRollback := requireSession(replacement.session)
