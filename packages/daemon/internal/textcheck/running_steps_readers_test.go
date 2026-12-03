@@ -39,8 +39,6 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 		"TestOnlyAPhaseWorkerHoldsAMembersPhase", "TestTwoTaskAgentsOfOneIssueEachGetTheApprovedDesignNews"}},
 	{file: "internal/daemon/design_news_holders.go", fn: "newsClaims.holdsRecord"}: {calls: 1, tests: []string{
 		"TestTwoTaskAgentsOfOneIssueEachGetTheApprovedDesignNews"}},
-	{file: "internal/daemon/outbox.go", fn: "outbox.heldStartRefused"}: {calls: 1, tests: []string{
-		"TestAStartRowLaunchesTheAgentOfAHeldClaimAgainOnlyWhenSomeoneDecidedIt"}},
 	{file: "internal/daemon/workflow.go", fn: "workflowRuntime.phaseRole"}: {calls: 1, tests: []string{"TestPhaseRoleAnswersTheRoleOfTheRunningStep"}},
 	{file: "internal/intake/facts.go", fn: "EntryFence"}: {calls: 1, tests: []string{
 		"TestACompletionOfALeftPhaseOfAnEntryRaisedSinceIsRefused"}},

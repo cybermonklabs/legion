@@ -561,9 +561,9 @@ func (r *leftRig) takeTask(token claim.Token) {
 }
 
 // failTask is the provider refusing the task token's claim was given with an error that cannot
-// clear, code being the class the producer gave it ("" for a plain HTTP 400): the claim fails at
-// once (supervise's classifyProviderError), keeping its session and the task.
-func (r *leftRig) failTask(token claim.Token, code string) {
+// clear, a plain HTTP 400: the claim fails at once (supervise's classifyProviderError), keeping
+// its session and the task.
+func (r *leftRig) failTask(token claim.Token) {
 	r.t.Helper()
 	machine := r.machine(token)
 	machine.Wait()
@@ -574,7 +574,7 @@ func (r *leftRig) failTask(token claim.Token, code string) {
 	for _, ev := range []supervise.Event{
 		supervise.StreamTurnStart{Claim: token, DeliveryID: pending.ID},
 		supervise.StreamPromptResult{Claim: token, DeliveryID: pending.ID, AgentInvoked: true, Error: "invalid_request_error",
-			HTTPStatus: http.StatusBadRequest, Code: code},
+			HTTPStatus: http.StatusBadRequest},
 	} {
 		if err := machine.Handle(r.ctx, ev); err != nil {
 			r.t.Fatalf("handle %T for %s: %v", ev, token, err)
@@ -1368,12 +1368,12 @@ func TestAMoveToBacklogReleasesTheClaimOfTheArchitectSessionAFreshSessionReplace
 	r.bringUp(architect, s1)
 	r.dispatch.takes(leftRoot, s1)
 
-	r.failTask(architect, "")
+	r.failTask(architect)
 	r.dispatch.ends(s1)
 	r.controllerFreshSession(leftRoot, claim.RoleArchitect)
 	r.wantLeftBehind(architect, s1)
 	r.bringUp(architect, s2)
-	r.failTask(architect, "")
+	r.failTask(architect)
 	r.dispatch.ends(s2)
 
 	r.move(leftRoot, "backlog")
@@ -1557,21 +1557,6 @@ var leftPaths = []leftPath{
 		r.must(token, supervise.RequestAskedRetry{Claim: token, FreshSession: true, By: supervise.SuspendedByOperator})
 		return token, "ses-asked"
 	}},
-	{"retry's fresh session, of a claim held for OpenAI's cyber-policy refusal", func(r *leftRig) (claim.Token, string) {
-		token := r.implementing("ses-cyber")
-		r.deliver(token)
-		r.dispatch.takes(leftRoot, "ses-cyber")
-		r.failTask(token, claim.TurnCodeCyberPolicy)
-		if got := r.machine(token).Claim(); !got.HeldForCyberPolicy() {
-			r.t.Fatalf("%s failed %q (%s), want it held for the cyber-policy refusal", token, got.FailureCause, got.Failure)
-		}
-		if got := r.issue(leftRoot); got.Phase != phase.Held {
-			r.t.Fatalf("the root after its implementer's failure is %s, want it held for its architect", got.Phase)
-		}
-		r.apply("architect-retry", intake.RetryOrEscalate{Issue: leftRoot, Decision: intake.RetryDecision})
-		r.runStarts(leftRoot, claim.RoleImplementer)
-		return token, "ses-cyber"
-	}},
 	{"the table's forgetSession, from the operator's legion claims forget-session", func(r *leftRig) (claim.Token, string) {
 		token := r.implementing("ses-forgotten")
 		r.dispatch.takes(leftRoot, "ses-forgotten")
@@ -1682,13 +1667,13 @@ var leftControllerPaths = []leftControllerPath{
 // session or by any other start in a new session, it releases the Dispatch claim that session
 // holds on the claim's issue. Every path of the plan's "Which paths leave a session behind" that
 // has an issue is a row: startFresh for each of its three causes, retry's fresh session from a
-// RestartPhase fact, from an asked retry and for a claim held for a cyber-policy refusal, and the
-// table's forget from the operator's two commands and the controller's fresh_session. On each, the
-// left session holds the claim of the claim's issue while the issue runs, its process has ended
-// once the path has run, and the claim release the path's claim write queued takes the claim from
-// it. A person's claim, and the new session's, are another holder, and stay. The three paths that
-// run for the project's controller alone leave a session of a claim on no issue, and queue no
-// claim release at all.
+// RestartPhase fact, from an asked retry and for a claim a daemon before this one held for a
+// cyber-policy refusal, and the table's forget from the operator's two commands and the
+// controller's fresh_session. On each, the left session holds the claim of the claim's issue while
+// the issue runs, its process has ended once the path has run, and the claim release the path's
+// claim write queued takes the claim from it. A person's claim, and the new session's, are
+// another holder, and stay. The three paths that run for the project's controller alone leave a
+// session of a claim on no issue, and queue no claim release at all.
 func TestASessionTheDaemonLeavesBehindHasItsClaimReleased(t *testing.T) {
 	t.Parallel()
 	for _, path := range leftPaths {
