@@ -314,11 +314,11 @@ func (e *Engine) startedBasesMoved(issue record.Issue, fact intake.PlanGiven, gi
 		if !task.State.RunningOrHeld() || slices.ContainsFunc(refused, func(r plan.Refusal) bool { return r.Task == task.Task }) {
 			continue
 		}
-		before, _, err := given.stored.BaseOf(issue, task.Task)
+		before, err := given.stored.BaseOf(issue, task.Task)
 		if err != nil {
 			return nil, err
 		}
-		after, _, err := next.BaseOf(issue, task.Task)
+		after, err := next.BaseOf(issue, task.Task)
 		if err != nil {
 			return nil, err
 		}

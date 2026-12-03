@@ -173,8 +173,8 @@ func planBaseChange(t *testing.T, state record.TaskState) {
 			t.Error("accepted plan kept removed task d")
 		}
 		stored := planStandingOf(t, pool, engine, root.Key, root.Generation).plan
-		if base, join, err := stored.BaseOf(root, "c"); err != nil || base != "main" || join {
-			t.Errorf("base of task c = %q (join: %t, error: %v), want main", base, join, err)
+		if base, err := stored.BaseOf(root, "c"); err != nil || base != "main" {
+			t.Errorf("base of task c = %q (error: %v), want main", base, err)
 		}
 		return
 	}

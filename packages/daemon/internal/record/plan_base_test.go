@@ -51,25 +51,22 @@ func TestTheBaseOfATask(t *testing.T) {
 		baseTask{"d", []string{"a", "c"}, "legion/LEGION-208.d", []string{"implementer", "reviewer"}},
 		baseTask{"e", []string{"d", "r"}, "legion/LEGION-208.e", []string{"tester"}},
 		baseTask{"r", []string{"d"}, "legion/LEGION-208.r", []string{"reviewer"}})
-	for _, tc := range []struct {
-		task, base string
-		join       bool
-	}{
-		{"a", "main", false},
-		{"b", "main", false},
-		{"c", "legion/LEGION-208.b", false},
-		{"d", "legion/LEGION-208.d.join", true},
-		{"e", "main", false},
-		{"r", "main", false},
+	for _, tc := range []struct{ task, base string }{
+		{"a", "main"},
+		{"b", "main"},
+		{"c", "legion/LEGION-208.b"},
+		{"d", "legion/LEGION-208.d.join"},
+		{"e", "main"},
+		{"r", "main"},
 	} {
-		if base, join, err := stored.BaseOf(issue, tc.task); err != nil || base != tc.base || join != tc.join {
-			t.Errorf("BaseOf(%s) = %s, %t, %v, want %s, %t", tc.task, base, join, err, tc.base, tc.join)
+		if base, err := stored.BaseOf(issue, tc.task); err != nil || base != tc.base {
+			t.Errorf("BaseOf(%s) = %s, %v, want %s", tc.task, base, err, tc.base)
 		}
 	}
 
 	one := basePlan(baseTask{"a", nil, "", []string{"implementer", "reviewer"}})
-	if base, join, err := one.BaseOf(issue, "a"); err != nil || base != "main" || join {
-		t.Errorf("BaseOf(a) of a plan of one task = %s, %t, %v, want main, false", base, join, err)
+	if base, err := one.BaseOf(issue, "a"); err != nil || base != "main" {
+		t.Errorf("BaseOf(a) of a plan of one task = %s, %v, want main", base, err)
 	}
 }
 
@@ -91,9 +88,9 @@ func TestTheBaseOfATaskOrANeedThePlanDoesNotHoldIsAnError(t *testing.T) {
 		{"x", "task x"},
 		{"c", "needs b"},
 	} {
-		base, join, err := stored.BaseOf(issue, tc.task)
+		base, err := stored.BaseOf(issue, tc.task)
 		if err == nil || !strings.Contains(err.Error(), tc.names) {
-			t.Errorf("BaseOf(%s) = %q, %t, %v, want an error naming %q", tc.task, base, join, err, tc.names)
+			t.Errorf("BaseOf(%s) = %q, %v, want an error naming %q", tc.task, base, err, tc.names)
 		}
 	}
 }

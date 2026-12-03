@@ -52,7 +52,9 @@ func (e *Engine) startTaskCopy(ctx context.Context, tx pgx.Tx, s *TaskScope) err
 
 // nameStartBranch reads the task named by the start producer from stored, or
 // loads the plan when the producer has no scope. A start with no task ID
-// (including a news-only start) selects the step of its worker.
+// (including a news-only start) selects the step of its worker: the running step
+// of the agent its claim names (record.Issue.StepOfAgent), where that step is of
+// the start's role and phase. A claim that names no agent selects none.
 func nameStartBranch(ctx context.Context, tx pgx.Tx, store record.Store, key string, start *record.SuperviseRequest, stored *record.StoredPlan) error {
 	if stored == nil {
 		var err error
@@ -81,12 +83,10 @@ func nameStartBranch(ctx context.Context, tx pgx.Tx, store record.Store, key str
 				return err
 			}
 		}
-		if _, agent, ok := token.Cut(); ok && issue != nil {
-			for _, step := range issue.Running {
-				if step.Agent == agent && step.Role == start.Role && step.Phase == start.Phase {
-					id = step.Task
-					break
-				}
+		if issue != nil {
+			_, agent, _ := token.Cut()
+			if step, ok := issue.StepOfAgent(agent); ok && step.Role == start.Role && step.Phase == start.Phase {
+				id = step.Task
 			}
 		}
 	}
