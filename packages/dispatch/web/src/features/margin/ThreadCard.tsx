@@ -437,9 +437,6 @@ export function ThreadCard({
   // whatever held one open: the comment reads as deleted, and an edit kept for it waits under it
   // (`DeletedCommentEdit`).
   const heldEdits = useHeldSendsUnder(COMMENT_EDIT_SEND_KEY);
-  // Inside the new issue page's `NoTooltips` (`usePageWords`), the card's editor and reply box
-  // draw Send's reason only once the reader presses Send.
-  // They do so too where the host asks it (`reasonOnPress`), for a card it draws outside it.
   const reasonOnPress = usePageWords() !== null || reasonOnPressAsked;
   const editing = (comment: ThreadComment) =>
     postDeletion(comment) === null &&

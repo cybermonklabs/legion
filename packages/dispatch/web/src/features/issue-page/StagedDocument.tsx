@@ -9,7 +9,6 @@ import {
 } from "react";
 
 import type { Artifact } from "../../api/types";
-import type * as AskBlock from "../doc/ask-block";
 import type { EditorHandle } from "../doc/editor";
 import { type DocumentToolbar, ProofDocument } from "../doc/ProofDocument";
 import { DocumentRuntime, type DocumentRuntimeValue } from "../doc/runtime";
@@ -29,25 +28,6 @@ export const BLOCK_NAMES: TypedBlockNames = {
   type: typedBlockTypeWord,
 };
 
-/** `ask-block.ts`, as the page's editors import it (`useNamedDocumentRuntime`): once for each
- *  document runtime they are made by, which is one on the page. */
-const askBlocks = new WeakMap<DocumentRuntimeValue, Promise<typeof AskBlock>>();
-
-/** Imports `ask-block.ts` for the editors `runtime` makes, through `importWhenOnline` as
- *  `editor.ts` imports it, once: an import that failed is the caller's to answer for, and the next
- *  call imports it again, so one dropped network or one chunk a deploy took away does not keep
- *  every later editor of the page from its words until a reload. */
-function loadAskBlock(runtime: DocumentRuntimeValue): Promise<typeof AskBlock> {
-  const held = askBlocks.get(runtime);
-  if (held !== undefined) return held;
-  const loading = importWhenOnline(() => import("../doc/ask-block")).catch((error: unknown) => {
-    askBlocks.delete(runtime);
-    throw error;
-  });
-  askBlocks.set(runtime, loading);
-  return loading;
-}
-
 /**
  * The document runtime wrapped so every editor it makes draws its typed blocks in the page's
  * sentence-case words (`ask-block.ts`'s `nameTypedBlocks`). `ask-block.ts` is imported dynamically,
@@ -63,15 +43,15 @@ export function useNamedDocumentRuntime(): DocumentRuntimeValue {
   const runtime = useContext(DocumentRuntime);
   useEffect(() => {
     // A failure here is the editor's to say: its own call imports the module again.
-    loadAskBlock(runtime).catch(() => undefined);
-  }, [runtime]);
+    importWhenOnline(() => import("../doc/ask-block")).catch(() => undefined);
+  }, []);
   return useMemo<DocumentRuntimeValue>(
     () => ({
       ...runtime,
       createEditor: async (root, options) => {
         const [made, names] = await Promise.allSettled([
           runtime.createEditor(root, options),
-          loadAskBlock(runtime),
+          importWhenOnline(() => import("../doc/ask-block")),
         ]);
         if (made.status === "rejected") throw made.reason;
         const handle = made.value;

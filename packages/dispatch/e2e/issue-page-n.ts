@@ -580,7 +580,7 @@ const REPOSITORY_REASON =
 
 /** Why the due date's box is the row's text button on the new page. */
 const DUE_DATE_REASON =
-  "Details draws the due date as text, whose button opens the date box and its clear control in its place (`DueDateControl`'s `inRow`, `main`'s #6511); the row's one control is that button, named by the day, or None, and 'Due date of <key>'.";
+  "Details draws the due date as text, whose button opens the date box and its clear control in its place (`DueDateControl`'s `inRow`); the row's one control is that button, named by the day, or None, and 'Due date of <key>'.";
 
 /** Why today's version select and its options are the version control's picker and its rows. */
 const VERSION_REASON =

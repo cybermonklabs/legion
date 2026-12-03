@@ -13,12 +13,6 @@ import { whatScrolls, whereTheReaderIs } from "../doc/readers-place";
  * is the mark's top on screen, plus the scroll of each box that scrolls it (`whatScrolls`, each
  * read with `whereTheReaderIs`), plus the page's own scroll.
  *
- * Measured on screen, the mark carried both scrolls into the card's place. In a builds Job at
- * 1440 px (`e2e-rows-w247c`), a press on a thread card far down a long document scrolled the
- * document box by 17,376 px and the page by 209 px. The card then wanted a top short by that
- * much. The drawer's column shrank from 20,411 to 3,593 px, and its scroll clamped. The card's
- * Reply box, which the press focuses, stood at y -1,695, off the screen.
- *
  * On today's page the document scrolls with the page, and so does the margin beside it. The
  * page's scroll moves both, so the mark's top on screen is right there. Today's page gets
  * `undefined`, and the caller keeps its own measure.

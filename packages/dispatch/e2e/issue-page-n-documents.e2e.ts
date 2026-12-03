@@ -3210,13 +3210,7 @@ const STORED_TEXT_READ_MS = 30_000;
  * control and each deeper branch's control once, since each press waits for its own branch to
  * open, and a settled tree draws no row after them.
  *
- * It used to press them all inside an `expect.poll` with the default 15 s timeout, and count the
- * target after each pass. In builds Jobs with four Playwright workers (`e2e-rows-x5tz7` and
- * `e2e-rows-22zkd`), each of the three places it reaches failed in 8 of 8 runs, though the page's
- * reads had all answered within about 6 s of the load and none took over 1.8 s. The time went to
- * the presses: a pass pressed 8 to 41 controls at 0.6 to 2.3 s a click, 18 to 20 s in all, so it
- * outlived the poll. The poll then failed, and its callback went on pressing in the background
- * while the row had moved on to the next place.
+ * No `expect.poll` holds the presses: a poll over them outlives its timeout and goes on pressing.
  */
 async function unfoldUntilDrawn(page: Page, target: Locator, message: string): Promise<void> {
   await expect(tree(page), `${message}: the outline's reads never settled`).not.toHaveAttribute(
@@ -3349,11 +3343,8 @@ test("every stored text the new page draws keeps a wide block inside the page, a
   // `ThreadItem.tsx`). Two other places mark the reader's thread read once it has stood on screen
   // for a second: Threads' record (`useMarkThreadRead` in `ThreadRecord.tsx`) and the outline's
   // row of the thread's newest entry (`ThreadReadMark` in `outline-thread-read.tsx`). Read after
-  // either, Dashboard drew no reply. In the builds Job `e2e-rows-x5tz7` it came after the record:
-  // the page sent `PUT /api/v1/me/threads/<id>/read` there, and `/api/v1/me/replies` then
-  // answered no row. In the builds Job `e2e-rows-tpjfw` it came after the outline, once the
-  // outline unfolded every branch, and failed 6 of 8 runs. So Dashboard's places are read first,
-  // and every other place after them in the list's order.
+  // either, Dashboard drew no reply. So Dashboard's places are read first, and every other place
+  // after them in the list's order.
   const seedable = STORED_TEXT_PLACES.filter((place) => place.unseedableReason === undefined);
   const read = [
     ...seedable.filter((place) => place.view === "dashboard"),

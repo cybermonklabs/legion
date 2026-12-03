@@ -1475,7 +1475,6 @@ export function MentionComposer({
     if (outlined && submitReason !== undefined && submitReason !== outlineReason) {
       setPressed({ at: pressedAt, said: submitReason });
     }
-    // The plain look keeps a press only where its host draws Send's reason at the press.
     if (reasonOnPress && !outlined && submitReason !== undefined) {
       setPressed({ at: pressedAt, said: submitReason });
     }
@@ -2034,7 +2033,9 @@ export function MentionComposer({
   // With `reasonOnPress`, the plain look's line under Send (`footId`), its fieldset's last child,
   // is clipped off screen as `sr-only` clips it while Send refuses and the reader has not pressed
   // it: Send names that line as its description all the while, and a press (`refusedPress`)
-  // draws it. The clip rides on the fieldset's look, which `plainControlsLook` repeats.
+  // draws it. The clip rides on the fieldset's look, which `plainControlsLook` repeats. R12 lets
+  // this file change by added lines only, so the fieldset's class line keeps its own copy: change
+  // the two together.
   const footOffScreen = reasonOnPress && submitReason !== undefined && pressedReason === undefined;
   const plainControlsLook = compact
     ? "min-w-0 space-y-2 border-0 p-0"

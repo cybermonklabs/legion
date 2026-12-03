@@ -12,6 +12,7 @@ import {
 import { Navigate, useLocation, useNavigationType } from "react-router-dom";
 
 import { primarySpec } from "../../api/issue-cache";
+import type { CommentWithTrees } from "../../api/types";
 import { pageColumn } from "../../theme/classes";
 import { useAddressedItem } from "../artifacts/ArtifactDocument";
 import { putTheBoxAt, whereTheReaderIs } from "../doc/readers-place";
@@ -111,22 +112,7 @@ export function useStageLanding({ issue, route }: SlotProps): {
     ...EVENT_FRESH,
     enabled: marked !== undefined,
   });
-  const markedItem =
-    marked === undefined
-      ? undefined
-      : comments.data === undefined
-        ? comments.isError && !isIdPrefix(marked)
-          ? { id: marked, kind: "ask" as const }
-          : undefined
-        : {
-            id: marked,
-            kind: comments.data.some(
-              (comment) =>
-                comment.id === marked || (isIdPrefix(marked) && comment.id.startsWith(marked))
-            )
-              ? ("comment" as const)
-              : ("ask" as const),
-          };
+  const markedItem = markedItemOf(marked, comments.data, comments.isError);
   const markLanding = useAddressedItem(owner, markedItem, "mark");
   const documentItem =
     listed?.kind !== "mark"
@@ -186,8 +172,7 @@ export function useStageLanding({ issue, route }: SlotProps): {
       <OpenedDocumentSlot
         artifact={opened.artifact}
         artifactRoute={opened.route}
-        // The first word `?q=` marks in the document.
-        highlightTerm={firstHighlightTerm(new URLSearchParams(search).get("q") ?? "")}
+        highlightTerm={firstHighlightTerm(address.filter)}
         isClosed={issue.closed_at !== null}
         issueKey={issue.key}
         item={documentItem}
@@ -202,6 +187,29 @@ export function useStageLanding({ issue, route }: SlotProps): {
       />
     ),
   };
+}
+
+/** The item `?mark=` names by `marked`, as the issue's `comments` tell it: the comment with that
+ *  id - or, for an id written short, one starting with it - and otherwise the ask. While the
+ *  comments read stands failed (`readFailed`), a whole id is the ask's and a short one names
+ *  nothing yet; before they are read, and where nothing is marked, it names nothing. */
+function markedItemOf(
+  marked: string | undefined,
+  comments: readonly Pick<CommentWithTrees, "id">[] | undefined,
+  readFailed: boolean
+): { readonly id: string; readonly kind: "ask" | "comment" } | undefined {
+  if (marked === undefined) return undefined;
+  if (comments === undefined) {
+    if (readFailed && !isIdPrefix(marked)) return { id: marked, kind: "ask" };
+    return undefined;
+  }
+  const short = isIdPrefix(marked);
+  if (
+    comments.some((comment) => comment.id === marked || (short && comment.id.startsWith(marked)))
+  ) {
+    return { id: marked, kind: "comment" };
+  }
+  return { id: marked, kind: "ask" };
 }
 
 /**
