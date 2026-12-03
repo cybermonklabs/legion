@@ -207,15 +207,9 @@ func (s *server) computeWriteAdvice(
 }
 
 // legionManagedStatusAdvice answers whether Legion owns the issue's status for a write's advice,
-// or nil when the walk failed. It is the last step of computeWriteAdvice and, with the declined
-// asks read before it, one of the two whose failure the advice survives: the two reads at the
-// top are what a session asked for, while this one decides a single line, and every issue is
-// created in triage, so returning an adviceQueryError here would put a third failure mode on
-// the path that runs for every session-authored `dispatch issue`. What that would cost a
-// creation is its issue state alone: the related-item check runs after the write commits
-// whatever the advice answered, and rides a suggestions-only advice when it failed
-// (withSuggestions). Nothing runs after this step, so the advice already assembled is complete
-// without it.
+// or nil when the walk failed. It is the last step of computeWriteAdvice and, like the declined
+// asks read, it can fail without dropping the rest of the advice. The first two reads are
+// required; this one only decides whether the answer carries the Legion triage field.
 //
 // The walk takes a savepoint of its own inside the advice savepoint, because a failed statement
 // aborts the transaction it ran in: run directly on the advice savepoint, its failure would also
@@ -403,13 +397,9 @@ type adviceIssueRow struct {
 	labels  []string
 }
 
-// writeAdviceBefore is writeAdvice for a write that reads its advice before it writes the issue
-// row the advice describes, so that the advice runs before the write's first statement and holds
-// no transaction id (INFRA-636): a create, whose row does not exist yet, and a patch, which may
-// change the row's labels, its parent or its status. status and row are the row as the write
-// leaves it, and asks what it moves about the issue's open asks (adviceAsks), so the answer is
-// the one the same read gave after the write; the write appends no counted event, puts no
-// question to a person, and a new issue has neither events nor asks.
+// writeAdviceBefore reads a patch's advice as the patch leaves the issue and its open asks,
+// before the first write assigns a transaction id (INFRA-636). The patch appends no counted
+// event and opens no question.
 func (s *server) writeAdviceBefore(
 	ctx context.Context,
 	tx pgx.Tx,
@@ -422,6 +412,72 @@ func (s *server) writeAdviceBefore(
 ) *writeAdvice {
 	return s.adviseWrite(ctx, tx, route, issueKey, actor, asks, status, "", false, &row)
 }
+
+// newIssueAdvice reads only the Legion walk. Both event and ask queries are restricted to the
+// new key, and both tables require an issue row for that key. issue.created is not counted and
+// this route opens no ask before reading its advice. The walk starts from the supplied row, not
+// its key, and its ancestor labels are not ordered by the project owner lock.
+func (s *server) newIssueAdvice(ctx context.Context, tx pgx.Tx, route string, actor model.Actor, row adviceIssueRow) *writeAdvice {
+	advice := &writeAdvice{YourOpenAsks: []adviceAsk{}, IssueStatus: model.IssueStatusTriage}
+	if actor.Kind != "session" {
+		return advice
+	}
+	// Open the savepoint and set the bound together. Keep them ahead of SendBatch: pgx may
+	// prepare the walk before sending any statement in its batch, and both a failed prepare
+	// and a failed execution must be isolated and bounded.
+	const savepoint = "create_issue_advice"
+	// Send ROLLBACK TO and then RELEASE as a simple query. A prepared batch could try to
+	// prepare RELEASE while the transaction is still aborted.
+	undo := func() {
+		_, _ = tx.Exec(ctx, "rollback to savepoint "+savepoint+"; release savepoint "+savepoint)
+	}
+	if _, err := tx.Exec(ctx, "savepoint "+savepoint+"; "+adviceTimeout); err != nil {
+		if tx.Conn().PgConn().TxStatus() == 'E' {
+			undo()
+		}
+		s.logAdviceError(route, "", "savepoint", err)
+		return nil
+	}
+	if err := s.runAdviceQueryHook(ctx, tx, "legion_managed_status"); err != nil {
+		// A hook can fail without aborting the transaction; the savepoint still owns the timeout.
+		undo()
+		s.logAdviceError(route, "", "legion_managed_status", err)
+		return advice
+	}
+	var managed bool
+	var batch pgx.Batch
+	batch.Queue(legionManagedStatusOfRowSQL, row.parent, row.labels, row.project)
+	batch.Queue("set local statement_timeout = default")
+	batch.Queue("release savepoint " + savepoint)
+	results := tx.SendBatch(ctx, &batch)
+	query := "legion_managed_status"
+	err := results.QueryRow().Scan(&managed)
+	if err == nil {
+		query = "statement_timeout_reset"
+		_, err = results.Exec()
+	}
+	if err == nil {
+		query = "savepoint"
+		err = results.Close()
+	} else {
+		_ = results.Close()
+	}
+	if err != nil {
+		if tx.Conn().PgConn().TxStatus() == 'E' {
+			undo()
+		}
+		s.logAdviceError(route, "", query, err)
+		if query == "legion_managed_status" {
+			// Only this optional field failed; the empty event and ask results still stand.
+			return advice
+		}
+		return nil
+	}
+	advice.LegionManagedStatus = &managed
+	return advice
+}
+
+const adviceTimeout = "set local statement_timeout = '500ms'"
 
 // adviseWrite is writeAdvice and writeAdviceBefore: row nil reads the stored issue row.
 func (s *server) adviseWrite(
@@ -458,7 +514,7 @@ func (s *server) adviseWrite(
 	}
 	// Healthy advice queries complete in single-digit milliseconds. Bound them at 500 ms so a
 	// future plan regression cannot hold the issue's owner lock and a pool connection indefinitely.
-	if _, err := adviceTx.Exec(ctx, "set local statement_timeout = '500ms'"); err != nil {
+	if _, err := adviceTx.Exec(ctx, adviceTimeout); err != nil {
 		_ = adviceTx.Rollback(ctx)
 		s.logAdviceError(route, issueKey, "statement_timeout", err)
 		return nil
@@ -509,7 +565,7 @@ func (s *server) adviceSavepoint(ctx context.Context, tx pgx.Tx, route, issueKey
 	// Healthy advice queries complete in single-digit milliseconds. Bound them at 500 ms so a
 	// future plan regression cannot hold the write's row locks and a pool connection
 	// indefinitely.
-	if _, err := adviceTx.Exec(ctx, "set local statement_timeout = '500ms'"); err != nil {
+	if _, err := adviceTx.Exec(ctx, adviceTimeout); err != nil {
 		_ = adviceTx.Rollback(ctx)
 		s.logAdviceError(route, issueKey, field, err)
 		return nil, false

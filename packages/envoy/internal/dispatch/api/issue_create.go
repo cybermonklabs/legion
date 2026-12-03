@@ -428,6 +428,14 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		inheritedP0From = parentKey
 	}
 	needsController := makesP0WithoutScope(caller.credential, priority, nil) || inheritedP0From != ""
+	// Read the existing targets and the advice that do not need the allocated key before
+	// taking the owner lock. These reads and the advice savepoint assign no transaction id.
+	if err := prepared.ReadIssueReferences(r.Context(), tx, input.Project, actor); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	advice := s.newIssueAdvice(r.Context(), tx, routeName(r.Context()), actor,
+		adviceIssueRow{project: input.Project, parent: parentRef, labels: labels})
 	var number int
 	var artifactID string
 	var provenSessions bool
@@ -461,7 +469,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// read also checks whether the project now requires proven sessions. Only a create
 	// that needs controller authority for P0 reads the binding under that lock, which orders
 	// the read against a publication or clear. The number and spec id read under the lock
-	// supply the pending address, seed, version, task count, reference index and advice below.
+	// supply the pending address, seed, version, task count and remaining reference reads.
 	// Only then does the create update next_number, its first write, using the protected number.
 	// The queued document writes run after the artifact's insert. An issue created
 	// without a spec gets an empty primary document.
@@ -517,12 +525,6 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// A new issue is in triage (the column's default), and its row - its labels and its parent -
-	// is not written yet (writeAdviceBefore).
-	advice := s.writeAdviceBefore(
-		r.Context(), tx, routeName(r.Context()), key, actor, model.IssueStatusTriage,
-		adviceIssueRow{project: input.Project, parent: parentRef, labels: labels}, adviceAsks{},
-	)
 
 	// The write phase: the statements from here on run back to back.
 	var written int

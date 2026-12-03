@@ -611,9 +611,9 @@ func TestTheProjectOwnerLockHoldOfACreateHasNoGapOver5ms(t *testing.T) {
 	if response.Code != http.StatusCreated {
 		t.Fatalf("create: status=%d body=%s", response.Code, response.Body)
 	}
-	storetest.AssertXidWindows(t, report, storetest.XidWindowOf(27,
-		"the owner-lock and number-read batch, the document-time read, the seed and index reads, "+
-			"the session advice and its savepoints, then the create's six write-phase trips through COMMIT"))
+	storetest.AssertXidWindows(t, report, storetest.XidWindowOf(12,
+		"the owner-lock and number-read batch, the document-time read, the seed and version reads, "+
+			"the block-parent read, then the create's six write-phase trips through COMMIT"))
 	if len(report.Windows) != 1 {
 		t.Fatalf("project owner lock windows = %d, want one", len(report.Windows))
 	}

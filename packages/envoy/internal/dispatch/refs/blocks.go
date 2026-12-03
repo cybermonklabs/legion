@@ -151,6 +151,9 @@ type VersionBlocks struct {
 	Origins    text.Origins
 	// Prepared holds text-only work a create finished before taking its locks.
 	Prepared *PreparedBlockIndex
+	// IssueSeed has no source rows in the reference index yet. Its remaining target reads
+	// use the same batch as the block-parent read.
+	IssueSeed *IssueSeedReferences
 }
 
 // PreparedBlockIndex holds a first version's block facts before its address and targets are
@@ -381,11 +384,14 @@ func PlanBlocks(ctx context.Context, q Queryer, index BlockIndex, rule int, now 
 	if err != nil {
 		return BlockIndexing{}, err
 	}
-	parents, placed, err := indexing.planBlockParents(ctx, q, index, nodes, fits, writer)
+	parents, placed, err := indexing.planBlockParents(ctx, q, index, nodes, fits, writer, version.IssueSeed)
 	if err != nil {
 		return BlockIndexing{}, err
 	}
 	indexing.stated.Tuples = append(indexing.stated.Tuples, parents...)
+	if version.IssueSeed != nil {
+		version.Located = version.IssueSeed.Located()
+	}
 	if prepared := version.Prepared; prepared != nil {
 		pairs := prepared.pairs[:len(prepared.pairs):len(prepared.pairs)]
 		indexing.pairs = appendMentionPairs(pairs, prepared.pointed, version.Located, func(_ int, offset int) string {
@@ -394,7 +400,7 @@ func PlanBlocks(ctx context.Context, q Queryer, index BlockIndex, rule int, now 
 	} else {
 		indexing.pairs = blockPairs(nodes, version.Located, version.Pointers)
 	}
-	heldLinks, err := indexing.planLinks(ctx, q, index, statement, texts.changed, writer)
+	heldLinks, err := indexing.planLinks(ctx, q, index, statement, texts.changed, writer, version.IssueSeed != nil)
 	if err != nil {
 		return BlockIndexing{}, err
 	}
@@ -545,12 +551,13 @@ func (b *BlockIndexing) planLinks(
 	statement map[string][]heldLink,
 	changed map[string]struct{},
 	writer model.Actor,
+	newArtifact bool,
 ) ([]indexedLink, error) {
 	// The links the version drops, in the order the index listed them, then those it adds and
 	// those whose block types it changes, in the order the insert writes them: the targets the
 	// two statements stand for. Then the target of every link the version writes in a block whose
 	// text it changed, whose excerpt moved.
-	links, heldLinks, err := b.planBlockRefs(ctx, q, index, writer)
+	links, heldLinks, err := b.planBlockRefs(ctx, q, index, writer, newArtifact)
 	if err != nil {
 		return nil, err
 	}

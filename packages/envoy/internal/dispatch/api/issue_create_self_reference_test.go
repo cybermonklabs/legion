@@ -8,10 +8,14 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/rankorder"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // createdIssueReferences is the targets the issue.created event of key names as moved
@@ -85,5 +89,62 @@ func TestIssueCreateSpecCitingTheIssueItOpensStoresAndCountsIt(t *testing.T) {
 	}
 	if !namesReference(references, "artifact", issue.PrimaryArtifactID) {
 		t.Errorf("the issue.created event names %v, want the spec %s among them", references, issue.PrimaryArtifactID)
+	}
+}
+
+// The citing create's early read cannot see the predecessor. The project owner lock orders
+// the predecessor's commit first, so the citing create must read both targets again.
+func TestIssueCreateSpecCitesTheIssueThatCommitsAheadOfIt(t *testing.T) {
+	t.Parallel()
+	handler, database := newTestHandlerWithStore(t)
+	const project = "CITING"
+	createAdviceProject(t, handler, project)
+	ctx := testwait.Context(t)
+	gate, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer gate.Rollback(context.Background())
+	if _, err := rankorder.Lock(ctx, gate, rankorder.Board(project)); err != nil {
+		t.Fatal(err)
+	}
+	start := func(title, spec string) <-chan *httptest.ResponseRecorder {
+		result := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			result <- sessionRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
+				"project": project, "title": title, "spec": spec, "force": true, "actor": sessionActor(),
+			})
+		}()
+		return result
+	}
+	first := start("Name the renderer", "This is the renderer.\n")
+	storetest.WaitForLockWaiters(t, gate, 1)
+	second := start("Render the invoice", "See CITING-1 and dispatch://CITING-1/spec.\n")
+	storetest.WaitForLockWaiters(t, gate, 2)
+	if err := gate.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	requireCreated := func(response *httptest.ResponseRecorder) model.Issue {
+		t.Helper()
+		if response.Code != http.StatusCreated {
+			t.Fatalf("create issue: status=%d body=%s", response.Code, response.Body.String())
+		}
+		return decodeBody[model.Issue](t, response)
+	}
+	target := requireCreated(testwait.Receive(t, "the predecessor create", first))
+	citing := requireCreated(testwait.Receive(t, "the citing create", second))
+	if target.Key != "CITING-1" || citing.Key != "CITING-2" {
+		t.Fatalf("issue keys = %s, %s; want CITING-1, CITING-2", target.Key, citing.Key)
+	}
+	var bare bool
+	if err := database.Pool.QueryRow(ctx, `
+		select exists (select 1 from refs
+			where from_kind = 'artifact' and from_id = $1 and to_kind = 'issue' and to_id = $2)
+	`, citing.PrimaryArtifactID, target.Key).Scan(&bare); err != nil || !bare {
+		t.Fatalf("the citing spec's bare edge to %s = %t, err = %v", target.Key, bare, err)
+	}
+	references := createdIssueReferences(t, database, citing.Key)
+	if !namesReference(references, "issue", target.Key) || !namesReference(references, "artifact", target.PrimaryArtifactID) {
+		t.Fatalf("issue.created references = %v; want issue %s and artifact %s", references, target.Key, target.PrimaryArtifactID)
 	}
 }

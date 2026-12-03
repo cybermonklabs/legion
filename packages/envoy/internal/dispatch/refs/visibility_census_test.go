@@ -203,7 +203,9 @@ var readsWithoutAViewer = map[string]string{
 		"an issue's own priority or its parent moves, each of which takes its priority from that issue in whatever project " +
 		"it is in - and a set that skipped an issue its writer may not see would leave that issue's resolved priority, to " +
 		"every reader that keeps one from its events, as it was before the write; it names none of them to the writer",
-	"IssueRepository":  noNode,
+	"IssueRepository": noNode,
+	"IssueSeedReferences.CountedChanges": serverWork + " - a create records what its own spec cites, as the addresses that text already spells, " +
+		"reading the cited targets before its project's owner lock and again under it, as CountedChanges does",
 	"ItemBlockAt":      nodeDetail,
 	"ItemsOwedWindows": serverWork,
 	"ListOwed":         serverWork,

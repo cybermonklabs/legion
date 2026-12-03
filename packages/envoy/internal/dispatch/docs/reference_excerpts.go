@@ -53,6 +53,16 @@ type preparedSeedIndex struct {
 	mentions   text.PreparedMentions
 	blocks     []model.ArtifactBlock
 	blockIndex *refs.PreparedBlockIndex
+	references *refs.IssueSeedReferences
+}
+
+// ReadIssueReferences reads the cited rows that exist independently of the new issue's address.
+// IndexDocumentReferences finishes resolving pending citations after the key has been assigned.
+func (seed *PreparedSeed) ReadIssueReferences(ctx context.Context, tx pgx.Tx, project string, actor model.Actor) error {
+	index := seed.rendered.seed.index
+	references, err := refs.ReadIssueSeedReferences(ctx, tx, project, actor, index.mentions, index.blockIndex)
+	index.references = references
+	return err
 }
 
 // IndexDocumentReferences indexes version's markdown, which the calling transaction has just
@@ -178,8 +188,12 @@ func (s *Service) indexRenderedVersion(ctx context.Context, tx pgx.Tx, artifactI
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
-	reader := refs.NewReader(ctx, tx, record.Writer, "artifact", artifactID, s.origins)
-	located := versionMentions(reader, markdown, rendered.seed)
+	seed := seedReferences(rendered.seed)
+	var located []text.Located
+	if seed == nil {
+		reader := refs.NewReader(ctx, tx, record.Writer, "artifact", artifactID, s.origins)
+		located = versionMentions(reader, markdown, rendered.seed)
+	}
 	var prepared *refs.PreparedBlockIndex
 	var pointers []refs.Pointer
 	if rendered.seed != nil && rendered.seed.index != nil {
@@ -194,6 +208,7 @@ func (s *Service) indexRenderedVersion(ctx context.Context, tx pgx.Tx, artifactI
 		ArtifactID: artifactID, Record: record, Number: version, At: versionAt,
 		Markdown: markdown, Blocks: blocks, Located: located, Pointers: pointers,
 		Origins: s.origins, Prepared: prepared,
+		IssueSeed: seed,
 	})
 	if err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
@@ -201,13 +216,16 @@ func (s *Service) indexRenderedVersion(ctx context.Context, tx pgx.Tx, artifactI
 	if err := write(ctx, tx, indexBlocks); err != nil {
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
+	if seed != nil {
+		located = seed.Located()
+	}
 	var excerpts map[refs.Target]model.GraphExcerpt
 	if prepared != nil {
 		excerpts = prepared.MentionExcerpts(located)
 	} else {
 		excerpts = refs.MentionExcerpts(markdown, blocks, located, s.origins)
 	}
-	changes, err := replaceVersionRefs(ctx, tx, artifactID, version, versionAt, located, moved, excerpts, won)
+	changes, err := replaceVersionRefs(ctx, tx, artifactID, version, versionAt, located, moved, excerpts, won, seed)
 	return changes, stated, err
 }
 
@@ -253,12 +271,19 @@ func referencePointers(found []pmdoc.BlockPointer) []refs.Pointer {
 // to the forms queue (blocksIndexed false), and marks the document's mentions owed an excerpt
 // (refs.ClearExcerpts) for the excerpt reconciliation, which reads the document itself.
 func (s *Service) indexUnrenderedVersion(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, markdown string, seed *seedRenderingMetadata) (model.ReferenceChanges, error) {
+	if references := seedReferences(seed); references != nil {
+		located, err := references.Finish(ctx)
+		if err != nil {
+			return model.ReferenceChanges{}, err
+		}
+		return replaceVersionRefs(ctx, tx, artifactID, version, versionAt, located, nil, nil, false, references)
+	}
 	writer, err := versionWriterOf(ctx, tx, artifactID, version)
 	if err != nil {
 		return model.ReferenceChanges{}, err
 	}
 	reader := refs.NewReader(ctx, tx, writer, "artifact", artifactID, s.origins)
-	return replaceVersionRefs(ctx, tx, artifactID, version, versionAt, versionMentions(reader, markdown, seed), nil, nil, false)
+	return replaceVersionRefs(ctx, tx, artifactID, version, versionAt, versionMentions(reader, markdown, seed), nil, nil, false, nil)
 }
 
 func versionMentions(reader *refs.Reader, markdown string, seed *seedRenderingMetadata) []text.Located {
@@ -266,6 +291,13 @@ func versionMentions(reader *refs.Reader, markdown string, seed *seedRenderingMe
 		return reader.ResolveMentions(seed.index.mentions)
 	}
 	return reader.Mentions(markdown)
+}
+
+func seedReferences(seed *seedRenderingMetadata) *refs.IssueSeedReferences {
+	if seed != nil && seed.index != nil {
+		return seed.index.references
+	}
+	return nil
 }
 
 // replaceVersionRefs reconciles the document's references, dated versionAt, to the mentions
@@ -279,8 +311,8 @@ func versionMentions(reader *refs.Reader, markdown string, seed *seedRenderingMe
 // the document's row of the forms queue in the statement that settles the whole grammar's
 // (refs.Replacement.SettlingForms); whether excerpts is nil decides only whether the excerpts are
 // stored or marked owed.
-func replaceVersionRefs(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, located []text.Located, moved []refs.Target, excerpts map[refs.Target]model.GraphExcerpt, blocksIndexed bool) (model.ReferenceChanges, error) {
-	replacement, err := planReplacement(ctx, tx, "artifact", artifactID, text.Refs(located), &versionAt)
+func replaceVersionRefs(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, located []text.Located, moved []refs.Target, excerpts map[refs.Target]model.GraphExcerpt, blocksIndexed bool, seed *refs.IssueSeedReferences) (model.ReferenceChanges, error) {
+	replacement, err := planReplacementOver(ctx, tx, "artifact", artifactID, text.Refs(located), &versionAt, nil, seed != nil)
 	if err != nil {
 		return model.ReferenceChanges{}, err
 	}
@@ -290,14 +322,22 @@ func replaceVersionRefs(ctx context.Context, tx pgx.Tx, artifactID string, versi
 	counted := slices.Concat(replacement.Changed(), moved)
 	writeExcerpts := func(b *store.WriteBatch) { refs.ClearExcerpts(b, artifactID) }
 	if excerpts != nil {
-		recorded, err := refs.ExcerptsMoved(ctx, tx, artifactID, version, replacement.Held(), excerpts)
-		if err != nil {
-			return model.ReferenceChanges{}, err
+		// On the first version, every recorded excerpt is of a new edge already in Changed.
+		if seed == nil {
+			recorded, err := refs.ExcerptsMoved(ctx, tx, artifactID, version, replacement.Held(), excerpts)
+			if err != nil {
+				return model.ReferenceChanges{}, err
+			}
+			counted = append(counted, recorded...)
 		}
-		counted = append(counted, recorded...)
 		writeExcerpts = func(b *store.WriteBatch) { refs.QueueRecordExcerpts(b, artifactID, version, excerpts) }
 	}
-	changes, err := refs.CountedChanges(ctx, tx, counted)
+	var changes model.ReferenceChanges
+	if seed != nil {
+		changes, err = seed.CountedChanges(ctx, tx, counted)
+	} else {
+		changes, err = refs.CountedChanges(ctx, tx, counted)
+	}
 	if err != nil {
 		return model.ReferenceChanges{}, err
 	}
@@ -326,7 +366,9 @@ func planBlockIndex(ctx context.Context, tx pgx.Tx, rule int, version refs.Versi
 	if ledger != nil {
 		index, held = ledger.blockIndexes[version.ArtifactID]
 	}
-	if !held {
+	// A new issue's spec has not been inserted, so none of its UUID-keyed block-index
+	// rows can exist. The block parents are different: the graph stores them by address.
+	if !held && version.IssueSeed == nil {
 		var err error
 		if index, err = refs.ReadBlockIndex(ctx, tx, version.ArtifactID); err != nil {
 			return nil, nil, graphstore.Uncaused{}, false, err
@@ -343,9 +385,12 @@ func planBlockIndex(ctx context.Context, tx pgx.Tx, rule int, version refs.Versi
 	if err := indexing.KeepRespelled(ctx, tx); err != nil {
 		return nil, nil, graphstore.Uncaused{}, false, err
 	}
-	cited, err := indexing.Cited(ctx, tx)
-	if err != nil {
-		return nil, nil, graphstore.Uncaused{}, false, err
+	var cited []refs.Target
+	if version.IssueSeed == nil {
+		cited, err = indexing.Cited(ctx, tx)
+		if err != nil {
+			return nil, nil, graphstore.Uncaused{}, false, err
+		}
 	}
 	if ledger != nil {
 		if ledger.blockIndexes == nil {
