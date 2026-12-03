@@ -40,6 +40,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
@@ -2634,4 +2635,514 @@ func (r *workerAloneRig) hasIntakeHold(name string) bool {
 func (r *workerAloneRig) publish(source, subject, id, payload string) {
 	rig := workerTakeoverRig{t: r.t, js: r.js}
 	rig.publish(source, subject, id, payload)
+}
+
+func TestRoomSyncAndChangesReachRoomsOfEveryRole(t *testing.T) {
+	t.Parallel()
+	dispatchSlots.reserve(t, 3)
+	pair := newPair(t)
+	options := dispatchOptions{NATSURL: pair.nats, SigningKey: multiprocessSigningKey, SettleDelay: 10 * time.Minute}
+	pair.a = startTaggedRole(t, pair.database, "room-sync-a", "api,rooms", options)
+	pair.b = startTaggedRole(t, pair.database, "room-sync-b", "api,rooms", options)
+	options.SettleDelay = 0
+	options.Env = map[string]string{"DISPATCH_TEST_LEASE_INTERVAL": "2s"}
+	c := startTaggedRole(t, pair.database, "room-sync-c", "worker", options)
+	a, b := pair.a, pair.b
+	for _, p := range []*dispatchProcess{a, b, c} {
+		p.waitHealthy(t)
+	}
+	aID, bID, cID := roleProcessID(t, a), roleProcessID(t, b), roleProcessID(t, c)
+	members := map[string]int{
+		docs.ListenerApplicationPrefix + aID: 1,
+		docs.ListenerApplicationPrefix + bID: 1,
+		docs.ListenerApplicationPrefix + cID: 1,
+	}
+	waitUntil(t, 10*time.Second, "one room-sync listener connection for each of A, B and C", func() bool {
+		connections := roleConnectionCounts(t, pair.database)
+		maps.DeleteFunc(connections, func(name string, _ int) bool {
+			return !strings.HasPrefix(name, docs.ListenerApplicationPrefix)
+		})
+		return maps.Equal(connections, members)
+	})
+
+	b.createProject(t, "SYNC", "Room sync across roles")
+	_, artifact := b.createIssueIn(t, "SYNC", "Editors across roles", "Before the API edit.")
+	editorB := openRoleEditor(t, b, "B", artifact, "Before the API edit.\n")
+	watchCtx, cancel := context.WithTimeout(testwait.Context(t), 10*time.Second)
+	defer cancel()
+	observer, err := pgx.Connect(watchCtx, pair.databaseURL(t))
+	if err != nil {
+		t.Fatalf("connect the room query observer: %v", err)
+	}
+	defer observer.Close(testwait.Context(t))
+	if _, err := observer.Exec(watchCtx, `listen dispatch_doc_query; listen dispatch_doc_answer; listen dispatch_doc_head`); err != nil {
+		t.Fatalf("listen for room sync notifications: %v", err)
+	}
+	// As in the rebuild test, B holds the room and A does not. A must ask the
+	// other members and refuse because B answers that its room is open.
+	rebuild := a.requestInBackground(http.MethodPost, rebuildPath(artifact), `{}`, asUser(dispatchTestLogin)).
+		await(t, 10*time.Second, "A's rebuild query with an editor open on B", a)
+	if rebuild.status != http.StatusConflict || rebuild.code() != "DOCUMENT_LIVE" {
+		t.Fatalf("rebuild on A answered %v, want 409 DOCUMENT_LIVE from B's held room", rebuild)
+	}
+	requireRoleRoomAnswers(t, watchCtx, observer, artifact, aID, bID, cID)
+	cancel()
+
+	edited := a.requestInBackground(http.MethodPost, editPath(artifact),
+		editBody(t, "Before the API edit.", "After the API edit.", "", false), asUser(dispatchTestLogin)).
+		await(t, 10*time.Second, "the API edit on A", a)
+	if edited.status != http.StatusOK {
+		t.Fatalf("API edit on A answered %v, want 200", edited)
+	}
+	if err := editorB.WaitForText(markdown, "After the API edit.\n", 10*time.Second); err != nil {
+		t.Fatalf("the editor on B did not see A's API edit: %v", err)
+	}
+	editorA := openRoleEditor(t, a, "A", artifact, "After the API edit.\n")
+
+	// Browser appends do not stamp missing block IDs. Use an ask block,
+	// whose stamped ID changes the rendered Markdown, not just the Yjs tree.
+	const question = "Can the worker finish this document?"
+	ask, err := pmdoc.Parse(":::ask{urgency=\"med\" multiple=\"false\"}\n" + question + "\n:::\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	delete(ask.Children[0].Attrs, pmdoc.BlockIDAttr)
+	before := storedHead(t, pair, artifact)
+	if err := rewriteDocument(editorA, func(tree *pmdoc.Node) error {
+		tree.Children = append(tree.Children, ask.Children...)
+		return nil
+	}); err != nil {
+		t.Fatalf("append the unstamped ask on A: %v", err)
+	}
+	unstamped := markdown(editorA)
+	if !strings.Contains(unstamped, question) || strings.Contains(unstamped, ":::ask{#") {
+		t.Fatalf("A's editor rendered %q after appending the unstamped ask", unstamped)
+	}
+	if err := editorB.WaitForText(markdown, unstamped, 10*time.Second); err != nil {
+		t.Fatalf("B's editor did not see the unstamped ask before settlement: %v", err)
+	}
+	ctx, stop := context.WithTimeout(testwait.Context(t), 20*time.Second)
+	defer stop()
+	waitUntil(t, 5*time.Second, "A's browser append to be durable before C resumes the settlement", func() bool {
+		return storedHead(t, pair, artifact) > before
+	})
+	// Make it old only after the append is durable, so the worker cannot arm
+	// the previous pending version instead of the browser's unstamped change.
+	if tag, err := pair.database.Pool.Exec(ctx, `
+		update doc_settlements_pending set marked_at = now() - interval '2 minutes'
+		where artifact_id = $1 and (select max(version) from doc_updates where artifact_id = $1) > $2
+	`, artifact, before); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("age the document's pending browser change: %s, %v", tag, err)
+	}
+	requireWorkerDocumentHead(t, ctx, observer, artifact, cID)
+	waitUntil(t, 5*time.Second, "C to log the document's resumed settlement", func() bool {
+		return c.logged("dispatch: resumed owed document settlements", "documents=1")
+	})
+	var settled string
+	waitUntil(t, 5*time.Second, "C to save the stamped Markdown and clear the pending settlement", func() bool {
+		var owed bool
+		if err := pair.database.Pool.QueryRow(ctx, `
+			select coalesce((select markdown from artifact_versions where artifact_id = $1 order by number desc limit 1), ''),
+			       exists(select from doc_settlements_pending where artifact_id = $1)
+		`, artifact).Scan(&settled, &owed); err != nil {
+			t.Fatalf("read the worker's saved document version: %v", err)
+		}
+		return !owed && strings.Contains(settled, ":::ask{#") && strings.Contains(settled, question)
+	})
+	for _, tab := range []struct {
+		name string
+		peer *docstest.Peer
+	}{{"A", editorA}, {"B", editorB}} {
+		if err := tab.peer.WaitForText(markdown, settled, 10*time.Second); err != nil {
+			t.Fatalf("the editor on %s did not see C's settled text: %v", tab.name, err)
+		}
+		pair.requireConnected(t, artifact, "the editor on "+tab.name, tab.peer, "after C's settlement")
+	}
+	for _, p := range []*dispatchProcess{a, b, c} {
+		if lines := p.logLines("level=WARN", "other processes did not answer a document room query"); len(lines) > 0 {
+			t.Errorf("process %d logged missing room query answers:\n%s", p.Cmd.Process.Pid, strings.Join(lines, "\n"))
+		}
+	}
+}
+
+func openRoleEditor(t *testing.T, p *dispatchProcess, name, artifact, want string) *docstest.Peer {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(testwait.Context(t), 10*time.Second)
+	defer cancel()
+	peer, err := docstest.DialContext(ctx, p.documentURL(artifact), asUser(dispatchTestLogin), artifact, crdt.New())
+	if err != nil {
+		t.Fatalf("upgrade the editor on %s: %v", name, err)
+	}
+	t.Cleanup(peer.Close)
+	if err := peer.WaitForText(markdown, want, 10*time.Second); err != nil {
+		t.Fatalf("the editor on %s did not receive its initial text: %v", name, err)
+	}
+	return peer
+}
+
+func requireRoleRoomAnswers(t *testing.T, ctx context.Context, observer *pgx.Conn, artifact, aID, bID, cID string) {
+	t.Helper()
+	var queryID string
+	answers := make(map[string]bool, 2)
+	for len(answers) < 2 {
+		note, err := observer.WaitForNotification(ctx)
+		if err != nil {
+			t.Fatalf("observe A's holds query for %s and answers from B (%s) and C (%s): query %q, answers %v: %v",
+				artifact, bID, cID, queryID, answers, err)
+		}
+		switch note.Channel {
+		case "dispatch_doc_query":
+			var query struct {
+				ID, Room, Kind string
+				Sender         string `json:"s"`
+			}
+			if err := json.Unmarshal([]byte(note.Payload), &query); err != nil {
+				t.Fatalf("decode room query: %v", err)
+			}
+			if query.Room == artifact && query.Sender == aID && query.Kind == "holds" {
+				queryID = query.ID
+			}
+		case "dispatch_doc_answer":
+			var answer struct {
+				ID      string
+				Process string `json:"p"`
+				Holds   *bool
+				Last    bool
+			}
+			if err := json.Unmarshal([]byte(note.Payload), &answer); err != nil {
+				t.Fatalf("decode room answer: %v", err)
+			}
+			if queryID != "" && answer.ID == queryID && answer.Last {
+				if answer.Holds == nil {
+					t.Fatalf("room answer from %s did not say whether it held the room", answer.Process)
+				}
+				answers[answer.Process] = *answer.Holds
+			}
+		}
+	}
+	if !maps.Equal(answers, map[string]bool{bID: true, cID: false}) {
+		t.Fatalf("A's query %s got %v, want B (%s) to hold the room and C (%s) not to hold it", queryID, answers, bID, cID)
+	}
+}
+
+func requireWorkerDocumentHead(t *testing.T, ctx context.Context, observer *pgx.Conn, artifact, workerID string) {
+	t.Helper()
+	for {
+		note, err := observer.WaitForNotification(ctx)
+		if err != nil {
+			t.Fatalf("observe C (%s) announce a committed update to document %s: %v", workerID, artifact, err)
+		}
+		if note.Channel != "dispatch_doc_head" {
+			continue
+		}
+		var head struct {
+			Room    string `json:"r"`
+			Process string `json:"p"`
+		}
+		if err := json.Unmarshal([]byte(note.Payload), &head); err != nil {
+			t.Fatalf("decode document head notification: %v", err)
+		}
+		if head.Room == artifact && head.Process == workerID {
+			return
+		}
+	}
+}
+
+func TestAKeyedWriteWhoseCommitFailsOnARolesProcessLeavesNoWriteAndNoMark(t *testing.T) {
+	t.Parallel()
+	dispatchSlots.reserve(t, 1)
+	database := storetest.Open(t)
+	a := startTaggedRole(t, database, "key-commit-a", "api,rooms", dispatchOptions{})
+	a.waitHealthy(t)
+	roleProcessID(t, a)
+	a.createProject(t, "KEYMARK", "Keyed commit")
+
+	ctx := testwait.Context(t)
+	if _, err := database.Pool.Exec(ctx, `
+		create function refuse_keyed_issue_commit() returns trigger language plpgsql as $$
+		begin
+			if not exists (
+				select from request_keys where idempotency_key = 'roles-commit' and committed_at is not null
+			) then
+				raise exception 'keyed issue reached commit before the mark';
+			end if;
+			raise exception 'refused keyed issue at commit after the mark';
+		end $$;
+		create constraint trigger refuse_keyed_issue_commit after insert on issues
+			deferrable initially deferred for each row when (new.title = 'Commit with its key')
+			execute function refuse_keyed_issue_commit();
+	`); err != nil {
+		t.Fatalf("install the deferred commit refusal: %v", err)
+	}
+	post := func() httpAnswer {
+		t.Helper()
+		return a.requestInBackground(http.MethodPost, "/api/v1/issues",
+			`{"project":"KEYMARK","title":"Commit with its key","spec":"The keyed write.","force":true}`,
+			asKeyed(dispatchTestLogin, "roles-commit")).await(t, 30*time.Second, "the keyed issue write on A", a)
+	}
+	if first := post(); first.status != http.StatusInternalServerError ||
+		!a.logged("level=ERROR", "refused keyed issue at commit after the mark") {
+		t.Fatalf("A answered %v, want a 500 from the deferred constraint after it saw the key's mark", first)
+	}
+	requireRows := func(wantIssues, wantKeys, wantMarks int) {
+		t.Helper()
+		var issues, keys, marks int
+		if err := database.Pool.QueryRow(ctx, `
+			select (select count(*) from issues where project_key = 'KEYMARK' and title = 'Commit with its key'),
+			       count(*), count(committed_at)
+			from request_keys where login = $1 and idempotency_key = 'roles-commit'
+		`, dispatchTestLogin).Scan(&issues, &keys, &marks); err != nil {
+			t.Fatalf("read the issue and its key: %v", err)
+		}
+		if issues != wantIssues || keys != wantKeys || marks != wantMarks {
+			t.Fatalf("store holds %d issues, %d key rows, %d committed marks; want %d, %d, %d",
+				issues, keys, marks, wantIssues, wantKeys, wantMarks)
+		}
+	}
+	requireRows(0, 0, 0)
+	if _, err := database.Pool.Exec(ctx, `drop trigger refuse_keyed_issue_commit on issues`); err != nil {
+		t.Fatalf("drop the deferred commit refusal: %v", err)
+	}
+	created := post()
+	if created.status != http.StatusCreated || created.header.Get(contracts.IdempotencyReplayedHeader) != "" {
+		t.Fatalf("repeat after dropping the trigger answered %v, want a fresh 201", created)
+	}
+	if replay := post(); replay.status != http.StatusCreated ||
+		replay.header.Get(contracts.IdempotencyReplayedHeader) != "?1" || !bytes.Equal(replay.body, created.body) {
+		t.Fatalf("repeat after the successful commit answered %v, want the same 201 replayed", replay)
+	}
+	requireRows(1, 1, 1)
+}
+
+func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
+	t.Parallel()
+	dispatchSlots.reserve(t, 3)
+	pair := newPair(t)
+	listener := startFakeListener(t, resumeSession)
+	held := listener.hold(listenerSend)
+	var arrivalsMu sync.Mutex
+	firstArrival := make(map[string]time.Time)
+	// Record first calls only: an in-flight send can retry under the same key
+	// after the cutoff. Lookups still go straight to the fake listener.
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send" {
+			at := time.Now()
+			// The fake also needs the body to answer the request.
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Errorf("read the listener send: %v", err)
+				return
+			}
+			var send struct {
+				Key string `json:"idempotency_key"`
+			}
+			if err := json.Unmarshal(body, &send); err != nil || send.Key == "" {
+				t.Errorf("read the listener send's key: %v, payload %s", err, body)
+				return
+			}
+			arrivalsMu.Lock()
+			if firstArrival[send.Key].IsZero() {
+				firstArrival[send.Key] = at
+			}
+			arrivalsMu.Unlock()
+			r.Body = io.NopCloser(bytes.NewReader(body))
+		}
+		listener.serve(w, r)
+	}))
+	t.Cleanup(front.Close)
+	t.Cleanup(held.Release)
+
+	const tagC, tagD = "resume-c", "resume-d"
+	const resumeLog = "dispatch: resume deliveries a process left owed"
+	const interval = quickMaintenanceSweep
+	const passBound = interval + 17*time.Second
+	options := dispatchOptions{NATSURL: pair.nats, SigningKey: multiprocessSigningKey}
+	a := startTaggedRole(t, pair.database, "resume-a", "api,rooms", options)
+	a.waitHealthy(t)
+	roleProcessID(t, a)
+	a.createProject(t, "RESUME", "Delivery resume")
+	issue, _ := a.createIssueIn(t, "RESUME", "The owed deliveries", "An issue for the stalled sends.")
+	options.Env = listener.quickSweepEnv()
+	options.Env["ENVOY_URL"] = front.URL
+	options.OwnProcessGroup = true
+	c := startTaggedRole(t, pair.database, tagC, "worker", options)
+	d := startTaggedRole(t, pair.database, tagD, "worker", options)
+	for _, p := range []*dispatchProcess{c, d} {
+		p.waitHealthy(t)
+		roleProcessID(t, p)
+	}
+	pair.a, pair.b = c, d
+
+	const total = 300
+	ctx := testwait.Context(t)
+	rows, err := pair.database.Pool.Query(ctx, `
+		with made as (
+			insert into messages (issue_key, author, body, target)
+			select $1, `+workerAloneActor+`, 'Owed delivery ' || n, 'session:' || $2
+			from generate_series(1, $3) as n
+			returning id, author
+		)
+		insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by)
+		select id, 1, 'steer', $2, 'pending', author from made returning message_id::text
+	`, issue, resumeSession.SessionID, total)
+	if err != nil {
+		t.Fatalf("plant the owed deliveries: %v", err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil || len(ids) != total {
+		t.Fatalf("planted %d deliveries, want %d: %v", len(ids), total, err)
+	}
+	backDatePendingAttempts(t, pair.database)
+	first := held.next(t, 15*time.Second, "the first delivery-resume send from C or D")
+
+	tag, started := roleSweepLeaseHolder(t, ctx, pair.database, "delivery-resume")
+	holder, other, otherTag := c, d, tagD
+	switch tag {
+	case tagC + "/dispatch-leases":
+	case tagD + "/dispatch-leases":
+		holder, other, otherTag = d, c, tagC
+	default:
+		t.Fatalf("delivery-resume lease belongs to %q, want C or D", tag)
+	}
+	waitUntil(t, 2*time.Second, tag+" to log the start of its resume's sends", func() bool {
+		return holder.logged(resumeLog)
+	})
+	dispatching := workerLogTime(holder.logLines(resumeLog)[0])
+	arrivalsMu.Lock()
+	firstAt := firstArrival[first.subject]
+	arrivalsMu.Unlock()
+	if started.IsZero() || dispatching.IsZero() || firstAt.IsZero() || firstAt.After(started.Add(interval)) {
+		t.Fatalf("%s: lease period read at %v, logged sends at %v, first send at %v; want first send inside %v",
+			tag, started, dispatching, firstAt, interval)
+	}
+
+	// Suspend the delivery holder while its requests are stalled so its
+	// maintenance ticker cannot win the race against the other worker's.
+	// The delivery lease stays held in Postgres throughout both sweeps.
+	defer func() { _ = holder.Cmd.Process.Signal(syscall.SIGCONT) }()
+	testwait.WithinPolling(t, time.Second, 20*time.Millisecond, tag+" to stop without holding suggestion-outcomes", func() bool {
+		holder.signal(t, syscall.SIGSTOP)
+		waitFrozen(t, holder, time.Second)
+		if maintainer, _ := roleSweepLeaseHolder(t, ctx, pair.database, "suggestion-outcomes"); maintainer != tag {
+			return true
+		}
+		holder.signal(t, syscall.SIGCONT)
+		return false
+	})
+	planted := time.Now()
+	prove := time.NewTimer(interval)
+	defer prove.Stop()
+	firstProbe := plantRoleSweepProbe(t, ctx, pair.database, 1)
+	secondAt := <-prove.C
+	secondProbe := plantRoleSweepProbe(t, ctx, pair.database, 2)
+	for _, probe := range []struct {
+		key      string
+		planted  time.Time
+		deadline time.Time
+	}{
+		{firstProbe, planted, planted.Add(2 * interval)},
+		{secondProbe, secondAt, secondAt.Add(2 * interval)},
+	} {
+		waitRoleSweepProbe(t, ctx, pair.database, other, otherTag, probe.key, probe.planted, probe.deadline)
+	}
+	if got, _ := roleSweepLeaseHolder(t, ctx, pair.database, "delivery-resume"); got != tag {
+		t.Fatalf("while %s swept expired rows, the delivery-resume holder changed from %q to %q", otherTag, tag, got)
+	}
+	if ended := roleResumePassEnd(holder, dispatching); !ended.IsZero() {
+		t.Fatalf("%s logged a completed resume pass at %v before its stalled sends were released", tag, ended)
+	}
+	held.Release()
+	holder.signal(t, syscall.SIGCONT)
+
+	var ended time.Time
+	testwait.WithinPolling(t, time.Until(started.Add(passBound)), 20*time.Millisecond, tag+" to complete delivery-resume within 19s", func() bool {
+		ended = roleResumePassEnd(holder, dispatching)
+		return !ended.IsZero()
+	})
+	if ended.Sub(started) > passBound {
+		t.Errorf("%s: pass completed at %v, want by %v", tag, ended, started.Add(passBound))
+	}
+	arrivalsMu.Lock()
+	for key, at := range firstArrival {
+		// The preceding period read is before the actual pass start.
+		// Use it as the stricter edge of the send cutoff and pass bound.
+		if at.Before(ended) && at.After(started.Add(interval)) {
+			t.Errorf("%s started send %s %v into the stalled pass, want no new send after %v", tag, key, at.Sub(started), interval)
+		}
+	}
+	arrivalsMu.Unlock()
+
+	waitUntil(t, time.Minute, "C and D to finish all 300 owed deliveries", func() bool {
+		var sent int
+		if err := pair.database.Pool.QueryRow(ctx, `
+			select count(*) from message_deliveries where message_id = any($1::uuid[]) and attempt = 1 and state = 'sent'
+		`, ids).Scan(&sent); err != nil {
+			t.Fatalf("read the sent attempts: %v", err)
+		}
+		return sent == total
+	})
+	deliveries := make([]deliveryUnderTest, 0, total)
+	for _, id := range ids {
+		deliveries = append(deliveries, messageDelivery("owed message "+id, id+":steer"))
+	}
+	requireDeliveredOnce(t, pair, listener, 0, deliveries...)
+}
+
+func roleResumePassEnd(p *dispatchProcess, dispatched time.Time) time.Time {
+	for _, line := range p.logLines(leaseRan, "lease=delivery-resume") {
+		if at := workerLogTime(line); !at.Before(dispatched) {
+			return at
+		}
+	}
+	return time.Time{}
+}
+
+func roleSweepLeaseHolder(t *testing.T, ctx context.Context, database *store.Store, lease string) (string, time.Time) {
+	t.Helper()
+	var tag string
+	var periodRead time.Time
+	if err := database.Pool.QueryRow(ctx, `
+		select a.application_name, a.query_start from pg_locks l join pg_stat_activity a using (pid)
+		where a.datname = current_database() and l.locktype = 'advisory' and l.granted and l.objsubid = 2
+		  and l.classid = x'4C4F4F50'::bit(32)::int::oid and l.objid = hashtext($1)::oid
+	`, lease).Scan(&tag, &periodRead); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("read the backend holding %s: %v", lease, err)
+	}
+	return tag, periodRead
+}
+
+func plantRoleSweepProbe(t *testing.T, ctx context.Context, database *store.Store, round int) string {
+	t.Helper()
+	key := fmt.Sprintf("maintenance-expired-%d", round)
+	if _, err := database.Pool.Exec(ctx, `
+		with expired as (
+			insert into request_keys (login, idempotency_key, request_digest, method, path, created_at)
+			values ($1, $2, 'digest', 'POST', '/api/v1/issues', now() - interval '2 days')
+		)
+		insert into dpop_proofs (jti, htu, expires_at) values ($2, 'https://dispatch.test/', now() - interval '1 hour')
+	`, dispatchTestLogin, key); err != nil {
+		t.Fatalf("plant the expired key and spent proof %s: %v", key, err)
+	}
+	return key
+}
+
+func waitRoleSweepProbe(t *testing.T, ctx context.Context, database *store.Store, p *dispatchProcess, name, key string, planted, deadline time.Time) {
+	t.Helper()
+	testwait.WithinPolling(t, time.Until(deadline), 20*time.Millisecond,
+		name+" to delete the expired key and proof "+key+" in a logged pass within two intervals", func() bool {
+			var gone bool
+			if err := database.Pool.QueryRow(ctx, `
+				select not exists (select from request_keys where login = $1 and idempotency_key = $2)
+				   and not exists (select from dpop_proofs where jti = $2)
+			`, dispatchTestLogin, key).Scan(&gone); err != nil {
+				t.Fatalf("read expired key and spent proof %s: %v", key, err)
+			}
+			if !gone {
+				return false
+			}
+			return slices.ContainsFunc(p.logLines(leaseRan, "lease=suggestion-outcomes"), func(line string) bool {
+				at := workerLogTime(line)
+				return !at.Before(planted.Truncate(time.Millisecond)) && !at.After(deadline)
+			})
+		})
 }
