@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"reflect"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -35,9 +36,9 @@ func TestAOneTaskParentHeldForItsChildrenHoldsItsTask(t *testing.T) {
 	if task.State != record.TaskHeld || task.Place != retro || task.HoldReason != record.HoldForChildren {
 		t.Fatalf("task a of %s after its approval = %s at %+v (hold %q), want held at its retro for its children", root.Key, task.State, task.Place, task.HoldReason)
 	}
-	if held := issueOf(t, pool, engine, root.Key); held.Phase != phase.Held || held.Hold == nil ||
-		*held.Hold != (record.Hold{From: phase.Retro, Reason: record.HoldForChildren}) {
-		t.Fatalf("%s after a's approval stands in %s with hold %+v, want held from retro for its children", root.Key, held.Phase, held.Hold)
+	if held := issueOf(t, pool, engine, root.Key); held.Phase != phase.Held ||
+		!reflect.DeepEqual(held.Hold, &record.Hold{From: phase.Retro, Reason: record.HoldForChildren, Since: new(engine.now())}) {
+		t.Fatalf("%s after a's approval stands in %s with hold %+v, want held from retro for its children since the engine's %s", root.Key, held.Phase, held.Hold, engine.now())
 	}
 
 	childLeavesDone(t, pool, engine)
