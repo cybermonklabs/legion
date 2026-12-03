@@ -4,7 +4,6 @@ import (
 	"context"
 	"reflect"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -35,23 +34,12 @@ func assertRuns(t *testing.T, tasks map[string]record.PlanTask, task string, pla
 	}
 }
 
-// retriedBy says whether starts holds a retry of a held step (record.SuperviseRequest.ResendEntry)
-// that stands for agent's claim on key (startClaim: a start of a role's own claim names none),
-// whose task names the pull request number.
-func retriedBy(t *testing.T, starts []record.SuperviseRequest, key string, agent claim.Agent, number string) bool {
-	t.Helper()
-	token := agentClaim(t, key, agent)
-	return slices.ContainsFunc(starts, func(start record.SuperviseRequest) bool {
-		return startClaim(t, key, start) == token && start.ResendEntry && strings.Contains(start.Task, " Pull request: #"+number+".")
-	})
-}
-
 // An issue held at the upgrade goes on from its hold: an issue of one task, `implementer tester
 // reviewer`, held from testing, whose task stands at its tester's step, is retried by its owner
 // with no claim named. The retry restarts the tester, the issue stands in testing with no hold,
 // and its task runs at step 2 with no hold reason, whether the store holds the task running beside
 // the issue's hold, as the release before wrote it, or held, as the upgrade writes it (store
-// migration 20261202200000_task_held: the row is seeded as that migration's backfill leaves it,
+// migration 20261203035000_task_held: the row is seeded as that migration's backfill leaves it,
 // through record.Store.HoldTask, since this package's database is migrated before any row is
 // written).
 //
@@ -95,7 +83,7 @@ func TestAnIssueHeldAtTheReleaseIsRetriedAsBefore(t *testing.T) {
 // A later version of the plan of an issue held at the release by a failed claim counts its
 // held task as one that runs: LEGION-208, of one task, `implementer tester reviewer`, held
 // from testing, its task at its tester's step held as the upgrade leaves the running task of an
-// issue held then (store migration 20261202200000_task_held: held, with the issue's hold reason,
+// issue held then (store migration 20261203035000_task_held: held, with the issue's hold reason,
 // none for a failed claim; seeded through record.Store.HoldTask, since this package's database is
 // migrated before any row is written). A version that changes the task's steps is refused, naming
 // the task, and writes nothing. The owner's retry then releases the hold, and the task goes on at
@@ -160,7 +148,7 @@ func heldReview(t *testing.T, pool *pgxpool.Pool, key string, generation uint64)
 // waits (heldReview). The ready of the reviewer's claim, up between turns with nothing pending, is
 // given no task, since no open step is the reviewer's (readyStep); and a CI settlement of the
 // issue's pull request wakes a's released implementer and not b's released reviewer
-// (settlementWaker).
+// (settlementWakeRoles).
 //
 // The fault it catches is a held step read as one that takes work (its control: OpenStepsOf keeping
 // held steps, under which the ready queues the reviewer's start and the settlement wakes the

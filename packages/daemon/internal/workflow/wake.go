@@ -719,7 +719,8 @@ func settledOn(detail string) string {
 	return "your pull request's head: " + detail
 }
 
-// acceptanceSettled is the detail of the task of an architect a settlement woke (settlementWaker).
+// acceptanceSettled is the detail of the task of an architect a settlement woke
+// (settlementWakeRoles).
 // It names first the pull request and the issue the settlement is of (acceptanceHead), since an
 // architect can own the acceptance of an issue beneath its own; then what the settlement came to,
 // as settlementDetail says it but with each check name and each commit status context quoted

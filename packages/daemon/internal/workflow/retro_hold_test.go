@@ -220,7 +220,7 @@ func TestAParentWithNoAcceptanceIsHeldBeforeItsRetro(t *testing.T) {
 	})
 
 	// The task of a parent held for its children at the upgrade to the release that holds a task
-	// where it stands stands held with it (store migration 20261202200000_task_held). The child's
+	// where it stands stands held with it (store migration 20261203035000_task_held). The child's
 	// leave starts the retro and writes that task running again at its retro, so its step reads as
 	// no held one.
 	t.Run("a task held with its parent runs again when the child's leave starts the retro", func(t *testing.T) {

@@ -13,6 +13,7 @@ import (
 	"context"
 	"encoding/json"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -24,6 +25,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
+
+// retriedBy says whether starts holds a retry of a held step (record.SuperviseRequest.ResendEntry)
+// that stands for agent's claim on key (startClaim: a start of a role's own claim names none),
+// whose task names the pull request number.
+func retriedBy(t *testing.T, starts []record.SuperviseRequest, key string, agent claim.Agent, number string) bool {
+	t.Helper()
+	token := agentClaim(t, key, agent)
+	return slices.ContainsFunc(starts, func(start record.SuperviseRequest) bool {
+		return startClaim(t, key, start) == token && start.ResendEntry && strings.Contains(start.Task, " Pull request: #"+number+".")
+	})
+}
 
 // otherRoleIssue seeds LEGION-208 standing in at, implementing or testing, at generation 1, whose
 // plan holds task b, `implementer tester`, running at the step of at, and task a, `reviewer`, which

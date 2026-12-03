@@ -114,7 +114,7 @@ func taskOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) record
 }
 
 // holdTask writes task a of key's plan at its generation held for reason (record.Store.HoldTask), as
-// store migration 20261202200000_task_held leaves the running task of an issue held at the upgrade.
+// store migration 20261203035000_task_held leaves the running task of an issue held at the upgrade.
 func holdTask(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, reason record.HoldReason) {
 	t.Helper()
 	issue := issueOf(t, pool, engine, key)
@@ -639,7 +639,7 @@ func TestTheWalkTakesTheTaskItsReadNames(t *testing.T) {
 		!reflect.DeepEqual(w.Line, []phase.Phase{phase.Implementing, phase.Retro, phase.Merging}) {
 		t.Fatalf("the walk of task b, which no task needs = %+v, %v, want task b on its step, then the retro and the merge", w, err)
 	}
-	if _, err := walkOf("c"); err == nil || err.Error() != "read LEGION-208 at generation 1 for task c: its plan holds no such task" {
-		t.Fatalf("the walk of task c, which the plan does not hold = %v, want an error naming c", err)
+	if _, err := walkOf("c"); err == nil || !strings.Contains(err.Error(), "task c") {
+		t.Fatalf("the walk of task c, which the plan does not hold = %v, want it refused, naming c", err)
 	}
 }

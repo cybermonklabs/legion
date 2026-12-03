@@ -348,10 +348,10 @@ func ownSteps(steps []record.RunningStep, task string) []record.RunningStep {
 }
 
 // scopeOfStep is the scope a reader that weighs or gives step its work reads, read in tx from its
-// run's plan rows (scopeOfStepOn). It is the one read of each reader that gives one step its work:
-// the boot's resume (suspendedPhaseOwners) and the silence repair (phaseWorkerRecord). The ready
-// of a claim (readyWorkerTask) takes its scope from scopeOfStepOn, on the plan its fact read once
-// for the ask and the hold too (claimReady).
+// run's plan rows (scopeOfStepOn): the silence repair's (phaseWorkerRecord). The boot's resume
+// (suspendedPhaseOwners) and the ready of a claim (readyWorkerTask) take their scope from
+// scopeOfStepOn, on the plan each read once: the resume for each running step of the issue it
+// resumes, and the ready for the ask and the hold too (claimReady).
 func (e *Engine) scopeOfStep(ctx context.Context, tx pgx.Tx, issue record.Issue, step record.RunningStep) (TaskScope, error) {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
@@ -380,10 +380,11 @@ func scopeOfStepOn(issue record.Issue, stored *record.StoredPlan, step record.Ru
 // scopeOfRole is the scope of the task whose step a fact of role is of, for a fact that names no
 // claim (intake.ClaimFailed, intake.RestartPhase): the task of the first running step of role
 // (record.Issue.Running, a held step among them, in task id order), else the first held or stopped
-// task whose step at its place is role's (Walk.endingRole), since a stopped task's step is no
-// running step. Where role runs no step of the plan and stands at no held or stopped one, the fact
-// is read on the task that stands where the issue stands (standingScopeOn, on the plan read here),
-// whose phase the role works or not. A run with no plan rows is its issue.
+// task whose step at its place is role's (Walk.endingRole, at the phase its copy's hold is from,
+// record.StandsAt: the copy of a held or stopped task stands held), since a stopped task's step is
+// no running step. Where role runs no step of the plan and stands at no held or stopped one, the
+// fact is read on the task that stands where the issue stands (standingScopeOn, on the plan read
+// here), whose phase the role works or not. A run with no plan rows is its issue.
 func (e *Engine) scopeOfRole(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role) (TaskScope, error) {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil || stored == nil {
@@ -410,7 +411,7 @@ func heldOrStoppedOf(issue record.Issue, stored *record.StoredPlan, role claim.R
 		return TaskScope{}, false, err
 	}
 	for _, s := range scopes {
-		if (s.walk.State == record.TaskHeld || s.walk.State == record.TaskStopped) && s.walk.endingRole(s.issue.Phase) == role {
+		if (s.walk.State == record.TaskHeld || s.walk.State == record.TaskStopped) && s.walk.endingRole(record.StandsAt(s.issue)) == role {
 			return s, true, nil
 		}
 	}
@@ -445,8 +446,8 @@ func factAgent(role claim.Role, token claim.Token) claim.Agent {
 	return claim.Agent(role)
 }
 
-// factClaim is the claim a fact of role's claim token is of on issue, as a phases row and a step's
-// start name it (rowClaim): token where it names an agent, and role's own token (claim.NewToken)
+// factClaim is the claim a fact of role's claim token is of on issue, as a phases row names it
+// (record.PhaseRow.Claim): token where it names an agent, and role's own token (claim.NewToken)
 // where it names none, as factAgent reads it; none where issue names no claims (recordsSteps) or
 // role is no role, which claim.NewToken refuses.
 func factClaim(issue record.Issue, role claim.Role, token claim.Token) claim.Token {

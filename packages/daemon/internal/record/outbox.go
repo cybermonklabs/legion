@@ -27,6 +27,12 @@ import (
 // OutboxKind names one durable side effect.
 type OutboxKind string
 
+// The kinds the outbox's rows carry. The store holds each in the table outbox_kinds, which the
+// outbox's foreign key refers to, so a row of a kind the table does not hold is refused (store
+// migration 20261203030347_outbox_kinds). A new kind's payload type and that type's OutboxKind
+// method go in a file of their own, record/outbox_<kind>.go, rather than after the last type of
+// this file, and its migration inserts its one row into outbox_kinds and rewrites no list. Its
+// constant, its lane's line in laneKinds and its decode case still join the lists in this file.
 const (
 	OutboxKindDispatchStatus   OutboxKind = "dispatch_status"
 	OutboxKindDispatchMessage  OutboxKind = "dispatch_message"
@@ -2130,13 +2136,14 @@ func (StateChange) OutboxKind() OutboxKind { return OutboxKindStateChange }
 // StateField names one field of an issue that a state change can move (stateevent.Field).
 type StateField = stateevent.Field
 
-// The five fields Dispatch observes of an issue, named as the state route serves them.
+// The six fields Dispatch observes of an issue, named as the state route serves them.
 const (
 	StateFieldPhase     = stateevent.FieldPhase
 	StateFieldTree      = stateevent.FieldTree
 	StateFieldSlot      = stateevent.FieldSlot
 	StateFieldWaitingOn = stateevent.FieldWaitingOn
 	StateFieldClaim     = stateevent.FieldClaim
+	StateFieldStepRole  = stateevent.FieldStepRole
 )
 
 // StateFieldChange is one field a write moved (stateevent.FieldChange).
@@ -4135,11 +4142,11 @@ func designReview(decision DecisionKind) bool {
 // of migration 20261120042902 deletes its unsent rows.
 //
 // `pr-merged-into-base` is written by workflow's merged when an issue's pull request merges
-// into a known base other than the repository's default branch. It closes no issue and moves
-// no phase. The notice tells the architect above a child, or a root's own architect, what the
-// merge means for the issue and its production check. Earlier releases decode outbox payloads
-// strictly and refuse this kind, so the way back of migration 20261130100000 deletes its unsent
-// rows before rollback.
+// into a non-default branch recorded as the head of another issue's pull request
+// in the same project and repository. It closes no issue and moves no phase. The notice tells the architect
+// above a child, or a root's own architect, what the merge means for the issue and its production
+// check. Earlier releases decode outbox payloads strictly and refuse this kind, so the way back
+// of migration 20261130100000 deletes its unsent rows before rollback.
 //
 // `workspace-kept` (WorkspaceKeptNotice) is a pod no role runs in that the daemon keeps for its
 // disk, or a pod an update round kept for its disk; `workspace-taken` (WorkspaceTakenNotice) is a
@@ -4194,6 +4201,7 @@ var validNoticeKinds = []NoticeKind{
 }
 
 // PRMergedIntoBaseNotice is the architect's notice of a merge into a non-default branch
+// recorded as the head of another issue's pull request in the same project and repository
 // (validNoticeKinds says when it is written).
 const PRMergedIntoBaseNotice NoticeKind = "pr-merged-into-base"
 

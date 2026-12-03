@@ -17,7 +17,7 @@ import (
 
 // taskHeldVersion is the version of the migration this file tests, so the test can migrate through
 // everything before it whatever lands beside it.
-const taskHeldVersion = 20261202200000
+const taskHeldVersion = 20261203035000
 
 // taskHeldRelease names the release whose way back the migration's header carries, as a failure to
 // read that block names it.
@@ -62,15 +62,15 @@ func keptAllBut(t *testing.T, what, queued string, payload []byte, key string) {
 	}
 }
 
-// 20261202200000 lets a task be held where it stands, for the reason of its hold, and keeps the
+// 20261203035000 lets a task be held where it stands, for the reason of its hold, and keeps the
 // start of a task that the open Dispatch children of its issue hold on the task's own row. The
 // database is one the release before wrote, migrated through every version below this one (the
-// newest of them 20261202072700_pull_requests_by_task), with its issues and plans written in that
-// release's columns by plain SQL: hold_reason is unknown before the migration, which is what shows
-// the fixture is the old shape. The running task of an issue held at the upgrade reads held with
-// the issue's hold reason, so the hold is one fact of the task: a hold for a failed claim (no
-// reason, NULL on the issue), an escalated hold and a hold for the issue's children alike, each at
-// its place and with its counts. A task of another generation, the task of an issue that is not
+// newest of them the outbox kinds' 20261203030347_outbox_kinds), with its issues and plans written
+// in that release's columns by plain SQL: hold_reason is unknown before the migration, which is
+// what shows the fixture is the old shape. The running task of an issue held at the upgrade reads
+// held with the issue's hold reason, so the hold is one fact of the task: a hold for a failed claim
+// (no reason, NULL on the issue), an escalated hold and a hold for the issue's children alike, each
+// at its place and with its counts. A task of another generation, the task of an issue that is not
 // held, and the stopped task of an issue held because its task was stopped keep their state. No
 // task holds a start after the upgrade: LEGION-213, which waits on its children at the upgrade, keeps
 // its wait on the issue alone, where the release before wrote it. The store refuses a hold reason on
@@ -343,7 +343,7 @@ func TestMigrationTaskHeldHoldsTheTaskOfEachHeldIssue(t *testing.T) {
 	if got := rowsAsText(t, st, issueWait); !slices.Equal(got, waitBefore) {
 		t.Fatalf("LEGION-213's wait after the way back = %v, want %v, the issue's one wait as the release before wrote it", got, waitBefore)
 	}
-	if got := rowsAsText(t, st, `select count(*)::text from schema_version where version = 20261202200000`); len(got) != 1 || got[0] != "0" {
+	if got := rowsAsText(t, st, `select count(*)::text from schema_version where version = 20261203035000`); len(got) != 1 || got[0] != "0" {
 		t.Fatalf("the version row after the way back = %v, want none", got)
 	}
 	if _, err := st.Migrate(ctx); err != nil {

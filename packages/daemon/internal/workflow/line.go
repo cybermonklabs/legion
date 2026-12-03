@@ -21,8 +21,8 @@ import (
 // deployment defines, then Legion's own retro and merge where the task is the one that merges
 // (Merges). A run with none, which is every issue that ran before plan rows existed, walks today's
 // line, phase.Order, as the steps of the task default (todaysSteps), with Stored false, and its
-// table is Table, row for row. Every behaviour that differs from today reads Stored and nothing
-// else; the steps of both are read the same way (placeOnWalk).
+// table is Table, row for row. A behaviour that differs from today reads Stored, and a line with
+// no retro and no merge reads Merges too; the steps of both are read the same way (placeOnWalk).
 //
 // Line and Steps are read only: an unstored walk's Line is phase.Order itself, and its Steps are
 // todaysSteps itself.
@@ -108,9 +108,9 @@ func LineOf(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Iss
 
 // readWalks is the walk of each task of issue's run as store holds it in tx (walksOf, over
 // record.Store.Plan at the issue's generation), with the plan they were read from: nil, with
-// today's walk alone, for a run with no plan rows. It is the one read of a run's walks that every
-// reader of them reads, as WriteIssue does, and a plan any one of whose tasks is no walk of this
-// release is refused (walkOfTask).
+// today's walk alone, for a run with no plan rows. WriteIssue reads it; a scope reads the walk of
+// its own task (walkOfTask). A plan any one of whose tasks is no walk of this release is refused
+// (walkOfTask).
 func readWalks(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue) (*record.StoredPlan, []Walk, error) {
 	stored, err := store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil {
@@ -396,7 +396,7 @@ func unheld(issue record.Issue) record.Issue {
 // hold of one task release that task alone, on its scope (releaseTask): the retry (retryPhase) and
 // the start of a retro held for children (StartHeldRetro). A move of the task (moveTask) needs
 // none, since a move of a held task ends its hold (record.Store.MoveTask). So a task held with its
-// issue, as store migration 20261202200000_task_held holds the running task of each issue held at
+// issue, as store migration 20261203035000_task_held holds the running task of each issue held at
 // the upgrade, does not stay held once the issue's hold has ended.
 func (e *Engine) ReleaseHeldTasks(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
 	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)

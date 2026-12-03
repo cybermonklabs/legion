@@ -34,7 +34,7 @@ const stepWaitWaits = `select task || ' waits for ' || quote_literal(step_wait) 
 // 20261203040212 lets the step at a running task's place wait for its agent, since a moment, and
 // keeps the reason of a start of that step that waits for its agent. The database is one the
 // release before wrote, migrated through every version below this one (the newest of them
-// 20261202200000_task_held), with a plan written in that release's columns by plain SQL: step_wait
+// 20261203035000_task_held), with a plan written in that release's columns by plain SQL: step_wait
 // is unknown before the migration, which is what shows the fixture is the old shape. No release
 // before this one wrote a wait, so each task the migration finds, running, held and stopped alike,
 // keeps where it stands and reads no wait, no moment and no reason its start kept. A task as
