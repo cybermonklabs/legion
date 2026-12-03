@@ -247,7 +247,12 @@ func provedSession(actor model.Actor) (string, bool) {
 // as PlanAuthored's writers write those facts: a session a shared-token request names in its body
 // is seen by no viewer but its own while a project is private (access.SessionClause), and
 // graph_nodes' policy refused its node to its own request. A person author's runs under the
-// request role. The request reads nothing the statement answers.
+// request role. The request reads nothing the statement answers. A session the request only
+// claims that is tied to a project the viewer does not see (store.ClaimedSessionHidden) is written
+// the same way and asks no test: the node arm is `do nothing` where the node is there, and the
+// authored_by is a fact of the thing this write makes, whose far end its caller does not read
+// (dispatch_tuple_end_visible), so the statement neither reads nor changes a row that session
+// already holds.
 //
 // It writes no page for a session: a session's own page belongs to a session that claimed no
 // role, and whether a run holds a role is resolved where the roles are read (outbox.recordBatch),

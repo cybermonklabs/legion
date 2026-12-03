@@ -210,6 +210,7 @@ func TestCredentialSeesAgreesWithTheSQLRule(t *testing.T) {
 func TestEverySQLFragmentStartsWithTheMarker(t *testing.T) {
 	for name, fragment := range map[string]string{
 		"PersonSeesProjectSQL":       store.PersonSeesProjectSQL("$1", "$2", "p"),
+		"ClaimedSessionHiddenSQL":    store.ClaimedSessionHiddenSQL("$1"),
 		"VisibleProjectsSQL":         VisibleProjectsSQL(),
 		"ProjectClause":              ProjectClause("p.key", "$1"),
 		"OpenClause":                 OpenClause("$1"),

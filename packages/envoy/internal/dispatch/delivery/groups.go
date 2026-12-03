@@ -53,6 +53,39 @@ var ErrSessionGroupNotFound = errors.New("no such session group")
 // changes nothing, so it is deleted rather than kept.
 var ErrSessionGroupEmpty = errors.New("a session group holds at least one session; delete the group instead")
 
+// ErrSessionHidden is a group write whose answer depends on the rows of its own actor's session
+// where that session is one the request only claims, tied to a project the request's viewer does
+// not see (store.ClaimedSessionHidden): a write that adds, removes or tests that session as a
+// member, or whose title rule reads its title. The write changes nothing, and the API answers it
+// as a hidden object, 404 NOT_FOUND, so a caller who knows the session's id learns none of its
+// groups and none of its title.
+var ErrSessionHidden = errors.New("not found")
+
+// writeActor is the actor a group write's route accepted, with store.ClaimedSessionHidden asked
+// of it at most once in the write's transaction, before the first owner section keyed on its
+// session: the reads of its membership and its title (refuseHeldSessions, holdsActor,
+// sessionsTitled), which every write of that membership (insertMembers, deleteMembers) follows.
+type writeActor struct {
+	model.Actor
+	tested, hidden bool
+}
+
+// refuseHidden answers ErrSessionHidden where the actor's session is hidden from the request's
+// viewer (store.ClaimedSessionHidden), and nil otherwise.
+func (a *writeActor) refuseHidden(ctx context.Context, tx pgx.Tx) error {
+	if !a.tested {
+		hidden, err := store.ClaimedSessionHidden(ctx, tx, a.Actor)
+		if err != nil {
+			return err
+		}
+		a.tested, a.hidden = true, hidden
+	}
+	if a.hidden {
+		return ErrSessionHidden
+	}
+	return nil
+}
+
 // SessionInGroupError is a session another group already holds: a session belongs to at most one
 // group, so its pull requests have one Parent agent.
 type SessionInGroupError struct {
@@ -187,8 +220,10 @@ func writeSessionGroup(ctx context.Context, tx pgx.Tx, id string, queue func(*st
 // a project is private (access.SessionClause), so its own request reads no membership of it, and
 // insertMembers, which writes that membership as the owner, would meet the members' primary key
 // (23505) where this refusal is owed. What the owner's read answers is the refusal itself: the
-// group that holds the actor's own session.
-func refuseHeldSessions(ctx context.Context, tx pgx.Tx, groupID *string, sessions []string, actor model.Actor) error {
+// group that holds the actor's own session. A session the request only claims that is tied to a
+// project the viewer does not see is read nothing of: the write answers ErrSessionHidden
+// (writeActor.refuseHidden) before the read.
+func refuseHeldSessions(ctx context.Context, tx pgx.Tx, groupID *string, sessions []string, actor *writeActor) error {
 	if len(sessions) == 0 {
 		return nil
 	}
@@ -210,7 +245,7 @@ func refuseHeldSessions(ctx context.Context, tx pgx.Tx, groupID *string, session
 		}
 		return &found, nil
 	}
-	own, others := actorMembership(sessions, actor)
+	own, others := actorMembership(sessions, actor.Actor)
 	var first *SessionInGroupError
 	if len(others) > 0 {
 		found, err := held(tx, others)
@@ -220,6 +255,9 @@ func refuseHeldSessions(ctx context.Context, tx pgx.Tx, groupID *string, session
 		first = found
 	}
 	if own != "" {
+		if err := actor.refuseHidden(ctx, tx); err != nil {
+			return err
+		}
 		var found *SessionInGroupError
 		if err := store.AsOwner(ctx, tx, func(tx pgx.Tx) (err error) {
 			found, err = held(tx, []string{own})
@@ -258,7 +296,10 @@ func refuseTakenName(ctx context.Context, tx pgx.Tx, groupID *string, name strin
 // session (actorTitle): session_titles' policy is that session's visibility, which hides its own
 // title from its own request while a project is private, as it hides its own membership
 // (holdsActor), and the title rule would then pass a group named that title which leaves it out.
-func sessionsTitled(ctx context.Context, tx pgx.Tx, name string, members []string, actor model.Actor) ([]string, error) {
+// Where that session is one the request only claims, tied to a project the viewer does not see,
+// its title is not read: the write answers ErrSessionHidden (writeActor.refuseHidden), whatever the
+// title is.
+func sessionsTitled(ctx context.Context, tx pgx.Tx, name string, members []string, actor *writeActor) ([]string, error) {
 	sessionIDs, err := ListPopulationSessionIDs(ctx, tx)
 	if err != nil {
 		return nil, err
@@ -268,7 +309,10 @@ func sessionsTitled(ctx context.Context, tx pgx.Tx, name string, members []strin
 		return nil, err
 	}
 	if _, read := titles[actor.ID]; actor.Kind == "session" && !read && slices.Contains(sessionIDs, actor.ID) {
-		title, found, err := actorTitle(ctx, tx, actor)
+		if err := actor.refuseHidden(ctx, tx); err != nil {
+			return nil, err
+		}
+		title, found, err := actorTitle(ctx, tx, actor.Actor)
 		if err != nil {
 			return nil, err
 		}
@@ -308,7 +352,7 @@ func actorTitle(ctx context.Context, tx pgx.Tx, actor model.Actor) (title string
 // session it removes: a session that took the group's name as its title after the group was
 // named is already outside it, and the timeline tells the two apart by showing that session's id
 // beside its title (api/delivery.go), so it does not block edits that change nothing about it.
-func refuseTitleClash(ctx context.Context, tx pgx.Tx, name string, members, removed []string, setsName bool, actor model.Actor) error {
+func refuseTitleClash(ctx context.Context, tx pgx.Tx, name string, members, removed []string, setsName bool, actor *writeActor) error {
 	outside, err := sessionsTitled(ctx, tx, name, members, actor)
 	if err != nil {
 		return err
@@ -325,21 +369,25 @@ func refuseTitleClash(ctx context.Context, tx pgx.Tx, name string, members, remo
 // session another group holds, a name another group has, and a name that is the title of a
 // session outside the group. name is already trimmed and sessions de-duplicated and non-empty.
 // The group's id is drawn here, a random UUID as the column's default draws one, so its writes and
-// the read of it go in one round trip (writeSessionGroup).
+// the read of it go in one round trip (writeSessionGroup). A create that names its own actor's
+// session among sessions, or whose title rule reads that session's title, answers
+// ErrSessionHidden and writes nothing where that session is one the request only claims, tied to
+// a project the viewer does not see; any other create by such a session writes as before.
 func CreateSessionGroup(ctx context.Context, tx pgx.Tx, name string, sessions []string, actor model.Actor) (SessionGroup, error) {
+	writer := &writeActor{Actor: actor}
 	if len(sessions) == 0 {
 		return SessionGroup{}, ErrSessionGroupEmpty
 	}
 	if err := lockSessionGroups(ctx, tx); err != nil {
 		return SessionGroup{}, err
 	}
-	if err := refuseHeldSessions(ctx, tx, nil, sessions, actor); err != nil {
+	if err := refuseHeldSessions(ctx, tx, nil, sessions, writer); err != nil {
 		return SessionGroup{}, err
 	}
 	if err := refuseTakenName(ctx, tx, nil, name); err != nil {
 		return SessionGroup{}, err
 	}
-	if err := refuseTitleClash(ctx, tx, name, sessions, nil, true, actor); err != nil {
+	if err := refuseTitleClash(ctx, tx, name, sessions, nil, true, writer); err != nil {
 		return SessionGroup{}, err
 	}
 	actorJSON, err := json.Marshal(actor)
@@ -416,10 +464,15 @@ func actorMembership(sessions []string, actor model.Actor) (own string, others [
 // holdsActor reports whether the group id holds the session of the write's own actor, read as the
 // owner (store.AsOwner) for the reason insertMembers writes that membership as the owner: while a
 // project is private its own request reads no membership of a session no viewer but its own sees.
-// A write whose actor is no session reads nothing.
-func holdsActor(ctx context.Context, tx pgx.Tx, id string, actor model.Actor) (bool, error) {
+// A write whose actor is no session reads nothing, and one whose actor's session the request only
+// claims and is tied to a project the viewer does not see answers ErrSessionHidden
+// (writeActor.refuseHidden) and reads nothing.
+func holdsActor(ctx context.Context, tx pgx.Tx, id string, actor *writeActor) (bool, error) {
 	if actor.Kind != "session" {
 		return false, nil
+	}
+	if err := actor.refuseHidden(ctx, tx); err != nil {
+		return false, err
 	}
 	var held bool
 	err := store.AsOwner(ctx, tx, func(tx pgx.Tx) error {
@@ -451,8 +504,11 @@ type SessionGroupUpdate struct {
 // the group holds it, the session of the write's own actor (holdsActor), which that read leaves
 // out while its viewer does not see it: so a session takes itself out of a group, a group that
 // holds only that session is not empty, and adding itself again changes nothing. The group it
-// answers is read under the request role, as every read of a group is.
+// answers is read under the request role, as every read of a group is. Every edit by a session
+// the request only claims that is tied to a project the viewer does not see answers
+// ErrSessionHidden and writes nothing, since what it decides depends on that session's membership.
 func UpdateSessionGroup(ctx context.Context, tx pgx.Tx, id string, update SessionGroupUpdate, actor model.Actor) (SessionGroup, error) {
+	writer := &writeActor{Actor: actor}
 	if err := lockSessionGroups(ctx, tx); err != nil {
 		return SessionGroup{}, err
 	}
@@ -460,7 +516,7 @@ func UpdateSessionGroup(ctx context.Context, tx pgx.Tx, id string, update Sessio
 	if err != nil {
 		return SessionGroup{}, err
 	}
-	own, err := holdsActor(ctx, tx, id, actor)
+	own, err := holdsActor(ctx, tx, id, writer)
 	if err != nil {
 		return SessionGroup{}, err
 	}
@@ -496,7 +552,7 @@ func UpdateSessionGroup(ctx context.Context, tx pgx.Tx, id string, update Sessio
 	if !setsName && len(removed) == 0 && len(added) == 0 {
 		return current, nil
 	}
-	if err := refuseHeldSessions(ctx, tx, &id, added, actor); err != nil {
+	if err := refuseHeldSessions(ctx, tx, &id, added, writer); err != nil {
 		return SessionGroup{}, err
 	}
 	if setsName {
@@ -504,7 +560,7 @@ func UpdateSessionGroup(ctx context.Context, tx pgx.Tx, id string, update Sessio
 			return SessionGroup{}, err
 		}
 	}
-	if err := refuseTitleClash(ctx, tx, name, members, removed, setsName, actor); err != nil {
+	if err := refuseTitleClash(ctx, tx, name, members, removed, setsName, writer); err != nil {
 		return SessionGroup{}, err
 	}
 	actorJSON, err := json.Marshal(actor)

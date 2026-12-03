@@ -1,4 +1,4 @@
--- 20261202234111_dispatch_app_role.up.sql — the request role, dispatch_app, and its grants (plan D7).
+-- 20261203094600_dispatch_app_role.up.sql — the request role, dispatch_app, and its grants (plan D7).
 --
 -- The request pool runs every statement as dispatch_app (set role), which meets the policies the
 -- row-security migrations before this one made. The role is NOLOGIN (only the migrating login

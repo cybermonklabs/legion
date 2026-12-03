@@ -57,7 +57,7 @@
 -- so the migrations, the system pool and the release before this one, which run as the owner,
 -- read and write every row as before, and every other role (the read login) passes the first arm.
 -- The policies name no role, so they are made before dispatch_app exists
--- (20261202234111_dispatch_app_role makes it, and its grant covers the three tables, made
+-- (20261203094600_dispatch_app_role makes it, and its grant covers the three tables, made
 -- earlier). store.RowSecurityClasses names each table's class and reason, and
 -- store.TestEveryTableIsClassedForRowSecurity holds them to the catalog; the four functions are
 -- on store.TestEveryTriggerAndFunctionDeclaresHowItRunsUnderTheRequestRole's list.

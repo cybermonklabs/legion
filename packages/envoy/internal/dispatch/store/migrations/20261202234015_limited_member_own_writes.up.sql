@@ -51,7 +51,7 @@
 -- function runs, and api's TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCaller makes
 -- each group route, the settings and a project's create as a limited member.
 --
--- It names no role, so it comes before 20261202234111_dispatch_app_role.
+-- It names no role, so it comes before 20261203094600_dispatch_app_role.
 
 create or replace function public.delivery_change_log(p_kind text, p_run_kind text, p_repo text, p_ref text, p_old timestamptz, p_new timestamptz)
 returns void language plpgsql security definer set search_path = pg_catalog, public as $$
