@@ -11,10 +11,12 @@ import (
 
 // ClaimedSessionHiddenSQL is the one test an owner section keyed on a session that the request
 // only claims takes before it runs: true when the session sessionExpr names is a claimed session
-// tied to a project the request's viewer does not see, and false otherwise. It reads the viewer
-// the transaction's settings carry (the readers of 20261128165628_row_security_functions), and it
-// is read as the owner: by Go through ClaimedSessionHidden, inside the request's transaction, and
-// by events_session_title, which runs as its owner, in the body sessionTitleFunctionBody renders.
+// that the session rule (dispatch_session_visible, over session_clause_visible) hides from the
+// request's viewer because of a tie to a project that viewer does not see, or because that tie
+// cannot be known yet, and false otherwise. It reads the viewer the transaction's settings carry
+// (the readers of 20261128165628_row_security_functions), and it is read as the owner: by Go
+// through ClaimedSessionHidden, inside the request's transaction, and by events_session_title,
+// which runs as its owner, in the body sessionTitleFunctionBody renders.
 // TestTheSessionTitleTriggerIsTheBodyGoRenders holds the function a migrated database holds to
 // that body, so the two read this one text.
 //
@@ -23,39 +25,65 @@ import (
 // (access.Resolve sets model.Viewer.Session from the credential's actor and from nothing a body
 // names, and the request pool sends it as dispatch.viewer_session), and dispatch_session_visible
 // already passes a viewer's own session, so a session that is the viewer's own is never hidden.
-// A claimed session is hidden when one of its session_projects pairs names a project the viewer
-// does not see (dispatch_sees_project, the project rule every policy asks). The arms that answer
-// false first, before any row is read:
+// The arms that answer false first, before any row is read:
 //
 //   - a transaction that carries no viewer settings at all, the server's own work on the system
 //     pool (dispatch.viewer_open is set by every request transaction, to true or false, and by
 //     nothing else), which runs as the owner and meets no policy;
 //   - an open viewer of a deployment that holds no private project, which reads every row by the
-//     policies' fast path (model.Viewer.ReadsEveryRow), so every caller reads and writes as before
-//     while no project is private.
+//     policies' fast path (model.Viewer.ReadsEveryRow), so every open viewer reads and writes as
+//     before while no project is private.
 //
-// A session tied to no project, or only to projects the viewer sees, passes, as before. It starts
-// with the access package's marker and its own name (access.Marker), as PersonSeesProjectSQL does.
+// Past those, a claimed session is hidden in three cases, each read from the tables the session
+// rule reads and by the project rule every policy asks (dispatch_sees_project, over the viewer's
+// sees):
+//
+//   - the deployment holds a private project and session_projects_filled has no row: until the
+//     backfill writes it, a session's pairs may not yet name every project it acted in, and the
+//     session rule hides every session but the viewer's own;
+//   - one of its session_projects pairs names a project the viewer does not see;
+//   - it has no pair, and its listener record (route_roster_session_projects.projects, under the
+//     session's id) lists a project the viewer does not see.
+//
+// A session tied only to projects the viewer sees passes, and so does a session that nothing ties
+// to a project: no pair, and no listener record or one that lists nothing. The session rule hides
+// such a session from some viewers, but it carries no fact about a project the viewer does not
+// see, so its owner sections run as for a session no row holds. It starts with the access
+// package's marker and its own name (access.Marker), as PersonSeesProjectSQL does.
 func ClaimedSessionHiddenSQL(sessionExpr string) string {
 	return fmt.Sprintf(`/* project access: ClaimedSessionHiddenSQL */ coalesce(nullif(current_setting('dispatch.viewer_open', true), '') is not null
 		and (%[1]s) is distinct from public.dispatch_viewer_session()
 		and not (public.dispatch_viewer_open() and not public.dispatch_viewer_private())
-		and exists (
-			select 1 from public.session_projects tied
-			where tied.session_id = (%[1]s) and not public.dispatch_sees_project(tied.project_key)
-			offset 0), false)`, sessionExpr)
+		and ((public.dispatch_viewer_private() and not exists (
+				select 1 from public.session_projects_filled
+				offset 0))
+			or exists (
+				select 1 from public.session_projects tied
+				where tied.session_id = (%[1]s) and not public.dispatch_sees_project(tied.project_key)
+				offset 0)
+			or (not exists (
+					select 1 from public.session_projects acted
+					where acted.session_id = (%[1]s)
+					offset 0)
+				and exists (
+					select 1 from public.route_roster_session_projects listener
+					cross join lateral jsonb_array_elements_text(case when jsonb_typeof(listener.projects->(%[1]s)) = 'array'
+						then listener.projects->(%[1]s) else '[]'::jsonb end) as listed (project)
+					where listener.id = true and not public.dispatch_sees_project(listed.project)
+					offset 0))), false)`, sessionExpr)
 }
 
 // ClaimedSessionHidden reports whether actor, the actor a write's route accepted, is a session
 // that ClaimedSessionHiddenSQL hides from the viewer of tx: a session the request only claims,
-// tied to a project that viewer does not see. An owner section keyed on that session asks it
-// first; where it answers true, the section reads and writes none of that session's rows.
+// tied to a project that viewer does not see, or whose ties cannot be known yet. An owner section
+// keyed on that session asks it first; where it answers true, the section reads and writes none
+// of that session's rows.
 //
 // An actor that is no session is never hidden, and neither is any actor of a transaction that
 // AsOwner would not switch (switchesToOwner): a transaction of the owner, which carries no viewer,
 // and one whose viewer reads every row, an open viewer while no project is private, which sends
 // nothing. Every other transaction reads the test as the owner (AsOwner), in one statement: the
-// session's pairs are rows its viewer need not see.
+// session's pairs, its listener record and the fill's marker are rows its viewer need not see.
 func ClaimedSessionHidden(ctx context.Context, tx pgx.Tx, actor model.Actor) (bool, error) {
 	if actor.Kind != "session" || actor.ID == "" {
 		return false, nil
@@ -68,7 +96,7 @@ func ClaimedSessionHidden(ctx context.Context, tx pgx.Tx, actor model.Actor) (bo
 	if err := AsOwner(ctx, tx, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `select `+ClaimedSessionHiddenSQL("$1::text"), actor.ID).Scan(&hidden)
 	}); err != nil {
-		return false, fmt.Errorf("store: test whether the write's session is tied to a project its viewer does not see: %w", err)
+		return false, fmt.Errorf("store: test whether the session rule hides the write's session from its viewer by a tie: %w", err)
 	}
 	return hidden, nil
 }

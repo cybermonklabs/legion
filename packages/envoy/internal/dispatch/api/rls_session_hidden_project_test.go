@@ -25,12 +25,18 @@ import (
 // hiddenSession is the session of TestASessionOfAHiddenProjectNamedInTheBodyAnswersAsMissing that
 // acted in the private project HIDE, and hiddenSessionTitle the title it stamped there;
 // unlistedSession is the session that acted in the public project HIDU, whose list names nobody,
-// and unlistedSessionTitle the title it stamped there.
+// and unlistedSessionTitle the title it stamped there; listenerHiddenSession has no
+// session_projects pair and its listener record lists HIDE; unfilledSession acted in the public
+// project HIDA and is tested while HIDE is private and session_projects_filled holds no row.
 const (
-	hiddenSession        = "ses_hidden_actor"
-	hiddenSessionTitle   = "The hidden work in HIDE"
-	unlistedSession      = "ses_unlisted_actor"
-	unlistedSessionTitle = "The unlisted work in HIDU"
+	hiddenSession              = "ses_hidden_actor"
+	hiddenSessionTitle         = "The hidden work in HIDE"
+	unlistedSession            = "ses_unlisted_actor"
+	unlistedSessionTitle       = "The unlisted work in HIDU"
+	listenerHiddenSession      = "ses_listener_hidden_actor"
+	listenerHiddenSessionTitle = "The listener work in HIDE"
+	unfilledSession            = "ses_unfilled_actor"
+	unfilledSessionTitle       = "The unfilled work in HIDA"
 )
 
 // hiddenRow is one write of TestASessionOfAHiddenProjectNamedInTheBodyAnswersAsMissing: a route's
@@ -46,40 +52,50 @@ type hiddenRow struct {
 }
 
 // hiddenSide is one hidden session of TestASessionOfAHiddenProjectNamedInTheBodyAnswersAsMissing:
-// the session, the title it stamped in project, the project its session_projects pair names,
-// which no viewer of its callers sees, and whether that project is made private before they run;
-// pullOn is the project whose issue the session's pull request names, empty for a pull request of
-// a repository of no project; held is the group that holds the session alone, and rows the writes
-// each of its callers makes.
+// the session, the title it stamped in project, which no viewer of its callers sees (through a
+// session_projects pair, through its listener record where listed is set, or because
+// session_projects_filled is emptied for the phase where unfilled is set while a project is
+// private), and whether project is made private before its callers run; pullOn is the project whose
+// issue the session's pull request names, empty for a pull request of a repository of no project;
+// held is the group that holds the session alone, and rows the writes each of its callers makes.
 type hiddenSide struct {
 	session, title, project string
 	private                 bool
+	listed                  bool
+	unfilled                bool
 	pullOn                  string
 	held                    string
 	rows                    []hiddenRow
 }
 
-// TestASessionOfAHiddenProjectNamedInTheBodyAnswersAsMissing (INFRA-6168 R2 and R3; INFRA-3862
-// r-visibility-rule): a caller whose credential proves no session of its own names in its body a
-// session tied to a project it does not see, and changes no answer and no row of that session's
-// own. The callers are bob's personal token, a full member HIDE's list does not name, and the
-// shared token, each naming ses_hidden_actor, tied to the private project HIDE; and liam's
-// personal token, a limited member whose list names HIDA alone, naming ses_unlisted_actor, tied to
-// the public project HIDU, while no project is private: a limited member sees only the projects
-// his list names, public ones included, and no session that acted in another. Each session holds
-// what a session that acted in its project holds, written while every project was public: its
-// node and a title it stamped, from its comment on an issue there; a group that holds it alone; a
-// pull request of the Delivery page's population that names it, which for ses_unlisted_actor names
-// an issue of HIDA, since a limited member's population holds no pull request of a repository of
-// no project (dispatch_repo_visible); and its session_projects pair with that project. liam's
-// writes are made first; then HIDE is made private, and bob's and the shared token's writes are
-// made. No caller's viewer admits the session it names (dispatch_session_visible).
+// TestASessionOfAHiddenProjectNamedInTheBodyAnswersAsMissing: a caller whose credential proves no
+// session of its own names in its body a session that the session rule hides from it, and changes
+// no answer and no row of that session's own. The callers are: liam's personal token, a limited
+// member whose list names HIDA alone, naming ses_unlisted_actor, tied by a pair to the public
+// project HIDU, while no project is private (a limited member sees only the projects his list
+// names, public ones included, and no session that acted in another); bob's personal token, a full
+// member HIDE's list does not name, and the shared token, each naming ses_hidden_actor, tied by a
+// pair to the private project HIDE; bob's personal token naming ses_listener_hidden_actor, which
+// has no session_projects pair and whose listener record lists HIDE; and bob's personal token
+// naming ses_unfilled_actor, tied by a pair to the public project HIDA, while HIDE is private and
+// session_projects_filled holds no row. Each session holds what a session that acted in its
+// project holds, written while every project was public: its node and a title it stamped, from its
+// comment on an issue there; a group that holds it alone; a pull request of the Delivery page's
+// population that names it, which for ses_unlisted_actor names an issue of HIDA, since a limited
+// member's population holds no pull request of a repository of no project (dispatch_repo_visible);
+// and its pair or listener record. liam's writes are made first; then HIDE is made private, and
+// bob's and the shared token's writes are made, with session_projects_filled emptied for the
+// unfilled phase and restored after it. No caller's viewer admits the session it names
+// (dispatch_session_visible).
 //
 // A write a row's setup makes as the hidden session, such as the comment a route's write edits,
 // is the shared token's; while no project is private the shared token sees ses_unlisted_actor,
 // and its write would stamp that session's title as a write of a caller who sees it does, so
 // while liam writes each such setup write is sent under his token instead (sentUnder): every write
-// the run makes as a hidden session is made by a caller whose viewer does not see it.
+// the run makes as a hidden session is made by a caller whose viewer does not see it. While
+// session_projects_filled is emptied for the unfilled phase, alice's setup writes that create a
+// pre-existing group or direct message run with the marker briefly restored (filledForAlice), so
+// every request of bob and every setup write as the hidden session runs with the marker absent.
 //
 // The routes are the session sweep's (TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublic):
 // every write route of the server's registered table whose body takes a session actor, each with
@@ -103,6 +119,10 @@ type hiddenSide struct {
 // project is private (the open viewer's fast path taken for a limited member too): each of his
 // rule-3 writes fails, his create that names ses_unlisted_actor answering 409 SESSION_IN_GROUP
 // with the group that holds it, and every write of bob and the shared token passes.
+// For the listener-record and unfilled phases, store.ClaimedSessionHiddenSQL testing
+// session_projects pairs alone (the marker and listener arms taken out): each of bob's rule-3
+// writes fails in both phases, his create naming the session answering 409 SESSION_IN_GROUP with
+// the group that holds it.
 func TestASessionOfAHiddenProjectNamedInTheBodyAnswersAsMissing(t *testing.T) {
 	t.Parallel()
 	refused := &refusedStatements{}
@@ -128,10 +148,13 @@ func TestASessionOfAHiddenProjectNamedInTheBodyAnswersAsMissing(t *testing.T) {
 
 	// The hidden sessions' rows, written while every project is public, as a session that acted
 	// in its project holds them. ses_unlisted_actor's caller writes first, while no project is
-	// private; HIDE is made private before ses_hidden_actor's callers write.
+	// private; HIDE is made private before the other three sides run, and the unfilled side
+	// empties session_projects_filled for its phase and restores it after.
 	sides := []*hiddenSide{
 		{session: unlistedSession, title: unlistedSessionTitle, project: unlisted, pullOn: public},
 		{session: hiddenSession, title: hiddenSessionTitle, project: private, private: true},
+		{session: listenerHiddenSession, title: listenerHiddenSessionTitle, project: private, listed: true},
+		{session: unfilledSession, title: unfilledSessionTitle, project: public, unfilled: true},
 	}
 	merged := time.Now()
 	for index, side := range sides {
@@ -161,6 +184,22 @@ func TestASessionOfAHiddenProjectNamedInTheBodyAnswersAsMissing(t *testing.T) {
 		if err := delivery.UpsertPullRequest(ctx, database.Pool, pull); err != nil {
 			t.Fatalf("record a pull request naming %s: %v", side.session, err)
 		}
+		if side.listed {
+			sessions, err := json.Marshal([]map[string]any{{"session_id": side.session, "projects": []string{side.project}}})
+			if err != nil {
+				t.Fatalf("encode listener record for %s: %v", side.session, err)
+			}
+			if _, err := database.Pool.Exec(ctx, `
+				insert into route_roster (answered, sessions, sent_at, expires_at)
+				values (true, $1::jsonb, now(), now() + interval '1 hour')
+				on conflict (id) do update
+				set answered = excluded.answered, sessions = excluded.sessions,
+					sent_at = excluded.sent_at, expires_at = excluded.expires_at
+			`, sessions); err != nil {
+				t.Fatalf("record listener projects for %s: %v", side.session, err)
+			}
+			continue
+		}
 		if _, err := database.Pool.Exec(ctx, `
 			insert into session_projects (session_id, project_key, first_at) values ($1, $2, now())
 		`, side.session, side.project); err != nil {
@@ -172,6 +211,8 @@ func TestASessionOfAHiddenProjectNamedInTheBodyAnswersAsMissing(t *testing.T) {
 	// callers are the test's callers, each with the hidden side whose session it names, in the
 	// order they write.
 	liam, bob := rlsListed, rlsMember
+	bobToken := personalTokenOwnedBy(t, database, rlsMember, model.ScopePerson)
+	bobActor := model.Actor{Kind: "session", Owner: &bob, Credential: &model.Credential{Scopes: []string{model.ScopePerson}, TokenID: "bob's", Projects: []string{}}}
 	callers := []struct {
 		name, token string
 		actor       model.Actor
@@ -179,9 +220,10 @@ func TestASessionOfAHiddenProjectNamedInTheBodyAnswersAsMissing(t *testing.T) {
 	}{
 		{"liam's personal token", personalTokenOwnedBy(t, database, rlsListed, model.ScopePerson),
 			model.Actor{Kind: "session", Owner: &liam, Credential: &model.Credential{Scopes: []string{model.ScopePerson}, TokenID: "liam's", Projects: []string{}}}, 0},
-		{"bob's personal token", personalTokenOwnedBy(t, database, rlsMember, model.ScopePerson),
-			model.Actor{Kind: "session", Owner: &bob, Credential: &model.Credential{Scopes: []string{model.ScopePerson}, TokenID: "bob's", Projects: []string{}}}, 1},
+		{"bob's personal token", bobToken, bobActor, 1},
 		{"the shared token", "agent-token", model.Actor{Credential: &model.Credential{}}, 1},
+		{"bob's personal token (listener record)", bobToken, bobActor, 2},
+		{"bob's personal token (marker absent)", bobToken, bobActor, 3},
 	}
 	// viewerOf is the viewer of the caller at index, as the deployment stands when it is read.
 	viewerOf := func(t *testing.T, index int) model.Viewer {
@@ -291,6 +333,11 @@ func TestASessionOfAHiddenProjectNamedInTheBodyAnswersAsMissing(t *testing.T) {
 		if side.private {
 			makeRLSPrivate(t, database, sweep.served.deps.Events, side.project)
 		}
+		if side.unfilled {
+			if _, err := database.Pool.Exec(ctx, `delete from session_projects_filled`); err != nil {
+				t.Fatalf("empty session_projects_filled for %s: %v", side.session, err)
+			}
+		}
 		for callerIndex, caller := range callers {
 			if caller.side != sideIndex {
 				continue
@@ -300,11 +347,13 @@ func TestASessionOfAHiddenProjectNamedInTheBodyAnswersAsMissing(t *testing.T) {
 				t.Fatalf("read whether %s's viewer admits %s: %v", caller.name, side.session, err)
 			}
 			if admits {
-				t.Fatalf("%s's viewer admits %s, which a session_projects pair ties to %s: the test reads nothing hidden", caller.name, side.session, side.project)
+				t.Fatalf("%s's viewer admits %s: the test reads nothing hidden", caller.name, side.session)
 			}
 			answers[callerIndex] = make([][2]int, len(side.rows))
-			if !side.private {
+			if !side.private && !side.listed && !side.unfilled {
 				sweep.handler = sentUnder(handler, side.session, caller.token)
+			} else if side.unfilled {
+				sweep.handler = filledForAlice(t, handler, database)
 			}
 			for index, row := range side.rows {
 				t.Run(caller.name+" "+row.name, func(t *testing.T) {
@@ -354,6 +403,11 @@ func TestASessionOfAHiddenProjectNamedInTheBodyAnswersAsMissing(t *testing.T) {
 				})
 			}
 			sweep.handler = handler
+		}
+		if side.unfilled {
+			if _, err := database.Pool.Exec(ctx, `insert into session_projects_filled default values`); err != nil {
+				t.Fatalf("restore session_projects_filled after %s: %v", side.session, err)
+			}
 		}
 	}
 	for callerIndex, caller := range callers {
@@ -411,6 +465,11 @@ func TestASessionOfAHiddenProjectNamedInTheBodyAnswersAsMissing(t *testing.T) {
 		if len(strays) > 0 {
 			t.Errorf("the run stated %d facts of %s that are no fact of an item the run made:\n\t%s", len(strays), side.session, strings.Join(strays, "\n\t"))
 		}
+		if side.unfilled {
+			if _, err := database.Pool.Exec(ctx, `delete from session_projects_filled`); err != nil {
+				t.Fatalf("empty session_projects_filled to read %s's facts: %v", side.session, err)
+			}
+		}
 		for callerIndex, caller := range callers {
 			if caller.side != sideIndex {
 				continue
@@ -424,6 +483,11 @@ func TestASessionOfAHiddenProjectNamedInTheBodyAnswersAsMissing(t *testing.T) {
 			}
 			if read != 0 {
 				t.Errorf("%s reads %d of the %d facts the run stated of %s, want none", caller.name, read, stated, side.session)
+			}
+		}
+		if side.unfilled {
+			if _, err := database.Pool.Exec(ctx, `insert into session_projects_filled default values`); err != nil {
+				t.Fatalf("restore session_projects_filled after reading %s's facts: %v", side.session, err)
 			}
 		}
 	}
@@ -455,6 +519,31 @@ func sentUnder(handler http.Handler, session, token string) http.Handler {
 	})
 }
 
+// filledForAlice is handler with session_projects_filled present during alice's setup requests
+// (X-Dispatch-User: alice) and emptied again before ServeHTTP returns: alice's setups create
+// pre-existing objects that name another session (a group holding a seen session, or a direct
+// message to a recipient session), while every request of the caller under test and every setup
+// write as the hidden session runs with the marker absent.
+func filledForAlice(t *testing.T, handler http.Handler, database *store.Store) http.Handler {
+	t.Helper()
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Dispatch-User") != "alice" {
+			handler.ServeHTTP(w, r)
+			return
+		}
+		if _, err := database.Pool.Exec(t.Context(), `insert into session_projects_filled default values`); err != nil {
+			http.Error(w, "seed session_projects_filled for alice's setup: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+		defer func() {
+			if _, err := database.Pool.Exec(t.Context(), `delete from session_projects_filled`); err != nil {
+				t.Errorf("clear session_projects_filled after alice's setup: %v", err)
+			}
+		}()
+		handler.ServeHTTP(w, r)
+	})
+}
+
 // hiddenSessionRefusals are the routes of TestASessionOfAHiddenProjectNamedInTheBodyAnswersAsMissing
 // whose own write, as the hidden session, answers 404 NOT_FOUND because its answer depends on that
 // session's own rows (rule 3), by "<method> <pattern>", with why.
@@ -473,9 +562,8 @@ func hiddenSessionRefusals() map[string]string {
 // beyond its routes' own, each at both versions of its route, each answering 404 as the hidden
 // session (rule 3) with the reason its write's why gives: its changes of the group that holds it,
 // held, which the sweep's group cases make of a group the session made; its add to alice's group
-// while held holds it, which answered 409 SESSION_IN_GROUP naming held; and the title rule's reads
-// of its title, title, the name of a new group outside which it is, and alice's group renamed to
-// it.
+// while held holds it; and the title rule's reads of its title, title, the name of a new group
+// outside which it is, and alice's group renamed to it.
 func hiddenGroupCases(held, title string) []sessionActorCase {
 	var cases []sessionActorCase
 	add := func(name, method, v1, v2 string, why string, setup func(t *testing.T, sweep *actorSweep, session string) actorRequest) {
@@ -501,7 +589,7 @@ func hiddenGroupCases(held, title string) []sessionActorCase {
 			return map[string]any{"name": "the hidden group renamed " + uuid.NewString()}
 		}))
 	add("the hidden session adds itself to alice's group while its own group holds it", http.MethodPatch, groups, groupsV2,
-		tests+"; before the test it answered 409 SESSION_IN_GROUP naming the group that holds it",
+		tests+"; refusing the add also keeps the group that holds it hidden",
 		func(t *testing.T, sweep *actorSweep, session string) actorRequest {
 			return actorRequest{path: map[string]string{"id": sweep.group(t)}, body: map[string]any{"add": []string{session}}}
 		})
