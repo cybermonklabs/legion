@@ -25,9 +25,10 @@ import (
 // the figures of the days whose rows a write left unfolded, and marks stale the cuts whose stored
 // rows a new version left under another fold key, the figures walk, which builds a project's
 // figures whole once and then each new end day, and the refold of each cut a move of a default
-// repository, a new fold key, a readings write past its bound or a rewrite of a settings change
-// marked stale, which every pass runs batch after batch, each batch a short transaction of its
-// own, until its mark is cleared:
+// repository, a new fold key, a readings write past its bound, a rewrite of a settings change or a
+// fold of the walked figures a person's write held back or rolled back marked stale, which every
+// pass runs batch after batch, each batch a short transaction of its own, until its mark is
+// cleared:
 // first the ranges and days a first paint of the cut reads, in a batch of their own, and then every
 // end day of the cut, newest first. The boot folds the first paint of every such cut before the
 // server serves (FoldFirstPaintsAtBoot).
@@ -124,8 +125,9 @@ var everyDay = daySpan{first: time.Date(1, 1, 1, 0, 0, 0, 0, time.UTC), last: ti
 // Such a write folds the days it moves in its own transaction, or at the end of the walks' batch
 // (foldWalked), or marks the cuts of a span longer than one transaction folds for the refold's
 // budgeted batches, whose days the fold then leaves to them (leaveToRefolds): a readings write past
-// its bound (foldWrittenPaints), a settings rewrite (markMovedCuts), and a new version that moves a
-// fold key, whose marks this read makes itself, before its folds (markMovedKeys). What it folds at
+// its bound (foldWrittenPaints), a settings rewrite (markMovedCuts), a fold of the walks' days that
+// a person's write held back or rolled back (markWalked), and a new version that moves a fold key,
+// whose marks this read makes itself, before its folds (markMovedKeys). What it folds at
 // length in one transaction is a long span of days written by a build that writes no figures,
 // which happens only while two builds serve one database.
 func (r *refresh) figureChanges(ctx context.Context, limit int) error {
@@ -438,6 +440,21 @@ func (r *refresh) noteWalked(family, project string, day time.Time) {
 // An owner key's walked days (owners.go) are folded into the figures of each project whose read
 // folds its rows (readersOf, one read of every owner key walked), with that project's own, each
 // walk's span apart from the others' (daySpans.add).
+//
+// Each project's fold yields to a person's write (watchedBatch, a batch of kind
+// batchWalkedFigures): a write that waits as it would begin holds it back, and one that arrives
+// while it runs rolls its transaction back whole, at its next statement or at its check before
+// the commit; the projects folded before it stand, each committed. A pass that held back or
+// rolled back work for a write before (yieldToWrite), such as a day of a walk in the open, begins
+// no project's fold. The days of the projects it leaves unfolded are folded again by the refold:
+// it marks their cuts stale, naming the evals of their spans (markWalked), once the watch has
+// ended. So the figures' read of the walks' changes, which would otherwise fold the whole of a
+// walk's span in one transaction of each project that watches for no write (refoldChanged), as
+// long as a first whole build or a walk begun again makes it, leaves every day of those evals in
+// those cuts to the refold's budgeted batches (leaveToRefolds, refoldStaleCuts), and a read of
+// them folds their day rows until then. The readers are read before the first project's watch:
+// the marks of folds the write leaves need them too, so a watch of that read would spare the
+// write nothing.
 func (r *refresh) foldWalked(ctx context.Context) error {
 	walked := r.walked
 	r.walked = nil
@@ -468,17 +485,110 @@ func (r *refresh) foldWalked(ctx context.Context) error {
 			}
 		}
 	}
-	for _, project := range slices.Sorted(maps.Keys(byProject)) {
-		if err := r.store.foldFiguresOfDays(ctx, r.build, project, byProject[project]); err != nil {
-			return err
+	projects := slices.Sorted(maps.Keys(byProject))
+	for index, project := range projects {
+		yielded := r.writeYielded
+		if !yielded {
+			if yielded, err = r.watchedBatch(ctx, func(ctx context.Context) error {
+				return r.store.foldFiguresOfDays(ctx, r.build, project, byProject[project])
+			}, "batch", batchWalkedFigures, "check_walk", project); err != nil {
+				return err
+			}
+		}
+		if yielded {
+			return r.markWalked(ctx, projects[index:], byProject)
 		}
 	}
 	return nil
 }
 
+// markWalked marks stale, in a transaction of its own, the cuts of the walked figures a person's
+// write left unfolded (foldWalked): of each of projects whose figures are folded
+// (readFigureScope), each cut its stored figures hold or its day rows fold into (readFoldedCuts),
+// naming the evals of the project's spans (markStaleCuts). Each mark owes the cut's first paint,
+// so every day of those evals in the cut is the refold's to fold again before a read takes a
+// stored row of it (cutMark.refoldsFirst), and the refold folds every end day of the cut. A
+// person's write waits for it: two short reads of each project, a few probes of an index each,
+// and the marks' statement.
+func (r *refresh) markWalked(ctx context.Context, projects []string, spans writtenSpans) error {
+	pool := r.store.database.Pool
+	marks := map[staleCut][]string{}
+	for _, project := range projects {
+		_, ok, err := readFigureScope(ctx, pool, r.build, project)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			continue
+		}
+		repos, err := readFoldedCuts(ctx, pool, project)
+		if err != nil {
+			return err
+		}
+		evals := slices.Sorted(maps.Keys(spans[project]))
+		for _, repo := range repos {
+			marks[staleCut{project: project, repo: repo}] = evals
+		}
+	}
+	if len(marks) == 0 {
+		return nil
+	}
+	if err := r.store.inTx(ctx, "the marks of the walked figures left unfolded", func(tx pgx.Tx) error {
+		_, err := markStaleCuts(ctx, tx, marks)
+		return err
+	}); err != nil {
+		return err
+	}
+	slog.Info("dispatch: the eval day-row refresher marked stale the cuts of the walked figures a person's write left unfolded",
+		"projects", len(projects), "cuts", len(marks))
+	return nil
+}
+
+// readFoldedCuts reads, in q, the repository of each cut of project's stored figures a day row of
+// it holds or can fold into: each cut its stored day figures hold, and each cut a listed day row
+// of a key it reads folds into (eval_project_owners, cutOf), its own and each owner key's. One
+// statement, a walk of the distinct repositories of the project's stored day figures (their primary
+// key) and of each key's listed day rows (eval_days_window), one probe of an index for each, so it
+// reads no row of a day.
+func readFoldedCuts(ctx context.Context, q delivery.Querier, project string) ([]string, error) {
+	rows, err := q.Query(ctx, `
+		with recursive stored(repo) as (
+			(select f.repo from eval_day_figures f where f.project_key = $1 order by f.repo limit 1)
+			union all
+			select (select f.repo from eval_day_figures f where f.project_key = $1 and f.repo > stored.repo order by f.repo limit 1)
+			from stored where stored.repo is not null
+		)
+		select repo from stored where repo is not null
+		union
+		select cut.repo
+		from eval_project_owners o
+		cross join lateral (
+			with recursive held(repo) as (
+				(select e.repo from eval_days e where e.project_key = o.owner and e.listed order by e.repo limit 1)
+				union all
+				select (select e.repo from eval_days e where e.project_key = o.owner and e.listed and e.repo > held.repo order by e.repo limit 1)
+				from held where held.repo is not null
+			)
+			select o.owner as project_key, held.repo from held where held.repo is not null
+		) d
+		cross join lateral (select `+cutOf("d", "$1")+` as repo) cut
+		where o.project_key = $1 and cut.repo is not null
+	`, project)
+	if err != nil {
+		return nil, fmt.Errorf("read the cuts of %s's stored figures: %w", project, err)
+	}
+	repos, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read the cuts of %s's stored figures: %w", project, err)
+	}
+	return repos, nil
+}
+
 // foldFiguresOfDays folds again, in a transaction of its own, project's figures of the days of
 // spans whose rows moved (refoldProject, foldFiguresInTx's fold). Its evals are computed ones,
-// whose rows the refresher alone writes, so it takes no eval's lock.
+// whose rows the refresher alone writes, so it takes no eval's lock. It is a batch a person's
+// write rolls back (foldWalked, watchedBatch): its first statement takes the watch's lock
+// (joinWatch), and it ends with the watch's check before its commit (writeWatch.beforeCommit).
 //
 // The transaction writes no day row, so eval_days' triggers log nothing of it, and no trigger
 // sits on the figure tables: it logs an eval_days change itself of each eval whose figures it
@@ -493,11 +603,15 @@ func (s *Store) foldFiguresOfDays(ctx context.Context, build, project string, sp
 	if len(spans) == 0 {
 		return nil
 	}
+	watchOf(ctx).sending("its fold's transaction")
 	tx, err := s.database.Pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("begin the stored figures of %s: %w", project, err)
 	}
 	defer tx.Rollback(ctx)
+	if err := joinWatch(ctx, tx); err != nil {
+		return err
+	}
 	folded, ok, err := refoldProject(ctx, tx, build, project, spans.sets()...)
 	if err != nil || !ok {
 		return err
@@ -506,6 +620,9 @@ func (s *Store) foldFiguresOfDays(ctx context.Context, build, project string, sp
 		if _, err := tx.Exec(ctx, `select eval_days_change_log($1, $2, $3::date, $4::date)`, project, evalID, folded[evalID].first, folded[evalID].last); err != nil {
 			return fmt.Errorf("log the figures of %s folded again: %w", evalID, err)
 		}
+	}
+	if err := watchOf(ctx).beforeCommit(); err != nil {
+		return err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("commit the stored figures of %s: %w", project, err)
@@ -788,8 +905,9 @@ func figuresThrough(ctx context.Context, q delivery.Querier, projects []string, 
 }
 
 // staleCut is one cut of a project's stored figures, by its repository (every deploy repository
-// of it), that a move of a default repository, a rewrite of a settings change, a readings write or
-// a new version of a fold key marked stale (eval_figure_cuts_stale, figures.go, markMovedKeys).
+// of it), that a move of a default repository, a rewrite of a settings change, a readings write, a
+// new version of a fold key or a fold of the walked figures a person's write left marked stale
+// (eval_figure_cuts_stale, figures.go, markMovedKeys, markWalked).
 type staleCut struct {
 	project, repo string
 }
@@ -802,11 +920,12 @@ func compareStaleCuts(a, b staleCut) int {
 
 // markStaleCuts marks each cut of marks stale, in tx, the commit of the move of the default
 // repositories that moves what they fold (publishDefaults), the transaction of a rewrite of a
-// settings change that moves rows of some (markMovedCuts), a readings write's (markEvalCuts) or
-// the marks of the fold keys new versions moved (markMovedKeys), naming the evals marks holds for
-// it: the ids of the project's evals whose rows the move moved into or out of the cut
-// (staleMarksOf), or whose stored rows of the cut hold another fold key, none of which holds ','.
-// A cut no mark holds is marked at generation 1, naming those evals, its first paint and its
+// settings change that moves rows of some (markMovedCuts), a readings write's (markEvalCuts), the
+// marks of the fold keys new versions moved (markMovedKeys) or those of the walked figures a
+// person's write left unfolded (markWalked), naming the evals marks holds for it: the ids of the
+// project's evals whose rows the move moved into or out of the cut (staleMarksOf), whose stored
+// rows of the cut hold another fold key, or whose walked days the fold left, none of which holds
+// ','. A cut no mark holds is marked at generation 1, naming those evals, its first paint and its
 // refold to begin (ready_through and next_day null). One a mark holds already, whose refold may
 // have begun, is marked at its next generation, its first paint to be folded again and its refold
 // to begin again from the cut's last end day (ready_through and next_day null), naming the evals

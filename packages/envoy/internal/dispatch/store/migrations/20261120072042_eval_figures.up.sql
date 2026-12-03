@@ -8,10 +8,11 @@
 -- its unowned-p0 rows, of its logged zero fill and of a project's day outside a walk of the
 -- delivery or Legion rows, fold the days they moved inline, in their own transaction and in each
 -- cut those days reach; those walks fold theirs once their batches are written, in a transaction
--- of each project (evals.foldWalked). A readings write past that limit, a settings rewrite and a
--- move of a default repository, which writes no day row, mark the cuts they reach instead, and the
--- first paints of the cuts they mark are folded as eval_figure_cuts_stale says, below: a settings
--- rewrite's and a move's after the commit that publishes the marks.
+-- of each project (evals.foldWalked), and mark the cuts of the projects a person's write leaves
+-- that fold unfolded (evals.markWalked). A readings write past that limit, a settings rewrite and
+-- a move of a default repository, which writes no day row, mark the cuts they reach instead, and
+-- the first paints of the cuts they mark are folded as eval_figure_cuts_stale says, below: a
+-- settings rewrite's and a move's after the commit that publishes the marks.
 -- Each figure is kept for every cut a read folds: the project's own rows (eval_days.repo
 -- '', its own and those of the owner keys it reads under the published defaults), which a read
 -- that names no repository folds, and each repository's, which a read that names that one
@@ -83,11 +84,12 @@
 --
 -- eval_figure_cuts_stale holds one row per cut ('' for the project's own rows, or a repository's
 -- name; every deploy repository of it) whose figures need refolding. A move of a default
--- repository, a settings rewrite, a large readings write, a change of a fold key, a rename or a
--- rebuild's flip can mark a cut. The mark stands until the refresher has folded every range and
--- day of the evals it names (evals.refoldStaleCuts), or applied the staged figures of a flip's
--- mark in their place (staged_rebuild below). A large readings write folds, in its own transaction,
--- the first paint of each cut it marks whose mark names its eval alone. A default move or a
+-- repository, a settings rewrite, a large readings write, a change of a fold key, a rename, a
+-- rebuild's flip or a fold of the walks' figures a person's write left can mark a cut. The mark
+-- stands until the refresher has folded every range and day of the evals it names
+-- (evals.refoldStaleCuts), or applied the staged figures of a flip's mark in their place
+-- (staged_rebuild below). A large readings write folds, in its own transaction, the first paint of
+-- each cut it marks whose mark names its eval alone. A default move or a
 -- settings rewrite marks in the commit that publishes it and folds no first paint there: once that
 -- commit and its drain have published the write, the refresher folds the first paint of each cut
 -- the write marked whose mark names only computed evals, each cut in a transaction of its own
