@@ -395,7 +395,7 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 // the issue stands in.
 func readyStep(issue record.Issue, role claim.Role) (record.RunningStep, bool) {
 	for _, step := range issue.Running {
-		if takesWork(issue, step) && step.Role == role {
+		if issue.TakesWork(step) && step.Role == role {
 			return step, true
 		}
 	}
