@@ -30,13 +30,14 @@
  * A page drawn from one wave asks for everything at once; a page drawn from five asks four
  * questions whose answers it already had the means to ask for.
  *
- * What the row drives. Five cold landings - an issue page, the board, the inbox, a document
- * page whose Referenced by panel lists a block that cites two other project documents
- * (`World.document`), and the issue page of a reader whose stored issue-page choice is `outline`,
- * the new issue page, on an issue of its own that holds a plan, a Verification document with a
- * result, a decisions document and Dashboard items that cite references (`OutlineIssue`) - each
- * in a browser context of its own, so no query cache, no HTTP cache and no warmed chunk of an
- * earlier landing can answer a read this one should have sent. Each landing is measured from its
+ * What the row drives. Five cold landings - an issue page, the board, the inbox opened on an open
+ * question written as a decision block of an issue's spec (`InboxAsk`), a document page whose
+ * Referenced by panel lists a block that cites two other project documents (`World.document`),
+ * and the issue page of a reader whose stored issue-page choice is `outline`, the new issue page,
+ * on an issue of its own that holds a plan, a Verification document with a result, a decisions
+ * document and Dashboard items that cite references (`OutlineIssue`) - each in a browser context
+ * of its own, so no query cache, no HTTP cache and no warmed chunk of an earlier landing can
+ * answer a read this one should have sent. Each landing is measured from its
  * own navigation until that page's OWN content is on the screen. "On the screen" has no
  * observable of its own, so each page names the locator the suite already waits for when it
  * lands there, and each comment beside a locator names the row it was taken from, so that the two
@@ -70,7 +71,7 @@
  */
 import { once } from "node:events";
 
-import type { GraphReferences, LandingResponse } from "../web/src/api/types";
+import type { GraphReferences, InboxRow, LandingResponse } from "../web/src/api/types";
 import { setLiveSessions } from "./agents";
 import {
   baseUrl,
@@ -80,6 +81,7 @@ import {
   createProject,
   createProjectDocument,
   getArtifactText,
+  getInbox,
   getIssue,
   getIssueDecisions,
   getIssueResults,
@@ -197,10 +199,14 @@ interface Landing {
    *  issue page has one, the default one and the outline reader's. Every landing, whatever it
    *  reads, is held to at most `WAVE_BOUND` waves. */
   readonly readBound?: number;
+  /** What the page opens to draw its own content, where that is one item of several the page
+   *  could open: the Inbox's question, which its failure names where it never draws it. */
+  readonly opens?: string;
 }
 
 /** What the seed left behind for the five landings to open. */
 interface World {
+  readonly inboxAsk: InboxAsk;
   readonly issue: string;
   /** The slug of the project document the document landing opens. It is a document of the
    *  project and not of the issue, because `/issues/:key/*` is the issue page's own route: an
@@ -216,6 +222,25 @@ interface World {
 /** The title of `World.issue`, which every Dashboard item of the outline reader's issue cites by
  *  its key, and which the item draws once the Dashboard's names read has answered. */
 const ISSUE_TITLE = "Measure the landing waterfall";
+
+/**
+ * The Inbox's first row: an open question written as a decision block in an issue's spec, which
+ * waits on the reader, so the Inbox opens its pane on it and draws it in that issue's document
+ * (`DecisionBody` in `web/src/features/inbox/ReadingPane.tsx`). Its issue has a priority and no
+ * other row of the reader's Inbox has one, so it stands first in the Inbox's default order, the
+ * priority bands and then the newest row in each (`web/src/features/inbox/grouping.ts`).
+ */
+interface InboxAsk {
+  readonly id: string;
+  /** The decision block's id, which the pane draws the question in. */
+  readonly block: string;
+  readonly issue: string;
+  readonly question: string;
+}
+
+/** The decision block of `InboxAsk`, and the words it asks. */
+const INBOX_ASK_BLOCK = "count-waves";
+const INBOX_ASK_QUESTION = "Which waves does the Inbox count?";
 
 /**
  * The outline reader's issue: one whose outline draws a plan, a Verification document and a
@@ -407,7 +432,11 @@ async function land(browser: Browser, landing: Landing): Promise<Measurement> {
       }
     });
     await tab.goto(landing.address);
-    await expect(landing.content(tab), `${landing.name} never drew its own content`).toBeVisible();
+    const never = `${landing.name} never drew its own content`;
+    await expect(
+      landing.content(tab),
+      landing.opens === undefined ? never : `${never}: ${landing.opens}`
+    ).toBeVisible();
     const until = performance.now() - from;
     // The reads of the window are these objects and no others from here on: a read that starts
     // after the window closed is not one of them, and a response still to come is written into
@@ -435,8 +464,8 @@ async function land(browser: Browser, landing: Landing): Promise<Measurement> {
 }
 
 /** The world the five landings open: one project with a document of its own, one issue with a
- *  spec and no plan, one comment thread, so the inbox has a thread card to draw, and the outline
- *  reader's issue (`OutlineIssue`). */
+ *  spec and no plan, one comment thread, the outline reader's issue (`OutlineIssue`) and the
+ *  issue whose spec asks the question the Inbox opens on (`InboxAsk`). */
 async function seedWorld(): Promise<World> {
   await setLiveSessions([THREAD_SESSION]);
   await createProject({ key: "CORE", name: "Core" });
@@ -537,7 +566,26 @@ async function seedWorld(): Promise<World> {
     "Ship the outline reader's page?",
     `Shipped beside ${issue.key}.`
   );
+  // Written last, so its block is indexed after every other row of the reader's Inbox is made;
+  // its priority is what puts it first all the same.
+  const decided = await createIssue({
+    assignee: "alice",
+    priority: 1,
+    project: "CORE",
+    spec:
+      "# Counting\n\nThe Inbox is counted until its pane shows what it opened.\n\n" +
+      `:::ask{#${INBOX_ASK_BLOCK} urgency="med" multiple="false" state="open"}\n` +
+      `${INBOX_ASK_QUESTION}\n\n- Until the list shows\n- Until the pane shows\n:::\n`,
+    title: "Count the Inbox's waves",
+  });
+  const inboxAsk = await indexedAsk(decided.key);
   return {
+    inboxAsk: {
+      block: INBOX_ASK_BLOCK,
+      id: inboxAsk.id,
+      issue: decided.key,
+      question: INBOX_ASK_QUESTION,
+    },
     document: rollout.artifact.slug,
     issue: issue.key,
     outline: {
@@ -554,6 +602,60 @@ async function seedWorld(): Promise<World> {
       verification: verification.artifact.id,
       wavesRef,
     },
+  };
+}
+
+/** The Inbox's row for the question `issue`'s spec asks in `INBOX_ASK_BLOCK`. A question written
+ *  as a block is indexed a moment after the spec is written, and only then is it a row. */
+async function indexedAsk(issue: string): Promise<InboxRow> {
+  const found: { row?: InboxRow } = {};
+  await expect
+    .poll(
+      async () => {
+        found.row = (await getInbox()).find(
+          (row) => row.issue_key === issue && row.block_id === INBOX_ASK_BLOCK
+        );
+        return found.row !== undefined;
+      },
+      { message: `the question of ${issue}'s block #${INBOX_ASK_BLOCK} never reached the Inbox` }
+    )
+    .toBe(true);
+  if (found.row === undefined) throw new Error(`the question of ${issue} was never indexed`);
+  return found.row;
+}
+
+/** What the Inbox opens on, read back from the Inbox's own route: one line naming the question,
+ *  and a fault where it is not an open decision block waiting on the reader, or where another of
+ *  the reader's questions has a priority too, since the priority is what makes it the row the
+ *  Inbox opens. No thread of the seed is on an issue with a priority. */
+async function inboxSeed(ask: InboxAsk): Promise<{ faults: string[]; lines: string[] }> {
+  const rows = await getInbox();
+  const row = rows.find((candidate) => candidate.id === ask.id);
+  const faults: string[] = [];
+  if (row === undefined || row.waiting_on_person !== "alice") {
+    faults.push(`the Inbox's question ${ask.id} is no open question waiting on the reader`);
+  } else if (row.block_id !== ask.block || row.block_artifact === undefined) {
+    faults.push(`the Inbox's question ${ask.id} is no decision block of its issue's document`);
+  }
+  const prioritised = rows.filter(
+    (candidate) =>
+      candidate.waiting_on_person === "alice" &&
+      candidate.id !== ask.id &&
+      (candidate.priority ?? candidate.resolved_priority) !== null
+  );
+  if (prioritised.length > 0) {
+    faults.push(
+      `the reader's Inbox holds ${prioritised.length} other question(s) with a priority, so ` +
+        `${ask.id} may not be the row it opens`
+    );
+  }
+  return {
+    faults,
+    lines: [
+      `the Inbox opens on question ${ask.id}, the decision block #${ask.block} of ` +
+        `${ask.issue}'s spec (${row?.block_artifact?.id ?? "no document"}), waiting on ` +
+        `${row?.waiting_on_person ?? "nobody"}`,
+    ],
   };
 }
 
@@ -746,13 +848,20 @@ function landingsOf(world: World): Landing[] {
     },
     {
       address: "/",
-      // The inbox's own content is the first thread card. The locator is
-      // `e2e/inbox-threads.e2e.ts`'s, which lands on `/` and reads
-      // `inboxPane(page).locator("[data-inbox-thread-body]")` at the reading column's width - the
-      // width every project that runs this row has, and where the Inbox selects its first row as
-      // it opens, so the card is drawn by the landing itself and by no click of this row's. It
-      // has no route chunk: the entry draws the Inbox itself.
-      content: (page) => inboxPane(page).locator("[data-inbox-thread-body]").first(),
+      // The inbox's own content is the first item of its reading pane, here the seed's open
+      // question (`InboxAsk`), drawn as a decision block in its issue's spec. The locator is
+      // `e2e/inbox-reading-pane.e2e.ts`'s, which reads
+      // `inboxPane(page).locator('[data-dispatch-ask-block="…"]')` with the question's words in
+      // it at the reading column's width - the width every project that runs this row has, and
+      // where the Inbox selects its first row as it opens, so the question is drawn by the
+      // landing itself and by no click of this row's. Only the question's own document holds
+      // the block, so the pane draws it only where the Inbox opened on that question. It has no
+      // route chunk: the entry draws the Inbox itself.
+      content: (page) =>
+        inboxPane(page).locator(`[data-dispatch-ask-block="${world.inboxAsk.block}"]`, {
+          hasText: world.inboxAsk.question,
+        }),
+      opens: `the question ${world.inboxAsk.id} of ${world.inboxAsk.issue} in its pane`,
       name: "inbox",
       ownData: (read) => read.pathname === "/api/v1/inbox" || landingFor(read, "inbox"),
     },
@@ -817,11 +926,16 @@ function landingsOf(world: World): Landing[] {
 test("a cold landing draws each page from at most two waves of reads", async ({ browser }) => {
   const world = await seedWorld();
   // What the seed must hold for the pages that draw it: the outline reader's issue holds a plan, a
-  // Verification document with a result, a decisions document and Dashboard references, and the
+  // Verification document with a result, a decisions document and Dashboard references, the
   // words of the document page's Referenced by rows cite two project documents besides the
-  // page's own. The row says what the seed holds before it measures, so a seed that lost one
-  // fails here rather than leaving its page measuring less than the row says.
-  const seeds = await Promise.all([outlineSeed(world.outline), documentSeed(world.document)]);
+  // page's own, and the reader's Inbox opens on an open question written as a decision block.
+  // The row says what the seed holds before it measures, so a seed that lost one fails here
+  // rather than leaving its page measuring less than the row says.
+  const seeds = await Promise.all([
+    outlineSeed(world.outline),
+    documentSeed(world.document),
+    inboxSeed(world.inboxAsk),
+  ]);
   const seedLines = seeds.flatMap((seed) => seed.lines).join("\n");
   console.log(`LANDING-READS-SEED\n${seedLines}`);
   expect(
