@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"strconv"
@@ -203,14 +204,15 @@ func (store *reviewObjectStore) parseTree(oid string, tree []byte) (map[string]r
 		if store.entries++; store.entries > reviewLimits.treeEntries {
 			return nil, reviewTooLarge("the tree entries this diff compares", int64(reviewLimits.treeEntries), "entries")
 		}
-		name, entry, rest, err := nextReviewEntry(tree)
+		name, mode, objectID, rest, err := nextReviewEntry(tree)
 		if err != nil {
 			return nil, fmt.Errorf("review tree %s: %w", oid, err)
 		}
-		if _, duplicate := entries[name]; duplicate {
+		key := string(name)
+		if _, duplicate := entries[key]; duplicate {
 			return nil, fmt.Errorf("review tree %s repeats %q", oid, name)
 		}
-		entries[name] = entry
+		entries[key] = reviewEntry{mode: string(mode), oid: hex.EncodeToString(objectID)}
 		tree = rest
 	}
 	return entries, nil

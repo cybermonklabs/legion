@@ -127,14 +127,11 @@ func (p *reviewerPods) note(issue string, pod sandbox.PodContract, delivery supe
 	p.log.Info(reviewerPodReplacedLine, "issue", issue, "pod", pod.Pod, "contract", recorded, "floor", p.contracts.Floor)
 }
 
-// waitsFor is whether a reviewer of issue waits for pod, the pod the issue's claims record, to be
-// replaced. It reads and changes nothing.
 func (p *reviewerPods) waitsFor(issue, pod string) bool {
 	_, waiting := p.waitingDelivery(issue, pod)
 	return waiting
 }
 
-// waitingDelivery is the delivery a reviewer waits on pod to receive. It reads and changes nothing.
 func (p *reviewerPods) waitingDelivery(issue, pod string) (supervise.Delivery, bool) {
 	if p == nil {
 		return supervise.Delivery{}, false

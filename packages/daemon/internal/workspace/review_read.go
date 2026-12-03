@@ -76,27 +76,27 @@ type reviewEntry struct {
 	mode, oid string
 }
 
-func nextReviewEntry(tree []byte) (name string, entry reviewEntry, rest []byte, err error) {
+func nextReviewEntry(tree []byte) (path, mode, oid, rest []byte, err error) {
 	const objectIDBytes = 20
 	header, rest, ok := bytes.Cut(tree, []byte{0})
 	if !ok || len(rest) < objectIDBytes {
-		return "", reviewEntry{}, nil, fmt.Errorf("truncated Git tree entry")
+		return nil, nil, nil, nil, fmt.Errorf("truncated Git tree entry")
 	}
-	mode, path, ok := bytes.Cut(header, []byte{' '})
+	mode, path, ok = bytes.Cut(header, []byte{' '})
 	if !ok || len(path) == 0 || bytes.IndexByte(path, '/') >= 0 {
-		return "", reviewEntry{}, nil, fmt.Errorf("invalid Git tree entry")
+		return nil, nil, nil, nil, fmt.Errorf("invalid Git tree entry")
 	}
-	return string(path), reviewEntry{string(mode), hex.EncodeToString(rest[:objectIDBytes])}, rest[objectIDBytes:], nil
+	return path, mode, rest[:objectIDBytes], rest[objectIDBytes:], nil
 }
 
 func reviewTreeEntry(tree []byte, name string) (mode, oid string, err error) {
 	for len(tree) > 0 {
-		path, entry, rest, err := nextReviewEntry(tree)
+		path, mode, oid, rest, err := nextReviewEntry(tree)
 		if err != nil {
 			return "", "", err
 		}
-		if path == name {
-			return entry.mode, entry.oid, nil
+		if string(path) == name {
+			return string(mode), hex.EncodeToString(oid), nil
 		}
 		tree = rest
 	}

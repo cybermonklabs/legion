@@ -181,11 +181,12 @@ func ReadOmpVersion(ctx context.Context, img Image) (string, error) {
 	return first, nil
 }
 
-// ompFlag is one line of Oh My Pi's `--help` that defines a long flag in its flags table. The
-// optional short flag precedes it (`  -r, --resume=<value>`); its value, whitespace or line end
-// follows it. A description that mentions a flag, and a longer flag beginning with it, do not
-// match.
-var ompFlag = regexp.MustCompile(`(?m)^[ \t]*(?:-\w,[ \t]+)?--([a-z][a-z0-9-]*)(?:[=\s]|$)`)
+// These patterns match definitions in Oh My Pi's help table, not mentions or longer flags.
+const ompFlagLine = `(?m)^[ \t]*(?:-\w,[ \t]+)?--`
+const ompFlagEnd = `(?:[=\s]|$)`
+
+var ompSessionIDFlag = regexp.MustCompile(ompFlagLine + "session-id" + ompFlagEnd)
+var ompResumeInCWDFlag = regexp.MustCompile(ompFlagLine + "resume-in-cwd" + ompFlagEnd)
 
 // OmpSessionFlags holds the presence of both session flags in one help response.
 type OmpSessionFlags struct {
@@ -205,13 +206,11 @@ func ReadOmpSessionFlags(ctx context.Context, img Image) (OmpSessionFlags, error
 		return OmpSessionFlags{}, fmt.Errorf("%s %s printed no help: %s", img.shown(), args, r.output())
 	}
 	flags := OmpSessionFlags{SessionID: bootprobe.OmpFlagAbsent, ResumeInCWD: bootprobe.OmpFlagAbsent}
-	for _, match := range ompFlag.FindAllStringSubmatch(r.stdout, -1) {
-		switch match[1] {
-		case "session-id":
-			flags.SessionID = bootprobe.OmpFlagTaken
-		case "resume-in-cwd":
-			flags.ResumeInCWD = bootprobe.OmpFlagTaken
-		}
+	if ompSessionIDFlag.MatchString(r.stdout) {
+		flags.SessionID = bootprobe.OmpFlagTaken
+	}
+	if ompResumeInCWDFlag.MatchString(r.stdout) {
+		flags.ResumeInCWD = bootprobe.OmpFlagTaken
 	}
 	return flags, nil
 }
