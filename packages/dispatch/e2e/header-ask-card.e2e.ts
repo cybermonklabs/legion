@@ -2498,8 +2498,11 @@ test("row 23: the card's box and its bylines @phone", async ({ page }) => {
 });
 
 // The owner's finding of 2026-11-30 01:39Z, item 4 (plan v10): on a phone the card's own actions
-// stand in the card, and the reading view's More neither holds them all nor repeats the title.
-test("on a phone the card holds its own actions and More repeats no title @phone", async ({
+// stand in the card. The reading view draws no More beside them: the column's own head holds
+// nothing now, since the card's frame head carries the issue, Open page and the copy handles
+// (the design's Part 2, 9.4; step 9's review, fix 5), and a control whose panel is empty is one
+// the reader presses for nothing (`inbox/PhoneReadingView.tsx`).
+test("on a phone the card holds its own actions and the view draws no More @phone", async ({
   page,
 }) => {
   const title = "The mirror waits a week behind the ledger";
@@ -2511,33 +2514,42 @@ test("on a phone the card holds its own actions and More repeats no title @phone
   await expect(actions, "the card's own actions stand in the card").toBeVisible();
   await expect(actions.locator("[data-ask-priority]")).toBeVisible();
   await expect(actions.locator("[data-inbox-snooze]")).toBeVisible();
-  await page.locator("[data-inbox-more]").click();
-  const menu = page.locator("[data-inbox-more-menu]");
+  await expect(page.locator("[data-inbox-more]"), "the view draws a More").toHaveCount(0);
+  // What that More held is the card's own "⋯", which repeats neither the title nor the
+  // controls standing beside it on the head's line.
+  await actions.getByRole("button", { name: /^More for / }).click();
+  const menu = card.locator("[data-ask-more-menu]");
   await expect(menu).toBeVisible();
-  await expect(menu, "More repeats the title").not.toContainText(title);
-  await expect(menu.locator("[data-inbox-snooze]"), "More holds the card's Snooze").toHaveCount(0);
-  await expect(menu.locator("[data-ask-priority]"), "More holds the card's priority").toHaveCount(
-    0
-  );
+  await expect(menu, "the card's menu repeats the title").not.toContainText(title);
+  await expect(
+    menu.locator("[data-inbox-snooze]"),
+    "the card's menu holds its own Snooze"
+  ).toHaveCount(0);
+  await expect(
+    menu.locator("[data-ask-priority]"),
+    "the card's menu holds its own priority"
+  ).toHaveCount(0);
 });
 
-// Fix 30 of step 9's review: at 390 px the reading view's More menu drew its first row outside
-// its own panel - "Open page" started left of the panel's left edge, and the strip's back arrow
-// was cut the same way (`menu-reading-view-more-390x844-menu.png`; the design's Part 5, 21.2
-// rules 1, 9 and 10). Every row of the panel, and every control of the strip over it, stands
-// wholly inside the panel and inside the window.
-test("row 36: at 390 px the reading view's More menu and its strip stand inside the window @phone", async ({
+// Fix 30 of step 9's review: at 390 px the reading view's menu drew its first row outside its
+// own panel - "Open page" started left of the panel's left edge, and the strip's back arrow was
+// cut the same way (`menu-reading-view-more-390x844-menu.png`; the design's Part 5, 21.2 rules
+// 1, 9 and 10). Every row of the menu, and every control of the strip over it, stands wholly
+// inside its own panel and inside the window. The menu is the card's own "⋯" now: the view
+// draws no More, since the column's head holds nothing (step 9's review, fix 5).
+test("row 36: at 390 px the card's menu and the view's strip stand inside the window @phone", async ({
   page,
 }) => {
   const seed = await seedOpenAsk({ replies: 1 });
   await at(page, 390);
   await openInboxItem(page, seed.askId);
-  await page.locator("[data-inbox-more]").click();
-  const menu = page.locator("[data-inbox-more-menu]");
-  await expect(menu, "the More panel").toBeVisible();
+  const card = page.locator(`[data-ask-card="${seed.askId}"]`);
+  await card.getByRole("button", { name: /^More for / }).click();
+  const menu = card.locator("[data-ask-more-menu]");
+  await expect(menu, "the card's menu").toBeVisible();
   const outside = await page.evaluate(() => {
     const window_ = { left: 0, right: document.documentElement.clientWidth };
-    const panel = document.querySelector("[data-inbox-more-menu]");
+    const panel = document.querySelector("[data-ask-more-menu]:not([hidden])");
     const strip = document.querySelector("[data-inbox-reading-bar]");
     if (panel === null || strip === null) return ["the panel or the strip is not drawn"];
     const found: string[] = [];
@@ -2560,11 +2572,11 @@ test("row 36: at 390 px the reading view's More menu and its strip stand inside 
         }
       }
     };
-    read(panel, panel.getBoundingClientRect(), "the More panel");
+    read(panel, panel.getBoundingClientRect(), "the card's menu");
     read(strip, strip.getBoundingClientRect(), "the strip");
     return found;
   });
-  expect(outside, "the More menu's rows and the strip's controls, inside their own boxes").toEqual(
+  expect(outside, "the card's menu rows and the strip's controls, inside their own boxes").toEqual(
     []
   );
 });
@@ -2634,14 +2646,13 @@ test("no badge of the head overlaps the title @phone", async ({ page }) => {
           ? page.getByTestId("pane-approval-question")
           : page.locator(`[data-ask-card="${seed.askId}"] [data-ask-body]`).first()
       );
-      // A phone's strip holds the title and the marks; on a wider screen the card's head holds
-      // a question's, and the column's head an approval's.
+      // A phone's strip holds the title and the marks; on a wider screen the card's own frame
+      // head holds it, an approval's as well: the column draws no head line of its own over the
+      // card any more (the design's Part 2, 9.4; step 9's review, fix 5).
       const [head, title] =
         width < 768
           ? ["[data-inbox-reading-bar]", "[data-inbox-reading-title]"]
-          : isApproval
-            ? ['[data-testid="inbox-pane"] header', "[data-inbox-owner]"]
-            : [`[data-ask-card="${seed.askId}"] [data-ask-card-head]`, "[data-issue-unit]"];
+          : [`[data-ask-card="${seed.askId}"] [data-ask-card-head]`, "[data-issue-unit]"];
       await expect(page.locator(`${head} ${title}`).first()).toBeVisible();
       await page.waitForLoadState("networkidle");
       expect(

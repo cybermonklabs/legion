@@ -15,7 +15,7 @@ import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
 import { askThreadQuery } from "../../api/queries";
-import type { MyReplyRow, MyReplyThreadRow } from "../../api/types";
+import type { AskRead, MyReplyRow, MyReplyThreadRow } from "../../api/types";
 import { dsCardFrame, inlineWarningText } from "../../theme/classes";
 import { CHANGED_TEXT_SENTENCE } from "../doc/changed-text";
 import type { ProofDocumentProps } from "../doc/ProofDocument";
@@ -181,6 +181,15 @@ function ThreadDocumentBody({
   );
 }
 
+/** The issue document a decision block's ask was written in, which the column opens and which
+ *  **Open page** opens at the section the column is scrolled to (`threadPagePath`). None for an
+ *  ask on a project document, whose row names its own page. */
+function questionDocumentOf(ask: AskRead["ask"]): QuestionDocument | undefined {
+  return ask.issue_key === null || ask.block_id === null || ask.block_artifact === undefined
+    ? undefined
+    : { blockId: ask.block_id, document: ask.block_artifact, issueKey: ask.issue_key };
+}
+
 /** The thread of an ask. A decision block's ask opens its document at its section, inside the
  *  ask's own card, which draws the question and answers it, so the block in that document
  *  draws neither a second time (`hostedBlockId`; dispatch://INFRA-6758, the design's Part 2,
@@ -199,9 +208,14 @@ function AskThreadPane({ thread }: { thread: MyReplyThreadRow }): ReactNode {
             documentPanel={document}
             head={{
               issueLine: true,
-              // The thread's own page, at the section the column is opened at, as the column's
-              // head opened it before the frame's "⋯" took it over (step 9's review, fix 5).
-              openPage: threadPagePath({ sectionBlockId: at.sectionBlockId, thread }),
+              // The thread's own page: the document the block stands in, at the section the
+              // column is opened at, as the column's head opened it before the frame's "⋯"
+              // took it over (step 9's review, fix 5).
+              openPage: threadPagePath({
+                questionDocument: at.showsDocument ? questionDocumentOf(ask) : undefined,
+                sectionBlockId: at.sectionBlockId,
+                thread,
+              }),
               trail: <DismissControl shown thread={thread} />,
             }}
             key={ask.id}
@@ -214,11 +228,7 @@ function AskThreadPane({ thread }: { thread: MyReplyThreadRow }): ReactNode {
         hostedBlockId={ask.block_id}
         issueKey={ask.issue_key}
         loadingName={thread.document?.name ?? "the document"}
-        questionDocument={
-          ask.issue_key === null
-            ? undefined
-            : { blockId: ask.block_id, document: ask.block_artifact, issueKey: ask.issue_key }
-        }
+        questionDocument={questionDocumentOf(ask)}
         thread={thread}
       />
     );

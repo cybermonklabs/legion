@@ -382,7 +382,7 @@ test("on a phone an opened item's card body starts within 56 px of the top, unde
     }
     await expect(previous).toBeDisabled();
 
-    // A thread's controls are under More, over the item.
+    // A thread's controls stand in its card's frame head, over the thread (10.3 row 1).
     await selectRow(page, seed.thread);
     await page.screenshot({ path: testInfo.outputPath("phone-inbox-thread.png") });
     const controls = await headControls(page);
@@ -543,12 +543,13 @@ test("on a phone emptying a search the address brought keeps the search box open
   }
 });
 
-// The strip comes before the item, so the focus and a screen reader reach Back, the arrows and
-// More first: Shift+Tab from the item's scroller, where opening a row leaves the focus, lands on
-// More. With the strip slid away, the focus brings it back, and opening More keeps it there while
-// the focus moves into the panel under it.
+// The strip comes before the item, so the focus and a screen reader reach Back and the arrows
+// first: Shift+Tab from the item's scroller, where opening a row leaves the focus, lands on the
+// strip's last control. With the strip slid away, the focus brings it back and keeps it there.
+// The view draws no More: its panel would hold nothing, since the card's own frame head carries
+// every control of the item (the design's Part 2, 9.4; step 9's review, fix 5).
 // SLOW(>=2s): two questions and a thread seeded, then one item scrolled and walked by key.
-test("on a phone an opened item's strip comes first in the focus order and stays while More is open @phone @phone-only", async ({
+test("on a phone an opened item's strip comes first in the focus order and stays while its control holds the focus @phone @phone-only", async ({
   browser,
 }) => {
   const seed = await seedPhoneInbox();
@@ -558,20 +559,18 @@ test("on a phone an opened item's strip comes first in the focus order and stays
     await selectRow(page, seed.longId);
     const view = readingView(page);
     const strip = view.locator("[data-inbox-reading-bar]");
-    const more = strip.getByRole("button", { exact: true, name: "More" });
+    await expect(strip.locator("[data-inbox-more]"), "the strip draws a More").toHaveCount(0);
+    const last = strip.getByRole("button", { exact: true, name: "Next item" });
     await expect(paneScroller(page)).toBeFocused();
     await page.keyboard.press("Shift+Tab");
-    await expect(more).toBeFocused();
+    await expect(last).toBeFocused();
 
-    // Slid away under a scroll, the strip comes back for the focus and stays while More is open.
+    // Slid away under a scroll, the strip comes back for the focus and stays while it holds it:
+    // the view brings it back on `focus-within`, by its own place rather than by the mark it
+    // carries while a scroll has hidden it (`inbox/PhoneReadingView.tsx`).
     await paneScroller(page).evaluate((scroller) => scroller.scrollBy(0, 400));
     await expect(strip).toHaveAttribute("data-inbox-strip-hidden", "");
-    await more.focus();
-    await page.keyboard.press("Enter");
-    await expect(more).toHaveAttribute("aria-expanded", "true");
-    await expect(strip).not.toHaveAttribute("data-inbox-strip-hidden", "");
-    await page.keyboard.press("Tab");
-    await expect(view.locator("[data-inbox-more-menu]")).toBeVisible();
+    await last.focus();
     await expect.poll(async () => (await edges(strip)).top).toBe(0);
   } finally {
     await alice.close();

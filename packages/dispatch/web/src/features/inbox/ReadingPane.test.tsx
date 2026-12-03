@@ -1608,16 +1608,20 @@ test("a project document's head names the project and the document, and opens it
 // each kind of Reply thread.
 // ---------------------------------------------------------------------------------------------
 
-/** The frame head's **Open page**, in the column: it stands in the card's "⋯" menu, which one
- *  menu holds with the copy handles (the design's Part 2, 9.2 and 9.4). A question's menu is
- *  named after its question, a thread's "More" alone: one thread stands in the column, so there
- *  is no second one to tell it from. */
+/** The frame head's **Open page**, in the card's "⋯" menu, which one menu holds with the copy
+ *  handles (the design's Part 2, 9.2 and 9.4). The menu read is the column's own card's, the
+ *  first frame head of the column: a decision block's document drawn inside that card holds
+ *  blocks whose headers draw a "⋯" of their own (`doc/AskBlockCard.tsx`). */
 function openPage(): HTMLElement {
-  const pane = within(screen.getByTestId("inbox-pane"));
-  const drawn = pane.queryByRole("link", { name: "Open page" });
+  const pane = screen.getByTestId("inbox-pane");
+  const drawn = within(pane).queryByRole("link", { name: "Open page" });
   if (drawn !== null) return drawn;
-  act(() => pane.getByRole("button", { name: /^More/ }).click());
-  return pane.getByRole("link", { name: "Open page" });
+  const head = pane.querySelector<HTMLElement>("[data-ask-card-head]");
+  if (head === null) throw new Error("the column draws no frame head");
+  const more = head.querySelector<HTMLElement>("button[data-ask-more]");
+  if (more === null) throw new Error("the frame head draws no menu");
+  act(() => more.click());
+  return within(head).getByRole("link", { name: "Open page" });
 }
 
 /** `talk.md` as an ask row names the document its quote or its approval is of. */

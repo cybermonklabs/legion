@@ -5,7 +5,8 @@ import { issueQuery } from "../../api/queries";
 
 import type { Artifact, AskBlockArtifact, InboxRow, MyReplyRow } from "../../api/types";
 import { issueProject } from "../../lib/issue-key";
-import { dsCardHead, textMutedOnCanvas } from "../../theme/classes";
+import { dsCardHead } from "../../theme/classes";
+import { pageInkText } from "../../theme/shell-classes";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { StatusIcon } from "../issue/StatusIcon";
 import { blockFragment } from "../refs/block-reference";
@@ -233,8 +234,10 @@ export function ThreadFrameHead({
       <ThreadKindLabel type={thread.kind === "agent" ? "agent" : "reply"} />
       <span className="flex min-w-0 flex-1 basis-40 items-center gap-2">
         {status === undefined ? null : <StatusIcon status={status} />}
+        {/* The head's own ink, as the issue unit of a question's frame head draws it: the
+            head's ground is the card's (`dsCardHead`), not the page's canvas. */}
         <ThreadOwnerLine
-          className={`min-w-0 truncate text-sm font-semibold ${textMutedOnCanvas}`}
+          className={`min-w-0 truncate text-sm font-semibold ${pageInkText}`}
           thread={thread}
         />
       </span>

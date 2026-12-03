@@ -122,35 +122,38 @@ export async function askCard(page: Page, askId: string): Promise<Locator> {
   return inboxPane(page).getByTestId(`ask-${askId}`);
 }
 
-/** The open row's head: the box holding its controls - a question's priority, "Assign to me",
- *  its Snooze and the owner link beside them, a thread's Open page, copy button and Dismiss. A
- *  question's head is the card's own (`[data-ask-card-head]`, `AskFrameHead`); every other row's
- *  is the column's `header`, and the pane draws one of the two. In the pane at either width; on
- *  the phone layout under the reading view's More, which this presses open when it is closed.
- *  The strip that holds More slides away while the item is scrolled down, so this scrolls the
- *  item up a little first, as a reader does to bring it back. */
+/** The open row's head: the card's frame head, which holds every control of the item - a
+ *  question's kind, its urgency, its priority, "Assign to me", its Snooze and the issue beside
+ *  them, a thread's kind, its issue line, Dismiss - and the "⋯" menu with Open page and the copy
+ *  control (`AskFrameHead`, `ReadingPaneHead`'s `ThreadFrameHead`). The column draws no head
+ *  line of its own over the card at any width, and the phone's reading view draws no More, since
+ *  its panel would hold nothing (the design's Part 2, 9.4; step 9's review, fix 5). */
 export async function headControls(page: Page): Promise<Locator> {
-  if (hasReadingPane(page)) {
-    return inboxPane(page).locator("header, [data-ask-card-head]").first();
-  }
-  const more = readingView(page).getByRole("button", { exact: true, name: "More" });
-  if ((await expandedState("the reading view's More", more)) === "shut") {
-    const strip = readingView(page).locator("[data-inbox-reading-bar]");
-    const place = await settledState("the reading view's strip", [
-      ["away", readingView(page).locator("[data-inbox-reading-bar][data-inbox-strip-hidden]")],
-      [
-        "shown",
-        readingView(page).locator("[data-inbox-reading-bar]:not([data-inbox-strip-hidden])"),
-      ],
-    ]);
-    if (place === "away") {
-      await paneScroller(page).evaluate((scroller) => scroller.scrollBy(0, -8));
-      await expect(strip).not.toHaveAttribute("data-inbox-strip-hidden", "");
-    }
+  const surface = hasReadingPane(page) ? inboxPane(page) : readingView(page);
+  const head = surface.locator("[data-ask-card-head]").first();
+  await expect(head, "the open row's frame head").toBeVisible();
+  return head;
+}
+
+/** The open row's **Open page**, in the "⋯" menu of its frame head. The menu is drawn closed as
+ *  `hidden` rather than unmounted, so the Inbox's `o` still finds the link and a row reads its
+ *  address without pressing anything: a press would scroll the head into view and move the
+ *  column the row is reading (`AskFrameHead`'s `AskMoreMenu`). `openPageControl` is for a row
+ *  that follows the link. */
+export async function openPageLink(page: Page): Promise<Locator> {
+  const head = await headControls(page);
+  return head.locator("a[data-inbox-owner]").first();
+}
+
+/** The same **Open page**, with its menu pressed open, for a row that follows it. */
+export async function openPageControl(page: Page): Promise<Locator> {
+  const head = await headControls(page);
+  const more = head.locator("[data-ask-more]").first();
+  if ((await expandedState("the frame head's menu", more)) === "shut") {
     await more.click();
   }
   await expect(more).toHaveAttribute("aria-expanded", "true");
-  return readingView(page).locator("[data-inbox-more-menu] header");
+  return head.getByRole("link", { exact: true, name: "Open page" });
 }
 
 /** A question's own head (`headControls`), once its row is picked. */

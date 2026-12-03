@@ -110,9 +110,12 @@ test("ask-thread-reply: a reply under an ask draws every form of a stored refere
 // SLOW(>=2s): a database reset, the reading world, a document and its approval request, and the
 // Inbox opened on that request's reading column, which reads the document under the question.
 // The column draws no question of its own now: the shared ask card draws it, under the test id
-// the column hands it, so this row reads `ask-card-question` where the approval stands, and the
-// reading list holds no `approval-ask-question` row.
-test("ask-card-question: an approval's question in the reading column draws every form of a stored reference through the renderer", async ({
+// the column hands it, so this row reads the card's question where the approval stands and the
+// reading list holds no `approval-ask-question` row. It claims no surface of its own: the one
+// driver of `ask-card-question` is `reading-inbox-asks.e2e.ts`'s row, and the guard of
+// `e2e/__tests__/reading-walk.test.ts` holds each surface to one
+// (`packages/contracts/src/dispatch-reading-surfaces.ts`).
+test("an approval's question in the reading column draws every form of a stored reference through the renderer", async ({
   page,
 }) => {
   const seeded = await seedReadingWorld();

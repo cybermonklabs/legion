@@ -630,21 +630,26 @@ html:has([data-issue-page]) {
   }
 }
 
-/* The card's head line in the phone's reading view stands directly under the view's 44 px strip,
-   whose own controls fill that strip with their 44 px squares. A square centred on a 36 px
-   control there would reach into theirs, which is what held the card's head 47 px down and its
-   words 58 px from the window's top. So the head's controls take a square that is not centred on
-   them: it starts at the strip's foot and runs 44 px down, and the head's line stands 2 px
-   higher, with its words within the 56 px Verification v65 holds them to (row 15 of
-   `e2e/header-ask-card.e2e.ts`; `inbox/PhoneReadingView.tsx` says the arithmetic). The square is
-   still 44 by 44 px, so every control keeps the target WCAG 2.5.5 asks for. */
+/* The card's head line in the phone's reading view stands directly under the view's 44 px strip.
+   A square centred on a 36 px control there would reach into the strip's own, which is what held
+   the card's head 47 px down and its words 58 px from the window's top. So the head's controls
+   take a square that is not centred on them: it starts one pixel above the strip's foot and runs
+   45 px down, and the head's line stands 2 px higher, with its words within the 56 px
+   Verification v65 holds them to (row 15 of `e2e/header-ask-card.e2e.ts`;
+   `inbox/PhoneReadingView.tsx` says the arithmetic).
+
+   45 px, not 44: a press 21 px above a control's centre is a press the control owes an answer
+   (WCAG 2.5.5, read by the audit of `e2e/header-ask-card.e2e.ts`), and with the head's line at
+   46 px that press lands at 43. The strip over it draws no More where its panel holds nothing
+   (`PhoneReadingView`), so the one pixel the two squares share carries no control of the strip's
+   at the x of the head's own. */
 @media (any-pointer: coarse) {
   [data-testid="inbox-reading-view"]
     [data-ask-card-head]
     .ds-control:is(a, button, label, [role])::after,
   [data-testid="inbox-reading-view"] [data-ask-card-head] select.ds-control.ds-overlay {
-    top: -2px;
-    height: 44px;
+    top: -3px;
+    height: 45px;
     transform: translateX(-50%);
   }
 }

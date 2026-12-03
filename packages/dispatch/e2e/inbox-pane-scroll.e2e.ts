@@ -2,7 +2,7 @@ import { type Browser, expect, test } from "@playwright/test";
 
 import { createArtifactComment, editArtifact } from "./api";
 import { blockId } from "./editor";
-import { inboxList, inboxPane, selectedRow, selectRow } from "./inbox-pane";
+import { inboxList, inboxPane, openPageLink, selectedRow, selectRow } from "./inbox-pane";
 import {
   ANCHORED_LINE,
   APPROVAL_FOOT,
@@ -223,12 +223,10 @@ async function keepsTheColumn(browser: Browser, run: QuestionRun): Promise<void>
     }
     if (run === "thread") {
       // The section's own block is read for the life of the column too: Open page now names
-      // the heading the edit put immediately above the anchored block.
+      // the heading the edit put immediately above the anchored block. It stands in the frame
+      // head's "⋯" menu (the design's Part 2, 9.4; step 9's review, fix 5).
       const heading = await blockId(seed.artifactId, `### ${INSERTED_HEADING}`);
-      await expect(pane.getByRole("link", { name: "Open page" })).toHaveAttribute(
-        "href",
-        new RegExp(`#b-${heading}$`)
-      );
+      await expect(await openPageLink(page)).toHaveAttribute("href", new RegExp(`#b-${heading}$`));
     }
 
     // Two: a row added above the open one in the Inbox list.

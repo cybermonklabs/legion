@@ -861,7 +861,7 @@ test("a search typed over a row opened below the split width keeps its way back:
   }
 });
 
-test("below the split width Escape on the view head's Snooze shuts More, and the next Escape goes back to the list, at the row", async () => {
+test("below the split width Escape on the card head's Snooze goes back to the list, at the row", async () => {
   const user = userEvent.setup();
   const rows = [
     inboxIssue("ask-a", "CORE-1", "Which approach?"),
@@ -879,13 +879,11 @@ test("below the split width Escape on the view head's Snooze shuts More, and the
     await screen.findByTestId("inbox-reading-view");
     await waitFor(() => expect(document.activeElement?.matches("[data-inbox-snooze]")).toBe(true));
 
-    // The Snooze is under the strip's More, which `h` opened: Escape shuts it first.
-    const more = within(screen.getByTestId("inbox-reading-view")).getByRole("button", {
-      name: "More",
-    });
-    await user.keyboard("{Escape}");
-    await waitFor(() => expect(more).toHaveAttribute("aria-expanded", "false"));
-    expect(screen.getByTestId("inbox-reading-view")).toBeInTheDocument();
+    // The Snooze stands in the card's own frame head, and the view draws no More over it: its
+    // panel would hold nothing (step 9's review, fix 5). So one Escape leaves the item.
+    expect(
+      within(screen.getByTestId("inbox-reading-view")).queryByRole("button", { name: "More" })
+    ).toBeNull();
     await user.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByTestId("inbox-reading-view")).not.toBeInTheDocument());
     expect(address()).toBe("/");

@@ -20,6 +20,8 @@ import {
   headControls,
   inboxList,
   inboxPane,
+  openPageControl,
+  openPageLink,
   readingView,
   selectedRow,
   selectRow,
@@ -646,7 +648,7 @@ test("Open page opens the document of the question, at its section, for each kin
     const page = await alice.newPage();
     await page.setViewportSize({ height: 900, width: 1440 });
     const pane = inboxPane(page);
-    const openPage = pane.getByRole("link", { name: "Open page" });
+    const openPage = () => openPageLink(page);
     const showsTalk = () => expect(pane).toContainText(OPEN_TALK_HEADING);
     const issue = `/issues/${seed.issueKey}`;
     const talk = `${issue}/artifacts/${seed.talkSlug}`;
@@ -669,19 +671,14 @@ test("Open page opens the document of the question, at its section, for each kin
             pane.getByRole("region", { name: `Document version ${seed.approvalVersion}` })
           ).toContainText(OPEN_TALK_HEADING),
       },
-      // A question drawn as its card carries Open page in the "⋯" menu of the card's frame head,
-      // which replaces the column's own head line (dispatch://INFRA-6758; the reviewed design's
-      // Part 2, 9.4, and 10.3 row 1 for a thread's frame).
       {
         fragment: `#b-${seed.quotedBlockId}`,
-        inMenu: true,
         path: talk,
         row: seed.quoted,
         shows: () => expect(pane.getByTestId(`ask-${seed.quoted}`)).toBeVisible(),
       },
       {
         fragment: "",
-        inMenu: true,
         path: issue,
         row: seed.plain,
         shows: () => expect(pane.getByTestId(`ask-${seed.plain}`)).toBeVisible(),
@@ -714,13 +711,11 @@ test("Open page opens the document of the question, at its section, for each kin
       }
       await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", item.row);
       await item.shows();
-      if (item.inMenu) {
-        // The card's own menu, which is named after its question so that the reading view's
-        // More is still the one control called "More" (`AskFrameHead`).
-        await pane.locator("[data-ask-card-head] button[data-ask-more]").click();
-      }
+      // Open page stands in the "⋯" menu of the card's frame head, which replaces the column's
+      // own head line, for a question and for a thread alike (dispatch://INFRA-6758; the
+      // reviewed design's Part 2, 9.4, and 10.3 row 1).
       await expect
-        .soft(openPage, `item ${index + 1}'s Open page`)
+        .soft(await openPage(), `item ${index + 1}'s Open page`)
         .toHaveAttribute("href", `${item.path}${item.fragment}`);
     }
 
@@ -735,8 +730,9 @@ test("Open page opens the document of the question, at its section, for each kin
       const address = `${item.path}${item.fragment}`;
       await navigateInApp(page, inboxAt(item.row));
       await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", item.row);
-      await expect(openPage).toHaveAttribute("href", address);
-      await openPage.click();
+      const link = await openPageControl(page);
+      await expect(link).toHaveAttribute("href", address);
+      await link.click();
       await expect(page).toHaveURL(address);
       await expect(documentEditor(page)).toContainText(holds);
       await expect(documentEditor(page)).not.toContainText(lacks);
@@ -746,7 +742,7 @@ test("Open page opens the document of the question, at its section, for each kin
 
     // 4. `o` follows a thread row's Open page, so on item 8 it opens the same address.
     await selectRow(page, thread.row);
-    await expect(openPage).toHaveAttribute("href", `${thread.path}${thread.fragment}`);
+    await expect(await openPage()).toHaveAttribute("href", `${thread.path}${thread.fragment}`);
     await page.locator("body").focus();
     await page.keyboard.press("o");
     await expect(page).toHaveURL(`${thread.path}${thread.fragment}`);
@@ -779,7 +775,9 @@ test("on a phone the reading view answers a decision block, steps and approves a
     await selectRow(page, seed.decisionAskId);
     const block = pane.locator(`[data-dispatch-ask-block="${DECISION_BLOCK}"]`);
     await expect(block).toContainText(DECISION_QUESTION);
-    await (await headControls(page)).getByRole("button", { name: "Skip to the answer" }).click();
+    // The way back to the block stands in the document's own head, inside the card, not in the
+    // view's More panel (the design's Part 2, 9.6 row 3; step 9's review, fix 5).
+    await pane.getByRole("button", { exact: true, name: "Skip to the answer" }).click();
     await expect(block).toBeInViewport();
     // The card stands around the document the block is in, and answers it (c-fixes row 11).
     const card = pane.locator(`[data-ask-card="${seed.decisionAskId}"]`).first();
@@ -1070,8 +1068,10 @@ test("an approval whose Verification changed since its request is approved from 
         const mark = bar.querySelector("[data-request-awaits]");
         const title = bar.querySelector("[data-inbox-reading-title]");
         const previous = bar.querySelector("[data-inbox-previous]");
-        const more = bar.querySelector("[data-inbox-more]");
-        if (mark === null || title === null || previous === null || more === null) {
+        // The strip's last control: Next. The view draws no More where its panel would hold
+        // nothing, which is every question and every thread now (step 9's review, fix 5).
+        const last = bar.querySelector("[data-inbox-next]");
+        if (mark === null || title === null || previous === null || last === null) {
           throw new Error("the strip lost its mark, its title or one of its controls");
         }
         // The mark's shown words, its first text, beside the words it reads out alone.
@@ -1097,7 +1097,7 @@ test("an approval whose Verification changed since its request is approved from 
           keyLeft: key.getBoundingClientRect().left,
           lines: new Set([...words.getClientRects()].map((rect) => Math.round(rect.top))).size,
           markRight: mark.getBoundingClientRect().right,
-          moreRight: more.getBoundingClientRect().right,
+          lastRight: last.getBoundingClientRect().right,
           previousLeft: previous.getBoundingClientRect().left,
           width: window.innerWidth,
         };
@@ -1111,7 +1111,7 @@ test("an approval whose Verification changed since its request is approved from 
       expect(fit.markRight, "the strip's mark runs under its controls").toBeLessThanOrEqual(
         fit.previousLeft + 0.5
       );
-      expect(fit.moreRight, "the strip runs past the screen").toBeLessThanOrEqual(fit.width + 0.5);
+      expect(fit.lastRight, "the strip runs past the screen").toBeLessThanOrEqual(fit.width + 0.5);
       // The strip's one rule, at every width and with every key: no part of a letter is drawn
       // cut, and a label the strip shortens ends in an ellipsis (INFRA-6757's Verification v17).
       const label = await strip.evaluate(readDrawnText, {
