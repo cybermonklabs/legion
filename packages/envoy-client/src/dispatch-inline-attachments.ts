@@ -31,7 +31,17 @@ function quote(value: string): string {
 
 function textFile(mediaType: string, bytes: Uint8Array): string | undefined {
   const type = mediaType.split(";", 1)[0]?.trim().toLowerCase() ?? "";
-  if (!type.startsWith("text/") && !/(?:[/+])(?:json|xml)$/.test(type)) return undefined;
+  if (type === "application/octet-stream") {
+    // Browsers use the generic type for unknown extensions, including source files.
+    // UTF-8 alone also accepts many binary control bytes, so keep those files opaque.
+    for (const byte of bytes) {
+      if ((byte < 32 && byte !== 9 && byte !== 10 && byte !== 13) || byte === 127) {
+        return undefined;
+      }
+    }
+  } else if (!type.startsWith("text/") && !/(?:[/+])(?:json|xml)$/.test(type)) {
+    return undefined;
+  }
   try {
     return utf8.decode(bytes);
   } catch {

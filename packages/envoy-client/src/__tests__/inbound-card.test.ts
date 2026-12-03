@@ -71,6 +71,7 @@ test("a legacy Dispatch delivery keeps its body and refs with or without the opt
   const body = `See ![shot.png](${ref})`;
   const fields = dispatchMessageFields(body);
   const text = "α line\r\nlast line\n";
+  const source = "example : 1 = 1 := rfl\n";
   const png = "iVBORw0KGgo=";
   const attachments = JSON.stringify([
     { name: "shot.png", media_type: "image/png", size: 8, data: png },
@@ -80,7 +81,13 @@ test("a legacy Dispatch delivery keeps its body and refs with or without the opt
       size: Buffer.byteLength(text),
       data: Buffer.from(text).toString("base64"),
     },
-    { name: "raw", media_type: "application/octet-stream", size: 2, data: "//4=" },
+    {
+      name: "example.lean",
+      media_type: "application/octet-stream",
+      size: Buffer.byteLength(source),
+      data: Buffer.from(source).toString("base64"),
+    },
+    { name: "raw", media_type: "application/octet-stream", size: 2, data: "AGE=" },
     {
       name: 'big\n"file"',
       media_type: "application/octet-stream",
@@ -108,7 +115,11 @@ test("a legacy Dispatch delivery keeps its body and refs with or without the opt
     },
     {
       type: "text",
-      text: 'Dispatch attachment "raw" ("application/octet-stream", 2 bytes) — base64:\n//4=',
+      text: `Dispatch attachment "example.lean" ("application/octet-stream", ${Buffer.byteLength(source)} bytes) — UTF-8 text:\n${source}`,
+    },
+    {
+      type: "text",
+      text: 'Dispatch attachment "raw" ("application/octet-stream", 2 bytes) — base64:\nAGE=',
     },
     {
       type: "text",

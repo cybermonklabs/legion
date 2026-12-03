@@ -66,4 +66,5 @@ The seven read commands (`read`, `doc-read`, `search`, `answers`, `open-asks`, `
 
 `renderInbound` reads inline files only on a person's direct Dispatch delivery to the addressed session.
 It keeps the original text and references and returns separate model content: native image blocks, UTF-8 text, or labeled Base64 for other files.
+An upload with the generic media type is also read as text when its bytes are valid UTF-8 with no binary control bytes.
 An absent or invalid attachment field leaves the original card and its picture references unchanged.
