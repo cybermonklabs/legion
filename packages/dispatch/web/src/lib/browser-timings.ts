@@ -20,7 +20,7 @@ interface RouteVisit {
   readonly path: string;
   readonly pattern: string;
   readonly liveSession: string | null;
-  readonly issueKey?: string;
+  readonly issueKey: string | undefined;
 }
 
 interface ElementPaint extends PerformanceEntry {
@@ -374,9 +374,9 @@ export function recordSendAnswer(key: string, answer: unknown, replayed: boolean
 
 interface LiveOutput {
   readonly receivedAt: number;
-  readonly publishedAt?: number;
-  readonly relayedAt?: number;
-  readonly roundTripMs?: number;
+  readonly publishedAt?: number | undefined;
+  readonly relayedAt?: number | undefined;
+  readonly roundTripMs?: number | undefined;
 }
 
 const liveDraws = new Map<string, () => void>();

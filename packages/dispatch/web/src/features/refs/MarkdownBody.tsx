@@ -259,7 +259,7 @@ function* paintBlockInSlices(
  *  surface drawing it says about it. One shape for the public body and for the painted one it
  *  hands its props to (`PaintedBody`). */
 interface MarkdownBodyProps {
-  elementTiming?: string;
+  elementTiming?: string | undefined;
   /** The text this body holds: parsed and drawn where it has no `tree`, and written into the
    *  element as its literal characters where neither the tree nor the markdown could be drawn -
    *  no engine, a tree the schema refuses, a parse the parser refuses (`useRenderedMarkdown`).

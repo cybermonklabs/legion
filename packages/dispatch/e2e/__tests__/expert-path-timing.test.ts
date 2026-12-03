@@ -483,7 +483,7 @@ test("a slow p90 refuses output and names the step without reviewed evidence", (
       cause,
       evidence: "https://rum.example.test/trace/36",
     },
-  ];
+  ] as const;
   expect(() =>
     makeReport({ ...input, reviewed: [{ ...reviewed[0], sample: "rum:older" }] })
   ).toThrow(/Inbox Filter: p90 exceeds 200 ms without a reviewed cause/);
@@ -685,12 +685,13 @@ test("19 events give a count without figures; the first-record CLI rejects all t
   const slow = markdown.replace(good, good.replace("| 19 | — | — | — |", "| 20 | 1 | 201 | 202 |"));
   const missing = markdown.replace(`${good}\n`, "");
   const directory = dirs();
-  for (const [i, [content, error]] of [
+  const cases = [
     [markdown, ""],
     [numbered, "Inbox Filter: 19 events cannot give figures"],
     [slow, "Inbox Filter: p90 exceeds 200 ms without a reviewed cause"],
     [missing, "Inbox Filter: missing timing row"],
-  ].entries()) {
+  ] as const;
+  for (const [i, [content, error]] of cases.entries()) {
     const path = join(directory, `record-${i}.md`);
     await Bun.write(path, content);
     const run = await cli(["--check-record", path]);

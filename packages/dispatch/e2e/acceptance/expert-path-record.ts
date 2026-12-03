@@ -16,7 +16,7 @@ import {
   type Window,
 } from "./expert-path-inputs";
 
-export const STEPS = {
+const STEPS = {
   "inbox-first": { title: "Inbox first screen", target: 2500 },
   "inbox-filter": { title: "Inbox Filter", target: 200 },
   "issue-a-first": { title: "Issue A first screen", target: 2500 },
@@ -73,12 +73,12 @@ interface Inputs {
   requestWindow?: Window;
   login: string;
   issues: readonly [string, string];
-  build?: string;
+  build?: string | undefined;
   requests: readonly RequestRow[];
   events: readonly JournalEvent[];
   // Censor only when the reader observes the journal past the end of the acceptance window.
-  journalObservedThrough?: number;
-  transcript?: Transcript;
+  journalObservedThrough?: number | undefined;
+  transcript?: Transcript | undefined;
   marks: readonly Mark[];
   sources: EvidenceSources;
   reviewed?: readonly ReviewedCause[];
@@ -276,11 +276,11 @@ export interface ReportRow {
   build: string;
   window: Window;
   count: number;
-  median?: number;
-  p90?: number;
-  max?: number;
+  median?: number | undefined;
+  p90?: number | undefined;
+  max?: number | undefined;
   source: string;
-  cause?: string;
+  cause?: string | undefined;
 }
 
 interface Summary {
@@ -404,7 +404,7 @@ function summaryRow(
   };
 }
 
-export function rowKey(row: ReportRow): string {
+function rowKey(row: ReportRow): string {
   return `${row.step} / ${row.part} / ${row.cohort} / ${row.build}`;
 }
 
@@ -786,7 +786,7 @@ function cohortLabel(cohort: Cohort): string {
   return cohort === "configured" ? "Configured login" : "All people";
 }
 
-export function validateRows(rows: readonly ReportRow[]): void {
+function validateRows(rows: readonly ReportRow[]): void {
   const keys = new Set<string>();
   for (const row of rows) {
     const name = STEPS[row.step].title;

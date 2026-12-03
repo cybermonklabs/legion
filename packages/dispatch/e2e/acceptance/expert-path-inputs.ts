@@ -145,8 +145,8 @@ export interface RequestRow {
   dbWait: number | undefined;
   rosterWait: number | undefined;
   kind: "read" | "send" | "accept";
-  session?: string;
-  message?: string;
+  session: string | undefined;
+  message: string | undefined;
 }
 
 export function projectRequest(raw: unknown): RequestRow | undefined {

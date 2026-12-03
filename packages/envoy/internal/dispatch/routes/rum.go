@@ -85,7 +85,8 @@ func (r *router) forwardRUM(w http.ResponseWriter, req *http.Request) {
 			out.Header.Set("Content-Type", contentType)
 		}
 		if response, err := rumClient.Do(out); err == nil {
-			defer response.Body.Close()
+			// Only the intake status is forwarded. A close error cannot change it.
+			defer func() { _ = response.Body.Close() }()
 			w.WriteHeader(response.StatusCode)
 			return
 		}

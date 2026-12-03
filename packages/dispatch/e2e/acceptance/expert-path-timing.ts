@@ -140,14 +140,14 @@ interface ReadOptions {
   issues: readonly [string, string];
   window: Window;
   requestWindow: Window;
-  logFile?: string;
-  logging?: Logging;
-  origin?: string;
+  logFile: string | undefined;
+  logging: Logging | undefined;
+  origin: string | undefined;
   withTq: boolean;
   journalPages: number;
-  rum?: RumScope;
-  provenance?: { server: string; merge: string; since: number; proof: string };
-  causes?: string;
+  rum: RumScope | undefined;
+  provenance: { server: string; merge: string; since: number; proof: string } | undefined;
+  causes: string | undefined;
 }
 
 function args(

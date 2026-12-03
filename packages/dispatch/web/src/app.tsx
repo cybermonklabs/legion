@@ -751,7 +751,9 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   );
   useLayoutEffect(() => {
     if (!rumTracking()) return;
-    const match = matchRoutes(createRoutesFromElements(dashboardRoutes), pathname)?.[0];
+    const routes = createRoutesFromElements(dashboardRoutes);
+    // React Router's JSX converter sets optional fields to undefined, which its matcher accepts.
+    const match = matchRoutes(routes as Parameters<typeof matchRoutes>[0], pathname)?.[0];
     const pattern = match?.route.path;
     if (pattern === undefined) return;
     const screen =
