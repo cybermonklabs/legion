@@ -50,10 +50,16 @@ type TaskState string
 const (
 	TaskWaiting TaskState = "waiting"
 	TaskRunning TaskState = "running"
+	TaskHeld    TaskState = "held"
 	TaskDone    TaskState = "done"
 	TaskStopped TaskState = "stopped"
 	TaskLeft    TaskState = "left"
 )
+
+// RunningOrHeld says whether state is running (TaskRunning) or held (TaskHeld): a held task stands
+// at its place as a running task of a held issue does, so each reader of a running task reads it as
+// one.
+func (state TaskState) RunningOrHeld() bool { return state == TaskRunning || state == TaskHeld }
 
 // The kinds of act a task stands at (TaskPlace.Kind), which are the kinds the count of starts keys
 // a place by (StepPlace.Kind) and a step record names: a step of the task, from place 1, and the
@@ -178,6 +184,8 @@ type ReturnCounts struct {
 // start gives it one (AssignTaskBranch), and JoinConflicts is the id of each need whose merge into
 // that branch GitHub refused as a conflict (SetJoinConflicts). Needs and JoinConflicts are nil
 // where they hold none.
+// HoldReason is why a held task is held, and HeldStart the start of the task that the open Dispatch
+// children of its issue hold; each is zero for every other task.
 type PlanTask struct {
 	Issue       string
 	Generation  uint64
@@ -201,6 +209,8 @@ type PlanTask struct {
 	Counts         ReturnCounts
 	Branch         string
 	JoinConflicts  []string
+	HoldReason     HoldReason
+	HeldStart      HeldStart
 }
 
 // BranchOf is the GitHub branch task works on, for the task of the issue keyed issueKey: the branch
@@ -284,7 +294,9 @@ func (p *StoredPlan) TaskOf(id string) (PlanTask, bool) {
 // or more than one task no task needs, which plan.Supported refuses. It is the one rule by which
 // the record reads the task that merges: the read of an issue's merge pull request
 // (MergePullRequest), the task that takes the issue's branch before its start
-// (takesIssueBranch) and the merge a clear saves (clearedMerge).
+// (takesIssueBranch), the merge a clear saves (clearedMerge) and the line of each task (Line),
+// whose retro and merge are that task's alone (Running, and the workflow's walk of each task,
+// Walk.Merges).
 func (p *StoredPlan) MergingTask() (string, bool) {
 	tasks := make([]plan.Task, len(p.Tasks))
 	for i, row := range p.Tasks {
@@ -296,19 +308,29 @@ func (p *StoredPlan) MergingTask() (string, bool) {
 	return "", false
 }
 
+// HoldsStarts says whether a task of p holds the start that the open Dispatch children of its issue
+// hold (PlanTask.HeldStart): the one rule by which the workflow reads a wait on children for each
+// task, from the task's own start, rather than from the issue's wait alone (Issue.ChildrenWait).
+// The move into awaiting_children writes a start on a task of a plan of several, and none on the
+// task of a plan of one, so the wait of an issue of one task, and a wait a release before this one
+// wrote, are read from the issue. A nil plan, of a generation with no plan rows, holds none.
+func (p *StoredPlan) HoldsStarts() bool {
+	return p != nil && slices.ContainsFunc(p.Tasks, func(task PlanTask) bool { return task.HeldStart != HeldStart{} })
+}
+
 // TaskOfBranch is the task of p whose branch branch is, for the issue keyed issueKey, and whether
 // one is: the one rule by which a pull request on branch is a task's (PullRequest.Task). A task
 // whose row holds branch is its task. A task whose row holds none (BranchOf reads the issue's own
 // branch for it, claim.IssueBranch) holds that branch, while no task's row holds it, in two cases
-// alone. It started (unstarted), as a task a release before tasks had branches of their own did,
-// on that branch; each start now gives a task its branch (AssignTaskBranch, which counts the
-// issue's branch given while a started task holds none). Or it has not started and takes the
-// issue's branch at its first start (takesIssueBranch). Any other task that has not started was
-// given no branch, and its first start can give it another than the issue's, so it holds none: no
-// pull request on the issue's branch is its own before then. A started task holds the branch
-// before one that has not. In the daemon a row of a started task holds no branch only for that
-// task of the release before, which ran plans of one task (plan.Supported); where several such
-// started tasks hold the branch, it is no one task's, and the answer is none.
+// alone. It started (unstarted) on that branch; each start now gives a task its branch
+// (AssignTaskBranch, which counts the issue's branch given while a started task holds none). Or
+// it has not started and takes the issue's branch at its first start (takesIssueBranch). Any
+// other task that has not started was given no branch, and its first start can give it another
+// than the issue's, so it holds none: no pull request on the issue's branch is its own before
+// then. A started task holds the branch before one that has not. In the daemon a row of a started
+// task holds no branch only for that task of the release before, which ran plans of one task
+// (plan.Supported); where several such started tasks hold the branch, it is no one task's, and the
+// answer is none.
 func (p StoredPlan) TaskOfBranch(issueKey, branch string) (string, bool) {
 	if branch == "" {
 		return "", false
@@ -389,19 +411,20 @@ func (t *PlanTask) Block() plan.Task {
 
 // Line is the line of phases a task on steps walks (plan.Line): the phase each step's role runs
 // as (plan.RunsAs) in the steps' order, step for a role the deployment defines, then the retro and
-// the merge.
-func Line(steps []PlanStep) []phase.Phase {
-	return plan.Line(NamedSteps(steps))
+// the merge where the task merges (merges: it is its plan's task that merges, MergingTask).
+func Line(steps []PlanStep, merges bool) []phase.Phase {
+	return plan.Line(NamedSteps(steps), merges)
 }
 
-// LineSteps is the part of line (Line) each step runs: all of it but the retro and the merge,
-// which end every line; nil for a line too short to hold them. It is the one reading of that
-// shape, for PhaseAt and the workflow's walk (Walk.steps).
+// LineSteps is the part of line (Line) each step runs: all of it but the retro and the merge
+// that end the line of a task that merges, and all of it for the line of a task that does not,
+// which ends at its last step. It is the one reading of that shape, for PhaseAt and the workflow's
+// walk (Walk.steps).
 func LineSteps(line []phase.Phase) []phase.Phase {
-	if len(line) < 2 {
-		return nil
+	if n := len(line); n >= 2 && line[n-2] == phase.Retro && line[n-1] == phase.Merging {
+		return line[:n-2]
 	}
-	return line[:len(line)-2]
+	return line
 }
 
 // PhaseAt is the one mapping of where a task stands to a phase: the phase an issue whose one task
@@ -467,26 +490,29 @@ func StepRoleAt(steps []PlanStep, place TaskPlace) claim.Role {
 	return ""
 }
 
-// Running is each running task of p (TaskRunning) and where it stands, in the order of p's tasks,
-// which is the order of their ids; nil where no task runs. Each RunningStep holds the task, its
-// place and the role that works its act, by the rule an issue's own read of its running steps
+// Running is each running task of p (TaskRunning), each held task among them (TaskHeld), and where
+// it stands, in the order of p's tasks, which is the order of their ids; nil where no task runs. A
+// held task is read as a running one (TaskState.RunningOrHeld). Each RunningStep holds the task,
+// its place and the role that works its act, by the rule an issue's own read of its running steps
 // reads (roleAt, as stepOfRow reads it for RunningOf): at the phase the act runs as (PhaseAt on
-// the task's Line), with the role the plan names for the step there (StepRoleAt).
-// register_plan's answer names those three, the agent an owner tells of a decision for the act
-// that runs now, since the task's text carries the decision to every later start of the task, and
-// the agent already at work reads no new start. A running task at no act, which PhaseAt reads as
-// admitted and so as the architect's, or at a step its steps do not hold, is an error: no plan
-// this release takes writes one, and no answer names a running task with no role.
+// the task's Line, whose retro and merge are the task that merges' alone), with the role the plan
+// names for the step there (StepRoleAt). register_plan's answer names those three, the agent an
+// owner tells of a decision for the act that runs now, since the task's text carries the decision
+// to every later start of the task, and the agent already at work reads no new start. A running
+// task at no act, which PhaseAt reads as admitted and so as the architect's, or at a step its steps
+// do not hold, is an error: no plan this release takes writes one, and no answer names a running
+// task with no role.
 func (p *StoredPlan) Running() ([]RunningStep, error) {
 	var running []RunningStep
+	merging, merges := p.MergingTask()
 	for _, task := range p.Tasks {
-		if task.State != TaskRunning {
+		if !task.State.RunningOrHeld() {
 			continue
 		}
 		var role claim.Role
 		if task.Place.Started() {
 			steps := p.Steps[task.Task]
-			role = roleAt(PhaseAt(Line(steps), task.Place, task.State), StepRoleAt(steps, task.Place))
+			role = roleAt(PhaseAt(Line(steps, merges && task.Task == merging), task.Place, task.State), StepRoleAt(steps, task.Place))
 		}
 		if role == "" {
 			return nil, fmt.Errorf("task %s of %s runs at %q %d, which no role of this release works", task.Task, task.Issue, task.Place.Kind, task.Place.Position)

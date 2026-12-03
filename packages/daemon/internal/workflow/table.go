@@ -93,15 +93,16 @@ var stepRows = []struct {
 }
 
 // TableOf is the complete transition table of an issue whose task walks line: the phases of its
-// steps in the task's order, which holds implementing, then retro and merging (plan.Line of a plan
-// plan.Validate took). Rows, not switch-case scheduling, define every phase change. Its rows, in
-// this order: the gate's opening, out of admitted into the first phase of the line; each phase's
-// rows on its role's trigger (stepRows); the merge, out of merging into done; and a backward row
-// from each phase of the line to each phase before it in the line (backwardRows). A head that
-// conflicts with its base moves no phase (merge_forward.go). A row into accepting starts nobody,
-// because accepting's role is the tree's architect; every other row into a phase of the line
-// starts its role. No row carries a status of its own: every status a row writes is its target
-// phase's, which PhaseStatus holds.
+// steps in the task's order, which holds implementing, then retro and merging where the task
+// merges (plan.Line of a plan plan.Validate took). Rows, not switch-case scheduling, define every
+// phase change. Its rows, in this order: the gate's opening, out of admitted into the first phase
+// of the line; each phase's rows on its role's trigger (stepRows), the last step of a line with no
+// retro moving to done, since its task is done there; the merge, out of merging into done, where
+// the line holds it; and a backward row from each phase of the line to each phase before it in the
+// line (backwardRows). A head that conflicts with its base moves no phase (merge_forward.go). A row
+// into accepting starts nobody, because accepting's role is the tree's architect; every other row
+// into a phase of the line starts its role, and a row into done starts nobody. No row carries a
+// status of its own: every status a row writes is its target phase's, which PhaseStatus holds.
 func TableOf(line []phase.Phase) []Row {
 	rows := []Row{{From: phase.Admitted, Trigger: TriggerGateOpened, Guard: allow, To: line[0], Effects: effectsInto(line[0])}}
 	for _, step := range stepRows {
@@ -111,14 +112,23 @@ func TableOf(line []phase.Phase) []Row {
 		}
 		to := step.to
 		if to == "" {
+			if at+1 == len(line) {
+				// The last step of a task that does not merge (plan.Line): its pass leaves the
+				// task done at that step.
+				rows = append(rows, Row{From: step.from, Trigger: step.trigger, Guard: step.guard, To: phase.Done,
+					Effects: []EffectKind{EffectNotice}})
+				continue
+			}
 			to = line[at+1]
 		}
 		rows = append(rows, Row{From: step.from, Trigger: step.trigger, Guard: step.guard, To: to, Effects: effectsInto(to)})
 	}
 	// The merger merges, and the merge is what ends merging: the daemon submits none and reads
 	// GitHub's merge of the pull request as the phase's own terminating fact.
-	rows = append(rows, Row{From: phase.Merging, Trigger: TriggerPullRequestMerged, Guard: allow, To: phase.Done,
-		Effects: []EffectKind{EffectSuspend, EffectNotice, EffectLinger}})
+	if slices.Contains(line, phase.Merging) {
+		rows = append(rows, Row{From: phase.Merging, Trigger: TriggerPullRequestMerged, Guard: allow, To: phase.Done,
+			Effects: []EffectKind{EffectSuspend, EffectNotice, EffectLinger}})
+	}
 	return append(rows, backwardRows(line)...)
 }
 
