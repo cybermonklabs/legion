@@ -8,6 +8,7 @@ package workflow
 
 import (
 	"context"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -18,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -149,6 +151,44 @@ func TestAStopOfATaskOfOneRoleHoldsOnlyTheTasksThatNeedIt(t *testing.T) {
 	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Held || issue.Hold == nil ||
 		*issue.Hold != (record.Hold{From: phase.Reviewing, Reason: record.HoldTaskStopped}) {
 		t.Fatalf("%s once a is done stands in %s (hold %+v), want held from reviewing, c's phase, for the stopped task", root.Key, issue.Phase, issue.Hold)
+	}
+}
+
+// A version that changes the stopped task of a held issue starts that task again at its first
+// step, where its needs are done, whatever the role of its step, and the issue's hold goes: of the
+// plan seedRolesAToE writes, b done and c stopped by its owner, a's implementation leaves a done
+// and nothing running, so the issue is held from reviewing for the stopped task. A version that
+// changes c's text starts c's reviewer again at its step, d waits for c, and the issue stands in
+// reviewing with no hold. c's start again is the one start the version queues (startsSince).
+//
+// The fault it catches is a held issue that a change of its stopped task leaves held (its control,
+// ctl-version-ends-stop.patch: afterVersion ending no stop of a held issue, under which c stays
+// stopped and the issue held).
+func TestAVersionThatChangesTheStoppedTaskOfAnotherRoleStartsItAgain(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Admitted)
+	stoppedC(t, pool, engine, root)
+	taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
+	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Held || issue.Hold == nil {
+		t.Fatalf("premise: %s once a is done stands in %s (hold %+v), want held for the stopped c", root.Key, issue.Phase, issue.Hold)
+	}
+	mark := lastOutboxID(t, pool)
+
+	mustTake(t, "version 2", applyFacts(t, pool, engine)("version-2", laterVersion(t, root.Key, root.Generation, 2,
+		keyed(t, "a", "", []string{"implementer:a"}), keyed(t, "b", "", []string{"tester:b"}),
+		keyed(t, "c", " Again.", []string{"reviewer:c"}, "b"), keyed(t, "d", "", []string{"tester:d"}, "a", "c"),
+		keyed(t, "e", "", []string{"implementer:e"}, "d"))))
+
+	tasks := tasksOf(t, pool, engine, root.Key)
+	assertTask(t, tasks, "c", record.TaskRunning, stepPlace(1))
+	assertTask(t, tasks, "d", record.TaskWaiting, record.TaskPlace{})
+	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Reviewing || issue.Hold != nil {
+		t.Fatalf("%s after version 2 changed the stopped c stands in %s (hold %+v), want reviewing with no hold", root.Key, issue.Phase, issue.Hold)
+	}
+	if starts := startsSince(t, pool, root.Key, mark); len(starts) != 1 || starts[0].Role != claim.RoleReviewer || starts[0].PlanTask != "c" {
+		t.Fatalf("version 2 queued the starts %+v on %s, want the one of c's reviewer", starts, root.Key)
 	}
 }
 
@@ -314,6 +354,77 @@ func TestAReadyStartOfAPlanOfOneTaskReadsThePlanTwice(t *testing.T) {
 	assertTask(t, tasksOf(t, pool, engine, root.Key), "a", record.TaskRunning, stepPlace(1))
 	if starts := startsOfTask(t, pool, root.Key, claim.RoleImplementer, "a"); len(starts) != 1 {
 		t.Fatalf("the implementer's starts of a = %+v, want one", starts)
+	}
+}
+
+// A later version adds, changes and removes tasks by the state of each, whatever the roles of
+// their steps. Of tasks a (`implementer:a reviewer:ar`, running at its implementer's step), g
+// (`tester:g`, needing a), k (`tester:k`, needing a) and z (`implementer:z`, needing g and k, the
+// task that merges), version 2 adds f (`implementer:f`, needing g, which z now needs in place of g
+// and k), changes g's steps to `tester:g reviewer:gr` and removes k, none of which has started:
+// Legion takes it, f and g wait, g with its two steps, and k is gone, never started. Version 3
+// changes the steps of the running a and is refused with the one reason that names a, and a keeps
+// the steps it started with: its review approved, a is done at step 2, its last. g, whose need is
+// done, starts and runs its changed steps, its tester's pass moving it to its new review; no tester
+// of k ever starts.
+//
+// The fault it catches is a version that changes what runs (its control,
+// ctl-running-change.patch: plan.RunningChange taking every change of a running task, under which
+// version 3 is taken and the assertion of the refusal fails).
+func TestAVersionAddsChangesAndRemovesTasksOfTwoRoles(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Implementing)
+	seedTasks(t, pool, root.Key, root.Generation,
+		planTask{id: "a", steps: []string{"implementer:a", "reviewer:ar"}, agents: []claim.Agent{"implementer", "reviewer"}, state: record.TaskRunning, place: stepPlace(1)},
+		planTask{id: "g", steps: []string{"tester:g"}, agents: []claim.Agent{"tester"}, needs: []string{"a"}, state: record.TaskWaiting},
+		planTask{id: "k", steps: []string{"tester:k"}, agents: []claim.Agent{"tester"}, needs: []string{"a"}, state: record.TaskWaiting},
+		planTask{id: "z", steps: []string{"implementer:z"}, agents: []claim.Agent{"implementer"}, needs: []string{"g", "k"}, state: record.TaskWaiting})
+	apply := applyFacts(t, pool, engine)
+	aBlock := keyed(t, "a", "", []string{"implementer:a", "reviewer:ar"})
+	fBlock := keyed(t, "f", "", []string{"implementer:f"}, "g")
+	gChanged := keyed(t, "g", "", []string{"tester:g", "reviewer:gr"}, "a")
+	zBlock := keyed(t, "z", "", []string{"implementer:z"}, "f")
+
+	mustTake(t, "version 2", apply("version-2", laterVersion(t, root.Key, root.Generation, 2, aBlock, fBlock, gChanged, zBlock)))
+
+	tasks := tasksOf(t, pool, engine, root.Key)
+	assertTask(t, tasks, "a", record.TaskRunning, stepPlace(1))
+	assertTask(t, tasks, "f", record.TaskWaiting, record.TaskPlace{})
+	assertTask(t, tasks, "g", record.TaskWaiting, record.TaskPlace{})
+	assertTask(t, tasks, "z", record.TaskWaiting, record.TaskPlace{})
+	if _, ok := tasks["k"]; ok {
+		t.Fatalf("the plan of %s holds k after version 2 removed it", root.Key)
+	}
+	if got := stepWords(t, pool, engine, root.Key, "g"); !slices.Equal(got, []string{"tester:g", "reviewer:gr"}) {
+		t.Fatalf("task g's steps after version 2 = %v, want tester:g reviewer:gr", got)
+	}
+
+	result := apply("version-3", laterVersion(t, root.Key, root.Generation, 3,
+		keyed(t, "a", "", []string{"implementer:a", "tester:at"}), fBlock, gChanged, zBlock))
+
+	if want := intake.PlanRefused([]plan.Refusal{plan.RunningTaskChanged("a")}); !reflect.DeepEqual(result.Refusal, want) {
+		t.Fatalf("version 3, which changes the steps of the running a, = %+v, want refused with the one reason of a, %+v", result.Refusal, want)
+	}
+	if got := stepWords(t, pool, engine, root.Key, "a"); !slices.Equal(got, []string{"implementer:a", "reviewer:ar"}) {
+		t.Fatalf("task a's steps after version 3 was refused = %v, want the steps it started with", got)
+	}
+
+	taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
+	taskMoves(t, pool, engine, root.Key, "a", TriggerReviewApproved, "")
+	tasks = tasksOf(t, pool, engine, root.Key)
+	assertTask(t, tasks, "a", record.TaskDone, stepPlace(2))
+	assertTask(t, tasks, "g", record.TaskRunning, stepPlace(1))
+	taskMoves(t, pool, engine, root.Key, "g", TriggerTesterPassed, "")
+
+	tasks = tasksOf(t, pool, engine, root.Key)
+	assertTask(t, tasks, "g", record.TaskRunning, stepPlace(2))
+	if a, g := startsOfTask(t, pool, root.Key, claim.RoleReviewer, "a"), startsOfTask(t, pool, root.Key, claim.RoleReviewer, "g"); len(a) != 1 || len(g) != 1 {
+		t.Fatalf("the reviewer's starts of %s are a's %+v and g's %+v, want a's review, then g's on its changed steps", root.Key, a, g)
+	}
+	if starts := startsOfTask(t, pool, root.Key, claim.RoleTester, "k"); len(starts) != 0 {
+		t.Fatalf("the tester's starts of k = %+v, want none: k never started", starts)
 	}
 }
 
