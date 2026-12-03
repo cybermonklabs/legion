@@ -50,10 +50,11 @@ func countedStatementDifferences(name string, size int, none *countedStatementRu
 // two sizes, except that nested directives use the full body's count per character
 // for statements. A zero stage reading records no work in that stage.
 //
-// Each target carries the floor from the row this leaf replaces: the smallest coefficient c
-// of added work c·n² that fails that row at that row's sizes. A leaf with no such row uses u/2,
-// where u is the number of body characters in one unit. This models rereading or copying the rest
-// of the input at each unit, at one statement or one byte per character. Never raise a target.
+// Each target carries the floor from the counted row this leaf replaces: the smallest coefficient c
+// of added work c·n² that fails that row at that row's sizes. A leaf whose replaced row was timed,
+// or that replaces no row, uses u/2, where u is the number of body characters in one unit. This
+// models rereading or copying the rest of the input at each unit, at one statement or one byte per
+// character. Never raise a target.
 //
 // With n₁ and n₂ the two sizes in builder units, set:
 //
