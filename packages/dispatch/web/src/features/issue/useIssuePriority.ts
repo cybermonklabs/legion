@@ -3,12 +3,12 @@ import { pickLook } from "./issue-field-looks";
 import { issuePriority, type PriorityView } from "./issue-priority";
 import { type IssueFieldWrite, useIssueFieldWrite } from "./useIssueFieldWrite";
 
-/** The priority's write, without `error`: a refused one shows a fixed line (`PriorityControl`),
- *  not the server's reason, and a stopped one what it may have done (`stopped`). `submit` takes a
- *  priority for the issue's own, or null to unset it; `shown` is the priority the picker draws,
- *  the one the issue works at with the issue it comes from. */
+/** The priority's write, without `error` and `code`: a refused one shows a fixed line
+ *  (`PriorityControl`), not the server's reason, and a stopped one what it may have done
+ *  (`stopped`). `submit` takes a priority for the issue's own, or null to unset it; `shown` is the
+ *  priority the picker draws, the one the issue works at with the issue it comes from. */
 export interface IssuePriorityWrite
-  extends Omit<IssueFieldWrite<IssuePriority | null>, "error" | "shown"> {
+  extends Omit<IssueFieldWrite<IssuePriority | null>, "code" | "error" | "shown"> {
   readonly shown: PriorityView;
 }
 
