@@ -114,7 +114,7 @@ func rankLaneHasBoardLock(t *testing.T, ctx context.Context, database *store.Sto
 		select 1 from pg_locks where pid = $1 and granted = $2
 		and locktype = 'advisory' and mode = 'ExclusiveLock' and objsubid = 1
 		and ((classid::bigint << 32) | objid::bigint) = hashtext($3)::bigint
-	)`, pid, granted, rankorder.Board(project).LockKey()).Scan(&exists); err != nil {
+	)`, pid, granted, "issue-rank:"+project).Scan(&exists); err != nil {
 		t.Fatal(err)
 	}
 	return exists

@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/pglisten"
 )
 
@@ -42,18 +43,8 @@ import (
 const (
 	testHooksChannel    = "dispatch_test_hooks"
 	testHookAcksChannel = "dispatch_test_hook_acks"
-	// testHookLockNamespace is the first key of every test-hook lock ("HOOK"), in the two-key form
-	// so it can never collide with the single-key locks internal/dispatch/docs takes, and apart
-	// from the other two-key namespaces of the server: the loop leases' (duty.leaseNamespace,
-	// "LOOP"), the copy locks' (docs.copiedAsksLockNamespace, "COPY"), the owner locks'
-	// (store.OwnerLockNamespace, "OWNR"), a conditional edit's admission's
-	// (docs.conditionalEditQueueLockNamespace, "QUEU"),
-	// a person's marks' (personMarksLockNamespace, "MARK"), the issue dependencies'
-	// (lockProjectIssueDependencies), the deployment's own issue dependencies'
-	// (lockDeploymentIssueDependencies) and the boot's repository rename pass's
-	// (store.repoRenameLockNamespace, "RNAM"). The second key is the listening connection's
-	// backend pid, which no other live connection has, so two processes' keys never meet.
-	testHookLockNamespace int32 = 0x484F4F4B
+	// See advisorystore for the test-hook lock's namespace and backend PID key.
+	testHookLockNamespace = advisorystore.TestHookNamespace
 	// testHookTimeout bounds a call: the wait for this process's own listener, and then for every
 	// other process's acknowledgement. A hook's own work - closing streams, or quiesce's flush of
 	// each live document - takes milliseconds in a test; ten seconds is a process that is not
@@ -183,7 +174,7 @@ func (f *testHookFanout) dial(ctx context.Context) (*pgx.Conn, error) {
 	key := int32(conn.PgConn().PID())
 	var held bool
 	if _, err = conn.Exec(ctx, "listen "+testHooksChannel+"; listen "+testHookAcksChannel); err == nil {
-		err = conn.QueryRow(ctx, `select pg_try_advisory_lock($1, $2)`, testHookLockNamespace, key).Scan(&held)
+		held, err = advisorystore.LockTestHook(conn).Try(ctx, conn)
 	}
 	if err == nil && !held {
 		err = fmt.Errorf("test-hook lock %d is held by another connection", key)

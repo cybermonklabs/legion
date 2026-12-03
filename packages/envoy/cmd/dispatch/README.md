@@ -2017,6 +2017,9 @@ So for each surface the two builds share, this is what build N+1 may change whil
   A build that names no protocol reads as 0, and migration `20261202073945_owner_lock_gate_retired` refuses its publish and its registration with SQLSTATE `23514` and `<table> refuses owner-lock protocol 0; use legion-envoy-v32.1.0 or later`.
   The dashboard publish comes before the boot's repairs and background writes and stops a protocol-0 image before it can write; a build started with no web files reaches the refusal at registration instead.
   The read phase takes the advisory owner lock alone, with no fleet read or owner-row lock.
+  This build takes the `advisorystore` owner locks one kind per statement: documents, then issues, then projects. The last release sorts across kinds by hash.
+  Two writers on different builds can deadlock during a roll if they share two owners of different kinds and take them in opposite orders.
+  Postgres aborts one transaction after `deadlock_timeout`; neither write is applied in part.
 
 - **Retiring the owner lock gate.**
   The rollback floor above keeps protocol-0 builds out of the fleet; the migration's two windows are a best-effort guard for a protocol-0 process already serving, since a refused heartbeat can leave that process serving.
@@ -2029,6 +2032,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
 
 - **Rank locks.**
   Both builds share each board's rank lock and the priority list's rank lock, and they normally take these locks in the same order.
+  This build takes them through the `issue-rank` and `priority-rank` rows in `advisorystore`.
   While the last release serves, two board PATCHes, one on each build, can deadlock if they name the same issue as the moved issue or a neighbour: the last release takes the rank lock before the issues' owner locks, and this build takes them in the opposite order.
   Two such PATCHes can also deadlock when they reparent into the same root of The Spec, because this build takes the spec terms lock before the rank lock.
   The last release's own create, board PATCH and `/api/v1` read mark can also deadlock: the create takes the project's owner lock before the rank lock, the PATCH takes the rank lock before the issue's owner lock, and the read mark takes the issue's owner lock before the project's.

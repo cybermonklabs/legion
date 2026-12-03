@@ -3,6 +3,7 @@ package processes
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"slices"
 	"strings"
@@ -838,19 +839,22 @@ func waitForConnectionHeld(t *testing.T, registration *Registration) {
 	}
 }
 
-// EarlierLegionIntake uses the prune age to count a process until its row can be pruned.
-// The store cannot import this package, so the two declarations must agree.
-func TestTheOwnerLockLegacyWindowIsThePruneAge(t *testing.T) {
+func TestTheGateRetirementWaitsThePruneAgeAndTheMarkHour(t *testing.T) {
 	t.Parallel()
-	if store.OwnerLockLegacyWindow != PruneAge {
-		t.Errorf("store.OwnerLockLegacyWindow is %s and PruneAge %s; want them equal", store.OwnerLockLegacyWindow, PruneAge)
+	migration, err := store.MigrationText(20261202073945)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := fmt.Sprintf("heartbeat_at > pg_catalog.now() - interval '%d minutes'", (PruneAge+time.Hour)/time.Minute)
+	if !strings.Contains(migration, want) {
+		t.Errorf("the gate retirement must check for a heartbeat within the prune age plus one hour: %s", want)
 	}
 }
 
 // A process registers at this build's Legion state intake (LegionStateIntake), which no Instance
 // carries, so a fleet of this build alone holds no earlier one. A row of a build before it names
 // no legion_state_intake and reads the column's default, 0: EarlierLegionIntake counts it while its
-// heartbeat is within store.OwnerLockLegacyWindow of the database's now(), not once it is older.
+// heartbeat is within PruneAge of the database's now(), not once it is older.
 func TestEarlierLegionIntakeCountsARowOfAnEarlierBuildUntilItIsPruned(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -887,12 +891,12 @@ func TestEarlierLegionIntakeCountsARowOfAnEarlierBuildUntilItIsPruned(t *testing
 	if !earlier("a live row of an earlier build") {
 		t.Error("a live row of an earlier build is not an earlier Legion intake, want it to be")
 	}
-	ageHeartbeat(t, database, id, store.OwnerLockLegacyWindow-time.Minute)
+	ageHeartbeat(t, database, id, PruneAge-time.Minute)
 	if !earlier("a row of an earlier build that stopped heartbeating inside the window") {
-		t.Errorf("a row of an earlier build silent for %s is not an earlier Legion intake, want it counted until %s", store.OwnerLockLegacyWindow-time.Minute, store.OwnerLockLegacyWindow)
+		t.Errorf("a row of an earlier build silent for %s is not an earlier Legion intake, want it counted until %s", PruneAge-time.Minute, PruneAge)
 	}
-	ageHeartbeat(t, database, id, store.OwnerLockLegacyWindow+time.Minute)
+	ageHeartbeat(t, database, id, PruneAge+time.Minute)
 	if earlier("a row of an earlier build silent past the window") {
-		t.Errorf("a row of an earlier build silent for %s is an earlier Legion intake, want none past %s", store.OwnerLockLegacyWindow+time.Minute, store.OwnerLockLegacyWindow)
+		t.Errorf("a row of an earlier build silent for %s is an earlier Legion intake, want none past %s", PruneAge+time.Minute, PruneAge)
 	}
 }

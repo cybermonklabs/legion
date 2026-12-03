@@ -23,7 +23,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/rankorder"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -351,9 +350,9 @@ func assertRankStatementOrder(t *testing.T, trace *storetest.StatementTrace, nam
 	if rankCount != 1 {
 		t.Fatalf("rank lock statements = %d, want exactly one:%s", rankCount, listing.String())
 	}
-	wantRank := "hashtext:" + rankorder.PriorityList().LockKey()
+	wantRank := "hashtext:priority-rank"
 	if request.project != "" {
-		wantRank = "hashtext:" + rankorder.Board(request.project).LockKey()
+		wantRank = "hashtext:issue-rank:" + request.project
 	}
 	if found := storetest.ClassifyStatement(rankTx[rankIndex]).Keys; !slices.Equal(found, []string{wantRank}) {
 		t.Errorf("statement %d: rank lock keys = %v, want %s", rankIndex, found, wantRank)

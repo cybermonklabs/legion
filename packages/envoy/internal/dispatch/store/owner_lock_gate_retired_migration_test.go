@@ -5,7 +5,6 @@ import (
 	"io/fs"
 	"strings"
 	"testing"
-	"time"
 )
 
 const ownerLockGateRetiredVersion = 20261202073945
@@ -163,13 +162,8 @@ func gateRetirementCensusSQL(t *testing.T) string {
 	return string(censusSQL)
 }
 
-func TestTheGateRetirementsWindowsArePruneAgeAndTheMarkHour(t *testing.T) {
+func TestTheGateRetirementsCensusUsesTheMigrationsWindows(t *testing.T) {
 	t.Parallel()
-	// processes.TestTheOwnerLockLegacyWindowIsThePruneAge ties this value to the registry.
-	const processWindow = 70 * time.Minute
-	if want := OwnerLockLegacyWindow + time.Hour; processWindow != want {
-		t.Errorf("the process guard is %s, want the registry's prune age plus one hour (%s)", processWindow, want)
-	}
 	migration, err := MigrationText(ownerLockGateRetiredVersion)
 	if err != nil {
 		t.Fatal(err)

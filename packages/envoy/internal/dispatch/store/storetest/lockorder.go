@@ -12,7 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/multitracer"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/rankorder"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // CombineTracers composes query and batch tracers on one Traced pool. Callbacks run in
@@ -233,40 +233,41 @@ var (
 	writeTable  = regexp.MustCompile(`\b(?:insert into|update|delete from) (?:only )?([a-z_][a-z_0-9.]*)`)
 	rowLockSQL  = regexp.MustCompile(`\bfor (?:no key update|key share|update|share)\b`)
 
-	boardRankLockPrefix    = rankorder.Board("").LockKey()
-	priorityRankLockKey    = rankorder.PriorityList().LockKey()
-	legacyBoardRankLock    = "select pg_advisory_xact_lock(hashtext('" + boardRankLockPrefix + "'"
-	legacyPriorityRankLock = "select pg_advisory_xact_lock(hashtext('" + priorityRankLockKey + "'))"
+	boardRankLock            = normalizedSQL(advisorystore.IssueRank.Statements[0].SQL)
+	priorityRankLock         = normalizedSQL(advisorystore.PriorityRank.Statements[0].SQL)
+	projectDependencyLock    = normalizedSQL(advisorystore.ProjectIssueDependencies.Statements[0].SQL)
+	deploymentDependencyLock = normalizedSQL(advisorystore.DeploymentIssueDependencies.Statements[0].SQL)
+	specTermsLock            = normalizedSQL(advisorystore.SpecTerms.Statements[0].SQL)
+	documentRoomLock, _      = advisorystore.LockDocumentRoom("", advisorystore.Exclusive, advisorystore.Transaction).SQL()
 )
 
 func normalizedSQL(sql string) string {
 	return strings.Join(strings.Fields(strings.ToLower(sqlComments.ReplaceAllString(sql, " "))), " ")
 }
 
-// ClassifyStatement recognises Dispatch's advisory-lock SQL and SQL row effects. It
-// recognises both the old inline rank keys and the allocator's bound hashtext key.
+// ClassifyStatement recognises Dispatch's advisory-lock SQL and SQL row effects.
 func ClassifyStatement(s TracedStatement) StatementEffect {
 	sql := normalizedSQL(s.SQL)
-	switch {
-	case strings.Contains(sql, "public.owner_lock("):
+	switch sql {
+	case advisorystore.OwnerLockStatement, advisorystore.OwnersLockShared, advisorystore.OwnersTryLock:
 		if len(s.Args) > 1 {
 			keys, _ := s.Args[1].([]string)
 			return ownerEffect(keys)
 		}
-	case strings.HasPrefix(sql, "select pg_advisory_xact_lock(") && strings.HasSuffix(sql, " as owner_lock"):
+	case advisorystore.OwnerWriteLock:
 		return ownerEffect([]string{statementArg(s.Args, 1)})
-	case sql == "select pg_advisory_xact_lock(hashtext('dispatch-issue-dependencies'), hashtext($1))":
+	case projectDependencyLock:
 		return StatementEffect{Class: DependencyLock, Keys: []string{"dependency:" + statementArg(s.Args, 0)}}
-	case sql == "select pg_advisory_xact_lock(hashtext('dispatch-issue-dependencies-deployment'), 0)":
+	case deploymentDependencyLock:
 		return StatementEffect{Class: DependencyLock, Keys: []string{"dependency:deployment"}}
-	case strings.HasPrefix(sql, legacyBoardRankLock):
-		return hashLockEffect(boardRankLockPrefix + statementArg(s.Args, 0))
-	case sql == legacyPriorityRankLock:
-		return hashLockEffect(priorityRankLockKey)
-	case sql == "select pg_advisory_xact_lock(hashtext($1))":
-		return hashLockEffect(statementArg(s.Args, 0))
-	case sql == "select pg_advisory_xact_lock(hashtext('spec-terms:' || $1))":
-		return hashLockEffect("spec-terms:" + statementArg(s.Args, 0))
+	case boardRankLock:
+		return StatementEffect{Class: RankLock, Keys: []string{"hashtext:" + advisorystore.IssueRank.Key.First.Text + statementArg(s.Args, 0)}}
+	case priorityRankLock:
+		return StatementEffect{Class: RankLock, Keys: []string{"hashtext:" + advisorystore.PriorityRank.Key.First.Text}}
+	case specTermsLock:
+		return StatementEffect{Class: AdvisoryLock, Keys: []string{"hashtext:spec-terms:" + statementArg(s.Args, 0)}}
+	case documentRoomLock:
+		return StatementEffect{Class: AdvisoryLock, Keys: []string{"hashtext:" + statementArg(s.Args, 0)}}
 	}
 
 	// Find writes inside WITH as well as at the statement head, but do not count
@@ -282,7 +283,7 @@ func ClassifyStatement(s TracedStatement) StatementEffect {
 		return StatementEffect{Class: RowWrite, Tables: tables}
 	case rowLockSQL.MatchString(words):
 		return StatementEffect{Class: RowLock}
-	case strings.Contains(words, "pg_advisory_") || strings.Contains(words, "pg_try_advisory_"):
+	case advisorystore.HasAdvisoryBuiltin(words):
 		return StatementEffect{Class: AdvisoryLock, Keys: []string{fmt.Sprintf("advisory:%s:%v", sql, s.Args)}}
 	case sql == "begin" || sql == "commit" || sql == "rollback" || strings.HasPrefix(sql, "begin "):
 		return StatementEffect{Class: TransactionSQL}
@@ -297,14 +298,6 @@ func statementArg(args []any, index int) string {
 	}
 	s, _ := args[index].(string)
 	return s
-}
-
-func hashLockEffect(key string) StatementEffect {
-	class := AdvisoryLock
-	if key == priorityRankLockKey || strings.HasPrefix(key, boardRankLockPrefix) {
-		class = RankLock
-	}
-	return StatementEffect{Class: class, Keys: []string{"hashtext:" + key}}
 }
 
 func ownerEffect(owners []string) StatementEffect {

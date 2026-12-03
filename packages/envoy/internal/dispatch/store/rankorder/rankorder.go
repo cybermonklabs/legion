@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/rank"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // PriorityRankKey is a priority's order key as every read that orders or compares one takes it:
@@ -71,23 +72,19 @@ func newKeySource(s keySource) keySource {
 // Collection is the key source and advisory lock for one ordered collection.
 type Collection struct {
 	source  *keySource
-	lockKey string
 	name    string
 	project string
 }
 
 // Board is one project's issue board.
 func Board(project string) Collection {
-	return Collection{source: &boardSource, lockKey: "issue-rank:" + project, name: "project", project: project}
+	return Collection{source: &boardSource, name: "project", project: project}
 }
 
 // PriorityList is the single priority order, which is shared by all projects.
 func PriorityList() Collection {
-	return Collection{source: &prioritySource, lockKey: "priority-rank", name: "priority"}
+	return Collection{source: &prioritySource, name: "priority"}
 }
-
-// LockKey is the unhashed advisory lock key, for identifying it in statement traces.
-func (c Collection) LockKey() string { return c.lockKey }
 
 // Held proves that Lock acquired the collection's advisory lock in tx.
 type Held struct {
@@ -100,15 +97,16 @@ func Lock(ctx context.Context, tx pgx.Tx, collection Collection) (Held, error) {
 	if collection.source == nil {
 		return Held{}, errors.New("rank allocation requires a collection")
 	}
-	if err := lockCollection(ctx, tx, collection.lockKey); err != nil {
+	var take advisorystore.Take
+	if collection.source == &boardSource {
+		take = advisorystore.LockIssueRank(collection.project)
+	} else {
+		take = advisorystore.LockPriorityRank()
+	}
+	if _, err := take.Exec(ctx, tx); err != nil {
 		return Held{}, fmt.Errorf("lock %s rank allocation: %w", collection.name, err)
 	}
 	return Held{collection: collection, tx: tx}, nil
-}
-
-func lockCollection(ctx context.Context, tx pgx.Tx, key string) error {
-	_, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext($1))`, key)
-	return err
 }
 
 // Queryer reads a rank without changing rows or acquiring locks.

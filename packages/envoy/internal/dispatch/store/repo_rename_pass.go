@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // The rename pass writes the new name of each rename pair (RepoRename) in place of its old name,
@@ -50,17 +52,8 @@ import (
 // key. Where two rows under the old name meet, the row whose repository sorts first stays and is
 // then written.
 
-// repoRenameLockNamespace is the first key of the transaction advisory lock each line of the pass
-// takes ("RNAM"), with 0 as its second key. Two processes that boot at once take turns on each
-// line, and the second finds nothing left to write. It is the two-key form, which Postgres keeps
-// apart from the single-key locks. The other first keys of the two-key space are the copy locks'
-// (docs.copiedAsksLockNamespace), the owner locks' (OwnerLockNamespace), the loop leases'
-// (duty.leaseNamespace), the test hooks' (the api
-// package's testHookLockNamespace), a conditional edit's admission's
-// (docs.conditionalEditQueueLockNamespace), the issue dependencies' (api's
-// lockProjectIssueDependencies) and the deployment's own issue dependencies' (api's
-// lockDeploymentIssueDependencies), none of them this one.
-const repoRenameLockNamespace int32 = 0x524E414D
+// Each line of the pass takes the repo-rename lock in advisorystore. Two processes that boot at once
+// take turns on each line, and the second finds nothing left to write.
 
 // repoRenameLockTimeout is how long a statement of the pass waits for a lock: the advisory lock
 // of a line that another process is writing, or a row that a request holds. A line that waits
@@ -188,7 +181,7 @@ func rewriteRepoRenameLine(ctx context.Context, pool *Pool, line repoRenameLine,
 	if _, err := tx.Exec(ctx, repoRenameLockTimeout); err != nil {
 		return 0, 0, fmt.Errorf("set the lock timeout: %w", err)
 	}
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock($1, 0)`, repoRenameLockNamespace); err != nil {
+	if _, err := advisorystore.LockRepoRename().Exec(ctx, tx); err != nil {
 		return 0, 0, fmt.Errorf("take the pass's lock: %w", err)
 	}
 	var held []string

@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // The coverage counts are kept by triggers as delta rows (migration
@@ -28,9 +29,9 @@ import (
 // nothing yet and records that it ended; and the loop that runs them (RunCounts).
 //
 // The fold, the recount and the fill each take one advisory lock inside their own transaction
-// (countsLock), never a session lock on a pooled connection, so the lock ends with the transaction.
-// A fold and recount cannot run at once, even on different processes during a roll, so a fold
-// never adds to a base row that a recount is replacing.
+// (advisorystore.LockSearchCoverageCounts), never a session lock on a pooled connection, so the
+// lock ends with the transaction. A fold and recount cannot run at once, even on different
+// processes during a roll, so a fold never adds to a base row that a recount is replacing.
 
 // The counts loop's periods and bounds (RunCounts): a fold every 10 s, plus a jitter of up to 1 s;
 // and after a failed fill, or a failed recount, a wait whose first bound is 10 s, each later bound
@@ -86,10 +87,6 @@ func recountSchedule(timeout time.Duration) (interval, jitter time.Duration) {
 	}
 	return 11*time.Minute - timeout, 0
 }
-
-// countsLock takes the one transaction-scoped advisory lock the fold, the recount and the fill
-// share (pg_advisory_xact_lock), which ends with the transaction that took it.
-const countsLock = `select pg_advisory_xact_lock(hashtext('search-coverage-counts'))`
 
 // foldDeltas moves every delta row its snapshot sees into the base: it deletes them and adds their
 // sums to the base rows of their classes, in one statement, so a reader sees the delta rows or the
@@ -223,7 +220,7 @@ var errFillMadeToFail = errors.New("the search coverage counts fill was made to 
 
 // countsTransaction runs fn in a transaction of its own whose statements each run under the time
 // left on c until deadline, the deadline of ctx that every caller sets on c (the recount's, the
-// fill's, the fold's), after taking countsLock when locked. The deadline comes as a value, not
+// fill's, the fold's), after taking the counts lock when locked. The deadline comes as a value, not
 // from ctx: a context a clocktest.Fake made keeps its deadline to itself. It commits when fn
 // answers nil. The rollback runs on a context ctx's end does not end, so a loop stopped
 // mid-statement still hands its connection back to the pool.
@@ -242,12 +239,15 @@ func countsTransaction(ctx context.Context, c clock.Clock, deadline time.Time, d
 		defer cancel()
 		_ = tx.Rollback(rollback)
 	}()
-	setup, failed := store.StatementTimeoutSetting(deadline.Sub(c.Now())), "bound the statements"
+	setup := store.StatementTimeoutSetting(deadline.Sub(c.Now()))
 	if locked {
-		setup, failed = setup+"; "+countsLock, "bound the statements and take the counts lock"
-	}
-	if _, err := tx.Exec(ctx, setup); err != nil {
-		return fmt.Errorf("%s: %w", failed, err)
+		lock := advisorystore.LockSearchCoverageCounts()
+		fragment, _ := lock.SQL()
+		if _, err := lock.Embed(setup+"; "+fragment).Exec(ctx, tx); err != nil {
+			return fmt.Errorf("bound the statements and take the counts lock: %w", err)
+		}
+	} else if _, err := tx.Exec(ctx, setup); err != nil {
+		return fmt.Errorf("bound the statements: %w", err)
 	}
 	if err := fn(tx); err != nil {
 		return err

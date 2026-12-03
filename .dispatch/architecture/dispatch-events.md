@@ -6,7 +6,7 @@ paths: [packages/envoy/internal/dispatch/events, packages/envoy/internal/dispatc
 ---
 The append-only event log nearly every Dispatch write lands in (a settings write such as `putDeliverySettings` is a bare pool write with no event).
 An append to an existing owner (`Broker.QueueAppend`) puts its statements on the write phase's batch (`store.WriteBatch`).
-It takes the owner's advisory lock (`store.QueueLockOwner`), which returns at once if the transaction took it in the read phase.
+It takes the owner's advisory lock through `store.QueueOwnerRow` and the matching `advisorystore` owner row; the lock returns at once if the transaction took it in the read phase.
 Then it locks the owner's row `for no key update` and takes the transaction id (`pg_current_xact_id`) in that statement, before the insert draws an event id.
 The insert takes the next sequence from the owner row and advances its `last_seq` and, for an issue, `updated_at` in the same statement.
 An ownerless, session-addressed event queues only the transaction-id statement before its insert.
@@ -18,7 +18,8 @@ An `ask.opened` payload records its own event id through the events id sequence'
 So nothing is read back in Go between the statements, and the whole append goes to Postgres with the rest of the write phase in one round trip;
 the appended event (id, sequence, time, project) reaches the caller through a callback once the batch has run.
 `Broker.Append` is the same statements sent at once as a batch of their own.
-`LockOwners` takes the locks of several owners up front, sorted and deduplicated by lock key (`store.LockOwners`), so two transactions never take shared owners in opposite orders.
+`LockOwners` takes the locks of several owners up front, one statement per kind in document, issue, project order (`store.LockOwners`).
+Each statement sorts and deduplicates its own keys by hash.
 An append a document ledger queues runs in the transaction's write phase, in the order the transaction made it.
 The broker writes through the transaction its caller hands it and imports `dispatch-store` for the owner lock and the write batch.
 `internal/dispatch/envoy` is the small outbound client that calls the Envoy listener's API;

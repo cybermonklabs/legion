@@ -44,18 +44,14 @@ var ownerLockTables = []string{"issues", "artifacts", "projects", "asks"}
 var ownerRowTables = []string{"issues", "artifacts", "projects"}
 
 // ownerRowLockSites are the places allowed to lock an owner row, keyed by the file that declares
-// them, and named by function. They are the events' lockEventOwner, which takes the row `for no key
-// update` when the transaction appends, under the owner's advisory lock it takes first; and an
-// issue create's `for share` of its parent's row (createIssueFrom, the create both versions run).
-// That one runs only with the parent-status rule on, in the create's write phase, after the
-// update of the project's next_number gives the transaction its id, just before `insert into
-// issues`. It orders the create against a close of that parent. If the close updates first, the
-// create waits and reads `done`. If the create takes the share lock first, the close waits and
-// sees the new child in its second read. The create takes no row lock in the read phase and
-// still takes the advisory lock.
+// them, and named by function. store.QueueOwnerRow takes an existing owner's row `for no key
+// update` when the transaction appends, after taking the advisory lock. createIssueFrom takes
+// `for share` on its parent's row in the write phase, just before inserting the child, when the
+// parent-status rule is on. If the close updates first, the create waits and reads `done`. If
+// the create takes the share lock first, the close waits and sees the new child in its second read.
 var ownerRowLockSites = map[string][]string{
 	"internal/dispatch/api/issue_create.go": {"createIssueFrom"},
-	"internal/dispatch/events/broker.go":    {"lockEventOwner"},
+	"internal/dispatch/store/ownerlock.go":  {"QueueOwnerRow"},
 }
 
 var (
@@ -85,7 +81,7 @@ var (
 // Its reach is the statement as this scan can assemble it: a lock clause spelled in a string
 // literal, or in a chain of literals and package-level constants, `var`s included, resolved to
 // a fixpoint so a constant written from another constant carries the inner text too. That is
-// how the owner-table locks left in this module are written - lockEventOwner's three plain
+// how the owner-table locks left in this module are written - QueueOwnerRow's three plain
 // `select ... for no key update` - and the chain is what would reach a lock welded into a
 // statement from a row shape of its own, as docs/ask_blocks.go's `select `+AskColumns+` ...`
 // is assembled.
@@ -153,7 +149,7 @@ func TestNoForUpdateOnOwnerTables(t *testing.T) {
 			strings.Join(ownerLockTables, ", "), strings.Join(forUpdates, "\n\t"))
 	}
 	if len(rowLocks) > 0 {
-		t.Errorf("a row lock on %s is refused outside the two write-phase exceptions (events.lockEventOwner and api.createIssueFrom):\n\t%s\n"+
+		t.Errorf("a row lock on %s is refused outside the two write-phase exceptions (store.QueueOwnerRow and api.createIssueFrom):\n\t%s\n"+
 			"Take the owner's advisory lock (store.LockOwner, LockOwners, LockOwnersShared or TryLockOwners) "+
 			"and read the row plainly in the statement after it.",
 			strings.Join(ownerRowTables, ", "), strings.Join(rowLocks, "\n\t"))

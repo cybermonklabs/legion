@@ -16,8 +16,9 @@ func TestOnlyTheAllocatorAllocatesARank(t *testing.T) {
 	const (
 		moduleRoot   = "../../../.."
 		allocatorDir = "internal/dispatch/store/rankorder"
-		rankLockDir  = allocatorDir // Change to internal/dispatch/store/advisory when the registry owns these keys.
+		rankLockDir  = "internal/dispatch/store/advisorystore"
 		rankImport   = "github.com/sjawhar/envoy/internal/dispatch/rank"
+		lockImport   = "github.com/sjawhar/envoy/" + rankLockDir
 	)
 	const rankColumn = `\brank(?:\s+collate\s+"c")?`
 	const rankAttribute = `'rank'\s+collate\s+"c"`
@@ -78,14 +79,18 @@ func TestOnlyTheAllocatorAllocatesARank(t *testing.T) {
 	}
 
 	for _, src := range files {
-		rankQualifier := ""
+		rankQualifier, lockQualifier := "", ""
 		for _, spec := range src.file.Imports {
 			path, _ := strconv.Unquote(spec.Path.Value)
-			if path == rankImport {
-				rankQualifier = "rank"
-				if spec.Name != nil {
-					rankQualifier = spec.Name.Name
-				}
+			qualifier := filepath.Base(path)
+			if spec.Name != nil {
+				qualifier = spec.Name.Name
+			}
+			switch path {
+			case rankImport:
+				rankQualifier = qualifier
+			case lockImport:
+				lockQualifier = qualifier
 			}
 		}
 		for _, decl := range src.file.Decls {
@@ -96,8 +101,15 @@ func TestOnlyTheAllocatorAllocatesARank(t *testing.T) {
 			ast.Inspect(decl, func(node ast.Node) bool {
 				switch node := node.(type) {
 				case *ast.CallExpr:
-					if src.dir != allocatorDir && src.dir != "cmd/dispatch-seed" && callsRankBetween(node, rankQualifier) {
+					if src.dir != allocatorDir && src.dir != "cmd/dispatch-seed" && qualifiedFunction(node.Fun, rankQualifier) == "Between" {
 						t.Errorf("%s:%d: calls rank.Between outside the rank allocator", where, positions.Position(node.Pos()).Line)
+					}
+				case *ast.SelectorExpr, *ast.Ident:
+					if src.dir != allocatorDir && src.dir != rankLockDir {
+						switch qualifiedFunction(node.(ast.Expr), lockQualifier) {
+						case "LockIssueRank", "LockPriorityRank":
+							t.Errorf("%s:%d: references a rank lock constructor outside the allocator", where, positions.Position(node.Pos()).Line)
+						}
 					}
 				case *ast.BasicLit:
 					if src.dir != rankLockDir && node.Kind == token.STRING {
@@ -132,18 +144,21 @@ func TestOnlyTheAllocatorAllocatesARank(t *testing.T) {
 	}
 }
 
-func callsRankBetween(call *ast.CallExpr, qualifier string) bool {
+func qualifiedFunction(expr ast.Expr, qualifier string) string {
 	if qualifier == "" {
-		return false
+		return ""
 	}
-	switch fn := ast.Unparen(call.Fun).(type) {
+	switch fn := ast.Unparen(expr).(type) {
 	case *ast.SelectorExpr:
-		pkg, ok := fn.X.(*ast.Ident)
-		return ok && pkg.Obj == nil && pkg.Name == qualifier && fn.Sel.Name == "Between"
+		if pkg, ok := fn.X.(*ast.Ident); ok && pkg.Obj == nil && pkg.Name == qualifier {
+			return fn.Sel.Name
+		}
 	case *ast.Ident:
-		return qualifier == "." && fn.Obj == nil && fn.Name == "Between"
+		if qualifier == "." && fn.Obj == nil {
+			return fn.Name
+		}
 	}
-	return false
+	return ""
 }
 
 type stringConstant struct {

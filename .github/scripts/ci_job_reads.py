@@ -2287,6 +2287,9 @@ def go_top_level_spans(code: str, path) -> list:
 # (race_impossible_tests). internal/bus's and internal/dispatch/docs' race-skipped tests are in
 # none of this: they stay in the plain step.
 TEXT_CHECK_TESTS = {
+    f"{ENVOY}/internal/dispatch/api/advisory_lock_guard_test.go": {
+        "TestNoAdvisoryLockOutsideTheRegistry",
+        "TestTheAdvisoryLockGuardSeesWhatItGuards"},
     f"{ENVOY}/internal/dispatch/api/copy_lock_order_test.go": {
         "TestCopyLockComesBeforeEveryPendingRowAndEvent",
         "TestCopyLockOrderGuardFollowsTheLockTakers"},

@@ -1,0 +1,49 @@
+owner-lock/issue|exclusive|transaction|issue=ACME-1|advisory|1331121746|3020740853|2|ExclusiveLock
+owner-lock/issue|shared|transaction|issue=ACME-1|advisory|1331121746|3020740853|2|ShareLock
+owner-lock/issue|tried|transaction|issue=ACME-1|advisory|1331121746|3020740853|2|ExclusiveLock
+owner-lock/artifact|exclusive|transaction|artifact=00000000-0000-4000-8000-000000000001|advisory|1331121746|3711314759|2|ExclusiveLock
+owner-lock/artifact|shared|transaction|artifact=00000000-0000-4000-8000-000000000001|advisory|1331121746|3711314759|2|ShareLock
+owner-lock/artifact|tried|transaction|artifact=00000000-0000-4000-8000-000000000001|advisory|1331121746|3711314759|2|ExclusiveLock
+owner-lock/project|exclusive|transaction|project=ACME|advisory|1331121746|1885223476|2|ExclusiveLock
+owner-lock/project|shared|transaction|project=ACME|advisory|1331121746|1885223476|2|ShareLock
+owner-lock/project|tried|transaction|project=ACME|advisory|1331121746|1885223476|2|ExclusiveLock
+session-owner|exclusive|transaction|login=alice|advisory|4293638464|791529341|2|ExclusiveLock
+session-owner|shared|transaction|login=alice;session=fixture-session|advisory|4293638464|791529341|2|ShareLock
+machine-login-approvals|exclusive|transaction|email= Alice@Example.com |advisory|2678460301|3560590954|1|ExclusiveLock
+machine-login-approvals|tried|transaction|email= Alice@Example.com |advisory|2678460301|3560590954|1|ExclusiveLock
+access-group-name|exclusive|transaction|name=release-reviewers|advisory|1274905134|1569854456|1|ExclusiveLock
+slack-channels|exclusive|transaction||advisory|4206866049|0|2|ExclusiveLock
+group-owner|exclusive|transaction|owner=alice|advisory|2568556172|791529341|2|ExclusiveLock
+agent-artifacts|exclusive|transaction|session=fixture-session|advisory|4294967295|3692894228|1|ExclusiveLock
+project-issue-dependencies|exclusive|transaction|project=ACME|advisory|3108714482|3154950384|2|ExclusiveLock
+deployment-issue-dependencies|exclusive|transaction||advisory|3008382501|0|2|ExclusiveLock
+issue-rank|exclusive|transaction|project=ACME|advisory|4294967295|4189522129|1|ExclusiveLock
+spec-terms|exclusive|transaction|root=ACME-2|advisory|0|1373452210|1|ExclusiveLock
+person-marks|exclusive|transaction|login=alice|advisory|1296126539|791529341|2|ExclusiveLock
+person-marks|shared|transaction|login=alice|advisory|1296126539|791529341|2|ShareLock
+test-hook|tried|session|pid=27724|advisory|1213157195|27724|2|ExclusiveLock
+dashboard-assets|shared|transaction||advisory|4294967295|4083964795|1|ShareLock
+dashboard-assets|exclusive|transaction||advisory|4294967295|4083964795|1|ExclusiveLock
+deploy-repository|exclusive|transaction|repo=example/acme|advisory|1612981276|3702359805|1|ExclusiveLock
+delivery-session-groups|exclusive|transaction||advisory|4294967295|4073764988|1|ExclusiveLock
+conditional-edit-queue|exclusive|transaction|artifact=00000000-0000-4000-8000-000000000001|advisory|1364542805|3631464925|2|ExclusiveLock
+project-copies|exclusive|transaction|project=ACME|advisory|1129271385|3154950384|2|ExclusiveLock
+decision-step|exclusive|session||advisory|1145324867|1230196307|1|ExclusiveLock
+decision-step|tried|session||advisory|1145324867|1230196307|1|ExclusiveLock
+project-artifacts|exclusive|transaction|project=ACME|advisory|4294967295|2976180339|1|ExclusiveLock
+document-room|exclusive|transaction|room=00000000-0000-4000-8000-000000000001|advisory|4294967295|3631464925|1|ExclusiveLock
+document-room|exclusive|session|room=00000000-0000-4000-8000-000000000001|advisory|4294967295|3631464925|1|ExclusiveLock
+document-room|tried|session|room=00000000-0000-4000-8000-000000000001|advisory|4294967295|3631464925|1|ExclusiveLock
+duty-lease|tried|session|lease=ci-reconcile|advisory|1280266064|4247497209|2|ExclusiveLock
+search-coverage-counts|exclusive|transaction||advisory|4294967295|4229039365|1|ExclusiveLock
+files-backfill|tried|session||advisory|1279608649|1330525490|1|ExclusiveLock
+priority-rank|exclusive|transaction||advisory|0|1442167603|1|ExclusiveLock
+process-registry|exclusive|transaction||advisory|1146114639|1129465159|1|ExclusiveLock
+build-announce|tried|transaction||advisory|1145130574|1330990659|1|ExclusiveLock
+repo-rename|exclusive|transaction||advisory|1380860237|0|2|ExclusiveLock
+migration|tried|session||advisory|0|8150001|1|ExclusiveLock
+delivery-change-log|exclusive|transaction||advisory|6900|0|2|ExclusiveLock
+# captured at fbf8cf6f (internal/dispatch/legion/store.go:96)
+legion-observations|exclusive|transaction||advisory|6901|0|2|ExclusiveLock
+# captured at fbf8cf6f (internal/dispatch/store/search_items.go:362)
+search-items|exclusive|transaction||advisory|2499027460|0|2|ExclusiveLock

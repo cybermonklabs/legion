@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -34,10 +35,6 @@ import (
 // tab may hold the page of a build no process runs any more, for as long as it stays open, and a
 // rollback starts an earlier build again.
 const KeepNewest = 20
-
-// lockName names the advisory lock every publish takes shared and every prune exclusive, so a prune
-// never deletes an asset between a publish's check that it is stored and the link that keeps it.
-const lockName = "dispatch-dashboard-assets"
 
 // ErrNoBuild is the answer for a web dist with no index.html: there is no build to publish. The Go
 // test rigs serve an empty directory.
@@ -93,9 +90,9 @@ type asset struct {
 
 // Publish stores the build at distDir: every file below its assets directory under its key, the
 // build's row with commit (the image's stamped commit, or empty), and the build's link to each
-// file, in one transaction that holds lockName shared, so publishes run together and a prune waits
-// for them. A build already stored with all its files only has its last start renewed, and no
-// file of it is read or sent, so a restart writes no bytes. A file another build stored first is
+// file, in one transaction that holds the dashboard assets lock shared, so publishes run together
+// and a prune waits for them. A build already stored with all its files only has its last start
+// renewed, and no file of it is read or sent, so a restart writes no bytes. A file another build stored first is
 // linked, not written; one stored with other bytes than this build's is a content-hash collision,
 // logged at ERROR naming its path, and the stored bytes are kept. A compressed copy of an asset
 // (routes.CompressedCopyOf) is the exception: it is named for its asset, and another compressor
@@ -120,7 +117,7 @@ func Publish(ctx context.Context, pool *store.Pool, distDir, commit string) (Pub
 		return Published{}, fmt.Errorf("begin the dashboard publish: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock_shared(hashtext($1))`, lockName); err != nil {
+	if _, err := advisorystore.LockDashboardAssets(advisorystore.Shared).Exec(ctx, tx); err != nil {
 		return Published{}, fmt.Errorf("lock the dashboard assets: %w", err)
 	}
 	rows, err := tx.Query(ctx, `select path from dashboard_build_assets where build = $1`, build)
@@ -274,9 +271,9 @@ type Pruned struct {
 }
 
 // Prune deletes every build that is not in live and not among the KeepNewest started most
-// recently, and then every asset no build still links, in one transaction holding lockName
-// exclusive, so it waits for every publish in flight and none starts until it ends: an asset is
-// deleted only once no build links it, and a publish that links one after the prune sees it gone
+// recently, and then every asset no build still links, in one transaction holding the dashboard
+// assets lock exclusive. It waits for every publish in flight and none starts until it ends: an
+// asset is deleted only once no build links it, and a publish that links one after the prune sees it gone
 // and stores it again.
 func Prune(ctx context.Context, pool *store.Pool, live []string) (Pruned, error) {
 	// A nil slice is SQL null, and `<> all(null)` is never true, which would keep every build.
@@ -288,7 +285,7 @@ func Prune(ctx context.Context, pool *store.Pool, live []string) (Pruned, error)
 		return Pruned{}, fmt.Errorf("begin the dashboard prune: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(hashtext($1))`, lockName); err != nil {
+	if _, err := advisorystore.LockDashboardAssets(advisorystore.Exclusive).Exec(ctx, tx); err != nil {
 		return Pruned{}, fmt.Errorf("lock the dashboard assets: %w", err)
 	}
 	builds, err := tx.Exec(ctx, `

@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // Leases is the slice of a connection pool a lease needs, named here so this package depends on no
@@ -23,29 +24,11 @@ type Leases interface {
 	Acquire(ctx context.Context) (*pgxpool.Conn, error)
 }
 
-// leaseNamespace is the first key of every loop lease ("LOOP"), and the reason a lease is taken in
-// the two-key form at all: Postgres keeps the two-key space apart from the single-key one, which
-// internal/dispatch/docs already fills - a document's room, a project's rank allocation, an agent's
-// artifacts and the migration runner are each a single key (the enumeration in docs/copied_asks.go,
-// at lockProjectCopies) - so a lease can never collide with one of those, whatever its name hashes
-// to. Within the two-key space the other namespaces are the copy locks'
-// (docs.copiedAsksLockNamespace, "COPY"), the owner locks' (store.OwnerLockNamespace, "OWNR"),
-// the test hooks' (the api package's testHookLockNamespace, "HOOK", taken only under
-// DISPATCH_TEST_HOOKS), a person's marks' (the api package's personMarksLockNamespace, "MARK"),
-// a conditional edit's admission's
-// (docs.conditionalEditQueueLockNamespace), the issue dependencies' (api's
-// lockProjectIssueDependencies), the deployment's own issue dependencies' (api's
-// lockDeploymentIssueDependencies) and the boot's repository rename pass's
-// (store.repoRenameLockNamespace, "RNAM"), each a first key of its own, so a lease's second key,
-// its name's hashtext, separates the leases from each other and from nothing else.
-const leaseNamespace int32 = 0x4C4F4F50
-
-// takeLease tries for a lease without queueing behind its holder, and freeLease gives it back. Both
-// are session-level - not the pg_advisory_xact_lock the copy locks take - because a pass holds its
-// lease outside any transaction; see Exclusive.
+// See advisorystore for the namespaces and session statements of loop leases.
+const leaseNamespace = advisorystore.LeaseNamespace
 const (
-	takeLease = `select pg_try_advisory_lock($1, hashtext($2))`
-	freeLease = `select pg_advisory_unlock($1, hashtext($2))`
+	takeLease = advisorystore.DutyLeaseSQL
+	freeLease = advisorystore.DutyLeaseUnlock
 )
 
 // LeaseReader is what LeaseHeld reads through: the shared pool, or a transaction its caller
@@ -56,7 +39,7 @@ type LeaseReader interface {
 }
 
 // leaseHeld answers whether any session of this database holds the lease named $1, this process's
-// own session included. A lease is a session-level two-key advisory lock (takeLease), and
+// own session included. A lease is a session-level two-key advisory lock (advisorystore.LockDutyLease), and
 // Postgres shows the two keys of such a lock as classid and objid with objsubid 2, where a
 // single-key lock's one key spans both and reads objsubid 1. hashtext answers an int4, which can
 // be negative, while objid is an oid: the cast is the same reinterpretation Postgres makes of the
@@ -312,9 +295,8 @@ func exclusiveOn(ctx context.Context, c clock.Clock, logger *slog.Logger, leases
 		reportFailure(logger, name, "dispatch duty: take the lease", err)
 		return false
 	}
-	var held bool
 	takeCtx, cancelTake := LeaseCallOn(c)
-	err = conn.QueryRow(takeCtx, takeLease, leaseNamespace, name).Scan(&held)
+	held, err := advisorystore.LockDutyLease(name).Try(takeCtx, conn)
 	cancelTake()
 	if err != nil {
 		conn.Release()
@@ -520,7 +502,7 @@ func reportFailure(logger *slog.Logger, name, message string, err error) {
 // included: a lease connection is closed before its unlock only by a statement under LeaseCallOn
 // that failed, so the line says the lease went with its session rather than by its unlock.
 func freeLeaseOn(c clock.Clock, logger *slog.Logger, conn *pgxpool.Conn, name string) {
-	if err := FreeSessionLockOn(c, conn, freeLease, leaseNamespace, name); err != nil {
+	if err := FreeSessionLockOn(c, conn, advisorystore.LockDutyLease(name).Unlock()); err != nil {
 		logTo(logger).Error("dispatch duty: free the lease", "lease", name, "error", err)
 	}
 }
