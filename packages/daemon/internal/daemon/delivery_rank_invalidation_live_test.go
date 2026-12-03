@@ -93,6 +93,51 @@ func (p *deliveryRankProof) linkDuringRead() {
 	p.note("N2 takes the freed slot; Dispatch shows %s in_progress", n2.Key)
 }
 
+func (p *deliveryRankProof) holderDuringRead() {
+	board := p.board()
+	a := board.project("A", rankBoard, 1)
+	proxy := newRankProxy(p.t, board.server.base, nil)
+	a.cfg.DispatchURL = proxy.url
+	a.boot()
+	g := a.putHolder("G: only slot holder")
+	n1 := a.file("N1: first issue waiting for a slot", 2, nil)
+	a.before(n1.Key, g.Key)
+	a.todo(n1)
+	a.line(rankBoard, n1)
+	p.checkHolderSlots(a, n1.Key, 1, g.Key)
+
+	held := proxy.hold(p.t)
+	// Trigger a read without changing who waits or the order by board rank.
+	a.patch(n1.Key, asPerson, map[string]any{"priority": 1})
+	stale := p.rankDecision(p.snapshot(held, n1.Key))
+	if got := holdersBelow(stale, n1.Key); !slices.Equal(got, []string{g.Key}) {
+		p.t.Fatalf("held answer lists %s above %v, want only %s", n1.Key, got, g.Key)
+	}
+	moved := a.before(g.Key, n1.Key)
+	a.waitIssueApplied(moved)
+	p.note("A committed the move of %s above %s at sequence %d before releasing the answer", g.Key, n1.Key, moved.LastSeq)
+	held.open()
+
+	// Inspect the first current answer: the held answer itself must not pass this check.
+	after := a.wait("a current answer after release of the pre-move read", func(s api.State) bool {
+		return rankCurrent(s, rankBoard, n1.Key) && !s.Admission.Rank.ReadAt.Before(stale.ReadAt)
+	})
+	readAt := *after.Admission.Rank.ReadAt
+	slots := after.Admission.Slots
+	if want := (record.BelowFirstWaiting{First: n1.Key}); slots == nil || slots.BelowFirstWaiting != want {
+		p.t.Fatalf("slots at %s after releasing the held answer at %s: %+v, want %+v", readAt, stale.ReadAt, slots, want)
+	}
+	if !readAt.After(stale.ReadAt) {
+		p.t.Fatalf("A accepted the held answer at %s instead of reading again", readAt)
+	}
+	reread := p.rankAt(proxy, readAt)
+	if seq := reread.ReadSet.Issues[g.Key]; seq < moved.LastSeq {
+		p.t.Fatalf("Dispatch reread %s at sequence %d, before the move at %d", g.Key, seq, moved.LastSeq)
+	}
+	p.note("A read again at %s after discarding the answer at %s", readAt, stale.ReadAt)
+	p.checkHolderSlots(a, n1.Key, 0, g.Key)
+}
+
 func (p *deliveryRankProof) scopeExpiry() {
 	board, credential := p.scopedRankBoard()
 	a, b := board.project("A", rankPriority, 1), board.project("B", rankPriority, 1)

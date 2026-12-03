@@ -372,20 +372,26 @@ func (p *deliveryRankProof) moveDuringRead() {
 	a.before(n1.Key, holder.Key)
 	p.snapshot(held, n1.Key, n2.Key)
 	moved := a.before(n2.Key, n1.Key)
-	testwait.WithinPolling(p.t, 10*time.Second, 50*time.Millisecond, "the new board rank fact to commit", func() bool {
-		seq, err := store.ReadOnly(p.t.Context(), a.pool, "read the applied Dispatch sequence", func(ctx context.Context, tx pgx.Tx) (int64, error) {
-			return record.NewStore().DispatchIssueApplied(ctx, tx, n2.Key)
-		})
-		if err != nil {
-			p.t.Fatal(err)
-		}
-		return seq >= moved.LastSeq
-	})
+	a.waitIssueApplied(moved)
 	a.free(holder, "backlog")
 	a.wait("slot free with stale answer still held", func(s api.State) bool { return len(holders(s)) == 0 })
 	held.open()
 	p.note("released the pre-move answer after Alpha recorded %s at sequence %d", n2.Key, moved.LastSeq)
 	a.newWinner(n2)
+}
+
+// waitIssueApplied waits for the daemon to commit the issue fact from Dispatch.
+func (r *rankProject) waitIssueApplied(issue scratchIssue) {
+	r.t.Helper()
+	testwait.WithinPolling(r.t, 10*time.Second, 50*time.Millisecond, "the Dispatch fact for "+issue.Key+" to commit", func() bool {
+		seq, err := store.ReadOnly(r.t.Context(), r.pool, "read the applied Dispatch sequence", func(ctx context.Context, tx pgx.Tx) (int64, error) {
+			return record.NewStore().DispatchIssueApplied(ctx, tx, issue.Key)
+		})
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		return seq >= issue.LastSeq
+	})
 }
 
 func (p *deliveryRankProof) returnDuringRead() {

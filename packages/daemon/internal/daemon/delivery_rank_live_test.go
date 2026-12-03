@@ -4,6 +4,7 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -71,6 +72,8 @@ func TestDeliveryRankLive(t *testing.T) {
 		{"c-order-case-3", false, false, func(p *deliveryRankProof) { p.orderCase(rankBoard, 3, 1, true) }},
 		{"c-order-case-4-priority-first", false, false, func(p *deliveryRankProof) { p.oldestReturn(rankPriority) }},
 		{"c-order-case-4-board-rank-alone", false, false, func(p *deliveryRankProof) { p.oldestReturn(rankBoard) }},
+		{"c-order-holders-priority-first", false, true, func(p *deliveryRankProof) { p.orderHolders(rankPriority) }},
+		{"c-order-holders-board-rank-alone", false, true, func(p *deliveryRankProof) { p.orderHolders(rankBoard) }},
 		{"c-own-place-priority-first", false, false, func(p *deliveryRankProof) { p.ownPlace(rankPriority) }},
 		{"c-own-place-board-rank-alone", false, false, func(p *deliveryRankProof) { p.ownPlace(rankBoard) }},
 		{"c-chain-priority-first", false, false, func(p *deliveryRankProof) { p.chain(rankPriority) }},
@@ -84,6 +87,7 @@ func TestDeliveryRankLive(t *testing.T) {
 		{"c-unread-move", false, false, (*deliveryRankProof).moveDuringRead},
 		{"c-unread-return", false, false, (*deliveryRankProof).returnDuringRead},
 		{"c-unread-link", false, true, (*deliveryRankProof).linkDuringRead},
+		{"c-unread-holder", false, true, (*deliveryRankProof).holderDuringRead},
 		{"c-compat-mixed", true, false, (*deliveryRankProof).mixed},
 		{"c-compat-first-read", false, true, (*deliveryRankProof).firstRead},
 		{"c-compat-old-dispatch", true, false, (*deliveryRankProof).oldDispatch},
@@ -431,6 +435,97 @@ func (p *deliveryRankProof) oldestReturn(setting string) {
 	r.sendBack(newer)
 	r.free(holder, "backlog")
 	r.returnedWinner(older)
+}
+
+func (p *deliveryRankProof) orderHolders(setting string) {
+	board := p.board()
+	r := board.project("A", setting, 2)
+	proxy := newRankProxy(p.t, board.server.base, nil)
+	r.cfg.DispatchURL = proxy.url
+	r.boot()
+	h := r.putHolder("H: prerequisite holding a slot")
+	g := r.file("G: independent holder", 2, nil)
+	r.before(h.Key, g.Key)
+	r.todo(g)
+	r.newWinner(g, h.Key)
+
+	z := r.file("Z: P0 blocked by H", 0, map[string]any{"blocked_by": []string{h.Key}})
+	w := r.file("W: first issue waiting for a slot", 1, nil)
+	r.before(w.Key, h.Key)
+	r.before(z.Key, w.Key)
+	r.todo(z, w)
+	state := r.line(setting, z, w)
+	cli := p.checkHolderSlots(r, w.Key, 1, h.Key, g.Key)
+	if !slices.Equal(blockedBy(cli, z.Key), []string{h.Key}) {
+		p.t.Fatalf("Z (%s) does not wait on H (%s): %v", z.Key, h.Key, cli.Admission.Blocked)
+	}
+	// Dispatch assigns rank strings, so assert the relative board places 30 < 50 < 60 < 90.
+	zRank, wRank, hRank, gRank := cli.Issues[z.Key].Rank, cli.Issues[w.Key].Rank, cli.Issues[h.Key].Rank, cli.Issues[g.Key].Rank
+	if zRank == "" || !(zRank < wRank && wRank < hRank && hRank < gRank) {
+		p.t.Fatalf("board order is not Z < W < H < G: %q, %q, %q, %q", zRank, wRank, hRank, gRank)
+	}
+	decision := p.rankAt(proxy, *state.Admission.Rank.ReadAt)
+	if got := holdersBelow(decision, w.Key); !slices.Equal(got, []string{g.Key}) {
+		p.t.Fatalf("Dispatch lists W (%s) above %v, want only G (%s), not H (%s)", w.Key, got, g.Key, h.Key)
+	}
+	p.note("Dispatch's answer at %s lists %s above %s, not %s", decision.ReadAt, w.Key, g.Key, h.Key)
+}
+
+// holdersBelow lists the holders whose Dispatch comparison names first above them.
+func holdersBelow(decision record.RankDecision, first string) []string {
+	var below []string
+	for _, holder := range decision.Holders {
+		if slices.Contains(holder.Above, first) {
+			below = append(below, holder.Issue)
+		}
+	}
+	return below
+}
+
+// checkHolderSlots checks the CLI's summary and the individual slots it reports in JSON.
+// JSON identifies the holders and the waiter, but does not say which holders it counted below.
+func (p *deliveryRankProof) checkHolderSlots(r *rankProject, first string, below int, holding ...string) api.State {
+	p.t.Helper()
+	url := "LEGION_DAEMON_URL=" + r.d.base
+	out := rankRun(p.t, p.root, "env", url, p.legion, "state", "--json")
+	var state api.State
+	if err := json.Unmarshal([]byte(out), &state); err != nil {
+		p.t.Fatalf("legion state --json: %v", err)
+	}
+	slots := state.Admission.Slots
+	want := record.BelowFirstWaiting{Count: below, First: first}
+	if slots == nil || slots.BelowFirstWaiting != want || slots.P0 != 0 ||
+		slots.Cap != len(holding) || slots.InUse != len(holding) {
+		p.t.Fatalf("legion state --json slots = %+v, want %+v and %d of %d in use (0 P0)", slots, want, len(holding), len(holding))
+	}
+	if got := holders(state); !slices.Equal(got, slices.Sorted(slices.Values(holding))) {
+		p.t.Fatalf("legion state --json active = %v, want %v", got, holding)
+	}
+	for _, key := range holding {
+		if slot := state.Issues[key].Slot; slot == nil || slot.State == "" {
+			p.t.Fatalf("legion state --json: %s has no slot entry with a state: %+v", key, slot)
+		}
+	}
+	if issue := state.Issues[first]; issue.Slot != nil || issue.WaitingLine == nil ||
+		!strings.Contains(issue.WaitingLine.Reason, "in Dispatch's delivery rank") {
+		p.t.Fatalf("legion state --json: %s's slot = %+v and waiting line = %+v, want a slotless start in Dispatch's delivery rank", first, issue.Slot, issue.WaitingLine)
+	}
+	reason := fmt.Sprintf("%d holders rank below %s, which waits for a slot.", below, first)
+	if below == 1 {
+		reason = fmt.Sprintf("1 holder ranks below %s, which waits for a slot.", first)
+	}
+	text := rankRun(p.t, p.root, "env", url, p.legion, "state")
+	prefix := fmt.Sprintf("slots: %d of %d in use (0 P0): ", len(holding), len(holding))
+	for line := range strings.SplitSeq(text, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, prefix) && strings.HasSuffix(line, reason) && line == slots.Line {
+			p.note("legion state: %s", line)
+			p.note("legion state --json: %s: %q", first, state.Issues[first].WaitingLine.Reason)
+			return state
+		}
+	}
+	p.t.Fatalf("legion state did not print the JSON slots line with prefix %q and reason %q:\n%s", prefix, reason, text)
+	return api.State{}
 }
 
 func (p *deliveryRankProof) ownPlace(setting string) {
