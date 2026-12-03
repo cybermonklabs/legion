@@ -56,9 +56,19 @@ type RefsFormsTick struct {
 	Full bool
 }
 
+// oneSourceSeedState is where the seed's walk stood when a pass ran it: the kind its batch took,
+// empty once the walk is done, and whether the walk has finished
+// (store.RefsOneSourceSeedProgress). The one-source drain's line carries it, so a reader of the
+// log sees the walk's progress beside what its queue still holds.
+type oneSourceSeedState struct {
+	kind string
+	done bool
+}
+
 // refsFormsDrain is one queue's walk across the loop's passes: the queue itself, the keyset
-// cursor the next pass starts from, the documents its passes found live ahead, and the last
-// pass it logged. Each queue keeps its own, so neither drain's state moves the other's.
+// cursor the next pass starts from, the documents its passes found live ahead, the state of the
+// seed that fills the queue, and the last pass it logged. Each queue keeps its own, so neither
+// drain's state moves the other's.
 type refsFormsDrain struct {
 	queue  refs.OwedQueue
 	cursor refs.Owed
@@ -67,6 +77,20 @@ type refsFormsDrain struct {
 	// whose live text stays ahead, left owed every pass) logs nothing.
 	liveAhead formsLiveAhead
 	logged    RefsFormsTick
+	// seed is the state the pass before this drain's left the seed's walk in, and loggedSeed
+	// the state the last line carried. It is nil for the forms queue, which a migration of the
+	// release that added it seeded, and set for the one-source queue, whose seed is the walk
+	// (seedOneSourceTick).
+	seed       *oneSourceSeedState
+	loggedSeed oneSourceSeedState
+}
+
+// newRefsDrains is the state the loop's passes keep: the forms queue's drain, the one-source
+// queue's, and the walk's, which the one-source drain logs. Neither drain has found a document
+// live ahead yet.
+func newRefsDrains() (forms, oneSource *refsFormsDrain) {
+	return &refsFormsDrain{queue: refs.RefsFormsOwed, liveAhead: newFormsLiveAhead()},
+		&refsFormsDrain{queue: refs.RefsOneSourceOwed, liveAhead: newFormsLiveAhead(), seed: &oneSourceSeedState{}}
 }
 
 // RunRefsFormsReconciliation drains the two queues of sources an older build indexed with the
@@ -86,35 +110,86 @@ type refsFormsDrain struct {
 //
 // A row of either stays owed until a build that reads its rule has indexed that text itself.
 //
+// The one-source queue is seeded by the walk this loop runs between the two passes
+// (seedOneSourceTick, store.WalkRefsOneSourceSeed): the text stored before this release's
+// triggers went live is owed a batch at a time, in committed batches, and the pass after each
+// batch drains what that batch owed. The forms queue needs none: a migration of the release
+// that added it seeded it.
+//
 // A duty of its own, under its own lease (RefsDrainsLease), rather than a batch of the
 // block-index pass (RunBlockIndexReconciliation), which drains refs_grammar_owed: during a
 // rolling update a period the older process served there would drain nothing of these queues.
-// One pass of each at start, then every blockIndexStep while either pass's batch is full and
-// every BlockIndexReconcileInterval once neither is, until ctx ends, as the block-index pass is
-// paced (duty.RunLeasedAfterEachPass). One loop under one lease, and no lease of its own for the
-// second queue, so store.LeasePoolSize and the connections each process opens stay as they are.
+// One pass of each at start, then every blockIndexStep while either pass's batch is full or the
+// walk is not done, and every BlockIndexReconcileInterval once none of these holds, until ctx
+// ends, as the block-index pass is paced (duty.RunLeasedAfterEachPass). One loop under one
+// lease, and no lease of its own for the second queue or for the walk, so store.LeasePoolSize
+// and the connections each process opens stay as they are, and one process walks the stored
+// sources at a time.
 // Each drain keeps the block index's two pieces of state across its passes: the keyset cursor
-// each pass starts from, and the documents its passes found live ahead (refsFormsDrain).
+// each pass starts from, and the documents its passes found live ahead (refsFormsDrain); the
+// walk's cursor is a row of the database (migration 20261203001010).
 func (s *Service) RunRefsFormsReconciliation(ctx context.Context, leases duty.Leases) {
 	ctx = store.WithTransactionTracking(ctx)
-	drains := []*refsFormsDrain{
-		{queue: refs.RefsFormsOwed, liveAhead: newFormsLiveAhead()},
-		{queue: refs.RefsOneSourceOwed, liveAhead: newFormsLiveAhead()},
-	}
+	forms, oneSource := newRefsDrains()
 	duty.RunLeasedAfterEachPassTo(ctx, s.logger, leases, RefsDrainsLease, BlockIndexReconcileInterval, func(ctx context.Context, _ time.Duration) time.Duration {
-		wait := BlockIndexReconcileInterval
-		for _, drain := range drains {
-			if next := s.refsFormsTick(ctx, drain); next < wait {
-				wait = next
-			}
-		}
-		return wait
+		return s.refsDrainsPass(ctx, forms, oneSource)
 	})
 }
 
+// refsDrainsPass runs one pass of the loop: a pass of the forms queue, the seed's next batch,
+// and a pass of the one-source queue, which drains the sources that batch owed. It answers the
+// shortest wait the three asked for.
+func (s *Service) refsDrainsPass(ctx context.Context, forms, oneSource *refsFormsDrain) time.Duration {
+	wait := BlockIndexReconcileInterval
+	shorter := func(next time.Duration) {
+		if next < wait {
+			wait = next
+		}
+	}
+	shorter(s.refsFormsTick(ctx, forms))
+	shorter(s.seedOneSourceTick(ctx, oneSource.seed))
+	shorter(s.refsFormsTick(ctx, oneSource))
+	return wait
+}
+
+// seedOneSourceTick runs the next batch of the one-source queue's seed, the walk that owes the
+// queue every source stored before its triggers went live whose edges this build's rule can
+// change (store.WalkRefsOneSourceSeed, migration 20261203001010), records where the walk stands
+// in state, which the drain's line carries, and answers how long to wait before the next pass: a
+// pass that ran a batch asks for the loop's short step, so the walk goes on at that pace while
+// it has sources to read.
+//
+// A walk already done costs the cursor's one row and no read of a source table. A batch that
+// fails - a deadlock with a writer touching two stored sources (40P01) among its reasons - is
+// logged and left for the next pass, which starts from the cursor the last batch committed.
+func (s *Service) seedOneSourceTick(ctx context.Context, state *oneSourceSeedState) time.Duration {
+	kind, done, err := store.RefsOneSourceSeedProgress(ctx, s.store.Pool)
+	switch {
+	case ctx.Err() != nil:
+		return BlockIndexReconcileInterval
+	case err != nil:
+		s.log().Error("dispatch: refs one-source seed", "error", err)
+		return BlockIndexReconcileInterval
+	case done:
+		*state = oneSourceSeedState{done: true}
+		return BlockIndexReconcileInterval
+	}
+	done, err = store.WalkRefsOneSourceSeed(ctx, s.store.Pool, store.RefsOneSourceSeedBatch)
+	switch {
+	case ctx.Err() != nil:
+		return BlockIndexReconcileInterval
+	case err != nil:
+		s.log().Error("dispatch: refs one-source seed", "kind", kind, "error", err)
+		return BlockIndexReconcileInterval
+	}
+	*state = oneSourceSeedState{kind: kind, done: done}
+	return blockIndexStep
+}
+
 // refsFormsTick runs one pass of drain from the cursor it holds, logs what it did unless it
-// drained nothing and left the counts drain.logged holds, and returns how long to wait before
-// the next pass. It moves drain's cursor to the row the next pass starts from.
+// drained nothing and left the counts and the seed state drain.logged and drain.loggedSeed
+// hold, and returns how long to wait before the next pass. It moves drain's cursor to the row
+// the next pass starts from.
 func (s *Service) refsFormsTick(ctx context.Context, drain *refsFormsDrain) time.Duration {
 	name := drain.queue.Name()
 	tick, err := s.ReconcileRefsForms(ctx, drain.queue, drain.cursor, drain.liveAhead)
@@ -125,10 +200,15 @@ func (s *Service) refsFormsTick(ctx context.Context, drain *refsFormsDrain) time
 		s.log().Error("dispatch: "+name+" reconciliation", "error", err)
 	}
 	if tick.Texts > 0 || tick.Documents > 0 || tick.Gone > 0 || tick.LiveAhead != drain.logged.LiveAhead ||
-		tick.Unindexed != drain.logged.Unindexed || tick.OwedTexts != drain.logged.OwedTexts {
-		s.log().Info("dispatch: "+name+" index", "texts", tick.Texts, "documents", tick.Documents,
-			"gone", tick.Gone, "live_ahead", tick.LiveAhead, "unindexed", tick.Unindexed,
-			"owed_texts", tick.OwedTexts)
+		tick.Unindexed != drain.logged.Unindexed || tick.OwedTexts != drain.logged.OwedTexts ||
+		(drain.seed != nil && *drain.seed != drain.loggedSeed) {
+		line := []any{"texts", tick.Texts, "documents", tick.Documents, "gone", tick.Gone,
+			"live_ahead", tick.LiveAhead, "unindexed", tick.Unindexed, "owed_texts", tick.OwedTexts}
+		if drain.seed != nil {
+			line = append(line, "seed_kind", drain.seed.kind, "seed_done", drain.seed.done)
+			drain.loggedSeed = *drain.seed
+		}
+		s.log().Info("dispatch: "+name+" index", line...)
 		drain.logged = tick
 	}
 	drain.cursor = tick.Cursor

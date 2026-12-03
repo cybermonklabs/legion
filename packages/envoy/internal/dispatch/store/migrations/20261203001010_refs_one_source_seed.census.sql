@@ -1,5 +1,6 @@
--- 20261203001010 writes only refs_one_source_owed, which 20261203001000 of the same release
--- creates and which holds no row at deploy; it refuses and rewrites no existing row. The rows it
--- inserts are new work owed, not a rewrite, and a non-zero count would refuse every deploy over
--- a text already stored.
-select 0
+-- 20261203001010 creates refs_one_source_seed, a new table, and inserts its one row. It reads at
+-- most one row of each source table, through `exists`, to decide whether that row says done, and
+-- it refuses and rewrites no existing row. The sources that row records the walk's progress over
+-- are owed later, by the walk the reference drains' loop runs in committed batches outside every
+-- migration transaction (store.WalkRefsOneSourceSeed).
+select 0;

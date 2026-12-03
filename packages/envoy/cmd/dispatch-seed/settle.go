@@ -58,7 +58,11 @@ func (r *seedRun) settleOwedWork(ctx context.Context) error {
 			return err
 		}
 	}
-	if err := r.checkNoOwedWork(ctx, searchItems); err != nil {
+	oneSourceSeed, err := r.schemaCarriesOneSourceSeed(ctx)
+	if err != nil {
+		return err
+	}
+	if err := r.checkNoOwedWork(ctx, searchItems, oneSourceSeed); err != nil {
 		return err
 	}
 	return r.checkNoOwedWindows(ctx)
@@ -95,6 +99,22 @@ func (r *seedRun) schemaCarriesSearchItems(ctx context.Context) (bool, error) {
 	var present bool
 	if err := r.database.Pool.QueryRow(ctx, searchItemsQueueTable).Scan(&present); err != nil {
 		return false, fmt.Errorf("look for the search items queue: %w", err)
+	}
+	return present, nil
+}
+
+// refsOneSourceSeedTable answers whether the schema carries refs_one_source_seed (20261203001010),
+// the cursor of the walk that seeds the one-source queue, read from the catalogue as
+// searchItemsQueueTable is read and for its reason: the measurement protocol seeds with
+// --no-migrate a database migrated from the release before, and one before 20261203001010 holds
+// no such cursor, so no walk is owed there.
+const refsOneSourceSeedTable = `select to_regclass('refs_one_source_seed') is not null`
+
+// schemaCarriesOneSourceSeed answers refsOneSourceSeedTable.
+func (r *seedRun) schemaCarriesOneSourceSeed(ctx context.Context) (bool, error) {
+	var present bool
+	if err := r.database.Pool.QueryRow(ctx, refsOneSourceSeedTable).Scan(&present); err != nil {
+		return false, fmt.Errorf("look for the one-source seed's cursor: %w", err)
 	}
 	return present, nil
 }
@@ -140,8 +160,9 @@ func (r *seedRun) settleSearchItems(ctx context.Context) error {
 // whose boot reads that record not done rewrites every document's document_search row, which
 // queues each document for the search table again. The seventh is what settleOwedWork emptied,
 // read again here rather than trusted. The items owed a search table row are counted beside
-// these (searchItemsOwed), on a schema that carries the search table's queue, and what the block
-// index's window arm is owed with that arm's own reads (checkNoOwedWindows).
+// these (searchItemsOwed), the walk of the one-source queue's seed not done beside them
+// (oneSourceSeedOwed), each on a schema that carries its table, and what the block index's
+// window arm is owed with that arm's own reads (checkNoOwedWindows).
 const owedWorkCounts = `
 	select (select count(*) from document_block_versions where version is null),
 	       (select count(*) from block_grammar_owed),
@@ -163,10 +184,22 @@ const owedWorkCounts = `
 // table that is not there fails whole.
 const searchItemsOwed = `select count(*) from search_items_queue`
 
-// checkNoOwedWork holds the database to the counts of owedWorkCounts, and to searchItemsOwed where
-// searchItems says the schema carries the search table's queue.
-func (r *seedRun) checkNoOwedWork(ctx context.Context, searchItems bool) error {
-	var blocks, grammar, items, excerpts, stale, docSearchFill, oneSource, search int
+// oneSourceSeedOwed is the walk of the one-source queue's seed not finished (20261203001010): a
+// server started on such a database would walk the stored sources and owe the queue every one
+// whose edges the one-source rule can change (store.WalkRefsOneSourceSeed), and its drain would
+// then read each of those texts again. The seed tool writes every source with this build's rule,
+// and the migration records the walk done on the empty database the tool migrates, so a walk
+// left not done here is work a server would do. It is a statement of its own rather than an
+// eighth count of owedWorkCounts for searchItemsOwed's reason: a schema migrated from the
+// release before has no such table (refsOneSourceSeedTable), and a statement that names a table
+// that is not there fails whole.
+const oneSourceSeedOwed = `select count(*) from refs_one_source_seed where not done`
+
+// checkNoOwedWork holds the database to the counts of owedWorkCounts, to searchItemsOwed where
+// searchItems says the schema carries the search table's queue, and to oneSourceSeedOwed where
+// oneSourceSeed says it carries the walk's cursor.
+func (r *seedRun) checkNoOwedWork(ctx context.Context, searchItems, oneSourceSeed bool) error {
+	var blocks, grammar, items, excerpts, stale, docSearchFill, oneSource, search, seed int
 	if err := r.database.Pool.QueryRow(ctx, owedWorkCounts).Scan(&blocks, &grammar, &items, &excerpts, &stale, &docSearchFill, &oneSource); err != nil {
 		return fmt.Errorf("count the owed work: %w", err)
 	}
@@ -175,9 +208,14 @@ func (r *seedRun) checkNoOwedWork(ctx context.Context, searchItems bool) error {
 			return fmt.Errorf("count the items owed a search table row: %w", err)
 		}
 	}
-	if blocks|grammar|items|excerpts|stale|docSearchFill|oneSource|search != 0 {
-		return fmt.Errorf("the seed left owed work: %d documents owed a block index, %d bodies owed a grammar pass, %d items owed a block index, %d mentions owed an excerpt, %d mentions holding an excerpt older than their document's latest version, %d document_search fills not finished, %d sources owed an index with the one-source rule and %d items owed a search table row",
-			blocks, grammar, items, excerpts, stale, docSearchFill, oneSource, search)
+	if oneSourceSeed {
+		if err := r.database.Pool.QueryRow(ctx, oneSourceSeedOwed).Scan(&seed); err != nil {
+			return fmt.Errorf("count the one-source seeds not finished: %w", err)
+		}
+	}
+	if blocks|grammar|items|excerpts|stale|docSearchFill|oneSource|search|seed != 0 {
+		return fmt.Errorf("the seed left owed work: %d documents owed a block index, %d bodies owed a grammar pass, %d items owed a block index, %d mentions owed an excerpt, %d mentions holding an excerpt older than their document's latest version, %d document_search fills not finished, %d sources owed an index with the one-source rule, %d items owed a search table row and %d one-source seeds not finished",
+			blocks, grammar, items, excerpts, stale, docSearchFill, oneSource, search, seed)
 	}
 	return nil
 }

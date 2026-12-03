@@ -6,12 +6,15 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 // beforeRefsOneSource is the last migration before the one-source queue:
 // 20261203001000_refs_one_source_owed through 20261203001010_refs_one_source_seed apply after it.
-// lastRefsOneSourceTrigger is the last of the triggers (20261203001001-20261203001009) that the
-// seed runs after.
+// lastRefsOneSourceTrigger is the last of the triggers (20261203001001-20261203001009), which
+// are live before the walk that seeds the queue takes its first batch.
 const (
 	beforeRefsOneSource      = 20261201075933
 	lastRefsOneSourceTrigger = 20261203001009
@@ -174,14 +177,52 @@ func writeRefsOneSourceFixture(t *testing.T, store *Store) refsOneSourceFixture 
 	return fixture
 }
 
+// walkTheOneSourceSeed runs the seed's walk until it records itself done, batch sources of one
+// kind at a time, as the reference drains' loop runs one call a pass
+// (docs.Service.RunRefsFormsReconciliation), and answers how many calls that took.
+func walkTheOneSourceSeed(t *testing.T, store *Store, batch int) int {
+	t.Helper()
+	ctx := context.Background()
+	for calls := 1; ; calls++ {
+		if calls > 200 {
+			t.Fatalf("the walk ran %d batches of %d sources without recording itself done", calls-1, batch)
+		}
+		done, err := WalkRefsOneSourceSeed(ctx, store.Pool, batch)
+		if err != nil {
+			t.Fatalf("the walk's batch %d: %v", calls, err)
+		}
+		if done {
+			return calls
+		}
+	}
+}
+
+// restartTheOneSourceSeed puts the walk's cursor back at the start of every kind, which is where
+// a database holding text stored before 20261203001010 holds it: a test's schema is made from an
+// empty database, over which that migration records the walk done.
+func restartTheOneSourceSeed(t *testing.T, store *Store) {
+	t.Helper()
+	if _, err := store.Pool.Exec(context.Background(), `
+		update refs_one_source_seed
+		   set comment_id = '00000000-0000-0000-0000-000000000000',
+		       ask_id = '00000000-0000-0000-0000-000000000000',
+		       message_id = '00000000-0000-0000-0000-000000000000',
+		       document_id = '00000000-0000-0000-0000-000000000000',
+		       done = false`); err != nil {
+		t.Fatalf("put the one-source seed's cursor back at the start: %v", err)
+	}
+}
+
 // Text stored before this release was indexed by no build that reads a mention's one source, so
-// the seed owes a re-index to every source whose edges that rule can change: each ask a document
-// block holds, each document whose latest version holds an ask opener carrying an answer, and
-// each comment, ask, issue message and latest document version whose text holds a backtick, a run
-// of three tildes, a tab or four spaces in a row, which is where a reference written in code
-// stands. A source with none of those, an answered ask whose stored `selected` is JSON null, and
-// a document whose older version alone held a marker are owed nothing, and the seed applies over
-// all of them.
+// the walk that seeds the queue owes a re-index to every source whose edges that rule can
+// change: each ask a document block holds, each document whose latest version holds an ask
+// opener carrying an answer, and each comment, ask, issue message and latest document version
+// whose text holds a backtick, a run of three tildes, a tab or four spaces in a row, which is
+// where a reference written in code stands. A source with none of those, an answered ask whose
+// stored `selected` is JSON null, and a document whose older version alone held a marker are
+// owed nothing. The migration owes none of them: it records the walk not done, since sources are
+// stored, and the walk owes them in committed batches afterwards. The batch here is smaller than
+// the fixture, so the walk crosses batches and kinds.
 func TestTheOneSourceSeedOwesTheSourcesThisRuleChanges(t *testing.T) {
 	ctx := context.Background()
 	store := openEmptyTestStore(t)
@@ -192,13 +233,48 @@ func TestTheOneSourceSeedOwesTheSourcesThisRuleChanges(t *testing.T) {
 	if err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
+	if owed := readOwedOneSource(t, store); len(owed) != 0 {
+		t.Fatalf("the migration owed %v, want a migration that owes nothing and reads no source's text", owed)
+	}
+	switch kind, done, err := RefsOneSourceSeedProgress(ctx, store.Pool); {
+	case err != nil:
+		t.Fatalf("read the walk's cursor: %v", err)
+	case done || kind != "comment":
+		t.Fatalf("after the migration the walk reads kind %q and done %v, want it on its first kind over a database holding sources", kind, done)
+	}
+
+	if calls := walkTheOneSourceSeed(t, store, 2); calls < 4 {
+		t.Fatalf("the walk took %d batches of two sources over a fixture of fifteen, want it to cross batches and kinds", calls)
+	}
 
 	assertOwedOneSource(t, store, fixture.owes()...)
+	switch kind, done, err := RefsOneSourceSeedProgress(ctx, store.Pool); {
+	case err != nil:
+		t.Fatalf("read the walk's cursor after it ran: %v", err)
+	case !done || kind != "":
+		t.Fatalf("after the walk its cursor reads kind %q and done %v, want it done, so a later pass reads that one row alone", kind, done)
+	}
+
+	// A database that holds no source has nothing to walk, so the migration records the walk
+	// done itself and a new database - CI's, an issue pod's, the one cmd/dispatch-seed writes -
+	// owes no walk.
+	t.Run("a database holding no source", func(t *testing.T) {
+		empty := openEmptyTestStore(t)
+		if err := empty.Migrate(ctx); err != nil {
+			t.Fatalf("migrate a database holding no source: %v", err)
+		}
+		switch kind, done, err := RefsOneSourceSeedProgress(ctx, empty.Pool); {
+		case err != nil:
+			t.Fatalf("read the walk's cursor: %v", err)
+		case !done || kind != "":
+			t.Fatalf("on a database holding no source the walk reads kind %q and done %v, want the migration's own done", kind, done)
+		}
+	})
 }
 
-// The triggers are live before the seed runs, so a write that lands between them is owed by its
-// trigger and keeps the enqueued_at that write gave it: the seed adds the rows it finds missing
-// and rewrites none. The comment's row is aged first, so a seed that rewrote it would be read
+// The triggers are live before the walk runs, so a write that lands between them is owed by its
+// trigger and keeps the enqueued_at that write gave it: the walk adds the rows it finds missing
+// and rewrites none. The comment's row is aged first, so a walk that rewrote it would be read
 // here rather than guessed at by comparing two times one second apart.
 func TestTheOneSourceSeedKeepsWhatATriggerAlreadyOwed(t *testing.T) {
 	ctx := context.Background()
@@ -219,15 +295,126 @@ func TestTheOneSourceSeedKeepsWhatATriggerAlreadyOwed(t *testing.T) {
 	if err := store.Migrate(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
+	walkTheOneSourceSeed(t, store, 2)
 
 	after := readOwedOneSource(t, store)
 	for _, source := range fixture.owes() {
 		if _, owed := after[source]; !owed {
-			t.Fatalf("after the seed the queue holds %v, want %v among them", after, source)
+			t.Fatalf("after the walk the queue holds %v, want %v among them", after, source)
 		}
 	}
 	if at := after[owedByTrigger]; !at.Equal(past) {
-		t.Fatalf("the seed moved the comment's enqueued_at to %v, want the trigger's row left at %v", at, past)
+		t.Fatalf("the walk moved the comment's enqueued_at to %v, want the trigger's row left at %v", at, past)
+	}
+}
+
+// A source written after the walk has run is owed by its trigger, which is live before the first
+// batch, wherever its id sorts against the cursors the walk left: the walk reads no source table
+// once its row says done, and the queue holds that source all the same.
+func TestTheOneSourceSeedLeavesASourceWrittenAfterItToItsTrigger(t *testing.T) {
+	ctx := context.Background()
+	store := openEmptyTestStore(t)
+	migrateThrough(t, store, beforeRefsOneSource)
+	seedCoreWithADefaultAssignee(t, store)
+	fixture := writeRefsOneSourceFixture(t, store)
+	if err := store.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	walkTheOneSourceSeed(t, store, RefsOneSourceSeedBatch)
+
+	written := insertReturningID(t, store, `
+		insert into comments (issue_key, author, body) values ('CORE-1', '{"kind":"user","id":"alice"}', $1)
+		returning id::text`, "Written after the walk: `CORE-1`.")
+
+	assertOwedOneSource(t, store, append(fixture.owes(), owedSource{"comment", written})...)
+	switch _, done, err := RefsOneSourceSeedProgress(ctx, store.Pool); {
+	case err != nil:
+		t.Fatalf("read the walk's cursor: %v", err)
+	case !done:
+		t.Fatal("the walk reads not done after a source written past it, want the write left to its trigger")
+	}
+}
+
+// A batch holds the keys it owes for its own transaction and no longer: a write of a source a
+// batch has owed waits for that batch, its trigger's insert meeting the (kind, id) key the batch
+// holds, and goes through as soon as the batch commits, while the sources the walk has not
+// reached are still unowed and the walk is still running. One statement over the whole corpus
+// would hold every key it owes until the last source was read (20261203001010's header).
+//
+// Negative control: a walk written as one transaction over every batch leaves the write waiting
+// past the first batch's commit.
+func TestTheOneSourceSeedHoldsASeededSourceForOneBatch(t *testing.T) {
+	ctx := context.Background()
+	store := openMigratedTestStore(t, latestVersion)
+	seedCoreWithADefaultAssignee(t, store)
+	seedBlockIndexIssue(t, store)
+	for _, body := range []string{"One key in `CORE-1` code.", "Another key in `CORE-1` code."} {
+		insertReturningID(t, store, `
+			insert into comments (issue_key, author, body) values ('CORE-1', '{"kind":"user","id":"alice"}', $1)
+			returning id::text`, body)
+	}
+	// The two comments stand for text stored before this release: the queue holds no row for
+	// them, and the walk is what owes them.
+	if _, err := store.Pool.Exec(ctx, `delete from refs_one_source_owed`); err != nil {
+		t.Fatalf("clear what the comments' own triggers owed: %v", err)
+	}
+	restartTheOneSourceSeed(t, store)
+	var first, second string
+	if err := store.Pool.QueryRow(ctx, `
+		select (array_agg(id::text order by id))[1], (array_agg(id::text order by id))[2] from comments
+	`).Scan(&first, &second); err != nil {
+		t.Fatalf("read the two comments in the walk's order: %v", err)
+	}
+
+	batch, err := store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the batch's transaction: %v", err)
+	}
+	defer batch.Rollback(ctx)
+	var done bool
+	if err := batch.QueryRow(ctx, refsOneSourceSeedArms[0].statement, 1).Scan(&done); err != nil {
+		t.Fatalf("run a batch of one comment: %v", err)
+	}
+	var batchPID int
+	if err := batch.QueryRow(ctx, `select pg_backend_pid()`).Scan(&batchPID); err != nil {
+		t.Fatalf("read the backend the batch runs on: %v", err)
+	}
+
+	wrote := make(chan error, 1)
+	go func() {
+		_, err := store.Pool.Exec(context.Background(),
+			`update comments set body = body || ' Again.' where id = $1::uuid`, first)
+		wrote <- err
+	}()
+	testwait.Until(t, "the write of the source the batch owed to wait on that batch", func() (bool, bool) {
+		var waiting bool
+		if err := store.Pool.QueryRow(ctx, `
+			select exists (select 1 from pg_stat_activity
+			                where datname = current_database() and `+lockwaittest.Waiting+`
+			                  and $1 = any(pg_blocking_pids(pid)))`, batchPID).Scan(&waiting); err != nil {
+			t.Fatalf("read whether the write waits on the batch: %v", err)
+		}
+		return waiting, waiting
+	})
+
+	if err := batch.Commit(ctx); err != nil {
+		t.Fatalf("commit the batch: %v", err)
+	}
+	if err := testwait.Receive(t, "the write of the seeded source to finish once the batch committed", wrote); err != nil {
+		t.Fatalf("the write of the source the batch owed: %v", err)
+	}
+
+	// The walk has reached neither the second comment nor its end, so what the write waited for
+	// was one batch and not the walk.
+	owed := readOwedOneSource(t, store)
+	if _, held := owed[owedSource{"comment", second}]; held {
+		t.Fatalf("the queue holds the comment the walk has not reached: %v", owed)
+	}
+	switch _, done, err := RefsOneSourceSeedProgress(ctx, store.Pool); {
+	case err != nil:
+		t.Fatalf("read the walk's cursor: %v", err)
+	case done:
+		t.Fatal("the walk reads done after one batch of two comments, want a walk still running")
 	}
 }
 

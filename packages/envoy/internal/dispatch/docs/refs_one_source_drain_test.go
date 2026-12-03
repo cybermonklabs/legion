@@ -3,6 +3,7 @@ package docs
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"testing"
@@ -10,6 +11,74 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
+
+// The loop's pass walks the seed before it drains the one-source queue, so a source the walk
+// owed is drained by the pass that owed it: a comment stored as a build before this release left
+// it, with that build's edge from a key written in a code span, converges with no write of its
+// own and no command run. A pass that ran a batch of the walk asks for the loop's short step,
+// the pass that finds the walk done reads the cursor's one row and asks for the loop's interval,
+// and the one-source drain's line carries the kind the walk is on and whether it is done.
+func TestTheRefsDrainsPassWalksTheSeedAndDrainsWhatItOwed(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database, _ := blockIndexService(t)
+	logs, logger := testLogger(slog.LevelInfo)
+	service := newTestServiceOnTo(t, database, logger)
+	comment := createRawComment(t, database, "Blocked on CORE-1. Shown, not written: `CORE-2`.\n")
+	if _, err := database.Pool.Exec(ctx,
+		`insert into refs (from_kind, from_id, to_kind, to_id) values ('comment', $1, 'issue', 'CORE-2')`, comment); err != nil {
+		t.Fatalf("write the edge an older build wrote from the key in code: %v", err)
+	}
+	// The comment stands for text stored before this release: neither queue holds a row for it,
+	// and the walk's cursor stands at the start of every kind, where a database this release
+	// deploys over holds it. The migration records the walk done on the empty database this
+	// test's schema is made from, which is why the cursor is put back here.
+	if _, err := database.Pool.Exec(ctx, `
+		delete from refs_one_source_owed;
+		delete from refs_forms_owed;
+		update refs_one_source_seed
+		   set comment_id = '00000000-0000-0000-0000-000000000000',
+		       ask_id = '00000000-0000-0000-0000-000000000000',
+		       message_id = '00000000-0000-0000-0000-000000000000',
+		       document_id = '00000000-0000-0000-0000-000000000000',
+		       done = false`); err != nil {
+		t.Fatalf("store the comment as a build before this release left it: %v", err)
+	}
+
+	forms, oneSource := newRefsDrains()
+	if wait := service.refsDrainsPass(ctx, forms, oneSource); wait != blockIndexStep {
+		t.Errorf("a pass that ran a batch of the walk waits %s, want the loop's short step %s", wait, blockIndexStep)
+	}
+
+	if owed := oneSourceOwedRows(t, database); len(owed) != 0 {
+		t.Fatalf("the pass left %v owed, want the source its walk owed drained by that same pass", owed)
+	}
+	if citesIssue(t, database, "comment", comment, "CORE-2") {
+		t.Errorf("the key written in a code span still holds an edge: %v", refsFrom(t, database, "comment", comment))
+	}
+	if !citesIssue(t, database, "comment", comment, "CORE-1") {
+		t.Errorf("the key written in prose lost its edge: %v", refsFrom(t, database, "comment", comment))
+	}
+	if lines := linesHolding(logs.String(), "refs one-source index"); !strings.Contains(lines, "seed_kind=comment") ||
+		!strings.Contains(lines, "seed_done=false") {
+		t.Errorf("the one-source drain logged\n%s\nwant the kind the walk is on and that it is not done", lines)
+	}
+
+	// The passes after it walk the kinds left; the one that finds the walk done reads the
+	// cursor's one row, and no source table, and asks for the loop's interval.
+	for pass := 0; pass < 12 && !oneSource.seed.done; pass++ {
+		service.refsDrainsPass(ctx, forms, oneSource)
+	}
+	if !oneSource.seed.done {
+		t.Fatal("twelve passes over one comment left the walk unfinished")
+	}
+	if wait := service.refsDrainsPass(ctx, forms, oneSource); wait != BlockIndexReconcileInterval {
+		t.Errorf("a pass that found the walk done waits %s, want the loop's interval %s", wait, BlockIndexReconcileInterval)
+	}
+	if lines := linesHolding(logs.String(), "refs one-source index"); !strings.Contains(lines, "seed_done=true") {
+		t.Errorf("the one-source drain logged\n%s\nwant a line saying the walk is done", lines)
+	}
+}
 
 // oneSourceOwedRows is every row of the one-source queue as "kind id", sorted.
 func oneSourceOwedRows(t *testing.T, database *store.Store) []string {

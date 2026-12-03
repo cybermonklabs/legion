@@ -8,9 +8,10 @@
 -- opening line, which is a copy of the ask's answer. A build that predates the rule reads all
 -- three, so every time it indexes a text it writes those edges back. The triggers of the four
 -- migrations after this one owe every write any build makes, the five after those owe every
--- source an edge insert touches, and the seed after them owes the text already stored, so an
--- edge an older build wrote goes with no edit and no command run. A row stays owed until a build
--- that reads this rule has indexed that text itself.
+-- source an edge insert touches, and the walk whose cursor the migration after them creates
+-- (20261203001010, store.WalkRefsOneSourceSeed) owes the text already stored, a committed batch
+-- at a time in the drain's own loop, so an edge an older build wrote goes with no edit and no
+-- command run. A row stays owed until a build that reads this rule has indexed that text itself.
 --
 -- The fault this queue keeps owed is an edge an older build INSERTS, where refs_forms_owed's
 -- (20261117025900) was an edge an older build DELETES: these three readings each hold an edge
@@ -24,7 +25,7 @@
 -- knows, so during a rolling update it would consume this step's rows and no build would index
 -- those texts with this rule. It knows nothing of this table, so what is enqueued here waits for
 -- a build that reads it, and this build drains it beside the forms queue, a pass of its own in
--- the one loop under the refs-forms lease (docs.Service.RunRefsFormsReconciliation).
+-- the one loop under the refs-drains lease (docs.Service.RunRefsFormsReconciliation).
 --
 -- No `scope` kind: this rule changes no `#id`, so a question block's settlement moves no edge of
 -- it, and every row names one source.
@@ -39,9 +40,10 @@ create table refs_one_source_owed (
   primary key (kind, id)
 );
 -- The index the drain reads through, on the whole order it reads in (refs.ListOwed, `order by
--- enqueued_at, kind, id limit $1`): the seed below gives every row of the corpus one enqueued_at,
--- so an index on that column alone would leave each pass sorting the entire backlog before its
--- limit could cut it (refs_forms_owed_enqueued's reason).
+-- enqueued_at, kind, id limit $1`): the walk that seeds the queue (20261203001010) gives a whole
+-- batch of the corpus one enqueued_at, so an index on that column alone would leave each pass
+-- sorting the backlog of a batch before its limit could cut it (refs_forms_owed_enqueued's
+-- reason).
 create index refs_one_source_owed_enqueued on refs_one_source_owed (enqueued_at, kind, id);
 
 -- The trigger function of the comments, asks and messages triggers: the row's kind is the

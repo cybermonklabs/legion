@@ -33,13 +33,16 @@ body: |-
 
   A new queue converges the edges already stored to these rules, with no command run. The
   migrations add it, its triggers owe it every write of a source and every edge an older build
-  inserts, and a seed owes it every stored source whose edges the rules can change; the server
-  drains it beside the reference forms queue, in the same loop, under the new lease
-  `refs-drains` in place of `refs-forms`. The release before this one runs its forms drain under
-  `refs-forms` on the same interval, so a process of that release could hold every period of
-  that lease while it serves beside this one; under a name no earlier release takes, each period
-  of this build's loop drains both queues, and the edges of text written before this release
-  follow the rules with no edit and no `rebuild-refs` run.
+  inserts, and the server owes it every stored source whose edges the rules can change by
+  walking the stored text in committed batches, a batch in each pass of the drain's own loop
+  until that walk records itself done, which no boot waits for and which holds no row of a
+  source longer than one batch; the server drains the queue beside the reference forms queue,
+  in the same loop, under the new lease `refs-drains` in place of `refs-forms`. The release
+  before this one runs its forms drain under `refs-forms` on the same interval, so a process of
+  that release could hold every period of that lease while it serves beside this one; under a
+  name no earlier release takes, each period of this build's loop walks and drains both queues,
+  and the edges of text written before this release follow the rules with no edit and no
+  `rebuild-refs` run.
 time: 2026-12-03T01:24:09Z
 custom:
   Issue: pr6887

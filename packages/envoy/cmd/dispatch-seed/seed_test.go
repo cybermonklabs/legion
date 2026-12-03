@@ -604,21 +604,25 @@ func checksumOf(t *testing.T, database *store.Store, table, query string) string
 
 // assertNoOwedWork holds the seeded database to the seven counts settle.go's owedWorkCounts
 // leaves at zero, the stale-excerpt count, the document_search fill record and the one-source
-// queue included, and to its count of the items owed a search table row (searchItemsOwed), since
-// the test's database carries the search table's queue. A Dispatch server started on a database
-// that answered anything else would rewrite every document's document_search row (queuing each
-// document for the search table again), reindex the documents, rebuild the item blocks, count
-// the tasks again, rewrite the excerpts, drain the one-source queue and write the search table's
-// rows, and a measurement taken across that churn would read two different data sets.
+// queue included, and to its count of the items owed a search table row (searchItemsOwed) and
+// of the one-source seed's walk not finished (oneSourceSeedOwed), since the test's database
+// carries both tables. A Dispatch server started on a database that answered anything else
+// would rewrite every document's document_search row (queuing each document for the search
+// table again), reindex the documents, rebuild the item blocks, count the tasks again, rewrite
+// the excerpts, walk the stored sources, drain the one-source queue and write the search
+// table's rows, and a measurement taken across that churn would read two different data sets.
 func assertNoOwedWork(t *testing.T, database *store.Store) {
 	t.Helper()
-	var blocks, grammar, items, excerpts, stale, docSearchFill, oneSource, search int
+	var blocks, grammar, items, excerpts, stale, docSearchFill, oneSource, search, seed int
 	if err := database.Pool.QueryRow(context.Background(), owedWorkCounts).
 		Scan(&blocks, &grammar, &items, &excerpts, &stale, &docSearchFill, &oneSource); err != nil {
 		t.Fatalf("count the owed work: %v", err)
 	}
 	if err := database.Pool.QueryRow(context.Background(), searchItemsOwed).Scan(&search); err != nil {
 		t.Fatalf("count the items owed a search table row: %v", err)
+	}
+	if err := database.Pool.QueryRow(context.Background(), oneSourceSeedOwed).Scan(&seed); err != nil {
+		t.Fatalf("count the one-source seeds not finished: %v", err)
 	}
 	for _, count := range []struct {
 		label string
@@ -632,6 +636,7 @@ func assertNoOwedWork(t *testing.T, database *store.Store) {
 		{"document_search fills not finished", docSearchFill},
 		{"sources owed an index with the one-source rule", oneSource},
 		{"items owed a search table row", search},
+		{"one-source seeds not finished", seed},
 	} {
 		if count.value != 0 {
 			t.Errorf("%s: %d, want 0", count.label, count.value)

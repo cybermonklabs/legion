@@ -207,6 +207,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"refs_grammar_owed",
 		"refs_forms_owed",
 		"refs_one_source_owed",
+		"refs_one_source_seed",
 		"comment_blocks",
 		"message_blocks",
 		"comment_block_texts",
