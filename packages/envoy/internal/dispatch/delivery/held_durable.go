@@ -370,7 +370,7 @@ func (d *heldDurable) run(ctx context.Context) {
 	// attempted runs the tuning's attempted hook, when a test set one, for a try that has ended.
 	attempted := func() {
 		if hook := d.tuning.attempted.Load(); hook != nil {
-			(*hook)()
+			(*hook)(d)
 		}
 	}
 	if attempt() {
@@ -762,7 +762,7 @@ func (d *heldDurable) retryHeld(finish context.Context, doing string, step func(
 		}
 		d.tuning.log.Warn(takeOverStepRetried, "name", d.name, "step", doing, "retry_in", wait, "error", err)
 		if hook := d.tuning.retrying.Load(); hook != nil {
-			(*hook)(wait)
+			(*hook)(d, wait)
 		}
 		if d.holdClock.Sleep(finish, wait) != nil {
 			return d.failedStep(doing, err, attributes)

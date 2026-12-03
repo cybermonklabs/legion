@@ -108,6 +108,89 @@ func TestAHolderWhoseConnectionWasReplacedLeavesTheDurableToTheProcessThatTookIt
 	})
 }
 
+// The keeper's tries for the hold, read through the hooks every intake of the row shares, are its
+// own: a holder that tries again after its hold is lost ends none of them (holdTries.on). The row
+// cuts the holder off, lapses its hold (lapseHolderHold), and makes the keeper's first create of the
+// durable fail once (failCreatesWhile). While that create runs -- after the keeper's bind, so
+// intakeDelivers reads the keeper delivering -- the row moves the holder's hold clock to its next
+// try, which the cut lease pool leaves standing by, and lets the create fail once that try has
+// ended (holderTriesDuringCreate). The keeper's create step then waits to retry on its hold clock,
+// and awaitDurableTakenOver moves that clock past the wait and reads the keeper bound on the
+// durable.
+//
+// Control: holdTries.on recording every call of the hooks, the holder's among them, fails the row
+// by name: the holder's try ends awaitDurableTakenOver's wait for the keeper's try and reads the
+// keeper delivering, so the wait for the server's binding moves no clock, and the keeper's retried
+// create sleeps until the shared wait gives up.
+func TestAKeepersTakeOverIsNotEndedByATryOfTheHolderAfterItsLoss(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	var armed, failed atomic.Bool
+	inCreate := make(chan struct{})
+	holderTried := make(chan struct{})
+	failCreatesWhile(t, func() bool {
+		if !armed.Load() || failed.Swap(true) {
+			return false
+		}
+		close(inCreate)
+		select {
+		case <-holderTried:
+		case <-ctx.Done():
+		}
+		return true
+	})
+	processes := startConnectionEventProcesses(t, holderCountsItsFetches)
+	// Registered after the processes are started, so it runs before their stops: a row that fails
+	// before the holder's try leaves no create waiting for it.
+	t.Cleanup(cancel)
+	processes.cutHolderOff()
+	processes.lapseHolderHold(t)
+	armed.Store(true)
+	driven := make(chan error, 1)
+	go func() { driven <- holderTriesDuringCreate(ctx, processes, inCreate, holderTried) }()
+	processes.awaitKeeper(t)
+	if err := testwait.Receive(t, "the row's drive of the holder's try after its loss", driven); err != nil {
+		t.Fatal(err)
+	}
+	if !failed.Load() {
+		t.Fatal("control: the keeper took the durable over with no create that failed once")
+	}
+	if intakeDelivers(processes.holder) {
+		t.Fatal("control: the holder delivers after its try past its loss; the cut lease pool should leave it standing by")
+	}
+}
+
+// holderTriesDuringCreate waits until the keeper is inside its create (inCreate), moves the
+// holder's hold clock, a fake only the row moves, to each timer armed there in turn until the
+// holder's next try for the hold has ended (firstTryEnded, set once inCreate is closed), and then
+// closes holderTried, which lets the create fail. It runs on a goroutine of the row's, so it waits
+// through the shared wait's helper form (testwait.InHelper) and fails the row by its error.
+func holderTriesDuringCreate(ctx context.Context, processes *connectionEventProcesses, inCreate <-chan struct{}, holderTried chan<- struct{}) error {
+	defer close(holderTried)
+	select {
+	case <-inCreate:
+	case <-ctx.Done():
+		return fmt.Errorf("the keeper's first create of the durable never began: %w", ctx.Err())
+	}
+	ended := firstTryEnded(processes.holder)
+	return testwait.InHelper("holderTriesDuringCreate", "the holder's try for the hold after its loss to end", func() bool {
+		select {
+		case <-ended:
+			return true
+		default:
+		}
+		processes.holderClock.SetWhen(func(now time.Time, armed []time.Time) (time.Time, bool) {
+			for _, at := range armed {
+				if at.After(now) {
+					return at, true
+				}
+			}
+			return time.Time{}, false
+		})
+		return false
+	})
+}
+
 // A message the process holding the delivery durable had in flight, inside its handler, when the
 // durable was taken away from it is handled by the process that keeps the durable, and soon
 // (INFRA-1551, R2). The hold lapses under the cut-off holder, which stops delivering and gives
@@ -598,9 +681,10 @@ func startConnectionEventProcesses(t *testing.T, holderFake holderGitHubFake) *c
 			intakeHoldsSubscription(holder), deliveryDurableBound(keeperClient))
 	})
 	// The keeper stands by: the durable's hold admits one holder, so its try as it starts leaves it
-	// delivering nothing, and its standby line says why. Its tries are read once the holder's first
-	// try has ended (firstTryEnded): the tries hook is the tuning both share, and the holder, which
-	// delivers, tries for nothing more until it loses its hold.
+	// delivering nothing, and its standby line says why. It starts once the holder's first try has
+	// ended (firstTryEnded), which writes the hold's token and releases the consumer lease after the
+	// server reports the durable bound; the holder, which delivers, tries for nothing more until it
+	// loses its hold.
 	testwait.Receive(t, "the holder's first try for the hold to end", holderTried)
 	keepHoldRowLive(t, pool, holder.holder)
 	keeperTries := newHoldTries()

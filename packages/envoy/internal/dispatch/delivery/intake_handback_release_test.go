@@ -192,14 +192,14 @@ type holderAndStandby struct {
 // startHolderAndStandby starts a holder on holderURL, its NATS client given options, whose GitHub
 // holds the fetch of pull request inFlight (startIntakeProcessWith) and whose clocks are fakes only
 // the row moves; waits until it has bound the durable, which publisher reads, and its first try for
-// the hold has ended (firstTryEnded: a standby's hook set before then would count that try as the
-// standby's); keeps the hold's row live on the database's clock as the renewals a hold clock the row
-// does not move never make would (keepHoldRowLive), past anything the row waits for; and starts a
-// standby on natsURL, whose try as it starts must leave it standing by (holdTries.standBy). Every
-// row on it asserts the holder's stop going on without a call NATS cannot answer under the link the
-// row holds, so both processes wait for each call production's callWait, on a fake of the row's
-// (fakeCallClock), which the row moves past each such call's wait (passStop, passCallWait); the
-// standby's calls, on a link that moves, answer.
+// the hold has ended (firstTryEnded), which writes the hold's token and releases the consumer lease
+// after the server reports the durable bound; keeps the hold's row live on the database's clock as
+// the renewals a hold clock the row does not move never make would (keepHoldRowLive), past anything
+// the row waits for; and starts a standby on natsURL, whose try as it starts must leave it standing
+// by (holdTries.standBy). Every row on it asserts the holder's stop going on without a call NATS
+// cannot answer under the link the row holds, so both processes wait for each call production's
+// callWait, on a fake of the row's (fakeCallClock), which the row moves past each such call's wait
+// (passStop, passCallWait); the standby's calls, on a link that moves, answer.
 func startHolderAndStandby(t *testing.T, pool *store.Pool, publisher *bus.Client, holderURL, natsURL string, inFlight int, options ...bus.ConnectOption) holderAndStandby {
 	t.Helper()
 	started := holderAndStandby{stopClock: fakeIntakeClock(), holdClock: fakeIntakeClock(), callClock: fakeCallClock(t), standby: newHoldTries()}

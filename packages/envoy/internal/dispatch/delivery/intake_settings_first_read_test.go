@@ -86,7 +86,7 @@ func TestAnIntakeBindsOnlyOnceTheSettingsCachesFirstReadHasAnswered(t *testing.T
 	tuning.awaitingSettings.Store(&awaited)
 	var firstTry sync.Once
 	tried := make(chan bool, 1)
-	attempted := func() {
+	attempted := func(*heldDurable) {
 		firstTry.Do(func() {
 			select {
 			case <-cache.Read():

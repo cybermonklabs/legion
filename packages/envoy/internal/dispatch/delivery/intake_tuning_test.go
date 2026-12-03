@@ -84,8 +84,9 @@ func TestACopiedTuningHoldsEveryFieldOfItsParent(t *testing.T) {
 	createDurable := func(natsgo.JetStreamContext, *natsgo.ConsumerConfig, ...natsgo.JSOpt) (*natsgo.ConsumerInfo, error) {
 		return nil, nil
 	}
-	stopArmed, beforeRelease, attempted, checked, awaitingSettings := func() {}, func() {}, func() {}, func() {}, func() {}
-	retrying := func(time.Duration) {}
+	stopArmed, beforeRelease, checked, awaitingSettings := func() {}, func() {}, func() {}, func() {}
+	attempted := func(*heldDurable) {}
+	retrying := func(*heldDurable, time.Duration) {}
 	settingsWaiting := func(bool) {}
 	fake, callClock := fakeIntakeClock(), fakeIntakeClock()
 	parent.messageTimeout = 7 * time.Second

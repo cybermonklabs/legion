@@ -380,8 +380,9 @@ func startIntakeProcessWith(t *testing.T, pool *store.Pool, natsURL string, bloc
 // and its arm (clock.Ticker.Next) would arm the tick an interval past the move, and no try would
 // come. A try can wait for a failed take-over step to retry: the retrying hook reports its wait,
 // and ended advances the fake by that wait once it is armed, before waiting for the outcome again.
-// The hooks are on the tuning every intake a test builds shares (tuningFor), so the row starts the
-// intake whose tries it reads once no other intake of the row's tries any more.
+// The hooks are on the tuning every intake a test builds shares (tuningFor), and each call names
+// the durable whose try it is: on hands every call to the hooks set before it and records the
+// calls of its own intake alone, so a holder's tries after its hold is lost are not the standby's.
 type holdTries struct {
 	clock   *clocktest.Fake
 	events  testwait.Stream[holdTryEvent]
@@ -400,34 +401,59 @@ type holdTryEvent struct {
 // newHoldTries is a holdTries whose clock stands at fakeIntakeClock's moment until the row moves it.
 func newHoldTries() *holdTries { return &holdTries{clock: fakeIntakeClock()} }
 
-// on gives intake, before its Run, the fake as its hold clock, and sets the hooks that report
-// outcomes and retry waits. It runs as a before of startIntakeProcessWith or startHeadWriteProcess,
-// or on an intake a row builds itself (newIntake).
+// on gives intake, before its Run, the fake as its hold clock, and sets the hooks that report its
+// outcomes and retry waits. Each hook first hands its call to the hook set before it, so every
+// listener on the tuning sees every call, and then records the call when it names intake's durable.
+// It runs as a before of startIntakeProcessWith or startHeadWriteProcess, or on an intake a row
+// builds itself (newIntake).
 func (h *holdTries) on(intake *Intake) {
 	intake.holdClock = h.clock
+	own := &intake.heldDurable
 	report := func(event holdTryEvent) {
 		event.number = h.reports.Add(1)
 		h.events.Add(event)
 	}
-	tried := func() { report(holdTryEvent{delivering: intakeDelivers(intake)}) }
+	triedBefore := intake.tuning.attempted.Load()
+	tried := func(d *heldDurable) {
+		if triedBefore != nil {
+			(*triedBefore)(d)
+		}
+		if d == own {
+			report(holdTryEvent{delivering: intakeDelivers(intake)})
+		}
+	}
 	intake.tuning.attempted.Store(&tried)
-	retrying := func(wait time.Duration) {
-		report(holdTryEvent{retryWait: wait, retryFrom: h.clock.Now(), armedBefore: h.clock.Armed()})
+	retryingBefore := intake.tuning.retrying.Load()
+	retrying := func(d *heldDurable, wait time.Duration) {
+		if retryingBefore != nil {
+			(*retryingBefore)(d, wait)
+		}
+		if d == own {
+			report(holdTryEvent{retryWait: wait, retryFrom: h.clock.Now(), armedBefore: h.clock.Armed()})
+		}
 	}
 	intake.tuning.retrying.Store(&retrying)
 }
 
 // firstTryEnded has the attempted hook of intake's tuning close the channel it returns once intake's
-// first try for the hold has ended (heldDurable.run), for a holder a row starts before the standby
-// whose tries it reads (holdTries). The hook is the tuning every intake of the test shares, and a
-// holder's first try that takes the durable over runs on after the server reports it bound -- its
-// token's write and the consumer lease's release -- so a standby's hook set before that try has
-// ended would count it as the standby's. A row waits for the channel before it starts the standby,
-// and from then on the holder, which delivers, tries for nothing until it loses its hold.
+// first try for the hold after the call has ended (heldDurable.run): called before its Run, the try
+// as it starts. The hook first hands each call to the hook set before it, as on's do. A holder's
+// first try that takes the durable over runs on after the server reports it bound -- its token's
+// write and the consumer lease's release -- so a row waits for the channel before it starts the
+// standby, and from then on the holder, which delivers, tries for nothing until it loses its hold.
 func firstTryEnded(intake *Intake) <-chan struct{} {
 	ended := make(chan struct{})
 	var once sync.Once
-	tried := func() { once.Do(func() { close(ended) }) }
+	own := &intake.heldDurable
+	before := intake.tuning.attempted.Load()
+	tried := func(d *heldDurable) {
+		if before != nil {
+			(*before)(d)
+		}
+		if d == own {
+			once.Do(func() { close(ended) })
+		}
+	}
 	intake.tuning.attempted.Store(&tried)
 	return ended
 }
