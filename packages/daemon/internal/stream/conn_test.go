@@ -1013,6 +1013,30 @@ func TestAnAdoptionCarriesTheFixAndTheMoveAndReadsTheirEchoes(t *testing.T) {
 	}
 }
 
+// A connection keeps what its shim's hello said of a fix's working copy (MakesFixCopy), which the
+// supervisor reads to tell whether a fix's adoption rewrites the shared working copy: a shim that
+// says fixCopy makes the fix's copy beside it, and an older shim, which says nothing, adopts the
+// shared copy whatever the adoption names. The connection the directory hands out says it from
+// its registration on.
+func TestAConnectionKeepsWhetherItsShimMakesTheFixCopy(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		hello shimwire.Hello2
+		makes bool
+	}{
+		{name: "a shim that makes the fix's copy", hello: shimwire.Hello2{BootToken: testToken, ModelTotals: true, FixCopy: true}, makes: true},
+		{name: "an older shim", hello: shimwire.Hello2{BootToken: testToken, ModelTotals: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := startListener(t, harnessOptions{})
+			h.connectWith(tc.hello)
+			if got := h.conn().MakesFixCopy(); got != tc.makes {
+				t.Fatalf("MakesFixCopy of the connection whose hello is %#v = %t, want %t", tc.hello, got, tc.makes)
+			}
+		})
+	}
+}
+
 func TestAgentSecretsEnrollmentIsAnsweredByTheShim(t *testing.T) {
 	h := startListener(t, harnessOptions{})
 	p := h.connect(testToken)

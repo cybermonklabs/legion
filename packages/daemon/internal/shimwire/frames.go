@@ -137,11 +137,16 @@ type AgentSecretsHello struct {
 // Hello2 authenticates a reverse-dialed shim: its first line, carrying the boot token the daemon
 // minted for the pane or pod, and the pod's identity when the shim was started with
 // --agent-secrets-key-dir (a tmux pane never is, and sends none). ModelTotals says that the shim
-// counts its launch's calls by model and answers ModelTotals. An older shim leaves it out.
+// counts its launch's calls by model and answers ModelTotals. FixCopy says that the shim acts on an
+// AdoptWorkingCopy's FixFrom, FixBranch and MoveTo: it makes or moves the fix's working copy beside
+// its own workspace, moves the task's working copy, and echoes the fix's commit and the move where
+// it acted on them (AdoptWorkingCopyResult's FixDir and MovedTo). An older shim leaves each of them
+// out.
 type Hello2 struct {
 	BootToken    string             `json:"bootToken"`
 	AgentSecrets *AgentSecretsHello `json:"agentSecrets,omitempty"`
 	ModelTotals  bool               `json:"modelTotals,omitempty"`
+	FixCopy      bool               `json:"fixCopy,omitempty"`
 }
 
 // AgentSecretsEnrollment hands the shim the broker's enrollment id for this pod generation; the
