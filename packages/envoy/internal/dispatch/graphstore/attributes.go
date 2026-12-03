@@ -47,8 +47,7 @@ func decodeAttributes[A Attributes](raw []byte, into *A, allowUnknown bool) erro
 	if shape.Kind() != reflect.Struct {
 		return fmt.Errorf("attributes require a struct, not %v", shape)
 	}
-	// A null member is the literal null, so an object without that text holds none to refuse.
-	if string(raw) != "{}" && (len(raw) == 0 || raw[0] != '{' || bytes.Contains(raw, []byte("null"))) {
+	if string(raw) != "{}" {
 		if err := refuseNullAttributes(raw, shape); err != nil {
 			return err
 		}
