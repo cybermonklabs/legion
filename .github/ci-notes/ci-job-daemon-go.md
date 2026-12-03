@@ -17,6 +17,10 @@ The tmux setup steps skip apt when `tmux -V` succeeds. Otherwise they update, in
 early instead of holding the job until its own timeout. Race leg 4 still runs its separately
 bounded PostgreSQL setup.
 
+To measure this setup on a pull request, add `lane:daemon_go_tests` before pushing the head to test.
+Read the start and finish of `Install tmux` in the daemon legs that run it.
+The Pi Envoy job also checks for working tmux, but its setup time does not measure the daemon's.
+
 ## Why the race step is a job of its own
 
 The workflow held two jobs, which ran at the same time: daemon-go-race ran the race step, and
