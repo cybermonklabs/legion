@@ -187,11 +187,13 @@ func (f *fakeGitHub) newTestClient(options ...githubapp.Option) *githubapp.Clien
 }
 
 // newHoldingClient is newTestClient, with options given before the deadline it adds, for a row
-// whose fake holds a call while the row takes its next step: each call the client sends ends only
-// at the test's give-up (githubapptest.RequestDeadlineAtTheGiveUp), or at the row's release or the
-// caller's own end. At githubapp.RequestTimeout (20 s), the client's own bound on a call, it would
-// give a held call up on its own, and ask again or fail it, while the row stages a step that needs
-// the call held.
+// whose fake holds a call while the row takes its next step, or answers a page so large that its
+// read can pass 20 s on a loaded machine: each call the client sends ends only at the test's give-up
+// (githubapptest.RequestDeadlineAtTheGiveUp), or at the row's release or the caller's own end. At
+// githubapp.RequestTimeout (20 s), the client's own bound on a call, it would give a held call up on
+// its own, and ask again or fail it, while the row stages a step that needs the call held; and it
+// would end a slow read with context.DeadlineExceeded, which the code under test records in place of
+// the answer the row asserts.
 func (f *fakeGitHub) newHoldingClient(options ...githubapp.Option) *githubapp.Client {
 	f.t.Helper()
 	return f.newTestClient(append(options, githubapp.WithRequestDeadline(githubapptest.RequestDeadlineAtTheGiveUp(f.t)))...)

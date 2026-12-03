@@ -1293,7 +1293,9 @@ func TestALeasedReconcilePassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) 
 // A leased reconcile pass reads a stored pull request whose first page of commits is past
 // githubapp's generic 1 MiB response limit -- 100 commits of 20,000-character messages, about
 // 2 MB -- and records succeeded: the pull request's attribution inputs are stored with the
-// session trailers of both pages.
+// session trailers of both pages. Its client ends each call at the test's give-up
+// (newHoldingClient): under -race the page takes seconds to read, and on a loaded machine its read
+// can pass the client's own 20 s.
 func TestALeasedReconcilePassReadsACommitsPagePastOneMiB(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -1315,7 +1317,7 @@ func TestALeasedReconcilePassReadsACommitsPagePastOneMiB(t *testing.T) {
 			encodeCommitPage(t, w, []string{"fix: the last step\n\nOmp-Session: ses-last"})
 		},
 	})
-	pass, reads := leasedReconciles(t, ctx, pool, NewReconcile(pool, fake.newTestClient(), events.NewBroker(), unrenamed()))
+	pass, reads := leasedReconciles(t, ctx, pool, NewReconcile(pool, fake.newHoldingClient(), events.NewBroker(), unrenamed()))
 
 	pass()
 
@@ -1333,7 +1335,9 @@ func TestALeasedReconcilePassReadsACommitsPagePastOneMiB(t *testing.T) {
 // *ResponseTooLargeError for that page as its cause, it stores the inputs of the other pull
 // request, and it leaves the large one's unread for a later pass. The pass itself succeeds, with
 // no last_error: a pass that stopped on the large pull request, in place of skipping it, would
-// record that failure there (recordRead).
+// record that failure there (recordRead). Its client ends each call at the test's give-up
+// (newHoldingClient): at the client's own 20 s, a read of the 16 MiB page that a loaded machine
+// slows past that bound records context.DeadlineExceeded as the cause, not the limit.
 func TestALeasedReconcilePassSkipsAPullRequestWhoseCommitsPageIsPastItsLimit(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -1351,7 +1355,7 @@ func TestALeasedReconcilePassSkipsAPullRequestWhoseCommitsPageIsPastItsLimit(t *
 			encodeCommitPage(t, w, []string{"fix: a step\n\nOmp-Session: ses-23"})
 		},
 	})
-	pass, reads := leasedReconciles(t, ctx, pool, NewReconcile(pool, fake.newTestClient(), events.NewBroker(), unrenamed()))
+	pass, reads := leasedReconciles(t, ctx, pool, NewReconcile(pool, fake.newHoldingClient(), events.NewBroker(), unrenamed()))
 
 	pass()
 
