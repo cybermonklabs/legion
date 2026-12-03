@@ -1054,10 +1054,11 @@ func WorksAt(ctx context.Context, s Store, tx pgx.Tx, issue Issue, p phase.Phase
 // time or is later, so a clear's save of its merged row — which reads the row's merged_at, and
 // saves no time when the row holds none — never erases the time the merge's own report gave. It
 // answers whether it wrote the snapshot, and refuses an issue with no record: false is a snapshot
-// the stored one refuses, which leaves the snapshot as it stands. A written snapshot keeps the
-// records mark (noteRowsWritten). Taking a standing never-merged confirmation is a write too, made
-// whether or not the snapshot changes, so either sets the mark that runs the admission pass
-// (RecordsWritten).
+// the stored one refuses, which leaves the snapshot as it stands. The snapshot is a field of the
+// issue's record (Issue.Merge), so a written one keeps the issue among those its transaction wrote
+// (noteIssueWrite), as a write of the record does (PutIssue), and a refused one names no issue.
+// Taking a standing never-merged confirmation is a write too, made whether or not the snapshot
+// changes, so either sets the mark that runs the admission pass (RecordsWritten).
 func (s *Postgres) PutMergeSnapshot(ctx context.Context, tx pgx.Tx, issue string, merge Merge) (bool, error) {
 	if !merge.Merged() {
 		return false, fmt.Errorf("record the merge of %s: a merge names the pull request that merged", issue)
@@ -1082,7 +1083,7 @@ func (s *Postgres) PutMergeSnapshot(ctx context.Context, tx pgx.Tx, issue string
 		return false, fmt.Errorf("record the merge of %s: %w", issue, err)
 	}
 	if tag.RowsAffected() == 1 {
-		noteRowsWritten(ctx, tag)
+		noteIssueWrite(ctx, issue)
 		return true, nil
 	}
 	var recorded bool
