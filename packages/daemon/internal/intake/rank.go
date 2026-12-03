@@ -6,13 +6,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// ProjectUpdated carries the setting and sequence from a Dispatch project event. The project's own
+// ProjectUpdated carries the project and sequence from a Dispatch project event. The project's own
 // daemon and every daemon whose decision read its setting hear the event, so its processed-event
 // id is rankEventID, scoped by the daemon's own project.
 type ProjectUpdated struct {
-	Project   string
-	Seq       int64
-	RankOrder record.RankSetting
+	Project string
+	Seq     int64
 }
 
 func (ProjectUpdated) namedIssue() (string, bool) { return "", false }

@@ -143,6 +143,7 @@ func waitForRank(ctx context.Context, wake <-chan struct{}, deadlines ...time.Ti
 // fetchDeliveryRank reads the ask's decision from Dispatch. The client's own request timeout
 // bounds the call.
 func (w *workflowRuntime) fetchDeliveryRank(ctx context.Context, ask intake.RankAsk) intake.RankDecisionRead {
+	requestedAt := time.Now()
 	answer, err := w.dispatch.DeliveryRank(ctx, ask.Project, ask.Returned, ask.Starting)
 	fact := intake.RankDecisionRead{Ask: ask}
 	switch {
@@ -153,12 +154,15 @@ func (w *workflowRuntime) fetchDeliveryRank(ctx context.Context, ask intake.Rank
 	case answer.Unread != nil:
 		fact.Unread = fmt.Sprintf("Dispatch could not read the decision: %s: %s", answer.Unread.Code, answer.Unread.Reason)
 	default:
-		fact.Answer = rankDecisionFromDispatch(answer.Decision)
+		fact.Answer = rankDecisionFromDispatch(answer.Decision, requestedAt)
+	}
+	if fact.Unread != "" {
+		w.log.Warn("read delivery rank", "project", ask.Project, "reason", fact.Unread)
 	}
 	return fact
 }
 
-func rankDecisionFromDispatch(d *dispatch.RankDecision) *record.RankDecision {
+func rankDecisionFromDispatch(d *dispatch.RankDecision, requestedAt time.Time) *record.RankDecision {
 	if d == nil {
 		return nil
 	}
@@ -166,13 +170,14 @@ func rankDecisionFromDispatch(d *dispatch.RankDecision) *record.RankDecision {
 	if d.Bands != nil {
 		bands = make([]record.RankBand, len(d.Bands))
 		for i, band := range d.Bands {
-			bands[i] = record.RankBand{Band: band.Band, Returned: band.Returned, Starting: band.Starting}
+			bands[i] = record.RankBand(band)
 		}
 	}
 	return &record.RankDecision{
 		Project: d.Project, Setting: record.RankSetting(d.Setting), Bands: bands,
-		ReadSet:      record.RankReadSet{Issues: d.ReadSet.Issues, Projects: d.ReadSet.Projects},
+		ReadSet:      record.RankReadSet(d.ReadSet),
 		HiddenInputs: d.HiddenInputs, ReadAt: d.ReadAt,
+		RequestedAt: requestedAt,
 	}
 }
 

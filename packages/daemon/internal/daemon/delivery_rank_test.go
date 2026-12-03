@@ -151,6 +151,31 @@ func TestDeliveryRankReaderSubscribesBeforeTakingAnAnswer(t *testing.T) {
 	}
 }
 
+func TestDeliveryRankStampsTheDecisionBeforeSendingTheRequest(t *testing.T) {
+	t.Parallel()
+	ask := intake.RankAsk{Project: "RANK"}
+	dispatchRead := time.Now().Add(-time.Hour)
+	var inRequest time.Time
+	w := &workflowRuntime{dispatch: rankReaderDispatch{read: func(_ context.Context, _ string, _, _ []string) (dispatch.DeliveryRankAnswer, error) {
+		inRequest = time.Now()
+		return dispatch.DeliveryRankAnswer{Decision: &dispatch.RankDecision{
+			Project: ask.Project, HiddenInputs: true, ReadAt: dispatchRead,
+		}}, nil
+	}}}
+	before := time.Now()
+	got := w.fetchDeliveryRank(t.Context(), ask)
+	d := got.Answer
+	if d == nil {
+		t.Fatalf("rank read = %+v, want a decision", got)
+	}
+	if d.RequestedAt.Before(before) || d.RequestedAt.After(inRequest) {
+		t.Fatalf("request stamp = %s, want a time between %s and %s", d.RequestedAt, before, inRequest)
+	}
+	if !d.ReadAt.Equal(dispatchRead) || d.Expired(inRequest) || !d.Deadline().Equal(d.RequestedAt.Add(record.HiddenRankTTL)) {
+		t.Fatalf("rank read at %s expires at %s, want Dispatch's read time %s and deadline from the request", d.ReadAt, d.Deadline(), dispatchRead)
+	}
+}
+
 func rankReaderAtBoot(t *testing.T) *workflowRuntime {
 	t.Helper()
 	pool := isolatedOutboxPool(t)

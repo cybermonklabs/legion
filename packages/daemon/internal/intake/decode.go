@@ -380,23 +380,7 @@ func decodeProjectUpdate(subject, payload string) (Fact, error) {
 	if !claim.IsProjectKey(event.Project) || event.Seq <= 0 || subject != projectUpdatedSubject(event.Project) || !isJSONObject(event.Payload) {
 		return nil, fmt.Errorf("invalid Dispatch project.updated event")
 	}
-	var project struct {
-		RankOrder json.RawMessage `json:"rank_order"`
-	}
-	if err := json.Unmarshal(event.Payload, &project); err != nil {
-		return nil, fmt.Errorf("decode Dispatch project payload: %w", err)
-	}
-	setting := record.PriorityFirst
-	if project.RankOrder != nil {
-		setting = ""
-		if err := json.Unmarshal(project.RankOrder, &setting); err != nil {
-			return nil, fmt.Errorf("decode Dispatch project rank_order: %w", err)
-		}
-		if setting != record.PriorityFirst && setting != record.BoardRankAlone {
-			return nil, fmt.Errorf("unknown Dispatch project rank_order %q", setting)
-		}
-	}
-	return ProjectUpdated{Project: event.Project, Seq: event.Seq, RankOrder: setting}, nil
+	return ProjectUpdated{Project: event.Project, Seq: event.Seq}, nil
 }
 
 // decodeWatchedForeignIssue is another project's issue event as admission's rank read takes it

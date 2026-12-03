@@ -26,21 +26,22 @@ type RankDecision struct {
 	ReadSet      RankReadSet `json:"read_set"`
 	HiddenInputs bool        `json:"hidden_inputs"`
 	ReadAt       time.Time   `json:"read_at"`
+	RequestedAt  time.Time   `json:"requested_at"` // The daemon's clock at the start of the request.
 }
 
-// Deadline is when d stops standing: HiddenRankTTL after its read for a decision with hidden
-// inputs, and the zero time for one with none, which never expires.
+// Deadline is HiddenRankTTL after the daemon sent the request. It returns zero for
+// a decision without hidden inputs or without a request time.
 func (d RankDecision) Deadline() time.Time {
-	if !d.HiddenInputs {
+	if !d.HiddenInputs || d.RequestedAt.IsZero() {
 		return time.Time{}
 	}
-	return d.ReadAt.Add(HiddenRankTTL)
+	return d.RequestedAt.Add(HiddenRankTTL)
 }
 
-// Expired says whether d no longer stands at at: it has hidden inputs and at is at or past its
-// Deadline.
+// Expired reports whether hidden inputs make the decision unusable at at. Without
+// a request time, a decision with hidden inputs is always expired.
 func (d RankDecision) Expired(at time.Time) bool {
-	return d.HiddenInputs && !at.Before(d.Deadline())
+	return d.HiddenInputs && (d.RequestedAt.IsZero() || !at.Before(d.Deadline()))
 }
 
 // The band labels outside P0 to P3 (Priority.String) that a decision uses: BandNone is the band

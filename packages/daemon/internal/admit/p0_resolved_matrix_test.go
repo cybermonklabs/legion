@@ -658,6 +658,7 @@ func holdersNow(t *testing.T, pool *pgxpool.Pool) record.SlotHolders {
 // by design.
 func capReadings(t *testing.T, pool *pgxpool.Pool, admission *Admission, candidate string) (lets, canMove bool) {
 	t.Helper()
+	seedFixtureRank(t, pool, admission)
 	inTx(t, pool, func(tx pgx.Tx) {
 		records, ctx := record.NewStore(), context.Background()
 		issues, err := records.LiveIssues(ctx, tx, testProject)
@@ -686,7 +687,7 @@ func capReadings(t *testing.T, pool *pgxpool.Pool, admission *Admission, candida
 		if !found {
 			t.Fatalf("%s stands in no waiting line, want it waiting for a row", candidate)
 		}
-		canMove = admission.lineCanMove(issues, lineHoldsOf(facts, slots, line, dropped), nil, rows, nil)
+		canMove = admission.lineCanMove(issues, lineHoldsOf(facts, slots, line, dropped), nil, rows, nil, facts.RankCurrent)
 	})
 	return lets, canMove
 }

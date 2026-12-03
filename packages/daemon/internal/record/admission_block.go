@@ -21,7 +21,7 @@ import (
 // list an array, never null (MarshalJSON). The route's `p0Bound` is no key of it: the bound in
 // force is read beside the judgement (api.P0BoundStateTx) and is nothing Dispatch reads. P0Holders
 // is the count of the holders admission treats as P0 (record.HoldersOf), which the Dispatch
-// board's header copies (dispatch://INFRA-5636), 0 included. Rank reports the stored Dispatch
+// board's header copies, 0 included. Rank reports the stored Dispatch
 // decision and whether the line can use it. No field holds the judgement's own time, so a block
 // judged twice over the same records encodes the same: Rank's times are the stored decision's
 // and unread state's, or taken from the decision (blockers' admissionRank). Two parts do read the

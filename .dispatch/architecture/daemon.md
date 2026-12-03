@@ -45,6 +45,8 @@ Each task of a plan has one writer, who alone changes it (`plan.Plan.WriterOf`):
 
 Admission orders its waiting line by Dispatch's delivery rank decision, never by a sort of its own. `record.Waiting` gathers the eligible line, the returned part in age order and the starting part in key order; `internal/admit/rank.go` asks Dispatch's `POST /api/v1/projects/{key}/delivery-rank` for exactly that line once the fact commits, the reader loop of `internal/daemon/delivery_rank.go` reads it outside any transaction and applies the answer as `intake.RankDecisionRead`, and under the fact lock the pass takes it only when it covers the line it judges then and no rank input it saw while the read was out moved; with no current decision it starts nothing from the line. `admission.rank` in `legion state` and in the published admission block names the setting, the order, when Dispatch read it and why the line has none, and `legion rank-readers --since <deploy time>` names each configured project whose stored block does not show such a daemon. `scripts/e2e/delivery-rank.sh` is the live proof.
 
+The daemon records when it sends the request on its own clock. That time sets the 60-second expiry for decisions with hidden inputs. The `readAt` field in state still reports Dispatch's snapshot time.
+
 The reader subscribes the Dispatch durable to each new project's updates before accepting a decision that used its setting.
 It reads the same line again after adding subjects. This covers changes made before the durable heard those subjects.
 If the subscription fails, the reader marks the rank unread and retries.

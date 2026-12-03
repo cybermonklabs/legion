@@ -118,7 +118,7 @@ func TestRankDiscardsAnswersUnderTheFactLock(t *testing.T) {
 			rankFact(t, pool, a, "foreign", intake.ForeignIssue{Key: foreign, Seq: 2, Status: "todo"})
 		}},
 		{name: "project setting", reason: "OTHER", change: func(t *testing.T, pool *pgxpool.Pool, a *Admission) {
-			rankFact(t, pool, a, "project", intake.ProjectUpdated{Project: "OTHER", Seq: 2, RankOrder: record.BoardRankAlone})
+			rankFact(t, pool, a, "project", intake.ProjectUpdated{Project: "OTHER", Seq: 2})
 		}},
 		{name: "new blocked_by", reason: rankFirst, change: func(t *testing.T, pool *pgxpool.Pool, a *Admission) {
 			rankFact(t, pool, a, "new-link", intake.ForeignIssue{Key: outsider, Seq: 2, Status: "todo", Blockers: []string{rankFirst}})
@@ -204,6 +204,7 @@ func TestRankHiddenInputsExpireBeforeTheNextGrant(t *testing.T) {
 	ask := rankAsk(t, a)
 	answer := buildTestRank(t, pool, a, ask, record.PriorityFirst)
 	answer.HiddenInputs = true
+	answer.RequestedAt = fixedNow
 	applyTestRank(t, pool, a, intake.RankDecisionRead{Ask: ask, Answer: &answer})
 	if readTestRank(t, pool, a).Unread != nil || holdsSlot(t, pool, rankFirst) {
 		t.Fatal("the hidden-input decision should stand without a free slot")
@@ -246,7 +247,7 @@ func TestRankBootPublishesEvenAnEmptyAskOnlyOnCommit(t *testing.T) {
 	}
 }
 
-func TestRankDefersStallMeasurementUntilItCanJudgeTheLine(t *testing.T) {
+func TestRankFreshUnreadWaitDoesNotReportAStall(t *testing.T) {
 	pool, a := migratedPool(t), quiet(t, 2)
 	const quietRoot = "LEGION-9"
 	registerController(t, pool)
@@ -258,7 +259,7 @@ func TestRankDefersStallMeasurementUntilItCanJudgeTheLine(t *testing.T) {
 
 	rankBoot(t, pool, a)
 	if got := stalledRoots(t, pool); len(got) != 0 {
-		t.Fatalf("the pass reported stalls %v before it could judge the line", got)
+		t.Fatalf("the pass reported stalls %v during a fresh unread wait", got)
 	}
 	if holdsSlot(t, pool, rankFirst) {
 		t.Fatalf("%s got a slot before the rank read", rankFirst)
@@ -269,5 +270,43 @@ func TestRankDefersStallMeasurementUntilItCanJudgeTheLine(t *testing.T) {
 	}
 	if !holdsSlot(t, pool, rankFirst) {
 		t.Fatalf("%s did not get the free slot after the rank read", rankFirst)
+	}
+}
+
+func TestRankUnreadPastTheNoticePeriodReportsAStall(t *testing.T) {
+	pool, a := migratedPool(t), quiet(t, 2)
+	const quietRoot = "LEGION-9"
+	const period = time.Hour
+	registerController(t, pool)
+	// With a current decision, the free slot lets the queued entry move and
+	// silences the quiet root's wait on a person.
+	seedQuietRoot(t, pool, quietRoot, "A", phase.AwaitingPerson)
+	seedWaiting(t, pool, rankFirst, "B")
+	a.UseStalledTreeNotice(period)
+	since := settleMovements(t, pool, quietRoot).Add(2 * period)
+	now := since
+	a.UseClock(func() time.Time { return now })
+	rankBoot(t, pool, a)
+
+	refuse := func() {
+		t.Helper()
+		ask := rankAsk(t, a)
+		if !slices.Equal(ask.Starting, []string{rankFirst}) || len(ask.Returned) != 0 {
+			t.Fatalf("rank ask = %+v, want only %s starting", ask, rankFirst)
+		}
+		applyTestRank(t, pool, a, intake.RankDecisionRead{Ask: ask, Unread: "Dispatch did not answer the read: test failure"})
+		if holdsSlot(t, pool, rankFirst) {
+			t.Fatalf("%s got a slot without a rank decision", rankFirst)
+		}
+	}
+	now = since.Add(period / 2)
+	refuse()
+	if got := stalledRoots(t, pool); len(got) != 0 {
+		t.Fatalf("the controller was told of %v inside the notice period", got)
+	}
+	now = since.Add(period + time.Second)
+	refuse()
+	if got := stalledRoots(t, pool); !slices.Equal(got, []string{quietRoot}) {
+		t.Fatalf("the controller was told of %v after the notice period, want %s alone", got, quietRoot)
 	}
 }

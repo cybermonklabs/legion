@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -35,11 +36,11 @@ func fixtureRank(project string, returned, starting []string, issue func(string)
 	decision := testrank.PriorityDecision(ask, lookup)
 	bands := make([]dispatch.RankBand, len(decision.Bands))
 	for i, band := range decision.Bands {
-		bands[i] = dispatch.RankBand{Band: band.Band, Returned: band.Returned, Starting: band.Starting}
+		bands[i] = dispatch.RankBand(band)
 	}
 	return &dispatch.RankDecision{
 		Project: decision.Project, Setting: string(decision.Setting), Bands: bands,
-		ReadSet:      dispatch.RankReadSet{Issues: decision.ReadSet.Issues, Projects: decision.ReadSet.Projects},
+		ReadSet:      dispatch.RankReadSet(decision.ReadSet),
 		HiddenInputs: decision.HiddenInputs, ReadAt: decision.ReadAt,
 	}
 }
@@ -157,6 +158,7 @@ func drainFixtureRank(t *testing.T, pool *store.Pool, a *admit.Admission, client
 	t.Helper()
 	ctx := store.ForConcurrentWorker(t.Context())
 	if err := testrank.Answer(ctx, pool, a, func(ctx context.Context, ask intake.RankAsk) (*record.RankDecision, error) {
+		requestedAt := time.Now()
 		answer, err := client.DeliveryRank(ctx, ask.Project, ask.Returned, ask.Starting)
 		if err != nil {
 			return nil, err
@@ -164,7 +166,7 @@ func drainFixtureRank(t *testing.T, pool *store.Pool, a *admit.Admission, client
 		if answer.Decision == nil {
 			return nil, fmt.Errorf("no decision in %+v", answer)
 		}
-		return rankDecisionFromDispatch(answer.Decision), nil
+		return rankDecisionFromDispatch(answer.Decision, requestedAt), nil
 	}, handlers...); err != nil {
 		t.Fatal(err)
 	}

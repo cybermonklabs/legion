@@ -269,7 +269,7 @@ func (a *Admission) tellStalledTrees(ctx context.Context, tx pgx.Tx, issues []re
 			return err
 		}
 	}
-	canMove := a.lineCanMove(issues, holds, working, rows, bound)
+	canMove := a.lineCanMove(issues, holds, working, rows, bound, facts.RankCurrent)
 	var stopped []record.Issue
 	named := 0
 	for _, root := range stalled {
@@ -781,8 +781,8 @@ func (h lineHolds) waitsOnWorkOutsideItsTree(issue record.Issue) bool {
 //     which runs on this pass before the measure, so the two terms above can both fail on a
 //     project whose line is about to move; without this term such a project read as a deadlock
 //     on the very pass that promotes one of its issues. A line whose every entry waits on
-//     another issue, or needs a row while the cap is full, is no movement, and the term
-//     answers false for it.
+//     another issue, needs a row while the cap is full, or has no current rank decision
+//     cannot move through this term.
 //
 // The slot term is over every issue of the project, and never over the trees the pass is about
 // to tell. An issue of a tree nobody is telling — a tree inside the bound, a tree already
@@ -795,7 +795,7 @@ func (h lineHolds) waitsOnWorkOutsideItsTree(issue record.Issue) bool {
 // It is answered once per pass, by the caller, and never per tree: the question is the
 // project's and its answer is the same for every tree of the pass.
 func (a *Admission) lineCanMove(issues []record.Issue, holds lineHolds, working map[string]struct{},
-	rows map[string]blockers.Row, bound *int,
+	rows map[string]blockers.Row, bound *int, rankCurrent bool,
 ) bool {
 	if len(working) > 0 {
 		return true
@@ -812,6 +812,9 @@ func (a *Admission) lineCanMove(issues []record.Issue, holds lineHolds, working 
 		// This holder waits for nothing the daemon knows of: its worker can finish and give
 		// the slot back, so the project's line can move.
 		return true
+	}
+	if !rankCurrent {
+		return false
 	}
 	for _, entry := range holds.line {
 		if len(blockers.LineWaitsOn(rows, entry)) == 0 && capLets(entry, held, a.cap, bound) {

@@ -8,30 +8,29 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func TestDecodeProjectUpdatedRankOrder(t *testing.T) {
 	t.Parallel()
+	update := ProjectUpdated{Project: "CAPTURE", Seq: 6}
 	for _, tc := range []struct {
 		name    string
 		typ     string
 		payload string
 		want    Fact
-		poison  bool
 	}{
-		{"setting", "project.updated", `{"key":"CAPTURE","rank_order":"board_rank_alone"}`, ProjectUpdated{Project: "CAPTURE", Seq: 6, RankOrder: record.BoardRankAlone}, false},
-		{"older Dispatch", "project.updated", `{"key":"CAPTURE"}`, ProjectUpdated{Project: "CAPTURE", Seq: 6, RankOrder: record.PriorityFirst}, false},
-		{"unknown", "project.updated", `{"rank_order":"something_else"}`, nil, true},
-		{"null", "project.updated", `{"rank_order":null}`, nil, true},
-		{"other type", "project.created", `{"rank_order":"something_else"}`, nil, false},
+		{"setting", "project.updated", `{"key":"CAPTURE","rank_order":"board_rank_alone"}`, update},
+		{"older Dispatch", "project.updated", `{"key":"CAPTURE"}`, update},
+		{"unknown", "project.updated", `{"rank_order":"something_else"}`, update},
+		{"null", "project.updated", `{"rank_order":null}`, update},
+		{"other type", "project.created", `{"rank_order":"something_else"}`, nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			data := envelopeJSON(t, "dispatch-206", "dispatch", fmt.Sprintf(`{"id":206,"project":"CAPTURE","seq":6,"type":%q,"payload":%s}`, tc.typ, tc.payload))
 			got, err := decodeMessage("notifications.dispatch.project.CAPTURE."+tc.typ, "CAPTURE", nil, data, nil)
-			if (err != nil) != tc.poison || !reflect.DeepEqual(got.Fact, tc.want) {
-				t.Fatalf("decodeMessage = %v, %v, want %v, undecodable %t", got.Fact, err, tc.want, tc.poison)
+			if err != nil || !reflect.DeepEqual(got.Fact, tc.want) {
+				t.Fatalf("decodeMessage = %v, %v, want %v and no error", got.Fact, err, tc.want)
 			}
 			if tc.want != nil && (got.EventID != "rank:CAPTURE:dispatch-206" || got.Source != "dispatch") {
 				t.Errorf("decoded event = %s/%s, want dispatch/rank:CAPTURE:dispatch-206", got.Source, got.EventID)

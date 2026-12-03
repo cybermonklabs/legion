@@ -122,7 +122,7 @@ func TestLoad(t *testing.T) {
 	})
 }
 
-func TestLoadDepthBound(t *testing.T) {
+func TestLoadLongDependencyPathsAndCycles(t *testing.T) {
 	db := storetest.Open(t)
 	seed(t, db, `insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice')`)
 	seed(t, db, `
@@ -137,16 +137,19 @@ func TestLoadDepthBound(t *testing.T) {
 	`, refs.IssueDepthCap)
 	for _, tc := range []struct {
 		name, key string
-		bounded   bool
-		shortcut  bool
+		issues    int
+		extraLink string
 	}{
-		{"at the depth cap", "CORE-2", false, false},
-		{"one link past the depth cap", "CORE-1", true, false},
-		{"a shortcut does not hide the long path", "CORE-1", true, true},
+		{"32 links", "CORE-2", refs.IssueDepthCap + 1, ""},
+		{"33 links", "CORE-1", refs.IssueDepthCap + 2, ""},
+		{"33 links with a shortcut", "CORE-1", refs.IssueDepthCap + 2,
+			`insert into issue_links (issue_key, kind, target_key) values ('CORE-3', 'blocked_by', 'CORE-1')`},
+		{"cycle", "CORE-1", 0,
+			`insert into issue_links (issue_key, kind, target_key) values ('CORE-1', 'blocked_by', 'CORE-2')`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if tc.shortcut {
-				seed(t, db, `insert into issue_links (issue_key, kind, target_key) values ('CORE-3', 'blocked_by', 'CORE-1')`)
+			if tc.extraLink != "" {
+				seed(t, db, tc.extraLink)
 			}
 			starting := []string{tc.key}
 			loaded, err := Load(t.Context(), snapshot(t, db), "CORE", nil, starting, nil)
@@ -154,13 +157,13 @@ func TestLoadDepthBound(t *testing.T) {
 				t.Fatal(err)
 			}
 			answer := BuildAnswer("CORE", nil, starting, loaded)
-			if tc.bounded {
+			if tc.issues == 0 {
 				assertUnread(t, answer, RankBound)
 				if strings.Contains(answer.Unread.Reason, "CORE-") {
-					t.Fatalf("the depth refusal names an input: %q", answer.Unread.Reason)
+					t.Fatalf("the cycle refusal names an input: %q", answer.Unread.Reason)
 				}
-			} else if answer.Unread != nil || len(answer.ReadSet.Issues) != refs.IssueDepthCap+1 {
-				t.Fatalf("at the cap: unread = %+v, issue count = %d", answer.Unread, len(answer.ReadSet.Issues))
+			} else if answer.Unread != nil || len(answer.ReadSet.Issues) != tc.issues {
+				t.Fatalf("unread = %+v, issue count = %d, want a decision with %d issues", answer.Unread, len(answer.ReadSet.Issues), tc.issues)
 			}
 		})
 	}

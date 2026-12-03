@@ -2,6 +2,8 @@ kind: Changed
 body: |-
   The waiting line follows Dispatch's delivery rank. The daemon starts nothing from the line
   without a current decision. `legion state` reports the last decision and why it cannot be used.
+  If the line stays unread longer than the stall notice period, the controller can still receive
+  stalled-tree notices. Decisions with hidden inputs expire 60 seconds after the daemon sends its request.
   `legion rank-readers --since` checks which configured projects have stored a rank object
   since the reader release deployed. A child that `release_children` adds to a line the last
   decision does not cover can start when the daemon applies the next decision and a slot is free.

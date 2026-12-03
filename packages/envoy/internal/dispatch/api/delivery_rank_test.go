@@ -71,6 +71,30 @@ func TestDeliveryRankRouteOrdersBandsWithoutWriting(t *testing.T) {
 		[]deliveryrank.BandEntries{{Band: "all", Returned: request.Returned, Starting: order}})
 }
 
+func TestDeliveryRankRouteDecidesA33LinkChain(t *testing.T) {
+	t.Parallel()
+	rig := newPrivateProjectRig(t, testServerOptions{})
+	project := brokerTestProject
+	candidate := rig.issue(t, project, "Prerequisite", map[string]any{"priority": 3})
+	previous := candidate
+	for link := 1; link <= 33; link++ {
+		priority := 3
+		if link == 33 {
+			priority = 1
+		}
+		previous = rig.issue(t, project, fmt.Sprintf("Dependent %d", link), map[string]any{
+			"priority": priority, "blocked_by": []string{previous},
+		})
+	}
+	request := deliveryRankRequest{Returned: []string{}, Starting: []string{candidate}}
+	response := rig.send(t, scopedToken, http.MethodPost, "/api/v2/projects/"+project+"/delivery-rank", request)
+	answer := requireDeliveryRank(t, response, project, deliveryrank.PriorityFirst,
+		[]deliveryrank.BandEntries{{Band: "P1", Returned: []string{}, Starting: []string{candidate}}})
+	if len(answer.ReadSet.Issues) != 34 || answer.ReadSet.Issues[previous] == 0 {
+		t.Fatalf("read set = %+v, want all 34 issues including the last dependent", answer.ReadSet)
+	}
+}
+
 func TestDeliveryRankRouteUsesButDoesNotExposePrivateInputs(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})

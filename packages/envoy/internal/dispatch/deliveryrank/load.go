@@ -3,6 +3,7 @@ package deliveryrank
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"maps"
 	"slices"
 	"strings"
@@ -64,7 +65,7 @@ func load(ctx context.Context, tx pgx.Tx, project string, returned, starting []s
 		from projects p where p.key = $1
 	`, project, keys).Scan(&setting, &private, &seq, &found)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		return Loaded{}, readFailure(ctx, "read delivery rank candidates")
+		return Loaded{}, readFailure(ctx, "read delivery rank candidates", err)
 	}
 	if len(found) != len(keys) || errors.Is(err, pgx.ErrNoRows) {
 		present := make(map[string]bool, len(found))
@@ -85,7 +86,7 @@ func load(ctx context.Context, tx pgx.Tx, project string, returned, starting []s
 	}
 	mode, err := ParseSetting(setting)
 	if err != nil {
-		return Loaded{}, readFailure(ctx, "read the delivery rank setting")
+		return Loaded{}, readFailure(ctx, "read the delivery rank setting", err)
 	}
 	data := Loaded{
 		Setting: mode,
@@ -114,8 +115,8 @@ func load(ctx context.Context, tx pgx.Tx, project string, returned, starting []s
 	data.candidates = make(map[string]Candidate, len(keys))
 	for _, key := range keys {
 		issue := inputs[key]
-		if !issue.resolve(0) {
-			return Loaded{Unread: dependencyDepthBound()}, nil
+		if !issue.resolve() {
+			return unread(RankBound, "the delivery rank dependency closure contains a cycle"), nil
 		}
 		data.candidates[key] = Candidate{Base: issue.base, Effective: issue.effective}
 	}
@@ -126,17 +127,12 @@ func unread(code, reason string) Loaded {
 	return Loaded{Unread: &Unread{Code: code, Reason: reason}}
 }
 
-func dependencyDepthBound() *Unread {
-	return &Unread{Code: RankBound, Reason: "the dependency chain exceeds the delivery rank depth limit"}
-}
-
 // readClosure visits each layer once and stops when its new keys would exceed
-// the count limit. A key reached by several paths counts once. The rank graph
-// checks for long paths that reach keys already visited by a shorter path.
+// the count limit. A key reached by several paths counts once.
 func readClosure(ctx context.Context, tx pgx.Tx, candidates []string, limit int) ([]string, *Unread, error) {
 	closure := []string{}
 	frontier := candidates
-	for depth := 1; len(frontier) != 0; depth++ {
+	for len(frontier) != 0 {
 		var next []string
 		if err := tx.QueryRow(ctx, `
 			select array(
@@ -148,13 +144,10 @@ func readClosure(ctx context.Context, tx pgx.Tx, candidates []string, limit int)
 				limit $3
 			)
 		`, frontier, closure, limit-len(closure)+1).Scan(&next); err != nil {
-			return nil, nil, readFailure(ctx, "read the delivery rank dependency closure")
+			return nil, nil, readFailure(ctx, "read the delivery rank dependency closure", err)
 		}
 		if len(next) > limit-len(closure) {
 			return nil, &Unread{Code: RankBound, Reason: "the dependency closure exceeds the delivery rank issue limit"}, nil
-		}
-		if len(next) != 0 && depth > refs.IssueDepthCap {
-			return nil, dependencyDepthBound(), nil
 		}
 		closure = append(closure, next...)
 		frontier = next
@@ -188,7 +181,7 @@ var rankInputs = `
 func (data *Loaded) readInputs(ctx context.Context, tx pgx.Tx, keys []string, visible func(string, bool) bool) (map[string]*rankInput, *Unread, error) {
 	rows, err := tx.Query(ctx, rankInputs, keys, refs.IssueDepthCap)
 	if err != nil {
-		return nil, nil, readFailure(ctx, "read delivery rank inputs")
+		return nil, nil, readFailure(ctx, "read delivery rank inputs", err)
 	}
 	defer rows.Close()
 	inputs := make(map[string]*rankInput, len(keys))
@@ -204,14 +197,14 @@ func (data *Loaded) readInputs(ctx context.Context, tx pgx.Tx, keys []string, vi
 		if err := rows.Scan(&input.base.Issue, &input.base.Project, &setting, &private,
 			&projectSeq, &input.base.Priority, &input.base.Board, &input.status, &issueSeq,
 			&sourceKey, &sourceProject, &sourceSeq, &sourcePrivate, &priorityTooDeep, &prerequisites); err != nil {
-			return nil, nil, readFailure(ctx, "scan delivery rank inputs")
+			return nil, nil, readFailure(ctx, "scan delivery rank inputs", err)
 		}
 		if priorityTooDeep {
 			return nil, &Unread{Code: RankBound, Reason: "a priority source exceeds the delivery rank depth limit"}, nil
 		}
 		input.base.Setting, err = ParseSetting(setting)
 		if err != nil {
-			return nil, nil, readFailure(ctx, "read a delivery rank input setting")
+			return nil, nil, readFailure(ctx, "read a delivery rank input setting", err)
 		}
 		inputs[input.base.Issue] = &input
 		if len(prerequisites) != 0 {
@@ -225,8 +218,8 @@ func (data *Loaded) readInputs(ctx context.Context, tx pgx.Tx, keys []string, vi
 			data.readSet.Issues[*sourceKey] = *sourceSeq
 		}
 	}
-	if rows.Err() != nil {
-		return nil, nil, readFailure(ctx, "read delivery rank inputs")
+	if err := rows.Err(); err != nil {
+		return nil, nil, readFailure(ctx, "read delivery rank inputs", err)
 	}
 	for dependent, prerequisites := range links {
 		for _, key := range prerequisites {
@@ -247,7 +240,8 @@ func (data *Loaded) sees(project string, private bool, visible func(string, bool
 }
 
 // A driver error can contain data from a hidden row. Never pass it to the caller.
-func readFailure(ctx context.Context, operation string) error {
+func readFailure(ctx context.Context, operation string, cause error) error {
+	slog.ErrorContext(ctx, "dispatch: "+operation, "error", cause)
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -259,16 +253,15 @@ type rankInput struct {
 	status    string
 	lenders   []*rankInput
 	effective Effective
-	depth     int  // Longest unfinished path from this issue to a lender.
-	visiting  bool // A cycle cannot have a bounded depth.
+	visiting  bool // Reaching an issue still being resolved means there is a cycle.
 }
 
-func (input *rankInput) resolve(depth int) bool {
-	if depth > refs.IssueDepthCap || input.visiting {
+func (input *rankInput) resolve() bool {
+	if input.visiting {
 		return false
 	}
 	if input.effective != nil {
-		return depth+input.depth <= refs.IssueDepthCap
+		return true
 	}
 	if len(input.lenders) == 0 {
 		input.effective = Effective{input.base}
@@ -277,10 +270,9 @@ func (input *rankInput) resolve(depth int) bool {
 	input.visiting = true
 	ranks := map[string]Base{input.base.Issue: input.base}
 	for _, lender := range input.lenders {
-		if !lender.resolve(depth + 1) {
+		if !lender.resolve() {
 			return false
 		}
-		input.depth = max(input.depth, lender.depth+1)
 		for _, rank := range lender.effective {
 			ranks[rank.Issue] = rank
 		}

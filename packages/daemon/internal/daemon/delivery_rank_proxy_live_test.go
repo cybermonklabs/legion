@@ -288,8 +288,12 @@ func (p *deliveryRankProof) lenderDuringRead() {
 	p.note("Q's project.updated is stream sequence %d; A's durable acknowledged through %d before the held answer went", event.Sequence, last)
 	released := time.Now()
 	held.open()
-	after, elapsed := a.lineWithin(released, 10*time.Second, rankPriority, e, d)
-	p.note("c-event-lender-during-read: %s first %v after release, %s", e.Key, elapsed, rankStateText(after))
+	after := a.line(rankPriority, e, d)
+	elapsed := time.Since(released)
+	if elapsed > 10*time.Second {
+		p.t.Fatalf("rank line took %v after release, want at most 10s: %s", elapsed, rankStateText(after))
+	}
+	p.note("%s first %v after release, %s", e.Key, elapsed, rankStateText(after))
 	for _, candidate := range []scratchIssue{e, d} {
 		if band := after.Issues[candidate.Key].WaitingLine.Priority; band == nil || record.Priority(*band) != record.P2 {
 			p.t.Fatalf("%s did not stand in P2 after Q stopped lending priority", candidate.Key)
