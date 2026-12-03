@@ -1185,11 +1185,13 @@ func eventsTableSize(t *testing.T, database *store.Store) int64 {
 // each end on a page the events did not fill, so each takes one.
 func eventsAllowancePages(t *testing.T, database *store.Store) (pages, indexes int64) {
 	t.Helper()
-	indexes = eventsScalar[int64](t, database, "the events table's indexes", `
-		select count(*) from pg_class c join pg_index i on i.indrelid in (c.oid, c.reltoastrelid)
-		 where c.oid = 'events'::regclass`)
-	tables := eventsScalar[int64](t, database, "the events table's heap and TOAST table", `
-		select 1 + (reltoastrelid <> 0)::int from pg_class where oid = 'events'::regclass`)
+	var tables int64
+	if err := database.Pool.QueryRow(t.Context(), `
+		select (select count(*) from pg_index i where i.indrelid in (c.oid, c.reltoastrelid)),
+		       1 + (c.reltoastrelid <> 0)::int
+		  from pg_class c where c.oid = 'events'::regclass`).Scan(&indexes, &tables); err != nil {
+		t.Fatalf("read the events table's indexes, heap and TOAST table: %v", err)
+	}
 	return 2*indexes + tables, indexes
 }
 

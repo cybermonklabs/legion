@@ -153,14 +153,8 @@ func (g *retentionGitHub) routes() []gitHubRoute {
 			g.pullReads[sha]++
 			answer := g.pulls[sha]
 			g.mu.Unlock()
-			if delay > 0 {
-				timer := time.NewTimer(delay)
-				defer timer.Stop()
-				select {
-				case <-r.Context().Done():
-					return
-				case <-timer.C:
-				}
+			if delay > 0 && !waitFor(r.Context(), delay) {
+				return
 			}
 			if answer == nil {
 				none.Serve(w)
@@ -1045,14 +1039,21 @@ func (r *retentionRig) heldReason(issue, repo, commit string) string {
 
 func (r *retentionRig) requireUnreadHold(issue, repo, commit string) {
 	r.t.Helper()
+	r.requireUnansweredHold(issue, repo, commit, false)
+}
+
+// requireUnansweredHold fails the test unless issue holds (repo, commit) as github_unanswered,
+// with a read_at where read is true and none where it is false.
+func (r *retentionRig) requireUnansweredHold(issue, repo, commit string, read bool) {
+	r.t.Helper()
 	var reason string
-	var unread bool
+	var wasRead bool
 	if err := r.database.Pool.QueryRow(context.Background(), `
-		select reason, read_at is null from check_results_retention_held
-		 where issue_key = $1 and repository = $2 and commit_sha = $3`, issue, repo, commit).Scan(&reason, &unread); err != nil {
+		select reason, read_at is not null from check_results_retention_held
+		 where issue_key = $1 and repository = $2 and commit_sha = $3`, issue, repo, commit).Scan(&reason, &wasRead); err != nil {
 		r.t.Errorf("read the held pair of %s at %s: %v", issue, commit, err)
-	} else if reason != heldGitHubUnanswered || !unread {
-		r.t.Errorf("%s at %s is held for %q, unread=%t; want github_unanswered and no read_at", issue, commit, reason, unread)
+	} else if reason != heldGitHubUnanswered || wasRead != read {
+		r.t.Errorf("%s at %s is held for %q, read=%t; want github_unanswered, read=%t", issue, commit, reason, wasRead, read)
 	}
 }
 
@@ -1960,12 +1961,18 @@ func TestTheResultRetentionJudgesAnUnreadGitHubHoldBeforeOpenPullRequestHolds(t 
 	}
 }
 
+// A pass stops its pull-request reads at two thirds of its read deadline. The read the deadline
+// cut counts as read without a whole answer, and a pair the pass did not reach stays unread, so
+// the next pass reads the unread pair first: a commit whose read never fits in the time holds no
+// other commit back, and the next pass still closes the bracket and places the commit it read
+// before the cut.
 func TestTheResultRetentionStopsReadingGitHubAtItsDeadline(t *testing.T) {
 	// Not parallel: The test measures how long a pass waits for GitHub.
 	rig := newRetentionRig(t, "RETG")
-	const readTimeout = 400 * time.Millisecond
-	const passTimeout = 1500 * time.Millisecond
+	const readTimeout = 3 * time.Second
+	const passTimeout = 6 * time.Second
 	const slack = 3 * time.Second
+	const delay = time.Minute
 	rig.served.retentionTestBounds.readTimeout = readTimeout
 	rig.served.retentionTestBounds.passTimeout = passTimeout
 	issue := rig.issue("Two commits GitHub has not answered for", "")
@@ -1975,41 +1982,65 @@ func TestTheResultRetentionStopsReadingGitHubAtItsDeadline(t *testing.T) {
 	newest := rig.record(issue, "k1", "implementer", retentionCommit(943))
 	rig.close(issue, "8 days")
 	g := rig.github
+	reads := func() (slowReads, unreachedReads int) {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		return g.pullReads[slow], g.pullReads[unreached]
+	}
 	g.mu.Lock()
-	g.pullDelay = map[string]time.Duration{slow: 10 * time.Second}
-	slowBefore, unreachedBefore := g.pullReads[slow], g.pullReads[unreached]
+	g.pullDelay = map[string]time.Duration{slow: delay}
 	g.mu.Unlock()
+	slowBefore, unreachedBefore := reads()
+	timedPass := func(which string) {
+		t.Helper()
+		start := time.Now()
+		rig.mustPass()
+		if elapsed := time.Since(start); elapsed > passTimeout+slack {
+			t.Errorf("the %s pass took %s; want at most %s plus %s of slack", which, elapsed, passTimeout, slack)
+		}
+	}
+	runRead := func() (pairsRead int, ended bool) {
+		t.Helper()
+		if err := rig.database.Pool.QueryRow(context.Background(), `
+			select pairs_read, run_ended_at is not null from check_results_retention`).Scan(&pairsRead, &ended); err != nil {
+			t.Fatalf("read the run's progress: %v", err)
+		}
+		return pairsRead, ended
+	}
 
-	start := time.Now()
-	rig.mustPass()
-	if elapsed := time.Since(start); elapsed > passTimeout+slack {
-		t.Errorf("the retention pass took %s; want at most %s plus %s of slack", elapsed, passTimeout, slack)
+	timedPass("first")
+	if slowReads, unreachedReads := reads(); slowReads-slowBefore != 1 || unreachedReads-unreachedBefore != 0 {
+		t.Errorf("the first pass tried the slow commit %d times and the next commit %d times; want 1 and 0",
+			slowReads-slowBefore, unreachedReads-unreachedBefore)
 	}
-	g.mu.Lock()
-	slowReads, unreachedReads := g.pullReads[slow]-slowBefore, g.pullReads[unreached]-unreachedBefore
-	g.pullDelay = nil
-	g.mu.Unlock()
-	if slowReads != 1 || unreachedReads != 0 {
-		t.Errorf("the pass tried the slow commit %d times and the next commit %d times; want 1 and 0", slowReads, unreachedReads)
-	}
-	rig.requireUnreadHold(issue, retentionRepo, slow)
+	rig.requireUnansweredHold(issue, retentionRepo, slow, true)
 	rig.requireUnreadHold(issue, retentionRepo, unreached)
 	if count := rig.countStored(slowOld, unreachedOld, newest); count != 3 {
-		t.Errorf("%s check k1: the pass kept %d of 3 results; want all three until GitHub answers", issue, count)
+		t.Errorf("%s check k1: the first pass kept %d of 3 results; want all three until GitHub answers", issue, count)
 	}
-	var pairsRead int
-	var ended bool
-	if err := rig.database.Pool.QueryRow(context.Background(), `
-		select pairs_read, run_ended_at is not null from check_results_retention`).Scan(&pairsRead, &ended); err != nil {
-		t.Fatalf("read the run's progress: %v", err)
-	}
-	if pairsRead != 0 || ended {
-		t.Errorf("the run counted %d pairs read and ended=%t; want no pairs read and the run still open", pairsRead, ended)
+	if pairsRead, ended := runRead(); pairsRead != 1 || ended {
+		t.Errorf("after the first pass the run counted %d pairs read and ended=%t; want the cut read alone and the run open", pairsRead, ended)
 	}
 
+	// The slow commit stays slow: the second pass reads the unread commit first, closes the
+	// bracket in the time left after the slow read's cut, and deletes the result the rule names.
+	timedPass("second")
+	if slowReads, unreachedReads := reads(); slowReads-slowBefore != 2 || unreachedReads-unreachedBefore != 1 {
+		t.Errorf("after two passes the slow commit was tried %d times and the other %d times; want 2 and 1",
+			slowReads-slowBefore, unreachedReads-unreachedBefore)
+	}
+	if rig.isStored(unreachedOld) || !rig.isStored(slowOld) {
+		t.Errorf("%s check k1: after the second pass the result at the answered commit is stored=%t and the one at the slow commit stored=%t; want the first deleted and the second kept",
+			issue, rig.isStored(unreachedOld), rig.isStored(slowOld))
+	}
+	rig.requireUnansweredHold(issue, retentionRepo, slow, true)
+
+	g.mu.Lock()
+	g.pullDelay = nil
+	g.mu.Unlock()
 	rig.runToItsEnd(1)
 	if stored := rig.stored(); !slices.Equal(stored, []string{newest}) {
-		t.Errorf("%s check k1: the next pass left results %v; want only the newest result %s", issue, stored, newest)
+		t.Errorf("%s check k1: once GitHub answers, the passes left results %v; want only the newest result %s", issue, stored, newest)
 	}
 }
 
@@ -2022,7 +2053,14 @@ func TestTheResultRetentionDeadlineIncludesItsTransaction(t *testing.T) {
 	issue := rig.issue("A deletion whose transaction runs out of time", "")
 	old, _ := rig.supersede(issue, retentionCommit(951), retentionCommit(952))
 	rig.close(issue, "8 days")
+	var reached, deletedInTransaction bool
 	rig.served.retentionBeforeCommit = func(ctx context.Context, tx pgx.Tx) error {
+		reached = true
+		var left int
+		if err := tx.QueryRow(ctx, `select count(*) from check_results where id::text = $1`, old).Scan(&left); err != nil {
+			return err
+		}
+		deletedInTransaction = left == 0
 		_, err := tx.Exec(ctx, `select pg_sleep(10)`)
 		return err
 	}
@@ -2034,6 +2072,9 @@ func TestTheResultRetentionDeadlineIncludesItsTransaction(t *testing.T) {
 	}
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("pass error is %v; want the pass deadline to cancel its transaction", err)
+	}
+	if !reached || !deletedInTransaction {
+		t.Fatalf("the pass reached its commit=%t with the result deleted in its transaction=%t; want both, so the deadline cut that transaction", reached, deletedInTransaction)
 	}
 	if !rig.isStored(old) || rig.cursor() != "" {
 		t.Errorf("%s check k1: the timed-out transaction left older result stored=%t, cursor=%q; want it kept and no cursor advance",

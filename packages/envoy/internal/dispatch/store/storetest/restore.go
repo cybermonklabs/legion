@@ -49,14 +49,9 @@ const PGToolsEnv = "DISPATCH_TEST_PG_TOOLS"
 // from pg_dump's standard output into pg_restore's standard input, never through a file, so a
 // prefix may run them in a container whose files the test cannot reach. The tools dial the host
 // and port of DatabaseURLEnv's URL from wherever the prefix runs them, so a prefix into a
-// container works only where the server answers at that address inside it. CI's service
-// container does: CI's runner holds no PostgreSQL 18 client and the service container does, the
-// service publishes its port 5432 as the runner's 5432, and localhost:5432 in the service
-// container is the server itself, so CI's jobs set `docker exec -i -e PGPASSWORD <the service
-// container>`. The dispatch-pg container of packages/envoy/scripts/dev-postgres.sh does not: it
-// publishes the server's 5432 as the host's 127.0.0.1:55432, the address of the URL the script
-// prints, and nothing listens at 55432 inside it, so a test on dispatch-pg runs the host's
-// PostgreSQL 18 client tools (docs/testing.md, "A database a Go test creates").
+// container works only where the server answers at that address inside it. docs/testing.md, "A
+// database a Go test creates", says which prefix CI's jobs set and why it does not reach the
+// dispatch-pg development database.
 //
 // Before anything is dumped, Restore reads the server's server_version_num and each tool's
 // `--version`, through the same prefix, and fails t, never skips it, when a tool does not run or

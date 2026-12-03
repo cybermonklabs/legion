@@ -54,10 +54,11 @@ import (
 // also judges at most retentionFreshIssues done issues after the cursor in (closed_at, key) order
 // (issues_done_closed), so neither kind of work starves the other. A candidate kept at an open
 // pull request's head (open_pull_request) or where GitHub has not answered whole yet
-// (github_unanswered) holds its pair so a later pass judges it again. A pair past the read budget
-// or cut off by the deadline stays unread. A pair whose answer keeps its results for good is
-// not held: the default branch carries the commit, or GitHub answered whole over more than one
-// page. Pagination proves no absence because a pull request that closes between two page reads
+// (github_unanswered) holds its pair so a later pass judges it again. A pair past the read budget,
+// or one the deadline left unreached, stays unread; a pair whose read the deadline cut counts as
+// read without a whole answer (readRetentionPairs). A pair whose answer keeps its results for
+// good is not held: the default branch carries the commit, or GitHub answered whole over more
+// than one page. Pagination proves no absence because a pull request that closes between two page reads
 // moves each one after it up a page. Each later run can read such pairs again within its bounds.
 // The pass releases a pair with no candidate left to judge unless the issue has a deferred
 // candidate. The cursor moves past an issue only after the pass has judged every candidate
@@ -94,7 +95,9 @@ const (
 	// retentionRepositories is the most repositories one pass reads: two reads of each one's
 	// default branch name, two of its tip and one compare read.
 	retentionRepositories = 3
-	// retentionReadTimeout leaves time for the judging transaction after GitHub reads stop.
+	// retentionReadTimeout leaves time for the judging transaction after GitHub reads stop. The
+	// pull-request reads stop at two thirds of it, and the last third closes the bracket of the
+	// repository being read (readRetentionPairs).
 	retentionReadTimeout = 30 * time.Second
 	// retentionPassTimeout bounds the whole pass below the maintenance interval.
 	retentionPassTimeout = 45 * time.Second
@@ -266,7 +269,9 @@ func (s *server) retainCheckResults(ctx context.Context, logger *slog.Logger) er
 			return err
 		}
 		readCtx, stopReading := context.WithDeadline(ctx, started.Add(bounds.readTimeout))
-		answers = s.readRetentionPairs(readCtx, pool, toRead, readNames, logger)
+		pullsCtx, stopPulls := context.WithDeadline(readCtx, started.Add(bounds.readTimeout*2/3))
+		answers = s.readRetentionPairs(readCtx, pullsCtx, pool, toRead, readNames, logger)
+		stopPulls()
 		stopReading()
 		for _, pair := range pairs {
 			// A pair whose repository resolves to no name was read by resolving it again, and so,
@@ -486,9 +491,18 @@ type retentionAnswers struct {
 // name and tip before the repository's first pull-request read and after its last
 // (delivery.DefaultBranchBracket), each pair's pull requests between them, stored as the results
 // read stores them (delivery.Attributor.ReadCommitPulls, StoreCommitPulls), and each pair's
-// compare read. Pairs whose reads the context cuts short or never reaches are left unread.
+// compare read.
+//
+// A repository's opening reads and its pairs' pull-request reads run under pullsCtx, whose
+// deadline comes before ctx's, so a pass whose pull-request reads run out of time still has the
+// rest of ctx's time to close the bracket of the repository it was reading and place the pairs
+// read whole before the cut. A pair whose read a deadline cut counts as read without a whole
+// answer, as a read that failed does, and so do the pairs of a repository whose opening or closing
+// reads it cut: a later pass reads every pair no pass has read yet before them, so a read that
+// never fits in the time cannot hold the others back. A pair the pass did not reach stays unread.
 func (s *server) readRetentionPairs(
-	ctx context.Context, pool *store.Pool, pairs []retentionPair, names map[retentionPair]string, logger *slog.Logger,
+	ctx, pullsCtx context.Context, pool *store.Pool, pairs []retentionPair, names map[retentionPair]string,
+	logger *slog.Logger,
 ) retentionAnswers {
 	answers := retentionAnswers{read: map[retentionPair]bool{}, off: map[retentionPair]bool{}, settled: map[retentionPair]bool{}}
 	byRepo := map[string][]retentionPair{}
@@ -500,18 +514,15 @@ func (s *server) readRetentionPairs(
 		byRepo[pair.repo] = append(byRepo[pair.repo], pair)
 	}
 	for _, key := range repoKeys {
-		if ctx.Err() != nil {
+		if pullsCtx.Err() != nil {
 			break
 		}
 		group := byRepo[key]
 		repo := names[group[0]]
-		bracket := delivery.OpenDefaultBranchBracket(ctx, s.deps.GitHub, repo)
+		bracket := delivery.OpenDefaultBranchBracket(pullsCtx, s.deps.GitHub, repo)
 		if err := bracket.Err(); err != nil {
 			logger.Info("dispatch: the check result retention could not read a repository's default branch",
 				"repo", repo, "error", err)
-			if ctx.Err() != nil {
-				break
-			}
 			for _, pair := range group {
 				answers.read[pair] = true
 			}
@@ -519,12 +530,12 @@ func (s *server) readRetentionPairs(
 		}
 		var complete []retentionPair
 		for _, pair := range group {
-			if ctx.Err() != nil {
-				return answers
+			if pullsCtx.Err() != nil {
+				break
 			}
 			pullRepo := names[pair]
-			pulls, err := s.deps.Attributor.ReadCommitPulls(ctx, pool, s.deps.GitHub, pullRepo, pair.commit, s.resultsNow())
-			if ctx.Err() == nil {
+			pulls, err := s.deps.Attributor.ReadCommitPulls(pullsCtx, pool, s.deps.GitHub, pullRepo, pair.commit, s.resultsNow())
+			if pullsCtx.Err() == nil {
 				if _, storeErr := delivery.StoreCommitPulls(ctx, pool, s.deps.Events, pulls); err == nil {
 					err = storeErr
 				}
@@ -533,8 +544,9 @@ func (s *server) readRetentionPairs(
 				logger.Info("dispatch: the check result retention read no whole answer for a commit",
 					"repo", pullRepo, "commit", pair.commit, "error", err)
 			}
-			if ctx.Err() != nil {
-				return answers
+			if pullsCtx.Err() != nil {
+				answers.read[pair] = true
+				break
 			}
 			if err == nil && pulls.Complete && pulls.Pages == 1 {
 				// This pair still needs the bracket's closing reads and its own comparison.
@@ -551,16 +563,16 @@ func (s *server) readRetentionPairs(
 			continue
 		}
 		bracket.Close(ctx)
-		for _, pair := range complete {
-			if ctx.Err() != nil {
-				return answers
-			}
+		for i, pair := range complete {
 			answer, err := bracket.Commit(ctx, pair.commit)
 			if err != nil {
 				logger.Info("dispatch: the check result retention could not place a commit against the default branch",
 					"repo", repo, "commit", pair.commit, "error", err)
 			}
 			if ctx.Err() != nil {
+				for _, unplaced := range complete[i:] {
+					answers.read[unplaced] = true
+				}
 				return answers
 			}
 			answers.read[pair] = true
