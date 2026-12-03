@@ -21,12 +21,15 @@ const taskCopiesRelease = "the release that gives each task of a plan its branch
 // runTheTaskCopiesWayBack runs the way back of the task copies' release on conn, as a rollback
 // to a release below a migration it stands above runs it before that migration's: of every
 // migration that writes outbox_kind_check, migrations.TaskCopies stands highest and writes it
-// last, and the ways back of a rollback run newest first, so the way back of
-// 20261201223438_merged_new_work or of 20261201223437_done_by_checks runs after this one, over
-// the check as this one writes it again. 20261202072700_pull_requests_by_task, above it, writes
-// no outbox_kind_check, and its way back, which a rollback runs before this one, touches only
-// pull_requests and pull_request_settled_heads, so a caller whose store and whose release before
-// both hold that version leaves its way back out.
+// last, and the ways back of a rollback run newest first. The three migrations above it write no
+// check: so the ways back of 20261203040816_delivery_branch, 20261202200000_task_held and
+// 20261202072700_pull_requests_by_task run first, in that order, then this one, and the way back
+// of 20261201223438_merged_new_work or of 20261201223437_done_by_checks after it, over the check
+// as this one writes it again. The way back of 20261202072700 touches only pull_requests and
+// pull_request_settled_heads, that of 20261202200000 only plan_tasks, pending_task_deliveries and
+// the queued supervise starts, and that of 20261203040816 only pending_task_deliveries and the
+// queued supervise starts, so a caller whose store and whose release before both hold one of those
+// versions leaves its way back out.
 func runTheTaskCopiesWayBack(t *testing.T, conn *wayBackConn) {
 	t.Helper()
 	if _, err := conn.run(t, wayBackOf(t, migrations.TaskCopies, taskCopiesRelease), ""); err != nil {
@@ -170,10 +173,11 @@ func TestMigrationTaskCopiesKeepsEachTaskAndEveryOutboxKind(t *testing.T) {
 
 // The way back of 20261202072600, the last paragraph of its header (migrations.WayBack), leaves the
 // schema of the release before: each column, constraint, function, index and version recorded of a
-// database migrated through every version but this one and the two above it,
-// 20261202072700_pull_requests_by_task and 20261202200000_task_held, which the store here, migrated
-// through this version, never applied (schemaShape), so the kind check it writes again is the list
-// of 20261201223438_merged_new_work. On a database at this version that holds a queued task_branch
+// database migrated through every version but this one and the three above it,
+// 20261202072700_pull_requests_by_task, 20261202200000_task_held and
+// 20261203040816_delivery_branch, which the store here, migrated through this version, never
+// applied (schemaShape), so the kind check it writes again is the list of
+// 20261201223438_merged_new_work. On a database at this version that holds a queued task_branch
 // row and an issue_branch row, a task with its branch and the needs whose join conflicted, and the
 // names its generation gave, the way back deletes the task_branch row and keeps the other, writes
 // the kind check again so that it refuses task_branch and admits every other kind the lanes run and
@@ -226,7 +230,7 @@ func TestTheTaskCopiesWayBackLeavesTheReleaseBeforesSchemaAndTheMigrationApplies
 		}
 	}
 	released := emptyStore(t)
-	migrateAllBut(t, released, migrations.TaskCopies, pullRequestsByTaskVersion, taskHeldVersion)
+	migrateAllBut(t, released, migrations.TaskCopies, pullRequestsByTaskVersion, taskHeldVersion, deliveryBranchVersion)
 	if got, want := schemaShape(t, store), schemaShape(t, released); !slices.Equal(got, want) {
 		extra, missing := shapeDiff(got, want)
 		t.Fatalf("the store after the way back is not the store the release before migrated:\nit holds besides: %q\nit lacks: %q", extra, missing)

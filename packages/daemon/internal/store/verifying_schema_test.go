@@ -45,21 +45,23 @@ var verifyingOutboxKinds = []record.OutboxKind{"close_read", "close_wait_publish
 // upgraded as it does them, and on one more: a database with every migration but
 // 20261201223437_done_by_checks, 20261201223438_merged_new_work and the task copies'
 // 20261202072600_task_copies. That is the shape of a database main migrated before the three, as
-// the outbox check reads it: all three stand above every other migration but the two above them,
-// 20261202072700_pull_requests_by_task and 20261202200000_task_held, which this database applies
-// before the three. Neither writes outbox_kind_check, and task_held writes none of the objects of
-// the three, so applying it before them changes nothing they write, and the upgrade applies them
-// after main's lists, in version order, as a fresh database does.
-// The task copies' 20261202072600 is the last migration that writes outbox_kind_check: it stands
-// above the merged-new-work migration's 20261201223438, the done-by-checks 20261201223437, the
-// controller publication's 20261201022639, the removal of the merge holds' 20261129041016, the
-// run retros' 20261126164240, the state events' 20261126163320, the merge holds' 20261126110259,
-// main's 20261122154643, the design news's 20261119203047 and main's 20261119003157, which write
-// it too. So its list is the last word on every shape: it must name every kind 20261201223438
-// names, which are those of 20261201022639, project_controller_publish among them, plus
-// close_read, close_wait_publish and merge_read, beside its own task_branch, and it must not name
-// merge_holds_changed. All three versions stand in thisRelease, since a database main migrated
-// runs each of them after main's lists, which leave out the four kinds.
+// the outbox check reads it: all three stand above every other migration but the three above them,
+// 20261202072700_pull_requests_by_task, 20261202200000_task_held and
+// 20261203040816_delivery_branch, which this database applies before the three. None writes
+// outbox_kind_check, and neither task_held nor delivery_branch writes any of the objects of the
+// three, so applying them before the three changes nothing they write, and the upgrade applies the
+// three after main's lists, in version order, as a fresh database does.
+// The task copies' 20261202072600 is the last migration that writes outbox_kind_check, since the
+// three above it write none: it stands above the merged-new-work migration's 20261201223438, the
+// done-by-checks 20261201223437, the controller publication's 20261201022639, the removal of the
+// merge holds' 20261129041016, the run retros' 20261126164240, the state events' 20261126163320,
+// the merge holds' 20261126110259, main's 20261122154643, the design news's 20261119203047 and
+// main's 20261119003157, which write it too. So its list is the last word on every shape: it must
+// name every kind 20261201223438 names, which are those of 20261201022639,
+// project_controller_publish among them, plus close_read, close_wait_publish and merge_read,
+// beside its own task_branch, and it must not name merge_holds_changed. All three versions stand in
+// thisRelease, since a database main migrated runs each of them after main's lists, which leave
+// out the four kinds.
 func TestTheOutboxCheckAdmitsTheKindsOfTheCloseWhicheverOrderTheMigrationsRan(t *testing.T) {
 	t.Parallel()
 	all, err := migrations.All()

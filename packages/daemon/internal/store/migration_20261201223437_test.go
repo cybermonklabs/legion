@@ -483,15 +483,16 @@ func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 // fresh database of this release holds: each column, constraint, function, index and version
 // recorded. The four are this migration, the merged-new-work one above it, the task copies' above
 // both and the pull requests by task's above all three, and the test builds that database with
-// every migration but them. They stand above every other migration but 20261202200000_task_held,
-// which stands above all four: that database applies it before them, and a fresh database after
-// them. task_held writes none of the four migrations' objects, so the two orders give one shape,
-// and the upgrade applies the four after every migration below them, in version order, as a
-// fresh database does. Were one below a migration of main that writes one of the same objects,
-// the fresh database would end at main's text and the upgraded one at that migration's, and the
-// two lines are what this test prints. The database main migrates now lacks the held task's
-// 20261202200000 alone: migration_20261202200000_test.go builds that database, through the
-// version below it, and migrates it.
+// every migration but them. They stand above every other migration but 20261202200000_task_held
+// and 20261203040816_delivery_branch, which stand above all four: that database applies both
+// before them, and a fresh database after them. Neither writes any of the four migrations'
+// objects, so the two orders give one shape, and the upgrade applies the four after every
+// migration below them, in version order, as a fresh database does. Were one below a migration of
+// main that writes one of the same objects, the fresh database would end at main's text and the
+// upgraded one at that migration's, and the two lines are what this test prints. The database
+// main migrates now lacks the held task's 20261202200000 and the delivery branch's 20261203040816
+// alone: migration_20261202200000_test.go and migration_20261203040816_test.go each build that
+// database through the version below their own, and migrate it.
 func TestADatabaseMainMigratedEndsAtTheSchemaOfAFreshDatabase(t *testing.T) {
 	t.Parallel()
 	fresh := migratedStore(t)
