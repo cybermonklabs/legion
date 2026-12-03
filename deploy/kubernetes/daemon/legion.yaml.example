@@ -258,11 +258,12 @@ projects:
 #                                      # step runs as moved back to itself, which a role at two
 #                                      # steps of one task makes (testing-implementing,
 #                                      # reviewing-implementing, merging-implementing,
-#                                      # implementing-implementing, or any other of the 49 moves
+#                                      # implementing-implementing, or any other of the 36 moves
 #                                      # back a task's line can make, such as testing-reviewing on
 #                                      # a task whose review step comes before its test step; a
 #                                      # move into retro or merging, which end every line in that
-#                                      # order, is refused, since it never fires), or
+#                                      # order, or a move of step, which no task of this release
+#                                      # makes, is refused, since it never fires), or
 #                                      # the word any, which a hook that leaves the key out takes
 #                                      # as well. every is a positive whole number: the hook
 #                                      # fires when the counts of the moves it counts, added up,
