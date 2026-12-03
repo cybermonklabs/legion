@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -49,25 +48,6 @@ type boundAnswer struct {
 	err    error
 }
 
-// boundCall sends method path to base with header on ctx, drains and closes the response body, and
-// returns the status or error. It runs off the test goroutine, so it calls no method of t.
-func boundCall(ctx context.Context, base, method, path string, header http.Header) (int, error) {
-	request, err := http.NewRequestWithContext(ctx, method, base+path, nil)
-	if err != nil {
-		return 0, err
-	}
-	request.Header = header.Clone()
-	resp, err := http.DefaultClient.Do(request)
-	if err != nil {
-		return 0, err
-	}
-	defer resp.Body.Close()
-	if _, err := io.Copy(io.Discard, resp.Body); err != nil {
-		return 0, err
-	}
-	return resp.StatusCode, nil
-}
-
 // outcomesCounted is every outcome broker_answers_total counts for callerClass, with its count.
 func (ts *testServer) outcomesCounted(t *testing.T, callerClass string) map[string]string {
 	t.Helper()
@@ -108,23 +88,9 @@ func TestARequestThatPassesTheBrokersBoundIsAFailure(t *testing.T) {
 	}{
 		{"a release whose read of the stored value outlasts the bound", "read grant values", "session", func(t *testing.T, ts *testServer, bounded string) (func(context.Context) (int, error), func() bool) {
 			enrollmentID, key, grantID := ts.automaticGrant(t, "WORKER_TOKEN")
-			entered := make(chan struct{}, 1)
-			ts.machine.Secrets = heldReads{Reader: ts.machine.Secrets, entered: entered}
-			send := boundRelease(t, ts, bounded, key, enrollmentID, grantID)
-			hit := false
-			stalled := func() bool {
-				if hit {
-					return true
-				}
-				select {
-				case <-entered:
-					hit = true
-					return true
-				default:
-					return false
-				}
-			}
-			return send, stalled
+			probe := newStallProbe()
+			ts.machine.Secrets = heldReads{Reader: ts.machine.Secrets, entered: probe.entered}
+			return boundRelease(t, ts, bounded, key, enrollmentID, grantID), probe.stalled
 		}},
 		{"a release whose mint outlasts the bound", requests.MintFailedMessage, "session", func(t *testing.T, ts *testServer, bounded string) (func(context.Context) (int, error), func() bool) {
 			ts.Secrets.Put(policytest.TypeSecret("HELD_LOGIN", testApprover, policy.TierAgent, policy.TypeGoogleLogin, heldLoginValue))
@@ -132,36 +98,22 @@ func TestARequestThatPassesTheBrokersBoundIsAFailure(t *testing.T) {
 				t.Fatalf("reread HELD_LOGIN = %d %s", status, body)
 			}
 			enrollmentID, key, grantID := ts.automaticGrant(t, "HELD_LOGIN")
-			entered := make(chan struct{}, 1)
+			probe := newStallProbe()
 			ts.machine.Minters = map[string]requests.Minter{
 				policy.TypeGoogleLogin: func(ctx context.Context, _ secrets.MintRequest) (secrets.Minted, error) {
-					entered <- struct{}{}
+					probe.entered <- struct{}{}
 					<-ctx.Done()
 					return secrets.Minted{}, fmt.Errorf("%w: Google did not answer before the request's bound", secrets.ErrMintUpstream)
 				},
 			}
-			send := boundRelease(t, ts, bounded, key, enrollmentID, grantID)
-			hit := false
-			stalled := func() bool {
-				if hit {
-					return true
-				}
-				select {
-				case <-entered:
-					hit = true
-					return true
-				default:
-					return false
-				}
-			}
-			return send, stalled
+			return boundRelease(t, ts, bounded, key, enrollmentID, grantID), probe.stalled
 		}},
 		{"a read of the pending list that outlasts the bound", "list pending requests", "account", func(t *testing.T, ts *testServer, bounded string) (func(context.Context) (int, error), func() bool) {
 			holder, _ := ts.lockHeld(t, "credential_requests")
 			holderPID := holder.Conn().PgConn().PID()
 			header := http.Header{"Authorization": {"Bearer " + ts.uiToken}}
 			send := func(ctx context.Context) (int, error) {
-				return boundCall(ctx, bounded, http.MethodGet, "/v1/pending?approver="+testApprover, header)
+				return sendOn(ctx, http.DefaultClient, http.MethodGet, bounded+"/v1/pending?approver="+testApprover, header, "")
 			}
 			stalled := func() bool {
 				return len(storetest.LockWaitersBehind(t, ts.Store.Pool, holderPID)) >= 1
@@ -242,6 +194,6 @@ func boundRelease(t *testing.T, ts *testServer, bounded string, key *ecdsa.Priva
 	}
 	header := http.Header{"Proof": {p}}
 	return func(ctx context.Context) (int, error) {
-		return boundCall(ctx, bounded, http.MethodPost, path, header)
+		return sendOn(ctx, http.DefaultClient, http.MethodPost, bounded+path, header, "")
 	}
 }

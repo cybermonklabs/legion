@@ -13,18 +13,17 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 )
 
-// armedClock is a clocktest.Fake that records the wall-clock instant and the fake deadline of the
-// most recent WithTimeout call since construction or resetArm, before delegating to the embedded
-// Fake. Because the record is written before the Fake arms the timer, any observer that sees the
-// timer in Fake.Armed() is guaranteed to see that arm's exact wall instant in armWall (not the
-// later moment when the observer noticed it).
+// armedClock is a clocktest.Fake that records the wall-clock instant of the most recent
+// WithTimeout call since construction or resetArm, before delegating to the embedded Fake. Because
+// the record is written before the Fake arms the timer, any observer that sees the timer in
+// Fake.Armed() is guaranteed to see that arm's exact wall instant in armWall (not the later moment
+// when the observer noticed it).
 type armedClock struct {
 	*clocktest.Fake
 
-	mu       sync.Mutex
-	armed    bool
-	wall     time.Time
-	deadline time.Time
+	mu    sync.Mutex
+	armed bool
+	wall  time.Time
 }
 
 var (
@@ -37,12 +36,10 @@ func newArmedClock(t time.Time) *armedClock {
 	return &armedClock{Fake: clocktest.New(t)}
 }
 
-// WithTimeout records the wall instant and armed deadline on the fake before arming the timer on
-// the embedded Fake.
+// WithTimeout records the wall instant before arming the timer on the embedded Fake.
 func (c *armedClock) WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
 	c.mu.Lock()
 	c.wall = time.Now()
-	c.deadline = c.Fake.Now().Add(d)
 	c.armed = true
 	c.mu.Unlock()
 	return c.Fake.WithTimeout(ctx, d)
@@ -53,7 +50,6 @@ func (c *armedClock) resetArm() {
 	c.mu.Lock()
 	c.armed = false
 	c.wall = time.Time{}
-	c.deadline = time.Time{}
 	c.mu.Unlock()
 }
 
@@ -63,14 +59,6 @@ func (c *armedClock) armWall() (time.Time, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.wall, c.armed
-}
-
-// armDeadline reports the fake-clock deadline of the last WithTimeout call since construction or
-// resetArm.
-func (c *armedClock) armDeadline() (time.Time, bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.deadline, c.armed
 }
 
 // startedTransport is an http.RoundTripper that records, for the first RoundTrip since

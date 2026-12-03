@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
@@ -161,11 +162,9 @@ type stalledCall struct {
 	reached func(t *testing.T)
 	// stalled reports without blocking whether a request send made has reached the stalled store.
 	stalled func() bool
-	// resetProbe clears any channel-backed stall probe state between the two halves.
-	resetProbe func()
-	// settled, for lock-backed rows, waits until the first half's Postgres backend is no longer
-	// waiting behind the held table lock.
-	settled func(t *testing.T)
+	// reset clears probe state or waits for Postgres lock waiters from the first half to clear
+	// before the second half begins.
+	reset func(t *testing.T)
 }
 
 // endedOutcomes is how many of a server's answers broker_answers_total counts cancelled and
@@ -246,11 +245,8 @@ func (c stalledCall) check(t *testing.T, capture *logtest.Recorder) {
 		t.Fatalf("%s whose caller left left %d timer(s) armed on the server clock (%v), want 0", c.what, len(armed), armed)
 	}
 
-	if c.resetProbe != nil {
-		c.resetProbe()
-	}
-	if c.settled != nil {
-		c.settled(t)
+	if c.reset != nil {
+		c.reset(t)
 	}
 	c.clk.resetArm()
 	c.transport.reset()
@@ -266,22 +262,6 @@ func (c stalledCall) check(t *testing.T, capture *logtest.Recorder) {
 	}()
 
 	var early *stalledAnswer
-	testwait.Until(t, c.what+" to arm its bound, reach its stall, or answer", func() (struct{}, bool) {
-		select {
-		case res := <-answered:
-			early = &res
-			return struct{}{}, true
-		default:
-		}
-		if len(c.clk.Armed()) > 0 || c.stalled() {
-			return struct{}{}, true
-		}
-		return struct{}{}, false
-	})
-	if early != nil {
-		t.Fatalf("%s answered before reaching its stall: status=%d err=%v", c.what, early.status, early.err)
-	}
-
 	testwait.Until(t, c.what+" to reach its stall or answer", func() (struct{}, bool) {
 		select {
 		case res := <-answered:
@@ -317,9 +297,6 @@ func (c stalledCall) check(t *testing.T, capture *logtest.Recorder) {
 	armAt, armOK := c.clk.armWall()
 	if !armOK {
 		t.Fatalf("%s armedClock recorded no WithTimeout arm wall instant", c.what)
-	}
-	if dl, dlOK := c.clk.armDeadline(); !dlOK || !dl.Equal(wantDeadline) {
-		t.Fatalf("%s armedClock recorded deadline %s (ok=%v), want %s", c.what, dl.Format(time.RFC3339Nano), dlOK, wantDeadline.Format(time.RFC3339Nano))
 	}
 
 	budget := newCallersTimeout(t, c.what, reqStart, reqDeadline, giveUp)
@@ -400,9 +377,9 @@ func stalledRelease(t *testing.T) stalledCall {
 			}
 			return sendOn(ctx, client, http.MethodPost, ts.URL+path, http.Header{"Proof": {p}}, "")
 		},
-		reached:    func(t *testing.T) { probe.reached(t, "the release to reach its read of the stored value") },
-		stalled:    probe.stalled,
-		resetProbe: probe.reset,
+		reached: func(t *testing.T) { probe.reached(t, "the release to reach its read of the stored value") },
+		stalled: probe.stalled,
+		reset:   func(*testing.T) { probe.reset() },
 	}
 }
 
@@ -444,9 +421,9 @@ func stalledReread(t *testing.T) stalledCall {
 			}
 			return sendOn(ctx, client, http.MethodPost, ts.URL+path, http.Header{"Proof": {p}}, "")
 		},
-		reached:    func(t *testing.T) { probe.reached(t, "the reread to reach its Describe") },
-		stalled:    probe.stalled,
-		resetProbe: probe.reset,
+		reached: func(t *testing.T) { probe.reached(t, "the reread to reach its Describe") },
+		stalled: probe.stalled,
+		reset:   func(*testing.T) { probe.reset() },
 	}
 }
 
@@ -475,11 +452,39 @@ func dispatchStatus(err error) (int, error) {
 	return 0, err
 }
 
-// awaitNoLockWaiters waits until no Postgres backend is waiting behind holderPID.
-func awaitNoLockWaiters(t *testing.T, ts *testServer, holderPID uint32) {
+// lockProbe holds an exclusive lock on one table of ts for the row's run and exposes reached,
+// stalled, and reset probes for stalledCall.
+type lockProbe struct {
+	t         *testing.T
+	ts        *testServer
+	holder    pgx.Tx
+	holderPID uint32
+}
+
+func newLockProbe(t *testing.T, ts *testServer, table string) *lockProbe {
+	t.Helper()
+	holder, _ := ts.lockHeld(t, table)
+	return &lockProbe{
+		t:         t,
+		ts:        ts,
+		holder:    holder,
+		holderPID: holder.Conn().PgConn().PID(),
+	}
+}
+
+func (p *lockProbe) reached(t *testing.T) {
+	t.Helper()
+	storetest.AwaitLockWaiters(t, p.ts.Store.Pool, p.holder, 1)
+}
+
+func (p *lockProbe) stalled() bool {
+	return len(storetest.LockWaitersBehind(p.t, p.ts.Store.Pool, p.holderPID)) >= 1
+}
+
+func (p *lockProbe) reset(t *testing.T) {
 	t.Helper()
 	testwait.Until(t, "lock waiters behind holder to clear", func() (struct{}, bool) {
-		return struct{}{}, len(storetest.LockWaitersBehind(t, ts.Store.Pool, holderPID)) == 0
+		return struct{}{}, len(storetest.LockWaitersBehind(t, p.ts.Store.Pool, p.holderPID)) == 0
 	})
 }
 
@@ -488,8 +493,7 @@ func awaitNoLockWaiters(t *testing.T, ts *testServer, holderPID uint32) {
 func stalledPendingList(t *testing.T) stalledCall {
 	clk := newArmedClock(time.Now())
 	ts := newTestServerOf(t, "", clk, func(*api.Deps) {})
-	holder, _ := ts.lockHeld(t, "credential_requests")
-	holderPID := holder.Conn().PgConn().PID()
+	probe := newLockProbe(t, ts, "credential_requests")
 	dispatch := ts.dispatchClient(t)
 	if dispatch.HTTP.Transport != nil {
 		t.Fatalf("dispatch.HTTP.Transport = %T, want nil before wrapping with startedTransport", dispatch.HTTP.Transport)
@@ -503,9 +507,9 @@ func stalledPendingList(t *testing.T) stalledCall {
 			_, err := dispatch.Pending(ctx, testApprover)
 			return dispatchStatus(err)
 		},
-		reached: func(t *testing.T) { storetest.AwaitLockWaiters(t, ts.Store.Pool, holder, 1) },
-		stalled: func() bool { return len(storetest.LockWaitersBehind(t, ts.Store.Pool, holderPID)) >= 1 },
-		settled: func(t *testing.T) { awaitNoLockWaiters(t, ts, holderPID) },
+		reached: probe.reached,
+		stalled: probe.stalled,
+		reset:   probe.reset,
 	}
 }
 
@@ -515,8 +519,7 @@ func stalledGrantRevoke(t *testing.T) stalledCall {
 	clk := newArmedClock(time.Now())
 	ts := newTestServerOf(t, "", clk, func(*api.Deps) {})
 	_, _, grantID := ts.automaticGrant(t, "WORKER_TOKEN")
-	holder, _ := ts.lockHeld(t, "grants")
-	holderPID := holder.Conn().PgConn().PID()
+	probe := newLockProbe(t, ts, "grants")
 	dispatch := ts.dispatchClient(t)
 	if dispatch.HTTP.Transport != nil {
 		t.Fatalf("dispatch.HTTP.Transport = %T, want nil before wrapping with startedTransport", dispatch.HTTP.Transport)
@@ -530,9 +533,9 @@ func stalledGrantRevoke(t *testing.T) stalledCall {
 			_, err := dispatch.RevokeByApprover(ctx, grantID, testApprover)
 			return dispatchStatus(err)
 		},
-		reached: func(t *testing.T) { storetest.AwaitLockWaiters(t, ts.Store.Pool, holder, 1) },
-		stalled: func() bool { return len(storetest.LockWaitersBehind(t, ts.Store.Pool, holderPID)) >= 1 },
-		settled: func(t *testing.T) { awaitNoLockWaiters(t, ts, holderPID) },
+		reached: probe.reached,
+		stalled: probe.stalled,
+		reset:   probe.reset,
 	}
 }
 
@@ -552,8 +555,7 @@ func stalledDeviceAuthorization(t *testing.T) stalledCall {
 	clk := newArmedClock(time.Now())
 	ts := newTestServerOf(t, "", clk, func(*api.Deps) {})
 	form := signedDeviceForm(t, ts).Encode()
-	holder, _ := ts.lockHeld(t, "oauth_device_codes")
-	holderPID := holder.Conn().PgConn().PID()
+	probe := newLockProbe(t, ts, "oauth_device_codes")
 	tr := newStartedTransport(nil)
 	client := &http.Client{Timeout: oauthCallerTimeout(), Transport: tr}
 	return stalledCall{
@@ -562,9 +564,9 @@ func stalledDeviceAuthorization(t *testing.T) stalledCall {
 		send: func(ctx context.Context) (int, error) {
 			return sendOn(ctx, client, http.MethodPost, ts.URL+"/v1/oauth/device_authorization", formHeader, form)
 		},
-		reached: func(t *testing.T) { storetest.AwaitLockWaiters(t, ts.Store.Pool, holder, 1) },
-		stalled: func() bool { return len(storetest.LockWaitersBehind(t, ts.Store.Pool, holderPID)) >= 1 },
-		settled: func(t *testing.T) { awaitNoLockWaiters(t, ts, holderPID) },
+		reached: probe.reached,
+		stalled: probe.stalled,
+		reset:   probe.reset,
 	}
 }
 
@@ -581,8 +583,7 @@ func stalledTokenRequest(t *testing.T) stalledCall {
 		t.Fatalf("POST /v1/oauth/device_authorization = %d %v, want 200 and a device code", status, body)
 	}
 	form := url.Values{"grant_type": {"urn:ietf:params:oauth:grant-type:device_code"}, "device_code": {code}, "client_id": {oauthwire.ClientID}}.Encode()
-	holder, _ := ts.lockHeld(t, "oauth_device_codes")
-	holderPID := holder.Conn().PgConn().PID()
+	probe := newLockProbe(t, ts, "oauth_device_codes")
 	tr := newStartedTransport(cipherclient.NewDPoPTransport(key, http.DefaultTransport))
 	client := &http.Client{Timeout: oauthCallerTimeout(), Transport: tr}
 	return stalledCall{
@@ -591,9 +592,9 @@ func stalledTokenRequest(t *testing.T) stalledCall {
 		send: func(ctx context.Context) (int, error) {
 			return sendOn(ctx, client, http.MethodPost, ts.URL+"/v1/oauth/token", formHeader, form)
 		},
-		reached: func(t *testing.T) { storetest.AwaitLockWaiters(t, ts.Store.Pool, holder, 1) },
-		stalled: func() bool { return len(storetest.LockWaitersBehind(t, ts.Store.Pool, holderPID)) >= 1 },
-		settled: func(t *testing.T) { awaitNoLockWaiters(t, ts, holderPID) },
+		reached: probe.reached,
+		stalled: probe.stalled,
+		reset:   probe.reset,
 	}
 }
 
@@ -617,8 +618,7 @@ func stalledOAuthRevocation(t *testing.T) stalledCall {
 
 	clk := newArmedClock(time.Now())
 	ts := newTestServerOf(t, "", clk, func(*api.Deps) {})
-	holder, _ := ts.lockHeld(t, "oauth_access_tokens")
-	holderPID := holder.Conn().PgConn().PID()
+	probe := newLockProbe(t, ts, "oauth_access_tokens")
 	header := formHeader.Clone()
 	header.Set("Authorization", "Bearer "+ts.uiToken)
 	tr := newStartedTransport(nil)
@@ -629,9 +629,9 @@ func stalledOAuthRevocation(t *testing.T) stalledCall {
 		send: func(ctx context.Context) (int, error) {
 			return sendOn(ctx, client, http.MethodPost, ts.URL+"/v1/oauth/revoke", header, form)
 		},
-		reached: func(t *testing.T) { storetest.AwaitLockWaiters(t, ts.Store.Pool, holder, 1) },
-		stalled: func() bool { return len(storetest.LockWaitersBehind(t, ts.Store.Pool, holderPID)) >= 1 },
-		settled: func(t *testing.T) { awaitNoLockWaiters(t, ts, holderPID) },
+		reached: probe.reached,
+		stalled: probe.stalled,
+		reset:   probe.reset,
 	}
 }
 

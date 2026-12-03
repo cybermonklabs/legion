@@ -144,6 +144,40 @@ func requireEdgePingErrorLines(t *testing.T, log *logtest.Recorder, what string,
 	}
 }
 
+// driveHungEdgePing sends one GET /healthz with a 20ms caller timeout on mux, confirms the hung
+// ping arms wantTimeout on fake, waits for the caller's own context to end while the ping stays
+// running, advances fake by wantTimeout, checks the 503 answer, and confirms no timer stays armed.
+func driveHungEdgePing(t *testing.T, mux *http.ServeMux, fake *clocktest.Fake, entered <-chan struct{}, wantTimeout time.Duration, what string) {
+	t.Helper()
+	start := fake.Now()
+	ctx, cancel := context.WithTimeout(testwait.Context(t), 20*time.Millisecond)
+	defer cancel()
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/healthz", nil).WithContext(ctx))
+		answered <- w
+	}()
+	testwait.Receive(t, what+"'s health ping to start", entered)
+	wantDeadline := start.Add(wantTimeout)
+	if armed := fake.Armed(); len(armed) != 1 || !armed[0].Equal(wantDeadline) {
+		t.Fatalf("%s armed %v on the server's clock, want one timeout at %s", what, armed, wantDeadline.Format(time.RFC3339Nano))
+	}
+	testwait.Receive(t, what+"'s own 20ms context to end", ctx.Done())
+	select {
+	case w := <-answered:
+		t.Fatalf("%s answered %d %s after its own context ended, before its ping timeout passed", what, w.Code, w.Body)
+	default:
+	}
+	fake.Advance(wantTimeout)
+	if w := testwait.Receive(t, what+" to answer after its ping timeout", answered); w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("%s after its ping timeout = %d %s, want 503", what, w.Code, w.Body)
+	}
+	if armed := fake.Armed(); len(armed) != 0 {
+		t.Fatalf("after %s ended, the server's clock still holds %v armed, want none", what, armed)
+	}
+}
+
 // TestTheEdgesHealthWritesOneLineAPing: anyone on the internet can call the edge's GET /healthz,
 // so no caller writes a log line of its own, and each ping that fails writes one. While the
 // database hangs, five callers that give up after 20ms each get 503, and the one ping they share,
@@ -184,32 +218,9 @@ func TestTheEdgesHealthWritesOneLineAPing(t *testing.T) {
 		t.Helper()
 		requireEdgePingErrorLines(t, log, what, want)
 	}
-	startOfPing := fake.Now()
-	ctx1, cancel1 := context.WithTimeout(context.Background(), 20*time.Millisecond)
-	defer cancel1()
-	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		w := httptest.NewRecorder()
-		mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/healthz", nil).WithContext(ctx1))
-		answered <- w
-	}()
-	testwait.Receive(t, "the edge's health ping to start", entered)
-	wantDeadline := startOfPing.Add(healthPingTimeout)
-	if armed := fake.Armed(); len(armed) != 1 || !armed[0].Equal(wantDeadline) {
-		t.Fatalf("the edge's hung health ping armed %v on the server's clock, want one timeout at %s", armed, wantDeadline.Format(time.RFC3339Nano))
-	}
-	testwait.Receive(t, "check 1's own 20ms context to end", ctx1.Done())
-	select {
-	case w := <-answered:
-		t.Fatalf("check 1 answered %d %s after its own context ended, before the ping's timeout passed", w.Code, w.Body)
-	default:
-	}
-	fake.Advance(healthPingTimeout)
-	if w1 := testwait.Receive(t, "check 1 of the edge's GET /healthz to answer after the ping's timeout", answered); w1.Code != http.StatusServiceUnavailable {
-		t.Fatalf("check 1 of the edge's GET /healthz while the database hangs = %d %s, want 503", w1.Code, w1.Body)
-	}
+	driveHungEdgePing(t, mux, fake, entered, healthPingTimeout, "check 1 of the edge's GET /healthz")
 	for i := 1; i < 5; i++ {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+		ctx, cancel := context.WithTimeout(testwait.Context(t), 20*time.Millisecond)
 		w := httptest.NewRecorder()
 		mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/healthz", nil).WithContext(ctx))
 		cancel()
@@ -218,9 +229,6 @@ func TestTheEdgesHealthWritesOneLineAPing(t *testing.T) {
 		}
 	}
 	lines("five checks that gave up while the database hung", 1)
-	if armed := fake.Armed(); len(armed) != 0 {
-		t.Fatalf("after the first window's hung ping ended, the server's clock still holds %v armed, want none", armed)
-	}
 
 	hang.Store(false)
 	now.Add(int64(healthCacheFor))
@@ -256,33 +264,7 @@ func TestAnEdgesOwnPingTimeoutBoundsItsHungPing(t *testing.T) {
 		<-ctx.Done()
 		return ctx.Err()
 	}, func() time.Time { return frozen }, fake, edgeTestPingTimeout)
-	start := fake.Now()
-	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
-	defer cancel()
-	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		w := httptest.NewRecorder()
-		mux.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/healthz", nil).WithContext(ctx))
-		answered <- w
-	}()
-	testwait.Receive(t, "the edge's health ping to start", entered)
-	wantDeadline := start.Add(edgeTestPingTimeout)
-	if armed := fake.Armed(); len(armed) != 1 || !armed[0].Equal(wantDeadline) {
-		t.Fatalf("the edge's hung health ping armed %v on the server's clock, want one timeout at %s", armed, wantDeadline.Format(time.RFC3339Nano))
-	}
-	testwait.Receive(t, "the check's own 20ms context to end", ctx.Done())
-	select {
-	case w := <-answered:
-		t.Fatalf("the check answered %d %s after its own context ended, before its ping timeout passed", w.Code, w.Body)
-	default:
-	}
-	fake.Advance(edgeTestPingTimeout)
-	if w := testwait.Receive(t, "the edge's GET /healthz to answer after its ping timeout", answered); w.Code != http.StatusServiceUnavailable {
-		t.Fatalf("the edge's GET /healthz after its ping timeout = %d %s, want 503", w.Code, w.Body)
-	}
-	if armed := fake.Armed(); len(armed) != 0 {
-		t.Fatalf("after the ping ended, the server's clock still holds %v armed, want none", armed)
-	}
+	driveHungEdgePing(t, mux, fake, entered, edgeTestPingTimeout, "the edge's GET /healthz")
 }
 
 // TestTheEdgesDefaultPingIsBoundedAndLogsOnceAWindow holds the deployment's default wiring (nil

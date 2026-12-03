@@ -252,7 +252,7 @@ func TestADeviceLoginIsApprovedThroughDispatchsRoutesAndIssuesACredential(t *tes
 	// The stored expiry moved a minute off the one the approval stamped, so a token answering an
 	// expiry its redemption computed anew, rather than the stored one, fails below even when the
 	// redemption comes within the approval's second.
-	moved, err := rig.Store.Pool.Exec(context.Background(), `update launcher_credentials set expires_at = expires_at - interval '1 minute' where id = $1`, *approved.CredentialID)
+	moved, err := rig.Store.Pool.Exec(testwait.Context(t), `update launcher_credentials set expires_at = expires_at - interval '1 minute' where id = $1`, *approved.CredentialID)
 	if err != nil {
 		t.Fatal(err)
 	}
