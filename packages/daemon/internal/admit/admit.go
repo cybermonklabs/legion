@@ -2133,7 +2133,7 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 					return fmt.Errorf("carry gate to re-admitted orphan %s: %w", stored.Key, err)
 				}
 			}
-			if err := a.store.BaselineTold(ctx, tx, stored.Key, record.AudienceArchitect, stored.Key, a.now()); err != nil {
+			if err := a.store.BaselineTold(ctx, tx, stored.Key, stored.Key, a.now()); err != nil {
 				return fmt.Errorf("take the baseline of re-admitted orphan %s's architect: %w", stored.Key, err)
 			}
 			// The carry binds this issue's steps to the old root's documents, so it moves the pairs
@@ -2161,8 +2161,9 @@ func (a *Admission) readmit(ctx context.Context, tx pgx.Tx, stored record.Issue,
 		return err
 	}
 	// A root set back to todo is a new generation of the whole tree, so the old generation's pull
-	// request, gate and handoffs go for every issue of it, not only the root's.
-	return a.engine.ClearTreeGeneration(ctx, tx, stored.Tree, a.now())
+	// request, gate and handoffs go for every issue of it, not only the root's. The root's record
+	// holds its next generation already, so the clear is told the one it leaves, oldGeneration.
+	return a.engine.ClearTreeGeneration(ctx, tx, stored.Tree, oldGeneration, a.now())
 }
 
 // carriedGate is gate, a step of the old root's gate, as the carry writes it onto key, the orphan

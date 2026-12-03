@@ -28,7 +28,7 @@ import (
 //
 // A reader this list does not hold fails the test, so a new one is decided, and named with the test
 // that holds it, rather than reading one step of several by chance.
-var runningStepsReaders = map[roleForSite]inventoryReader{
+var runningStepsReaders = map[readerSite]inventoryReader{
 	{file: "internal/admit/admit.go", fn: "Admission.phaseWorkersOf"}: {calls: 1, tests: []string{"TestControllerTickNamesTheSilentIssues"}},
 	{file: "internal/admit/stalled.go", fn: "stalledTreeReason"}:      {calls: 1, tests: []string{"TestAWaitByDesignIsNeverToldAsAStall"}},
 	{file: "internal/api/claimstart.go", fn: "server.worksPhase"}: {calls: 1, tests: []string{
@@ -44,9 +44,15 @@ var runningStepsReaders = map[roleForSite]inventoryReader{
 		"TestProjectShowsARootsArchitectHandshake", "TestProjectShowsThePhaseEntryAndTheEntryTheRoleWasGiven"}},
 	{file: "internal/record/design_news.go", fn: "untold"}: {calls: 1, tests: []string{
 		"TestOwedNewsOwesEachHolderTheVersionsItHasNotTaken"}},
-	{file: "internal/record/news_holders.go", fn: "PhaseHolder"}: {calls: 1, tests: []string{"TestOnlyAPhaseWorkerHoldsAMembersPhase"}},
-	{file: "internal/record/record.go", fn: "IssueStanding"}:     {calls: 1, tests: []string{"TestTheIdleViewReadsEachRunningStep"}},
-	{file: "internal/record/record.go", fn: "Issue.RunningAt"}:   {calls: 1, tests: []string{"TestAnIssueReadsEachOfItsRunningSteps"}},
+	{file: "internal/record/design_news.go", fn: "newsRecords"}: {calls: 1, tests: []string{
+		"TestOwedNewsOwesEachAgentWhatItHasNotTaken", "TestOwedNewsOwesEachHolderTheVersionsItHasNotTaken",
+		"TestOwedNewsWeighsAMemberThatRunsNoStepOnEveryRecordOfItsAgents"}},
+	{file: "internal/record/news_holders.go", fn: "NewsClaims.HoldsRecord"}: {calls: 1, tests: []string{
+		"TestTwoTaskAgentsOfOneIssueEachGetTheApprovedDesignNews"}},
+	{file: "internal/record/news_holders.go", fn: "PhaseHolder"}: {calls: 1, tests: []string{
+		"TestOnlyAPhaseWorkerHoldsAMembersPhase", "TestTwoTaskAgentsOfOneIssueEachGetTheApprovedDesignNews"}},
+	{file: "internal/record/record.go", fn: "IssueStanding"}:   {calls: 1, tests: []string{"TestTheIdleViewReadsEachRunningStep"}},
+	{file: "internal/record/record.go", fn: "Issue.RunningAt"}: {calls: 1, tests: []string{"TestAnIssueReadsEachOfItsRunningSteps"}},
 	{file: "internal/record/record.go", fn: "Issue.RunsAt"}: {calls: 1, tests: []string{
 		"TestACompletionOfALeftPhaseOfAnEntryRaisedSinceIsRefused", "TestClaimOwedIsThePhaseOnceTheCheckHasLeftTheLookItsTesterServed"}},
 	{file: "internal/record/record.go", fn: "Issue.RolesAt"}: {calls: 1, tests: []string{
@@ -55,7 +61,7 @@ var runningStepsReaders = map[roleForSite]inventoryReader{
 		"TestAnIssueAtAdmittedRunsNoStep", "TestTheBootPassBeforeAFactRefusesARunAFactLeftUncounted",
 		"TestProjectShowsThePhaseEntryAndTheEntryTheRoleWasGiven"}},
 	{file: "internal/record/record.go", fn: "Issue.FirstOpenStep"}: {calls: 1, tests: []string{
-		"TestPhaseRoleAnswersTheRoleOfTheRunningStep", "TestOnlyAPhaseWorkerHoldsAMembersPhase"}},
+		"TestPhaseRoleAnswersTheRoleOfTheRunningStep"}},
 	{file: "internal/record/record.go", fn: "Issue.StepOfAgent"}: {calls: 1, tests: []string{"TestAnIssueReadsEachOfItsRunningSteps"}},
 	{file: "internal/record/record.go", fn: "Issue.StepIsOf"}:    {calls: 1, tests: []string{"TestAReportOfADeploymentRoleThatRunsNoStepThereMovesNothing"}},
 	{file: "internal/record/store.go", fn: "scanIssue"}: {calls: 1, tests: []string{
@@ -78,6 +84,9 @@ var runningStepsReaders = map[roleForSite]inventoryReader{
 		"TestADeploymentRoleOfAnyTypeStartsAndReports", "TestAnApprovalMovesTheIssueIntoAcceptingStartingNobody"}},
 	{file: "internal/workflow/gate.go", fn: "Engine.tellGateMoved"}: {calls: 1, tests: []string{
 		"TestEveryPhaseHolderAndTheRootArchitectAreToldTheGateClosedAndOpened"}},
+	{file: "internal/workflow/gate.go", fn: "acceptingStepAgent"}: {calls: 1, tests: []string{
+		"TestTheOpeningIsOwedToAnAcceptingChildsRowOnlyWhereAChildsArchitectHoldsIt",
+		"TestAMoveIntoAcceptingWritesTheRecordOfTheAcceptingStepsAgent"}},
 	{file: "internal/workflow/idle.go", fn: "IdleOpenSteps"}:           {calls: 1, tests: []string{"TestTheIdleReleaseTakesNoClaimOfARunningStep"}},
 	{file: "internal/workflow/line.go", fn: "Engine.moveTask"}:         {calls: 2, tests: []string{"TestAMoveOfTheTaskSetsTheRoleOfItsStep"}},
 	{file: "internal/workflow/plan_stop.go", fn: "Engine.taskStopped"}: {calls: 1, tests: []string{"TestStopTaskHoldsTheIssueAndStopsTheStep"}},
@@ -176,11 +185,11 @@ type inventoryReader struct {
 // checkReaderInventory walks the daemon's non-test packages once, counts matching AST nodes per
 // declaration (package-level declarations too when includePackageLevel is true), and checks the
 // counts and named tests against table.
-func checkReaderInventory(t *testing.T, table map[roleForSite]inventoryReader, includePackageLevel bool,
-	inspect func(site roleForSite, info *types.Info, node ast.Node) bool, wording inventoryWording) {
+func checkReaderInventory(t *testing.T, table map[readerSite]inventoryReader, includePackageLevel bool,
+	inspect func(site readerSite, info *types.Info, node ast.Node) bool, wording inventoryWording) {
 	t.Helper()
 	loaded, absoluteRoot, declared := loadDaemonModule(t)
-	found := map[roleForSite]int{}
+	found := map[readerSite]int{}
 	for _, pkg := range loaded {
 		for _, file := range pkg.Syntax {
 			relative, err := filepath.Rel(absoluteRoot, pkg.Fset.Position(file.Pos()).Filename)
@@ -188,7 +197,7 @@ func checkReaderInventory(t *testing.T, table map[roleForSite]inventoryReader, i
 				t.Fatal(err)
 			}
 			for _, decl := range file.Decls {
-				site := roleForSite{file: filepath.ToSlash(relative), fn: "(package level)"}
+				site := readerSite{file: filepath.ToSlash(relative), fn: "(package level)"}
 				node := ast.Node(decl)
 				if fn, ok := decl.(*ast.FuncDecl); ok {
 					if fn.Body == nil {
@@ -240,7 +249,7 @@ func checkReaderInventory(t *testing.T, table map[roleForSite]inventoryReader, i
 // here. The test files are parsed for the test names the list points at.
 func TestEveryReaderOfTheRunningStepsNamesItsTest(t *testing.T) {
 	t.Parallel()
-	checkReaderInventory(t, runningStepsReaders, true, func(site roleForSite, info *types.Info, node ast.Node) bool {
+	checkReaderInventory(t, runningStepsReaders, true, func(site readerSite, info *types.Info, node ast.Node) bool {
 		switch read := readOfRunningSteps(info, node); read {
 		case "":
 			return false

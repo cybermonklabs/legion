@@ -1105,7 +1105,8 @@ func TestTheServingRunBackfillsForARelaunchingClaim(t *testing.T) {
 // before that version, it fails on the missing column or table. So does one that changes a table
 // a version of the list creates, as the givers of a plan version (20261124033010), the parent of a
 // plan task (20261124022547) and the task copies (20261202072600) add a column to
-// 20261117034837's issue_plans and plan_tasks: applied as main's, before that table exists, each
+// 20261117034837's issue_plans and plan_tasks, and the design news agents' 20261201070351 adds
+// three to 20261119203047's design_news_told: applied as main's, before that table exists, each
 // fails on the missing table. So do the launch totals' 20261125171320 and the owner's told
 // columns' 20261128211638, which alter step_starts (20261117004117).
 // 20261202072600 is the last migration that writes outbox_kind_check: it stands above the
@@ -1145,6 +1146,7 @@ var thisRelease = map[int]bool{
 	20261130141611:        true,
 	20261201022639:        true,
 	20261201022640:        true,
+	20261201070351:        true,
 	20261201223437:        true,
 	20261201223438:        true,
 	migrations.TaskCopies: true,
