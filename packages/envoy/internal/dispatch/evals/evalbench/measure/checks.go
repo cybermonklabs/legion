@@ -750,7 +750,9 @@ func (c *headChecks) staleReads(ctx context.Context, measured []measuredCase, ca
 // staleCases is the reads of the paint named names a mark's reads make (staleMarkReads), each with
 // the paint's own measurement of it from the stored figures, and after them the first of them one
 // window back (pastCase), measured once here, with no mark, from the stored figures, its RESULT
-// line stated. ok is false where the paint holds none of names or a read fails, which it states.
+// line stated after its cache-read line and its window's cache-window line (cacheWindow), whose
+// window opens once the flush of the work before it has been waited out and closes flushWait after
+// the read. ok is false where the paint holds none of names or a read fails, which it states.
 func (c *headChecks) staleCases(ctx context.Context, measured []measuredCase, catalog map[int64]bool, names ...string) ([]staleCase, bool) {
 	var cases []staleCase
 	for _, name := range names {
@@ -769,11 +771,15 @@ func (c *headChecks) staleCases(ctx context.Context, measured []measuredCase, ca
 		c.r.fail("k16 fallback: %v", err)
 		return nil, false
 	}
+	group := openCacheWindow(ctx, c.pool, nil)
 	stored, err := measure(ctx, c.pool, c.client, c.o, past, catalog)
 	if err != nil {
 		c.r.fail("k16 fallback: %s: %v", past.name, err)
 		return nil, false
 	}
+	group.close(ctx, c.pool, stored.t1)
+	c.r.result("%s", cacheReadLine("case="+past.name, ownBlocks(stored.own)))
+	c.r.result("%s", cacheWindowLine("group=fallback-past case="+past.name, "group", group))
 	c.r.result("k16 fallback case=%s marked_evals=none status=%d db_ms=%.2f statements=%d server_ms=%.0f body_bytes=%d gzip_bytes=%d",
 		past.name, stored.status, dbMs(stored.own), len(stored.own), stored.serverMs, len(stored.body), gzipSize(stored.body))
 	return append(cases, staleCase{read: past, stored: stored, past: true}), true
@@ -868,7 +874,12 @@ func (c *headChecks) pastCase(stored paintCase) (paintCase, error) {
 // its transaction's time, and each read is judged by judgeStaleReads: its line names the read, how
 // many evals the mark names ("all" for every one), its database and server time, its body, the
 // same read's database time from the stored figures with no mark, whether the two answers' items
-// are equal, and the node, and judgeStaleReads adds its budgets.
+// are equal, and the node, and judgeStaleReads adds its budgets. The reads before the fold and
+// those after it are each made back to back, with no wait between two of them, each group under
+// one cacheWindow (group=fallback-before, group=fallback-after) under the lease (cacheWindow says
+// why): opened once the flush of the mark's insert or of the fold before it has been waited out,
+// and closed flushWait after the group's last read that was made; each read prints its own
+// cache-read line beside the group's cache-window line.
 func (c *headChecks) staleMarkReads(ctx context.Context, catalog map[int64]bool, repo, build string, marked []string, tag string, cases []staleCase) {
 	inserted, err := c.pool.Exec(ctx, `
 		insert into eval_figure_cuts_stale (project_key, repo, generation, ready_through, next_day, evals) values ($1, $2, 1, null, null, $3)
@@ -891,25 +902,39 @@ func (c *headChecks) staleMarkReads(ctx context.Context, catalog map[int64]bool,
 		names = strconv.Itoa(len(marked))
 	}
 	var reads []staleRead
-	read := func(one staleCase, name string, painted bool) {
-		run := one.read
-		run.name = name
-		got, err := measure(ctx, c.pool, c.client, c.o, run, catalog)
-		if err != nil {
-			c.r.fail("k16 fallback: %s: %v", run.name, err)
-			return
+	// readGroup runs one back-to-back batch of reads (before or after the fold) inside one
+	// cacheWindow, closes the window after the last succeeded read, and prints each read's
+	// cache-read line and the group's cache-window line.
+	readGroup := func(groupName string, painted bool, nameOf func(staleCase) string) {
+		window := openCacheWindow(ctx, c.pool, nil)
+		var readLines []string
+		var lastEnd time.Time
+		for _, one := range cases {
+			run := one.read
+			run.name = nameOf(one)
+			got, err := measure(ctx, c.pool, c.client, c.o, run, catalog)
+			if err != nil {
+				c.r.fail("k16 fallback: %s: %v", run.name, err)
+				continue
+			}
+			lastEnd = got.t1
+			readLines = append(readLines, cacheReadLine("case="+run.name, ownBlocks(got.own)))
+			equal := sameItems(got.body, one.stored.body)
+			reads = append(reads, staleRead{check: "k16 fallback", name: run.name, node: cmp.Or(c.o.node, "unnamed"),
+				against: "the read of the stored figures with no mark", dbMs: dbMs(got.own), budgetMs: run.budgetMs,
+				serverMs: got.serverMs, serverBudgetMs: run.serverBudgetMs, painted: painted, equal: equal,
+				line: fmt.Sprintf("k16 fallback case=%s marked_evals=%s status=%d db_ms=%.2f statements=%d server_ms=%.0f body_bytes=%d gzip_bytes=%d stored_db_ms=%.2f items_equal=%t node=%s",
+					run.name, names, got.status, dbMs(got.own), len(got.own), got.serverMs, len(got.body), gzipSize(got.body), dbMs(one.stored.own), equal, cmp.Or(c.o.node, "unnamed"))})
 		}
-		equal := sameItems(got.body, one.stored.body)
-		reads = append(reads, staleRead{check: "k16 fallback", name: run.name, node: cmp.Or(c.o.node, "unnamed"),
-			against: "the read of the stored figures with no mark", dbMs: dbMs(got.own), budgetMs: run.budgetMs,
-			serverMs: got.serverMs, serverBudgetMs: run.serverBudgetMs, painted: painted, equal: equal,
-			line: fmt.Sprintf("k16 fallback case=%s marked_evals=%s status=%d db_ms=%.2f statements=%d server_ms=%.0f body_bytes=%d gzip_bytes=%d stored_db_ms=%.2f items_equal=%t node=%s",
-				run.name, names, got.status, dbMs(got.own), len(got.own), got.serverMs, len(got.body), gzipSize(got.body), dbMs(one.stored.own), equal, cmp.Or(c.o.node, "unnamed"))})
+		if !lastEnd.IsZero() {
+			window.close(ctx, c.pool, lastEnd)
+		}
+		for _, line := range readLines {
+			c.r.result("%s", line)
+		}
+		c.r.result("%s", cacheWindowLine(fmt.Sprintf("group=%s repo=%q marked_evals=%s tag=%q", groupName, repo, names, tag), "group", window))
 	}
-	for _, one := range cases {
-		stale, _ := one.names(tag)
-		read(one, stale, false)
-	}
+	readGroup("fallback-before", false, func(one staleCase) string { stale, _ := one.names(tag); return stale })
 	paint, err := evals.FoldFirstPaint(ctx, c.pool, build, c.o.project, repo)
 	if err != nil {
 		c.r.fail("k16 fallback: fold the first paint of %s's cut of %s: %v", c.o.project, repo, err)
@@ -920,10 +945,7 @@ func (c *headChecks) staleMarkReads(ctx context.Context, catalog map[int64]bool,
 			c.o.project, repo, names, c.o.project)
 		return
 	}
-	for _, one := range cases {
-		_, ready := one.names(tag)
-		read(one, ready, true)
-	}
+	readGroup("fallback-after", true, func(one staleCase) string { _, ready := one.names(tag); return ready })
 	var stands bool
 	if err := c.pool.QueryRow(ctx, `select exists (select 1 from eval_figure_cuts_stale where project_key = $1 and repo = $2 and generation = 1 and next_day is null
 		and ready_through = $4 and evals is not distinct from $3)`, c.o.project, repo, marked, paint.Through).Scan(&stands); err != nil {
@@ -1013,7 +1035,9 @@ const (
 // read before. Each time runs from the write, and holds the refresher's wake; it is late by at
 // most movePoll. It first waits for any mark the fallback or the boot left to go, so the marks it
 // waits on are the move's own. A wait that ends past moveWait fails; once the move away has been
-// written, the move back is made whether or not its waits ended.
+// written, the move back is made whether or not its waits ended. Each move that comes to its end
+// prints a cache-window line after its own (moveDefault), its window from before its write to its
+// refold's end, which holds the refresher's publication and refold and the move's own polls.
 func (c *headChecks) move() {
 	ctx := context.Background()
 	from, to := legionbench.Repos[0], legionbench.Repos[1]
@@ -1036,8 +1060,12 @@ func (c *headChecks) move() {
 }
 
 // moveDefault moves the project's default repository from was to now and prints the move's line
-// (move), answering whether the write was made, whether or not the waits after it ended.
+// (move), answering whether the write was made, whether or not the waits after it ended. The move
+// is timed inside a window over the buffer cache's counters (cacheWindow), opened before its write
+// once the flush of the work before it has been waited out, and closed flushWait after its refold's
+// end, after the move's line is printed, so neither wait moves a time the line states.
 func (c *headChecks) moveDefault(ctx context.Context, was, now string) bool {
+	window := openCacheWindow(ctx, c.pool, nil)
 	started := time.Now()
 	if err := c.putDefault(ctx, now); err != nil {
 		c.r.fail("k16 move from=%s to=%s: %v", was, now, err)
@@ -1053,8 +1081,11 @@ func (c *headChecks) moveDefault(ctx context.Context, was, now string) bool {
 		c.r.fail("k16 move from=%s to=%s: published after %d ms: %v", was, now, publishedAfter.Milliseconds(), err)
 		return true
 	}
+	refolded := time.Since(started)
 	c.r.result("k16 move from=%s to=%s published_ms=%d refold_done_ms=%d cuts_marked_seen=%d poll_ms=%d node=%s", was, now,
-		publishedAfter.Milliseconds(), time.Since(started).Milliseconds(), marks, movePoll.Milliseconds(), cmp.Or(c.o.node, "unnamed"))
+		publishedAfter.Milliseconds(), refolded.Milliseconds(), marks, movePoll.Milliseconds(), cmp.Or(c.o.node, "unnamed"))
+	window.close(ctx, c.pool, started.Add(refolded))
+	c.r.result("%s", cacheWindowLine(fmt.Sprintf("write=move from=%s to=%s", was, now), "write", window))
 	return true
 }
 
@@ -1333,12 +1364,28 @@ func (c *headChecks) restoreSettings(ctx context.Context, settings delivery.Deli
 // long its publication took, the cuts it marked, the reads made while its fold was held and how
 // long the folds took once let go; each read is judged by judgeStaleReads, each -held read's items
 // set beside its -held-ready read's. A wait past moveWait fails, naming the write.
+//
+// The -held reads and the -held-ready reads are each made back to back, with no wait between two of
+// them (dispatch://INFRA-6238/comment/96fc59e0-e5d7-4546-b971-ab5ea448fbc5), each read printing its
+// own cache-read line and each group under one cacheWindow: group=held under the hold, opened where
+// the publication's window closed, and group=held-ready after awaitConsumers, opened once the flush
+// of awaitConsumers' polls has been waited out. The write
+// itself prints two window=write lines (cacheWindowLine): its publication's, from before the hold
+// is taken, once the flush of the polls before it has been waited out, to flushWait after the
+// publishing commit, under the hold; and its folds', once let go, from the -held group's close (or
+// publication's where no -held read ran) to flushWait after awaitPainted's end, which counts the
+// start of the refold after the folds too. published_ms and folded_ms are taken before those waits,
+// so neither moves them. A backend that begins another transaction before it flushes keeps its
+// counts until that transaction ends, so where the refresher folds on the connection it committed
+// the publication on, the publication's blocks may be counted only once the fold the hold blocks
+// has committed, in the folds' window.
 func (c *headChecks) holdWrite(ctx context.Context, catalog map[int64]bool, write heldWrite) (int, bool) {
 	node := cmp.Or(c.o.node, "unnamed")
 	if _, err := c.awaitNoMark(ctx); err != nil {
 		c.r.fail("k16 held write=%s: before the write: %v", write.name, err)
 		return 0, false
 	}
+	publication := openCacheWindow(ctx, c.pool, nil)
 	conn, err := c.pool.Dedicated(ctx, "evalbench k16 held")
 	if err != nil {
 		c.r.fail("k16 held write=%s: open the connection that holds the fold: %v", write.name, err)
@@ -1366,6 +1413,9 @@ func (c *headChecks) holdWrite(ctx context.Context, catalog map[int64]bool, writ
 		return 0, false
 	}
 	publishedAfter := time.Since(started)
+	publication.close(ctx, c.pool, started.Add(publishedAfter))
+	c.r.result("%s", cacheWindowLine(fmt.Sprintf("write=held-%s phase=publication", write.name), "write", publication))
+	heldGroup := openCacheWindow(ctx, c.pool, publication.after)
 	type heldRead struct {
 		cut  heldCut
 		read paintCase
@@ -1390,6 +1440,16 @@ func (c *headChecks) holdWrite(ctx context.Context, catalog map[int64]bool, writ
 			reads = append(reads, heldRead{cut: cut, read: one, held: got})
 		}
 	}
+	from := publication.after
+	if len(reads) > 0 {
+		heldGroup.close(ctx, c.pool, reads[len(reads)-1].held.t1)
+		from = heldGroup.after
+	}
+	for _, one := range reads {
+		c.r.result("%s", cacheReadLine(fmt.Sprintf("case=%s write=%s cut_project=%s cut_repo=%q",
+			one.held.name, write.name, one.cut.project, one.cut.repo), ownBlocks(one.held.own)))
+	}
+	c.r.result("%s", cacheWindowLine(fmt.Sprintf("group=held write=%s", write.name), "group", heldGroup))
 	projects, repos, generations := make([]string, len(cuts)), make([]string, len(cuts)), make([]int64, len(cuts))
 	for index, cut := range cuts {
 		projects[index], repos[index], generations[index] = cut.project, cut.repo, marks[cut].generation
@@ -1408,6 +1468,7 @@ func (c *headChecks) holdWrite(ctx context.Context, catalog map[int64]bool, writ
 			write.name, owed, len(cuts))
 		return 0, false
 	}
+	folds := openCacheWindow(ctx, c.pool, from)
 	if err := holder.Rollback(ctx); err != nil {
 		c.r.fail("k16 held write=%s: let go of the stored figures: %v", write.name, err)
 		return 0, false
@@ -1418,6 +1479,8 @@ func (c *headChecks) holdWrite(ctx context.Context, catalog map[int64]bool, writ
 		return 0, false
 	}
 	foldedAfter := time.Since(released)
+	folds.close(ctx, c.pool, released.Add(foldedAfter))
+	c.r.result("%s", cacheWindowLine(fmt.Sprintf("write=held-%s phase=fold", write.name), "write", folds))
 	build, err := serverBuild(ctx, c.o.url)
 	if err != nil {
 		c.r.fail("k16 held write=%s: read the server's build, which the wait before the reads after the fold holds the consumers to: %v", write.name, err)
@@ -1428,6 +1491,9 @@ func (c *headChecks) holdWrite(ctx context.Context, catalog map[int64]bool, writ
 		return 0, false
 	}
 	var judged []staleRead
+	readyGroup := openCacheWindow(ctx, c.pool, nil)
+	var readyLines []string
+	var readyEnd time.Time
 	for _, one := range reads {
 		named := "all"
 		if marked := marks[one.cut].evals; marked != nil {
@@ -1450,9 +1516,18 @@ func (c *headChecks) holdWrite(ctx context.Context, catalog map[int64]bool, writ
 			judged = append(judged, read(one.held, false, false, run.name+", which was not made"))
 			continue
 		}
+		readyEnd = ready.t1
+		readyLines = append(readyLines, cacheReadLine(fmt.Sprintf("case=%s write=%s cut_project=%s cut_repo=%q", run.name, write.name, one.cut.project, one.cut.repo), ownBlocks(ready.own)))
 		equal := sameItems(one.held.body, ready.body)
 		judged = append(judged, read(one.held, false, equal, run.name), read(ready, true, equal, one.held.name))
 	}
+	if !readyEnd.IsZero() {
+		readyGroup.close(ctx, c.pool, readyEnd)
+	}
+	for _, line := range readyLines {
+		c.r.result("%s", line)
+	}
+	c.r.result("%s", cacheWindowLine(fmt.Sprintf("group=held-ready write=%s", write.name), "group", readyGroup))
 	c.r.result("k16 held write=%s published_ms=%d cuts_marked=%d held_reads=%d folded_ms=%d poll_ms=%d node=%s", write.name, publishedAfter.Milliseconds(),
 		len(cuts), len(reads), foldedAfter.Milliseconds(), movePoll.Milliseconds(), node)
 	judgeStaleReads(c.r, c.o.info, judged)

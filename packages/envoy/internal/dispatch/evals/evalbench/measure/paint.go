@@ -267,6 +267,12 @@ func paint(ctx context.Context, r *report, o options) error {
 	today := o.now
 	r.result("paint mode=%s project=%s today=%s wall_clock_day=%s quiet_seconds=%.0f catalog_seconds=%.0f", o.mode, o.project,
 		today.Format(time.DateOnly), time.Now().UTC().Format(time.DateOnly), o.quiet.Seconds(), o.catalog.Seconds())
+	// The cache the paint runs on (cacheSettings), a record beside the paint's line.
+	if sharedBuffers, effectiveCacheSize, err := cacheSettings(ctx, pool); err != nil {
+		r.result("cache-settings mode=%s unread: %v", o.mode, err)
+	} else {
+		r.result("cache-settings mode=%s shared_buffers=%s effective_cache_size=%s", o.mode, sharedBuffers, effectiveCacheSize)
+	}
 
 	// The catalogue of the server's background statements: a window with no request in it.
 	time.Sleep(o.quiet)
@@ -300,6 +306,19 @@ func paint(ctx context.Context, r *report, o options) error {
 		return fmt.Errorf("read the statement log %s: %w", o.pgLog, err)
 	}
 	client := &http.Client{Timeout: 2 * time.Minute}
+	// One cacheWindow covers the paint's reads, made back to back as before, with no wait between
+	// them, which would move each later read further from the server's restart
+	// (dispatch://INFRA-6238/comment/96fc59e0-e5d7-4546-b971-ab5ea448fbc5). Where the quiet and the
+	// catalogue's windows together are flushWait or longer, every backend has flushed what ran
+	// before them, so the window opens at once; else it waits flushWait (openCacheWindow). It closes
+	// before the plans are explained, so no explain counts in it.
+	var group cacheWindow
+	if o.quiet+o.catalog >= flushWait {
+		before, err := snapshotBlocks(ctx, pool)
+		group = cacheWindow{before: before, err: err}
+	} else {
+		group = openCacheWindow(ctx, pool, nil)
+	}
 	measured := make([]measuredCase, len(cases))
 	for index, one := range cases {
 		measured[index], err = measure(ctx, pool, client, o, one, catalog)
@@ -307,6 +326,13 @@ func paint(ctx context.Context, r *report, o options) error {
 			return fmt.Errorf("%s: %w", one.name, err)
 		}
 	}
+	if len(measured) > 0 {
+		group.close(ctx, pool, measured[len(measured)-1].t1)
+	}
+	for _, one := range measured {
+		r.result("%s", cacheReadLine("case="+one.name, ownBlocks(one.own)))
+	}
+	r.result("%s", cacheWindowLine("group=paint mode="+o.mode, "group", group))
 
 	// The plans, once every read of the paint has run, so no explain warms a page a later read
 	// of the paint finds warm.
@@ -390,7 +416,9 @@ func calls(statements []statement) int64 {
 // measure runs one read of the paint, with pg_stat_statements reset before it, and reads what it
 // cost: its statements, told apart from the server's background by where the statement log shows
 // them run, in the read's transaction or on its backends within its span, and by the catalogue
-// (ownAndBackground).
+// (ownAndBackground). It waits for no flush of Postgres's statistics: the read's own exact hit
+// share comes from its statements (ownBlocks of got.own), and its caller's cacheWindow covers it
+// with the reads made back to back beside it.
 func measure(ctx context.Context, pool *store.Pool, client *http.Client, o options, one paintCase, catalog map[int64]bool) (measuredCase, error) {
 	got := measuredCase{paintCase: one, serverMs: -1}
 	serverFrom, err := fileSize(o.serverLog)

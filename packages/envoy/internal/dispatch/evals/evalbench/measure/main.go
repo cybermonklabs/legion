@@ -97,6 +97,19 @@
 // for each Delivery read and the group's sum prints both arms' database times, the head's median
 // and main's largest, -base and -node, and fails a read whose head median is above main's largest.
 //
+// Each paint prints, after its paint line, the cache Postgres runs on (a cache-settings line:
+// shared_buffers and effective_cache_size as current_setting reports them), and each timed read a
+// cache-read line, its own statements' exact hit share from pg_stat_statements (capture.go's
+// cacheReadLine). Each group of reads made back to back (window=group) and each timed write k16
+// makes (window=write) prints one cache-window line (capture.go's cacheWindowLine) of the deltas of
+// pg_stat_database, pg_statio_user_tables and pg_statio_user_indexes, as INFRA-979's architect
+// ruled (dispatch://INFRA-6238/comment/082ea23f-74af-46ae-861c-95c5d36cd434, condition 1), so a
+// reader can tell a read or write that missed Postgres's buffers from slow code. A window takes its
+// after-snapshot flushWait (11 s) after its group or write ends, and no wait runs between two reads
+// of a group, which keeps the reads' spacing as it was
+// (dispatch://INFRA-6238/comment/96fc59e0-e5d7-4546-b971-ab5ea448fbc5). The lines are records:
+// they fail nothing and change no verdict, budget or timing judgement.
+//
 // The server runs background loops that touch the database between requests and beside them. A
 // statement counts for a read only where the statement log shows the read running it, within the
 // read's span: a read of the eval list, which the server answers in one read-only transaction,
