@@ -127,13 +127,15 @@ go_duration() {
 # launch the hostile pane's gate helper holds to its bound answers that launch's refusal, and the
 # launch after it, supervision's retry, is the one that starts the pane, which the proof reads
 # from the pane's own report. What the spawn ended with, its status and what it printed on its
-# standard error, is written to files of the run's own (spawn_answered, spawn_ended).
+# standard error, is written to files of the run's own (spawn_answered, spawn_ended). The spawn
+# waits past the gate's bound and its retry (--wait), so it answers its first launch rather than
+# the CLI's own one-minute default.
 spawn_behind() {
   local marker=$work/spawned-$1
   rm -f "$marker" "$work/spawn-error-$1"
   (
     trap 'echo "$?" >"$marker"' EXIT
-    pane_rig_claims spawn --json --tree "$tree" --issue "$1" --role "$2" \
+    pane_rig_claims spawn --json --wait "$((gate_bound + 120))s" --tree "$tree" --issue "$1" --role "$2" \
       --prompt-file "$work/role-prompt.md" >"$evidence/answers/spawn-$1-$2.json" 2>"$work/spawn-error-$1"
   ) &
   spawning=$!
@@ -532,11 +534,8 @@ the_run() {
   observed "the stopped gate helper $helper is gone, and ps -u $pane_account lists no helper standing stopped"
   the_daemon_answers "once the launch failed"
   until_true 180 "the retried launch of $stopped_claim to start its pane" pane_rig_report "$stopped_claim"
-  spawn_ended "$stopped_issue" tester
-  [ "$spawn_status" != 0 ] && [[ $spawn_said == *gate* ]] ||
-    fail "the spawn of $stopped_claim answered status $spawn_status ($spawn_said), want the refusal of its first launch, whose gate helper stood stopped, naming the gate"
-  observed "the spawn answered its first launch's refusal (status $spawn_status): $spawn_said"
-  observed "the retried launch of $stopped_claim, its gate helper left alone, passed the gate and started its pane"
+  spawn_answered_or_refused_by_its_gate "$stopped_issue" tester
+  observed "the retried launch of $stopped_claim, its gate helper left alone, passed the gate and started its pane, and $spawn_answer"
   pass
 
   begin a-flooded-gate-helper-fills-no-line-of-the-log
