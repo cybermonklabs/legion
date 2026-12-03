@@ -514,10 +514,26 @@ func publishBatch(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, 
 			result.natsLost = true
 			releaseUnacknowledged = true
 		default:
-			if err := window.Probe(probeTimeout); err != nil {
-				slog.Error("dispatch outbox: the batch's sends failed and its connection does not answer", "error", err)
-				result.natsLost = true
+			// The probe ends at the batch's context, as the expiry pass's does (watchExpiryPass).
+			// window.Probe takes no context: its wait for a connection, which a window that pinned
+			// none makes (bus's pinFirst), and its flush end only at probeTimeout. The scan ends its
+			// batches once one of them finds NATS lost and gives the hold up only once every batch
+			// has returned, so a batch whose probe began as the loss became known would otherwise
+			// hold the release for the probe's whole wait. A batch ended here releases the sends
+			// NATS did not acknowledge, as a failed probe has it do, and logs nothing of the probe:
+			// the scan that ended it already holds NATS lost, or is stopping. A probe left behind
+			// answers into its buffer.
+			answer := make(chan error, 1)
+			go func() { answer <- window.Probe(probeTimeout) }()
+			select {
+			case <-ctx.Done():
 				releaseUnacknowledged = true
+			case err := <-answer:
+				if err != nil {
+					slog.Error("dispatch outbox: the batch's sends failed and its connection does not answer", "error", err)
+					result.natsLost = true
+					releaseUnacknowledged = true
+				}
 			}
 		}
 	}
