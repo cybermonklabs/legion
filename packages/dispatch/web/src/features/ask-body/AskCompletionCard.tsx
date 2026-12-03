@@ -9,7 +9,7 @@ import type {
   AskResolution,
   AskWithTrees,
 } from "../../api/types";
-import { dsGhostControl } from "../../components/design-controls";
+import { dsGhostControlStart } from "../../components/design-controls";
 import { inlineWarningText, pageStateText, textPrimaryOnSurface } from "../../theme/classes";
 import {
   linkHoverText,
@@ -71,8 +71,9 @@ const TONES = {
 const RECORD_QUESTION = "min-w-0 text-sm leading-5";
 
 /** A quiet control of the record - Change answer - as every quiet control of the card is: the
- *  design language's ghost control, in the ink rather than in the link colour (CR-6). */
-const RECORD_CONTROL = dsGhostControl;
+ *  design language's ghost control, in the ink rather than in the link colour (CR-6), starting
+ *  its line at the card's content edge (step 9's review, fix 18). */
+const RECORD_CONTROL = dsGhostControlStart;
 
 /** An ask's earlier wordings, under the ask: the card draws it for an open ask, and the record
  *  for a settled one, which names the agent that reworded each as the ask body does
@@ -319,8 +320,6 @@ function AnsweredAsk({
     >
       {/* The ask body's root (`AskBody`), inside the record its test id names. */}
       <div data-ask-body="">
-        <AskAnchorHeader ask={ask} inBlock={frame === "block"} palette={palette} tone="surface" />
-        <OrphanedAnchorNotice artifactSlug={artifactSlug} ask={ask} palette={palette} />
         {sourceLine}
         {frame === "block" ? null : (
           <div className={`${RECORD_QUESTION} ${tones.ink}`}>
@@ -337,6 +336,12 @@ function AnsweredAsk({
             <AskAgent actor={ask.author} agentNames={agentNames} inline />
           </p>
         ) : null}
+        {/* What the question was about stands under the question, not over who asked it (the
+            design's Part 2, 9.2 orders 4, 5 and 6; step 9's review, fix 3). */}
+        <div className="mt-2 empty:hidden">
+          <AskAnchorHeader ask={ask} inBlock={frame === "block"} palette={palette} tone="surface" />
+          <OrphanedAnchorNotice artifactSlug={artifactSlug} ask={ask} palette={palette} />
+        </div>
         {ask.kind === "approval" && documentLink ? (
           // The documents the request covers are links, drawn in the link colour as every
           // other link of the body is, not underlined in the ink (CR-10).
@@ -454,7 +459,6 @@ function ResolvedAsk({
     <article className={`text-sm ${frame === "block" ? "mt-3" : ""}`} data-testid={`ask-${ask.id}`}>
       {/* The ask body's root (`AskBody`), inside the record its test id names. */}
       <div data-ask-body="">
-        <AskAnchorHeader ask={ask} inBlock={frame === "block"} palette={palette} tone="surface" />
         {sourceLine}
         {frame === "block" ? null : (
           <div className={`${RECORD_QUESTION} ${tones.ink}`}>
@@ -471,6 +475,10 @@ function ResolvedAsk({
             <AskAgent actor={ask.author} agentNames={agentNames} inline />
           </p>
         ) : null}
+        {/* What the question was about stands under the question (fix 3, as above). */}
+        <div className="mt-2 empty:hidden">
+          <AskAnchorHeader ask={ask} inBlock={frame === "block"} palette={palette} tone="surface" />
+        </div>
         {ask.kind === "approval" && documentLink ? (
           <p className={`mt-1 text-sm ${tones.link}`}>
             <AskApprovalLink ask={ask} />

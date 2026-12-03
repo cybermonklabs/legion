@@ -245,8 +245,11 @@ export function AskHandOn({
         data-ask-turn=""
       >
         {turn}
+        {/* Where no words stand before it, the control starts the line, so it is pulled left by
+            its own padding and its words begin at the card's content edge (step 9's review,
+            fix 18; the design's Part 5, 21.2 rule 1). */}
         <span
-          className={`${dsGhostSelectBoxValue} ${reader && waitingOnAgent === undefined ? dsOrangeText : ""}`}
+          className={`${dsGhostSelectBoxValue} ${turn === null ? "-ml-2" : ""} ${reader && waitingOnAgent === undefined ? dsOrangeText : ""}`}
         >
           {/* The control names a person, a value the reader's installation stores, so it breaks
               inside the word and the box grows with it rather than the login running past the

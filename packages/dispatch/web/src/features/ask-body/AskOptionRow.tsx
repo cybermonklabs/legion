@@ -193,17 +193,20 @@ export function AskRecordRow({
 }): ReactNode {
   const tones = TONES[palette];
   return (
+    // The mark's column is one width for every row, chosen or not, so each option's words start
+    // at the same x: the ✓ is as wide as its glyph, and the rows stair-stepped by a pixel or
+    // two beside each other (step 9's review, fix 31; the design's Part 5, 21.2 rules 1 and 6).
     <li className={RECORD_SHAPE} data-selected={selected}>
       {selected ? (
         <span
           aria-label={ASK_RECORD_WORDS.option_selected}
-          className={`font-semibold ${tones.tick}`}
+          className={`w-3 shrink-0 text-center font-semibold ${tones.tick}`}
           role="img"
         >
           ✓
         </span>
       ) : (
-        <span aria-hidden className="w-3" />
+        <span aria-hidden className="w-3 shrink-0" />
       )}
       <OptionText option={option} palette={palette} renderText={renderText} source={source} />
     </li>

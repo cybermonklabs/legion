@@ -11,6 +11,13 @@ import { focusVisibleRing } from "../theme/shell-classes";
  */
 export const dsGhostControl = `ds-control inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-sm font-medium outline-none focus-visible:ring-2 max-md:h-9 ${focusVisibleRing} ${dsGhostHoverOnHead}`;
 
+/** A ghost control that starts a line: the same box, pulled left by its own 8 px of padding, so
+ *  its words begin at the card's content edge and line up with the question's rather than
+ *  standing 8 px inside them (the design's Part 5, 21.2 rule 1; step 9's review, fix 18). A
+ *  control that stands after something else on its line keeps `dsGhostControl`: the pull is the
+ *  first item's alone, and the line's own rhythm follows it. */
+export const dsGhostControlStart = `${dsGhostControl} -ml-2`;
+
 /** The box of the card's filled and outlined sends - Answer, Ask back, Approve, Reply - at the
  *  same one height, with the room its words need around them. Each look adds its weight and its
  *  colours (`components/RefusableButton.tsx`'s `LOOKS`), so a send that says why it refuses and

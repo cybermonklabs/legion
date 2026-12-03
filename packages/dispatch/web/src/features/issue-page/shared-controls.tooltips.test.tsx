@@ -1469,9 +1469,9 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
       "Copy tmux target legion:3",
       RUNNING_READING,
       localTime("2026-10-08T00:00:00Z"),
-      // The card's box and its sends stand in place, and the reply box beside them refuses an
-      // empty draft with its reason.
-      "Write something first.",
+      // The card's box and its sends stand in place: Approve and Request changes answer the
+      // request, and the note they carry is the card's one box, with no reply box beside it
+      // to refuse an empty draft (step 9's review, fix 6).
     ],
   ],
   [
@@ -1482,10 +1482,9 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
       "More for CORE-1: Approve spec.md (version 12)?",
       "Copy reference dispatch://CORE-1/ask/ask-2",
       localTime("2026-10-08T00:00:00Z"),
-      // Reply's refusal of an empty box, its `RefusableButton`'s `title`: the card keeps a reply
-      // box on an open approval request, in the thread (`AskThread`'s `repliesWhileOpen`), above
-      // the line of controls that sends the note.
-      "Write something first.",
+      // Request changes' refusal of an empty reason, its `RefusableButton`'s `title`. The card
+      // draws no reply box on an open approval request: its one box is the note the two sends
+      // carry (step 9's review, fix 6).
       "Add a reason to send the request for changes",
     ],
   ],

@@ -10,7 +10,7 @@ import {
 } from "../../api/client";
 import type { Ask, AskFollower, IssueDetails, Subscriber } from "../../api/types";
 import { ChevronIcon } from "../../components/DisclosureToggle";
-import { dsGhostControl } from "../../components/design-controls";
+import { dsGhostControlStart } from "../../components/design-controls";
 import { QueryError } from "../../components/QueryError";
 import { usePageWords, useTooltips } from "../../components/tooltips";
 import { useIsHuman } from "../../hooks/useIsHuman";
@@ -360,10 +360,11 @@ export function AskRecipients({
     // question and what sends the box (`AskBody`'s `answerControls`; CR-8). A host that stands
     // it anywhere else gives it its own room.
     <section aria-label="Recipients" className="min-w-0">
-      {/* A ghost control of the design language's one height (its Part 5, 21.2 rule 3). */}
+      {/* A ghost control of the design language's one height (its Part 5, 21.2 rule 3), which
+          starts its line: its words stand at the card's content edge (fix 18). */}
       <button
         aria-expanded={open}
-        className={`${dsGhostControl} ${tooltips ? textMutedOnSurface : ON_PAGE.quiet}`}
+        className={`${dsGhostControlStart} ${tooltips ? textMutedOnSurface : ON_PAGE.quiet}`}
         onClick={() => setOpen((shown) => !shown)}
         type="button"
       >

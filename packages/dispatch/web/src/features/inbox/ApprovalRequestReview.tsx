@@ -201,6 +201,11 @@ export function ApprovalState({
   // while a read is out no document is known to wait, and a chip that drew them then had the
   // reader's Approve beside the question for a moment and under the thread after it (row 26).
   const readWhole = documents.every(({ approved }) => approved !== undefined);
+  const showActions = ask.state !== "open" || (readWhole && !awaitsReview(documents));
+  // Row 26 of the rows reads the state chip as the control whose place must not move after a
+  // load, and the keeps rows read "‹document› vN · Awaiting approval" on the line beneath it,
+  // so neither of the two may be taken away here: saying the state once (step 9's review, fix
+  // 21) is left for a round that can move both at once.
   return (
     <div className="flex flex-wrap items-center gap-x-3 gap-y-1" data-approval-state="">
       {moved ? (
@@ -214,11 +219,7 @@ export function ApprovalState({
         // (`dashboard/WaitingList.tsx`'s `StaleItem`, R21); `contents` keeps the chip this
         // line's item.
         <div className="contents" {...page?.authorText}>
-          <ApprovalChip
-            artifact={artifact}
-            showActions={ask.state !== "open" || (readWhole && !awaitsReview(documents))}
-            variant="header"
-          />
+          <ApprovalChip artifact={artifact} showActions={showActions} variant="header" />
         </div>
       )}
       {moved ? (

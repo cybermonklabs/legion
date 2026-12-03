@@ -1,6 +1,6 @@
 import { type ReactNode, useId } from "react";
 
-import { dsGhostControl } from "../../components/design-controls";
+import { dsGhostControlStart } from "../../components/design-controls";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import { earlierRepliesLabel } from "./thread-layout";
 
@@ -41,8 +41,9 @@ export function EarlierReplies({
       <button
         aria-controls={foldId}
         aria-expanded={open}
-        // A quiet control of the design language, in the ink: the fold is no link (CR-6).
-        className={`${dsGhostControl} ${textPrimaryOnSurface}`}
+        // A quiet control of the design language, in the ink: the fold is no link (CR-6). It
+        // starts its line, so its words stand at the card's content edge (fix 18).
+        className={`${dsGhostControlStart} ${textPrimaryOnSurface}`}
         onClick={onToggle}
         type="button"
       >

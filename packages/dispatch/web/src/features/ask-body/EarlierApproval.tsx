@@ -5,7 +5,7 @@ import { isText } from "../../api/artifact-version";
 import { api } from "../../api/client";
 import type { AskApproval } from "../../api/types";
 import { ChevronIcon } from "../../components/DisclosureToggle";
-import { dsGhostControl } from "../../components/design-controls";
+import { dsGhostControlStart } from "../../components/design-controls";
 import { useTooltips } from "../../components/tooltips";
 import { pageFailedText } from "../../theme/classes";
 import { dangerText, pageQuietText, textMutedOnSurface } from "../../theme/shell-classes";
@@ -156,10 +156,11 @@ export function EarlierApproval({
           <ChevronIcon expanded={diffOpen} />
         </button>
       ) : (
-        // A ghost control of the design language's one height (its Part 5, 21.2 rule 3).
+        // A ghost control of the design language's one height (its Part 5, 21.2 rule 3), which
+        // starts its line: its words stand at the card's content edge (fix 18).
         <button
           aria-expanded={diffOpen}
-          className={`${dsGhostControl} ${tones.quiet}`}
+          className={`${dsGhostControlStart} ${tones.quiet}`}
           onClick={() => setDiffOpen((open) => !open)}
           type="button"
           {...marks?.pageChrome}

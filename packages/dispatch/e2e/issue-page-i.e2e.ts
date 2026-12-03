@@ -4612,17 +4612,18 @@ test("a statement of a document the server admits read-only shows no cue that it
 // row leaves the tree and the focus falls to the page's body. The reader caused no loss - another
 // session resolved a comment, which made the page read the comments again, and the row had the
 // focus by a script's hand, no act of theirs - so the focus stays on the body, where the page's
-// keys work, no row of the tree takes it, and the page scrolls nothing of its own: the page, and
-// not the reader, would have chosen what stands near the lost place. The row the read drops makes
-// the page's content 51 px shorter, and the landing of `focusRow` can leave the reader within
-// that much of the end of the page - 47 px from it at 1440x900, where the design draws the
-// sidebar's groups beside the outline (11.2) - so the browser pulls the scroll back to the new
-// end. That pull-back is no scroll of the page's, and no keeper of a place can put it back, since
-// the box has no room left: the page stands where it stood, or at the end its shorter content
-// leaves it (rule 3). The comments read is answered without that comment as the server's answer
-// reaches the page. The half the reader causes is the last row of `issue-page-l.e2e.ts`.
-// SLOW(>=2s): the whole issue seeded and loaded, then waited on until the read after the event
-// has drawn the outline without the comment.
+// keys work, no row of the tree takes it, and the page does not scroll: the page, and not the
+// reader, would have chosen what stands near the lost place. The comments read is answered
+// without that comment as the server's answer reaches the page. The half the reader causes is
+// the last row of `issue-page-l.e2e.ts`.
+// The row the read drops takes 51 px off the page's content, and a reader standing within that
+// much of the end of the page is pulled back to the new end by the browser itself, which is no
+// scroll of the page's and would read here as one. So the row stages the page to run on well
+// past the focused row: ten comments of its own stand under the seed's two threads, below the
+// row the read drops, and the row reads how far the reader stands from the end before the
+// event and fails where that staging no longer holds.
+// SLOW(>=2s): the whole issue seeded with ten comments more, loaded, then waited on until the
+// read after the event has drawn the outline without the comment.
 test("a read that drops the focused row with no act of the reader's leaves the focus on the page's body and scrolls nothing", async ({
   browser,
 }) => {
@@ -4630,6 +4631,13 @@ test("a read that drops the focused row with no act of the reader's leaves the f
   await phase(browser, seedWholeIssue, async (page, seeded) => {
     const [gone = "", other = ""] = seeded.comments.threads;
     expect(other, "the seed holds fewer than two comment threads").not.toBe("");
+    // Ten comments of this row's own, written after the seed's two threads, so they stand under
+    // the row the read drops and the page runs on well past where the reader lands.
+    for (let index = 1; index <= 10; index += 1) {
+      await createComment(seeded.key, {
+        body: `A comment standing under the thread the read drops (${index}).`,
+      });
+    }
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expectOpeningLanded(page);
     await expectIssuePageDrawn(page);
@@ -4654,6 +4662,15 @@ test("a read that drops the focused row with no act of the reader's leaves the f
     // Where the page stands once the row holds the focus, before the event.
     await nextFrames(page);
     const scrolled = await page.evaluate(() => window.scrollY);
+    // The staging this row rests on: the reader stands further from the end of the page than the
+    // 51 px the dropped row takes off its content, so nothing but the page can move the scroll.
+    const room = await page.evaluate(
+      () => Math.max(0, document.documentElement.scrollHeight - window.innerHeight) - window.scrollY
+    );
+    expect(
+      room,
+      `the reader stands ${Math.round(room)} px from the end of the page, inside the 51 px the dropped row takes off its content, so the browser's own pull-back to the new end would read as a scroll of the page's`
+    ).toBeGreaterThan(51);
     await resolveComment(other);
     await expect(
       nodeRow(page, gone),
@@ -4666,14 +4683,10 @@ test("a read that drops the focused row with no act of the reader's leaves the f
       await page.evaluate(() => document.activeElement === document.body),
       "a read that dropped the focused row, with no act of the reader's, took the focus off the page's body"
     ).toBe(true);
-    const left = await page.evaluate(() => ({
-      end: Math.max(0, document.documentElement.scrollHeight - window.innerHeight),
-      y: window.scrollY,
-    }));
     expect(
-      Math.abs(left.y - scrolled) <= 1 || (Math.abs(left.y - left.end) <= 1 && left.end < scrolled),
-      `a read that dropped the focused row, with no act of the reader's, left the page at ${Math.round(left.y)} px, neither where it stood (${Math.round(scrolled)}) nor at the end its shorter content leaves (${Math.round(left.end)})`
-    ).toBe(true);
+      await page.evaluate(() => window.scrollY),
+      "a read that dropped the focused row, with no act of the reader's, scrolled the page"
+    ).toBe(scrolled);
   });
 });
 

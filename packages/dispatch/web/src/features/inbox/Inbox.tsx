@@ -6,6 +6,7 @@ import {
   type ReactNode,
   type RefObject,
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -98,7 +99,7 @@ import { type PlacedRow, usePaneSelection } from "./pane-selection";
 import { useFoldedGroups } from "./preferences";
 import { ReadingPane } from "./ReadingPane";
 import { openPagePath } from "./ReadingPaneHead";
-import { RowKindIcon, RowPriorityTag, RowUrgencyMark } from "./RowMarks";
+import { InboxGroupedByContext, RowKindIcon, RowPriorityTag, RowUrgencyMark } from "./RowMarks";
 import {
   PANE_SCROLLER_SELECTOR,
   type ReadingViewTarget,
@@ -197,6 +198,7 @@ function ShortRowFrame({
   /** What line one names: the row's subject. */
   title: ReactNode;
 }): ReactNode {
+  const groupedBy = useContext(InboxGroupedByContext);
   return (
     <InboxRowShell
       group={groupKey}
@@ -218,13 +220,26 @@ function ShortRowFrame({
             {age}
           </time>
         </div>
+        {/* The priority, the urgency and the issue stand on the same columns in every row (the
+            design's Part 2, 10.1 row 2; step 9's review, fix 16): each mark keeps its column's
+            width whether or not the row wears it, so the owner starts at one x down the list.
+            The priority's column is as wide as "P0", its widest entry - an inherited priority
+            says where it comes from in its name alone - and the urgency's as wide as
+            "Blocking". A list grouped by priority draws no priority tag at all
+            (`RowPriorityTag`), and the column goes with it. */}
         <div className="flex min-w-0 flex-wrap items-center gap-x-2 pl-6">
           <div
             className="flex min-w-0 flex-1 basis-40 items-baseline gap-2"
             data-inbox-row-context=""
           >
-            <RowPriorityTag priority={rowPriority(row)} />
-            <RowUrgencyMark urgency={rowUrgency(row)} />
+            {groupedBy === "priority" ? null : (
+              <span className="flex w-6 shrink-0 items-baseline">
+                <RowPriorityTag priority={rowPriority(row)} />
+              </span>
+            )}
+            <span className="flex w-20 shrink-0 items-baseline">
+              <RowUrgencyMark urgency={rowUrgency(row)} />
+            </span>
             {owner}
           </div>
           {actions === undefined ? null : (
@@ -2193,63 +2208,71 @@ export function Inbox({
   // search box out from under the reader's hand and their focus to `document.body` with it, so
   // the rest of the word, and the Backspace that would correct it, would reach the Inbox's own
   // single-key bindings instead of the box (INFRA-963).
+  //
+  // What the list is grouped by reaches every row through the context the row marks read, so a
+  // row draws no mark the band over it already says (`RowMarks.tsx`'s `InboxGroupedByContext`).
+  //
+  // With the reading column beside it the list scrolls in itself rather than in the window,
+  // so the two columns move independently; the anchor is given that same box, so a refetch
+  // keeps the reader's row where it was in it. Without the column the rows scroll in whatever
+  // the host gives (the drawer's own `aside`), and in the window when it gives nothing. The
+  // scroller reaches 20 px left of the rows, into the page's own inset, so it does not clip
+  // the press square of a row's checkbox (`MarkCheckbox`).
   const list = (
-    // With the reading column beside it the list scrolls in itself rather than in the window,
-    // so the two columns move independently; the anchor is given that same box, so a refetch
-    // keeps the reader's row where it was in it. Without the column the rows scroll in whatever
-    // the host gives (the drawer's own `aside`), and in the window when it gives nothing. The
-    // scroller reaches 20 px left of the rows, into the page's own inset, so it does not clip
-    // the press square of a row's checkbox (`MarkCheckbox`).
-    <div
-      className={mode === "columns" ? "-ml-5 min-w-0 flex-1 overflow-y-auto pr-1 pl-5" : undefined}
-      data-testid="inbox-list"
-      ref={listScroller}
-    >
-      <ViewportAnchor
-        className="space-y-4"
-        group="data-inbox-section"
-        item={ROW_ATTRIBUTE}
-        ref={viewport}
-        rootRef={listRef}
-        scroller={mode === "columns" ? listScroller : scroller}
+    <InboxGroupedByContext.Provider value={groupBy}>
+      <div
+        className={
+          mode === "columns" ? "-ml-5 min-w-0 flex-1 overflow-y-auto pr-1 pl-5" : undefined
+        }
+        data-testid="inbox-list"
+        ref={listScroller}
       >
-        <ul className="space-y-3">
-          {drawn.flatMap(({ band, rows: visible }, index) =>
-            groupItems({
-              folded: folded.has(band.key),
-              // On a phone the first band draws no heading over the first row, which shows its
-              // own band's marks; a folded first band keeps its heading, the way to open it.
-              // At the middle widths the same holds, and for the head's own reason: that
-              // heading is one 44 px control under a finger, and with it the list's first row
-              // started 161 px below the window's top, past the 128 px spec R2 v12 holds it to
-              // (c-fixes row 27). The bands below it keep their headings at every width.
-              group:
-                (phonePage || tightPage) && index === 0 && !folded.has(band.key)
-                  ? { ...band, label: undefined }
-                  : band,
-              held: folded.has(band.key) ? 0 : band.rows.length - visible.length,
-              onShowMore: showMore,
-              onToggleFold: toggleFold,
-              renderRow: (row) => renderRow(band.key, row),
-              rows: visible,
-            })
-          )}
-        </ul>
-        {/* The Dismissed view's own **Show more**: the next page of dismissals, read from the
+        <ViewportAnchor
+          className="space-y-4"
+          group="data-inbox-section"
+          item={ROW_ATTRIBUTE}
+          ref={viewport}
+          rootRef={listRef}
+          scroller={mode === "columns" ? listScroller : scroller}
+        >
+          <ul className="space-y-3">
+            {drawn.flatMap(({ band, rows: visible }, index) =>
+              groupItems({
+                folded: folded.has(band.key),
+                // On a phone the first band draws no heading over the first row, which shows its
+                // own band's marks; a folded first band keeps its heading, the way to open it.
+                // At the middle widths the same holds, and for the head's own reason: that
+                // heading is one 44 px control under a finger, and with it the list's first row
+                // started 161 px below the window's top, past the 128 px spec R2 v12 holds it to
+                // (c-fixes row 27). The bands below it keep their headings at every width.
+                group:
+                  (phonePage || tightPage) && index === 0 && !folded.has(band.key)
+                    ? { ...band, label: undefined }
+                    : band,
+                held: folded.has(band.key) ? 0 : band.rows.length - visible.length,
+                onShowMore: showMore,
+                onToggleFold: toggleFold,
+                renderRow: (row) => renderRow(band.key, row),
+                rows: visible,
+              })
+            )}
+          </ul>
+          {/* The Dismissed view's own **Show more**: the next page of dismissals, read from the
             cursor the last page named, rather than rows this page is holding back. */}
-        {threads.showMore === undefined ? null : (
-          <button
-            className={`min-h-11 rounded-lg border px-3 py-1.5 text-sm font-medium ${borderDefault} ${linkText} ${linkHoverText}`}
-            data-inbox-show-more="dismissed"
-            disabled={threads.showingMore}
-            onClick={threads.showMore}
-            type="button"
-          >
-            {threads.showingMore ? "Loading…" : `Show ${INBOX_DISMISSED_PAGE} more`}
-          </button>
-        )}
-      </ViewportAnchor>
-    </div>
+          {threads.showMore === undefined ? null : (
+            <button
+              className={`min-h-11 rounded-lg border px-3 py-1.5 text-sm font-medium ${borderDefault} ${linkText} ${linkHoverText}`}
+              data-inbox-show-more="dismissed"
+              disabled={threads.showingMore}
+              onClick={threads.showMore}
+              type="button"
+            >
+              {threads.showingMore ? "Loading…" : `Show ${INBOX_DISMISSED_PAGE} more`}
+            </button>
+          )}
+        </ViewportAnchor>
+      </div>
+    </InboxGroupedByContext.Provider>
   );
 
   // Nothing to read is nothing to select, so an empty list is the whole Inbox above, as it is

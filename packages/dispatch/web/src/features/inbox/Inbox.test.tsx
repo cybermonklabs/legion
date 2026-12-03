@@ -2850,13 +2850,29 @@ test("the Inbox ask and Reply tags show P0 and give the source in their name and
   const getAsk = mockAskReads(rows);
   const getIssue = mockIssueReads();
   const threads = holdThreadsRead();
-  const { unmount } = renderInbox("/?group=priority&item=own-p0");
+  // Grouped by priority, the band says it and no row repeats it (the design's Part 2, 10.1
+  // row 2; step 9's review, fix 16).
+  const grouped = renderInbox("/?group=priority&item=own-p0");
   try {
     await threads.land([inheritedReply]);
     await screen.findByText("Root", { exact: true });
     expect(headings(), "Inbox priority band for the own P0, inherited ask and Reply").toContain(
       "P0 (3)"
     );
+    for (const id of ["child", "reply:child-thread"]) {
+      expect(
+        within(shortRow(id)).queryByTitle("P0, from ACME-1"),
+        `Inbox ${id} priority tag under the band that says it`
+      ).toBeNull();
+    }
+  } finally {
+    grouped.unmount();
+  }
+  // Ungrouped, every row wears its own tag, which gives the source in its name and tooltip.
+  const { unmount } = renderInbox("/?group=none&item=own-p0");
+  try {
+    await threads.land([inheritedReply]);
+    await screen.findByText("Root", { exact: true });
     for (const id of ["child", "reply:child-thread"]) {
       const tag = within(shortRow(id)).getByTitle("P0, from ACME-1");
       expect(tag, `Inbox ${id} priority tag text`).toHaveTextContent(/^P0$/);

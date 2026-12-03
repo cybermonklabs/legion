@@ -289,6 +289,41 @@ async function headIssueLine(page: Page, askId: string): Promise<number> {
  *  with no head over the card, which the owner's finding of 16:03Z puts there (row 15). */
 const PHONE_HEAD = 92;
 
+/** How far below the window's top the item's first drawn words stand, and how far its card's
+ *  body: the words are read from what is painted - every text run the item's surface draws
+ *  above the body, the shortest of their tops - rather than from a box, since a box may stand
+ *  higher than the words in it, and a reader reads the words (Verification v65). `null` where
+ *  the page draws no such card. */
+async function headWordsAndBodyTop(
+  page: Page,
+  askId: string
+): Promise<{ body: number; words: number } | null> {
+  return page.evaluate((id) => {
+    const card = document.querySelector(`[data-ask-card="${id}"]`);
+    const body = card?.querySelector("[data-ask-body]") ?? null;
+    const surface =
+      card?.closest('[data-testid="inbox-reading-view"], [data-testid="inbox-pane"]') ?? null;
+    if (body === null || surface === null) return null;
+    const bodyTop = body.getBoundingClientRect().top;
+    const range = document.createRange();
+    const walker = document.createTreeWalker(surface, NodeFilter.SHOW_TEXT);
+    let words = Number.POSITIVE_INFINITY;
+    for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+      const parent = node.parentElement;
+      if (parent === null || (node.textContent ?? "").trim() === "") continue;
+      // What a screen reader alone reads stands in a 1 px box that clips it (`sr-only`).
+      const own = parent.getBoundingClientRect();
+      if (own.width <= 1 && own.height <= 1) continue;
+      range.selectNodeContents(node);
+      for (const rect of range.getClientRects()) {
+        if (rect.width <= 0 || rect.height <= 0 || rect.top >= bodyTop - 1) continue;
+        words = Math.min(words, rect.top);
+      }
+    }
+    return { body: bodyTop, words: words === Number.POSITIVE_INFINITY ? bodyTop : words };
+  }, askId);
+}
+
 test("row 1: the card's head is lower than on main @phone", async ({ page }) => {
   // With replies, `main` draws the thread above the ask body, so the space above the body would
   // count the thread; with none, both sides measure the head alone (the plan's "Row 1's
@@ -1057,8 +1092,19 @@ test("row 12: the card draws the question, its options, the thread and then the 
         "its options",
         card.locator("[data-ask-options]").first(),
       ];
+      // Whose turn it is, and the control that hands the question on ("Waiting on you", "Asked
+      // of ‹who›"), stand after the options and over the thread, in both orders (the design's
+      // Part 2, 9.2 row 9; Verification v64): nothing of the card's own stands between the box
+      // and the reply beside it, so the turn is above the whole thread and not between them.
+      const turn: readonly [string, Locator] = [
+        "whose turn it is",
+        card.locator("[data-ask-turn]").first(),
+      ];
       const thread = order === "oldest" ? [newest, box] : [box, newest];
-      await expectStacked(settledHere ? [first, ...thread] : [first, options, ...thread], named);
+      await expectStacked(
+        settledHere ? [first, ...thread] : [first, options, turn, ...thread],
+        named
+      );
       // The box stands next to the newest reply, with nothing of the card's between them: the
       // reply is read as the box it is drawn in (`replyBoxOf`), since its byline and its own
       // padding belong to the reply.
@@ -1149,7 +1195,17 @@ test("row 12: the card draws the question, its options, the thread and then the 
         card.getByText(approvalReply, { exact: true }).first(),
       ];
       const thread = order === "oldest" ? [newest, box] : [box, newest];
-      await expectStacked([request, document, ...thread], named);
+      // Whose turn it is stands after the request's document and over the thread here too
+      // (Verification v64).
+      const turn: readonly [string, Locator] = [
+        "whose turn it is",
+        card.locator("[data-ask-turn]").first(),
+      ];
+      await expectStacked([request, document, turn, ...thread], named);
+      // One box, not two: the note Approve and Request changes carry is the whole of what the
+      // reader writes in, and a second, empty reply box stood beside it (the accepted root
+      // R37; step 9's review, fix 6).
+      await expect(card.locator("textarea"), `${named}: the card's one box`).toHaveCount(1);
       const boxBox = await boxOf(box[1], `${named}: the note box`);
       const replyBox = await boxOf(replyBoxOf(card, approvalReply), `${named}: the newest reply`);
       const gap =
@@ -1335,6 +1391,47 @@ async function wordsAtContentEdge(page: Page, askId: string) {
   }, askId);
 }
 
+/** Every ghost control of the card that starts a line, by its words and by how far their left
+ *  edge stands from the card's content edge: a control whose box begins within one spacing step
+ *  of that edge is one that starts its line, and its own 8 px of padding stood its words inside
+ *  the question's (step 9's review, fix 18). The head's controls are the head's own line, not
+ *  the body's, so they are not read here. */
+async function ghostControlsAtEdge(
+  page: Page,
+  askId: string,
+  contentLeft: number
+): Promise<{ off: number; words: string }[]> {
+  return page.evaluate(
+    ({ edge, id }) => {
+      const card = document.querySelector(`[data-ask-card="${id}"]`);
+      const body = card?.querySelector("[data-ask-body]") ?? null;
+      if (body === null) return [];
+      const range = document.createRange();
+      const found: { off: number; words: string }[] = [];
+      for (const control of body.querySelectorAll(".ds-control")) {
+        const box = control.getBoundingClientRect();
+        if (box.width <= 1 || box.height <= 1 || box.left > edge + 24) continue;
+        let left = Number.POSITIVE_INFINITY;
+        let words = "";
+        const walker = document.createTreeWalker(control, NodeFilter.SHOW_TEXT);
+        for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
+          if ((node.textContent ?? "").trim() === "") continue;
+          range.selectNodeContents(node);
+          for (const rect of range.getClientRects()) {
+            if (rect.width <= 0 || rect.height <= 0 || rect.left >= left) continue;
+            left = rect.left;
+            words = (node.textContent ?? "").trim().slice(0, 24);
+          }
+        }
+        if (left === Number.POSITIVE_INFINITY) continue;
+        found.push({ off: Math.round(left - edge), words });
+      }
+      return found;
+    },
+    { edge: contentLeft, id: askId }
+  );
+}
+
 test("row 14: the question's words start at the card's content edge @phone", async ({ page }) => {
   // Two asks at five widths, in the Inbox and on the issue page.
   test.slow();
@@ -1354,6 +1451,16 @@ test("row 14: the question's words start at the card's content edge @phone", asy
         Math.abs(place.wordsLeft - place.contentLeft),
         `${named}: the words start ${Math.round(place.wordsLeft - place.contentLeft)} px right of the card's content edge`
       ).toBeLessThanOrEqual(1);
+      // A ghost control that starts a line - Reaches N, Show N earlier replies, Change answer,
+      // Waiting on you - begins its words on that same edge: its own padding hangs outside it
+      // (step 9's review, fix 18; the design's Part 5, 21.2 rule 1).
+      const inset = (await ghostControlsAtEdge(page, seed.askId, place.contentLeft)).filter(
+        ({ off }) => Math.abs(off) > 1
+      );
+      expect(
+        inset.map(({ off, words }) => `"${words}" ${off} px`),
+        `${named}: ghost controls that start a line, away from the card's content edge`
+      ).toEqual([]);
       if (place.bullet === null) continue;
       expect(
         place.bullet.right,
@@ -1455,6 +1562,18 @@ test("row 15: on a phone Priority and Snooze stay in the card's head @phone", as
         head.locator("[data-issue-unit]"),
         `${named}: the issue stands in the strip, not in the head`
       ).toHaveCount(0);
+      // The reader's eye reaches the item's first words at once: at 390 px the words of the
+      // first line the reading view draws - the strip's, over the card - start at most 56 px
+      // below the window's top, and the card's body at most 92 px below it (the accepted root
+      // R42; Verification v65). Both numbers stand in the failure, so a run says where the
+      // head went.
+      const top = await headWordsAndBodyTop(page, seed.askId);
+      expect(top, `${named}: the item's words and its body`).not.toBeNull();
+      const reading = `the first words of the head start ${Math.round(top?.words ?? Number.NaN)} px below the window's top, and the card's body ${Math.round(top?.body ?? Number.NaN)} px below it`;
+      expect(Math.round(top?.words ?? Number.NaN), `${named}: ${reading}`).toBeLessThanOrEqual(56);
+      expect(Math.round(top?.body ?? Number.NaN), `${named}: ${reading}`).toBeLessThanOrEqual(
+        PHONE_HEAD
+      );
     }
   }
   // The drawer's card at 390 px draws the same head.
@@ -2844,7 +2963,22 @@ async function findings(page: Page, check: ScriptCheck): Promise<string[]> {
               const shared =
                 Math.min(first.bottom, before.rect.bottom) - Math.max(first.top, before.rect.top);
               const oneLine = shared > Math.min(first.height, before.rect.height) / 2;
-              if (
+              // A space the byline's own words hold at a join, drawn as none: a flex item
+              // drops the white space at its own edges, and the card's byline read
+              // "INFRA-1196· asked6 hours ago" on every surface (step 9's review, fix 2). The
+              // words say there is a space there, so one must be drawn - by the space itself,
+              // or by the gap the line gives its parts. The same loss stands elsewhere on
+              // these surfaces (an approval's documents, a thread's "N replies", a reply's own
+              // byline), each its own fix, so the rule reads the card's byline alone until
+              // they are made.
+              const held =
+                parent.closest("[data-ask-byline]") !== null &&
+                (/\s$/u.test(before.text) || /^\s/u.test(text));
+              if (oneLine && Math.abs(gap) < 2 && held) {
+                report(
+                  `"${before.text.trim().slice(-24)}" and "${text.trim().slice(0, 24)}" hold a space between them that is drawn ${gap.toFixed(1)} px wide: ${nameOf(parent)}`
+                );
+              } else if (
                 oneLine &&
                 Math.abs(gap) < 2 &&
                 !spaced.test(before.text.slice(-1)) &&

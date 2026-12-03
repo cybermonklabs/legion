@@ -4,7 +4,7 @@ import { type ReactNode, useId, useState } from "react";
 import { Link } from "react-router-dom";
 
 import type { DisplayTree, GraphEdge, GraphReferences } from "../../api/types";
-import { dsGhostControl } from "../../components/design-controls";
+import { dsGhostControlStart } from "../../components/design-controls";
 import { pageRowAct, textPrimaryOnSurface } from "../../theme/classes";
 import {
   borderDefault,
@@ -380,7 +380,9 @@ export function ReferencedByToggle({
 }): ReactNode {
   if (count === 0) {
     return (
-      <span className={`inline-flex h-7 shrink-0 items-center px-2 text-sm ${textMutedOnSurface}`}>
+      <span
+        className={`-ml-2 inline-flex h-7 shrink-0 items-center px-2 text-sm ${textMutedOnSurface}`}
+      >
         Referenced by 0
       </span>
     );
@@ -390,7 +392,7 @@ export function ReferencedByToggle({
     <button
       aria-controls={controls}
       aria-expanded={expanded}
-      className={`${dsGhostControl} ${textPrimaryOnSurface}`}
+      className={`${dsGhostControlStart} ${textPrimaryOnSurface}`}
       onClick={onToggle}
       type="button"
     >

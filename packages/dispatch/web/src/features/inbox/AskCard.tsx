@@ -314,11 +314,6 @@ export function AskCard({
         // 4, 9.6 row 4): with no reply the box and the controls, with replies the jump to them.
         pinAnswer={documentPanel !== undefined}
         recipients={recipients}
-        // An open approval request is answered by Approve and Request changes, and its box is
-        // the note they carry, so the thread keeps a reply box too: a reader who will decide
-        // neither still has a way into the discussion (INFRA-6239's reading pane, whose
-        // exchange this card carries).
-        repliesWhileOpen={displayedAsk.kind === "approval"}
         thread={threadQuery}
         threadOn={threadOn}
         unread={unreadReplies}

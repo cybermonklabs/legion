@@ -486,12 +486,6 @@ export interface AskThreadProps {
   /** The ids of the replies the reader has not read (`unreadWrites` in
    *  `threads/thread-layout.ts`): an unread reply is never folded away. */
   unread?: ReadonlySet<string>;
-  /** Whether the reply box stands under an open ask too, where the host answers the ask with
-   *  controls of its own and the box beside them is no way into the thread: the card's approval
-   *  request, whose box is the note Approve carries (`inbox/AskCard.tsx`). A reply typed here
-   *  while the ask is open is one the reader is still writing, which no other thread for the
-   *  ask reads as unsent (`useUnsentReply`). */
-  repliesWhileOpen?: boolean;
   /** What the thread is on, which each reply's head names (`ThreadOn`): the Inbox's alone. */
   threadOn?: OpenAskOwner | null;
 }
@@ -504,9 +498,10 @@ export interface AskThreadProps {
  * An answered or resolved ask keeps a plain reply composer, next to the newest message
  * (`composerFirst`), and `takesReply` says which asks do; an open ask reserves its single
  * composer for answering or asking back, and draws a reply the reader had not sent before it
- * opened again read-only in the composer's place (`useUnsentReply`) - unless its host answers
- * it with controls of its own and the box is no way into the thread (`repliesWhileOpen`), which
- * keeps a reply box here beside that box.
+ * opened again read-only in the composer's place (`useUnsentReply`). An open approval request
+ * kept a reply box of its own beside the note its Approve carries, which drew the card two
+ * empty boxes (the accepted root R37, "one box"; step 9's review, fix 6): it has one box now,
+ * the note, as every other open ask has its answer.
  */
 export function AskThread({
   ask,
@@ -525,7 +520,6 @@ export function AskThread({
   order,
   onOrderChange,
   unread,
-  repliesWhileOpen = false,
   threadOn,
 }: AskThreadProps): ReactNode {
   // Inside `NoTooltips` the head's count of replies and its order control are the page's own
@@ -612,13 +606,12 @@ export function AskThread({
   // it, on the far side of the box from the replies, so the box keeps its place next to the
   // newest one (`useUnsentReply`; c-fixes row 12).
   const unsent = unsentReply === "" ? null : <UnsentReply text={unsentReply} />;
-  // The thread's own reply box, one mount wherever it stands: under a settled ask
-  // (`takesReply`), and under an open one whose host answers it with controls of its own and
-  // whose box is no way into the thread (`repliesWhileOpen`: the card's approval request, whose
-  // box is the note Approve carries). Where the host hands an answer box, this one stands
-  // beside it, next to the newest reply, and sends under itself; alone, it sends in the foot
-  // under the whole thread (`sendInto`).
-  const replyBox = !showComposer ? null : repliesWhileOpen || takesReply(ask) ? (
+  // The thread's own reply box, one mount: under a settled ask (`takesReply`). An open ask
+  // draws none - its host's own box answers it, and an approval request's note stood beside a
+  // second empty box here (step 9's review, fix 6). Where the host hands an answer box, this
+  // one stands beside it, next to the newest reply, and sends under itself; alone, it sends in
+  // the foot under the whole thread (`sendInto`).
+  const replyBox = !showComposer ? null : takesReply(ask) ? (
     <AskReplyComposer
       ask={ask}
       createReply={reply}

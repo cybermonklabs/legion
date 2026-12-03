@@ -807,7 +807,7 @@ function approvalReply(id: string, author: InboxRow["author"], body: string, at:
 const PERSON_REPLY = "Does the canary hold the old flag for a day?";
 const AGENT_REPLY = "It does: the flag stays on until the canary has run a full day.";
 
-test("an approval draws the replies on its ask from the row's own thread, with its reply box and no read of its own", async () => {
+test("an approval draws the replies on its ask from the row's own thread, with no reply box and no read of its own", async () => {
   await warmMarkdownRenderer();
   const latest = "# Plan\n\nThe plan ships behind a canary today.\n";
   // The row carries the ask's thread, as the Inbox's one list read hydrates every row's: the
@@ -848,9 +848,11 @@ test("an approval draws the replies on its ask from the row's own thread, with i
     const thread = await screen.findByTestId("thread-ask-a");
     expect(await within(thread).findByText(PERSON_REPLY)).toBeDefined();
     expect(await within(thread).findByText(AGENT_REPLY)).toBeDefined();
-    // The box a reply is written in, with the button that sends it, under the replies.
-    expect(within(thread).getByRole("textbox", { name: "Reply" })).toBeDefined();
-    expect(within(thread).getByRole("button", { name: "Reply" })).toBeDefined();
+    // No box of the thread's own: the note Approve and Request changes carry is the card's one
+    // box, and a second, empty reply box stood beside it (the accepted root R37; step 9's
+    // review, fix 6).
+    expect(within(thread).queryByRole("textbox", { name: "Reply" })).toBeNull();
+    expect(within(thread).queryByRole("button", { name: "Reply" })).toBeNull();
     // Under the question, and under the version the request asks about: this part's card holds
     // the document between the question and the thread (the design's Part 2, 9.6 row 3), where
     // the column drew the thread above it. All three stand in the one scroller.

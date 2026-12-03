@@ -75,6 +75,22 @@ export async function selectRow(page: Page, askId: string): Promise<void> {
     await expect(row).toHaveAttribute("data-inbox-selected", "true");
     return;
   }
+  // Below the split width the page draws its phone layout, and React switches to it a frame or
+  // two after the window shrinks: until it has, the list still stands beside the reading column
+  // and the row is still visible in it, so the state read here would be the old layout's. A
+  // click aimed at the row then landed on a row the switch hid a millisecond later, and waited
+  // out its whole timeout (`inbox-approval-message.e2e.ts`, the keeps run at `ce373ed7`). The
+  // page is in its phone layout once a reading view stands over the list, or once the column
+  // has gone from beside it.
+  await expect
+    .poll(
+      async () => (await readingView(page).isVisible()) || !(await inboxPane(page).isVisible()),
+      {
+        intervals: [20, 50, 100, 100, 500],
+        message: `the Inbox still draws its reading column beside the list below the split width, before ${askId} is opened`,
+      }
+    )
+    .toBe(true);
   const open = readingView(page).and(page.locator(`[data-inbox-reading-row="${askId}"]`));
   const state = await settledState(`the Inbox before ${askId} is opened`, [
     ["open", open],

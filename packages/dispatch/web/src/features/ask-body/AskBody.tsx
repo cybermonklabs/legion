@@ -734,7 +734,11 @@ export function AskBody({
           issue key, and wrapped at its spaces it read as two names on a phone (c-fixes row 25,
           INFRA-6757's acceptance). The whole name stays in the chip's text, which is what a
           screen reader reads out. */}
-      <span className="inline-flex min-w-0 items-baseline">
+      {/* The gap between the run's parts is the space between its words: a flex item drops the
+          white space at its own edges, which glued the line into "INFRA-1196· asked6 hours ago"
+          (step 9's review, fix 2). The words keep the spaces they read with, for a screen
+          reader and for a row that reads the line's text, and the 4 px gap draws them. */}
+      <span className="inline-flex min-w-0 items-baseline gap-x-1">
         {displayedAsk.author.id === "" ? null : (
           <span className="min-w-0 truncate leading-6 font-medium" data-one-line-name="">
             <AskAgent
@@ -1132,6 +1136,39 @@ export function AskBody({
           </div>
         </>
       )}
+      {/* What the question is about - the document it is anchored in with the passage it
+          quotes, the notice where that passage is gone, and the document a block ask stands in
+          - stands under the question, not over the byline (the design's Part 2, 9.2 orders 4,
+          5 and 6; the accepted root R37; step 9's review, fix 3). The group takes the space
+          over it and draws nothing, not even that space, for an ask that is about no
+          document. */}
+      <div className="mt-3 empty:hidden">
+        <AskAnchorHeader
+          ask={displayedAsk}
+          inBlock={inBlock}
+          marks={marks}
+          palette={palette}
+          quoteSpacing="roomy"
+          tone="surface"
+        />
+        <OrphanedAnchorNotice
+          artifactSlug={artifactSlug}
+          ask={displayedAsk}
+          marks={marks}
+          palette={palette}
+        />
+        {inBlock ||
+        displayedAsk.block_id === undefined ||
+        displayedAsk.block_id === null ||
+        displayedAsk.block_artifact === undefined ? null : (
+          <p
+            className={`text-sm ${tooltips ? `${linkText} ${linkHoverText}` : ON_PAGE.link}`}
+            {...marks?.pageChrome}
+          >
+            <AskBlockLink ask={displayedAsk} />
+          </p>
+        )}
+      </div>
       {/* The document the request covers, named under the question and over the state: the one
           line of the request's own heading that stands between them (row 26 reads the state
           against it). */}
@@ -1222,31 +1259,6 @@ export function AskBody({
   // takes - its own content no longer widens it - takes no width from the body.
   return (
     <div className="@container/ask-body" data-ask-answering="" data-ask-body="">
-      <AskAnchorHeader
-        ask={displayedAsk}
-        inBlock={inBlock}
-        marks={marks}
-        palette={palette}
-        quoteSpacing="roomy"
-        tone="surface"
-      />
-      <OrphanedAnchorNotice
-        artifactSlug={artifactSlug}
-        ask={displayedAsk}
-        marks={marks}
-        palette={palette}
-      />
-      {inBlock ||
-      displayedAsk.block_id === undefined ||
-      displayedAsk.block_id === null ||
-      displayedAsk.block_artifact === undefined ? null : (
-        <p
-          className={`mt-2 text-sm ${tooltips ? `${linkText} ${linkHoverText}` : ON_PAGE.link}`}
-          {...marks?.pageChrome}
-        >
-          <AskBlockLink ask={displayedAsk} />
-        </p>
-      )}
       {inBlock ? (
         rest
       ) : framed ? (

@@ -207,7 +207,10 @@ const pageApprovalPill: Record<keyof typeof approvalPill, string> = {
  *
  * `control` is a host whose pill is a button: it then takes the design language's one control
  * height, 28 px and 36 px below 768 px, with the 44 px press square every control of that
- * language carries (`ds-control`, Part 3, 15.1). A pill that only says a state takes none. */
+ * language carries (`ds-control`, Part 3, 15.1). That height is a floor and not a cap: a label
+ * the column is too narrow for wraps, as this pill's labels do, and a capped box left those
+ * two lines of words across its one-line border at 1440 px (step 9's review, fix 21; the
+ * design's Part 5, 21.2 rule 10). A pill that only says a state takes no control height. */
 export function approvalPillClassName(
   state: ArtifactApproval["state"],
   size: "compact" | "default" = "default",
@@ -215,7 +218,7 @@ export function approvalPillClassName(
   control = false
 ): string {
   const height = control
-    ? "ds-control h-7 max-md:h-9"
+    ? "ds-control min-h-7 py-0.5 max-md:min-h-9"
     : size === "compact"
       ? "min-h-6 py-0 leading-[18px]"
       : "py-1";

@@ -5,15 +5,22 @@
  * grow over the title or over the issue key beside it - the row's own text is what shortens.
  */
 
-import type { ReactNode } from "react";
+import { createContext, type ReactNode, useContext } from "react";
 
 import type { AskUrgency } from "../../api/types";
 import { badgeHigh, badgeLow, badgeMed, priorityBadge } from "../../theme/classes";
 import { badgeBlocking } from "../../theme/shell-classes";
 import { inheritedPriorityWords, type PriorityView } from "../issue/issue-priority";
+import type { InboxGroupBy } from "../refs/routes";
 import { URGENCY_LABELS } from "./ask-urgency";
 import { TYPE_LABELS } from "./grouping";
 import type { InboxRowType } from "./list-row";
+
+/** What the list a row stands in is grouped by, for the marks that the band above the row
+ *  already says (`RowPriorityTag`; the design's Part 2, 10.1 row 2). The Inbox's list hands its
+ *  own grouping; a host that draws rows outside a grouped list leaves it at `none`, where every
+ *  mark is the row's own to wear. */
+export const InboxGroupedByContext = createContext<InboxGroupBy>("none");
 
 /** One character per kind, in place of the word the row used to spend a badge on. */
 const TYPE_GLYPHS: Record<InboxRowType, string> = {
@@ -74,10 +81,14 @@ export function ThreadKindLabel({ type }: { type: InboxRowType }): ReactNode {
  *  whose issue has none, and every row with no issue at all, wears nothing. The tag draws the
  *  level the issue works at. A row has no room for the link the board and the issue page draw
  *  beside an inherited one, so the tag says where it comes from in its name and its tooltip
- *  instead: "P0, from ACME-1" (`inheritedPriorityWords`). */
+ *  instead: "P0, from ACME-1" (`inheritedPriorityWords`).
+ *
+ *  A list grouped by priority says it in the band over the rows, so no row of it repeats the
+ *  tag (`InboxGroupedByContext`; the design's Part 2, 10.1 row 2; step 9's review, fix 16). */
 export function RowPriorityTag({ priority }: { priority: PriorityView }): ReactNode {
   const { from, level } = priority;
-  if (level === null) return null;
+  const groupedBy = useContext(InboxGroupedByContext);
+  if (level === null || groupedBy === "priority") return null;
   const tone = priorityBadge[level];
   const words = from === null ? undefined : inheritedPriorityWords(level, from);
   return (
