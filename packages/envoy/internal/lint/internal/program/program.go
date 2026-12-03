@@ -32,12 +32,14 @@
 package program
 
 import (
+	"go/token"
 	"reflect"
 	"strings"
 	"sync"
 
 	"golang.org/x/tools/go/analysis"
 
+	"github.com/sjawhar/envoy/internal/lint/internal/report"
 	"github.com/sjawhar/envoy/internal/lint/internal/routes"
 	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
 )
@@ -60,17 +62,30 @@ var Analyzer = &analysis.Analyzer{
 // a pass whose files hold a _test.go file. go vet runs a package's diagnostics on its test
 // variant (the package with its internal test files) and on its external test package, each of
 // which holds a _test.go file, and on a package that has no test file, and it runs every other
-// variant for its facts alone.
+// variant for its facts alone. A pass none of whose files sits in the module's directory is no
+// root: go vet never runs the main package a test binary generates, and a rule can place no
+// report in its files.
 func IsRoot(pass *analysis.Pass) bool {
-	if pass.Pkg.Name() == "main" {
-		return true
-	}
+	inModule, test := false, false
 	for _, file := range pass.Files {
+		if _, ok := report.SiteOf(pass, file.Package); ok {
+			inModule = true
+		}
 		if strings.HasSuffix(pass.Fset.File(file.Pos()).Name(), "_test.go") {
-			return true
+			test = true
 		}
 	}
-	return false
+	return inModule && (pass.Pkg.Name() == "main" || test)
+}
+
+// Report reports, in a root pass, a diagnostic at site, a place in a file of any package of the
+// closure, through report.At; where site names no place report.At can put a diagnostic at (the
+// zero Site of a Pos that names no file), it reports at the package clause of the pass's first
+// file (report.Absence).
+func Report(pass *analysis.Pass, site report.Site, format string, args ...any) {
+	if err := report.At(pass, site, format, args...); err != nil {
+		report.Absence(pass, token.NoPos, format, args...)
+	}
 }
 
 // Result is what the summary gives the rules of one pass.
@@ -134,10 +149,14 @@ type Package struct {
 	// Declared is the number of function bodies the package's non-test files declare: its
 	// functions and methods with a body, and every function literal.
 	Declared int
+	// Clause is the package clause of the package's first non-test file by name, where a rule
+	// reports something the package lacks whose own declaration is gone too.
+	Clause Pos
 	// CopyLock is the statement the copy lock is taken with, the value of docs'
 	// projectCopiesLock, lower-cased with its whitespace collapsed, in the summary of package
-	// docs; empty in every other.
-	CopyLock string
+	// docs; empty in every other. CopyLockAt is that constant's declaration.
+	CopyLock   string
+	CopyLockAt Pos
 	// Functions is each function the summary keeps, in the order of the files and of each
 	// file's source, a function literal after the function whose body holds it.
 	Functions []Function
@@ -246,16 +265,19 @@ type Call struct {
 	Expr string
 	// Passed is each function passed as an argument, which the call may run.
 	Passed []Value
-	// Flags mark a call of a go or a defer statement, and a call the path walk does not read.
+	// Flags mark a call of a go or a defer statement, a call the path walk does not read, and a
+	// call whose arguments Args reads.
 	Flags Flags
 	// After is each call of the function that can come before this one on some path, as the
 	// path walk reads the body: runs [After[0], After[1]), [After[2], After[3]) … of indices
 	// into the function's Calls.
 	After []int
 	// Args is each string argument whose text a statement may be read from: on a call of a
-	// function that runs a pool statement whose SQL is one of its parameters, of a method of an
-	// interface of the module, or through a variable or field.
-	Args []Arg
+	// function that runs a pool statement whose SQL is one of its parameters, or that is passed
+	// one, of a method of an interface of the module, or through a variable or field. Such a call
+	// is marked ReadArgs, and Arity is the number of arguments it passes; 0 on every other.
+	Args  []Arg
+	Arity int
 }
 
 // Flags are the marks of a call.
@@ -269,6 +291,8 @@ const (
 	// Unordered marks a call the path walk does not read: one of a go or a defer statement, or
 	// one in a range statement's key or value.
 	Unordered
+	// ReadArgs marks a call whose string arguments Args holds.
+	ReadArgs
 )
 
 // Arg is one argument of a call, and its text as package sqltext folds it, lower-cased with its

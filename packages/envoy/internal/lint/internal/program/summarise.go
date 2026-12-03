@@ -187,6 +187,10 @@ func summarise(pass *analysis.Pass, closure map[string]*Package) *Package {
 	}
 	b.declare()
 	b.pkg.Declared = len(b.nodes)
+	first := slices.MinFunc(b.sources, func(x, y *ast.File) int {
+		return strings.Compare(pass.Fset.File(x.Pos()).Name(), pass.Fset.File(y.Pos()).Name())
+	})
+	b.pkg.Clause = b.pos(first.Package)
 	for _, n := range b.nodes {
 		b.collectCalls(n)
 		walkPaths(n)
@@ -715,6 +719,7 @@ func (b *builder) record() {
 		if lock, ok := b.pass.Pkg.Scope().Lookup(copyLockConstant).(*types.Const); ok && b.inSource(lock.Pos()) &&
 			lock.Val().Kind() == constant.String {
 			b.pkg.CopyLock = collapse(constant.StringVal(lock.Val()))
+			b.pkg.CopyLockAt = b.pos(lock.Pos())
 		}
 	}
 }
@@ -775,6 +780,8 @@ func (b *builder) recordCalls(n *node) []Call {
 		slices.Sort(before)
 		record.After = runs(before)
 		if b.readsArguments(c) {
+			record.Flags |= ReadArgs
+			record.Arity = len(c.expr.Args)
 			for at, argument := range c.expr.Args {
 				if !isString(b.pass.TypesInfo.TypeOf(argument)) {
 					continue
@@ -789,21 +796,29 @@ func (b *builder) recordCalls(n *node) []Call {
 }
 
 // readsArguments is whether c's string arguments may be the SQL of a statement its callee runs:
-// a call of a function that runs a pool statement whose SQL is one of its parameters, of a method
-// of an interface of the module (whose implementations a root resolves), or through a variable or
-// field.
+// a call of a function that runs a pool statement whose SQL is one of its parameters, or that is
+// passed such a function, which a rule may take it to run with those arguments; a call of a
+// method of an interface of the module (whose implementations a root resolves); or a call
+// through a variable or field.
 func (b *builder) readsArguments(c *call) bool {
 	switch {
-	case c.variable != nil:
+	case c.variable != nil, b.carrier(c.names), slices.ContainsFunc(c.passed, b.carrier):
 		return true
-	case c.names.node != nil:
-		n := c.names.node
-		return n.object != nil && slices.ContainsFunc(n.function.Pools, func(pool Pool) bool { return pool.SQL != nil && pool.SQL.Param >= 0 })
-	case c.names.fn != nil && c.names.fn.Pkg() != nil:
-		return b.carriers[Ref{Path: c.names.fn.Pkg().Path(), Name: functionName(c.names.fn)}]
 	case c.names.iface != nil:
 		named, ok := c.names.iface.Signature().Recv().Type().(*types.Named)
 		return !ok || (named.Obj().Pkg() != nil && inModule(named.Obj().Pkg().Path()))
+	}
+	return false
+}
+
+// carrier is whether t runs a pool statement whose SQL is one of its parameters: a declared
+// function of the package, or a function of the closure.
+func (b *builder) carrier(t target) bool {
+	switch {
+	case t.node != nil:
+		return t.node.object != nil && slices.ContainsFunc(t.node.function.Pools, func(pool Pool) bool { return pool.SQL != nil && pool.SQL.Param >= 0 })
+	case t.fn != nil && t.fn.Pkg() != nil:
+		return b.carriers[Ref{Path: t.fn.Pkg().Path(), Name: functionName(t.fn)}]
 	}
 	return false
 }

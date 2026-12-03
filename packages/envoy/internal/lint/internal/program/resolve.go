@@ -2,6 +2,7 @@ package program
 
 import (
 	"fmt"
+	"path"
 	"slices"
 	"strconv"
 	"strings"
@@ -183,6 +184,43 @@ func (p *Program) name(fn *Func, nodes []*Func) string {
 // the closure holds none it keeps.
 func (p *Program) Func(path, name string) *Func {
 	return p.byRef[Ref{Path: path, Name: name}]
+}
+
+// Declaration is what a census entry that names a function by its file and its name ("F",
+// "Recv.M") finds in the closure: the package of file's directory, nil where the closure holds
+// none, and the function, nil where that package keeps none of the name.
+func (p *Program) Declaration(file, name string) (fn *Func, pkg *Package) {
+	pkg = p.Package(PackageOf(file))
+	if pkg == nil {
+		return nil, nil
+	}
+	return p.Func(pkg.Path, name), pkg
+}
+
+// PackageOf is the import path of the package of file, a path relative to the module directory.
+func PackageOf(file string) string {
+	if dir := path.Dir(file); dir != "." {
+		return modulePath + "/" + dir
+	}
+	return modulePath
+}
+
+// Stale is where a rule reports a census entry stale that names fn of pkg (Declaration): fn's
+// declaration, or pkg's clause where fn is nil.
+func Stale(fn *Func, pkg *Package) report.Site {
+	if fn != nil {
+		return fn.Package.Site(fn.Function.At)
+	}
+	return pkg.Site(pkg.Clause)
+}
+
+// Declared is the declared function fn is, or whose body holds it: a literal's declaring
+// function; nil for a literal of a package-level declaration.
+func (fn *Func) Declared() *Func {
+	if fn.Function.Name != "" {
+		return fn
+	}
+	return fn.Declaring
 }
 
 // Named is each function the deleted graph names name ("docs.Service.SettleCopiesOf"): more than

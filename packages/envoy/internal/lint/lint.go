@@ -14,12 +14,14 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/changekindarms"
 	"github.com/sjawhar/envoy/internal/lint/changekinds"
 	"github.com/sjawhar/envoy/internal/lint/changelocktakers"
+	"github.com/sjawhar/envoy/internal/lint/copylockorder"
 	"github.com/sjawhar/envoy/internal/lint/copyrule"
 	"github.com/sjawhar/envoy/internal/lint/deletedwriters"
 	"github.com/sjawhar/envoy/internal/lint/errorbody"
 	"github.com/sjawhar/envoy/internal/lint/evalsimports"
 	"github.com/sjawhar/envoy/internal/lint/eventinsert"
 	"github.com/sjawhar/envoy/internal/lint/expectsreply"
+	"github.com/sjawhar/envoy/internal/lint/fixtureimports"
 	"github.com/sjawhar/envoy/internal/lint/formgate"
 	"github.com/sjawhar/envoy/internal/lint/gatenames"
 	"github.com/sjawhar/envoy/internal/lint/goingauthorrule"
@@ -30,9 +32,11 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/issuecolumns"
 	"github.com/sjawhar/envoy/internal/lint/issueroute"
 	"github.com/sjawhar/envoy/internal/lint/itemwriters"
+	"github.com/sjawhar/envoy/internal/lint/keyedwrite"
 	"github.com/sjawhar/envoy/internal/lint/lockorderdoc"
 	"github.com/sjawhar/envoy/internal/lint/newestreview"
 	"github.com/sjawhar/envoy/internal/lint/ownerlocks"
+	"github.com/sjawhar/envoy/internal/lint/projectionwrites"
 	"github.com/sjawhar/envoy/internal/lint/punctdoc"
 	"github.com/sjawhar/envoy/internal/lint/querykeys"
 	"github.com/sjawhar/envoy/internal/lint/regexguard"
@@ -59,12 +63,14 @@ var Analyzers = []*analysis.Analyzer{
 	changekindarms.Analyzer,
 	changekinds.Analyzer,
 	changelocktakers.Analyzer,
+	copylockorder.Analyzer,
 	copyrule.Analyzer,
 	deletedwriters.Analyzer,
 	errorbody.Analyzer,
 	evalsimports.Analyzer,
 	eventinsert.Analyzer,
 	expectsreply.Analyzer,
+	fixtureimports.Analyzer,
 	formgate.Analyzer,
 	gatenames.Analyzer,
 	goingauthorrule.Analyzer,
@@ -75,9 +81,11 @@ var Analyzers = []*analysis.Analyzer{
 	issuecolumns.Analyzer,
 	issueroute.Analyzer,
 	itemwriters.Analyzer,
+	keyedwrite.Analyzer,
 	lockorderdoc.Analyzer,
 	newestreview.Analyzer,
 	ownerlocks.Analyzer,
+	projectionwrites.Analyzer,
 	punctdoc.Analyzer,
 	querykeys.Analyzer,
 	regexguard.Analyzer,
