@@ -253,11 +253,6 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 	if err != nil {
 		return model.ArchitectureSource{}, err
 	}
-	mapRepo := i.canonicalRepo(source.Repo)
-	lastMapBlob, hasMapRow, err := i.latestCIChecksMapBlob(ctx, mapRepo)
-	if err != nil {
-		return model.ArchitectureSource{}, err
-	}
 	owner, name, token, importErr := i.resolve(ctx, &source)
 	if importErr != nil {
 		// Each step of the sync that reads GitHub -- resolve here, then Ref, Dir and DirFiles --
@@ -279,11 +274,16 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 		githubreads.NoteFailure(ctx, importErr)
 		return i.failed(ctx, parent, source, importErr, nil)
 	}
+	mapRepo := i.Renames.RepoKey(source.Repo)
+	lastMapBlob, err := i.latestCIChecksMapBlob(ctx, mapRepo)
+	if err != nil {
+		return model.ArchitectureSource{}, err
+	}
 	// A source whose repository has no ci_check_maps row yet still lists .dispatch once so the
 	// first sync after deploy stores a row even when the branch head has not moved. A file this
 	// process refused at this very head stores no row, and that one listing was its read.
 	if source.LastError == nil && source.LastCommit != nil && *source.LastCommit == commit &&
-		(hasMapRow || i.refusedMapAt(mapRepo, commit)) {
+		(lastMapBlob != nil || i.refusedAtCommit(mapRepo, commit)) {
 		return i.touch(ctx, source, commit, nil)
 	}
 	dispatchListing, importErr := i.github.Dir(ctx, token, owner, name, commit, dispatchDir, isDispatchEntry)
@@ -305,7 +305,7 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 	if archEntry != nil {
 		archTreeSHA = archEntry.SHA
 	}
-	mapWrite, importErr := i.readCIChecksMap(ctx, token, owner, name, mapRepo, commit, mapEntry, lastMapBlob, hasMapRow)
+	mapWrite, importErr := i.readCIChecksMap(ctx, token, owner, name, mapRepo, commit, mapEntry, lastMapBlob)
 	if importErr != nil {
 		githubreads.NoteFailure(ctx, importErr)
 		return i.failed(ctx, parent, source, importErr, nil)
@@ -314,14 +314,12 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 		return i.touch(ctx, source, commit, mapWrite)
 	}
 	var files map[string][]byte
-	treeSHA := ""
 	if archEntry != nil {
 		listing, importErr := i.github.Dir(ctx, token, owner, name, commit, SourceDir, notes.IsNote)
 		if importErr != nil {
 			githubreads.NoteFailure(ctx, importErr)
 			return i.failed(ctx, parent, source, importErr, mapWrite)
 		}
-		treeSHA = listing.SHA
 		files, importErr = i.github.DirFiles(ctx, token, owner, name, listing)
 		if importErr != nil {
 			// The client refuses the source's content at two bounds before any blob read, by the
@@ -343,7 +341,9 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 	if importErr != nil {
 		return i.failed(ctx, parent, source, importErr, mapWrite)
 	}
-	updated, importErr := i.project(ctx, source, commit, treeSHA, files, parsed, mapWrite)
+	// The architecture entry of the .dispatch listing is the .dispatch/architecture tree itself,
+	// so its id is the listing's (TestGitHubsDispatchListingNamesTheArchitectureSubtreeAndTheMap).
+	updated, importErr := i.project(ctx, source, commit, archTreeSHA, files, parsed, mapWrite)
 	// A projection PostgreSQL refused, or one whose ids another source of the project holds, is
 	// recorded like any other import failure. A source that moved or was deleted while the sync
 	// ran has nothing to record it on, and one another sync recorded first is retried.
@@ -355,21 +355,20 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 }
 
 // readCIChecksMap reads and validates .dispatch/ci-checks.yaml when its blob id differs from the
-// repository's newest stored row (or when no row exists yet). A commit holding no file returns an
-// empty map write with blob_sha "" once, when the newest stored row is not already "". A file that
-// violates cichecks's rules (including exceeding notes.MaxFileSize) is logged and skipped so the
-// rest of the sync proceeds, and the blob this process refused last for the repository is skipped
-// again with no read and no log (Importer.refusedMaps). A failed GitHub blob read is returned as
-// an error to fail the sync.
+// blob of the repository's newest stored version, lastMapBlob, or where the repository has none
+// (nil). A commit holding no file returns an empty map write with an empty blob id once, when the
+// newest stored version is not already of no file. A file that violates cichecks's rules
+// (including exceeding notes.MaxFileSize) is logged and skipped so the rest of the sync proceeds,
+// and the blob this process refused last for the repository is skipped again with no read and no
+// log (Importer.refusedMaps). A failed GitHub blob read is returned as an error to fail the sync.
 func (i *Importer) readCIChecksMap(
 	ctx context.Context,
 	token, owner, name, mapRepo, commit string,
 	mapEntry *githubapp.DirFile,
-	lastMapBlob string,
-	hasMapRow bool,
+	lastMapBlob *string,
 ) (*ciChecksMapWrite, error) {
 	if mapEntry == nil {
-		if hasMapRow && lastMapBlob == "" {
+		if lastMapBlob != nil && *lastMapBlob == "" {
 			return nil, nil
 		}
 		return &ciChecksMapWrite{
@@ -379,26 +378,29 @@ func (i *Importer) readCIChecksMap(
 			parsed:    cichecks.Map{Apps: map[string]int64{}, Checks: map[string][]string{}},
 		}, nil
 	}
-	if hasMapRow && lastMapBlob == mapEntry.SHA {
+	if lastMapBlob != nil && *lastMapBlob == mapEntry.SHA {
 		return nil, nil
 	}
-	if i.refusedMapBlob(mapRepo, mapEntry.SHA) {
-		i.refuseMap(mapRepo, commit, mapEntry.SHA)
+	if i.refusedBlob(mapRepo, mapEntry.SHA) {
+		i.keepRefusedMap(mapRepo, commit, mapEntry.SHA)
 		return nil, nil
 	}
 	if err := notes.CheckSize(cichecks.Path, mapEntry.Size); err != nil {
-		return nil, i.refusedMap(mapRepo, commit, mapEntry.SHA, err)
+		i.logRefusedMap(mapRepo, commit, mapEntry.SHA, err)
+		return nil, nil
 	}
 	blobs, err := i.github.DirFiles(ctx, token, owner, name, githubapp.Dir{Files: []githubapp.DirFile{*mapEntry}})
 	if err != nil {
 		if errors.Is(err, notes.ErrFileTooLarge) {
-			return nil, i.refusedMap(mapRepo, commit, mapEntry.SHA, err)
+			i.logRefusedMap(mapRepo, commit, mapEntry.SHA, err)
+			return nil, nil
 		}
 		return nil, err
 	}
 	parsed, err := cichecks.Parse(blobs[cichecks.FileName])
 	if err != nil {
-		return nil, i.refusedMap(mapRepo, commit, mapEntry.SHA, err)
+		i.logRefusedMap(mapRepo, commit, mapEntry.SHA, err)
+		return nil, nil
 	}
 	return &ciChecksMapWrite{
 		repo:      mapRepo,
@@ -414,27 +416,26 @@ type refusedCIChecksMap struct {
 	commit, blob string
 }
 
-// refusedMap logs the refusal of blob, the file at commit of mapRepo, for reason, keeps it in
-// Importer.refusedMaps, and answers nil: a refused file fails no sync.
-func (i *Importer) refusedMap(mapRepo, commit, blob string, reason error) error {
+// logRefusedMap logs the refusal of blob, the file at commit of mapRepo, for reason, and keeps it
+// in Importer.refusedMaps. A refused file fails no sync.
+func (i *Importer) logRefusedMap(mapRepo, commit, blob string, reason error) {
 	slog.Warn(ciChecksRefusedMessage, "repo", mapRepo, "commit", commit, "reason", reason.Error())
-	i.refuseMap(mapRepo, commit, blob)
-	return nil
+	i.keepRefusedMap(mapRepo, commit, blob)
 }
 
-// refuseMap keeps blob as the refused file of mapRepo, listed at commit.
-func (i *Importer) refuseMap(mapRepo, commit, blob string) {
+// keepRefusedMap keeps blob as the refused file of mapRepo, listed at commit.
+func (i *Importer) keepRefusedMap(mapRepo, commit, blob string) {
 	i.refusedMaps.Store(mapRepo, refusedCIChecksMap{commit: commit, blob: blob})
 }
 
-// refusedMapBlob answers whether blob is the file of mapRepo this process refused last.
-func (i *Importer) refusedMapBlob(mapRepo, blob string) bool {
+// refusedBlob answers whether blob is the file of mapRepo this process refused last.
+func (i *Importer) refusedBlob(mapRepo, blob string) bool {
 	held, ok := i.refusedMaps.Load(mapRepo)
 	return ok && held.(refusedCIChecksMap).blob == blob
 }
 
-// refusedMapAt answers whether this process refused the file of mapRepo it listed at commit.
-func (i *Importer) refusedMapAt(mapRepo, commit string) bool {
+// refusedAtCommit answers whether this process refused the file of mapRepo it listed at commit.
+func (i *Importer) refusedAtCommit(mapRepo, commit string) bool {
 	held, ok := i.refusedMaps.Load(mapRepo)
 	return ok && held.(refusedCIChecksMap).commit == commit
 }

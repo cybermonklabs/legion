@@ -283,7 +283,7 @@ func TestTheCIReadNamesItsHeadAndTheResultItDerived(t *testing.T) {
 	rig.write("acme/widgets", 71, ciEachHeadH2)
 	rig.write("acme/infra", 9, ciEachHeadH3)
 	rig.github.set("acme/widgets", ciEachHeadH1, completedRun(63, "go-checks", "success"))
-	rig.github.set("acme/widgets", ciEachHeadH2, map[string]any{"id": 64, "name": "go-checks", "status": "in_progress", "conclusion": nil, "app": map[string]any{"id": 15368}})
+	rig.github.set("acme/widgets", ciEachHeadH2, pendingRun(64, "go-checks", "in_progress"))
 	read := rig.read(t)
 
 	if !slices.ContainsFunc(read.Results, func(result ciRepositoryResult) bool {

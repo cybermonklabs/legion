@@ -31,19 +31,25 @@ import (
 )
 
 const (
-	SourceDir      = ".dispatch/architecture"
 	dispatchDir    = ".dispatch"
 	archSubdirName = "architecture"
+	SourceDir      = dispatchDir + "/" + archSubdirName
 
 	ciChecksImportedMessage = "dispatch: imported the CI checks map"
 	ciChecksRefusedMessage  = "dispatch: refused the CI checks map"
 )
 
+// isDispatchEntry is the keep rule of a sync's first listing, the one of .dispatch: the
+// architecture subtree, whose id says whether the notes moved, and the CI checks map.
 func isDispatchEntry(name string, kind notes.Kind) bool {
 	return (name == archSubdirName && kind == notes.KindDirectory) ||
 		(name == cichecks.FileName && kind == notes.KindFile)
 }
 
+// ciChecksMapWrite is the version of a repository's CI checks map a sync stores, in the
+// transaction of the write that ends the sync: the repository's key (refs.Renames.RepoKey), the
+// commit the sync read, the file's blob id, empty where the commit holds no file, and the map,
+// whose Apps and Checks are never nil.
 type ciChecksMapWrite struct {
 	repo      string
 	commitSHA string
@@ -119,9 +125,8 @@ type Importer struct {
 	// runs records nothing. Nil records nothing.
 	GitHubReads githubreads.Recorder
 
-	// Renames holds the deployment's repository rename pairs so ci_check_maps
-	// keys each repository by its canonical lower-cased owner/name, matching
-	// the results read's ciRepoScopeOf.
+	// Renames holds the deployment's repository rename pairs, under which each ci_check_maps row
+	// is keyed (refs.Renames.RepoKey), the key the results read looks a head's map up by.
 	Renames refs.Renames
 
 	// refusedMaps holds, for each repository whose .dispatch/ci-checks.yaml this process refused,
@@ -447,46 +452,35 @@ func (i *Importer) touch(ctx context.Context, source loadedSource, commit string
 	return updated, errSourceMoved
 }
 
-// canonicalRepo normalizes repo the same way the results read's ciRepoScopeOf
-// keys heads by: parsed via refs.ParseExternalRepo when valid, mapped through
-// the deployment's rename pairs, and lower-cased.
-func (i *Importer) canonicalRepo(repo string) string {
-	if parsed, ok := refs.ParseExternalRepo(repo); ok {
-		repo = parsed
-	}
-	return strings.ToLower(i.Renames.Canonical(repo))
-}
-
-func (i *Importer) latestCIChecksMapBlob(ctx context.Context, canonicalRepo string) (blobSHA string, exists bool, err error) {
-	err = i.store.Pool.QueryRow(ctx, `
+// latestCIChecksMapBlob is the blob id of the newest version of the CI checks map stored for the
+// repository key repo, empty for a version of a commit that held no file, and nil where the
+// repository has no version.
+func (i *Importer) latestCIChecksMapBlob(ctx context.Context, repo string) (*string, error) {
+	var blobSHA string
+	err := i.store.Pool.QueryRow(ctx, `
 		select blob_sha from ci_check_maps where repo = $1 order by id desc limit 1
-	`, canonicalRepo).Scan(&blobSHA)
+	`, repo).Scan(&blobSHA)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", false, nil
+		return nil, nil
 	}
 	if err != nil {
-		return "", false, fmt.Errorf("read latest CI checks map for %s: %w", canonicalRepo, err)
+		return nil, fmt.Errorf("read latest CI checks map for %s: %w", repo, err)
 	}
-	return blobSHA, true, nil
+	return &blobSHA, nil
 }
 
+// insertCIChecksMap stores write, where it is not nil, as a version of its repository's CI checks
+// map in tx, and answers whether a row was added: a version of the same repository and commit
+// another sync stored already adds none.
 func insertCIChecksMap(ctx context.Context, tx pgx.Tx, write *ciChecksMapWrite) (bool, error) {
 	if write == nil {
 		return false, nil
 	}
-	apps := write.parsed.Apps
-	if apps == nil {
-		apps = map[string]int64{}
-	}
-	entries := write.parsed.Checks
-	if entries == nil {
-		entries = map[string][]string{}
-	}
-	appsJSON, err := json.Marshal(apps)
+	appsJSON, err := json.Marshal(write.parsed.Apps)
 	if err != nil {
 		return false, fmt.Errorf("encode CI checks map apps: %w", err)
 	}
-	entriesJSON, err := json.Marshal(entries)
+	entriesJSON, err := json.Marshal(write.parsed.Checks)
 	if err != nil {
 		return false, fmt.Errorf("encode CI checks map entries: %w", err)
 	}
@@ -501,8 +495,9 @@ func insertCIChecksMap(ctx context.Context, tx pgx.Tx, write *ciChecksMapWrite) 
 	return tag.RowsAffected() > 0, nil
 }
 
+// logStoredCIChecksMap logs the version write once its transaction committed it (stored).
 func logStoredCIChecksMap(write *ciChecksMapWrite, stored bool) {
-	if write == nil || !stored {
+	if !stored {
 		return
 	}
 	slog.Info(ciChecksImportedMessage,

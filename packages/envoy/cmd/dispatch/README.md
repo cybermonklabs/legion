@@ -3989,7 +3989,7 @@ The lines of `delivery_pull_requests`, `delivery_runs` and `delivery_settings` w
 The pass logs each field it writes at INFO with `field`, `from`, `to` and `rows`, and each line that fails at ERROR with its field, and it then goes on to the next line.
 It writes no other column, `updated_at` included, and appends no event.
 It never writes `repo_projects`, the event log, or the text of documents, comments, asks and messages, which keep their words.
-Nor does it write `ci_check_maps.repo`: the architecture importer stores each version of a repository's CI checks map under the repository's canonical name already, under the pairs this pass writes by (`architecture.Importer`'s `canonicalRepo`, `refs.Renames.Canonical`), and nothing updates such a row.
+Nor does it write `ci_check_maps.repo`: the architecture importer stores each version of a repository's CI checks map under the repository's canonical name already, under the pairs this pass writes by (`refs.Renames.RepoKey`), and nothing updates such a row.
 Nor does it write `spec_check_results`: each row records one CI run with its repository as the run's results token named it, which the row's in-toto statement holds too, nothing updates or deletes a row, and no read selects or compares by that column.
 Nor does it write `pull_request_texts.head_repo` or `.cited_issues`: no statement of the server writes a texts row, and the table's trigger `pull_request_texts_keys` sets `cited_issues` from the row's body again at each insert and update, so a write of that column would not hold.
 After its writes it counts the rows of those fields that still name an old name.

@@ -12,7 +12,6 @@ import { harnessPorts } from "./harness-ports";
 
 const DISPATCH_DIR = ".dispatch";
 const ARCHITECTURE_DIR = ".dispatch/architecture";
-const CI_CHECKS_FILE = "ci-checks.yaml";
 
 /** A pull request the GitHub link reads: its title, state and head commit, and the branch,
  *  base and body Dispatch's pull-request head tracking attributes it by. */
@@ -81,9 +80,6 @@ interface FakeRepo {
    *  branch commit is derived from their content, so a re-seed with different
    *  files moves the commit exactly like a push would. */
   readonly files?: Record<string, string>;
-  /** The repository's `.dispatch/ci-checks.yaml`, which the `.dispatch` listing names and its
-   *  blob read answers; the listing names no such file when unset. */
-  readonly ci_checks?: string;
   /** The repository's branches, every one at the commit `files` derives; `["main"]` when
    *  unset, GitHub's default branch. The exact branch read answers 404 for any other name. */
   readonly branches?: readonly string[];
@@ -118,18 +114,7 @@ interface FakeRepo {
 function commitFor(repo: FakeRepo): string {
   const hasher = new Bun.CryptoHasher("sha1");
   hasher.update(JSON.stringify(repo.files ?? {}));
-  if (repo.ci_checks !== undefined) {
-    hasher.update("\0");
-    hasher.update(repo.ci_checks);
-  }
   return hasher.digest("hex");
-}
-
-/** Deterministic sha for a repository's .dispatch/ci-checks.yaml blob. */
-function ciChecksBlobSha(content: string): string {
-  const hasher = new Bun.CryptoHasher("sha256");
-  hasher.update(content);
-  return `blob-cichecks-${hasher.digest("hex").slice(0, 12)}`;
 }
 
 /** Every commit a repository holds, which the commits read answers 200 for: each commit the
@@ -435,8 +420,9 @@ const server = Bun.serve({
 
     // The .dispatch directory and its architecture subtree at a commit
     // (`git/trees/{sha}:.dispatch` and `git/trees/{sha}:.dispatch/architecture`,
-    // the ":" and "/" percent-encoded by the Go client); a repository without
-    // the directory is GitHub's 404.
+    // the ":" and "/" percent-encoded by the Go client): the .dispatch listing
+    // names the architecture subtree, whose id is that subtree's own, and no
+    // CI checks map; a repository without the directory is GitHub's 404.
     const tree = url.pathname.match(/^\/repos\/([^/]+)\/([^/]+)\/git\/trees\/([^/]+)$/);
     if (request.method === "GET" && tree !== null) {
       const repo = repos.get(`${tree[1]}/${tree[2]}`);
@@ -446,27 +432,10 @@ const server = Bun.serve({
       }
       const archTreeSha = `tree-${commitFor(repo)}`;
       if (dir === DISPATCH_DIR) {
-        const entries: Array<Record<string, unknown>> = [
-          {
-            path: "architecture",
-            mode: "040000",
-            type: "tree",
-            sha: archTreeSha,
-          },
-        ];
-        if (repo.ci_checks !== undefined) {
-          entries.push({
-            path: CI_CHECKS_FILE,
-            mode: "100644",
-            type: "blob",
-            sha: ciChecksBlobSha(repo.ci_checks),
-            size: Buffer.byteLength(repo.ci_checks),
-          });
-        }
         return Response.json({
           sha: `dispatch-${commitFor(repo)}`,
           truncated: false,
-          tree: entries,
+          tree: [{ path: "architecture", mode: "040000", type: "tree", sha: archTreeSha }],
         });
       }
       const files = repo.files ?? {};
@@ -485,18 +454,7 @@ const server = Bun.serve({
 
     const blob = url.pathname.match(/^\/repos\/([^/]+)\/([^/]+)\/git\/blobs\/blob-(.+)$/);
     if (request.method === "GET" && blob !== null) {
-      const repo = repos.get(`${blob[1]}/${blob[2]}`);
-      const key = blob[3] ?? "";
-      if (key.startsWith("cichecks-")) {
-        if (repo?.ci_checks === undefined || ciChecksBlobSha(repo.ci_checks) !== `blob-${key}`) {
-          return Response.json({ message: "Not Found" }, { status: 404 });
-        }
-        return Response.json({
-          content: Buffer.from(repo.ci_checks).toString("base64"),
-          encoding: "base64",
-        });
-      }
-      const content = repo?.files?.[key];
+      const content = repos.get(`${blob[1]}/${blob[2]}`)?.files?.[blob[3] ?? ""];
       if (content === undefined) {
         return Response.json({ message: "Not Found" }, { status: 404 });
       }

@@ -116,8 +116,8 @@ const (
 // ciRunCompleted is the status of a check run that has concluded.
 const ciRunCompleted = "completed"
 
-// ciRun is one GitHub check run, with the fields a derived result is made of, and the App that
-// created it, which decides whether it counts for its name at all (readCIRunPages).
+// ciRun is one GitHub check run, with the fields a derived result is made of: appSlug is the slug
+// of the App that created it, which names the derived result's actor.
 type ciRun struct {
 	id          int64
 	name        string
@@ -127,12 +127,12 @@ type ciRun struct {
 	htmlURL     string
 	title       string
 	summary     string
-	app         ciApp
+	appSlug     string
 }
 
 // ciApp is the GitHub App that created a check run, as GitHub lists it: its numeric id, which never
-// changes and which the CI App rule compares (ciWantedApps), and its slug, which names it as a
-// derived result's actor and in a detail.
+// changes and which readCIRunPages compares with the App ciWantedApps gives the run's name, and
+// its slug, which names it as a derived result's actor and in a detail.
 type ciApp struct {
 	id   int64
 	slug string
@@ -290,7 +290,7 @@ func ciAt(check model.CheckBlock, name, at string, heads []delivery.NewestHead, 
 		if head.HeadSHA == at {
 			return atHead[ciHeadKeyOf(head.Repo, head.HeadSHA)]
 		}
-		derivedAt[index] = fmt.Sprintf("at %s, the head of %s#%d", head.HeadSHA, head.Repo, head.Number)
+		derivedAt[index] = "at " + ciHeadPlace(head)
 	}
 	ci := ciUnconcluded(check, name, nil, model.CIStateNoResult, ciCaseNotDerivedAt,
 		fmt.Sprintf("Dispatch holds no result of this check at %s, since it derives the check only %s.", at, joinAnd(derivedAt)), words)
@@ -521,9 +521,9 @@ func ciWantedApps(names map[string]struct{}, ciMap cichecks.Map) map[string]int6
 // head: the newest version of the repository's .dispatch/ci-checks.yaml the architecture importer
 // kept (ci_check_maps), read for every repository among heads in one statement, and the empty Map,
 // whose CI App is GitHub Actions and which gives no name another, for a repository with no row. A
-// head's repository is keyed as the importer keys each row (architecture.Importer's
-// canonicalRepo): under its canonical name under this deployment's rename pairs, lower-cased
-// (ciRepoScopeOf), so a row names the repository however a pull request row spells it. A row the
+// head's repository is keyed as the importer keys each row, by refs.Renames.RepoKey
+// (ciRepoScopeOf): under its canonical name under this deployment's rename pairs, lower-cased, so
+// a row names the repository however a pull request row spells it. A row the
 // importer stored is one cichecks.Parse took, so one that does not decode is a failed read of
 // Dispatch's own database.
 func (s *server) readCIChecksMaps(ctx context.Context, heads []delivery.NewestHead) ([]cichecks.Map, error) {
@@ -610,30 +610,26 @@ func (s *server) ciRepoScope(check model.CheckBlock) string {
 	return s.ciRepoScopeOf(docs.CheckAttributesOfBlock(check).CIRepo)
 }
 
-// ciRepoScopeOf is the scope a `ci_repo`, trimmed as the rules read it, names: the repository in
-// the form Dispatch stores one it reads (refs.ParseExternalRepo: lower-cased, one trailing `.git`
-// trimmed off the name, as GitHub strips it and as the rules take it, refs.SplitGitHubRepo), under
-// its canonical name under this deployment's rename pairs (refs.Renames.Canonical), since every
-// pull request row is stored under the canonical name, lower-cased, since rows are compared with
-// it without case (repositoryHeads); and "" where it names none. A value refs.ParseExternalRepo
-// refuses, such as one with a second `/`, whitespace inside or a `#` in its name, breaks the
-// repository rule of `ci_repo`, and reaches here all the same: validCICheck holds a check CI
-// proves to the rules of `ci_check` alone, and a write from the browser keeps such a `ci_repo`
-// until settlement deletes it. It keeps its trimmed form, under its canonical name and
-// lower-cased, so it names no stored row and the check reads no head (ciCaseNoHead). It never
-// scopes to "", which is every repository (R4). Every key of a scope's heads and comparison is
-// made here, so a check is read at the heads its comparison names. A head's repository is keyed
-// here too for the CI checks map it is read by (readCIChecksMaps): the key the architecture
-// importer stores each version of a repository's map under (architecture.Importer's
-// canonicalRepo), which makes the same three steps.
+// ciRepoScopeOf is the scope a `ci_repo`, trimmed as the rules read it, names: the repository's
+// key under this deployment's rename pairs (refs.Renames.RepoKey: the form Dispatch stores one it
+// reads, refs.ParseExternalRepo, lower-cased, one trailing `.git` trimmed off the name, as GitHub
+// strips it and as the rules take it, refs.SplitGitHubRepo, under its canonical name,
+// refs.Renames.Canonical, lower-cased), since every pull request row is stored under the
+// canonical name and rows are compared with it without case (repositoryHeads); and "" where it
+// names none. A value refs.ParseExternalRepo refuses, such as one with a second `/`, whitespace
+// inside or a `#` in its name, breaks the repository rule of `ci_repo`, and reaches here all the
+// same: validCICheck holds a check CI proves to the rules of `ci_check` alone, and a write from
+// the browser keeps such a `ci_repo` until settlement deletes it. It keeps its trimmed form, under
+// its canonical name and lower-cased, so it names no stored row and the check reads no head
+// (ciCaseNoHead). It never scopes to "", which is every repository (R4). Every key of a scope's
+// heads and comparison is made here, so a check is read at the heads its comparison names. A
+// head's repository is keyed here too for the CI checks map it is read by (readCIChecksMaps), by
+// the one rule the architecture importer keys each version of a repository's map by.
 func (s *server) ciRepoScopeOf(repo string) string {
 	if repo == "" {
 		return ""
 	}
-	if parsed, ok := refs.ParseExternalRepo(repo); ok {
-		repo = parsed
-	}
-	return strings.ToLower(s.deps.Renames.Canonical(repo))
+	return s.deps.Renames.RepoKey(repo)
 }
 
 // readCIRuns reads every page of the check runs of head's commit, in head's own repository,
@@ -685,7 +681,8 @@ func (s *server) readCIRunPages(ctx context.Context, owner, repo, sha string, ap
 			if !wanted {
 				continue
 			}
-			if by := ciAppOf(object); by.id != app {
+			by := ciAppOf(object)
+			if by.id != app {
 				if leftOut == nil {
 					leftOut = map[string][]ciApp{}
 				}
@@ -698,7 +695,7 @@ func (s *server) readCIRunPages(ctx context.Context, owner, repo, sha string, ap
 			// GitHub's ids are far below 2^53.
 			id, _ := object["id"].(float64)
 			if held, ok := newest[name]; !ok || int64(id) > held.id {
-				newest[name] = ciRunOf(int64(id), name, object)
+				newest[name] = ciRunOf(int64(id), name, by.slug, object)
 			}
 		}
 		if !page.Full {
@@ -771,12 +768,12 @@ func withGitHubMessage(reason, body, message string) string {
 	return kept + ": " + message
 }
 
-// ciRunOf reads the check run id named name out of the object GitHub listed, and the App that
-// created it (ciAppOf). A field GitHub left null or out reads as its zero value: a run not
-// completed carries no conclusion and no completion time, and GitHub Actions fills no output for
-// its own jobs.
-func ciRunOf(id int64, name string, object map[string]any) *ciRun {
-	run := &ciRun{id: id, name: name, app: ciAppOf(object)}
+// ciRunOf reads the check run id named name out of the object GitHub listed, whose App's slug,
+// read once by ciAppOf where readCIRunPages judged its App, is appSlug. A field GitHub left null
+// or out reads as its zero value: a run not completed carries no conclusion and no completion
+// time, and GitHub Actions fills no output for its own jobs.
+func ciRunOf(id int64, name, appSlug string, object map[string]any) *ciRun {
+	run := &ciRun{id: id, name: name, appSlug: appSlug}
 	run.status, _ = object["status"].(string)
 	run.conclusion, _ = object["conclusion"].(string)
 	run.htmlURL, _ = object["html_url"].(string)
@@ -843,10 +840,16 @@ func ciAnswerOf(check model.CheckBlock, name string, head delivery.NewestHead, r
 	if run.conclusion == ciConclusionSuccess {
 		verdict = model.CIStatePass
 	}
-	result := ciDerivedResult(check, head, ciResultIDPrefix+strconv.FormatInt(run.id, 10), run.name, ciObserved(*run, ciObservedOutputRunes), verdict, run.app.slug, run.completedAt)
+	result := ciDerivedResult(check, head, ciResultIDPrefix+strconv.FormatInt(run.id, 10), run.name, ciObserved(*run, ciObservedOutputRunes), verdict, run.appSlug, run.completedAt)
+	return ciVerdict(check, name, head, verdict, run.conclusion,
+		fmt.Sprintf("CI run %s concluded %s at %s.", run.name, run.conclusion, at), result, words)
+}
+
+// ciVerdict is the `ci` member of a check that verdict, a pass or a fail, decides at head for the
+// case ciCase, with detail, beside result, the one result derived there, which it names.
+func ciVerdict(check model.CheckBlock, name string, head delivery.NewestHead, verdict, ciCase, detail string, result model.CheckResult, words lineWords) (*model.CheckCI, *model.CheckResult) {
 	answer := &model.CheckCI{
-		Run: run.name, State: verdict, Case: run.conclusion,
-		Detail: fmt.Sprintf("CI run %s concluded %s at %s.", run.name, run.conclusion, at),
+		Run: name, State: verdict, Case: ciCase, Detail: detail,
 		Line:   ciVerdictLine(check, name, verdict, head.HeadSHA, words),
 		Commit: head.HeadSHA, Repo: head.Repo, Result: result.ID,
 	}
@@ -923,13 +926,7 @@ func ciMappedVerdict(check model.CheckBlock, name string, head delivery.NewestHe
 			fmt.Sprintf("%s Its job recorded its own result of %s there: the conclusion of the whole job decides no check its job records.",
 				detail, check.BlockID), words), nil
 	}
-	result := ciMappedResult(check, head, runs, verdict)
-	answer := &model.CheckCI{
-		Run: name, State: verdict, Case: ciCase, Detail: detail,
-		Line:   ciVerdictLine(check, name, verdict, head.HeadSHA, words),
-		Commit: head.HeadSHA, Repo: head.Repo, Result: result.ID,
-	}
-	return answer, &result
+	return ciVerdict(check, name, head, verdict, ciCase, detail, ciMappedResult(check, head, runs, verdict), words)
 }
 
 // ciMappedResult is the one result a pass or a fail through the CI checks map derives at head from
@@ -960,7 +957,7 @@ func ciMappedResult(check model.CheckBlock, head delivery.NewestHead, runs []*ci
 		}
 	}
 	return ciDerivedResult(check, head, ciResultIDPrefix+strings.Join(ids, "+"), strings.Join(names, " + "),
-		strings.Join(observed, "\n\n"), verdict, concluded[0].app.slug, createdAt)
+		strings.Join(observed, "\n\n"), verdict, concluded[0].appSlug, createdAt)
 }
 
 // ciDerivedResult is the result derived for check at head: its id, the run or runs it names, what

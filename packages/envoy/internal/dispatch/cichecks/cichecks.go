@@ -25,7 +25,7 @@ import (
 // FileName is the file name inside .dispatch/ and Path is its repo-relative path.
 const (
 	FileName = "ci-checks.yaml"
-	Path     = ".dispatch/ci-checks.yaml"
+	Path     = ".dispatch/" + FileName
 )
 
 // GitHubActionsAppID is the numeric id of the GitHub App that GitHub Actions
@@ -57,12 +57,6 @@ const (
 // names no default CI App. Apps and Checks are always non-nil after Parse or
 // Decode, and each slice in Checks keeps the mapped names in the file's order.
 type Map struct {
-	AppID  *int64
-	Apps   map[string]int64
-	Checks map[string][]string
-}
-
-type rawMap struct {
 	AppID  *int64              `yaml:"app_id"`
 	Apps   map[string]int64    `yaml:"apps"`
 	Checks map[string][]string `yaml:"checks"`
@@ -81,7 +75,7 @@ func Parse(content []byte) (Map, error) {
 
 	decoder := yaml.NewDecoder(bytes.NewReader(content))
 	decoder.KnownFields(true)
-	var raw rawMap
+	var raw Map
 	if err := decoder.Decode(&raw); err != nil {
 		if errors.Is(err, io.EOF) {
 			return emptyMap(), nil
@@ -103,22 +97,18 @@ func Parse(content []byte) (Map, error) {
 	if len(raw.Apps) > MaxApps {
 		return Map{}, fmt.Errorf("%s: apps holds %d names (limit %d)", Path, len(raw.Apps), MaxApps)
 	}
-	apps := make(map[string]int64, len(raw.Apps))
 	for _, name := range slices.Sorted(maps.Keys(raw.Apps)) {
 		if err := checkName("apps", name); err != nil {
 			return Map{}, err
 		}
-		id := raw.Apps[name]
-		if id <= 0 {
+		if id := raw.Apps[name]; id <= 0 {
 			return Map{}, fmt.Errorf("%s: apps[%q]: App id must be a positive integer, got %d", Path, name, id)
 		}
-		apps[name] = id
 	}
 
 	if len(raw.Checks) > MaxChecks {
 		return Map{}, fmt.Errorf("%s: checks holds %d old names (limit %d)", Path, len(raw.Checks), MaxChecks)
 	}
-	checks := make(map[string][]string, len(raw.Checks))
 	for _, oldName := range slices.Sorted(maps.Keys(raw.Checks)) {
 		if err := checkName("checks", oldName); err != nil {
 			return Map{}, err
@@ -127,8 +117,7 @@ func Parse(content []byte) (Map, error) {
 		if len(targets) == 0 || len(targets) > MaxMappedNames {
 			return Map{}, fmt.Errorf("%s: checks[%q]: must map to 1 to %d names, got %d", Path, oldName, MaxMappedNames, len(targets))
 		}
-		kept := make([]string, len(targets))
-		for idx, target := range targets {
+		for _, target := range targets {
 			if err := checkMappedName(oldName, target); err != nil {
 				return Map{}, err
 			}
@@ -138,21 +127,16 @@ func Parse(content []byte) (Map, error) {
 			if _, alsoOld := raw.Checks[target]; alsoOld {
 				return Map{}, fmt.Errorf("%s: checks[%q]: mapped name %q is also an old name", Path, oldName, target)
 			}
-			kept[idx] = target
 		}
-		checks[oldName] = kept
 	}
 
-	var appID *int64
-	if raw.AppID != nil {
-		id := *raw.AppID
-		appID = &id
+	if raw.Apps == nil {
+		raw.Apps = map[string]int64{}
 	}
-	return Map{
-		AppID:  appID,
-		Apps:   apps,
-		Checks: checks,
-	}, nil
+	if raw.Checks == nil {
+		raw.Checks = map[string][]string{}
+	}
+	return raw, nil
 }
 
 // Decode decodes the stored columns of a ci_check_maps row into a Map whose

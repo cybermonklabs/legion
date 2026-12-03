@@ -88,6 +88,18 @@ func (r Renames) Canonical(repo string) string {
 	return repo
 }
 
+// RepoKey is the key a repository's rows are compared by where they are compared without case:
+// repo in the form Dispatch stores one it reads (ParseExternalRepo, where repo has that shape),
+// under its canonical name (Canonical), lower-cased. The results read keys each head of a check
+// CI proves by it, and the architecture importer each version of a repository's CI checks map
+// (ci_check_maps.repo), so the read finds the map its import stored.
+func (r Renames) RepoKey(repo string) string {
+	if parsed, ok := ParseExternalRepo(repo); ok {
+		repo = parsed
+	}
+	return strings.ToLower(r.Canonical(repo))
+}
+
 // CanonicalURL is url under the canonical name of the repository it names: url rewritten to the
 // new name of the pair whose old name it names, by the URL rule (store.RepoURLRule), else url as
 // it is given. So a write that stores a GitHub URL never stores an old name, and a URL that names

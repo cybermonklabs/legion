@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // The Verification documents of TestEachCheckOfTheResultsAnswerNamesItsOwnersRepository: one check
@@ -77,21 +76,10 @@ func TestEachCheckOfTheResultsAnswerNamesItsOwnersRepository(t *testing.T) {
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 	parent := issueInRepository(t, handler, "ROWN", "acme/widgets", "The parent names no repository").Key
 	uploadDocument(t, handler, "/api/v1/issues/"+parent, "verification.md", ownerRepoParentChecks)
-	create := func(fields map[string]any) string {
-		t.Helper()
-		body := map[string]any{"project": "ROWN", "force": true}
-		for name, value := range fields {
-			body[name] = value
-		}
-		response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", body, "alice")
-		if response.Code != http.StatusCreated {
-			t.Fatalf("create %v: status=%d body=%s", fields["title"], response.Code, response.Body.String())
-		}
-		return decodeBody[model.Issue](t, response).Key
-	}
-	child := create(map[string]any{"title": "The child names its own repository", "parent": parent, "repo": "acme/gadgets"})
+	child := createdIssue(t, "create the child", createIssueUnder(t, handler, "ROWN", "The child names its own repository", parent,
+		map[string]any{"repo": "acme/gadgets"})).Key
 	uploadDocument(t, handler, "/api/v1/issues/"+child, "verification.md", ownerRepoChildChecks)
-	grandchild := create(map[string]any{"title": "The grandchild names none", "parent": child})
+	grandchild := createdIssue(t, "create the grandchild", createIssueUnder(t, handler, "ROWN", "The grandchild names none", child, nil)).Key
 	uploadDocument(t, handler, "/api/v1/issues/"+grandchild, "verification.md", ownerRepoGrandchildChecks)
 	createTestProject(t, handler, "RONR")
 	unresolved := issueOfProject(t, handler, "RONR", "No repository at all", ownerRepoNoRepositoryChecks)

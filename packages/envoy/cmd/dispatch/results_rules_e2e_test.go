@@ -363,22 +363,12 @@ func (s *rulesServer) storedResults(t *testing.T, issue, id string) rulesCheck {
 	return rulesChecks(t, string(s.process.call(t, http.MethodGet, "/api/v1/issues/"+issue+"/results", "", http.StatusOK)), id)
 }
 
-// rulesJSON is value as the JSON body of a request.
-func rulesJSON(t *testing.T, value any) string {
-	t.Helper()
-	body, err := json.Marshal(value)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(body)
-}
-
 // project creates project key and, where repo is not empty, names repo its default repository.
 func (s *rulesServer) project(t *testing.T, key, repo string) {
 	t.Helper()
 	s.process.createProject(t, key, "Results rules "+key)
 	if repo != "" {
-		s.process.call(t, http.MethodPut, "/api/v1/projects/"+key+"/default-repository", rulesJSON(t, map[string]string{"repo": repo}), http.StatusOK)
+		s.process.call(t, http.MethodPut, "/api/v1/projects/"+key+"/default-repository", encodedBody(t, map[string]string{"repo": repo}), http.StatusOK)
 	}
 }
 
@@ -393,12 +383,12 @@ func (s *rulesServer) issue(t *testing.T, project, title, repo, verification str
 	var created struct {
 		Key string `json:"key"`
 	}
-	answer := s.process.call(t, http.MethodPost, "/api/v1/issues", rulesJSON(t, fields), http.StatusCreated)
+	answer := s.process.call(t, http.MethodPost, "/api/v1/issues", encodedBody(t, fields), http.StatusCreated)
 	if err := json.Unmarshal(answer, &created); err != nil || created.Key == "" {
 		t.Fatalf("create issue %q: %v: %s", title, err, answer)
 	}
 	s.process.call(t, http.MethodPost, "/api/v1/issues/"+created.Key+"/artifacts",
-		rulesJSON(t, map[string]string{"name": "verification.md", "content": verification}), http.StatusCreated)
+		encodedBody(t, map[string]string{"name": "verification.md", "content": verification}), http.StatusCreated)
 	return created.Key
 }
 

@@ -38,8 +38,8 @@ import (
 // repository's CI checks map (ci_check_maps), or the head repository and the cited issues of a
 // pull request's texts (pull_request_texts.head_repo and .cited_issues). The architecture importer
 // stores each ci_check_maps row under the repository's canonical name already, under the pairs
-// this pass writes by (architecture.Importer's canonicalRepo, refs.Renames.Canonical), and nothing
-// updates such a row. A row of spec_check_results is the record of one CI run, with its repository
+// this pass writes by (refs.Renames.RepoKey), and nothing updates such a row. A row of
+// spec_check_results is the record of one CI run, with its repository
 // as the run's results token named it, which the row's in-toto statement holds too: nothing
 // updates or deletes such a row, and no read selects or compares by its repository column. No
 // statement of the server writes a pull_request_texts row, and the table's trigger

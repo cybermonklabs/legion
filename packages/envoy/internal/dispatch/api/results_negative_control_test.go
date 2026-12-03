@@ -1,8 +1,7 @@
 // results_negative_control_test.go holds R1 of dispatch://INFRA-7388/spec: a role's pass names its
 // negative control, the way the check was made to fail on purpose. Each writer of a role's result,
 // the record and its dry run under /api/v1 and /api/v2, refuses a pass whose negative_control is
-// empty or holds only spaces, and each takes a fail that names none. The tests read the routes'
-// answers as JSON, so they build at a commit before the rule and fail there on their own assertions.
+// empty or holds only spaces, and each takes a fail that names none.
 package api
 
 import (
@@ -102,7 +101,6 @@ func TestAFailWithNoNegativeControlIsStillRecorded(t *testing.T) {
 
 	for _, writer := range resultWriters {
 		body := resultBody("k1", "fail", headCommit, map[string]any{"failed": 1})
-		delete(body, "negative_control")
 		response := writeTesterResult(t, handler, writer, issue, body)
 		if response.Code != writer.taken {
 			t.Fatalf("POST %s, a fail naming no negative control: status=%d body=%s, want %d",
