@@ -13,7 +13,9 @@
 // A clone copies the template's files (strategy file_copy). Postgres's default from 15, strategy
 // wal_log, writes every page of the template into the write-ahead log instead: 6.4 MB of the
 // 12.7 MB template per clone, 16 GiB over one run of the api and docs packages. A file copy writes
-// a few hundred bytes of log; Postgres forces a checkpoint before and after the copy.
+// a few hundred bytes of log; Postgres forces a checkpoint before and after the copy. The admin
+// connections copy each file with copy_file_range (file_copy_method = clone, a setting of their
+// session alone), so on a filesystem that shares extents a clone copies no file's bytes.
 //
 // The harness changes no setting of the server: fsync, full_page_writes and max_wal_size belong
 // to the whole server DatabaseURLEnv names, which can hold other databases (the one
@@ -618,6 +620,9 @@ func openAdmin(raw string, end time.Time, bounded bool) error {
 	// The name each admin connection gives the server, this binary's alone, so a row can hold
 	// this pool's logins and no other client's (TestALaterAdminConnectionEndsByTheConnectEnd).
 	config.ConnConfig.RuntimeParams["application_name"] = adminApplicationName()
+	// Each create database … strategy file_copy copies its files with copy_file_range (the package
+	// comment says why); the copy stays a file copy, so it writes no page into the log.
+	config.ConnConfig.RuntimeParams["file_copy_method"] = "clone"
 	// Drops run concurrently on this pool. Its default size is the CPU count, and on a large
 	// machine the packages testing against one server at once would exceed its connection limit.
 	config.MaxConns = 4
