@@ -75,6 +75,7 @@ func TestRecoveryRetryLeavesAnEndedCopyUndelivered(t *testing.T) {
 	const previous, holder, role = "ses_recovery_retry_previous", "ses_recovery_retry_holder", "recovery-retry"
 	rig.gone(previous)
 	grantRoleClaim(t, rig.away, previous, role, "previous-process", false)
+	rig.relayed(holder, answerDone)
 	rig.claim(rig.mux, holder, role)
 
 	cfg := rig.cfg()
