@@ -34,8 +34,9 @@ func gateStepDocuments() map[string]dispatch.Approval {
 // the issue: the spec step its primary document, the criteria step its Verification document. A
 // deployment takes the steps it gates, and one that gates the spec and not criteria takes criteria
 // too, which holds the tree of the root that registers it. A call naming the `decisions` step, as a
-// plugin of an earlier release may, is refused as a step the deployment does not gate, since no
-// deployment gates it (config's readDesignSteps).
+// plugin of an earlier release may, is refused where the deployment gates a step, as a step it does
+// not gate, since no deployment gates it (config's readDesignSteps); a deployment that gates no
+// step records `spec` whatever step the call names (registeredStep).
 //
 // The registrations a deployment takes and the ones it refuses are driven together, so a build
 // that refuses every registration fails on the accepted arms and one that takes any document for
@@ -65,7 +66,7 @@ func TestRegisterGateStepRefusals(t *testing.T) {
 			// nor the document it names decides anything: the registration records the spec step
 			// and the workflow opens it at once.
 			name:  "a deployment gating no step records the spec step, whatever the call names",
-			steps: []record.DesignStep{}, step: "criteria", document: notesDoc, want: record.DesignStepSpec,
+			steps: []record.DesignStep{}, step: "decisions", document: notesDoc, want: record.DesignStepSpec,
 		},
 		{
 			// The Verification document is no exception there: no step joins a list that gates
