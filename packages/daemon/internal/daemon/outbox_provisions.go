@@ -68,44 +68,27 @@ type keyedLocks struct {
 }
 
 // keyedLock is one key's mutex and the number of its current users, and the key's lock across
-// processes when it has one (cloneLocks), taken after the mutex and let go before it.
+// processes when it has one (cloneLocks), taken after the mutex and let go before it. The mutex is
+// a named field rather than embedded so its own TryLock is not promoted: a promoted TryLock would
+// take mu without taking across, leaving Unlock to unlock an across lock this goroutine never took.
 type keyedLock struct {
-	sync.Mutex
+	mu     sync.Mutex
 	users  int
-	across tryLocker
-}
-
-// tryLocker is a lock that can also be taken only when it is free: a key's lock across processes.
-type tryLocker interface {
-	sync.Locker
-	TryLock() bool
+	across sync.Locker
 }
 
 func (l *keyedLock) Lock() {
-	l.Mutex.Lock()
+	l.mu.Lock()
 	if l.across != nil {
 		l.across.Lock()
 	}
-}
-
-// TryLock takes the key's mutex and its lock across processes when both are free, and reports
-// whether it did; it waits for neither, and holds neither when it answers false.
-func (l *keyedLock) TryLock() bool {
-	if !l.Mutex.TryLock() {
-		return false
-	}
-	if l.across != nil && !l.across.TryLock() {
-		l.Mutex.Unlock()
-		return false
-	}
-	return true
 }
 
 func (l *keyedLock) Unlock() {
 	if l.across != nil {
 		l.across.Unlock()
 	}
-	l.Mutex.Unlock()
+	l.mu.Unlock()
 }
 
 // take is key's mutex, not locked, and the release that ends this use of it: once a key's last
@@ -116,7 +99,7 @@ func (k *keyedLocks) take(key string) (*keyedLock, func()) {
 
 // takeAcross is take for a key that has a lock across processes: across makes it when the key's
 // entry is made, nil for none.
-func (k *keyedLocks) takeAcross(key string, across func(key string) tryLocker) (*keyedLock, func()) {
+func (k *keyedLocks) takeAcross(key string, across func(key string) sync.Locker) (*keyedLock, func()) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	if k.locks == nil {
@@ -146,5 +129,5 @@ type cloneLocks struct{ keyedLocks }
 
 // take is clone's store lock, not locked, and the release that ends this use of it.
 func (c *cloneLocks) take(clone string) (*keyedLock, func()) {
-	return c.takeAcross(clone, func(clone string) tryLocker { return workspace.CloneLock(clone) })
+	return c.takeAcross(clone, func(clone string) sync.Locker { return workspace.CloneLock(clone) })
 }

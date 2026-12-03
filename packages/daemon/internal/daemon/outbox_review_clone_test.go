@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -37,6 +38,7 @@ func TestAReviewCloneIsMadeUnderItsIssuesTurnWithTheStoreLockFree(t *testing.T) 
 	rt := fake.NewRuntime()
 	var made []workspace.ReviewRequest
 	var refuse error
+	var turnTaken <-chan struct{}
 	var r *outbox
 	r = &outbox{
 		stateDir: stateDir, tokens: outboxTokens{}, log: quietLogger(),
@@ -44,19 +46,16 @@ func TestAReviewCloneIsMadeUnderItsIssuesTurnWithTheStoreLockFree(t *testing.T) 
 		provisionReview: func(_ context.Context, request workspace.ReviewRequest) error {
 			made = append(made, request)
 			turn, release := r.provisions.issues.take(located.Dir)
-			defer release()
-			if turn.TryLock() {
-				turn.Unlock()
+			turnTaken = lockBeside(turn, release)
+			if !stillHeld(turnTaken) {
 				t.Error("the review clone was made outside its issue's turn")
 			}
 			shared, releaseStore := r.provisions.stores.take(located.Clone)
-			defer releaseStore()
 			if request.StoreLock != sync.Locker(shared) {
+				releaseStore()
 				t.Errorf("the review clone was handed store lock %p, want its repository's %p", request.StoreLock, shared)
-			} else if !shared.TryLock() {
+			} else if !takenFree(lockBeside(shared, releaseStore)) {
 				t.Error("the review clone was handed its repository's store lock held, want it free for the clone to take")
-			} else {
-				shared.Unlock()
 			}
 			if request.CheckoutSlot == nil {
 				t.Error("the review clone was handed no checkout places")
@@ -68,6 +67,7 @@ func TestAReviewCloneIsMadeUnderItsIssuesTurnWithTheStoreLockFree(t *testing.T) 
 	if err := r.ensureReviewClone(context.Background(), "S1-2", repo, "release/v7.1", head); err != nil {
 		t.Fatalf("ensureReviewClone: %v", err)
 	}
+	testwait.Receive(t, "the issue's turn after ensureReviewClone returned", turnTaken)
 	review, err := workspace.ReviewLocation(stateDir, repo, "S1-2")
 	if err != nil {
 		t.Fatal(err)
@@ -86,7 +86,7 @@ func TestAReviewCloneIsMadeUnderItsIssuesTurnWithTheStoreLockFree(t *testing.T) 
 	if err := r.ensureReviewClone(context.Background(), "S1-2", repo, "main", head); err == nil || !strings.Contains(err.Error(), "the review clone of S1-2") || !strings.Contains(err.Error(), "records no branch") {
 		t.Errorf("ensureReviewClone with a clone that failed = %v, want the failure naming the issue", err)
 	}
-
+	testwait.Receive(t, "the issue's turn after a failing ensureReviewClone returned", turnTaken)
 	made, refuse = nil, nil
 	rt.InPod = true
 	if err := r.ensureReviewClone(context.Background(), "S1-2", repo, "main", head); err != nil {

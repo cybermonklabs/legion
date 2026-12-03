@@ -287,6 +287,7 @@ func TestALaunchProvisionsAWorkspaceWhoseCheckoutFailed(t *testing.T) {
 	}
 	checkoutFailed := errors.New("command failed (exit 1): jj sparse reset: No space left on device")
 	provisions, checkedOut := 0, false
+	var turnTaken <-chan struct{}
 	var r *outbox
 	r = &outbox{
 		stateDir: stateDir, tokens: outboxTokens{}, log: quietLogger(),
@@ -309,9 +310,8 @@ func TestALaunchProvisionsAWorkspaceWhoseCheckoutFailed(t *testing.T) {
 				t.Errorf("read the checkout of %#v, want the issue's workspace %#v", working, located)
 			}
 			turn, release := r.provisions.issues.take(located.Dir)
-			defer release()
-			if turn.TryLock() {
-				turn.Unlock()
+			turnTaken = lockBeside(turn, release)
+			if !stillHeld(turnTaken) {
 				t.Error("the launch read the workspace's checkout outside its issue's turn")
 			}
 			return checkedOut, nil
@@ -337,12 +337,14 @@ func TestALaunchProvisionsAWorkspaceWhoseCheckoutFailed(t *testing.T) {
 	if _, err := s.SpawnSpec(context.Background(), relaunched); err != nil {
 		t.Fatalf("SpawnSpec after the failed checkout: %v", err)
 	}
+	testwait.Receive(t, "the issue's turn after SpawnSpec finished the failed checkout", turnTaken)
 	if provisions != 2 || !checkedOut {
 		t.Fatalf("the launch after the failed checkout left %d provisions in all and the checkout finished=%t, want a second provision that finished it", provisions, checkedOut)
 	}
 	if _, err := s.SpawnSpec(context.Background(), relaunched); err != nil {
 		t.Fatalf("SpawnSpec into the whole workspace: %v", err)
 	}
+	testwait.Receive(t, "the issue's turn after SpawnSpec into the whole workspace", turnTaken)
 	if provisions != 2 {
 		t.Errorf("a launch into the whole workspace provisioned it again (%d provisions in all), want none", provisions)
 	}
@@ -580,4 +582,46 @@ func TestTheStoreLockOfACloneWaitsForTheClonesLockAcrossProcesses(t *testing.T) 
 	held = false
 	testwait.Receive(t, "the store lock once the clone's lock was let go", taken)
 	store.Unlock()
+}
+
+// heldLockWait is how long stillHeld waits to see whether a Lock on a goroutine of its own returns
+// while the holder is still inside its critical section.
+const heldLockWait = 250 * time.Millisecond
+
+// freeLockWait is how long takenFree waits for a Lock on a goroutine of its own to return when the
+// lock is supposed to be free.
+const freeLockWait = 10 * time.Second
+
+// lockBeside takes lock on a goroutine of its own, unlocks it at once, releases the caller's entry
+// through release, and closes the channel it returned. A test that runs inside a holder's critical
+// section uses it to prove through Lock that the lock is held (stillHeld while inside, then
+// testwait.Receive once the holder returns) or free (takenFree).
+func lockBeside(lock sync.Locker, release func()) <-chan struct{} {
+	taken := make(chan struct{})
+	go func() {
+		defer release()
+		lock.Lock()
+		lock.Unlock()
+		close(taken)
+	}()
+	return taken
+}
+
+// stillHeld reports whether lockBeside's Lock has not returned within heldLockWait.
+func stillHeld(taken <-chan struct{}) bool {
+	return !within(heldLockWait, func() bool { return lockTaken(taken) })
+}
+
+// takenFree reports whether lockBeside's Lock returned within freeLockWait.
+func takenFree(taken <-chan struct{}) bool {
+	return within(freeLockWait, func() bool { return lockTaken(taken) })
+}
+
+func lockTaken(taken <-chan struct{}) bool {
+	select {
+	case <-taken:
+		return true
+	default:
+		return false
+	}
 }
