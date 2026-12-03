@@ -246,6 +246,40 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # Before the whole-image build, build the tar stage alone, so that build takes the tar stage
+      # from this builder's own cache. This builds `--target tar` of the same file, context,
+      # platform and build args, pushes and loads nothing (outputs: type=cacheonly), and reads the
+      # scope worker-image-tar. On main it also writes that scope at mode=max, every layer of the
+      # stage, while the whole image below writes only mode=min. It writes under the same condition
+      # as the whole image's cache-to, in its cache-to, so no ref but main writes worker-image-tar,
+      # as no ref but main writes worker-image (no cache shared between trusted and untrusted
+      # builds, BuildKit advisory GHSA-f2v9-hprr-32q3). The step itself runs on every ref, since
+      # check-image-trigger-paths.sh refuses an image build whose if: tests the ref; off main it
+      # writes nothing, and what it built is the tar stage "Build and push" would build anyway.
+      - name: Warm the tar stage's build cache
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        env:
+          # The whole image's build sets these for the reason its env block gives (the action logs
+          # buildx's --metadata-file, whose provenance key carries the event context); this build
+          # produces the same metadata file, so it drops the same key and the build summary.
+          BUILDX_METADATA_PROVENANCE: disabled
+          DOCKER_BUILD_SUMMARY: "false"
+        with:
+          context: .
+          file: packages/daemon/docker/worker.Dockerfile
+          platforms: linux/amd64
+          target: tar
+          provenance: false
+          # Push and load nothing: this step only writes the tar stage's cache.
+          outputs: type=cacheonly
+          cache-from: type=gha,scope=worker-image-tar
+          cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,mode=max,scope=worker-image-tar,ignore-error=true' || '' }}
+          build-args: |
+            LEGION_REVISION=${{ steps.meta.outputs.built_sha }}
+            LEGION_CONTRACT_ORDER=${{ steps.contract_order.outputs.stamp }}
+            PI_LEGION_VERSION=${{ inputs.pi_legion_version }}
+            PI_ENVOY_VERSION=${{ inputs.pi_envoy_version }}
+
       - name: Build and push
         id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -282,7 +316,14 @@ jobs:
           # evicted its own entries (the Envoy listener measured 136.8 MB a run with mode=min
           # against 1.6 GB with mode=max). ignore-error=true: the cache only saves time, so a failed
           # export never fails the build that pushed the image a release pins.
-          cache-from: type=gha,scope=worker-image
+          # The tar stage alone (worker-image-tar) is written mode=max, by the step above and not
+          # here. On 2026-12-03 the stage (GNU tar built against musl, and its test suite) took 162 s
+          # to build with nothing cached and 3 s from that scope, and its whole export held 126 MB.
+          # The repository's Actions cache limit is 25 GB (actions/cache/storage-limit, read with
+          # GITHUB_ADMIN_READ on 2026-12-03).
+          cache-from: |
+            type=gha,scope=worker-image
+            type=gha,scope=worker-image-tar
           cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,mode=min,scope=worker-image,ignore-error=true' || '' }}
           tags: ${{ steps.meta.outputs.tags }}
           # org.opencontainers.image.source is the Dockerfile's LABEL (the in-repo convention).
