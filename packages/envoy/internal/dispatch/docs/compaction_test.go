@@ -448,7 +448,7 @@ func TestAStoreWritesToTheLoggerOfItsBuilder(t *testing.T) {
 		rows, _ := unfoldableHistory()
 		appendUpdates(t, versioned, artifactID, rows...)
 		ageUpdatesThrough(t, database, artifactID, everyVersion, time.Hour)
-		if attempt := service.tryCompaction(context.Background(), artifactID, false); attempt.try != tryDone {
+		if attempt := service.tryCompaction(context.Background(), artifactID, false); attempt.try != tryUnfoldable {
 			t.Fatalf("the service's compaction = %+v, want the rows left as unfoldable", attempt)
 		}
 		return artifactID

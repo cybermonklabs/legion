@@ -8,11 +8,13 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -316,6 +318,128 @@ func requireOwed(t *testing.T, database *store.Store, what string, want ...strin
 	if got := compactionOwedDocuments(t, database); !slices.Equal(got, want) {
 		t.Fatalf("doc_compaction_owed names %v, want %s %v", got, what, want)
 	}
+}
+
+// Each run of the hourly sweep logs, on a line of its own, the documents whose rows it leaves as
+// stored because they do not fold at their fold point, with those rows and their bytes: those it
+// finds so (compactUnfoldable) and those it skips because the negative cache holds the same fold
+// point (knownUnfoldable). Its rows run in order over one fixture: a document whose rows do not
+// fold, built as TestACompactionSkipsAnUnfoldableLogUntilItChanges builds them, and one whose rows
+// fold. The first pass counts the one document, with its rows and bytes, and folds the other; a
+// second pass, which skips it without folding it again, counts it again with the same rows and
+// bytes; and once its rows are written again, the first holding the insert the later rows lean on,
+// so that they fold, a pass folds it and counts none. The negative cache knows the rows by their
+// fold point's row (its version and xmin), so the change writes every row again, as any rewrite of
+// a document's rows writes its fold point's.
+func TestTheCompactionSweepLogsTheDocumentsWhoseRowsDoNotFold(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	logs := &logtest.Recorder{}
+	service := newTestServiceOnTo(t, database, slog.New(logs))
+	versioned := service.persistence.(*PgVersioned)
+	shrinkPendingItems(t, service, versioned)
+	writer := NewPgVersioned(database)
+	shrinkPendingItems(t, nil, writer)
+	unfoldable := createDocument(t, database, "unfoldable")
+	rows, _ := unfoldableHistory()
+	appendUpdates(t, writer, unfoldable, rows...)
+	ageUpdatesThrough(t, database, unfoldable, everyVersion, time.Hour)
+	folding := storeAgedRows(t, database, 3, time.Hour)
+	unfoldableRows, unfoldableBytes := documentRowsAndBytes(t, database, unfoldable)
+	folds := 0
+	versioned.duringCompactionFold = func(room string) {
+		if room == unfoldable {
+			folds++
+		}
+	}
+
+	for _, row := range []struct {
+		name string
+		// change runs before the pass.
+		change          func(t *testing.T)
+		documents, rows int64
+		bytes           int64
+		// folds is how many times the unfoldable document's rows have been folded once the pass ends.
+		folds int
+	}{
+		{name: "the first sweep", documents: 1, rows: unfoldableRows, bytes: unfoldableBytes, folds: 1},
+		{name: "a second sweep, which skips the document through knownUnfoldable", documents: 1, rows: unfoldableRows, bytes: unfoldableBytes, folds: 1},
+		{name: "after the document's rows change and fold", change: func(t *testing.T) {
+			// Every row written again, the first holding "x" too, as the writer of
+			// unfoldableHistory wrote it before the later rows, which lean on it: the fold then
+			// parks none of them.
+			base := crdt.New(crdt.WithClientID(7))
+			text := base.GetText("t")
+			base.Transact(func(txn *crdt.Transaction) { text.Insert(txn, 0, "base", nil) })
+			base.Transact(func(txn *crdt.Transaction) { text.Insert(txn, 0, "x", nil) })
+			if _, err := database.Pool.Exec(ctx, `
+				update doc_updates
+				set update = case when version = (select min(version) from doc_updates where artifact_id = $1) then $2 else update end
+				where artifact_id = $1
+			`, unfoldable, crdt.EncodeStateAsUpdateV1(base, nil)); err != nil {
+				t.Fatalf("write the document's rows again: %v", err)
+			}
+		}, folds: 2},
+	} {
+		if !t.Run(row.name, func(t *testing.T) {
+			if row.change != nil {
+				row.change(t)
+			}
+			from := len(unfoldableLines(logs))
+			service.compactionSweepPass(ctx)
+			lines := unfoldableLines(logs)[from:]
+			if len(lines) != 1 {
+				t.Fatalf("the pass logged %d lines %q, want one", len(lines), logUnfoldable)
+			}
+			want := map[string]int64{"documents": row.documents, "rows": row.rows, "bytes": row.bytes}
+			for key, value := range want {
+				if lines[0][key] != value {
+					t.Errorf("the pass's line %q has %s=%d, want %d: %v", logUnfoldable, key, lines[0][key], value, lines[0])
+				}
+			}
+			if folds != row.folds {
+				t.Errorf("the unfoldable document's rows were folded %d times, want %d", folds, row.folds)
+			}
+			if got := storedUpdateCount(t, database, folding); got != 1 {
+				t.Errorf("the document whose rows fold holds %d rows after the pass, want one", got)
+			}
+		}) {
+			return
+		}
+	}
+	if got := storedUpdateCount(t, database, unfoldable); got != 1 {
+		t.Fatalf("the document whose rows changed holds %d rows after the pass, want them folded into one", got)
+	}
+}
+
+// documentRowsAndBytes is how many doc_updates rows the document holds and their bytes.
+func documentRowsAndBytes(t *testing.T, database *store.Store, artifactID string) (rows, bytes int64) {
+	t.Helper()
+	if err := database.Pool.QueryRow(context.Background(), `
+		select count(*), coalesce(sum(octet_length(update)), 0) from doc_updates where artifact_id = $1
+	`, artifactID).Scan(&rows, &bytes); err != nil {
+		t.Fatalf("read the rows of document %s: %v", artifactID, err)
+	}
+	return rows, bytes
+}
+
+// unfoldableLines is each line the sweep logged of the documents whose rows do not fold, in order,
+// as its attributes.
+func unfoldableLines(logs *logtest.Recorder) []map[string]int64 {
+	var lines []map[string]int64
+	for _, record := range logs.Records() {
+		if record.Message != logUnfoldable {
+			continue
+		}
+		line := map[string]int64{}
+		record.Attrs(func(attr slog.Attr) bool {
+			line[attr.Key] = attr.Value.Int64()
+			return true
+		})
+		lines = append(lines, line)
+	}
+	return lines
 }
 
 // The hourly sweep is a timer that runs whether or not anything is due, so what it reads must not
