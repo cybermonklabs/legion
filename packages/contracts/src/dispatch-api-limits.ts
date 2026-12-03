@@ -3,14 +3,14 @@
  * clients refuse on, and `scripts/gen-go.ts` emits into Go, so each is one literal rather than a
  * server string and a client pattern that can drift apart. Other readers take some of them:
  * `packages/envoy-client` and `packages/pi-envoy`, and `dispatch-tools.ts`, which reads
- * `SPEC_CHECK_OBSERVED_MAX` and `SPEC_CHECK_RESULT_BOUND_MS`. The dashboard reads five of them:
+ * `SPEC_CHECK_OBSERVED_MAX` and `SPEC_CHECK_RESULT_BOUND_MS`. The dashboard reads six of them:
  * `DASHBOARD_ENTRY_CHUNK_PATTERN`, `DISPATCH_ASKS_HEADER`, `DISPATCH_WEB_BUILD_HEADER`,
- * `LIVE_SOCKET_BUILD_RETIRED_CLOSE` and `LIVE_SOCKET_WEB_BUILD_PARAM`. The other constants the
- * dashboard reads are in `dispatch-api-constants.ts`. This module builds no schema either: it
- * imports only types, the ones it derives from that module's constants. The dashboard takes a
- * value of this module through its own subpath, `@legion/contracts/dispatch-api-limits`, never
- * through `@legion/contracts/dispatch-api` or the package index: either would bring the area
- * modules' schemas with the value.
+ * `HANDOFF_BODIES_MAX_IDS`, `LIVE_SOCKET_BUILD_RETIRED_CLOSE` and `LIVE_SOCKET_WEB_BUILD_PARAM`.
+ * The other constants the dashboard reads are in `dispatch-api-constants.ts`. This module builds
+ * no schema either: it imports only types, the ones it derives from that module's constants. The
+ * dashboard takes a value of this module through its own subpath,
+ * `@legion/contracts/dispatch-api-limits`, never through `@legion/contracts/dispatch-api` or the
+ * package index: either would bring the area modules' schemas with the value.
  */
 import type {
   ASK_TURNS,
@@ -25,6 +25,16 @@ export type AskTurn = (typeof ASK_TURNS)[number];
 export type DeliveryCapability = (typeof DELIVERY_CAPABILITIES)[number];
 
 export type MessageDeliveryMode = DeliveryCapability;
+
+/**
+ * The most handoff ids one `GET /api/v1/issues/{key}/handoffs/bodies` names in `ids`; past it the
+ * server answers `400 INVALID_QUERY`. It is the most entries the issue page's history asks for
+ * in one request: the entries within one screen of the view on its first load, and the next ones
+ * as the reader scrolls. Generated into Go as `contracts.HandoffBodiesMaxIDs`, which the route
+ * enforces, and the page's loader reads it, so the server's refusal and the page's batches are
+ * one number.
+ */
+export const HANDOFF_BODIES_MAX_IDS = 20;
 
 /**
  * The most bytes the entries of one `GET /api/v1/issues/{key}/handoffs/bodies` answer come to.
