@@ -1,0 +1,5 @@
+kind: Added
+body: In Dispatch's agent live view, load earlier turns for Oh My Pi and Claude Code. The view keeps displayed turns when the connection rebuilds. Dispatch forwards pages from the session's host without storing them.
+time: 2026-12-03T23:55:28.332049661Z
+custom:
+    Issue: pr6992

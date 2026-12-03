@@ -1,0 +1,5 @@
+kind: Added
+body: Agent live-view replay can name an earlier-history cursor. A separate history request reads one bounded page without changing existing watch or replay requests.
+time: 2026-12-03T23:55:28.39782366Z
+custom:
+    Issue: pr6992
