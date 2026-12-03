@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+    Where a task names one role at two steps, each step's facts are read by that step. A completion's
+    key names its step's place (`:p<place>`) there, and only there, so the completion of an issue that
+    ran before keeps its key; the entry fences judge a completion on the row of the step its entry
+    serves, so a turn of the role's other step is refused `409 HANDOFF_STALE_ENTRY` and a late
+    completion of its later step is held to that step. A move back to a phase that runs at two places
+    of the task reaches the nearest earlier one, a failed step returns the task by place, and a
+    deciding review's commit is written onto the role's other review-step rows, so the reviewer's next
+    round at either step is named its newest reviewed commit.
+time: 2026-12-03T06:00:29Z
+custom:
+    Issue: INFRA-4377

@@ -84,3 +84,11 @@ func StandsTwice(role claim.Role, steps []PlanStep) bool {
 	}
 	return places >= 2
 }
+
+// AgentsOtherRow says whether other is another step row of row's role on the same task, at another
+// place. A role keeps a row for each step it runs, and while each role of an issue runs one agent,
+// those rows are that agent's: a step row records its agent's claim only on a completion, so the
+// rows are told apart by role, task and place alone.
+func AgentsOtherRow(row, other PhaseRow) bool {
+	return row.StepTask != "" && other.Role == row.Role && other.StepTask == row.StepTask && other.StepPlace != row.StepPlace
+}

@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -195,5 +196,117 @@ func TestAReturnToARolesEarlierStepRefusesTheRecordOfItsLaterStep(t *testing.T) 
 	}
 	if first := rolesRows(t, pool, root.Key, claim.RoleImplementer)[rowStep{"a", 1}]; first.HandoffRecord != "implement-4" {
 		t.Fatalf("step 1's row after the completion = %+v, want implement-4 recorded", first)
+	}
+}
+
+// The task of a third step names the reports of the two steps before it, each read from its own
+// row at its place (reportsBefore, record.StepRowOf), so a role that stands at two steps names the
+// report of each under its own place. In `implementer:a reviewer implementer:a`, step 3's task
+// names step 1's report and step 2's; in `implementer:a reviewer implementer:a tester`, step 4's
+// task names each of the implementer's two steps once. One key is one agent, so the implementer's
+// rows at steps 1 and 3 name one claim.
+func TestTheThirdStepsTaskNamesTheReportsOfStepsOneAndTwo(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		steps []string
+	}{
+		{"implementer:a reviewer implementer:a", []string{"implementer:a", "reviewer", "implementer:a"}},
+		{"implementer:a reviewer implementer:a tester", []string{"implementer:a", "reviewer", "implementer:a", "tester"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			engine := textEngine()
+			root := stepRoot(t, pool, phase.Admitted)
+			seedStepsPlan(t, pool, root.Key, root.Generation, tc.steps...)
+			move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+			completesAs(t, pool, engine, claim.RoleImplementer, agentToken(t, "implementer"), "implement", 1, "head")
+			completesAs(t, pool, engine, claim.RoleReviewer, agentToken(t, "reviewer"), "review", 1, "head")
+			move(t, pool, engine, root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
+			assertWalksAt(t, pool, engine, root.Key, phase.Implementing, stepPlace(3))
+
+			third := lastStart(t, pool, root.Key, claim.RoleImplementer)
+			for _, says := range []string{" Step 3 of " + string(rune('0'+len(tc.steps))) + ": implementer:a.",
+				" Step 1 (implementer:a) reported: implement version 1.", " Step 2 (reviewer) reported: review version 1."} {
+				if !strings.Contains(third, says) {
+					t.Fatalf("step 3's task = %q, want it to say %q", third, says)
+				}
+			}
+			implementer := rolesRows(t, pool, root.Key, claim.RoleImplementer)
+			if first, again := implementer[rowStep{"a", 1}], implementer[rowStep{"a", 3}]; first.Claim != agentToken(t, "implementer") || again.Claim != first.Claim {
+				t.Fatalf("the implementer's rows name the claims %q at step 1 and %q at step 3, want both %q: one key is one agent",
+					first.Claim, again.Claim, agentToken(t, "implementer"))
+			}
+			if len(tc.steps) < 4 {
+				return
+			}
+			completesAs(t, pool, engine, claim.RoleImplementer, agentToken(t, "implementer"), "implement", 2, "head")
+			fourth := lastStart(t, pool, root.Key, claim.RoleTester)
+			want := " Step 1 (implementer:a) reported: implement version 1. Step 2 (reviewer) reported: review version 1." +
+				" Step 3 (implementer:a) reported: implement version 2."
+			if !strings.Contains(fourth, want) || strings.Count(fourth, "reported: implement") != 2 {
+				t.Fatalf("step 4's task = %q, want each step's report once: %q", fourth, want)
+			}
+		})
+	}
+}
+
+// While step 2 of `implementer:a reviewer implementer:a` runs, the engine's row of the implementer
+// is the row of step 1, the implementer's latest step before it, which holds the report step 2
+// reads; while step 3 runs it is the row of step 3. The reviewer's row read at step 3 is step 2's.
+func TestAReviewerReadsTheLatestImplementersRowBeforeIt(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := textEngine()
+	root := stepRoot(t, pool, phase.Admitted)
+	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer:a", "reviewer", "implementer:a")
+	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	completes(t, pool, engine, claim.RoleImplementer, "implement", 1)
+	if row := roleRowOf(t, pool, engine, root.Key, claim.RoleImplementer); row.StepPlace != 1 || row.HandoffRecord != "implement-1" {
+		t.Fatalf("the implementer's row while step 2 runs = %+v, want step 1's, with its report", row)
+	}
+	completes(t, pool, engine, claim.RoleReviewer, "review", 1)
+	move(t, pool, engine, root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
+	first := rolesRows(t, pool, root.Key, claim.RoleImplementer)[rowStep{"a", 1}]
+	if row := roleRowOf(t, pool, engine, root.Key, claim.RoleImplementer); row.StepPlace != 3 || row.HandoffRecord != "" || row.Entry <= first.Entry {
+		t.Fatalf("the implementer's row while step 3 runs = %+v, want step 3's, raised above step 1's entry %d with no report yet", row, first.Entry)
+	}
+	if first.HandoffRecord != "implement-1" {
+		t.Fatalf("step 1's row after step 3 started = %+v, want its report kept", first)
+	}
+	if row := roleRowOf(t, pool, engine, root.Key, claim.RoleReviewer); row.StepPlace != 2 || row.HandoffRecord != "review-1" {
+		t.Fatalf("the reviewer's row while step 3 runs = %+v, want step 2's", row)
+	}
+}
+
+// Two steps of one role keep a row of it each, and the entry a step's start raises is above every
+// row of its role: in `implementer:a tester:b implementer:b reviewer`, the failed review returns
+// the task to step 1, whose row rises above step 3's, so a completion at the entry step 3 was
+// handed is behind step 1's and is refused HANDOFF_STALE_ENTRY, unspent; step 1's row keeps its
+// claim and no report, above step 3's entry.
+func TestAStepsEntryRisesAboveEveryRowOfItsRole(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := textEngine()
+	root := stepRoot(t, pool, phase.Admitted)
+	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer:a", "tester:b", "implementer:b", "reviewer")
+	keyA, keyB := agentToken(t, "implementer"), agentToken(t, "tester")
+	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	completesAs(t, pool, engine, claim.RoleImplementer, keyA, "implement", 1, "head")
+	completesAs(t, pool, engine, claim.RoleTester, keyB, "test", 1, "head")
+	completesAs(t, pool, engine, claim.RoleImplementer, keyB, "implement", 2, "head")
+	served := rolesRows(t, pool, root.Key, claim.RoleImplementer)[rowStep{"a", 3}].Entry
+	move(t, pool, engine, root.Key, TriggerReviewRejected, stepPlace(1), record.PhaseRow{})
+	result := applyFacts(t, pool, engine)("implementer-late-key-b", intake.HandoffComplete{Generation: 1, Issue: root.Key, Role: claim.RoleImplementer,
+		Claim: keyB, Entry: served, Summary: "done", Commit: "head", HandoffRecord: "implement-3", HandoffVersion: 3})
+	rows := rolesRows(t, pool, root.Key, claim.RoleImplementer)
+	first, third := rows[rowStep{"a", 1}], rows[rowStep{"a", 3}]
+	if result.Refusal == nil || result.Refusal.Code != intake.StaleEntryCode || !result.Unspent {
+		t.Fatalf("key b's completion at entry %d after the return to step 1 = %+v (unspent %t), want %s, unspent; step 1's row names %q with the record %q at entry %d",
+			served, result.Refusal, result.Unspent, intake.StaleEntryCode, first.Claim, first.HandoffRecord, first.Entry)
+	}
+	if first.Claim != keyA || first.HandoffRecord != "" || first.Entry <= third.Entry {
+		t.Fatalf("step 1's row after the refusal names %q with the record %q at entry %d, want %q with none, above step 3's entry %d",
+			first.Claim, first.HandoffRecord, first.Entry, keyA, third.Entry)
 	}
 }
