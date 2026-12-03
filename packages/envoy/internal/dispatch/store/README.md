@@ -43,6 +43,13 @@ For example, from the repository root, run `git diff --name-only --diff-filter=A
 From `packages/envoy`, run `go run ./sqlcheck/cmd/sqlbaseline -baseline-add-files /path/to/pr-files.txt` and include the changed SQL baseline files and `.golangci-boundaries.yml` in the pull request.
 The command adds new lines and globs only for the named files; it does not increase an existing SQL count.
 
+The baseline step refuses exact pgx globs for files that do not exist or import no pgx.
+Remove the glob in the same change that removes the file or its last pgx import.
+It refuses a SQL baseline line if its count exceeds the holder's sites at the head or the holder has no sites.
+From `packages/envoy`, run `go run ./sqlcheck/cmd/sqlbaseline -baseline` to lower or remove stale lines in the same change.
+If two pull requests lower the same line, Git can keep a count above the number of sites in the merge group.
+Merge `main` forward, then run `sqlbaseline -baseline` again.
+
 The blocking lint also checks generated Go files (`linters.exclusions.generated: disable`).
 In non-test Go files that Dispatch module notes claim, the baseline step refuses new `//nolint` directives that name `sqlowner`, `depguard`, or `all`, or name no linter.
 

@@ -2734,6 +2734,12 @@ The cache stores the compiler output for the exact inputs, not a lint result; th
 
 The next step, "Check the Dispatch SQL and pgx baselines only shrink", fetches the comparison commit with `.github/scripts/edited-migrations-base.sh`.
 It normally refuses new SQL baseline entries for existing rules, increased counts and additions to the pgx `platform` and `baseline` lists.
+It also refuses exact pgx globs for files that do not exist or import no pgx.
+Remove the glob in the same change that removes the file or its last pgx import.
+It refuses a SQL baseline line if its count exceeds the holder's sites at the head or the holder has no sites.
+From `packages/envoy`, run `go run ./sqlcheck/cmd/sqlbaseline -baseline` to lower or remove stale lines in the same change.
+If two pull requests lower the same line, Git can keep a count above the number of sites in the merge group.
+Merge `main` forward, then run `sqlbaseline -baseline` again.
 In claimed non-test Go files, it refuses new `//nolint` directives that name `sqlowner`, `depguard`, or `all`, or name no linter.
 When you move a Dispatch package, rename its SQL baseline file to the new package path and update each exact pgx glob for its moved files in the same change.
 The step compares the base and head commits with Git's rename detection and logs each moved glob.

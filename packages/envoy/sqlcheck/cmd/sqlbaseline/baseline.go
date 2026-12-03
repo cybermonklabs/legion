@@ -199,6 +199,9 @@ func checkBaseline(ctx context.Context, root, dir, rev string, admission fileAdm
 	if err := compareFiles(before, after, baseRules, repo, admission); err != nil {
 		return err
 	}
+	if err := checkStaleBaseline(ctx, root, dir, after); err != nil {
+		return err
+	}
 	var oldConfig []byte
 	if slices.Contains(baseFiles, boundariesPath) {
 		oldConfig, err = git("show", base+":"+boundariesPath)
@@ -231,6 +234,54 @@ func checkBaseline(ctx context.Context, root, dir, rev string, admission fileAdm
 	return checkLintEscapes(repo, base, git)
 }
 
+func checkStaleBaseline(ctx context.Context, root, dir string, head baselineFiles) error {
+	lintPackages := filepath.Join(root, filepath.Dir(filepath.FromSlash(tables.BaselineDir)), tables.LintPackagesFile)
+	if _, err := os.Stat(lintPackages); errors.Is(err, fs.ErrNotExist) {
+		return nil // Repositories without the lint package list have no scan scope.
+	} else if err != nil {
+		return err
+	}
+	if len(head) == 0 {
+		return nil // -baseline cannot add a line, so there is nothing to scan for.
+	}
+
+	copyDir, err := os.MkdirTemp("", "sqlbaseline-check-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(copyDir)
+	if err := os.CopyFS(copyDir, os.DirFS(dir)); err != nil {
+		return err
+	}
+	if err := scanPackages(ctx, root, copyDir, nil, "", false, head, nil, io.Discard); err != nil {
+		return fmt.Errorf("scan SQL baseline: %w", err)
+	}
+	scanned, err := readFiles(copyDir, sqlcheck.IsRule)
+	if err != nil {
+		return err
+	}
+	var findings []string
+	for file, lines := range head {
+		for key, allowance := range lines {
+			current, kept := scanned[file][key]
+			if kept && allowance.Sites == current.Sites {
+				continue
+			}
+			location := fmt.Sprintf("%s: %s %s %s", filepath.Join(dir, file), key.Rule, key.Kind, key.Name)
+			if !kept {
+				findings = append(findings, fmt.Sprintf("%s: baseline count %d, head count 0 (no matching sites)", location, allowance.Sites))
+			} else {
+				findings = append(findings, fmt.Sprintf("%s: baseline count %d, head count %d", location, allowance.Sites, current.Sites))
+			}
+		}
+	}
+	if len(findings) == 0 {
+		return nil
+	}
+	slices.Sort(findings)
+	return fmt.Errorf("stale SQL baseline lines:\n%s\nFrom packages/envoy, run go run ./sqlcheck/cmd/sqlbaseline -baseline.\nIf two pull requests lowered the same line and Git kept a count above the merge group's sites, merge main forward and run sqlbaseline -baseline again.", strings.Join(findings, "\n"))
+}
+
 func checkPGXExceptions(repo fs.FS, rev string, oldConfig []byte, admission fileAdmission, readRenames func() (map[string]string, error)) error {
 	old, err := pgxExceptions(oldConfig)
 	if err != nil {
@@ -247,50 +298,74 @@ func checkPGXExceptions(repo fs.FS, rev string, oldConfig []byte, admission file
 	if err != nil {
 		return fmt.Errorf("%s: %w", boundariesPath, err)
 	}
-	if err := new.checkShared(repo); err != nil {
-		return fmt.Errorf("%s: %w", boundariesPath, err)
-	}
-	if old == nil {
-		return nil // The change that installs the rule can record its first exemptions.
-	}
+	var findings []string
 	var renames map[string]string
-	for _, section := range []string{pgxCommon, pgxPlatform, pgxBaseline} {
+	for _, section := range []string{pgxCommon, pgxPlatform, pgxBaseline, pgxShared} {
 		before, after := old[section], new[section]
 		for _, glob := range slices.Sorted(maps.Keys(after)) {
+			name, exact := anchoredPGXPath(glob)
+			file := exact && strings.HasSuffix(name, ".go")
+			imports := false
+			if file {
+				imports, err = importsPGX(repo, name)
+				switch {
+				case errors.Is(err, fs.ErrNotExist):
+					findings = append(findings, fmt.Sprintf("%s: stale dispatch-pgx-in-stores exemption %q in %s: file does not exist", boundariesPath, glob, section))
+				case err != nil:
+					if info, statErr := fs.Stat(repo, name); statErr != nil || !info.IsDir() {
+						return fmt.Errorf("%s: dispatch-pgx-in-stores exemption %q in %s: %w", boundariesPath, glob, section, err)
+					}
+					file = false
+				case !imports:
+					findings = append(findings, fmt.Sprintf("%s: stale dispatch-pgx-in-stores exemption %q in %s: file imports no pgx", boundariesPath, glob, section))
+				}
+			}
 			extra := after[glob] - before[glob]
-			if extra <= 0 {
+			// The change that installs the rule can record its first exemptions.
+			if old == nil || section == pgxShared || extra <= 0 {
 				continue
 			}
-			name, exact := anchoredPGXPath(glob)
-			if exact && extra == 1 {
+			note := ""
+			keptOldGlob := false
+			if file {
 				if renames == nil {
 					renames, err = readRenames()
 					if err != nil {
 						return err
 					}
 				}
-				if oldGlob, ok := pgxGlob(renames[name]); ok && before[oldGlob] > after[oldGlob] {
-					if _, err := fmt.Fprintf(admission.out, "Dispatch pgx baseline: %s moved from %s\n", glob, oldGlob); err != nil {
-						return err
+				from, renamed := renames[name]
+				if oldGlob, ok := pgxGlob(from); ok && before[oldGlob] > 0 {
+					if extra == 1 && before[oldGlob] > after[oldGlob] && imports {
+						if _, err := fmt.Fprintf(admission.out, "Dispatch pgx baseline: %s moved from %s\n", glob, oldGlob); err != nil {
+							return err
+						}
+						renames[name] = "" // Keep the rename record, but use its old glob only once.
+						continue
 					}
-					delete(renames, name) // The old glob covers only one move.
-					continue
+					if before[oldGlob] <= after[oldGlob] {
+						keptOldGlob = true
+						note = fmt.Sprintf(". Remove the old glob %q in the same change", oldGlob)
+					}
+				}
+				if !renamed {
+					note = ". Git pairs paths at 50% similarity or more by default, so a file rewritten below that threshold counts as a new exemption"
 				}
 			}
-			if section == pgxBaseline && exact && isNonTestGo(name) && admission.files[name] && before[glob] == 0 && after[glob] == 1 {
-				imports, err := importsPGX(repo, name)
-				if err != nil {
+			if !keptOldGlob && section == pgxBaseline && imports && isNonTestGo(name) && admission.files[name] && before[glob] == 0 && after[glob] == 1 {
+				if _, err := fmt.Fprintf(admission.out, "Dispatch pgx baseline: PR #%d admits %s\n", admission.pr, glob); err != nil {
 					return err
 				}
-				if imports {
-					if _, err := fmt.Fprintf(admission.out, "Dispatch pgx baseline: PR #%d admits %s\n", admission.pr, glob); err != nil {
-						return err
-					}
-					continue
-				}
+				continue
 			}
-			return fmt.Errorf("%s: new dispatch-pgx-in-stores exemption %q in %s; Git pairs a moved file with its old path only at 50%% similarity or more by default, so a file rewritten below that threshold counts as a new exemption", boundariesPath, glob, section)
+			findings = append(findings, fmt.Sprintf("%s: new dispatch-pgx-in-stores exemption %q in %s%s", boundariesPath, glob, section, note))
 		}
+	}
+	if len(findings) > 0 {
+		return errors.New(strings.Join(findings, "\n"))
+	}
+	if err := new.checkShared(repo); err != nil {
+		return fmt.Errorf("%s: %w", boundariesPath, err)
 	}
 	return nil
 }

@@ -4,6 +4,7 @@ package main
 //ci:reads packages/envoy/.golangci-boundaries.yml TestThePGXExceptionGroupsMatchModuleClaims reads the pgx rule's files.
 
 import (
+	"io"
 	"io/fs"
 	"os"
 	"strings"
@@ -99,8 +100,8 @@ func TestSharedPGXExceptionsDoNotHideOwnedFiles(t *testing.T) {
 				boundariesPath: {Data: config(tc.baseline, tc.shared)},
 				".dispatch/architecture/dispatch-server.md": {Data: []byte("---\ntitle: Dispatch\n---\nThe server.\n")},
 				".dispatch/architecture/dispatch-api.md":    {Data: []byte("---\nparent: dispatch-server\npaths: [packages/envoy/claimed]\n---\nThe API.\n")},
-				"packages/envoy/claimed/old.go":             {Data: []byte("package claimed\n")},
-				"packages/envoy/shared/new.go":              {Data: []byte("package shared\n")},
+				"packages/envoy/claimed/old.go":             {Data: []byte("package claimed\n\nimport _ \"github.com/jackc/pgx/v5\"\n")},
+				"packages/envoy/shared/new.go":              {Data: []byte("package shared\n\nimport _ \"github.com/jackc/pgx/v5\"\n")},
 			}
 			err := checkPGXExceptions(repo, "base", base, fileAdmission{}, func() (map[string]string, error) {
 				t.Fatal("read renames without a rise in the checked sections")
@@ -110,5 +111,77 @@ func TestSharedPGXExceptionsDoNotHideOwnedFiles(t *testing.T) {
 				t.Fatalf("checkPGXExceptions: got %v, want %q", err, tc.want)
 			}
 		})
+	}
+}
+
+func TestPGXExceptionsNameTheRetainedGlobOfARename(t *testing.T) {
+	const (
+		oldGlob = "!${config-path}/api/old.go"
+		newGlob = "!${config-path}/api/new.go"
+		config  = `linters:
+  settings:
+    depguard:
+      rules:
+        dispatch-pgx-in-stores:
+          files:
+            - '$all'
+            # baseline
+            - '` + oldGlob + "'\n"
+	)
+	repo := fstest.MapFS{
+		boundariesPath:              {Data: []byte(config + "            - '" + newGlob + "'\n")},
+		"packages/envoy/api/new.go": {Data: []byte("package api\n\nimport _ \"github.com/jackc/pgx/v5\"\n")},
+	}
+	err := checkPGXExceptions(repo, "base", []byte(config), fileAdmission{out: io.Discard}, func() (map[string]string, error) {
+		return map[string]string{"packages/envoy/api/new.go": "packages/envoy/api/old.go"}, nil
+	})
+	if err == nil || !strings.Contains(err.Error(), `Remove the old glob "`+oldGlob+`" in the same change`) ||
+		strings.Contains(err.Error(), "50% similarity") {
+		t.Fatalf("checkPGXExceptions: got %v, want the old glob removal and no similarity note", err)
+	}
+}
+
+func TestPGXExceptionsCheckTheFirstConfig(t *testing.T) {
+	const config = `linters:
+  settings:
+    depguard:
+      rules:
+        dispatch-pgx-in-stores:
+          files:
+            - '$all'
+            - '!${config-path}/api'
+            - '!${config-path}/api/*.go'
+            - '!${config-path}/api/common.go'
+            # platform
+            - '!${config-path}/api/platform.go'
+            # baseline
+            - '!${config-path}/api/baseline.go'
+            # shared
+            - '!${config-path}/api/shared.go'
+`
+	repo := fstest.MapFS{
+		boundariesPath:                   {Data: []byte(config)},
+		"packages/envoy/api/platform.go": {Data: []byte("package api\n")},
+		"packages/envoy/api/shared.go":   {Data: []byte("package api\n")},
+	}
+	err := checkPGXExceptions(repo, "base", nil, fileAdmission{out: io.Discard}, func() (map[string]string, error) {
+		t.Fatal("read renames without a base config")
+		return nil, nil
+	})
+	if err == nil {
+		t.Fatal("checkPGXExceptions accepted the first config with stale globs")
+	}
+	for _, want := range []string{
+		`" in common: file does not exist`,
+		`" in platform: file imports no pgx`,
+		`" in baseline: file does not exist`,
+		`" in shared: file imports no pgx`,
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("checkPGXExceptions: got %v, want %q", err, want)
+		}
+	}
+	if strings.Contains(err.Error(), `"`+pgxPathPrefix+`api"`) || strings.Contains(err.Error(), `"`+pgxPathPrefix+`api/*.go"`) {
+		t.Fatalf("checkPGXExceptions refused a directory or wildcard glob: %v", err)
 	}
 }
