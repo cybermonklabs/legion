@@ -28,4 +28,4 @@ A failed search or rules read does not advance the repository's last complete re
 It reads `pull_request_heads` without writing to it. `mergewindow` holds the readiness rule `Ready` and imports no Dispatch package.
 
 `delivery`'s SQL is hand-written, with no query generator.
-A measured sqlc pilot on its 65 constant statements that return rows found that generated code would add hand-written Go lines, not remove them, so no sqlc code is kept (dispatch://INFRA-7375/artifact/measurement-md).
+sqlc, measured on its 65 constant statements that return rows, adds hand-written Go lines there instead of removing them.
