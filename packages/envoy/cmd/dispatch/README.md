@@ -2643,7 +2643,6 @@ Migration `20261202234111_dispatch_app_role` makes it `NOLOGIN NOBYPASSRLS NOINH
 So the login may `set role dispatch_app`, and never holds the role's privileges as its own.
 The role reads and writes every table and uses every sequence of schema `public`, and default privileges give it the same on each table and sequence a later migration makes.
 It holds no privilege on `search_coverage_counts`, `search_coverage_deltas` and `search_coverage_filled`, nor on the deltas' sequence — they count every project, and only the release before this one uses them (`20261128230939`, below) — nor on `search_items`, which holds searchable text of every project, is written only on the system pool, and is read by nothing in this release (`20261201082431`).
-Nor does it hold one on `spec_check_run_reads` (`20261201131239`), Dispatch's record of each CI-results run it read, of every project, which in this release only the boot's repository-rename pass writes, on the system pool, and nothing reads (no route calls `specresults.ReadOf`, `RecordRead` or `RefuseRead`), so a request that comes to use it is refused (42501) rather than reading every project's runs.
 The migrating login needs `CREATEROLE`, which production's `dispatch` login holds as a Cloud SQL built-in user, a member of `cloudsqlsuperuser` (`infra/gcp/dispatch_cloud.go` creates it with `sql.NewUser` and no user type); on PostgreSQL 16 and later such a login holds `ADMIN` on a role it makes, and may grant it to itself.
 No down migration and no test drops the role, and the release before this one never takes it, so a rollback is an image rollback.
 The census does not read what the migration's `do` block, `grant`, `revoke` and `alter default privileges` change, so it exempts no pending migration after it from `CensusTableLimit` (`internal/pgmigrate`): after it, a catalog-only change, a concurrent index build and a bounded write of a table above that limit are each refused on size ("Pre-deploy census", below).
@@ -2785,6 +2784,8 @@ each census answers `0` but the two of `issues_repo_lower`, which count the issu
   Its check is the maker alone, so a search's own record is never refused.
   `search_opened_hits` (class SH) follows the record it names (`dispatch_search_record_id_visible`), so a hit opened on another viewer's record, while a project is private, answers as one on a record no search has.
   The read route reads both tables as the owner under its own rule (`searchRecordSeenSQL`), and the sweep deletes on the system pool.
+
+- `20261202101359_row_security_spec_check_run_reads` gives `spec_check_run_reads` (class P) the project policy of `spec_check_results`, with catalog-only statements as above.
 
 - `20261202101400_row_security_legion_facts` gives a project policy (class P) to `issue_facts` and `issue_filings`, with catalog-only statements as above.
   `issue_facts_cursor`, `issue_facts_computed` and `delivery_changes_pending` hold no content of a project and stay class N.

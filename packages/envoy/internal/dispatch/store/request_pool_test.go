@@ -33,9 +33,9 @@ var (
 
 // deploymentWideCoverageTables are the tables of RowSecurityNoPrivilege (class X) whose privileges
 // the role migration revokes from dispatch_app: main's three search coverage tables
-// (20261124011834, plan departure 16), search_items (20261201082431, written only on the system
-// pool and read by nothing in this release) and spec_check_run_reads (20261201131239, likewise).
-var deploymentWideCoverageTables = []string{"search_coverage_counts", "search_coverage_deltas", "search_coverage_filled", "search_items", "spec_check_run_reads"}
+// (20261124011834, plan departure 16) and search_items (20261201082431, written only on the system
+// pool and read by nothing in this release).
+var deploymentWideCoverageTables = []string{"search_coverage_counts", "search_coverage_deltas", "search_coverage_filled", "search_items"}
 
 // deploymentWideCoverageSequence is the identity sequence of search_coverage_deltas.
 const deploymentWideCoverageSequence = "search_coverage_deltas_id_seq"
