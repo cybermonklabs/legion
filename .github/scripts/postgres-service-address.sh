@@ -56,7 +56,6 @@ if [ -z "$1" ]; then
 fi
 container="$1"
 
-# One line for each network that gave the container an address.
 template='{{range .NetworkSettings.Networks}}{{if .IPAddress}}{{println .IPAddress}}{{end}}{{end}}'
 if ! out=$(docker inspect -f "$template" "$container"); then
   echo "::error::postgres-service-address.sh: docker inspect failed for the service container ${container}" >&2

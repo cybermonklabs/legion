@@ -16,14 +16,8 @@ import { scriptFunctions, sourcedLibraries } from "./script-functions";
 const lib = join(import.meta.dir, "run-verdict.sh");
 const e2e = join(import.meta.dir, "..");
 
-/** Where the fixture proof stops: before its first check, between its two checks, or nowhere. */
 type Stop = { at: "setup" | "checks"; with: string } | undefined;
 
-/**
- * A fixture proof: it sources the real lib, sets its EXIT trap (TRAPS), runs a setup and two
- * checks, and calls run_end after the last. STOP runs a command of the caller's at that point:
- * a signal the shell sends itself, an exit of its own, or a failure.
- */
 function fixtureProof(stop: Stop, traps = "trap cleanup EXIT") {
   const at = (point: string) => (stop?.at === point ? `${stop.with}\nsleep 5` : "");
   const result = Bun.spawnSync([
@@ -127,23 +121,15 @@ trap 'cleanup 143' TERM`;
   });
 });
 
-// Every shell script of scripts/e2e and its libraries, read once.
 const scripts = [
   ...new Bun.Glob("*.sh").scanSync({ cwd: e2e, absolute: true }),
   ...new Bun.Glob("lib/*.sh").scanSync({ cwd: e2e, absolute: true }),
 ].sort();
 const shown = (path: string) => relative(e2e, path);
 const text = new Map(scripts.map((path) => [path, readFileSync(path, "utf8")]));
-// Every library each script sources (sourcedLibraries), read once.
 const sources = new Map(scripts.map((path) => [path, sourcedLibraries(path)]));
-// A line of code, not a comment.
 const code = (line: string) => line.trim() !== "" && !line.trim().startsWith("#");
 
-/**
- * The command of each trap SCRIPT sets on EXIT, in any command of a line (commandsOf), so a trap
- * an operator joins to another command is one: the trap's command text, its quotes taken off. A
- * trap that resets EXIT (`-`) or ignores it (`''`) sets none.
- */
 function exitTrapCommands(script: string): string[] {
   return commandsOf(script).flatMap((command) => {
     const trap = /^trap\s+('[^']*'|"[^"]*"|\S+)\s+([A-Z0-9 ]+?)\s*$/.exec(command);
@@ -153,8 +139,6 @@ function exitTrapCommands(script: string): string[] {
   });
 }
 
-/** Each EXIT trap a script sets: the trap's own command text, and the function it runs, with the
- * file that defines it, when that command starts with a function the script reaches. */
 function exitTraps(path: string) {
   return exitTrapCommands(text.get(path) ?? "").map((command) => {
     const name = /^[A-Za-z_][A-Za-z0-9_]*/.exec(command)?.[0];
@@ -171,34 +155,21 @@ function exitTraps(path: string) {
   });
 }
 
-/** Each command of BODY, a function's definition, that prints PASS itself: an echo or printf of
- *  it, in any command of a line (commandsOf). */
 const printsPass = (body: string) =>
   commandsOf(body).filter((command) => /^(echo|printf)\b.*\bPASS\b/.test(command));
 
-/** Whether the script at PATH calls run_end on a line of its own. */
 const marks = (path: string) => /^\s*run_end\s*$/m.test(text.get(path) ?? "");
 
-/** The line that opens a function a script defines over more than one line: `name() {`. */
 const opens = /^([A-Za-z_][A-Za-z0-9_]*)\(\) \{\s*$/;
 
-/** A line of code that opens an `if` it does not close: one whose own `fi` is not on it, as the
- *  `fi` of `if …; then …; fi` is. */
 const opensIf = (word: string) => /^if\b/.test(word) && !/[\s;]fi(\s|;|$)/.test(word);
 
-/** A line of code that closes an `if`: its `fi` alone, or before a comment. */
 const closesIf = /^fi(\s+#.*)?$/;
 
-/** A command's quoted text: single-quoted, or double-quoted with its backslash escapes. */
 const quotedText = /'[^']*'|"(?:\\.|[^"\\])*"/g;
 
-/** A command's comment: a `#` that starts a word, to the end of its line, after the space before it. */
 const commentText = /(^|\s)#.*$/gm;
 
-/**
- * The command that starts on line INDEX of LINES, with each line it continues onto with a
- * trailing backslash, as the shell reads its operators: each quoted text and each comment emptied.
- */
 function commandAt(lines: string[], index: number): string {
   let command = lines[index] ?? "";
   for (let at = index; at < lines.length - 1 && lines[at].trimEnd().endsWith("\\"); at++) {
@@ -215,22 +186,11 @@ const controlOperator = /;|\||&&|(?<![<>&])&(?!>)/;
 /** controlOperator for every operator of a command (matchAll, which runs a copy of it). */
 const controlOperators = new RegExp(controlOperator.source, "g");
 
-/** What a command may follow at its start on its line: a reserved word that opens or goes on with
- *  a compound command, `!`, a subshell's `(`, and a function's `name()` and `{`. */
 const leadingWords =
   /^(?:\s*(?:(?:if|then|else|elif|do|while|until|!|\{)(?=\s|$)|\(|[A-Za-z_][A-Za-z0-9_]*\(\)))*/;
 
-/**
- * Each command of TEXT as the shell cuts it: at each line's end but where a trailing backslash
- * continues the line, and at each control operator (controlOperator) outside quoted text and
- * comments. Each comment is taken off, each quoted text kept as written, and the words a command
- * follows at its start (leadingWords) taken off it. So `cond && trap 'x' EXIT` holds the trap,
- * and `if c; then echo PASS; fi` the echo.
- */
 function commandsOf(text: string): string[] {
   return text.split(/(?<!\\[ \t]*)\n/).flatMap((command) => {
-    // The operators are read where each quoted text is blanked and each comment emptied, at the
-    // offsets they stand at, and each command is cut from the text with its comments emptied.
     const masked = command.replace(quotedText, (quoted) => "_".repeat(quoted.length));
     const read = masked.replace(commentText, (comment, space: string) =>
       space.padEnd(comment.length)
@@ -252,18 +212,6 @@ function commandsOf(text: string): string[] {
 // Every script's EXIT traps (exitTraps), read once, after the readers they use are declared.
 const trapsOf = new Map(scripts.map((path) => [path, exitTraps(path)]));
 
-/**
- * What runs after the command on line INDEX of the script at PATH, in the shell it runs in, read
- * from TEXTS, each script's text by its path: a line for each command that runs after it, and
- * none when only the shell's end follows. The lines of code after the command, past the lines it
- * continues onto with a trailing backslash, are read in order. The script's end, the `)` that ends
- * the subshell the command runs in, and an `exit 0` end the shell. A `fi` that closes an `if`
- * around the command ends nothing, and an `else` or `elif` branch does not run after the command,
- * up to that `if`'s own `fi`. A `}` alone on its line closes the function the command is the last
- * of (afterFunction), so what runs after the command is what runs after each call of that
- * function. Any other line is a command that runs after it. WHAT names the command in each line,
- * and SEEN is the functions already followed.
- */
 function runsAfter(
   texts: Map<string, string>,
   path: string,
@@ -295,14 +243,6 @@ function runsAfter(
   return [];
 }
 
-/**
- * What runs after the function whose closing brace is line CLOSE of LINES, the script at PATH,
- * returns: what runs after each of its calls, in that script and in each script that sources it,
- * read from TEXTS (runsAfter). The function is the one the nearest `name() {` above the brace
- * opens. It must have one call at least, and each call must stand on a line of its own, as its
- * line's first word, with no control operator after it on its line (controlOperator); a call
- * inside another command, or followed on its line by one, is a command that can run more after it.
- */
 function afterFunction(
   texts: Map<string, string>,
   path: string,
@@ -350,8 +290,6 @@ function afterFunction(
   return wrong;
 }
 
-/** Each call of run_end in TEXTS, each script's text by its path, that is not alone on its line or
- * that has more run after it in its shell (runsAfter), and each line that sets the mark by hand. */
 function runEndsWithMoreAfter(texts: Map<string, string>): string[] {
   const wrong: string[] = [];
   for (const path of scripts.filter((path) => path !== lib)) {
@@ -399,7 +337,6 @@ describe("every script under scripts/e2e", () => {
     for (const path of scripts) {
       for (const { fn } of trapsOf.get(path) ?? []) {
         if (fn === undefined || !fn.body.includes("run_verdict") || marks(fn.file)) continue;
-        // A library's trap: each entry script that sources the library marks its own end.
         const callers = scripts.filter(
           (other) => dirname(other) === e2e && sources.get(other)?.includes(fn.file)
         );
@@ -499,7 +436,6 @@ describe("the readers of an EXIT trap read every command of a line", () => {
     expect(exitTrapCommands(script)).toEqual(commands);
   });
 
-  // Each row is a function's whole definition, as scriptFunctions gives it.
   const within = (line: string) => `cleanup() {\n  ${line}\n}`;
   test.each([
     ["after a condition", within('[ "$rc" -eq 0 ] && echo PASS'), "echo PASS"],

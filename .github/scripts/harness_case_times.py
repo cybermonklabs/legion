@@ -306,7 +306,6 @@ def records(data: bytes, entry: str, started: float) -> tuple[list[tuple[float, 
             return [], 0, f"record {count} of its {entry}.lines has the time {shown}, earlier than {before}: its times do not run forwards"
         out.append((value, text))
         previous = value
-        # The line's bytes and the newline that ended it in the log.
         covered += len(text) + 1
     return out, covered, None
 
@@ -443,7 +442,6 @@ class RunArtifacts:
 
     def __init__(self, repo: str, run: int, scratch: str):
         self.repo, self.run, self.scratch = repo, run, scratch
-        # Name to whether it has expired; a name with a copy that has not expired is not expired.
         self.expired: dict[str, bool] = {}
         for item in listing(repo, run, "artifacts", "artifacts"):
             if isinstance(item, dict) and isinstance(item.get("name"), str):

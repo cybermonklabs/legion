@@ -31,8 +31,6 @@ id = "repository_rule"
 description = "names the private deployment repository or its Dispatch project key"
 regex = '''(?i)(^|[^[:alnum:]]|%[[:xdigit:]]{2})[a]gent([-_]|( |\x{00a0}|\x{2007}|\x{202f})+|%[[:xdigit:]]{2}|\x{2010}|\x{2011}|\x{2012}|\x{2013}|\x{2014}|\x{2015}|\x{2212}|\x{fe58}|\x{fe63}|\x{ff0d})?c([^[:alnum:]]|$)'''
 
-# 2. The company: its two words joined, or parted by one separator or a full stop, in any case, its
-#    hostnames included.
 [[rules]]
 id = "company_rule"
 description = "names the company"
@@ -55,8 +53,6 @@ id = "private_host_rule"
 description = "names a private internal host"
 regex = '''(?i)[[:alnum:]-]+[.]internal[.][[:alnum:].-]+'''
 
-  # The reserved example host, with the trailing full stops a sentence may add. Anchored, so it
-  # clears the whole match and not a part of it, as the script's anchored `grep -v` does.
   [[rules.allowlists]]
   description = "the reserved example host names nothing"
   regexTarget = "match"
@@ -82,8 +78,6 @@ regex = '''(?i)[[:alnum:]-]+[.]internal[.][[:alnum:].-]+'''
   regexTarget = "match"
   regexes = ['''^Lean[.]internal[.]cmdlineSnapshots([.][[:alnum:]]+)?$''']
 
-  # The NATS client's own property, in the one bundle that vendors it and nowhere else: both the
-  # path and the match must hold, hence condition = "AND".
   [[rules.allowlists]]
   description = "the vendored NATS client's own property in the bundle that vendors it"
   regexTarget = "match"
@@ -91,8 +85,6 @@ regex = '''(?i)[[:alnum:]-]+[.]internal[.][[:alnum:].-]+'''
   paths = ['''^packages/claude-envoy/dist/envoy-channel[.]js$''']
   regexes = ['''(?i)^this[.]internal[.][[:alnum:]_]+$''']
 
-# 5. A Tailscale MagicDNS host: one DNS label immediately before the literal, with no letter or
-#    digit right after it. The reserved tailnet name is allowed, under any machine name in front.
 [[rules]]
 id = "tailnet_host_rule"
 description = "names a Tailscale MagicDNS host"

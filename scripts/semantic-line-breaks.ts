@@ -47,15 +47,9 @@ const PARSER_MISSING =
 
 const USAGE = "usage: bun scripts/semantic-line-breaks.ts [--write] <file.md>...\n";
 
-/** A list item's own lines, or a table row, longer than this many screen rows fails R3. */
 const MAX_SCREEN_ROWS = 50;
 const SCREEN_WIDTH = 100;
-/**
- * In a paragraph it re-lays out, `--write` breaks a line longer than this after `; ` or `: `, or
- * before ` —`. The check has no such limit, so a paragraph it accepts keeps its long lines.
- */
 const MAX_LINE = 160;
-/** Neither part of such a break may be shorter than this, indentation excluded. */
 const MIN_PART = 40;
 
 const BLANK = /^[ \t]*$/;
@@ -67,9 +61,7 @@ const ATX_HEADING = /^#{1,6}(?:[ \t]|$)/;
 const SETEXT_UNDERLINE = /^(?:=+|-+)[ \t]*$/;
 const THEMATIC_BREAK = /^([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
 const ITEM_MARKER = /^(?:([-*+])|(\d{1,9})[.)])(?=[ \t]|$)/;
-/** A link reference definition: its destination, if on this line, and what follows it. */
 const LINK_DEFINITION = /^\[[^\]]+\]:[ \t]*(?:(<[^>]*>|[^ \t]+)[ \t]*)?(.*)$/;
-/** A link destination at the start of a definition's second line, and what follows it. */
 const LINK_DESTINATION = /^(?:<[^>]*>|[^ \t]+)[ \t]*(.*)$/;
 const TITLE_CLOSERS: Partial<Record<string, string>> = { '"': '"', "'": "'", "(": ")" };
 /** A GFM table delimiter row, trimmed, if it holds a `|`: micromark reads `---` as an underline. */
@@ -115,18 +107,11 @@ const TASK_BOX_LINE = /^[ \t]*(?:(?:[-+*]|\d+[.)])[ \t]+)+\[[ xX]\][ \t]*$/;
  * name character, so `<preview` is no match.
  */
 const VERBATIM_OPEN = /<(pre|code|tt|kbd|samp|textarea|script|style)(?![A-Za-z0-9-])/i;
-/** Whitespace inside inline HTML: spaces and tabs, and at most one line ending. */
 const TAG_SPACE = String.raw`[ \t]*(?:\r?\n[ \t]*)?`;
-/** CommonMark's open tag: a tag name, attributes each led by whitespace, an optional `/`, `>`. */
 const OPEN_TAG = new RegExp(
   String.raw`<[A-Za-z][A-Za-z0-9-]*(?:(?=[ \t\r\n])${TAG_SPACE}[A-Za-z_:][A-Za-z0-9_.:-]*(?:${TAG_SPACE}=${TAG_SPACE}(?:[^ \t\r\n"'=<>${"`"}]+|'[^']*'|"[^"]*"))?)*${TAG_SPACE}/?>`,
   "y"
 );
-/**
- * CommonMark's other inline raw HTML, read at a `<`: a closing tag, a comment, a processing
- * instruction, a declaration and CDATA; then its autolinks, a URI (no ASCII control character,
- * space, `<` or `>`) and an email address.
- */
 const INLINE_HTML: readonly RegExp[] = [
   new RegExp(`</[A-Za-z][A-Za-z0-9-]*${TAG_SPACE}>`, "y"),
   /<!--(?:-?>|[\s\S]*?-->)/y,
@@ -149,7 +134,6 @@ const YAML_DOCUMENT_END = /^\.\.\.[ \t]*\r?$/;
 
 const SENTENCE_MARKS = ".!?";
 const SENTENCE_CLOSERS = ")]\"'*_”’";
-/** A sentence start; `(` opens one only before a capital or a backtick: `(The cost is…)`. */
 const SENTENCE_START = /^(?:[\p{Lu}a-z0-9`["“]|\*\*|\([\p{Lu}`])/u;
 const ABBREVIATIONS = [
   "e.g.",
@@ -174,14 +158,11 @@ const ABBREVIATIONS = [
   "et al.",
   "pp.",
 ];
-/** A numbered label a bold or italic span opens with, not a sentence end: `**4a.`, `_2._`. */
 const EMPHASIS_LABEL = /(?:^|[^\p{L}\p{N}*_])(?:\*\*|__|\*|_)\(?\d{1,3}[A-Za-z]?\.$/u;
 const LETTER_OR_DIGIT = /[\p{L}\p{N}]/u;
-/** Text up to a `.` that numbers an item or heading, not a sentence end: `1.`, `- 12.`, `## 3.`. */
 const LIST_MARKER_PREFIX = /^[ \t]*(?:#{1,6}[ \t]+)?(?:(?:[-*+]|\d{1,9}[.)])[ \t]+)*\d{1,9}\.$/;
 /** The whitespace `tr -s '[:space:]' ' '` folds. */
 const WHITESPACE_RUN = /[ \t\n\v\f\r]+/g;
-/** One character of that whitespace. */
 const WHITESPACE_CHAR = /[ \t\n\v\f\r]/;
 
 type LineKind = "blank" | "fence" | "code" | "table" | "heading" | "html" | "text" | "other";
@@ -194,34 +175,25 @@ interface Paragraph {
 
 interface LineInfo {
   kind: LineKind;
-  /** The line holds a list item's marker. */
   itemStart: boolean;
   paragraph?: Paragraph;
-  /**
-   * The line is in the first block whose raw HTML matches VERBATIM_OPEN, or after it: `--write`
-   * leaves it byte for byte, and R1 and R2 do not read it.
-   */
   verbatim?: boolean;
 }
 
 interface ListItem {
   first: number;
-  /** The item's last non-blank line. */
   last: number;
   contentColumn: number;
 }
 
 interface VerbatimFrom {
-  /** 0-based index of the line holding the tag. */
   line: number;
-  /** The tag name in angle brackets, lower-cased, e.g. `<pre>`. */
   tag: string;
 }
 
 interface Blocks {
   lines: LineInfo[];
   items: ListItem[];
-  /** Where markVerbatim found the first verbatim open, if anywhere. */
   verbatimFrom: VerbatimFrom | undefined;
 }
 
@@ -239,24 +211,17 @@ interface ItemMarker {
   contentColumn: number;
 }
 
-/** What the next line of a link reference definition may still hold. */
 type DefinitionTail = "destination" | "title" | { closer: string };
 
 type BlockStart =
   | { type: "item"; marker: ItemMarker }
   | { type: "fence"; fence: Fence }
-  /** `end` is the text whose line ends the block, undefined when the start line already did. */
   | { type: "html"; end: RegExp | undefined }
   | { type: "definition"; tail: DefinitionTail | undefined }
   | { type: "code" | "table" | "heading" | "underline" | "other" };
 
 interface Finding {
   line: number;
-  /**
-   * The column of the character the finding is about: the last character of the sentence before
-   * the break for R1, the line's first column for R2 and R3. `--write` follows that character back
-   * to its line in the file on disk.
-   */
   column: number;
   rule: 1 | 2 | 3;
   message: string;
@@ -292,7 +257,6 @@ function parseItemMarker(line: string, at: number): ItemMarker | undefined {
   };
 }
 
-/** Index of the first `char` at or after `from` that no backslash escapes, or -1. */
 function unescapedIndex(text: string, char: string, from: number): number {
   for (let at = from; at < text.length; at++) {
     if (text[at] === "\\") at++;
@@ -301,7 +265,6 @@ function unescapedIndex(text: string, char: string, from: number): number {
   return -1;
 }
 
-/** How many cells a table row holds: an outer `|` on either side does not separate two. */
 function tableCells(row: string): number {
   const text = row.trim();
   let cells = 1;
@@ -313,7 +276,6 @@ function tableCells(row: string): number {
   return cells;
 }
 
-/** What may follow a link reference definition whose line holds `rest` after its destination. */
 function definitionTail(rest: string): DefinitionTail | undefined {
   if (rest === "") return "title";
   const closer = TITLE_CLOSERS[rest.charAt(0)];
@@ -398,12 +360,6 @@ function blockStart(
   return undefined;
 }
 
-/**
- * Sorts each line into the block it belongs to, CommonMark-style: a leading YAML front matter
- * block, fences, indented code, tables, HTML blocks, link reference definitions, paragraphs (lazy
- * continuation lines included), list items and the lines that are none of these. Check and write
- * both read the document through this.
- */
 function scanBlocks(source: readonly string[]): Blocks {
   const lines: LineInfo[] = [];
   const items: ListItem[] = [];
@@ -445,7 +401,6 @@ function scanBlocks(source: readonly string[]): Blocks {
     }
   };
 
-  // A marker line may hold nested markers, then any block, then paragraph text.
   const openItems = (
     index: number,
     line: string,
@@ -483,7 +438,6 @@ function scanBlocks(source: readonly string[]): Blocks {
       inParagraph && matched === open.length,
       next
     );
-    // Inside a table, indented text and a delimiter row are rows too.
     if (
       table &&
       (start === undefined || start.type === "code" || DELIMITER_ROW.test(line.trim()))
@@ -511,7 +465,6 @@ function scanBlocks(source: readonly string[]): Blocks {
     return start.type === "item" ? openItems(index, line, start.marker, next) : openBlock(start);
   };
 
-  /** Whether the line goes on with the link reference definition above it, a title or its rest. */
   const continuesDefinition = (tail: DefinitionTail, line: string): boolean => {
     const text = line.trim();
     definition = undefined;
@@ -548,7 +501,6 @@ function scanBlocks(source: readonly string[]): Blocks {
       html = undefined;
     }
     if (fence) {
-      // A closing fence is indented at most three columns past its container's content column.
       const run = FENCE_CLOSE.exec(line)?.[1] ?? "";
       const fenceIndent = indentLength(line) - (innermost?.contentColumn ?? 0);
       if (fenceIndent <= 3 && run.startsWith(fence.char) && run.length >= fence.length) {
@@ -574,14 +526,6 @@ function scanBlocks(source: readonly string[]): Blocks {
   return { lines, items, verbatimFrom: markVerbatim(source, lines, frontMatter + 1) };
 }
 
-/**
- * Marks verbatim the lines of the first block, read in document order from line `from`, whose raw
- * HTML matches VERBATIM_OPEN, and every line after it to the end of the file. A paragraph is one
- * block, and so is a run of lines of one other kind up to the next list item's marker. An HTML
- * block's raw HTML is its whole text; another block's is the inline HTML proseMask reads, so a tag
- * named in a code span, an autolink or escaped text counts for nothing. Fences and indented code
- * hold none. Returns the line and tag of the match, or undefined when there is none.
- */
 function markVerbatim(
   source: readonly string[],
   lines: LineInfo[],
@@ -613,7 +557,6 @@ function markVerbatim(
   return undefined;
 }
 
-/** Says on stderr where a verbatim element turns R1, R2 and `--write` off for the rest of the file. */
 function warnVerbatim(path: string, from: VerbatimFrom | undefined): void {
   if (from === undefined) return;
   process.stderr.write(
@@ -621,7 +564,6 @@ function warnVerbatim(path: string, from: VerbatimFrom | undefined): void {
   );
 }
 
-/** Index of the next run of exactly `length` backticks at or after `from`, or -1. */
 function findBacktickRun(line: string, from: number, length: number): number {
   let at = from;
   while (at < line.length) {
@@ -642,7 +584,6 @@ function backtickRunLength(line: string, at: number): number {
   return end - at;
 }
 
-/** Index of the `)` that closes a link destination starting at `from`, or -1. */
 function destinationEnd(line: string, from: number): number {
   let depth = 0;
   for (let at = from; at < line.length; at++) {
@@ -672,14 +613,6 @@ function htmlEnd(text: string, from: number): number {
   return -1;
 }
 
-/**
- * Which characters of the text are prose: outside inline code spans, inline HTML (a tag or an
- * autolink, as htmlEnd reads it) and link destinations, read left to right, so whichever of a code
- * span and inline HTML starts first wins and a `<` inside a code span opens no tag.
- * A backtick run with no equal-length run after it in the text is literal text, and so is a `<`
- * that opens no inline HTML. The text may be a whole paragraph, its lines joined with `\n`.
- * Each inline HTML construct's start and end are pushed onto `html` when it is given.
- */
 function proseMask(text: string, html?: [number, number][]): boolean[] {
   const prose = new Array<boolean>(text.length).fill(true);
   let at = 0;
@@ -717,7 +650,6 @@ function proseMask(text: string, html?: [number, number][]): boolean[] {
   return prose;
 }
 
-/** A line of text and which of its characters are prose, as proseMask reads them. */
 interface Masked {
   text: string;
   prose: boolean[];
@@ -779,10 +711,6 @@ function sentenceBreaks(line: string, prose = proseMask(line)): number[] {
   return breaks;
 }
 
-/**
- * The index of each space a line longer than MAX_LINE may break at: after `; ` or `: `, or before
- * ` —`.
- */
 function longLineBreaks({ text, prose }: Masked): number[] {
   const breaks: number[] = [];
   for (let space = 1; space < text.length - 1; space++) {
@@ -796,10 +724,6 @@ function longLineBreaks({ text, prose }: Masked): number[] {
   return breaks;
 }
 
-/**
- * The line cut at each of the given spaces, the spaces dropped. A cut that would start a line with
- * text that opens a block or ends the paragraph is skipped.
- */
 function cutLine(line: Masked, cuts: readonly number[]): Masked[] {
   let kept = [...cuts];
   for (;;) {
@@ -813,7 +737,6 @@ function cutLine(line: Masked, cuts: readonly number[]): Masked[] {
   }
 }
 
-/** Breaks a line longer than MAX_LINE, left to right, while what is left is still too long. */
 function wrapLongLine(line: Masked, indent: string): string[] {
   const { text } = line;
   if (text.length <= MAX_LINE) return [text];
@@ -856,7 +779,6 @@ function joinParagraph(source: readonly string[]): Masked[] {
       HARD_BREAK.test(previous.text) ||
       mask[lineBreak] !== true ||
       startsBlock(line.slice(indent)) ||
-      // The line above stands alone.
       TASK_BOX_LINE.test(above) ||
       HTML_TAG_LINE.test(above.trimStart()) ||
       RULE_LIKE_LINE.test(above)
@@ -872,7 +794,6 @@ function joinParagraph(source: readonly string[]): Masked[] {
   return logical;
 }
 
-/** R2: a list item that starts right after a non-blank line, unless the item's line is verbatim. */
 function needsBlankBefore(
   lines: readonly string[],
   info: LineInfo | undefined,
@@ -886,7 +807,6 @@ function needsBlankBefore(
   );
 }
 
-/** A paragraph R1 reads, its lines, those lines joined with `\n`, and sentenceBreaks over them. */
 interface ParagraphBreaks {
   paragraph: Paragraph;
   source: string[];
@@ -947,7 +867,6 @@ function relayout(text: string, blocks: Blocks): string {
   return out.join("\n") + (trailingNewline ? "\n" : "");
 }
 
-/** Where the two texts differ once whitespace runs are folded to one space, or undefined. */
 function foldedDifference(before: string, after: string): string | undefined {
   const a = before.replace(WHITESPACE_RUN, " ");
   const b = after.replace(WHITESPACE_RUN, " ");
@@ -1005,10 +924,6 @@ function renderedForm(node: ParsedNode, inText: boolean, exact: boolean): unknow
   return form;
 }
 
-/**
- * Which top-level blocks render exactly, whitespace in their text included: the first whose
- * subtree holds an HTML node whose raw value matches VERBATIM_OPEN, and every block after it.
- */
 function exactBlocks(blocks: readonly ParsedNode[]): boolean[] {
   const opens = (node: ParsedNode): boolean =>
     (node.type === "html" && VERBATIM_OPEN.test(node.value ?? "")) ||
@@ -1017,7 +932,6 @@ function exactBlocks(blocks: readonly ParsedNode[]): boolean[] {
   return blocks.map((_, n) => first !== -1 && n >= first);
 }
 
-/** Parses markdown into its top-level blocks. */
 type Parse = (text: string) => ParsedNode[];
 
 /**
@@ -1069,7 +983,6 @@ async function loadParser(): Promise<Parse | undefined> {
   return undefined;
 }
 
-/** The first top-level block whose rendering differs between the two texts, or undefined. */
 function renderDifference(parse: Parse, before: string, after: string): string | undefined {
   const blocksBefore = parse(before);
   const blocksAfter = parse(after);
@@ -1245,7 +1158,6 @@ const LENIENT_UTF8 = new TextDecoder("utf-8");
 const STRICT_UTF8 = new TextDecoder("utf-8", { fatal: true });
 const BYTE_ORDER_MARK = "\uFEFF";
 
-/** Whether the bytes start with UTF-8's byte order mark (EF BB BF). */
 function hasByteOrderMark(bytes: Uint8Array): boolean {
   return bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf;
 }
@@ -1255,7 +1167,6 @@ async function readText(path: string): Promise<string | undefined> {
   return bytes === undefined ? undefined : LENIENT_UTF8.decode(bytes);
 }
 
-/** Exit 1 when a file has a finding, and 2, which wins, when a file cannot be read. */
 async function checkFiles(paths: readonly string[]): Promise<number> {
   let status = 0;
   for (const path of paths) {

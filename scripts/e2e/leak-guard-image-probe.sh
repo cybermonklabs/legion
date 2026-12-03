@@ -89,7 +89,6 @@ must() {
   fi
 }
 
-# says <text> <fragment> -> yes|no. The fragment is quoted, so it is matched literally.
 says() {
   case "$1" in
     *"$2"*) echo yes ;;
@@ -282,8 +281,6 @@ for shape in --revision --tag --tracked; do
 done
 echo "listed and not driven here:${undriven:- none}"
 
-# branch_of <case> is the ref the case pushes under: the refusable host for the branch-name case,
-# a name that holds nothing for every other.
 branch_of() {
   case "$1" in
     branch) printf 'probe-%s' "$refusable_host" ;;
@@ -324,10 +321,6 @@ match_line_of() {
   printf '%s: %s: matched "%s" on line %s: "%s"' "$record" "$rule_class" "$refusable_host" "$n" "$line"
 }
 
-# failure_of <variant> is what a setup failure must say it met: the shared check's two failures in
-# the guard's words for them (packages/daemon/internal/leakguard/check.go), and the rule file's two
-# naming the file, the variable that named it and why it cannot be used (Guard.rules,
-# packages/daemon/internal/leakguard/leakguard.go).
 failure_of() {
   case "$1" in
     no-check) printf 'the shared public leak check could not be found' ;;
@@ -395,7 +388,6 @@ jj_case_commit() {
   must jj -R "$1" new
 }
 
-# A jj repository with origin added at the URL given and nothing else.
 jj_init() { # jj_init <workspace> <url>
   must jj git init "$1"
   must jj -R "$1" git remote add origin "$2"
@@ -502,8 +494,6 @@ run_case() { # run_case <shape> <case> <variant>
     git)
       git_base "$workspace"
       git_case_commit "$workspace" "$kase"
-      # git pushes to the URL itself. The local-path case's repository has origin at the bare
-      # repository's path as well, so it has a remote and every remote it has is a local path.
       if [ "$variant" = local-path ]; then
         must "$real_git" -C "$workspace" remote add origin "$bare"
       fi
@@ -527,7 +517,6 @@ run_case() { # run_case <shape> <case> <variant>
       must jj -R "$workspace" bookmark set "$branch" -r @-
       ;;
     jj-deleted)
-      # A ref change with no commit: the remote holds the bookmark and the push deletes it.
       seed_remote_bookmark "$bare" "$branch" "$seed"
       jj_init "$workspace" "$url"
       must jj -R "$workspace" git fetch --remote origin

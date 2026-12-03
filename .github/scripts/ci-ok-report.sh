@@ -182,7 +182,6 @@ fi
 # result the reporting job is handed; both are read the same way all the same.
 shutdown_killed() { # shutdown_killed <job>: true when that job's failure was a runner shutdown
   local kills
-  # A refused read is not a kill: runner_shutdown_kills has warned, and the failure stands.
   kills=$(runner_shutdown_kills "$1") || return 1
   [ -n "$kills" ]
 }

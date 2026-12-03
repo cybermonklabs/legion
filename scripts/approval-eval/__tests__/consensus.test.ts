@@ -23,46 +23,14 @@ import type { RecipeName } from "../recipes";
 import { type Endpoint, type JudgementRow, rowOf } from "../round-io";
 import { MINIMUM_DECIDED } from "../stats";
 
-/**
- * The consensus reading over hand-written rows: nothing here reads a corpus directory, a round
- * directory or Dispatch, and nothing makes a call. What it holds the reading to is the rules it
- * claims - a subset of the cases every arm of a group answered the same way, its coverage of the
- * slice, its disagreement rate with the person and the exact bound on it, the two kinds of error
- * apart, the floor of 45 cases under which no bound is printed, the majority rule beside
- * unanimity, and the always-approve baseline restricted to the same subset.
- *
- * The bounds below were computed a second way, by the exact binomial sum the Clopper-Pearson
- * bound inverts, in pure Python:
- *
- * ```
- * python3 -c "
- * from math import comb
- * def cp_upper(f, n, c=0.9):
- *     lo, hi = 0.0, 1.0
- *     for _ in range(200):
- *         mid = (lo + hi) / 2
- *         s = sum(comb(n, k) * mid ** k * (1 - mid) ** (n - k) for k in range(f + 1))
- *         lo, hi = (mid, hi) if s > 1 - c else (lo, mid)
- *     return (lo + hi) / 2
- * for f, n in [(3, 60), (0, 50), (12, 60)]:
- *     print(f, n, '%.6f' % cp_upper(f, n))
- * "
- * ```
- *
- * which prints 0.107965 for 3 of 60, 0.045007 for none of 50 and 0.281867 for 12 of 60.
- */
-
-/** The two labels every case of this file offers, which is what a verdict is one of. */
 const APPROVE = "Approve";
 const CHANGES = "Request changes";
 
-/** The three models the arms of this file stand on, which is what a family is. */
 const MODELS = ["anthropic/claude-opus-5-5", "anthropic/claude-fable-5-1", "jev-latest"] as const;
 
 /** How many judgements each case and arm carries here, as the round asks of them. */
 const JUDGEMENTS = 5;
 
-/** One case of the corpus, with only the fields the reading reads named. */
 function caseRow(
   caseId: string,
   options: { kind?: CaseKind; verdict?: CaseVerdict | null } = {}
@@ -109,7 +77,6 @@ function caseRow(
   };
 }
 
-/** One judgement row, with only the fields the reading reads named. */
 function judgementRow(
   arm: string,
   caseId: string,
@@ -147,7 +114,6 @@ function judgementRow(
   };
 }
 
-/** Every judgement of one arm over one case, all of them the same answer unless told otherwise. */
 function armRows(
   arm: string,
   caseId: string,
@@ -157,17 +123,14 @@ function armRows(
   return answers.map((verdict, at) => judgementRow(arm, caseId, at, verdict, options));
 }
 
-/** The same answer, as many times as the round asks for. */
 function same(verdict: string[], times = JUDGEMENTS): string[][] {
   return Array.from({ length: times }, () => verdict);
 }
 
-/** The arms of one recipe on the three models, named as the round names them. */
 function armsOfRecipe(recipe: RecipeName): ArmName[] {
   return MODELS.map((model) => ({ name: `${recipe}-${shortModel(model)}`, recipe, model }));
 }
 
-/** The readings of a hand table, which is what every subset below is taken over. */
 function readHand(rows: readonly JudgementRow[], cases: readonly CaseRow[]) {
   const corpus = new Map(cases.map((row) => [row.caseId, row]));
   const caseIds = sliceCaseIds(rows, corpus);
@@ -216,19 +179,15 @@ describe("agreementOf", () => {
   ];
   const arms = armsOfRecipe("bare");
   const rows = [
-    // Every arm approves, and so did the person.
     ...arms.flatMap((arm) =>
       armRows(arm.name, "all-approve", same([APPROVE]), { model: arm.model })
     ),
-    // Every arm approves, and the person asked for changes: one false approval.
     ...arms.flatMap((arm) =>
       armRows(arm.name, "all-changes", same([APPROVE]), { model: arm.model })
     ),
-    // Two arms approve and the third does not: a majority, and no unanimity.
     ...armRows("bare-opus-5-5", "split", same([APPROVE]), { model: MODELS[0] }),
     ...armRows("bare-fable-5-1", "split", same([APPROVE]), { model: MODELS[1] }),
     ...armRows("bare-jev-latest", "split", same([CHANGES]), { model: MODELS[2] }),
-    // One arm's judgements tie, so it has no verdict and agrees with nobody.
     ...armRows("bare-opus-5-5", "undecided", same([APPROVE]), { model: MODELS[0] }),
     ...armRows("bare-fable-5-1", "undecided", same([APPROVE]), { model: MODELS[1] }),
     ...armRows("bare-jev-latest", "undecided", [[APPROVE], [APPROVE], [CHANGES], [CHANGES]], {
@@ -404,7 +363,6 @@ describe("consensusLines", () => {
         armRows(
           arm.name,
           row.caseId,
-          // The jev arm asks for changes on the first three cases, and agrees on the rest.
           same([arm.model === MODELS[2] && at < 3 ? CHANGES : APPROVE]),
           { model: arm.model, recipe: "both" }
         )
@@ -414,7 +372,6 @@ describe("consensusLines", () => {
     const lines = consensusLines(groupsOf(arms), byArm, caseIds);
     const coverages = lines.map((line) => line.coverage);
     expect(coverages).toEqual([...coverages].sort((one, two) => two - one));
-    // Two subsets cover the whole slice here, and a tie in coverage is broken by name.
     expect(lines.filter((line) => line.coverage === 1).map((line) => line.name)).toEqual([
       "both: a majority of 3 agree",
       "both: fable-5-1 and opus-5-5 agree",
@@ -523,7 +480,6 @@ describe("readingsOf", () => {
     const corpus = new Map(cases.map((row) => [row.caseId, row]));
     const rows = [
       ...armRows("bare-opus-5-5", "one", same([CHANGES])),
-      // The same judgement written again, which the row store holds as the later of the two.
       judgementRow("bare-opus-5-5", "one", 0, [APPROVE]),
     ];
     const { arms, byArm } = readingsOf(rows, corpus, ["one"]);

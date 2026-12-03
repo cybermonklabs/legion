@@ -40,10 +40,8 @@ const WINDOW = "24h00m00s";
 const LAUNCHED_AT = Date.now() - 3 * 60 * MINUTE;
 const LAST_WRITE_MS = LAUNCHED_AT + 60 * MINUTE;
 
-/** An instant `offset` after the launch, in the shape every record of the store carries. */
 const at = (offset: number): string => new Date(LAUNCHED_AT + offset).toISOString();
 
-/** One record of a session's JSONL. */
 const line = (offset: number, fields: Record<string, unknown>): string =>
   JSON.stringify({ ...fields, timestamp: at(offset) });
 
@@ -69,7 +67,6 @@ interface Fixture {
   readonly tailInPart?: true;
 }
 
-/** The arrival of every session below, two minutes after its launch. */
 const ARRIVED = 2 * MINUTE;
 const ARRIVAL = at(ARRIVED);
 
@@ -107,7 +104,6 @@ const UNANSWERED: Fixture = {
   role: "example-tester",
   lines: [
     card(ARRIVED, { envoyCard: "11110000-0000-7000-8000-000000000003", handOver: "prompt-setup" }),
-    // No assistant message follows, so the wait is no measured wait; this is the last record.
     line(40 * MINUTE, { type: "message", message: { role: "user", content: "a turn of its own" } }),
   ],
 };
@@ -276,9 +272,6 @@ const EXPECTED: string[] = [
   waitLine("23m00s", "open: bash  longest call in the wait bash 18m00s", "run-active", HELD),
   "",
   `waits of ${THRESHOLD} or more with no bash or task call open: ${UNHELD_OVER}`,
-  // Every reported wait carries the host state at the hand-over: the stamped card prints the
-  // state it carries, the card whose `details` hold a replay frame and no state prints
-  // `unstamped`, and the inert card prints `inert`.
   waitLine("15m00s", NO_CALL, "startup", STAMPED),
   waitLine("14m00s", NO_CALL, "unstamped", UNSTAMPED),
   waitLine("13m00s", NO_CALL, "inert", INERT),
@@ -292,8 +285,6 @@ const EXPECTED: string[] = [
   `  38m00s to the session's last record  ${ARRIVAL}  ${NO_CALL}  hand-over: prompt-setup  ` +
     labelOf(UNANSWERED),
   "",
-  // The verdict counts the five arrivals an assistant message answered, the notice left out, and
-  // fails on the one held wait above.
   `verdict: ${MEASURED} arrivals measured, ${MEASURED} waited ${THRESHOLD} or more, ` +
     `${HELD_OVER} of those with a bash or task call open. ` +
     "The measurement passes only while that last count is 0.",
