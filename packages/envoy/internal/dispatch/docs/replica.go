@@ -270,6 +270,9 @@ type renderPathCounts struct {
 	// residentReadBuilds counts builds started by resident reads, one per cache miss shared
 	// by all readers of that generation while the build is in progress.
 	residentReadBuilds atomic.Uint64
+	// residentReadJoins counts resident reads that found a build of their generation in
+	// flight and waited for it instead of starting one.
+	residentReadJoins atomic.Uint64
 }
 
 // maxTouchedBlocks is the most top-level blocks one update may change a type in and still be

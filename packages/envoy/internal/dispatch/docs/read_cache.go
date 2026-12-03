@@ -238,6 +238,7 @@ func (r *renderedReplica) residentRead(ctx context.Context, live *crdt.Doc) (rea
 		return read, nil, nil
 	}
 	if !lead {
+		r.paths.residentReadJoins.Add(1)
 		select {
 		case <-ctx.Done():
 			return nil, nil, ctx.Err()

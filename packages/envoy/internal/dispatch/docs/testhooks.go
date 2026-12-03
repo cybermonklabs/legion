@@ -308,6 +308,11 @@ func (s *Service) ResidentReadBuildsForTest() int64 {
 	return int64(s.renderPaths.residentReadBuilds.Load())
 }
 
+// ResidentReadJoinsForTest counts resident reads that waited for a build of their generation.
+func (s *Service) ResidentReadJoinsForTest() int64 {
+	return int64(s.renderPaths.residentReadJoins.Load())
+}
+
 // documentRenders is the record a test installs over every rendering of a document tree this
 // package makes, in place of a hook field on Service: the renders are made by the package's
 // render helpers (countDocumentRender), which hold no service. A render loads it and, outside a
