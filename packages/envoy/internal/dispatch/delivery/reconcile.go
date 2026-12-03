@@ -201,6 +201,12 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	defer githubreads.Finish(caller, attempt, r.gitHubReads, nil)
 	now := time.Now()
 	headErr := r.reconcilePullRequestHeads(ctx, now)
+	// The intake records the effects of each delivery it applies whether or not delivery is
+	// configured (a pull request's head among them), so their prune runs beside the head pass,
+	// ahead of every step the settings gate. A failure is logged, and the next pass prunes again.
+	if _, err := PruneAppliedDeliveries(ctx, r.pool, now.Add(-AppliedDeliveriesKept)); err != nil {
+		slog.Error("dispatch delivery: prune the applied deliveries", "error", err)
+	}
 	// Where the pass returns before record() below exists, the head pass's failure can only be
 	// logged. At the GetSettings arm there is no delivery_settings row to write it in, or none
 	// that could be read; at the deploy_repo split and permission arms below, r.fail does write
@@ -309,9 +315,6 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 		record("record issue.deployed events", err)
 	} else if written > 0 {
 		slog.Info("dispatch delivery: recorded issue.deployed", "events", written, "by", "reconcile")
-	}
-	if _, err := PruneAppliedDeliveries(ctx, r.pool, time.Now().Add(-AppliedDeliveriesKept)); err != nil {
-		record("prune the applied deliveries", err)
 	}
 
 	if len(failures) > 0 {

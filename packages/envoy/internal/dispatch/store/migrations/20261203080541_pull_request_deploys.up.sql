@@ -15,13 +15,22 @@
 --                      waiting line and the issue.deployed event.
 --   pull_request_deploys_deploy
 --                      the pull requests one deploy shipped.
+--   deploys_repository_deployed
+--                      a repository's deploys in deployed_at order, by the repository's name in
+--                      lower case: the attribution step's candidates of a pull request (deploys
+--                      recorded and deployed at or after its merge, oldest first) and its listing's
+--                      test of whether a pull request has one.
 --
 -- The table is new and holds no row; a pull request merged before this release reads waiting until
 -- the step reaches it, oldest merge first. The release before this one neither reads nor writes
--- it, and reads the time rule it replaces. The census answers 0.
+-- it, and reads the time rule it replaces. The index on deploys is a plain create index in the
+-- runner's transaction: it holds SHARE on deploys while it builds, so a deploy write waits for
+-- the build and no read does; deploys holds one row for each deploy recorded, which the census's
+-- table limit bounds. The census answers 0.
 --
 -- The way back is an image rollback alone. By hand, with no process of this release serving:
 --
+-- drop index deploys_repository_deployed;
 -- drop table pull_request_deploys;
 -- delete from schema_migrations where version = 20261203080541;
 create table pull_request_deploys (
@@ -33,3 +42,4 @@ create table pull_request_deploys (
     primary key (repo, number)
 );
 create index pull_request_deploys_deploy on pull_request_deploys (deploy_id);
+create index deploys_repository_deployed on deploys (lower(repo), deployed_at);

@@ -40,12 +40,20 @@ const attributionPassPullRequests = 200
 // rest of the pass, attributionBackfillCalls among it, theirs.
 const attributionPassCalls = 100
 
+// A deploy is a candidate for a pull request only where it was recorded and deployed at or after
+// the merge. A deploy that happened before the merge cannot hold the merge commit, so the bound
+// removes only pairs that answer "does not hold" and changes no attribution. Each bound covers a
+// case the other misses: recorded_at a sender's deployed_at later than the truth, and deployed_at
+// a row recorded late, such as the first RecordProductionDeploys pass, which records every
+// historical deploy at once.
+
 // unattributedPullRequestsQuery lists the merged pull requests the attribution step can still
 // attribute, oldest merge first: those with a merge commit and no row of pull_request_deploys, for
-// which some deploy of their repository recorded at or after the merge has no stored answer, or a
-// stored yes the step did not store a row for. A pull request every such deploy is known not to
-// hold waits, unlisted, for the next deploy, so a pull request no deploy ships never holds a place
-// another needs.
+// which some candidate deploy of their repository has no stored answer, or a stored yes the step did
+// not store a row for. A pull request every candidate is known not to hold waits, unlisted, for the
+// next deploy, so a pull request no deploy ships never holds a place another needs. commit_holds
+// keys one answer by (repo, commit_sha, merge_sha) and holds is never null, so "no answer or a
+// yes" is "no stored no".
 const unattributedPullRequestsQuery = `
 	select pr.repo, pr.number, pr.merge_commit_sha, pr.merged_at
 	from delivery_pull_requests pr
@@ -53,21 +61,24 @@ const unattributedPullRequestsQuery = `
 		and not exists (select 1 from pull_request_deploys a where a.repo = lower(pr.repo) and a.number = pr.number)
 		and exists (
 			select 1 from deploys d
-			left join commit_holds h on h.repo = lower(d.repo) and h.commit_sha = d.commit_sha and h.merge_sha = pr.merge_commit_sha
-			where lower(d.repo) = lower(pr.repo) and d.recorded_at >= pr.merged_at and (h.holds is null or h.holds)
+			where lower(d.repo) = lower(pr.repo) and d.recorded_at >= pr.merged_at and d.deployed_at >= pr.merged_at
+				and not exists (
+					select 1 from commit_holds h
+					where h.repo = lower(d.repo) and h.commit_sha = d.commit_sha and h.merge_sha = pr.merge_commit_sha and not h.holds
+				)
 		)
 	order by pr.merged_at, pr.repo, pr.number
 	limit $1`
 
-// deployCandidatesQuery is, for one pull request, each deploy of its repository recorded at or after
-// its merge, in order of deployed_at then id, with the answer commit_holds stores for the pair of
-// the deploy's commit and the merge commit, null where none is stored: one statement for every pair
-// of the pull request.
+// deployCandidatesQuery is, for one pull request, each candidate deploy of its repository, in order
+// of deployed_at then id, with the answer commit_holds stores for the pair of the deploy's commit
+// and the merge commit, null where none is stored: one statement for every pair of the pull
+// request.
 const deployCandidatesQuery = `
 	select d.id, d.commit_sha, h.holds
 	from deploys d
 	left join commit_holds h on h.repo = lower(d.repo) and h.commit_sha = d.commit_sha and h.merge_sha = $3
-	where lower(d.repo) = lower($1) and d.recorded_at >= $2
+	where lower(d.repo) = lower($1) and d.recorded_at >= $2 and d.deployed_at >= $2
 	order by d.deployed_at, d.id`
 
 type unattributedPullRequest struct {
@@ -88,9 +99,11 @@ type deployCandidate struct {
 // asks GitHub (Branches.CommitHolds) for each pair the store lacks, oldest deploy first, until one
 // deploy holds the merge, which it stores as the pull request's deploy. Each ask takes one call of
 // the pass's allowance (attributionPassCalls), and the pass ends when the allowance is spent: the
-// pairs it did not reach wait for the next pass. An answer GitHub could not give (HoldUnknown)
-// ends the work on that pull request for the pass, so a later deploy is never taken for an earlier
-// one that was not read.
+// pairs it did not reach wait for the next pass. An answer GitHub could not give (HoldUnknown: a
+// repository the App cannot read, a rate limit, a 5xx) ends the work on that pull request and on
+// every later one of its repository for the pass, so a later deploy is never taken for an earlier
+// one that was not read, and a repository GitHub does not answer for costs one call a pass rather
+// than one for each of its pull requests.
 func (r *Reconcile) reconcileDeployAttribution(ctx context.Context) error {
 	pending, err := listUnattributedPullRequests(ctx, r.pool, attributionPassPullRequests)
 	if err != nil {
@@ -103,8 +116,13 @@ func (r *Reconcile) reconcileDeployAttribution(ctx context.Context) error {
 			slog.Info("dispatch delivery: attributed pull requests to deploys", "listed", len(pending), "pull_requests", attributed, "calls", budget.spent)
 		}
 	}()
+	unanswered := map[string]bool{}
 	for _, pr := range pending {
-		holder, spent, err := r.firstHoldingDeploy(ctx, pr, budget)
+		repo := strings.ToLower(pr.repo)
+		if unanswered[repo] {
+			continue
+		}
+		holder, answer, err := r.firstHoldingDeploy(ctx, pr, budget)
 		if err != nil {
 			return err
 		}
@@ -114,40 +132,59 @@ func (r *Reconcile) reconcileDeployAttribution(ctx context.Context) error {
 			}
 			attributed++
 		}
-		if spent {
+		switch answer {
+		case passSpent:
 			return nil
+		case passUnanswered:
+			unanswered[repo] = true
 		}
 	}
 	return nil
 }
 
+// passAnswer is how a pull request's turn of the attribution step ended.
+type passAnswer int
+
+const (
+	// passRead is a turn that read every candidate it needed: a holder, or none that holds.
+	passRead passAnswer = iota
+	// passSpent is a turn the pass's allowance ran out in, before the candidates did.
+	passSpent
+	// passUnanswered is a turn GitHub could not answer (HoldUnknown).
+	passUnanswered
+)
+
 // firstHoldingDeploy is the first deploy of pr's candidates whose commit holds its merge, 0 where
-// none does yet or the pass cannot tell; spent says the pass's allowance ran out before the
-// candidates did.
-func (r *Reconcile) firstHoldingDeploy(ctx context.Context, pr unattributedPullRequest, budget *callBudget) (holder int64, spent bool, err error) {
+// none does yet or the pass cannot tell, and how the turn ended. Two candidates of one commit (a
+// config-only roll, two programs of one build) are asked about once: the second takes the first's
+// answer and no call of the allowance.
+func (r *Reconcile) firstHoldingDeploy(ctx context.Context, pr unattributedPullRequest, budget *callBudget) (holder int64, ended passAnswer, err error) {
 	candidates, err := listDeployCandidates(ctx, r.pool, pr)
 	if err != nil {
-		return 0, false, fmt.Errorf("read the deploys that can hold %s#%d: %w", pr.repo, pr.number, err)
+		return 0, passRead, fmt.Errorf("read the deploys that can hold %s#%d: %w", pr.repo, pr.number, err)
 	}
+	asked := map[string]HoldAnswer{}
 	for _, candidate := range candidates {
-		answer := DoesNotHold
+		answer, known := asked[candidate.commit]
 		switch {
+		case known:
 		case candidate.stored != nil:
 			answer = holdAnswerOf(*candidate.stored)
 		case !budget.reserve(1):
-			return 0, true, nil
+			return 0, passSpent, nil
 		default:
 			answer = r.branches.CommitHolds(ctx, r.pool, r.github, pr.repo, candidate.commit, pr.merge, time.Now(), false)
 			budget.settle(1, 1)
 		}
+		asked[candidate.commit] = answer
 		switch answer {
 		case Holds:
-			return candidate.id, false, nil
+			return candidate.id, passRead, nil
 		case HoldUnknown:
-			return 0, false, nil
+			return 0, passUnanswered, nil
 		}
 	}
-	return 0, false, nil
+	return 0, passRead, nil
 }
 
 func listUnattributedPullRequests(ctx context.Context, pool *store.Pool, limit int) ([]unattributedPullRequest, error) {
