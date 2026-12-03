@@ -281,12 +281,15 @@ func restartsAtStepOne(t *testing.T, pool *pgxpool.Pool, engine *Engine, key str
 // that step names, a role the deployment defines among them: of the plan `critic implementer`, the
 // critic's step runs as step, the gate's opening starts the critic there, the owner stops task a at
 // it, and the person's todo restarts a at step 1, starting the critic again with the restart's
-// reason. The role is read on the task's walk at its first step (startAtFirstStep, Walk.endingRole),
-// the step's own role.
+// reason. The gate's start of the critic was never sent, so the restart's start takes its place in
+// the queue (Store.EnqueueStart): the one start of the critic left is the restart's, of step at
+// entry 2. The role is read on the task's walk at its first step (startAtFirstStep,
+// Walk.endingRole), the step's own role.
 //
 // The fault it catches is a restart that starts no worker where the first step's phase names no
 // role (its control: startAtFirstStep reading the role of the phase alone, phase.RoleFor(first),
-// which is none at step, so the critic is never started again).
+// which is none at step, so the restart starts nothing, the one start of the critic is the gate's,
+// at entry 1 with no restart reason, and the test fails).
 func TestATodoOnATaskStoppedAtADeploymentRolesFirstStepStartsThatRole(t *testing.T) {
 	t.Parallel()
 	const critic = claim.Role("critic")
@@ -318,12 +321,14 @@ func TestATodoOnATaskStoppedAtADeploymentRolesFirstStepStartsThatRole(t *testing
 	if issue := issueOf(t, pool, engine, root.Key); issue.Hold != nil {
 		t.Fatalf("%s after the todo holds %+v, want no hold", root.Key, issue.Hold)
 	}
+	// The gate's start of the critic was never sent, so the restart's start takes its place in the
+	// queue (Store.EnqueueStart): the one start that stands is the restart's.
 	starts := roleStartsOf(t, pool, root.Key, critic)
-	if len(starts) != 2 {
-		t.Fatalf("the critic's starts after the todo = %+v, want two: the gate's and the restart's", starts)
+	if len(starts) != 1 {
+		t.Fatalf("the critic's starts after the todo = %+v, want one: the restart's, in place of the gate's start, which was never sent", starts)
 	}
-	if last := starts[len(starts)-1]; last.Phase != phase.Step || !strings.Contains(last.Task, restartedBy) {
-		t.Fatalf("the critic's restart = %+v, want a start of step whose task holds %q", last, restartedBy)
+	if start := starts[0]; start.Phase != phase.Step || start.Entry != 2 || !strings.Contains(start.Task, restartedBy) {
+		t.Fatalf("the critic's start after the todo = %+v, want the restart's: a start of step at entry 2 whose task holds %q", start, restartedBy)
 	}
 }
 
