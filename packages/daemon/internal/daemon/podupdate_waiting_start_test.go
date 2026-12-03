@@ -32,6 +32,10 @@ const checkerRole = claim.Role("checker")
 var checkerWaits = pods.StartWaitsForPodPrefix + "checker of " + podUpdateIssue + ": the pod " + podUpdatePod +
 	" was built before the deployment defined checker; its update round or its release replaces it"
 
+// implementerWaits is the last error of a start of the implementer that waits for the rig's pod,
+// built from pods.StartWaitsForPodPrefix as checkerWaits is.
+var implementerWaits = pods.StartWaitsForPodPrefix + "implementer of " + podUpdateIssue
+
 // podBuiltBeforeChecker is the pod-update rig over roles whose issue pod, podUpdatePod, the runtime
 // says was built without the checker (runtime.IssuePodRoles).
 func podBuiltBeforeChecker(t *testing.T, roles ...podUpdateRole) *podUpdateRig {
@@ -51,14 +55,15 @@ func (r *podUpdateRig) startWaits(role claim.Role, lastError string, waits bool)
 
 // startWaitsClaim is startWaits for a start that names the claim it acts on
 // (record.SuperviseRequest.Claim), so its row waits on the slot of that claim rather than on the
-// role of its step: a second agent of one role, `…-implementer-2`, names its own token.
+// role of its step: a second agent of one role, `…-implementer-2`, names its own token. An empty
+// claim writes no claim key (nullif, jsonb_strip_nulls), as the daemon does, so startWaits reuses it.
 func (r *podUpdateRig) startWaitsClaim(role claim.Role, named claim.Token, lastError string, waits bool) int64 {
 	r.t.Helper()
 	var id int64
 	if err := r.pool.QueryRow(r.ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, created_at)
-		values ('supervise', $1, jsonb_build_object('op', 'start', 'tree', $1::text, 'role', $2::text, 'claim', $3::text, 'generation', 1), 0,
+		values ('supervise', $1, jsonb_strip_nulls(jsonb_build_object('op', 'start', 'tree', $1::text, 'role', $2::text, 'claim', nullif($3::text, ''), 'generation', 1)), 0,
 		now() + interval '1 day', '', $4) returning id`, podUpdateIssue, string(role), string(named), r.clock.Now()).Scan(&id); err != nil {
-		r.t.Fatalf("queue the start of %s: %v", named, err)
+		r.t.Fatalf("queue the start of %s: %v", role, err)
 	}
 	r.startTried(id, lastError, waits)
 	return id
@@ -333,7 +338,7 @@ func TestASlotWaitOutdatesAStandingDecline(t *testing.T) {
 	rig := newPodUpdateRigWith(t, podUpdateRigOptions{podLacks: map[claim.Role]string{"implementer-2": podUpdatePod}}, readyWorker(claim.RoleImplementer))
 	declineWriters[0].write(rig, rig.clock.Now())
 	rig.clock.advance(time.Minute)
-	rig.startWaitsClaim(claim.RoleImplementer, second, "the start waits for its issue's pod: implementer of "+podUpdateIssue, true)
+	rig.startWaitsClaim(claim.RoleImplementer, second, implementerWaits, true)
 	rig.tick()
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
 }
@@ -342,8 +347,9 @@ func TestASlotWaitOutdatesAStandingDecline(t *testing.T) {
 // reads the plan's slot drift (planSlotsDrift) and a persisted slot wait (startsWaitingForPod,
 // waitingStartDrift) over the pod of a round found open, so a slot-only round resumes across a
 // restart rather than ending. An operator's suspension holds the pod so the sweep does not end and
-// replace the round in the same tick. The control is bootIssuePodDrift dropping its planSlotsDrift
-// call, which loses the plan's slot reason.
+// replace the round in the same tick, and the rig's seeded breaking drift is cleared before the
+// tick so the slot drift and the slot wait, which only drain, keep the round alone (no Breaks). The
+// control is bootIssuePodDrift dropping its planSlotsDrift call, which loses the plan's slot reason.
 func TestABootReadingByIssueReadsThePlansSlotDriftAndAPersistedSlotWait(t *testing.T) {
 	t.Parallel()
 	member := suspendedRole(claim.RoleImplementer, supervise.SuspendedByOperator)
@@ -355,7 +361,8 @@ func TestABootReadingByIssueReadsThePlansSlotDriftAndAPersistedSlotWait(t *testi
 		slotsDrift: func(string, string) (runtime.DriftReasons, error) { return runtime.DriftReasons{slot}, nil },
 	}, member)
 	rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
-	rig.startWaitsClaim(claim.RoleImplementer, second, "the start waits for its issue's pod: implementer of "+podUpdateIssue, true)
+	rig.startWaitsClaim(claim.RoleImplementer, second, implementerWaits, true)
+	rig.rt.ScriptIssuePodDrift(podUpdateIssue)
 	rig.tick()
 	rig.awaitPosted(claim.RoleImplementer)
 	c := rig.claimOf(claim.RoleImplementer)
@@ -365,7 +372,7 @@ func TestABootReadingByIssueReadsThePlansSlotDriftAndAPersistedSlotWait(t *testi
 			t.Errorf("the boot reading records reasons %q, want it to name %q", c.UpdateReasons, want)
 		}
 	}
-	if c.UpdateRound != podUpdateRound {
-		t.Errorf("the round after the boot reading = %q, want it kept open %q", c.UpdateRound, podUpdateRound)
+	if c.UpdateRound != podUpdateRound || runtime.Breaks(c.UpdateReasons) {
+		t.Errorf("the round after the boot reading = %q reasons %q, want it kept open %q over drift that only drains", c.UpdateRound, c.UpdateReasons, podUpdateRound)
 	}
 }

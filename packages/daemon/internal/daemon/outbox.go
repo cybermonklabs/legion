@@ -3556,8 +3556,8 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// A start whose claim's slot or step's role the issue's live pod was built before waits on
 		// this row, before it creates, retrees or hands anything to a claim: a launch into that pod
 		// would replace it with the issue's disk, and only the pod's update round or its release may.
-		// The slot the claim runs in is resolved once at the record boundary (record.StartSlot): the
-		// slot of the claim's agent (claim.Token.Slot), which need not be its step's role, since the
+		// The slot the claim runs in is read by the record's one rule (record.StartSlot): the slot
+		// of the claim's agent (claim.Token.Slot), which need not be its step's role, since the
 		// slot of a second agent of one role (`implementer-2`) is a name no role has.
 		slot, err := record.StartSlot(payload.Role, payload.Claim)
 		if err != nil {
@@ -5973,22 +5973,21 @@ func podWaitWithNoReleaseWords(issue, pod string, role claim.Role, made string) 
 // workflow.NoRoleDiskHold's answer): what the read of the workspace found, or that the last read
 // failed (workflow.IdleHoldUnownedWorkspaceUnread), and what ends the wait. The words are for a
 // wait of an issue whose claims record no process in the pod and none waits on it, so no update
-// round can open while the decline stands, and the idle release, which reads the same decline by
-// the same rule, holds the pod. The controller agent reads it in its session and people read it
-// in its history, so it follows ASD-STE100.
+// round opens, and the idle release, which reads the same decline by the same rule, holds the pod.
+// The controller agent reads it in its session and people read it in its history, so it follows
+// ASD-STE100.
 func podWaitDeclinedWords(issue, pod string, role claim.Role, made string, hold workflow.IdleHold) string {
-	who := string(role)
 	found := "The last read of its workspace that did not fail found work that no branch or tag on origin holds."
 	ends := fmt.Sprintf("The wait ends when a role of %s starts or runs a turn, or when the pod goes. Have a role push that work first.", issue)
 	if hold == workflow.IdleHoldUnownedWorkspaceUnread {
 		found = "The last read of its workspace failed."
 		ends = fmt.Sprintf("The wait ends one hour after that read, when a role of %s starts or runs a turn, or when the pod goes.", issue)
 	}
-	then := fmt.Sprintf("No role runs in the pod, so the daemon opens no update round for it. Then the idle release reads the workspace again before it releases the pod. "+
-		"If no role of %s runs, start one in this pod, for example with `legion claims resume`.", issue)
 	return fmt.Sprintf("%s of %s cannot start. The pod %s of %s was made %s. %s "+
-		"The daemon keeps the pod and opens no update round for %s while that read stands. %s %s You are told this once.",
-		who, issue, pod, issue, made, found, who, ends, then)
+		"No role runs in the pod, so the daemon keeps the pod and opens no update round for it. %s "+
+		"Then the idle release reads the workspace again before it releases the pod. "+
+		"If no role of %s runs, start one in this pod, for example with `legion claims resume`. You are told this once.",
+		role, issue, pod, issue, made, found, ends, issue)
 }
 
 // enqueueNotice writes one controller notice of issue in a transaction of its own on the pool,
