@@ -21,6 +21,11 @@ type releasePass struct {
 	Run       func(ctx context.Context, env releasePassEnv) error
 }
 
+// run executes a pass that opens and finishes its own transactions before returning.
+func (p releasePass) run(ctx context.Context, env releasePassEnv) error {
+	return p.Run(ctx, env)
+}
+
 type releasePassEnv struct {
 	Database             *store.Store
 	Build                string

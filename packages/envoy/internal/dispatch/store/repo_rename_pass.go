@@ -65,7 +65,7 @@ const repoRenameLockNamespace int32 = 0x524E414D
 
 // repoRenameLockTimeout is how long a statement of the pass waits for a lock: the advisory lock
 // of a line that another process is writing, or a row that a request holds. A line that waits
-// longer fails and is logged, and the next boot writes it.
+// longer fails and is logged, and the next pass writes it.
 const repoRenameLockTimeout = `set local lock_timeout = '5s'`
 
 // repoRenamesLeftTimeout bounds each count of the rows left on an old name, the one before the
@@ -114,7 +114,7 @@ func (p RepoRenamePass) Err() error {
 	if p.Failures == 0 && p.Left.none() {
 		return nil
 	}
-	return fmt.Errorf("the pass failed %d times and left %v rows on an old name; the next boot tries again",
+	return fmt.Errorf("the pass failed %d times and left %v rows on an old name",
 		p.Failures, p.Left.LogValue())
 }
 
@@ -122,7 +122,7 @@ func (p RepoRenamePass) Err() error {
 // field of repoRenameLines, one transaction for each line, and then counts the rows that still
 // name an old name. It logs each field it wrote at INFO, each row it deleted at WARN, and each
 // line or count that failed at ERROR, and goes on after a failure. A failure caused by ctx, such as
-// the end of the boot's bound, fails the line in flight and each line after it; the count runs
+// the pass's deadline, fails the line in flight and each line after it; the count runs
 // all the same, under repoRenamesLeftTimeout. With no pairs it reads and writes nothing, and no
 // row can name an old name.
 //

@@ -55,21 +55,22 @@ var (
 // (parentStatusFixPass.run) holds no transaction and no ledger across its steps: its planning
 // transaction rolls back before the first step, each step commits its own in writeIssue, and its
 // record is a statement of its own, so the pass holds nothing when it returns and a later try of
-// the lease is not ordered after it; and the two boot one-shots that main runs before that fix
-// (api.RunParentStatusFixAtBoot) and that take a pending row or append an event hold nothing when
-// they return, so main holds neither when the fix runs: restoreDecidedWordings runs
-// docs.Service.RestoreDecidedWordings, which begins one transaction and commits it or rolls it
-// back before it returns; and repairIssueAsks runs api.RepairIssueAsks, which repairs each issue
-// in a transaction of its own (repairIssueAsksOf) that its ledger commits or its deferred rollback
-// ends.
+// the lease is not ordered after it. Each wording restoration commits or rolls back one ask
+// before it starts the next (docs.Service.restoreDecidedWording); the issue ask repair likewise
+// owns one transaction per issue (api.server.repairIssueAsksOf). Each attempt at a one-shot
+// repair (main.tryBootRepair) likewise finishes its own transactions before returning.
+// Each release pass (main.releasePass.run) also finishes its own transactions before returning.
 var ownTransactionFunctions = []string{
 	"docs.Service.settleOwedNow",
 	"api.server.settleIssueBeforeClose",
 	"api.server.sweepClosedIssueAsks",
 	"api.server.writeIssue",
 	"api.parentStatusFixPass.run",
-	"main.restoreDecidedWordings",
-	"main.repairIssueAsks",
+	"docs.Service.RestoreDecidedWordings",
+	"docs.Service.restoreDecidedWording",
+	"api.server.repairIssueAsksOf",
+	"main.tryBootRepair",
+	"main.releasePass.run",
 }
 
 // afterFuncPackages are the packages whose AfterFunc runs the function it is passed on a goroutine
@@ -157,7 +158,7 @@ func TestCopyLockOrderGuardFollowsTheLockTakers(t *testing.T) {
 		{"docs.lockProjectCopies", takesCopyLock},
 		{"docs.Service.SettleCopiesOf", takesCopyLock},
 		{"docs.Service.reconcileAskBlocks", takesCopyLock},
-		{"docs.Service.RestoreDecidedWordings", takesCopyLock | takesPendingRow},
+		{"docs.Service.restoreDecidedWording", takesCopyLock | takesPendingRow},
 		{"docs.Service.settleRoomWithin", takesCopyLock | takesPendingRow | appendsEvent},
 		{"api.server.transitionAskTx", takesCopyLock | takesPendingRow},
 		{"api.server.closeAskTx", takesCopyLock | takesPendingRow | appendsEvent},

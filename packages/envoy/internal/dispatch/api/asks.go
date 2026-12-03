@@ -1391,12 +1391,9 @@ func askReadPointers(asks []model.Ask) []*model.Ask {
 }
 
 // readAskForTransition reads one ask for the transition about to be applied, after the caller took
-// its owner's lock (requireOpenOwner). It takes no row lock: every writer of an ask while requests
-// are served - a transition, an edit, an approval request, move or carry, a settlement, an anchor
-// refresh - holds its owner's lock first, so two transitions of the same ask, and a reply against
-// a transition, run one after the other, and the ask read here holds still until this transaction
-// ends. (The boot's restoration of decided wordings, docs.RestoreDecidedWordings, runs before the
-// server serves anything.)
+// its owner's lock (requireOpenOwner). It takes no row lock: transitions, replies and all the
+// other writers of asks, including the leased wording restoration, take the owner lock first.
+// The ask read here holds still until this transaction ends.
 func (s *server) readAskForTransition(ctx context.Context, tx pgx.Tx, id string) (model.Ask, error) {
 	ask, err := scanAskRow(tx.QueryRow(ctx, `
 		select `+askRowColumns+`

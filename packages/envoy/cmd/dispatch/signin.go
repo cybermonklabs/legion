@@ -1,14 +1,12 @@
 package main
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"net/url"
 	"regexp"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -18,10 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/redact"
 	"github.com/sjawhar/envoy/internal/weborigin"
 )
-
-// plainRefreshTokenRetireTimeout bounds the boot's retirement of the refresh tokens people holds
-// in plain text, so a sign-in pool that does not answer delays the start by this much at most.
-const plainRefreshTokenRetireTimeout = 30 * time.Second
 
 // googleIssuer is Google's OpenID Connect issuer, the one issuer whose ID tokens carry `hd`, the
 // Workspace domain of the account. go-oidc also accepts a token whose `iss` is Google's schemeless
@@ -328,7 +322,7 @@ func signInFlowOn(boot bootConfig, c clock.Clock) *oidc.CodeFlow {
 // signed with (sessionSigningKey): the store seals each refresh token under the current key and
 // opens one sealed under any of them, and revokes a token stored in plain text at signIn's pool,
 // nil when boot configures none. A revocation the undiscovered issuer cannot take fails that one
-// token, which stays for the next boot.
+// token, which stays for the next repair pass.
 func openPeople(boot bootConfig, dataDir string, pool *store.Pool, signIn *oidc.CodeFlow) (*store.PgPeopleStore, auth.SigningKeys, error) {
 	signingKey, err := sessionSigningKey(boot, dataDir)
 	if err != nil {
@@ -339,19 +333,6 @@ func openPeople(boot bootConfig, dataDir string, pool *store.Pool, signIn *oidc.
 		revoker = signIn
 	}
 	return store.NewPgPeopleStore(pool, signingKey, revoker), signingKey, nil
-}
-
-// retirePlainRefreshTokens is the boot's retirement of the refresh tokens people holds in plain
-// text (store.PgPeopleStore.RetirePlainRefreshTokens), bounded by timeout on clk (bootTask): a pool
-// that does not answer, or has not been discovered, fails each token not yet revoked, and the start
-// goes on. It logs the counts, never a token; each token the pool did not revoke has its own ERROR
-// line, and stays for the next boot.
-func retirePlainRefreshTokens(ctx context.Context, people *store.PgPeopleStore, clk bootClock, timeout time.Duration) {
-	bootTask(ctx, clk, timeout, "dispatch: retire the refresh tokens stored in plain text", "dispatch: retired the refresh tokens stored in plain text",
-		func(ctx context.Context) ([]any, error) {
-			retired, failed, err := people.RetirePlainRefreshTokens(ctx)
-			return []any{"retired", retired, "failed", failed}, err
-		})
 }
 
 // requestIdentityFor is how a browser request names its person under boot: a header-identity

@@ -268,6 +268,8 @@ type bootConfig struct {
 	// boot meets a locked or a slow table waits each bound out; resolveBootConfig refuses one below
 	// searchFillTableLockTimeoutFloor.
 	SearchFillLockTimeout time.Duration
+	// BootRepairRetry overrides the wait between boot repair attempts only under test hooks.
+	BootRepairRetry time.Duration
 	// HTTPDrain is how long shutdown waits for the requests in flight before the document service
 	// settles the documents owed with requests still running, zero for httpDrainBeforeDocuments'
 	// eleven seconds; only DISPATCH_TEST_HTTP_DRAIN, under the test hooks, sets it, since a test
@@ -688,7 +690,7 @@ func main() {
 			{sessionTitlesReleasePass, "dispatch: fill session_titles for the events stored before this release"},
 			{decisionsReleasePass, "dispatch: the decisions step's backfill"},
 		} {
-			if err := releasePasses[pass.index].Run(ctx, releaseEnv); err != nil {
+			if err := releasePasses[pass.index].run(ctx, releaseEnv); err != nil {
 				slog.Error(pass.failure, "error", err)
 				os.Exit(1)
 			}
@@ -707,7 +709,7 @@ func main() {
 			os.Exit(1)
 		}
 		releaseEnv.WebDistDir = webDistDir
-		if err := releasePasses[dashboardReleasePass].Run(ctx, releaseEnv); err != nil {
+		if err := releasePasses[dashboardReleasePass].run(ctx, releaseEnv); err != nil {
 			slog.Error("dispatch: publish dashboard assets", "error", err)
 			os.Exit(1)
 		}
@@ -738,9 +740,6 @@ func main() {
 		slog.Error("dispatch: load signing key", "error", err)
 		exitBoot()
 	}
-	if !boot.MigrateStep {
-		retirePlainRefreshTokens(ctx, people, clock.Real(), plainRefreshTokenRetireTimeout)
-	}
 	sessions := store.NewPgSessionStore(database.Pool)
 
 	if boot.IdentityHeader != "" {
@@ -758,21 +757,14 @@ func main() {
 		Identity:    requestIdentity,
 		BuildCommit: buildCommit,
 	})
-	// The restoration below schedules settlements, whose version writes carry approvals, before
-	// the API is built: the form of The Spec is built first, and sets its gate on the service, so
-	// no carry passes it (api.NewSpecForm). The form reads links against the service's own list of
-	// origins. The API judges with this same form.
+	// The leased wording restoration can schedule settlements, whose version writes carry
+	// approvals. Set the gate before the repairs start; the API judges with this same form.
 	specForm, err := api.NewSpecForm(boot.SpecRoots, documentOrigins, documentService)
 	if err != nil {
 		slog.Error("dispatch: read the roots of The Spec", "error", err)
 		exitBoot()
 	}
 	publishRoomFigures(documentService)
-	if !boot.MigrateStep {
-		restoreDecidedWordings(ctx, documentService, decidedWordingRestoreTimeout)
-		fillReviewContentHashes(ctx, database.Pool, reviewContentHashFillTimeout)
-		renameRepositories(ctx, database.Pool, renamePairs, renamesErr, repoRenamePassTimeout)
-	}
 
 	serviceTokens := serviceTokenVerifier(boot)
 	if serviceTokens != nil {
@@ -899,6 +891,9 @@ func main() {
 	//     once overall under the lease search-items-fill, with no period, and which a process that
 	//     finds the lease held tries for again every five minutes until the fill's record reads
 	//     done.
+	//     The four one-shot boot repairs run after listening, in order on one lease caller;
+	//     each has its own lease, and a skipped or failed pass is tried again until done.
+	//     Step-on starts them only after the serving gate opens.
 	//   - timers that stay, because GitHub has no feed of what they would miss - a webhook that
 	//     never arrived, a delivery that failed: the delivery reconcile and the architecture
 	//     import every 5 minutes, each starting after a random delay within one interval
@@ -917,8 +912,8 @@ func main() {
 	//   - timers that poll the database: the block-index reconciliation (every 30 s, 2 s while a
 	//     batch is full), the reference forms drain (docs.Service.RunRefsFormsReconciliation, at
 	//     the same pace under a lease of its own), the repair of closed and reopened issues' asks
-	//     (api.RunIssueAskRepair, every 10 minutes on a plain ticker, after the boot's own
-	//     unleased pass), the prune of the server process registry (processes.RunPrune, every
+	//     (api.RunIssueAskRepair, a leased pass after listening, then every 10 minutes), the
+	//     prune of the server process registry (processes.RunPrune, every
 	//     minute, which joinRegistry starts below), the keyed writes' maintenance sweep
 	//     (api.RunMaintenanceSweep, every minute), the document compaction sweep
 	//     (docs.Service.RunCompactionSweep, every hour from a tick at start, with or without NATS)
@@ -974,9 +969,8 @@ func main() {
 	//     process).
 	//   - a boot one-shot already serialised by an advisory lock or idempotent: the migrations,
 	//     the drain of the delivery change log's outbox (two drains take turns on the change
-	//     log's lock and move each row once), retirePlainRefreshTokens, restoreDecidedWordings and
-	//     renameRepositories above, repairIssueAsks after the parent status fix below, and the
-	//     embedding coverage pass (two processes' passes at once leave what one leaves).
+	//     log's lock and move each row once) and the embedding coverage pass (two processes'
+	//     passes at once leave what one leaves).
 	leaseCallers, err := database.Pool.Leases()
 	if err != nil {
 		slog.Error("dispatch: open the lease pool for the maintenance loops", "error", err)
@@ -1015,6 +1009,8 @@ func main() {
 	// other does.
 	refsFormsLeases := reserve("refs forms")
 	issueAskRepairLeases := reserve("issue ask repair")
+	// Each of the four sequential one-shot repairs takes its own lease on this one caller.
+	bootRepairsLeases := reserve("boot repairs")
 	// The webhook redelivery sweep's and the CI reconcile pass's, reserved whether or not this
 	// configuration runs them, as every caller's here is: the count the pool is sized for is the
 	// same in every configuration.
@@ -1086,7 +1082,7 @@ func main() {
 		releaseEnv.ParentStatusRule = boot.ParentStatusRule
 		releaseEnv.ParentStatusDeps = api.Deps{Store: database, Docs: documentService, Events: broker}
 		releaseEnv.ParentStatusLeases = parentStatusFixLeases
-		if err := releasePasses[parentStatusReleasePass].Run(ctx, releaseEnv); err != nil {
+		if err := releasePasses[parentStatusReleasePass].run(ctx, releaseEnv); err != nil {
 			if ctx.Err() != nil && errors.Is(err, context.Canceled) {
 				slog.Info("dispatch: stopped while waiting for the parent status fix")
 				return
@@ -1110,7 +1106,7 @@ func main() {
 	}
 	if !boot.MigrateStep {
 		releaseEnv.ProjectOwnerFallback = boot.ProjectOwnerFallback
-		if err := releasePasses[projectOwnersReleasePass].Run(ctx, releaseEnv); err != nil {
+		if err := releasePasses[projectOwnersReleasePass].run(ctx, releaseEnv); err != nil {
 			slog.Error("dispatch: give every project an owner", "error", err)
 			os.Exit(1)
 		}
@@ -1122,15 +1118,6 @@ func main() {
 	if err != nil {
 		slog.Error("dispatch: build app context", "error", err)
 		exitBoot()
-	}
-	// The asks a close or a reopen by a release older than the withdrawal left: at boot, then on an
-	// interval below. The pass restores an approval request as a reopen does, so it runs on the
-	// API's own dependencies (appCtx.APIDeps), which the routes run on, and never on a set built
-	// here beside them that could leave a field out. It appends events and takes no copy lock, so
-	// it runs after restoreDecidedWordings, which takes the copy lock (see above), and after the
-	// parent status fix, before which nothing writes.
-	if !boot.MigrateStep {
-		repairIssueAsks(ctx, appCtx.APIDeps(), issueAskRepairBootTimeout)
 	}
 
 	// The outbox runs only with NATS, so a process with NATS disabled never publishes
@@ -1395,11 +1382,6 @@ func main() {
 	// would otherwise drain none of it, and a document's row is settled only by this build's own
 	// index of the document.
 	go documentService.RunRefsFormsReconciliation(ctx, refsFormsLeases)
-	// The inline boot repair and the old interval loop share step-off's path. Step-on
-	// does not start repairs here, before the serving gate opens.
-	if !boot.MigrateStep {
-		go api.RunIssueAskRepair(ctx, appCtx.APIDeps(), issueAskRepairLeases)
-	}
 
 	// Each of the four loops below that reads GitHub under a lease records its newest attempt in
 	// the record of GitHub reads (githubreads, store.GitHubReadAttempts) when its pass ends, and
@@ -1800,6 +1782,12 @@ func main() {
 			go decisionStep.Run(ctx)
 		}
 	}
+	// Both modes have bound the listener now. In step-on, the gate also admits requests.
+	var repairWorkers sync.WaitGroup
+	startBootRepairs(ctx, &repairWorkers, bootRepairsLeases, &bootRepairDeps{
+		Deps: appCtx.APIDeps(), documents: documentService, people: people, canRevoke: signIn != nil,
+		renamePairs: renamePairs, renameReadErr: renamesErr, issueLeases: issueAskRepairLeases, retry: boot.BootRepairRetry,
+	})
 	// The registry admitted this process, so it serves: the keyword fill and the coverage counts
 	// loop start (above).
 	close(serving)
@@ -1810,6 +1798,7 @@ func main() {
 	// statement in flight rolls back through the pool.
 	waitBackground := func() {
 		background.Wait()
+		repairWorkers.Wait()
 		appCtx.Architecture().Close()
 		waitFill()
 		waitCounts()
@@ -2122,6 +2111,7 @@ func collectBootConfig(env settingValues, problems *settingProblems) bootConfig 
 		{"DISPATCH_TEST_COVERAGE_STATEMENT_TIMEOUT", &boot.CoverageStatementTimeout},
 		{"DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT", &boot.SearchFillLockTimeout},
 		{"DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT", &boot.SearchFillReadTimeout},
+		{"DISPATCH_TEST_BOOT_REPAIR_RETRY", &boot.BootRepairRetry},
 		{"DISPATCH_TEST_HTTP_DRAIN", &boot.HTTPDrain},
 	} {
 		problems.invalid(setting.name, testHookDuration(env, setting.name, boot.TestHooksEnabled, setting.target))
@@ -2527,109 +2517,13 @@ func listenDispatch(boot bootConfig) (net.Listener, error) {
 	return net.Listen("tcp", boot.ListenAddr)
 }
 
-// decidedWordingRestoreTimeout bounds the boot's restoration of decided asks' wordings. On the
-// 2026-10-11 production dump (3,739 asks, 82,153 events) the restoration and its marking of the
-// documents it leaves owed took 0.17-0.77 s.
-const decidedWordingRestoreTimeout = 30 * time.Second
-
 // repoRenamesReadTimeout bounds the boot's read of the rename pairs (store.ReadRepoRenames).
 // The read is of a table of tens of rows, so the bound is reached only when another session
 // holds a lock on that table, and a boot that waited for it would not serve.
 const repoRenamesReadTimeout = 30 * time.Second
 
-// restoreDecidedWordings is the boot's restoration of the wording each decided ask was decided on,
-// where a task of an earlier release reworded it, and its marking owed of each such block ask's own
-// document and copies (docs.Service.RestoreDecidedWordings), bounded by timeout. Each ask it
-// restored has its own line; this logs their count and the copies' count. A restoration that fails
-// or runs out of time is logged and the start goes on, since each document's next settlement
-// restores its own asks.
-func restoreDecidedWordings(ctx context.Context, documents *docs.Service, timeout time.Duration) {
-	bootTask(ctx, clock.Real(), timeout, "dispatch: restore decided asks' wordings", "dispatch: restored decided asks' wordings",
-		func(ctx context.Context) ([]any, error) {
-			restored, copies, err := documents.RestoreDecidedWordings(ctx)
-			if err != nil {
-				return nil, err
-			}
-			return []any{"restored", restored, "copies", copies}, nil
-		})
-}
-
-const reviewContentHashFillTimeout = 30 * time.Second
-
-// fillReviewContentHashes pins reviews from before the hash columns were added.
-func fillReviewContentHashes(ctx context.Context, pool *store.Pool, timeout time.Duration) {
-	bootTask(ctx, clock.Real(), timeout, "dispatch: fill reviews' content hashes", "dispatch: filled reviews' content hashes",
-		func(ctx context.Context) ([]any, error) {
-			result, err := docs.FillReviewContentHashes(ctx, pool)
-			return []any{"filled", result.Filled, "unhashable", result.Unhashable}, err
-		})
-}
-
-// repoRenamePassTimeout bounds the boot's repository rename pass: one short transaction for each
-// line of fields (store.repoRenameLines). A pass that reaches the bound fails the transaction in
-// flight and the lines after it, and the next boot writes what is left. The pass's count of the
-// rows left has a bound of its own after this one, so the summary says what the bound left.
-const repoRenamePassTimeout = 30 * time.Second
-
-// renameRepositories is the boot's pass that writes, in every stored repository field, the new
-// name of each rename pair in place of its old name (store.RewriteRenamedRepositories), bounded by
-// timeout. pairs and readErr are what the boot's read of the pairs answered. A read that failed is
-// one failure of the pass, which then has no pairs and writes nothing, and the rows left on an old
-// name are unknown, since the pairs are. The pass logs its own lines; this logs its summary at
-// every boot, at INFO when nothing failed and no old name is known to be left, and at ERROR
-// otherwise, with left=unknown where nothing counted it. Either way the start goes on, and the
-// next boot tries again.
-func renameRepositories(ctx context.Context, pool *store.Pool, pairs []store.RepoRename, readErr error, timeout time.Duration) {
-	const summary = "dispatch: rewrote renamed repositories' old names"
-	bootTask(ctx, clock.Real(), timeout, summary, summary, func(ctx context.Context) ([]any, error) {
-		pass := store.RewriteRenamedRepositories(ctx, pool, pairs)
-		if readErr != nil {
-			pass.Failures++
-			pass.Left = store.RepoRenamesLeft{}
-		}
-		return pass.LogArgs(), pass.Err()
-	})
-}
-
-// issueAskRepairBootTimeout bounds the boot's repair of the asks of closed and reopened issues.
-// Each issue commits on its own, so a repair cut short keeps what it repaired, and the interval
-// pass (api.RunIssueAskRepair) repairs what it left.
-const issueAskRepairBootTimeout = 30 * time.Second
-
-// repairIssueAsks is the boot's repair of the asks a close or a reopen by a release older than
-// the withdrawal left (api.RepairIssueAsks), bounded by timeout: open asks on closed issues are
-// withdrawn, and withdrawn asks on open issues are restored. It sweeps only the closed issues'
-// documents marked owing a settlement within the last api.IssueAskRepairInterval, so a boot does
-// not read every closed issue's documents before it serves; the interval pass's first run sweeps
-// them all. Each issue it repairs has its own line; this logs the counts. A repair that fails or
-// runs out of time is logged and the start goes on, since api.RunIssueAskRepair repairs the rest
-// every api.IssueAskRepairInterval.
-func repairIssueAsks(ctx context.Context, deps api.Deps, timeout time.Duration) {
-	bootTask(ctx, clock.Real(), timeout, "dispatch: repair the asks of closed and reopened issues", "dispatch: repaired the asks of closed and reopened issues",
-		func(ctx context.Context) ([]any, error) {
-			markedSince := time.Now().Add(-api.IssueAskRepairInterval)
-			repair, err := api.RepairIssueAsks(ctx, deps, &markedSince)
-			return repair.LogArgs(), err
-		})
-}
-
-// bootTask runs task, a repair the boot makes before it serves, bounded by timeout on clk, and logs
-// what it reports: the counts task returns under done at INFO, or, when task fails or runs out of
-// time, those counts and the error under failed at ERROR. Either way the start goes on.
-func bootTask(ctx context.Context, clk bootClock, timeout time.Duration, failed, done string, task func(context.Context) ([]any, error)) {
-	taskCtx, cancel := clk.WithTimeout(ctx, timeout)
-	defer cancel()
-	counts, err := task(taskCtx)
-	if err != nil {
-		slog.Error(failed, append(counts, "error", err)...)
-		return
-	}
-	slog.Info(done, counts...)
-}
-
-// bootClock is the clock a boot task's bound runs on, and each read of the keyword fill's deferral
-// line (searchFillTableHoldsRow), a narrowing of clock.Clock: clock.Real in main, and a
-// clocktest.Fake in a test, which moves a bound or never moves it.
+// bootClock bounds a boot repair pass and each read of the keyword fill's deferral line
+// (searchFillTableHoldsRow). A test can move the bound on a fake clock.
 type bootClock interface {
 	WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc)
 }

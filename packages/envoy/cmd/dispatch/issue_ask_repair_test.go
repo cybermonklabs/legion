@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"log/slog"
@@ -16,11 +15,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The boot's repair withdraws the open ask a close by an older release left on a closed issue,
-// naming that close's actor, and logs its counts.
-func TestRepairIssueAsksAtBootWithdrawsAndLogsItsCounts(t *testing.T) {
+// The first leased repair withdraws an ask an older close left open, naming that close's
+// actor and logging the counts.
+func TestTheFirstLeasedIssueAskRepairWithdrawsAndLogsItsCounts(t *testing.T) {
 	// Not parallel: it replaces the process's default logger (logtest.SetDefault).
 	ctx := store.WithTransactionTracking(context.Background())
 	database := storetest.Open(t)
@@ -62,10 +62,29 @@ func TestRepairIssueAsksAtBootWithdrawsAndLogsItsCounts(t *testing.T) {
 	}
 	documents := docs.New(docs.Deps{Store: database, Events: broker})
 	t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
-	var logs bytes.Buffer
+	var logs logtest.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logs, nil))
 
-	repairIssueAsks(ctx, api.Deps{Store: database, Docs: documents, Events: broker}, issueAskRepairBootTimeout)
+	callers, err := database.Pool.Leases()
+	if err != nil {
+		t.Fatal(err)
+	}
+	leases, err := callers.For("issue ask repair")
+	if err != nil {
+		t.Fatal(err)
+	}
+	loop, cancel := context.WithCancel(ctx)
+	defer cancel()
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		api.RunIssueAskRepair(loop, api.Deps{Store: database, Docs: documents, Events: broker}, leases, bootRepairRetry)
+	}()
+	testwait.Eventually(t, "the first repair's summary", func() bool {
+		return strings.Contains(logs.String(), "repaired the asks of closed and reopened issues")
+	})
+	cancel()
+	testwait.Receive(t, "the repair loop to stop", stopped)
 
 	if out := logs.String(); !strings.Contains(out, "repaired the asks of closed and reopened issues") || !strings.Contains(out, "withdrawn=1 restored=0 swept=0") {
 		t.Errorf("logged, want the counts withdrawn=1 restored=0 swept=0:\n%s", out)
@@ -87,7 +106,7 @@ func TestRepairIssueAsksAtBootWithdrawsAndLogsItsCounts(t *testing.T) {
 // The started server's repair pass judges the form of The Spec as a reopen does (R49: "This holds
 // for each route that opens an approval request"). Two issues under the root ACME-1 each hold an
 // approval request that a close withdrew, and a release older than the withdrawal reopened both.
-// The boot's pass leaves resolved, with the findings, the request whose spec breaks the form, and
+// The first leased pass leaves resolved, with the findings, the request whose spec breaks the form, and
 // restores the clean one. The process itself builds the dependencies the pass runs on, so only the
 // started binary shows which ones the pass gets.
 func TestTheStartedServersRepairPassJudgesTheFormOfTheSpec(t *testing.T) {
@@ -112,10 +131,11 @@ func TestTheStartedServersRepairPassJudgesTheFormOfTheSpec(t *testing.T) {
 	}
 	second := startDispatchProcessWith(t, databaseURL, options)
 	second.waitHealthy(t)
+	second.WaitForOutput(t, "repaired the asks of closed and reopened issues")
 
 	if lines := second.logLines("repaired the asks of closed and reopened issues"); len(lines) != 1 ||
 		!holdsAll(lines[0], "restored=1", "left_resolved=1") {
-		t.Errorf("the boot's repair logged %q, want one line with restored=1 and left_resolved=1", lines)
+		t.Errorf("the first repair logged %q, want one line with restored=1 and left_resolved=1", lines)
 	}
 	wantReason := "Dispatch did not open this approval request again, because 1 text breaks the form of The Spec.\n" +
 		"- statement store-comment in spec.md version 1: it has 3 sentences, and a statement has one or two.\n" +
@@ -133,7 +153,7 @@ func TestTheStartedServersRepairPassJudgesTheFormOfTheSpec(t *testing.T) {
 // The started server's repair pass judges a withdrawn request against the list of terms too
 // (R50). The root's terms.md, which the person approved, defines session. Two issues under the
 // root each hold an approval request that a close withdrew, and a release older than the
-// withdrawal reopened both. The boot's pass leaves resolved, with the finding, the request whose
+// withdrawal reopened both. The first leased pass leaves resolved, with the finding, the request whose
 // spec defines session again, and restores the one whose spec defines a new term.
 func TestTheStartedServersRepairPassLeavesASecondDefinitionResolved(t *testing.T) {
 	database := storetest.Open(t)
@@ -168,10 +188,11 @@ func TestTheStartedServersRepairPassLeavesASecondDefinitionResolved(t *testing.T
 	}
 	restarted := startDispatchProcessWith(t, databaseURL, options)
 	restarted.waitHealthy(t)
+	restarted.WaitForOutput(t, "repaired the asks of closed and reopened issues")
 
 	if lines := restarted.logLines("repaired the asks of closed and reopened issues"); len(lines) != 1 ||
 		!holdsAll(lines[0], "restored=1", "left_resolved=1") {
-		t.Errorf("the boot's repair logged %q, want one line with restored=1 and left_resolved=1", lines)
+		t.Errorf("the first repair logged %q, want one line with restored=1 and left_resolved=1", lines)
 	}
 	wantReason := "Dispatch did not open this approval request again, because 1 text breaks the form of The Spec.\n" +
 		"- definition session in spec.md version 1: terms.md version 1 of ACME-1 already defines this term. " +

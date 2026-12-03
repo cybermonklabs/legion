@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -257,6 +258,54 @@ func captureLogs(t *testing.T) *storetest.LockedLog {
 	logs := &storetest.LockedLog{}
 	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
 	return logs
+}
+
+func TestTheIssueAskRepairRunsItsFirstLeasedPassWhenItsLoopStarts(t *testing.T) {
+	t.Parallel()
+	f := newRepairFixture(t)
+	issue := createInteractionIssue(t, f.handler, "TEST", "Closed by an older release", "Context")
+	ask := createSessionAsk(t, f.handler, issue.Key, "Which region?")
+	closer := repairActor("session-older-closer")
+	closeWithoutWithdrawing(t, f, issue.Key, &closer, time.Now().Add(-time.Hour))
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	callers, err := f.database.Pool.Leases()
+	if err != nil {
+		t.Fatal(err)
+	}
+	leases, err := callers.For("issue ask repair")
+	if err != nil {
+		t.Fatal(err)
+	}
+	hold, err := f.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hold.Rollback(context.Background())
+	if _, err := hold.Exec(ctx, `select id from asks where id = $1 for no key update`, ask); err != nil {
+		t.Fatal(err)
+	}
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		RunIssueAskRepair(ctx, f.deps, leases, time.Minute)
+	}()
+	testwait.Eventually(t, "the first pass to take the issue ask repair lease", func() bool {
+		held, err := duty.LeaseHeld(ctx, f.database.Pool, IssueAskRepairLease)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return held
+	})
+	if err := hold.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Eventually(t, "the first leased pass to withdraw the ask", func() bool {
+		return readBlockAsk(t, f.handler, ask).State == "resolved"
+	})
+	requireWithdrawn(t, f.handler, issue.Key, ask, closer)
+	cancel()
+	testwait.Receive(t, "the issue ask repair loop to stop", stopped)
 }
 
 // A closed issue still holding a plain ask, an ask block and an approval request has each

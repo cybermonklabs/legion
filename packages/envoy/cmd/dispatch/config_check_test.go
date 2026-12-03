@@ -197,6 +197,7 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_TEST_COVERAGE_FILL_FAILURES":       {"invalid-secret", nil},
 	"DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT":     {"123us", nil},
 	"DISPATCH_TEST_SEARCH_FILL_READ_TIMEOUT":     {"321ms", nil},
+	"DISPATCH_TEST_BOOT_REPAIR_RETRY":            {"not-a-duration", nil},
 	"DISPATCH_TEST_HTTP_DRAIN":                   {"543s", nil},
 }
 

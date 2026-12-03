@@ -180,6 +180,7 @@ func TestReadyzNamesEveryMissingPrerequisiteAtOnce(t *testing.T) {
 func TestReadyzWaitsForThisProcessToJoinTheRegistry(t *testing.T) {
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
+	seedLegacyBootReviews(t, db, 1)
 	releaseResult(t, env, 0, "", "migrate")
 	unlock := holdServingRegistry(t, db)
 	p := stepProcess(t, db, env)
@@ -187,8 +188,16 @@ func TestReadyzWaitsForThisProcessToJoinTheRegistry(t *testing.T) {
 	requireStartingRoutes(t, p)
 	releaseResult(t, env, 0, "", "migrate", "wait", "--timeout", releaseTestTimeout)
 	requireReadyz(t, p.url(""), time.Second, "registry")
+	if !migrateRead[bool](t, db, `select content_sha256 is null from artifact_reviews`) {
+		t.Fatal("the review hash was filled before registration")
+	}
 	unlock()
 	waitReadyz(t, p)
+	testwait.Eventually(t, "the boot repair to hash the review after the gate opens", func() bool {
+		return migrateRead[bool](t, db, `
+			select coalesce(content_sha256 = artifact_version_text_sha256(artifact_id, version)
+				and content_sha256_source = 'backfill', false) from artifact_reviews`)
+	})
 }
 
 func TestReadyzNamesThisBuildsAssetsPrunedWhileItWaitsToRegister(t *testing.T) {

@@ -19,16 +19,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// The boot's retirement of the refresh tokens stored in plain text is bounded: a sign-in pool that
-// accepts the connection and never answers delays the start by the bound, not by each token's own
-// timeout, and the start goes on, every token left in its row for the next boot and the counts
-// logged without a token. The retirement's bound (plainRefreshTokenRetireTimeout, 30 s) and each
-// revocation's own (oidc.TokenTimeout, 10 s) run on one fake clock, which the test moves to each
-// bound once it is armed, as production's clock reaches them: each revocation the pool holds ends
-// at its own bound and the next token goes, so the pool gets the second token at 10 s and the third
-// at 20 s, and at 30 s the retirement's bound ends the retirement with the third held, so the
-// fourth is never sent.
-func TestRetirePlainRefreshTokensAtBootStopsAtItsBound(t *testing.T) {
+// A retirement attempt stops at the repair pass's 30-second bound even when the issuer never
+// answers. Each revocation's own 10-second bound runs on the same fake clock. The issuer receives
+// the second request at 10 s and the third at 20 s. At 30 s the pass ends, the fourth request is
+// never sent, and all four tokens stay in their rows for the next attempt.
+func TestRetirePlainRefreshTokensStopsAtItsPassBound(t *testing.T) {
 	// Not parallel: it replaces the process's default logger (logtest.SetDefault).
 	ctx := context.Background()
 	pool := signInPool(t, "dispatch-client", "client-secret")
@@ -50,13 +45,15 @@ func TestRetirePlainRefreshTokensAtBootStopsAtItsBound(t *testing.T) {
 	var logs bytes.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logs, nil))
 
-	bound := fake.Now().Add(plainRefreshTokenRetireTimeout)
+	bound := fake.Now().Add(bootRepairPassTimeout)
 	retired := make(chan struct{})
 	go func() {
 		defer close(retired)
-		retirePlainRefreshTokens(ctx, people, fake, plainRefreshTokenRetireTimeout)
+		if runBootRepairPass(ctx, fake, bootRepairJobs[0], &bootRepairDeps{people: people, canRevoke: true}) {
+			t.Error("the pass reported done with unrecalled tokens")
+		}
 	}()
-	fake.AwaitArmedAt(t, "the retirement's bound, plainRefreshTokenRetireTimeout from its start", bound)
+	fake.AwaitArmedAt(t, "the retirement's pass bound", bound)
 	// The store main builds revokes through the pool's code flow, which discovers the pool on the
 	// first revocation: without it every token would fail at once with no request made, and the
 	// bounds would end a retirement that waited on nothing. Each revocation arms its own bound on
@@ -100,12 +97,12 @@ func TestRetirePlainRefreshTokensAtBootStopsAtItsBound(t *testing.T) {
 	}
 	var kept int
 	if err := database.Pool.QueryRow(ctx, `select count(*) from people where refresh_token like 'plain-token-%'`).Scan(&kept); err != nil || kept != len(tokens) {
-		t.Errorf("%d rows still hold their token (%v), want all %d left for the next boot", kept, err, len(tokens))
+		t.Errorf("%d rows still hold their token (%v), want all %d left for the next pass", kept, err, len(tokens))
 	}
 }
 
-// The boot's retirement against a sign-in pool that cannot be discovered fails every token
-// without a revocation sent, leaves each in its row for the next boot, and the start goes on.
+// The retirement cannot send a revocation to an undiscovered issuer and leaves each token in
+// its row for the next attempt.
 func TestRetirePlainRefreshTokensAgainstAnUndiscoveredPoolKeepsEveryToken(t *testing.T) {
 	// Not parallel: it replaces the process's default logger (logtest.SetDefault).
 	ctx := context.Background()
@@ -125,7 +122,9 @@ func TestRetirePlainRefreshTokensAgainstAnUndiscoveredPoolKeepsEveryToken(t *tes
 	var logs bytes.Buffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logs, nil))
 
-	retirePlainRefreshTokens(ctx, people, clock.Real(), plainRefreshTokenRetireTimeout)
+	if runBootRepairPass(ctx, clock.Real(), bootRepairJobs[0], &bootRepairDeps{people: people, canRevoke: true}) {
+		t.Error("the pass reported done with unrecalled tokens")
+	}
 	if out := logs.String(); !strings.Contains(out, "retired=0 failed=2") {
 		t.Errorf("logged, want the counts retired=0 failed=2:\n%s", out)
 	}
@@ -134,7 +133,7 @@ func TestRetirePlainRefreshTokensAgainstAnUndiscoveredPoolKeepsEveryToken(t *tes
 	}
 	var kept int
 	if err := database.Pool.QueryRow(ctx, `select count(*) from people where refresh_token like 'plain-token-%'`).Scan(&kept); err != nil || kept != 2 {
-		t.Errorf("%d rows still hold their token (%v), want both left for the next boot", kept, err)
+		t.Errorf("%d rows still hold their token (%v), want both left for the next pass", kept, err)
 	}
 }
 
