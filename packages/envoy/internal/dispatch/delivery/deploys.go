@@ -64,8 +64,9 @@ func (e *DeployNotNewest) Error() string {
 }
 
 // lockDeployRepository takes, for the rest of tx, the lock that orders every deploy write of repo.
-// The wait runs with no statement_timeout (store.ExecLockWait), since the deploy ahead holds the
-// lock through its whole transaction.
+// The wait lifts the session's default statement_timeout while keeping any bound the transaction set
+// of its own (store.ExecLockWait), since the deploy ahead holds the lock through its whole
+// transaction.
 func lockDeployRepository(ctx context.Context, tx pgx.Tx, repo string) error {
 	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtextextended('deploy:' || $1, 0))`, repo)
 }

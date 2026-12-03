@@ -151,7 +151,7 @@ func TestTheBootWaitsForTheDecisionStepsLockPastTheRolesDefault(t *testing.T) {
 		t.Fatalf("let the step's lock go: released %t (%v)", released, err)
 	}
 	if err := testwait.Receive(t, "the boot to answer once the step's lock was let go", booted); err != nil {
-		t.Fatalf("the boot answered %v after waiting %s past the role's default of %s for the step's lock, want nil: the wait runs with no statement_timeout",
+		t.Fatalf("the boot answered %v after waiting %s past the role's default of %s for the step's lock, want nil: the wait lifts the session's default statement_timeout",
 			err, storetest.LockWaitPastTheDefault, storetest.LockWaitRoleDefault)
 	}
 	if !askMarked(t, database, ask) {

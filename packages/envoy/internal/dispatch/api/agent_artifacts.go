@@ -78,8 +78,9 @@ func (target artifactTarget) ownerLookup(ownerQuery, agentQuery string) (query, 
 // lockAgentArtifacts serialises one conversation's uploads for the rest of tx. A conversation is
 // no owner with a lock of its own (store.LockOwner), so its uploads take their slugs and version
 // numbers one after another under this transaction-scoped advisory lock instead, as an issue's do
-// under the issue's owner lock. The wait runs with no statement_timeout (store.ExecLockWait): an
-// upload of the conversation holds the lock through its document's write.
+// under the issue's owner lock. The wait lifts the session's default statement_timeout while
+// keeping any bound the transaction set of its own (store.ExecLockWait): an upload of the
+// conversation holds the lock through its document's write.
 func lockAgentArtifacts(ctx context.Context, tx pgx.Tx, session string) error {
 	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtext('agent-artifacts:' || $1))`, session); err != nil {
 		return fmt.Errorf("lock the agent's artifacts: %w", err)

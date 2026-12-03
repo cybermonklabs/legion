@@ -18,8 +18,9 @@ type rankInput struct {
 }
 
 // lockProjectRankAllocation serialises the ranks project's issues take, for the rest of tx. The
-// wait runs with no statement_timeout (store.ExecLockWait), since another write of the project
-// holds the lock through its own transaction.
+// wait lifts the session's default statement_timeout while keeping any bound the transaction set of
+// its own (store.ExecLockWait), since another write of the project holds the lock through its own
+// transaction.
 func lockProjectRankAllocation(ctx context.Context, tx pgx.Tx, project string) error {
 	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtext('issue-rank:' || $1))`, project); err != nil {
 		return fmt.Errorf("lock project rank allocation: %w", err)

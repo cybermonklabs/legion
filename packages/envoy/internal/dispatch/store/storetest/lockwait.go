@@ -79,7 +79,7 @@ func RequireLockWaitsPastTheRolesDefault(t *testing.T, database *store.Store, wa
 				t.Fatalf("let the lock go: %v", err)
 			}
 			if err := testwait.Receive(t, "the wait to answer once the lock was let go", waited); err != nil {
-				t.Fatalf("the wait answered %v after waiting %s past the role's default of %s, want nil: the wait runs with no statement_timeout",
+				t.Fatalf("the wait answered %v after waiting %s past the role's default of %s, want nil: the wait lifts the session's default statement_timeout",
 					err, LockWaitPastTheDefault, LockWaitRoleDefault)
 			}
 			if after := StatementTimeoutIn(t, waiter, "in the waiter's transaction after the wait"); after != LockWaitRoleDefault {

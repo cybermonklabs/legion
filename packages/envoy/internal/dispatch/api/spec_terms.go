@@ -51,8 +51,9 @@ func (j *specFormJudge) approvedUnder(ctx context.Context, root string) (approve
 // takes this lock before it reads the list: of two approvals under one root at one time, the
 // second reads the list once the first committed, with the first one's terms in it, and a second
 // definition in it is refused. It is the single-key form, keyed as the api package's other
-// transaction locks are (lockProjectRankAllocation), and waits as they do, with no
-// statement_timeout (store.ExecLockWait).
+// transaction locks are (lockProjectRankAllocation), and waits as they do, lifting the session's
+// default statement_timeout while keeping any bound the transaction set of its own
+// (store.ExecLockWait).
 func lockSpecTerms(ctx context.Context, q queryer, root string) error {
 	if err := store.ExecLockWait(ctx, q, `select pg_advisory_xact_lock(hashtext('spec-terms:' || $1))`, root); err != nil {
 		return fmt.Errorf("lock the list of terms of %s: %w", root, err)

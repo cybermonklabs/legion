@@ -123,9 +123,10 @@ const ChangesChannel = "delivery_changes"
 const lockChangesStatement = `select pg_advisory_xact_lock(6900, 0)`
 
 // queueLockChanges queues the change log's lock (lockChangesStatement) into batch, so the
-// statements queued after it run under it in the batch's one round trip. The lock's wait runs with
-// no statement_timeout, and the statements after it under the bound in force before
-// (store.QueueLockWait): the drain or an intake line ahead holds the lock to its commit.
+// statements queued after it run under it in the batch's one round trip. The lock's wait lifts the
+// session's default statement_timeout while keeping any bound the transaction set of its own, and
+// the statements after it run under the bound in force before (store.QueueLockWait): the drain or
+// an intake line ahead holds the lock to its commit.
 func queueLockChanges(batch *pgx.Batch) {
 	store.QueueLockWait(batch, "take the delivery change log's lock", lockChangesStatement)
 }

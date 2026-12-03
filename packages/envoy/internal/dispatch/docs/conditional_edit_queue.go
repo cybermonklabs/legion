@@ -209,8 +209,9 @@ func (s *Service) admitConditionalEdit(ctx context.Context, artifactID string, g
 
 // lockConditionalEditQueue takes artifactID's conditional edit queue lock for the rest of tx, the
 // lock every process's admissions of the document take in turn (admitConditionalEdit). The wait
-// runs with no statement_timeout, and tx's later statements under the bound in force before
-// (store.ExecLockWait): the admission ahead holds the lock to its commit.
+// lifts the session's default statement_timeout while keeping any bound the transaction set of its
+// own, and tx's later statements run under the bound in force before (store.ExecLockWait): the
+// admission ahead holds the lock to its commit.
 func lockConditionalEditQueue(ctx context.Context, tx pgx.Tx, artifactID string) error {
 	if err := store.ExecLockWait(ctx, tx, conditionalEditQueueLock, conditionalEditQueueLockNamespace, artifactID); err != nil {
 		return fmt.Errorf("lock the document's conditional edit queue: %w", err)

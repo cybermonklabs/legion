@@ -95,8 +95,9 @@ func Move(ctx context.Context, tx pgx.Tx, id, before, after string, actor model.
 
 // lockRankAllocation serialises the whole order, as lockProjectRankAllocation serialises one
 // project's board. There is one lock and not one per project, because a priority is in no
-// project: every move reads the same neighbourhood. The wait runs with no statement_timeout
-// (store.ExecLockWait), since the move ahead holds the lock through its whole transaction.
+// project: every move reads the same neighbourhood. The wait lifts the session's default
+// statement_timeout while keeping any bound the transaction set of its own (store.ExecLockWait),
+// since the move ahead holds the lock through its whole transaction.
 func lockRankAllocation(ctx context.Context, tx pgx.Tx) error {
 	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtext('priority-rank'))`); err != nil {
 		return fmt.Errorf("lock priority rank allocation: %w", err)

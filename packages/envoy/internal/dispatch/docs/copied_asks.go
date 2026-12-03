@@ -287,9 +287,9 @@ const copiedAsksLockNamespace int32 = 0x434F5059
 // row. The copy-source read is the next statement, so under READ COMMITTED its snapshot holds
 // every ask a sibling's settlement committed while this one waited, and the ask createAskBlock
 // opens commits in this transaction, which holds the lock until then. A settlement whose blocks
-// all have asks of their own and that retracts none takes none. The wait runs with no
-// statement_timeout (store.ExecLockWait): a sibling's settlement holds the lock through its whole
-// transaction.
+// all have asks of their own and that retracts none takes none. The wait lifts the session's
+// default statement_timeout while keeping any bound the transaction set of its own
+// (store.ExecLockWait): a sibling's settlement holds the lock through its whole transaction.
 func lockProjectCopies(ctx context.Context, tx pgx.Tx, owner artifactOwner) error {
 	if owner.IssueKey != nil || owner.Project == "" {
 		return nil

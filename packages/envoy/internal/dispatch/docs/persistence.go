@@ -328,9 +328,10 @@ func isUnowedAppend(ctx context.Context) bool {
 // against a settlement if it takes them the other way round: two exclusive holds of one owner's
 // advisory lock conflict with each other.
 //
-// The wait runs with no statement_timeout, and the transaction's later statements under the bound
-// in force before (store.ExecLockWait): the room's holder - a settlement, a live write, a room's
-// batch - may rightly hold it past the role's default.
+// The wait lifts the session's default statement_timeout while keeping any bound the transaction
+// set of its own, and the transaction's later statements run under the bound in force before
+// (store.ExecLockWait): the room's holder - a settlement, a live write, a room's batch - may
+// rightly hold it past the role's default.
 func lockDocumentRoom(ctx context.Context, tx pgx.Tx, room string) error {
 	if err := store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtext($1))`, room); err != nil {
 		return fmt.Errorf("lock document room: %w", err)
