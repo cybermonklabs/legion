@@ -2384,7 +2384,7 @@ No route reads the table yet (Search, below), so search answers alike with the f
   Dispatch processes connect as one login, so their parallel query workers do not count.
   Without `pg_read_all_stats`, a parallel worker of a different login can count because PostgreSQL hides its backend type.
   The fill pauses at or above `DISPATCH_TEXT_FILL_PAUSE_BACKENDS`, a positive integer read at boot, and takes the next batch when the count falls below it.
-  The default is the 99th percentile of the load-test calibration's readings, rounded up.
+  The default, 2, is the smallest count that at most 1 % of the seconds of the load-test calibration reached: `main` replaying production's write mix read 1 or more in 5.84 % of 7,020 seconds and 2 or more in 0.56 % (`textversions.DefaultPauseBackends`).
   A failed read counts as at the bound; the fill logs the error and checks again a second later.
   Each pause and resumption logs the count and bound.
   A batch already in flight is not interrupted.

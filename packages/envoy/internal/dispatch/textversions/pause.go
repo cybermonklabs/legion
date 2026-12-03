@@ -8,8 +8,14 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 )
 
-// DefaultPauseBackends is the transaction count at which the keyword fill pauses.
-const DefaultPauseBackends = 8 // set from the calibration's p99 (plan section 2.8); see the handoff
+// DefaultPauseBackends is the transaction count at which the keyword fill pauses: the smallest
+// count that at most 1 % of the one-second readings of the load-test calibration reached, so the
+// fill steps aside only in seconds busier than 99 in 100 of `main`'s load. The calibration
+// replayed production's write mix on `main` at 9b729523 (rate 0.05, seed 1, GOMAXPROCS 2), steps
+// cal-1 to cal-3, 7,020 readings: p50 0, p95 1, p99 1, max 3; 1 or more in 5.84 % of the seconds
+// and 2 or more in 0.56 %. Its archives and calibration.json are in the build bucket under
+// out/INFRA-7301/infra7301-cal-260de79b/3b1b88fb-b540-426b-8c84-47b67af30219/.
+const DefaultPauseBackends = 2
 
 const (
 	pauseAskEvery = time.Second

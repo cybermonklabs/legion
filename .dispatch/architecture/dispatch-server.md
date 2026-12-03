@@ -16,7 +16,7 @@ One process at a time holds its `duty.Hold`, `search-text-versions-fill`, and wr
 Its two wakes are on the shared listener: `dispatch_events` wakes the holder's next pass, and `dispatch_duty_holds` wakes a standby's next try for the hold.
 It continues from `search_text_versions_fill`.
 Only the holder reads the database's load, in one statement on the lease pool outside its batches and at most once a second.
-It counts other client backends in a transaction on the same database and pauses at or above `DISPATCH_TEXT_FILL_PAUSE_BACKENDS`, whose default is the load-test calibration's 99th percentile, rounded up.
+It counts other client backends in a transaction on the same database and pauses at or above `DISPATCH_TEXT_FILL_PAUSE_BACKENDS`, whose default, 2, is the smallest count that at most 1 % of the seconds of the load-test calibration reached.
 `store.TextVersionsAt` answers the table at a past time for a search, and refuses a time past the reach of the fill (`dispatch-store`).
 The shutdown waits for the fill, so the fill releases its hold before the pool closes.
 

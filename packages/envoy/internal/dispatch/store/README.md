@@ -135,7 +135,7 @@ The fill writes both tables from the event log while Dispatch serves, under the 
 Only the holder reads the count of other client backends in a transaction on the same database, in one statement on the lease pool and outside its batches.
 It checks before each batch and each second while paused, at most once a second.
 It pauses at or above `DISPATCH_TEXT_FILL_PAUSE_BACKENDS` and continues below it.
-The default is the load-test calibration's 99th percentile, rounded up (`../../../cmd/dispatch/README.md`, "Background loops").
+The default, 2, is the smallest count that at most 1 % of the one-second readings of the load-test calibration reached (`../../../cmd/dispatch/README.md`, "Background loops").
 No migration writes a row of either table.
 
 `TextVersions.SQL()` is the relation of the version of each item that held at `TextVersions.Cut`, for a statement to join as `from <SQL()> v`.

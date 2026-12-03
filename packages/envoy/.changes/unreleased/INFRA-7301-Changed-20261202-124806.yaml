@@ -1,7 +1,7 @@
 kind: Changed
 body: |-
   The Dispatch keyword fill pauses between batches when the database's count of other client backends in a transaction reaches DISPATCH_TEXT_FILL_PAUSE_BACKENDS.
-  It resumes below that bound, which defaults to the load-test calibration's 99th percentile, rounded up.
+  It resumes below that bound, which defaults to 2: the smallest count that at most 1 % of the one-second readings of a load test replaying production's writes reached.
 time: 2026-12-02T12:48:06Z
 custom:
     Issue: INFRA-7301

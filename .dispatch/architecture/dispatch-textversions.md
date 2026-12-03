@@ -13,7 +13,7 @@ A batch counts the payload of each event the rules read, and of each version an 
 Only the process that holds the fill reads the number of other client backends in a transaction on the same database, in one statement on the lease pool, outside its batches.
 It checks before each batch and each second while paused, reusing any reading from the last second.
 It pauses at or above `DISPATCH_TEXT_FILL_PAUSE_BACKENDS` and takes the next batch below it.
-The default is the load-test calibration's 99th percentile, rounded up.
+The default, 2, is the smallest count that at most 1 % of the one-second readings of the load-test calibration reached.
 A failed read is logged and counts as at the bound until the next read.
 The fill does not interrupt a batch already in flight.
 Each pause and resumption logs the signal and bound.
