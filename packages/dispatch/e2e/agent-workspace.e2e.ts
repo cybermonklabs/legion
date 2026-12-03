@@ -196,8 +196,11 @@ test("c2 the open order and split survive reload, not a second page in the same 
   await expectOrder(column, [first, second, third, fourth]);
   await openAtSide(column, first).click();
   await expect(pane(page, "right")).toHaveAttribute("data-active-pane", "true");
+  await agentLink(openRow(column, first), first).press("Enter");
+  await expect(pane(page, "right")).toBeFocused();
   await agentLink(openRow(column, fourth), fourth).click();
   await expect(pane(page, "left")).toHaveAttribute("data-active-pane", "true");
+  await expect(pane(page, "left")).toBeFocused();
   await expect(page).toHaveURL(liveAddress(fourth, first));
   await expectOrder(column, [first, second, third, fourth]);
 
@@ -216,7 +219,7 @@ test("c2 the open order and split survive reload, not a second page in the same 
   await expect(divider).toHaveAttribute("aria-valuetext", "60% left pane");
   expect((await centerOf(divider)).x).toBeCloseTo(dividerX, 1);
 
-  // A new page shares sign-in and localStorage with this page, but not its open list.
+  // A fresh page without an opener shares sign-in and localStorage, but not the open list.
   const secondPage = await context.newPage();
   try {
     await secondPage.goto("/");
@@ -313,10 +316,18 @@ test("c6 pointer controls open, swap, drop, close, and resize panes", async ({ p
   const divider = paneDivider(page);
 
   await expectOrder(column, [first, second, third]);
+  await expect(openAtSide(column, third)).toBeDisabled();
+  await expect(openAtSide(column, first)).toBeEnabled();
   await left.getByRole("button", { name: "Open next agent to the side" }).click();
   await expectPane(left, third);
   await expectPane(right, first);
   await expect(openRow(column, first).getByText(/Right pane$/)).toBeVisible();
+  await openAtSide(column, first).click();
+  await expectPane(left, first);
+  await expectPane(right, third);
+  await openAtSide(column, first).click();
+  await expectPane(left, third);
+  await expectPane(right, first);
   await openAtSide(column, second).click();
   await expectPane(left, second);
   await expectPane(right, first);
@@ -394,10 +405,19 @@ test("c6 workspace keys act outside the composer and shortcut help lists them", 
   await selected(second);
   await press("Enter");
   await expectPane(left, second);
+  const singlePaneHelp = await workspaceHelp(page);
+  await expect(
+    singlePaneHelp.getByRole("listitem").filter({ hasText: "Open selected agent to the side" })
+  ).toHaveAttribute("data-enabled", "false");
+  await press("Escape");
+  await expect(singlePaneHelp).toHaveCount(0);
   await press("j");
   await selected(third);
   await press("s");
   await expectPane(right, third);
+  await press("Enter");
+  await expect(right).toBeFocused();
+  await expect(page).toHaveURL(liveAddress(second, third));
   await press("h");
   await expect(left).toBeFocused();
   await press("l");
@@ -410,6 +430,15 @@ test("c6 workspace keys act outside the composer and shortcut help lists them", 
   await expectPane(right, third);
   await press("k");
   await selected(second);
+  await press("o");
+  await expect(left).toBeFocused();
+  await expect(page).toHaveURL(liveAddress(second, third));
+  await press("s");
+  await expectPane(left, third);
+  await expectPane(right, second);
+  await press("s");
+  await expectPane(left, second);
+  await expectPane(right, third);
   await press("Shift+J");
   await expectOrder(column, [first, third, second]);
   await press("Shift+K");

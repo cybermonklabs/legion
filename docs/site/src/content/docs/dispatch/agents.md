@@ -269,7 +269,9 @@ Drag the column's left edge to change its width, or double-click it to restore t
 On a narrow screen, **Open agents** in the header opens the list as a sheet.
 
 Choose **Open to the side** to read two conversations at once.
-Click a pane to give it the keyboard, or choose a row to open that conversation in the active pane.
+With both panes open, using **Open to the side** on the active conversation swaps the panes.
+In the two-pane view, click a pane to make it active. Choose a row for a visible conversation to focus its pane.
+Choosing any other row opens its conversation in the active pane.
 Drag the divider to change the panes' widths, or double-click it to make their widths equal.
 Each open conversation keeps its own unsent draft and reading place when it moves to the other pane or sleeps.
 Only visible panes mark replies read.
@@ -281,7 +283,9 @@ With two panes visible, the other conversations in the open list sleep.
 With one pane visible, the conversation you just left can stay live for 30 seconds.
 
 Reloading the tab restores the open order and the divider's share.
-Another tab has its own open list and still shows the same pins.
+A fresh tab without an opener starts without the first tab's open list.
+A same-origin tab with an opener can start with a copy of the opener's list.
+After that, each tab keeps its own open list and still shows the same pins.
 The address names the left pane in its path and the right pane in `?beside=<session>`.
 Use that address to open the same two conversations in another tab that has room for them.
 Press `?` outside the message box to see the workspace shortcuts.

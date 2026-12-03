@@ -8,7 +8,10 @@ The React single-page application. Its new-issue dialog lists the related items 
 
 `AppShell` mounts the agent workspace beside the router.
 `useAgentWorkspace` (`features/agent-view/agent-workspace.ts`) reads the left session from `/agents/:sessionId/live` and the right session from `?beside=`.
-The open order and pane share are keyed by login in `sessionStorage`, so a second tab does not inherit the first tab's open list.
+The open order and pane share are keyed by login in `sessionStorage`.
+A fresh tab without an opener starts without the first tab's open list.
+A same-origin tab with an opener can start with a copy of the opener's `sessionStorage`.
+After that, each tab keeps its own open list.
 Pins stay in the viewer's Dispatch state.
 The pane area's measured width determines whether two 390-pixel panes and their 24-pixel gap fit; on a narrow viewport the second pane closes and its row stays open.
 

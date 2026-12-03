@@ -164,7 +164,6 @@ export class LiveViews {
     const lingering =
       this.#right === null &&
       right === null &&
-      previous !== left &&
       previous !== null &&
       this.#entries.get(previous)?.awake === true
         ? previous

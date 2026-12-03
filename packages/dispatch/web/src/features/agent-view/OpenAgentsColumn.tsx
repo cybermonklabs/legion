@@ -29,6 +29,8 @@ import { DEFAULT_COLUMN_WIDTH, MAX_COLUMN_WIDTH, MIN_COLUMN_WIDTH } from "./work
 const OPEN_AGENTS_ID = "open-agents-list";
 const BUTTON = `flex size-8 shrink-0 items-center justify-center rounded focus-visible:outline-none focus-visible:ring-2 ${railHoverBg} ${focusVisibleRing}`;
 
+const sortableRowId = (sessionId: string) => `agent-row:${sessionId}`;
+
 export function WorkspaceEmptyLine(): ReactNode {
   return (
     <p className="text-sm">
@@ -61,12 +63,14 @@ function OpenAgentRow({
   const active = workspace.activeSession === sessionId;
   const beside = workspace.active === "left" ? "right" : "left";
   const { listeners, setNodeRef, setActivatorNodeRef, transform, transition, isDragging } =
-    useSortable({ id: `agent-row:${sessionId}`, data: { sessionId } });
-  const unavailable = workspace.canSplit
-    ? workspace.left === null
+    useSortable({ id: sortableRowId(sessionId), data: { sessionId } });
+  const unavailable = !workspace.canSplit
+    ? SPLIT_UNAVAILABLE
+    : workspace.left === null
       ? "Open an agent in the first pane."
-      : undefined
-    : SPLIT_UNAVAILABLE;
+      : active && workspace.right === null
+        ? "Open a second pane first."
+        : undefined;
   return (
     <li
       aria-current={active ? "true" : undefined}
@@ -126,7 +130,7 @@ function OpenAgentRow({
               aria-label={`Open ${name} to the side`}
               className={`${BUTTON} disabled:opacity-50`}
               disabled={unavailable !== undefined}
-              onClick={() => workspace.openAt(sessionId, beside)}
+              onClick={() => workspace.openAt(sessionId, beside, true)}
               title={unavailable}
               type="button"
             >
@@ -215,7 +219,7 @@ export function OpenAgentsColumn({
         </button>
       </div>
       <SortableContext
-        items={workspace.opened.map((sessionId) => `agent-row:${sessionId}`)}
+        items={workspace.opened.map(sortableRowId)}
         strategy={verticalListSortingStrategy}
       >
         <ul

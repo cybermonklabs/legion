@@ -417,9 +417,8 @@ const parallelProjects = [
   // Without a `testMatch` the project would see every spec in this directory, so it names the
   // same `testIgnore` as `chromium`: no tagged row may sit in a plain-HTTP, multiprocess,
   // clock-read or bus spec, and `heavy-bodies.e2e.ts` belongs to `webkit-alone` alone. That ignore
-  // is what keeps the three clock-read files to the `-alone` projects at the end of this list and
-  // out of every project above them, here and in the three other projects
-  // that name it.
+  // keeps the clock-read files in the `-alone` projects at the end of this list. The other
+  // parallel projects that name the ignore also leave these files out.
   {
     name: "webkit",
     testIgnore: [
@@ -598,7 +597,7 @@ const parallelProjects = [
  * That field is also what keeps a file filter cheap, and it replaced something that did not.
  * Each of these projects named every project before it in `dependencies`: that ordered the run,
  * and it also pulled the whole suite in behind any
- * command naming one of their three files, because a filter narrows a project it selects and
+ * command naming one of their files, because a filter narrows a project it selects and
  * never a project selected to run before it. With no dependency and no place in the default
  * selection, such a command now selects nothing at all, so the configuration refuses it at the
  * top of this file and prints the command that runs the file.
@@ -607,10 +606,10 @@ const parallelProjects = [
  * worker wide. For the rows that measure through `e2e/main-thread-hold.ts` the row itself holds
  * the run to that: its guard fails a measuring row in a run of more than one worker rather than
  * letting it report a reading of what the other workers were running, so such a reading survives
- * only where it was taken alone, whatever project it was taken in. The rows of
- * `agent-workspace-timing.e2e.ts` read a clock of their own and reach that guard nowhere, so
- * what holds them to one worker is the command: the refusal at the top of this file prints
- * `--workers=1`, and `bun run e2e:clock` names it too.
+ * only where it was taken alone, whatever project it was taken in. `agent-workspace-timing.e2e.ts`
+ * and `agent-workspace-budget.e2e.ts` read their own clocks rather than using that guard.
+ * For those files, the refusal at the top of this file prints `--workers=1`, and
+ * `bun run e2e:clock` names it too.
  *
  * Each still caps its own workers at one, which holds a project's own rows to one at a time
  * however wide the run is: the `workers: 1` below is this config's default, which a command
@@ -631,6 +630,8 @@ const parallelProjects = [
  * `agent-workspace-timing.e2e.ts`, whose rows time the live view and the Agents page in the one
  * engine the timed halves are claimed for (the untimed halves of those checks stay in `chromium`
  * and `iphone`, in `agent-view-cost.e2e.ts` and `agents-window.e2e.ts`).
+ * `agent-workspace-budget.e2e.ts` also runs only in `chromium-alone`. It times a sleeping
+ * conversation's wake after exercising the pane and subscription budget.
  *
  * These three select by `testMatch` alone, where `webkit` and `firefox` select by an engine tag:
  * their axis is the file, not a behaviour. Every row of a clock-read file runs here whatever it

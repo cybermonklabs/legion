@@ -96,16 +96,22 @@ export function useAgentWorkspace(login: string, compact: boolean): AgentWorkspa
     void navigate(buildAgentLivePath({ left, right: null }), { replace: true });
   }, [areaWidth, canSplit, compact, left, location.search, navigate, requestedRight, shown]);
 
-  const paneOf = (sessionId: string): AgentPane | undefined =>
-    sessionId === left ? "left" : sessionId === right ? "right" : undefined;
-  const focusPane = (pane: AgentPane) => {
-    const session = pane === "left" ? left : right;
-    if (session === null) return;
-    setSelected(session);
-    area.current
-      ?.querySelector<HTMLElement>(`[data-pane="${pane}"]`)
-      ?.focus({ preventScroll: true });
-  };
+  const paneOf = useCallback(
+    (sessionId: string): AgentPane | undefined =>
+      sessionId === left ? "left" : sessionId === right ? "right" : undefined,
+    [left, right]
+  );
+  const focusPane = useCallback(
+    (pane: AgentPane) => {
+      const session = pane === "left" ? left : right;
+      if (session === null) return;
+      setSelected(session);
+      area.current
+        ?.querySelector<HTMLElement>(`[data-pane="${pane}"]`)
+        ?.focus({ preventScroll: true });
+    },
+    [left, right]
+  );
   useLayoutEffect(() => {
     if (focusAfterClose.current === undefined || focusAfterClose.current !== left || right !== null)
       return;
@@ -118,15 +124,20 @@ export function useAgentWorkspace(login: string, compact: boolean): AgentWorkspa
 
   const openAt = useCallback(
     (sessionId: string, pane: AgentPane, move = false) => {
+      const source = paneOf(sessionId);
+      if (source !== undefined && !move) {
+        focusPane(source);
+        return;
+      }
       if (pane === "right" && (!canSplit || left === null)) return;
       setSelected(sessionId);
-      const other = pane === "left" ? right : left;
+      if (source === pane) return;
       const current = pane === "left" ? left : right;
-      if (sessionId === current || (sessionId === other && !move)) return;
+      const other = pane === "left" ? right : left;
       // An occupied source pane keeps the target's previous session on a move (a swap).
       // With only one pane, the address always names it on the left.
-      if (sessionId === other && current === null) return;
-      const nextOther = sessionId === other ? current : other;
+      if (source !== undefined && current === null) return;
+      const nextOther = source === undefined ? other : current;
       const path = buildAgentLivePath(
         pane === "left"
           ? { left: sessionId, right: nextOther }
@@ -134,7 +145,7 @@ export function useAgentWorkspace(login: string, compact: boolean): AgentWorkspa
       );
       void navigate(path, { replace: true });
     },
-    [canSplit, left, navigate, right]
+    [canSplit, focusPane, left, navigate, paneOf, right]
   );
   const navigation = useMemo(
     () =>

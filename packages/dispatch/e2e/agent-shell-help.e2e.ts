@@ -27,9 +27,11 @@ test("c-shell: live message help offers shell input only for advertised Send and
   await page.goto(`/agents/${claude.session_id}/live`);
   await expect(page.getByTestId("agent-footer-dir")).toBeVisible();
   await help.click();
-  await expect(
-    panel.getByText("Dispatch sends a line starting with ! to the session as text.")
-  ).toBeVisible();
+  const shellFallback = panel.getByText(
+    "Dispatch sends a line starting with ! to the session as text."
+  );
+  await expect(shellFallback).toBeVisible();
+  await expect(shellFallback).toContainText(/may .*run it as a command/i);
   await expect(shellOffer).toHaveCount(0);
   await expect(input).toHaveAttribute("placeholder", /delivered as Aside/);
   await expect(input).not.toHaveAttribute("placeholder", /!/);

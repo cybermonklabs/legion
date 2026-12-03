@@ -256,7 +256,7 @@ export function MountedLiveViews({
     const session = selectedRow();
     if (session === undefined) return;
     const pane = side ? (workspace.active === "left" ? "right" : "left") : workspace.active;
-    workspace.openAt(session, pane);
+    workspace.openAt(session, pane, side);
     if (compact && sheetOpen) column.onSheetClose();
   };
 
@@ -327,7 +327,11 @@ export function MountedLiveViews({
             keys: "s",
             label: "Open selected agent to the side",
             run: () => openSelected(true),
-            when: () => canSplit && left !== null && selectedRow() !== undefined,
+            when: () => {
+              if (!canSplit || left === null) return false;
+              const session = selectedRow();
+              return session !== undefined && (right !== null || session !== activeSession);
+            },
           },
           {
             effect: "moves the reader",
