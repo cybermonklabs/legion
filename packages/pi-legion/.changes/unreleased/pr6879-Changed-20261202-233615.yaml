@@ -1,5 +1,5 @@
 kind: Changed
-body: The Legion skills require evidence for each gap in a result or pull request body. Architects refuse requirements and checks that allow unknown or unmeasured outcomes without a named blocker or a bound.
+body: Legion skills require a reason for any gap that remains open in a result or pull request body. Architects refuse requirements or checks that allow unknown or unmeasured outcomes without a reason.
 time: 2026-12-02T23:36:15.596700107Z
 custom:
     Issue: pr6879

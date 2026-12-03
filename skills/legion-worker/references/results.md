@@ -42,31 +42,28 @@ The pull request body's `Checks` lines are in `skill://legion-worker/references/
 
 ## Gaps in results
 
-Read each gap, including any phrased as `unknown`, `not measured`, `could not` or `not checked`.
-Review gaps in the live PR body and in results for the current head and check version.
-Ignore results that Dispatch marks retracted or not counted.
-When implementing, review the result and PR text you are about to publish too.
-Give each gap exactly one class with its evidence:
+A gap is anything a result or pull request body says it did not do, check or measure, including an unknown outcome.
 
-- **Finished:** Cite the work you did to close the gap and what you found.
-  Example: I counted two retries in the request log, at entries 17 and 19.
+Use the live pull request body, current implementation reports and results for the current head.
+Ignore results from older check versions and those Dispatch marks retracted or not counted.
 
-- **Blocked:** Identify the missing access, record or person.
-  Say whether you requested the access, the record or the person's help.
+Before you publish a result in `implementing` and again before you complete the step, review those sources and any draft result.
+Use the draft pull request body if it has not opened.
+Do the work that authorized data and tools make possible, and report what you found.
+Explain why any remaining gap stays open:
+
+- Say which access or record is missing, or whose help you need.
+  Say whether you requested it.
   Cite the request if you made one.
-  Example: Only the operator can read the archived request log.
-  I asked the operator for the log in `<request link>`.
 
-- **Bounded:** State how much the gap could change the result.
-  Cite the evidence for that bound.
-  Example: The inventory lists 100 entries, and two outcomes are unavailable.
-  Those outcomes could change the success rate by at most two percentage points.
+- Say how little the gap could change the result.
+  Give the evidence for that limit.
 
-The implementer closes each gap it can with authorized data and tools, even if the gap already has a class.
-The tester and reviewer reject a gap that lacks a class or its evidence.
-They also reject a blocked or bounded claim if the implementer can close the gap with authorized data and tools.
+A missing link or an unrecorded cause alone is not a reason to leave a gap open.
+A count of unknowns alone does not show how much they could change the result.
 
-None of the classes substitutes for the evidence a required check needs to pass.
+The tester and reviewer reject each listed gap the implementer could close or left unexplained.
+An explained gap does not replace the evidence a required check needs to pass.
 A check that is not yet due is not an evidence gap for that step.
 Use the existing CI rules for the status of a `ci_check`.
 Report a running CI check as running, not as a gap.

@@ -1,5 +1,5 @@
 kind: Changed
-body: Legion implementers review gaps in their results and pull request bodies before they publish results or complete their step. Testers and reviewers reject gaps that lack evidence or that the implementer could have closed.
+body: Legion implementers check their results and pull request bodies for gaps before publishing a result or completing their step. They close gaps they can and explain why any remain. Testers and reviewers reject gaps the implementer could close or has not explained.
 time: 2026-12-02T23:36:15.611746577Z
 custom:
     Issue: pr6879

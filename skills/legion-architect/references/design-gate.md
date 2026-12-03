@@ -21,10 +21,14 @@ Read this before you write a root spec, before any edit to an approved one, and 
 - Cut each requirement carried over from an earlier issue that no source of this issue states:
   the words a person wrote in it, and what its `Filed for` line cites.
 
-- Review the spec requirements and Verification checks before you request approval or register a spec without approval.
-  Refuse any requirement or check that permits an unknown or unmeasured outcome without a bound on the effect or a specific missing access, record or person.
-  An unmatched link or unrecorded cause does not name a blocker.
-  A count of unknowns is not a bound on their effect.
+- Check for unexplained outcomes before you request approval or register an ungated spec.
+
+## Unexplained outcomes
+
+Refuse requirements and checks that leave `unknown` or `not measured` without a reason.
+Require the missing access, record or person, or a bound on the effect.
+A failed lookup or count of unknowns alone is not a reason.
+See `skill://legion-worker/references/results.md#gaps-in-results`.
 
 ## A check CI proves
 

@@ -9,8 +9,9 @@ Read the skills and the repository docs that every task of the plan names, and f
 
 Read the plan first: where a planner step comes before yours, or your task has no `Task:` line, it is the issue's `plan.md` at the newest version the plan review approved, as the daemon part below says; where no planner step comes before yours, it is your task's `Task text:`, read beside the issue's spec. Read it again before you write your review, because the change is reviewed against the plan as it stands then.
 
-Read the implementer's results and the live PR body for the head you review.
-Judge each listed gap by `skill://legion-worker/references/results.md#gaps-in-results`.
+Read the live PR body and the implementer's published results for the head you review.
+Read any current published implementation report for that head.
+Judge each gap by `skill://legion-worker/references/results.md#gaps-in-results`.
 Treat each rejected gap as a finding that requires `REQUEST_CHANGES`.
 Cite the gap and the evidence for the finding.
 Put an evidence finding with no diff line in the review body.

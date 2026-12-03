@@ -17,8 +17,7 @@ Edit the live body: read it (`gh api repos/{owner}/{repo}/pulls/{number} --jq .b
 - <two to five bullets, each one behaviour a user or operator meets, never a file name>
 **Look at first:** <one to three `path:line` places where a wrong decision would hurt> (the reviewer writes this line; with no reviewer step, the implementer does)
 **Proven by:** <the surface and the run of the check the change turns on, one line>
-**Not proven / risk:** <omit if no risk remains>
-- <one item per remaining gap: the gap, its class and the evidence you can publish>
+**Not proven / risk:** <what you did not do, check or measure, and why it remains open. Omit if no gap remains>
 
 **Size:** <files changed, +added/−removed>
 
@@ -57,8 +56,8 @@ GitHub refuses a body over 65,536 characters: past about 48,000, link evidence r
 The implementer keeps `Outcome`, `Why`, `Change`, `Proven by` and `Size` true after every push.
 The implementer updates its entries under `Not proven / risk` before it publishes results and before each handoff.
 The reviewer checks those entries and updates them as needed.
-Use one item per gap.
-Give each gap's class and evidence as `skill://legion-worker/references/results.md#gaps-in-results` specifies.
+Explain why each gap remains open in plain words, as `skill://legion-worker/references/results.md#gaps-in-results` specifies.
+Omit `Not proven / risk` if no gaps remain.
 Keep private evidence and request links in Dispatch, and summarize them in the PR body without private details.
 The reviewer writes `Look at first` at each round.
 With no reviewer step, the implementer also writes `Look at first`.
