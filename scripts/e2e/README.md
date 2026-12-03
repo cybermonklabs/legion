@@ -348,6 +348,15 @@ Each item below names a script, then what it proves.
   under the base build alone a comment citing an issue by its bare key leaves that issue referenced by nothing for a bounded wait, which is the negative control, since the base build's grammar reads no bare key;
   this build then starts beside it and migrates the schema forward, the base build writes a second such comment and edits the first, and once the base build has stopped this build's own reconciliation drains the queue those writes enqueued, so both comments show in the target's "Referenced by"
 
+- `envoy-role-epoch-two-builds.sh`
+
+  the holder epoch of a role claim never goes down or repeats while two listener builds write one role bucket, driven over HTTP through two real `envoy-listener` binaries on one `natsd` of the run's own — the build of the commit `--base-commit` names (the merge base with main), taken with `git archive <rev> packages/envoy` into the run's own directory, and the build of this checkout, the way a rolling release serves both at once (c-epoch-two-builds of INFRA-7348):
+  in both orders of the builds each step goes through one named build — a claim, 5 registrations of its holder through each build, a hand-back, a claim by another process of the session, a claim by another session, a release and a claim again — and after each step the run reads `GET /v1/roles/<role>` of both builds and the claim's last record from the role bucket's stream;
+  each answer names the holder the step left, the head's answer names the epoch, and the record shows the epoch the base build read and wrote back, in its `grant_id` or its `holder_epoch` and in a delete marker's `Envoy-Holder-Epoch`, read by a small Go program the script builds from the head's module, so no `nats` CLI is needed;
+  it ends with a restore of the bucket to a copy taken midway, the head's `envoy-listener raise-holder-epochs`, and the head listener again, each epoch above every epoch seen before.
+  Run as a Job of the builds namespace from a full clone with `go`, `git`, `tar`, `curl` and `jq`, with no Postgres and no secret: `bash scripts/e2e/envoy-role-epoch-two-builds.sh --base-commit "$(git merge-base HEAD origin/main)"`.
+  A head that keeps a grant's epoch in a field of its own in the claim record fails at the base build's first renewal, which drops the field: that is the negative control
+
 - `dispatch-search-two-builds.sh`
 
   a search carrying one of the five narrowing members reaches an older build of Dispatch as 404 no route rather than as unnarrowed rows, driven over HTTP through two real `envoy-dispatch` binaries against one loopback PostgreSQL the caller names — the build of the commit `--base-commit` names, which for this proof is `legion-envoy-v29.47.1`, the release before those members, and the build of this checkout, both serving at once with the dev embedder so meaning search runs:
