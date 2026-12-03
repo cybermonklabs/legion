@@ -988,49 +988,22 @@ func (s *server) listIssueAsks(w http.ResponseWriter, r *http.Request) {
 		WriteJSON(w, http.StatusOK, result)
 		return
 	}
-	asks, lastReplies, err := s.queryOwnerAsks(r.Context(), s.deps.Store.Pool, who, issueOwner(r.PathValue("key")), state)
+	ctx, trees := r.Context(), wantsDisplayTrees(r)
+	asks, lastReplies, err := s.readOwnerAskRows(ctx, issueOwner(r.PathValue("key")), state)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	trees := wantsDisplayTrees(r)
-	rows, err := s.shapeIssueAskRows(r.Context(), who, asks, lastReplies, withThread, trees)
-	if err != nil {
+	var threads *listedAskThreadRows
+	if withThread {
+		threads = new(listedAskThreadRows)
+	}
+	if err := s.readAskListDetails(ctx, who, askReadPointers(asks), threads, true, trees); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := s.issueAsksAtTheCut(r.Context(), asks, rows, trees); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
+	rows := s.shapeIssueAskRows(ctx, asks, lastReplies, threads, trees)
 	WriteJSON(w, http.StatusOK, rows)
-}
-
-// attachIssueAskThreads hangs each row's thread off it, read for who. loadAskThreads leaves
-// `answers` empty - an Inbox row, its other caller, is an open ask and can have none - so this
-// list, which does carry answered asks, merges them over the same ask ids itself.
-func (s *server) attachIssueAskThreads(ctx context.Context, who model.Actor, rows []issueAskRow, reader *displayTreeReader) error {
-	askIDs := make([]string, len(rows))
-	for index := range rows {
-		askIDs[index] = rows[index].ID
-	}
-	threads, err := s.loadAskThreads(ctx, who, askIDs, reader)
-	if err != nil {
-		return err
-	}
-	answers, err := s.loadAskAnswersByAsk(ctx, s.deps.Store.Pool, askIDs)
-	if err != nil {
-		return err
-	}
-	// The answers this list merges are its own read: loadAskThreads reads none, so the only one
-	// the list's reader already holds is the single answer each ask row carries, and an ask
-	// answered twice shows the superseded one here.
-	for index := range rows {
-		thread := threads[rows[index].ID]
-		thread.Answers = askAnswerReads(answers[rows[index].ID], reader)
-		rows[index].Thread = &thread
-	}
-	return nil
 }
 
 func parseAskListState(r *http.Request) (string, error) {
@@ -1172,10 +1145,8 @@ func askAnswersQuery() string {
 	return answerEventsQuery(`e.payload->>'id', e.payload->'answer', e.id`, `e.payload->>'id' = any($1::text[])`)
 }
 
-// loadAskAnswersByAsk reads every real answer to each listed ask back from its ask.answered
-// events (answerEventsQuery), oldest first, keyed by ask id; an ask nobody answered gets an
-// empty slice. One query for the whole list: the ask read batches one ask, an issue's ask list
-// asked for a thread a page of them.
+// loadAskAnswersByAsk reads the answers for search; ask threads use the queued
+// form with the same statement and scan.
 func (s *server) loadAskAnswersByAsk(ctx context.Context, q queryer, askIDs []string) (map[string][]model.AskAnswer, error) {
 	if len(askIDs) == 0 {
 		return map[string][]model.AskAnswer{}, nil
@@ -1280,12 +1251,8 @@ var (
 		where a.artifact_id = $1 and ` + askNodeStateOf("a") + ` = 'answered' order by a.created_at, a.id`
 )
 
-// queryOwnerAsks returns an owner's asks, oldest first, filtered by state ("all",
-// "open", or "answered"), each with its opening event id, its block document, the part ids of its
-// options and answer with its part revision (attachAskPartIDs), and WaitingOn when open. The
-// newest reply in each ask's thread is returned keyed by ask id; an ask nobody has replied to has
-// no entry. The issue detail's `open_asks` and the issue's own ask list read through it.
-func (s *server) queryOwnerAsks(ctx context.Context, q queryer, who model.Actor, owner owner, state string) ([]model.Ask, map[string]model.AskLastReply, error) {
+// ownerAskRows selects the statement and argument for an owner's ask list.
+func ownerAskRows(owner owner, state string) (string, string, error) {
 	var query, value string
 	switch {
 	case owner.IssueKey != nil:
@@ -1309,17 +1276,18 @@ func (s *server) queryOwnerAsks(ctx context.Context, q queryer, who model.Actor,
 			query = listArtifactAsksQueryAll
 		}
 	default:
-		return nil, nil, errorf(apicode.OwnerInvalid, "owner requires exactly one issue or artifact")
+		return "", "", errorf(apicode.OwnerInvalid, "owner requires exactly one issue or artifact")
 	}
-	return queryAskReads(ctx, q, who, query, value)
+	return query, value, nil
 }
 
-// queryAskReads runs statement, an askReadColumns query, and answers its asks in the order it
-// lists them, each with its details (loadAskDetails), and the newest reply in each ask's thread
-// keyed by ask id (scanAskReads). An owner's asks (queryOwnerAsks) and an issue's ask page
-// (readAskThreadPage) read through it.
-func queryAskReads(ctx context.Context, q queryer, who model.Actor, statement string, args ...any) ([]model.Ask, map[string]model.AskLastReply, error) {
-	rows, err := q.Query(ctx, statement, args...)
+// queryOwnerAsks is the write-side read of the owner's open asks, with details.
+func (s *server) queryOwnerAsks(ctx context.Context, q queryer, who model.Actor, owner owner, state string) ([]model.Ask, map[string]model.AskLastReply, error) {
+	statement, value, err := ownerAskRows(owner, state)
+	if err != nil {
+		return nil, nil, err
+	}
+	rows, err := q.Query(ctx, statement, value)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1332,6 +1300,29 @@ func queryAskReads(ctx context.Context, q queryer, who model.Actor, statement st
 		return nil, nil, err
 	}
 	return asks, replies, nil
+}
+
+func (s *server) readOwnerAskRows(ctx context.Context, owner owner, state string) ([]model.Ask, map[string]model.AskLastReply, error) {
+	statement, value, err := ownerAskRows(owner, state)
+	if err != nil {
+		return nil, nil, err
+	}
+	var b pgx.Batch
+	var asks []model.Ask
+	var replies map[string]model.AskLastReply
+	queueAskReads(&b, &asks, &replies, statement, value)
+	if err := s.deps.Store.Pool.SendBatchInOneTrip(ctx, &b).Close(); err != nil {
+		return nil, nil, err
+	}
+	return asks, replies, nil
+}
+
+func queueAskReads(b *pgx.Batch, asks *[]model.Ask, replies *map[string]model.AskLastReply, statement string, args ...any) {
+	b.Queue(statement, args...).Query(func(rows pgx.Rows) error {
+		var err error
+		*asks, *replies, err = scanAskReads(rows)
+		return err
+	})
 }
 
 // scanAskReads reads the rows an askReadColumns query returns, in the order it listed them, with

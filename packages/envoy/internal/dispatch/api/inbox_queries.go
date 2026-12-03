@@ -29,16 +29,11 @@ const inboxAskEditsQuery = `
 		order by payload->>'id', id
 	`
 
-func (s *server) loadInboxAskEdits(ctx context.Context, q queryer, askIDs []string) (map[string][]model.AskEdit, error) {
+func scanListedAskEdits(rows pgx.Rows, askIDs []string) (map[string][]model.AskEdit, error) {
 	edits := make(map[string][]model.AskEdit, len(askIDs))
 	for _, askID := range askIDs {
 		edits[askID] = []model.AskEdit{}
 	}
-	rows, err := q.Query(ctx, inboxAskEditsQuery, askIDs)
-	if err != nil {
-		return nil, fmt.Errorf("load inbox ask edits: %w", err)
-	}
-	defer rows.Close()
 	for rows.Next() {
 		var askID string
 		var previous, editedBy []byte
@@ -69,16 +64,11 @@ const inboxAskFollowersQuery = `
 		order by ask_id, since, session_id
 	`
 
-func (s *server) loadInboxAskFollowers(ctx context.Context, q queryer, askIDs []string) (map[string][]model.AskFollower, error) {
+func scanListedAskFollowers(rows pgx.Rows, askIDs []string) (map[string][]model.AskFollower, error) {
 	followers := make(map[string][]model.AskFollower, len(askIDs))
 	for _, askID := range askIDs {
 		followers[askID] = []model.AskFollower{}
 	}
-	rows, err := q.Query(ctx, inboxAskFollowersQuery, askIDs)
-	if err != nil {
-		return nil, fmt.Errorf("load inbox ask followers: %w", err)
-	}
-	defer rows.Close()
 	for rows.Next() {
 		var askID string
 		var follower model.AskFollower
@@ -93,97 +83,70 @@ func (s *server) loadInboxAskFollowers(ctx context.Context, q queryer, askIDs []
 	return followers, nil
 }
 
-// loadAskThreads batches the initial data each ask card renders, for the Inbox and for an
-// issue's ask list. Both write paths normalise a reply under an ask to that ask's ask_id, so the
-// recursive reply_to walk only picks up rows a pre-0043 server wrote or is still draining; it
-// matches loadReplyChain exactly either way. Answers are not among the reads: an Inbox row is an
-// open ask and can have none, so a caller that does want them (an issue's ask list asked for a
-// thread) merges loadAskAnswersByAsk over the same ask ids itself rather than making every
-// Inbox load scan `events` for answers that cannot exist. It reads on the pool, never inside a
-// transaction, because the reach read ends with a listener call (loadAskReaches). The replies'
-// blocks are read for who.
-func (s *server) loadAskThreads(ctx context.Context, who model.Actor, askIDs []string, reader *displayTreeReader) (map[string]askThread, error) {
-	threads := make(map[string]askThread, len(askIDs))
-	for _, askID := range askIDs {
-		threads[askID] = askThread{
-			Replies:   []shapedComment{},
-			Edits:     []askEditRead{},
-			Answers:   []model.AskAnswerWithTree{},
-			Followers: []model.AskFollower{},
-		}
-	}
-	if len(askIDs) == 0 {
-		return threads, nil
-	}
-
-	q := s.deps.Store.Pool
-	replies, err := s.loadInboxAskReplyChains(ctx, q, who, askIDs)
-	if err != nil {
-		return nil, err
-	}
-	edits, err := s.loadInboxAskEdits(ctx, q, askIDs)
-	if err != nil {
-		return nil, err
-	}
-	followers, err := s.loadInboxAskFollowers(ctx, q, askIDs)
-	if err != nil {
-		return nil, err
-	}
-	reaches, err := s.loadAskReaches(ctx, askIDs)
-	if err != nil {
-		return nil, err
-	}
-	// Both the Inbox and an issue's ask list shape their threads here, over the reader of the
-	// request that asked for them, so the replies' and the rewordings' texts ride in that one
-	// read of the table and what it did not hold is stored back once.
-	for askID, thread := range threads {
-		thread.Replies = shapedComments(replies[askID], reader)
-		thread.Edits = askEditReads(edits[askID], reader)
-		thread.Followers = followers[askID]
-		thread.askReach = reaches[askID]
-		threads[askID] = thread
-	}
-	return threads, nil
+type listedAskThreadRows struct {
+	replies   []model.Comment
+	spans     map[string][2]int
+	edits     map[string][]model.AskEdit
+	followers map[string][]model.AskFollower
+	reaches   map[string]askReach
+	answers   map[string][]model.AskAnswer
 }
 
-// loadAskReaches reads every listed ask's askReach, keyed by ask id: the claimant only while a
-// session holds the claim on the ask's issue (the same rule the outbox's readBatch
-// reads), the issue's route, and that route's reach now (status and holder). The reach comes
-// from one listener read for the whole batch (routeRosterOrUnknown), made only when some ask has
-// a route and only once scanAskReaches has released its pooled connection, so the listener call
-// never runs inside a transaction or with a connection held; a listener that is unconfigured or
-// does not answer, or a failed read of the stored answer, marks every route's status unknown
-// with a null holder and never fails the read, since the ask itself was read. A route whose
-// holder has missed its heartbeats reads holder_unresponsive, naming that holder: the ask still
-// reaches it, since what is sent to it waits for it.
-//
-// A read at a cut, which ctx carries, reads the claimant and the route at the cut and no roster,
-// which keeps no past state: each reach holds no status and no holder, and the answer leaves both
-// out where the ask has a route (leaveOutRouteReach).
-func (s *server) loadAskReaches(ctx context.Context, askIDs []string) (map[string]askReach, error) {
-	reaches, err := scanAskReaches(ctx, s.deps.Store.Pool, askIDs)
-	if err != nil {
-		return nil, err
+// queueListedAskThreads reads all threads on a page together. The Inbox does not
+// read answers: it lists open asks and has always given them an empty answer list.
+func queueListedAskThreads(b *pgx.Batch, ids []string, thread *listedAskThreadRows, answers bool) {
+	b.Queue(inboxAskReplyChainsQuery, ids).Query(thread.scanReplies)
+	b.Queue(inboxAskEditsQuery, ids).Query(func(rows pgx.Rows) error {
+		var err error
+		thread.edits, err = scanListedAskEdits(rows, ids)
+		return err
+	})
+	b.Queue(inboxAskFollowersQuery, ids).Query(func(rows pgx.Rows) error {
+		var err error
+		thread.followers, err = scanListedAskFollowers(rows, ids)
+		return err
+	})
+	queueAskReaches(b, ids, &thread.reaches)
+	if answers {
+		queueAskAnswersByAsk(b, ids, &thread.answers)
 	}
+}
+
+func (s *server) completeListedAskThreads(ctx context.Context, who model.Actor, ids []string, rows *listedAskThreadRows, trees bool) error {
+	var places []string
 	if _, atCut := asof.CutFrom(ctx); atCut {
-		return reaches, nil
-	}
-	routed := false
-	for _, reach := range reaches {
-		if reach.Route != nil {
-			routed = true
-			break
+		places = make([]string, len(rows.replies))
+		at := elementsOf("")
+		for index, id := range ids {
+			thread := at(index) + "/thread"
+			leaveOutRouteReach(ctx, rows.reaches[id].Route, thread)
+			reply := elementsOf(thread + "/replies")
+			span := rows.spans[id]
+			for i := span[0]; i < span[1]; i++ {
+				places[i] = reply(i - span[0])
+			}
 		}
 	}
-	if !routed {
-		return reaches, nil
+	return s.readAskThreadSides(ctx, who, rows.replies, rows.reaches, func(index int) string { return places[index] }, trees)
+}
+
+func (rows *listedAskThreadRows) shape(id string, reader *displayTreeReader) askThread {
+	span := rows.spans[id]
+	replies := []shapedComment{}
+	if span[0] != span[1] {
+		replies = shapedComments(rows.replies[span[0]:span[1]], reader)
 	}
-	roster := s.routeRosterOrUnknown(ctx)
-	for askID, reach := range reaches {
-		reach.IssueRouteReach = roster.reach(reach.Route)
-		reaches[askID] = reach
+	answers := []model.AskAnswerWithTree{}
+	if rows.answers != nil {
+		answers = askAnswerReads(rows.answers[id], reader)
 	}
-	return reaches, nil
+	return askThread{
+		Replies:   replies,
+		Edits:     askEditReads(rows.edits[id], reader),
+		Answers:   answers,
+		Followers: rows.followers[id],
+		askReach:  rows.reaches[id],
+	}
 }
 
 // singleAskThreadRows holds the data from the two stages of a single-ask thread.
@@ -205,19 +168,36 @@ func queueSingleAskThread(b *pgx.Batch, id string, ids []string, thread *singleA
 }
 
 func (s *server) completeSingleAskThread(ctx context.Context, who model.Actor, id string, rows *singleAskThreadRows, trees bool) error {
-	reach := rows.reaches[id]
+	if _, atCut := asof.CutFrom(ctx); atCut {
+		leaveOutRouteReach(ctx, rows.reaches[id].Route, "")
+	}
+	return s.readAskThreadSides(ctx, who, rows.replies, rows.reaches, elementsOf("/replies"), trees)
+}
+
+// Read the replies' side tables and, last, the stored roster. Only after this
+// batch releases its connection may the roster reader call the listener.
+func (s *server) readAskThreadSides(ctx context.Context, who model.Actor, replies []model.Comment, reaches map[string]askReach, at func(int) string, trees bool) error {
 	_, atCut := asof.CutFrom(ctx)
-	readRoster := !atCut && reach.Route != nil && s.deps.Envoy != nil && !s.deps.ListenerRosterUncached
+	routed := false
+	if !atCut {
+		for _, reach := range reaches {
+			if reach.Route != nil {
+				routed = true
+				break
+			}
+		}
+	}
+	readRoster := routed && s.deps.Envoy != nil && !s.deps.ListenerRosterUncached
 	var sides pgx.Batch
 	var applySides func()
-	if len(rows.replies) != 0 || readRoster || atCut {
+	if len(replies) != 0 || readRoster || atCut {
 		var err error
-		applySides, err = queueCommentSideTables(&sides, who, rows.replies)
+		applySides, err = queueCommentSideTables(&sides, who, replies)
 		if err != nil {
 			return err
 		}
 	}
-	applyCut := queueCommentsAtTheCut(ctx, &sides, rows.replies, elementsOf("/replies"), trees)
+	applyCut := queueCommentsAtTheCut(ctx, &sides, replies, at, trees)
 	var roster *queuedRouteRoster
 	if readRoster {
 		start := time.Now()
@@ -234,15 +214,18 @@ func (s *server) completeSingleAskThread(ctx context.Context, who model.Actor, i
 		applySides()
 	}
 	applyCut()
-	switch {
-	case atCut:
-		leaveOutRouteReach(ctx, reach.Route, "")
-	case roster != nil:
-		reach.IssueRouteReach = s.finishQueuedRouteRoster(ctx, roster).reach(reach.Route)
-	case reach.Route != nil:
-		reach.IssueRouteReach = s.routeRosterOrUnknown(ctx).reach(reach.Route)
+	if routed {
+		var got routeRoster
+		if roster != nil {
+			got = s.finishQueuedRouteRoster(ctx, roster)
+		} else {
+			got = s.routeRosterOrUnknown(ctx)
+		}
+		for id, reach := range reaches {
+			reach.IssueRouteReach = got.reach(reach.Route)
+			reaches[id] = reach
+		}
 	}
-	rows.reaches[id] = reach
 	return nil
 }
 
@@ -264,18 +247,6 @@ const askReachQuery = `
 		left join issues i on i.key = a.issue_key
 		where a.id = any($1::uuid[])
 	`
-
-// scanAskReaches reads every listed ask's claimant and route in one query and returns with the
-// pooled connection released; an empty id or route is none. A project document's ask joins no
-// issue, and an ask the query does not find keeps the zero askReach, so every key is null.
-func scanAskReaches(ctx context.Context, q queryer, askIDs []string) (map[string]askReach, error) {
-	rows, err := q.Query(ctx, askReachQuery, askIDs)
-	if err != nil {
-		return nil, fmt.Errorf("load ask reach: %w", err)
-	}
-	defer rows.Close()
-	return readAskReaches(rows, askIDs)
-}
 
 func queueAskReaches(b *pgx.Batch, askIDs []string, reaches *map[string]askReach) {
 	b.Queue(askReachQuery, askIDs).Query(func(rows pgx.Rows) error {
@@ -301,44 +272,28 @@ func readAskReaches(rows pgx.Rows, askIDs []string) (map[string]askReach, error)
 	return reaches, nil
 }
 
-// loadInboxAskReplyChains groups inboxAskReplyChainsQuery's rows by the ask each belongs to,
-// preserving the query's order within a thread, each reply's block read for who.
-func (s *server) loadInboxAskReplyChains(ctx context.Context, q queryer, who model.Actor, askIDs []string) (map[string][]model.Comment, error) {
-	replies := make(map[string][]model.Comment, len(askIDs))
-	for _, askID := range askIDs {
-		replies[askID] = []model.Comment{}
-	}
-	rows, err := q.Query(ctx, inboxAskReplyChainsQuery, askIDs)
-	if err != nil {
-		return nil, fmt.Errorf("load inbox ask replies: %w", err)
-	}
-	defer rows.Close()
-	type threadedComment struct {
-		askID   string
-		comment model.Comment
-	}
-	comments := []threadedComment{}
+// The chain statement groups replies by ask, then sorts them oldest first.
+// Keep its rows in one slice so the next stage can hydrate them in place.
+func (thread *listedAskThreadRows) scanReplies(rows pgx.Rows) error {
+	thread.spans = map[string][2]int{}
+	var previous string
 	for rows.Next() {
 		var askID string
 		comment, err := scanComment(rows, &askID)
 		if err != nil {
-			return nil, fmt.Errorf("scan inbox ask reply: %w", err)
+			return fmt.Errorf("scan inbox ask reply: %w", err)
 		}
-		comments = append(comments, threadedComment{askID: askID, comment: comment})
+		span := thread.spans[askID]
+		if previous != askID {
+			span[0] = len(thread.replies)
+			previous = askID
+		}
+		thread.replies = append(thread.replies, comment)
+		span[1] = len(thread.replies)
+		thread.spans[askID] = span
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("load inbox ask replies: %w", err)
+		return fmt.Errorf("load inbox ask replies: %w", err)
 	}
-	unhydrated := make([]model.Comment, len(comments))
-	for index := range comments {
-		unhydrated[index] = comments[index].comment
-	}
-	hydrated, err := s.hydrateCommentSideTables(ctx, q, who, unhydrated)
-	if err != nil {
-		return nil, fmt.Errorf("hydrate inbox ask replies: %w", err)
-	}
-	for index := range hydrated {
-		replies[comments[index].askID] = append(replies[comments[index].askID], hydrated[index])
-	}
-	return replies, nil
+	return nil
 }

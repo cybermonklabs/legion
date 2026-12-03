@@ -54,8 +54,16 @@ func (s *server) documentOwnerFromRequest(ctx context.Context, q queryer, r *htt
 	if err != nil {
 		return model.Artifact{}, owner{}, err
 	}
+	document, err := documentItemOwner(r, artifact)
+	if err != nil {
+		return model.Artifact{}, owner{}, err
+	}
+	return artifact, document, nil
+}
+
+func documentItemOwner(r *http.Request, artifact model.Artifact) (owner, error) {
 	if artifact.IssueKey != nil {
-		return model.Artifact{}, owner{}, errorf(
+		return owner{}, errorf(
 			apicode.ArtifactLinked,
 			"artifact belongs to issue %s; use %s/issues/%s/...",
 			*artifact.IssueKey,
@@ -64,13 +72,13 @@ func (s *server) documentOwnerFromRequest(ctx context.Context, q queryer, r *htt
 		)
 	}
 	if artifact.SessionID != nil {
-		return model.Artifact{}, owner{}, errorf(
+		return owner{}, errorf(
 			apicode.ArtifactAgentOwned,
 			"artifact belongs to agent %s's conversation, which holds files and images only: it has no comments, asks, events or subscribers, which belong to an issue's or a project's documents",
 			*artifact.SessionID,
 		)
 	}
-	return artifact, documentOwner(artifact.ID), nil
+	return documentOwner(artifact.ID), nil
 }
 
 // loadProject reads the project row, every column model.Project carries but the open-ask count,

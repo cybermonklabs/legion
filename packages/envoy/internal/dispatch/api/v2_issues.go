@@ -806,7 +806,7 @@ func (s *server) openIssueAsksV2(ctx context.Context, r *http.Request, key, inDo
 	if err != nil {
 		return nil, err
 	}
-	if err := s.completeAsksV2(ctx, r, rows, false, false); err != nil {
+	if err := s.completeAsksV2(ctx, r, rows, false); err != nil {
 		return nil, err
 	}
 	return rows, nil

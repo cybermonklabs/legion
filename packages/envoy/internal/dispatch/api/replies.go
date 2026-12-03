@@ -651,11 +651,13 @@ func (s *server) readMyReplies(ctx context.Context, caller model.Actor, read myR
 		return model.MyRepliesResponse{}, fmt.Errorf("read my replies: %w", err)
 	}
 	defer tx.Rollback(ctx)
-	if err := tx.QueryRow(ctx, myRepliesSnapshotQuery).Scan(&response.AsOf); err != nil {
-		return model.MyRepliesResponse{}, fmt.Errorf("read my replies: %w", err)
-	}
-
-	rows := []model.MyReplyRow{}
+	var first pgx.Batch
+	first.Queue(myRepliesSnapshotQuery).QueryRow(func(row pgx.Row) error {
+		if err := row.Scan(&response.AsOf); err != nil {
+			return fmt.Errorf("read my replies: %w", err)
+		}
+		return nil
+	})
 	// How many rows a paged read asks each kind for: a row past offset+limit of its own order
 	// cannot be inside the merged page, so neither half reads one. An unpaged read asks for every
 	// row (null). The offset is the caller's, up to math.MaxInt (parseMyRepliesPage), so the sum
@@ -676,6 +678,9 @@ func (s *server) readMyReplies(ctx context.Context, caller model.Actor, read myR
 	// that read took. Its total is the page it answers (contracts' MyRepliesResponse), which GET
 	// /api/v2/me/threads answers as null (listMyThreadsV2).
 	counted := limit != nil && state != myRepliesStateDismissed
+	var replyRows, agentRows []model.MyReplyRow
+	var answered []int
+	var replyTotal, agentTotal int
 	if wantReply {
 		countQuery, pageQuery := myRepliesQueries(state, from)
 		if forward {
@@ -683,17 +688,18 @@ func (s *server) readMyReplies(ctx context.Context, caller model.Actor, read myR
 		}
 		countArgs := []any{login, read.issue, read.artifact}
 		if counted {
-			var total int
-			if err := tx.QueryRow(ctx, countQuery, countArgs...).Scan(&total); err != nil {
-				return model.MyRepliesResponse{}, fmt.Errorf("count my replies: %w", err)
-			}
-			response.Total += total
+			first.Queue(countQuery, countArgs...).QueryRow(func(row pgx.Row) error {
+				if err := row.Scan(&replyTotal); err != nil {
+					return fmt.Errorf("count my replies: %w", err)
+				}
+				return nil
+			})
 		}
-		replyRows, err := s.readMyReplyRows(ctx, tx, pageQuery, withAfter(myRepliesPageArgs(countArgs, reach, from), after))
-		if err != nil {
-			return model.MyRepliesResponse{}, err
-		}
-		rows = append(rows, replyRows...)
+		first.Queue(pageQuery, withAfter(myRepliesPageArgs(countArgs, reach, from), after)...).Query(func(rows pgx.Rows) error {
+			var err error
+			replyRows, answered, err = s.scanMyReplyRows(rows)
+			return err
+		})
 	}
 	if wantAgent {
 		// The Agent half answers its own total beside its rows when the read is counted, rather
@@ -703,12 +709,21 @@ func (s *server) readMyReplies(ctx context.Context, caller model.Actor, read myR
 		if forward {
 			pageQuery = myAgentDismissedForwardQuery(from)
 		}
-		agentRows, total, err := s.readMyAgentRows(ctx, tx,
-			pageQuery, withAfter(myRepliesPageArgs(args, reach, from), after), counted)
-		if err != nil {
-			return model.MyRepliesResponse{}, err
-		}
-		response.Total += total
+		first.Queue(pageQuery, withAfter(myRepliesPageArgs(args, reach, from), after)...).Query(func(rows pgx.Rows) error {
+			var err error
+			agentRows, agentTotal, err = s.scanMyAgentRows(rows, counted)
+			return err
+		})
+	}
+	if err := store.SendTxBatchInOneTrip(ctx, tx, &first).Close(); err != nil {
+		return model.MyRepliesResponse{}, err
+	}
+	response.Total = replyTotal + agentTotal
+	ids, answerRows := myReplyAnswerTargets(replyRows, answered)
+	rows := replyRows
+	if len(rows) == 0 {
+		rows = agentRows
+	} else {
 		rows = append(rows, agentRows...)
 	}
 	// An unpaged read of either kind read every matching row, so the rows in hand are the total,
@@ -727,6 +742,18 @@ func (s *server) readMyReplies(ctx context.Context, caller model.Actor, read myR
 		}
 		return strings.Compare(right.ThreadID, left.ThreadID)
 	})
+	// Sorting moves the Reply rows. Locate the answer targets again before
+	// cutting the page so the batch reads the same answers as the base read.
+	if len(ids) != 0 {
+		for index := range rows {
+			row := &rows[index]
+			if row.Kind == "ask" {
+				if _, found := answerRows[row.ThreadID]; found {
+					answerRows[row.ThreadID] = row
+				}
+			}
+		}
+	}
 	if offset < len(rows) {
 		rows = rows[offset:]
 	} else {
@@ -745,9 +772,15 @@ func (s *server) readMyReplies(ctx context.Context, caller model.Actor, read myR
 	if state == myRepliesStateDismissed && !forward && limit != nil && len(rows) == *limit {
 		response.NextCursor = myRepliesCursorOf(rows[len(rows)-1])
 	}
-	if err := nameAgentSessions(ctx, tx, rows); err != nil {
+	var second pgx.Batch
+	second.Queue(myReplyAnswersQuery, ids).Query(func(result pgx.Rows) error {
+		return scanMyReplyAnswers(result, answerRows, s.deps.Origins)
+	})
+	applySessionNames := queueAgentSessionNames(&second, rows)
+	if err := store.SendTxBatchInOneTrip(ctx, tx, &second).Close(); err != nil {
 		return model.MyRepliesResponse{}, err
 	}
+	applySessionNames()
 	if err := tx.Commit(ctx); err != nil {
 		return model.MyRepliesResponse{}, fmt.Errorf("read my replies: %w", err)
 	}
@@ -832,6 +865,18 @@ func (s *server) readMyReplyRows(
 		return nil, fmt.Errorf("list my replies: %w", err)
 	}
 	defer rows.Close()
+	read, answered, err := s.scanMyReplyRows(rows)
+	if err != nil {
+		return nil, err
+	}
+	rows.Close()
+	if err := answerReplyRows(ctx, tx, read, answered, s.deps.Origins); err != nil {
+		return nil, err
+	}
+	return read, nil
+}
+
+func (s *server) scanMyReplyRows(rows pgx.Rows) ([]model.MyReplyRow, []int, error) {
 	read := []model.MyReplyRow{}
 	var answered []int
 	for rows.Next() {
@@ -854,7 +899,7 @@ func (s *server) readMyReplyRows(
 			&row.Priority, &row.ResolvedPriority, &row.PriorityFrom, &projectKey, &readThrough, &row.Unread, &row.UnreadCount, &anchor,
 			&row.DismissedAt, &version, &rootAuthor,
 		); err != nil {
-			return nil, fmt.Errorf("scan my reply: %w", err)
+			return nil, nil, fmt.Errorf("scan my reply: %w", err)
 		}
 		// The thread's root post carries the time its author last edited it, and the root and the
 		// reply the row shows each carry the mark of a delete, so a row whose text a delete cleared
@@ -862,10 +907,10 @@ func (s *server) readMyReplyRows(
 		row.EditedAt = subjectEditedAt
 		var err error
 		if row.DeletedAt, row.DeletedBy, err = model.DeletedPostMark(subjectDeletedAt, subjectDeletedBy); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if row.Reply.DeletedAt, row.Reply.DeletedBy, err = model.DeletedPostMark(replyDeletedAt, replyDeletedBy); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		row.Reply.Kind = "reply"
 		if answerWrite {
@@ -885,19 +930,19 @@ func (s *server) readMyReplyRows(
 		}
 		if author != nil {
 			if err := json.Unmarshal(author, &row.Reply.Author); err != nil {
-				return nil, fmt.Errorf("decode my reply author: %w", err)
+				return nil, nil, fmt.Errorf("decode my reply author: %w", err)
 			}
 		}
 		if rootAuthor != nil {
 			row.RootAuthor = &model.Actor{}
 			if err := json.Unmarshal(rootAuthor, row.RootAuthor); err != nil {
-				return nil, fmt.Errorf("decode my reply root author: %w", err)
+				return nil, nil, fmt.Errorf("decode my reply root author: %w", err)
 			}
 		}
 		if len(anchor) > 0 {
 			var value model.Anchor
 			if err := model.DecodeAnchor(anchor, &value); err != nil {
-				return nil, fmt.Errorf("decode my reply anchor: %w", err)
+				return nil, nil, fmt.Errorf("decode my reply anchor: %w", err)
 			}
 			row.Anchor = &value
 		}
@@ -905,13 +950,9 @@ func (s *server) readMyReplyRows(
 		read = append(read, row)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("list my replies: %w", err)
+		return nil, nil, fmt.Errorf("list my replies: %w", err)
 	}
-	rows.Close()
-	if err := answerReplyRows(ctx, tx, read, answered, s.deps.Origins); err != nil {
-		return nil, err
-	}
-	return read, nil
+	return read, answered, nil
 }
 
 var myReplyAnswersQuery = `select a.id::text, a.state, a.answer, ` + askNodeAnswerColumn + ` from asks a where a.id = any($1::uuid[])`
@@ -931,17 +972,26 @@ func answerReplyRows(ctx context.Context, tx pgx.Tx, read []model.MyReplyRow, an
 	if len(answered) == 0 {
 		return nil
 	}
-	ids := make([]string, len(answered))
-	rowOf := make(map[string]int, len(answered))
-	for index, row := range answered {
-		ids[index] = read[row].ThreadID
-		rowOf[read[row].ThreadID] = row
-	}
+	ids, rowOf := myReplyAnswerTargets(read, answered)
 	rows, err := tx.Query(ctx, myReplyAnswersQuery, ids)
 	if err != nil {
 		return fmt.Errorf("read the answers of my replies: %w", err)
 	}
 	defer rows.Close()
+	return scanMyReplyAnswers(rows, rowOf, origins)
+}
+
+func myReplyAnswerTargets(read []model.MyReplyRow, answered []int) ([]string, map[string]*model.MyReplyRow) {
+	ids := make([]string, len(answered))
+	rowOf := make(map[string]*model.MyReplyRow, len(answered))
+	for index, row := range answered {
+		ids[index] = read[row].ThreadID
+		rowOf[ids[index]] = &read[row]
+	}
+	return ids, rowOf
+}
+
+func scanMyReplyAnswers(rows pgx.Rows, rowOf map[string]*model.MyReplyRow, origins text.Origins) error {
 	for rows.Next() {
 		var id, state string
 		var answer, nodeAnswer []byte
@@ -955,7 +1005,7 @@ func answerReplyRows(ctx context.Context, tx pgx.Tx, read []model.MyReplyRow, an
 		if ask.Answer == nil {
 			continue
 		}
-		reply := &read[rowOf[id]].Reply
+		reply := &rowOf[id].Reply
 		reply.Kind = "answer"
 		reply.Author = model.Actor{Kind: "user", ID: ask.Answer.User}
 		var line []string

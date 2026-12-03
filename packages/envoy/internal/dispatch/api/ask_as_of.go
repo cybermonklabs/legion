@@ -14,9 +14,9 @@ import (
 // The ask routes, the inbox, open asks and an agent's answers at a cut. Each runs its present
 // statements under the cut, which the store binds to the shadows. What the shadows do not give of
 // an ask, each answer leaves out: the fields of askFieldsAtTheCut, the reach of an ask's
-// route, which the route roster gives now and which keeps no past state (loadAskReaches reads no
-// roster at a cut), of each reply of an ask's thread what commentsAtTheCut names, and of an
-// agent's answers the question of each ask whose wording no record gives (sessionAnswersAtTheCut).
+// route (the route roster keeps no past state), of each reply of an ask's thread what
+// commentsAtTheCut names, and of an agent's answers the question of each ask whose wording no
+// record gives (sessionAnswersAtTheCut).
 // A request at no cut leaves out nothing.
 
 // queueSingleAskAtTheCut uses the path's id: the anchor statement itself selects
@@ -58,44 +58,23 @@ func leaveOutRouteReach(ctx context.Context, route *string, place string) {
 	}
 }
 
-// threadsAtTheCut names what a past-time answer leaves out of each of threads, the thread at
-// places[index]: the reach of the ask's route, and of each reply what commentsAtTheCut names.
-// trees is whether the answer carries display trees. One call of commentsAtTheCut reads the
-// replies of every thread, as messagesAtTheCut reads every message of its threads, so a list of
-// threads costs the statements of one.
-func (s *server) threadsAtTheCut(ctx context.Context, threads []*askThread, places []string, trees bool) error {
-	var replies []model.Comment
-	var at []string
-	for index, thread := range threads {
-		leaveOutRouteReach(ctx, thread.Route, places[index])
-		reply := elementsOf(places[index] + "/replies")
-		for number := range thread.Replies {
-			replies, at = append(replies, thread.Replies[number].Comment), append(at, reply(number))
-		}
+// queueListedAsksAtTheCut reads omissions beside the other details of the same
+// asks. The omission pointers follow response order, not SQL result order.
+func queueListedAsksAtTheCut(ctx context.Context, b *pgx.Batch, ids []string, trees bool) func([]*model.Ask) {
+	cut, atCut := asof.CutFrom(ctx)
+	if !atCut {
+		return func([]*model.Ask) {}
 	}
-	_, err := s.commentsAtTheCut(ctx, replies, func(index int) string { return at[index] }, trees)
-	return err
-}
-
-// issueAsksAtTheCut names what an issue's ask list at a cut leaves out: of each row, the fields of
-// askFieldsAtTheCut, and of a row's thread (?thread=1) what threadsAtTheCut names. asks are the
-// rows' asks, in the rows' order; trees is whether the rows carry display trees.
-func (s *server) issueAsksAtTheCut(ctx context.Context, asks []model.Ask, rows []issueAskRow, trees bool) error {
-	if _, atCut := asof.CutFrom(ctx); !atCut {
-		return nil
-	}
+	var wording, blocks map[string]bool
+	queueIDsAtTheCut(b, asof.AsksWordingUnknownStatement, ids, cut, &wording)
+	queueIDsAtTheCut(b, asof.AskAnchorBlocksNotGivenStatement, ids, cut, &blocks)
 	at := elementsOf("")
-	if _, err := s.askFieldsAtTheCut(ctx, asks, at, trees); err != nil {
-		return err
-	}
-	var threads []*askThread
-	var places []string
-	for index := range rows {
-		if rows[index].Thread != nil {
-			threads, places = append(threads, rows[index].Thread), append(places, at(index)+"/thread")
+	return func(asks []*model.Ask) {
+		for index, ask := range asks {
+			undatedBlock := anchorNamesNoBlock(ask.Anchor) && blocks[ask.ID]
+			applyAskFieldsAtTheCut(ctx, ask, at(index), trees, wording[ask.ID], undatedBlock)
 		}
 	}
-	return s.threadsAtTheCut(ctx, threads, places, trees)
 }
 
 // openAsksAtTheCut names what open asks at a cut leave out of each of asks: the person an ask
@@ -113,29 +92,6 @@ func openAsksAtTheCut(ctx context.Context, asks []openAsk) {
 			leaveOut(ctx, at(index)+"/waiting_on_person")
 		}
 	}
-}
-
-// inboxAtTheCut names what the inbox at a cut leaves out of each of rows (decision 10): the
-// caller's snooze, which keeps no history, the fields of askFieldsAtTheCut, and of the row's
-// thread what threadsAtTheCut names. trees is whether the rows carry display trees.
-func (s *server) inboxAtTheCut(ctx context.Context, rows []inboxAsk, trees bool) error {
-	if _, atCut := asof.CutFrom(ctx); !atCut {
-		return nil
-	}
-	asks := make([]model.Ask, len(rows))
-	threads := make([]*askThread, len(rows))
-	places := make([]string, len(rows))
-	at := elementsOf("")
-	for index := range rows {
-		asks[index] = rows[index].Ask
-		leaveOut(ctx, at(index)+"/snoozed_until")
-		threads[index], places[index] = &rows[index].Thread, at(index)+"/thread"
-	}
-	if err := s.threadsAtTheCut(ctx, threads, places, trees); err != nil {
-		return err
-	}
-	_, err := s.askFieldsAtTheCut(ctx, asks, at, trees)
-	return err
 }
 
 // sessionAnswersAtTheCut names what an agent's answers at a cut leave out of each of items, the

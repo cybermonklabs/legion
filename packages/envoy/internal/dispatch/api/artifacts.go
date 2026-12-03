@@ -2225,17 +2225,22 @@ func artifactIDs(artifacts []*model.Artifact) []string {
 // nothing and its apply fills nothing. ctx is the read's: a read at a cut reads the open approval
 // requests as they stood then (queueApprovals).
 func queueArtifactDetails(ctx context.Context, b *pgx.Batch, artifacts []*model.Artifact) func() {
-	versions := map[string][]model.Version{}
-	if ids := artifactIDs(artifacts); len(ids) > 0 {
-		b.Queue(artifactVersionsStatement, ids).Query(func(rows pgx.Rows) error {
-			return scanVersionsByArtifact(rows, versions)
-		})
-	}
+	versions := queueArtifactVersions(b, artifactIDs(artifacts))
 	approvals := queueApprovals(ctx, b, artifacts)
 	return func() {
 		applyVersions(artifacts, versions)
 		approvals()
 	}
+}
+
+func queueArtifactVersions(b *pgx.Batch, ids []string) map[string][]model.Version {
+	versions := map[string][]model.Version{}
+	if len(ids) != 0 {
+		b.Queue(artifactVersionsStatement, ids).Query(func(rows pgx.Rows) error {
+			return scanVersionsByArtifact(rows, versions)
+		})
+	}
+	return versions
 }
 
 // loadArtifactDetails sends queueArtifactDetails's statements as a batch of their own on q, for a
@@ -2595,11 +2600,13 @@ func loadArtifactRowByID(ctx context.Context, q queryer, id string) (model.Artif
 	if err != nil {
 		return model.Artifact{}, err
 	}
-	return scanArtifactOrNotFound(q.QueryRow(ctx, `
-		select `+docs.ArtifactColumns+`
-		from artifacts where id = $1
-	`, parsed))
+	return scanArtifactOrNotFound(q.QueryRow(ctx, artifactByIDStatement, parsed))
 }
+
+const artifactByIDStatement = `
+		select ` + docs.ArtifactColumns + `
+		from artifacts where id = $1
+	`
 
 // artifactOwnerKey is the owner part of ref_key (artifactTarget.refPrefix), which the 0071
 // trigger fills ref_key from, so a lookup by owner compares what ref_key was built from. Its

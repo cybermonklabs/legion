@@ -1,6 +1,10 @@
 package delivery
 
-import "context"
+import (
+	"context"
+
+	"github.com/jackc/pgx/v5"
+)
 
 // resolveSessionTitlesQuery answers, for each id it is given, that session's stored title: one
 // read of session_titles_pkey (migration 20261117100008) for the whole list, and no row for a
@@ -30,9 +34,9 @@ const resolveSessionTitlesQuery = `select session_id, title from session_titles 
 // title. A session that never stamped one is simply absent from the returned map, and nothing
 // here backfills a name for it; SessionTitle falls back to its bare id.
 func ResolveSessionTitles(ctx context.Context, q Querier, sessionIDs []string) (map[string]string, error) {
-	titles := make(map[string]string, len(sessionIDs))
+	// An empty sequential read needs no query.
 	if len(sessionIDs) == 0 {
-		return titles, nil
+		return map[string]string{}, nil
 	}
 	// One statement for every id of the read, over the primary key, rather than one query per id:
 	// a Delivery timeline page can name hundreds of distinct sessions across its window.
@@ -41,6 +45,20 @@ func ResolveSessionTitles(ctx context.Context, q Querier, sessionIDs []string) (
 		return nil, err
 	}
 	defer rows.Close()
+	return scanSessionTitles(rows, sessionIDs)
+}
+
+// QueueSessionTitles reads titles beside the other details of a page.
+func QueueSessionTitles(b *pgx.Batch, sessionIDs []string, titles *map[string]string) {
+	b.Queue(resolveSessionTitlesQuery, sessionIDs).Query(func(rows pgx.Rows) error {
+		var err error
+		*titles, err = scanSessionTitles(rows, sessionIDs)
+		return err
+	})
+}
+
+func scanSessionTitles(rows pgx.Rows, sessionIDs []string) (map[string]string, error) {
+	titles := make(map[string]string, len(sessionIDs))
 	for rows.Next() {
 		var sessionID, title string
 		if err := rows.Scan(&sessionID, &title); err != nil {

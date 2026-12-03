@@ -7,6 +7,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -176,17 +178,47 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 	//
 	// The caller's login is bound only where the snooze join that reads it is added, and the join
 	// names it by the place it is appended at, so no other argument moves it.
-	_, atCut := asof.CutFrom(r.Context())
+	ctx := r.Context()
+	_, atCut := asof.CutFrom(ctx)
 	args := []any{project, assigneeMode, assigneeLogin}
 	if !atCut {
 		args = append(args, model.CanonicalLogin(caller.ID))
 	}
-	rows, err := s.deps.Store.Pool.Query(r.Context(), inboxRowsQuery(atCut, len(args)), args...)
-	if err != nil {
+	var b pgx.Batch
+	var asks []inboxAsk
+	b.Queue(inboxRowsQuery(atCut, len(args)), args...).Query(func(rows pgx.Rows) error {
+		var err error
+		asks, err = scanInboxRows(rows, atCut && assigneeMode != "")
+		return err
+	})
+	if err := s.deps.Store.Pool.SendBatchInOneTrip(ctx, &b).Close(); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	defer rows.Close()
+	askPointers := make([]*model.Ask, len(asks))
+	for index := range asks {
+		askPointers[index] = &asks[index].Ask
+	}
+	trees := wantsDisplayTrees(r)
+	var threads listedAskThreadRows
+	if err := s.readAskListDetails(ctx, caller, askPointers, &threads, false, trees); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	reader := s.readDisplayTrees(ctx, trees)
+	at := elementsOf("")
+	for index := range asks {
+		if atCut {
+			leaveOut(ctx, at(index)+"/snoozed_until")
+		}
+		asks[index].Thread = threads.shape(asks[index].ID, reader)
+		asks[index].shape(reader)
+	}
+	reader.resolve()
+	WriteJSON(w, http.StatusOK, asks)
+}
+
+func scanInboxRows(rows pgx.Rows, omitUnknownAssignee bool) ([]inboxAsk, error) {
 	asks := []inboxAsk{}
 	for rows.Next() {
 		var ask inboxAsk
@@ -194,10 +226,9 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 		var snoozedUntil *time.Time
 		row, reply, err := scanAskRead(rows, &issueKey, &issueTitle, &issueAssignee, &ask.Priority, &ask.ResolvedPriority, &ask.PriorityFrom, &documentProject, &documentSlug, &documentName, &snoozedUntil)
 		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
+			return nil, err
 		}
-		if atCut && assigneeMode != "" && row.WaitingOnPerson == "" {
+		if omitUnknownAssignee && row.WaitingOnPerson == "" {
 			continue
 		}
 		ask.Ask = row
@@ -214,40 +245,5 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 		}
 		asks = append(asks, ask)
 	}
-	if err := rows.Err(); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	askPointers := make([]*model.Ask, len(asks))
-	askIDs := make([]string, len(asks))
-	for index := range asks {
-		askPointers[index] = &asks[index].Ask
-		askIDs[index] = asks[index].ID
-	}
-	if err := loadAskDetails(r.Context(), s.deps.Store.Pool, caller, askPointers); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	// The Inbox's asks and the threads under them are one read of the stored trees: each row
-	// registers its texts with this reader, and one query answers the page.
-	trees := wantsDisplayTrees(r)
-	reader := s.readDisplayTrees(r.Context(), trees)
-	threads, err := s.loadAskThreads(r.Context(), caller, askIDs, reader)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	for index := range asks {
-		asks[index].Thread = threads[asks[index].ID]
-		// The row's shape is taken once the ask is final: attachAskReadFields has just written
-		// the part ids of its options and of its answer into the row these fields stand in
-		// front of.
-		asks[index].shape(reader)
-	}
-	reader.resolve()
-	if err := s.inboxAtTheCut(r.Context(), asks, trees); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	WriteJSON(w, http.StatusOK, asks)
+	return asks, rows.Err()
 }

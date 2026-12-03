@@ -1,6 +1,13 @@
 package api
 
-import "net/http"
+import (
+	"context"
+	"net/http"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+)
 
 func (s *server) documentOwnerForHandler(w http.ResponseWriter, r *http.Request) (owner, bool) {
 	_, documentOwner, err := s.documentOwnerFromRequest(r.Context(), s.deps.Store.Pool, r)
@@ -16,8 +23,22 @@ func (s *server) listArtifactAsks(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	owner, ok := s.documentOwnerForHandler(w, r)
-	if !ok {
+	ctx := r.Context()
+	id, err := parseArtifactID(r.PathValue("id"))
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	var first pgx.Batch
+	var artifact model.Artifact
+	queueDocumentAskOwner(ctx, &first, id, &artifact)
+	if err := s.deps.Store.Pool.SendBatchInOneTrip(ctx, &first).Close(); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	owner, err := documentItemOwner(r, artifact)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
 		return
 	}
 	state, err := parseAskListState(r)
@@ -25,14 +46,14 @@ func (s *server) listArtifactAsks(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	asks, _, err := s.queryOwnerAsks(r.Context(), s.deps.Store.Pool, who, owner, state)
+	asks, _, err := s.readOwnerAskRows(ctx, owner, state)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	// At a cut each ask leaves out what the records at the cut do not give of it.
 	trees := wantsDisplayTrees(r)
-	if _, err := s.askFieldsAtTheCut(r.Context(), asks, elementsOf(""), trees); err != nil {
+	if err := s.readAskListDetails(ctx, who, askReadPointers(asks), nil, false, trees); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -40,6 +61,19 @@ func (s *server) listArtifactAsks(w http.ResponseWriter, r *http.Request) {
 	reads := shapedAsks(asks, reader)
 	reader.resolve()
 	WriteJSON(w, http.StatusOK, reads)
+}
+
+// The path names the document and its details, so the owner check keeps all
+// four artifact reads in the same stage. Only the row is used in the answer.
+func queueDocumentAskOwner(ctx context.Context, b *pgx.Batch, id string, artifact *model.Artifact) {
+	b.Queue(artifactByIDStatement, id).QueryRow(func(row pgx.Row) error {
+		var err error
+		*artifact, err = scanArtifactOrNotFound(row)
+		return err
+	})
+	ids := []string{id}
+	queueArtifactVersions(b, ids)
+	queueApprovalRows(ctx, b, ids)
 }
 
 func (s *server) createArtifactAsk(w http.ResponseWriter, r *http.Request) {

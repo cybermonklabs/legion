@@ -337,7 +337,7 @@ func myAgentPageQuery(state string, from *myRepliesCursor, counted bool) string 
 // the state's own total when the query carries it (counted), which is the same number for every
 // row of the page and 0 when the page holds none - the read having matched no root at all, since
 // the route cuts the offset itself and the statement takes none. Their sessions are named once the
-// merged page is cut, by nameAgentSessions.
+// merged page is cut, by queueAgentSessionNames.
 func (s *server) readMyAgentRows(
 	ctx context.Context, tx pgx.Tx, query string, args []any, counted bool,
 ) ([]model.MyReplyRow, int, error) {
@@ -346,6 +346,10 @@ func (s *server) readMyAgentRows(
 		return nil, 0, fmt.Errorf("list my agent threads: %w", err)
 	}
 	defer rows.Close()
+	return s.scanMyAgentRows(rows, counted)
+}
+
+func (s *server) scanMyAgentRows(rows pgx.Rows, counted bool) ([]model.MyReplyRow, int, error) {
 	read := []model.MyReplyRow{}
 	total := 0
 	for rows.Next() {
@@ -380,27 +384,22 @@ func (s *server) readMyAgentRows(
 	return read, total, nil
 }
 
-// nameAgentSessions names the session of every Agent row on the page. A session's name is the
-// newest title it stamped on anything it wrote (delivery.ResolveSessionTitles, the Delivery page's
-// own read), which outlives the session; one it never stamped is named by its id.
-func nameAgentSessions(ctx context.Context, tx pgx.Tx, rows []model.MyReplyRow) error {
+// queueAgentSessionNames names each Agent row after the page has been cut. A
+// session that never stamped a title is named by its id.
+func queueAgentSessionNames(b *pgx.Batch, rows []model.MyReplyRow) func() {
 	sessions := []string{}
 	for _, row := range rows {
 		if row.Session != nil {
 			sessions = append(sessions, row.Session.ID)
 		}
 	}
-	if len(sessions) == 0 {
-		return nil
-	}
-	titles, err := delivery.ResolveSessionTitles(ctx, tx, sessions)
-	if err != nil {
-		return fmt.Errorf("name my agent threads' sessions: %w", err)
-	}
-	for index := range rows {
-		if rows[index].Session != nil {
-			rows[index].Session.Name = delivery.SessionTitle(titles, rows[index].Session.ID)
+	var titles map[string]string
+	delivery.QueueSessionTitles(b, sessions, &titles)
+	return func() {
+		for index := range rows {
+			if session := rows[index].Session; session != nil {
+				session.Name = delivery.SessionTitle(titles, session.ID)
+			}
 		}
 	}
-	return nil
 }

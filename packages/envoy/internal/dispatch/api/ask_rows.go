@@ -31,8 +31,10 @@ const askRowColumns = docs.AskColumns + `, ba.id::text, ba.slug, ba.is_primary,
 // SQLSTATE 22P02.
 var askRowFrom = `from asks a
 	left join artifacts ba on ba.id = a.block_artifact_id
-	left join artifacts aa on aa.id = ` + store.CastableUUID(`a.anchor->>'artifact_id'`) + `
+	left join artifacts aa on aa.id = ` + askAnchorArtifactID + `
 	left join artifacts pa on pa.id = (a.approval->>'artifact_id')::uuid`
+
+var askAnchorArtifactID = store.CastableUUID(`a.anchor->>'artifact_id'`)
 
 // newestReply selects the newest comment in the thread of the ask aliased a: the one that
 // committed last, since a comment's created_at is when its insert ran (migration 0065) and every
@@ -530,9 +532,45 @@ func queueAskDetailsByID(ctx context.Context, b *pgx.Batch, who model.Actor, ask
 	}
 }
 
+// queueAskListDetails groups all reads keyed by the list's ask IDs. A page
+// selection can supply those IDs before the ask rows themselves are read.
+func queueAskListDetails(ctx context.Context, b *pgx.Batch, who model.Actor, ids []string, threads *listedAskThreadRows, answers, trees bool) func([]*model.Ask) error {
+	details := queueAskDetailsByID(ctx, b, who, ids)
+	if threads != nil {
+		queueListedAskThreads(b, ids, threads, answers)
+	}
+	atCut := queueListedAsksAtTheCut(ctx, b, ids, trees)
+	return func(asks []*model.Ask) error {
+		if err := details(asks); err != nil {
+			return err
+		}
+		atCut(asks)
+		return nil
+	}
+}
+
+func (s *server) readAskListDetails(ctx context.Context, who model.Actor, asks []*model.Ask, threads *listedAskThreadRows, answers, trees bool) error {
+	if len(asks) == 0 {
+		return nil
+	}
+	ids := distinctAskIDs(asks)
+	var b pgx.Batch
+	apply := queueAskListDetails(ctx, &b, who, ids, threads, answers, trees)
+	if err := s.deps.Store.Pool.SendBatchInOneTrip(ctx, &b).Close(); err != nil {
+		return err
+	}
+	if err := apply(asks); err != nil {
+		return err
+	}
+	if threads != nil {
+		return s.completeListedAskThreads(ctx, who, ids, threads, trees)
+	}
+	return nil
+}
+
 // loadAskDetails sends queueAskDetails's statements as a batch of their own on q, for an ask read
-// that queues nothing else: an owner's asks, the Inbox's rows, an event payload's asks. The batch
-// holds q's connection until its results close, so nothing else reads the database in between.
+// that queues nothing else, including writes that check a list of open asks.
+// The batch holds q's connection until its results close.
 func loadAskDetails(ctx context.Context, q queryer, who model.Actor, asks []*model.Ask) error {
 	batch := &pgx.Batch{}
 	apply := queueAskDetails(ctx, batch, who, asks)
