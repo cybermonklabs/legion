@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -30,6 +31,54 @@ func TestRecoveryFrameMustPrecedeTheClaimHour(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			if got := recoveryFrameEligible(claimed, claimed.Add(row.at)); got != row.want {
 				t.Fatalf("recoveryFrameEligible(%s, %s) = %t, want %t", claimed, claimed.Add(row.at), got, row.want)
+			}
+		})
+	}
+}
+func TestRecoveryDeadlineSeparatesPreClaimFramesFromFollowingClaims(t *testing.T) {
+	for _, row := range []struct {
+		name            string
+		storedAt        func(time.Time) time.Time
+		wantPreClaimEnd bool
+	}{
+		{
+			name: "before every claim",
+			storedAt: func(claimed time.Time) time.Time {
+				return claimed.Add(-roleKeepWindow - streamClockAllowance - time.Nanosecond)
+			},
+			wantPreClaimEnd: true,
+		},
+		{
+			name:     "following claim",
+			storedAt: func(claimed time.Time) time.Time { return claimed.Add(-roleKeepWindow + time.Nanosecond) },
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			cluster := testnats.StartCluster(t, 3)
+			rig := newCrashRigAs(t, cluster.Servers[0].URL(), cluster.Servers[0].URL(), crashRigOptions{takeoverRecovery: true})
+			const previous, holder, role = "ses_recovery_deadline_previous", "ses_recovery_deadline_holder", "recovery-deadline-reason"
+			rig.gone(previous)
+			grantRoleClaim(t, rig.away, previous, role, "previous-process", false)
+			setTakeoverFaults(t, rig.cfg(), takeoverFaultSet{
+				skipClaimHandover: func(r string) bool { return r == role },
+			})
+			rig.relayed(holder, answerDone)
+			rig.claim(rig.mux, holder, role)
+			live, err := rig.harness.registry.RoleClaim(t.Context(), role)
+			if err != nil {
+				t.Fatalf("read the claim that follows %s: %v", previous, err)
+			}
+			claimed := time.UnixMilli(live.ClaimedAt)
+			deadline, err := currentRecoveryDeadline(t.Context(), rig.cfg(), role, previous, live, row.storedAt(claimed))
+			if row.wantPreClaimEnd {
+				if err == nil || !strings.Contains(err.Error(), "before") {
+					t.Fatalf("the frame before every claim has deadline=%s, err=%v; want a distinct pre-claim end", deadline, err)
+				}
+				return
+			}
+			want := claimed.Add(takeoverRecoveryWindow)
+			if err != nil || !deadline.Equal(want) {
+				t.Fatalf("the following claim gives deadline=%s, err=%v; want %s", deadline, err, want)
 			}
 		})
 	}
@@ -150,17 +199,53 @@ func TestRecoveryDoesNotDeliverFromAnUncommittedClaim(t *testing.T) {
 		})
 	}
 }
+func TestRecoveryLosingPreparationOutsideTheFrameWindowDoesNotBlockRelay(t *testing.T) {
+	cluster := testnats.StartCluster(t, 3)
+	rig := newCrashRigAs(t, cluster.Servers[0].URL(), cluster.Servers[0].URL(), crashRigOptions{takeoverRecovery: true})
+	const previous, loser, holder, role = "ses_recovery_old_loser_previous", "ses_recovery_old_loser", "ses_recovery_old_loser_holder", "recovery-old-losing-preparation"
+	rig.relayed(previous, answerDone)
+	rig.claim(rig.mux, previous, role)
+	rig.relayed(loser, answerDone)
+	setTakeoverFaults(t, rig.cfg(), takeoverFaultSet{
+		beforeClaimTry: func(_, _ string) error {
+			return errors.New("leave an unbound preparation")
+		},
+	})
+	if got := rig.claimThrough(rig.mux, loser, role, ""); got.Code == http.StatusOK {
+		t.Fatalf("the losing preparation returned %d: %s", got.Code, got.Body.String())
+	}
+	records, err := rig.harness.client.TakeoverRecords(t.Context(), role)
+	if err != nil {
+		t.Fatalf("read the losing preparation: %v", err)
+	}
+	if len(records) != 1 || !records[0].Record.Bound {
+		t.Fatalf("the losing preparation records are %+v, want one bound record", records)
+	}
+	setTakeoverFaults(t, rig.cfg(), takeoverFaultSet{})
+	if _, err := rig.harness.registry.SetRole(holder, "edge-machine", role, false); err != nil {
+		t.Fatalf("write the later edge claim: %v", err)
+	}
+	live, err := rig.harness.registry.RoleClaim(t.Context(), role)
+	if err != nil {
+		t.Fatalf("read the later edge claim: %v", err)
+	}
+	storedAt := records[0].Written.Add(roleKeepWindow + streamClockAllowance + time.Nanosecond)
+	deadline, err := currentRecoveryDeadline(t.Context(), rig.cfg(), role, previous, live, storedAt)
+	if err != nil || !deadline.IsZero() {
+		t.Fatalf("the stale losing preparation gives deadline=%s, err=%v; want an unblocked relay with no recovery deadline", deadline, err)
+	}
+}
 
 // A record is prepared before every conditional claim write. One that loses its write has no
 // binding, but it must not keep a later, committed claim from resolving the relay or retry path.
 func TestRecoveryLosingPreparationDoesNotBlockLaterCommittedClaim(t *testing.T) {
 	for _, route := range []struct {
 		name string
-		run  func(t *testing.T, rig *crashRig, holder *sessionStandIn, role, previous string)
+		run  func(t *testing.T, rig *crashRig, holder *sessionStandIn, role, previous string, deadline time.Time)
 	}{
 		{
 			name: "relay",
-			run: func(t *testing.T, rig *crashRig, holder *sessionStandIn, role, previous string) {
+			run: func(t *testing.T, rig *crashRig, holder *sessionStandIn, role, previous string, _ time.Time) {
 				eventID := rig.lateForward(previous, role, "the relay copies through the committed claim")
 				rig.awaitStored(bus.KeptRoleSubject(role), eventID, "the relay's recovery copy")
 				frames := crashAwaitEvents(t, holder, []string{eventID}, crashKeptCopy, "the holder's relay recovery receipt")
@@ -171,19 +256,25 @@ func TestRecoveryLosingPreparationDoesNotBlockLaterCommittedClaim(t *testing.T) 
 		},
 		{
 			name: "retry",
-			run: func(t *testing.T, rig *crashRig, _ *sessionStandIn, role, previous string) {
+			run: func(t *testing.T, rig *crashRig, _ *sessionStandIn, role, previous string, deadline time.Time) {
 				storedAt := time.Now()
-				keptAt := storedAt.UnixMilli()
 				frame := contracts.Envelope{
 					EventID:   "evt_recovery_retry_losing_preparation",
 					Topic:     contracts.RoleTopicPrefix + role,
 					DedupeKey: contracts.RoleForwardDedupePrefix + "retry-losing-preparation",
-					IssuedAt:  storedAt.UnixMilli(),
-					KeptAt:    &keptAt,
+					IssuedAt:  storedAt.Add(-lateFrameAge).UnixMilli(),
 				}
 				withdrawn, err := lateFrameWithdrawn(t.Context(), rig.cfg(), frame, 1, storedAt, role, previous)
 				if err != nil || withdrawn {
-					t.Fatalf("the retry beside a committed claim returned withdrawn=%t, err=%v; want the ordinary non-late duplicate result", withdrawn, err)
+					t.Fatalf("the retry beside a committed claim returned withdrawn=%t, err=%v; want its recovery copy to stand", withdrawn, err)
+				}
+				rig.awaitStored(bus.KeptRoleSubject(role), frame.EventID, "the retry's recovery copy")
+				stored, err := rig.harness.client.LastStoredMessage(t.Context(), bus.KeptRoleSubject(role))
+				if err != nil {
+					t.Fatalf("read the retry's recovery copy: %v", err)
+				}
+				if !stored.RecoveryDeadline.Equal(deadline) {
+					t.Fatalf("the retry's recovery deadline is %s, want the committed claim deadline %s", stored.RecoveryDeadline, deadline)
 				}
 			},
 		},
@@ -274,7 +365,7 @@ func TestRecoveryLosingPreparationDoesNotBlockLaterCommittedClaim(t *testing.T) 
 			if deadline, err := currentRecoveryDeadline(t.Context(), rig.cfg(), role, previous, live, time.Now()); err != nil || !deadline.Equal(wantDeadline) {
 				t.Fatalf("the later committed claim has deadline=%s, err=%v; want %s despite the losing preparation", deadline, err, wantDeadline)
 			}
-			route.run(t, rig, receiver, role, previous)
+			route.run(t, rig, receiver, role, previous, time.UnixMilli(committed.ClaimedAt).Add(takeoverRecoveryWindow))
 		})
 	}
 }

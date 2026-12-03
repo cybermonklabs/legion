@@ -248,7 +248,7 @@ func lateFrameWithdrawn(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 			return false, fmt.Errorf("%w: read recovery claim: %v", errLateFrameUnsettled, deadlineErr)
 		}
 		deadline, deadlineErr = currentRecoveryDeadline(recoveryCtx, cfg, role, holder, claim, storedAt)
-		if errors.Is(deadlineErr, errRecoveryCopyEnded) {
+		if errors.Is(deadlineErr, errRecoveryCopyEnded) || errors.Is(deadlineErr, errRecoveryCopyBeforeEveryClaim) {
 			return false, errRecoveryCopyEnded
 		}
 		if deadlineErr != nil {

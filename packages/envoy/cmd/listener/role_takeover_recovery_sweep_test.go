@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -116,29 +117,258 @@ func TestTakeoverRecoverySubjectScanReadsStableHeadersOnThreeServers(t *testing.
 	}
 }
 
-func TestTakeoverClaimDrainLeavesPostHourRecordForScheduledSweep(t *testing.T) {
+func TestTakeoverClaimDrainUsesClaimTimeInsteadOfRecordRefresh(t *testing.T) {
 	claimedAt := time.Date(2026, time.December, 3, 0, 0, 0, 0, time.UTC)
+	now := claimedAt.Add(roleKeepWindow + time.Nanosecond)
 	postHour := bus.StoredTakeoverRecord{
 		Subject: bus.TakeoverSubject("recovery-scheduled", "ses_recovery_previous", "attempt"),
-		Written: claimedAt,
-		Record:  bus.TakeoverRecord{Role: "recovery-scheduled", Previous: "ses_recovery_previous", Bound: true},
+		Written: now,
+		Record: bus.TakeoverRecord{
+			Role:      "recovery-scheduled",
+			Previous:  "ses_recovery_previous",
+			ClaimedAt: claimedAt.UnixMilli(),
+			Bound:     true,
+		},
 	}
 	underHour := postHour
 	underHour.Subject = bus.TakeoverSubject("recovery-under-hour", "ses_recovery_previous", "attempt-under-hour")
-	underHour.Written = claimedAt.Add(30 * time.Minute)
 	underHour.Record.Role = "recovery-under-hour"
-	cfg := listenerDeliveryHandlerConfig{takeoverRecovery: true, now: func() time.Time {
-		return claimedAt.Add(roleKeepWindow + time.Nanosecond)
-	}}
+	underHour.Record.ClaimedAt = claimedAt.Add(30 * time.Minute).UnixMilli()
+	cfg := listenerDeliveryHandlerConfig{takeoverRecovery: true, now: func() time.Time { return now }}
 	got := claimDrainTakeoverRecords(cfg, []bus.StoredTakeoverRecord{postHour, underHour})
 	if len(got) != 1 || got[0].Subject != underHour.Subject {
 		t.Fatalf("the claim drain records after the first hour are %+v, want the under-hour record alone", got)
 	}
-	cfg.now = func() time.Time { return claimedAt.Add(roleKeepWindow - time.Nanosecond) }
-	got = claimDrainTakeoverRecords(cfg, []bus.StoredTakeoverRecord{postHour, underHour})
-	if len(got) != 2 {
-		t.Fatalf("the claim drain records before the first hour are %+v, want both records", got)
+}
+func TestTakeoverRecoveryPassUsesTheClaimHourAfterTheRecordRefreshes(t *testing.T) {
+	cluster := testnats.StartCluster(t, 3)
+	rig := newCrashRigAs(t, cluster.Servers[0].URL(), cluster.Servers[0].URL(), crashRigOptions{takeoverRecovery: true})
+	const previous, holder, role = "ses_recovery_refreshed_previous", "ses_recovery_refreshed_holder", "recovery-refreshed-record"
+	rig.gone(previous)
+	grantRoleClaim(t, rig.away, previous, role, "previous-process", false)
+	setTakeoverFaults(t, rig.cfg(), takeoverFaultSet{
+		skipClaimHandover: func(r string) bool { return r == role },
+	})
+	rig.relayed(holder, answerDone)
+	rig.claim(rig.mux, holder, role)
+
+	const messages = takeoverRecoveryFormerHolderLimit + 2
+	var first uint64
+	for i := range messages {
+		eventID := rig.lateForward(previous, role, fmt.Sprintf("recovery pass %d", i))
+		if i == 0 {
+			first = rig.seqOn(contracts.LegacyAgentSubject(previous), eventID)
+		}
 	}
+	records, err := rig.harness.client.TakeoverRecords(t.Context(), role)
+	if err != nil {
+		t.Fatalf("read the takeover record: %v", err)
+	}
+	if len(records) != 1 {
+		t.Fatalf("the takeover records are %+v, want one", records)
+	}
+	record := records[0]
+	record.Record.ClaimedAt = time.Now().Add(-roleKeepWindow - time.Minute).UnixMilli()
+	record.Record.Next = first
+	if _, err := rig.harness.client.WriteTakeoverRecordAt(t.Context(), record, record.Record); err != nil {
+		t.Fatalf("refresh the post-hour takeover record: %v", err)
+	}
+	records, err = rig.harness.client.TakeoverRecords(t.Context(), role)
+	if err != nil {
+		t.Fatalf("read the refreshed takeover record: %v", err)
+	}
+	record = records[0]
+	work := &takeoverRecoverySweepWork{
+		budget:  newTakeoverRecoveryRequestBudget(),
+		present: map[string]struct{}{contracts.LegacyAgentSubject(previous): {}},
+	}
+	cfg := rig.cfg()
+	cfg.takeoverRecoverySweep = work
+	runTakeoverPasses(t.Context(), cfg, []bus.StoredTakeoverRecord{record})
+	if got := work.budget.used(); got == 0 {
+		t.Fatal("the refreshed post-hour record ran without the scheduled recovery budget")
+	}
+	records, err = rig.harness.client.TakeoverRecords(t.Context(), role)
+	if err != nil {
+		t.Fatalf("read the record after its scheduled pass: %v", err)
+	}
+	if records[0].Record.Finished {
+		t.Fatal("the post-hour recovery ran more than one bounded pass and reached the end")
+	}
+}
+
+func TestTakeoverRecoveryReservesBothLastSequenceRequests(t *testing.T) {
+	cluster := testnats.StartCluster(t, 3)
+	rig := newCrashRigAs(t, cluster.Servers[0].URL(), cluster.Servers[0].URL(), crashRigOptions{takeoverRecovery: true})
+	const previous, holder, role = "ses_recovery_request_previous", "ses_recovery_request_holder", "recovery-request-reservation"
+	rig.gone(previous)
+	grantRoleClaim(t, rig.away, previous, role, "previous-process", false)
+	setTakeoverFaults(t, rig.cfg(), takeoverFaultSet{
+		skipClaimHandover: func(r string) bool { return r == role },
+	})
+	rig.relayed(holder, answerDone)
+	rig.claim(rig.mux, holder, role)
+	rig.lateForward(previous, role, "the last stored sequence needs its message read")
+	records, err := rig.harness.client.TakeoverRecords(t.Context(), role)
+	if err != nil {
+		t.Fatalf("read the takeover record: %v", err)
+	}
+	record := records[0]
+	record.Record.ClaimedAt = time.Now().Add(-roleKeepWindow - time.Minute).UnixMilli()
+	record.Written = time.Now().Add(-roleKeepWindow - time.Minute)
+	work := &takeoverRecoverySweepWork{
+		budget:  &takeoverRecoveryRequestBudget{requests: takeoverRecoveryRequestLimit - 1},
+		present: map[string]struct{}{contracts.LegacyAgentSubject(previous): {}},
+	}
+	cfg := rig.cfg()
+	cfg.takeoverRecoverySweep = work
+	if !takeoverNeedsScheduledRecovery(cfg, record) {
+		t.Fatal("the fixture is not a post-hour recovery record")
+	}
+	probe := watchJetStreamAPI(t, cluster.Servers[0].URL(), rig.harness.client.Conn, "$JS.API.>")
+	if _, err := runTakeoverPass(t.Context(), cfg, record); err != nil {
+		t.Fatalf("run a pass without room for both last-sequence requests: %v", err)
+	}
+	if got := work.budget.used(); got != takeoverRecoveryRequestLimit-1 {
+		t.Fatalf("the pass reserved %d requests with room for only one last-sequence request, want %d", got, takeoverRecoveryRequestLimit-1)
+	}
+	if calls := probe.callsBeforeControl(t, rig.harness.client.JS()); len(calls) != 0 {
+		t.Fatalf("the pass sent %d requests after its budget could not reserve both last-sequence requests: %v", len(calls), calls)
+	}
+}
+
+func TestTakeoverRecoveryScanReportsCapacityAndMetadataFailures(t *testing.T) {
+	t.Run("capacity", func(t *testing.T) {
+		cluster := testnats.StartCluster(t, 3)
+		client, err := bus.ConnectOwningStream(cluster.URLs(), bus.WithReplicas(3))
+		if err != nil {
+			t.Fatalf("connect the three-server recovery scan stream: %v", err)
+		}
+		t.Cleanup(client.Close)
+		harness := newListenerDeliveryHarnessOn(t, client)
+		stream, err := client.JS().StreamInfo(bus.Stream)
+		if err != nil {
+			t.Fatalf("read the recovery stream: %v", err)
+		}
+		stream.Config.MaxConsumers = 4
+		if _, err := client.JS().UpdateStream(&stream.Config); err != nil {
+			t.Fatalf("set the recovery stream consumer limit: %v", err)
+		}
+		cfg := harness.config
+		cfg.machineID = "gke"
+		scan, err := scanTakeoverRecoverySubjects(t.Context(), cfg, newTakeoverRecoveryRequestBudget(),
+			takeoverRecoveryScanNames("gke", false)[0], "capacity", []string{contracts.LegacyAgentSubject("ses_recovery_capacity")})
+		if err != nil {
+			t.Fatalf("scan at the consumer limit: %v", err)
+		}
+		if scan.complete {
+			t.Fatal("the capacity refusal certified a subject scan")
+		}
+	})
+
+	t.Run("metadata mismatch", func(t *testing.T) {
+		cluster := testnats.StartCluster(t, 3)
+		client, err := bus.ConnectOwningStream(cluster.URLs(), bus.WithReplicas(3))
+		if err != nil {
+			t.Fatalf("connect the three-server recovery scan stream: %v", err)
+		}
+		t.Cleanup(client.Close)
+		harness := newListenerDeliveryHarnessOn(t, client)
+		name := takeoverRecoveryScanNames("gke", false)[0]
+		if _, err := client.JS().AddConsumer(bus.Stream, &nats.ConsumerConfig{
+			Name:               name,
+			Durable:            name,
+			DeliverPolicy:      nats.DeliverLastPerSubjectPolicy,
+			AckPolicy:          nats.AckNonePolicy,
+			FilterSubjects:     []string{contracts.LegacyAgentSubject("ses_recovery_metadata")},
+			HeadersOnly:        true,
+			InactiveThreshold:  takeoverRecoveryScanInactive,
+			MaxRequestBatch:    takeoverRecoveryScanReplies,
+			MaxRequestMaxBytes: takeoverRecoveryScanBytes,
+			MaxRequestExpires:  takeoverRecoveryScanWait,
+			Metadata:           map[string]string{"takeover_recovery_attempt": "first-attempt"},
+		}); err != nil {
+			t.Fatalf("create the scan consumer with its prior attempt: %v", err)
+		}
+		cfg := harness.config
+		cfg.machineID = "gke"
+		if _, err := scanTakeoverRecoverySubjects(t.Context(), cfg, newTakeoverRecoveryRequestBudget(),
+			name, "second-attempt", []string{contracts.LegacyAgentSubject("ses_recovery_metadata")}); err == nil {
+			t.Fatal("the scan accepted a consumer from another recovery attempt")
+		}
+	})
+}
+
+// A byte-limited pull can observe some subjects without proving whether later subjects are present.
+// Each five-minute sweep must retry only those unobserved subjects so the quiet tail receives a
+// scan before the recovery deadline.
+func TestTakeoverRecoveryRetriesUnobservedSubjectsAfterAPartialPull(t *testing.T) {
+	cluster := testnats.StartCluster(t, 3)
+	client, err := bus.ConnectOwningStream(cluster.URLs(), bus.WithReplicas(3))
+	if err != nil {
+		t.Fatalf("connect the three-server recovery scan stream: %v", err)
+	}
+	t.Cleanup(client.Close)
+	harness := newListenerDeliveryHarnessOn(t, client)
+	const quiet = "ses_recovery_partial_quiet"
+	now := time.Now()
+	records := make([]bus.StoredTakeoverRecord, 0, takeoverRecoveryScanBatchLimit)
+	for i := range takeoverRecoveryScanBatchLimit - 1 {
+		previous := fmt.Sprintf("ses_recovery_partial_%04d", i)
+		subject := contracts.LegacyAgentSubject(previous)
+		records = append(records, bus.StoredTakeoverRecord{
+			Subject: bus.TakeoverSubject(fmt.Sprintf("recovery-partial-%04d", i), previous, fmt.Sprintf("%x", i)),
+			Written: now.Add(-roleKeepWindow),
+			Record: bus.TakeoverRecord{
+				Role:      fmt.Sprintf("recovery-partial-%04d", i),
+				Previous:  previous,
+				ClaimedAt: now.Add(-roleKeepWindow).UnixMilli(),
+				Bound:     true,
+			},
+		})
+		if err := client.Conn.PublishMsg(&nats.Msg{
+			Subject: subject,
+			Header:  nats.Header{"X-Recovery-Padding": {strings.Repeat("x", 8<<10)}},
+			Data:    []byte(`{"event_id":"recovery-partial"}`),
+		}); err != nil {
+			t.Fatalf("publish the header-heavy subject %s: %v", subject, err)
+		}
+	}
+	quietSubject := contracts.LegacyAgentSubject(quiet)
+	records = append(records, bus.StoredTakeoverRecord{
+		Subject: bus.TakeoverSubject("recovery-partial-quiet", quiet, "quiet"),
+		Written: now.Add(-roleKeepWindow),
+		Record: bus.TakeoverRecord{
+			Role:      "recovery-partial-quiet",
+			Previous:  quiet,
+			ClaimedAt: now.Add(-roleKeepWindow).UnixMilli(),
+			Bound:     true,
+		},
+	})
+	if err := client.Conn.Publish(quietSubject, []byte(`{"event_id":"recovery-partial-quiet"}`)); err != nil {
+		t.Fatalf("publish the quiet tail subject: %v", err)
+	}
+	if err := client.Conn.FlushTimeout(5 * time.Second); err != nil {
+		t.Fatalf("flush the partial-scan subjects: %v", err)
+	}
+	cfg := harness.config
+	cfg.machineID = "gke"
+	cfg.takeoverRecovery = true
+	cfg.now = func() time.Time { return now }
+	state := &takeoverRecoverySweepState{}
+	for sweep := range 3 {
+		_, work := scheduleTakeoverRecovery(t.Context(), cfg, state, records)
+		if work != nil && work.permits(quietSubject) {
+			return
+		}
+		for _, name := range takeoverRecoveryScanNames("gke", false) {
+			_ = client.JS().DeleteConsumer(bus.Stream, name)
+		}
+		if sweep == 2 {
+			break
+		}
+	}
+	t.Fatal("three repeated partial scans did not reach the quiet tail subject")
 }
 
 func TestTakeoverRecoveryScanLeavesFourConsumerSlotsFree(t *testing.T) {

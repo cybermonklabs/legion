@@ -710,21 +710,30 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		result.done = true
 		return result, nil
 	}
-	take := func() bool {
-		return !limited || cfg.takeoverRecoverySweep.take()
-	}
 	var (
 		last              uint64
 		formerHolderReads int
 		err               error
 	)
-	if bounded {
-		if !take() {
-			result.done = true
-			return result, nil
+	take := func() bool {
+		return !limited || cfg.takeoverRecoverySweep.take()
+	}
+	takeMany := func(requests int) bool {
+		return !limited || cfg.takeoverRecoverySweep.takeMany(requests)
+	}
+	takeFormerHolderReads := func(requests int) bool {
+		if !takeMany(requests) {
+			return false
 		}
 		if limited {
-			formerHolderReads++
+			formerHolderReads += requests
+		}
+		return true
+	}
+	if bounded {
+		if !takeFormerHolderReads(2) {
+			result.done = true
+			return result, nil
 		}
 		last, err = cfg.client.LastStoredSequence(ctx, agent)
 		if err != nil {
@@ -762,13 +771,11 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 	since := time.UnixMilli(max(record.ClaimedAt, record.HolderSeenAt)).Add(-roleKeepWindow)
 	next := record.Next
 	if next == 0 {
-		if !take() || !take() {
+		// SessionReadFloor can read the consumer, stream state and resume record; a missing
+		// floor needs one more stored-message read.
+		if !takeFormerHolderReads(4) {
 			result.done = true
 			return result, nil
-		}
-		if limited {
-			// takeoverStart reads the consumer floor and may need one first-message read.
-			formerHolderReads += 2
 		}
 		start, missed, err := takeoverStart(ctx, cfg, record, agent, since, handover)
 		if err != nil {
@@ -789,7 +796,7 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		}
 		next = start
 	}
-	if !take() || !take() {
+	if !takeMany(2) {
 		result.done = true
 		return result, nil
 	}
@@ -828,7 +835,7 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		scanBound = min(scanBound, max(0, takeoverRecoveryFormerHolderLimit-formerHolderReads))
 	}
 	for i := 0; i < scanBound && (!bounded || next <= last); i++ {
-		if !take() {
+		if !takeFormerHolderReads(1) {
 			return stop(nil)
 		}
 		message, err := nextStoredThrough(ctx, cfg.client, agent, next, last)
@@ -1090,7 +1097,10 @@ func takeoverRecoveryDeadline(ctx context.Context, cfg listenerDeliveryHandlerCo
 	return time.UnixMilli(claim.ClaimedAt).Add(takeoverRecoveryWindow), true, nil
 }
 
-var errRecoveryBindingUnproven = errors.New("the recovery claim binding cannot be proved")
+var (
+	errRecoveryBindingUnproven      = errors.New("the recovery claim binding cannot be proved")
+	errRecoveryCopyBeforeEveryClaim = errors.New("the recovery frame was stored before every claim's copy window")
+)
 
 // recoveryClaimContainsFrame reports whether the original frame was stored after claim started
 // and strictly before its first hour ended. A frame at or after the hour is terminal.
@@ -1099,6 +1109,16 @@ func recoveryClaimContainsFrame(claimedAt, storedAt time.Time) (contains, ended 
 		return false, false
 	}
 	return recoveryFrameEligible(claimedAt, storedAt), !recoveryFrameEligible(claimedAt, storedAt)
+}
+func recoveryRecordCouldContainFrame(written, storedAt time.Time) bool {
+	if written.IsZero() {
+		return true
+	}
+	difference := written.Sub(storedAt)
+	if difference < 0 {
+		difference = -difference
+	}
+	return difference <= roleKeepWindow+streamClockAllowance
 }
 
 // currentRecoveryDeadline returns the deadline of the committed bound claim whose first-hour
@@ -1157,7 +1177,7 @@ func currentRecoveryDeadline(ctx context.Context, cfg listenerDeliveryHandlerCon
 			return time.Time{}, err
 		}
 		if !committed {
-			unproven = true
+			unproven = unproven || recoveryRecordCouldContainFrame(record.Written, storedAt)
 			continue
 		}
 		consider(claim)
@@ -1168,8 +1188,11 @@ func currentRecoveryDeadline(ctx context.Context, cfg listenerDeliveryHandlerCon
 	if !following.IsZero() {
 		return following.Add(takeoverRecoveryWindow), nil
 	}
-	if afterHour || beforeEveryClaim {
+	if afterHour {
 		return time.Time{}, errRecoveryCopyEnded
+	}
+	if beforeEveryClaim {
+		return time.Time{}, errRecoveryCopyBeforeEveryClaim
 	}
 	if unproven {
 		return time.Time{}, errRecoveryBindingUnproven
@@ -1402,11 +1425,17 @@ func (m *sessionRelays) takeOverFrame(ctx context.Context, sessionID string, msg
 		return false
 	}
 	deadline, err := currentRecoveryDeadline(ctx, m.cfg, role, sessionID, claim, msg.StoredAt)
-	if errors.Is(err, errRecoveryCopyEnded) {
-		if ackErr := msg.Ack(); ackErr != nil {
-			return giveBack("its post-hour role message could not be acknowledged", ackErr)
+	if errors.Is(err, errRecoveryCopyEnded) || errors.Is(err, errRecoveryCopyBeforeEveryClaim) {
+		reason := "its post-hour role message could not be acknowledged"
+		message := "listener session relay ended a role message stored after the claim hour"
+		if errors.Is(err, errRecoveryCopyBeforeEveryClaim) {
+			reason = "its role message stored before every claim could not be acknowledged"
+			message = "listener session relay ended a role message stored before every claim's copy window"
 		}
-		m.logger.Info("listener session relay ended a role message stored after the claim hour",
+		if ackErr := msg.Ack(); ackErr != nil {
+			return giveBack(reason, ackErr)
+		}
+		m.logger.Info(message,
 			slog.String("session_id", sessionID),
 			slog.String("role", role),
 			slog.String("event_id", eventID),

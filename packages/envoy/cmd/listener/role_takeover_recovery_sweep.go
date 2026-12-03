@@ -18,14 +18,15 @@ import (
 )
 
 const (
-	takeoverRecoveryRequestLimit       = 1024
-	takeoverRecoveryFormerHolderLimit  = 200
-	takeoverRecoveryScanBatchLimit     = 1024
-	takeoverRecoveryScanBatchesPerPass = 2
-	takeoverRecoveryScanReplies        = 1025
-	takeoverRecoveryScanBytes          = 4 << 20
-	takeoverRecoveryScanWait           = 2 * time.Second
-	takeoverRecoveryScanInactive       = 30 * time.Second
+	takeoverRecoveryRequestLimit        = 1024
+	takeoverRecoveryFormerHolderLimit   = 200
+	takeoverRecoveryScanBatchLimit      = 1024
+	takeoverRecoveryScanRetryBatchLimit = takeoverRecoveryScanBatchLimit / 2
+	takeoverRecoveryScanBatchesPerPass  = 2
+	takeoverRecoveryScanReplies         = 1025
+	takeoverRecoveryScanBytes           = 4 << 20
+	takeoverRecoveryScanWait            = 2 * time.Second
+	takeoverRecoveryScanInactive        = 30 * time.Second
 )
 
 // takeoverRecoveryRequestBudget is one scheduled sweep's shared allowance for requests that
@@ -40,12 +41,19 @@ func newTakeoverRecoveryRequestBudget() *takeoverRecoveryRequestBudget {
 }
 
 func (b *takeoverRecoveryRequestBudget) take() bool {
+	return b.takeMany(1)
+}
+
+func (b *takeoverRecoveryRequestBudget) takeMany(requests int) bool {
+	if requests < 1 {
+		return true
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.requests == takeoverRecoveryRequestLimit {
+	if requests > takeoverRecoveryRequestLimit-b.requests {
 		return false
 	}
-	b.requests++
+	b.requests += requests
 	return true
 }
 
@@ -55,39 +63,87 @@ func (b *takeoverRecoveryRequestBudget) used() int {
 	return b.requests
 }
 
-// takeoverRecoverySweepState remembers the first subject that did not receive a scan attempt in
-// the last pass. It is owned by one kept-role sweep loop.
+// takeoverRecoverySweepState remembers records that still need a former-holder scan. It is owned
+// by one kept-role sweep loop.
 type takeoverRecoverySweepState struct {
 	next    int
 	records map[string]int
+	pending map[string]struct{}
 }
 
-// nextBatches chooses up to two disjoint batches of at most 1,024 subjects. A short final batch
-// gets a pass of its own before the next pass starts again at the first subject.
+// nextBatches chooses up to two batches of former-holder subjects. A partial scan's unobserved
+// subjects have the next turn in batches half the normal size, before ordinary rotation continues.
 func (s *takeoverRecoverySweepState) nextBatches(subjects []string) [][]string {
 	subjects = slices.Clone(subjects)
 	slices.Sort(subjects)
 	subjects = slices.Compact(subjects)
 	if len(subjects) == 0 {
 		s.next = 0
+		s.pending = nil
 		return nil
 	}
-	if s.next >= len(subjects) {
-		s.next = 0
+	known := make(map[string]struct{}, len(subjects))
+	for _, subject := range subjects {
+		known[subject] = struct{}{}
 	}
-	end := min(len(subjects), s.next+takeoverRecoveryScanBatchesPerPass*takeoverRecoveryScanBatchLimit)
-	selected := subjects[s.next:end]
-	s.next = end
-	if s.next == len(subjects) {
-		s.next = 0
+	retrySet := make(map[string]struct{}, len(s.pending))
+	for subject := range s.pending {
+		if _, ok := known[subject]; ok {
+			retrySet[subject] = struct{}{}
+		}
 	}
+	retry := slices.Collect(maps.Keys(retrySet))
+	slices.Sort(retry)
+	s.pending = nil
 	batches := make([][]string, 0, takeoverRecoveryScanBatchesPerPass)
+	for len(retry) > 0 && len(batches) < takeoverRecoveryScanBatchesPerPass {
+		n := min(len(retry), takeoverRecoveryScanRetryBatchLimit)
+		batches = append(batches, retry[:n])
+		retry = retry[n:]
+	}
+	for _, subject := range retry {
+		s.deferSubject(subject)
+	}
+	ordinary := make([]string, 0, len(subjects)-len(retrySet))
+	for _, subject := range subjects {
+		if _, retry := retrySet[subject]; !retry {
+			ordinary = append(ordinary, subject)
+		}
+	}
+	if len(ordinary) == 0 {
+		s.next = 0
+		return batches
+	}
+	if s.next >= len(ordinary) {
+		s.next = 0
+	}
+	end := min(len(ordinary), s.next+(takeoverRecoveryScanBatchesPerPass-len(batches))*takeoverRecoveryScanBatchLimit)
+	selected := ordinary[s.next:end]
+	s.next = end
+	if s.next == len(ordinary) {
+		s.next = 0
+	}
 	for len(selected) != 0 {
 		n := min(len(selected), takeoverRecoveryScanBatchLimit)
 		batches = append(batches, selected[:n])
 		selected = selected[n:]
 	}
 	return batches
+}
+
+func (s *takeoverRecoverySweepState) deferSubject(subject string) {
+	if s.pending == nil {
+		s.pending = make(map[string]struct{})
+	}
+	s.pending[subject] = struct{}{}
+}
+
+func (s *takeoverRecoverySweepState) deferUnobserved(subjects []string, present map[string]struct{}) {
+	for _, subject := range subjects {
+		if _, observed := present[subject]; !observed {
+			s.deferSubject(subject)
+		}
+	}
 }
 
 func (s *takeoverRecoverySweepState) nextRecord(subject string, records []bus.StoredTakeoverRecord) bus.StoredTakeoverRecord {
@@ -146,6 +202,10 @@ func scanTakeoverRecoverySubjects(ctx context.Context, cfg listenerDeliveryHandl
 		return result, fmt.Errorf("read stream before recovery subject scan: %w", err)
 	}
 	if !takeoverRecoveryScanHasCapacity(before) {
+		cfg.logger.LogEvent(slog.LevelDebug, "listener takeover recovery subject scan left records pending because the notification stream has too few free consumer slots",
+			slog.String("consumer", name),
+			slog.Int("max_consumers", before.Config.MaxConsumers),
+			slog.Int("consumers", before.State.Consumers))
 		return result, nil
 	}
 	if !budget.take() || !budget.take() {
@@ -165,10 +225,13 @@ func scanTakeoverRecoverySubjects(ctx context.Context, cfg listenerDeliveryHandl
 		Metadata:           map[string]string{"takeover_recovery_attempt": attempt},
 	})
 	if err != nil {
-		return result, nil
+		if errors.Is(err, nats.ErrConsumerNameAlreadyInUse) {
+			return result, nil
+		}
+		return result, fmt.Errorf("create recovery subject scan consumer %s: %w", name, err)
 	}
 	if consumer.Config.Metadata["takeover_recovery_attempt"] != attempt {
-		return result, nil
+		return result, fmt.Errorf("recovery subject scan consumer %s belongs to another recovery attempt", name)
 	}
 	if !budget.take() {
 		return result, nil
@@ -249,7 +312,11 @@ func (w *takeoverRecoverySweepWork) permits(subject string) bool {
 }
 
 func (w *takeoverRecoverySweepWork) take() bool {
-	return w == nil || w.budget.take()
+	return w.takeMany(1)
+}
+
+func (w *takeoverRecoverySweepWork) takeMany(requests int) bool {
+	return w == nil || w.budget.takeMany(requests)
 }
 
 func takeoverNeedsScheduledRecovery(cfg listenerDeliveryHandlerConfig, stored bus.StoredTakeoverRecord) bool {
@@ -259,16 +326,16 @@ func takeoverNeedsScheduledRecovery(cfg listenerDeliveryHandlerConfig, stored bu
 	if _, handover := bus.TakeoverSuccessor(stored.Subject); handover {
 		return false
 	}
-	claimedAt := stored.Written
-	if claimedAt.IsZero() {
-		claimedAt = time.UnixMilli(stored.Record.ClaimedAt)
+	claimedAt := time.UnixMilli(stored.Record.ClaimedAt)
+	if stored.Record.ClaimedAt == 0 {
+		claimedAt = stored.Written
 	}
 	return cfg.now().After(claimedAt.Add(roleKeepWindow))
 }
 
 // scheduleTakeoverRecovery scans former-holder subjects in bounded, rotating batches and returns
 // only records whose subjects have a confirmed header. A completed empty scan finishes records at
-// their confirmed absence; a partial or refused scan leaves every record for a later sweep.
+// their confirmed absence; a partial or refused scan defers only unobserved subjects.
 func scheduleTakeoverRecovery(ctx context.Context, cfg listenerDeliveryHandlerConfig, state *takeoverRecoverySweepState, records []bus.StoredTakeoverRecord) ([]bus.StoredTakeoverRecord, *takeoverRecoverySweepWork) {
 	names := takeoverRecoveryScanNames(cfg.machineID, cfg.edge != nil)
 	if len(names) == 0 {
@@ -296,6 +363,7 @@ func scheduleTakeoverRecovery(ctx context.Context, cfg listenerDeliveryHandlerCo
 		}
 		scan, err := scanTakeoverRecoverySubjects(ctx, cfg, budget, names[batchIndex], id.New(), batch)
 		if err != nil {
+			state.deferUnobserved(batch, nil)
 			cfg.logger.LogEvent(slog.LevelWarn, "listener takeover recovery subject scan did not complete",
 				slog.String("consumer", names[batchIndex]),
 				slog.String("error", err.Error()))
@@ -305,6 +373,7 @@ func scheduleTakeoverRecovery(ctx context.Context, cfg listenerDeliveryHandlerCo
 			work.present[subject] = struct{}{}
 		}
 		if !scan.complete {
+			state.deferUnobserved(batch, scan.present)
 			continue
 		}
 		for _, subject := range batch {
