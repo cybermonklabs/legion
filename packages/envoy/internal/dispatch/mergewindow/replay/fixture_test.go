@@ -268,8 +268,11 @@ func recordAnswers(t *testing.T, origin *mergewindowtest.Origin, rec *Record, ba
 		return k
 	}
 	paths := map[string]int{}
+	var setBases []int
 	for i, base := range bases {
-		entry := BaseAnswers{Base: index(base)}
+		baseIdx := index(base)
+		setBases = append(setBases, baseIdx)
+		entry := BaseAnswers{Base: baseIdx}
 		for batch := range slices.Chunk(questions, 64) {
 			response, err := client.Conflicts(t.Context(), conflicts.Request{Repo: rec.Repo, FetchToken: "fixture", Base: base, Questions: batch})
 			if err != nil {
@@ -309,4 +312,11 @@ func recordAnswers(t *testing.T, origin *mergewindowtest.Origin, rec *Record, ba
 			rec.ForwardMerges = append(rec.ForwardMerges, ForwardMerge{Base: base, From: a.Pair.From, To: a.Pair.To, Only: a.ForwardMergeOnly, Error: a.Error})
 		}
 	}
+	slices.Sort(setBases)
+	setBases = slices.Compact(setBases)
+	rec.AnswerSets = append(rec.AnswerSets, AnswerSet{
+		Commit: strings.Repeat("f", 40),
+		Method: conflicts.MethodVersion,
+		Bases:  setBases,
+	})
 }

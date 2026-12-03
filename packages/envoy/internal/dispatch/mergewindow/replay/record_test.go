@@ -24,12 +24,14 @@ func smallRecord() *Record {
 		Paths:   []string{"a.txt"},
 		Answers: []BaseAnswers{{Base: 0, Added: [][3]int{{0, 1, 2}, {0, 2, 1}},
 			Other: []Answer{{Question: [3]int{0, 1, 2}, Verdict: string(conflicts.VerdictConflict), Files: []int{0}, FileCount: 1}}}},
+		AnswerSets: []AnswerSet{{Commit: sha('f'), Method: conflicts.MethodVersion, Bases: []int{0}}},
 	}
 }
 
 // A record refuses each malformation with a sentence naming the field at fault, and reads back
 // what it wrote, gzipped by its name.
 func TestRecordRefusesAMalformedRecord(t *testing.T) {
+	sha := func(c byte) string { return strings.Repeat(string(c), 40) }
 	for _, row := range []struct {
 		name, field string
 		spoil       func(*Record)
@@ -37,6 +39,16 @@ func TestRecordRefusesAMalformedRecord(t *testing.T) {
 		{"another version", "Version", func(r *Record) { r.Version = 2 }},
 		{"unsorted heads", "Pulls[0].Heads is not sorted by time", func(r *Record) { r.Pulls[0].Heads[1].At = at(-time.Hour) }},
 		{"an answer index outside Commits", "Answers[0].Added[1] protected is 3, an index outside Commits", func(r *Record) { r.Answers[0].Added[1][2] = 3 }},
+		{"an answer set with malformed Commit", "AnswerSets[0].Commit", func(r *Record) { r.AnswerSets[0].Commit = "not-a-sha" }},
+		{"an answer set with non-positive Method", "AnswerSets[0].Method", func(r *Record) { r.AnswerSets[0].Method = 0 }},
+		{"an answer set with malformed Shard", "AnswerSets[0].Shard", func(r *Record) { r.AnswerSets[0].Shard = "2/2" }},
+		{"an answer set base index outside Commits", "AnswerSets[0].Bases[0]", func(r *Record) { r.AnswerSets[0].Bases = []int{3} }},
+		{"an answer set with duplicate Bases", "AnswerSets[0].Bases is not strictly ascending", func(r *Record) { r.AnswerSets[0].Bases = []int{0, 0} }},
+		{"an answer set with descending Bases", "AnswerSets[0].Bases is not strictly ascending", func(r *Record) { r.AnswerSets[0].Bases = []int{1, 0} }},
+		{"answers at a base no AnswerSet lists", "Answers[0].Base", func(r *Record) { r.AnswerSets = nil }},
+		{"forward merges at a base no AnswerSet lists", "ForwardMerges[0].Base", func(r *Record) {
+			r.ForwardMerges = []ForwardMerge{{Base: sha('b'), From: sha('b'), To: sha('c'), Only: true}}
+		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			rec := smallRecord()
@@ -67,5 +79,12 @@ func TestRecordRefusesAMalformedRecord(t *testing.T) {
 	}
 	if s, ok := rec.PullAt(1, at(2*time.Minute)); !ok || s.Head != rec.Commits[2] {
 		t.Errorf("#1 at 2m is %+v (%v), want its second head", s, ok)
+	}
+
+	// A record with no answers and no AnswerSets stays valid.
+	unanswered := smallRecord()
+	unanswered.Commits, unanswered.Paths, unanswered.Answers, unanswered.AnswerSets, unanswered.ForwardMerges = nil, nil, nil, nil, nil
+	if err := unanswered.Validate(); err != nil {
+		t.Errorf("unanswered record without AnswerSets: %v", err)
 	}
 }

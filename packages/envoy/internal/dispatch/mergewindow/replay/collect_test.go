@@ -30,6 +30,7 @@ func stripAnswers(t *testing.T, rec *Record) *Record {
 	copyRec.Commits = nil
 	copyRec.Paths = nil
 	copyRec.Answers = nil
+	copyRec.AnswerSets = nil
 	copyRec.ForwardMerges = nil
 	if err := copyRec.Validate(); err != nil {
 		t.Fatalf("stripped record is invalid: %v", err)
@@ -98,13 +99,22 @@ func TestCollectThenAnswerAnswersEveryQuestion(t *testing.T) {
 		t.Fatalf("ParseShard(1/2): %v", err)
 	}
 
-	ans0, err := AnswerNeeded(t.Context(), neededBack, AnswerOptions{GitDir: cloneDir, Parallel: 2, Requests: 2, Shard: shard0, Log: logger})
+	commit0 := strings.Repeat("1", 40)
+	commit1 := strings.Repeat("2", 40)
+	commit2 := strings.Repeat("3", 40)
+	ans0, err := AnswerNeeded(t.Context(), neededBack, AnswerOptions{Commit: commit0, GitDir: cloneDir, Parallel: 2, Requests: 2, Shard: shard0, Log: logger})
 	if err != nil {
 		t.Fatalf("AnswerNeeded shard 0/2: %v", err)
 	}
-	ans1, err := AnswerNeeded(t.Context(), neededBack, AnswerOptions{GitDir: cloneDir, Parallel: 2, Requests: 2, Shard: shard1, Log: logger})
+	ans1, err := AnswerNeeded(t.Context(), neededBack, AnswerOptions{Commit: commit1, GitDir: cloneDir, Parallel: 2, Requests: 2, Shard: shard1, Log: logger})
 	if err != nil {
 		t.Fatalf("AnswerNeeded shard 1/2: %v", err)
+	}
+	if ans0.Commit != commit0 || ans0.Shard != "0/2" {
+		t.Fatalf("ans0 Commit=%q Shard=%q, want %q and 0/2", ans0.Commit, ans0.Shard, commit0)
+	}
+	if ans1.Commit != commit1 || ans1.Shard != "1/2" {
+		t.Fatalf("ans1 Commit=%q Shard=%q, want %q and 1/2", ans1.Commit, ans1.Shard, commit1)
 	}
 	if len(ans0.Bases)+len(ans1.Bases) != len(neededBack.Bases) {
 		t.Fatalf("shards answered %d+%d bases, want %d", len(ans0.Bases), len(ans1.Bases), len(neededBack.Bases))
@@ -163,11 +173,41 @@ func TestCollectThenAnswerAnswersEveryQuestion(t *testing.T) {
 	if err := stripped.Validate(); err != nil {
 		t.Fatalf("Validate after Fold: %v", err)
 	}
-	// Folding the exact same answers again is idempotent.
+	if len(stripped.AnswerSets) != 2 {
+		t.Fatalf("AnswerSets after folding two shards = %d, want 2: %+v", len(stripped.AnswerSets), stripped.AnswerSets)
+	}
+	baseIndexesFor := func(a *Answers) []int {
+		var idxs []int
+		for _, b := range a.Bases {
+			if len(b.Answers) == 0 && len(b.Pairs) == 0 {
+				continue
+			}
+			idx := slices.Index(stripped.Commits, b.Base)
+			if idx < 0 {
+				t.Fatalf("base %s missing from rec.Commits", b.Base)
+			}
+			idxs = append(idxs, idx)
+		}
+		slices.Sort(idxs)
+		return idxs
+	}
+	wantSets := []AnswerSet{
+		{Commit: commit0, Method: conflicts.MethodVersion, Shard: "0/2", Bases: baseIndexesFor(ans0Back)},
+		{Commit: commit1, Method: conflicts.MethodVersion, Shard: "1/2", Bases: baseIndexesFor(ans1Back)},
+	}
+	for i, want := range wantSets {
+		got := stripped.AnswerSets[i]
+		if got.Commit != want.Commit || got.Method != want.Method || got.Shard != want.Shard || !slices.Equal(got.Bases, want.Bases) {
+			t.Errorf("AnswerSets[%d] = %+v, want %+v", i, got, want)
+		}
+	}
+	// Folding the exact same answers again is idempotent in answers and appends another set.
 	if err := Fold(stripped, ans0Back); err != nil {
 		t.Fatalf("idempotent second Fold: %v", err)
 	}
-
+	if len(stripped.AnswerSets) != 3 {
+		t.Fatalf("AnswerSets after second Fold = %d, want 3", len(stripped.AnswerSets))
+	}
 	// 4. A second Collect needs nothing.
 	needed2, res2, err := Collect(t.Context(), storetest.Open(t), stripped, Options{})
 	if err != nil {
@@ -191,7 +231,15 @@ func TestCollectThenAnswerAnswersEveryQuestion(t *testing.T) {
 	if !report.Ok() {
 		t.Fatalf("final Run report is not Ok:\n%s", report)
 	}
-
+	reportText := report.String()
+	for _, wantLine := range []string{
+		"answers: " + commit0 + " method 1 shard 0/2 at ",
+		"answers: " + commit1 + " method 1 shard 1/2 at ",
+	} {
+		if !strings.Contains(reportText, wantLine) {
+			t.Errorf("report missing %q:\n%s", wantLine, reportText)
+		}
+	}
 	origRes := replayed(t, orig)
 	gotLines := postLines(finalRes)
 	wantLines := postLines(origRes)
@@ -201,13 +249,13 @@ func TestCollectThenAnswerAnswersEveryQuestion(t *testing.T) {
 	}
 
 	// 6. Fold refuses another method's answer.
-	wrongMethod := &Answers{Repo: stripped.Repo, Method: conflicts.MethodVersion + 1}
+	wrongMethod := &Answers{Repo: stripped.Repo, Commit: commit0, Method: conflicts.MethodVersion + 1}
 	if err := Fold(stripped, wrongMethod); err == nil || !strings.Contains(err.Error(), "method") {
 		t.Fatalf("Fold with wrong method answered %v, want an error naming method", err)
 	}
 
-	// 7. Fold refuses a second, different answer to one question, naming the base and question's place,
-	// and leaves stripped unchanged.
+	// 7. Fold refuses a second, different answer to one question, naming the base, the question's
+	// place, and both sets' commits, and leaves stripped unchanged.
 	firstBase := ans0Back.Bases[0]
 	firstAns := firstBase.Answers[0]
 	differentVerdict := conflicts.VerdictConflict
@@ -216,6 +264,7 @@ func TestCollectThenAnswerAnswersEveryQuestion(t *testing.T) {
 	}
 	conflicting := &Answers{
 		Repo:   stripped.Repo,
+		Commit: commit2,
 		Method: conflicts.MethodVersion,
 		Bases: []AnsweredBase{{
 			Base: firstBase.Base,
@@ -230,8 +279,10 @@ func TestCollectThenAnswerAnswersEveryQuestion(t *testing.T) {
 	if err == nil {
 		t.Fatalf("Fold accepted a second, different answer to %+v at %s", firstAns.Question, firstBase.Base)
 	}
-	if !strings.Contains(err.Error(), firstBase.Base) || !strings.Contains(err.Error(), "Bases[0].Answers[0]") {
-		t.Errorf("Fold refusal error %q should name the base and the question's place", err.Error())
+	for _, want := range []string{firstBase.Base, "Bases[0].Answers[0]", commit0, commit2} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("Fold refusal error %q should name %q", err.Error(), want)
+		}
 	}
 	gotAfterRefusal, ok := stripped.AnswerAt(firstBase.Base, firstAns.Question)
 	if !ok || gotAfterRefusal.Verdict != firstAns.Verdict {
@@ -328,7 +379,8 @@ func TestCollectAnswerFoldForwardMergeAndR4Pairs(t *testing.T) {
 				}
 			}
 		}
-		ans, err := AnswerNeeded(t.Context(), needed, AnswerOptions{GitDir: work, Parallel: 2, Requests: 2})
+		testCommit := strings.Repeat("a", 40)
+		ans, err := AnswerNeeded(t.Context(), needed, AnswerOptions{Commit: testCommit, GitDir: work, Parallel: 2, Requests: 2})
 		if err != nil {
 			t.Fatalf("round %d AnswerNeeded: %v", round, err)
 		}
@@ -362,17 +414,25 @@ func TestCollectAnswerFoldForwardMergeAndR4Pairs(t *testing.T) {
 		t.Fatalf("Merges returned %+v, want #2 breaking #1 with Unchecked empty", merges)
 	}
 
-	// Fold must refuse a second, different forward-merge answer too.
+	// Fold must refuse a second, different forward-merge answer too, naming both sets' commits.
+	badCommit := strings.Repeat("b", 40)
 	badFM := &Answers{
 		Repo:   rec.Repo,
+		Commit: badCommit,
 		Method: conflicts.MethodVersion,
 		Bases: []AnsweredBase{{
 			Base:  base1,
 			Pairs: []conflicts.ForwardMergeAnswer{{Pair: conflicts.ForwardMergePair{From: oneA, To: oneB}, ForwardMergeOnly: false}},
 		}},
 	}
-	if err := Fold(rec, badFM); err == nil || !strings.Contains(err.Error(), base1) || !strings.Contains(err.Error(), "Bases[0].Pairs[0]") {
-		t.Fatalf("Fold with conflicting forward-merge answer returned %v, want error naming base and pair place", err)
+	if err := Fold(rec, badFM); err == nil {
+		t.Fatalf("Fold with conflicting forward-merge answer succeeded, want error")
+	} else {
+		for _, want := range []string{base1, "Bases[0].Pairs[0]", strings.Repeat("a", 40), badCommit} {
+			if !strings.Contains(err.Error(), want) {
+				t.Fatalf("Fold with conflicting forward-merge answer returned %q, want %q", err.Error(), want)
+			}
+		}
 	}
 }
 
@@ -387,16 +447,20 @@ func TestFoldDeltaEncodingAndErrors(t *testing.T) {
 	q21 := conflicts.Question{Head: h2, Protected: h1}
 	q13 := conflicts.Question{Head: h1, Protected: h3}
 
+	commitA, commitB, commitC := sha('c'), sha('d'), sha('e')
 	rec := smallRecord()
 	rec.Commits = nil
 	rec.Paths = nil
 	rec.Answers = nil
+	rec.AnswerSets = nil
 	rec.ForwardMerges = nil
 
 	// First fold: base0 has {q12: conflict(a.txt), q21: clean}, base1 has {q12: clean, q13: conflict(b.txt)}.
 	a1 := &Answers{
 		Repo:   rec.Repo,
+		Commit: commitA,
 		Method: conflicts.MethodVersion,
+		Shard:  "0/2",
 		Bases: []AnsweredBase{
 			{
 				Base: base0,
@@ -425,19 +489,43 @@ func TestFoldDeltaEncodingAndErrors(t *testing.T) {
 		t.Fatalf("expected delta of +1/-1 at base1, got Added=%v Removed=%v", rec.Answers[1].Added, rec.Answers[1].Removed)
 	}
 
-	// Second fold: add q13 (error verdict) to existing base0; base1 must keep its exact set.
+	// Second fold from another commit: adds q13 (error) to base0 and repeats equal q12 at base0.
+	// Both sets stand in AnswerSets and base1 keeps its exact set.
 	a2 := &Answers{
 		Repo:   rec.Repo,
+		Commit: commitB,
 		Method: conflicts.MethodVersion,
 		Bases: []AnsweredBase{{
 			Base: base0,
 			Answers: []conflicts.Answer{
+				{Question: q12, Verdict: conflicts.VerdictConflict, Files: []string{"a.txt"}, FileCount: 1, Method: conflicts.MethodVersion},
 				{Question: q13, Verdict: conflicts.VerdictError, Error: "stack not up to date", Method: conflicts.MethodVersion},
 			},
 		}},
 	}
 	if err := Fold(rec, a2); err != nil {
 		t.Fatalf("second Fold into existing base0: %v", err)
+	}
+	if len(rec.AnswerSets) != 2 {
+		t.Fatalf("AnswerSets len = %d, want 2", len(rec.AnswerSets))
+	}
+	base0Idx := slices.Index(rec.Commits, base0)
+	base1Idx := slices.Index(rec.Commits, base1)
+	if rec.AnswerSets[0].Commit != commitA || rec.AnswerSets[0].Shard != "0/2" || !slices.Equal(rec.AnswerSets[0].Bases, []int{base0Idx, base1Idx}) {
+		t.Errorf("AnswerSets[0] = %+v", rec.AnswerSets[0])
+	}
+	if rec.AnswerSets[1].Commit != commitB || rec.AnswerSets[1].Shard != "" || !slices.Equal(rec.AnswerSets[1].Bases, []int{base0Idx}) {
+		t.Errorf("AnswerSets[1] = %+v", rec.AnswerSets[1])
+	}
+	// Report header names both AnswerSets (shard 0/2 and shard all).
+	rep := NewReport(rec, &Result{}, Judgement{}, nil).String()
+	for _, want := range []string{
+		"answers: " + commitA + " method 1 shard 0/2 at 2 bases\n",
+		"answers: " + commitB + " method 1 shard all at 1 bases\n",
+	} {
+		if !strings.Contains(rep, want) {
+			t.Errorf("report missing %q:\n%s", want, rep)
+		}
 	}
 	if got, ok := rec.AnswerAt(base0, q13); !ok || got.Verdict != conflicts.VerdictError || got.Error != "stack not up to date" {
 		t.Fatalf("base0 q13 = %+v (%v), want error answer", got, ok)
@@ -449,9 +537,29 @@ func TestFoldDeltaEncodingAndErrors(t *testing.T) {
 		t.Fatalf("base1 should not have q21")
 	}
 
+	// Folding a set with only forward-merge pairs at a new base adds that base to Commits and AnswerSets.
+	base2 := sha('9')
+	aFMOnly := &Answers{
+		Repo:   rec.Repo,
+		Commit: commitC,
+		Method: conflicts.MethodVersion,
+		Bases: []AnsweredBase{{
+			Base:  base2,
+			Pairs: []conflicts.ForwardMergeAnswer{{Pair: conflicts.ForwardMergePair{From: h1, To: h2}, ForwardMergeOnly: true}},
+		}},
+	}
+	if err := Fold(rec, aFMOnly); err != nil {
+		t.Fatalf("Fold forward-merge-only base: %v", err)
+	}
+	base2Idx := slices.Index(rec.Commits, base2)
+	if base2Idx < 0 || !slices.Equal(rec.AnswerSets[2].Bases, []int{base2Idx}) {
+		t.Errorf("forward-merge-only AnswerSet = %+v (base2Idx=%d)", rec.AnswerSets[2], base2Idx)
+	}
+
 	// Per-answer wrong method must be refused.
 	badAnsMethod := &Answers{
 		Repo:   rec.Repo,
+		Commit: commitA,
 		Method: conflicts.MethodVersion,
 		Bases: []AnsweredBase{{
 			Base: base1,
@@ -465,9 +573,32 @@ func TestFoldDeltaEncodingAndErrors(t *testing.T) {
 	}
 
 	// Wrong repo must be refused.
-	badRepo := &Answers{Repo: "other/repo", Method: conflicts.MethodVersion}
+	badRepo := &Answers{Repo: "other/repo", Commit: commitA, Method: conflicts.MethodVersion}
 	if err := Fold(rec, badRepo); err == nil || !strings.Contains(err.Error(), "Repo") {
 		t.Fatalf("Fold with wrong repo returned %v", err)
+	}
+
+	// Empty or malformed Commit must be refused by Fold, DecodeAnswers, and ReadAnswers.
+	tmp := t.TempDir()
+	for _, badCommit := range []string{"", "abc123", strings.Repeat("A", 40)} {
+		bad := &Answers{Repo: rec.Repo, Commit: badCommit, Method: conflicts.MethodVersion}
+		if err := Fold(rec, bad); err == nil || !strings.Contains(err.Error(), "Commit") {
+			t.Errorf("Fold with Commit=%q returned %v, want error naming Commit", badCommit, err)
+		}
+		var buf bytes.Buffer
+		if err := EncodeAnswers(&buf, bad); err != nil {
+			t.Fatalf("EncodeAnswers: %v", err)
+		}
+		if _, err := DecodeAnswers(&buf); err == nil || !strings.Contains(err.Error(), "Commit") {
+			t.Errorf("DecodeAnswers with Commit=%q returned %v, want error naming Commit", badCommit, err)
+		}
+		badPath := filepath.Join(tmp, "bad.json.gz")
+		if err := WriteAnswers(badPath, bad); err != nil {
+			t.Fatalf("WriteAnswers: %v", err)
+		}
+		if _, err := ReadAnswers(badPath); err == nil || !strings.Contains(err.Error(), "Commit") {
+			t.Errorf("ReadAnswers with Commit=%q returned %v, want error naming Commit", badCommit, err)
+		}
 	}
 }
 
@@ -509,22 +640,32 @@ func TestAnswerNeededSourcesAndMissingCommit(t *testing.T) {
 		}},
 	}
 
-	// Option validation: neither, both, and unsupported scheme must be refused.
-	if _, err := AnswerNeeded(t.Context(), needed, AnswerOptions{}); err == nil {
+	testCommit := strings.Repeat("d", 40)
+	// Option validation: empty/malformed Commit, neither/both GitDir/Origin, and unsupported scheme must be refused.
+	if _, err := AnswerNeeded(t.Context(), needed, AnswerOptions{GitDir: bareDir}); err == nil || !strings.Contains(err.Error(), "Commit") {
+		t.Fatalf("AnswerNeeded with empty Commit returned %v, want error naming Commit", err)
+	}
+	if _, err := AnswerNeeded(t.Context(), needed, AnswerOptions{Commit: "short", GitDir: bareDir}); err == nil || !strings.Contains(err.Error(), "Commit") {
+		t.Fatalf("AnswerNeeded with malformed Commit returned %v, want error naming Commit", err)
+	}
+	if _, err := AnswerNeeded(t.Context(), needed, AnswerOptions{Commit: testCommit}); err == nil {
 		t.Fatalf("AnswerNeeded with neither GitDir nor Origin succeeded, want error")
 	}
-	if _, err := AnswerNeeded(t.Context(), needed, AnswerOptions{GitDir: bareDir, Origin: origin.URL()}); err == nil {
+	if _, err := AnswerNeeded(t.Context(), needed, AnswerOptions{Commit: testCommit, GitDir: bareDir, Origin: origin.URL()}); err == nil {
 		t.Fatalf("AnswerNeeded with both GitDir and Origin succeeded, want error")
 	}
-	if _, err := AnswerNeeded(t.Context(), needed, AnswerOptions{Origin: "http://example.com"}); err == nil {
+	if _, err := AnswerNeeded(t.Context(), needed, AnswerOptions{Commit: testCommit, Origin: "http://example.com"}); err == nil {
 		t.Fatalf("AnswerNeeded with http:// Origin succeeded, want error")
 	}
 
 	// 1. Bare clone without allowFilter: real conflict answered, missing commit kept as error,
 	// bare clone config untouched.
-	ansBare, err := AnswerNeeded(t.Context(), needed, AnswerOptions{GitDir: bareDir, Parallel: 2})
+	ansBare, err := AnswerNeeded(t.Context(), needed, AnswerOptions{Commit: testCommit, GitDir: bareDir, Parallel: 2})
 	if err != nil {
 		t.Fatalf("AnswerNeeded(GitDir=bare): %v", err)
+	}
+	if ansBare.Commit != testCommit || ansBare.Shard != "" {
+		t.Errorf("ansBare Commit=%q Shard=%q, want %q and empty", ansBare.Commit, ansBare.Shard, testCommit)
 	}
 	bareCfgAfter, err := os.ReadFile(bareCfgPath)
 	if err != nil {
@@ -544,7 +685,7 @@ func TestAnswerNeededSourcesAndMissingCommit(t *testing.T) {
 	}
 
 	// 2. Plain Origin URL (trailing slash trimmed): produces the same conflict verdict and error.
-	ansOrigin, err := AnswerNeeded(t.Context(), needed, AnswerOptions{Origin: origin.URL() + "/", Parallel: 2})
+	ansOrigin, err := AnswerNeeded(t.Context(), needed, AnswerOptions{Commit: testCommit, Origin: origin.URL() + "/", Parallel: 2})
 	if err != nil {
 		t.Fatalf("AnswerNeeded(Origin): %v", err)
 	}
@@ -560,7 +701,7 @@ func TestAnswerNeededSourcesAndMissingCommit(t *testing.T) {
 
 	// Folding an Answers carrying a kept VerdictError succeeds and validates.
 	rec := smallRecord()
-	rec.Commits, rec.Paths, rec.Answers, rec.ForwardMerges = nil, nil, nil, nil
+	rec.Commits, rec.Paths, rec.Answers, rec.AnswerSets, rec.ForwardMerges = nil, nil, nil, nil, nil
 	if err := Fold(rec, ansBare); err != nil {
 		t.Fatalf("Fold with kept VerdictError: %v", err)
 	}

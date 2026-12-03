@@ -50,8 +50,9 @@ const (
 
 // Record is one past window [From, To) of one repository: its pull requests as GitHub held them
 // over time, the Dispatch issues their attribution names with each issue's fields over time, the
-// conflict worker's answers at the recorded heads, and the facts the recorder could not read.
-// Every slice of timed values is sorted by time. Commits and Paths are the tables the answers
+// conflict worker's answers at the recorded heads with the AnswerSets naming each folded set's
+// build commit and conflict method, and the facts the recorder could not read. Every slice of
+// timed values is sorted by time. Commits and Paths are the tables the answers and answer sets
 // index.
 type Record struct {
 	Version        int
@@ -68,6 +69,7 @@ type Record struct {
 	Paths          []string       // the path table the answers' files index
 	Answers        []BaseAnswers  // conflict answers, one entry per base, in the order the replay meets the bases
 	ForwardMerges  []ForwardMerge // the worker's forward-merge answers
+	AnswerSets     []AnswerSet    // one entry per answers file folded in, in fold order
 	Unread         []Unread       // facts the recorder could not read
 	// Notes are what the recorder found and holds as no fact (RecordWindow): a pull request one
 	// population walk found and another missed, Dispatch's event log overriding a resolve, a value
@@ -232,6 +234,15 @@ type ForwardMerge struct {
 	Error          string
 }
 
+// AnswerSet names the build commit and conflict method that gave one folded set of answers, its
+// shard, and the bases it answered.
+type AnswerSet struct {
+	Commit string // the commit whose conflict method gave the set
+	Method int    // conflicts.MethodVersion of that method
+	Shard  string // the shard the set answered ("" for all), as Shard.String() prints it
+	Bases  []int  // indexes into Commits of each base the set gave an answer or a pair at, ascending
+}
+
 // Unread is a fact the recorder could not read, in the span [From, To). Fact names it in the
 // words a verdict names it ("the reviews of #12"); Kind is one of the Unread* kinds; Pull, Issue
 // and Head say whose it is, zero where it is no pull request's, issue's or head's.
@@ -383,13 +394,6 @@ func (r *Record) Validate() error {
 	if err := r.validateAnswers(); err != nil {
 		return err
 	}
-	for i, f := range r.ForwardMerges {
-		for _, part := range []struct{ name, value string }{{"Base", f.Base}, {"From", f.From}, {"To", f.To}} {
-			if err := sha(fmt.Sprintf("ForwardMerges[%d].%s", i, part.name), part.value); err != nil {
-				return err
-			}
-		}
-	}
 	for i, u := range r.Unread {
 		field := fmt.Sprintf("Unread[%d]", i)
 		switch {
@@ -493,7 +497,9 @@ func (r *Record) validatePull(i int, issues map[string]*Issue) error {
 	return nil
 }
 
-// validateAnswers validates the answers' indexes into Commits and Paths and each base's set.
+// validateAnswers validates the answers' indexes into Commits and Paths, each base's set, the
+// forward-merge SHAs, and AnswerSets (including that every base in Answers and ForwardMerges is
+// listed by at least one AnswerSet).
 func (r *Record) validateAnswers() error {
 	commit := func(field string, k int) error {
 		if k < 0 || k >= len(r.Commits) {
@@ -548,6 +554,48 @@ func (r *Record) validateAnswers() error {
 					return fmt.Errorf("the record's %s.Files[%d] is %d, an index outside Paths (%d entries)", other, f, path, len(r.Paths))
 				}
 			}
+		}
+	}
+	for i, f := range r.ForwardMerges {
+		for _, part := range []struct{ name, value string }{{"Base", f.Base}, {"From", f.From}, {"To", f.To}} {
+			if err := sha(fmt.Sprintf("ForwardMerges[%d].%s", i, part.name), part.value); err != nil {
+				return err
+			}
+		}
+	}
+	coveredIdx := map[int]bool{}
+	coveredSHA := map[string]bool{}
+	for i, s := range r.AnswerSets {
+		field := fmt.Sprintf("AnswerSets[%d]", i)
+		if err := sha(field+".Commit", s.Commit); err != nil {
+			return err
+		}
+		if s.Method <= 0 {
+			return fmt.Errorf("the record's %s.Method is %d, not a positive number", field, s.Method)
+		}
+		if _, err := ParseShard(s.Shard); err != nil {
+			return fmt.Errorf("the record's %s.Shard %q: %w", field, s.Shard, err)
+		}
+		for k, baseIdx := range s.Bases {
+			if err := commit(fmt.Sprintf("%s.Bases[%d]", field, k), baseIdx); err != nil {
+				return err
+			}
+			if k > 0 && baseIdx <= s.Bases[k-1] {
+				return fmt.Errorf("the record's %s.Bases is not strictly ascending: entry %d (%d) follows entry %d (%d)",
+					field, k, baseIdx, k-1, s.Bases[k-1])
+			}
+			coveredIdx[baseIdx] = true
+			coveredSHA[r.Commits[baseIdx]] = true
+		}
+	}
+	for i, b := range r.Answers {
+		if !coveredIdx[b.Base] {
+			return fmt.Errorf("the record's Answers[%d].Base (%d, %s) is listed by no AnswerSet", i, b.Base, r.Commits[b.Base])
+		}
+	}
+	for i, f := range r.ForwardMerges {
+		if !coveredSHA[f.Base] {
+			return fmt.Errorf("the record's ForwardMerges[%d].Base (%s) is listed by no AnswerSet", i, f.Base)
 		}
 	}
 	return nil

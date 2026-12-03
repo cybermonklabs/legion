@@ -29,10 +29,14 @@ const (
 )
 
 // Answers holds the conflict worker's answers to a Needed file (or one shard of it), grouped by
-// base. Method is the conflicts.MethodVersion that produced the answers.
+// base. Commit is the 40-hex cybermonklabs/legion commit of the build whose conflict method gave
+// the answers, Method is that method's conflicts.MethodVersion, and Shard is the shard answered
+// ("" for all), as Shard.String() prints it.
 type Answers struct {
 	Repo   string
+	Commit string
 	Method int
+	Shard  string
 	Bases  []AnsweredBase
 }
 
@@ -51,8 +55,14 @@ func (a *Answers) Validate() error {
 	if err := conflicts.CheckRepo(a.Repo); err != nil {
 		return fmt.Errorf("answers Repo %q: %w", a.Repo, err)
 	}
+	if !shaPattern.MatchString(a.Commit) {
+		return fmt.Errorf("answers Commit %q is not a full commit SHA (40 lowercase hex digits)", a.Commit)
+	}
 	if a.Method <= 0 {
 		return fmt.Errorf("answers Method is %d, must be positive", a.Method)
+	}
+	if _, err := ParseShard(a.Shard); err != nil {
+		return fmt.Errorf("answers Shard %q: %w", a.Shard, err)
 	}
 	bases := map[string]int{}
 	for i, b := range a.Bases {
@@ -213,8 +223,11 @@ func ParseShard(raw string) (Shard, error) {
 	return s, nil
 }
 
-// AnswerOptions configures AnswerNeeded. Exactly one of GitDir or Origin must be set.
+// AnswerOptions configures AnswerNeeded. Commit and exactly one of GitDir or Origin must be set.
 type AnswerOptions struct {
+	// Commit is the 40-hex cybermonklabs/legion commit of the build whose conflict method gives
+	// the answers (required).
+	Commit string
 	// GitDir is a local git clone (bare, regular clone, or linked worktree) holding the commits.
 	// AnswerNeeded serves it through a private bare repository in a temporary directory whose
 	// objects/info/alternates points at GitDir's objects, with uploadpack.allowFilter and
@@ -242,13 +255,18 @@ type AnswerOptions struct {
 // object store) or directly against opt.Origin, and answers every question and forward-merge pair
 // of needed's selected shard.
 //
-// It asks 64 questions per /v1/conflicts request with up to opt.Requests requests in flight at
-// once, and asks forward-merge pairs through Client.ForwardMerges. Error answers returned by the
-// worker (including for commits the clone lacks) are kept as given. Logs record counts and
-// elapsed times only, never a commit, path or question.
+// It refuses an empty or malformed opt.Commit before doing any work and records opt.Commit and
+// opt.Shard in the returned Answers. It asks 64 questions per /v1/conflicts request with up to
+// opt.Requests requests in flight at once, and asks forward-merge pairs through
+// Client.ForwardMerges. Error answers returned by the worker (including for commits the clone
+// lacks) are kept as given. Logs record counts and elapsed times only, never a commit, path or
+// question.
 func AnswerNeeded(ctx context.Context, needed *Needed, opt AnswerOptions) (*Answers, error) {
 	if err := needed.Validate(); err != nil {
 		return nil, err
+	}
+	if !shaPattern.MatchString(opt.Commit) {
+		return nil, fmt.Errorf("answer options Commit %q is not a full commit SHA (40 lowercase hex digits)", opt.Commit)
 	}
 	if err := opt.Shard.Validate(); err != nil {
 		return nil, err
@@ -300,7 +318,9 @@ func AnswerNeeded(ctx context.Context, needed *Needed, opt AnswerOptions) (*Answ
 
 	out := &Answers{
 		Repo:   needed.Repo,
+		Commit: opt.Commit,
 		Method: conflicts.MethodVersion,
+		Shard:  opt.Shard.String(),
 		Bases:  make([]AnsweredBase, 0, len(selected)),
 	}
 	if len(selected) == 0 {

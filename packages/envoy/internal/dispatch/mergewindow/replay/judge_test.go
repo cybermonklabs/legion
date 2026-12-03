@@ -38,6 +38,7 @@ func judgeRecord(answered bool) *Record {
 		conflict := string(conflicts.VerdictConflict)
 		rec.Answers = []BaseAnswers{{Base: 0, Added: [][3]int{{0, 1, 2}, {0, 2, 1}},
 			Other: []Answer{{Question: [3]int{0, 1, 2}, Verdict: conflict}, {Question: [3]int{0, 2, 1}, Verdict: conflict}}}}
+		rec.AnswerSets = []AnswerSet{{Commit: sha('f'), Method: conflicts.MethodVersion, Bases: []int{0}}}
 	}
 	return rec
 }
@@ -92,6 +93,10 @@ func TestJudgeDecidesEachRuleFromTheRecordAlone(t *testing.T) {
 			}
 			if report.Ok() || ExitCode(report) != 1 {
 				t.Errorf("the report is Ok (exit code %d):\n%s", ExitCode(report), report)
+			}
+			wantAnswersLine := fmt.Sprintf("answers: %s method %d shard all at 1 bases", sha('f'), conflicts.MethodVersion)
+			if gotLine := strings.Contains(report.String(), wantAnswersLine); gotLine != row.answered {
+				t.Errorf("report contains %q = %v, want %v:\n%s", wantAnswersLine, gotLine, row.answered, report)
 			}
 		})
 	}

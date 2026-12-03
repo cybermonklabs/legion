@@ -161,6 +161,11 @@ func TestTheCommandReplaysARecord(t *testing.T) {
 	ctx := t.Context()
 	tmp := t.TempDir()
 
+	const testBuildCommit = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	prevBuildCommit := buildCommit
+	buildCommit = func() string { return testBuildCommit }
+	t.Cleanup(func() { buildCommit = prevBuildCommit })
+
 	rec, cloneDir, shas, messages := buildSmallFixture(t)
 	strippedPath := filepath.Join(tmp, "stripped.json.gz")
 	if err := replay.WriteRecord(strippedPath, rec); err != nil {
@@ -234,6 +239,13 @@ func TestTheCommandReplaysARecord(t *testing.T) {
 				t.Errorf("answer(shard %s) stdout leaked file path %q:\n%s", shard, path, out)
 			}
 		}
+		ans, err := replay.ReadAnswers(ansPath)
+		if err != nil {
+			t.Fatalf("ReadAnswers(shard %s): %v", shard, err)
+		}
+		if ans.Commit != testBuildCommit || ans.Shard != shard {
+			t.Errorf("answer(shard %s) wrote Commit=%q Shard=%q, want %q and %q", shard, ans.Commit, ans.Shard, testBuildCommit, shard)
+		}
 	}
 	configAfter, err := os.ReadFile(configPath)
 	if err != nil {
@@ -242,8 +254,6 @@ func TestTheCommandReplaysARecord(t *testing.T) {
 	if !bytes.Equal(configBefore, configAfter) {
 		t.Fatalf("answer modified clone's .git/config")
 	}
-
-	// 3. fold merges both answer shards into a complete record (exercising multi-value --answers).
 	completePath := filepath.Join(tmp, "complete.json.gz")
 	code, out, errOut = invoke("fold", "--record", strippedPath, "--answers", ans0Path, ans1Path, "--out", completePath)
 	if code != 0 {
@@ -277,6 +287,8 @@ func TestTheCommandReplaysARecord(t *testing.T) {
 	for _, want := range []string{
 		"Merge window replay of " + rec.Repo,
 		": OK\n",
+		"answers: " + testBuildCommit + " method 1 shard 0/2 at ",
+		"answers: " + testBuildCommit + " method 1 shard 1/2 at ",
 		"Posts:",
 		"Verdict lines by kind:",
 		"Rule checks the record decided:",
@@ -354,6 +366,55 @@ func TestTheCommandReplaysARecord(t *testing.T) {
 		if !strings.Contains(errOut, uncovered) || !strings.Contains(errOut, exactWindow) {
 			t.Errorf("replay(--window %s) stderr did not name both spans (%q and %q):\n%s", uncovered, uncovered, exactWindow, errOut)
 		}
+	}
+}
+
+// TestAnswerCommandBuildCommit verifies that the answer subcommand refuses to run when its build
+// names no commit (the default in go test binaries), naming how to stamp one, and writes the
+// build's commit into the answers file when the build names one.
+func TestAnswerCommandBuildCommit(t *testing.T) {
+	tmp := t.TempDir()
+	neededPath := filepath.Join(tmp, "needed.json.gz")
+	if err := replay.WriteNeeded(neededPath, &replay.Needed{Repo: "acme/app"}); err != nil {
+		t.Fatal(err)
+	}
+	invoke := func(args ...string) (int, string, string) {
+		var stdout, stderr bytes.Buffer
+		return run(t.Context(), args, &stdout, &stderr, slog.New(slog.DiscardHandler)), stdout.String(), stderr.String()
+	}
+
+	// In a go test binary buildversion.ConnectionBuild() is empty, so answer refuses without stamping.
+	outPath := filepath.Join(tmp, "unstamped.json.gz")
+	code, _, errOut := invoke("answer", "--origin", "https://github.com", "--questions", neededPath, "--out", outPath)
+	if code != 1 {
+		t.Fatalf("answer without build commit exited %d, want 1 (stderr: %s)", code, errOut)
+	}
+	for _, want := range []string{"build commit", "github.com/sjawhar/envoy/internal/buildversion.commit"} {
+		if !strings.Contains(errOut, want) {
+			t.Errorf("answer refusal stderr %q missing %q", errOut, want)
+		}
+	}
+	if _, err := os.Stat(outPath); !os.IsNotExist(err) {
+		t.Errorf("refused answer created %s", outPath)
+	}
+
+	// With a build commit provided by the build seam, answer writes that commit into the answers file.
+	wantCommit := strings.Repeat("b", 40)
+	prev := buildCommit
+	buildCommit = func() string { return wantCommit }
+	t.Cleanup(func() { buildCommit = prev })
+
+	stampedPath := filepath.Join(tmp, "stamped.json.gz")
+	code, _, errOut = invoke("answer", "--origin", "https://github.com", "--questions", neededPath, "--out", stampedPath)
+	if code != 0 {
+		t.Fatalf("answer with build commit exited %d (stderr: %s)", code, errOut)
+	}
+	ans, err := replay.ReadAnswers(stampedPath)
+	if err != nil {
+		t.Fatalf("ReadAnswers: %v", err)
+	}
+	if ans.Commit != wantCommit {
+		t.Errorf("answers.Commit = %q, want %q", ans.Commit, wantCommit)
 	}
 }
 

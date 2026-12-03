@@ -12,7 +12,14 @@
 //	fold     --record <file> --answers <file>... --out <file>
 //	replay   --record <file> --database <url> [--report <file>] [--window <from>/<to>]
 //
+// The answer subcommand records the 40-hex cybermonklabs/legion commit of its own build
+// (buildversion.ConnectionBuild with its "legion@" prefix removed) in the answers file, and
+// refuses to run when the build names no commit; no flag overrides it. The fold subcommand merges
+// answer files into the record and appends one AnswerSet per file naming its commit, conflict
+// method, shard, and bases.
+//
 // No token is ever read, printed, or put on a command line by this command. Progress output prints
+// counts and elapsed times only, never a commit, path, or question.
 package main
 
 import (
@@ -36,6 +43,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/buildversion"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/replay"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -52,6 +60,16 @@ Subcommands:
   fold     --record <file> --answers <file>... --out <file>
   replay   --record <file> --database <url> [--report <file>] [--window <from>/<to>]
 `
+
+// buildCommit returns the 40-hex cybermonklabs/legion commit of this binary's build, or "" when
+// the build names none. Tests replace it to supply a commit without stamping the test binary.
+var buildCommit = func() string {
+	commit, ok := strings.CutPrefix(buildversion.ConnectionBuild(), "legion@")
+	if !ok {
+		return ""
+	}
+	return commit
+}
 
 func main() {
 	slog.SetDefault(slog.New(logging.NewCloudHandler(os.Stderr)))
@@ -322,8 +340,13 @@ func runAnswer(ctx context.Context, args []string, stdout, stderr io.Writer, log
 	if repo != "" && repo != needed.Repo {
 		return fmt.Errorf("--repo %q does not match the questions file's repository %q", repo, needed.Repo)
 	}
+	commit := buildCommit()
+	if commit == "" {
+		return errors.New(`this binary names no build commit; build from a checkout with no change or stamp one with -ldflags "-X github.com/sjawhar/envoy/internal/buildversion.commit=<40-hex commit>"`)
+	}
 
 	answers, err := replay.AnswerNeeded(ctx, needed, replay.AnswerOptions{
+		Commit:   commit,
 		GitDir:   gitDir,
 		Origin:   origin,
 		Parallel: parallel,

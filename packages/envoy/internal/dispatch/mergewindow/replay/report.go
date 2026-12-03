@@ -9,14 +9,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
-// Report is what one replay found, as its command prints it: how many posts the replay made and
-// how many matched no structured verdict, the verdict lines of the matched posts by kind, the
-// judge's Judgement, how many questions the record held no answer for, every request a client
-// tried to send to a host but the fakes and every request the fake GitHub did not know, each
-// unread fact of the record with the number of posts that named it, and the merges R4 lists.
+// Report is what one replay found, as its command prints it: the record's answer sets (naming
+// each folded set's build commit, conflict method, shard and base count), how many posts the
+// replay made and how many matched no structured verdict, the verdict lines of the matched posts
+// by kind, the judge's Judgement, how many questions the record held no answer for, every request
+// a client tried to send to a host but the fakes and every request the fake GitHub did not know,
+// each unread fact of the record with the number of posts that named it, and the merges R4 lists.
 type Report struct {
 	Repo                string
 	From, To            time.Time
+	AnswerSets          []AnswerSet
 	Posts               int
 	Unmatched           int
 	Verdicts            map[mergewindow.VerdictKind]int
@@ -39,7 +41,15 @@ type UnreadNamed struct {
 
 // NewReport is the report of res, a replay of rec, with the judge's judgement and R4's merges.
 func NewReport(rec *Record, res *Result, judgement Judgement, merges []BrokenMerge) Report {
-	r := Report{Repo: rec.Repo, From: rec.From, To: rec.To, Posts: len(res.Posts), Unmatched: len(res.Unmatched),
+	var answerSets []AnswerSet
+	if len(rec.AnswerSets) > 0 {
+		answerSets = make([]AnswerSet, len(rec.AnswerSets))
+		for i, s := range rec.AnswerSets {
+			s.Bases = slices.Clone(s.Bases)
+			answerSets[i] = s
+		}
+	}
+	r := Report{Repo: rec.Repo, From: rec.From, To: rec.To, AnswerSets: answerSets, Posts: len(res.Posts), Unmatched: len(res.Unmatched),
 		Verdicts: map[mergewindow.VerdictKind]int{}, Judgement: judgement, Unanswered: res.Unanswered,
 		UnansweredQuestions: res.UnansweredQuestions, Foreign: res.Foreign, Unexpected: res.Unexpected, Merges: merges}
 	for _, post := range res.Posts {
@@ -131,6 +141,13 @@ func (r Report) String() string {
 		result = "NOT OK"
 	}
 	line("Merge window replay of %s, from %s to %s: %s", r.Repo, stamp(r.From), stamp(r.To), result)
+	for _, s := range r.AnswerSets {
+		shard := s.Shard
+		if shard == "" {
+			shard = "all"
+		}
+		line("answers: %s method %d shard %s at %d bases", s.Commit, s.Method, shard, len(s.Bases))
+	}
 	line("Posts: %d, of which %d matched no structured verdict", r.Posts, r.Unmatched)
 	counts := make([]string, len(verdictKinds))
 	for i, k := range verdictKinds {

@@ -12,13 +12,16 @@ import (
 )
 
 // Fold merges answers into rec, updating rec.Commits, rec.Paths, rec.Answers (in its per-base
-// delta form) and rec.ForwardMerges, and invalidates rec's cached answer index.
+// delta form), rec.ForwardMerges and rec.AnswerSets, and invalidates rec's cached answer index.
 //
-// A base already in rec gains the new questions; an identical second answer to an already
-// recorded question or forward-merge pair is a no-op. Fold refuses any Answers produced by a
-// method other than conflicts.MethodVersion, any Answers for another repository, and any second,
-// different answer to a question or forward-merge pair (naming the base and the answer's place).
-// On any error rec is left unchanged. On success rec.Validate() holds.
+// Fold appends one AnswerSet per Answers argument in fold order, listing each base the set gave
+// an answer or forward-merge pair at (a repeated, equal answer still counts). A base already in
+// rec gains the new questions; two sets of the same or different commits giving the same answer
+// to one question or forward-merge pair both stand. Fold refuses any malformed Answers, any
+// Answers produced by a method other than conflicts.MethodVersion, any Answers for another
+// repository, and any second, different answer to a question or forward-merge pair (naming the
+// base, the answer's place, and both sets' commits). On any error rec is left unchanged. On
+// success rec.Validate() holds.
 func Fold(rec *Record, answers ...*Answers) error {
 	if rec == nil {
 		return errors.New("record is nil")
@@ -53,9 +56,21 @@ func Fold(rec *Record, answers ...*Answers) error {
 		return err
 	}
 
+	// Map each base in existing AnswerSets to the commits that gave answers there.
+	existingBaseCommits := map[string][]string{}
+	for _, s := range rec.AnswerSets {
+		for _, idx := range s.Bases {
+			base := rec.Commits[idx]
+			if !slices.Contains(existingBaseCommits[base], s.Commit) {
+				existingBaseCommits[base] = append(existingBaseCommits[base], s.Commit)
+			}
+		}
+	}
+
 	// Decode existing conflict answers, preserving the record's base order.
 	baseOrder := make([]string, 0, len(rec.Answers))
 	byBase := make(map[string]map[conflicts.Question]conflicts.Answer, len(rec.Answers))
+	answerCommits := make(map[string]map[conflicts.Question][]string, len(rec.Answers))
 	prevDecoded := map[[3]int]bool{}
 	decodeQuestion := func(q [3]int) conflicts.Question {
 		below := ""
@@ -92,19 +107,26 @@ func Fold(rec *Record, answers ...*Answers) error {
 				Method:    conflicts.MethodVersion,
 			}
 		}
+		cm := make(map[conflicts.Question][]string, len(m))
+		for q := range m {
+			cm[q] = slices.Clone(existingBaseCommits[base])
+		}
 		baseOrder = append(baseOrder, base)
 		byBase[base] = m
+		answerCommits[base] = cm
 	}
 
 	// Decode existing forward-merge answers, preserving order.
 	forwardOrder := make([][3]string, 0, len(rec.ForwardMerges))
 	forwards := make(map[[3]string]ForwardMerge, len(rec.ForwardMerges))
+	forwardCommits := make(map[[3]string][]string, len(rec.ForwardMerges))
 	for _, fm := range rec.ForwardMerges {
 		key := [3]string{fm.Base, fm.From, fm.To}
 		if _, exists := forwards[key]; !exists {
 			forwardOrder = append(forwardOrder, key)
 		}
 		forwards[key] = fm
+		forwardCommits[key] = slices.Clone(existingBaseCommits[fm.Base])
 	}
 
 	// Merge incoming answers into the working maps, refusing any differing second answer.
@@ -116,29 +138,38 @@ func Fold(rec *Record, answers ...*Answers) error {
 				if m == nil {
 					m = map[conflicts.Question]conflicts.Answer{}
 					byBase[b.Base] = m
+					answerCommits[b.Base] = map[conflicts.Question][]string{}
 					baseOrder = append(baseOrder, b.Base)
 				}
 				if prev, exists := m[norm.Question]; exists {
 					if !sameConflictAnswer(prev, norm) {
-						return fmt.Errorf("answers[%d].Bases[%d].Answers[%d]: a second, different answer at base %s for question %s: had %s, got %s",
-							ai, bi, qi, b.Base, formatQuestion(norm.Question), formatAnswer(prev), formatAnswer(norm))
+						return fmt.Errorf("answers[%d].Bases[%d].Answers[%d]: a second, different answer at base %s for question %s: had %s (commit %s), got %s (commit %s)",
+							ai, bi, qi, b.Base, formatQuestion(norm.Question), formatAnswer(prev), formatCommits(answerCommits[b.Base][norm.Question]), formatAnswer(norm), ans.Commit)
+					}
+					if !slices.Contains(answerCommits[b.Base][norm.Question], ans.Commit) {
+						answerCommits[b.Base][norm.Question] = append(answerCommits[b.Base][norm.Question], ans.Commit)
 					}
 					continue
 				}
 				m[norm.Question] = norm
+				answerCommits[b.Base][norm.Question] = []string{ans.Commit}
 			}
 			for pi, p := range b.Pairs {
 				key := [3]string{b.Base, p.Pair.From, p.Pair.To}
 				fm := ForwardMerge{Base: b.Base, From: p.Pair.From, To: p.Pair.To, Only: p.ForwardMergeOnly, Error: p.Error}
 				if prev, exists := forwards[key]; exists {
 					if prev.Only != fm.Only || prev.Error != fm.Error {
-						return fmt.Errorf("answers[%d].Bases[%d].Pairs[%d]: a second, different forward-merge answer at base %s for pair (%s -> %s): had only=%v error=%q, got only=%v error=%q",
-							ai, bi, pi, b.Base, p.Pair.From, p.Pair.To, prev.Only, prev.Error, fm.Only, fm.Error)
+						return fmt.Errorf("answers[%d].Bases[%d].Pairs[%d]: a second, different forward-merge answer at base %s for pair (%s -> %s): had only=%v error=%q (commit %s), got only=%v error=%q (commit %s)",
+							ai, bi, pi, b.Base, p.Pair.From, p.Pair.To, prev.Only, prev.Error, formatCommits(forwardCommits[key]), fm.Only, fm.Error, ans.Commit)
+					}
+					if !slices.Contains(forwardCommits[key], ans.Commit) {
+						forwardCommits[key] = append(forwardCommits[key], ans.Commit)
 					}
 					continue
 				}
 				forwards[key] = fm
 				forwardOrder = append(forwardOrder, key)
+				forwardCommits[key] = []string{ans.Commit}
 			}
 		}
 	}
@@ -256,11 +287,35 @@ func Fold(rec *Record, answers ...*Answers) error {
 		encodedForwards = append(encodedForwards, forwards[key])
 	}
 
-	oldCommits, oldPaths, oldAnswers, oldForwards := rec.Commits, rec.Paths, rec.Answers, rec.ForwardMerges
+	answerSets := make([]AnswerSet, len(rec.AnswerSets), len(rec.AnswerSets)+len(answers))
+	for i, s := range rec.AnswerSets {
+		s.Bases = slices.Clone(s.Bases)
+		answerSets[i] = s
+	}
+	for _, ans := range answers {
+		var setBases []int
+		for _, b := range ans.Bases {
+			if len(b.Answers) == 0 && len(b.Pairs) == 0 {
+				continue
+			}
+			setBases = append(setBases, addCommit(b.Base))
+		}
+		slices.Sort(setBases)
+		setBases = slices.Compact(setBases)
+		answerSets = append(answerSets, AnswerSet{
+			Commit: ans.Commit,
+			Method: ans.Method,
+			Shard:  ans.Shard,
+			Bases:  setBases,
+		})
+	}
+
+	oldCommits, oldPaths, oldAnswers, oldForwards, oldSets := rec.Commits, rec.Paths, rec.Answers, rec.ForwardMerges, rec.AnswerSets
 	rec.Commits = commits
 	rec.Paths = paths
 	rec.Answers = encodedBases
 	rec.ForwardMerges = encodedForwards
+	rec.AnswerSets = answerSets
 	rec.indexOnce = sync.Once{}
 	rec.index = nil
 
@@ -269,6 +324,7 @@ func Fold(rec *Record, answers ...*Answers) error {
 		rec.Paths = oldPaths
 		rec.Answers = oldAnswers
 		rec.ForwardMerges = oldForwards
+		rec.AnswerSets = oldSets
 		rec.indexOnce = sync.Once{}
 		rec.index = nil
 		return err
@@ -323,4 +379,11 @@ func formatAnswer(a conflicts.Answer) string {
 		parts = append(parts, fmt.Sprintf("error=%q", a.Error))
 	}
 	return strings.Join(parts, " ")
+}
+
+func formatCommits(cs []string) string {
+	if len(cs) == 0 {
+		return "unknown"
+	}
+	return strings.Join(cs, ", ")
 }
