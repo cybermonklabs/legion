@@ -264,10 +264,8 @@ func NewRunnerIn(environ []string, timeout time.Duration, tools map[string]strin
 }
 
 // NewRunnerEntering is NewRunner whose every child starts in the namespaces enter writes into its
-// process attributes: a reviewer's role-init provisions the reviewer's own clone with each git and
-// jj in the role's own unprivileged user namespace, as the role's shim runs (internal/launcher's
-// enterRoleUserNamespace), so no command that clone's configuration names runs with role-init's
-// power over the mounts that cover what no role may read.
+// process attributes. Role launch uses it to prepare the review commits as the role's
+// unprivileged user, without permission to change role-init's mounts.
 func NewRunnerEntering(timeout time.Duration, tools map[string]string, enter func(*syscall.SysProcAttr)) Runner {
 	return execRunner{timeout: timeout, tools: tools, enter: enter}
 }
