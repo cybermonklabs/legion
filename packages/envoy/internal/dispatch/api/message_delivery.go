@@ -423,7 +423,7 @@ func (s *server) messageDeliveryRoute(ctx context.Context, message model.Message
 		`, message.ID, resumeAttempt).Scan(&pinned)
 	} else {
 		err = s.deps.Store.Pool.QueryRow(ctx, `
-			select session_id, `+s.messageClaimFreeSQL()+`
+			select session_id, `+model.DeliveryClaimFreeSQL+`
 			from message_deliveries
 			where message_id = $1 and state = 'pending'
 			order by attempt
@@ -524,7 +524,7 @@ func (s *server) recordPendingMessageDelivery(
 		var bound model.MessageDelivery
 		var free bool
 		err = tx.QueryRow(ctx, `
-			select attempt, delivery, session_id, urgency, `+model.ConnectedOnlySQL+`, `+s.messageClaimFreeSQL()+`
+			select attempt, delivery, session_id, urgency, `+model.ConnectedOnlySQL+`, `+model.DeliveryClaimFreeSQL+`
 			from message_deliveries
 			where message_id = $1 and attempt = $2 and state = 'pending'
 			for update
@@ -576,7 +576,7 @@ func (s *server) recordPendingMessageDelivery(
 	var strandedUrgency *string
 	var lapsed bool
 	err = tx.QueryRow(ctx, `
-		select attempt, delivery, session_id, urgency, `+model.ConnectedOnlySQL+`, `+s.messageClaimFreeSQL()+`
+		select attempt, delivery, session_id, urgency, `+model.ConnectedOnlySQL+`, `+model.DeliveryClaimFreeSQL+`
 		from message_deliveries
 		where message_id = $1 and state = 'pending'
 		order by attempt
