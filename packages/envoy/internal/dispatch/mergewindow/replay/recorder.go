@@ -139,7 +139,8 @@ type dispatchPacer struct {
 // repository activity misses a move of the default branch, it fills the gap from the branch's
 // first-parent history and the merged pull requests whose merge commits it holds; where it misses
 // a move of a pull request's branch, it narrows the gap by the first pull_request check suite of
-// the commit the branch moved to. It reads Dispatch by the event logs, the resolve of each pull
+// the commit the branch moved to (reading it by oid where the pull request's commits no longer
+// list it). It reads Dispatch by the event logs, the resolve of each pull
 // request (once, as of now) and the projects, never by an issue's own route or as of a time. A
 // read that fails is sent again three times, with backoff; then its fact is an Unread over the
 // span it covers. An answer no retry mends (a stalled cursor, an activity page out of order, a

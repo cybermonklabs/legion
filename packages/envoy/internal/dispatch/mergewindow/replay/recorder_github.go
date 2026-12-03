@@ -19,7 +19,8 @@ import (
 // the repository's pull requests and a search of each day of the window; each pull request's
 // timeline, reviews and writers, each connection paged by itself; the heads and push times from
 // the repository activity, a fork's from its timeline, each commit's push bounded by its first
-// pull_request check suite; where the activity misses a move of the default branch, its
+// pull_request check suite (reading a commit alone by oid where the pull request's commits no
+// longer list it); where the activity misses a move of the default branch, its
 // first-parent history and the merged pull requests whose merge commits it holds, and where it
 // misses a move of a pull request's branch, the first pull_request check suite of the commit it
 // moved to; the required checks' runs at each head; the required checks from the default branch's
@@ -110,6 +111,13 @@ var pullQuery = `query RecorderPull($owner:String!,$name:String!,$number:Int!){`
 const commitsQuery = `query RecorderCommits($owner:String!,$name:String!,$number:Int!,$after:String){` + rateLimitSelection +
 	`repository(owner:$owner,name:$name){pullRequest(number:$number){commits(first:100,after:$after){pageInfo{hasNextPage endCursor} ` +
 	`nodes{commit{oid committedDate checkSuites(first:10){pageInfo{hasNextPage} nodes{createdAt workflowRun{event}}}}}}}}}`
+
+// commitSuitesQuery is one commit by oid, with its commit date and its first ten check suites and
+// the event of each one's workflow run. readCommitPushBound reads it where a pull request's commits
+// list does not hold a commit (for instance, after a later force push replaced it).
+const commitSuitesQuery = `query RecorderCommitSuites($owner:String!,$name:String!,$oid:GitObjectID!){` + rateLimitSelection +
+	`repository(owner:$owner,name:$name){object(oid:$oid){...on Commit{committedDate ` +
+	`checkSuites(first:10){pageInfo{hasNextPage} nodes{createdAt workflowRun{event}}}}}}}`
 
 // historyQuery is a page of the history of the commit $oid, newest first, each commit with its
 // commit date and its parents, two at most. readMain follows its first parents across a break of
@@ -214,22 +222,26 @@ type ghItem struct {
 	} `json:"review"`
 }
 
+// ghCommitSuites is a commit's date and first ten check suites as commitsQuery and
+// commitSuitesQuery answer them.
+type ghCommitSuites struct {
+	Oid           string    `json:"oid"`
+	CommittedDate time.Time `json:"committedDate"`
+	CheckSuites   *struct {
+		PageInfo pageInfo `json:"pageInfo"`
+		Nodes    []struct {
+			CreatedAt time.Time `json:"createdAt"`
+			// WorkflowRun is null for a suite no GitHub Actions workflow made.
+			WorkflowRun *struct {
+				Event string `json:"event"`
+			} `json:"workflowRun"`
+		} `json:"nodes"`
+	} `json:"checkSuites"`
+}
+
 // ghPullCommit is a commit of a pull request as commitsQuery answers it.
 type ghPullCommit struct {
-	Commit struct {
-		Oid           string    `json:"oid"`
-		CommittedDate time.Time `json:"committedDate"`
-		CheckSuites   struct {
-			PageInfo pageInfo `json:"pageInfo"`
-			Nodes    []struct {
-				CreatedAt time.Time `json:"createdAt"`
-				// WorkflowRun is null for a suite no GitHub Actions workflow made.
-				WorkflowRun *struct {
-					Event string `json:"event"`
-				} `json:"workflowRun"`
-			} `json:"nodes"`
-		} `json:"checkSuites"`
-	} `json:"commit"`
+	Commit ghCommitSuites `json:"commit"`
 }
 
 // ghHistoryCommit is a commit of a history as historyQuery answers it.
@@ -565,14 +577,38 @@ func (r *recorder) readPull(ctx context.Context, p *pullRead) error {
 	if !p.IsCrossRepository || !p.timelineRead {
 		return nil
 	}
-	unbounded, err := r.readPushBounds(ctx, p)
+	listed, unbounded, err := r.readPushBounds(ctx, p)
 	switch {
 	case err != nil && fatal(ctx, err):
 		return err
 	case err != nil:
 		r.note("#%d: the check suites of its commits are unread (%v), so each head its timeline gives by a commit is held from the commit's date, its push time unread to the next head",
 			n, err)
-	case len(unbounded) > 0:
+		return nil
+	}
+	for _, it := range p.timeline {
+		if it.Typename != "PullRequestCommit" || it.Commit == nil || it.Commit.CommittedDate == nil {
+			continue
+		}
+		oid := it.Commit.Oid
+		if !headSHA(oid) || listed[oid] {
+			continue
+		}
+		listed[oid] = true
+		b, ok, tooMany, err := r.readCommitPushBound(ctx, oid)
+		switch {
+		case err != nil && fatal(ctx, err):
+			return err
+		case err != nil:
+			r.note("#%d: %s: %v, so it is held as a head from its commit date, its push time unread to the next head",
+				n, short(oid), err)
+		case tooMany:
+			unbounded = append(unbounded, oid)
+		case ok:
+			p.pushBounds[oid] = b
+		}
+	}
+	if len(unbounded) > 0 {
 		r.note("#%d: %s: each holds more check suites than the ten read, so its first pull_request check suite is not known: it is held as a head from its commit date, its push time unread to the next head",
 			n, shortList(unbounded))
 	}
@@ -588,17 +624,64 @@ func shortList(shas []string) string {
 	return strings.Join(out, ", ")
 }
 
+// commitPushBound is c's push bound from its check suites: the earliest suite of a pull_request
+// or pull_request_target workflow run among the ten read. tooMany is true where the commit's
+// suites run past the ten read (no bound).
+func commitPushBound(c ghCommitSuites) (bound pushBound, ok, tooMany bool) {
+	if c.CheckSuites == nil {
+		return pushBound{}, false, false
+	}
+	if c.CheckSuites.PageInfo.HasNextPage {
+		return pushBound{}, false, true
+	}
+	var first time.Time
+	for _, s := range c.CheckSuites.Nodes {
+		if s.WorkflowRun == nil || s.WorkflowRun.Event != "pull_request" && s.WorkflowRun.Event != "pull_request_target" {
+			continue
+		}
+		if first.IsZero() || s.CreatedAt.Before(first) {
+			first = s.CreatedAt
+		}
+	}
+	if first.IsZero() {
+		return pushBound{}, false, false
+	}
+	return pushBound{committed: c.CommittedDate, suite: first}, true, false
+}
+
+// readCommitPushBound reads oid alone (commitSuitesQuery) and answers its push bound by the same
+// rule as readPushBounds: the earliest check suite of a pull_request or pull_request_target
+// workflow run among the ten read. tooMany is true where the commit holds more suites than the ten
+// read. It answers an error where the read fails or GitHub holds no commit at oid.
+func (r *recorder) readCommitPushBound(ctx context.Context, oid string) (bound pushBound, ok, tooMany bool, err error) {
+	var answer struct {
+		Repository struct {
+			Object *ghCommitSuites `json:"object"`
+		} `json:"repository"`
+	}
+	variables := map[string]any{"owner": r.owner, "name": r.name, "oid": oid}
+	if err := r.graphQL(ctx, commitSuitesQuery, variables, &answer); err != nil {
+		return pushBound{}, false, false, fmt.Errorf("its check suites read by oid are unread (%w)", err)
+	}
+	if answer.Repository.Object == nil || answer.Repository.Object.CheckSuites == nil {
+		return pushBound{}, false, false, fmt.Errorf("GitHub holds no commit %s", short(oid))
+	}
+	bound, ok, tooMany = commitPushBound(*answer.Repository.Object)
+	return bound, ok, tooMany, nil
+}
+
 // readPushBounds pages the commits of p, a fork's pull request whose timeline gives its heads or
 // one whose branch's repository activity breaks, and keeps the push bound of each one that has a
 // check suite of a pull_request or pull_request_target workflow run among the ten read: from its
-// commit date to the earliest such suite's creation. A commit whose suites run past the ten read
-// gets no bound: it answers each such commit. Where a page's read fails p gets no bound at all,
-// and it answers the read's error; the caller notes what follows.
-func (r *recorder) readPushBounds(ctx context.Context, p *pullRead) ([]string, error) {
+// commit date to the earliest such suite's creation. It answers the oids of the commits GitHub
+// listed for p, and those whose suites run past the ten read (which get no bound). Where a page's
+// read fails p gets no bound at all, and it answers the read's error; the caller notes what
+// follows.
+func (r *recorder) readPushBounds(ctx context.Context, p *pullRead) (listed map[string]bool, unbounded []string, err error) {
 	n := p.Number
 	what := fmt.Sprintf("the commits of #%d", n)
 	bounds := map[string]pushBound{}
-	var unbounded []string
+	listed = map[string]bool{}
 	for after := ""; ; {
 		var answer struct {
 			Repository struct {
@@ -617,27 +700,19 @@ func (r *recorder) readPushBounds(ctx context.Context, p *pullRead) ([]string, e
 			commits := answer.Repository.PullRequest.Commits
 			for _, node := range commits.Nodes {
 				c := node.Commit
-				if c.CheckSuites.PageInfo.HasNextPage {
+				listed[c.Oid] = true
+				b, ok, tooMany := commitPushBound(c)
+				switch {
+				case tooMany:
 					unbounded = append(unbounded, c.Oid)
-					continue
-				}
-				var first time.Time
-				for _, s := range c.CheckSuites.Nodes {
-					if s.WorkflowRun == nil || s.WorkflowRun.Event != "pull_request" && s.WorkflowRun.Event != "pull_request_target" {
-						continue
-					}
-					if first.IsZero() || s.CreatedAt.Before(first) {
-						first = s.CreatedAt
-					}
-				}
-				if !first.IsZero() {
-					bounds[c.Oid] = pushBound{committed: c.CommittedDate, suite: first}
+				case ok:
+					bounds[c.Oid] = b
 				}
 			}
 			next, err = advance(commits.PageInfo, after, what)
 		}
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if next == "" {
 			break
@@ -645,7 +720,7 @@ func (r *recorder) readPushBounds(ctx context.Context, p *pullRead) ([]string, e
 		after = next
 	}
 	p.pushBounds = bounds
-	return unbounded, nil
+	return listed, unbounded, nil
 }
 
 // readRest is the nodes of pull request n's connection c: those of its first page, then each
@@ -732,9 +807,12 @@ func (r *recorder) buildPull(p *pullRead) {
 }
 
 // foldStates is p's states from its timeline: open at its creation, then each close, reopen and
-// merge, a close at its merge's time being the merge's. Where the timeline is unread they are its
-// state now, at its last close. A fold that ends in another state than GitHub's now is noted, and
-// its state unread.
+// merge, a close at its merge's time being the merge's. Where the timeline ends open and GitHub
+// answers it closed now (not merged) with a closedAt after its last state change, it closes at
+// closedAt (GitHub records no ClosedEvent when it closes a pull request whose base branch is
+// deleted) and notes the rule. Where the timeline is unread they are its state now, at its last
+// close. Any other fold that ends in another state than GitHub's now is noted, and its state
+// unread.
 func (r *recorder) foldStates(p *pullRead, items []ghItem) []StateAt {
 	now := "open"
 	switch {
@@ -778,11 +856,16 @@ func (r *recorder) foldStates(p *pullRead, items []ghItem) []StateAt {
 			states = append(states, StateAt{At: *it.CreatedAt, State: state})
 		}
 	}
-	if folded := states[len(states)-1].State; folded != now {
-		from, to := p.span(r)
+	if last := states[len(states)-1]; last.State != now {
 		fact := fmt.Sprintf("the state of #%d", p.Number)
+		if last.State == "open" && now == "closed" && p.ClosedAt.After(last.At) {
+			states = append(states, StateAt{At: *p.ClosedAt, State: "closed"})
+			r.note("%s: closed at %s from closedAt: its timeline ends open with no ClosedEvent, and GitHub answers it closed now", fact, stamp(*p.ClosedAt))
+			return states
+		}
+		from, to := p.span(r)
 		r.addUnread(Unread{Fact: fact, Pull: p.Number, Kind: UnreadState, From: from, To: to})
-		r.note("%s: unread: its timeline ends %s, and GitHub answers it %s now", fact, folded, now)
+		r.note("%s: unread: its timeline ends %s, and GitHub answers it %s now", fact, last.State, now)
 	}
 	return states
 }
@@ -1017,7 +1100,8 @@ const activityPath = "repos/%s/activity?per_page=100&time_period=month&direction
 // readActivity walks the repository activity back past From, and from it reads the default
 // branch's head over time and each pull request's head over time with its push times. Where a
 // branch's activity breaks it reads what GitHub's other records give of the break: the default
-// branch's first-parent history (fillMain), a pull request's commits (headBound).
+// branch's first-parent history (fillMain), a pull request's commits and, where a commit is no
+// longer listed, its object by oid (readPushBounds, readCommitPushBound).
 func (r *recorder) readActivity(ctx context.Context) error {
 	items, err := r.walkActivity(ctx)
 	if err != nil {
@@ -1340,12 +1424,13 @@ func (r *recorder) fillMain(ctx context.Context, previous, item activityItem, me
 // opening (at the activity's start, for one opened before it), then the after of each push,
 // force push or creation of its branch while it is open, at its time. Across a break of the
 // activity it bounds the push of the commit the break moves from by the commit's first
-// pull_request check suite (readPushBounds, read at the first break alone): where one bounds it
-// within the break while the pull request is open, the commit is its head from the suite's
-// creation, and the head is unread from the later of the item before and the commit's date to
-// then; else the head is unread from the item before to the break, and the notes say why. Where
-// several commits were pushed in the break, only the one the break moves from is known to have
-// been the head, so it bounds that one alone. It answers only an error that ends the record.
+// pull_request check suite (readPushBounds, read at the first break alone, and readCommitPushBound
+// by oid where the pull request's commits do not list it): where one bounds it within the break
+// while the pull request is open, the commit is its head from the suite's creation, and the head
+// is unread from the later of the item before and the commit's date to then; else the head is
+// unread from the item before to the break, and the notes say why. Where several commits were
+// pushed in the break, only the one the break moves from is known to have been the head, so it
+// bounds that one alone. It answers only an error that ends the record.
 func (r *recorder) activityHeads(ctx context.Context, p *pullRead) ([]HeadAt, error) {
 	n := p.Number
 	fact := fmt.Sprintf("the head of #%d", n)
@@ -1364,11 +1449,15 @@ func (r *recorder) activityHeads(ctx context.Context, p *pullRead) ([]HeadAt, er
 			fact, stamp(start), p.HeadRefName, short(head))
 	}
 	heads := []HeadAt{{At: p.CreatedAt, SHA: head}}
-	// commits is what readPushBounds read of p's commits, at the first break.
+	// commits is what readPushBounds read of p's commits, at the first break, and any commit read
+	// alone by oid because p's commits did not list it.
 	var commits struct {
 		read      bool
+		listed    map[string]bool
 		unbounded []string
 		err       error
+		byOID     map[string]bool
+		oidErr    map[string]error
 	}
 	gap := func(previous, item activityItem) error {
 		y := item.Before
@@ -1378,9 +1467,30 @@ func (r *recorder) activityHeads(ctx context.Context, p *pullRead) ([]HeadAt, er
 		}
 		if !commits.read {
 			commits.read = true
-			commits.unbounded, commits.err = r.readPushBounds(ctx, p)
+			commits.listed, commits.unbounded, commits.err = r.readPushBounds(ctx, p)
 			if commits.err != nil && fatal(ctx, commits.err) {
 				return commits.err
+			}
+		}
+		if commits.err == nil && !commits.listed[y] && !commits.byOID[y] {
+			if commits.byOID == nil {
+				commits.byOID = map[string]bool{}
+			}
+			commits.byOID[y] = true
+			b, ok, tooMany, err := r.readCommitPushBound(ctx, y)
+			if err != nil && fatal(ctx, err) {
+				return err
+			}
+			switch {
+			case err != nil:
+				if commits.oidErr == nil {
+					commits.oidErr = map[string]error{}
+				}
+				commits.oidErr[y] = err
+			case tooMany:
+				commits.unbounded = append(commits.unbounded, y)
+			case ok:
+				p.pushBounds[y] = b
 			}
 		}
 		b, bound := p.pushBounds[y]
@@ -1388,10 +1498,16 @@ func (r *recorder) activityHeads(ctx context.Context, p *pullRead) ([]HeadAt, er
 		switch {
 		case commits.err != nil:
 			why = fmt.Sprintf("the check suites of its commits are unread (%v)", commits.err)
+		case commits.oidErr[y] != nil:
+			why = commits.oidErr[y].Error()
 		case slices.Contains(commits.unbounded, y):
 			why = "it holds more check suites than the ten read, so its first pull_request check suite is not known"
 		case !bound:
-			why = fmt.Sprintf("it is no commit of #%d that GitHub answers with a check suite of a pull_request or pull_request_target workflow run among the ten read", n)
+			if commits.byOID[y] {
+				why = "GitHub answers it by oid with no check suite of a pull_request or pull_request_target workflow run among the ten read"
+			} else {
+				why = fmt.Sprintf("it is no commit of #%d that GitHub answers with a check suite of a pull_request or pull_request_target workflow run among the ten read", n)
+			}
 		case !b.suite.After(previous.Timestamp) || b.suite.After(item.Timestamp) || !r.openAt(p, b.suite):
 			why = fmt.Sprintf("its first pull_request check suite, created at %s, is not within the break while #%d is open", stamp(b.suite), n)
 		}
@@ -1401,9 +1517,13 @@ func (r *recorder) activityHeads(ctx context.Context, p *pullRead) ([]HeadAt, er
 		}
 		from := latest(previous.Timestamp, b.committed)
 		r.addUnread(Unread{Fact: fact, Pull: n, Kind: UnreadState, From: from, To: b.suite})
-		r.note("%s: %s from %s, unread from %s to then: %s; the first check suite of a pull_request or pull_request_target workflow run at %s was created at %s, "+
+		how := ""
+		if commits.byOID[y] {
+			how = " (read by oid)"
+		}
+		r.note("%s: %s from %s, unread from %s to then: %s; the first check suite of a pull_request or pull_request_target workflow run at %s%s was created at %s, "+
 			"and its push came after the item before and after its commit date %s",
-			fact, short(y), stamp(b.suite), stamp(from), breakWords(previous, item), short(y), stamp(b.suite), stamp(b.committed))
+			fact, short(y), stamp(b.suite), stamp(from), breakWords(previous, item), short(y), how, stamp(b.suite), stamp(b.committed))
 		if y != head {
 			heads, head = append(heads, HeadAt{At: b.suite, SHA: y}), y
 		}

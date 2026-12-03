@@ -115,6 +115,11 @@ func (f *recorderFake) GraphQL(_ context.Context, query string, variables map[st
 		if !strings.Contains(query, "commits(first:100,after:$after)") || !strings.Contains(query, "checkSuites(first:10)") {
 			f.t.Errorf("the commits query does not page the commits by 100 with ten check suites of each: %s", query)
 		}
+	case "RecorderCommitSuites":
+		key = fmt.Sprintf("commitSuites|%v", variables["oid"])
+		if !strings.Contains(query, "object(oid:$oid){...on Commit{committedDate checkSuites(first:10){pageInfo{hasNextPage} nodes{createdAt workflowRun{event}}}}}") {
+			f.t.Errorf("the commit suites query does not select committedDate and ten check suites by oid: %s", query)
+		}
 	case "RecorderHistory":
 		key = fmt.Sprintf("history|%v|%v", variables["oid"], variables["after"])
 		if !strings.Contains(query, "object(oid:$oid){...on Commit{history(first:100,after:$after)") || !strings.Contains(query, "parents(first:2){nodes{oid}}") {
@@ -313,6 +318,12 @@ func commitsPage(next string, commits ...any) map[string]any {
 func prCommit(sha string, d time.Duration, more bool, suites ...any) map[string]any {
 	return map[string]any{"commit": map[string]any{"oid": sha, "committedDate": ts(d),
 		"checkSuites": map[string]any{"pageInfo": map[string]any{"hasNextPage": more}, "nodes": append([]any{}, suites...)}}}
+}
+
+// commitSuitesAnswer is one commit as the commit suites query answers it by oid.
+func commitSuitesAnswer(d time.Duration, more bool, suites ...any) map[string]any {
+	return map[string]any{"repository": map[string]any{"object": map[string]any{"committedDate": ts(d),
+		"checkSuites": map[string]any{"pageInfo": map[string]any{"hasNextPage": more}, "nodes": append([]any{}, suites...)}}}}
 }
 
 // checkSuite is a check suite created at d by a workflow run of event, or by no workflow run
@@ -1459,6 +1470,201 @@ func TestRecorderBoundsABreakOfAPullRequestsBranchByItsFirstSuite(t *testing.T) 
 				t.Errorf("the recorder sent commits|2|<nil> %d times, want %d", f.sent["commits|2|<nil>"], row.sent)
 			}
 			if !slices.ContainsFunc(rec.Notes, func(n string) bool { return strings.Contains(n, row.note) }) {
+				t.Errorf("the notes say nothing of %q:\n%s", row.note, strings.Join(rec.Notes, "\n"))
+			}
+		})
+	}
+}
+
+// Where a pull request's timeline ends open and GitHub answers it closed now (not merged) with a
+// closedAt after the timeline's last state change, the recorder closes it at closedAt with a Note
+// and no Unread. A closedAt at or before the last state change, or a pull request GitHub answers
+// merged now, keeps the Unread and its Note.
+func TestRecorderClosesAPullRequestFromClosedAtWithoutClosedEvent(t *testing.T) {
+	min := func(n int) time.Duration { return time.Duration(n) * time.Minute }
+	dur := func(n int) *time.Duration { return new(min(n)) }
+	stateUnread := []Unread{{Fact: "the state of #2", Pull: 2, Kind: UnreadState, From: at(min(5)), To: at(time.Hour)}}
+	for _, row := range []struct {
+		name     string
+		closed   *time.Duration
+		merged   *time.Duration
+		merge    string
+		timeline []any
+		states   []StateAt
+		unread   []Unread
+		note     string
+	}{
+		{"closed with no ClosedEvent", dur(30), nil, "", nil,
+			[]StateAt{{At: at(min(5)), State: "open"}, {At: at(min(30)), State: "closed"}}, nil,
+			"the state of #2: closed at " + ts(min(30)) + " from closedAt: its timeline ends open with no ClosedEvent, and GitHub answers it closed now"},
+		{"reopened then closed with no second ClosedEvent", dur(30), nil, "",
+			[]any{item("ClosedEvent", min(10), nil), item("ReopenedEvent", min(20), nil)},
+			[]StateAt{{At: at(min(5)), State: "open"}, {At: at(min(10)), State: "closed"}, {At: at(min(20)), State: "open"}, {At: at(min(30)), State: "closed"}}, nil,
+			"the state of #2: closed at " + ts(min(30)) + " from closedAt: its timeline ends open with no ClosedEvent, and GitHub answers it closed now"},
+		{"closedAt before last state change", dur(15), nil, "",
+			[]any{item("ClosedEvent", min(10), nil), item("ReopenedEvent", min(20), nil)},
+			[]StateAt{{At: at(min(5)), State: "open"}, {At: at(min(10)), State: "closed"}, {At: at(min(20)), State: "open"}}, stateUnread,
+			"the state of #2: unread: its timeline ends open, and GitHub answers it closed now"},
+		{"closedAt at last state change", dur(20), nil, "",
+			[]any{item("ClosedEvent", min(10), nil), item("ReopenedEvent", min(20), nil)},
+			[]StateAt{{At: at(min(5)), State: "open"}, {At: at(min(10)), State: "closed"}, {At: at(min(20)), State: "open"}}, stateUnread,
+			"the state of #2: unread: its timeline ends open, and GitHub answers it closed now"},
+		{"merged with no MergedEvent", dur(30), dur(30), m1, nil,
+			[]StateAt{{At: at(min(5)), State: "open"}}, stateUnread,
+			"the state of #2: unread: its timeline ends open, and GitHub answers it merged now"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			f := recorderFixture(t)
+			two := pullNode(2, "second title", "two", h6, "o/r", min(5), min(36), row.closed, row.merged, row.merge)
+			items := append([]any{
+				item("BaseRefChangedEvent", min(20), map[string]any{"previousRefName": "one", "currentRefName": "main"}),
+				item("RenamedTitleEvent", min(25), map[string]any{"previousTitle": "first title", "currentTitle": "second title"}),
+			}, row.timeline...)
+			f.graphQL["pull|2"] = detail(two, "Fixes the thing.\n\nDispatch: RPL-2\n", nil,
+				map[string]any{"totalCount": 0, "pageInfo": page("")["pageInfo"], "nodes": []any{}},
+				page("", items...))
+			rec, _, err := recordFixture(f, RecordOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			same(t, "#2's States", rec.Pulls[1].States, row.states)
+			var unread []Unread
+			for _, u := range rec.Unread {
+				if u.Fact == "the state of #2" {
+					unread = append(unread, u)
+				}
+			}
+			same(t, "the Unread of #2's state", unread, row.unread)
+			if !slices.ContainsFunc(rec.Notes, func(n string) bool { return strings.Contains(n, row.note) }) {
+				t.Errorf("the notes say nothing of %q:\n%s", row.note, strings.Join(rec.Notes, "\n"))
+			}
+		})
+	}
+}
+
+// Where a pull request's commits no longer list a head commit (for instance after a later force
+// push), the recorder reads the commit alone by oid and bounds its push by the same first
+// pull_request or pull_request_target check suite rule. A failed oid read, a missing object, or
+// more than ten check suites keeps the Unread with the reason in its Note. The same holds for a
+// fork pull request's timeline commit that its commits list omits.
+func TestRecorderReadsAnUnlistedHeadCommitByOID(t *testing.T) {
+	min := func(n int) time.Duration { return time.Duration(n) * time.Minute }
+	headUnread := func(from, to time.Duration) []Unread {
+		return []Unread{{Fact: "the head of #2", Pull: 2, Kind: UnreadState, From: at(from), To: at(to)}}
+	}
+	unbounded := []HeadAt{{At: at(min(5)), SHA: h3}, {At: at(min(15)), SHA: h4}, {At: at(min(35)), SHA: h6}}
+	bounded := []HeadAt{{At: at(min(5)), SHA: h3}, {At: at(min(15)), SHA: h4}, {At: at(min(25)), SHA: h5}, {At: at(min(35)), SHA: h6}}
+	breakWords := "the repository activity's push 7 at " + ts(min(35)) + " moves refs/heads/two from " + short(h5) +
+		", and the item before it left it at " + short(h4)
+	unboundNote := "the head of #2: unread from " + ts(min(15)) + " to " + ts(min(35)) + ": " + breakWords +
+		"; no check suite bounds the push of " + short(h5) + ": "
+	omitH5 := func(f *recorderFake) {
+		f.graphQL["commits|2|<nil>"] = commitsPage("",
+			prCommit(h3, min(4), false, checkSuite("pull_request", min(5))),
+			prCommit(h4, min(14), false, checkSuite("pull_request", min(15))),
+			prCommit(h6, min(34), false, checkSuite("pull_request", min(35))))
+	}
+	for _, row := range []struct {
+		name   string
+		setup  func(*recorderFake)
+		heads  []HeadAt
+		unread []Unread
+		sent   int
+		note   string
+	}{
+		{"read by oid with a suite", func(f *recorderFake) {
+			f.graphQL["commitSuites|"+h5] = commitSuitesAnswer(min(20), false, checkSuite("push", min(21)), checkSuite("pull_request", min(25)))
+		}, bounded, headUnread(min(20), min(25)), 1,
+			"the head of #2: " + short(h5) + " from " + ts(min(25)) + ", unread from " + ts(min(20)) + " to then: " + breakWords +
+				"; the first check suite of a pull_request or pull_request_target workflow run at " + short(h5) + " (read by oid) was created at " + ts(min(25))},
+		{"oid read fails", func(f *recorderFake) {
+			f.fail["commitSuites|"+h5] = readAttempts
+		}, unbounded, headUnread(min(15), min(35)), readAttempts,
+			unboundNote + "its check suites read by oid are unread (4 reads failed, the last with: the fake fails commitSuites|" + h5 + ")"},
+		{"oid object missing", func(f *recorderFake) {
+			f.graphQL["commitSuites|"+h5] = map[string]any{"repository": map[string]any{"object": nil}}
+		}, unbounded, headUnread(min(15), min(35)), 1,
+			unboundNote + "GitHub holds no commit " + short(h5)},
+		{"oid has more than ten suites", func(f *recorderFake) {
+			f.graphQL["commitSuites|"+h5] = commitSuitesAnswer(min(20), true, checkSuite("pull_request", min(25)))
+		}, unbounded, headUnread(min(15), min(35)), 1,
+			unboundNote + "it holds more check suites than the ten read, so its first pull_request check suite is not known"},
+		{"oid has no pull_request suite", func(f *recorderFake) {
+			f.graphQL["commitSuites|"+h5] = commitSuitesAnswer(min(20), false, checkSuite("push", min(21)))
+		}, unbounded, headUnread(min(15), min(35)), 1,
+			unboundNote + "GitHub answers it by oid with no check suite of a pull_request or pull_request_target workflow run among the ten read"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			f := recorderFixture(t)
+			f.commits[h5] = f.commits[h3]
+			omitH5(f)
+			row.setup(f)
+			rec, _, err := recordFixture(f, RecordOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			same(t, "#2's Heads", rec.Pulls[1].Heads, row.heads)
+			var unread []Unread
+			for _, u := range rec.Unread {
+				if u.Fact == "the head of #2" {
+					unread = append(unread, u)
+				}
+			}
+			same(t, "the Unread of #2's head", unread, row.unread)
+			if f.sent["commitSuites|"+h5] != row.sent {
+				t.Errorf("the recorder sent commitSuites|%s %d times, want %d", h5, f.sent["commitSuites|"+h5], row.sent)
+			}
+			if !slices.ContainsFunc(rec.Notes, func(n string) bool { return strings.Contains(n, row.note) }) {
+				t.Errorf("the notes say nothing of %q:\n%s", row.note, strings.Join(rec.Notes, "\n"))
+			}
+		})
+	}
+
+	opened := -2 * time.Hour
+	pushTime := func(from, to time.Duration) Unread {
+		return Unread{Fact: "the push time of #4", Pull: 4, Kind: UnreadState, From: at(from), To: at(to)}
+	}
+	for _, row := range []struct {
+		name   string
+		setup  func(*recorderFake)
+		heads  []HeadAt
+		unread []Unread
+		sent   int
+		note   string
+	}{
+		{"fork timeline commit read by oid with a suite", func(f *recorderFake) {
+			f.graphQL["commitSuites|"+fk2] = commitSuitesAnswer(min(10), false, checkSuite("pull_request_target", min(18)), checkSuite("pull_request", min(15)))
+		},
+			[]HeadAt{{At: at(opened), SHA: fk1}, {At: at(min(15)), SHA: fk2}, {At: at(min(30)), SHA: fk3}, {At: at(min(35)), SHA: fk4}, {At: at(min(40)), SHA: fk5}},
+			[]Unread{pushTime(min(10), min(15)), pushTime(min(30), min(35)), pushTime(min(35), min(40))}, 1, ""},
+		{"fork timeline commit oid read fails", func(f *recorderFake) {
+			f.fail["commitSuites|"+fk2] = readAttempts
+		},
+			[]HeadAt{{At: at(opened), SHA: fk1}, {At: at(min(10)), SHA: fk2}, {At: at(min(30)), SHA: fk3}, {At: at(min(35)), SHA: fk4}, {At: at(min(40)), SHA: fk5}},
+			[]Unread{pushTime(min(10), min(30)), pushTime(min(30), min(35)), pushTime(min(35), min(40))}, readAttempts,
+			"#4: " + short(fk2) + ": its check suites read by oid are unread (4 reads failed, the last with: the fake fails commitSuites|" + fk2 + ")"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			f := recorderFixture(t)
+			forkFour(f)
+			f.graphQL["commits|4|<nil>"] = commitsPage("k1", prCommit(fk1, min(-130), false, checkSuite("pull_request", min(-119))))
+			row.setup(f)
+			rec, _, err := recordFixture(f, RecordOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			same(t, "#4's Heads", rec.Pulls[3].Heads, row.heads)
+			var unread []Unread
+			for _, u := range rec.Unread {
+				if u.Pull == 4 {
+					unread = append(unread, u)
+				}
+			}
+			same(t, "the Unread of #4", unread, row.unread)
+			if f.sent["commitSuites|"+fk2] != row.sent {
+				t.Errorf("the recorder sent commitSuites|%s %d times, want %d", fk2, f.sent["commitSuites|"+fk2], row.sent)
+			}
+			if row.note != "" && !slices.ContainsFunc(rec.Notes, func(n string) bool { return strings.Contains(n, row.note) }) {
 				t.Errorf("the notes say nothing of %q:\n%s", row.note, strings.Join(rec.Notes, "\n"))
 			}
 		})
