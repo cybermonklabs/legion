@@ -73,8 +73,11 @@ It keeps 57 exact names and one prefix, `npm_config_`, which covers the five rec
 Only a recorded run that shows a false failure can add a name.
 `HOME`, `GCE_METADATA_HOST`, and names starting with `XDG_`, `AGENT_SECRETS_`, or `GOOGLE_` never join the list.
 Neither does any name in `agent-secrets-env-reads.txt`.
-The scorer reads that file.
-`TestTheAgentSecretsClientEnvironmentReadsAreListed` holds it to the named environment readers in `cmd/cipher`, `internal/cipherclient`, `internal/googleidentity`, and `internal/cipher/helper` under `packages/envoy`.
+The scorer keeps these names in a runtime constant; T5 checks that it matches the fixture exactly.
+`TestTheAgentSecretsClientEnvironmentReadsAreListed` checks the fixture against the non-test Go
+files of every `packages/envoy` package listed by `go list -deps ./cmd/cipher`.
+The AWS sign-in diagnostic reads the names it gets from SDK errors, but adds no `AWS_` prefix to
+the inventory. The test lists the literal AWS address settings from their separate reads.
 
 Every other `agent-secrets` subcommand fails, without inspecting a child command passed as an argument.
 Only `dispatch login --help` and `dispatch login -h` pass as direct login calls; invoking the Dispatch bundle through Bun uses the same rule.

@@ -7,6 +7,7 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { classifyAgentSecrets } from "./controller-credential-usage";
 import { dispatchTextExclusion } from "./controller-dispatch-fields";
 import {
+  CLIENT_ENV_READS,
   isProtectedEnvName,
   SHELL_ENV_NAMES,
   SHELL_ENV_PREFIXES,
@@ -693,6 +694,7 @@ test("controller-p0 T5 env inventory: Go-checked client reads are protected and 
   )
     .split("\n")
     .filter((line) => line !== "" && !line.startsWith("#"));
+  expect(Object.keys(CLIENT_ENV_READS)).toEqual(names);
   expect(names.filter(matchesRawHarnessName)).toEqual([]);
   expect(names.filter((name) => !isProtectedEnvName(name))).toEqual([]);
 });
@@ -766,6 +768,11 @@ test.each([
   ["a condition", "if agent-secrets whoami; then :; fi", false],
   ["a subshell", "(agent-secrets whoami)", false],
   ["a command substitution", 'echo "$(agent-secrets whoami)"', false],
+  [
+    "a case arm in a command substitution",
+    'echo "$(case x in x) agent-secrets whoami;; esac)"',
+    false,
+  ],
   ["a non-head pipeline stage", "true | agent-secrets whoami", false],
   [
     "a conditional proxy child",

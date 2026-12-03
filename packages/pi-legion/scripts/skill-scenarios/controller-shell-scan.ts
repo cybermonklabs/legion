@@ -241,7 +241,8 @@ class Scanner {
     while (this.#at < source.length) {
       const char = source.charAt(this.#at);
       const next = source.charAt(this.#at + 1);
-      if (char === close && (close === "`" || !blocks.includes(")"))) {
+      // A case pattern's `)` is inside its compound, not the end of a substitution.
+      if (char === close && (close === "`" || blocks.length === 0)) {
         this.#at++;
         break;
       }
