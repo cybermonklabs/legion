@@ -78,14 +78,14 @@ func TestAFixWorldsTasksAreTheTasksTheEngineWrites(t *testing.T) {
 	}{
 		{name: "the fix's start", written: starts[0].Task, compose: FixTask, names: []string{
 			"Working copy: branch legion/LEGION-208, directory " + workspace + "-fix.\n",
-			"Phase: implementing. This is a fix: check k-ci failed at " + fixHead + ` (CI job "unit-tests" ended failure, page "` + fixPage + `").`,
+			`Phase: implementing. This is a fix: check "k-ci" failed at ` + fixHead + ` (CI job "unit-tests" ended "failure", page "` + fixPage + `").`,
 			`jj -R '/work/a rig'\''s run/LEGION-208-fix' bookmark set legion-beside/LEGION-208/1/default/fix-1/implementer -r '@-'`,
 			" Task: default. Step 1 of 3: implementer.",
 		}},
 		{name: "the tester's start beside the fix", written: beside, compose: BesideFixTask, names: []string{
 			"Working copy: branch legion/LEGION-208, directory " + workspace + ".\n",
 			"Phase: testing. Task: default. Step 2 of 3: tester.",
-			" Step 1 (implementer) reported: implement version 2. A fix of this task runs: check k-ci failed at " + fixHead + ".",
+			` Step 1 (implementer) reported: implement version 2. A fix of this task runs: check "k-ci" failed at ` + fixHead + ".",
 			"push your commits to your own branch legion-beside/LEGION-208/1/default/fix-1/tester with ",
 			" Handoff commit: " + fixHead + ".",
 		}},

@@ -769,9 +769,10 @@ func TestAFixStartsAtAHeadTheCloneHasNotFetched(t *testing.T) {
 // commits tells the two apart, so the later fix would go on top of the earlier one's work and push
 // it to its own branch as its own. The adoption binds the copy to the fix that made it, by that
 // fix's own branch, and resumes a copy that holds work only where it is that fix's; the later fix
-// starts on a fresh commit over the head it was given, and the earlier fix's commits stay in the
-// clone, which abandons none of them, with the edit its agent had not committed recorded in the
-// commit the copy stood on.
+// starts on a fresh commit over the head it was given. The earlier fix's commits stay in the
+// clone's store, which abandons none of them, with the edit its agent had not committed recorded in
+// the commit the copy stood on, but under no working copy and no bookmark: the pod's work read no
+// longer counts them (workspace.WorkRevset), so a release of the pod does not keep them.
 //
 // The control is the first half of the row: the same fix's adoption again, which every resend of
 // its task runs, resumes its own copy with its commit and its uncommitted edit, as
