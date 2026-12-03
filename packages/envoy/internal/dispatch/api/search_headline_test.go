@@ -29,7 +29,7 @@ const (
 	markEnd   = "\uE001"
 )
 
-// headlineOptionsFor is the options headlineColumnsSQL hands ts_headline for a row whose pair is
+// headlineOptionsFor is the options headlineSQL hands ts_headline for a search row whose pair is
 // start and stop.
 func headlineOptionsFor(start, stop string) string {
 	return "StartSel=" + start + ", StopSel=" + stop + ", " + headlineOptions

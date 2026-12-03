@@ -283,9 +283,9 @@ func TestSearchSnippetsKeepTagsBesideStoredSentinels(t *testing.T) {
 // (searchSentinelLateralSQL). A window that holds a character of the first seven pairs is read
 // with the eighth, so its tag stands as written. A window that holds a character of every pair is
 // cut with the first pair and read alone: its tag is a space, and a stored U+E000 the headline
-// holds reads as a mark. In the last row those characters stand in the window 40 words before the
-// match, outside the headline, so only scanSearchRows' empty source (hitSnippet) reads it alone:
-// set back into a source that holds its sentinels, the cut would keep the tag.
+// holds reads as a mark. In the last row those characters stand in the window more than 40 words
+// before the match, outside the headline, so only scanSearchRows' empty source (hitSnippet) reads
+// it alone: set back into a source that holds its sentinels, the cut would keep the tag.
 func TestASearchHitIsReadWithTheLastFreeSentinelPairAndAloneWhereNoneIsFree(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)

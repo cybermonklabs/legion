@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"html"
 	"log/slog"
 	"regexp"
 	"strconv"
@@ -16,12 +17,12 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
-	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 // duplicateHeadlineOptions is ts_headline's options for a candidate's title after the row's
-// StartSel and StopSel (headlineColumnsSQL): every match marked, so the whole title is the
-// headline.
+// StartSel and StopSel (headlineSQL). Under HighlightAll the headline is the whole title with
+// every match marked, except a token over 2,047 bytes, which ts_headline leaves out
+// (titleSnippet).
 const duplicateHeadlineOptions = "HighlightAll=true"
 
 // duplicateCandidateLimit is how many candidates the gate names: the five a 409 has always named.
@@ -167,9 +168,9 @@ func duplicateKeyLexemes(ctx context.Context, q queryer, project string) (map[st
 // the lexeme.
 //
 // A candidate's headline marks the words of its title the new text shares: its query is the
-// shared lexemes, as the title rule it replaces built it. It is cut and read as a search hit's is
-// (headlineColumnsSQL), with the title's own sentinel pair, so a tag the title holds stays in the
-// candidate's snippet as written.
+// shared lexemes, as the title rule it replaces built it. It is cut with the title's own sentinel
+// pair (sentinelPairLateralSQL), and the candidate's snippet is the title as written with those
+// words marked in it (titleSnippet).
 //
 // A candidate is left out when the new title names other issues than the candidate is about
 // (duplicateNamesAnotherIssue).
@@ -202,8 +203,9 @@ scored as (
    group by h.key
 )
 select s.key, i.title, i.status, s.shared, s.score,
-       ` + headlineColumnsSQL("title.text",
-	"to_tsquery('simple', (select string_agg(quote_literal(x), ' | ') from unnest(s.shared_lex) x))", "$6") + `
+       ` + headlineSQL("title.text",
+	"to_tsquery('simple', (select string_agg(quote_literal(x), ' | ') from unnest(s.shared_lex) x))", "$6") + ` as headline,
+       sel.start_sel, sel.stop_sel, sel.is_free
   from scored s join issues i on i.key = s.key
   cross join lateral (select search_text(i.title) as text) title
 ` + sentinelPairLateralSQL("title.text") + ` where s.score >= $5
@@ -251,8 +253,9 @@ with new_text as (
          tsvector_to_array(search_vector('', search_document_text($3))) as spec_lex
 )
 select i.key, i.title, i.status, cardinality(n.title_lex)::int as shared, 1::float8 as score,
-       ` + headlineColumnsSQL("title.text",
-	"to_tsquery('simple', (select string_agg(quote_literal(x), ' | ') from unnest(n.title_lex) x))", "$5") + `
+       ` + headlineSQL("title.text",
+	"to_tsquery('simple', (select string_agg(quote_literal(x), ' | ') from unnest(n.title_lex) x))", "$5") + ` as headline,
+       sel.start_sel, sel.stop_sel, sel.is_free
   from new_text n
   join issues i
     on i.project_key = $1 and i.status <> 'done' and i.key <> all($4::text[])
@@ -517,24 +520,23 @@ func (s *server) readDuplicateCandidates(
 }
 
 // scanDuplicateCandidates reads the near-copy check's rows, (key, title, status, shared, score,
-// then headlineColumnsSQL's headline, title text and sentinel pair), and closes them. A
-// candidate's snippet is its headline set back into the title's text as a search hit's is
-// (hitSnippet), read as an issue hit is, so a tag the title holds stays as written.
+// headline, the title's sentinel pair and whether it is free), and closes them. A candidate's
+// snippet is its title as written with the words its headline marks marked in it
+// (titleSnippet).
 func scanDuplicateCandidates(rows pgx.Rows) ([]scoredDuplicate, error) {
 	defer rows.Close()
 	candidates := []scoredDuplicate{}
 	for rows.Next() {
 		var candidate scoredDuplicate
-		var headline, text, start, stop string
+		var headline, start, stop string
 		var pairFree bool
 		if err := rows.Scan(
 			&candidate.Key, &candidate.Title, &candidate.Status, &candidate.SharedTerms, &candidate.Score,
-			&headline, &text, &start, &stop, &pairFree,
+			&headline, &start, &stop, &pairFree,
 		); err != nil {
 			return nil, err
 		}
-		snippet := hitSnippet(headline, text, start, stop, pairFree, texttrees.ModeOfKind("issue"))
-		candidate.Snippet = markSnippet(snippet, start, stop)
+		candidate.Snippet = titleSnippet(candidate.Title, headline, start, stop, pairFree)
 		candidate.Href = "/issues/" + candidate.Key
 		candidates = append(candidates, candidate)
 	}
@@ -542,6 +544,86 @@ func scanDuplicateCandidates(rows pgx.Rows) ([]scoredDuplicate, error) {
 		return nil, err
 	}
 	return candidates, nil
+}
+
+// titleSnippet is a candidate's snippet: title, every byte as written and HTML-escaped by
+// markSnippet, with each word the headline marks marked at its own place in title. A title is
+// never cut and never balanced. The headline is ts_headline over search_text(title) under
+// HighlightAll, with start and stop around each match, so it differs from title in the
+// sentinels, in a space search_text adds after every sixteenth underscore-joined segment, and in
+// a token over 2,047 bytes, which ts_headline leaves out; a title within contracts.IssueTitleMax
+// (1,000 UTF-16 units, at most 3,000 bytes) holds one such token at most. titleSnippet walks the
+// headline against title from the start and from the end, each walk taking a byte the two share,
+// a sentinel or an added space; what lies between the two walks' stops is the token left out. A
+// stop sentinel ends the word before it and a start sentinel opens the word after it, so beside
+// that token the first walk keeps the stops it took right after a shared byte and hands the rest
+// to the walk from the end. Where no pair was free, title holds a character of the pair, and
+// where the walks do not meet so, the two differ in some other way; either way the snippet is
+// title as written with no mark.
+func titleSnippet(title, headline, start, stop string, pairFree bool) string {
+	if !pairFree || start == "" || stop == "" {
+		return html.EscapeString(title)
+	}
+	// marks are the sentinels in headline order, each at the place in title it stands before.
+	type mark struct {
+		at       int
+		sentinel string
+	}
+	var marks []mark
+	// kept is where the first walk last took a shared byte, or a stop right after one, in the
+	// headline and in marks: where it stops, the walk from the end takes what follows.
+	at, from, kept, keptMarks := 0, 0, 0, 0
+walk:
+	for from < len(headline) {
+		switch rest := headline[from:]; {
+		case strings.HasPrefix(rest, start):
+			marks, from = append(marks, mark{at, start}), from+len(start)
+		case strings.HasPrefix(rest, stop):
+			marks, from = append(marks, mark{at, stop}), from+len(stop)
+			if kept == from-len(stop) {
+				kept, keptMarks = from, len(marks)
+			}
+		case at < len(title) && title[at] == headline[from]:
+			at, from = at+1, from+1
+			kept, keptMarks = from, len(marks)
+		case headline[from] == ' ':
+			from++
+		default:
+			from, marks = kept, marks[:keptMarks]
+			break walk
+		}
+	}
+	end, to := len(title), len(headline)
+	var tail []mark
+	for to > from {
+		switch head := headline[:to]; {
+		case strings.HasSuffix(head, start):
+			tail, to = append(tail, mark{end, start}), to-len(start)
+		case strings.HasSuffix(head, stop):
+			tail, to = append(tail, mark{end, stop}), to-len(stop)
+		case end > at && title[end-1] == headline[to-1]:
+			end, to = end-1, to-1
+		case headline[to-1] == ' ':
+			to--
+		default:
+			return html.EscapeString(title)
+		}
+	}
+	if left := end - at; left != 0 && left <= 2047 {
+		return html.EscapeString(title)
+	}
+	for index := len(tail) - 1; index >= 0; index-- {
+		marks = append(marks, tail[index])
+	}
+	var marked strings.Builder
+	written := 0
+	for _, mark := range marks {
+		marked.WriteString(title[written:mark.at])
+		marked.WriteString(mark.sentinel)
+		written = mark.at
+	}
+	marked.WriteString(title[written:])
+	return markSnippet(marked.String(), start, stop)
 }
 
 // nearCopyScoreTerms is duplicateScoreQuery's $2 and $3: the picked lexemes and their idf, with

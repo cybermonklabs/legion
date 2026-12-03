@@ -102,7 +102,7 @@ const (
 	// chosen the same way.
 	searchMeaningFloor = 0.25
 	// headlineOptions is ts_headline's options after the row's StartSel and StopSel
-	// (headlineColumnsSQL). A headline that a comment here or in pmdoc says was measured with
+	// (headlineSQL). A headline that a comment here or in pmdoc says was measured with
 	// headlineOptions was cut with them after StartSel U+E000 and StopSel U+E001, the first pair
 	// of sentinelPairLateralSQL, as the tests' headlineOptionsFor writes them.
 	headlineOptions = "MaxWords=24, MinWords=12, MaxFragments=1"
@@ -485,22 +485,19 @@ var searchPresentTexts = `  -- Mirrors the kind arms in kinds above (issue/docum
   ) txt on true
 `
 
-// headlineColumnsSQL is the columns that show a hit: ts_headline of text under tsq, with its
-// matches between the row's sentinel pair and options after them, as headline; text, which the
-// snippet sets the headline back into; the pair; and whether it is free (sentinelPairLateralSQL,
-// which the statement joins as sel). hitSnippet reads them.
-func headlineColumnsSQL(text, tsq, options string) string {
+// headlineSQL is ts_headline of text under tsq, with its matches between the row's sentinel pair
+// (sentinelPairLateralSQL, which the statement joins as sel) and options after them.
+func headlineSQL(text, tsq, options string) string {
 	return `ts_headline('english', ` + text + `, ` + tsq + `,
-         'StartSel=' || sel.start_sel || ', StopSel=' || sel.stop_sel || ', ' || ` + options + `) as headline,
-       ` + text + `, sel.start_sel, sel.stop_sel, sel.is_free`
+         'StartSel=' || sel.start_sel || ', StopSel=' || sel.stop_sel || ', ' || ` + options + `)`
 }
 
 // sentinelPairLateralSQL is the lateral, sel, that gives a row the pair of private-use
 // characters its headline is cut and read with: the first of eight pairs, U+E000 and U+E001 to
 // U+E00E and U+E00F, of which text, the text ts_headline reads, holds neither character
 // (is_free), so no character of that text is read as a match. Where text holds a character of
-// every pair, or is null, the pair is the first and is_free is false, and the headline is read
-// alone (hitSnippet).
+// every pair, or is null, the pair is the first and is_free is false (hitSnippet and
+// titleSnippet say what a snippet is then).
 func sentinelPairLateralSQL(text string) string {
 	return `  -- The pair of private-use characters the headline is cut and read with (sentinelPairLateralSQL).
   left join lateral (
@@ -515,17 +512,20 @@ func sentinelPairLateralSQL(text string) string {
 `
 }
 
-// searchHeadlineSelectSQL and searchSentinelLateralSQL give each hit of the search's page its
-// headline columns, over src.text, the window ts_headline reads.
+// searchHeadlineSelectSQL and searchSentinelLateralSQL give each hit of the search's page the
+// columns that show it: its headline over src.text, the window ts_headline reads; src.text,
+// which the snippet sets the headline back into; the row's pair; and whether it is free.
+// hitSnippet reads them.
 var (
-	searchHeadlineSelectSQL  = headlineColumnsSQL("src.text", "q.tsq", "$5")
+	searchHeadlineSelectSQL = headlineSQL("src.text", "q.tsq", "$5") + ` as headline,
+       src.text, sel.start_sel, sel.stop_sel, sel.is_free`
 	searchSentinelLateralSQL = sentinelPairLateralSQL("src.text")
 )
 
-// hitSnippet is the snippet of a row of headlineColumnsSQL's columns, read in mode: the headline
-// set back into text and widened to the constructs it cut into (pmdoc.SearchSnippet), with the
-// row's pair. Where no pair was free, the text holds a character of every pair, or there is no
-// text, so the headline is read alone, with no text to set it back into.
+// hitSnippet is the snippet of a search hit, read in mode: the headline set back into text and
+// widened to the constructs it cut into (pmdoc.SearchSnippet), with the row's pair. Where no pair
+// was free, the text holds a character of every pair, or there is no text, so the headline is
+// read alone, with no text to set it back into.
 func hitSnippet(headline, text, start, stop string, pairFree bool, mode pmdoc.DisplayMode) string {
 	if !pairFree {
 		text = ""

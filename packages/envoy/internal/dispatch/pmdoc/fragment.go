@@ -57,7 +57,7 @@ var searchSnippetLink = regexp.MustCompile(`\[[^\[\]\n]*\]\(` + notSpaceOrParen 
 // with the start and stop sentinels around what the query matched, set back into source, the
 // text ts_headline read, and widened to the constructs of source it cut into. start and stop are
 // each one character of the private-use area U+E000 to U+F8FF, and source holds neither: the
-// search and the near-copy check pass the row's pair where it is free (sentinelPairLateralSQL in
+// search passes the row's pair where it is free (sentinelPairLateralSQL in
 // internal/dispatch/api/search.go), and no source where it is not (hitSnippet there), so no
 // character of source is read as a match. The sentinels stay in the answer for the display read
 // and the HTML snippet to mark. mode is the mode the hit's snippet is read for display in

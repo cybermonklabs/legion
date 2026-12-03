@@ -7,6 +7,7 @@ import (
 	"html"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -182,27 +183,43 @@ func TestCreateIssueDuplicateRefusesANearCopyOfAnOpenIssue(t *testing.T) {
 	}
 }
 
-// A candidate's snippet is its headline set back into its title, as a search hit's is, so it is
-// the title as written with the shared words marked: a tag the title holds stands in it, and a
-// U+E000 the title holds is text, never a mark. Each of the gate's statements is read: the score
+// A candidate's snippet is its title as written, with the words its headline marks marked at
+// their own places (titleSnippet): a tag the title holds stands in it, and a U+E000 the title
+// holds is text, never a mark. Each of the gate's statements is read: the score
 // (duplicateScoreQuery) for a title and spec it can score, and the equality
 // (duplicateEqualLexemesQuery) for a title of two words with no spec. Under HighlightAll,
 // ts_headline writes a short tag as the title holds it, and leaves out one longer than 2,047
 // bytes (measured on PostgreSQL 18.7), which a title of 1,000 characters holds as a quoted
-// attribute of three-byte characters; the set-back puts it back.
+// attribute of three-byte characters. A title is never cut, so a long title keeps its `*`.
+// Where the title holds a character of every sentinel pair, its snippet is the title with no
+// mark.
 func TestADuplicateCandidatesSnippetIsItsTitleAsWrittenWithTheSharedWordsMarked(t *testing.T) {
 	t.Parallel()
 	handler, _ := newDuplicateTestHandler(t)
 	longTag := `<img alt="` + strings.Repeat("語", 690) + `">`
+	long := "Change the return type of the astrolabe reader from Vec<String> to a slice so that callers " +
+		"can compute 2*3 offsets without copying every row of the table twice"
+	segments := make([]string, 20)
+	for index := range segments {
+		segments[index] = fmt.Sprintf("seg%d", index+1)
+	}
+	everyPair := "\uE000\uE003\uE004\uE007\uE008\uE00B\uE00C\uE00F"
+	markedWord := regexp.MustCompile(`<mark>([^<]*)</mark>`)
 	for _, row := range []struct {
 		name, project, title, spec string
+		marked                     bool
 	}{
-		{"a tag, scored", "DUPA", "Astrolabe calibration drifts <img src=x> after a reseat", duplicateSpecAstrolabe},
-		{"a tag over 2,047 bytes, scored", "DUPE", "Astrolabe calibration drifts " + longTag + " after a reseat", duplicateSpecAstrolabe},
-		{"a stored U+E000, scored", "DUPB", "Astrolabe calibration \uE000 drifts after a reseat", duplicateSpecAstrolabe},
-		{"a tag, equal lexemes", "DUPC", "Gyroscope <img src=x> drift", ""},
-		{"a tag over 2,047 bytes, equal lexemes", "DUPF", "Gyroscope " + longTag + " drift", ""},
-		{"a stored U+E000, equal lexemes", "DUPD", "Gyroscope \uE000 drift", ""},
+		{"a tag, scored", "DUPA", "Astrolabe calibration drifts <img src=x> after a reseat", duplicateSpecAstrolabe, true},
+		{"a tag over 2,047 bytes, scored", "DUPE", "Astrolabe calibration drifts " + longTag + " after a reseat", duplicateSpecAstrolabe, true},
+		{"a short tag beside a tag over 2,047 bytes, scored", "DUPG", "Astrolabe <b>calibration</b> drifts " + longTag + " after a reseat", duplicateSpecAstrolabe, true},
+		{"a stored U+E000, scored", "DUPB", "Astrolabe calibration \uE000 drifts after a reseat", duplicateSpecAstrolabe, true},
+		{"29 words that hold Vec<String> and 2*3, scored", "DUPH", long, duplicateSpecAstrolabe, true},
+		{"29 words that hold 2*3 and no tag, scored", "DUPI", strings.Replace(long, "Vec<String>", "a vector", 1), duplicateSpecAstrolabe, true},
+		{"a tag, equal lexemes", "DUPC", "Gyroscope <img src=x> drift", "", true},
+		{"a tag over 2,047 bytes, equal lexemes", "DUPF", "Gyroscope " + longTag + " drift", "", true},
+		{"a stored U+E000, equal lexemes", "DUPD", "Gyroscope \uE000 drift", "", true},
+		{"twenty underscore-joined segments", "DUPJ", "Gyroscope " + strings.Join(segments, "_") + " drift", "", true},
+		{"a character of every sentinel pair", "DUPK", "Gyroscope " + everyPair + " <b>x</b> drift", "", false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			createDuplicateTestProject(t, handler, row.project)
@@ -219,9 +236,53 @@ func TestADuplicateCandidatesSnippetIsItsTitleAsWrittenWithTheSharedWordsMarked(
 			if got, want := strings.NewReplacer("<mark>", "", "</mark>", "").Replace(snippet), html.EscapeString(row.title); got != want {
 				t.Errorf("snippet %q reads %q without its marks, want the title as written, %q", snippet, got, want)
 			}
-			if marks := strings.Count(snippet, "<mark>"); marks == 0 || marks != strings.Count(snippet, "</mark>") {
-				t.Errorf("snippet %q holds %d <mark> and %d </mark>, want as many of each and at least one",
-					snippet, marks, strings.Count(snippet, "</mark>"))
+			marks := strings.Count(snippet, "<mark>")
+			if marks != strings.Count(snippet, "</mark>") || (marks > 0) != row.marked {
+				t.Errorf("snippet %q holds %d <mark> and %d </mark>, want as many of each, marked: %v",
+					snippet, marks, strings.Count(snippet, "</mark>"), row.marked)
+			}
+			for _, match := range markedWord.FindAllStringSubmatch(snippet, -1) {
+				if word := match[1]; word == "" || strings.ContainsAny(word, " &;") {
+					t.Errorf("snippet %q marks %q, which is no word of the title", snippet, word)
+				}
+			}
+		})
+	}
+}
+
+// titleSnippet walks a headline against its title. Each row is a headline as ts_headline writes
+// it under HighlightAll, with markStart and markEnd: a token over 2,047 bytes left out, a mark
+// on either side of that token, search_text's space after the sixteenth underscore-joined
+// segment, and two headlines that differ from their title otherwise.
+func TestATitlesSnippetMarksEachWordItsHeadlineMarksAtItsOwnPlace(t *testing.T) {
+	t.Parallel()
+	long := `<img alt="` + strings.Repeat("語", 690) + `">`
+	escaped := html.EscapeString(long)
+	underscored := "a_b_c_d_e_f_g_h_i_j_k_l_m_n_o_p_"
+	m := func(word string) string { return markStart + word + markEnd }
+	for _, row := range []struct {
+		name, title, headline string
+		pairFree              bool
+		want                  string
+	}{
+		{"a word marked", "Gyroscope drift", m("Gyroscope") + " drift", true, "<mark>Gyroscope</mark> drift"},
+		{"a token left out between two marked words", "drifts " + long + " after", m("drifts") + "  " + m("after"), true,
+			"<mark>drifts</mark> " + escaped + " <mark>after</mark>"},
+		{"a token left out right after a marked word", "drifts" + long + " after", m("drifts") + " after", true,
+			"<mark>drifts</mark>" + escaped + " after"},
+		{"a token left out right before a marked word", "drifts " + long + "after", "drifts " + m("after"), true,
+			"drifts " + escaped + "<mark>after</mark>"},
+		{"a token left out at the end", "drift " + long, m("drift") + " ", true, "<mark>drift</mark> " + escaped},
+		{"search_text's space", underscored + "q drift", underscored + " q " + m("drift"), true, underscored + "q <mark>drift</mark>"},
+		{"no pair free", "Gyroscope " + markStart + " drift", m("Gyroscope") + " " + markStart + " drift", false,
+			"Gyroscope " + markStart + " drift"},
+		{"another difference", "Gyroscope drift", m("Gyroscope") + " drfit", true, "Gyroscope drift"},
+		{"a left-out run of 2,047 bytes or fewer", "drift " + strings.Repeat("x", 100) + " after", m("drift") + "  after", true,
+			"drift " + strings.Repeat("x", 100) + " after"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if got := titleSnippet(row.title, row.headline, markStart, markEnd, row.pairFree); got != row.want {
+				t.Errorf("titleSnippet(%q, %q) = %q, want %q", row.title, row.headline, got, row.want)
 			}
 		})
 	}

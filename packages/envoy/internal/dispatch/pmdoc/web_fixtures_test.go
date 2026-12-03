@@ -45,10 +45,10 @@ func webFixturePath(t *testing.T) string {
 	)
 }
 
-// webSnippetSentinels are the private-use characters ts_headline writes around what a search
-// matched where the hit's text holds neither, the first pair that api/search.go hands to
-// DisplaySnippetJSON (markStart, markEnd there). A case whose markdown holds them gains a snippet
-// tree with the highlight mark over those runs.
+// webSnippetSentinels are U+E000 and U+E001, the first sentinel pair ts_headline writes around
+// what a search matched (sentinelPairLateralSQL in internal/dispatch/api/search.go), which the
+// search hands to DisplaySnippetJSON where the hit's text holds neither. A case whose markdown
+// holds them gains a snippet tree with the highlight mark over those runs.
 const (
 	webSnippetStart = "\uE000"
 	webSnippetStop  = "\uE001"
