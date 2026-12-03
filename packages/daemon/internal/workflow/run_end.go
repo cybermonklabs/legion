@@ -188,10 +188,11 @@ func (e *Engine) handOnAgents(ctx context.Context, tx pgx.Tx, keys []string) err
 // (record.Store.RunningSteps, as waitForAgent reads them), not on the stored issue: while the
 // stored issue stands in awaiting_children holding another task's start, record.RunningOf answers
 // no steps for it, whereas s.issue stands at its task's step and reads every running step of the
-// issue. A running step whose own start the children wait holds (record.StartHeldByChildren, on the
-// stored issue and s.plan) never started, so it does not hold its agent busy (agentBusyIn). A
-// waiting step whose own start the children wait holds stands in awaiting_children on its copy
-// (record.StandingOfTask) and is skipped here, so its wait settles at the return. The step
+// issue. A running step of another task whose own start the children wait holds
+// (record.StartHeldByChildren, on the stored issue and s.plan) has no start under way, so it does
+// not hold its agent busy (agentBusyIn). A waiting step whose own start the children wait holds, by
+// that same rule at the phase of its place (Walk.placePhase), as waitForAgent's scan of the waiters
+// skips it, is skipped here, so its wait settles at the return. The step
 // starts through Engine.start, the start of every step, which ends its wait where it waited longest
 // for its agent (waitForAgent) and starts it under that agent's claim, raising the entry and
 // telling the task the start that waited kept on its task's row (record.PlanTask.WaitedStart):
@@ -212,7 +213,8 @@ func (e *Engine) handOn(ctx context.Context, tx pgx.Tx, key, id string) error {
 	w := s.walk
 	step, ok := w.stepAt(w.Place)
 	agent := step.AgentName()
-	if w.State != record.TaskRunning || w.Wait != record.StepWaitAgent || s.issue.Phase == phase.AwaitingChildren || !ok || agent == "" {
+	if w.State != record.TaskRunning || w.Wait != record.StepWaitAgent || !ok || agent == "" ||
+		record.StartHeldByChildren(*issue, s.plan, id, w.placePhase()) {
 		return nil
 	}
 	running, err := e.store.RunningSteps(ctx, tx, s.issue)
