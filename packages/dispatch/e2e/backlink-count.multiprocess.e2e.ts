@@ -41,7 +41,7 @@ import { type DispatchProcess, processPinCookie } from "./harness-processes";
 import { openIssueDetails } from "./issue-details";
 import { gotoIssue, openDetails } from "./issue-page";
 import { withIssuePage } from "./issue-page-option";
-import { sql } from "./psql";
+import { resetSession, sql } from "./psql";
 import type { ProxiedSocket } from "./round-robin-proxy";
 
 const execFileAsync = promisify(execFile);
@@ -532,8 +532,11 @@ for (const issue of LAG_ISSUES) {
         if (run > 1) {
           await corpus.verify();
         }
-        // The script waits for both processes by their ports, which a pooled run keeps in
-        // DISPATCH_E2E_STACKS (e2e/harness-ports.ts), so it is handed this worker's own.
+        // The script stops and starts Postgres, which ends this worker's psql: it is ended first,
+        // so the next query starts another. The script waits for both processes by their ports,
+        // which a pooled run keeps in DISPATCH_E2E_STACKS (e2e/harness-ports.ts), so it is handed
+        // this worker's own.
+        resetSession();
         const ports = harnessPorts();
         const { stdout, stderr } = await execFileAsync("bash", [coldScript as string], {
           env: {
