@@ -37,7 +37,7 @@
  * `@milkdown/preset-commonmark` and passes through none of this package's unified processors.
  */
 
-import { DOCUMENT_BLOCK_NESTING_MAX } from "@legion/contracts";
+import { DOCUMENT_BLOCK_NESTING_MAX } from "@legion/contracts/dispatch-api-limits";
 import { blockQuote, list } from "micromark-core-commonmark";
 import type {
   Code,

@@ -24,7 +24,7 @@
  * editor writes.
  */
 
-import { referenceSpans } from "@legion/contracts";
+import { referenceSpans } from "@legion/contracts/reference-spans";
 import type { Root } from "@milkdown/kit/transformer";
 import { $remark } from "@milkdown/kit/utils";
 import type { Transformer } from "unified";

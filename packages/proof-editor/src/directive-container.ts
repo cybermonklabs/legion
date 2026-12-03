@@ -37,7 +37,7 @@
  * differently; a body that is only displayed can.
  */
 
-import { DOCUMENT_TYPED_BLOCK_NESTING_MAX } from "@legion/contracts";
+import { DOCUMENT_TYPED_BLOCK_NESTING_MAX } from "@legion/contracts/dispatch-api-limits";
 import { factorySpace } from "micromark-factory-space";
 import { markdownLineEnding, markdownSpace } from "micromark-util-character";
 import type {
