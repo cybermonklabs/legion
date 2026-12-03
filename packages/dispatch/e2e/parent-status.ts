@@ -2,9 +2,10 @@
  *  lone card it is placed before, the question itself and what each choice says, the chosen change
  *  held at the route, the board's opening, the drops on the board, with its lanes and without,
  *  that leave a question closed with its change still out, and the writes the tab keeps as a
- *  copy of the tab and an older build of the page take them up. `parent-status-choice.e2e.ts`
- *  drives the moves the question stops and `parent-status-focus.e2e.ts` the focus every way out
- *  of it gives back, so each takes this one body; this module holds no row. */
+ *  copy of the tab, an older build of the page and a reload long after their press take them up.
+ *  `parent-status-choice.e2e.ts` drives the moves the question stops and
+ *  `parent-status-focus.e2e.ts` the focus every way out of it gives back, so each takes this one
+ *  body; this module holds no row. */
 
 import { expect, type Locator, type Page, type Route } from "@playwright/test";
 
@@ -179,7 +180,7 @@ export async function expectQuestion(
 /** The chosen change `holdChosenChange` holds at the route: let through to Dispatch (`land`), or
  *  answered with a refusal (`refuse`), and the hold taken off the route once that change has gone
  *  through it (`release`), so no handler of a past change is left on the page. */
-interface HeldChange {
+export interface HeldChange {
   readonly land: () => void;
   readonly refuse: (message: string) => void;
   readonly release: () => Promise<void>;
@@ -273,9 +274,11 @@ export async function seedLoneCard(): Promise<Issue> {
   return lone;
 }
 
-/** What `seedLoneCardBeforeTree` seeds: the tree, and a lone card in Backlog that ranks before
- *  every issue of it. */
-interface LoneCardBeforeTree {
+/** A seeded tree and a lone card beside it, with no parent and no child: what
+ *  `seedLoneCardBeforeTree` seeds, the lone card in Backlog ranked before every issue of the
+ *  tree, and what `boardDropLeftOut` seeds, the lone card in Todo, which a row moves once the
+ *  question has closed. */
+interface LoneCardAndTree {
   readonly lone: Issue;
   readonly tree: SeededTree;
 }
@@ -284,7 +287,7 @@ interface LoneCardBeforeTree {
  *  so the lone card ranks before every issue of the tree: a drop of the parent onto the top of
  *  the lone card places it at the head of Backlog (`parentRanksFirst`). Fails the row where the
  *  seed does not rank the lone card first. */
-export async function seedLoneCardBeforeTree(name: string): Promise<LoneCardBeforeTree> {
+export async function seedLoneCardBeforeTree(name: string): Promise<LoneCardAndTree> {
   const lone = await createIssue({ project: "CORE", title: `${name} lone card` });
   await patchIssue(lone.key, { status: "backlog" });
   const tree = await seedTree(name, "todo");
@@ -300,7 +303,7 @@ export async function seedLoneCardBeforeTree(name: string): Promise<LoneCardBefo
 
 /** Whether Dispatch ranks the parent of `seed`'s tree before its lone card and every other issue
  *  of the tree: at the head of Backlog, where a drop onto the top of the lone card places it. */
-export async function parentRanksFirst(seed: LoneCardBeforeTree): Promise<boolean> {
+export async function parentRanksFirst(seed: LoneCardAndTree): Promise<boolean> {
   const { lone, tree } = seed;
   const [parent, ...others] = await Promise.all(
     [tree.parent, lone, tree.working, tree.grandchild, tree.waiting].map(({ key }) => getIssue(key))
@@ -373,15 +376,8 @@ export async function laneDropLeftOut(page: Page, name: string): Promise<LaneDro
   return { change, patches, tree };
 }
 
-/** What `boardDropLeftOut` seeds: the tree, and a lone card in Todo that a row moves once the
- *  question has closed. */
-interface BoardDropSeed {
-  readonly lone: Issue;
-  readonly tree: SeededTree;
-}
-
 /** The drop `boardDropLeftOut` leaves a row at, once its question has closed. */
-interface BoardDropLeftOut<Watched> extends BoardDropSeed {
+interface BoardDropLeftOut<Watched> extends LoneCardAndTree {
   readonly change: HeldChange;
   readonly watched: Watched;
 }
@@ -399,7 +395,7 @@ interface BoardDropLeftOut<Watched> extends BoardDropSeed {
 export async function boardDropLeftOut<Watched>(
   page: Page,
   name: string,
-  watch: (seed: BoardDropSeed) => Promise<Watched>
+  watch: (seed: LoneCardAndTree) => Promise<Watched>
 ): Promise<BoardDropLeftOut<Watched>> {
   await createProject({ key: "CORE", name: "Core" });
   const tree = await seedTree(name);
@@ -424,27 +420,35 @@ export async function boardDropLeftOut<Watched>(
 /** The kinds of kept write (`KeptWrite.kind`) this branch has kept that no build of the page
  *  before it knows: the mark of the place a board drop gave up (`board-place`, board-place.ts),
  *  and `board-drop-change`, the kind of its own the branch kept a drop's chosen status change as
- *  until that change was a plain write again. */
+ *  until that change was a plain write again. Such a build knows the mark's presentation
+ *  (`refusal`, write-storage.ts's `PRESENTATIONS`) no better, and drops it for that as it loads;
+ *  the rename stands for both, since either drops the mark alone. */
 const KINDS_AN_OLDER_BUILD_DOES_NOT_KNOW: readonly string[] = ["board-place", "board-drop-change"];
 
-/** Where the load `reloadIntoAnOlderBuild` makes leaves, on the page's `window`, the names of the
- *  entries it renamed. */
-const RENAMED_ENTRIES = "__dispatchRenamedKeptWrites";
+/** What `reloadRewritingKeptWrites` changes in each write the tab keeps as the load begins: the
+ *  kind of each write of one of `rename`'s kinds, to `to`; or the press of every write, moved
+ *  `earlierBy` milliseconds earlier (`KeptWrite.pressedAt`). Plain data, since a script the page
+ *  runs makes the change. */
+type KeptWriteRewrite =
+  | { readonly rename: readonly string[]; readonly to: string }
+  | { readonly earlierBy: number };
+
+/** Where the load `reloadRewritingKeptWrites` makes leaves, on the page's `window`, the names of
+ *  the entries it changed. */
+const REWRITTEN_ENTRIES = "__dispatchRewrittenKeptWrites";
 
 /**
- * Reloads `page` into a build of the page that does not know `KINDS_AN_OLDER_BUILD_DOES_NOT_KNOW`,
- * as a reload may land while a rollout or a rollback serves two builds. Before any script of the
- * load runs, each write the tab keeps for a reload (`dispatch.write:<key>`, write-storage.ts)
- * whose kind is one of them is renamed to a kind no build knows, and every other kept write is
- * left as it is: the load's write store then reads the tab as that build reads it, and drops each
- * renamed write unmade (`Writes.resume`). The rename runs as the load begins rather than in the
- * page before it, so nothing the page keeps as it goes writes a kind back. Fails the row where the
- * load renamed nothing, since a reload that met none of those kinds proves nothing of that build.
+ * Reloads `page` with each write the tab keeps for a reload (`dispatch.write:<key>`,
+ * write-storage.ts) changed as `rewrite` says before any script of the load runs, and every other
+ * kept write left as it is: the load's write store then reads the tab so changed
+ * (`Writes.resume`). The change runs as the load begins rather than in the page before it, so
+ * nothing the page keeps as it goes writes a write back as it was. Answers the names of the
+ * entries it changed.
  */
-export async function reloadIntoAnOlderBuild(page: Page): Promise<void> {
-  const renaming = await page.addInitScript(
-    ({ kinds, renamedAt, renamedTo }) => {
-      const renamed: string[] = [];
+async function reloadRewritingKeptWrites(page: Page, rewrite: KeptWriteRewrite): Promise<string[]> {
+  const rewriting = await page.addInitScript(
+    ({ at, change }) => {
+      const rewritten: string[] = [];
       for (const [name, json] of Object.entries(window.sessionStorage)) {
         if (!name.startsWith("dispatch.write:")) continue;
         let kept: unknown;
@@ -453,39 +457,68 @@ export async function reloadIntoAnOlderBuild(page: Page): Promise<void> {
         } catch {
           continue;
         }
-        if (
-          typeof kept !== "object" ||
-          kept === null ||
-          !("kind" in kept) ||
-          typeof kept.kind !== "string" ||
-          !kinds.includes(kept.kind)
-        ) {
-          continue;
+        if (typeof kept !== "object" || kept === null) continue;
+        let changed: object | undefined;
+        if ("rename" in change) {
+          if (
+            "kind" in kept &&
+            typeof kept.kind === "string" &&
+            change.rename.includes(kept.kind)
+          ) {
+            changed = { ...kept, kind: change.to };
+          }
+        } else if ("pressedAt" in kept && typeof kept.pressedAt === "number") {
+          changed = { ...kept, pressedAt: kept.pressedAt - change.earlierBy };
         }
-        window.sessionStorage.setItem(name, JSON.stringify({ ...kept, kind: renamedTo }));
-        renamed.push(name);
+        if (changed === undefined) continue;
+        window.sessionStorage.setItem(name, JSON.stringify(changed));
+        rewritten.push(name);
       }
-      Reflect.set(window, renamedAt, renamed);
+      Reflect.set(window, at, rewritten);
     },
-    {
-      kinds: KINDS_AN_OLDER_BUILD_DOES_NOT_KNOW,
-      renamedAt: RENAMED_ENTRIES,
-      renamedTo: "a-kind-of-a-newer-build",
-    }
+    { at: REWRITTEN_ENTRIES, change: rewrite }
   );
   try {
     await page.reload();
   } finally {
-    await renaming.dispose();
+    await rewriting.dispose();
   }
-  const renamed = await page.evaluate(
+  return page.evaluate(
     (at): string[] => (Reflect.get(window, at) as string[] | undefined) ?? [],
-    RENAMED_ENTRIES
+    REWRITTEN_ENTRIES
   );
+}
+
+/**
+ * Reloads `page` into a build of the page that does not know `KINDS_AN_OLDER_BUILD_DOES_NOT_KNOW`,
+ * as a reload may land while a rollout or a rollback serves two builds: each kept write whose kind
+ * is one of them is renamed to a kind no build knows as the load begins
+ * (`reloadRewritingKeptWrites`), so the load's write store reads the tab as that build reads it,
+ * and drops each renamed write unmade (`Writes.resume`). Fails the row where the load renamed
+ * nothing, since a reload that met none of those kinds proves nothing of that build.
+ */
+export async function reloadIntoAnOlderBuild(page: Page): Promise<void> {
+  const renamed = await reloadRewritingKeptWrites(page, {
+    rename: KINDS_AN_OLDER_BUILD_DOES_NOT_KNOW,
+    to: "a-kind-of-a-newer-build",
+  });
   expect(
     renamed.length,
     "the reload met no kept write of a kind an older build does not know"
   ).toBeGreaterThan(0);
+}
+
+/**
+ * Reloads `page` as if `ms` more had passed since each write the tab keeps for a reload was
+ * pressed: the press of every kept write is moved `ms` earlier as the load begins
+ * (`reloadRewritingKeptWrites`), which is all a reload reads a write's age from
+ * (`KEPT_SEND_RESUME_MS`, write-storage.ts), while the page's clock, its timers and each key's
+ * mint time stay as they are. Fails the row where the load moved none, since a reload that met no
+ * kept write proves nothing of its age.
+ */
+export async function reloadAsIfPressedEarlier(page: Page, ms: number): Promise<void> {
+  const aged = await reloadRewritingKeptWrites(page, { earlierBy: ms });
+  expect(aged.length, "the reload met no kept write to move earlier").toBeGreaterThan(0);
 }
 
 /** The entry of a copied tab's `sessionStorage` that says `copyTab` has set the tab's first
