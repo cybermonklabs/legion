@@ -645,7 +645,8 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		meets: "legion_reads_check, a read that succeeded with no error and one that failed with its error",
 		rows:  []map[string]string{{"error": "null"}, {"error": "'seed error'"}},
 	},
-	"message_block_state": {meets: "message_block_state_pkey: item_blocks_owe writes its rows on an insert into messages", rows: noSeedRows},
+	"merge_window_verdicts.conclusion": {meets: "merge_window_verdicts_conclusion_check", literal: "'success'"},
+	"message_block_state":              {meets: "message_block_state_pkey: item_blocks_owe writes its rows on an insert into messages", rows: noSeedRows},
 	"message_blocks": {
 		meets: "message_blocks_check, a block at a position and a block removed",
 		rows:  []map[string]string{{"removed_at": "null"}, {"removed_at": "'2026-01-03 00:00:00+00'"}},

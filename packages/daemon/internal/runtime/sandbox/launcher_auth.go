@@ -483,7 +483,9 @@ func (r *Runtime) cacheLauncherCredential(s *sandbox, secret *corev1.Secret) {
 // Sandbox is deleted: no other Sandbox's Secret has a name of its. The release of a kept volume
 // forgets each Secret it deletes itself (deleteRoleSecrets).
 func (r *Runtime) forgetLauncherCredentials(s *sandbox) {
-	for _, role := range r.sandboxRoles(s) {
+	roles := r.sandboxRoles(s)
+	for _, role := range roles {
 		r.launcherAuth.forget(roleSecretName(s.Name, role))
+		r.forgetSlot(slotKey{sandbox: s.Name, slot: claim.Agent(role)})
 	}
 }
