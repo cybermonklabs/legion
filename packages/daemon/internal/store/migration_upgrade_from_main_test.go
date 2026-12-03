@@ -257,10 +257,13 @@ var thisBranchsMigrationsMainLacks = map[int]bool{
 // re-parented root (20261122154643). The upgrade applies this branch's kind lists with the merge
 // holds change (20261126110259), the state events (20261126163320), the run retros
 // (20261126164240), the removal of the merge holds (20261129041016), controller publication
-// (20261201022639), done-by-checks (20261201223437), merged-new-work (20261201223438), task copies
-// (20261202072600), the outbox kinds table (20261203030347) and the agent-message kind
-// (20261203093000) over those rows. ADD CONSTRAINT validates the rows the table holds, so omitting
-// one of the eight seeded kinds from any rewrite fails Migrate (SQLSTATE 23514). The removal and
+// (20261201022639), done-by-checks (20261201223437), merged-new-work (20261201223438) and task
+// copies (20261202072600) over those rows, then the outbox kinds (20261203030347), which put the
+// task copies' list in the table outbox_kinds and hold outbox.kind to it by a foreign key, and the
+// agent-message kind (20261203093000), which inserts one row and writes no list. A list's ADD
+// CONSTRAINT … CHECK validates the rows the table holds, so omitting one of the eight seeded kinds
+// from a list up to 20261202072600 fails Migrate (SQLSTATE 23514), and omitting one from the rows
+// 20261203030347 inserts fails its ADD CONSTRAINT … FOREIGN KEY (SQLSTATE 23503). The removal and
 // the lists above it leave out merge_holds_changed, which the upgraded outbox refuses. None of the
 // eight answer-record migrations rewrites the outbox check or changes the rows seeded here.
 func TestADatabaseMainMigratedWithRowsOfItsNewestKindsUpgrades(t *testing.T) {
@@ -455,9 +458,11 @@ const mainsAppliedSequence = 20261121170714
 // two basis seeds as well. Main's database at dc18a1fed31c holds a row of each of the thirty-six
 // kinds its check admits, the three state kinds among them, which its daemon queues on each
 // project's state lane, and the upgrade rewrites the check over them with the run retros' list,
-// the removal of the merge holds, controller publication, done-by-checks, merged-new-work, task
-// copies and the answer loop. Each state row stands through all seven, and then the outbox takes
-// a row of each state kind and of retro_bound. Main's database at e0d5db543e06 holds a row of each
+// the removal of the merge holds, controller publication, done-by-checks, merged-new-work and task
+// copies, then puts the task copies' list in outbox_kinds with its foreign key (20261203030347) and
+// inserts agent_message into that table (20261203093000). Each state row stands through all six
+// lists, the table and the insert, and then the outbox takes a row of each state kind and of
+// retro_bound. Main's database at e0d5db543e06 holds a row of each
 // of the thirty-seven kinds its check admits and two architect's notices, one of the merge holds
 // and one of another kind. The upgrade applies 20261129041016 before the later lists: it deletes
 // the merger's merge_holds_changed row and the notice of the merge holds, keeps every other row,

@@ -21,4 +21,4 @@ commit;
 
 Run this way back before the way back of `20261203030347_outbox_kinds` ([Rolling back the release that keeps the outbox's kinds in a table](20261203030347_outbox_kinds.md#rolling-back-the-release-that-keeps-the-outboxs-kinds-in-a-table)) and every migration below it, since the ways back of a rollback run newest first.
 A rollback past `20261201022639_project_controller_publish` that restores or reruns an older `outbox_kind_check` also runs the transaction under **Rolling back or recovering controller publication** in [`docs/kubernetes.md`](../kubernetes.md) after the newer ways back.
-On roll-forward, `20261203093000_outbox_kind_agent_message` inserts `agent_message` into `outbox_kinds` again after `20261203030347_outbox_kinds` recreates the table.
+On roll-forward, `20261203093000_outbox_kind_agent_message` inserts `agent_message` into `outbox_kinds` again, after `20261203030347_outbox_kinds` recreates the table where its way back ran too.
