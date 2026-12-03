@@ -63,7 +63,7 @@ func TestTheBaselineOnlyShrinks(t *testing.T) {
 ` + baseline
 	}
 	for _, tc := range []struct {
-		name, baseRegistry, oldLine, oldMoved, headLine, moved, platform, baseline, want string
+		name, baseRegistry, oldLine, oldMoved, headLine, moved, platform, baseline, want, wantLog string
 	}{
 		{name: "new line", baseRegistry: registry, oldLine: oldLine, headLine: oldLine + "place func Other sites=1 writes=\n", want: "new baseline line"},
 		{name: "raised count", baseRegistry: registry, oldLine: oldLine, headLine: "place func Handle sites=3 writes=entries\n", want: "site count rose from 2 to 3"},
@@ -76,6 +76,9 @@ func TestTheBaselineOnlyShrinks(t *testing.T) {
 		{name: "an overlapping allowance can be reassigned", baseRegistry: registry, oldLine: widerOwnerLine, oldMoved: ownerLine,
 			headLine: ownerLine, moved: "owner func Handle sites=1 writes=comments\n"},
 		{name: "moved holder", baseRegistry: registry, oldLine: oldLine, moved: oldLine},
+		{name: "older PR moves a holder with narrower writes and more sites", baseRegistry: registry, oldLine: widerOwnerLine,
+			moved:   "owner func Handle sites=2 writes=agent_tokens\n",
+			wantLog: "Dispatch SQL baseline: PR #42 admits moved/handler.txt: owner func Handle sites=2 writes=agent_tokens\n"},
 		{name: "duplicate holder in a new file", baseRegistry: registry, oldLine: oldLine, headLine: oldLine, moved: oldLine, want: "new baseline line"},
 		{name: "initial registry absent", headLine: oldLine},
 		{name: "first line of newly registered rule", baseRegistry: registry, oldLine: oldLine, headLine: oldLine + "dynamic func Handle sites=1 writes=\n"},
@@ -110,9 +113,20 @@ func TestTheBaselineOnlyShrinks(t *testing.T) {
 			}
 			put(t, r, boundariesPath, config(tc.platform, tc.baseline))
 			var out bytes.Buffer
-			err := run(t.Context(), []string{"-check", "-root", r, "-base", base}, &out, &out)
+			args := []string{"-check", "-root", r, "-base", base}
+			if tc.wantLog != "" {
+				const changed = envoyPath + "moved/handler/handler.go"
+				const paths = "admit-files.txt"
+				put(t, r, changed, "package handler\n\nfunc Handle() {}\n")
+				put(t, r, paths, changed+"\n")
+				args = append(args, "-admit-pr", "42", "-admit-files", filepath.Join(r, paths))
+			}
+			err := run(t.Context(), args, &out, &out)
 			if tc.want == "" && err != nil || tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
 				t.Fatalf("-check: got %v, want %q; output: %s", err, tc.want, out.String())
+			}
+			if tc.wantLog != "" && out.String() != tc.wantLog {
+				t.Errorf("-check: log %q, want %q", &out, tc.wantLog)
 			}
 		})
 	}

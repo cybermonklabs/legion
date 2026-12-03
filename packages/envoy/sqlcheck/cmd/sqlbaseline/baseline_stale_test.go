@@ -20,9 +20,11 @@ func TestTheBaselineStepRefusesAStaleLine(t *testing.T) {
 		name             string
 		statement        string
 		count            int
+		rule             string
 		writes           string
 		dropLintPackages bool
 		want             []string
+		forbid           string
 		wantLowered      string
 	}{
 		{name: "count exceeds the holder's sites", statement: `_ = "select 1"`, count: 2,
@@ -32,6 +34,8 @@ func TestTheBaselineStepRefusesAStaleLine(t *testing.T) {
 		{name: "a table the holder no longer writes", statement: `_ = "insert into agent_tokens (id) values (1)"`, count: 1, writes: "agent_tokens,comments",
 			want:        []string{location, "holder no longer writes: comments", remedy},
 			wantLowered: "place func Handle sites=1 writes=agent_tokens\n"},
+		{name: "an owner with sites no longer writes its listed table", statement: `_ = "insert into agent_tokens (id) values (1)"`, count: 1, rule: "owner", writes: "comments",
+			want: []string{"api.txt: owner func Handle", "baseline lists tables the holder no longer writes: comments", remedy}, forbid: "no matching sites"},
 		{name: "exact baseline", statement: `_ = "select 1"`, count: 1},
 		{name: "the head removed the lint package list", statement: `_ = "select 1"`, count: 1, dropLintPackages: true,
 			want: []string{lintPackages, "missing at the head"}},
@@ -42,9 +46,13 @@ func TestTheBaselineStepRefusesAStaleLine(t *testing.T) {
 			put(t, r, ".dispatch/architecture/dispatch-server.md", "---\ntitle: Dispatch\n---\nThe server.\n")
 			put(t, r, ".dispatch/architecture/dispatch-api.md", "---\nparent: dispatch-server\npaths: [packages/envoy/api]\n---\nThe API.\n")
 			put(t, r, lintPackages, "./api/...\n")
-			put(t, r, registryPath, "package sqlcheck\nconst placeRule = \"place\"\n")
+			put(t, r, registryPath, "package sqlcheck\nconst placeRule = \"place\"\nconst ownerRule = \"owner\"\n")
 			put(t, r, envoyPath+"api/api.go", "package api\nfunc Handle() { "+tc.statement+" }\n")
-			line := fmt.Sprintf("place func Handle sites=%d writes=%s\n", tc.count, tc.writes)
+			rule := tc.rule
+			if rule == "" {
+				rule = "place"
+			}
+			line := fmt.Sprintf("%s func Handle sites=%d writes=%s\n", rule, tc.count, tc.writes)
 			put(t, r, file, line)
 			gitTest(t, r, "init", "--quiet", "--template=")
 			gitTest(t, r, "add", ".")
@@ -67,6 +75,9 @@ func TestTheBaselineStepRefusesAStaleLine(t *testing.T) {
 						t.Errorf("-check: got %v, want %q; output: %s", err, want, &out)
 					}
 				}
+			}
+			if tc.forbid != "" && err != nil && strings.Contains(err.Error(), tc.forbid) {
+				t.Errorf("-check: got %v, do not want %q", err, tc.forbid)
 			}
 			data, err := os.ReadFile(filepath.Join(r, file))
 			if err != nil || string(data) != line {

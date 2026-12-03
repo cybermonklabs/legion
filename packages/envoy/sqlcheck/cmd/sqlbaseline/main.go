@@ -88,32 +88,37 @@ func run(ctx context.Context, args []string, out, stderr io.Writer) error {
 			return err
 		}
 	}
-	return scanPackages(ctx, abs, *dir, flags.Args(), *init, *list, existing, changed, out)
+	patterns := flags.Args()
+	current, err := scanPackages(ctx, abs, patterns, *list, existing, changed, out)
+	if err != nil || *list {
+		return err
+	}
+	return updateFiles(*dir, existing, current, *init, len(patterns) == 0, changed != nil, out)
 }
 
-func scanPackages(ctx context.Context, root, dir string, patterns []string, init string, list bool, existing baselineFiles, changed map[string]bool, out io.Writer) error {
+func scanPackages(ctx context.Context, root string, patterns []string, list bool, existing baselineFiles, changed map[string]bool, out io.Writer) (baselineFiles, error) {
 	scanner, err := sqlcheck.NewScanner(root)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	envoy := filepath.Join(root, "packages", "envoy")
 	all := len(patterns) == 0
 	if all {
 		data, err := os.ReadFile(filepath.Join(filepath.Dir(filepath.Join(root, filepath.FromSlash(tables.BaselineDir))), tables.LintPackagesFile))
 		if err != nil {
-			return err
+			return nil, err
 		}
 		patterns = strings.Fields(string(data))
 		if len(patterns) == 0 {
-			return fmt.Errorf("%s names no Go packages", tables.LintPackagesFile)
+			return nil, fmt.Errorf("%s names no Go packages", tables.LintPackagesFile)
 		}
 	}
 	pkgs, err := packages.Load(&packages.Config{Context: ctx, Dir: envoy, Mode: packages.LoadSyntax}, patterns...)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if len(pkgs) == 0 {
-		return fmt.Errorf("no Go packages match %v", patterns)
+		return nil, fmt.Errorf("no Go packages match %v", patterns)
 	}
 	current := make(baselineFiles)
 	repo := os.DirFS(root)
@@ -125,7 +130,7 @@ func scanPackages(ctx context.Context, root, dir string, patterns []string, init
 			for _, file := range pkg.GoFiles {
 				name, err := filepath.Rel(root, file)
 				if err != nil {
-					return err
+					return nil, err
 				}
 				if changed[filepath.ToSlash(name)] {
 					relevant = true
@@ -137,20 +142,20 @@ func scanPackages(ctx context.Context, root, dir string, patterns []string, init
 			}
 		}
 		if len(pkg.Errors) != 0 {
-			return fmt.Errorf("load %s: %v", pkg.PkgPath, pkg.Errors[0])
+			return nil, fmt.Errorf("load %s: %v", pkg.PkgPath, pkg.Errors[0])
 		}
 		result, err := scanner.Scan(pkg.Fset, pkg.Syntax, pkg.TypesInfo, list)
 		if err != nil {
-			return fmt.Errorf("scan %s: %w", pkg.PkgPath, err)
+			return nil, fmt.Errorf("scan %s: %w", pkg.PkgPath, err)
 		}
 		if list {
 			for _, stmt := range result.Statements {
 				name, err := filepath.Rel(root, stmt.Position.Filename)
 				if err != nil {
-					return err
+					return nil, err
 				}
 				if _, err := fmt.Fprintf(out, "%s:%d:%d %s %s %q\n", filepath.ToSlash(name), stmt.Position.Line, stmt.Position.Column, stmt.Holder.Kind, stmt.Holder.Name, stmt.SQL); err != nil {
-					return err
+					return nil, err
 				}
 			}
 			continue
@@ -162,7 +167,7 @@ func scanPackages(ctx context.Context, root, dir string, patterns []string, init
 				for key, allowance := range baseline {
 					belongs, err := holders.contains(name, key)
 					if err != nil {
-						return err
+						return nil, err
 					}
 					old, listed := existing[name][key]
 					if !belongs || listed && slices.Equal(old.Writes, allowance.Writes) {
@@ -172,7 +177,7 @@ func scanPackages(ctx context.Context, root, dir string, patterns []string, init
 				for _, file := range pkg.GoFiles {
 					rel, err := filepath.Rel(root, file)
 					if err != nil {
-						return err
+						return nil, err
 					}
 					if name := filepath.ToSlash(rel); changed[name] {
 						pgxFiles = append(pgxFiles, name)
@@ -183,15 +188,15 @@ func scanPackages(ctx context.Context, root, dir string, patterns []string, init
 		}
 	}
 	if list {
-		return nil
+		return nil, nil
 	}
 	if changed != nil {
 		if err := addPGXExceptions(root, pgxFiles, out); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	if all && changed == nil {
 		current[tables.FunctionBaselineFile] = scanner.FunctionBaseline()
 	}
-	return updateFiles(dir, existing, current, init, all, changed != nil, out)
+	return current, nil
 }

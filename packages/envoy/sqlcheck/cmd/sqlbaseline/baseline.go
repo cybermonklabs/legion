@@ -272,45 +272,31 @@ func checkStaleBaseline(ctx context.Context, root, dir string, head baselineFile
 		return nil // -baseline cannot add a line, so there is nothing to scan for.
 	}
 
-	copyDir, err := os.MkdirTemp("", "sqlbaseline-check-")
+	scanned, err := scanPackages(ctx, root, nil, false, nil, nil, io.Discard)
 	if err != nil {
-		return err
-	}
-	defer os.RemoveAll(copyDir)
-	for name := range head {
-		rel := filepath.FromSlash(name)
-		if err := copyBaselineFile(filepath.Join(dir, rel), filepath.Join(copyDir, rel)); err != nil {
-			return err
-		}
-	}
-	if err := scanPackages(ctx, root, copyDir, nil, "", false, head, nil, io.Discard); err != nil {
 		return fmt.Errorf("scan SQL baseline: %w", err)
 	}
-	scanned, err := readFiles(copyDir, sqlcheck.IsRule)
-	if err != nil {
-		return err
-	}
 	var findings []string
+	var stale []string
 	for file, lines := range head {
 		for key, allowance := range lines {
-			current, kept := scanned[file][key]
-			// -baseline only removes writes, so equal lengths mean equal lists.
-			if kept && allowance.Sites == current.Sites && len(allowance.Writes) == len(current.Writes) {
+			current, found := scanned[file][key]
+			stale = stale[:0]
+			for _, table := range allowance.Writes {
+				if _, written := slices.BinarySearch(current.Writes, table); !written {
+					stale = append(stale, table)
+				}
+			}
+			if found && allowance.Sites <= current.Sites && len(stale) == 0 {
 				continue
 			}
 			location := fmt.Sprintf("%s: %s %s %s", filepath.Join(dir, file), key.Rule, key.Kind, key.Name)
-			if !kept {
+			if !found {
 				findings = append(findings, fmt.Sprintf("%s: baseline count %d, head count 0 (no matching sites)", location, allowance.Sites))
-			} else if allowance.Sites != current.Sites {
+			} else if allowance.Sites > current.Sites {
 				findings = append(findings, fmt.Sprintf("%s: baseline count %d, head count %d", location, allowance.Sites, current.Sites))
 			}
-			if len(allowance.Writes) > len(current.Writes) {
-				stale := make([]string, 0, len(allowance.Writes)-len(current.Writes))
-				for _, table := range allowance.Writes {
-					if _, found := slices.BinarySearch(current.Writes, table); !found {
-						stale = append(stale, table)
-					}
-				}
+			if len(stale) > 0 {
 				findings = append(findings, fmt.Sprintf("%s: baseline lists tables the holder no longer writes: %s", location, strings.Join(stale, ", ")))
 			}
 		}
@@ -322,24 +308,6 @@ func checkStaleBaseline(ctx context.Context, root, dir string, head baselineFile
 	return fmt.Errorf("stale SQL baseline lines:\n%s\n"+
 		"From packages/envoy, run go run ./sqlcheck/cmd/sqlbaseline -baseline.\n"+
 		"If two pull requests lowered the same line and Git kept a count above the merge group's sites, merge main forward, then run the same command again.", strings.Join(findings, "\n"))
-}
-
-func copyBaselineFile(src, dst string) error {
-	in, err := os.Open(src)
-	if err != nil {
-		return err
-	}
-	defer in.Close()
-
-	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
-		return err
-	}
-	out, err := os.Create(dst)
-	if err != nil {
-		return err
-	}
-	_, err = io.Copy(out, in)
-	return errors.Join(err, out.Close())
 }
 
 func checkPGXExceptions(repo fs.FS, rev string, oldConfig []byte, admission fileAdmission, readRenames func() (map[string]string, error)) error {
@@ -484,11 +452,12 @@ func coversWrites(allowed, needed []string) bool {
 }
 
 // matchBaselineEntries assigns each head line to at most one base line, with
-// zero for an extra. A match stores the base index plus one.
-func matchBaselineEntries(base, head []baselineEntry, candidates []bool, matches []int) {
+// zero for an extra. A match stores the base index plus one. The result says
+// whether the base covers every head line's writes and count.
+func matchBaselineEntries(base, head []baselineEntry, candidates []bool, matches []int) bool {
 	clear(matches)
 	if len(base) == 0 {
-		return
+		return len(head) == 0
 	}
 	type slot struct {
 		head int // Head index plus one, or zero if unused.
@@ -521,22 +490,29 @@ func matchBaselineEntries(base, head []baselineEntry, candidates []bool, matches
 		return false
 	}
 	// Give lines that cannot use the exception first claim on the base.
-	// For each group, match writes and count before looking for writes-only
-	// matches, which report count increases instead of admitting them.
+	// Writes-only matches explain count increases for non-candidates; they
+	// never stop a candidate from using the exception.
+	covered := true
 	for _, candidate := range [...]bool{false, true} {
 		if candidate && len(candidates) == 0 {
 			break
 		}
 		for _, requireSites := range [...]bool{true, false} {
+			if candidate && !requireSites {
+				continue
+			}
 			for i := range head {
 				if matches[i] != 0 || (len(candidates) != 0 && candidates[i]) != candidate {
 					continue
 				}
 				attempt++
-				claim(i, requireSites)
+				if !claim(i, requireSites) && requireSites {
+					covered = false
+				}
 			}
 		}
 	}
+	return covered
 }
 
 func compareFiles(before, after baselineFiles, baseRules map[string]bool, repo fs.FS, admission fileAdmission) error {
@@ -568,11 +544,11 @@ func compareFiles(before, after baselineFiles, baseRules map[string]bool, repo f
 		}
 		base := old[k]
 		matches = slices.Grow(matches[:0], len(head))[:len(head)]
-		matchBaselineEntries(base, head, nil, matches)
+		covered := matchBaselineEntries(base, head, nil, matches)
 		candidates = candidates[:0]
-		if len(admission.files) > 0 && slices.Contains(matches, 0) {
-			// Prefer covering lines that cannot use the PR exception. Only
-			// unmatched lines can need it, never an increased count.
+		if len(admission.files) > 0 && !covered {
+			// Check for eligible lines before treating a writes-only match as
+			// a count increase. A candidate needs a count-valid match.
 			for i, line := range head {
 				if slices.ContainsFunc(base, func(old baselineEntry) bool {
 					return old.file == line.file && coversWrites(old.Writes, line.Writes)
