@@ -433,12 +433,10 @@ test("Approve hands the focus on once its write lands", async () => {
   const user = userEvent.setup();
   const ask = approvalAsk();
   const artifact = document({ approval: { latest_version: 4, state: "awaiting" } });
-  const answer = Promise.withResolvers<void>();
-  const review = spyOn(api, "createArtifactReview").mockImplementation(async () => {
-    await answer.promise;
-    return {} as never;
-  });
+  const answer = Promise.withResolvers<Ask>();
+  const answerAsk = spyOn(api, "answerAsk").mockReturnValue(answer.promise);
   const client = createQueryClient();
+  seedDocument(client, artifact);
   const tree = (selected: boolean) => (
     <MemoryRouter>
       <QueryClientProvider client={client}>
@@ -468,22 +466,24 @@ test("Approve hands the focus on once its write lands", async () => {
   const stopFixup = emulateChromiumFocusFixup();
   const view = render(tree(true));
   try {
-    const button = screen.getByRole("button", { name: "Approve" });
+    const button = await screen.findByRole("button", { name: "Approve" });
     act(() => button.focus());
     await user.keyboard("{Enter}");
-    await waitFor(() => expect(review).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
     await afterFrameAndTasks();
-    await act(async () => answer.resolve());
+    expect(button).toHaveAttribute("aria-disabled", "true");
+    expect(button).toHaveFocus();
+    await act(async () => answer.resolve({} as Ask));
     await afterFrameAndTasks();
     expect(button).not.toBeInTheDocument();
     expect(globalThis.document.activeElement).toBe(
       screen.getByRole("button", { name: "Resize reading pane" })
     );
   } finally {
-    await act(async () => answer.resolve());
+    await act(async () => answer.resolve({} as Ask));
     view.unmount();
     stopFixup();
-    review.mockRestore();
+    answerAsk.mockRestore();
   }
 });
 

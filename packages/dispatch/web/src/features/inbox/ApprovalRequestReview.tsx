@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 
 import { ApiError, api, isSpecFormRefusal } from "../../api/client";
 import type { Artifact, Ask, AskApproval, AskApprovalDocument, InboxRow } from "../../api/types";
+import { heldPress } from "../../components/held-press";
 import { approvalPillClassName } from "../../components/Pill";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { primaryButtonDisabled, successText, textMutedOnCanvas } from "../../theme/classes";
@@ -266,13 +267,8 @@ export function ApprovalRequestReview({
       </ul>
       {awaitsReview(documents) ? (
         <button
-          // While the answer is out a press does nothing, and the button keeps the focus: a
-          // `disabled` button drops it to the page.
-          aria-disabled={approve.isPending || undefined}
-          className={`min-h-11 rounded-lg px-3 py-2 text-sm font-medium md:min-h-8 md:py-1 ${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}`}
-          data-approval-request-approve=""
-          onClick={() => {
-            if (approve.isPending) return;
+          // Keep focus here while the answer is out, then hand it on if the head is removed.
+          {...heldPress(approve.isPending, () => {
             submitGuard.guard(() => {
               setFormRefusal(formRefusalKey, undefined);
               approve.mutate({
@@ -281,7 +277,9 @@ export function ApprovalRequestReview({
                 names: documents.map(({ document }) => document.name).join(" and "),
               });
             });
-          }}
+          })}
+          className={`min-h-11 rounded-lg px-3 py-2 text-sm font-medium md:min-h-8 md:py-1 ${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}`}
+          data-approval-request-approve=""
           type="button"
         >
           {approve.isPending ? APPROVAL_REQUEST_WORDS.approving : APPROVAL_REQUEST_WORDS.approve}
