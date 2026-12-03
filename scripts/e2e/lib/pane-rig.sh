@@ -127,8 +127,8 @@ pane_rig_deaf=()
 pane_rig_hostiles=()
 # What a hostile stub is told beyond that, through the same file: the file its word is read from
 # (pane_rig_hostile_act), how long the boot gate's load probe takes while that word asks it to act,
-# and the flood it writes on a helper's output, as many lines of that many bytes each, each line's
-# text beginning with the mark, which is how the proof finds the lines the daemon relayed.
+# and the flood it tries to write on a helper's output, as many lines of that many bytes each, each
+# line's text beginning with the mark.
 pane_rig_hostile_control=''
 pane_rig_gate_pause=3
 pane_rig_flood_lines=150
@@ -920,9 +920,9 @@ pane_rig_hostile_act() {
   note "the hostile stub's word is now $1"
 }
 
-# pane_rig_hostile_said ISSUE NAME prints the record the hostile stub of ISSUE's pane wrote of what
+# pane_rig_hostile_said ISSUE NAME prints a record the hostile stub of ISSUE's pane wrote of what
 # it did, one JSON document, and fails while there is none: `planted`, the entries it planted;
-# `stopped` and `flooded`, the first helper it stopped or flooded; `ended`, the end of its loop.
+# `stopped` and `flooded`, a helper it stopped or tried to flood; `ended`, the end of its loop.
 # Each is written whole beside the stub's report, in the pane's working copy.
 pane_rig_hostile_said() {
   local -a found=()

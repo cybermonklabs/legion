@@ -107,7 +107,6 @@ provision_the_box() {
   ) >>"$evidence/logs/jj.log" 2>&1 || fail "the pinned jj did not install; see $evidence/logs/jj.log"
   chmod 0755 /usr/local/bin/jj
   note "installed $(jj --version)"
-  pass
 
   # The rest of the run is the daemon user's.
   pane_user_box_become_the_daemon_user "$script" \
@@ -239,7 +238,7 @@ the_go_row() {
 }
 
 # the_run is everything the daemon user does: the rig's daemon under a pane user, its panes, what
-# each of them could read, their stops, and the three Go rows.
+# each of them could read, their stops, and the four Go rows.
 the_run() {
   local report claim token first second started elapsed grace_ms
   pane_user_box_daemon pane-user-sudo pane-user-sudo "${PANE_USER_SUDO_EVIDENCE_DIR:-}" \

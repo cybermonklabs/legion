@@ -108,7 +108,6 @@ spawning=''
 # becomes the daemon user.
 provision_the_box() {
   pane_user_box_provision pane-user-hostile "${PANE_USER_HOSTILE_EVIDENCE_DIR:-}"
-  pass
   pane_user_box_become_the_daemon_user "$script" \
     PANE_USER_HOSTILE_PHASE=daemon-user \
     PANE_USER_HOSTILE_EVIDENCE_DIR="$evidence"
@@ -551,8 +550,8 @@ the_run() {
   # through /proc/<pid>/fd, so this route of a pane to the daemon's log must be refused. The bound
   # on what the daemon relays of a helper that writes its own output is the Go rows', whose
   # stand-in helper runs as the test's own user (TestAHelperThatFloodsItsLogIsRelayedWithinTheBound).
-  { [ "$written" = 0 ] && [ -n "$error" ]; } ||
-    fail "the hostile stub wrote $written lines on its own user's gate helper's output through /proc/<pid>/fd/1 (${error:-no refusal}), and the kernel must refuse that write: the pipe is the daemon's user's"
+  { [ "$written" = 0 ] && [ "$error" = "Permission denied" ]; } ||
+    fail "the hostile stub wrote $written lines on its own user's gate helper's output through /proc/<pid>/fd/1 (${error:-no refusal}), and the kernel must refuse that write Permission denied: the pipe is the daemon's user's"
   observed "the hostile stub, as the pane user, could not open its own user's gate helper's output, pid $(pane_rig_at "$record" pid), through /proc/<pid>/fd/1: $error"
   until_true 30 "the daemon to list the claim on planner of $flooded_issue" claim_on "$flooded_issue" planner
   flooded_claim=$(claim_on "$flooded_issue" planner)

@@ -171,14 +171,15 @@ EOF
 }
 
 # pane_user_box_become_the_daemon_user SCRIPT NAME=VALUE… gives the evidence directory to the daemon
-# user and runs SCRIPT again as that user, with PATH, the names given and LEGION_E2E_PG_DSN, which
-# names the cluster's database of that user's own; every other name of root's environment is left
-# behind. It execs, so the process keeps no privilege of root's and the run has one last line,
-# which is that run's.
+# user, ends the provisioning check, and runs SCRIPT again as that user, with PATH, the names given
+# and LEGION_E2E_PG_DSN, which names the cluster's database of that user's own; every other name of
+# root's environment is left behind. It execs, so the process keeps no privilege of root's and the
+# run has one last line, which is that run's.
 pane_user_box_become_the_daemon_user() {
   local script=$1
   shift
   chown -R "$daemon_user" "$evidence" || fail "the evidence directory could not be given to the daemon user"
+  pass
   exec sudo -n -u "$daemon_user" -H env \
     PATH="$PATH" \
     "$@" \

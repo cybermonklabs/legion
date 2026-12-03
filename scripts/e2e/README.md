@@ -91,16 +91,16 @@ Each item below names a script, then what it proves.
   as root in a throwaway container it makes the daemon user, the pane user and its group, the sudo rule `visudo -c` accepts, a PostgreSQL cluster that asks the daemon's role for a password, and the daemon's keys as an operator writes them;
   then, as the daemon user, a daemon under `runtime.tmux.pane_user` with a tree's root claim and two worker claims:
   each stub runs as the pane user with that user's `HOME`, `USER` and `LOGNAME`, every read of a key of the daemon's and of `/proc/<daemon pid>/environ` is refused Permission denied, every file its own launch gave it is read, its shim's hello reached the worker stream socket, `legion claims stop` of the first ends it through the daemon's shutdown frame and of the second through `kill-pane` after the stop grace, and once the tree is closed `ps -u <pane user>` lists nothing;
-  last, the three Go rows that need a real second user and a real sudo, each of which must print `--- PASS`.
+  last, the four Go rows that need a real second user and a real sudo, each of which must print `--- PASS`.
   Throwaway container only
 
 - `pane-user-hostile.sh`
 
   a pane of a deployment whose panes run as a Unix user of their own holds no act of the daemon's past its bound, fills no line of its log and stops no boot:
-  on the box `pane-user-sudo.sh` provisions, a daemon under `runtime.tmux.pane_user` whose worker pane is hostile, its stub planting, as the pane user, a symlink, a directory of its own, an empty `.git` and a `.git` at a name no repository has below `repos/github.com`, and a symlink to a directory of its own at `panes/credentials`;
+  on the box `pane-user-sudo.sh` provisions, a daemon under `runtime.tmux.pane_user` whose worker pane is hostile, its stub planting, as the pane user, a symlink, a directory of its own, an empty `.git` and a `.git` at a name no repository has below `repos/github.com`, a symlink to a directory of its own at `panes/credentials`, and thirty symlinks at 250-byte names in `workspaces`;
   a launch whose gate helper the stub stops with SIGSTOP fails at its gate's bound, the claim's start failure and the daemon's log naming the gate op and the bound, the helper is gone afterwards, the daemon answers `/healthz` and a claims read throughout, and the retry starts its pane;
-  a launch whose gate helper's output the stub floods with long log lines leaves no line of the daemon's log longer than the relay's 4 KiB and the record's own fields, at most a hundred of them relayed and the rest counted in one `dropped_lines` line;
-  with the stub's loop ended, `legion config check` as the daemon user passes the state directory as the pane left it, and a restart boots over it and serves, renaming the symlink at `panes/credentials` aside and naming the entries it passes.
+  the stub's write of long log lines on a gate helper's output through `/proc/<pid>/fd/1` is refused `Permission denied`, since that pipe is the daemon's user's, and the claim's pane starts;
+  with the stub's loop ended, `legion config check` as the daemon user passes the state directory as the pane left it, and a restart boots over it and serves, renaming the symlink at `panes/credentials` aside, naming the symlink below the shared clones, naming at most ten of the thirty workspaces entries and counting the rest in one line, with no line of the log longer than 8 KiB.
   Throwaway container only
 
 - `stage4a-sandbox-runtime.sh`
@@ -1154,8 +1154,8 @@ The fix-up is also the helper whose output names the entries of a directory a pa
 | check | what it holds |
 | :--- | :--- |
 | `the-hostile-pane-plants` | the stub runs as the pane user and planted each entry with no error, each owned by the pane user, and more than ten symlinks at long names in the workspaces row |
-| `a-stopped-gate-helper-holds-its-launch-to-the-bound` | the stub stopped its own user's gate helper, which `ps` shows stopped; the daemon answers `/healthz` and a claims read meanwhile; the launch fails no sooner than the bound, its start failure and a line of the daemon's log naming the gate op and the bound; the helper is gone and no helper of the pane user's stands stopped; the retry, its helper left alone, starts its pane |
-| `a-pane-cannot-write-its-helpers-output` | the stub's write of long log lines on its own user's gate helper's output through `/proc/<pid>/fd/1` is refused, since that pipe is the daemon's user's; the claim's pane starts |
+| `a-stopped-gate-helper-holds-its-launch-to-the-bound` | the stub stopped its own user's gate helper, which `ps` shows stopped; the daemon answers `/healthz` and a claims read meanwhile; the launch fails at its gate's bound (no sooner than the bound after its spawn began), its start failure and a line of the daemon's log naming the gate op and the bound; the helper is gone and no helper of the pane user's stands stopped; the retry, its helper left alone, starts its pane |
+| `a-pane-cannot-write-its-helpers-output` | the stub's write of long log lines on its own user's gate helper's output through `/proc/<pid>/fd/1` is refused `Permission denied`, since that pipe is the daemon's user's; the claim's pane starts |
 | `a-restart-boots-over-what-the-pane-left` | with the stub's loop ended and the daemon stopped, `legion config check` as the daemon user exits 0; the daemon started again serves; its boot names the symlink at `panes/credentials` it renamed aside and the symlink below the shared clones it passed, and nothing at or below the pane's own directories; it names one to ten of the entries in the workspaces row with a line each and counts the rest in one line, and no line of its log is longer than 8 KiB; the aside name holds the pane's symlink, `panes/credentials` is the daemon's directory, every other entry stands as the pane left it, and a claim spawned after the restart starts its pane |
 | `the-pane-user-has-nothing-left` | once the tree is closed, `ps -u <pane user>` lists nothing |
 
@@ -9603,8 +9603,8 @@ No row reaches the network.
 
 ## lib/pane-rig.sh
 
-The run both pane proofs make: a Legion daemon under `runtime: tmux`, on a database, a nats-server and a tmux server of the run's own, with a stub Oh My Pi that reports what a pane sees, and the `legion claims` calls that open and stop a pane.
-[`pane-environment-tmux.sh`](#pane-environment-tmuxsh) and [`pane-user-sudo.sh`](#pane-user-sudosh) differ in what they assert of the pane and in nothing else, so the run around both of them is here.
+The run every pane proof makes: a Legion daemon under `runtime: tmux`, on a database, a nats-server and a tmux server of the run's own, with a stub Oh My Pi that reports what a pane sees, and the `legion claims` calls that open and stop a pane.
+[`pane-environment-tmux.sh`](#pane-environment-tmuxsh), [`pane-user-sudo.sh`](#pane-user-sudosh) and [`pane-user-hostile.sh`](#pane-user-hostilesh) share the run around their panes here.
 
 ```sh
 . "$root/scripts/e2e/lib/pane-rig.sh"     # sourced, never run
@@ -9685,6 +9685,38 @@ Each item below names a function, then what it does.
   what the `EXIT` trap runs, which never fails, since a teardown that did would hide the condition that failed:
   the daemon by the pid the run started it with (SIGTERM, then SIGKILL 20 s later), the daemon's private tmux server and the outer one by their sockets, the port keeper, the nats-server by its process group, and the run's own database dropped.
   Nothing else on the box is signalled, and the work directory of a run that did not pass is kept and named
+
+- `pane_rig_hostile ISSUE`, `pane_rig_hostile_act WORD` and `pane_rig_hostile_said ISSUE NAME`
+
+  the issue whose stub plants what a hostile pane leaves and then acts on gate helpers of its own user, the word (`stop`, `flood`, `idle` or `end`) that tells that loop what to do next, and a record (`planted`, `stopped`, `flooded` or `ended`) it wrote beside its report
+
+- `pane_rig_listed`, `pane_rig_stop_daemon`, `pane_rig_start_daemon` and `pane_rig_config_check`
+
+  every claim the daemon serves, bounded to a minute; the stop and start of the run's daemon over the same state directory, database and nats-server; and `legion config check` as the daemon's user on the run's `legion.yaml`
+
+## lib/pane-user-box.sh
+
+The throwaway container provisioning and the start of the daemon user's run shared by [`pane-user-sudo.sh`](#pane-user-sudosh) and [`pane-user-hostile.sh`](#pane-user-hostilesh).
+
+```sh
+. "$root/scripts/e2e/lib/pane-user-box.sh"     # sourced after lib/pane-rig.sh, never run
+```
+
+- `pane_user_box_provision SLUG EVIDENCE`
+
+  installs tmux, sudo and PostgreSQL, starts a cluster whose `pg_hba` asks the daemon's role for a password, makes the daemon user, the pane user and its group, writes the sudo rule under `/etc/sudoers.d` and checks it with `visudo -c`, and builds `legion` at the path that rule names
+
+- `pane_user_box_become_the_daemon_user SCRIPT NAME=VALUE…`
+
+  gives the evidence directory to the daemon user, ends the provisioning check, and `exec`s SCRIPT again as that user with `LEGION_E2E_PG_DSN` and the names given
+
+- `pane_user_box_daemon LABEL SLUG EVIDENCE SETTING…`
+
+  starts the daemon user's half: lays out the run, writes the daemon's own keys (`~/.pgpass`, `~/.postgresql/postgresql.key`, the daemon NATS seed) mode `0600` under the run's `HOME`, builds nothing (taking the binary the sudo rule names) and starts `pane_rig_daemon` under the pane user with each SETTING in `legion.yaml`
+
+- `pane_user_box_nothing_left`, `pane_user_box_gone PID START` and `pane_user_box_ancestors_of DIR`
+
+  whether `ps -u <pane user>` lists no process at all, whether one process identified by pid and start time is gone, and DIR's ancestors below `/`
 
 ## lib/secret-leaks.ts
 
