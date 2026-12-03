@@ -105,11 +105,16 @@ const computeClassKey = "cloud.google.com/compute-class"
 // pod alone; a gVisor pod, the image probe's and a repository cache's carry none.
 const kataDefaultMemoryAnnotation = "io.katacontainers.config.hypervisor.default_memory"
 
-// doNotDisruptAnnotation and safeToEvictAnnotation are the autoscaler annotation keys:
-// Karpenter's own (AWS), and the Cluster Autoscaler's, which GKE Autopilot honours as a request
-// for extended-duration protection. podTemplate sets both against eviction, unconditionally;
-// probeManifest sets only the first; and cachePodTemplate sets the first and the second as "true",
-// so the cluster autoscaler may move a cache pod and remove the node it held.
+// doNotDisruptAnnotation and safeToEvictAnnotation are the two autoscaler annotation keys a pod
+// template can carry: Karpenter's own (AWS), which every pod carries, the image probe's included
+// (podTemplate, probeManifest), and the Cluster Autoscaler's, which GKE Autopilot honours as a
+// request for extended-duration protection. podTemplate sets the second against eviction only on
+// a pod asking for that run time (podKind.asksExtendedRunTime): the controller's pod always, an
+// issue pod only while its reservation is Guaranteed. An issue pod whose cpu or memory request is
+// below its limit carries the second not at all, so Autopilot stops giving it a node of its own
+// and it shares a node and bursts; evictedOverRequest states which of the cluster's ends of such a
+// pod the daemon charges. cachePodTemplate sets the first and the second as "true", so the
+// cluster autoscaler may move a cache pod and remove the node it held.
 const (
 	doNotDisruptAnnotation = "karpenter.sh/do-not-disrupt"
 	safeToEvictAnnotation  = "cluster-autoscaler.kubernetes.io/safe-to-evict"
@@ -1224,21 +1229,29 @@ func (r *Runtime) sandboxManifest(l launch) sandbox {
 // asks nothing of its placement: an ephemeral disk is made where the pod is scheduled, so the
 // scheduler puts such a pod wherever a node has room. A claim that outlives its pods binds each
 // later pod to the zones of its volume. The controller applies a template only to the next pod
-// it creates, so the template is rebuilt for every relaunch. Its metadata
-// carries, beside the two stop-eviction annotations, the configuration the pod is built from
-// (podShapeAnnotation, podShape), its kind's in the sandbox the launch runs it in
+// it creates, so the template is rebuilt for every relaunch. Its metadata carries Karpenter's
+// stop-eviction annotation, which every pod of every kind carries; the Cluster Autoscaler's, only
+// where the pod's kind and its reservation ask GKE for extended run time
+// (podKind.asksExtendedRunTime), a microVM pod's as a gVisor pod's; and the configuration the pod
+// is built from (podShapeAnnotation, podShape), its kind's in the sandbox the launch runs it in
 // (launch.shapeKey): the one write of it, so that a later sweep can read what a pod was built from
-// without rebuilding the launch that built it (drift.go). It carries the contract of the daemon
-// that makes the pod too (contractAnnotation), which a later daemon reads against its floor
-// (floorDrift). It carries the PI_CONFIG_FILES entries the pod's launches are told as well
-// (settingsOverlaysAnnotation, settingsOverlaysRecord): for each role of the pod the operator's
-// entries and the role's own, and the files of every arm the project declares, as the
-// configuration reads when the pod is made. This is the one write of that record, so a launch that
-// later keeps the pod tells its role the entries the pod was made with that it can be shown to
-// hold (keptBy, keptOverlays), and no launch that keeps a pod writes it. A microVM pod's labels
-// carry labelSandbox beside its kind's, on the template alone, so the Sandbox and its Secrets
-// carry exactly the labels a gVisor pod's do, and its annotations carry the guest memory it asks
-// Kata for (kataDefaultMemoryAnnotation), which no gVisor pod carries.
+// without rebuilding the launch that built it (drift.go); and, under a configured leak check
+// setting, the checker digest the pod was built under (leakCheckerAnnotation). Neither
+// stop-eviction annotation is in that shape, and the conditional one is not either: the only thing
+// that moves it is a request, which the shape already holds, so a pod whose annotation would move
+// is drifted by its reservation alone, while putting the annotation in the shape would change the
+// shape string of every pod of every deployment at this release and open a fleet-wide update
+// round for a value that did not change. It carries the contract of the daemon that makes the pod
+// too (contractAnnotation), which a later daemon reads against its floor (floorDrift). It carries
+// the PI_CONFIG_FILES entries the pod's launches are told as well (settingsOverlaysAnnotation,
+// settingsOverlaysRecord): for each role of the pod the operator's entries and the role's own, and
+// the files of every arm the project declares, as the configuration reads when the pod is made.
+// This is the one write of that record, so a launch that later keeps the pod tells its role the
+// entries the pod was made with that it can be shown to hold (keptBy, keptOverlays), and no launch
+// that keeps a pod writes it. A microVM pod's labels carry labelSandbox beside its kind's, on the
+// template alone, so the Sandbox and its Secrets carry exactly the labels a gVisor pod's do, and
+// its annotations carry the guest memory it asks Kata for (kataDefaultMemoryAnnotation), which no
+// gVisor pod carries.
 func (r *Runtime) podTemplate(l launch) podTemplate {
 	_, providersMounts := r.providers()
 	runtimeClass, selector, tolerations := r.placement(l)
@@ -1268,12 +1281,15 @@ func (r *Runtime) podTemplate(l launch) podTemplate {
 	for i := range spec.Containers {
 		kubeletLiteral(&spec.Containers[i])
 	}
-	labels := r.labels(l)
 	annotations := map[string]string{
-		doNotDisruptAnnotation: "true", safeToEvictAnnotation: "false",
-		podShapeAnnotation: r.podShapes[l.shapeKey()],
-		contractAnnotation: strconv.Itoa(r.contracts.Daemon),
+		doNotDisruptAnnotation: "true",
+		podShapeAnnotation:     r.podShapes[l.shapeKey()],
+		contractAnnotation:     strconv.Itoa(r.contracts.Daemon),
 	}
+	if l.kind.asksExtendedRunTime(r) {
+		annotations[safeToEvictAnnotation] = "false"
+	}
+	labels := r.labels(l)
 	if l.microVM != nil {
 		labels[labelSandbox] = string(SandboxMicroVM)
 		annotations[kataDefaultMemoryAnnotation] = strconv.Itoa(l.microVM.DefaultMemory)
