@@ -4,7 +4,10 @@ body: |-
   history, finds the post's edits and deletes through the post's own events, a few blocks for
   each post. Before, the database could read every post's edits and deletes to find that one
   post's: on production, about 13,000 blocks for each comment hit on the page of a search at a
-  past time. The answer is the one a read at that time gave before.
+  past time. A phrase search at a past time reads the stored text of the versions at that time
+  alone. Before, it read again the stored text of every version that held the phrase's words,
+  whenever written: on production, about 95,000 blocks for one search's issues, comments, asks
+  and messages. The answer is the one a read at that time gave before.
 time: 2026-12-03T17:35:55Z
 custom:
     Issue: INFRA-3786

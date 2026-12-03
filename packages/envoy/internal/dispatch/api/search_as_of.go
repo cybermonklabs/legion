@@ -61,7 +61,7 @@ import (
 //     it reaches the table's indexes. The arm of the issues the query names by key, the meaning
 //     arms and the snippets read it.
 //   - text_matched, its versions that the query matches, which the keyword arms read. It is
-//     MATERIALIZED: it reads the table's GIN index once, with the query of q. As one relation
+//     MATERIALIZED: it reads the table's GIN index once, by the words alone. As one relation
 //     joined by each arm, the planner took the table's versions at the cut as the outer side, for
 //     an estimate of a few dozen rows (it cannot read how many versions a later version ends),
 //     joined each version to its item's shadow, and tested the match last: on a copy of
@@ -75,6 +75,38 @@ import (
 //     whose text_bounds binds the acting credential at seen), or text_posts when not
 //     (searchAsOfPosts).
 //   - text_issues, the issues of text_posts at the cut (searchAsOfIssues).
+//
+// text_matched reads the GIN index by the query's words alone and tests the whole query on the
+// versions at the cut alone. The table holds every version of every item, and its GIN index
+// cannot answer a phrase (<-> or <N>) by itself: a read of it by the whole query would test the
+// vector of each version the index gives, a long text's stored out of line, before it could leave
+// out the versions not at the cut, and so read the vector of every version that holds the words,
+// whenever it started and whatever later version replaced it. The words alone
+// (searchAsOfQueryWords) are the query's querytree, which leaves out each negated part, with each
+// phrase operator made &: lexemes, & and | alone, which the index answers with no vector read. The
+// first select's subquery keeps of the versions the index gives those at the cut (text_versions'
+// started_at test and its test for a later version) of the kinds the search asks for; OFFSET 0
+// keeps it a subquery of its own, so no test of the select over it is pushed into it. That select
+// tests the whole query on those versions alone and ranks them.
+//
+// The answer is the whole query's over the versions at the cut, since the words alone match every
+// version the whole query matches. querytree reads a negated part as true, so it drops it from an
+// & or a phrase and makes an | with a negated operand true, and it keeps every other operand; a
+// phrase matches only where both its operands match, so & is wider; and | stays |. The rewrite
+// replaces a < and a > with digits or a - between, so it cannot touch a lexeme, which a tsquery's
+// text quotes: q reads every query with websearch_to_tsquery (searchQOpener), whose lexemes come
+// from the default parser's tokens that the english configuration maps to a dictionary - words of
+// letters and digits, hyphenated words, numbers, versions, hosts, emails, URLs and file paths -
+// none of which holds < or >. The parser reads either as a space, as the end of a URL, or as part
+// of an XML tag, a token english maps to no dictionary. A query of stop words alone is empty, as
+// its querytree is, and matches nothing either way.
+//
+// A query whose querytree is T - every part of it negated (-word), or an | with a negated
+// operand - has no part the index can answer, and T cast to tsquery is the lexeme t. The second
+// select reads such a query: it tests the whole query and ranks in one select over text_versions.
+// Each select is gated by the query's querytree (searchAsOfQueryTree), a scalar subquery of q that
+// PostgreSQL computes once and tests as a one-time filter, so the select that does not apply reads
+// nothing and casts nothing.
 func searchAsOfVersions(versions store.TextVersions, ranksFirst bool, seen int, kinds searchKinds) string {
 	columns, posts := "v.kind, v.id, ", searchAsOfPosts
 	if ranksFirst {
@@ -84,10 +116,30 @@ func searchAsOfVersions(versions store.TextVersions, ranksFirst bool, seen int, 
 	if exclude := kinds.exclusionOn("v.kind"); exclude != "" {
 		onlyKinds = " and not (" + exclude + ")"
 	}
+	matched := "select " + columns + searchKeywordRank("v.search") + " as r"
 	return "text_versions as not materialized " + versions.SQL() + ",\n" +
-		"text_matched as materialized (select " + columns + searchKeywordRank("v.search") +
-		" as r from text_versions v, q where v.search @@ q.tsq" + onlyKinds + "),\n" + posts + searchAsOfIssues
+		"text_matched as materialized (\n" +
+		"  " + matched + "\n" +
+		"    from (select " + columns + "v.search from text_versions v, q\n" +
+		"           where " + searchAsOfQueryTree + " <> 'T' and v.search @@ " + searchAsOfQueryWords + onlyKinds + "\n" +
+		"          offset 0) v, q\n" +
+		"   where v.search @@ q.tsq\n" +
+		"  union all\n" +
+		"  " + matched + "\n" +
+		"    from text_versions v, q\n" +
+		"   where " + searchAsOfQueryTree + " = 'T' and v.search @@ q.tsq" + onlyKinds + "\n" +
+		"),\n" + posts + searchAsOfIssues
 }
+
+// searchAsOfQueryTree is querytree of the query of q, as a scalar subquery of q: the query with
+// each negated part read as true, and T where that leaves no part an index can answer
+// (searchAsOfVersions).
+const searchAsOfQueryTree = `(select querytree(q.tsq) from q)`
+
+// searchAsOfQueryWords is the query's words alone: its querytree with each phrase operator, <-> or
+// <N>, made & (searchAsOfVersions says why it matches every version the query matches). It is no
+// query where querytree is T, which text_matched never casts.
+const searchAsOfQueryWords = `regexp_replace(querytree(q.tsq), '<[0-9]*-?>', '&', 'g')::tsquery`
 
 // searchAsOfPosts is text_posts for a search that reads each post kind's matches whole: one that
 // narrows by a status, an author or a time, or whose query has no word to rank by
