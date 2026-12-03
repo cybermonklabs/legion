@@ -783,9 +783,10 @@ func (p *Pool) TextTrees() (*Pool, error) {
 // server keeps one Horizon, whose concurrent callers share the one observation in flight, so one
 // connection serves every observation. The other statements the Horizon runs share both
 // connections with it: the stall diagnosis and the write of the proven horizon (event_horizon),
-// which run after an observation has released its waiters, and the reads every GET /auth/whoami and
-// the relay's first start make (a mark, the oldest transaction that can write the event log, the
-// persisted horizon), each one statement.
+// which run once the callers that joined an observation have their answer (the write before the
+// caller that started it has its own), and the reads every GET /auth/whoami and the relay's first
+// start make (a mark, the oldest transaction that can write the event log, the persisted
+// horizon), each one statement.
 const horizonPoolSize = 2
 
 // Horizon is the pool the event log's safe horizon (events.Horizon) takes its observations, its

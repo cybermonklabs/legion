@@ -2343,13 +2343,19 @@ type persistCountingDB struct {
 }
 
 func (db *persistCountingDB) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
-	if len(batch.QueuedQueries) == 1 && batch.QueuedQueries[0].SQL == persistHorizonSQL {
+	if isPersistBatch(batch) {
 		db.persists.Add(1)
 		if db.fail {
 			return &scriptedResults{err: errors.New("connection refused")}
 		}
 	}
 	return db.HorizonDB.SendBatch(ctx, batch)
+}
+
+// isPersistBatch reports whether batch is a persist write: the one statement persistHorizonSQL,
+// as writePersisted sends it.
+func isPersistBatch(batch *pgx.Batch) bool {
+	return len(batch.QueuedQueries) == 1 && batch.QueuedQueries[0].SQL == persistHorizonSQL
 }
 
 // A persist write the database refuses is tried again only once horizonPersistEvery has passed,
@@ -2411,7 +2417,7 @@ type heldPersistDB struct {
 }
 
 func (db *heldPersistDB) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
-	if len(batch.QueuedQueries) == 1 && batch.QueuedQueries[0].SQL == persistHorizonSQL {
+	if isPersistBatch(batch) {
 		<-db.release
 	}
 	return db.HorizonDB.SendBatch(ctx, batch)
