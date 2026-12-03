@@ -20,7 +20,7 @@ import (
 // available.
 func TestTakeIsRefusedByEachHoldByName(t *testing.T) {
 	holds := map[string]bool{
-		"issue in turn": true, "suspension": true, "update round": true, "launch waits": true,
+		"issue in turn": true, "suspension": true, "update round": true, "launch waits": true, "process gone": true,
 		"stale plugin": true, "root hears": true, "provider error": true, "session not held": true,
 	}
 	for _, tc := range takeHoldCases() {

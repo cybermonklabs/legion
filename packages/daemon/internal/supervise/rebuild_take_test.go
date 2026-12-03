@@ -93,8 +93,8 @@ func TestRebuildKeepsTheReconnectDeadlineOfAnUnansweredStalePluginAsk(t *testing
 		t.Errorf("after rebuild, ask open = %t, dated %s, trigger %q; want the boot ask dated %s",
 			h.m.askTurn, h.m.askedAt, h.m.askTrigger, askedAt)
 	}
-	if gotCuts, gotWholes := len(h.records.of(viewCutLine)), len(h.records.of(viewWholeLine)); gotCuts != cuts+1 || gotWholes != wholes+1 {
-		t.Errorf("rebuild logged %d view cuts and %d whole views; want one of each", gotCuts-cuts, gotWholes-wholes)
+	if gotCuts, gotWholes := len(h.records.of(viewCutLine)), len(h.records.of(viewWholeLine)); gotCuts != cuts || gotWholes != wholes {
+		t.Errorf("rebuild logged %d view cuts and %d whole views; want none", gotCuts-cuts, gotWholes-wholes)
 	}
 	h.wantArmedFromNow(TimerRegistration, deadline-time.Second, "after rebuild")
 	h.advance(deadline - 2*time.Second)
@@ -119,6 +119,63 @@ func TestRebuildKeepsTheReconnectDeadlineOfAClosedView(t *testing.T) {
 		t.Fatalf("view after rebuild = %v; want closed", got)
 	}
 	h.wantArmedFromNow(TimerRegistration, deadline-time.Second, "after rebuild")
+}
+
+func TestRebuildKeepsTheStandingReconnectDeadline(t *testing.T) {
+	for _, view := range []struct {
+		name string
+		want connView
+	}{
+		{"no hello", viewNoHello},
+		{"hello with an unanswered ask", viewAsked},
+	} {
+		for _, read := range []struct {
+			name  string
+			retry bool
+		}{
+			{"reread succeeds", false},
+			{"reread must retry", true},
+		} {
+			t.Run(view.name+"/"+read.name, func(t *testing.T) {
+				h := newBareTakeHarness(t)
+				h.manualTakes()
+				h.restore(reconnectFixture(StateReady))
+				if view.want == viewAsked {
+					h.conn.FailGetState(errBoom)
+					h.connect()
+				}
+				if h.m.connSeen != view.want || !h.m.askedAt.IsZero() {
+					t.Fatalf("before refusal: view = %v, ask dated %v; want view %v and no dated ask",
+						h.m.connSeen, h.m.askedAt, view.want)
+				}
+				due, armed := h.dueOf(TimerRegistration)
+				if !armed {
+					t.Fatal("before refusal: no reconnect deadline")
+				}
+				h.advance(time.Second)
+
+				if read.retry {
+					h.store.fail("ReadClaim", errBoom)
+				}
+				refuseReadyWrite(h)
+				if read.retry {
+					h.wantUnarmed("while the reread is owed", TimerRegistration)
+					if !h.armed(TimerReread) {
+						t.Fatal("failed reread did not arm its retry")
+					}
+					h.store.fail("ReadClaim", nil)
+					h.advance(h.deps.Timeouts.Probe)
+				}
+
+				if got := h.m.connSeen; got != view.want {
+					t.Errorf("view after rebuild = %v; want %v", got, view.want)
+				}
+				if got, armed := h.dueOf(TimerRegistration); !armed || !got.Equal(due) {
+					t.Errorf("deadline after rebuild = %v, armed %t; want original deadline %v", got, armed, due)
+				}
+			})
+		}
+	}
 }
 
 func refuseReadyWrite(h *takeHarness) {

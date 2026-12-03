@@ -1947,6 +1947,9 @@ type Machine struct {
 	// rereadDropped is how many events of each kind a read owed dropped (awaitRead), named in the
 	// line of the read that lands (RereadLine) and cleared with it; nil for none.
 	rereadDropped map[eventKind]int
+	// rereadReconnectAt is the ready claim's reconnect deadline before its timers were disarmed
+	// (settleRefusal). It survives a failed read and is consumed by rebuild.
+	rereadReconnectAt time.Time
 	// writesWaitUntil is the end of the window after a read that landed, the zero time for none:
 	// until then no claim write reaches the store, and each answers errWritesWait, which the rule
 	// owes (withheld). So a claim whose every write is refused tries one write in each probe
@@ -2563,7 +2566,7 @@ func NewMachine(ctx context.Context, deps Deps, c Claim) (*Machine, error) {
 	}
 	m := &Machine{ctx: ctx, deps: deps, log: deps.Log.With("claim", string(c.Token))}
 	m.idle = sync.NewCond(&m.mu)
-	m.build(c)
+	m.build(c, false)
 	return m, nil
 }
 
@@ -2580,7 +2583,7 @@ func NewMachine(ctx context.Context, deps Deps, c Claim) (*Machine, error) {
 // one the claim's open update round holds, which no daemon has sent. The pods an agent of the claim
 // registered in are the row's joined with those memory holds, none for a new machine; a load of
 // the claim's pod is adopted only where the machine holds none (adoptPodLoad).
-func (m *Machine) build(c Claim) {
+func (m *Machine) build(c Claim, sameProcess bool) {
 	m.claim, m.rowState, m.sessionFrom = copyClaim(c), c.State, c.Generation
 	m.registeredPods = m.registeredPods.join(bootRegisteredPods(c))
 	m.timers, m.stale = map[TimerKind]armed{}, map[string]bool{}
@@ -2597,10 +2600,14 @@ func (m *Machine) build(c Claim) {
 	m.heldNames, m.unheldDelivery, m.refusalLogged, m.unagedSession = nil, "", "", ""
 	m.admitted.Store(nil)
 	m.resetTakeBuild()
-	if c.Locator != nil && m.keepsTakeBookkeeping() {
+	keepTake := m.keepsTakeBookkeeping()
+	keepView := sameProcess && keepTake
+	if c.Locator != nil && keepTake {
 		// A future take in this process cannot count the turns an earlier daemon saw.
 		m.turns = turnCount{generation: c.Generation}
-		m.setView(viewNoHello)
+		if !keepView {
+			m.setView(viewNoHello)
+		}
 	}
 	switch c.State {
 	case StateLaunching, StateShimConnected:
@@ -2625,7 +2632,7 @@ func (m *Machine) build(c Claim) {
 		m.askFirst = true
 	}
 	m.restoreTake()
-	if c.Locator != nil && SaidReady(c.State) {
+	if !keepView && c.Locator != nil && SaidReady(c.State) {
 		m.armReconnectUnlessArmed()
 	}
 	m.publish()

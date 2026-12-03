@@ -310,6 +310,7 @@ var rebuildFields = map[string]string{
 	"askTurn":                "kept: whether the daemon's turn ask for that same process is still open",
 	"askedAt":                "kept: when that ask was dated",
 	"askTrigger":             "kept: the plugin refresh trigger waiting on that ask",
+	"rereadReconnectAt":      built + ": consume the reconnect deadline saved for the reread",
 	"rewrite":                built + ": forget the cause of a value write not recorded",
 	"valueUnwritten":         built + ": the record no longer defers to an unwritten value",
 	"valueWrittenAt":         built + ": forget the wall time of a memory-only value write",

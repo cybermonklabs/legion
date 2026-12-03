@@ -125,6 +125,10 @@ func (m *Machine) settleRefusal(ctx context.Context) {
 		return
 	}
 	m.refusal = nil
+	m.rereadReconnectAt = time.Time{}
+	if SaidReady(m.claim.State) {
+		m.rereadReconnectAt = m.timers[TimerRegistration].due
+	}
 	m.giveBackHeld()
 	m.reread(ctx, refusal.store)
 }
@@ -271,7 +275,8 @@ func (m *Machine) giveBackHeld() {
 //
 // Set by the rebuild, the state of the rule itself: refusal, cleared as the rebuild begins
 // (settleRefusal); rereadOwed and rereadDropped, set while no read of the row has landed and
-// cleared by the read that lands; writesWaitUntil, the end of the window that read opens (reread).
+// cleared by the read that lands; rereadReconnectAt, captured before the timers are disarmed and
+// cleared by the rebuild; writesWaitUntil, the end of the window that read opens (reread).
 // The timer of the window's end (TimerWindowEnd) is no part of a rebuilt machine: the rebuild
 // disarms every timer, and only a decision in the window that leaves a write owed arms it
 // (armWindowEnd).
@@ -330,7 +335,8 @@ func (m *Machine) rebuild(ctx context.Context, row Claim) {
 	sameProcess := process != nil && row.Locator != nil && process.Incarnation == row.Locator.Incarnation
 	view, asked, closed := m.connSeen, m.helloAsked, m.closedAt
 	askTurn, askedAt, trigger := m.askTurn, m.askedAt, m.askTrigger
-	reconnectAt := m.timers[TimerRegistration].due
+	reconnectAt := m.rereadReconnectAt
+	m.rereadReconnectAt = time.Time{}
 	m.keepRowsProcess(row)
 	if enrollment != nil && (row.Enrollment == nil || *row.Enrollment != *enrollment) {
 		m.revoke(*enrollment)
@@ -338,7 +344,7 @@ func (m *Machine) rebuild(ctx context.Context, row Claim) {
 	if p := m.previous; p != nil && row.Locator != nil && p.Incarnation == row.Locator.Incarnation {
 		m.previous, m.stopUnconfirmed = nil, false
 	}
-	m.build(row)
+	m.build(row, sameProcess)
 	if sameProcess && m.keepsTakeBookkeeping() {
 		m.askTurn, m.askedAt, m.askTrigger = askTurn, askedAt, trigger
 		m.restoreView(view, asked, closed, reconnectAt)

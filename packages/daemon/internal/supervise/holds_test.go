@@ -61,6 +61,27 @@ func takeHoldCases() []takeHoldCase {
 			waiting := h.wantWaitingWake(WakeLaunch)
 			return h, func() { h.advance(waiting.At.Sub(h.clock.Now())); h.relaunched() }
 		}},
+		{"process gone", HoldProcessGone, func(t *testing.T) (*takeHarness, func()) {
+			h := readyForHold(t, queuedClaim())
+			queueForHold(h, "")
+			store := &unansweredCheckLaunchStore{memStore: h.store, failing: true}
+			h.m.deps.Store = store
+			gone := RuntimeObservation{Observation: runtime.Observation{
+				Locator: h.locator(), Kind: runtime.Gone, At: h.clock.Now(), EndReading: runtime.PodEndNotOurs,
+			}}
+			if err := h.handle(gone); err == nil {
+				t.Fatal("the lifecycle check did not refuse the relaunch")
+			}
+			h.wantState(StateReady)
+			if !h.claim().ProcessGone || h.m.launchWaits() {
+				t.Fatal("want a gone process still recorded with no replacement waiting")
+			}
+			return h, func() {
+				store.failing = false
+				h.must(gone)
+				h.relaunched()
+			}
+		}},
 		{"update round", HoldUpdateRound, func(t *testing.T) (*takeHarness, func()) {
 			h := updateTakeHarness(t, PodUpdateContract)
 			h.manualTakes()

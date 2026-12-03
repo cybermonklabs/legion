@@ -33,12 +33,9 @@ func (m *Machine) takeClaim() bool {
 }
 
 // keepsTakeBookkeeping reports whether the take model keeps this claim's turn count and
-// connection view. A pending row selects its own path; without one, the claim's contract does.
+// connection view. A take claim keeps them even while it holds a push row.
 func (m *Machine) keepsTakeBookkeeping() bool {
-	if p := m.claim.Pending; p != nil {
-		return p.Number != 0
-	}
-	return m.takeClaim()
+	return pendingNumber(m.claim.Pending) != 0 || m.takeClaim()
 }
 
 // The origins of a task: the source that queued it (Delivery.Origin). A request names its own
@@ -123,9 +120,7 @@ const (
 	TakeOutcomeDropped TakeOutcome = "dropped"
 )
 
-// The holds a take is refused by, by name. The first nine are a state of the claim, its issue,
-// its tree or its project that the task waits out; the rest are a take the claim's own state
-// refuses.
+// The holds a take is refused by, by name.
 const (
 	// HoldIssueInTurn is another role of the claim's issue in a turn, or holding an accepted take
 	// whose turn has not ended, while this task would adopt the working copy they share.
@@ -136,6 +131,8 @@ const (
 	HoldUpdateRound = "update-round"
 	// HoldLaunchWaits is a launch the wake pacing holds over the claim's process (launchWaits).
 	HoldLaunchWaits = "launch-waits"
+	// HoldProcessGone means the runtime last reported the claim's process gone.
+	HoldProcessGone = "process-gone"
 	// HoldStalePlugin is a plugin stale enough that the daemon refuses the claim's every `legion`
 	// call (staleRefusesClaim).
 	HoldStalePlugin = "stale-plugin"
@@ -379,7 +376,7 @@ func (m *Machine) refuseTake(ctx context.Context, take RequestTake, hold string)
 		// These holds can end at the ready of a replacement process. Its
 		// registration clears the old worker's refusal, not the owed offer.
 		switch hold {
-		case HoldLaunchWaits, HoldStalePlugin, HoldDeliveryWaits, HoldReviewHead:
+		case HoldLaunchWaits, HoldProcessGone, HoldStalePlugin, HoldDeliveryWaits, HoldReviewHead:
 			if m.claim.sawLatestWrite() {
 				m.valueUnwritten = true
 			}
@@ -1047,6 +1044,8 @@ func (m *Machine) stateHold() string {
 		return HoldSuspension
 	case m.launchWaits():
 		return HoldLaunchWaits
+	case m.processGone:
+		return HoldProcessGone
 	case m.claim.answeredOpenRound():
 		return HoldUpdateRound
 	case m.staleRefusesClaim():

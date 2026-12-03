@@ -137,20 +137,15 @@ const viewAnsweredLine = "supervise: the agent said whether it is in a turn afte
 // task taken back as a cut turn.
 const viewUnansweredRelaunchLine = "supervise: the agent did not say whether it is in a turn within the reconnect deadline of its shim's hello; it is relaunched, uncharged, and its task taken back as a cut turn"
 
-// viewCutLine is the line of the claim's view ceasing to be whole (setView), at Info, with the
-// task pending where one is: building from a row (NewMachine, rebuild), a close (closeView), or
-// a reconnect hello over a pending task that found the view whole (helloView). The three bounds
-// stand still from here.
+// viewCutLine is logged at Info when a numbered task's view ceases to be whole (setView):
+// on a build without a kept view, a close (closeView), or a reconnect hello that needs an
+// answer (helloView). The three bounds stand still from here.
 const viewCutLine = "supervise: the daemon no longer sees every frame of the worker's turns; the bounds on the worker stand still until it does again"
 
-// viewWholeLine is the line of the claim's view becoming whole again (setView), at Info, with the
-// task pending where one is: the new process's first hello (helloed), a hello of a shim that
-// reconnected before its agent said it is ready (enrolledOnly), a reconnect hello over no pending
-// task (helloView), the agent's answer to a hello's ask or to a daemon start's own ask (answerView:
-// turnAnswered, askTurnOver), a turn frame (seeView), a rebuild that keeps a whole view
-// (restoreView), or the let-go of the process, whose next one opens a connection of its own
-// (letGo). The bounds the view held still are armed whole from here, as each one's other
-// conditions allow.
+// viewWholeLine is logged at Info when a numbered task's view becomes whole (setView):
+// on its new process's first hello (helloed), a hello before its agent said ready (enrolledOnly),
+// an answer to a turn ask (answerView), a turn frame (seeView), or letting go of the process
+// (letGo). The bounds the view held still are armed whole from here as conditions allow.
 const viewWholeLine = "supervise: the daemon sees every frame of the worker's turns again; the bounds on the worker run again, whole, from here"
 
 // setView keeps the connection view even when there is no task, so a task
@@ -255,19 +250,10 @@ func (m *Machine) dropReconnectWithTask() {
 	}
 }
 
-// readyView sets the deadline for an agent that has said it is ready (ready, restoreView). A
-// whole view ends the registration deadline unless the daemon's own turn ask still needs its
-// bound. Over a view that is not whole, the reconnect deadline bounds a shim that never comes
-// back (reconnectDeadline):
-//
-//   - a close before the ready (viewClosed) of a live process is given the deadline that close
-//     gives a ready claim (reconnectFromClose): over a pending task, the later of the deadline
-//     standing and the close plus the reconnect bound, so a hello inside either finds nothing
-//     retired; over none, no deadline, as a claim with no process is given none;
-//   - a daemon start's turn ask (askTurn) is bounded from when it was dated, even over a whole
-//     view;
-//   - any other view not whole keeps the deadline standing, or is given one whole from now
-//     where none stands.
+// readyView ends the registration deadline for an agent that said it is ready (ready) if the
+// view is whole. A closed view uses the close's deadline rule (reconnectFromClose); without a
+// process there is no deadline. Any other view keeps the deadline standing, or gets a reconnect
+// deadline whole from now if none stands.
 func (m *Machine) readyView() {
 	switch {
 	case m.connSeen == viewClosed:
@@ -276,8 +262,6 @@ func (m *Machine) readyView() {
 			return
 		}
 		m.reconnectFromClose()
-	case m.askTurn && !m.askedAt.IsZero():
-		m.armAt(TimerRegistration, m.laterOfHandoff(m.askedAt.Add(m.reconnectBound())), "")
 	case m.connSeen == viewWhole:
 		m.disarm(TimerRegistration)
 	default:
@@ -285,22 +269,25 @@ func (m *Machine) readyView() {
 	}
 }
 
-// restoreView restores the live process's view after a refused claim write. The rebuild's
-// from-now deadline is for a daemon start; a closed view is bounded from the close instead.
+// restoreView keeps the live process's view without logging a change and sets its reconnect
+// deadline after a refused claim write. The registration deadline before ready is set by build.
 func (m *Machine) restoreView(view connView, helloAsked bool, closedAt, reconnectAt time.Time) {
-	m.helloAsked, m.closedAt = helloAsked, closedAt
-	m.setView(view)
-	if !SaidReady(m.claim.State) {
+	m.connSeen, m.helloAsked, m.closedAt = view, helloAsked, closedAt
+	if !SaidReady(m.claim.State) || (m.claim.Pending != nil && pendingNumber(m.claim.Pending) == 0) {
 		return
 	}
 	switch {
 	case view == viewClosed:
+		m.reconnectFromClose()
+	case m.askTurn && !m.askedAt.IsZero():
+		m.armAt(TimerRegistration, m.laterOfHandoff(m.askedAt.Add(m.reconnectBound())), "")
+	case view == viewWhole && !m.askTurn:
 		m.disarm(TimerRegistration)
-	case view != viewWhole && !(m.askTurn && !m.askedAt.IsZero()) && !reconnectAt.IsZero():
+	case !reconnectAt.IsZero():
 		m.armAt(TimerRegistration, m.laterOfHandoff(reconnectAt), "")
-		return
+	default:
+		m.armReconnectUnlessArmed()
 	}
-	m.readyView()
 }
 
 // startAskServes is whether the hello now read is the one a daemon start's own ask serves: the
@@ -347,10 +334,10 @@ func (m *Machine) helloView() (served bool) {
 	return served
 }
 
-// A hello of a take claim without a pending row ends the restore deadline and leaves the next
+// A hello of a take claim without a numbered row ends the restore deadline and leaves the next
 // task with a connected view. The push handlers still own their asks.
 func (m *Machine) helloWithoutTask(hello StreamHello) {
-	if m.claim.Pending != nil || !m.takeClaim() {
+	if pendingNumber(m.claim.Pending) != 0 || !m.keepsTakeBookkeeping() {
 		return
 	}
 	readBacklog := m.reconnectEligible() || m.claim.TaskWritten != 0

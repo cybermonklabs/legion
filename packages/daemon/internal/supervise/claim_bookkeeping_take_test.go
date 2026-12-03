@@ -1,6 +1,10 @@
 package supervise
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/phase"
+)
 
 func TestTakeBookkeepingFollowsTheClaimContract(t *testing.T) {
 	t.Parallel()
@@ -72,7 +76,7 @@ func TestTakeBookkeepingFollowsTheClaimContract(t *testing.T) {
 	}
 
 	t.Run("take claim restored with an unnumbered pending row", func(t *testing.T) {
-		for _, state := range []ClaimState{StateReady, StateWorking} {
+		for _, state := range []ClaimState{StateRegistered, StateReady, StateWorking} {
 			t.Run(string(state), func(t *testing.T) {
 				h := newBareTakeHarness(t)
 				withWaits(&h.deps)
@@ -81,20 +85,57 @@ func TestTakeBookkeepingFollowsTheClaimContract(t *testing.T) {
 				c.PluginContract = testTakeContract
 				h.restore(c)
 
-				if got := h.m.turns; got != (turnCount{}) {
-					t.Errorf("take turn count after push restore = %+v; want no take count", got)
+				want := turnCount{generation: c.Generation}
+				if got := h.m.turns; got != want {
+					t.Errorf("take turn count after push restore = %+v; want %+v", got, want)
 				}
-				if got := h.m.connSeen; got != viewWhole {
-					t.Errorf("view after push restore = %v; want %v", got, viewWhole)
+				if got := h.m.connSeen; got != viewNoHello {
+					t.Errorf("view after push restore = %v; want %v", got, viewNoHello)
 				}
 
-				// Ready receives a blind end, while Working receives the normal turn end.
-				h.must(StreamTurnEnd{Claim: h.token})
-				if got := h.m.turns; got != (turnCount{}) {
-					t.Errorf("take turn count after push end = %+v; want no take count", got)
+				// Ready receives a blind end, Working a normal end, and Registered loses the count.
+				if state == StateRegistered {
+					h.m.turns.known = true
+				} else {
+					want.ended = 1
+				}
+				h.mustQuiet(StreamTurnEnd{Claim: h.token})
+				if got := h.m.turns; got != want {
+					t.Errorf("take turn count after push end = %+v; want %+v", got, want)
 				}
 			})
 		}
+	})
+
+	t.Run("push row retires before the next take", func(t *testing.T) {
+		h := newBareTakeHarness(t)
+		h.manualTakes()
+		c := fixture(StateWorking)
+		c.PluginContract = testTakeContract
+		h.restore(c)
+		h.helloOf(true, true)
+		h.wantState(StateWorking)
+		if got := h.m.connSeen; got != viewWhole {
+			t.Errorf("hello with a push row left view %v; want whole", got)
+		}
+		h.mustQuiet(StreamTurnEnd{Claim: h.token})
+		h.wantState(StateIdle)
+		if p := h.claim().Pending; p != nil {
+			t.Fatalf("the push row's turn left %+v pending; want it retired", p)
+		}
+
+		number := h.takeOf("the next task")
+		if count := h.m.turns; count.known || count.ended != 1 {
+			t.Errorf("turn count at take = %+v; want one observed end and an unknown total", count)
+		}
+		h.must(StreamTurnStart{Claim: h.token})
+		h.reportOf(1, 0) // The producer reports the earlier push turn while the take's turn runs.
+		if p := h.pending(); p.Number != number || !p.startRecorded() {
+			t.Fatalf("pending after the late push report = %+v; want task %d still in its turn", p, number)
+		}
+		h.mustQuiet(StreamTurnEnd{Claim: h.token})
+		h.reportOf(2, number)
+		h.wantFinishedTask(number)
 	})
 
 	t.Run("close with an unnumbered pending row", func(t *testing.T) {
@@ -103,14 +144,27 @@ func TestTakeBookkeepingFollowsTheClaimContract(t *testing.T) {
 		h.manualTakes()
 		c := fixture(StateWorking)
 		c.PluginContract = testTakeContract
+		c.Pending.Phase, c.Pending.Generation = phase.Implementing, 7
 		h.restore(c)
 		h.helloOf(true, true)
 		h.wantState(StateWorking)
-		h.must(StreamClosed{Claim: h.token})
+		h.reconnectLater()
 		h.wantUnarmed("after the close with a push row", TimerRegistration)
-
-		if got := h.m.connSeen; got != viewWhole {
-			t.Fatalf("view after the close with a push row = %v; want no take view change", got)
+		if got := h.m.connSeen; got != viewClosed {
+			t.Errorf("view after the close with a push row = %v; want closed", got)
 		}
+		if cuts, wholes := len(h.records.of(viewCutLine)), len(h.records.of(viewWholeLine)); cuts != 0 || wholes != 0 {
+			t.Errorf("the push row logged %d view cuts and %d whole views; want none", cuts, wholes)
+		}
+		if retired, err := h.m.RetireStoppedTask(h.ctx, c.Pending.Phase, c.Pending.Generation, 0); !retired || err != nil {
+			t.Fatalf("drop the push row = %t, %v; want retired", retired, err)
+		}
+		h.wantUnarmed("after the push row is dropped", TimerRegistration)
+		h.must(RequestDeliver{Claim: h.token, Task: "the next task"})
+		if p := h.pending(); p.Number == 0 {
+			t.Fatalf("pending = %+v; want a numbered task", p)
+		}
+		h.wantArmedFromNow(TimerRegistration, h.m.reconnectBound(), "after queueing a take behind the closed view")
+		h.wantUnarmed("while the view is closed", TimerTurnStart, TimerReport)
 	})
 }
