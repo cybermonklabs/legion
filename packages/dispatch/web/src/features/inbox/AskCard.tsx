@@ -331,6 +331,7 @@ export function AskCard({
       markRecord={answerIsNewest ? markNewest : undefined}
       onAnswered={onAnswered}
       owner={askOwner}
+      palette={tooltips ? "main" : "page"}
       renderText={markdownText}
       urgencyWord={false}
     />
@@ -389,6 +390,7 @@ export function AskCard({
         followers={threadQuery.data?.followers ?? []}
         freshness={freshness}
         owner={displayedAsk}
+        palette={tooltips ? "main" : "page"}
         route={threadQuery.data?.route ?? null}
         routeHolder={threadQuery.data?.route_holder ?? null}
         routeStatus={threadQuery.data?.route_status ?? null}

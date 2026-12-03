@@ -1674,27 +1674,12 @@ html:has([data-issue-page])
 
 /* An opened document's typed blocks take the page's colours too (part N's R13), in both schemes,
    as the opened-artifact rules further up do: a decision block (`doc/typed-block-drawing.ts`'s
-   `renderAskBlockShell`), the open ask's card that `doc/AskBlockCard.tsx` hosts in its footer
-   (`inbox/AskCard.tsx`'s `[data-ask-card]`), and a comment's mark in the words (the editor's
-   decoration of it, marked with its `data-mark-kind`). Each draws today's colours with its own
-   classes, so each of those colours is mapped here to the one the page draws in its place. The
-   decision block is drawn as
-   the page draws its own decision nodes (`theme/classes.ts`'s `pageKindBullet` and `pageKindTag`):
-   on the decisions' tint, its leading rule and the word that names it in the decisions' violet,
-   its other rules the hairline, its question in the ink, or in the muted grey while the block is
-   malformed, and its urgency as the page's labels, the muted grey on the marked grey, at every
-   urgency, which its word says. The card's parts take the colours the page hands them on its own
-   surfaces (`TONES.page` in `ask-body/AskOptionRow.tsx` and `ask-body/DeclineControl.tsx`, and
-   `issue-page/reaches-palette.ts`): an option's rule the hairline, its label the ink and its
-   description the muted grey, on the marked grey under a pointer that hovers and while it is
-   chosen, with the ink's rule then; Decline to answer, the control after the body's form, the
-   line's rule and the muted grey; Reaches the muted grey and its chevron the quiet grey. These
-   parts carry no mark of their own, so each selector names where its part stands in the card. A
-   comment's mark is the marked grey over the hairline, and the active comment's mark
-   (`mark-active`) takes the muted grey's rule, as the page's focused row does; a ground drawn
-   part transparent is no page colour, so the mark's ground is whole. Like those rules, these
-   are in no layer, so they outrank the utilities of each part's own classes, a hover's and a
-   chosen option's among them, which is why those two states are mapped as well. */
+   `renderAskBlockShell`), drawn as the page draws its own decision nodes (`theme/classes.ts`'s
+   `pageKindBullet` and `pageKindTag`), and a comment's mark in the words (the editor's decoration
+   of it, marked with its `data-mark-kind`), whose ground is drawn whole, since a ground drawn part
+   transparent is no page colour. The open ask's card in a decision block's footer takes the
+   page's palette from `inbox/AskCard.tsx`. Like the rules further up, these are in no layer, so
+   they outrank the utilities of each part's own classes. */
 [data-issue-page]
   [data-testid="opened-artifact"]
   .dispatch-doc
@@ -1727,84 +1712,6 @@ html:has([data-issue-page])
 [data-issue-page] [data-testid="opened-artifact"] .dispatch-doc [data-dispatch-ask-pill] {
   background-color: var(--color-page-mark);
   color: var(--color-page-muted);
-}
-
-[data-issue-page] [data-testid="opened-artifact"] .dispatch-doc [data-ask-card] fieldset > label {
-  border-color: var(--color-page-hair);
-}
-
-@media (hover: hover) {
-  [data-issue-page]
-    [data-testid="opened-artifact"]
-    .dispatch-doc
-    [data-ask-card]
-    fieldset
-    > label:hover {
-    background-color: var(--color-page-mark);
-  }
-}
-
-[data-issue-page]
-  [data-testid="opened-artifact"]
-  .dispatch-doc
-  [data-ask-card]
-  fieldset
-  > label:has(> input:checked) {
-  border-color: var(--color-page-ink);
-  background-color: var(--color-page-mark);
-}
-
-[data-issue-page]
-  [data-testid="opened-artifact"]
-  .dispatch-doc
-  [data-ask-card]
-  fieldset
-  > label
-  > span
-  > :first-child {
-  color: var(--color-page-ink);
-}
-
-[data-issue-page]
-  [data-testid="opened-artifact"]
-  .dispatch-doc
-  [data-ask-card]
-  fieldset
-  > label
-  > span
-  > :nth-child(2) {
-  color: var(--color-page-muted);
-}
-
-[data-issue-page]
-  [data-testid="opened-artifact"]
-  .dispatch-doc
-  [data-ask-card]
-  > section[aria-label="Recipients"]
-  > button {
-  color: var(--color-page-muted);
-}
-
-[data-issue-page]
-  [data-testid="opened-artifact"]
-  .dispatch-doc
-  [data-ask-card]
-  [data-ask-body]
-  > form
-  + div
-  > button {
-  border-color: var(--color-page-line);
-  color: var(--color-page-muted);
-}
-
-[data-issue-page]
-  [data-testid="opened-artifact"]
-  .dispatch-doc
-  [data-ask-card]
-  > section[aria-label="Recipients"]
-  > button
-  > span {
-  color: var(--color-page-quiet);
 }
 
 [data-issue-page] [data-testid="opened-artifact"] .dispatch-doc [data-mark-kind="comment"] {
