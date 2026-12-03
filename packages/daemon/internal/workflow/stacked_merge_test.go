@@ -188,6 +188,16 @@ func TestAMergeIntoAStackedBaseClosesNothing(t *testing.T) {
 				seedPhase(t, pool, record.PhaseRow{Issue: child, Role: claim.RoleImplementer, Claim: "implementer-claim"})
 			}
 
+			closeBase := func() {
+				t.Helper()
+				apply("github", "base-closed", intake.PullRequestClosed{Repo: repo, Number: carrier.Number, HeadSHA: carrier.HeadSHA})
+				if got := recordedPR(t, pool, root); got.State != record.PullRequestClosed {
+					t.Fatalf("base pull request state = %s, want closed", got.State)
+				}
+			}
+			if name == "base_closed_unmerged" {
+				closeBase()
+			}
 			apply("github", "merged", merge)
 			assertStanding(issue.Phase, issue.Status)
 			switch name {
@@ -203,11 +213,8 @@ func TestAMergeIntoAStackedBaseClosesNothing(t *testing.T) {
 				assertStanding(phase.Merging, "retro")
 			case "base_closed_unmerged", rerunBase:
 				assertStackedMergeNotice(t, pool, issue)
-				apply("github", "base-closed", intake.PullRequestClosed{Repo: repo, Number: carrier.Number, HeadSHA: carrier.HeadSHA})
-				if got := recordedPR(t, pool, root); got.State != record.PullRequestClosed {
-					t.Fatalf("base pull request state = %s, want closed", got.State)
-				}
 				if name == rerunBase {
+					closeBase()
 					baseIssue := storedIssue(t, pool, root)
 					seedRecord(t, pool, func(tx pgx.Tx) error {
 						if err := engine.ClearGeneration(t.Context(), tx, baseIssue, carrier.MergedAt); err != nil {

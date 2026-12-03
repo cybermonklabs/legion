@@ -1,4 +1,4 @@
-20261203030000_merged_into_issue_base adds `pull_requests.merged_into_issue_base` and fills it on existing merges into recorded branches of another issue in the same project and repository; it touches none of the six, so the phase entry block holds over it. See [Rolling back the release that records stacked merges](#rolling-back-the-release-that-records-stacked-merges).
+20261203030000_merged_into_issue_base adds `pull_requests.merged_into_issue_base` and fills it on existing merges into recorded branches of another issue in the same project and repository; it touches none of the six, so the phase entry block holds over it (see [Rolling back the release that records stacked merges](#rolling-back-the-release-that-records-stacked-merges)).
 
 ## Rolling back the release that records stacked merges
 

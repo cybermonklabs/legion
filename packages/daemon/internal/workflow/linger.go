@@ -410,9 +410,10 @@ func (e *Engine) checkPathAtClose(ctx context.Context, tx pgx.Tx, pr *record.Pul
 	return stackedCheckPath{carrier: pr}, nil
 }
 
-// openCheckIfMerged opens the production check on the merge itself, or, for a stacked merge,
-// on the later merge that carried the change past other issues' branches. Otherwise it records
-// the branch the check waits for, on pr, the merged pull request the caller read.
+// openCheckIfMerged opens the production check on the carrying merge when the project checks
+// production. If that merge is still owed, it records a wait on pr only when a checking role
+// is configured. With neither a carrier nor a wait, it records nothing and logs the missing
+// path if pr is merged and the project checks production.
 func (e *Engine) openCheckIfMerged(ctx context.Context, tx pgx.Tx, issue record.Issue, pr *record.PullRequest, path stackedCheckPath, wake bool) error {
 	if path.waitFor != "" && e.checkRole() != "" {
 		e.logOnCommit(ctx, "workflow: production check waits for a later merge to carry the change past other issues' branches",

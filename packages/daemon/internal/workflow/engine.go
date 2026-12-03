@@ -3277,7 +3277,6 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		return err
 	}
 	if mergedAlready {
-		// A merge into the branch of another issue's pull request never closes the issue.
 		if pr.MergedIntoIssueBase {
 			return nil
 		}
