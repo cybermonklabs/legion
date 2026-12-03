@@ -582,7 +582,7 @@ func TestTheProjectsRecordsWriteNoOutboxRowOfAnotherProjectsIssue(t *testing.T) 
 			return records.ClearGeneration(ctx, tx, record.Issue{Key: key, Tree: key}, forgetNothing)
 		}},
 		{"ClearTreeGeneration", "OTHERPROJECT-9", "LEGION-9", func(tx pgx.Tx, key string) ([]string, error) {
-			return records.ClearTreeGeneration(ctx, tx, key, forgetNothing)
+			return records.ClearTreeGeneration(ctx, tx, key, 0, forgetNothing)
 		}},
 	} {
 		t.Run(generation.name, func(t *testing.T) {

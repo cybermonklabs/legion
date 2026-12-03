@@ -26,6 +26,7 @@ type search struct {
 	file, module, stage, backend, limits string
 	args                                 []string
 	workers                              int
+	faultModule                          *faultModule
 	// backed, on a simulation that TLC follows, says whether a simulated trace decides a property.
 	backed func(manifest.Property) bool
 	// decided, where set, hears each property's final row as the stage decides it, or nil where
@@ -245,7 +246,7 @@ type searchStages struct {
 // rather than once every check of both stages has ended. A stage that ends publishes the rest.
 type baselines struct {
 	mu     sync.Mutex
-	rows   map[[2]string]report.Row // By stage and property.
+	rows   map[[2]string]report.Row
 	done   map[[2]string]chan struct{}
 	closed map[[2]string]bool
 }
@@ -329,6 +330,9 @@ func (s *session) quintSearch(ctx context.Context, m selection.Model, d manifest
 	if d.Simulate != nil && slices.Contains(m.Stages, "simulate") {
 		sim, err = s.newSearch(ctx, m.Model, "simulate", *d.Simulate)
 		if err != nil {
+			return nil, err
+		}
+		if sim.faultModule, err = s.newFaultModule(ctx, m.Model, d, props); err != nil {
 			return nil, err
 		}
 	}
@@ -422,18 +426,19 @@ func (st *searchStages) exhaustiveStage(ctx context.Context, c *session) error {
 	return interruptErr(ctx)
 }
 
-// faults gives each planted fault of the searched properties its task, and when the rows it reads
-// are decided: its property's at each stage that checks it. A task reads those rows when it starts.
+// faults gives each planted fault of the searched properties that the fault module does not decide
+// its task, and when the rows it reads are decided: its property's at each stage that checks it. A
+// task reads those rows when it starts.
 // A check a passing simulation decided reads the simulated row in place of TLC's, as TLC ran none.
 func (st *searchStages) faults(s *session, tasks faultTasks, ready map[string]<-chan struct{}) {
 	for _, f := range st.model.Faults {
 		i := slices.IndexFunc(st.props, func(p manifest.Property) bool { return p.Name == f.Violates })
-		if i < 0 {
+		if i < 0 || st.sim != nil && st.sim.faultModule.decides(f) {
 			continue
 		}
 		p := st.props[i]
 		if stage := cmp.Or(f.Stage, p.Stage); stage != "" && !slices.Contains(st.model.Stages, stage) {
-			continue // The run's --stage leaves out the one stage this fault runs in.
+			continue
 		}
 		ready[f.Name] = st.decided(p)
 		tasks[f.Name] = func(ctx context.Context) []faultCheck {
@@ -442,7 +447,7 @@ func (st *searchStages) faults(s *session, tasks faultTasks, ready map[string]<-
 				exhaustive = simulated
 			}
 			var eligible []faultSearch
-			if st.sim != nil && p.ChecksStage("simulate") && f.Stage != "exhaustive" && p.Kind != "witness" {
+			if st.sim != nil && manifest.SimulatesFault(p, f) {
 				eligible = append(eligible, faultSearch{st.sim.forProperty(p), simulated.Verdict})
 			}
 			if st.tlc != nil && p.ChecksStage("exhaustive") && f.Stage != "simulate" {

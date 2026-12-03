@@ -65,6 +65,7 @@ func TestASourceNamesTheBrokerAndTheStoreItsSettingsDescribe(t *testing.T) {
 			"the broker AGENT_SECRETS_URL names (vault)", "vault"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			// The settings are base's answer, as client.Settings marks them (Settings.answeredBy).
 			row.settings.answeredBy = cipheraddr.New(row.base)
 			src := brokerSource(cipheraddr.New(row.base)).withSettings(row.settings)
@@ -128,6 +129,7 @@ func TestExecFormNamesItsSourceBeforeItExecs(t *testing.T) {
 		{"no settings route", nil, prefix + "\n"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			broker, counters := fakeBroker(t)
 			defer broker.Close()
 			if row.settings == nil {
@@ -183,7 +185,7 @@ func TestNoFormPrintsACredentialTheBrokerURLCarries(t *testing.T) {
 	hosts := map[string]string{"AbCtok9f3": noSuchHost, "ab": noSuchHost, "tokuser9f3": noSuchHost, "Ab": noSuchHost, "127.0.0.1:1": connectionRefused}
 	keyDir := newKeyDir(t)
 	broker, _ := fakeBroker(t)
-	defer broker.Close()
+	t.Cleanup(broker.Close)
 	answering := userinfoURL("http", "tokuser9f3", "hunter2pw", strings.TrimPrefix(broker.URL, "http://"))
 	unreached := userinfoURL("http", "tokuser9f3", "hunter2pw", "127.0.0.1:1")
 	badEscape := userinfoURL("http", "tokuser9f3", "hunter2pw%zz", "127.0.0.1:1")
@@ -228,6 +230,7 @@ func TestNoFormPrintsACredentialTheBrokerURLCarries(t *testing.T) {
 		{"a raw newline forging a line", "http://127.0.0.1:1\nagent-secrets: GRANT_ME from FORGED", []string{"self"}, names},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			stdout, stderr, _ := runResolved(t, hosts, row.base, keyDir, nil, row.args...)
 			output := stdout + stderr
 			for _, secret := range []string{"tokuser9f3", "hunter2pw", "%zz", "AbCtok9f3", "dEfgh", "1234/", "2pwSECRET", "77SECRET", "9zSECRET", "klSECRET",
@@ -427,7 +430,7 @@ func TestNoSessionLineNamesAHostOrAStoreID(t *testing.T) {
 		{"no settings route", nil, "the broker AGENT_SECRETS_URL names"},
 	} {
 		broker, counters := fakeBroker(t)
-		defer broker.Close()
+		t.Cleanup(broker.Close)
 		if kind.settings == nil {
 			counters.hideSettings()
 		} else {
@@ -436,6 +439,7 @@ func TestNoSessionLineNamesAHostOrAStoreID(t *testing.T) {
 		host := strings.TrimPrefix(broker.URL, "http://")
 		for _, form := range forms {
 			t.Run(kind.name+"/"+strings.Join(form.args, " "), func(t *testing.T) {
+				t.Parallel()
 				stdout, stderr, exit := runAgentSecrets(t, binary, broker.URL, keyDir, nil, form.args...)
 				output := stdout + stderr
 				if exit != form.exit {
@@ -483,7 +487,7 @@ func TestWhatAScriptReadsIsUnchanged(t *testing.T) {
 	binary := buildAgentSecrets(t)
 	keyDir := newKeyDir(t)
 	broker, _ := fakeBroker(t)
-	defer broker.Close()
+	t.Cleanup(broker.Close)
 	// unreached is a port this test holds that refuses each dial.
 	unreached := "http://" + testport.Refused(t)
 	for _, row := range []struct {
@@ -511,6 +515,7 @@ func TestWhatAScriptReadsIsUnchanged(t *testing.T) {
 		{"exec, the child's own exit", broker.URL, []string{"GRANT_ME", "--", "sh", "-c", "exit 9"}, 9, ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			stdout, stderr, exit := runAgentSecrets(t, binary, row.base, keyDir, nil, row.args...)
 			if exit != row.exit || stdout != row.stdout {
 				t.Fatalf("exit %d, stdout %q (stderr %q); want %d, %q", exit, redactSecrets(stdout), redactSecrets(stderr), row.exit, row.stdout)
@@ -526,7 +531,7 @@ func TestExecFormRefusalsNameWhereItLooked(t *testing.T) {
 	t.Parallel()
 	binary := buildAgentSecrets(t)
 	broker, _ := fakeBroker(t)
-	defer broker.Close()
+	t.Cleanup(broker.Close)
 	keyDir := newKeyDir(t)
 
 	for _, row := range []struct {
@@ -537,6 +542,7 @@ func TestExecFormRefusalsNameWhereItLooked(t *testing.T) {
 		{"UNRELEASED_ME", 1},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			stdout, stderr, exit := runAgentSecrets(t, binary, broker.URL, keyDir, nil,
 				row.name, "--", "sh", "-c", "echo the-child-ran")
 			if exit != row.exit || strings.Contains(stdout, "the-child-ran") {
@@ -621,6 +627,7 @@ func TestABrokerThatCannotBeReachedSaysSo(t *testing.T) {
 		{"nothing listening", "http://127.0.0.1:1", "the connection was refused", []string{"self"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			stdout, stderr, exit := runResolved(t, hosts, row.base, keyDir, nil, row.args...)
 			if exit == 0 || strings.Contains(stdout, "the-child-ran") {
 				t.Fatalf("exit = %d, stdout %q; want a refusal and no command run", exit, stdout)
@@ -676,6 +683,7 @@ func TestEveryUnreachableFailureIsClassified(t *testing.T) {
 		{"an error none of these covers", errors.New("something unforeseen"), "the request to the broker at secrets.internal.example failed", "answered"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
 			err := unreachable(cipheraddr.New(base), http.MethodGet, base+"/v1/enrollments/self", &url.Error{Op: "Get", URL: base, Err: row.err})
 			var unreached *unreachableError
 			if !errors.As(err, &unreached) {
@@ -702,7 +710,7 @@ func TestEveryUnreachableFailureIsClassified(t *testing.T) {
 // cache planted in the test process's own home and state directory, as on a developer's machine
 // where someone ran `agent-secrets login`: the binary runAgentSecrets starts reads none of them.
 func TestAHelperFailureNamesTheHelperNotTheBroker(t *testing.T) {
-	// Not parallel: it sets environment variables of the whole process (main.plantHostSignIn, t.Setenv at source_test.go:754).
+	// Not parallel: it sets environment variables of the whole process (main.plantHostSignIn, its t.Setenv of HOME, XDG_STATE_HOME, XDG_CONFIG_HOME and AGENT_SECRETS_SIGNIN_DIR).
 	binary := buildAgentSecrets(t)
 	socket, _ := fakeHelper(t, helper.Response{
 		Code:  helper.CodeSign,
