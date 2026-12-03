@@ -393,6 +393,17 @@
       "dispatch_only": true
     },
     {
+      "script": "answer-scope-host.sh",
+      "go_version_file": "packages/daemon/go.mod",
+      "apt": [],
+      "bun": false,
+      "omp": false,
+      "evidence_variable": "ANSWER_SCOPE_EVIDENCE_DIR",
+      "timeout_minutes": 20,
+      "why_hosted": "The amd64 Ubuntu 24.04 VM has passwordless sudo for loginctl enable-linger on the runner account and systemd with cgroup v2. The proof checks memory delegation and builds both binaries from the checkout without a worker image.",
+      "jj": false
+    },
+    {
       "script": "tar-pin.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],
