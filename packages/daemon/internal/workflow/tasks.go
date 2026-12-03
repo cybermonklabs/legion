@@ -51,11 +51,10 @@ func tasksWaitingOn(stored *record.StoredPlan, task string) []string {
 // startReady is the one place a task of a plan starts at its first step, whatever the plan's count
 // of tasks, in the caller's transaction, on stored, the plan of issue's run as the caller read it
 // (nil for none, which starts nothing). It starts each task that waits and each of whose needs is
-// done, in task id order. It runs at the gate's opening (gateOpened, trigger TriggerGateOpened), at
-// each move of a task to done (transition, on that move's trigger), and after each version of the
-// plan taken once the work started (afterVersion, on none). cause is what made the tasks ready, as
-// a start that open children hold names it (childrenHold.Cause): the task that passed its last
-// step, or the version. No setting bounds how many tasks run at one time: the plan bounds it with
+// done, in task id order. It runs at the gate's opening (gateOpened, trigger TriggerGateOpened) and
+// at each move of a task to done (transition, on that move's trigger). cause is what made the tasks
+// ready, as a start that open children hold names it (childrenHold.Cause): the task that passed
+// its last step. No setting bounds how many tasks run at one time: the plan bounds it with
 // each task's needs, so tasks that need nothing of each other start in one transaction.
 //
 // Each start gives its task its branch first (startTaskCopy), and then does what the move out of
@@ -150,7 +149,10 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 			return err
 		}
 		written, stored = moved, s.plan
-		role := phase.RoleFor(steps[0])
+		// The role the start starts, read after arrive, on the walk moveTask moved to the task's
+		// first step: the role that step names (Walk.endingRole), at step a role the deployment
+		// defines, as transition reads the role it starts.
+		role := s.walk.endingRole(steps[0])
 		if err := e.clearHandoff(ctx, tx, issue.Key, role); err != nil {
 			return err
 		}
@@ -185,9 +187,10 @@ func (e *Engine) startReady(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 // Dispatch children of s's issue that hold it, in the caller's transaction, as the transition's
 // guard holds the start its row chose (holdForChildren): the task, which waits for that step, moves
 // to it, running (moveTask), and the issue moves to awaiting_children in place of the start
-// (awaitChildren), holding it on the task's row with the task the step's worker would have been
-// given, composed as startReady's start composes it (task), and cause, what made the task ready, as
-// what the start was for. No role is started, and no step ends, since the task stood at no act.
+// (awaitChildren), holding it on the issue (record.Issue.ChildrenWait) with the task the step's
+// worker would have been given, composed as startReady's start composes it (task), and cause, what
+// made the task ready, as what the start was for. No role is started, and no step ends, since the
+// task stood at no act.
 func (e *Engine) holdFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, first phase.Phase, cause string, open []record.OpenChild) error {
 	moved := s
 	if err := e.moveTask(ctx, tx, &moved, first, record.TaskRunning); err != nil {

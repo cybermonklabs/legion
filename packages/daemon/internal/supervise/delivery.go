@@ -150,9 +150,9 @@ type Delivery struct {
 	// operator's own, a resume.
 	RetroRun RetroRun
 	// PlanTask is the id of the plan task whose step this task starts, from the start row that
-	// queued it (RequestDeliver.PlanTask, record.SuperviseRequest.PlanTask). The send-time read of
-	// a held task's text reads its own task by it (Deps.TaskText), so no word of the task's text is
-	// read for which task it is. A task of a run with no plan rows, an operator's own, the
+	// queued it (RequestDeliver.PlanTask, record.SuperviseRequest.PlanTask), which the claim store
+	// keeps with the delivery. The send-time read of a held task's text (Deps.TaskText) reads the
+	// plan's one task, not this field. A task of a run with no plan rows, an operator's own, the
 	// daemon's own and one an earlier release queued carry none.
 	PlanTask    string
 	Phase       phase.Phase

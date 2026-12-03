@@ -1,22 +1,12 @@
 package workflow
 
 import (
-	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
-)
-
-// The texts of task a in the tests of this file: the one its first step is told (seedTasks), and
-// the one a later version gives it.
-const (
-	aWas = "Do a."
-	aNow = "Do a. Write its manual too."
 )
 
 // twoRunning starts the plan of root, standing at admitted with its admission slot, of three
@@ -37,33 +27,6 @@ func twoRunning(t *testing.T, pool *pgxpool.Pool, engine *Engine, root record.Is
 	assertTask(t, tasks, "b", record.TaskRunning, stepPlace(1))
 	assertTask(t, tasks, "c", record.TaskWaiting, record.TaskPlace{})
 }
-
-// twoTasks is a version of the plan twoRunning writes: a with aText, b with bText and bSteps (its
-// steps as words), and c with cText.
-func twoTasks(t *testing.T, root record.Issue, version int, aText, bText string, bSteps []string, cText string) intake.PlanGiven {
-	t.Helper()
-	steps, err := plan.ParseSteps(strings.Join(bSteps, " "))
-	if err != nil {
-		t.Fatalf("the steps %v: %v", bSteps, err)
-	}
-	return laterVersion(t, root.Key, root.Generation, version,
-		plan.Task{ID: "a", Text: aText, Steps: []plan.Step{{Role: "implementer"}, {Role: "reviewer"}}},
-		plan.Task{ID: "b", Text: bText, Steps: steps},
-		plan.Task{ID: "c", Text: cText, Needs: []string{"a", "b"}, Steps: []plan.Step{{Role: "tester"}}})
-}
-
-// bSteps are b's steps as twoRunning writes them.
-var bSteps = []string{"planner", "implementer:b"}
-
-// retextA applies version of the plan twoRunning writes that changes only a's text, to aNow, while
-// a and b run, and fails unless Legion takes it.
-func retextA(t *testing.T, pool *pgxpool.Pool, engine *Engine, root record.Issue, version int) {
-	t.Helper()
-	mustTake(t, "the version that changes a's text alone", applyFacts(t, pool, engine)("version-a-text",
-		twoTasks(t, root, version, aNow, "Do b.", bSteps, "Do c.")))
-}
-
-// holdsText fails unless task holds want as the text of its task's block, a line of its own inside
 
 // tasksIn is each task of stored by its id.
 func tasksIn(stored *record.StoredPlan) map[string]record.PlanTask {

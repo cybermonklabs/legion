@@ -1357,8 +1357,8 @@ func scanClaim(row pgx.Row) (supervise.Claim, error) {
 			// or none, which reads as none. An id holds the task only where it is the current look
 			// id of the look the task names (record.LookHolds).
 			LookID: lookID,
-			// A delivery a release before this one wrote names no plan task, which the send-time
-			// read of its text reads as the plan's one task (workflow.SentTask).
+			// A delivery a release before this one wrote names no plan task. The send-time read of
+			// a task's text reads its plan's one task (the daemon's withTextInForce), not this.
 			PlanTask: planTask,
 		}
 	}

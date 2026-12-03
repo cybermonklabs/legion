@@ -173,10 +173,10 @@ func (s *Postgres) ReleaseTask(ctx context.Context, tx pgx.Tx, issue string, gen
 }
 
 // SetHeldStart writes start as the start of task of the plan of issue at generation that the open
-// Dispatch children of its issue hold (PlanTask.HeldStart), in place of what the task held: the
-// move into awaiting_children writes it on a task of a plan of several, which stands running at the
-// place of that start, and the return out of awaiting_children clears it with the zero HeldStart as
-// it sends it (workflow's awaitChildren and ReturnFromChildren). A start holds its phase, one
+// Dispatch children of its issue hold (PlanTask.HeldStart), in place of what the task held, on a
+// task that stands running at the place of that start, and the zero HeldStart clears it. No write
+// of the workflow calls it at this release: the move into awaiting_children writes its wait on the
+// issue (Issue.ChildrenWait) whatever the plan's count of tasks. A start holds its phase, one
 // OpenChildHolds accepts, its task and its reason, and the zero HeldStart none of them. A start
 // that is neither, a start on a task that is not running, and a task the plan does not hold are
 // refused, naming it; the zero HeldStart clears the start of a task in any state.

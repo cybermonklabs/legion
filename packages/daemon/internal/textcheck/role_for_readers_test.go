@@ -112,12 +112,13 @@ var roleForReaders = map[readerSite]roleForReader{
 	// R9's exemption reads (samePhaseExempt) only past record.OpenChildHolds, the role whose step a
 	// move of the task ends and the role it starts (Engine.transition), whose notice of the move out
 	// of admitted names no role (noticeFor), the role a return out of awaiting_children starts
-	// (Engine.ReturnFromChildren) and the role a restart starts at a task's first step
-	// (Engine.startAtFirstStep), neither of which is admitted's, the role whose claim the start of a
-	// step names (Engine.startAgent, Engine.upgradedStart), which runs no step at admitted, the role
-	// the notice of a task its owner stopped names (Engine.taskStopped), the architect at admitted as
-	// at accepting, where the stop ends no process, and the role of a held or stopped task's step that
-	// a fact of a role is read on (Engine.scopeOfRole), which picks a task and starts nothing.
+	// (Engine.ReturnFromChildren), the role a restart starts at a task's first step
+	// (Engine.startAtFirstStep) and the role of the first step of each task whose needs are done
+	// (Engine.startReady), none of which is admitted's, the role whose claim the start of a step
+	// names (Engine.startAgent, Engine.upgradedStart), which runs no step at admitted, the role the
+	// notice of a task its owner stopped names (Engine.taskStopped), the architect at admitted as at
+	// accepting, where the stop ends no process, and the role of a held or stopped task's step that a
+	// fact of a role is read on (Engine.scopeOfRole), which picks a task and starts nothing.
 	{file: "internal/workflow/line.go", fn: "Walk.endingRole"}: {calls: 1, test: "TestParentWaitsHoldsEveryPhaseStart"},
 	// The role of the held step at the phase the hold is from, a held task's own step there first
 	// (RunningAt); a held phase is never admitted.
@@ -129,7 +130,6 @@ var roleForReaders = map[readerSite]roleForReader{
 	{file: "internal/workflow/standing.go", fn: "reportsBefore"}:                       {calls: 1, test: "TestATaskNamesItsWorkingCopyItsStepAndTheReportsBeforeIt"},
 	{file: "internal/workflow/standing.go", fn: "workingCopyOf"}:                       {calls: 1, test: "TestWorkingCopyNamesTheDirectoryOfThePhasesWorker"},
 	{file: "internal/workflow/steps.go", fn: "Engine.upgradedStart"}:                   {calls: 1, test: "TestAnIssueAtAdmittedRunsNoStep"},
-	{file: "internal/workflow/tasks.go", fn: "Engine.startReady"}:                      {calls: 1, test: "TestTasksOfTwoRolesEachStartWhenTheirNeedsAreDone"},
 	// Whether a task stands at its owner's acceptance, the running step at accepting alone, which a
 	// CI settlement wakes the owning architect for; never admitted.
 	{file: "internal/workflow/wake.go", fn: "taskAtAcceptance"}: {calls: 1, test: "TestASettlementWakesTheOwnerOfATasksAcceptanceAndTheOtherTasksWorker"},

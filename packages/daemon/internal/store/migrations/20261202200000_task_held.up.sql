@@ -26,9 +26,8 @@
 -- pending_task_deliveries.plan_task is the plan task whose step a claim's pending task starts
 -- (supervise.Delivery.PlanTask), as the start that queued it named it (record.SuperviseRequest's
 -- PlanTask), and '' for a task that names none: the task of a run with no plan rows, an operator's
--- own and the daemon's own, and every task the upgrade finds. The send of a held task reads the
--- text of its own task by it (workflow.SentTask), and reads a task that names none as of its
--- plan's one task where the plan holds one.
+-- own and the daemon's own, and every task the upgrade finds. The claim store keeps it with the
+-- delivery; the send of a held task reads the text of its plan's one task, and not this column.
 --
 -- Each task the upgrade finds keeps its row, with no hold reason and no start held, but one: the
 -- running task of each issue held at the upgrade, at the issue's generation, is written held with

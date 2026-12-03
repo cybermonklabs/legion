@@ -196,10 +196,10 @@ func TestAClaimRoundTripsTheRetroRunItServesAndTheRetroRunOfItsTask(t *testing.T
 }
 
 // The plan task a pending task's start named (pending_task_deliveries.plan_task) round-trips with
-// the delivery, as a restart reads it: the send of a held task reads the text of its own task by it
-// (workflow.SentTask), so a delivery rebuilt without it would be sent its plan's one task's text,
-// or none, and one rebuilt with another task's id that task's text. The write of the claim's next
-// task, which names none, leaves none of it on the row.
+// the delivery, as a restart reads it, so a delivery rebuilt from the row names the task its start
+// was made for; the send of a held task reads the text of its plan's one task (the daemon's
+// withTextInForce) and not this field. The write of the claim's next task, which names none, leaves
+// none of it on the row.
 func TestADeliveryRoundTripsThePlanTaskItsStartNamed(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
