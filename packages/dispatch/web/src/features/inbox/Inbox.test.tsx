@@ -2792,16 +2792,20 @@ test("a snooze out when the control is drawn for another ask holds the row of th
 // `Inbox.reading-view.test.tsx`'s.
 // ----------------------------------------------------------------------------------------
 
-/** The width the Inbox shows its reading column from (`READING_PANE_QUERY`, 1280 px). happy-dom
- *  answers `matchMedia` from the window it is given, so the window is the whole fixture. */
-function widenToReadingPane(): () => void {
+/** happy-dom answers `matchMedia` from the dimensions of its window. */
+function setInboxViewport(size: { width: number; height?: number }): () => void {
   const window_ = window as unknown as {
-    happyDOM: { setViewport(size: { width: number }): void };
+    happyDOM: { setViewport(size: { width: number; height?: number }): void };
     innerWidth: number;
   };
-  const was = window_.innerWidth;
-  window_.happyDOM.setViewport({ width: 1440 });
-  return () => window_.happyDOM.setViewport({ width: was });
+  const was = { height: window.innerHeight, width: window_.innerWidth };
+  window_.happyDOM.setViewport(size);
+  return () => window_.happyDOM.setViewport(was);
+}
+
+/** The reading column is drawn from 1280 px. */
+function widenToReadingPane(): () => void {
+  return setInboxViewport({ width: 1440 });
 }
 
 test("from 1280 px the Inbox is two columns: short rows in the list, the question in the pane", async () => {
@@ -5789,8 +5793,9 @@ function markOf(id: string): HTMLElement {
   return within(shortRow(id)).getByRole("checkbox");
 }
 
-function layDismissedRows(boxTestId: string): () => void {
+function layDismissedRows(boxTestId: string, pageScroll: boolean): () => void {
   const realRect = Element.prototype.getBoundingClientRect;
+  const boxSelector = `[data-testid="${boxTestId}"]`;
   const isBox = (element: Element) => element.getAttribute("data-testid") === boxTestId;
   const listIn = (box: Element) =>
     [...box.querySelectorAll("ul")].find((list) => list.querySelector("[data-inbox-row]") !== null);
@@ -5798,14 +5803,15 @@ function layDismissedRows(boxTestId: string): () => void {
     this: Element
   ) {
     if (isBox(this)) return new DOMRect(0, 0, 800, DISMISSED_BOX_PX);
-    const box = this.closest<HTMLElement>(`[data-testid="${boxTestId}"]`);
+    const box = this.closest<HTMLElement>(boxSelector);
     if (box === null) return realRect.call(this);
+    const scrollTop = pageScroll ? window.scrollY : box.scrollTop;
     const row = this.closest("[data-inbox-row][data-index]");
     if (row !== null) {
       const top = Number(row.getAttribute("data-index")) * DISMISSED_STRIDE_PX;
-      return new DOMRect(0, top - box.scrollTop, 800, DISMISSED_ROW_PX);
+      return new DOMRect(0, top - scrollTop, 800, DISMISSED_ROW_PX);
     }
-    if (this === listIn(box)) return new DOMRect(0, -box.scrollTop, 800, 0);
+    if (this === listIn(box)) return new DOMRect(0, -scrollTop, 800, 0);
     return realRect.call(this);
   });
   const sizes: Record<string, (element: HTMLElement) => number | undefined> = {
@@ -5818,7 +5824,13 @@ function layDismissedRows(boxTestId: string): () => void {
           : undefined,
     offsetWidth: (element) => (isBox(element) ? 800 : undefined),
     scrollHeight: (element) => {
-      const list = isBox(element) ? listIn(element) : undefined;
+      const box =
+        pageScroll && element === document.documentElement
+          ? document.querySelector(boxSelector)
+          : isBox(element)
+            ? element
+            : null;
+      const list = box === null ? undefined : listIn(box);
       if (!list) return undefined;
       const drawn = list.querySelectorAll("[data-inbox-row][data-index]").length;
       const padding =
@@ -5846,10 +5858,11 @@ function layDismissedRows(boxTestId: string): () => void {
   };
 }
 
-async function scrollDismissedBox(box: HTMLElement, top: number): Promise<void> {
+async function scrollDismissed(scroller: HTMLElement | Window, top: number): Promise<void> {
   act(() => {
-    box.scrollTop = top;
-    box.dispatchEvent(new Event("scroll"));
+    if (scroller instanceof HTMLElement) scroller.scrollTop = top;
+    else scroller.scrollTo({ top });
+    scroller.dispatchEvent(new Event("scroll"));
   });
   await endWindowScroll();
 }
@@ -5870,11 +5883,18 @@ function DismissedDrawer() {
 
 function openDismissed(
   pages: () => readonly (readonly MyReplyRow[])[],
-  where: "page" | "drawer" = "page"
+  where: "page" | "narrow page" | "drawer" = "page"
 ) {
-  const narrow = where === "page" ? widenToReadingPane() : undefined;
-  const boxId = where === "page" ? "inbox-list" : "inbox-drawer";
-  const restoreLayout = layDismissedRows(boxId);
+  const pageScroll = where === "narrow page";
+  const restoreViewport = pageScroll
+    ? setInboxViewport({ height: DISMISSED_BOX_PX, width: 1000 })
+    : where === "page"
+      ? widenToReadingPane()
+      : undefined;
+  const pageTop = window.scrollY;
+  if (pageScroll) window.scrollTo({ top: 0 });
+  const boxId = where === "drawer" ? "inbox-drawer" : "inbox-list";
+  const restoreLayout = layDismissedRows(boxId, pageScroll);
   const listReplies = spyOn(api, "listMyReplies").mockImplementation(async ({ state, cursor }) => {
     if (state !== "dismissed") return threadsAnswer([]);
     const index = cursor === undefined ? 0 : Number(cursor.replace("page-", ""));
@@ -5891,10 +5911,10 @@ function openDismissed(
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   const view = render(
-    <MemoryRouter initialEntries={[where === "page" ? "/?show=dismissed" : "/agents"]}>
+    <MemoryRouter initialEntries={[where === "drawer" ? "/agents" : "/?show=dismissed"]}>
       <QueryClientProvider client={client}>
         <KeymapProvider>
-          <main>{where === "page" ? <Inbox /> : <DismissedDrawer />}</main>
+          <main>{where === "drawer" ? <DismissedDrawer /> : <Inbox />}</main>
         </KeymapProvider>
       </QueryClientProvider>
     </MemoryRouter>
@@ -5912,7 +5932,8 @@ function openDismissed(
       listReplies.mockRestore();
       for (const read of reads) read.mockRestore();
       restoreLayout();
-      narrow?.();
+      if (pageScroll) window.scrollTo({ top: pageTop });
+      restoreViewport?.();
     },
   };
 }
@@ -5928,7 +5949,7 @@ describe("the Dismissed window", () => {
       const moves = watchMoves();
       try {
         const top = 40 * DISMISSED_STRIDE_PX;
-        await scrollDismissedBox(box, top);
+        await scrollDismissed(box, top);
         await afterFrameAndTasks();
         expect(rowIds()).not.toContain(dismissedId(5));
         expect(document.activeElement).toBe(document.body);
@@ -5953,7 +5974,7 @@ describe("the Dismissed window", () => {
       const moves = watchMoves();
       try {
         const top = 40 * DISMISSED_STRIDE_PX;
-        await scrollDismissedBox(box, top);
+        await scrollDismissed(box, top);
         await afterFrameAndTasks();
         expect(rowIds()).not.toContain(dismissedId(5));
         expect(document.activeElement).toBe(box);
@@ -5968,15 +5989,106 @@ describe("the Dismissed window", () => {
     }
   });
 
+  test.each([
+    { delta: 1, key: "j", where: "narrow page" },
+    { delta: -1, key: "k", where: "drawer" },
+  ] as const)("$where: $key steps from a windowed-out row", async ({ delta, key, where }) => {
+    const view = openDismissed(() => [dismissedThreads(80)], where);
+    const user = userEvent.setup();
+    try {
+      await waitFor(() => expect(rowIds()).toContain(dismissedId(1)));
+      expect(selectedIds()).toEqual([]);
+      const box = view.box();
+      const scroller = where === "drawer" ? box : window;
+      const origin = dismissedId(25);
+      const target = dismissedId(25 + delta);
+      await scrollDismissed(scroller, 22 * DISMISSED_STRIDE_PX);
+      const mark = markOf(origin);
+      act(() => mark.focus());
+      expect(mark).toHaveFocus();
+
+      const away = 68 * DISMISSED_STRIDE_PX;
+      await scrollDismissed(scroller, away);
+      expect(rowIds()).not.toContain(origin);
+      expect(rowIds()).not.toContain(target);
+      expect(document.activeElement).toBe(where === "drawer" ? box : document.body);
+      expect(scroller instanceof HTMLElement ? scroller.scrollTop : scroller.scrollY).toBe(away);
+
+      await user.keyboard(key);
+      const requested = scroller instanceof HTMLElement ? scroller.scrollTop : scroller.scrollY;
+      expect(requested).toBeLessThan(away);
+      // happy-dom does not deliver the scroll event for the key's scroll request.
+      await scrollDismissed(scroller, requested);
+      expect(shortRow(target)).toHaveFocus();
+      expect(selectedIds()).toEqual([]);
+    } finally {
+      view.close();
+    }
+  });
+
+  test.each([
+    "another control takes focus and blurs",
+    "the origin leaves the loaded rows and returns",
+    "the focused control blurs before scrolling",
+  ] as const)("Dismissed roving starts at the first row when %s", async (change) => {
+    const loaded = dismissedThreads(80);
+    let held = loaded;
+    const view = openDismissed(() => [held], "narrow page");
+    const user = userEvent.setup();
+    try {
+      await waitFor(() => expect(rowIds()).toContain(dismissedId(1)));
+      await scrollDismissed(window, 22 * DISMISSED_STRIDE_PX);
+      const mark = markOf(dismissedId(25));
+      act(() => mark.focus());
+      expect(mark).toHaveFocus();
+      if (change === "the focused control blurs before scrolling") {
+        await act(async () => mark.blur());
+        expect(document.activeElement).toBe(document.body);
+      }
+
+      const away = 68 * DISMISSED_STRIDE_PX;
+      await scrollDismissed(window, away);
+      expect(rowIds()).not.toContain(dismissedId(25));
+      expect(document.activeElement).toBe(document.body);
+      if (change === "another control takes focus and blurs") {
+        await user.keyboard("f");
+        const search = screen.getByRole("searchbox", { name: "Search asks" });
+        expect(search).toHaveFocus();
+        act(() => search.blur());
+      } else if (change === "the origin leaves the loaded rows and returns") {
+        const queryKey = dismissedThreadsQuery().queryKey;
+        const list = view.box();
+        held = loaded.filter((thread) => thread.thread_id !== "d25");
+        await act(() => view.client.refetchQueries({ queryKey }));
+        await waitFor(() =>
+          expect(list.querySelector("[data-inbox-row]")).toHaveAttribute("aria-setsize", "79")
+        );
+        held = loaded;
+        await act(() => view.client.refetchQueries({ queryKey }));
+        await waitFor(() =>
+          expect(list.querySelector("[data-inbox-row]")).toHaveAttribute("aria-setsize", "80")
+        );
+        expect(rowIds()).not.toContain(dismissedId(25));
+      }
+      expect(document.activeElement).toBe(document.body);
+
+      await user.keyboard("j");
+      await scrollDismissed(window, window.scrollY);
+      expect(shortRow(dismissedId(1))).toHaveFocus();
+    } finally {
+      view.close();
+    }
+  });
+
   test("a row scrolled out of the window is drawn again when the person scrolls back", async () => {
     const view = openDismissed(() => [dismissedThreads(60)]);
     try {
       await waitFor(() => expect(rowIds()).toContain(dismissedId(5)));
       const first = rowIds();
       const box = view.box();
-      await scrollDismissedBox(box, 40 * DISMISSED_STRIDE_PX);
+      await scrollDismissed(box, 40 * DISMISSED_STRIDE_PX);
       expect(rowIds()).not.toContain(dismissedId(5));
-      await scrollDismissedBox(box, 0);
+      await scrollDismissed(box, 0);
       expect(rowIds()).toEqual(first);
     } finally {
       view.close();
@@ -6092,7 +6204,7 @@ describe("the Dismissed window", () => {
         await waitFor(() => expect(rowIds()).not.toContain(originId));
       }
 
-      await scrollDismissedBox(box, assigned);
+      await scrollDismissed(box, assigned);
       if (change === "the origin leaves the window") {
         expect(shortRow(target)).toHaveAttribute("aria-setsize", "60");
         expect(shortRow(target)).toHaveFocus();
@@ -6114,10 +6226,10 @@ describe("the Dismissed window", () => {
       expect(view.cursors()).toEqual([]);
       const box = view.box();
       const loadedEnd = 40 * DISMISSED_STRIDE_PX - DISMISSED_GAP_PX;
-      await scrollDismissedBox(box, loadedEnd - DISMISSED_BOX_PX);
+      await scrollDismissed(box, loadedEnd - DISMISSED_BOX_PX);
       await afterFrameAndTasks();
       expect(view.cursors()).toEqual(["page-1"]);
-      await scrollDismissedBox(box, loadedEnd);
+      await scrollDismissed(box, loadedEnd);
       await waitFor(() => expect(rowIds()).toContain(dismissedId(50)));
       expect(view.cursors()).toEqual(["page-1"]);
     } finally {

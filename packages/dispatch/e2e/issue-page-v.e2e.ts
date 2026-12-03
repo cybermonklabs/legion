@@ -25,6 +25,7 @@ import {
   recordCheckResult,
   retractCheckResult,
 } from "./api";
+import { tabWalk } from "./focus";
 import { nextFrames } from "./frames";
 import { seedWholeIssue, type WholeIssueSeed } from "./issue-layout-seed";
 import { HEAD_SHA, PROJECT } from "./issue-layout-seed-support";
@@ -63,7 +64,6 @@ import {
   refuseBlocksRead,
   STATEMENT_B_WORDS,
   seedLinkedChecks,
-  tabWalk,
   verificationBody,
   verificationCard,
   verificationCardBoxes,
@@ -656,10 +656,10 @@ test("the Verification view draws a check's links, its agent's role and a child'
         6 * 24 + 1
       );
       const link = statementA.locator(`[data-verification-check-words] a[href="${RUNBOOK}"]`);
-      const tabTo = tabWalk(page, 20);
+      const walk = tabWalk(page, 20);
       if (width === 1440) {
         await verificationChip(page, "all").focus();
-        await tabTo(
+        await walk(
           more,
           `Tab from the chip All does not reach statement A's "more" at ${width} px`
         );
@@ -685,7 +685,7 @@ test("the Verification view draws a check's links, its agent's role and a child'
         `two pieces of text are drawn over each other with statement A opened at ${width} px`
       ).toEqual([]);
       if (width === 1440) {
-        await tabTo(
+        await walk(
           link,
           `Tab from statement A's "more" does not reach the link in the check's words at ${width} px`
         );
@@ -862,12 +862,12 @@ test("the Verification view is worked by the keyboard alone", async ({ browser }
     ).toEqual([]);
 
     // Tab alone, at most 40 presses, reaches each control in reading order, and Enter works it.
-    const tabTo = tabWalk(page, 40);
+    const walk = tabWalk(page, 40);
     expect(
-      await tabTo(verificationChip(page, "all"), "Tab does not reach the chip All"),
+      await walk(verificationChip(page, "all"), "Tab does not reach the chip All"),
       "the first Tab after t k reaches another control than the chip All"
     ).toBe(1);
-    await tabTo(verificationChip(page, "not_met"), "Tab does not reach the chip Not met");
+    await walk(verificationChip(page, "not_met"), "Tab does not reach the chip Not met");
     await page.keyboard.press("Enter");
     await expect
       .poll(async () => (await verificationCards(page)).map((card) => card.id), {
@@ -881,7 +881,7 @@ test("the Verification view is worked by the keyboard alone", async ({ browser }
       })
       .toBe(statements.length);
     const check1 = verificationCheck(page, checkOf(1));
-    await tabTo(
+    await walk(
       check1.locator("[data-verification-check-words]"),
       "Tab does not reach check 1's words"
     );
@@ -889,7 +889,7 @@ test("the Verification view is worked by the keyboard alone", async ({ browser }
       rowBody(check1).first(),
       "the focus on check 1's words does not open its facts"
     ).toBeVisible();
-    await tabTo(
+    await walk(
       rowBody(check1)
         .getByRole("button", { exact: true, name: CONTROL_LABELS.copy_command })
         .first(),
@@ -901,7 +901,7 @@ test("the Verification view is worked by the keyboard alone", async ({ browser }
         message: "Enter on the copy control does not put check 1's whole command on the clipboard",
       })
       .toBe(command);
-    await tabTo(
+    await walk(
       check1.locator("[data-verification-earlier]"),
       "Tab does not reach check 1's line of earlier results"
     );

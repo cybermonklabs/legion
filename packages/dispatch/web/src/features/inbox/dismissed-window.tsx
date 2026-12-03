@@ -36,7 +36,13 @@ export const DISMISSED_CARD_ROW_PX = 120;
 export interface DismissedWindowHandle {
   /** Focuses a loaded row, scrolling to it first if it is not drawn yet. */
   focusRow: (id: string, index: number, align?: "auto" | "center") => void;
+  /** The still-loaded row whose focus fell to the page or drawer when the window passed it. */
+  windowedOrigin: () => string | undefined;
 }
+
+type RowFocus =
+  | { readonly element: Element; readonly id: string }
+  | { readonly fallback: HTMLElement | null; readonly id: string };
 
 interface DismissedWindowProps {
   /** The list column's or drawer's scroller; undefined when the page scrolls. */
@@ -122,7 +128,7 @@ function DismissedRows({
     readonly originId: string | undefined;
   } | null>(null);
   const askedCursor = useRef<string | undefined>(undefined);
-  const focusedIn = useRef<{ readonly element: Element; readonly id: string } | null>(null);
+  const focusedIn = useRef<RowFocus | null>(null);
   const drawnRow = (id: string) =>
     list.current?.querySelector<HTMLElement>(`[${ROW_ATTRIBUTE}="${CSS.escape(id)}"]`) ?? null;
 
@@ -143,6 +149,13 @@ function DismissedRows({
       pendingFocus.current = { id, origin, originId };
       virtualizer.scrollToIndex(index, { align });
     },
+    windowedOrigin: () => {
+      const noted = focusedIn.current;
+      if (noted === null || !("fallback" in noted)) return undefined;
+      const atFallback =
+        noted.fallback === null ? focusLost() : document.activeElement === noted.fallback;
+      return atFallback ? noted.id : undefined;
+    },
   }));
 
   // The header above the list can change height between commits. Measure from the scroll origin.
@@ -157,11 +170,13 @@ function DismissedRows({
     if (Math.abs(start - virtualizer.options.scrollMargin) >= 1) onMargin(start);
   });
 
-  // A different control taking focus spends the request, even if it leaves again before a redraw.
+  // A real move spends both the pending request and the noted row, even if the new control
+  // blurs before the next redraw. The list's onFocus records the new row, if any.
   useLayoutEffect(() => {
     const cancelOnFocus = (event: FocusEvent) => {
       const pending = pendingFocus.current;
       if (pending !== null && event.target !== pending.origin) pendingFocus.current = null;
+      focusedIn.current = null;
     };
     document.addEventListener("focusin", cancelOnFocus, true);
     return () => document.removeEventListener("focusin", cancelOnFocus, true);
@@ -199,15 +214,34 @@ function DismissedRows({
     if (index !== -1) virtualizer.scrollToIndex(index, { align: "auto" });
   }, [hand]);
 
+  useLayoutEffect(() => {
+    const noted = focusedIn.current;
+    if (noted !== null && "fallback" in noted && !rows.some((row) => rowId(row) === noted.id)) {
+      focusedIn.current = null;
+    }
+  }, [rows]);
+
   // Scrolling a focused row out of the window is not a removal of that row from the list.
   // Do not pull the reader back to it. In a modal drawer, focus the drawer itself, not the page.
   useLayoutEffect(() => {
     const noted = focusedIn.current;
-    if (noted === null || noted.element.isConnected || pendingFocus.current !== null) return;
+    if (
+      noted === null ||
+      "fallback" in noted ||
+      noted.element.isConnected ||
+      pendingFocus.current !== null
+    ) {
+      return;
+    }
     focusedIn.current = null;
-    if (!focusLost() || !rows.some((row) => rowId(row) === noted.id)) return;
-    const modal = list.current?.closest<HTMLElement>('[role="dialog"][aria-modal="true"]');
-    if (modal != null) focusOwnStop(modal);
+    if (!focusLost() || drawnRow(noted.id) !== null || !rows.some((row) => rowId(row) === noted.id))
+      return;
+    const modal = list.current?.closest<HTMLElement>('[role="dialog"][aria-modal="true"]') ?? null;
+    if (modal !== null) focusOwnStop(modal);
+    // Record the fallback after focusOwnStop's synchronous focusin. A later focusin spends it.
+    if (modal === null || document.activeElement === modal) {
+      focusedIn.current = { fallback: modal, id: noted.id };
+    }
   });
 
   const items = virtualizer.getVirtualItems();
@@ -226,6 +260,21 @@ function DismissedRows({
   return (
     <ul
       className="flex flex-col gap-3"
+      onBlur={(event) => {
+        const noted = focusedIn.current;
+        if (noted === null || !("element" in noted) || noted.element !== event.target) return;
+        // On removal, blur can fire before the node disconnects. An ordinary blur leaves it
+        // connected, but a tab or window blur leaves it as activeElement.
+        queueMicrotask(() => {
+          if (
+            focusedIn.current === noted &&
+            noted.element.isConnected &&
+            document.activeElement !== noted.element
+          ) {
+            focusedIn.current = null;
+          }
+        });
+      }}
       onFocus={(event) => {
         const row = event.target.closest(`[${ROW_ATTRIBUTE}]`);
         const id = row?.getAttribute(ROW_ATTRIBUTE);

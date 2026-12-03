@@ -70,6 +70,7 @@ import {
 import { runDispatch } from "./dispatch-cli";
 import { documentEditor, indexedBlockAsk, needsYouCards } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
+import { tabWalk } from "./focus";
 import { nextFrames } from "./frames";
 import {
   historyScrollRange,
@@ -169,7 +170,6 @@ import {
 import { withIssuePage } from "./issue-page-option";
 import { approvalChip, viewportAt } from "./issue-page-p";
 import { openedRecord, recordEntry, threadsView } from "./issue-page-threads";
-import { tabWalk } from "./issue-page-v";
 import { seedLegionState } from "./legion-state-seed";
 import { commentWithBody } from "./margin-helpers";
 import { withoutScrollAnchoring } from "./mermaid-helpers";

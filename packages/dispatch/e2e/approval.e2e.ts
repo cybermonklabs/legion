@@ -1727,7 +1727,7 @@ test("the approval mark stands at one place on every row", async ({ browser }) =
     // title.
     for (const row of roomy) await expectOwnerBesideMarks(page, row);
 
-    // Below its width: the two cards. The Inbox page lists short rows there too (INFRA-5200), so
+    // Below its width: the two cards. The Inbox page lists short rows there too, so
     // the cards are the drawer's, opened over a page that draws no Inbox list of its own.
     await page.setViewportSize({ height: 768, width: 1024 });
     await openDrawer(page);
@@ -1773,7 +1773,7 @@ async function expectMarkAndKeyInCard(scope: Page | Locator, rowId: string): Pro
 // SLOW(>=2s): two issues seeded, a Verification document approved and then edited and polled
 // until stale, then the Inbox and the drawer over an issue page each read and measured to fit.
 // The two short rows beside the pane are read by the five states and the live change, at the
-// pane's width. Below the pane's width the Inbox page lists short rows too (INFRA-5200), and the
+// pane's width. Below the pane's width the Inbox page lists short rows too, and the
 // drawer each row as a card, a claim the desktop projects cannot make, so the row runs on the
 // phone projects alone. @phone @phone-only
 test("the approval mark at phone width @phone @phone-only", async ({ browser }) => {
@@ -1825,7 +1825,7 @@ test("the approval mark at phone width @phone @phone-only", async ({ browser }) 
     const page = await alice.newPage();
     await page.goto("/");
     expect(hasReadingPane(page)).toBe(false);
-    // Below the pane's width the Inbox page lists short rows (INFRA-5200), each wearing the mark,
+    // Below the pane's width the Inbox page lists short rows, each wearing the mark,
     // and draws no card in them.
     await expect(inboxRow(page, ask.id)).toBeVisible();
     await expect(page.getByTestId(`ask-${ask.id}`)).toHaveCount(0);

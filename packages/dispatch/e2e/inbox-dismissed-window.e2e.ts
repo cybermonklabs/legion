@@ -2,7 +2,7 @@ import { setLiveSessions } from "./agents";
 import { createIssue, createProject, dismissInbox } from "./api";
 import { countDismissedThreads, isDismissedPage, seedDismissedThreads } from "./dismissed-seed";
 import { expectWindowBounds, openDismissed, readWindow, row, WIDE } from "./dismissed-view";
-import { describeFocus, frameAndTask, holdsFocus, tabTo } from "./focus";
+import { describeFocus, frameAndTask, holdsFocus, tabWalk } from "./focus";
 import { drawer } from "./inbox-drawer";
 import { backToList, inboxList, paneScroller, readingViewOf } from "./inbox-pane";
 import { THREAD_SESSION } from "./inbox-threads";
@@ -59,7 +59,7 @@ test("a focused row scrolled out of the window is no loss of focus", async ({ br
 
     // Scrolling the focused row away neither focuses another row nor moves either scroller.
     await page.locator("body").focus();
-    await tabTo(page, mark(page, fifth), "the fifth row's checkbox", 120);
+    await tabWalk(page, 120)(mark(page, fifth), "Tab reaches the fifth row's checkbox");
     const pageAt = await page.evaluate(() => window.scrollY);
     const listAt = await scrollUntilGone(page, page, box, fifth);
     await frameAndTask(page);
@@ -113,7 +113,10 @@ test("a focused row scrolled out of the window is no loss of focus", async ({ br
     await chooseShow(page, "Dismissed", peek);
     await expect(row(peek, fifth)).toHaveCount(1);
     await expectWindowBounds(page, peek, opened.ids);
-    await tabTo(page, mark(peek, fifth), "the fifth row's checkbox in the drawer", 120);
+    await tabWalk(page, 120)(
+      mark(peek, fifth),
+      "Tab reaches the fifth row's checkbox in the drawer"
+    );
     const pageBefore = await page.evaluate(() => window.scrollY);
     const drawerAt = await scrollUntilGone(page, peek, peek, fifth);
     await frameAndTask(page);
@@ -121,6 +124,17 @@ test("a focused row scrolled out of the window is no loss of focus", async ({ br
     expect(await peek.evaluate((scroller) => scroller.scrollTop)).toBe(drawerAt);
     expect(await page.evaluate(() => window.scrollY)).toBe(pageBefore);
     await expectWindowBounds(page, peek, opened.ids, { middle: true });
+    // k starts at the windowed-out fifth row, not at the end of the loaded list.
+    const fourthId = opened.ids[3] ?? "";
+    const fourth = row(peek, fourthId);
+    await expect(fourth).toHaveCount(0);
+    await page.keyboard.press("k");
+    await expect(fourth).toBeFocused();
+    await expect(fourth).toBeInViewport();
+
+    // Escape still closes the drawer from its fallback stop.
+    await scrollUntilGone(page, peek, peek, fourthId);
+    await expect(peek).toBeFocused();
     await page.keyboard.press("Escape");
     await expect(peek).toHaveCount(0);
 
@@ -163,7 +177,7 @@ test("a focused row scrolled out of the window is no loss of focus", async ({ br
     await page.keyboard.press("Tab");
     await expect(row(page, third).locator("a[data-inbox-owner]")).toBeFocused();
     await expect(row(page, third)).toHaveCount(1);
-    await tabTo(page, mark(page, next), "the next row's checkbox", 120);
+    await tabWalk(page, 120)(mark(page, next), "Tab reaches the next row's checkbox");
     await expect(mark(page, next)).toBeFocused();
     await expect(row(page, third)).toHaveCount(0);
     const after = (await readWindow(box)).drawn;

@@ -1260,12 +1260,14 @@ export function Inbox({
       roveFocus(rows(), current, delta);
       return;
     }
+    const handle = dismissedWindow.current;
+    if (handle === null) return;
     const placed = presented.current;
-    const currentId = current?.dataset.inboxRow;
+    const currentId = current?.dataset.inboxRow ?? handle.windowedOrigin();
     const at = currentId === undefined ? -1 : dismissedRowIndex(currentId);
     const next = roveIndex(placed.length, at, delta);
     const target = placed[next];
-    if (target !== undefined) dismissedWindow.current?.focusRow(rowId(target.row), next);
+    if (target !== undefined) handle.focusRow(rowId(target.row), next);
   };
   const focusInPane = () => paneRef.current?.contains(document.activeElement) === true;
   const focusInList = () => listRef.current?.contains(document.activeElement) === true;

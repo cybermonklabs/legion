@@ -12,7 +12,7 @@ import {
 } from "./api";
 import { isDismissedPage, pageIds } from "./dismissed-seed";
 import { row } from "./dismissed-view";
-import { describeFocus, frameAndTask, holdsFocus, tabTo } from "./focus";
+import { describeFocus, frameAndTask, holdsFocus, tabWalk } from "./focus";
 import {
   inboxList,
   inboxPane,
@@ -403,12 +403,12 @@ test("the focus after an own Send goes to the column's own stop", async ({ brows
     await page.keyboard.press("l");
     await expect(paneScroller(page)).toBeFocused();
     const ship = pane.getByRole("radio", { name: "Ship" });
-    await tabTo(page, ship, "the Ship option", 40);
+    await tabWalk(page, 40)(ship, "Tab reaches the Ship option");
     await page.keyboard.press("Space");
     await expect(ship).toBeChecked();
     // Answer reads "Answering…" while its write is out, so the button is matched by both labels.
     const send = pane.getByRole("button", { name: /^Answer(ing…)?$/ });
-    await tabTo(page, send, "the answer's Send", 40);
+    await tabWalk(page, 40)(send, "Tab reaches the answer's Send");
     const scrollBefore = await scrollPositions(page);
     const withoutAsk = page.waitForResponse(async (response) => {
       if (
@@ -445,11 +445,11 @@ test("the focus after an own Send goes to the column's own stop", async ({ brows
     await page.keyboard.press("l");
     await expect(paneScroller(page)).toBeFocused();
     const box = pane.getByRole("textbox", { name: "Reply" });
-    await tabTo(page, box, "the reply box", 40);
+    await tabWalk(page, 40)(box, "Tab reaches the reply box");
     await page.keyboard.type("Then I take it from six.");
     // The reply box's own Send, which reads "Sending…" while its write is out.
     const replySend = pane.getByRole("button", { name: /^(Send|Sending…)$/ });
-    await tabTo(page, replySend, "the reply box's Send", 40);
+    await tabWalk(page, 40)(replySend, "Tab reaches the reply box's Send");
     const replyScrollBefore = await scrollPositions(page);
     const withoutThread = inboxThreadRemoval(page, replyRowId(thread));
     await page.keyboard.press("Enter");

@@ -71,26 +71,27 @@ export function frameAndTask(page: Page): Promise<void> {
   });
 }
 
-/** Tabs to `target`, visiting at most `limit` stops and calling `atStop` before the target. */
-export async function tabTo(
+/**
+ * Each call presses Tab until its target holds focus and returns the presses it took.
+ * A walk spends at most `presses` over all its calls.
+ */
+export function tabWalk(
   page: Page,
-  target: Locator,
-  what: string,
-  limit: number,
-  atStop?: () => Promise<void>
-): Promise<void> {
-  for (let pressed = 0; pressed < limit; pressed += 1) {
-    // Stop at the current focus rather than waiting for another change.
-    if (await holdsFocus(target)) break;
-    await page.keyboard.press("Tab");
-    if (atStop === undefined) continue;
-    // The callback must inspect this Tab stop before the next keypress.
-    if (!(await holdsFocus(target))) {
-      await atStop();
+  presses: number
+): (target: Locator, message: string) => Promise<number> {
+  let left = presses;
+  return async (target, message) => {
+    for (let pressed = 0; ; pressed += 1) {
+      // Tab moves focus within the press, so one reading after each press is enough.
+      const reached = await target.evaluateAll((found) =>
+        found.some((element) => element === document.activeElement)
+      );
+      if (reached) return pressed;
+      if (left <= 0) {
+        expect(left, `${message}; the focus is on ${await describeFocus(page)}`).toBeGreaterThan(0);
+      }
+      left -= 1;
+      await page.keyboard.press("Tab");
     }
-  }
-  expect(
-    await holdsFocus(target),
-    `Tab reaches ${what}; the focus is on ${await describeFocus(page)}`
-  ).toBe(true);
+  };
 }
