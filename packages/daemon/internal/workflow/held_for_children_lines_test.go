@@ -551,10 +551,11 @@ func heldParentReaders() []heldParentReader {
 			issue := h.issue(t)
 			return [2]bool{awaitsMerge(issue), waitsToCloseOnMerge(issue)}
 		}},
-		{"record/run_retro.go RetroTaskHolds, and workflow retroTaskWaits of an open retro of the run", func(t *testing.T, h heldParent) any {
+		{"record/run_retro.go RetroTaskHolds, and workflow retroTaskOwed and retroTaskWaits of an open retro of the run", func(t *testing.T, h heldParent) any {
 			issue := h.issue(t)
 			opened := h.r.engine.now()
-			return [2]bool{record.RetroTaskHolds(issue, issue.Generation), retroTaskWaits(issue, record.RunRetro{Issue: key, Generation: issue.Generation, OpenedAt: &opened})}
+			open := record.RunRetro{Issue: key, Generation: issue.Generation, OpenedAt: &opened}
+			return [3]bool{record.RetroTaskHolds(issue, issue.Generation), retroTaskOwed(issue, open), retroTaskWaits(issue, open, issue.Lingers())}
 		}},
 		{"record/project.go Accepted", func(t *testing.T, h heldParent) any {
 			return record.Accepted(h.issue(t))

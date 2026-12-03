@@ -93,10 +93,10 @@ const (
 	// retroCloseQueued: the issue stands in its retro whose start is queued and not delivered; the
 	// task goes out with no phase on the step row the move into retro started.
 	retroCloseQueued
-	// retroCloseWaiting: the retro beside the merge of the issue's run is open with its task
-	// waiting (retroTaskWaits), since the merger sent the work back, and the issue leaves the
-	// workflow with no later move into merging to give that task again. The close gives it, the
-	// retro after a close's, with a bound that counts from the close.
+	// retroCloseWaiting: the retro beside the merge of the issue's run is open with its task owed
+	// (retroTaskOwed), since the merger sent the work back, and the issue leaves the workflow with
+	// no later move into merging to give that task again. The close gives it, the retro after a
+	// close's, with a bound that counts from the close, in a tree that lingers as in one that runs.
 	retroCloseWaiting
 )
 
@@ -130,10 +130,11 @@ func (p retroClosePlan) handsTask() bool {
 // row in run_retros never started. The newest run that started owes its retro unless a retro row
 // of it started before the close, of any result: one that passed, one that moved the work back,
 // one stopped, and a retro after an earlier close of the same run, whether it ended or is still
-// open. An open retro beside the merge whose task waits (retroTaskWaits) is owed its task: the
-// issue leaves the workflow from where it stands then, so no move into merging will give the task
-// again. One whose task the issue still holds (record.RetroTaskHolds) has its task already. An
-// issue in its retro, which only a run whose row of run_retros holds retro_beside_merge false
+// open. An open retro beside the merge whose task the issue no longer takes (retroTaskOwed) is owed
+// its task: the issue leaves the workflow from where it stands then, so no move into merging will
+// give the task again, and in a tree that lingers none would have (retroTaskWaits). One whose task
+// the issue still holds (record.RetroTaskHolds) has its task already. An issue in its retro, which
+// only a run whose row of run_retros holds retro_beside_merge false
 // enters, as migration 20261201090000 wrote it on every row it found (its last step moves it there,
 // before its merge; the retro of a run whose row holds true is a task of no phase beside its merge,
 // giveRetroBesideMerge), and not held for its children, whose retro has not started, has that
@@ -160,7 +161,7 @@ func (e *Engine) retroAtClose(ctx context.Context, tx pgx.Tx, issue record.Issue
 	case !newest.RetroHad():
 		plan.kind = retroCloseOwed
 		return plan, nil
-	case retroTaskWaits(issue, *newest):
+	case retroTaskOwed(issue, *newest):
 		plan.kind = retroCloseWaiting
 		return plan, nil
 	case newest.Generation != issue.Generation || issue.Phase != phase.Retro:
@@ -356,16 +357,29 @@ func (e *Engine) giveOpenRetro(ctx context.Context, tx pgx.Tx, issue record.Issu
 	return e.handRetroTask(ctx, tx, issue, plan, w, pr)
 }
 
-// retroTaskWaits is whether the task of run's retro, open, waits on issue, the record as the
-// caller read it: the retro beside the merge of the run issue stands in, in the workflow, whose
-// task the issue no longer takes (record.RetroTaskHolds), where the merger sent the work back: the
-// issue stands in its steps again, or is held from merging for its children.
-// That task waits for the next move into merging, the pass of the task's last step or the release
-// of that hold (StartHeldRetro), or a done, which gives it again (giveOpenRetro); a bound that
-// comes due meanwhile ends nothing and comes due again a bound later (retroBoundEnded), so a leave
-// at backlog, icebox or triage, which gives nothing, ends it at a later bound.
-func retroTaskWaits(issue record.Issue, run record.RunRetro) bool {
+// retroTaskOwed is whether issue, the record as the caller read it, owes the task of run's retro,
+// open, a give: the retro beside the merge of the run issue stands in, in the workflow, whose task
+// the issue no longer takes (record.RetroTaskHolds), where the merger sent the work back: the
+// issue stands in its steps again, or is held from merging for its children. Nothing works that
+// retro until a give: a done gives it the task of a retro after a close (retroAtClose's
+// retroCloseWaiting), whether or not the tree lingers, and the linger of its tree suspends its
+// agent with the rest of the issue (beginLinger).
+func retroTaskOwed(issue record.Issue, run record.RunRetro) bool {
 	return run.Open() && run.Generation == issue.Generation && InWorkflow(issue) && !record.RetroTaskHolds(issue, run.Generation)
+}
+
+// retroTaskWaits is whether the task of run's retro, owed on issue (retroTaskOwed), waits for the
+// issue's next move into merging, lingers being whether issue's tree lingers as the caller read it
+// (record.TreeLingers). That move, the pass of the task's last step or the release of the hold for
+// its children (StartHeldRetro), or a done, gives it again (giveOpenRetro), and a bound that comes
+// due meanwhile ends nothing and comes due again a bound later (retroBoundEnded). In a tree that
+// lingers no such move can come (a completion is refused TREE_LINGERING, and StartHeldRetro needs
+// a running tree), so the task waits for none, and the bound ends the retro stopped, as it ends a
+// retro after a close no one reported, unless a done gave it first. A leave at backlog, icebox or
+// triage, which gives nothing, ends it at a later bound too: the issue is out of the workflow, so
+// the retro's task holds (record.RetroTaskHolds) and is owed no more.
+func retroTaskWaits(issue record.Issue, run record.RunRetro, lingers bool) bool {
+	return !lingers && retroTaskOwed(issue, run)
 }
 
 // taskPullRequest is issue's pull request row, nil for none, where plan hands the retro's agent its
@@ -540,8 +554,12 @@ func retroNotOpen(issue string, generation uint64, run *record.RunRetro, name st
 // give counts for a task no longer deliverable, so the row waits a bound more and comes due again
 // then. A give of that task in between, at the next move into merging or at a done, counts a new
 // bound from then and queues its row (giveOpenRetro), and the waiting row then waits for that
-// bound. An issue that left the workflow at backlog, icebox or triage holds its task no more
-// waiting and gives it nothing, so the row's next come-due ends that retro stopped at its bound.
+// bound. In a tree that lingers (record.TreeLingers) the task waits for no move into merging, so
+// the bound ends that retro stopped, and the linger's end then closes its issue as any other
+// member (lingerExpired), or the end, once that linger has ended, leaves the issue's close to the
+// hour after it (closeTreeAfterRetros). An issue that left the workflow at backlog, icebox or
+// triage holds its task no more waiting and gives it nothing, so the row's next come-due ends that
+// retro stopped at its bound.
 // Each text names the retro by where the issue stood at the run the fact names (record.RetroName).
 func (e *Engine) retroBoundEnded(ctx context.Context, tx pgx.Tx, fact intake.RetroBoundEnded) (intake.Result, error) {
 	run, err := e.store.RunRetro(ctx, tx, fact.Issue, fact.Generation)
@@ -556,7 +574,11 @@ func (e *Engine) retroBoundEnded(ctx context.Context, tx pgx.Tx, fact intake.Ret
 	if e.now().Before(*run.BoundAt) {
 		return intake.Result{}, wait.Until(*run.BoundAt, fmt.Sprintf("the %s of %s run %d is bound at %s", name, fact.Issue, fact.Generation, run.BoundAt.Format(time.RFC3339)))
 	}
-	if retroTaskWaits(*issue, *run) {
+	lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	if retroTaskWaits(*issue, *run, lingers) {
 		// The wait rolls the fact back, so no line logged on its commit would show; the outbox
 		// logs the wait with this reason.
 		again := e.now().Add(RetroAfterCloseBound)
