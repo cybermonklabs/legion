@@ -26,8 +26,8 @@ import (
 // change's nine migrations has an exact list of locks above ACCESS SHARE; a later migration
 // added to migrations/ enters the selected set without an edit to this test and is held to the
 // held-list check. The two restatements' ACCESS EXCLUSIVE on graph_edges is the one such lock,
-// and the held list admits it, because a sample of the production database's locks (2026-12-03,
-// 14:58Z to 15:10Z) found graph_edges with no holder in 66.5% of samples, with gaps up to 9.2 s.
+// and the held list admits it, because a sample of the production database's locks found
+// graph_edges with no holder in 66.5% of samples, with gaps up to 9.2 s.
 func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testing.T) {
 	ctx := context.Background()
 
@@ -187,14 +187,16 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		t.Fatalf("read runner backend pid: %v", err)
 	}
 
+	// readRelationLocks reads every relation lock that pid holds or waits for: a lock a
+	// non-transactional migration requests while the holder below blocks it is not granted yet,
+	// and it is the lock the migration takes once the holder ends.
 	readRelationLocks := func(pid int32) (map[string][]string, error) {
 		rows, err := db.Pool.Query(ctx, `
-			select c.relname, l.mode
+			select distinct c.relname, l.mode
 			from pg_locks l
 			join pg_class c on c.oid = l.relation
 			where l.pid = $1
 			  and l.locktype = 'relation'
-			  and l.granted
 			  and l.database = (select oid from pg_database where datname = current_database())
 			  and c.relnamespace = current_schema()::regnamespace
 			  and c.relkind in ('r', 'p', 'v')
@@ -213,6 +215,15 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 			locks[rel] = append(locks[rel], mode)
 		}
 		return locks, rows.Err()
+	}
+
+	// waiting reports whether pid waits for a lock of any kind: a relation lock that a holder's
+	// ROW EXCLUSIVE conflicts with, or the virtualxid wait of a concurrent index build.
+	waiting := func(pid int32) (bool, error) {
+		var blocked bool
+		err := db.Pool.QueryRow(ctx,
+			`select exists (select 1 from pg_locks where pid = $1 and not granted)`, pid).Scan(&blocked)
+		return blocked, err
 	}
 
 	checkLocks := func(name string, locks, wantAbove map[string][]string, hasWant bool) {
@@ -324,15 +335,17 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		var observed map[string][]string
 		deadline := time.Now().Add(10 * time.Second)
 		for time.Now().Before(deadline) {
-			locks, err := readRelationLocks(runnerPID)
+			blocked, err := waiting(runnerPID)
+			if err == nil && blocked {
+				observed, err = readRelationLocks(runnerPID)
+			}
 			if err != nil {
 				_ = holderTx.Rollback(ctx)
 				holderConn.Close(ctx)
 				<-done
 				t.Fatalf("poll pg_locks during %s: %v", m.Name, err)
 			}
-			if len(locks) > 0 {
-				observed = locks
+			if blocked {
 				break
 			}
 			select {
@@ -355,7 +368,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 			t.Fatalf("apply %s: %v", m.Name, execErr)
 		}
 		if len(observed) == 0 {
-			t.Fatalf("timed out waiting for a granted relation lock from %s", m.Name)
+			t.Fatalf("timed out waiting for %s to wait on the holder and hold a relation lock", m.Name)
 		}
 		checkLocks(m.Name, observed, wantAbove, hasWant)
 	}
