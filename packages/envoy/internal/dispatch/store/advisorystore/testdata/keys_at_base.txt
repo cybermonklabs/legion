@@ -49,3 +49,11 @@ delivery-change-log|exclusive|transaction||advisory|6900|0|2|ExclusiveLock
 legion-observations|exclusive|transaction||advisory|6901|0|2|ExclusiveLock
 # captured at fbf8cf6f (internal/dispatch/store/search_items.go:362)
 search-items|exclusive|transaction||advisory|2499027460|0|2|ExclusiveLock
+# captured at 3fad511b (internal/dispatch/store/dependencylock.go:55-57)
+dependency-lock-gate|tried|transaction||advisory|1145393223|0|2|ShareLock
+# captured at 3fad511b (internal/dispatch/store/migrations/20261202050203_dependency_lock_protocol.up.sql:51-74)
+dependency-lock-gate|exclusive|transaction||advisory|1145393223|0|2|ExclusiveLock
+# captured at 3fad511b (internal/dispatch/api/dependency_rounds.go:134-157)
+dependency-tree|exclusive|transaction|root=ACME-2|advisory|1414677829|4070100349|2|ExclusiveLock
+dependency-tree|shared|transaction|root=ACME-2|advisory|1414677829|4070100349|2|ShareLock
+dependency-tree|tried|transaction|root=ACME-2|advisory|1414677829|4070100349|2|ShareLock

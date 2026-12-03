@@ -276,7 +276,11 @@ func liveLockProblems(migrations []migration) []string {
 			seen[unit.name] = true
 			args, _ := arguments(unit.tokens, i+1)
 			for _, row := range rows {
-				if row.Scopes&scope == 0 || row.Modes&mode == 0 || !matchesLockKey(unit.name, row.Key, args) {
+				modes := row.Modes
+				if sqlOnly := row.sqlOnlyModes(); sqlOnly != 0 {
+					modes = sqlOnly
+				}
+				if row.Scopes&scope == 0 || modes&mode == 0 || !matchesLockKey(unit.name, row.Key, args) {
 					problems = append(problems, fmt.Sprintf("%s: %s takes %s with mode, scope or key arguments that do not match %s", unit.file, unit.name, tok.text, row.Name))
 				}
 			}
@@ -379,6 +383,7 @@ func TestTheMigrationScanSeesAPlantedFunction(t *testing.T) {
 	for _, tc := range []struct{ name, sql, want string }{
 		{"unlisted function", planted, "planted takes pg_advisory_xact_lock with no row"},
 		{"wrong key", `create or replace function public.owner_lock_fleet(legacy_window_secs double precision, mark_window_secs double precision) returns boolean language sql as $$ select pg_try_advisory_xact_lock_shared(4242, 0); $$;`, "owner_lock_fleet takes pg_try_advisory_xact_lock_shared with mode, scope or key arguments that do not match owner-lock-gate"},
+		{"Go mode in an arrival trigger", `create or replace function public.dependency_lock_earlier_arrival() returns trigger language plpgsql as $$ begin perform pg_try_advisory_xact_lock_shared(1145393223, 0); return new; end $$;`, "dependency_lock_earlier_arrival takes pg_try_advisory_xact_lock_shared with mode, scope or key arguments that do not match dependency-lock-gate"},
 		{"dropped function", planted + `drop function public.planted();`, ""},
 		{"replaced function", planted + `create or replace function public.planted() returns void as $$ begin end; $$ language plpgsql;`, ""},
 		{"overload stays live", planted + `create function public.planted(n integer) returns void as $$ begin end; $$ language plpgsql; drop function public.planted(integer);`, "planted takes pg_advisory_xact_lock with no row"},

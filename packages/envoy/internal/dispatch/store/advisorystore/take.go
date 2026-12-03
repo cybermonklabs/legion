@@ -111,12 +111,20 @@ func LockAgentArtifacts(session string) Take {
 	return take(&AgentArtifacts, Exclusive, Transaction, session, session)
 }
 
+func TryDependencyLockGate() Take {
+	return take(&DependencyLockGate, Tried, Transaction, "", DependencyLockGateNamespace, DependencyLockGateKey)
+}
+
 func LockProjectIssueDependencies(project string) Take {
 	return take(&ProjectIssueDependencies, Exclusive, Transaction, project, project)
 }
 
 func LockDeploymentIssueDependencies() Take {
 	return take(&DeploymentIssueDependencies, Exclusive, Transaction, "")
+}
+
+func LockDependencyTree(root string, mode Mode) Take {
+	return take(&DependencyTree, mode, Transaction, root, DependencyTreeLockNamespace, root)
 }
 
 func LockIssueRank(project string) Take {

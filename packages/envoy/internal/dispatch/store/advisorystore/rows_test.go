@@ -6,6 +6,19 @@ import (
 	"testing"
 )
 
+// sqlOnlyModes are the modes of a row that only SQL takes: those Modes names and no Go
+// statement takes. A row with no ReachedBy has none.
+func (r *Row) sqlOnlyModes() Mode {
+	if r.ReachedBy == "" {
+		return 0
+	}
+	modes := r.Modes
+	for _, statement := range r.Statements {
+		modes &^= statement.Mode
+	}
+	return modes
+}
+
 func rowProblems(rows []*Row) []string {
 	var problems []string
 	byName := make(map[string]*Row)
@@ -42,8 +55,9 @@ func rowProblems(rows []*Row) []string {
 			}
 			continue
 		}
-		if row.ReachedBy != "" {
-			problem("a Go take must not have ReachedBy")
+		sqlOnly := row.sqlOnlyModes()
+		if row.ReachedBy != "" && sqlOnly == 0 {
+			problem("ReachedBy must describe a mode with no Go take")
 		}
 		var modes Mode
 		var scopes Scope
@@ -54,7 +68,7 @@ func rowProblems(rows []*Row) []string {
 			modes |= s.Mode
 			scopes |= s.Scope
 		}
-		if modes != row.Modes || scopes != row.Scopes {
+		if modes|sqlOnly != row.Modes || scopes != row.Scopes {
 			problem("statements do not match Modes and Scopes")
 		}
 	}
@@ -84,7 +98,7 @@ func TestEveryRowStatesWhatItGuards(t *testing.T) {
 	}
 	for _, row := range Rows {
 		if row.ReachedBy != "" && !known[row] {
-			t.Errorf("SQL-only row %s is not named by SQLFunctions", row.Name)
+			t.Errorf("row %s has SQL-only takes but is not named by SQLFunctions", row.Name)
 		}
 	}
 }

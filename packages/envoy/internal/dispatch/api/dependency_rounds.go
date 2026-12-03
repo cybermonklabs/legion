@@ -18,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 type dependencyFault uint8
@@ -135,11 +136,11 @@ func noteDependencyLockMode(earlier bool) {
 // namespace and hashtext of root. The caller waits for each lock id once, in increasing
 // hash order and in the strongest mode it needs, before the walk tries any other id.
 func lockTree(ctx context.Context, tx pgx.Tx, root string, mode treeLockMode) error {
-	sql := `select pg_catalog.pg_advisory_xact_lock_shared($1, pg_catalog.hashtext($2))`
+	lockMode := advisorystore.Shared
 	if mode == treeExclusive {
-		sql = `select pg_catalog.pg_advisory_xact_lock($1, pg_catalog.hashtext($2))`
+		lockMode = advisorystore.Exclusive
 	}
-	if _, err := tx.Exec(ctx, sql, store.DependencyTreeLockNamespace, root); err != nil {
+	if _, err := advisorystore.LockDependencyTree(root, lockMode).Exec(ctx, tx); err != nil {
 		return fmt.Errorf("lock issue tree %s: %w", root, err)
 	}
 	return nil
@@ -149,9 +150,8 @@ func lockTree(ctx context.Context, tx pgx.Tx, root string, mode treeLockMode) er
 // without waiting. The caller never tries an id it already holds: PostgreSQL 16 can
 // refuse that try when another transaction is already waiting for the id.
 func tryTree(ctx context.Context, tx pgx.Tx, root string) (bool, error) {
-	var granted bool
-	if err := tx.QueryRow(ctx, `select pg_catalog.pg_try_advisory_xact_lock_shared($1, pg_catalog.hashtext($2))`,
-		store.DependencyTreeLockNamespace, root).Scan(&granted); err != nil {
+	granted, err := advisorystore.LockDependencyTree(root, advisorystore.Tried).Try(ctx, tx)
+	if err != nil {
 		return false, fmt.Errorf("try to lock issue tree %s: %w", root, err)
 	}
 	return granted, nil

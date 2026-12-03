@@ -13,7 +13,7 @@ A build before the owner lock serialises an owner's writers on the owner's row i
 Migration `20261202050203_dependency_lock_protocol` adds `dependency_lock_protocol integer not null default 0` to `server_processes` and `dashboard_builds`, with no row rewrite.
 Protocol 1 (`store.DependencyLockProtocol`) uses tree locks; an earlier build omits the column and reads as 0.
 The migration's `BEFORE INSERT` triggers run for protocol 0 only, including inserts with `ON CONFLICT`.
-Each trigger takes the exclusive dependency gate (`pg_advisory_xact_lock(1145393223, 0)`, `store.DependencyLockGateNamespace` and `store.DependencyLockGateKey`) and advances the singleton `dependency_lock_earlier_mark`.
+Each trigger takes the exclusive dependency gate (`pg_advisory_xact_lock(1145393223, 0)`, the registry row `advisorystore.DependencyLockGate`) and advances the singleton `dependency_lock_earlier_mark`.
 The migration seeds the mark from the latest earlier publish within the hour.
 The publish waits up to its own deadline, registration limits the gate wait to 5 seconds, and a lapsed row's readmission is bounded by its heartbeat's 2-second deadline.
 
@@ -25,7 +25,7 @@ This is separate from the owner-lock gate.
 
 Only beside an earlier build does `lockDependencyWrite` first take that build's exclusive project locks (`hashtext('dispatch-issue-dependencies')`, `hashtext(project)`) for the issue's project and the foreign projects it names, in `docs.ProjectsInLockOrder`'s order, then the exclusive deployment lock (`hashtext('dispatch-issue-dependencies-deployment')`, 0).
 Those locks must precede the tree rounds because a protocol 0 writer changes roots and edges without taking tree locks.
-Each tree lock is a shared or exclusive transaction advisory lock keyed by `store.DependencyTreeLockNamespace` (0x54524545) and `hashtext(root)`.
+Each tree lock is a shared or exclusive transaction advisory lock of the registry row `advisorystore.DependencyTree`, keyed by `advisorystore.DependencyTreeLockNamespace` (0x54524545) and `hashtext(root)`.
 Colliding roots use the same lock id in the strongest mode needed.
 The write waits for the round's known ids in order, then only tries new ids shared as it reads graph edges.
 On a miss it discovers any remaining trees without taking locks, rolls back the savepoint to release the round's locks, then starts a new round.

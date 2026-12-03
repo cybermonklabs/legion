@@ -1,8 +1,8 @@
 -- Dispatch advisory locks at a304f0d2cfb3d7dc86955283c1de62c4102db891.
 -- On a fresh database migrated at that commit, run from packages/envoy:
 -- psql "$DB" -X -q -A -F '|' -v ON_ERROR_STOP=1 -f internal/dispatch/store/advisorystore/testdata/keys_at_base.sql
--- To capture the new rows alone on a database migrated at the newer head, add
--- -v fixture_base=false. Keep the original captures as they are.
+-- To capture the later rows alone on a database with their migrations applied,
+-- add -v fixture_base=false. Keep the original captures as they are.
 -- Line format: row|take mode|scope|inputs|locktype|classid|objid|objsubid|pg_locks.mode
 -- Inputs are semicolon-separated name=value pairs (empty for a constant key).
 -- A tried take can grant either ExclusiveLock or ShareLock; the last column records which.
@@ -343,5 +343,34 @@ begin;
 select pg_advisory_xact_lock(hashtext('dispatch-search-items'), 0) \g /dev/null
 \echo '# captured at fbf8cf6f (internal/dispatch/store/search_items.go:362)'
 select 'search-items', 'exclusive', 'transaction', '', * from fixture_advisory_locks;
+rollback;
+
+-- 3fad511b internal/dispatch/store/dependencylock.go:24-25,55-57
+begin;
+select pg_catalog.pg_try_advisory_xact_lock_shared(0x44455047, 0) \g /dev/null
+\echo '# captured at 3fad511b (internal/dispatch/store/dependencylock.go:55-57)'
+select 'dependency-lock-gate', 'tried', 'transaction', '', * from fixture_advisory_locks;
+rollback;
+
+-- 3fad511b internal/dispatch/store/migrations/20261202050203_dependency_lock_protocol.up.sql:51-74
+begin;
+insert into public.dashboard_builds (build, entry, owner_lock_protocol) values ('fixture-dependency', 'index.html', 1);
+\echo '# captured at 3fad511b (internal/dispatch/store/migrations/20261202050203_dependency_lock_protocol.up.sql:51-74)'
+select 'dependency-lock-gate', 'exclusive', 'transaction', '', * from fixture_advisory_locks;
+rollback;
+
+-- 3fad511b internal/dispatch/api/dependency_rounds.go:134-157
+\echo '# captured at 3fad511b (internal/dispatch/api/dependency_rounds.go:134-157)'
+begin;
+select pg_catalog.pg_advisory_xact_lock(0x54524545, pg_catalog.hashtext(:'root')) \g /dev/null
+select 'dependency-tree', 'exclusive', 'transaction', 'root=' || :'root', * from fixture_advisory_locks;
+rollback;
+begin;
+select pg_catalog.pg_advisory_xact_lock_shared(0x54524545, pg_catalog.hashtext(:'root')) \g /dev/null
+select 'dependency-tree', 'shared', 'transaction', 'root=' || :'root', * from fixture_advisory_locks;
+rollback;
+begin;
+select pg_catalog.pg_try_advisory_xact_lock_shared(0x54524545, pg_catalog.hashtext(:'root')) \g /dev/null
+select 'dependency-tree', 'tried', 'transaction', 'root=' || :'root', * from fixture_advisory_locks;
 rollback;
 \endif

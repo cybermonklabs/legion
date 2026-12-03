@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -221,7 +222,7 @@ func TestAnInsertAtThisProtocolTakesNoGate(t *testing.T) {
 			if err := insert.QueryRow(ctx, `select exists (select from pg_catalog.pg_locks
 				where pid = pg_catalog.pg_backend_pid() and locktype = 'advisory' and objsubid = 2
 					and classid = $1::integer::oid and objid = $2::integer::oid)`,
-				store.DependencyLockGateNamespace, store.DependencyLockGateKey).Scan(&holdsGate); err != nil || holdsGate {
+				advisorystore.DependencyLockGateNamespace, advisorystore.DependencyLockGateKey).Scan(&holdsGate); err != nil || holdsGate {
 				t.Fatalf("insert holds the dependency lock gate = %v, %v; want false, nil", holdsGate, err)
 			}
 			if err := insert.Commit(f.ctx); err != nil {

@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -262,7 +263,7 @@ func waitOnDependencyTree(t *testing.T, ctx context.Context, rig *dependencyRace
 	if wait.pid == 0 {
 		t.Fatalf("write answered before waiting on tree lock %d: %d %s", id, call.answer.Code, call.answer.Body)
 	}
-	if wait.dependencyLockID != (dependencyLockID{int64(store.DependencyTreeLockNamespace), int64(uint32(id)), 2}) {
+	if wait.dependencyLockID != (dependencyLockID{int64(advisorystore.DependencyTreeLockNamespace), int64(uint32(id)), 2}) {
 		t.Fatalf("write waited on %+v, want tree lock %d", wait, id)
 	}
 }
@@ -576,7 +577,7 @@ func (probe *dependencyFirstWriteProbe) see(sql string, args []any) {
 	}
 	sql = strings.Join(strings.Fields(sql), " ")
 	if probe.wrote && strings.Contains(sql, "advisory_xact_lock") &&
-		(strings.Contains(sql, "dispatch-issue-dependencies") || (len(args) > 0 && (args[0] == store.DependencyTreeLockNamespace || args[0] == store.DependencyLockGateNamespace))) {
+		(strings.Contains(sql, "dispatch-issue-dependencies") || (len(args) > 0 && (args[0] == advisorystore.DependencyTreeLockNamespace || args[0] == advisorystore.DependencyLockGateNamespace))) {
 		probe.lockAfterWrite = sql
 	}
 	for _, prefix := range []string{"update issues ", "update projects set next_number", "insert into issues ", "insert into issue_links ", "delete from issue_links "} {

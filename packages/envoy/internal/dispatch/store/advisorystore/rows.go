@@ -75,7 +75,7 @@ type Statement struct {
 }
 
 // Row describes a distinct key family. Use the typed take constructors rather than forming
-// parameters from Key. Rows with ReachedBy are SQL-only; they have no Go take or timer.
+// parameters from Key. ReachedBy describes takes performed only in SQL, without Go timers.
 type Row struct {
 	Name          string
 	Key           Key
@@ -90,6 +90,12 @@ type Row struct {
 	Statements    []Statement
 	UnlockSQL     string
 }
+
+const (
+	DependencyLockGateNamespace int32 = 0x44455047
+	DependencyLockGateKey       int32 = 0
+	DependencyTreeLockNamespace int32 = 0x54524545
+)
 
 const (
 	OwnerLockNamespace            int32 = 0x4F574E52
@@ -171,6 +177,13 @@ const (
 )
 
 const (
+	dependencyLockGateTry   = `select pg_catalog.pg_try_advisory_xact_lock_shared($1, $2)`
+	dependencyTreeExclusive = `select pg_catalog.pg_advisory_xact_lock($1, pg_catalog.hashtext($2))`
+	dependencyTreeShared    = `select pg_catalog.pg_advisory_xact_lock_shared($1, pg_catalog.hashtext($2))`
+	dependencyTreeTry       = `select pg_catalog.pg_try_advisory_xact_lock_shared($1, pg_catalog.hashtext($2))`
+)
+
+const (
 	chance32 = "Distinct entity values can share a 32-bit hashtext key by chance."
 	chance64 = "Distinct entity values can share a 64-bit hashtextextended key by chance."
 )
@@ -228,6 +241,18 @@ var (
 		Guards: "An agent session's artifact additions and the limit on its artifacts.", ChanceMeeting: chance32,
 		Statements: []Statement{{Exclusive, Transaction, agentArtifactsSQL}},
 	}
+	// A dependency write tries the gate before any lock it can wait for. Beside an earlier
+	// build, it takes the project locks in lock ID order and then the deployment lock.
+	// It takes tree locks after those earlier locks and before any owner or rank lock.
+	DependencyLockGate = Row{
+		Name: "dependency-lock-gate", Key: pair(literal(int64(DependencyLockGateNamespace)), literal(int64(DependencyLockGateKey))),
+		Modes: Exclusive | Tried, Scopes: Transaction, Extent: Deployment,
+		Guards:        "An earlier build's arrival and a dependency write's choice of locking protocol.",
+		Why:           "An earlier build cannot finish arriving while a write relies only on tree locks. Writes only try the gate shared, so they never wait for it; only an earlier build's arrival takes it exclusively.",
+		ReachedBy:     "Protocol-zero inserts into dashboard_builds and server_processes fire dependency_lock_earlier_arrival and dependency_lock_earlier_registration, respectively, to take the gate exclusively.",
+		KeyCapturedAt: "3fad511b",
+		Statements:    []Statement{{Tried, Transaction, dependencyLockGateTry}},
+	}
 	ProjectIssueDependencies = Row{
 		Name: "project-issue-dependencies", Key: pair(hashName("dispatch-issue-dependencies"), hashInput("")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
 		Guards: "Blocker and parent changes involving a project before a writer reads its dependency edges.", ChanceMeeting: chance32,
@@ -238,6 +263,15 @@ var (
 		Guards:     "Cycle checks for blocker and parent changes that can traverse several projects.",
 		Why:        "Dependency paths can cross projects not named by a write, and a read before locking cannot determine the projects the check must protect.",
 		Statements: []Statement{{Exclusive, Transaction, deploymentIssueDependenciesSQL}},
+	}
+	DependencyTree = Row{
+		Name: "dependency-tree", Key: pair(literal(int64(DependencyTreeLockNamespace)), hashInput("")),
+		Modes: Exclusive | Shared | Tried, Scopes: Transaction, Extent: PerEntity,
+		Guards:        "One issue tree's edges and the reads that check for cycles, parent depth and open children or decide inherited priority.",
+		Why:           "Locks on the trees a write reads or changes keep the graph checks valid without serializing writes on unrelated trees.",
+		ChanceMeeting: chance32,
+		KeyCapturedAt: "3fad511b",
+		Statements:    []Statement{{Exclusive, Transaction, dependencyTreeExclusive}, {Shared, Transaction, dependencyTreeShared}, {Tried, Transaction, dependencyTreeTry}},
 	}
 	IssueRank = Row{
 		Name: "issue-rank", Key: single(hashInput("issue-rank:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
@@ -375,8 +409,9 @@ var (
 // Rows lists the key families, including those taken only in SQL. Do not mutate these rows.
 var Rows = []*Row{
 	&OwnerIssue, &OwnerArtifact, &OwnerProject, &OwnerLockGate, &SessionOwner, &MachineLoginApprovals,
-	&AccessGroupName, &SlackChannels, &GroupOwner, &AgentArtifacts, &ProjectIssueDependencies,
-	&DeploymentIssueDependencies, &IssueRank, &SpecTerms, &PersonMarks, &TestHook, &DashboardAssets,
+	&AccessGroupName, &SlackChannels, &GroupOwner, &AgentArtifacts, &DependencyLockGate,
+	&ProjectIssueDependencies, &DeploymentIssueDependencies, &DependencyTree, &IssueRank,
+	&SpecTerms, &PersonMarks, &TestHook, &DashboardAssets,
 	&DeployRepository, &DeliverySessionGroups, &ConditionalEditQueue, &ProjectCopies, &DecisionStep,
 	&ProjectArtifacts, &DocumentRoom, &DutyLease, &SearchCoverageCounts, &FilesBackfill, &PriorityRank,
 	&ProcessRegistry, &BuildAnnounce, &RepoRename, &Migration, &DeliveryChangeLog,
@@ -391,4 +426,7 @@ var SQLFunctions = map[string][]*Row{
 	"owner_lock_legacy_registration": {&OwnerLockGate},
 	"owner_lock_fleet":               {&OwnerLockGate},
 	"owner_lock":                     {&OwnerIssue, &OwnerArtifact, &OwnerProject},
+
+	"dependency_lock_earlier_arrival":      {&DependencyLockGate},
+	"dependency_lock_earlier_registration": {&DependencyLockGate},
 }

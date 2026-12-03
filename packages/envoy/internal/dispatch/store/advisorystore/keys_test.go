@@ -38,6 +38,7 @@ func testPool(t *testing.T, migrate bool) *pgxpool.Pool {
 			"0093_delivery_session_groups", "0100_delivery_changes", "0104_delivery_session_groups_changes",
 			"0135_server_processes", "0136_dashboard_assets", "20261115100924_server_processes_owner_lock_protocol",
 			"20261115200014_owner_lock_legacy_gate", "20261121130000_session_owners",
+			"20261202050203_dependency_lock_protocol",
 		} {
 			p, err := os.ReadFile("../migrations/" + name + ".up.sql")
 			must(t, err)
@@ -156,10 +157,14 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		return LockGroupOwner(in["owner"])
 	case &AgentArtifacts:
 		return LockAgentArtifacts(in["session"])
+	case &DependencyLockGate:
+		return TryDependencyLockGate()
 	case &ProjectIssueDependencies:
 		return LockProjectIssueDependencies(in["project"])
 	case &DeploymentIssueDependencies:
 		return LockDeploymentIssueDependencies()
+	case &DependencyTree:
+		return LockDependencyTree(in["root"], mode)
 	case &IssueRank:
 		return LockIssueRank(in["project"])
 	case &SpecTerms:
@@ -225,9 +230,10 @@ func TestEveryRowTakesItsKeyAtTheBase(t *testing.T) {
 	for _, row := range Rows {
 		seen := make(map[fixtureKey]bool)
 		statements := row.Statements
-		if row.ReachedBy != "" {
+		if sqlOnly := row.sqlOnlyModes(); sqlOnly != 0 {
+			statements = slices.Clone(statements)
 			for _, mode := range []Mode{Exclusive, Shared, Tried} {
-				if row.Modes&mode != 0 {
+				if sqlOnly&mode != 0 {
 					statements = append(statements, Statement{Mode: mode, Scope: Transaction})
 				}
 			}
@@ -296,9 +302,14 @@ func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Stateme
 				t.Fatal("clean database reported a legacy server")
 			}
 		} else {
-			_, err = q.Exec(ctx, `insert into public.dashboard_builds (build, entry, owner_lock_protocol) values ('fixture-build', 'index.html', 0)`)
+			_, err = q.Exec(ctx, `insert into public.dashboard_builds (build, entry, owner_lock_protocol, dependency_lock_protocol)
+				values ('fixture-build', 'index.html', 0, 1)`)
 			must(t, err)
 		}
+	case row == &DependencyLockGate && statement.Mode == Exclusive:
+		_, err = q.Exec(ctx, `insert into public.dashboard_builds (build, entry, owner_lock_protocol)
+			values ('fixture-build', 'index.html', 1)`)
+		must(t, err)
 	case row == &DeliveryChangeLog && statement.SQL == "":
 		_, err = q.Exec(ctx, `select delivery_change_log('settings', null, null, null, null, null)`)
 		must(t, err)

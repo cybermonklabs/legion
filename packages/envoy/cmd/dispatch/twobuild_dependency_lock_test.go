@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -208,7 +209,7 @@ func requireDependencyLockWait(t *testing.T, database *store.Store, waiter, bloc
 		       exists (select 1 from pg_locks held where held.pid = $1 and held.granted
 		               and held.locktype = 'advisory' and held.objsubid = 2 and held.classid::bigint = $3)
 		from pg_locks where pid = $1 and not granted and locktype = 'advisory' and objsubid = 2
-		  and $2::integer = any(pg_blocking_pids(pid))`, waiter, blocker, int64(store.DependencyTreeLockNamespace), want.treeRoot).Scan(&tree, &project, &deployment, &hasTree)
+		  and $2::integer = any(pg_blocking_pids(pid))`, waiter, blocker, int64(advisorystore.DependencyTreeLockNamespace), want.treeRoot).Scan(&tree, &project, &deployment, &hasTree)
 	if err != nil {
 		t.Fatalf("read dependency lock backend %d waits for behind %d: %v", waiter, blocker, err)
 	}
@@ -398,7 +399,7 @@ func dependencyGateWaiter(t *testing.T, database *store.Store, blocker uint32) (
 		              and held.classid = lock.classid and held.objid = lock.objid and held.objsubid = 2
 		              and held.granted and held.mode = 'ShareLock')
 		  and $4::integer = any(pg_blocking_pids(activity.pid))`,
-		previousApplication, int64(store.DependencyLockGateNamespace), int64(store.DependencyLockGateKey), blocker).Scan(&query)
+		previousApplication, int64(advisorystore.DependencyLockGateNamespace), int64(advisorystore.DependencyLockGateKey), blocker).Scan(&query)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", false
 	}

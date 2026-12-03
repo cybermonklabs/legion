@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -166,7 +167,7 @@ func dependencyLockNames(t *testing.T, rig *dependencyRaceRig) map[dependencyLoc
 		union all select $4::int, hashtext(key), 2, 'tree (' || key || ')' from issues
 		union all select $5::int, $6::int, 2, 'dependency gate'
 	`, store.OwnerLockNamespace, store.ProjectOwner("").LockKey(), store.IssueOwner("").LockKey(),
-		store.DependencyTreeLockNamespace, store.DependencyLockGateNamespace, store.DependencyLockGateKey)
+		advisorystore.DependencyTreeLockNamespace, advisorystore.DependencyLockGateNamespace, advisorystore.DependencyLockGateKey)
 	if err != nil {
 		t.Fatalf("read the dependency race's lock names: %v", err)
 	}

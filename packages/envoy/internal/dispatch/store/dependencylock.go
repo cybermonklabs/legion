@@ -6,28 +6,14 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // DependencyLockProtocol is the protocol this build registers in server_processes and publishes
 // in dashboard_builds: 1 is the tree-lock protocol. An earlier build omits the column and reads
 // as protocol 0, which takes the project dependency locks and then the deployment dependency lock.
 const DependencyLockProtocol = 1
-
-// DependencyLockGateNamespace and DependencyLockGateKey name the arrival gate ("DEPG", 0).
-// EarlierDependencyLockFleet tries it shared; the arrival triggers take it exclusively. The
-// constants also let tests find the gate in pg_locks by the same keys.
-//
-// Neither this namespace nor DependencyTreeLockNamespace equals another two-key namespace in
-// OwnerLockNamespace's list, including Postgres's hashtext of 'dispatch-issue-dependencies'
-// (-1186252814) or 'dispatch-issue-dependencies-deployment' (-1286584795).
-const (
-	DependencyLockGateNamespace int32 = 0x44455047
-	DependencyLockGateKey       int32 = 0
-)
-
-// DependencyTreeLockNamespace names the tree locks ("TREE"). Their second key is the hashtext of
-// the tree root's issue key.
-const DependencyTreeLockNamespace int32 = 0x54524545
 
 // A heartbeat of an earlier build counts for processes.PruneAge (ten minutes). The arrival mark
 // counts for an hour to cover boot between the dashboard publish and registration. The migration
@@ -52,9 +38,8 @@ func EarlierDependencyLockFleet(ctx context.Context, tx pgx.Tx) (bool, error) {
 	if hook, ok := ctx.Value(afterFirstFleetReadKey{}).(func()); ok {
 		hook()
 	}
-	var granted bool
-	if err := tx.QueryRow(ctx, `select pg_catalog.pg_try_advisory_xact_lock_shared($1, $2)`,
-		DependencyLockGateNamespace, DependencyLockGateKey).Scan(&granted); err != nil {
+	granted, err := advisorystore.TryDependencyLockGate().Try(ctx, tx)
+	if err != nil {
 		return false, fmt.Errorf("try the dependency lock gate: %w", err)
 	}
 	if !granted {

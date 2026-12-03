@@ -124,6 +124,24 @@ func TestTheHoldTable(t *testing.T) {
 			must(r.t, tx.Commit(r.ctx))
 			r.counts(&DashboardAssets, 1, 1)
 		}},
+		{"dependency gate and tree holds end separately", func(r timerTest) {
+			tx := r.tx()
+			granted, err := TryDependencyLockGate().Try(r.ctx, tx)
+			must(r.t, err)
+			if !granted {
+				r.t.Fatal("uncontended dependency gate try did not grant")
+			}
+			round, err := tx.Begin(r.ctx)
+			must(r.t, err)
+			r.take(round, LockDependencyTree("ACME-2", Exclusive))
+			r.counts(&DependencyLockGate, 1, 0)
+			r.counts(&DependencyTree, 1, 0)
+			must(r.t, round.Rollback(r.ctx))
+			r.counts(&DependencyLockGate, 1, 0)
+			r.counts(&DependencyTree, 1, 1)
+			must(r.t, tx.Commit(r.ctx))
+			r.counts(&DependencyLockGate, 1, 1)
+		}},
 		{"transaction re-take on a write batch", func(r timerTest) {
 			tx := r.tx()
 			r.ownerLocks(tx, Exclusive, "issue:ACME-1")

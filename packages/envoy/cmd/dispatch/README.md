@@ -2074,13 +2074,15 @@ So for each surface the two builds share, this is what build N+1 may change whil
   A protocol 0 build counts from its dashboard publish, before the boot's parent-status fix can write, and while it has a heartbeat in the last 10 minutes (`processes.PruneAge`) or an arrival mark less than an hour old.
   An insert at 0, including a repeat publish or the return of a lapsed registration, takes the dependency arrival gate exclusively and stamps `dependency_lock_earlier_mark` in the same transaction.
   The migration seeds the mark from the latest earlier publish if it is within the hour.
-  The gate (`store.DependencyLockGateNamespace`, key 0) is separate from the owner-lock gate.
+  The gate (`advisorystore.DependencyLockGateNamespace`, key 0) is separate from the owner-lock gate.
 
 - **Dependency locks: the fleet read and the gate.**
   Before taking locks for a dependency write, a protocol 1 build reads the fleet.
   If it sees no protocol 0 process or mark, it tries the dependency gate shared without waiting and reads the fleet again after a grant, in a separate statement.
   A failed try counts as an earlier build because its arrival holds the gate or is queued for it.
   The write holds a granted gate to transaction end, outside the savepoints for tree locks, so an arrival cannot commit past a write that has already decided to use only tree locks.
+  On `/metrics`, `envoy_dispatch_advisory_lock_wait_seconds` and `envoy_dispatch_advisory_lock_hold_seconds` report the shared gate tries and tree locks under `lock="dependency-lock-gate"` and `lock="dependency-tree"`.
+  The exclusive arrival takes run in PostgreSQL triggers and are not timed by these metrics.
   A publish waits up to its own deadline; registration waits at most 5 seconds for the gate.
   A registration that times out fails with `55P03` and the process exits, so it can start again after the gate is free.
 
@@ -3029,7 +3031,7 @@ begin
             or not exists (select 1 from parent_chain where parent_key is null)
         order by 1
     loop
-        perform pg_catalog.pg_advisory_xact_lock(1414677829, lock_id); -- 0x54524545, store.DependencyTreeLockNamespace
+        perform pg_catalog.pg_advisory_xact_lock(1414677829, lock_id); -- 0x54524545, advisorystore.DependencyTreeLockNamespace
     end loop;
     update public.issues set parent_key = null where key = member_key;
 end

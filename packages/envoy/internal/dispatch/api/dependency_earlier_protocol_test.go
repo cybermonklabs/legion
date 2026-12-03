@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -84,7 +85,7 @@ func TestAnEarlierBuildsArrivalWhileADependencyWriteIsInFlightOrdersEveryLaterWr
 			select from pg_locks where pid = $1 and locktype = 'advisory' and not granted
 			and classid = $2::int::oid and objid = $3::int::oid and objsubid = 2
 			and mode = 'ExclusiveLock' and $4 = any(pg_blocking_pids(pid)))`,
-			pid, store.DependencyLockGateNamespace, store.DependencyLockGateKey, park.pid).Scan(&waiting); err != nil {
+			pid, advisorystore.DependencyLockGateNamespace, advisorystore.DependencyLockGateKey, park.pid).Scan(&waiting); err != nil {
 			t.Fatal(err)
 		}
 		return struct{}{}, waiting
@@ -120,7 +121,7 @@ func checkEarlierDependencyWrite(t *testing.T, rig *dependencyRaceRig, write dep
 		var holdsTree bool
 		if err := gate.QueryRow(ctx, `select exists (select from pg_locks where pid = $1
 			and locktype = 'advisory' and granted and classid = $2::int::oid and objsubid = 2)`,
-			wait.pid, store.DependencyTreeLockNamespace).Scan(&holdsTree); err != nil {
+			wait.pid, advisorystore.DependencyTreeLockNamespace).Scan(&holdsTree); err != nil {
 			t.Fatal(err)
 		}
 		if holdsTree {
