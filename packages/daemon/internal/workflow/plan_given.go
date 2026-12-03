@@ -234,7 +234,9 @@ func (e *Engine) compareVersion(ctx context.Context, tx pgx.Tx, fact intake.Plan
 		if refusal := intake.FinishedTask(fact.Issue, id, state, intake.ChangeOfTask); refusal != nil {
 			return refusal, nil
 		}
-		if state != record.TaskRunning {
+		// A held task is read as a running one (record.TaskState.RunningOrHeld): it stands at its
+		// place, as a running task of a held issue does.
+		if !state.RunningOrHeld() {
 			given.changed = append(given.changed, id)
 			continue
 		}

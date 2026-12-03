@@ -280,6 +280,11 @@ func (e *Engine) StartHeldRetro(ctx context.Context, tx pgx.Tx, parent record.Is
 	if err := e.status(ctx, tx, parent, status, ""); err != nil {
 		return false, err
 	}
+	// The task held with its parent at its retro runs again there (releaseTask, the scope's release
+	// of its own task), as the parent does: the release moves no task.
+	if err := e.releaseTask(ctx, tx, &s); err != nil {
+		return false, err
+	}
 	s.issue.Phase, s.issue.Hold, s.issue.Status = phase.Retro, nil, status
 	if _, err := e.putScope(ctx, tx, &s); err != nil {
 		return false, err

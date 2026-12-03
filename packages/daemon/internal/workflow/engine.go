@@ -1397,10 +1397,14 @@ func (e *Engine) handoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComp
 	return intake.Result{}, nil
 }
 
-// claimFailed holds the issue whose phase worker's claim failed — a budget ran out — and tells the
-// architect of the hold and of the worker-died that comes with it. The controller is told
+// claimFailed holds the task of the step whose phase worker's claim failed — a budget ran out — and
+// tells the architect of the hold and of the worker-died that comes with it. The controller is told
 // neither: the hold is the architect's to retry or escalate, and only the escalation reaches the
-// controller (retryOrEscalate). The tree's architect failing holds nothing, since a phase is its
+// controller (retryOrEscalate). The hold is of the task whose step the role runs
+// (scopeOfRole, holdTask), and the issue stands where its tasks put it (putScope): an issue whose
+// plan holds several tasks is held only where no other task runs, and the held notice names the
+// task and its step (heldSummary); an issue of one task is held with its task, and its notice names
+// none. The tree's architect failing holds nothing, since a phase is its
 // worker's; it is told as a worker-died of the architect, lingering or not, and while the root is
 // not done the controller hears it from a row of its own, because every notice of the tree that no
 // child's own architect takes reaches that architect and nobody inside the tree is left to act on
@@ -1550,9 +1554,19 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers || issue.Phase == phase.Done {
 		return intake.Result{}, err
 	}
-	working := issue.WorkingPhase()
+	// The failure is of the step the role runs (scopeOfRole), whatever the plan's count of tasks:
+	// the copy of the issue read for that step's task, which stands in that task's own phase and
+	// hold. A role that runs no step of the plan and stands at no held or stopped one is read on the
+	// task that stands where the issue stands (scopeOfRole's standingScopeOn), whose phase the role
+	// works or not.
+	s, err := e.scopeOfRole(ctx, tx, *issue, fact.Role)
+	if err != nil {
+		return intake.Result{}, err
+	}
+	view := s.issue
+	working := view.WorkingPhase()
 	failure := noticeFailure(fact)
-	works, err := record.WorksAt(ctx, e.store, tx, *issue, working, fact.Role)
+	works, err := record.WorksAt(ctx, e.store, tx, view, working, fact.Role)
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -1565,17 +1579,23 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 			return intake.Result{}, err
 		}
 		reason := joinReason(fmt.Sprintf("the %s does not work %s's phase %s; nothing is held", fact.Role, issue.Key, working), noStartOfItsOwn(fact))
-		return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "worker-died", Role: fact.Role, Phase: issue.Phase, Failure: failure,
+		return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "worker-died", Role: fact.Role, Phase: view.Phase, Failure: failure,
 			Reason: reason + owed})
 	}
-	if issue.Phase == phase.Held {
+	if view.Phase == phase.Held {
 		return intake.Result{}, nil
 	}
-	from := issue.Phase
+	from := view.Phase
 	// The hold keeps the task's place (moveTask): the task does not move, and held overlays the
-	// phase its place derives, which Hold.From names.
-	issue.Phase, issue.Hold = phase.Held, &record.Hold{From: from}
-	if err := e.WriteIssue(ctx, tx, *issue); err != nil {
+	// phase its place derives, which Hold.From names. The task is held with it, for the failed
+	// claim (holdTask), whatever the plan's count of tasks, and the issue is written where its
+	// tasks put it (putScope): held, for a plan of one task, and for a plan of several only where
+	// no other task runs.
+	s.issue.Phase, s.issue.Hold = phase.Held, &record.Hold{From: from}
+	if err := e.holdTask(ctx, tx, &s, ""); err != nil {
+		return intake.Result{}, err
+	}
+	if _, err := e.putScope(ctx, tx, &s); err != nil {
 		return intake.Result{}, err
 	}
 	// A claim that failed takes its issue into held, which is a phase change and so a movement
@@ -1583,12 +1603,13 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 	// already held writes nothing here, so a second report of the same dead claim moves the
 	// tree nowhere. It matters for the measure rather than for the record: a tree stops at the
 	// moment its worker dies, and marking the movement here is what makes the quiet time run
-	// from that moment instead of from whatever last touched the issue before it.
+	// from that moment instead of from whatever last touched the issue before it. The hold of
+	// one task of several is a movement of the same kind: that task held where it stood.
 	if err := e.store.MarkIssueMoved(ctx, tx, issue.Key, e.now()); err != nil {
 		return intake.Result{}, err
 	}
 	if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: "held", Role: fact.Role, Phase: from,
-		Failure: failure}); err != nil {
+		Failure: failure, Summary: heldSummary(s)}); err != nil {
 		return intake.Result{}, err
 	}
 	return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "worker-died", Role: fact.Role, Phase: from,
@@ -2518,46 +2539,92 @@ func noticeFailure(fact intake.ClaimFailed) *record.NoticeFailure {
 
 // retryOrEscalate is the architect's decision on a held issue: a retry restores the phase the
 // hold is from and starts its role again (retryPhase), and an escalation records the reason
-// `escalated` and tells the controller. A hold its plan holds the issue in, a stopped task or a
-// parent held for its children, is neither one's to release, and both are refused
-// (planHoldRefusal) with nothing changed.
+// `escalated` and tells the controller (escalateHold). A hold its plan holds the issue in, a
+// stopped task or a parent held for its children, is neither one's to release, and both are
+// refused (planHoldRefusal) with nothing changed. The decision is of the held tasks (heldScopes),
+// each read on the copy of the issue read for it, whatever the plan's count of tasks: each held
+// task of the run, in task id order. So an issue of one task decides its one hold, and an issue of
+// several releases or
+// escalates each task its failed claims held and moves no task that runs. A decision where no task
+// stands held changes nothing. Each held task after the first is read again from the record the
+// decision on the task before it wrote (scopeAgain).
 func (e *Engine) retryOrEscalate(ctx context.Context, tx pgx.Tx, fact intake.RetryOrEscalate) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
-	if err != nil || issue == nil || issue.Phase != phase.Held || issue.Hold == nil {
+	if err != nil || issue == nil {
 		return intake.Result{}, err
 	}
-	// The hold is read on the task that stands where the issue stands (standingScope).
-	s, err := e.standingScope(ctx, tx, *issue)
-	if err != nil {
+	held, err := e.heldScopes(ctx, tx, *issue)
+	if err != nil || len(held) == 0 {
 		return intake.Result{}, err
 	}
-	if refusal, err := e.planHoldRefusal(ctx, tx, s); err != nil || refusal != nil {
-		return intake.Result{Refusal: refusal}, err
+	for _, s := range held {
+		if refusal, err := e.planHoldRefusal(ctx, tx, s); err != nil || refusal != nil {
+			return intake.Result{Refusal: refusal}, err
+		}
 	}
-	if fact.Decision == intake.EscalateDecision {
-		// Recorded on the issue as well as sent: the controller reads holds from the record at every
-		// start, so an escalation made while none ran still reaches it.
-		issue.Hold.Reason = record.HoldEscalated
-		if err := e.WriteIssue(ctx, tx, *issue); err != nil {
+	switch fact.Decision {
+	case intake.EscalateDecision:
+	case intake.RetryDecision:
+		if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
 			return intake.Result{}, err
 		}
-		// The architect's own words where it named any, beside the cause the hold already names:
-		// the controller must act on this hold, and why the architect escalated it is what it
-		// acts on. They travel in a field of their own, since Reason is the word `escalated`
-		// both agents' texts branch on (record.Notice.Escalation).
-		return intake.Result{}, e.noticeWithController(ctx, tx, issue.Key, record.Notice{Kind: "held", Phase: issue.Hold.From,
-			Reason: string(record.HoldEscalated), Escalation: fact.Reason})
-	}
-	if fact.Decision != intake.RetryDecision {
+	default:
 		return intake.Result{}, nil
 	}
-	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
-		return intake.Result{}, err
+	for i, s := range held {
+		if i > 0 {
+			if s, err = e.scopeAgain(ctx, tx, s); err != nil {
+				return intake.Result{}, err
+			}
+			if !standsHeld(s.issue) {
+				continue
+			}
+		}
+		if fact.Decision == intake.EscalateDecision {
+			err = e.escalateHold(ctx, tx, s, fact.Reason)
+		} else {
+			err = e.retryHold(ctx, tx, s, fact)
+		}
+		if err != nil {
+			return intake.Result{}, err
+		}
 	}
+	return intake.Result{}, nil
+}
+
+// escalateHold records the owner's escalation of the hold of s's task, why being its own words.
+// The hold is recorded on the issue as well as sent: the controller reads holds from the record at
+// every start, so an escalation made while none ran still reaches it. The held task takes the
+// reason too (holdTask), so its hold reads as its issue's, and the issue is written where its tasks
+// put it (putScope). The held notice names the task and its step where the plan holds several
+// (heldSummary).
+func (e *Engine) escalateHold(ctx context.Context, tx pgx.Tx, s TaskScope, why string) error {
+	escalated := *s.issue.Hold
+	escalated.Reason = record.HoldEscalated
+	s.issue.Hold = &escalated
+	if s.walk.State == record.TaskHeld {
+		if err := e.holdTask(ctx, tx, &s, record.HoldEscalated); err != nil {
+			return err
+		}
+	}
+	if _, err := e.putScope(ctx, tx, &s); err != nil {
+		return err
+	}
+	// The architect's own words where it named any, beside the cause the hold already names: the
+	// controller must act on this hold, and why the architect escalated it is what it acts on.
+	// They travel in a field of their own, since Reason is the word `escalated` both agents' texts
+	// branch on (record.Notice.Escalation).
+	return e.noticeWithController(ctx, tx, s.issue.Key, record.Notice{Kind: "held", Phase: escalated.From,
+		Reason: string(record.HoldEscalated), Escalation: why, Summary: heldSummary(s)})
+}
+
+// retryHold is the owner's retry of the hold of s's task (fact): it restores the phase the hold is
+// from and starts the role of the step the hold keeps there again (retryPhase).
+func (e *Engine) retryHold(ctx context.Context, tx pgx.Tx, s TaskScope, fact intake.RetryOrEscalate) error {
 	// The architect's own words where it named any, which the restarted role's task and the log
 	// line for the release both carry; a decision that names none keeps the daemon's.
-	_, err = e.retryPhase(ctx, tx, s, cmp.Or(fact.Reason, "retry held phase"), false)
-	return intake.Result{}, err
+	_, err := e.retryPhase(ctx, tx, s, cmp.Or(fact.Reason, "retry held phase"), false)
+	return err
 }
 
 // restartPhase is the operator's retry of a phase worker through `legion claims retry` (api's
@@ -2665,8 +2732,19 @@ func (e *Engine) retryPhase(ctx context.Context, tx pgx.Tx, s TaskScope, reason 
 		return "", err
 	}
 	// The retry keeps the task's place (moveTask): it puts back the phase the task works, the phase
-	// that place derives, so the task never moved.
+	// that place derives, so the task never moved. The held task is released at that place first
+	// (releaseTask), so it runs again as the issue does. Its running steps are read again with the
+	// hold gone, so a reader of the issue after the release reads them as a fresh read gives, none
+	// of them held.
+	if held {
+		if err := e.releaseTask(ctx, tx, &s); err != nil {
+			return "", err
+		}
+	}
 	s.issue.Phase, s.issue.Hold = from, nil
+	if s.issue.Running, err = e.store.RunningSteps(ctx, tx, s.issue); err != nil {
+		return "", err
+	}
 	issue := s.issue
 	// The daemon's own line for the release (R11), written whether or not a worker is started
 	// below: the hold is gone either way, and the reason is the one the restarted role's task
@@ -3393,7 +3471,8 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 // the start that follows ends that run and begins its own), the task's move with the copy's phase
 // (moveTask), the Dispatch status (Engine.status, with reason, the move's own, where moveReason
 // posts one), and the issue's write and its mark of movement. A hold, where one is given, overlays
-// the phase the task's new place derives, which its From names. s's copy is left standing
+// the phase the task's new place derives, which its From names, and holds the task too (holdTask),
+// whose hold the issue's derivation reads, for every run with plan rows. s's copy is left standing
 // where its task now stands. The status written is the one of the phase the issue's write puts it
 // in, read once on the copy and the tasks as the move leaves them (tasksStanding), carrying the
 // move's reason, in one row, whatever the plan's count of tasks; the write (putStanding) then
@@ -3420,6 +3499,9 @@ func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, s *TaskScope, trigger Tr
 		overlay := *hold
 		overlay.From = issue.Phase
 		issue.Phase, issue.Hold = phase.Held, &overlay
+		if err := e.holdTask(ctx, tx, s, overlay.Reason); err != nil {
+			return "", record.Issue{}, err
+		}
 	}
 	// This is the one write that moves an issue into a phase of its own, so it is where the issue's
 	// run earns record.Issue.TakenBack: it has stood in a phase. The mark is a fact about that run,
