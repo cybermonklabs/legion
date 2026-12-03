@@ -9,10 +9,9 @@ import type { ApprovalGateLine, ArtifactApproval, AskUrgency } from "../../api/t
 import { approvalPillClassName } from "../../components/Pill";
 import { badgeHigh, badgeLow, badgeMed, priorityBadge } from "../../theme/classes";
 import { badgeBlocking } from "../../theme/shell-classes";
-import { approvalLabel } from "../doc/ApprovalChip";
+import { APPROVAL_NOT_REQUESTED_LABEL, approvalLabel } from "../doc/ApprovalChip";
 import { gateStepLabel } from "../issue/gated-steps";
 import { inheritedPriorityWords, type PriorityView } from "../issue/issue-priority";
-import { CONTROL_LABELS } from "../issue-page/page-words";
 import { URGENCY_LABELS } from "./ask-urgency";
 import { TYPE_LABELS } from "./grouping";
 import type { InboxRowType } from "./list-row";
@@ -89,7 +88,7 @@ export function RowUrgencyMark({ urgency }: { urgency: AskUrgency | null }): Rea
 /** A missing document and a draft both mean nobody has requested approval. */
 export function gateLineWords(approval: ArtifactApproval | null, showScope = true): string {
   return approval === null || approval.state === "draft"
-    ? CONTROL_LABELS.not_requested
+    ? APPROVAL_NOT_REQUESTED_LABEL
     : approvalLabel(approval, undefined, showScope);
 }
 

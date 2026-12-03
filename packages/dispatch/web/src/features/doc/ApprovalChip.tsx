@@ -103,6 +103,8 @@ export function approvalVersion(approval: ArtifactApproval): number {
   return approval.version ?? approval.latest_version;
 }
 
+export const APPROVAL_NOT_REQUESTED_LABEL = "Not requested";
+
 /** The chip's words, also used by the Inbox. `latest` is the issue page's word for the latest
  *  version, given inside `NoTooltips` alone. A compact Inbox row leaves out the request's scope. */
 export function approvalLabel(

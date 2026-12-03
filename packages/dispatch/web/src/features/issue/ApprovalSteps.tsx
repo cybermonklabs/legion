@@ -10,7 +10,7 @@ import {
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import { ApprovalChip, approvalVersion } from "../doc/ApprovalChip";
+import { APPROVAL_NOT_REQUESTED_LABEL, ApprovalChip, approvalVersion } from "../doc/ApprovalChip";
 import { AgentName } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { buildIssuePath } from "../refs/page-routes";
@@ -121,7 +121,7 @@ function StepState({
   if (document?.approval === undefined || document.approval.state === "draft") {
     return (
       <span className={approvalPillClassName("draft", size, page !== null)} {...page?.pageChrome}>
-        {page?.CONTROL_LABELS.not_requested ?? "Not requested"}
+        {page?.CONTROL_LABELS.not_requested ?? APPROVAL_NOT_REQUESTED_LABEL}
       </span>
     );
   }

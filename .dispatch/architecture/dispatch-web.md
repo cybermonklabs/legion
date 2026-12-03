@@ -54,6 +54,7 @@ An event says that one write is in, and no event names a tab. A snooze's or an u
 The Inbox draws its approval marks from `approval_gate` in the ask and thread reads.
 The row shows the first step without current approval, or the last step when every step has current approval.
 The reading column shows all the steps.
+The Inbox takes "Not requested" from `ApprovalChip.tsx` to keep the new issue page's word list out of the app's entry chunk.
 Approval changes, including a renewed request that adds Verification, refresh cached Inbox and Dismissed rows of the affected issue.
 A document version refreshes an issue's cached rows only if their gate names that document, or the gate or one of its document IDs is missing.
 A project gate change refreshes that project's rows and issue reads.
