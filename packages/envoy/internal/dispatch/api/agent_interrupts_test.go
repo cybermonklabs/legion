@@ -459,7 +459,7 @@ func TestAStopRecordsEachWithdrawnMessageOnItsAttemptToThisSession(t *testing.T)
 }
 
 func TestAStopRecordsNothingForAMessageToAnotherSessionOrNoMessage(t *testing.T) {
-	// This row captures the process's default logger.
+	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
 	stream := agentstream.NewMemory()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{agentStream: stream, envoyURL: withdrawalListenerURL(t)})
 	other := sendWithdrawalMessage(t, handler, "", otherInterruptTestSession)
@@ -614,6 +614,7 @@ func TestTheStopAnswersOnlyAfterTheWithdrawalCommits(t *testing.T) {
 }
 
 func TestTheStopRouteLogsOneLineForEachStop(t *testing.T) {
+	// Not parallel: it swaps the default logger (logtest.SetDefault).
 	fake := clocktest.New(time.Now())
 	stream := agentstream.NewMemory()
 	source := interruptSource{Memory: stream, answer: func(ctx context.Context, session, turn string) (agentstream.Frame, error) {
