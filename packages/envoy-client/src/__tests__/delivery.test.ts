@@ -4047,7 +4047,8 @@ describe("what a card carries", () => {
         },
       ],
       "issue.pull_request_attribution_changed": "the pull request and the issues it moved between",
-      "issue.pull_request_closed": "the closed pull request, the rule, and the GitHub comment Dispatch posted",
+      "issue.pull_request_closed":
+        "the closed pull request, the rule, and the GitHub comment Dispatch posted",
       "comment.created": [
         {
           label: "a person's comment",
