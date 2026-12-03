@@ -69,11 +69,15 @@ var errorLine = regexp.MustCompile(`"level":"ERROR"|level=ERROR|^\d{4}/\d{2}/\d{
 // Each held step has a window of its own on the listener's clock, 2 s in a production build: M1's
 // forward the role lane's forward window (listenerLaneForwardTimeout), which the drain's wait for
 // it takes too, and M2's claim read the bound of a claim read from the leader
-// (listenerClaimLeaderReadTimeout, readRoleClaimHolder). So the test builds the listener with both
+// (listenerClaimLeaderReadTimeout, readRoleClaimHolder). So the test builds the listener with those
 // windows far longer than the test binary can run (heldWindowsListenerBinary, which sets
-// laneForwardTimeoutBuild and claimLeaderReadTimeoutBuild): neither ends inside a step the test
-// holds, however slowly a loaded machine runs the listener, and only the shutdown ends the held
-// claim read. Each verdict names its message:
+// laneForwardTimeoutBuild, claimLeaderReadTimeoutBuild and sendRequestBudgetBuild): neither ends
+// inside a step the test holds, however slowly a loaded machine runs the listener, and only the
+// shutdown ends the held claim read. Setting sendRequestBudgetBuild there makes the setup routes'
+// (/v1/interests/subscribe and /v1/roles/set) budgets and the bounds they take through
+// sendRequestBound, and the HTTP server's write timeout, outlast the test binary too, so neither
+// registration nor claim ends on a listener window.
+// Each verdict names its message:
 //
 //   - M1 reached the holder, and the listener logged its forward after its signal: the shutdown
 //     kept the forward's reply subscription and its connection open until the stream's

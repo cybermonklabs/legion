@@ -823,24 +823,28 @@ func deliveryModeVerdictFor(sessionID, title string, capabilities []string, adve
 const sendRequestBudget = contracts.ListenerCallTimeout * 7 / 10
 
 // sendRequestBudgetBuild is a test build's route budget, as time.ParseDuration reads it, which a
-// test that runs the listener's binary sets with -ldflags "-X main.sendRequestBudgetBuild=350ms"
-// (shortBudgetListenerBinary), so a row whose request must run out of its budget in an outage is
-// answered within that budget rather than 3.5 s; no verdict reads the shortened value, and each
-// row decides on the child's named 503 and the order of its lines. It is empty in every other
-// build, and a build that set it to no positive duration stops at the start.
+// test that runs the listener's binary sets with -ldflags: shorter
+// ("-X main.sendRequestBudgetBuild=350ms", shortBudgetListenerBinary), so a row whose request must
+// run out of its budget in an outage is answered within that budget rather than 3.5 s; or longer
+// ("-X main.sendRequestBudgetBuild=1000h", heldWindowsListenerBinary), so the routes and the
+// bounds they take through sendRequestBound outlast the test binary on a loaded node. No verdict
+// reads the overridden value. It is empty in every other build, and a build that set it to no
+// positive duration stops at the start.
 var sendRequestBudgetBuild string
 
 // listenerSendRequestBudget is the route budget this binary runs with: sendRequestBudget, or
 // sendRequestBudgetBuild in a test build that set it.
 var listenerSendRequestBudget = listenerBuildDuration("sendRequestBudgetBuild", sendRequestBudgetBuild, sendRequestBudget)
 
-// sendRequestBound returns bound, a bound that a route runs inside its budget, scaled by the same
-// factor as a test build's shorter budget: of two bounds it wraps, the one that ends a call first
-// at 3.5 s ends it first there too, and the route reaches its 503 by the same path. A bound that a
-// route does not wrap keeps its production value in such a build. With the production budget it
-// returns bound exactly.
+// sendRequestBound returns bound, a bound that a route runs inside or beside its budget, scaled by
+// the same factor as a test build's budget (both shorter, as in shortBudgetListenerBinary, and
+// longer, as in heldWindowsListenerBinary): of two bounds it wraps, the one that ends a call first
+// at 3.5 s ends it first there too, and the route reaches its 503 by the same path, while in a
+// long-budget build every wrapped bound outlasts the test binary beside the route budget. A bound
+// that a route does not wrap keeps its production value in such a build. With the production
+// budget it returns bound exactly.
 func sendRequestBound(bound time.Duration) time.Duration {
-	if listenerSendRequestBudget >= sendRequestBudget {
+	if listenerSendRequestBudget == sendRequestBudget {
 		return bound
 	}
 	return max(time.Nanosecond, time.Duration(float64(bound)*float64(listenerSendRequestBudget)/float64(sendRequestBudget)))
@@ -4126,7 +4130,7 @@ const knownRecordWriteTimeout = 1 * time.Second
 // any refusal added later - must not, so a refused registration writes no record of a session it
 // did not register.
 func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps, admission session.Admission, record session.KnownSession, answer listenerwire.SubscribeResponse, logger *logging.Logger) {
-	ctx, cancel := d.clk().WithTimeout(r.Context(), knownRecordWriteTimeout)
+	ctx, cancel := d.clk().WithTimeout(r.Context(), sendRequestBound(knownRecordWriteTimeout))
 	defer cancel()
 	err := d.known.RecordRegistrationWithin(ctx, admission, record)
 	switch {
