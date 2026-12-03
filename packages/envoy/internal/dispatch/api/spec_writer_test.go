@@ -2287,8 +2287,8 @@ func TestSpecWriteKeepsNotAuthorFirst(t *testing.T) {
 
 // TestSpecWriteRefusesAWorkersFileUploadBeforeItsObject: where a file store holds files, an
 // upload's object is written before its transaction opens, and nothing deletes an object that no
-// row names (putUploadedFile). So the check refuses a worker's file upload of a first
-// verification.md before its object is written: C's tester's upload is refused with 403
+// row and no owed removal names (putUploadedFile). So the check refuses a worker's file upload of
+// a first verification.md before its object is written: C's tester's upload is refused with 403
 // DOCUMENT_WRITER_NOT_ARCHITECT and the file store holds no object more after it. The same upload
 // by C's architect passes the check, and this branch's rule that a Verification document is
 // always a document refuses it 400 ARTIFACT_ROLE_NAME, before its object too

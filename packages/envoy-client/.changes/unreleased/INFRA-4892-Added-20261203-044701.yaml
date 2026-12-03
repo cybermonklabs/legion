@@ -1,0 +1,17 @@
+kind: Added
+body: |-
+  `dispatch artifact-delete` deletes an uploaded file or image of an issue or a project, named by
+  `--issue` or `--project` and `--artifact`, and with `--version <N>` one earlier version of it.
+  It prints `Deleted <name> (<reference>).` or `Deleted version <N> of <name> (<reference>).`,
+  then `<count> items link to this file:` with one reference a line, each comment, ask, message,
+  document or check result that links to the file, or `Nothing links to this file.`. A second
+  delete prints `<name> was already deleted by <actor> at <time>.` (or `Version <N> of <name> was
+  already deleted by <actor> at <time>.`) and exits 0, and a refusal prints Dispatch's code and
+  words, such as `ARTIFACT_VERSION_LATEST`, `ARTIFACT_VERSION_DOCUMENT` or `ARTIFACT_AGENT_OWNED`,
+  and exits non-zero. `dispatch read` names the artifact of an `artifact.removed` event, and
+  `<name> v<N>` for one version;
+  `dispatch doc-read --version` of a deleted version exits non-zero with the `410`'s words; and
+  `dispatch artifact` under a deleted file's name uploads its next version with no `--force`.
+time: 2026-12-03T04:47:01Z
+custom:
+    Issue: INFRA-4892

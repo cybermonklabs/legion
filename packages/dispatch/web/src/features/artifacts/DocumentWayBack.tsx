@@ -171,12 +171,14 @@ export function CorrectTitle({
 }
 
 /**
- * Whether a delete of `artifact` is offered at all. Dispatch deletes a document of an issue, open
- * or closed, or of a project, written in or not, and refuses every other artifact whatever state
- * it is in: a file or an image by its kind (`400 ARTIFACT_KIND_MISMATCH`), and the issue's primary
- * document and a document that plays a role, such as `plan.md`, because the issue cannot do
- * without them (`409 ARTIFACT_NOT_DELETABLE`). A press that is always refused is offered nowhere,
- * so every host of the control reads this.
+ * Whether a document's delete (`RemoveDocument`, whose dialog says Restore brings it back) is
+ * offered on `artifact`. Dispatch deletes a document of an issue, open or closed, or of a project,
+ * written in or not, and refuses the issue's primary document and a document that plays a role,
+ * such as `plan.md`, because the issue cannot do without them (`409 ARTIFACT_NOT_DELETABLE`). A
+ * file or an image is deleted too, but only from its own page (`fileRemovalIsOffered` and
+ * `RemoveFile` in `FileDelete.tsx`), since its delete cannot be undone, so this answers false for
+ * one and no list row offers its delete. A press that is always refused is offered nowhere, so
+ * every host of the control reads this.
  */
 export function removalIsOffered(artifact: Artifact): boolean {
   return artifact.kind === "doc" && !artifact.primary && (artifact.role ?? "") === "";

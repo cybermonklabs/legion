@@ -1,0 +1,19 @@
+kind: Added
+body: |-
+  `dispatch_artifact_delete` takes `version`, a whole number from 1, to delete one earlier version
+  of a file or an image, and its description says that it deletes a document, a file or an image,
+  that a file's delete cannot be undone and changes no record that links to the file, and which
+  refusals it meets (`ARTIFACT_NOT_DELETABLE`, `ARTIFACT_AGENT_OWNED`, `ARTIFACT_VERSION_DOCUMENT`,
+  `ARTIFACT_VERSION_LATEST`); the generated Go of the tool specs carries the argument.
+  `VersionSchema` takes `deleted_at` and `deleted_by`, optional and set together on a version a
+  delete took, which carries neither `sha256` nor `token`, so a client built before them reads
+  each version as before; an artifact's `deleted_at` and `deleted_by` are, for a file or an image,
+  its newest version's. `ArtifactRemovedEventPayloadSchema` takes `version`, optional, which the
+  delete of one version names. The OpenAPI documents describe
+  `DELETE /api/v1/artifacts/{id}/versions/{number}` and its `/api/v2` row, declare the references
+  answer's optional `screenshots` (`ArtifactScreenshot`), the check results that name an image,
+  and list `ARTIFACT_VERSION_LATEST` and `ARTIFACT_VERSION_DOCUMENT` among the codes Dispatch
+  answers.
+time: 2026-12-03T04:47:01Z
+custom:
+    Issue: INFRA-4892

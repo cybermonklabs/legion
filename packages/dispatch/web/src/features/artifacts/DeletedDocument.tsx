@@ -33,6 +33,10 @@ export type DeletedDocumentOwner = { readonly issue: string } | { readonly proje
  * after the delete committed among them; this page drops them (`dropPendingEdits`), so the editor
  * after a restore loads the document from the server alone. An editor whose own admission read is
  * answered `410` drops them itself (`ProofDocument`).
+ *
+ * A deleted file or image draws this page too, reading "<name> was deleted by <who> at <time>.",
+ * with no Restore, since a file's delete cannot be undone, and drops nothing, since no editor
+ * holds a file's edits.
  */
 export function DeletedDocument({ artifact }: { readonly artifact: Artifact }): ReactNode {
   const deleted = postDeletion(artifact);
