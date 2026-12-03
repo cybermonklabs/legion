@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
@@ -28,9 +29,11 @@ func TestTheLiveHelpersFailOnGitHubActionsWithoutTheirPrerequisites(t *testing.T
 	if err := os.Mkdir(filepath.Join(installed, "node_modules"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	// exec.LookPath asks only whether this file is executable, and nothing runs it.
+	// exec.LookPath asks only whether this file is executable, and nothing runs it. It is written
+	// as a file a test runs all the same (testexec.WriteFile), as docs/testing.md, "A file a test
+	// runs", asks of every stub on PATH.
 	withBun := t.TempDir()
-	if err := os.WriteFile(filepath.Join(withBun, "bun"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+	if err := testexec.WriteFile(filepath.Join(withBun, "bun"), []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	checkout := func(tb testing.TB) { liveCLICheckout(tb) }
