@@ -272,9 +272,11 @@ func (e *Engine) SlotRule() record.SlotRule { return e.cfg.SlotRule }
 
 // phaseHeldLine is the line the engine writes once its fact commits at a failed claim's move into
 // held (claimFailed) and at each escalation of a hold (retryOrEscalate), naming the issue, its
-// tree, the phase it was held from, the role and the reason. The other two moves into held write
-// lines of their own: the stop of a task `workflow: a task is stopped` (stopTask), and a parent's
-// hold before its retro `workflow: a parent is held before its retro` (holdBeforeRetro).
+// tree, the phase it was held from, the role and the reason. The other three moves into held write
+// lines of their own: the stop of a task `workflow: a task is stopped` (stopTask), a parent's hold
+// before its retro `workflow: a parent is held before its retro` (holdBeforeRetro), and the move of
+// a task that leaves the issue held for another task's hold `workflow: phase changed` (arrive),
+// which names the phase the issue stands in beside the task's (issuePhase).
 const phaseHeldLine = "workflow: a phase is held"
 
 // ExperimentSource is the random source every `random` experiment is drawn with
@@ -1609,10 +1611,11 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 	if err := e.store.MarkIssueMoved(ctx, tx, issue.Key, e.now()); err != nil {
 		return intake.Result{}, err
 	}
-	// The hold's beginning is kept beside it (record.Hold.Since), as at each of the three moves
-	// into held (holdBegan): this failed claim's hold, the stop of a task and a parent's hold
-	// before its retro. The early return above keeps that moment: a second report of the same
-	// dead claim finds the issue held already and writes no new time.
+	// The hold's beginning is kept beside it (record.Hold.Since), as at each of the four moves into
+	// held (holdBegan): this failed claim's hold, the stop of a task, a parent's hold before its
+	// retro and the move of a task that leaves the issue held for another task's hold. The early
+	// return above keeps that moment: a second report of the same dead claim finds the issue held
+	// already and writes no new time.
 	if err := e.holdBegan(ctx, tx, issue.Key, from); err != nil {
 		return intake.Result{}, err
 	}
@@ -3440,8 +3443,13 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 // the start that follows ends that run and begins its own), the task's move with the copy's phase
 // (moveTask), the Dispatch status (Engine.status, with reason, the move's own, where moveReason
 // posts one), and the issue's write and its mark of movement. A hold, where one is given, overlays
-// the phase the task's new place derives, which its From names, and its beginning is recorded
-// with it (holdBegan) where the issue's write puts the issue in held. s's copy is left standing
+// the phase the task's new place derives, which its From names. Wherever the issue's write puts the
+// issue in held, the hold it stands in is dated (holdBegan): the hold given, or another task's hold
+// where the move leaves no task running, as a task's move to done does while another task stands
+// stopped. holdBegan reads the phase the issue's record stood in before the write. Where the run
+// has plan rows and its tasks put the issue in held, that phase is read from the record, since s's
+// copy stands where the moved task stood, so an issue that stood held already keeps the moment its
+// hold began; a run with no plan rows writes its copy as the record. s's copy is left standing
 // where its task now stands. The status written is the one of the phase the issue's write puts it
 // in, read once on the copy and the tasks as the move leaves them (tasksStanding), carrying the
 // move's reason, in one row, whatever the plan's count of tasks; the write (putStanding) then
@@ -3492,6 +3500,23 @@ func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, s *TaskScope, trigger Tr
 	if status != "" {
 		issue.Status = status
 	}
+	// left is the phase the issue's record stood in before this write, which holdBegan reads. A
+	// copy read for one task of a plan stands where that task stood (scopeStanding), not where the
+	// issue did: an issue already held for another task stays held, and its hold keeps the moment
+	// it began. So where the tasks put the issue in held, left is read from the record, as stopTask
+	// reads it. A run with no plan rows writes its copy as the record, so its copy's phase is the
+	// record's.
+	left := from
+	if s.plan != nil && at == phase.Held {
+		stood, err := e.store.Issue(ctx, tx, issue.Key)
+		if err != nil {
+			return "", record.Issue{}, err
+		}
+		if stood == nil {
+			return "", record.Issue{}, fmt.Errorf("move task %s of %s: the record holds no such issue", w.Task, issue.Key)
+		}
+		left = stood.Phase
+	}
 	written, err := e.putStanding(ctx, tx, s, at, held, stored)
 	if err != nil {
 		return "", record.Issue{}, err
@@ -3501,12 +3526,15 @@ func (e *Engine) arrive(ctx context.Context, tx pgx.Tx, s *TaskScope, trigger Tr
 	if err := e.store.MarkIssueMoved(ctx, tx, issue.Key, e.now()); err != nil {
 		return "", record.Issue{}, err
 	}
-	// A hold the move writes, a parent's before its retro (holdBeforeRetro), begins now where the
-	// issue's write puts the issue in held: it is one of the three moves into held, each of which
-	// dates its hold (holdBegan). A hold the write leaves on the copy alone, while another task's
-	// running phase decides where the issue stands (tasksStanding), holds no issue and dates none.
-	if hold != nil && standsHeld(written) {
-		if err := e.holdBegan(ctx, tx, issue.Key, from); err != nil {
+	// Two of the four moves into held, each of which dates its hold (holdBegan), are this write
+	// where it puts the issue in held: the hold the move writes, a parent's before its retro
+	// (holdBeforeRetro), and another task's hold where the move leaves no task running, as a task's
+	// move to done does while another task stands stopped. The hold begins now, unless the issue
+	// stood held already (left): its hold keeps the moment it began. A hold the write leaves on the
+	// copy alone, while another task's running phase decides where the issue stands
+	// (tasksStanding), holds no issue and dates none.
+	if standsHeld(written) {
+		if err := e.holdBegan(ctx, tx, issue.Key, left); err != nil {
 			return "", record.Issue{}, err
 		}
 	}
