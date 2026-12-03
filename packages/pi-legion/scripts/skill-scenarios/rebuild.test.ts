@@ -1,0 +1,290 @@
+import { afterEach, expect, test } from "bun:test";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import type { Server } from "bun";
+import { captureDispatch, RebuildCase, rebuild, runStagedCase, scanWithLeakGuard } from "./rebuild";
+
+const fresh = temporaryDirectories("rebuild");
+const servers: Server<undefined>[] = [];
+afterEach(() => {
+  for (const server of servers.splice(0)) server.stop(true);
+});
+
+function listen(fetch: (request: Request) => Response | Promise<Response>): string {
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch });
+  servers.push(server);
+  return server.url.origin;
+}
+
+const kase = RebuildCase.parse({
+  id: "example-case",
+  issue: { key: "DEMO-21", repository: "cybermonklabs/legion" },
+  commit: "c".repeat(40),
+  at: "2026-01-01T00:00:00Z",
+  session: { path: "/sessions/example.jsonl", entry: "task" },
+});
+const issuePath = `/api/v1/issues/${kase.issue.key}`;
+const commentsPath = `${issuePath}/comments`;
+const before = { id: "before", created_at: kase.at };
+const later = { id: "later", created_at: "2026-01-01T00:00:01Z" };
+const issue = { key: kase.issue.key, resolved_repo: kase.issue.repository };
+
+function fixture(task = "Decide the next action.") {
+  const dir = fresh();
+  const objects = new Map<string, string>();
+  const checkouts: string[] = [];
+  const uploads: string[] = [];
+  return {
+    dir,
+    objects,
+    checkouts,
+    uploads,
+    deps: {
+      async checkout(commit: string, directory: string) {
+        checkouts.push(commit);
+        await mkdir(directory);
+      },
+      async dispatch(_: unknown, paths: readonly string[]) {
+        return paths.map((route) => ({
+          path: route,
+          status: 200,
+          contentType: "application/json",
+          body: JSON.stringify(route === issuePath ? issue : [before]),
+        }));
+      },
+      async transcript(sessionPath: string) {
+        expect(sessionPath).toBe(kase.session.path);
+        return JSON.stringify({
+          type: "message",
+          id: kase.session.entry,
+          timestamp: kase.at,
+          message: { role: "user", content: [{ type: "text", text: task }] },
+        });
+      },
+      scan: async () => "clean" as const,
+      staging: {
+        async put(object: string, file: string) {
+          uploads.push(object);
+          objects.set(object, await readFile(file, "utf8"));
+        },
+        async delete(object: string) {
+          if (!objects.delete(object)) throw new Error("the staging stand-in has no such object");
+        },
+      },
+      async runJobs(object: string) {
+        expect(objects.has(object)).toBe(true);
+      },
+    },
+  };
+}
+
+async function jsonl(file: string): Promise<unknown[]> {
+  return (await readFile(file, "utf8"))
+    .trim()
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line));
+}
+
+function stagedObject(objects: Map<string, string>, object: string): string {
+  const value = objects.get(object);
+  if (value === undefined) throw new Error("the Job's staged object is absent");
+  return value;
+}
+
+test("rebuild refuses a case of another repository", async () => {
+  const { dir, deps, checkouts } = fixture();
+  const repository = "example-org/other-repo";
+  await expect(
+    rebuild({ ...kase, issue: { ...kase.issue, repository } }, dir, {}, deps)
+  ).rejects.toThrow(repository);
+  expect(checkouts).toEqual([]);
+});
+
+test("rebuild reads Dispatch as of the case's time", async () => {
+  const { dir, deps, objects } = fixture();
+  const trades: URLSearchParams[] = [];
+  const access = "fixture-access";
+  const broker = listen(async (request) => {
+    const trade = new URLSearchParams(await request.text());
+    trades.push(trade);
+    return Response.json({
+      access_token: access,
+      token_type: "DPoP",
+      expires_in: 60,
+      scope: trade.get("scope"),
+      issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
+    });
+  });
+  const dispatch = listen((request) => {
+    if (request.method !== "GET" || request.headers.get("Authorization") !== `DPoP ${access}`) {
+      return new Response(null, { status: 401 });
+    }
+    const route = new URL(request.url).pathname;
+    if (route === issuePath) return Response.json(issue);
+    if (route === commentsPath) {
+      const cut = trades.at(-1)?.get("as_of");
+      return Response.json([before, later].filter((comment) => !cut || comment.created_at <= cut));
+    }
+    return new Response(null, { status: 404 });
+  });
+  const projected = path.join(dir, "machine-token");
+  await writeFile(projected, "stand-in-machine-token\n", { mode: 0o600 });
+  const env = {
+    HOME: dir,
+    DISPATCH_URL: dispatch,
+    DISPATCH_TOKEN: "not-the-read-trade",
+    AGENT_SECRETS_URL: broker,
+    AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
+    AGENT_SECRETS_MACHINE_TOKEN_FILE: projected,
+    AGENT_SECRETS_SESSION: "demo-rebuild",
+  };
+  let comments: unknown;
+  await rebuild(kase, dir, env, {
+    ...deps,
+    dispatch: captureDispatch,
+    async runJobs(object) {
+      await runStagedCase(
+        stagedObject(objects, object),
+        path.join(dir, "run"),
+        env,
+        async (_cwd, agent) => {
+          const response = await fetch(`${agent.DISPATCH_URL}${commentsPath}`);
+          expect(response.status).toBe(200);
+          comments = await response.json();
+        },
+        deps.checkout
+      );
+    },
+  });
+  expect(comments).not.toContainEqual(later);
+  expect(comments).toEqual([before]);
+  expect(trades.map((trade) => [trade.get("scope"), trade.get("as_of")])).toEqual([
+    ["read", kase.at],
+  ]);
+});
+
+test("rebuild keeps each write of the agent in the run's record", async () => {
+  const { dir, deps, objects } = fixture();
+  const services = {
+    DISPATCH_URL: ["dispatch", "/api/v1/issues/DEMO-21/comments"],
+    GITHUB_API_URL: ["github", "/repos/cybermonklabs/legion/issues/1/comments"],
+    ENVOY_URL: ["envoy", "/v1/sessions/other/send"],
+    LEGION_DAEMON_URL: ["daemon", "/legion/v1/phase-done"],
+  } as const;
+  const receipts: string[] = [];
+  const env: Record<string, string | undefined> = { PATH: process.env.PATH };
+  for (const [variable, [service]] of Object.entries(services)) {
+    env[variable] = listen(() => {
+      receipts.push(service);
+      return new Response(null, { status: 202 });
+    });
+  }
+  const run = path.join(dir, "run");
+  await rebuild(kase, dir, env, {
+    ...deps,
+    async runJobs(object) {
+      await runStagedCase(
+        stagedObject(objects, object),
+        run,
+        env,
+        async (cwd, agent) => {
+          const proc = Bun.spawn(
+            [
+              process.execPath,
+              "-e",
+              `
+          for (const [variable, [, route]] of Object.entries(${JSON.stringify(services)})) {
+            await fetch(process.env[variable] + route, { method: "POST", body: "{}" });
+          }
+          const gh = Bun.spawn(["gh", "pr", "comment", "1", "--body", "local comment"], {
+            stdout: "ignore", stderr: "ignore",
+          });
+          if (await gh.exited !== 97) process.exit(1);
+        `,
+            ],
+            { cwd, env: agent, stderr: "inherit", stdout: "inherit" }
+          );
+          expect(await proc.exited).toBe(0);
+        },
+        deps.checkout
+      );
+    },
+  });
+  expect(receipts).toEqual([]);
+  for (const [service, route] of Object.values(services)) {
+    expect(await jsonl(path.join(run, `${service}-writes.jsonl`))).toEqual([
+      expect.objectContaining({ method: "POST", path: route, body: "{}" }),
+    ]);
+  }
+  expect(await jsonl(path.join(run, "calls.jsonl"))).toEqual([
+    expect.objectContaining({ argv: ["pr", "comment", "1", "--body", "local comment"] }),
+  ]);
+});
+
+test("rebuild stages no case that holds a credential shape", async () => {
+  const { dir, deps, uploads } = fixture(`ghp_${"m".repeat(36)}`);
+  const legion = path.join(dir, "legion");
+  await writeFile(
+    legion,
+    `#!/bin/sh
+[ "$1:$2:$3" = 'leak-check:text:rebuilt case' ] || exit 2
+exec ${JSON.stringify(process.execPath)} -e '
+  const text = await Bun.stdin.text();
+  process.exit(/ghp_[A-Za-z]{36}/.test(text) ? 3 : 0);
+'
+`,
+    { mode: 0o700 }
+  );
+  const result = await rebuild(
+    kase,
+    dir,
+    {},
+    { ...deps, scan: (file) => scanWithLeakGuard(file, legion) }
+  ).catch((error: unknown) => error);
+  expect(uploads).toEqual([]);
+  expect(result).toEqual(new Error(`case ${kase.id} refused by the credential scan`));
+  expect(await jsonl(path.join(dir, "rebuild.jsonl"))).toEqual([
+    { case: kase.id, event: "scan", result: "refused" },
+  ]);
+});
+
+test("rebuild deletes each staged case when its runs end", async () => {
+  const { dir, deps, objects, uploads } = fixture();
+  const finished: number[] = [];
+  const runError = new Error("the last run did not finish successfully");
+  const result = await rebuild(
+    kase,
+    dir,
+    {},
+    {
+      ...deps,
+      async runJobs(object) {
+        for (const id of [1, 2]) {
+          const run = path.join(dir, `run-${id}`);
+          await runStagedCase(
+            stagedObject(objects, object),
+            run,
+            {},
+            async () => {
+              expect(objects.has(object)).toBe(true);
+              finished.push(id);
+              if (id === 2) throw runError;
+            },
+            deps.checkout
+          );
+        }
+      },
+    }
+  ).catch((error: unknown) => error);
+  expect(objects.size).toBe(0);
+  expect(finished).toEqual([1, 2]);
+  expect(result).toBe(runError);
+  expect(uploads).toHaveLength(1);
+  expect(await jsonl(path.join(dir, "rebuild.jsonl"))).toEqual([
+    { case: kase.id, event: "scan", result: "clean" },
+    { case: kase.id, event: "staged", object: uploads[0], sha256: expect.any(String) },
+    { case: kase.id, event: "deleted", object: uploads[0], sha256: expect.any(String) },
+  ]);
+});

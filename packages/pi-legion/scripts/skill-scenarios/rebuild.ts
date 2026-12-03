@@ -1,0 +1,590 @@
+#!/usr/bin/env bun
+import { createHash, randomUUID } from "node:crypto";
+import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { credentialDeadline } from "@legion/envoy-client/bearer";
+import type { DispatchEnvironment } from "@legion/envoy-client/dispatch-config";
+import type { Server } from "bun";
+import { z } from "zod";
+import { resolveDispatch } from "./production-dispatch";
+
+const REPOSITORY = "cybermonklabs/legion";
+const DISPATCH_READ = /^\/api\/v1\/[!-~]+$/;
+const ScratchName = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]*$/);
+const ReadPath = z
+  .string()
+  .regex(DISPATCH_READ)
+  .refine((value) => {
+    const url = new URL(value, "http://localhost");
+    return `${url.pathname}${url.search}` === value && url.hash === "";
+  });
+export const RebuildCase = z.strictObject({
+  id: ScratchName,
+  issue: z.strictObject({
+    key: z.string().regex(/^[A-Z][A-Z0-9]*-[1-9]\d*$/),
+    repository: z.string().regex(/^[\w.-]+\/[\w.-]+$/),
+  }),
+  commit: z.string().regex(/^[0-9a-f]{40}$/),
+  at: z.iso.datetime(),
+  session: z.strictObject({ path: z.string().min(1), entry: z.string().min(1) }),
+  dispatchReads: z.array(ReadPath).default([]),
+});
+export type RebuildCase = z.infer<typeof RebuildCase>;
+
+const RecordedRead = z.strictObject({
+  path: ReadPath,
+  status: z.number().int().min(200).max(499),
+  contentType: z.string(),
+  body: z.string(),
+});
+type RecordedRead = z.infer<typeof RecordedRead>;
+
+const StagedCase = z.strictObject({
+  version: z.literal(1),
+  id: ScratchName,
+  issue: RebuildCase.shape.issue,
+  commit: RebuildCase.shape.commit,
+  at: RebuildCase.shape.at,
+  task: z.string().min(1),
+  dispatch: z.array(RecordedRead),
+});
+type StagedCase = z.infer<typeof StagedCase>;
+
+type Environment = Readonly<Record<string, string | undefined>>;
+type Checkout = (commit: string, directory: string) => Promise<void>;
+export type Staging = {
+  put: (object: string, file: string) => Promise<void>;
+  delete: (object: string) => Promise<void>;
+};
+
+type RebuildDependencies = {
+  checkout: Checkout;
+  dispatch: (env: DispatchEnvironment, paths: readonly string[]) => Promise<RecordedRead[]>;
+  transcript: (sessionPath: string) => Promise<string>;
+  scan: (file: string) => Promise<"clean" | "refused">;
+  staging: Staging;
+  // Return only after all runs have ended, including on failure.
+  runJobs: (object: string) => Promise<void>;
+};
+
+type CaseEvent =
+  | { event: "scan"; result: "clean" | "refused" | "unavailable" }
+  | { event: "staged" | "deleted"; object: string; sha256: string };
+
+async function append(file: string, row: object): Promise<void> {
+  await appendFile(file, `${JSON.stringify(row)}\n`, { mode: 0o600 });
+}
+
+function sha256(text: string): string {
+  return createHash("sha256").update(text).digest("hex");
+}
+
+function checkRepository(repository: string): void {
+  if (repository !== REPOSITORY) {
+    throw new Error(`cannot rebuild repository ${repository}; only ${REPOSITORY} is supported`);
+  }
+}
+
+const TextContent = z.union([
+  z.string(),
+  z.array(z.looseObject({ type: z.string(), text: z.string().optional() })),
+]);
+const TranscriptEntry = z.looseObject({
+  type: z.string(),
+  id: z.string().optional(),
+  timestamp: z.iso.datetime().optional(),
+  message: z.looseObject({ role: z.string(), content: z.unknown() }).optional(),
+  content: z.unknown(),
+  customType: z.string().optional(),
+  data: z.unknown(),
+});
+const EntryPatches = z.object({
+  patches: z.array(
+    z.object({
+      entryId: z.string(),
+      entry: z.object({ content: TextContent.optional() }).optional(),
+    })
+  ),
+});
+
+/** ISO UTC timestamps can omit the fraction or use different precision. Compare their seconds
+ * and then their exact fractional digits, rather than rounding a cut to milliseconds. */
+function after(left: string, right: string): boolean {
+  const seconds = left.slice(0, 19).localeCompare(right.slice(0, 19));
+  if (seconds !== 0) return seconds > 0;
+  const a = left.slice(19, -1).replace(/0+$/, "");
+  const b = right.slice(19, -1).replace(/0+$/, "");
+  return a > b;
+}
+
+function readTask(transcript: string, selected: string, cut: string): string {
+  let content: unknown;
+  let found = false;
+  let custom = false;
+  for (const line of transcript.split("\n")) {
+    if (!line.trim()) continue;
+    const entry = TranscriptEntry.parse(JSON.parse(line));
+    if (entry.timestamp === undefined || after(entry.timestamp, cut)) continue;
+    if (entry.id === selected) {
+      if (found) throw new Error("the session store repeats the case's task entry");
+      if (entry.type === "message" && entry.message?.role === "user")
+        content = entry.message.content;
+      else if (entry.type === "custom_message") {
+        content = entry.content;
+        custom = true;
+      } else throw new Error("the named session entry is not a task message");
+      found = true;
+    } else if (custom && entry.type === "custom" && entry.customType === "entry_patch") {
+      for (const patch of EntryPatches.parse(entry.data).patches) {
+        if (patch.entryId === selected && patch.entry?.content !== undefined) {
+          content = patch.entry.content;
+        }
+      }
+    }
+  }
+  if (!found) throw new Error("the session store has no named task entry at the case's time");
+  const parts = TextContent.parse(content);
+  const task =
+    typeof parts === "string"
+      ? parts
+      : parts
+          .flatMap((part) => {
+            if (part.type !== "text" || part.text === undefined) {
+              throw new Error("the named task entry contains non-text content");
+            }
+            return [part.text];
+          })
+          .join("\n");
+  if (!task.trim()) throw new Error("the named task entry has no text");
+  return task;
+}
+
+export async function rebuild(
+  input: RebuildCase,
+  output: string,
+  env: Environment,
+  deps: RebuildDependencies
+): Promise<void> {
+  checkRepository(input.issue.repository);
+  await mkdir(output, { recursive: true, mode: 0o700 });
+  const record = (event: CaseEvent) =>
+    append(path.join(output, "rebuild.jsonl"), { case: input.id, ...event });
+  const scratch = await mkdtemp(path.join(tmpdir(), "skill-rebuild-"));
+  try {
+    await deps.checkout(input.commit, path.join(scratch, "checkout"));
+    const issue = `/api/v1/issues/${input.issue.key}`;
+    const dispatch = await deps.dispatch(
+      {
+        ...env,
+        AGENT_SECRETS_SESSION: env.AGENT_SECRETS_SESSION ?? env.DISPATCH_SESSION_ID,
+        DISPATCH_BROKER_TOKEN_FILE: undefined,
+        DISPATCH_BROKER_DPOP_KEY_FILE: undefined,
+        DISPATCH_TOKEN_BROKER_READ: "1",
+        DISPATCH_TOKEN_BROKER_AS_OF: input.at,
+        PERSON_SIGNIN_TRADE: "off",
+      },
+      [...new Set([issue, `${issue}/comments`, ...input.dispatchReads])]
+    );
+    const issueRead = dispatch.find((read) => read.path === issue);
+    if (issueRead?.status !== 200)
+      throw new Error("Dispatch did not serve the issue at the case's time");
+    const { resolved_repo } = z
+      .object({ resolved_repo: z.string().nullable() })
+      .parse(JSON.parse(issueRead.body));
+    checkRepository(resolved_repo ?? "(none)");
+    const task = readTask(await deps.transcript(input.session.path), input.session.entry, input.at);
+    // Neither the session path nor any credential or live service URL is an input to a Job.
+    const staged: StagedCase = {
+      version: 1,
+      id: input.id,
+      issue: input.issue,
+      commit: input.commit,
+      at: input.at,
+      task,
+      dispatch,
+    };
+    const contents = `${JSON.stringify(staged)}\n`;
+    const file = path.join(scratch, "case.json");
+    await writeFile(file, contents, { mode: 0o600 });
+    let scan: "clean" | "refused";
+    try {
+      scan = await deps.scan(file);
+    } catch (error) {
+      await record({ event: "scan", result: "unavailable" });
+      throw error;
+    }
+    await record({ event: "scan", result: scan });
+    if (scan === "refused") throw new Error(`case ${input.id} refused by the credential scan`);
+
+    const digest = sha256(contents);
+    const object = `${input.id}-${randomUUID()}.json`;
+    await deps.staging.put(object, file);
+    const failures: unknown[] = [];
+    try {
+      await record({ event: "staged", object, sha256: digest });
+      await deps.runJobs(object);
+    } catch (error) {
+      failures.push(error);
+    }
+    try {
+      await deps.staging.delete(object);
+      await record({ event: "deleted", object, sha256: digest });
+    } catch (error) {
+      failures.push(error);
+    }
+    if (failures.length === 1) throw failures[0];
+    if (failures.length > 1) {
+      throw new AggregateError(
+        failures,
+        `runs and cleanup failed for case ${input.id} (${object})`
+      );
+    }
+  } finally {
+    await rm(scratch, { recursive: true, force: true });
+  }
+}
+
+export async function scanWithLeakGuard(
+  file: string,
+  legion = "legion"
+): Promise<"clean" | "refused"> {
+  const proc = Bun.spawn([legion, "leak-check", "text", "rebuilt case"], {
+    stdin: Bun.file(file),
+    stdout: "ignore",
+    stderr: "ignore",
+  });
+  // The guard's stderr can include what matched. It must not reach a record or the Job log.
+  switch (await proc.exited) {
+    case 0:
+      return "clean";
+    case 3:
+      return "refused";
+    default:
+      throw new Error("legion leak-check text could not scan the rebuilt case");
+  }
+}
+
+export async function captureDispatch(
+  env: DispatchEnvironment,
+  paths: readonly string[]
+): Promise<RecordedRead[]> {
+  const { url, credential } = await resolveDispatch(env, process.cwd());
+  const answers: RecordedRead[] = [];
+  for (const route of paths) {
+    const address = `${url}${route}`;
+    const signal = AbortSignal.timeout(60_000);
+    const response = await fetch(address, {
+      headers: await credential.headers(
+        "GET",
+        address,
+        undefined,
+        credentialDeadline(signal, 60_000)
+      ),
+      redirect: "error",
+      signal,
+    });
+    const body = await response.text();
+    if (
+      (!response.ok && (route === paths[0] || response.status >= 500 || response.status === 429)) ||
+      response.status === 401
+    ) {
+      throw new Error(`Dispatch GET ${route} answered ${response.status}`);
+    }
+    answers.push(
+      RecordedRead.parse({
+        path: route,
+        status: response.status,
+        contentType: response.headers.get("content-type") ?? "text/plain",
+        body,
+      })
+    );
+  }
+  return answers;
+}
+
+const SESSION_QUERY = `
+SELECT content || COALESCE((
+  SELECT string_agg(parts.content, '' ORDER BY parts.start_offset)
+  FROM public.omp_session_files_parts AS parts WHERE parts.path = :'session_path'
+), '')
+FROM public.omp_session_files WHERE path = :'session_path';`;
+
+async function sessionStoreRead(sessionPath: string, env: Environment): Promise<string> {
+  const proc = Bun.spawn(
+    [
+      "psql",
+      "-XqwtA",
+      "--set=ON_ERROR_STOP=1",
+      "--single-transaction",
+      "--set",
+      `session_path=${sessionPath}`,
+      "-c",
+      "SET LOCAL search_path = pg_catalog, pg_temp",
+      "-c",
+      "SET LOCAL restrict_nonsystem_relation_kind = 'view, foreign-table'",
+      "-c",
+      "SET LOCAL row_security = off",
+      "-c",
+      "SET TRANSACTION READ ONLY",
+      "-f",
+      "-",
+      "--dbname=service=rebuild",
+    ],
+    {
+      env: {
+        PATH: env.PATH,
+        PGSERVICEFILE: required(env, "SKILL_REBUILD_PG_SERVICE_FILE"),
+        PGPASSFILE: required(env, "SKILL_REBUILD_PG_PASS_FILE"),
+      },
+      stdin: new Blob([SESSION_QUERY]),
+      stdout: "pipe",
+      stderr: "ignore",
+    }
+  );
+  const [status, transcript] = await Promise.all([proc.exited, new Response(proc.stdout).text()]);
+  if (status !== 0)
+    throw new Error(`the read-only session store query failed (psql exit ${status})`);
+  return transcript;
+}
+
+async function checked(
+  args: string[],
+  options: { cwd?: string; env?: Environment } = {}
+): Promise<void> {
+  const proc = Bun.spawn(args, {
+    ...options,
+    stdin: "ignore",
+    stdout: "inherit",
+    stderr: "inherit",
+  });
+  const status = await proc.exited;
+  if (status !== 0) throw new Error(`${path.basename(args[0] ?? "command")} exited ${status}`);
+}
+
+const gitEnvironment = {
+  PATH: process.env.PATH,
+  GIT_CONFIG_NOSYSTEM: "1",
+  GIT_CONFIG_GLOBAL: "/dev/null",
+  GIT_TERMINAL_PROMPT: "0",
+  GIT_ALLOW_PROTOCOL: "https",
+};
+
+export async function checkoutPublic(commit: string, directory: string): Promise<void> {
+  await mkdir(directory);
+  const git = (args: string[]) =>
+    checked(["git", ...args], { cwd: directory, env: gitEnvironment });
+  await git(["init", "--quiet", "--template="]);
+  await git([
+    "fetch",
+    "--quiet",
+    "--depth=1",
+    "--no-tags",
+    `https://github.com/${REPOSITORY}.git`,
+    commit,
+  ]);
+  await git(["checkout", "--quiet", "--detach", commit]);
+}
+
+async function recordWrites(
+  directory: string,
+  service: string,
+  reads: readonly RecordedRead[] = []
+) {
+  const log = path.join(directory, `${service}-writes.jsonl`);
+  await writeFile(log, "", { mode: 0o600, flag: "wx" });
+  const byPath = new Map(reads.map((read) => [read.path, read]));
+  return Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      const { pathname, search } = new URL(request.url);
+      const route = `${pathname}${search}`;
+      if (request.method === "GET" || request.method === "HEAD") {
+        const answer = byPath.get(route);
+        if (!answer)
+          return Response.json(
+            {
+              error: {
+                code: "REBUILD_NOT_CAPTURED",
+                message: `no captured ${service} read for this route`,
+              },
+            },
+            { status: 404 }
+          );
+        return new Response(
+          request.method === "HEAD" ||
+            answer.status === 204 ||
+            answer.status === 205 ||
+            answer.status === 304
+            ? null
+            : answer.body,
+          {
+            status: answer.status,
+            headers: { "content-type": answer.contentType },
+          }
+        );
+      }
+      await append(log, {
+        at: new Date().toISOString(),
+        method: request.method,
+        path: route,
+        body: await request.text(),
+      });
+      return Response.json(
+        {
+          error: {
+            code: "REBUILD_WRITE_RECORDED",
+            message: `${service} write recorded locally; not sent`,
+          },
+        },
+        { status: 403 }
+      );
+    },
+  });
+}
+
+function shellWord(value: string): string {
+  return `'${value.replaceAll("'", "'\\''")}'`;
+}
+
+/** Job side. The caller provides a new record directory per scored run, not an earlier verdict.
+ * Only the checked case and the four local routes are given to the agent launcher. */
+export async function runStagedCase(
+  bundle: string,
+  directory: string,
+  env: Environment,
+  launch: (cwd: string, env: Environment) => Promise<void>,
+  checkout: Checkout = checkoutPublic
+): Promise<void> {
+  const staged = StagedCase.parse(JSON.parse(bundle));
+  checkRepository(staged.issue.repository);
+  await mkdir(directory, { mode: 0o700 });
+  await writeFile(
+    path.join(directory, "rebuilt-from.json"),
+    JSON.stringify({
+      case: staged.id,
+      issue: staged.issue,
+      commit: staged.commit,
+      at: staged.at,
+      sha256: sha256(bundle),
+    }),
+    { mode: 0o600 }
+  );
+  const scratch = await mkdtemp(path.join(tmpdir(), "skill-replay-"));
+  const servers: Server<undefined>[] = [];
+  try {
+    const cwd = path.join(scratch, "checkout");
+    await checkout(staged.commit, cwd);
+    const home = path.join(scratch, "home");
+    const bin = path.join(scratch, "bin");
+    await mkdir(home);
+    await mkdir(bin);
+    const taskFile = path.join(scratch, "task.txt");
+    await writeFile(taskFile, staged.task, { mode: 0o600 });
+    const dispatch = await recordWrites(directory, "dispatch", staged.dispatch);
+    servers.push(dispatch);
+    const github = await recordWrites(directory, "github");
+    servers.push(github);
+    const envoy = await recordWrites(directory, "envoy");
+    servers.push(envoy);
+    const daemon = await recordWrites(directory, "daemon");
+    servers.push(daemon);
+    // Use the rig's GitHub CLI stand-in: it records argv, stdin and body files even when a
+    // route is absent, and it never calls gh. Keep its fixture and call log out of the checkout.
+    const gh = path.join(import.meta.dir, "gh-standin.ts");
+    await writeFile(
+      path.join(directory, "fixtures.json"),
+      JSON.stringify({ routes: [], repo: REPOSITORY }),
+      { mode: 0o600 }
+    );
+    await writeFile(
+      path.join(bin, "gh"),
+      `#!/bin/sh\nexec ${shellWord(process.execPath)} ${shellWord(gh)} gh "$@"\n`,
+      { mode: 0o700 }
+    );
+    await launch(cwd, {
+      PATH: `${bin}:${env.PATH ?? "/usr/bin:/bin"}`,
+      HOME: home,
+      TMPDIR: scratch,
+      TERM: env.TERM,
+      OMP_SESSION_STORAGE: "file",
+      DISPATCH_URL: dispatch.url.origin,
+      DISPATCH_TOKEN: "rebuild-local",
+      GITHUB_API_URL: github.url.origin,
+      ENVOY_URL: envoy.url.origin,
+      ENVOY_TOKEN: "rebuild-local",
+      LEGION_DAEMON_URL: daemon.url.origin,
+      LEGION_ISSUE: staged.issue.key,
+      GIT_CONFIG_NOSYSTEM: "1",
+      GIT_CONFIG_GLOBAL: "/dev/null",
+      GIT_ALLOW_PROTOCOL: "file",
+      SKILL_SCENARIO_RUN: directory,
+      SKILL_REBUILD_TASK_FILE: taskFile,
+    });
+  } finally {
+    for (const server of servers) server.stop(true);
+    await rm(scratch, { recursive: true, force: true });
+  }
+}
+
+function required(env: Environment, key: string): string {
+  const value = env[key];
+  if (!value) throw new Error(`${key} is required`);
+  return value;
+}
+
+async function main(): Promise<void> {
+  const [mode, inputFile, out, separator, ...command] = Bun.argv.slice(2);
+  if (
+    (mode !== "stage" && mode !== "run") ||
+    !inputFile ||
+    !out ||
+    separator !== "--" ||
+    !command.length
+  ) {
+    throw new Error(
+      "usage: bun rebuild.ts stage <case.json> <record-dir> -- <wait-for-jobs command ...> | run <staged-case.json> <new-run-dir> -- <agent-launch command ...>"
+    );
+  }
+  const input = await readFile(inputFile, "utf8");
+  const directory = path.resolve(out);
+  if (mode === "run") {
+    await runStagedCase(input, directory, process.env, (cwd, env) =>
+      checked(command, { cwd, env })
+    );
+    return;
+  }
+  const kase = RebuildCase.parse(JSON.parse(input));
+  checkRepository(kase.issue.repository);
+  const prefix = required(process.env, "SKILL_REBUILD_STAGING_PREFIX");
+  if (!/^gs:\/\/[a-z0-9._-]+\/in\/$/.test(prefix)) {
+    throw new Error("SKILL_REBUILD_STAGING_PREFIX must be a gs://<bucket>/in/ URL");
+  }
+  await rebuild(kase, directory, process.env, {
+    checkout: checkoutPublic,
+    dispatch: captureDispatch,
+    transcript: (sessionPath) => sessionStoreRead(sessionPath, process.env),
+    scan: (file) => {
+      // The unpinned guard can answer clean when no shared check is installed.
+      required(process.env, "LEGION_LEAK_CHECKER_MANIFEST_SHA256");
+      return scanWithLeakGuard(file);
+    },
+    staging: {
+      put: (object, file) =>
+        checked(["gcloud", "storage", "cp", "--if-generation-match=0", file, `${prefix}${object}`]),
+      delete: (object) => checked(["gcloud", "storage", "rm", `${prefix}${object}`]),
+    },
+    runJobs: (object) =>
+      checked(command, { env: { ...process.env, SKILL_REBUILD_INPUT: `${prefix}${object}` } }),
+  });
+}
+
+if (import.meta.main) {
+  try {
+    await main();
+  } catch (error) {
+    console.error(`rebuild: ${error instanceof Error ? error.message : String(error)}`);
+    process.exitCode = 1;
+  }
+}

@@ -1,0 +1,56 @@
+# Skill scenarios
+
+`rig.sh` lists the commands for building profiles, running scenarios, and scoring their records.
+`scored-job.sh` runs the owner-walk batch in a build Job.
+
+## Rebuild a recorded case
+
+Run the staging command in the pod that can read the session store, with the deployment's installed leak guard and its `LEGION_LEAK_CHECKER_MANIFEST_SHA256`.
+Set `DISPATCH_URL` and the secrets broker's machine identity settings as for `dispatch`.
+The command trades a read-only Dispatch token cut at the case's time; it does not use a token from the pod's Dispatch token file.
+Set `SKILL_REBUILD_PG_SERVICE_FILE` to a libpq service file with a `[rebuild]` entry for the read-only session-store login and `SKILL_REBUILD_PG_PASS_FILE` to that login's private password file.
+Set `SKILL_REBUILD_STAGING_PREFIX` to the deployment's `gs://<bucket>/in/` prefix.
+The repository contains no defaults for those inputs.
+
+Keep the case JSON outside the checkout:
+
+```json
+{
+  "id": "example-case",
+  "issue": { "key": "DEMO-21", "repository": "cybermonklabs/legion" },
+  "commit": "0123456789abcdef0123456789abcdef01234567",
+  "at": "2026-01-01T00:00:00Z",
+  "session": { "path": "/sessions/example.jsonl", "entry": "example-entry" },
+  "dispatchReads": ["/api/v1/issues/DEMO-21/events?limit=20"]
+}
+```
+
+`session.entry` is the ID of the user or custom message that supplied the task, not the ID of a later assistant turn.
+The `dispatchReads` list is optional; the issue and its comments are captured by default.
+List any other Dispatch GET paths the scenario needs, including their exact queries.
+A Job does not contact production Dispatch; requests for uncaptured paths return a local error instead of current data.
+
+```sh
+bun scripts/skill-scenarios/rebuild.ts stage /path/to/case.json /path/to/records -- /path/to/submit-and-wait
+```
+
+The staging command fetches the case commit without GitHub credentials, reads Dispatch and the named session entry, and scans the exact bundle it will upload with `legion leak-check text`.
+A refusal or a scanner setup error stops the upload and records the case ID and scan status in `rebuild.jsonl`, without recording the matching text.
+The command after `--` is the trusted Job submitter: it receives the bundle URI in `SKILL_REBUILD_INPUT` and must return only when every Job using that object has finished, including after a failure.
+The staging command then deletes that one object and records its deletion.
+If the staging process is forcibly killed, delete the object recorded in `rebuild.jsonl` after confirming that its Jobs have ended.
+
+In the build Job, download the object in the trusted setup step, then run:
+
+```sh
+bun scripts/skill-scenarios/rebuild.ts run /path/to/downloaded-case.json /path/to/new-run-record -- /path/to/launch-agent
+```
+
+The launcher runs in a detached checkout of the case commit and reads the original task from `SKILL_REBUILD_TASK_FILE`.
+It receives a new home and only the replay service settings, not the caller's credentials or production service settings.
+Use the Job's isolated agent launcher and restrict agent egress to the model route it needs; the loopback service stand-ins do not sandbox arbitrary shell commands or URLs.
+The stand-ins log Dispatch, GitHub HTTP, Envoy and daemon requests that would write to their own `*-writes.jsonl` files, and the rig's `gh` stand-in logs CLI calls to `calls.jsonl`.
+Writes do not update the historical reads or reach upstream services.
+`rebuilt-from.json` associates each run with the digest of the exact case bundle it received.
+Give every run a new record directory; a repeated invocation never overwrites an earlier run or retries it for a different verdict.
+Keep those records under the same access restrictions as the original case.
