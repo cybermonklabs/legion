@@ -197,6 +197,13 @@ func (c IdleClaim) SuspensionHolds() bool {
 	return c.State == supervise.StateSuspended && c.SuspendedBy.Holds()
 }
 
+// IdlePhase is one role's phases row as the idle view reads it: the claim the row names and the
+// task of the plan's step the row runs, "" for none (record.PhaseRow.Claim and StepTask).
+type IdlePhase struct {
+	Claim    claim.Token
+	StepTask string
+}
+
 // StartWaitsForPodPrefix begins the last error the outbox writes to a start row that waits
 // because the issue's pod was built before the deployment defined its role (roleWaitsForItsPod).
 const StartWaitsForPodPrefix = "the start waits for its issue's pod: "
@@ -313,7 +320,10 @@ type StepStanding struct {
 // (workflow.IdleRelease) and the store is what fills it, so neither of the two imports the other
 // for it.
 type IdleView struct {
-	Issue          string
+	Issue string
+	// Project is the project token the view was read under (claim.ProjectToken), which the claims
+	// of the pod are spelled with.
+	Project        string
 	Tree           string
 	TreeGeneration uint64
 	Found          bool
@@ -325,13 +335,20 @@ type IdleView struct {
 	AwaitingPerson bool
 	Answered       bool
 	Claims         []IdleClaim
+	// Phases is each role's phases row of the issue as the record holds it, keyed by the row's
+	// role: the claim the row names and the task of the plan's step it runs, nil where the issue
+	// has none. The worker of a role's step is read through record.WorkerClaim with Project:
+	// two claims can hold one role, and only one works the role's step. This package sits below
+	// record, so the view carries the row's fields rather than the rule.
+	Phases map[claim.Role]IdlePhase
 	// Waiting is whether a task, notice, message or start of the issue waits for delivery to a
 	// role of its pod. A start queued for news of the approved design alone is not counted, and
 	// neither is a worker start that waits for an admission slot its issue does not hold: each
 	// wakes the claim a release suspends when it runs. Nor is a hook prompt or a phase-ended
-	// message to a role with no claim this pod answers: such a role comes back only by a start or
-	// a resume, the operator's or the controller's, which brings a pod of its own (store's
-	// idleWaitingRow). The rule reads only whether there is one, so the store reads only that.
+	// message whose claim, the one record.WorkerClaim gives its role, is no claim this pod
+	// answers: such a claim comes back only by a start or a resume, the operator's or the
+	// controller's, which brings a pod of its own (store's idleWaitingRow). The rule reads only
+	// whether there is one, so the store reads only that.
 	Waiting bool
 	// RoleStopQueued is whether a supervise row that stops a role of the issue still waits in
 	// the outbox: a close's suspend, issue_close or tree_close, or an idle release's role stop.
