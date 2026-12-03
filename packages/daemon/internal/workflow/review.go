@@ -321,10 +321,11 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 			return intake.Result{}, err
 		}
 	}
-	issue, err := e.store.Issue(ctx, tx, pr.Issue)
-	if err != nil || issue == nil {
+	s, ok, err := e.issueOfPullRequest(ctx, tx, *pr)
+	if err != nil || !ok {
 		return intake.Result{}, err
 	}
+	issue, w := &s.issue, s.walk
 	var reviewer record.PhaseRow
 	if issue.Phase == phase.Reviewing {
 		reviewer, err = e.phaseRow(ctx, tx, issue.Key, claim.RoleReviewer)
@@ -333,10 +334,6 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 		}
 	}
 	if decide {
-		w, err := e.walk(ctx, tx, *issue)
-		if err != nil {
-			return intake.Result{}, err
-		}
 		green := classify.GreenContexts(*pr)
 		why := classify.ConflictNeedsMerge(*issue, w.Line, pr, &reviewer, fact.Rules, green)
 		if why != "" {
@@ -367,7 +364,7 @@ func (e *Engine) mergeability(ctx context.Context, tx pgx.Tx, fact intake.PullRe
 			return intake.Result{}, e.finishDeferredReview(ctx, tx, *issue, reviewer, pr, byMergeState)
 		}
 	}
-	_, err = e.settleRound(ctx, tx, *issue, reviewer, pr, e.reviewRound(*issue, reviewer, &prior), byMergeState)
+	_, err = e.settleRound(ctx, tx, s, reviewer, pr, e.reviewRound(*issue, reviewer, &prior), byMergeState)
 	return intake.Result{}, err
 }
 
@@ -988,10 +985,11 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 	if err != nil || pr == nil {
 		return intake.Result{}, err
 	}
-	issue, err := e.store.Issue(ctx, tx, pr.Issue)
-	if err != nil || issue == nil {
+	s, ok, err := e.issueOfPullRequest(ctx, tx, *pr)
+	if err != nil || !ok {
 		return intake.Result{}, err
 	}
+	issue := &s.issue
 	reviewer, err := e.phaseRow(ctx, tx, issue.Key, claim.RoleReviewer)
 	if err != nil {
 		return intake.Result{}, err
@@ -1074,7 +1072,7 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 				return intake.Result{}, err
 			}
 		}
-		_, err := e.settleReview(ctx, tx, *issue, reviewer, pr, before, by, reviewerAnswered)
+		_, err := e.settleReview(ctx, tx, s, reviewer, pr, before, by, reviewerAnswered)
 		return intake.Result{}, err
 	}
 	// Deciding reviews are ordered by when they were submitted, then by GitHub's review id
@@ -1128,7 +1126,7 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 	if err := e.store.PutPhase(ctx, tx, reviewer); err != nil {
 		return intake.Result{}, err
 	}
-	_, err = e.settleReview(ctx, tx, *issue, reviewer, pr, before, by, reviewerAnswered)
+	_, err = e.settleReview(ctx, tx, s, reviewer, pr, before, by, reviewerAnswered)
 	return intake.Result{}, err
 }
 
@@ -1236,11 +1234,11 @@ func (e *Engine) mergeStateUnread(ctx context.Context, tx pgx.Tx, fact intake.Pu
 	if err != nil || pr == nil || pr.State != record.PullRequestOpen || pr.HeadSHA != fact.HeadSHA {
 		return intake.Result{}, err
 	}
-	issue, err := e.store.Issue(ctx, tx, pr.Issue)
-	if err != nil || issue == nil {
+	s, ok, err := e.issueOfPullRequest(ctx, tx, *pr)
+	if err != nil || !ok {
 		return intake.Result{}, err
 	}
-	return intake.Result{}, e.reaskRound(ctx, tx, *issue, pr, *pr, byMergeStateUnread)
+	return intake.Result{}, e.reaskRound(ctx, tx, s, pr, *pr, byMergeStateUnread)
 }
 
 // roundOutcome is what a review round comes to after a fact (reviewRound).
@@ -1517,11 +1515,12 @@ func undecidedReason(row record.PhaseRow, pr record.PullRequest) string {
 // reads no CI result: a settlement that arrived while the implementer worked moved nothing and
 // moves nothing now, since the roles were told what it said when it arrived (checks,
 // dispatch://INFRA-714/spec R1).
-func (e *Engine) implementationReady(ctx context.Context, tx pgx.Tx, issue record.Issue, row record.PhaseRow, pr *record.PullRequest) error {
-	return e.transition(ctx, tx, issue, TriggerImplementationReady, "", row, pr, "")
+func (e *Engine) implementationReady(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, pr *record.PullRequest) error {
+	return e.transition(ctx, tx, s, TriggerImplementationReady, "", row, pr, "")
 }
 
-// settleRound acts on what issue's review round comes to (reviewRound, with row its reviewer's and
+// settleRound acts on what the review round of s's task comes to (reviewRound, with row its
+// reviewer's and
 // pr its pull request as the fact left them), and says whether it moved the issue. An ended round
 // moves on, its request for changes back to implementing; a stuck round is told to the architect,
 // in a notice whose summary is by, the fact that wrote it. A technical handoff can defer its
@@ -1531,20 +1530,21 @@ func (e *Engine) implementationReady(ctx context.Context, tx pgx.Tx, issue recor
 // A round GitHub will not merge from (stuckMergeState) is the one cause the reviewer cannot
 // decide, and the whole of its path - its own dedup, its own message to the reviewer, a notice
 // with no topic - is tellStuckMergeState's, which this asks for once.
-func (e *Engine) settleRound(ctx context.Context, tx pgx.Tx, issue record.Issue, row record.PhaseRow, pr *record.PullRequest, before round, by string) (bool, error) {
-	return e.settleReview(ctx, tx, issue, row, pr, before, by, false)
+func (e *Engine) settleRound(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, pr *record.PullRequest, before round, by string) (bool, error) {
+	return e.settleReview(ctx, tx, s, row, pr, before, by, false)
 }
 
-func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, issue record.Issue, row record.PhaseRow, pr *record.PullRequest, before round, by string, reviewerAnswered bool) (bool, error) {
+func (e *Engine) settleReview(ctx context.Context, tx pgx.Tx, s TaskScope, row record.PhaseRow, pr *record.PullRequest, before round, by string, reviewerAnswered bool) (bool, error) {
+	issue := s.issue
 	r := e.reviewRound(issue, row, pr)
 	switch r.outcome {
 	case roundRejected:
 		if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
 			return false, err
 		}
-		return true, e.transition(ctx, tx, issue, TriggerReviewRejected, "", row, pr, row.Decision.Body)
+		return true, e.transition(ctx, tx, s, TriggerReviewRejected, "", row, pr, row.Decision.Body)
 	case roundApproved:
-		return true, e.transition(ctx, tx, issue, TriggerReviewApproved, "", row, pr, "")
+		return true, e.transition(ctx, tx, s, TriggerReviewApproved, "", row, pr, "")
 	case roundStuck:
 		if r.cause == stuckMergeState {
 			return false, e.tellStuckMergeState(ctx, tx, issue, row, r, by)
@@ -1737,10 +1737,11 @@ func (e *Engine) mergeStateOwed(ctx context.Context, tx pgx.Tx, pr *record.PullR
 	if pr.State != record.PullRequestOpen {
 		return false, nil, nil
 	}
-	issue, err := e.store.Issue(ctx, tx, pr.Issue)
-	if err != nil || issue == nil {
-		return false, issue, err
+	s, ok, err := e.issueOfPullRequest(ctx, tx, *pr)
+	if err != nil || !ok {
+		return false, nil, err
 	}
+	issue := &s.issue
 	if !record.InWorkflow(*issue) {
 		return false, issue, nil
 	}
@@ -1764,7 +1765,7 @@ func (e *Engine) mergeStateOwed(ctx context.Context, tx pgx.Tx, pr *record.PullR
 	return r.waitsOnMergeState || r.outcome == roundApproved, issue, nil
 }
 
-// recordPass counts task one more pass through its steps from the one a move back goes to, which
+// recordPass counts s's task one more pass through its steps from the one a move back goes to, which
 // every move back to an earlier step of the task opens (Walk.MovesBack), counts the move itself
 // under its own pair,
 // and fires the deployment's hooks that stand on the move (fireWorkBackHooks). The counts are the
@@ -1788,9 +1789,10 @@ func (e *Engine) mergeStateOwed(ctx context.Context, tx pgx.Tx, pr *record.PullR
 // the issue goes to awaiting_children instead (dispatch://INFRA-3320 R10): the pass and the pair
 // are counted as for any move back, and no hook fires, since no role of the issue has a phase to
 // put its prompt in front of. The count stands, and the next count a hook reaches fires it.
-func (e *Engine) recordPass(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, from, to phase.Phase, pr *record.PullRequest,
+func (e *Engine) recordPass(ctx context.Context, tx pgx.Tx, s TaskScope, from, to phase.Phase, pr *record.PullRequest,
 	waiting bool,
 ) error {
+	issue, task := s.issue, s.walk.Task
 	counts, err := e.store.ReturnCounts(ctx, tx, issue.Key, issue.Generation, task)
 	if err != nil {
 		return err
@@ -1809,7 +1811,7 @@ func (e *Engine) recordPass(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	if waiting {
 		return nil
 	}
-	return e.fireWorkBackHooks(ctx, tx, issue, from, to, counts.BackwardMoves, pr)
+	return e.fireWorkBackHooks(ctx, tx, s, from, to, counts.BackwardMoves, pr)
 }
 
 // An open, unwithdrawn request at the current head excuses the move from both counters.

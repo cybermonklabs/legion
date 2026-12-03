@@ -60,11 +60,11 @@ func TestAStepTheEarlierReleaseStartedEndsInARecordOfItsOwn(t *testing.T) {
 					if err != nil {
 						return err
 					}
-					w, err := engine.walk(ctx, tx, *issue)
+					s, err := firstScope(ctx, tx, engine, *issue)
 					if err != nil {
 						return err
 					}
-					return engine.recordPass(ctx, tx, *issue, w.Task, phase.Testing, phase.Implementing, nil, false)
+					return engine.recordPass(ctx, tx, s, phase.Testing, phase.Implementing, nil, false)
 				})
 			}
 			execSQL(t, pool, `update issues set phase = 'testing' where key = 'LEGION-208'`)
