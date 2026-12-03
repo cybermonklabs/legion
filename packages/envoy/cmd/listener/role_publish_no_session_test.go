@@ -59,13 +59,13 @@ func TestAPublishWithNoSourceSessionToAHeldRoleIsDelivered(t *testing.T) {
 	requireDeliveredTo(t, d, frames, role, holder, noSessionPublish(role, "for the live holder"))
 }
 
-// A publish that names no source session, to a role no live session holds, is refused 404 and
-// nothing is kept. A kept copy that no session takes within its hour is dropped with a dead letter
-// to the publish's source session, and this publish names none, so its sender would never learn
-// that the message it was told was kept had expired. The 404 carries the reason the role's
-// resolution found (unclaimed, or holder_lapsed with the holder and its state), which Envoy's
-// clients and the Legion daemon already read as "nothing was kept", and its error names the role
-// and says why nothing was kept. The refusal's exception goes out as a keep: false refusal's does,
+// With the compatibility setting off, a publish that names no source session, to a role no live
+// session holds, is refused 404 and nothing is kept. A kept copy that no session takes within its
+// hour is dropped with a dead letter to the publish's source session, and this publish names none,
+// so its sender would never learn that the message it was told was kept had expired. The 404
+// carries the reason the role's resolution found (unclaimed, or holder_lapsed with the holder and
+// its state), which Envoy's clients and the Legion daemon already read as "nothing was kept".
+// The error says why nothing was kept, and the refusal's exception goes out as for keep: false;
 // and a lapsed holder's claim stands.
 func TestAPublishWithNoSourceSessionToARoleWithNoLiveHolderIsRefused(t *testing.T) {
 	t.Parallel()
@@ -151,6 +151,90 @@ func TestAPublishWithNoSourceSessionToARoleWithNoLiveHolderIsRefused(t *testing.
 			assertNothingKept(t, client, tc.role)
 			if held, err := d.registry.RoleHolder(tc.role); err != nil || held != tc.holder {
 				t.Fatalf("the role's claim after the refusal = %q, %v; want %q, untouched", held, err, tc.holder)
+			}
+		})
+	}
+}
+
+func TestAPublishWithNoSourceSessionKeepsForTheNextHolderWhenEnabled(t *testing.T) {
+	t.Parallel()
+	const (
+		role    = "no-session-unclaimed"
+		holder  = "ses_no_session_next_holder"
+		message = "keep this for the next holder"
+	)
+	yes, no := true, false
+	for _, tc := range []struct {
+		name       string
+		role       string
+		handoff    *bool
+		wantStatus int
+	}{
+		{name: "unclaimed", role: role, wantStatus: http.StatusAccepted},
+		{name: "stopped agent with handoff omitted", role: finishedLegionRole, wantStatus: http.StatusAccepted},
+		{name: "stopped agent with handoff true", role: finishedLegionRole, handoff: &yes, wantStatus: http.StatusOK},
+		{name: "stopped agent with handoff false", role: finishedLegionRole, handoff: &no, wantStatus: http.StatusAccepted},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			d, client := keptRoleDeps(t)
+			d.keepRoleWithoutSourceSession = true
+			if tc.role == finishedLegionRole {
+				withFinishedHandoff(t, d)
+			}
+			body, err := json.Marshal(listenerwire.PublishRequest{
+				Topic: contracts.RoleTopicPrefix + tc.role,
+				MessageBody: listenerwire.MessageBody{
+					Source: "agent", Message: message, Handoff: tc.handoff,
+				},
+			})
+			if err != nil {
+				t.Fatalf("encode publish: %v", err)
+			}
+			recorder, _ := publishThrough(d, string(body))
+			if recorder.Code != tc.wantStatus {
+				t.Fatalf("publish with no source session answered %d %s, want %d",
+					recorder.Code, recorder.Body.String(), tc.wantStatus)
+			}
+			var answer listenerwire.PublishResponse
+			if err := json.Unmarshal(recorder.Body.Bytes(), &answer); err != nil {
+				t.Fatalf("decode publish answer: %v", err)
+			}
+			if tc.wantStatus == http.StatusOK {
+				count, data := handoffs(t, client, finishedRoleSession)
+				if answer.Kept || answer.Recipient != finishedRoleSession || count != 1 {
+					t.Fatalf("publish answered %s and stored %d hand-offs, want one hand-off to %s and nothing kept",
+						recorder.Body.String(), count, finishedRoleSession)
+				}
+				if wire := decodeHandoff(t, data); wire.TargetSession != finishedRoleSession || wire.RoleToken != tc.role {
+					t.Fatalf("stored hand-off targets %s for role %s, want %s for role %s",
+						wire.TargetSession, wire.RoleToken, finishedRoleSession, tc.role)
+				}
+				assertNothingKept(t, client, tc.role)
+				return
+			}
+			if tc.role == finishedLegionRole {
+				if count, _ := handoffs(t, client, finishedRoleSession); count != 0 {
+					t.Fatalf("the stream holds %d hand-offs for %s, want none", count, finishedRoleSession)
+				}
+			}
+			if !answer.Kept || answer.KeptReason != roles.Unclaimed || answer.Recipient != "" {
+				t.Fatalf("publish answered %s, want kept for an unclaimed role with no hand-off recipient", recorder.Body.String())
+			}
+			kept, stored, ok := readKeptRoleCopy(t, client, tc.role)
+			if !ok || kept.EventID != answer.EventID || kept.SourceSession != "" || kept.PayloadSummary != message {
+				t.Fatalf("kept copy = %+v (found: %t), want answered event %s with the message and no source session",
+					kept, ok, answer.EventID)
+			}
+			if want := stored.Add(time.Hour).UnixMilli(); answer.KeptUntil != want {
+				t.Fatalf("kept_until = %d, want %d (one hour from storage)", answer.KeptUntil, want)
+			}
+
+			frames := startStandIn(t, testnats.URL(t), holder)
+			claimRole(t, d, holder, tc.role)
+			frame := expectFrames(t, frames, 1)[0]
+			if frame.EventID != kept.EventID || frame.PayloadSummary != message || frame.KeptAt == nil || *frame.KeptAt != stored.UnixMilli() {
+				t.Fatalf("next holder received %+v, want event %s kept at %s", frame, kept.EventID, stored)
 			}
 		})
 	}

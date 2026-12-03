@@ -545,8 +545,7 @@ func TestSendAnswersServiceUnavailableWhenTheBusRefusesThePublish(t *testing.T) 
 // request twice, or that logged a second line from elsewhere in the same request, would read as
 // two requests to anyone counting the record. The refusals are the half no other system holds:
 // nothing was published, so no arrival line and no stream entry will ever name them, which is why
-// the line's own fields (the summary among them) are checked on a refusal that has an envelope
-// and on one refused before any envelope exists.
+// the line's fields are checked both with and without an envelope, and neither includes text.
 func TestListenerRecordsEverySendAndPublishRequest(t *testing.T) {
 	t.Parallel()
 	const target = "ses_recorded_target"
@@ -584,16 +583,16 @@ func TestListenerRecordsEverySendAndPublishRequest(t *testing.T) {
 		t.Fatalf("the accepted send answered no event id: %s", accepted.Body.String())
 	}
 	assertRecordFields(t, acceptedRecord, map[string]any{
-		"msg":             "listener send",
-		"level":           "INFO",
-		"outcome":         "accepted",
-		"status":          float64(http.StatusOK),
-		"target_session":  target,
-		"event_id":        answered.EventID,
-		"source":          "dispatch",
-		"source_session":  sender,
-		"payload_summary": "ship it",
+		"msg":            "listener send",
+		"level":          "INFO",
+		"outcome":        "accepted",
+		"status":         float64(http.StatusOK),
+		"target_session": target,
+		"event_id":       answered.EventID,
+		"source":         "dispatch",
+		"source_session": sender,
 	})
+	requireNoCallerPayload(t, acceptedRecord, "ship it")
 
 	gone, goneRecord := send(sendBody(map[string]any{
 		"target_session": "ses_recorded_gone",
@@ -605,18 +604,17 @@ func TestListenerRecordsEverySendAndPublishRequest(t *testing.T) {
 		t.Fatalf("a send to a session the store does not hold: status %d, body %s; want 404", gone.Code, gone.Body.String())
 	}
 	assertRecordFields(t, goneRecord, map[string]any{
-		"msg":             "listener send",
-		"level":           "WARN",
-		"outcome":         "no_live_session",
-		"status":          float64(http.StatusNotFound),
-		"target_session":  "ses_recorded_gone",
-		"source":          "agent",
-		"source_session":  sender,
-		"payload_summary": "anyone there?",
+		"msg":            "listener send",
+		"level":          "WARN",
+		"outcome":        "no_live_session",
+		"status":         float64(http.StatusNotFound),
+		"target_session": "ses_recorded_gone",
+		"source":         "agent",
+		"source_session": sender,
 	})
+	requireNoCallerPayload(t, goneRecord, "anyone there?")
 
-	// Refused for its body: no envelope was ever built, so the line carries the destination and
-	// the empty envelope fields rather than being skipped.
+	// No envelope was built, but the JSON decoded, so the line carries the caller's metadata.
 	empty, emptyRecord := send(sendBody(map[string]any{
 		"target_session": target,
 		"source":         "agent",
@@ -627,14 +625,16 @@ func TestListenerRecordsEverySendAndPublishRequest(t *testing.T) {
 		t.Fatalf("a send with an empty message: status %d, body %s; want 400", empty.Code, empty.Body.String())
 	}
 	assertRecordFields(t, emptyRecord, map[string]any{
-		"msg":             "listener send",
-		"level":           "WARN",
-		"outcome":         "invalid_request",
-		"status":          float64(http.StatusBadRequest),
-		"target_session":  target,
-		"event_id":        "",
-		"payload_summary": "",
+		"msg":            "listener send",
+		"level":          "WARN",
+		"outcome":        "invalid_request",
+		"status":         float64(http.StatusBadRequest),
+		"target_session": target,
+		"event_id":       "",
+		"source":         "agent",
+		"source_session": sender,
 	})
+	requireNoCallerPayload(t, emptyRecord)
 
 	// Refused for the target: it is live, but the frame asks for a delivery mode it does not
 	// advertise (the store holds it with no capabilities at all), so the route never publishes.
@@ -650,15 +650,15 @@ func TestListenerRecordsEverySendAndPublishRequest(t *testing.T) {
 		t.Fatalf("a send asking for a mode the target does not advertise: status %d, body %s; want 403", unadvertised.Code, unadvertised.Body.String())
 	}
 	assertRecordFields(t, unadvertisedRecord, map[string]any{
-		"msg":             "listener send",
-		"level":           "WARN",
-		"outcome":         "capability_refused",
-		"status":          float64(http.StatusForbidden),
-		"target_session":  target,
-		"source":          "dispatch",
-		"source_session":  sender,
-		"payload_summary": "steer this",
+		"msg":            "listener send",
+		"level":          "WARN",
+		"outcome":        "capability_refused",
+		"status":         float64(http.StatusForbidden),
+		"target_session": target,
+		"source":         "dispatch",
+		"source_session": sender,
 	})
+	requireNoCallerPayload(t, unadvertisedRecord, "steer this")
 	if eventID, _ := unadvertisedRecord["event_id"].(string); eventID == "" {
 		t.Fatalf("the capability refusal's line carries no event id, though its envelope was built: %v", unadvertisedRecord)
 	}
@@ -678,16 +678,16 @@ func TestListenerRecordsEverySendAndPublishRequest(t *testing.T) {
 		t.Fatalf("decode the answer %s: %v", published.Body.String(), err)
 	}
 	assertRecordFields(t, publishedRecord, map[string]any{
-		"msg":             "listener publish",
-		"level":           "INFO",
-		"outcome":         "accepted",
-		"status":          float64(http.StatusOK),
-		"topic":           topic,
-		"event_id":        publishedEnvelope.EventID,
-		"source":          "agent",
-		"source_session":  sender,
-		"payload_summary": "deploy complete",
+		"msg":            "listener publish",
+		"level":          "INFO",
+		"outcome":        "accepted",
+		"status":         float64(http.StatusOK),
+		"topic":          topic,
+		"event_id":       publishedEnvelope.EventID,
+		"source":         "agent",
+		"source_session": sender,
 	})
+	requireNoCallerPayload(t, publishedRecord, "deploy complete")
 
 	// A role nobody holds: the listener keeps the message for the role's next holder and answers
 	// 202, so the line is an accepted one. There is still no holder to name.
@@ -709,6 +709,7 @@ func TestListenerRecordsEverySendAndPublishRequest(t *testing.T) {
 		"topic":          unclaimed,
 		"source_session": sender,
 	})
+	requireNoCallerPayload(t, keptUnclaimedRecord, "nobody holds this")
 	if holder, ok := keptUnclaimedRecord["holder"]; ok {
 		t.Fatalf("the unclaimed role's line names holder %v: there is no holder to name", fmt.Sprint(holder))
 	}
@@ -743,17 +744,17 @@ func TestListenerRecordsEverySendAndPublishRequest(t *testing.T) {
 		t.Fatalf("the kept answer names holder %q, want %s", lapsedAnswer.Holder, lapsedHolder)
 	}
 	assertRecordFields(t, lapsedRecord, map[string]any{
-		"msg":             "listener publish",
-		"level":           "INFO",
-		"outcome":         "accepted",
-		"status":          float64(http.StatusAccepted),
-		"topic":           lapsedTopic,
-		"event_id":        lapsedAnswer.EventID,
-		"source":          "agent",
-		"source_session":  sender,
-		"payload_summary": "is the holder still there?",
-		"holder":          lapsedHolder,
+		"msg":            "listener publish",
+		"level":          "INFO",
+		"outcome":        "accepted",
+		"status":         float64(http.StatusAccepted),
+		"topic":          lapsedTopic,
+		"event_id":       lapsedAnswer.EventID,
+		"source":         "agent",
+		"source_session": sender,
+		"holder":         lapsedHolder,
 	})
+	requireNoCallerPayload(t, lapsedRecord, "is the holder still there?")
 }
 
 // A session read that did not answer is no evidence the session is gone, so the send that made it
