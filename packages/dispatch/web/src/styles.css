@@ -572,14 +572,11 @@ html:has([data-issue-page]) {
 }
 
 /* The height of the copy control's box (`components/copy-button-classes.ts`'s `copyBoxClassName`,
-   `min-h-11` and `layout-md:min-h-8`), as the page draws it: 2.75rem, 2rem from `md`, and below
-   `xl` (1280 px at a 16 px default font), where a pointer of the device is coarse, the 44 px
-   floor above, in the floor's own query. The box's `layout-md` reads the frame on the new issue
-   page, and this variable reads the window; the two agree, because below `xl` with a coarse
-   pointer the floor sets both, and from `xl` Details leaves the frame at least 768 px
-   (`maxDetailsWidth`, `margin/margin-width.ts`). The floor is in no cascade layer and so
-   replaces the box's own layered rem height at every default font size, rather than adding a
-   minimum beside it. An ask header's
+   `min-h-11` and `layout-md:min-h-8`), as the page draws it: 2.75rem, 2rem from `layout-md` (the
+   frame's width inside `[data-page-frame]`, and the window's elsewhere), and below `xl` (1280 px
+   at a 16 px default font), where a pointer of the device is coarse, the 44 px floor above, in the
+   floor's own query. The floor is in no cascade layer and so replaces the box's own layered rem
+   height at every default font size, rather than adding a minimum beside it. An ask header's
    first line (`features/ask-body/AskHeader.tsx`) stands each of its parts on a line of this
    height and centres its words on it, so the kind, who asked, the time and the label share one
    baseline beside the box whatever its height. A change to the box's classes or to the floor
@@ -588,14 +585,25 @@ html:has([data-issue-page]) {
   --copy-box: 2.75rem;
 }
 
-@media (min-width: 48rem) {
+@media (width >= 48rem) {
   :root {
     --copy-box: 2rem;
   }
 }
 
+[data-page-frame] > * {
+  --copy-box: 2.75rem;
+}
+
+@container frame (width >= 48rem) {
+  [data-page-frame] > * {
+    --copy-box: 2rem;
+  }
+}
+
 @media (width < 80rem) and (any-pointer: coarse) {
-  :root {
+  :root,
+  [data-page-frame] > * {
     --copy-box: 44px;
   }
 }

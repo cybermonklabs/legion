@@ -613,7 +613,7 @@ const WITHOUT_TOUCH_FLOOR = `
   }
   .prose a, .dispatch-inline-link { padding-block: revert-layer; }
   label:has(input[type="checkbox"]), label:has(input[type="radio"]) { min-height: revert-layer; }
-  :root { --copy-box: 2rem; }
+  :root, [data-page-frame] > * { --copy-box: 2rem; }
   @layer utilities {
     [class~="min-h-24"][class~="touch-floor:min-h-[calc(2lh+1rem+2px)]!"] { min-height: 6rem !important; }
   }
