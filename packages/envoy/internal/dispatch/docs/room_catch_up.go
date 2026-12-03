@@ -165,6 +165,10 @@ func (s *Service) catchUpRoom(ctx context.Context, q Queryer, room string, live 
 	if err != nil {
 		return 0, err
 	}
+	// What the read saw is committed - a catch-up reads through the pool, or through a caller's
+	// transaction before that transaction has written any of this document's history - so it
+	// raises the instance's kept room head (R3), whatever the verdict below is.
+	instance.committed.raise(bounds.generation, bounds.high)
 	if storedHistoryReplaced(roomStand{through: through, generation: instance.cursor.historyGeneration()}, bounds) {
 		return catchUpReplaced, nil
 	}
@@ -427,12 +431,28 @@ func (c *roomCatchUps) request(room string, cause catchUpCause) {
 	})
 }
 
-// headNotified is documentHeadChannel's handler. A payload carrying a generation above the one
-// the room loaded asks for a catch-up whatever its head: a prune, a rebuild or a delete replaced
-// the history, and its head can stand at or below the room's cursor. One at the room's
-// generation, or one from the build before this one, which sends no generation, is judged by its
-// head alone, as it was before this build: at or below the cursor, the room holds it and nothing
-// is asked for.
+// headNotified is documentHeadChannel's handler, and the document's head notification is where
+// this process learns what a transaction of any process committed for it: the payload carries the
+// room state row that transaction wrote (documentHead), so every payload with a generation raises
+// the kept room head of the resident instance, this process's own payload included, before
+// anything is decided (Service.raiseResidentRoomHead). The raise moves no cursor: where the room
+// stands is what it has applied, and a head another process stored is applied by the catch-up this
+// asks for.
+//
+// What the payload then asks for, against the generation the room loaded:
+//
+//   - a generation above it: a catch-up, whatever the head, for a prune, a rebuild or a delete
+//     replaced the history and its head can stand at or below the room's cursor;
+//   - the room's own generation: the head decides, as it did before this build - at or below the
+//     cursor the room holds it and nothing is asked for, past the cursor a catch-up is;
+//   - a generation below it: nothing. The room stands on a history later than the one the payload
+//     announces, and a head of that older history says nothing about the one the room holds; the
+//     commit that replaced it announced itself, and this process's own reads of the store decide
+//     the rest.
+//
+// A payload with no generation is one of the builds before this one, which announce none, and is
+// judged by its head alone, as it was before this build. So is one for a document this process
+// holds no room of, which has nothing to compare and asks for the catch-up that finds no room.
 func (c *roomCatchUps) headNotified(_ context.Context, payload string) {
 	var head documentHead
 	if err := json.Unmarshal([]byte(payload), &head); err != nil || head.R == "" {
@@ -441,15 +461,25 @@ func (c *roomCatchUps) headNotified(_ context.Context, payload string) {
 		return
 	}
 	defer c.noteDecided(head.R)
+	if head.G != nil {
+		c.service.raiseResidentRoomHead(head.R, *head.G, head.V)
+	}
 	if head.P == c.service.processID {
 		c.ownHead = head.R
 		return
 	}
 	c.ownHead = ""
 	if live := c.service.srv.GetDoc(head.R); live != nil {
-		if cursor := c.service.cursorOf(live); cursor != nil && head.V <= cursor.heldThrough() &&
-			(head.G == nil || *head.G <= cursor.historyGeneration()) {
-			return
+		if cursor := c.service.cursorOf(live); cursor != nil {
+			generation := cursor.historyGeneration()
+			switch {
+			case head.G != nil && *head.G > generation:
+				// A history replaced under the room: a catch-up, whatever the head.
+			case head.G != nil && *head.G < generation:
+				return
+			case head.V <= cursor.heldThrough():
+				return
+			}
 		}
 	}
 	c.request(head.R, catchUpNotified)

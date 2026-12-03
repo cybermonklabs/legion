@@ -32,9 +32,15 @@ import (
 // log's order, which the observer classifies in). A room query of another process reads them to
 // answer what this room holds and the store may not (unstoredShare). unstoredMu guards it alone.
 type roomInstance struct {
-	hold    roomHold
-	cursor  roomCursor
-	catchUp sync.Mutex
+	hold   roomHold
+	cursor roomCursor
+	// committed is the room head contract's kept value (RoomHead, Service.ResidentRoomHead): the
+	// greatest (generation, head) pair this process has seen a committed transaction leave on the
+	// document's room state row, set at the load and raised by each head notification carrying a
+	// generation and by each catch-up's read (roomHeadWatermark). It is kept apart from the
+	// cursor, which is where this instance's document stands rather than where the store does.
+	committed roomHeadWatermark
+	catchUp   sync.Mutex
 	// resident is the token of the load this instance stands for, which the bytes of every update
 	// the instance commits count against (classifyDrained, queueUpdateClass), so the unload that
 	// ends the token takes them back (residentLoad). Set once, where the instance is kept
@@ -239,12 +245,18 @@ func (load *roomLoad) dropReservedLocked(version int64) bool {
 // loaded, and a stored history at a higher generation is one it can only be closed and loaded
 // again for (historyReplaced). The load holds the instance from here, so a version appended
 // before ygo publishes the loaded room still reaches it.
+//
+// The pair the load read is also the instance's kept room head, the committed value the contract
+// answers for a resident room (roomHeadWatermark): the read was of one snapshot of the stored
+// history and its room state row, so nothing it names is ahead of that row, and every commit
+// since raises it through the document's head notification or a catch-up's read.
 func (load *roomLoad) start() *roomInstance {
 	load.mu.Lock()
 	defer load.mu.Unlock()
 	load.instance = &roomInstance{
-		hold:   roomHold{loaded: load.head},
-		cursor: roomCursor{through: load.head, generation: load.generation},
+		hold:      roomHold{loaded: load.head},
+		cursor:    roomCursor{through: load.head, generation: load.generation},
+		committed: roomHeadWatermark{generation: load.generation, head: load.head},
 	}
 	for _, version := range load.appended {
 		advanceRoomCursor(&load.instance.cursor, persistence.Version(version))

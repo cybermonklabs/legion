@@ -4,6 +4,50 @@
 // API calls write rows and the marks projection, while agent quote anchors are
 // marked by Go. Markdown is canonically rendered from the tree for reads and
 // versions.
+//
+// # The room head contract
+//
+// Where a document's stored history stands is a pair: the history generation and the head. Each
+// transaction that changes a document's stored history writes both to that document's room state
+// row (doc_room_state) in the same transaction, and announces them there (dispatch_doc_head). A
+// reader outside this package reads the pair two ways, and nothing else of the row is any
+// reader's: both answer a RoomHead.
+//
+// ReadRoomHead(ctx, q, artifactID) is the read through the database: one statement through the
+// caller's transaction, where it sees that transaction's own writes, or through a pool, where it
+// sees what is committed. It takes no lock, loads no room and answers four states:
+//
+//   - a row that records the history, with the artifact present: the row's generation and head,
+//     Recorded true;
+//   - a row whose head is not the head the stored history stands at: the row's generation and the
+//     head the stored history stands at, Recorded false;
+//   - no row at all, with the artifact present: generation 0 and the head the stored history
+//     stands at, Recorded false;
+//   - a row that records a removal, or no artifact row, with or without a room state row:
+//     Removed true, every other field zero.
+//
+// Service.ResidentRoomHead(artifactID) is the kept value: the pair the room resident for that
+// document keeps, answered with no statement, and false for a document this process holds no room
+// of, which it does not load. The room records the pair its load read and raises it from every
+// head notification carrying a generation - this process's own included - and from every catch-up
+// read, each only where the pair is greater, the generation first and then the head. Nothing
+// raises it before a commit, since a notification is sent inside the transaction that writes the
+// row and delivered only once that transaction has committed. So in one build of this program the
+// kept value is never ahead of the stored row: it is that row, or a pair the row held before now,
+// and a reader that needs the row itself reads ReadRoomHead. Recorded and Removed are false in a
+// kept value: whether the row still records the history, and whether the document was removed,
+// are what the statement answers and a resident room cannot.
+//
+// Two builds serve one database during a roll, and the build before this one neither writes the
+// row nor announces a generation. What it leaves is the two Recorded-false states above: it
+// appends and leaves the row's head behind the history's, and it prunes, rebuilds or deletes and
+// leaves the row's head above it, its generation unraised either way. A reader that finds
+// Recorded false reads the stored history, as every reader did before this build. One case it
+// cannot be told by: a build before this one that pruned and appended back to exactly the head
+// the row holds leaves a row that reads as recording the history, at a generation that is no
+// longer the history's. Only the bounds rule sees that - the lowest stored version against where
+// a room stands, which every decision taken under the document's lock applies beside the
+// generation (historyReplaced) - until a transaction of this build writes the row again.
 package docs
 
 import (
