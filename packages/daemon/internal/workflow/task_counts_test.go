@@ -91,9 +91,9 @@ func TestAnIssueWithNoPlanRowsNamesNoTaskInItsCapNoticeOrHookPrompt(t *testing.T
 	}
 }
 
-// twoTasksAtReview is the plan of tasks a and b, each `implementer reviewer` with agents of its own
-// that the deployment of definingAgents defines (a: impl-a and rev-x, b: impl-b and reviewer-2),
-// both running at their review, and c, needing both, waiting.
+// twoTasksAtReview is the plan of tasks a and b, each `implementer reviewer` with agents of its own,
+// named on its plan steps (seedTasks; a: impl-a and rev-x, b: impl-b and reviewer-2), both running
+// at their review, and c, needing both, waiting.
 func twoTasksAtReview() []planTask {
 	return []planTask{
 		{id: "a", steps: []string{"implementer:a", "reviewer:ar"}, agents: []claim.Agent{"impl-a", "rev-x"}, state: record.TaskRunning, place: stepPlace(2)},
