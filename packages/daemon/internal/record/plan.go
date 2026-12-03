@@ -1087,21 +1087,6 @@ func (s *Postgres) AgentWaiters(ctx context.Context, tx pgx.Tx, issue string, ge
 	return steps, nil
 }
 
-// AgentWaiter is the task of the plan of issue at generation whose step has waited longest for
-// agent: the first of AgentWaiters whose agent is agent. It is "" where no step waits for agent,
-// and for the agent "", which no step names. A freed agent goes to this step, and an agent with a
-// step waiting since earlier is busy for every other step.
-func (s *Postgres) AgentWaiter(ctx context.Context, tx pgx.Tx, issue string, generation uint64, agent claim.Agent) (string, error) {
-	waiters, err := s.AgentWaiters(ctx, tx, issue, generation)
-	if err != nil {
-		return "", err
-	}
-	if at := slices.IndexFunc(waiters, func(step RunningStep) bool { return agent != "" && step.Agent == agent }); at >= 0 {
-		return waiters[at].Task, nil
-	}
-	return "", nil
-}
-
 // IssuesWithAgentWaiters is each of keys whose issue's run, at the issue's generation, holds a
 // step that waits for its agent (AgentWaiters answers one), in one query for all of keys; an issue
 // the record does not hold holds none.

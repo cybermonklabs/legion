@@ -317,7 +317,7 @@ func TestAnAgentFreedByAMoveToANextStepGoesToItsWaiter(t *testing.T) {
 // waits for k behind p and q; p's step starts for k; q's and r's wait.
 //
 // The fault it catches is a step that takes an agent ahead of steps that waited for it longer
-// (its control: start's check without the steps that wait, AgentWaiter, so r's step takes k and
+// (its control: start's check without the steps that wait, AgentWaiters, so r's step takes k and
 // p and q keep waiting).
 func TestAFreedAgentTakesTheStepThatWaitedLongest(t *testing.T) {
 	t.Parallel()

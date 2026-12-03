@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -224,10 +225,11 @@ func TestAStepWaitIsWrittenWithItsMomentAndAMoveEndsIt(t *testing.T) {
 // The step that has waited longest for its agent is the one the agent goes to next: of the steps
 // of running tasks that wait for agent k, the one whose wait began first, and of two that began at
 // one moment the first in task id order. Tasks x and y each have a step of agent k, which waits
-// since t2 and t1: AgentWaiter(k) answers y; once y waits no more, x; with x and y both waiting
-// since t2, x. A step of another agent (m, since t0) and a step that waited for k before its task
-// was stopped (v, since t0) are never k's answer, and with no step left waiting for k the answer is
-// "". The agent of a step is read as a running step's is, at the task's place (stepOfRow): u stands
+// since t2 and t1: the first of AgentWaiters whose agent is k is y; once y waits no more, x; with
+// x and y both waiting since t2, x. A step of another agent (m, since t0) and a step that waited
+// for k before its task was stopped (v, since t0) are never k's answer, and with no step left
+// waiting for k the answer is "". The agent of a step is read as a running step's is, at the task's
+// place (stepOfRow): u stands
 // at its second step, the tester's, so its wait is the tester's and not the agent of its first
 // step. The store itself refuses a wait for the agent with no moment.
 //
@@ -267,9 +269,13 @@ func TestTheStepThatWaitedLongestForItsAgentIsNext(t *testing.T) {
 
 	next := func(tx pgx.Tx, agent claim.Agent, want string) {
 		t.Helper()
-		got, err := NewStore().AgentWaiter(ctx, tx, planIssue, 1, agent)
+		waiters, err := NewStore().AgentWaiters(ctx, tx, planIssue, 1)
 		if err != nil {
-			t.Fatalf("the step that waited longest for agent %s: %v", agent, err)
+			t.Fatalf("the steps that wait for their agent: %v", err)
+		}
+		got := ""
+		if at := slices.IndexFunc(waiters, func(step RunningStep) bool { return agent != "" && step.Agent == agent }); at >= 0 {
+			got = waiters[at].Task
 		}
 		if got != want {
 			t.Fatalf("the step that waited longest for agent %s is task %q's, want task %q's", agent, got, want)
