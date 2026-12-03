@@ -259,21 +259,15 @@ func artifactIncludeOf(include []string) artifactV2Include {
 	return artifactV2Include{text: slices.Contains(include, "text"), blocks: slices.Contains(include, "blocks")}
 }
 
-// newArtifactV2 is artifact as a row, read with its versions and its approval
-// (loadArtifactDetails): every version is read already, in one statement for every artifact of
-// the read, so the facts of the newest and the count read no more.
-func newArtifactV2(artifact model.Artifact) artifactV2 {
+// newArtifactV2 is artifact as a row, with head, the facts of its newest version and its count
+// (artifactHeadsStatement), and the approval artifact was read with. It takes no versions, so no
+// /api/v2 row walks a list of them, however many the artifact holds.
+func newArtifactV2(artifact model.Artifact, head artifactHead) artifactV2 {
 	row := artifactV2{
 		ID: artifact.ID, IssueKey: artifact.IssueKey, Project: artifact.Project, SessionID: artifact.SessionID,
 		RefKey: artifact.RefKey, Slug: artifact.Slug, Name: artifact.Name, Kind: artifact.Kind,
 		Primary: artifact.Primary, Role: artifact.Role, CreatedBy: artifact.CreatedBy, CreatedAt: artifact.CreatedAt,
-		VersionCount: len(artifact.Versions),
-	}
-	for index := range artifact.Versions {
-		version := &artifact.Versions[index]
-		if row.LatestVersion == nil || version.Number > *row.LatestVersion {
-			row.LatestVersion, row.LatestVersionAt, row.LatestVersionSize = &version.Number, &version.CreatedAt, version.Size
-		}
+		LatestVersion: head.number, LatestVersionAt: head.writtenAt, LatestVersionSize: head.size, VersionCount: head.count,
 	}
 	if artifact.Approval != nil {
 		row.Approval = &artifactApprovalRead{ArtifactApproval: *artifact.Approval}
@@ -281,14 +275,14 @@ func newArtifactV2(artifact model.Artifact) artifactV2 {
 	return row
 }
 
-// artifactRowsV2 is artifacts, each read with its details, as rows, include's members on each
-// document, and the trees of every approval's reason and every markdown for a caller that asked
-// for them.
-func (s *server) artifactRowsV2(ctx context.Context, r *http.Request, artifacts []model.Artifact, include artifactV2Include) ([]artifactV2, error) {
+// artifactRowsV2 is artifacts as rows, each with its head from heads (keyed by id) and the
+// approval it was read with, include's members on each document, and the trees of every
+// approval's reason and every markdown for a caller that asked for them.
+func (s *server) artifactRowsV2(ctx context.Context, r *http.Request, artifacts []model.Artifact, heads map[string]artifactHead, include artifactV2Include) ([]artifactV2, error) {
 	rows := make([]artifactV2, len(artifacts))
 	for index := range artifacts {
 		row := &rows[index]
-		*row = newArtifactV2(artifacts[index])
+		*row = newArtifactV2(artifacts[index], heads[artifacts[index].ID])
 		if row.Kind != "doc" {
 			continue
 		}
@@ -413,11 +407,12 @@ func (s *server) answerArtifactList(w http.ResponseWriter, r *http.Request, list
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := loadArtifactDetails(ctx, pool, artifactPointers(artifacts)); err != nil {
+	heads, err := loadArtifactHeads(ctx, pool, artifactPointers(artifacts))
+	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	items, err := s.artifactRowsV2(ctx, r, artifacts, artifactIncludeOf(include))
+	items, err := s.artifactRowsV2(ctx, r, artifacts, heads, artifactIncludeOf(include))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -515,21 +510,27 @@ func (s *server) listProjectArtifactsV2(w http.ResponseWriter, r *http.Request) 
 	s.answerArtifactList(w, r, list, query.pageQuery, query.Include)
 }
 
-// getArtifactV2 answers GET /api/v2/artifacts/{id}: one artifact by id, as GET
-// /api/v1/artifacts/{id} reads it (loadArtifact), with what include= adds in place of the /text and
-// /blocks reads.
+// getArtifactV2 answers GET /api/v2/artifacts/{id}: one artifact by id, its row and its head and
+// approval (loadArtifactHeads) in place of the versions GET /api/v1/artifacts/{id} reads
+// (loadArtifact), with what include= adds in place of the /text and /blocks reads.
 func (s *server) getArtifactV2(w http.ResponseWriter, r *http.Request) {
 	// include=text answers the markdown in the form the Dispatch-Asks header reads (documentText).
 	w.Header().Add("Vary", contracts.DispatchAsksHeader)
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	artifact, err := s.loadArtifact(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
+	ctx, pool := r.Context(), s.deps.Store.Pool
+	artifact, err := loadArtifactRowByID(ctx, pool, r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	rows, err := s.artifactRowsV2(r.Context(), r, []model.Artifact{artifact}, artifactIncludeOf(v2Query[artifactReadV2Query](r).Include))
+	heads, err := loadArtifactHeads(ctx, pool, []*model.Artifact{&artifact})
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	rows, err := s.artifactRowsV2(ctx, r, []model.Artifact{artifact}, heads, artifactIncludeOf(v2Query[artifactReadV2Query](r).Include))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -538,7 +539,8 @@ func (s *server) getArtifactV2(w http.ResponseWriter, r *http.Request) {
 }
 
 // renameArtifactV2 answers PATCH /api/v2/artifacts/{id}: the title correction PATCH
-// /api/v1/artifacts/{id} makes (renameArtifactTo), answered as the artifact row.
+// /api/v1/artifacts/{id} makes (renameArtifactTo), answered as the artifact row, with the approval
+// the rename read it with and its head read once the rename has committed.
 func (s *server) renameArtifactV2(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.actingPerson(w, r)
 	if !ok {
@@ -548,7 +550,12 @@ func (s *server) renameArtifactV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	rows, err := s.artifactRowsV2(r.Context(), r, []model.Artifact{renamed}, artifactV2Include{})
+	heads, err := readArtifactHeads(r.Context(), s.deps.Store.Pool, []string{renamed.ID})
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	rows, err := s.artifactRowsV2(r.Context(), r, []model.Artifact{renamed}, heads, artifactV2Include{})
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -841,12 +848,27 @@ func (s *server) listArtifactReferencesV2(w http.ResponseWriter, r *http.Request
 			s.writeHandlerError(w, r, err)
 			return
 		}
+		// A cited document's row takes its head (artifactHeadsStatement), never the versions
+		// refs.Outgoing's left join reads with it, which answer a document with no version as one
+		// numbered 0: /api/v1/artifacts/{id}/references answers that as it stands, and the head
+		// answers it as no newest version and the count 0.
+		cited := make([]string, 0, len(outgoing))
+		for _, edge := range outgoing {
+			if edge.Artifact != nil {
+				cited = append(cited, edge.Artifact.ID)
+			}
+		}
+		heads, err := readArtifactHeads(r.Context(), s.deps.Store.Pool, cited)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
 		items = make([]artifactReferenceV2, len(outgoing))
 		for index, edge := range outgoing {
 			items[index] = artifactReferenceV2{Kind: edge.Kind, ToID: edge.ToID}
 			if edge.Artifact != nil {
-				cited := citedArtifactV2(*edge.Artifact)
-				items[index].Artifact = &cited
+				row := newArtifactV2(*edge.Artifact, heads[edge.Artifact.ID])
+				items[index].Artifact = &row
 			}
 		}
 	} else {
@@ -863,17 +885,6 @@ func (s *server) listArtifactReferencesV2(w http.ResponseWriter, r *http.Request
 		}
 	}
 	WriteJSON(w, http.StatusOK, pageOf(items, query.pageQuery))
-}
-
-// citedArtifactV2 is the row of a document an item cites, as refs.Outgoing reads it. That read
-// left-joins each cited document's versions and answers one that has none as holding a single
-// version numbered 0, the join's coalesce, which GET /api/v1/artifacts/{id}/references answers as
-// it stands. No stored version has that number, so the row counts no version and names no newest.
-func citedArtifactV2(artifact model.Artifact) artifactV2 {
-	if len(artifact.Versions) == 1 && artifact.Versions[0].Number == 0 {
-		artifact.Versions = nil
-	}
-	return newArtifactV2(artifact)
 }
 
 // artifactReviewsV2Query is GET /api/v2/artifacts/{id}/reviews's query: one page.
@@ -963,9 +974,10 @@ type artifactVersionsV2Query struct {
 
 // listArtifactVersionsV2 answers GET /api/v2/artifacts/{id}/versions: one page of the versions GET
 // /api/v1/artifacts/{id} carried whole in its versions[] member (loadArtifactDetails,
-// artifactVersionsStatement), ordered by number. A file's or a picture's versions carry their
-// tokens, as a read of a version row states them (model.StateFileTokens), so a replacement of
-// the file names the token this list answers.
+// artifactVersionsStatement), ordered by number, and their total, the count the artifact keeps
+// (keptVersionCount). A file's or a picture's versions carry their tokens, as a read of a version
+// row states them (model.StateFileTokens), so a replacement of the file names the token this list
+// answers.
 func (s *server) listArtifactVersionsV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
@@ -978,7 +990,7 @@ func (s *server) listArtifactVersionsV2(w http.ResponseWriter, r *http.Request) 
 	}
 	query := v2Query[artifactVersionsV2Query](r)
 	var total int
-	if err := pool.QueryRow(ctx, `select count(*) from artifact_versions where artifact_id = $1`, artifact.ID).Scan(&total); err != nil {
+	if err := pool.QueryRow(ctx, `select `+keptVersionCount+` from artifacts a where a.id = $1`, artifact.ID).Scan(&total); err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("count the artifact's versions: %w", err))
 		return
 	}
@@ -993,8 +1005,9 @@ func (s *server) listArtifactVersionsV2(w http.ResponseWriter, r *http.Request) 
 	}
 	defer rows.Close()
 	versions := []model.Version{}
+	authors := versionAuthors{}
 	for rows.Next() {
-		version, err := scanVersion(rows)
+		version, err := scanVersion(rows, authors)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -1028,24 +1041,27 @@ type artifactVersionV2Query struct {
 }
 
 // getArtifactVersionV2 answers GET /api/v2/artifacts/{id}/versions/{number}: the version the
-// /api/v1 version routes answer (serveArtifactVersion), its artifact by id whatever owns it, and a
-// number that names no version of it answered as the object the path names (VERSION_NOT_FOUND).
+// /api/v1 version routes answer (serveArtifactVersion), its artifact by id whatever owns it, read
+// as its row alone, and a number that names no version of it answered as the object the path names
+// (VERSION_NOT_FOUND).
 func (s *server) getArtifactVersionV2(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	artifact, err := s.loadArtifact(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
+	artifact, err := loadArtifactRowByID(r.Context(), s.deps.Store.Pool, r.PathValue("id"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	number, err := strconv.Atoi(r.PathValue("number"))
-	if err != nil || !slices.ContainsFunc(artifact.Versions, func(version model.Version) bool { return version.Number == number }) {
-		s.writeHandlerError(w, r, errorf(apicode.VersionNotFound, "%s has no version %s", artifact.Name, r.PathValue("number")))
+	missing := errorf(apicode.VersionNotFound, "%s has no version %s", artifact.Name, r.PathValue("number"))
+	// A number no version can have, none from 1 to the column's largest, is no version of it.
+	number, valid := parseVersionNumber(r.PathValue("number"))
+	if !valid {
+		s.writeHandlerError(w, r, missing)
 		return
 	}
 	query := v2Query[artifactVersionV2Query](r)
-	s.serveArtifactVersion(w, r, artifact, number, query.Download, slices.Contains(query.Include, "blocks"))
+	s.serveArtifactVersion(w, r, artifact, number, query.Download, slices.Contains(query.Include, "blocks"), missing)
 }
 
 // artifactChangesV2Query is GET /api/v2/artifacts/{id}/changes's query: the two versions of the
@@ -1119,10 +1135,11 @@ func (s *server) uploadAgentArtifactV2(w http.ResponseWriter, r *http.Request) {
 // uploadArtifactV2 stores the upload the decoder read (v2Body, v2Upload) under target, as
 // /api/v1's uploadArtifactFor stores the one it reads itself (storeUpload): a JSON body is a
 // markdown document, as jsonUploadInput reads one, and a multipart body the file it holds. The
-// answer's row is read as GET /api/v2/artifacts/{id} reads it, on the upload's own transaction
-// before it commits (uploadAnswer), so it counts the version the upload wrote and carries the
-// approval that version leaves, and a read that fails stores nothing: the artifact the upload
-// holds carries no approval, and an artifact it found only the versions before it.
+// answer's row is read as GET /api/v2/artifacts/{id} reads it, its row and its head and approval
+// (loadArtifactHeads), on the upload's own transaction before it commits (uploadAnswer), so it
+// counts the version the upload wrote and carries the approval that version leaves, and a read
+// that fails stores nothing: the artifact the upload holds carries no approval, and an artifact it
+// found only the versions before it.
 func (s *server) uploadArtifactV2(w http.ResponseWriter, r *http.Request, target artifactTarget) {
 	body := v2Body[jsonArtifactUpload](r)
 	var input artifactUploadInput
@@ -1137,11 +1154,15 @@ func (s *server) uploadArtifactV2(w http.ResponseWriter, r *http.Request, target
 		return
 	}
 	s.storeUpload(w, r, input, target, func(ctx context.Context, tx queryer, stored model.Artifact, version model.Version) (any, error) {
-		artifact, err := s.loadArtifact(ctx, tx, stored.ID)
+		artifact, err := loadArtifactRowByID(ctx, tx, stored.ID)
 		if err != nil {
 			return nil, err
 		}
-		rows, err := s.artifactRowsV2(ctx, r, []model.Artifact{artifact}, artifactV2Include{})
+		heads, err := loadArtifactHeads(ctx, tx, []*model.Artifact{&artifact})
+		if err != nil {
+			return nil, err
+		}
+		rows, err := s.artifactRowsV2(ctx, r, []model.Artifact{artifact}, heads, artifactV2Include{})
 		if err != nil {
 			return nil, err
 		}

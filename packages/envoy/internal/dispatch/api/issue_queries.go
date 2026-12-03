@@ -1437,24 +1437,42 @@ type issuePullRequest struct {
 // getIssueV2 does not name it, since issueReadV2 carries no pull request
 // (dispatch://INFRA-4071/spec R2).
 type issueReadParts struct {
-	artifacts, blocks, openAsks, children, commentCount, designGates, referencedByCount, pullRequest bool
+	// artifacts is how the read reads the issue's artifacts, if at all (issueArtifactsRead).
+	artifacts issueArtifactsRead
+
+	blocks, openAsks, children, commentCount, designGates, referencedByCount, pullRequest bool
 }
+
+// issueArtifactsRead is how an issue's read reads the issue's artifacts beside their rows: not at
+// all; with every version of each, as GET /api/v1/issues/{key} answers them
+// (queueArtifactDetails, artifactVersionsStatement); or with each one's head, the facts of its
+// newest version and its count, as the rows of GET /api/v2/issues/{key} answer them
+// (queueArtifactHeads, artifactHeadsStatement), which read no version but the newest.
+type issueArtifactsRead int
+
+const (
+	issueArtifactsUnread issueArtifactsRead = iota
+	issueArtifactsWithVersions
+	issueArtifactsWithHeads
+)
 
 // everyIssueReadPart are the parts of an issue's read, GET /api/v1/issues/{key}'s.
 var everyIssueReadPart = issueReadParts{
-	artifacts: true, blocks: true, openAsks: true, children: true, commentCount: true, designGates: true,
-	referencedByCount: true, pullRequest: true,
+	artifacts: issueArtifactsWithVersions, blocks: true, openAsks: true, children: true, commentCount: true,
+	designGates: true, referencedByCount: true, pullRequest: true,
 }
 
 // issueRead is what readIssueParts read of one issue: its row with its external links, its
 // progress, and each part parts named, its artifacts with every version, review and approval
-// request among them; a part it did not name is left at its zero value, so a read that names no
+// request among them, or with their heads (keyed by artifact id) in place of their versions where
+// parts names the heads; a part it did not name is left at its zero value, so a read that names no
 // artifacts holds none.
 type issueRead struct {
 	issue             model.Issue
 	progress          model.IssueProgress
 	blocks            []string
 	artifacts         []model.Artifact
+	heads             map[string]artifactHead
 	asks              []model.Ask
 	replies           map[string]model.AskLastReply
 	children          []model.IssueChild
@@ -1533,7 +1551,7 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 			return row.Scan(&read.blocks)
 		})
 	}
-	if parts.artifacts {
+	if parts.artifacts != issueArtifactsUnread {
 		first.Queue(issueArtifactsStatement, key).Query(func(rows pgx.Rows) error {
 			scanned, err := collectArtifacts(rows)
 			read.artifacts = scanned
@@ -1596,20 +1614,29 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 	read.issue.ExternalLinks = links
 	read.referencedByCount = issueCounts[read.issue.Key]
 
-	if err := s.readIssueDetails(ctx, who, artifactPointers(read.artifacts), askReadPointers(read.asks)); err != nil {
+	if err := s.readIssueDetails(ctx, who, &read, parts.artifacts); err != nil {
 		return issueRead{}, err
 	}
 	return read, nil
 }
 
 // readIssueDetails is getIssue's second batch: what only the first batch's answers name, filled
-// into the artifacts and asks it read, by the one queue-and-apply each of them has
-// (queueArtifactDetails, queueAskDetails). An issue with no artifact and no open ask names
-// nothing, so it queues nothing and sends no batch.
-func (s *server) readIssueDetails(ctx context.Context, who model.Actor, artifacts []*model.Artifact, asks []*model.Ask) error {
+// into the artifacts and asks read holds, by the one queue-and-apply each of them has: the
+// artifacts' versions and approvals (queueArtifactDetails), or their heads and approvals
+// (queueArtifactHeads) where artifacts names the heads, which it puts in read; and the asks'
+// details (queueAskDetails). An issue with no artifact and no open ask names nothing, so it
+// queues nothing and sends no batch.
+func (s *server) readIssueDetails(ctx context.Context, who model.Actor, read *issueRead, artifacts issueArtifactsRead) error {
 	batch := &pgx.Batch{}
-	applyArtifacts := queueArtifactDetails(ctx, batch, artifacts)
-	applyAsks := queueAskDetails(ctx, batch, who, asks)
+	listed := artifactPointers(read.artifacts)
+	var applyArtifacts func()
+	if artifacts == issueArtifactsWithHeads {
+		read.heads = make(map[string]artifactHead, len(listed))
+		applyArtifacts = queueArtifactHeads(ctx, batch, listed, read.heads)
+	} else {
+		applyArtifacts = queueArtifactDetails(ctx, batch, listed)
+	}
+	applyAsks := queueAskDetails(ctx, batch, who, askReadPointers(read.asks))
 	if batch.Len() == 0 {
 		return nil
 	}
