@@ -659,8 +659,8 @@ func TestAPodReviewersRequestFetchesFromTheRecordedRepository(t *testing.T) {
 // clone records. What the reviewer wrote in it before stays in a change of its own, and the
 // working copy holds the new head's tree, whose blob the clone lacked until the refresh fetched it,
 // since jj reads no blob a partial clone lacks; a lock a reviewer's git killed mid-write left in
-// the clone does not stop it, an origin the reviewer's git pointed elsewhere is set back to the
-// shared clone, and a temporary clone a killed attempt left beside it is gone with the next one.
+// the clone does not stop it, and an origin the reviewer's git pointed elsewhere is set back to the
+// shared clone.
 // Once origin no longer holds the issue's branch and the shared clone has pruned it, the clone
 // stands on the default branch instead, never on the branch's stale head; and with neither branch
 // at origin, the provision is refused, naming both.
@@ -670,12 +670,7 @@ func TestAReviewCloneIsBroughtToTheCurrentHeadAtEachProvision(t *testing.T) {
 	request := f.request
 	request.Head = ""
 	review := request.Dir
-	abandoned := review + ".review-killed"
-	writeFiles(t, abandoned, map[string]string{".git/HEAD": "ref: refs/heads/main\n"})
 	f.provision(t, request)
-	if _, err := os.Lstat(abandoned); !os.IsNotExist(err) {
-		t.Fatalf("the temporary clone a killed attempt left at %s is still there: %v", abandoned, err)
-	}
 	if at := f.setup.Run(review, f.git, "rev-parse", "HEAD"); at != f.first {
 		t.Fatalf("the review clone stands on %s, want the first head %s", at, f.first)
 	}
@@ -731,6 +726,49 @@ func TestAReviewCloneIsBroughtToTheCurrentHeadAtEachProvision(t *testing.T) {
 	request.DefaultBranch = "release/v7"
 	if err := ProvisionReviewClone(context.Background(), f.run, request); err == nil || !strings.Contains(err.Error(), Bookmark(request.Issue)) || !strings.Contains(err.Error(), "release/v7") {
 		t.Fatalf("a provision with neither branch at origin = %v, want a refusal naming both", err)
+	}
+}
+
+// A review provision removes the temporary sibling a killed attempt left beside the clone, its
+// directory and reviewStagingSuffix, and never the review clone of a task beside it: the task whose
+// slug is review-x has its review clone at `<key>.review-x`, and what the task wrote there stays.
+func TestAReviewProvisionRemovesItsStagingSiblingAndKeepsATasksReviewClone(t *testing.T) {
+	t.Parallel()
+	f := newReviewFixture(t)
+	task := f.request.Dir + ".review-x"
+	writeFiles(t, task, map[string]string{"work.txt": "the task's\n"})
+	staging := f.request.Dir + ".review_killed"
+	writeFiles(t, staging, map[string]string{".git/HEAD": "ref: refs/heads/main\n"})
+	f.provision(t, f.request)
+	if body, err := os.ReadFile(filepath.Join(task, "work.txt")); err != nil || string(body) != "the task's\n" {
+		t.Errorf("the review clone of the task review-x at %s holds work.txt = %q (%v) after a provision, want it kept", task, body, err)
+	}
+	if _, err := os.Lstat(staging); !os.IsNotExist(err) {
+		t.Errorf("the temporary clone a killed attempt left at %s is still there: %v", staging, err)
+	}
+}
+
+// A review provision removes a sibling of the clone named its directory, oldReviewStagingPrefix
+// and decimal digits alone, as os.MkdirTemp named an earlier release's temporary clone, and never
+// the review clone of a task whose slug begins with review- and goes on with anything but digits
+// alone: what the tasks review-x and review-12a wrote in theirs stays.
+func TestAReviewProvisionRemovesAnOldStagingSiblingOfDigitsAndKeepsATasksReviewClone(t *testing.T) {
+	t.Parallel()
+	f := newReviewFixture(t)
+	old := f.request.Dir + ".review-4242"
+	writeFiles(t, old, map[string]string{".git/HEAD": "ref: refs/heads/main\n"})
+	tasks := []string{f.request.Dir + ".review-x", f.request.Dir + ".review-12a"}
+	for _, task := range tasks {
+		writeFiles(t, task, map[string]string{"work.txt": "the task's\n"})
+	}
+	f.provision(t, f.request)
+	for _, task := range tasks {
+		if body, err := os.ReadFile(filepath.Join(task, "work.txt")); err != nil || string(body) != "the task's\n" {
+			t.Errorf("the task's review clone at %s holds work.txt = %q (%v) after a provision, want it kept", task, body, err)
+		}
+	}
+	if _, err := os.Lstat(old); !os.IsNotExist(err) {
+		t.Errorf("the temporary clone an earlier release left at %s is still there: %v", old, err)
 	}
 }
 

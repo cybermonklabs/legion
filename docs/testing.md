@@ -42,6 +42,10 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   The `switch`, its `default:` arm and the fake's own state stay the caller's, because they are what each test proves: a fake that reads the per-owner token the daemon minted must answer a request it then reads, and a `default:` that logs, that answers 400 or that is the happy path says something a shared arm would take away.
   A server that is no fake GitHub keeps its body, whatever it mentions: the daemon's own API, the issue-sandbox API, a fake Dispatch, a fake secrets broker, a reverse proxy in front of another fake, and a real `git http-backend` CGI behind a TLS proxy.
   A fake a test builds inline, in its own body rather than in a function of its own, is the same skeleton and takes the helper the same way; it is no shared copy, though, so nothing counts it, and most of the two modules' inline fakes still write it out.
+  `GitRepository` is a fake repository whose refs and commits are a real bare git repository's, for a test that reads with git what the code under test made on GitHub.
+  Its `Handler` is one arm of the test's switch: it answers the read of the repository, the read and create of a branch, a merge of one branch into another (201 with a merge commit, 204 where the base holds the head, 409 on a conflict) and the compare of two commits (`ahead_by`, `behind_by`, and a `status` of `ahead`, `behind`, `identical` or `diverged`) as GitHub's REST does, and it answers false for any other request.
+  `Commit` adds a commit on a branch, `Head` reads one, and `Dir` is the repository a test clones or fetches as its origin.
+  `internal/githubtest/testdata/captured` holds GitHub's own answers to the create and read of a branch, to merges and to compares, and `TestTheFakeAnswersEachShapeAsGitHubAnswered` holds the fake to them.
 
 - A test of the leak guard, or of code that runs it, names the fixture rule file of `packages/daemon/internal/leakguard/leakguardtest`.
   `WriteRules` writes the file into a directory of the test's and returns its path, which the test gives `LEGION_PRIVATE_NAME_RULES_FILE`, and `Rules` is the file's text, which a test compiles with `leakguard.LoadRules` where it runs a compiled set itself (`RuleSet.Check`) or hands one to the daemon's branch create.
@@ -771,7 +775,7 @@ says on its first line, in a `// Not parallel:` comment, why it cannot:
   `internal/ghroute` (#5660; "A test in a daemon package that states the rule" below).
 
 The reason names the call or the bound that makes the test serial (`logtest.SetDefault`,
-`t.Setenv`, `` `took >= time.Second` ``, `JudgeRowReserve`'s one second), never a line of a file
+`t.Setenv`, `` `took >= time.Second` ``, `podStopBound`'s one second), never a line of a file
 (`logtest.go:36`, `logtest.go#L36`, `:85`, `line 85`), which the next edit above that line makes
 false; an address goes in with its host (`127.0.0.1:8080`), since a bare `:8080` reads as a line.
 A test that says it is not parallel and then calls `t.Parallel()` in its own code breaks the rule
@@ -881,12 +885,25 @@ Each of `packages/envoy/internal/cipher/requests`, `packages/envoy/internal/ciph
 database of its own (`storetest.URL`), so its migration and its brokers' advisory locks wait on no
 other test.
 
-A test stays serial when it, or a helper it calls, changes or reads back something the whole test
-process shares: the default logger (`logtest.SetDefault`, `logtest.Swap`, `slog.SetDefault`,
+A test in `requests` reads the lines the request machine writes through a logger of its own (the
+machine's `Log`, and a sweeper's `Log`) and runs beside the others; only a test of a line another
+package writes to the default logger, such as the `policy` package's, captures that logger. A test
+stays serial when it, or a helper it calls, changes or reads back something the whole test process
+shares: the default logger (`logtest.SetDefault`, `logtest.Swap`, `slog.SetDefault`,
 `policytest.CaptureLog`'s `log.SetFlags`), the environment (`t.Setenv`), or a package variable. It
 stays serial too when it holds code to a bound on a measured time that the parallel tests' load
-could push past, or to a product latency carried by a context's deadline, as the judge's
-`JudgeRowReserve` and the half of what is left that `LogJudged`'s read of a landed approval spends.
+could push past, or to a product latency carried by a context's deadline on the wall clock. The
+judge's bound on Dispatch runs on the machine's `Clock` and reads the run's end from its context's
+deadline (`judgeRunEnd`), which the `judge` package's `Consider` sets on the run's clock, the wall
+clock in a broker, not from the `Clock`:
+a clock holds no end and only measures how much of the run is left, and a `clocktest.Fake`'s
+deadline context reports its parent's deadline, never its own. So its test gives the run a real
+deadline an hour ahead on the wall clock (`judgeRun`), sets the fake the run's length before it,
+and runs beside the others. It makes the pending request (`pendingJudgeable`) before it sets
+`m.Clock` to the fake, since `Create` stamps the request's expiry from `m.clock().Now()` and the
+fake stands nearly an hour ahead of the wall clock. `landedWait` takes only its length from the
+machine's `Clock`, half of what is left of the run, and the server's `lock_timeout` ends its wait,
+so moving the fake ends nothing.
 
 ## A test in `packages/daemon/internal/workspace` keeps its runner's state local
 
@@ -970,6 +987,18 @@ which the witness lists from the CI stream's subject state (`subjectKeys`: nats.
 leave out a key written again while it lists), then check NATS. Filing alone precedes
 verify-mode publication and is not an absence witness.
 These tests run beside the others. One deadline control keeps the real timer and stays serial.
+
+`cmd/dispatch` follows the same rule for the tests of its untagged files, which envoy-go leg 3 runs, and runs 8 at once: its `TestMain` sets `-test.parallel` to `dispatchTestParallelism` when the command names none.
+The one exception is `TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce`, which calls `t.Parallel` through `dispatchSlots.parallelHoldingItsProcesses` only after its old process exits.
+A test there that starts Dispatch processes holds one process slot for each (`dispatchSlots`, at most `testlimits.MaxProcessesAtOnce`), and a parallel test that runs several at once reserves them before its first start (`dispatchSlots.reserve`).
+
+`TestAnOlderBuildServesOverANewerStoreSchema` and `TestAProcessStartedWhileNATSIsDownServesAndConnectsLater` each build a Dispatch binary of their own.
+`TestMain` decides which builds to start early by matching the whole `-test.run` and `-test.skip` regexps against the top-level test names (`early_builds_test.go`).
+This check does not apply Go's subtest matching rules.
+Listing tests, setting `-test.count=0`, or running without `DISPATCH_TEST_DATABASE_URL` starts neither build early.
+The two builds run one after the other, the overlay build first, under `nice -n 19`, while the serial tests run.
+`cmdtest.StartBuild` logs each early build's start and end.
+Each test takes its binary from `cmdtest`'s memo, waits there for a build still in flight, or builds it itself where it asks first.
 
 A test stays serial when it, or a helper it calls, changes something the whole test process
 shares: the environment (`t.Setenv`, and the S3 helpers `filestest.ServeS3` and `tests3.Start`
