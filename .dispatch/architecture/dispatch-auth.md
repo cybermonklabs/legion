@@ -6,6 +6,11 @@ paths: [packages/envoy/internal/dispatch/auth, packages/envoy/internal/dispatch/
 ---
 Browser session cookies, the sign-in callback's parsing and the people store's interface (`auth`), the GitHub App installation client that posts reviews and comments as Legion's bot identities and mints the installation token the web app's GitHub reads use (`githubapp`), and the read-through GitHub proxy the web app calls, which forwards a pull request, an issue, a commit's check runs or its workflow runs as the App installation and keeps each answer briefly for every reader (`githubapi`). People sign in with Google through the shared sign-in pool: the authorization code flow is `internal/oidc` (`envoy-listener`) and the membership check that names a person by email is `identity` (`dispatch-model`). `githubapp` imports `auth` for the App's credentials, and `githubapi` imports `githubapp`, the API's JSON writer (`api`) and the access log (`accesslog`), so the three travel together as one identity concern. `githubapp` also calls the architecture notes package (`internal/dispatch/architecture/notes`, `dispatch-architecture`): its `Dir` lists only the entries of a notes directory that `notes.IsNote` keeps, and its `DirFiles` holds each note to the 1 MiB bound with `notes.CheckSize`.
 
+Dispatch's ordinary installation token requests only the permissions in `readPermissions` that its installation grants, narrowed to read.
+With `DISPATCH_CLOSE_PULL_REQUESTS=on`, only the delivery reconcile's close step mints a separate installation token to comment on and close a stale pull request.
+It reads the installation's grant first and verifies that the minted token covers one repository and grants only `pull_requests: write` and GitHub's implicit `metadata: read`.
+The close token stays out of the ordinary read-token cache.
+
 `githubreads` records the GitHub reads Dispatch makes under a lease, which `GET /healthz` reports as `github`.
 It records the attempt on the pass's context, the failures noted on it, and this process's copy of recorded attempts.
 A pass's `githubreads.Begin` names the attempt and tags its requests with the same caller kind (`githubrate.WithCaller`).

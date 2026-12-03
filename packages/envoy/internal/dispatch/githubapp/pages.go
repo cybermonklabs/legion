@@ -72,7 +72,7 @@ func (c *Client) walkPages(path string, walk pageWalk, read func(string, int) (*
 func (c *Client) readListPage(ctx context.Context, token, target string, options restOptions, retry PageRetry) ([]byte, int, http.Header, *github.Response, error) {
 	var response *github.Response
 	ask := func(ctx context.Context) ([]byte, int, http.Header, error) {
-		body, status, header, last, err := c.readRESTResponse(ctx, http.MethodGet, target, token, options)
+		body, status, header, last, err := c.readRESTResponse(ctx, http.MethodGet, target, token, options, nil)
 		response = last
 		return body, status, header, err
 	}
@@ -88,32 +88,41 @@ func (c *Client) readListPage(ctx context.Context, token, target string, options
 // nextLinkMaxBytes bounds a next-page target before the helper uses its page number or cursor.
 const nextLinkMaxBytes = 2048
 
-// checkPageLinks checks the next targets. go-github parses the page values, but
-// does not check where the link points and silently ignores malformed URLs.
+// checkPageLinks checks the next targets of a forward walk.
 func (c *Client) checkPageLinks(header http.Header) error {
+	_, err := c.checkPageRelation(header, "next")
+	return err
+}
+
+// checkPageRelation checks the link's size and origin. go-github parses the page
+// values, but does not check where the link points and silently ignores malformed URLs.
+func (c *Client) checkPageRelation(header http.Header, relation string) (bool, error) {
+	rel := `rel="` + relation + `"`
+	var found bool
 	for _, value := range header.Values("Link") {
 		for part := range strings.SplitSeq(value, ",") {
 			href, params, _ := strings.Cut(part, ";")
 			for param := range strings.SplitSeq(params, ";") {
-				if strings.TrimSpace(param) != `rel="next"` {
+				if strings.TrimSpace(param) != rel {
 					continue
 				}
 				target := strings.TrimSuffix(strings.TrimPrefix(strings.TrimSpace(href), "<"), ">")
 				if len(target) > nextLinkMaxBytes {
-					return fmt.Errorf("next page link %q is longer than %d bytes", ShownBody(target), nextLinkMaxBytes)
+					return false, fmt.Errorf("%s page link %q is longer than %d bytes", relation, ShownBody(target), nextLinkMaxBytes)
 				}
 				parsed, err := url.Parse(target)
 				if err != nil {
-					return fmt.Errorf("parse next page link %q: %w", ShownBody(target), ShownErr(err))
+					return false, fmt.Errorf("parse %s page link %q: %w", relation, ShownBody(target), ShownErr(err))
 				}
 				if !c.isAPIOrigin(parsed) {
-					return fmt.Errorf("next page link %q leaves the API origin %s", ShownBody(target), c.base)
+					return false, fmt.Errorf("%s page link %q leaves the API origin %s", relation, ShownBody(target), c.base)
 				}
+				found = true
 				break
 			}
 		}
 	}
-	return nil
+	return found, nil
 }
 
 // ActionsPageDecode keeps the items a caller reads and returns the page's count

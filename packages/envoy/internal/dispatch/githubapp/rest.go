@@ -381,12 +381,12 @@ func (call *restCall) close() {
 }
 
 func (c *Client) readREST(ctx context.Context, method, target, token string, options restOptions) ([]byte, int, http.Header, error) {
-	body, status, header, _, err := c.readRESTResponse(ctx, method, target, token, options)
+	body, status, header, _, err := c.readRESTResponse(ctx, method, target, token, options, nil)
 	return body, status, header, err
 }
 
-func (c *Client) readRESTResponse(ctx context.Context, method, target, token string, options restOptions) ([]byte, int, http.Header, *github.Response, error) {
-	sdk, call, err := c.newRESTRequest(ctx, method, target, token, options, nil)
+func (c *Client) readRESTResponse(ctx context.Context, method, target, token string, options restOptions, payload []byte) ([]byte, int, http.Header, *github.Response, error) {
+	sdk, call, err := c.newRESTRequest(ctx, method, target, token, options, payload)
 	if err != nil {
 		return nil, 0, nil, nil, err
 	}
