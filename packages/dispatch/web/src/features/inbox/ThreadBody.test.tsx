@@ -288,7 +288,9 @@ test("an Agent row's card draws the message, the session's reply and the compose
   ]);
   expect(turns[0]?.hasAttribute("data-inbox-thread-unread")).toBe(false);
   expect(turns[1]?.hasAttribute("data-inbox-thread-unread")).toBe(true);
-  expect(within(turns[1] as HTMLElement).getByText("New")).toBeTruthy();
+  // Unread is the blue dot the design gives every thread, not a filled "NEW" chip (the
+  // design's Part 2, 9.2 row 8; step 9's review, fix 5).
+  expect(within(turns[1] as HTMLElement).getByLabelText("Unread")).toBeTruthy();
   await waitFor(() => expect(body.querySelector("[data-inbox-agent-composer]")).not.toBeNull());
 });
 
@@ -425,7 +427,7 @@ test("a comment thread's card draws the quote it is anchored to and the thread w
  *  the time, on one line. */
 function turnHeads(body: HTMLElement): string[] {
   return [...body.querySelectorAll("[data-inbox-thread-turn]")].map(
-    (turn) => turn.querySelector("p > span")?.textContent ?? ""
+    (turn) => turn.querySelector("[data-reply-byline]")?.textContent ?? ""
   );
 }
 

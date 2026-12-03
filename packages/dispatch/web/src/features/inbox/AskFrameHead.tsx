@@ -242,8 +242,13 @@ export function IssueUnit({
  *  (`useControlName`): the phone's reading view draws its own More beside this one, and two
  *  controls called "More" would name the same thing twice. A host that draws one question
  *  alone, at that question's own address, draws the plain "More" (`AskCardHead.oneQuestion`):
- *  there is no second question for it to be told apart from. */
-function MoreMenu({
+ *  there is no second question for it to be told apart from.
+ *
+ *  It is exported for the one host that draws the card with no frame head of its own: a
+ *  question inside a document's decision block, whose header mounts this menu so that the
+ *  session's copy handles stay one press away there too (`doc/AskBlockCard.tsx`; the design's
+ *  Part 2, 9.3 row 12 and 9.4; step 9's review, fix 26). */
+export function AskMoreMenu({
   assign,
   label,
   namesQuestion,
@@ -481,7 +486,7 @@ export function AskFrameHead({
   // In the phone's reading view Assign to me stands in this menu: the head's one line has no
   // room for it there (`inReadingView`).
   const more = (
-    <MoreMenu
+    <AskMoreMenu
       assign={inReadingView ? assign : null}
       label={label}
       namesQuestion={head.oneQuestion !== true}

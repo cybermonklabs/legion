@@ -105,6 +105,13 @@ export const ASK_APPROVAL_WORDS = Object.freeze({
     "Nothing was approved: a document of this request changed after it was drawn here. Read the versions it names now, then approve again.",
   hide_diff: "Hide diff",
   requested: "Approval requested",
+  /** The quiet third send of an open approval's one note box, which posts the note as a plain
+   *  reply and approves nothing: a reader who has a question about the request answers neither
+   *  Approve nor Request changes to ask it (the accepted root R37, "one box"; step 9's review,
+   *  fix 6, and INFRA-6758's architect's ruling of 2026-12-03). */
+  reply: "Reply",
+  /** While that reply is out. */
+  replying: "Replying…",
   /** The press that sends a request for changes, once the reader has picked it and written the
    *  reason (the design's Part 2, 9.2 row 10d). */
   send_changes: "Send request for changes",

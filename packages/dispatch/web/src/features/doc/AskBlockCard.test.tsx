@@ -261,7 +261,18 @@ test.each([
 ] as const)(
   "an open %s decision names its urgency in the block header and hosts the shared ask card, which names who asked",
   async (urgency, label) => {
-    const card = renderCard({ ask: askedThreeMinutesAgo({ urgency }), node: askNode({ urgency }) });
+    const card = renderCard({
+      // The asking session carries every handle the menu offers: its id, the title it gave
+      // itself and its tmux target.
+      ask: askedThreeMinutesAgo({
+        author: {
+          ...ask.author,
+          origin: { session_title: "Architect for CORE-1", tmux: "dev:4.7" },
+        },
+        urgency,
+      }),
+      node: askNode({ urgency }),
+    });
     try {
       const pill = card.section.querySelector("[data-dispatch-ask-pill]");
       expect(pill?.textContent).toBe(label);
@@ -272,9 +283,7 @@ test.each([
       const hosted = card.footer.getByRole("article", { name: `Urgency: ${label}` });
       expect(hosted.dataset.testid).toBe("ask-ask-1");
       // The asker's name is itself the link to its live view, with its attribution after it
-      // inside the one element that names the agent (the design's Part 5, 22.2 fault 2). The
-      // copy handles that hung behind a chevron on the name moved into the card's "⋯" menu
-      // (the design's Part 2, 9.2), which a card inside a block does not draw.
+      // inside the one element that names the agent (the design's Part 5, 22.2 fault 2).
       const asker = within(hosted).getByRole("link", { name: "Architect for CORE-1" });
       const agent = asker.closest<HTMLElement>("[data-agent-name]");
       expect(agent?.textContent).toContain("Architect for CORE-1 (for sjawhar)");
@@ -288,6 +297,20 @@ test.each([
       // draws no frame head, which is where a card keeps Copy reference.
       expect(card.section.querySelectorAll('[aria-label^="Copy reference"]')).toHaveLength(1);
       expect(card.header.getByRole("button", { name: /^Copy reference/ })).toBeDefined();
+      // Every copy handle of the asking session is one press away, in the "⋯" menu the block's
+      // own header draws: the chevron that held them on the asker's name is gone, and a card
+      // inside a block has no frame head to keep them in (the design's Part 2, 9.3 row 12 and
+      // 9.4; step 9's review, fix 26). The menu is named after the question, since a document
+      // can hold several decision blocks.
+      const user = userEvent.setup();
+      await user.click(card.header.getByRole("button", { name: /^More for / }));
+      for (const handle of [
+        "Copy session ID 01a086ad",
+        "Copy session title Architect for CORE-1",
+        "Copy tmux target dev:4.7",
+      ]) {
+        expect(card.header.getByRole("button", { name: handle })).toBeDefined();
+      }
     } finally {
       card.unmount();
     }

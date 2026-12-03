@@ -94,7 +94,6 @@ import {
 } from "./header-ask-card-seed";
 import {
   dragDividerTo,
-  headControls,
   inboxPane,
   paneScroller,
   readingView,
@@ -289,13 +288,14 @@ async function headIssueLine(page: Page, askId: string): Promise<number> {
  *  with no head over the card, which the owner's finding of 16:03Z puts there (row 15). */
 const PHONE_HEAD = 92;
 
-/** How far below the window's top the opened item's first drawn words stand, and how far its
- *  card's body: the words are read from what is painted - every text run the item's surface
- *  draws above the body, the shortest of their tops - rather than from a box, since a box may
- *  stand higher than the words in it, and a reader reads the words (Verification v65). The
- *  surface is the phone's reading view where it draws one, since its strip is the item's own
- *  head there and draws the first words of it, and the pane otherwise. `null` where the page
- *  draws no such card. */
+/** How far below the window's top the words of the card's own head line stand, and how far its
+ *  card's body: the words are read from what is painted - every text run the head draws, the
+ *  shortest of their tops - rather than from a box, since a box may stand higher than the words
+ *  in it, and a reader reads the words (Verification v65). The surface is the card's frame head
+ *  (`[data-ask-card-head]`), never the phone's strip over it: the strip names the item, and the
+ *  card's own head is what Verification v65 holds to 56 px (INFRA-6758's architect, the ruling
+ *  of 2026-12-03). `null` where the page draws no such card.
+ */
 async function headWordsAndBodyTop(
   page: Page,
   askId: string
@@ -303,10 +303,7 @@ async function headWordsAndBodyTop(
   return page.evaluate((id) => {
     const card = document.querySelector(`[data-ask-card="${id}"]`);
     const body = card?.querySelector("[data-ask-body]") ?? null;
-    const surface =
-      card?.closest('[data-testid="inbox-reading-view"]') ??
-      card?.closest('[data-testid="inbox-pane"]') ??
-      null;
+    const surface = card?.querySelector("[data-ask-card-head]") ?? null;
     if (body === null || surface === null) return null;
     const bodyTop = body.getBoundingClientRect().top;
     const range = document.createRange();
@@ -1566,14 +1563,15 @@ test("row 15: on a phone Priority and Snooze stay in the card's head @phone", as
         head.locator("[data-issue-unit]"),
         `${named}: the issue stands in the strip, not in the head`
       ).toHaveCount(0);
-      // The reader's eye reaches the item's first words at once: at 390 px the words the
-      // reading view draws first - its strip's, over the card - start at most 56 px below the
-      // window's top, and the card's body at most 92 px below it (R8 of
-      // dispatch://INFRA-6781; the accepted root R42; Verification v65). The strip's own
-      // controls fill its 44 px, so the card's head cannot start above 47 px and its own
-      // words stand at 58: the strip is what the reader reads first, and it names the issue
-      // (`PhoneReadingView`'s `ReadingViewTitle`; step 9's review, fix 4). Both numbers stand
-      // in the failure, so a run says where the head went.
+      // The reader's eye reaches the item's first words at once: at 390 px the words of the
+      // card's own head line start at most 56 px below the window's top, and the card's body
+      // at most 92 px below it (R8 of dispatch://INFRA-6781; the accepted root R42;
+      // Verification v65, which INFRA-6758's architect held as written on 2026-12-03). The
+      // strip over the card is 44 px and its controls fill it; the head's own controls carry
+      // press squares that start at the strip's foot rather than being centred on them
+      // (`styles.css`), so the head's line stands under the strip with no two squares
+      // overlapping and its words still reach 56 px. Both numbers stand in the failure, so a
+      // run says where the head went.
       const top = await headWordsAndBodyTop(page, seed.askId);
       expect(top, `${named}: the item's words and its body`).not.toBeNull();
       const reading = `the item's first words start ${Math.round(top?.words ?? Number.NaN)} px below the window's top, and the card's body ${Math.round(top?.body ?? Number.NaN)} px below it`;
@@ -4912,10 +4910,12 @@ test("the approval pane draws the source line, the earlier approval, a tab for e
       ).toHaveCount(1);
     }
     await expect(pane, named("the marking line")).toContainText("1 change since v1");
-    // "Next change" by the name, and in the place, that main's rows and INFRA-6757's press
-    // (the plan's implementing round 1, step 5; `inbox-pane-scroll.e2e.ts` and
-    // `inbox-reading-pane.e2e.ts` press it through `headControls`).
-    await (await headControls(page))
+    // "Next change" stands in the document's own head, beside the marking line that counts what
+    // it steps, never on a loose line over the card (the design's Part 2, 9.6 row 3; step 9's
+    // review, fix 5; `inbox-pane-scroll.e2e.ts` and `inbox-reading-pane.e2e.ts` press it there
+    // too).
+    await pane
+      .locator("[data-approval-marking]")
       .getByRole("button", { exact: true, name: "Next change" })
       .click();
     await expect(

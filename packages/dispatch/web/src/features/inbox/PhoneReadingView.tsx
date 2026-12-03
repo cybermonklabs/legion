@@ -368,13 +368,15 @@ export function PhoneReadingView({
         id={menuId}
         ref={menuRef}
       />
-      {/* 47 px, the one inset that meets both bounds the card's head stands between at 390 px.
+      {/* 45 px, the one inset that meets both bounds the card's head stands between at 390 px.
           The strip is 44 px and its controls' centres sit at 22 px; the card's head line is one
-          36 px control under the card's 1 px rule, so its centre sits at `inset + 19` and must
-          be 44 px below the strip's, as the strip keeps its own controls apart, for each 44 px
-          press square to be its own (Part 5, 22.3): the inset is at least 47 px. Row 1 of the
-          rows file holds the card's words to 92 px from the top (Verification v25), and they
-          start 8 px under the head's foot, at `inset + 45`: the inset is at most 47 px. */}
+          36 px control under the card's 1 px rule, so its box starts at `inset + 1`. Its press
+          square is not centred on it: it starts at the strip's foot and runs 44 px down
+          (`styles.css`), so the strip keeps its own 44 px squares and the head's line may stand
+          2 px higher than a centred square would allow. The head's words are painted 10 px into
+          that 36 px line, so they start at `inset + 11` and row 15 holds them to 56 px from the
+          window's top (Verification v65); the card's body starts 8 px under the head's foot, at
+          `inset + 45`, within the 92 px of row 1. */}
       {/* The item's own scroller takes no sideways pan and no sideways overscroll to the
           browser: in a window with touch that the browser does not read as a phone's - a
           tri-fold's 1022 px, a desktop Chromium with touch on - a swipe across the item that
@@ -394,7 +396,7 @@ export function PhoneReadingView({
           carries the overscroll rule as well (styles.css), since a scroller passes what it
           does not take up its chain. */}
       <div
-        className="min-h-0 min-w-0 [&_[data-testid=inbox-pane-scroller]]:[touch-action:pan-y_pinch-zoom] [&_[data-testid=inbox-pane-scroller]]:overscroll-x-none [&_[data-testid=inbox-pane-scroller]]:pt-[47px]"
+        className="min-h-0 min-w-0 [&_[data-testid=inbox-pane-scroller]]:[touch-action:pan-y_pinch-zoom] [&_[data-testid=inbox-pane-scroller]]:overscroll-x-none [&_[data-testid=inbox-pane-scroller]]:pt-[45px]"
         ref={body}
       >
         <ReadingViewSlotsContext value={slots}>{children}</ReadingViewSlotsContext>

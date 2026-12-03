@@ -1471,7 +1471,10 @@ const MAIN_TITLES: ReadonlyMap<Mount, readonly string[]> = new Map([
       localTime("2026-10-08T00:00:00Z"),
       // The card's box and its sends stand in place: Approve and Request changes answer the
       // request, and the note they carry is the card's one box, with no reply box beside it
-      // to refuse an empty draft (step 9's review, fix 6).
+      // (step 9's review, fix 6). The quiet "Reply" beside them sends that note as a plain
+      // reply, and refuses an empty box as every other send does, which is its
+      // `RefusableButton`'s title outside `NoTooltips` (INFRA-6758's architect, 2026-12-03).
+      "Write something first.",
     ],
   ],
   [

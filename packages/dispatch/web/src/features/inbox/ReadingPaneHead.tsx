@@ -124,8 +124,6 @@ export interface ReadingPaneHeadProps {
    *  flight or refused: the Inbox counts the row leaving its filter while the write is out, and
    *  on the render after it ends, as the reader's own move, not as a row that left on its own. */
   onAssignWrite: (askId: string, live: boolean) => void;
-  /** Moves the column to the next block marked as changed; undefined when nothing is marked. */
-  onNextChange: (() => void) | undefined;
   /** Moves the column to the decision block; undefined when the question is not one. */
   onSkipToAnswer: (() => void) | undefined;
   /** Registers the question while this head's Snooze write is in flight or failed, exactly as
@@ -160,7 +158,6 @@ export function ReadingPaneHead({
   artifact,
   ask,
   onAssignWrite,
-  onNextChange,
   onSkipToAnswer,
   onSnoozeLive,
   sectionBlockId,
@@ -246,18 +243,9 @@ export function ReadingPaneHead({
           Skip to the answer
         </button>
       )}
-      {onNextChange === undefined ? null : (
-        <button
-          className={secondaryButtonCompact}
-          onClick={() => {
-            onNextChange();
-            slots?.closeMenu();
-          }}
-          type="button"
-        >
-          Next change
-        </button>
-      )}
+      {/* "Next change" is gone from this head: it stands in the document's own head, beside
+          the line that counts what is marked (`ReadingPane.tsx`'s `MarkingLine`; the design's
+          Part 2, 9.6 row 3; step 9's review, fix 5). */}
       {/* The request's state, its Approve and its request for changes stand in the card, under
           the document and beside the newest reply, never here (dispatch://INFRA-6758; the
           design's Part 2, 9.4 and 9.6 row 4; INFRA-6758's architect,

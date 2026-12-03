@@ -20,6 +20,7 @@ import type {
   InboxRow,
   Version,
 } from "../../api/types";
+import { dsGhostControl } from "../../components/design-controls";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { QueryError } from "../../components/QueryError";
 import { activeTabIndicatorBorder, activeTabIndicatorText } from "../../theme/classes";
@@ -140,7 +141,6 @@ function CardBody({
             ask={ask}
             key={ask.id}
             onAssignWrite={onAssignWrite}
-            onNextChange={undefined}
             onSkipToAnswer={undefined}
             onSnoozeLive={onSnoozeLive}
             sectionBlockId={undefined}
@@ -281,22 +281,33 @@ type MarkedAgainst = { by?: NonNullable<AskApproval["approved"]>["by"]; version:
 /** The line over an approval's document that says what is marked in it (dispatch://INFRA-6758;
  *  the design's Part 2, 9.6 row 3): the document and the version the panel draws, how many
  *  blocks changed since the version a person last approved, and who approved it where the
- *  request names them, or that nothing is marked because no earlier version was approved. */
+ *  request names them, or that nothing is marked because no earlier version was approved.
+ *
+ *  "Next change", which steps those marked blocks, stands here, in the document's own head,
+ *  beside the count it steps - not on a loose line over the card, where it drew a second head
+ *  above the frame's own (the design's Part 2, 9.6 row 3 and 9.4; step 9's review, fix 5).
+ *  None where the version marks nothing: there is no change to step to. */
 function MarkingLine({
   approved,
   marked,
   name,
+  onNextChange,
   version,
 }: {
   approved: MarkedAgainst | undefined;
   marked: number;
   name: string;
+  /** Moves the column to the next block marked as changed; undefined when nothing is marked. */
+  onNextChange: (() => void) | undefined;
   version: number;
 }): ReactNode {
   const agentText = useAgentText();
   const changes = `${marked} ${marked === 1 ? "change" : "changes"} since v${approved?.version}`;
   return (
-    <p className={`mb-2 text-xs ${textMutedOnSurface}`} data-approval-marking="">
+    <p
+      className={`mb-2 flex flex-wrap items-center gap-x-2 text-xs ${textMutedOnSurface}`}
+      data-approval-marking=""
+    >
       {approved === undefined
         ? `No change is marked: no earlier version of ${name} was approved`
         : `${name} v${version}: ${
@@ -304,6 +315,11 @@ function MarkingLine({
               ? changes
               : `${changes}, which ${agentText.label(approved.by)} approved`
           }`}
+      {onNextChange === undefined ? null : (
+        <button className={dsGhostControl} onClick={onNextChange} type="button">
+          Next change
+        </button>
+      )}
     </p>
   );
 }
@@ -395,12 +411,16 @@ function ApprovalDocument({
   firstArtifactId,
   marked,
   onDrawn,
+  onNextChange,
   onOpened,
 }: {
   approval: AskApproval;
   ask: InboxRow;
   firstArtifactId: string;
   marked: number;
+  /** Moves the column to the next block marked as changed, which the marking line offers
+   *  (`MarkingLine`). */
+  onNextChange: () => void;
   /** The request whose document the panel has read whole or failed to read, which is when the
    *  card draws what answers it (`ApprovalBody`). */
   onDrawn: (askId: string) => void;
@@ -599,7 +619,13 @@ function ApprovalDocument({
         />
       )}
       {drawn === undefined ? null : (
-        <MarkingLine approved={approvedMark} marked={marked} name={name} version={drawn.version} />
+        <MarkingLine
+          approved={approvedMark}
+          marked={marked}
+          name={name}
+          onNextChange={marked > 0 ? onNextChange : undefined}
+          version={drawn.version}
+        />
       )}
       {failed ? (
         <QueryError
@@ -645,8 +671,9 @@ function ApprovalDocument({
  * control, the marking line and the version with every change since the last approval marked -
  * and under it the thread, with Approve, the request for changes and the note box standing next
  * to the newest reply, as every card's answer stands (c-fixes row 12; INFRA-6758's architect,
- * dispatch://INFRA-6758/comment/788d895d-8660-4435-8d28-570471f8f84e). "Next change" stays in
- * the column's own head, where `main`'s rows and INFRA-6757's press it.
+ * dispatch://INFRA-6758/comment/788d895d-8660-4435-8d28-570471f8f84e). "Next change" stands in
+ * the document's own head, beside the marking line that counts what it steps, never on a loose
+ * line over the card (the design's Part 2, 9.6 row 3; step 9's review, fix 5).
  */
 function ApprovalBody({
   approval,
@@ -767,7 +794,6 @@ function ApprovalBody({
           ask={ask}
           key={ask.id}
           onAssignWrite={onAssignWrite}
-          onNextChange={marked > 0 ? nextChange : undefined}
           onSkipToAnswer={undefined}
           onSnoozeLive={onSnoozeLive}
           sectionBlockId={undefined}
@@ -791,6 +817,7 @@ function ApprovalBody({
               firstArtifactId={firstArtifactId}
               marked={marked}
               onDrawn={onDrawn}
+              onNextChange={nextChange}
               onOpened={onOpened}
             />
           </FloorHeld>
@@ -859,7 +886,6 @@ function DecisionBody({
           ask={ask}
           key={ask.id}
           onAssignWrite={onAssignWrite}
-          onNextChange={undefined}
           onSkipToAnswer={document.showsDocument ? document.skipToBlock : undefined}
           onSnoozeLive={onSnoozeLive}
           sectionBlockId={document.sectionBlockId}

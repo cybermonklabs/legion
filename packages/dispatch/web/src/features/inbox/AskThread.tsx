@@ -13,7 +13,6 @@ import type {
   CreateCommentInput,
   OpenAskOwner,
 } from "../../api/types";
-import { dsGhostControl, OrderIcon } from "../../components/design-controls";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { usePageWords, useTooltips } from "../../components/tooltips";
@@ -31,7 +30,7 @@ import {
 } from "../../theme/shell-classes";
 import { appendToDraft, useDraftUpload } from "../artifacts/ArtifactUpload";
 import { AskAvatar } from "../ask-body/ask-agent";
-import { ASK_THREAD_WORDS, repliesCount, repliesWord } from "../ask-body/ask-body-words";
+import { ASK_THREAD_WORDS, repliesCount } from "../ask-body/ask-body-words";
 import { MentionField } from "../conversation/MentionField";
 import { AgentName } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
@@ -43,8 +42,9 @@ import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
 import type { DwellRef } from "../shell/useDwell";
 import { EarlierReplies } from "../threads/EarlierReplies";
+import { ThreadHead } from "../threads/ThreadHead";
 import { threadLayout } from "../threads/thread-layout";
-import { THREAD_ORDER_LABELS, type ThreadOrder } from "../threads/thread-order";
+import type { ThreadOrder } from "../threads/thread-order";
 import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { AskAnswerArea } from "./AskAnswerArea";
 import { postAskComment } from "./ask-comment";
@@ -522,9 +522,6 @@ export function AskThread({
   unread,
   threadOn,
 }: AskThreadProps): ReactNode {
-  // Inside `NoTooltips` the head's count of replies and its order control are the page's own
-  // words, not the asker's (R21).
-  const page = usePageWords();
   const replies = thread.data?.replies ?? [];
   const [showAllReplies, setShowAllReplies] = useState<boolean>();
   const { composerFirst, folded, foldedUnread, shown } = threadLayout({
@@ -692,32 +689,10 @@ export function AskThread({
       data-testid={`thread-${ask.id}`}
       ref={pinned ? watchThread : undefined}
     >
-      {onOrderChange === undefined || replies.length === 0 ? null : (
-        // The order control stands beside "N replies", not at the far end of the head: at
-        // 3840 px the two stood 2,282 px apart (CR-9).
-        <div className="flex flex-wrap items-center gap-2" data-thread-head="">
-          {/* Each label carries the page's mark itself, not the line around them: a mark on a
-              box that holds two labels runs their words together into one the page's list does
-              not declare (`issue-page/page-words.ts`'s `DECLARED_WORDS`). */}
-          <span className={`text-xs font-semibold ${pageQuietText}`} {...page?.pageChrome}>
-            {/* The count is a value, so it carries the page's other mark: a number inside the
-                page's own words is a word its list cannot declare (R21). */}
-            <span {...page?.authorText}>{replies.length}</span>
-            {` ${repliesWord(replies.length)}`}
-          </span>
-          <button
-            aria-label={`Thread order: ${THREAD_ORDER_LABELS[order]}`}
-            className={`${dsGhostControl} ${pageQuietText}`}
-            data-thread-order={order}
-            onClick={() => onOrderChange(order === "oldest" ? "newest" : "oldest")}
-            type="button"
-            {...page?.pageChrome}
-          >
-            <OrderIcon />
-            {THREAD_ORDER_LABELS[order]}
-          </button>
-        </div>
-      )}
+      {/* The one thread head every thread of the app draws (`threads/ThreadHead.tsx`): a reply
+          thread and an agent message thread in the Inbox draw this same one (the design's Part
+          2, 10.3 row 2). */}
+      <ThreadHead count={replies.length} onOrderChange={onOrderChange} order={order} />
       {/* Three slots, so a change of order moves the ends and leaves the replies where they
           are: the box the reader writes in sits next to the newest message, the fold over the
           earlier replies furthest from it. */}

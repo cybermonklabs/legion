@@ -109,6 +109,8 @@ const REPLIED_SUMMARY = "The ledger hands its clock to the mirror at the next le
  *  author: a person's question about the request, and the agent's answer to it. */
 const PERSON_REPLY = "Does the mirror keep the clock if the lease moves mid-replay?";
 const AGENT_REPLY = "It does: the lease carries the clock's last reading to whoever holds it next.";
+/** What the reader writes in the request's one note box and sends as a plain reply. */
+const READER_REPLY = "Then name that reading in the rollout note before I approve.";
 
 const VERIFICATION = [
   "# Verification",
@@ -372,7 +374,7 @@ function drawnInOrder(page: Page, selectors: readonly string[]): Promise<boolean
 // Verification c-a1 (version 22) names this row: at `main` the column draws the request's
 // question and the document's version and no reply on its ask, so the row fails at the first
 // reply it reads.
-test("the reading-pane row for an approval request with replies on its ask: each reply under the question, and one box, the note its sends carry", async ({
+test("the reading-pane row for an approval request with replies on its ask: each reply under the question, and one box, whose Reply adds one", async ({
   browser,
 }) => {
   const seed = await seedApproval(REPLIED_SUMMARY);
@@ -408,26 +410,42 @@ test("the reading-pane row for an approval request with replies on its ask: each
       ])
     ).toBe(true);
 
-    // One box, and it is the note Approve and Request changes carry: the thread draws no reply
+    // One box, and it is the note every send of the request carries: the thread draws no reply
     // box of its own under an open request, where a second, empty box stood beside the note
-    // (the accepted root R37, "one box"; step 9's review, fix 6). The replies on the ask are
-    // the two that were written, and the card adds none.
+    // (the accepted root R37, "one box"; step 9's review, fix 6). That one box still sends a
+    // plain reply, through its own quiet "Reply" beside Approve and Request changes
+    // (INFRA-6758's architect, 2026-12-03): the thread draws the reply, the box empties, and
+    // the server holds it after the two that were there, as `main`'s row read them.
     await expect(thread.getByRole("textbox", { name: "Reply" })).toHaveCount(0);
-    await expect(pane.locator("[data-ask-answer]")).toHaveCount(1);
+    const box = pane.locator("[data-ask-answer]");
+    await expect(box).toHaveCount(1);
+    await box.fill(READER_REPLY);
+    await pane
+      .locator("[data-ask-box-controls]")
+      .first()
+      .getByRole("button", { exact: true, name: "Reply" })
+      .click();
+    await expect(thread.getByText(READER_REPLY, { exact: true })).toBeVisible();
+    await expect(box).toHaveValue("");
     await expect
       .poll(async () => ((await getAsk(seed.askId)).replies ?? []).map((reply) => reply.body))
-      .toEqual([PERSON_REPLY, AGENT_REPLY]);
+      .toEqual([PERSON_REPLY, AGENT_REPLY, READER_REPLY]);
+    // The reply approved nothing: the request is open and its documents still await the
+    // reader, and both sends that answer it stand where they stood.
+    expect((await getAsk(seed.askId)).ask.state).toBe("open");
+    expect((await getArtifact(seed.artifactId, { login: "alice" })).approval?.state).toBe(
+      "awaiting"
+    );
 
     // The answer controls and the version stand as they were. This part answers the request
     // under the thread, in the card's own answer line, and its pane head draws no Approve
     // (dispatch://INFRA-6758; the design's Part 2, 9.6 row 4, "The discussion and the answer
     // controls, after the document", and 9.4).
-    await expect(
-      pane.locator("[data-ask-box-controls]").first().getByRole("button", {
-        exact: true,
-        name: "Approve",
-      })
-    ).toBeVisible();
+    for (const name of ["Approve", "Request changes"]) {
+      await expect(
+        pane.locator("[data-ask-box-controls]").first().getByRole("button", { exact: true, name })
+      ).toBeVisible();
+    }
     await expect(
       pane.locator("header").getByRole("button", { exact: true, name: "Approve" })
     ).toHaveCount(0);

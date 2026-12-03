@@ -5,7 +5,6 @@ import { Dot } from "../../components/RowMarks";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useTooltips } from "../../components/tooltips";
 import {
-  askBlockPill,
   badgeHigh,
   badgeLow,
   badgeMed,
@@ -87,6 +86,11 @@ export interface AskHeaderProps {
    *  each word of the header's own, and each dot, wears the mark of the body's words, and the
    *  asker's cached name the mark of a value. */
   marks?: TextMarks;
+  /** The "⋯" menu a decision block's header draws beside its copy control, and no other place
+   *  draws: a question inside a block is hosted by a card with no frame head of its own, so
+   *  the menu that holds the session's copy handles stands here (`doc/AskBlockCard.tsx`; the
+   *  design's Part 2, 9.3 row 12 and 9.4). */
+  more?: ReactNode;
   /** The project document that owns an ask with no issue, so the header can name the ask's
    *  `dispatch://` reference (only Inbox rows carry `document` themselves). */
   owner?: DocumentOwner;
@@ -412,7 +416,15 @@ function DrawnAskHeader(props: AskHeaderProps & { asker: AskHeaderAsker | undefi
  *  asked's 14 px and the label's 12 px alike (`items-baseline`), and the words together are
  *  centred on the copy control beside them: centred one by one, words of three sizes would
  *  stand up to 2 px apart. */
-function BlockAskHeader({ ask, asker, facts, leading, tooltips, trailing }: PlaceProps): ReactNode {
+function BlockAskHeader({
+  ask,
+  asker,
+  facts,
+  leading,
+  more,
+  tooltips,
+  trailing,
+}: PlaceProps): ReactNode {
   const author = ask?.author;
   // A failed copy's words take the header's last row, under "Answered by" too.
   const { copy, failureLine } = useCopyControl(
@@ -459,6 +471,13 @@ function BlockAskHeader({ ask, asker, facts, leading, tooltips, trailing }: Plac
             </span>
           )}
         </span>
+        {/* The session's copy handles, one press away, as every other card keeps them in its
+            frame head (the design's Part 2, 9.3 row 12 and 9.4; step 9's review, fix 26). It
+            stands before the copy control, which keeps the header's right end where
+            `e2e/ask-header-at-width.e2e.ts` and `e2e/ask-header-sweep.e2e.ts` read it. */}
+        {more === undefined ? null : (
+          <span className="flex shrink-0 @max-ask-block-line:self-start">{more}</span>
+        )}
         {copy}
       </span>
       {trailing}

@@ -790,17 +790,19 @@ test("on a phone the reading view answers a decision block, steps and approves a
       .toBe(false);
 
     // The view reads the next row, the request to approve version 4: Next change steps to its
-    // first changed block, and Approve approves the version it shows.
+    // first changed block, and Approve approves the version it shows. Next change stands in the
+    // document's own head, inside the card, not in the view's More panel (the design's Part 2,
+    // 9.6 row 3; step 9's review, fix 5).
     await expect(page.locator(`[data-inbox-reading-row="${seed.approvalAskId}"]`)).toBeVisible();
     await expect(pane.getByRole("region", { name: "Document version 4" })).toBeVisible();
     await expect(pane.locator(".dispatch-change-block")).toHaveCount(CHANGED_BLOCKS);
-    await (await headControls(page))
+    await pane
+      .locator("[data-approval-marking]")
       .getByRole("button", { exact: true, name: "Next change" })
       .click();
     await expect(pane.locator(".dispatch-change-block").first()).toBeInViewport();
     await assertPageFits(page);
-    // Next change closed More, which lies over the item. Approve stands in the card, under its
-    // thread, not in the head (c-fixes row 12).
+    // Approve stands in the card, under its thread, not in the head (c-fixes row 12).
     await pane
       .locator(`[data-ask-card="${seed.approvalAskId}"]`)
       .getByRole("button", { exact: true, name: "Approve" })
@@ -1013,6 +1015,14 @@ function requestDocuments(card: Locator): Locator {
   return card.getByRole("list", { name: "Documents of this request" }).getByRole("listitem");
 }
 
+/** The chip over that list, which says the request's own state: the line under it no longer
+ *  repeats the chip's state (step 9's review, fix 21), so each row that reads the line reads
+ *  the chip beside it and asserts no less than it did. The chip is the first control of the
+ *  state block; the actions it can carry stand after it (`inbox/ApprovalRequestReview.tsx`). */
+function requestChip(card: Locator): Locator {
+  return card.locator("[data-approval-state]").getByRole("button").first();
+}
+
 // SLOW(>=2s): a request of two documents seeded through five writes, then read and approved.
 test("an approval whose Verification changed since its request is approved from the Inbox @phone", async ({
   browser,
@@ -1046,6 +1056,7 @@ test("an approval whose Verification changed since its request is approved from 
       "spec.md v1",
       "verification.md v2 · Awaiting approval",
     ]);
+    await expect(requestChip(card), "the chip says the spec's approval").toHaveText("Approved v1");
     if (!hasReadingPane(page)) {
       // A phone's strip says what awaits the reader, on one line beside its controls, and not
       // the spec's chip alone, which read "Approved v1" for this request.
@@ -1145,6 +1156,9 @@ test("an approval whose spec changed since its request is approved from the Inbo
     // Both documents await, as the chip over them says, so the line names each and its
     // version alone (fix 21, as above).
     await expect(requestDocuments(card)).toHaveText(["spec.md v2", "verification.md v1"]);
+    await expect(requestChip(card), "the chip says the request awaits the reader").toHaveText(
+      "Awaiting approval"
+    );
     await card.getByRole("button", { exact: true, name: "Approve" }).click();
     await expect
       .poll(async () => (await getAsk(seed.askId, { login: "alice" })).ask.state)
@@ -1207,6 +1221,7 @@ test("an approval whose document changed after the Inbox drew it stores no revie
       "spec.md v1",
       "verification.md v2 · Awaiting approval",
     ]);
+    await expect(requestChip(card), "the chip says the spec's approval").toHaveText("Approved v1");
     // From here every read of the Inbox waits, so the head keeps the revision it drew while the
     // Verification document takes version 3 and the request moves to it.
     let held = 0;
@@ -1242,13 +1257,13 @@ test("an approval whose document changed after the Inbox drew it stores no revie
     expect((await getArtifact(seed.verification, { login: "alice" })).approval?.state).toBe(
       "awaiting"
     );
-
     // The Inbox read again holds the request at version 3, which the card offers anew.
     release.resolve();
     await expect(requestDocuments(card)).toHaveText([
       "spec.md v1",
       "verification.md v3 · Awaiting approval",
     ]);
+    await expect(requestChip(card), "the chip says the spec's approval").toHaveText("Approved v1");
     await expect(card.getByRole("button", { exact: true, name: "Approve" })).toBeVisible();
     expect(sent).toHaveLength(1);
   } finally {

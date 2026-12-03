@@ -37,11 +37,11 @@ import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { useSending } from "../../hooks/useSending";
 import { compareTimestamps } from "../../lib/timestamps";
 import {
-  badgePrimary,
   quoteAccentBorder,
   quoteBodyText,
   textMutedOnCanvas,
   textPrimaryOnSurfaceMuted,
+  unreadDotBg,
 } from "../../theme/classes";
 import {
   borderDefault,
@@ -54,6 +54,7 @@ import {
 import { AgentMessageComposer } from "../agents/AgentMessageComposer";
 import { agentReplyTo, newestAttempt } from "../agents/exchange-delivery";
 import { useMarkShownRepliesRead } from "../agents/unread";
+import { AskAvatar } from "../ask-body/ask-agent";
 import { type ComposerOwner, commentListKey } from "../conversation/composer-model";
 import { rootOf } from "../conversation/conversation-model";
 import { deliveryMode, noDeliveryLine } from "../conversation/delivery";
@@ -70,6 +71,7 @@ import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
 import { type DwellRef, useDwell } from "../shell/useDwell";
 import { EarlierReplies } from "../threads/EarlierReplies";
+import { ThreadHead } from "../threads/ThreadHead";
 import { threadLayout, unreadWrites } from "../threads/thread-layout";
 import { useThreadOrder } from "../threads/thread-order";
 import { type RepliesOwner, useMarkThreadRead } from "../threads/useMarkThreadRead";
@@ -138,19 +140,27 @@ function ThreadTurnView({
       data-inbox-thread-turn={turn.id}
       data-inbox-thread-unread={unread ? "" : undefined}
     >
-      <p className={`mb-1 flex flex-wrap items-center gap-x-2 text-xs ${textMutedOnSurfaceMuted}`}>
-        <span>
+      {/* The author's square or round avatar, the unread dot and then who wrote it, what the
+          thread is on and when, exactly as an ask's reply draws its byline (`AskThread.tsx`'s
+          `AskReply`; the design's Part 2, 9.2 row 8, which 10.3 row 2 gives a reply thread and
+          an agent message thread too). A filled "NEW" chip said unread by a badge, where the
+          design's one unread mark is the blue dot (step 9's review, fix 5). */}
+      <p
+        className={`mb-1 flex min-h-7 flex-wrap items-center gap-x-2 text-xs ${textMutedOnSurfaceMuted}`}
+      >
+        <AskAvatar actor={turn.author} tone="main" />
+        {unread ? (
+          <span
+            aria-label="Unread"
+            className={`size-2 shrink-0 rounded-full ${unreadDotBg}`}
+            role="img"
+          />
+        ) : null}
+        <span className="min-w-0" data-reply-byline="">
           <AgentName actor={turn.author} inline />
           <ThreadOn owner={threadOn} /> · <Timestamp at={turn.created_at} />
           <EditedMark at={turn.edited} deleted={turn.deleted} />
         </span>
-        {unread ? (
-          <span
-            className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold uppercase ${badgePrimary.bg} ${badgePrimary.text}`}
-          >
-            New
-          </span>
-        ) : null}
       </p>
       <div className={textPrimaryOnSurfaceMuted}>
         <PostBody
@@ -198,7 +208,7 @@ function ThreadTurns({
   threadOn: OpenAskOwner | null;
   unread: ReadonlySet<string>;
 }): ReactNode {
-  const [order] = useThreadOrder();
+  const [order, setOrder] = useThreadOrder();
   const [showEarlier, setShowEarlier] = useState(false);
   const firstUnread = useRef<HTMLDivElement>(null);
   const { composerFirst, folded, foldedUnread, shown } = threadLayout({
@@ -257,6 +267,10 @@ function ThreadTurns({
   );
   return (
     <div className="mt-2 space-y-2" data-inbox-thread={threadId}>
+      {/* "N replies" and the order control, the same head an ask's thread draws (the design's
+          Part 2, 10.3 row 2). The root is the thread's first message, not a reply, so the count
+          is the replies' (`threads/ThreadHead.tsx`). */}
+      <ThreadHead count={replies.length} onOrderChange={setOrder} order={order} />
       {root === undefined ? null : turnView(root)}
       {composerFirst ? composer : fold}
       {shown.length === 0 ? null : <div className="space-y-2">{shown.map(turnView)}</div>}

@@ -658,7 +658,34 @@ export function AskBody({
         </RefusableButton>
       </div>
     ) : (
-      <div className="flex flex-wrap gap-2">
+      <div className="flex flex-wrap items-center gap-2">
+        {/* The note box's third send, quiet and first in the row, with Approve the one filled
+            control at its end: it posts what the box holds as a plain reply on the request and
+            approves nothing, through the write a question back makes
+            (`useAskAnswerForm`'s `clarification`, the same `postAskComment` the reply box under
+            a settled ask sends). The open request draws one box (the accepted root R37), and
+            before this send a reader with a question about the request could only approve or
+            ask for changes to say it (step 9's review, fix 6; INFRA-6758's architect,
+            2026-12-03). It refuses an empty box with its reason, as the sends beside it do. */}
+        <RefusableButton
+          busy={
+            clarification.isPending
+              ? ASK_APPROVAL_WORDS.replying
+              : uploading
+                ? ASK_APPROVAL_WORDS.reply
+                : undefined
+          }
+          form={answerFormId}
+          held={refusing}
+          look="card-secondary"
+          onPress={sendClarification}
+          onRefusedPress={refusedPress.askBack}
+          refusal={clarificationRefusal}
+          refusalShownBy={reasonId.askBack}
+          wordsMark={marks?.pageChrome}
+        >
+          {ASK_APPROVAL_WORDS.reply}
+        </RefusableButton>
         {/* An approval's control is the ask's own option, a stored text, so its words are drawn
             through the caller's renderer on the option row of the reading list, as an option row
             draws them (`AskOptionRow`'s `OptionText`). */}
@@ -1068,14 +1095,15 @@ export function AskBody({
       reasonMark={marks?.pageChrome}
       // Every name the body's sends know, whichever pair is drawn: a reason that is null shows
       // no line, so the ones the other pair uses cost the body nothing. An approval in the card
-      // asks back nowhere: Approve and the request for changes are its sends.
+      // sends the same write under its own word, "Reply" (`approvalActions`), so it draws that
+      // send's refusal of an empty box under the one name the body knows it by.
       refusals={
         choiceShown
           ? { answer: null, anyway: answerRefusal, askBack: null }
           : {
               answer: answerRefusal,
               anyway: null,
-              askBack: changing || (framed && isApproval) ? null : clarificationRefusal,
+              askBack: changing ? null : clarificationRefusal,
             }
       }
       // An approval's reason, which its pick asked for, stands under the box while it holds.

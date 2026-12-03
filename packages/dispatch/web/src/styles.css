@@ -630,6 +630,25 @@ html:has([data-issue-page]) {
   }
 }
 
+/* The card's head line in the phone's reading view stands directly under the view's 44 px strip,
+   whose own controls fill that strip with their 44 px squares. A square centred on a 36 px
+   control there would reach into theirs, which is what held the card's head 47 px down and its
+   words 58 px from the window's top. So the head's controls take a square that is not centred on
+   them: it starts at the strip's foot and runs 44 px down, and the head's line stands 2 px
+   higher, with its words within the 56 px Verification v65 holds them to (row 15 of
+   `e2e/header-ask-card.e2e.ts`; `inbox/PhoneReadingView.tsx` says the arithmetic). The square is
+   still 44 by 44 px, so every control keeps the target WCAG 2.5.5 asks for. */
+@media (any-pointer: coarse) {
+  [data-testid="inbox-reading-view"]
+    [data-ask-card-head]
+    .ds-control:is(a, button, label, [role])::after,
+  [data-testid="inbox-reading-view"] [data-ask-card-head] select.ds-control.ds-overlay {
+    top: -2px;
+    height: 44px;
+    transform: translateX(-50%);
+  }
+}
+
 /* A design control that holds a checkbox or a radio, the Inbox row's mark (`MarkCheckbox`), is the
    16 px mark's own box, and the press square around it is its `::after` at every pointer: the
    short row it stands in opens on a press anywhere else, so a pointer that misses the box by a

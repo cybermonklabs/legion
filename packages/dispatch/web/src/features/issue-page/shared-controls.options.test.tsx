@@ -2340,8 +2340,11 @@ test("the default shapes keep their recorded class strings", async () => {
       "mt-1 text-sm whitespace-pre-wrap text-slate-900 dark:text-slate-100",
     // `main`'s features/inbox/AskCard.tsx: a decision question's "Open in document" line, the
     // warning that the question changed under the reader, and Cancel while an answer is changed.
+    // The line's own `mt-2` is gone: what the question is about now stands under the question,
+    // in a group that takes the space over it and draws none for an ask about no document
+    // (`ask-body/AskBody.tsx`; step 9's review, fix 3).
     "AskCard block link":
-      "mt-2 text-sm text-sky-700 dark:text-sky-400 hover:text-sky-900 dark:hover:text-sky-300",
+      "text-sm text-sky-700 dark:text-sky-400 hover:text-sky-900 dark:hover:text-sky-300",
     "AskCard question changed": "mt-3 text-sm font-medium text-amber-800 dark:text-amber-300",
     "AskCard Cancel, changing an answer":
       "ds-control inline-flex h-7 items-center rounded-md px-3 text-sm max-md:h-9 border font-medium border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:border-sky-400 dark:hover:border-sky-300",

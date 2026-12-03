@@ -500,8 +500,10 @@ export function useAskAnswerForm({
   // A question back carries its ask as an answer does, for the same reason.
   const clarification = useKeyedWrite({
     inline: true,
-    // The same line of the Writes indicator: `write-label` again (see above).
-    label: (press: ClarificationPress) => `Question back on “${press.questionWords}”`,
+    // The same line of the Writes indicator: `write-label` again (see above). An approval's
+    // note box sends this write as its quiet "Reply", so the line says what the reader pressed.
+    label: (press: ClarificationPress) =>
+      `${press.ask.kind === "approval" ? "Reply" : "Question back"} on “${press.questionWords}”`,
     method: "POST",
     // The clarification is a comment, so a session the reader mentioned in its words is
     // delivered it; the words are frozen with the attempt.
