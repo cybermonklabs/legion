@@ -335,6 +335,7 @@ export async function heightOf(locator: Locator): Promise<number> {
 
 const PHONE_BAR_HEIGHT = 44;
 const PHONE_WORDS_TOP = 56;
+const PHONE_ASK_BODY_TOP = 56;
 
 interface PhoneBarScene {
   readonly count: number;
@@ -382,6 +383,16 @@ async function expectPhoneWords(locator: Locator, where: string): Promise<void> 
   });
   expect(top, `${where}: first words at ${top}px`).toBeGreaterThanOrEqual(0);
   expect(top, `${where}: first words at ${top}px`).toBeLessThanOrEqual(PHONE_WORDS_TOP);
+}
+
+/** The opened card starts with its author line; check the question separately. */
+async function expectPhoneAskBody(card: Locator, question: string, where: string): Promise<void> {
+  await expect(card.getByText(question, { exact: true }), where).toBeVisible();
+  const body = card.locator("[data-ask-body]").first();
+  await expect(body, where).toBeVisible();
+  const top = await topOf(body);
+  expect(top, `${where}: card body at ${top}px`).toBeGreaterThanOrEqual(0);
+  expect(top, `${where}: card body at ${top}px`).toBeLessThanOrEqual(PHONE_ASK_BODY_TOP);
 }
 
 /** Sum the full heights of all drawn fixed or sticky boxes that intersect the window. */
@@ -537,6 +548,7 @@ export async function expectPhoneInboxOneRow(
 
   await selectRow(page, scene.id);
   const view = readingViewOf(page, scene.id);
+  const card = view.getByTestId(`ask-${scene.id}`);
   const strip = view.locator("[data-inbox-reading-bar]");
   await expect(list).toBeHidden();
   await expect(bar).toBeHidden();
@@ -547,10 +559,7 @@ export async function expectPhoneInboxOneRow(
   for (const name of readingButtons) {
     await expect(strip.getByRole("button", { exact: true, name })).toBeVisible();
   }
-  await expectPhoneWords(
-    view.getByText(scene.question, { exact: true }),
-    `${where}: opened question`
-  );
+  await expectPhoneAskBody(card, scene.question, `${where}: opened question`);
   await expectPhoneFixedPart(page, `${where}: opened question`);
   await expect(view.getByRole("checkbox")).toHaveCount(0);
 
@@ -559,10 +568,7 @@ export async function expectPhoneInboxOneRow(
   await expect(selection).toContainText("1 selected");
   await expect(strip).toBeHidden();
   await expectPhoneHeight(selection, `${where}: replacement for the reading strip`);
-  await expectPhoneWords(
-    view.getByText(scene.question, { exact: true }),
-    `${where}: opened question, one row marked`
-  );
+  await expectPhoneAskBody(card, scene.question, `${where}: opened question, one row marked`);
   await expectPhoneFixedPart(page, `${where}: opened question, one row marked`);
   const selectionButton = (name: string) => selection.getByRole("button", { exact: true, name });
   // Next item comes first so the control without the portal fails on its locator.
@@ -581,10 +587,7 @@ export async function expectPhoneInboxOneRow(
   await answer.click();
   await expect(answer).toBeFocused();
   await expect(selection).toContainText("1 selected");
-  await expectPhoneWords(
-    view.getByText(scene.question, { exact: true }),
-    `${where}: one row marked, answer box focused`
-  );
+  await expectPhoneAskBody(card, scene.question, `${where}: one row marked, answer box focused`);
   await expectPhoneFixedPart(page, `${where}: one row marked, answer box focused`);
 
   await selectionButton(nextId == null ? "Previous item" : "Next item").click();
