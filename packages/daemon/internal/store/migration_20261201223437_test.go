@@ -336,7 +336,7 @@ func seedTheWait(t *testing.T, store *Store, project string) {
 // The way back of the release that closes an issue when its checks pass, run as its header carries it:
 // block A for the one project, then block B. Block A prints the list a person keeps, the issue that
 // stood in verifying and its open defect, moves that issue to merging with status retro, and deletes
-// the rows the release before cannot decode and keeps every other. Seven migrations stand above
+// the rows the release before cannot decode and keeps every other. Eight migrations stand above
 // this one. The test migrates the store through the outbox kinds' 20261203030347, so it holds six
 // of them, and their ways back run first, newest first: the outbox kinds', which replaced
 // outbox_kind_check with a foreign key and writes the check again from its table,
@@ -344,11 +344,12 @@ func seedTheWait(t *testing.T, store *Store, project string) {
 // 20261202072700_pull_requests_by_task's, which write no check, the task copies', which wrote the
 // check last, and 20261201223438_merged_new_work's, which changes this migration's table of
 // defects. The store holds no migration above 20261203030347, so not the seventh,
-// 20261203035000_task_held, whose own way back would run before theirs. Block B then leaves the
-// store exactly as the store of every migration below this one, which is the store the release
-// before boots on: each column, constraint, function, index and version recorded. That includes
-// 20261201022639's outbox check, with project_controller_publish among its kinds. A difference
-// shows what the block leaves of this migration or what it takes from the earlier store.
+// 20261203035000_task_held, or the eighth, 20261203085337_phase_step_key, whose own ways back
+// would run before theirs. Block B then leaves the store exactly as the store of every migration
+// below this one, which is the store the release before boots on: each column, constraint,
+// function, index and version recorded. That includes 20261201022639's outbox check, with
+// project_controller_publish among its kinds. A difference shows what the block leaves of this
+// migration or what it takes from the earlier store.
 //
 // The negative control is block B without its drop of pending_task_deliveries.start_at: the store
 // then holds that column, which the store it is compared with lacks.
@@ -504,11 +505,11 @@ func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 
 // A database of every migration below 20261201223437, upgraded with this release, ends at the
 // schema a fresh database of this release holds: each column, constraint, function, index and
-// version recorded. The migrations it lacks are this one and the seven above it, merged_new_work,
-// task_copies, pull_requests_by_task, branch_refusals, merged_into_issue_base, the outbox kinds'
-// and the held task's 20261203035000_task_held, with any later one, and the upgrade applies them
-// in version order, as a fresh database does. A database of every migration below
-// 20261202072600_task_copies is compared in migration_20261202072600_test.go,
+// version recorded. The migrations it lacks are this one and the eight above it, merged_new_work,
+// task_copies, pull_requests_by_task, branch_refusals, merged_into_issue_base, the outbox kinds',
+// the held task's 20261203035000_task_held and 20261203085337_phase_step_key, with any later one,
+// and the upgrade applies them in version order, as a fresh database does. A database of every
+// migration below 20261202072600_task_copies is compared in migration_20261202072600_test.go,
 // migration_20261202072700_test.go builds a database through the version below
 // 20261202072700_pull_requests_by_task and migrates it, a database that lacks the outbox kinds
 // alone, as their way back leaves one, is rolled forward and compared with the store migrated

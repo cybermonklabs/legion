@@ -434,7 +434,7 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 	e.logOnCommit(ctx, "workflow: a stopped task starts again at its first step", "issue", issue.Key, "tree", issue.Tree, "task", s.walk.Task,
 		"act", "task_restarted", "from", from, "to", first, "reason", reason)
 	role := s.walk.endingRole(first)
-	if err := e.clearHandoff(ctx, tx, issue.Key, role); err != nil {
+	if _, err := e.clearHandoff(ctx, tx, s.issue, s.walk, role); err != nil {
 		return err
 	}
 	if err := e.start(ctx, tx, s, role, told, phase.Held, true); err != nil {

@@ -144,7 +144,7 @@ func (e *Engine) cutoverMergerRepair(ctx context.Context, tx pgx.Tx, _ intake.Cu
 // tree (suspendedPhaseOwners), is a merger the cutover left stopped, by the terms of its own that
 // cutoverMergerRepair states.
 func (e *Engine) cutoverStoppedMerger(ctx context.Context, tx pgx.Tx, owner suspendedOwner) (bool, error) {
-	issue := owner.scope.issue
+	issue, w := owner.scope.issue, owner.scope.walk
 	if issue.Phase != phase.Merging || owner.run.Claim.SuspendedBy != supervise.SuspendedByReleased {
 		return false, nil
 	}
@@ -152,7 +152,7 @@ func (e *Engine) cutoverStoppedMerger(ctx context.Context, tx pgx.Tx, owner susp
 	if err != nil || pr == nil || pr.State != record.PullRequestOpen {
 		return false, err
 	}
-	row, err := e.phaseRow(ctx, tx, issue.Key, claim.RoleMerger)
+	row, err := e.phaseRowOn(ctx, tx, issue, w, claim.RoleMerger)
 	if err != nil || row.HandoffCommit == "" {
 		return false, err
 	}
@@ -164,19 +164,17 @@ func (e *Engine) cutoverStoppedMerger(ctx context.Context, tx pgx.Tx, owner susp
 }
 
 // oweCutoverMerger owes the stopped merger owner its merging task (cutoverMergerRepair): it
-// clears the merger's handoff, reads the merger's phases row, owes the start the boot gives a
-// claim the daemon itself suspended (startSuspendedOwner) from the entry that row names, posts the
-// cutover's message on the issue, and logs on commit the slot mark the queued start carries, read
-// back from the merger's queued rows, since the mark is StartOrOwe's to set.
+// clears the merger's handoff on its phases row where the task of owner's scope stands, owes the
+// start the boot gives a claim the daemon itself suspended (startSuspendedOwner) from the entry
+// the row the clear leaves names, posts the cutover's message on the issue, and logs on commit the
+// slot mark the queued start carries, read back from the merger's queued rows, since the mark is
+// StartOrOwe's to set.
 func (e *Engine) oweCutoverMerger(ctx context.Context, tx pgx.Tx, owner suspendedOwner) error {
-	issue := owner.scope.issue
-	if err := e.clearHandoff(ctx, tx, issue.Key, claim.RoleMerger); err != nil {
-		return err
-	}
-	// The row is read after the clear, so the row the start is built from is the row the
-	// transaction leaves. The clear moves no entry, and the merger's run is the one the selection
-	// read: nothing between the two writes a queued row or the claim.
-	row, err := e.phaseRow(ctx, tx, issue.Key, claim.RoleMerger)
+	issue, w := owner.scope.issue, owner.scope.walk
+	// The start is built from the row the transaction leaves, the one the clear answers. The clear
+	// moves no entry, and the merger's run is the one the selection read: nothing between the two
+	// writes a queued row or the claim.
+	row, err := e.clearHandoff(ctx, tx, issue, w, claim.RoleMerger)
 	if err != nil {
 		return err
 	}
