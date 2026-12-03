@@ -235,8 +235,9 @@ arm, or a failed method check; it prints no named rows in those cases.
 `kept --base-runs ID... --head-run ID... --base-sha B --head-sha H [--root DIR]` compares
 each head run separately against each base job: Go tests (including subtests and their execution
 ranks), the skip counter's control cases, and passing proof and changed shell harness cases.
-Invocation and test names match across runs despite generated filenames, UUIDs, and a test
-name's reference to its own run's commit.
+Invocation and test names match across runs despite generated filenames, UUIDs, a test name's
+reference to its own run's commit, and a loopback port (`127.0.0.1:<port>`) in a test's name; a
+changed shell harness case's words match despite a `mktemp` path (`/tmp/tmp.<10 characters>`).
 It also compares top-level Go test declarations in the two Git trees. Use the Bk runs among
 `--base-runs` for the skip counter's nested control events. `--head-job JOB=RUN:JOB` supplies a
 missing head job from another run at H; job names may be unambiguous names after ` / `.
@@ -2001,6 +2002,11 @@ def gain_command(args: argparse.Namespace) -> int:
 
 GENERATED_UUID = re.compile(r"(?<![0-9a-fA-F])[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}(?![0-9a-fA-F])")
 GENERATED_COMMIT = re.compile(r"(?<![0-9a-fA-F])[0-9a-f]{7,40}(?![0-9a-fA-F])")
+# A test server's address that the test puts in a subtest's name: internal/cipher/helper,
+# internal/cipherclient and internal/googleidentity name subtests by an httptest URL.
+GENERATED_PORT = re.compile(r"(?<=127\.0\.0\.1:)[0-9]{1,5}(?![0-9])")
+# A harness case that prints a path under a directory mktemp made (check-ci-filters.test.sh).
+GENERATED_TMP = re.compile(r"/tmp/tmp\.[0-9A-Za-z]{10}(?![0-9A-Za-z])")
 TEST_DECLARATION = re.compile(r"^[ \t]*func\s+(Test\w*)\s*\(", re.M)
 SHELL_CASE = re.compile(r"(PASS|FAIL): (.+)")
 POOL_GROUP = re.compile(r"([^ :]+\.test\.sh)(?: [^:]*)?: exit (\d+),")
@@ -2053,7 +2059,7 @@ def test_executions(path: Path, head_sha: str, packages: set[str] | None = None)
             continue
         raw = (package, name)
         if action == "run" or raw not in active:
-            name = GENERATED_UUID.sub("<uuid>", name)
+            name = GENERATED_UUID.sub("<uuid>", GENERATED_PORT.sub("<port>", name))
             name = GENERATED_COMMIT.sub(lambda m: "<commit>" if head_sha.startswith(m[0]) else m[0], name)
             key = (package, name)
             ranks[key] += 1
@@ -2157,10 +2163,11 @@ def kept_log(log: str, harnesses: set[str]) -> KeptLog:
             continue
         line = line.strip()
         if line.startswith("case: "):
-            case = line.removeprefix("case: ")
+            case = GENERATED_TMP.sub("/tmp/<tmp>", line.removeprefix("case: "))
         harness = pool or direct
         if harness and (match := SHELL_CASE.fullmatch(line)):
             verdict, description = match.groups()
+            description = GENERATED_TMP.sub("/tmp/<tmp>", description)
             key = (harness, case, description.split(" — ", 1)[0] if harness == SKIP_HARNESS else description)
             case_ranks[key] += 1
             result.cases[(*key, case_ranks[key])] = verdict.lower()

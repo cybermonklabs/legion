@@ -2100,6 +2100,28 @@ done
 kept_read "$kept_random" "$kept_changed_go"
 kept_expect "the two API runs with different message UUIDs compare as the same route cases" 0 '0 failure(s)'
 
+# A subtest named by its test server's URL holds that server's port, a new one in each run.
+kept_port="$work/kept-port"
+kept_stage "$kept_port" 93001 "$base_leg" "$base_leg" "$kept_base"
+kept_stage "$kept_port" 93002 "$head_leg" "$head_leg" "$kept_base"
+port_name() { # port_name <events dir> <host:port>: proxy_test becomes its subtest named by that URL
+  local file
+  for file in "$1"/*.jsonl; do
+    k_change "$file" --arg name "$proxy_test" --arg url "http://$2" \
+      'if .Test==$name then .Test=($name+"/"+$url) else . end'
+  done
+}
+port_name "$kept_port/artifacts/go-test-events-$base_leg" 127.0.0.1:41001
+port_name "$kept_port/artifacts/go-test-events-$head_leg" 127.0.0.1:42002
+kept_read "$kept_port" "$kept_base"
+kept_expect "a subtest named by its loopback port compares across runs whose ports differ" 0 '0 failure(s)'
+for file in "$kept_port/artifacts/go-test-events-$head_leg"/*.jsonl; do
+  k_change "$file" --arg from "$proxy_test/http://127.0.0.1:42002" --arg to "$proxy_test/http://127.0.0.2:42002" \
+    'if .Test==$from then .Test=$to else . end'
+done
+kept_read "$kept_port" "$kept_base"
+kept_expect "a subtest whose host differs, not only its port, still fails" 1 "$proxy_test/http://127.0.0.1:<port> #1: absent"
+
 echo "case Kept3: tagged tests and explicit head job sources"
 kept_tagged="$work/kept-tagged"
 memory_job=143658483479
@@ -2245,6 +2267,23 @@ printf '%s:%s:%s:1\tremoved\treplaced by the lane case\n' "$router" "$section" "
 kept_read "$kept_shell" "$kept_changed_shell" --changes "$kept_shell/changes.tsv"
 kept_expect "the deleted shell case listed removed passes with its reason" 0 'removed listed: replaced by the lane case'
 cp "$kept_shell/logs/$shell_job.txt" "$shell_head"
+kept_variant="$work/kept-shell-mktemp-path"
+cp -R "$kept_shell" "$kept_variant"
+# mktemp_path <log> <from> <to>: the description's PASS line, at the end of its line, gets <to> after it.
+mktemp_path() {
+  awk -v from="PASS: $description$2" -v to="PASS: $description$3" \
+    '{ at = index($0, from) } at && substr($0, at) == from { $0 = substr($0, 1, at - 1) to } 1' "$1" > "$1.new"
+  mv "$1.new" "$1"
+}
+mktemp_path "$kept_variant/logs/$shell_job.txt" "" " in /tmp/tmp.AbCdEfGh12"
+mktemp_path "$kept_variant/logs/93025.txt" "" " in /tmp/tmp.ZyXwVu9876"
+check "the mktemp row's two logs name two different paths" \
+  "$(is "$(grep -c 'in /tmp/tmp\.\(AbCdEfGh12\|ZyXwVu9876\)$' "$kept_variant/logs/$shell_job.txt" "$kept_variant/logs/93025.txt" | cut -d: -f2 | tr '\n' ' ')" '1 1 ')"
+kept_read "$kept_variant" "$kept_changed_shell"
+kept_expect "a shell case whose words hold a mktemp path compares across runs whose paths differ" 0 '0 failure(s)'
+mktemp_path "$kept_variant/logs/93025.txt" " in /tmp/tmp.ZyXwVu9876" " in /tmp/tmp.ZyXwVu987"
+kept_read "$kept_variant" "$kept_changed_shell"
+kept_expect "a path that is not mktemp's ten characters still fails" 1 "$router:$section:$description in /tmp/<tmp>:1: absent"
 kept_variant="$work/kept-second-like-worded-case-missing"
 cp -R "$kept_shell" "$kept_variant"
 log="$kept_variant/logs/93025.txt"
