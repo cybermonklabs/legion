@@ -5,7 +5,9 @@ body: |-
     one as an inline thread. The implementer then reads that commit and those threads once, at its
     last chance, in no phase: it accepts the commit, or it corrects the text in one commit that
     changes only text. The reviewer resolves the threads it opened and approves the head that the
-    answer leaves, and the architect holds its sign-off until then. No role records a pass at its
+    answer leaves, and the architect holds its sign-off until then. Where the task has a reviewer
+    step, the implementer resolves none, even where a skill still says that it resolves each
+    thread it answered. No role records a pass at its
     own text commit: at its last chance, the implementer names another agent's earlier result as
     the pass that holds, never its own, with no run of the check. It runs a check only where its
     read finds that the pass does not hold or cannot decide, and only at the head that the
