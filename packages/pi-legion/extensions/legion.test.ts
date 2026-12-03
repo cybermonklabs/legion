@@ -35,7 +35,6 @@ import { deliverSubject } from "@legion/envoy-client/consumer-delivery";
 import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory";
 import { readSessionTitle } from "@legion/envoy-client/dispatch-session-state";
 import { projectRefusal } from "@legion/envoy-client/test/subscribe-answer";
-import { LEGION_FALLBACK_ENTRY } from "@legion/pi-shared/fallback-cooldown";
 import { noteInjectedUserTurn, noteTypedUserTurn } from "@legion/pi-shared/injected-user-turns";
 import {
   ENVOY_PLUGIN_INTERFACE_KEY,
@@ -101,7 +100,6 @@ import {
   CAPABILITY_RETRY_TICKS,
 } from "../src/capability-schedule";
 import { classifySession } from "../src/classify";
-import { CYBER_POLICY_CONTINUE, CYBER_POLICY_RETRY_ENTRY } from "../src/cyber-policy-ladder";
 import { STALL_RESTART_MESSAGE } from "../src/stall-abort";
 import {
   STALL_WATCH_ENTRY,
@@ -222,12 +220,6 @@ const isTestCyberPolicyRefusal = (message: unknown): boolean =>
 mock.module("@oh-my-pi/pi-ai/error", () => ({
   isCyberPolicyRefusal: isTestCyberPolicyRefusal,
 }));
-/** What `isRecordableCyberPolicyRefusal` answers while a test holds the ladder's first rung. */
-let recordableRefusalHeld: Promise<boolean> | undefined;
-mock.module("@oh-my-pi/pi-coding-agent/session/cyber-policy-closure", () => ({
-  isRecordableCyberPolicyRefusal: (message: unknown) =>
-    recordableRefusalHeld ?? isTestCyberPolicyRefusal(message),
-}));
 
 // Every name a test in this file sets or deletes. They are captured here, above the lines that
 // set ENVOY_CONFIG_FILE and delete OMP_PROFILE and PI_CODING_AGENT_DIR, so what the caller's own
@@ -250,7 +242,6 @@ const environmentKeys = [
   "LEGION_WORKSPACE",
   "LEGION_STATE_DIR",
   "LEGION_SLACK_CHANNELS",
-  "LEGION_CYBER_POLICY_RETRY_WAIT_MS",
   "LEGION_STALL_REMINDER_MS",
   "LEGION_STALL_WAITING_MS",
   "LEGION_STALL_RESUME_MS",
@@ -544,8 +535,6 @@ afterEach(async () => {
   // And the stall watch's process half: back to the real `/proc` reader and `process.kill`, which
   // no test may be left pointing at.
   setLegionStallProcessesForTests(undefined);
-  // The hold a case put on the cyber_policy ladder's first rung, which no later test may inherit.
-  recordableRefusalHeld = undefined;
   delete (globalThis as Record<symbol, unknown>)[LEGACY_LEGION_LOADED_KEY];
   testAgentRoster().splice(0);
   await Promise.all(
@@ -2102,6 +2091,8 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       readonly asyncJobs?: () => AsyncJobSnapshot | null;
       /** Which extension handles a session event first: the manifest's `envoy.ts` unless given. */
       readonly order?: "envoy.ts" | "legion.ts";
+      /** The session manager's `ensureOnDisk`: a publish that succeeds at once, unless given. */
+      readonly ensureOnDisk?: () => Promise<void>;
     }) => {
       let owed = options.owed ?? owesWork;
       // Nothing in these panes reaches the architect: the notice a run of reminders earns is the
@@ -2153,6 +2144,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
         branch: options.branch,
         asyncJobs: options.asyncJobs,
         order: options.order,
+        ensureOnDisk: options.ensureOnDisk,
         extraRoutes: (url, _body, init) => {
           if (url.pathname === "/legion/v1/issues/REPO-43/record") {
             return Response.json(state.issues["REPO-43"]);
@@ -2312,104 +2304,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       );
     });
 
-    test.each([
-      { willContinue: undefined, reports: 1 },
-      { willContinue: true, reports: 0 },
-    ])("reports activity only if the host takes no ladder rung ($willContinue)", async (row) => {
-      process.env.LEGION_CYBER_POLICY_RETRY_WAIT_MS = "0";
-      const worker = await bootStalling({});
-      await worker.arrives(assignment);
-      await worker.starts();
-
-      const stop = refusedBy(CYBER_POLICY_REFUSAL);
-      expect(await hook(worker.handlers, "session_stop")(stop, worker.context)).toEqual({
-        continue: true,
-        additionalContext: CYBER_POLICY_CONTINUE,
-      });
-      expect(activityReports(worker)).toHaveLength(0);
-
-      // The host publishes the same reply after it decides whether to continue
-      // (`session/agent-session.ts:7239, 7281-7282, 7389-7404` at the pinned tag).
-      const messages = [stop.last_assistant_message];
-      await worker.ends(
-        row.willContinue === undefined ? { messages } : { messages, willContinue: row.willContinue }
-      );
-      expect(activityReports(worker)).toHaveLength(row.reports);
-      if (row.reports === 1) {
-        expect(activityReports(worker)[0]).toMatchObject({
-          sessionId: "ses_stall",
-          activity: { phase: { nextReminderAt: expect.any(String) } },
-        });
-      }
-    });
-
-    test("reports one activity and refusal when the host republishes a taken ladder rung", async () => {
-      process.env.LEGION_CYBER_POLICY_RETRY_WAIT_MS = "0";
-      const worker = await bootStalling({});
-      await worker.arrives(assignment);
-      await worker.starts();
-
-      const stop = refusedBy(CYBER_POLICY_REFUSAL);
-      expect(await hook(worker.handlers, "session_stop")(stop, worker.context)).toEqual({
-        continue: true,
-        additionalContext: CYBER_POLICY_CONTINUE,
-      });
-      const messages = [stop.last_assistant_message];
-      await worker.ends({ messages, willContinue: true });
-      expect(activityReports(worker)).toHaveLength(0);
-
-      await worker.ends({ messages: [...messages] });
-      const outcomes = turnOutcomes(worker);
-      expect(activityReports(worker)).toHaveLength(1);
-      expect(outcomes).toHaveLength(1);
-      expect(outcomes[0]).toMatchObject({ sequence: 1, outcome: "refused", code: "cyber_policy" });
-    });
-
-    // The host sets a taken rung's hidden turn up with `before_agent_start`, whose prompt is the
-    // rung's text, and runs that turn's pre-prompt compaction before its first request
-    // (`session/agent-session.ts:11665-11667, 11699-11708` at the pinned tag). The summary of
-    // that compaction would carry the refused turn to OpenAI again, so the hold stands until the
-    // turn's first request (dispatch://INFRA-6514/comment/4d9c6fcc-b6da-4d6f-a674-b28601e84598).
-    test("a ladder rung the host takes ends the hold at its first request, not as its turn starts", async () => {
-      process.env.LEGION_CYBER_POLICY_RETRY_WAIT_MS = "0";
-      const worker = await bootStalling({});
-      await worker.arrives(assignment);
-      await worker.starts();
-      const holdEnds = () =>
-        worker.sentMessages.filter(
-          (message) => "customType" in message && message.customType === CYBER_POLICY_RETRY_ENTRY
-        );
-
-      const stop = refusedBy(CYBER_POLICY_REFUSAL);
-      expect(await hook(worker.handlers, "session_stop")(stop, worker.context)).toEqual({
-        continue: true,
-        additionalContext: CYBER_POLICY_CONTINUE,
-      });
-      await worker.ends({ messages: [stop.last_assistant_message], willContinue: true });
-      await hook(worker.handlers, "before_agent_start")(
-        { prompt: CYBER_POLICY_CONTINUE },
-        worker.context
-      );
-      expect(holdEnds()).toHaveLength(0);
-
-      const continuation = {
-        role: "custom",
-        customType: "session-stop-continuation",
-        content: CYBER_POLICY_CONTINUE,
-        display: false,
-      };
-      await hook(worker.handlers, "context")(
-        { messages: [stop.last_assistant_message, continuation] },
-        worker.context
-      );
-      expect(holdEnds()).toHaveLength(1);
-      expect(worker.sentMessageOptions.at(-1)).toMatchObject({
-        deliverAs: "nextTurn",
-        triggerTurn: false,
-        origin: "outside",
-      });
-    });
-
     // A session that holds no claim is no claim's pod: it has nothing to report and no secret to
     // report with.
     test("a session with no claim sends no activity report", async () => {
@@ -2512,32 +2406,60 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       ]);
     });
 
+    /** An `ensureOnDisk` that loses the transcript's publish lock at every call of the subagent
+     * check (Oh My Pi's `SessionLockError`), so the pane's check never settles and publishes again
+     * at each hook that asks it (`subagentSessionCheck`), and that waits first on whatever `hold`
+     * names: one call's worth, taken by the call that finds it. The boot's own publish before it
+     * registers (legion.ts's `persistedTranscript`, the one other caller) goes through. A
+     * `session_stop` pass asks that check before anything else, so a held publish is the pass the
+     * runner stops waiting for. */
+    const losingPublish = () => {
+      const publish: { hold: Promise<void> | undefined } = { hold: undefined };
+      const ensureOnDisk = async () => {
+        if (new Error().stack?.includes("persistedTranscript") === true) return;
+        const held = publish.hold;
+        publish.hold = undefined;
+        await held;
+        throw Object.assign(
+          new Error(
+            "Session publish lock unavailable for /tmp/ses_stall.jsonl: another writer holds the publish lock."
+          ),
+          { name: "SessionLockError" }
+        );
+      };
+      return { publish, ensureOnDisk };
+    };
+
     // The pinned runner stops waiting for a `session_stop` handler on an abort of the pass and at
     // its timeout (`raceHandlerWithTimeout`, `extensibility/extensions/runner.ts:336` at the pinned
-    // tag), and the host then publishes the run's end while the pass still awaits the cyber_policy
-    // ladder. The end reports the turn, once; the pass, its await returned, reports nothing and
-    // leaves no mark; and the next turn the host closes with no pass is reported, once. Red when
-    // the pass marks and settles after its await whatever happened meanwhile: the refused turn is
-    // reported twice.
+    // tag), and the host then publishes the run's end while the pass still awaits. Here the pass
+    // awaits the publish of the transcript its subagent check asks for. The end reports the turn,
+    // once; the pass, its await returned after the abort, reports nothing and leaves no mark; and
+    // the next turn the host closes with no pass is reported, once. Red when the pass marks and
+    // settles after its await whatever happened meanwhile: the turn is reported twice.
     test("a session_stop pass the runner stopped waiting for reports nothing, and the next turn closed with no pass is reported once", async () => {
-      process.env.LEGION_CYBER_POLICY_RETRY_WAIT_MS = "600000";
-      const architect = await bootStalling({ role: "architect", issue: "REPO-43" });
+      const { publish, ensureOnDisk } = losingPublish();
+      const architect = await bootStalling({ role: "architect", issue: "REPO-43", ensureOnDisk });
+      // No transcript of this process's is on record, so the transcript on disk says top-level.
+      envoyPluginInterface().bootstrappedSession.file = undefined;
       await architect.starts();
       await architect.arrives(assignment);
 
-      // The pass of a refused turn climbs to the ladder's first rung and waits there.
+      // The pass waits on its publish.
+      const published = Promise.withResolvers<void>();
+      publish.hold = published.promise;
       const interrupted = new AbortController();
-      const stop = refusedBy(CYBER_POLICY_REFUSAL, interrupted.signal);
+      const stop = settlingOn("Spec posted.", interrupted.signal);
       const pass = hook(architect.handlers, "session_stop")(stop, architect.context);
 
-      // The runner stopped waiting for it: the host ends the run with the refused reply, and the
-      // next run starts.
+      // The runner stopped waiting for it: the host ends the run, and the next run starts.
       await architect.ends({ messages: [stop.last_assistant_message] });
       expect(activityReports(architect)).toEqual([reportOf(architect, null)]);
       await architect.starts();
 
-      // The abort ends the ladder's wait, and the pass returns having reported nothing.
+      // The abort comes, the publish returns, and the pass returns having reported nothing.
       interrupted.abort();
+      published.resolve();
       expect(await pass).toBeUndefined();
       expect(activityReports(architect)).toEqual([reportOf(architect, null)]);
 
@@ -2556,25 +2478,26 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     // reported, once. Red when a pass whose await returns after its run's end marks and settles:
     // the turn is reported twice.
     test("a session_stop pass the runner stopped waiting for at its timeout reports nothing once its await returns, and the next turn closed with no pass is reported once", async () => {
-      const architect = await bootStalling({ role: "architect", issue: "REPO-43" });
+      const { publish, ensureOnDisk } = losingPublish();
+      const architect = await bootStalling({ role: "architect", issue: "REPO-43", ensureOnDisk });
+      envoyPluginInterface().bootstrappedSession.file = undefined;
       await architect.starts();
       await architect.arrives(assignment);
 
-      // The pass of a refused turn waits at the ladder's first rung for the host's answer to
-      // whether the refusal starts a pass. Its signal never aborts.
-      const held = Promise.withResolvers<boolean>();
-      recordableRefusalHeld = held.promise;
-      const stop = refusedBy(CYBER_POLICY_REFUSAL);
+      // The pass waits on its publish. Its signal never aborts.
+      const published = Promise.withResolvers<void>();
+      publish.hold = published.promise;
+      const stop = settlingOn("Spec posted.");
       const pass = hook(architect.handlers, "session_stop")(stop, architect.context);
 
-      // The runner stopped waiting for it at its timeout: the host ends the run with the refused
-      // reply and no `willContinue`.
+      // The runner stopped waiting for it at its timeout: the host ends the run with no
+      // `willContinue`.
       await architect.ends({ messages: [stop.last_assistant_message] });
       expect(activityReports(architect)).toEqual([reportOf(architect, null)]);
 
-      // The next run has not started. The host answers that the refusal starts no pass, so the
-      // ladder climbs no rung, and the pass returns having reported nothing.
-      held.resolve(false);
+      // The next run has not started. The publish returns, and the pass returns having reported
+      // nothing.
+      published.resolve();
       expect(await pass).toBeUndefined();
       expect(activityReports(architect)).toEqual([reportOf(architect, null)]);
 
@@ -9201,13 +9124,14 @@ describe.skipIf(skip)("the recreated-workspace notice", () => {
   });
 });
 
-// The model fallback (src/model-fallback.ts) as the entry wires it: every Legion role gets it,
-// the architect included, the arming is persisted in the transcript and restored from it, and
-// the return happens in `before_agent_start`, ahead of a run's first provider request, and in the
-// `context` hook, which runs before every provider request after the host has read its model.
+// The model fallback (src/model-fallback.ts) as the entry wires it: every Legion role gets it, the
+// architect included. Oh My Pi keeps every cooldown and makes every return, so the entry writes
+// no record of its own into the transcript, reads none back, and no hook of its moves the model.
 describe("the model fallback", () => {
   const OPUS = "anthropic/claude-opus-5-5";
   const SONNET = "anthropic/claude-sonnet-5";
+  /** The custom entry type an earlier build of this plugin wrote its cooldown record under. */
+  const EARLIER_RECORD = "legion-model-fallback";
   /** The `model_change` Oh My Pi appends before it emits `retry_fallback_applied` for a walk of
    * the session's own chain (`fallback-event.ts` in sjawhar/dotfiles). */
   const walked = {
@@ -9217,12 +9141,20 @@ describe("the model fallback", () => {
     role: "fallback",
     resolvedModelIsFallback: true,
   };
-  const armings = (pane: { readonly entries: readonly AppendedEntry[] }) =>
-    pane.entries
-      .filter((saved) => saved.customType === LEGION_FALLBACK_ENTRY)
-      .map((saved) => saved.data);
+  const records = (pane: { readonly entries: readonly AppendedEntry[] }) =>
+    pane.entries.filter((saved) => saved.customType === EARLIER_RECORD);
+  /** Every hook of the entry that an earlier build made its return from, run once. */
+  const runHooks = async (
+    pane: { readonly handlers: Map<string, Handler> },
+    context: SessionContext
+  ): Promise<void> => {
+    await pane.handlers.get("before_agent_start")?.({ prompt: "task" }, context);
+    await pane.handlers.get("context")?.({ messages: [] }, context);
+  };
 
-  test("an architect's own session arms the return and takes it when the host stops suppressing", async () => {
+  // One rule for every fallback (dispatch://LINUX-2296/comment/7ff463a6-225f-4e14-9e4b-3f213e7eff98):
+  // the host's walk is the host's to cool and to return from.
+  test("an architect's own session takes the host's walk, writes nothing and moves no model", async () => {
     const pane = await bootPane({ role: "architect", issue: "REPO-42", branch: [walked] });
     pane.models.current = SONNET;
 
@@ -9230,43 +9162,24 @@ describe("the model fallback", () => {
       { from: OPUS, to: SONNET, role: "default" },
       pane.context
     );
-    expect(armings(pane)).toEqual([
-      {
-        arming: {
-          restoreTo: OPUS,
-          entryId: "mc-fallback",
-          armedAt: expect.any(Number),
-          dueAt: expect.any(Number),
-          cause: "other",
-          thinkingLevel: "auto",
-          fallbackLevel: "auto",
-        },
-        levels: {},
-      },
-    ]);
+    await runHooks(pane, pane.context);
 
-    // The host still holds the model suppressed, which is what this arming waits on.
-    pane.models.suppressed.add(OPUS);
-    expect(await pane.handlers.get("context")?.({ messages: [] }, pane.context)).toBeUndefined();
+    expect(records(pane)).toEqual([]);
     expect(pane.models.set).toEqual([]);
-
-    pane.models.suppressed.delete(OPUS);
-    await pane.handlers.get("context")?.({ messages: [] }, pane.context);
-    expect(pane.models.set).toEqual([{ provider: "anthropic", id: "claude-opus-5-5" }]);
-    expect(armings(pane)[1]).toEqual({ levels: {} });
   });
 
-  /** The arming a worker's transcript holds when the daemon relaunches it, its wait long over. */
+  /** The record an earlier build of this plugin left in a worker's transcript, its wait long
+   * over. */
   const recorded = {
     type: "custom",
-    customType: LEGION_FALLBACK_ENTRY,
+    customType: EARLIER_RECORD,
     data: {
       arming: { restoreTo: OPUS, entryId: "mc-fallback", dueAt: 1, cause: "refusal" },
       levels: { [OPUS]: 3 },
     },
   };
 
-  test("a relaunched worker takes the return its transcript records", async () => {
+  test("a relaunched worker takes no return from a record an earlier build wrote", async () => {
     const pane = await bootPane({
       role: "implementer",
       issue: "REPO-43",
@@ -9274,35 +9187,13 @@ describe("the model fallback", () => {
     });
     pane.models.current = SONNET;
 
-    await pane.handlers.get("context")?.({ messages: [] }, pane.context);
+    await runHooks(pane, pane.context);
 
-    expect(pane.models.set).toEqual([{ provider: "anthropic", id: "claude-opus-5-5" }]);
-    // The levels the record carried survive the return: the next refusal of that model waits on
-    // the one it left off at.
-    expect(armings(pane)).toEqual([{ levels: { [OPUS]: 3 } }]);
+    expect(pane.models.set).toEqual([]);
+    expect(records(pane)).toEqual([]);
   });
 
-  test("a run that starts past the wait takes the return before its first request", async () => {
-    // The host reads a request's model before it runs the `context` hook, so a return made there
-    // is the model of the request after it: the run's first request goes out on the model
-    // `before_agent_start` leaves the session on.
-    const pane = await bootPane({
-      role: "implementer",
-      issue: "REPO-43",
-      branch: [walked, recorded],
-    });
-    pane.models.current = SONNET;
-
-    expect(
-      await pane.handlers.get("before_agent_start")?.({ prompt: "task" }, pane.context)
-    ).toBeUndefined();
-
-    expect(pane.models.set).toEqual([{ provider: "anthropic", id: "claude-opus-5-5" }]);
-    expect(armings(pane)).toEqual([{ levels: { [OPUS]: 3 } }]);
-  });
-
-  /** The model the session ran on before that walk: what its return goes back to, as the branch
-   * records it. */
+  /** The model the session ran on before that walk, as the branch records it. */
   const ranOn = {
     type: "model_change",
     id: "mc-opus",
@@ -9311,14 +9202,13 @@ describe("the model fallback", () => {
     role: "default",
     resolvedModelIsFallback: false,
   };
-  /** The same walk as a branch written before this process started holds it: two hours back, so
-   * the base cooldown of one hour counted from that entry has run out. */
+  /** The same walk as a branch written before this process started holds it: two hours back. */
   const walkedTwoHoursAgo = {
     ...walked,
     timestamp: new Date(Date.now() - 2 * 3_600_000).toISOString(),
   };
 
-  test("a session already on a fallback when this build starts is armed from that entry and comes back", async () => {
+  test("a session already on a fallback when this build starts is neither armed nor moved back", async () => {
     const pane = await bootPane({
       role: "implementer",
       issue: "REPO-43",
@@ -9326,35 +9216,15 @@ describe("the model fallback", () => {
     });
     pane.models.current = SONNET;
 
-    // session_start found no record of this plugin's and a newest `model_change` that is a live
-    // fallback, so the return is armed from that entry's own time.
-    expect(armings(pane)).toEqual([
-      {
-        arming: {
-          restoreTo: OPUS,
-          entryId: "mc-fallback",
-          armedAt: expect.any(Number),
-          dueAt: expect.any(Number),
-          cause: "refusal",
-          thinkingLevel: "auto",
-          fallbackLevel: "auto",
-        },
-        levels: { [OPUS]: 2 },
-      },
-    ]);
+    await runHooks(pane, pane.context);
 
-    // Two hours have passed since that entry, so the first request of the session takes it back.
-    await pane.handlers.get("context")?.({ messages: [] }, pane.context);
-    expect(pane.models.set).toEqual([{ provider: "anthropic", id: "claude-opus-5-5" }]);
-    expect(armings(pane).at(-1)).toEqual({ levels: { [OPUS]: 2 } });
+    expect(records(pane)).toEqual([]);
+    expect(pane.models.set).toEqual([]);
   });
 
-  test("a session change reads the fallback the branch the pane lands on records", async () => {
+  test("a session change onto a branch that sits on a fallback moves no model", async () => {
     const pane = await bootPane({ role: "implementer", issue: "REPO-43" });
-    expect(armings(pane)).toEqual([]);
     pane.models.current = SONNET;
-    // Whatever left the pane on another session — a switch, a branch, a tree navigation — that
-    // session's own branch is where the fallback state is read again.
     const landed: SessionContext = {
       ...pane.context,
       sessionManager: {
@@ -9364,23 +9234,10 @@ describe("the model fallback", () => {
     };
 
     await pane.handlers.get("session_switch")?.({ reason: "switch" }, landed);
+    await runHooks(pane, landed);
 
-    expect(armings(pane)).toEqual([
-      {
-        arming: {
-          restoreTo: OPUS,
-          entryId: "mc-fallback",
-          armedAt: expect.any(Number),
-          dueAt: expect.any(Number),
-          cause: "refusal",
-          thinkingLevel: "auto",
-          fallbackLevel: "auto",
-        },
-        levels: { [OPUS]: 2 },
-      },
-    ]);
-    await pane.handlers.get("context")?.({ messages: [] }, landed);
-    expect(pane.models.set).toEqual([{ provider: "anthropic", id: "claude-opus-5-5" }]);
+    expect(records(pane)).toEqual([]);
+    expect(pane.models.set).toEqual([]);
   });
 
   test("a session that holds no Legion claim moves no model", async () => {
@@ -9397,249 +9254,43 @@ describe("the model fallback", () => {
     expect(pane.models.set).toEqual([]);
   });
 
-  // The seed reads the branch of whatever session the pane is on, so the claim check gates it
-  // too (dispatch://INFRA-956 R4): a person's own session that sits on a host fallback is no
-  // Legion role's, and an entry of this plugin's in its transcript is one nothing there asked
-  // for.
-  test("a person's own session on a fallback takes no arming of this plugin's", async () => {
-    const fixture = await createPi({ bindEnvoy: false });
-    legionExtension(fixture.pi);
-    const sessionStart = fixture.handlers.get("session_start");
-    if (sessionStart === undefined) throw new Error("session_start handler was not registered");
-    fixture.models.current = SONNET;
-    const base = sessionContext("ses_person");
-    const person: SessionContext = {
-      ...base,
-      sessionManager: {
-        ...base.sessionManager,
-        getBranch: () => [ranOn, walkedTwoHoursAgo, ...fixture.models.changes],
-      },
-      models: {
-        list: () => [],
-        current: () => hostModel(fixture.models.current),
-        resolve: (spec) => hostModel(spec),
-      },
-      modelRegistry: {
-        find: () => undefined,
-        hasProvider: () => true,
-        isSelectorSuppressed: () => false,
-      },
-    };
-
-    await sessionStart({}, person);
-    await fixture.handlers.get("context")?.({ messages: [] }, person);
-
-    expect(fixture.entries).toEqual([]);
-    expect(fixture.models.set).toEqual([]);
-  });
-
-  test("a session change onto a session no claim is on takes no arming either", async () => {
-    const pane = await bootPane({ role: "implementer", issue: "REPO-43" });
-    pane.models.current = SONNET;
-    // Whatever left the pane on a session of its own — a `/new`, a tree navigation — the claim
-    // stays on the session it was registered for, and this branch is somebody else's.
-    const landed: SessionContext = {
-      ...pane.context,
-      sessionManager: {
-        ...pane.context.sessionManager,
-        getSessionId: () => "ses_unclaimed",
-        getBranch: () => [ranOn, walkedTwoHoursAgo, ...pane.models.changes],
-      },
-    };
-
-    await pane.handlers.get("session_switch")?.({ reason: "switch" }, landed);
-    await pane.handlers.get("context")?.({ messages: [] }, landed);
-
-    expect(armings(pane)).toEqual([]);
-    expect(pane.models.set).toEqual([]);
-  });
-
-  /** The controller's session as the host hands it: a branch two hours into a host fallback,
-   * and the model reads the runner makes of it. */
-  const controllerFallbackSession = (
-    controller: LaunchedController,
-    sessionId: string
-  ): SessionContext => {
-    const base = controller.context(sessionId);
-    return {
-      ...base,
-      sessionManager: {
-        ...base.sessionManager,
-        getBranch: () => [ranOn, walkedTwoHoursAgo, ...controller.models.changes],
-      },
-      models: {
-        list: () => [],
-        current: () => hostModel(controller.models.current),
-        resolve: (spec) => hostModel(spec),
-      },
-      modelRegistry: {
-        find: () => undefined,
-        hasProvider: () => true,
-        isSelectorSuppressed: () => false,
-      },
-    };
-  };
-
-  // The operator's controller claims nothing at `session_start`: it registers from
-  // `/legion-controller-start`, which Oh My Pi runs after its startup. So that claim is where
-  // its fallback is read back, or nowhere — and with `retry.fallbackRevertPolicy: never` a
-  // controller resumed on a fallback would stay on it for the rest of the run.
-  test("the operator's controller arms its branch's fallback when /legion-controller-start claims it", async () => {
-    const controller = await launchedController({ sessionId: "ses_controller_fallback" });
-    const session = controllerFallbackSession(controller, "ses_controller_fallback");
-    controller.models.current = SONNET;
-
-    // Startup claims nothing, so nothing of this plugin's is written to the transcript there.
-    await controller.handlers.get("session_start")?.({}, session);
-    expect(armings(controller)).toEqual([]);
-
-    expect(await runStartCommand(controller, session)).toEqual([]);
-
-    expect(armings(controller)).toEqual([
-      {
-        arming: {
-          restoreTo: OPUS,
-          entryId: "mc-fallback",
-          armedAt: expect.any(Number),
-          dueAt: expect.any(Number),
-          cause: "refusal",
-          thinkingLevel: "auto",
-          fallbackLevel: "auto",
+  // A controller resumed on a fallback registers its claim from a command, not at
+  // `session_start`; the claim reads nothing of the fallback back, and the host makes the return.
+  test("neither controller claim command reads a fallback back or moves the model", async () => {
+    for (const command of ["legion-controller-start", "legion-claim-controller"]) {
+      const sessionId = `ses_controller_${command}`;
+      const controller = await launchedController({ sessionId });
+      const base = controller.context(sessionId);
+      const session: SessionContext = {
+        ...base,
+        sessionManager: {
+          ...base.sessionManager,
+          getBranch: () => [ranOn, walkedTwoHoursAgo, ...controller.models.changes],
         },
-        levels: { [OPUS]: 2 },
-      },
-    ]);
-    // Two hours have passed since that entry, so the controller's next request takes it back.
-    await controller.handlers.get("context")?.({ messages: [] }, session);
-    expect(controller.models.set).toEqual([{ provider: "anthropic", id: "claude-opus-5-5" }]);
-  });
-
-  // The other claim a controller registers by hand: a lost claim recovered, or a takeover from a
-  // session the operator started themselves.
-  test("/legion-claim-controller arms the fallback of the session it claims", async () => {
-    const controller = await launchedController({ sessionId: "ses_controller_manual" });
-    const session = controllerFallbackSession(controller, "ses_controller_manual");
-    controller.models.current = SONNET;
-    const claimCommand = controller.commands.find(
-      (command) => command.name === "legion-claim-controller"
-    );
-    if (claimCommand === undefined) throw new Error("controller claim command was not registered");
-
-    await controller.handlers.get("session_start")?.({}, session);
-    expect(armings(controller)).toEqual([]);
-
-    await claimCommand.handler("", commandContext(session));
-
-    expect(armings(controller)).toEqual([
-      {
-        arming: {
-          restoreTo: OPUS,
-          entryId: "mc-fallback",
-          armedAt: expect.any(Number),
-          dueAt: expect.any(Number),
-          cause: "refusal",
-          thinkingLevel: "auto",
-          fallbackLevel: "auto",
+        models: {
+          list: () => [],
+          current: () => hostModel(controller.models.current),
+          resolve: (spec) => hostModel(spec),
         },
-        levels: { [OPUS]: 2 },
-      },
-    ]);
-    await controller.handlers.get("context")?.({ messages: [] }, session);
-    expect(controller.models.set).toEqual([{ provider: "anthropic", id: "claude-opus-5-5" }]);
-  });
+      };
+      controller.models.current = SONNET;
+      await controller.handlers.get("session_start")?.({}, session);
 
-  // A controller's session change moves the pane onto the new session first, re-claims the
-  // controller there, and reads the new session's fallback only after that. The old session's
-  // arming still has its return's timer, and one that fires while the re-claim runs has no session
-  // to make its return into: the new session's transcript gets nothing of the old one's.
-  test("a return timer that fires during a controller's re-claim writes nothing to the new session", async () => {
-    let holdRoleClaim = false;
-    const roleClaimReached = Promise.withResolvers<void>();
-    const roleClaimHeld = Promise.withResolvers<void>();
-    const controller = await launchedController({
-      sessionId: "ses_controller_timer_before",
-      roleClaim: async () => {
-        if (!holdRoleClaim) return undefined;
-        roleClaimReached.resolve();
-        await roleClaimHeld.promise;
-        return undefined;
-      },
-    });
-    const before = controllerFallbackSession(controller, "ses_controller_timer_before");
-    controller.models.current = SONNET;
-    await controller.handlers.get("session_start")?.({}, before);
-    expect(await runStartCommand(controller, before)).toEqual([]);
-    // The claim armed the branch's fallback, its wait already over, and set its return's timer,
-    // which the host has not run yet.
-    expect(armings(controller)).toHaveLength(1);
+      if (command === "legion-controller-start") {
+        expect(await runStartCommand(controller, session)).toEqual([]);
+      } else {
+        const claimCommand = controller.commands.find((each) => each.name === command);
+        if (claimCommand === undefined) throw new Error(`${command} was not registered`);
+        await claimCommand.handler("", commandContext(session));
+      }
+      await runHooks(controller, session);
 
-    // A `/new`: a session of its own, whose branch holds no fallback.
-    const fresh = controllerFallbackSession(controller, "ses_controller_timer_after");
-    const after: SessionContext = {
-      ...fresh,
-      sessionManager: { ...fresh.sessionManager, getBranch: () => [ranOn] },
-    };
-    holdRoleClaim = true;
-    const switched = controller.handlers.get("session_switch")?.({ reason: "new" }, after);
-    await roleClaimReached.promise;
-
-    // The timer fires while the re-claim waits on the role claim.
-    await runScheduledTimeouts();
-    expect(armings(controller)).toHaveLength(1);
-    expect(controller.models.set).toEqual([]);
-
-    roleClaimHeld.resolve();
-    await switched;
-  });
-
-  // What the host actually hands a command: a `CommandContext` and nothing of a session's — no
-  // `models`, no `modelRegistry`, no `setTimeout`. Arming a branch that already sits on a
-  // fallback reads the branch alone, so a claim command's own context is enough for it, and
-  // `CommandContext.sessionManager` types the branch read it makes.
-  test("/legion-claim-controller arms the fallback from a context with a command's members alone", async () => {
-    const controller = await launchedController({ sessionId: "ses_controller_command" });
-    controller.models.current = SONNET;
-    const claimCommand = controller.commands.find(
-      (command) => command.name === "legion-claim-controller"
-    );
-    if (claimCommand === undefined) throw new Error("controller claim command was not registered");
-    const context: CommandContext = {
-      cwd: paneWorkspaceDirectory(),
-      sessionManager: {
-        getSessionId: () => "ses_controller_command",
-        getSessionFile: () => "/tmp/ses_controller_command.jsonl",
-        ensureOnDisk: async () => undefined,
-        getBranch: () => [ranOn, walkedTwoHoursAgo, ...controller.models.changes],
-      },
-      ui: { notify: () => undefined },
-      isIdle: () => true,
-    };
-
-    // Envoy's role bridge claims through the session it saw start, which a command context is
-    // never one of (`createControllerSession`'s `envoyContext`), and the operator's controller
-    // arms nothing at startup: the claim command below is the only read of this branch.
-    await controller.handlers.get("session_start")?.(
-      {},
-      controllerFallbackSession(controller, "ses_controller_command")
-    );
-    expect(armings(controller)).toEqual([]);
-
-    await claimCommand.handler("", context);
-
-    expect(armings(controller)).toEqual([
-      {
-        arming: {
-          restoreTo: OPUS,
-          entryId: "mc-fallback",
-          armedAt: expect.any(Number),
-          dueAt: expect.any(Number),
-          cause: "refusal",
-          thinkingLevel: "auto",
-          fallbackLevel: "auto",
-        },
-        levels: { [OPUS]: 2 },
-      },
-    ]);
+      expect({ command, records: records(controller), set: controller.models.set }).toEqual({
+        command,
+        records: [],
+        set: [],
+      });
+    }
   });
 });
 

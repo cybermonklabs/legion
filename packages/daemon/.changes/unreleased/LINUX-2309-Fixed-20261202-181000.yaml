@@ -4,10 +4,12 @@ body: |-
     unprompted turn's report with the code `cyber_policy` now clears whatever its status, a 400 or
     a 503 among them: the task goes again to the same session on the provider-error ladder (30 s,
     doubling to 10 minutes), behind a sentence that names the refusal, as for every other error
-    that clears. The plugin has already moved the session to the next model of its chain, and the
-    refused model's cooldown, which no prompt of the daemon's ends, decides when the session goes
-    back to it. Before, the claim failed under cause `cyber_policy` and the issue waited for its
-    architect.
+    that clears. Oh My Pi or the plugin has already moved the session to the next model of its
+    chain, and the refused model's cooldown in Oh My Pi, which no prompt of the daemon's ends,
+    decides when the session goes back to it. Before, the claim failed under cause `cyber_policy`
+    and the issue waited for its architect. The daemon no longer passes
+    `LEGION_REFUSAL_COOLDOWN_MS` or `LEGION_REFUSAL_COOLDOWN_MAX_MS` to the roles it launches,
+    since no plugin reads them.
 time: 2026-12-02T18:10:00Z
 custom:
     Issue: LINUX-2309

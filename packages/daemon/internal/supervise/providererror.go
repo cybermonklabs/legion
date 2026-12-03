@@ -40,11 +40,11 @@ const (
 	// codeCyberPolicy is OpenAI refusing the session's content for cybersecurity risk, or Oh My Pi
 	// holding the request because such a refusal earlier in the session still holds OpenAI's
 	// routes. Oh My Pi sends it with retryable false and with whatever status a gateway relayed the
-	// refusal under, a 503 or a 400 among them. It clears, as every model failure the plugin falls
+	// refusal under, a 503 or a 400 among them. It clears, as every model failure Oh My Pi falls
 	// back from does: the turn goes on in the same session on the next model of its chain, and the
-	// refused model waits out a cooldown, the same for every cause, that only its time ends (no
-	// prompt, message or input ends it); the session goes back to that model once it is over
-	// (pi-shared's fallback-cooldown.ts, dispatch://LINUX-2296/comment/7ff463a6-225f-4e14-9e4b-3f213e7eff98).
+	// refused model waits out a fixed cooldown that only its time ends (no prompt, message or input
+	// ends it); the session goes back to that model once it is over. Oh My Pi's router keeps that
+	// cooldown and makes that return (dispatch://LINUX-2296/comment/7ff463a6-225f-4e14-9e4b-3f213e7eff98).
 	// So it goes on the ladder whatever its status (classifyProviderError), on the result of a
 	// prompt's turn and on the report of a turn that ran none alike, and the cause names it, so the
 	// notice at providerErrorRunTold says which refusal the run is made of.

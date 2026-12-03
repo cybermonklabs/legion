@@ -282,17 +282,6 @@
       "jj": true
     },
     {
-      "script": "refusal-fallback-omp.sh",
-      "go_version_file": "packages/envoy/go.mod",
-      "apt": [],
-      "bun": true,
-      "omp": true,
-      "evidence_variable": "REFUSAL_FALLBACK_EVIDENCE_DIR",
-      "timeout_minutes": 30,
-      "why_hosted": "Run it from a checkout on a Linux host with bash, go and bun (after bun install), as LEGION_OMP_PATH=... bash scripts/e2e/refusal-fallback-omp.sh; install-omp gives it the pinned Oh My Pi, the script builds its own JetStream server with go from packages/envoy, and each pane's model is an HTTP stand-in of the driver's own, so it needs no PostgreSQL, no model route, no tmux and no container; its four sessions drive for twenty-one minutes plus setup",
-      "jj": false
-    },
-    {
       "script": "live-rig-smoke.sh",
       "go_version_file": "packages/daemon/go.mod",
       "apt": [],

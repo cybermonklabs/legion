@@ -154,6 +154,26 @@ export interface SessionContext {
     readonly list: () => readonly HostModel[];
     readonly current: () => HostModel | undefined;
     readonly resolve: (spec: string) => HostModel | undefined;
+    /**
+     * Epoch ms: when the host's own cooldown of `model` ends (its model registry's cooldown of
+     * the model, or OpenAI's `cyber_policy` hold for an OpenAI model or one whose family it cannot
+     * tell), or undefined when the host holds none on it (LINUX-2309's Oh My Pi member). Absent on
+     * the pinned host.
+     */
+    readonly cooldownUntil?: (model: HostModel) => number | undefined;
+    /**
+     * Tells the host that the session left `from` because `from` failed, after `pi.setModel` moved
+     * it: the host cools `from` until `untilMs`, or for its usual cooldown for `reason` (the error
+     * text) without one, records `from` as the model to return to unless a fallback of its own is
+     * already active, and returns there at the first turn after that cooldown ends (LINUX-2309's Oh
+     * My Pi member). A host that has it owns every fallback's cooldown and return, and the plugin's
+     * model fallback keeps neither (`packages/pi-legion/src/model-fallback.ts`). Absent on the
+     * pinned host.
+     */
+    readonly recordFallback?: (
+      from: HostModel,
+      options?: { readonly untilMs?: number; readonly reason?: string }
+    ) => void;
   };
   /**
    * The host's `ctx.compact()`: compacts the session's history. A compaction aborts the turn in
@@ -214,16 +234,6 @@ export interface ModelChangeEntry {
   readonly model?: string;
   readonly role?: string;
   readonly resolvedModelIsFallback?: boolean;
-}
-
-/** The branch entry a thinking-level change leaves (`session/session-entries.ts:143-152` at the
- * pinned tag). */
-export interface ThinkingLevelChangeEntry {
-  readonly type: "thinking_level_change";
-  readonly id: string;
-  readonly timestamp?: string;
-  readonly thinkingLevel?: string | null;
-  readonly configured?: string | null;
 }
 
 /**
@@ -348,6 +358,11 @@ export interface ToolResultEvent {
 /** One of a run's messages, as far as an `agent_end` handler reads it. */
 export interface AgentEndMessage {
   readonly role?: string;
+  /** The provider and the model id the reply came from (`AssistantMessage.provider` and `.model`,
+   * `packages/ai/src/types.ts:1473-1475` at the pinned tag): the model that served this request,
+   * which can differ from the model the session is on once the reply has ended. */
+  readonly provider?: string;
+  readonly model?: string;
   /** How an assistant reply ended: `stop` settled normally, `aborted` was an interrupt, `error` a
    * provider failure, `length` a truncation. */
   readonly stopReason?: string;

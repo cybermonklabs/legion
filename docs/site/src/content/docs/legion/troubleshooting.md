@@ -659,71 +659,30 @@ waits for the compaction's end instead, as everything the claim is owed does. An
 waits for none of this: the daemon publishes the round's message to the role's own topic, and the
 round ends at its bound whether or not a turn of that role succeeds.
 
-**Two provider errors do hold the issue**, for its architect. One is an error whose HTTP status is
-a client error, 400 to 499, that is none of 401, 403, 408 and 429. A malformed request is the case
-it exists for. The other is OpenAI's cyber-policy refusal of the session's content, which Oh My Pi
-gives the code `cyber_policy`, whatever status it came with (a gateway relays it as a 503, and a
-request Oh My Pi held after such a refusal carries none). The claim fails with `why` reading
+**One provider error holds the issue**, for its architect: an error whose HTTP status is a client
+error, 400 to 499, that is none of 401, 403, 408 and 429, and that is no `cyber_policy` refusal
+(below). A malformed request is the case it exists for. The claim fails with `why` reading
 `a provider error that cannot clear ended this claim's turn: <cause>`, where the cause names that
-status, or `OpenAI's cyber_policy refusal of this session's content`, and the hold is the
-architect's to retry or escalate as any held phase is. The claim's own record carries that
-failure under the cause word `provider_error` for the first, and `cyber_policy` for the second,
-with the same sentence as its `detail`; a plugin older than the contract of entry
-20261125174608 (cyber-policy) is served `provider_error` for both.
+status, and the hold is the architect's to retry or escalate as any held phase is. The claim's own
+record carries that failure under the cause word `provider_error`, with the same sentence as its
+`detail`.
 
-**Before a `cyber_policy` refusal reaches the daemon, the plugin tries four times inside the same
-turn.** A content filter is often stochastic, so pi-legion climbs one ladder
-(`packages/pi-legion/src/cyber-policy-ladder.ts`), one try per rung:
-
-1. It sends the refused request again as it was.
-2. It sends the request again with one message appended:
-   `LEGION_CYBER_POLICY_RETRY_MESSAGE`, by default "The provider's content filter blocked your
-   last response. Continue the task, and do not reproduce exploit code, payloads or credentials
-   verbatim; describe them instead."
-3. It compacts the session into a text summary written by the session's model (Oh My Pi's `soft`
-   method, whatever `compaction.methodOrder` says, since provider-native compaction and
-   snapcompact keep the refused text) and sends the request from the summary. The newest turn
-   group, which holds the refused request, is summarized too, so the request no longer carries
-   the refused text; the summary request itself carries it once more. A session with nothing to
-   compact, as a new one is at the shipped `compaction.keepRecentTokens` of 20000, gets the turn
-   Oh My Pi resumes after the empty compaction instead, which sends the request again as it was.
-4. It sends the request again on the first model below the session's own in its
-   `retry.fallbackChains` whose family is the same as the session model's family. For an OpenAI
-   model, that is an OpenAI model. A model whose family Oh My Pi cannot tell (a gateway's alias
-   name) gets no fourth rung. The model returns after the refusal cooldown, as after a content
-   filter's step.
-
-Each rung waits first: `LEGION_CYBER_POLICY_RETRY_WAIT_MS` (15000),
-`LEGION_CYBER_POLICY_MESSAGE_WAIT_MS`, `LEGION_CYBER_POLICY_COMPACT_WAIT_MS` and
-`LEGION_CYBER_POLICY_FALLBACK_WAIT_MS` (25000 each). A wait is 0 to 25000 milliseconds, because Oh
-My Pi gives the plugin's settle handler 30 seconds; a larger value is cut to 25000, with a warning.
-Set these variables, and the message, in `runtime.kubernetes.pod.env` or `runtime.tmux.pane_env`.
-Each rung's request goes as input from outside the session, so Oh My Pi's hold ends for that one
-request, and the next refusal starts the hold again. A compaction whose own summary is refused
-counts as a refused rung, and the fourth rung comes next. A compaction that fails for another
-reason sends the request again as it was, and one that is stopped ends the pass. Once 28 seconds
-have passed since a rung's settle handler started, it starts no model switch and sends nothing,
-because Oh My Pi stops waiting for it at 30; a switch already under way runs to its end, and the
-refusal cooldown brings the model back. An abort ends the pass too. The bound is one pass per
-refusal: each rung once, and no refusal starts another pass until a model answers. The daemon's
-prompt stays open through the pass, so its result is the result of the last rung that ran. If a rung
-succeeds, the agent continues its work and the daemon gets no refusal. Only when the last rung is
-refused does the refusal reach the daemon, with its code, as described below. Two kinds of turn
-get no pass, and their refusal reaches the daemon at once: a refused reply that carries tool
-calls, and a turn that ends while a background job's result is due.
-
-**A pane whose ladder has compacted once runs no background compaction for the rest of its
-process.** To summarize the newest turn group, the ladder registers a `session_before_compact`
-handler at its first compaction. Oh My Pi runs no speculative or background compaction while any
-such handler is registered, and it has no way to remove one, so from then on that pane's
-threshold compactions run in the foreground and hold the turn while they summarize. Only a pane
-whose session model is OpenAI's, refused three times in a row, reaches that rung; no other pane
-changes. The ladder has no setting that turns it off.
-
-**Keep the fallback chain of an OpenAI role inside the OpenAI family.** Oh My Pi itself walks the
-chain on a `cyber_policy` refusal before the plugin sees the turn: when a model of another family
-follows an OpenAI model in `retry.fallbackChains`, Oh My Pi switches to that family at once, and
-the ladder does not run. The ladder's own rungs never change family.
+**OpenAI's `cyber_policy` refusal clears, whatever status it came with.** Oh My Pi gives that
+refusal of the session's content the code `cyber_policy` (a gateway relays it as a 503 or a 400,
+and a request Oh My Pi held after such a refusal carries none). Oh My Pi moves the session to the
+next model of its `retry.fallbackChains` that is not cooling, in the same session, and pi-legion
+reads the refusal as a content filter, as it reads every provider's, so where Oh My Pi left the
+session on the refused model it steps the session down itself. Oh My Pi cools every OpenAI route
+for `retry.cyberPolicyCooldownMs` (one hour by default) and sends no request to one while that
+cooldown runs; the first turn after it ends goes back to the session's own model. Nothing else
+ends that cooldown (dispatch://LINUX-2296/comment/7ff463a6-225f-4e14-9e4b-3f213e7eff98): no prompt
+of the daemon's, no message and no input. pi-legion keeps no cooldown and makes no return of its
+own. The daemon sends the task again on the ladder above, as for every error that clears, and the
+re-sent prompt and the `provider-errors` notice name `OpenAI's cyber_policy refusal of this
+session's content`. The return sends the session's history to OpenAI again, the refused content
+included, so a session OpenAI refuses again falls back again and cools again. The cyber_policy
+ladder that retried the refused request four times inside the turn is removed, with its
+`LEGION_CYBER_POLICY_*` settings.
 
 **A claim a daemon before this release failed under `cyber_policy` is retried as any claim a
 provider error failed.** One rule holds for every model fallback
@@ -755,14 +714,14 @@ stopped, take the key off:
 message, a background job's result — has no prompt result, so the daemon judges it from the
 plugin's turn-outcome report, which carries the HTTP status the provider answered, the code
 `cyber_policy` where Oh My Pi's own classifier marks the refusal as one, and marks the turn
-`unprompted`. The same rule holds: a status that cannot clear, or the code, fails the claim at
-once, with `why` reading `a provider error that cannot clear ended a turn this claim's agent ran
-with no prompt of the daemon's: <cause>`, holds the issue under the cause word `provider_error` or
-`cyber_policy`, and so ends the plugin's reminders. Any other refusal, or one whose report carries
-no status and no code, fails nothing and logs `supervise: a turn that ran no prompt of the daemon's
-ended in a provider error`; the reminders keep their pace of one every 5 minutes, and the turn
-counts in the claim's run of provider-error turns below. Nothing is sent again for such a turn: it
-carried no task.
+`unprompted`. The same rule holds: a status that cannot clear fails the claim at once, with `why`
+reading `a provider error that cannot clear ended a turn this claim's agent ran with no prompt of
+the daemon's: <cause>`, holds the issue under the cause word `provider_error`, and so ends the
+plugin's reminders. Any other refusal fails nothing, the code `cyber_policy` whatever its status
+among them, and one whose report carries no status and no code, and logs `supervise: a turn that
+ran no prompt of the daemon's ended in a provider error`; the reminders keep their pace of one
+every 5 minutes, and the turn counts in the claim's run of provider-error turns below. Nothing is
+sent again for such a turn: it carried no task.
 
 **After six turns of one claim in a row have ended in a provider error**, whether a prompt of the
 daemon's ran them or not, the daemon tells once, as `provider-errors on <KEY>`, with the run, the
