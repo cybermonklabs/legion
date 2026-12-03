@@ -265,7 +265,7 @@ var ItemRowWriters = map[string]map[string]string{
 			"its tables are refs and the item block-ref tables, no item row",
 	},
 	"internal/dispatch/store/repo_rename_pass.go": {
-		"collisionsIn": repoRenamePassException,
+		"collisionsOn": repoRenamePassException,
 		"nameWrite":    repoRenamePassException,
 		"urlWrite":     repoRenamePassException,
 	},

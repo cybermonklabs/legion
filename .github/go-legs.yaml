@@ -341,6 +341,7 @@ packages/envoy:
       - internal/dispatch/graphcensus           # 24 s
       - internal/dispatch/redeliver             # 22 s
       - internal/dispatch/identity              # 14 s
+      - internal/dispatch/prclose              # 12 s (local Postgres run)
       - internal/dispatch/texttreefill          # 9 s
       - internal/dispatch/githubapi             # 1 s
       - internal/dispatch/agentstream

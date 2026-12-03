@@ -96,7 +96,7 @@ var itemRowLockNoRow = map[string]map[string]string{
 		"settleOwedStatement": itemRowCallersTransaction,
 	},
 	"internal/dispatch/store/repo_rename_pass.go": {
-		"collisionsIn": itemRowNoOwnerLock,
+		"collisionsOn": itemRowNoOwnerLock,
 		"nameWrite":    itemRowNoOwnerLock,
 		"urlWrite":     itemRowNoOwnerLock,
 	},

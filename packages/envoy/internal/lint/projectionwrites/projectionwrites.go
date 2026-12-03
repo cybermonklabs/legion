@@ -129,7 +129,7 @@ var RuntimeTableSites = []RuntimeTableSite{
 	// rows the new name would collide with in them, none of which is projected.
 	{Function: Function{"internal/dispatch/store/repo_rename_pass.go", "store.nameWrite"}, Verb: "update", Table: "table"},
 	{Function: Function{"internal/dispatch/store/repo_rename_pass.go", "store.urlWrite"}, Verb: "update", Table: "table"},
-	{Function: Function{"internal/dispatch/store/repo_rename_pass.go", "store.collisionsIn"}, Verb: "delete from", Table: "table"},
+	{Function: Function{"internal/dispatch/store/repo_rename_pass.go", "store.collisionsOn"}, Verb: "delete from", Table: "table"},
 	// A migration runner's version table, which its caller names: schema_migrations for
 	// Dispatch's store (store.versionTable) and the broker's own for the broker. pgmigrate
 	// records each migration it applies and fills the identity of a row an earlier runner wrote;
