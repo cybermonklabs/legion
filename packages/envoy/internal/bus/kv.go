@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strconv"
 	"strings"
 	"time"
 
@@ -698,6 +699,65 @@ func IsCASConflict(err error) bool {
 // 10164, which nats.APIError's Is matches by code.
 var wrongLastSequenceReplicated = &nats.APIError{Code: 400, ErrorCode: nats.JSErrCodeStreamWrongLastSequenceConstant}
 
+// mapKVRevisionMismatch mirrors nats.go's mapRevisionMismatch (kv.go:769-773):
+// JetStream answers a failed Nats-Expected-Last-Subject-Sequence with code
+// 10071, or 10164 on a replicated stream; wrapping with
+// nats.ErrKeyRevisionMismatch gives DeleteWithHeader callers the same
+// compare-and-swap error values as Delete.
+func mapKVRevisionMismatch(err error) error {
+	var apiErr *nats.APIError
+	if errors.As(err, &apiErr) && (apiErr.ErrorCode == nats.JSErrCodeStreamWrongLastSequence || apiErr.ErrorCode == nats.JSErrCodeStreamWrongLastSequenceConstant) {
+		return fmt.Errorf("%w: %w", err, nats.ErrKeyRevisionMismatch)
+	}
+	return err
+}
+
+// HeaderDeletes is a bucket handle that handles a conditional delete carrying
+// headers (DeleteWithHeader) in place of the bucket's stream: the fault seam
+// for a test whose wrapper of a handle (NewKeyValue, KeyValue.Legacy) plants a
+// fault in or counts every delete of the bucket, header deletes included.
+// DeleteWithHeader asks a handle that implements it after its own key checks
+// and sends nothing to the stream. No nats.go handle implements it.
+type HeaderDeletes interface {
+	DeleteWithHeader(key string, revision uint64, header nats.Header) error
+}
+
+// DeleteWithHeader writes a conditional delete marker for key fenced on
+// revision, carrying a copy of header beside KV-Operation: DEL and
+// Nats-Expected-Last-Subject-Sequence: <revision>. It publishes on
+// `$KV.<bucket>.<key>` through a JetStream context on the handle's connection,
+// keeping Delete's key checks, refusal reporting and compare-and-swap error
+// mapping (nats.ErrKeyRevisionMismatch for codes 10071 and 10164) so
+// IsCASConflict reads its conflict as it reads Delete's. The caller's header
+// map is never mutated.
+func (kv KeyValue) DeleteWithHeader(key string, revision uint64, header nats.Header) error {
+	if err := kv.check(key, putOverhead(kv.Bucket())); err != nil {
+		return err
+	}
+	if !natsKeyValid(key) {
+		return kvAnswer(key, nats.ErrInvalidKey)
+	}
+	if deletes, ok := kv.legacy.(HeaderDeletes); ok {
+		return deletes.DeleteWithHeader(key, revision, header)
+	}
+	msg := nats.NewMsg("$KV." + kv.Bucket() + "." + key)
+	for k, vals := range header {
+		copied := make([]string, len(vals))
+		copy(copied, vals)
+		msg.Header[k] = copied
+	}
+	msg.Header.Set(kvOperationHeader, kvDeleteMarker)
+	msg.Header.Set(nats.ExpectedLastSubjSeqHdr, strconv.FormatUint(revision, 10))
+	js, err := JetStreamOn(kv.streams.Conn(), nats.MaxWait(RequestTimeout))
+	if err != nil {
+		return kvAnswer(key, err)
+	}
+	_, err = refusedAfterOn(kv, kv.keySubjects(key), func() (struct{}, error) {
+		_, err := js.PublishMsg(msg)
+		return struct{}{}, err
+	})
+	return kvAnswer(key, mapKVRevisionMismatch(err))
+}
 func (kv KeyValue) Delete(key string, opts ...nats.DeleteOpt) error {
 	if err := kv.check(key, putOverhead(kv.Bucket())); err != nil {
 		return err
