@@ -5,6 +5,7 @@ import { NO_ROUTE_MESSAGE_PREFIX } from "@legion/contracts/dispatch-api-constant
 import { realClock } from "../__tests__/fake-clock";
 import { nextFrame } from "../__tests__/frames";
 import { createApiClient } from "../api/client";
+import type * as BrowserTimings from "./browser-timings";
 import {
   beginNamedPress,
   DISPATCH_TIMING,
@@ -19,7 +20,6 @@ import {
   startBrowserVisit,
   startNamedRequest,
 } from "./browser-timings";
-import type * as BrowserTimings from "./browser-timings";
 import * as rum from "./rum";
 import { readRumConfig, scrubRumEvent } from "./rum";
 
@@ -475,14 +475,7 @@ test("an issue answer pressed in the margin card beside the main content gives i
   }
 });
 
-test.each([
-  "element",
-  "timeout",
-  "hidden",
-  "hidden early",
-  "navigation",
-  "sign-out",
-] as const)(
+test.each(["element", "timeout", "hidden", "hidden early", "navigation", "sign-out"] as const)(
   "first-screen mark on %s uses only an observed paint or a saved frame bound",
   async (outcome) => {
     // A static import would share the first-visit flag and the page-lifetime observer across cases.
