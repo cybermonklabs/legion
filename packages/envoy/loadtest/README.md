@@ -3155,6 +3155,11 @@ that holds the capture's commands.
 | `issue_reads_census.go` | The reader of the census's JSON lines: each issue, project and session it found, and the artifact each document reference and artifact id resolves to |
 | `issue_reads_rates.go` | The workload file's form, R1's variants (`issueReadVariants`) with their forms, and `loadgen issue-reads-rates` |
 | `issue_reads.go` | `loadgen issue-reads`, the driver |
+| `issue_reads_shapes.go` | `loadgen issue-reads-shapes`: the census (one file or several) as the shape file of `seed-issue-shape` (`internal/dispatch/cmd/seed-issue-shape`), and the placeholder map extended |
+| `issue_reads_capture.go` | `loadgen issue-reads-capture-writes`: `writes.json` from production's answers, sizes, structures and placeholders alone |
+| `issue_reads_writes.go` | `writes.json`'s form, and `loadgen issue-reads-writes`: the writes on the seeded stack the SQL seed cannot make, then `targets.json` |
+| `issue_reads_text.go` | A document's block structure (`documentStructure`) and synthetic text of a structure at an exact size (`structuredMarkdown`) |
+| `issue_reads_readback.go` | `loadgen issue-reads-readback`: every count of the shapes read back through the stack's API |
 | `issue-reads-workload.json` | The workload file the driver sends. Until the census and the day's rates are read it holds every variant at its rate from the capture's route totals over a small placeholder population, and its `baseline.source` says `pending` |
 | `testdata/issue-reads/rates-lines.log`, `access-production.log` | Production's lines of each document target kind, and of each route of R1 by status, redacted by `issue-reads-redact` |
 | `testdata/issue-reads/census-sample.jsonl` | A synthetic census of the placeholders the reads of R1 in `rates-lines.log` name, and of the v2 issue read's issue in `access-production.log`, in the census's line form (one JSON object a line) |
@@ -3196,6 +3201,19 @@ packages/envoy/loadtest/stack.sh loadgen issue-reads-rates -sample sample.log.gz
 # The driver, on the stack in stack.json, after the seed (targets.json) and the dry pass (forms.json).
 packages/envoy/loadtest/stack.sh loadgen issue-reads -workload loadtest/issue-reads-workload.json -targets targets.json \
   -forms forms.json -duration 30m -out <step dir> [-rng-seed N] [-max-in-flight N]
+# The shape file of the seed from the census (-census once for each file; a target two files name
+# is read once), the map extended where it exists; with -text-targets writes.json the documents the
+# writes upload the newest version of are marked, so the SQL seed writes every version but that one.
+packages/envoy/loadtest/stack.sh loadgen issue-reads-shapes -census census.jsonl [-census census-2.jsonl] \
+  -map-out map.json -shapes-out shapes.json [-text-targets writes.json]
+# What production answers for the writes, read with the pod's own Dispatch credential (DISPATCH_URL,
+# DISPATCH_TOKEN_FILE) at 5 reads a second at most; sizes, structures and placeholders alone.
+packages/envoy/loadtest/stack.sh loadgen issue-reads-capture-writes -census census.jsonl -map map.json \
+  -out writes.json [-workload loadtest/issue-reads-workload.json]
+# On the seeded stack in stack.json, Dispatch running: the writes, then targets.json.
+packages/envoy/loadtest/stack.sh loadgen issue-reads-writes -shapes shapes.json -writes writes.json -targets-out targets.json
+# Every count of the shapes read back through the stack's API; exit 1 on a difference.
+packages/envoy/loadtest/stack.sh loadgen issue-reads-readback -shapes shapes.json -targets targets.json -skeletons skeletons.json
 ```
 
 `issue-reads-rates` holds each route the baseline publishes a count of to that count: a total
@@ -3211,16 +3229,45 @@ and refuses a plan that gives a cohort issue fewer than 30 v1 issue reads. It wr
 sent, answered, dropped at `-max-in-flight` and failed on transport, and each variant's answer
 statuses) and `meta.json` (`window_start`, `window_end`) into the step directory.
 
+The seed and its tools run in this order: `issue-reads-shapes` (the shapes and the map), then
+`issue-reads-capture-writes` (`writes.json`, which needs the map), then `issue-reads-shapes` again
+with `-text-targets writes.json`, which keeps every placeholder of the map and marks the text
+targets and the coverage targets' specs and sets each served JSON file's gzip size; then the seed
+(`seed-issue-shape`, its package doc), then `issue-reads-writes` on the running stack, then
+`issue-reads-readback`. The census's reads disagree where a page was read after an issue's line
+(an artifact with a version more, say): `issue-reads-shapes` keeps each artifact the census names
+one by one as it names it, makes the issue's other artifacts of what its counts leave, and prints
+each kind of adjustment with its count. A version a line targets is served: the seed writes a file
+version's bytes in full and the writes give a Markdown version its structure. `writes.json` holds,
+beside the contract's `documents`, `coverage` and `steps`, the structure of every other served
+Markdown version (`versions`) and the gzip size of every served JSON file version (`files`), and
+for a live text that is no newest version its size and structure (`live.bytes`, `live.blocks`).
+
+`issue-reads-writes` uploads each text target's newest version, text of its structure that
+renders to its size, and writes each coverage target's spec and serving blocks (on its first
+seeded child, which no count holds) and each steps target's plan and step rows through the
+daemon's routes. No route leaves a live text other than the newest version, so for a live text
+production answered as an older version or as none it stores the live state directly: a scratch
+document of project `SRC` is uploaded with the live text, and its stored history replaces the
+target's, the older version's row taking the same text (its doc comment says how).
+`issue-reads-readback` holds the counts alone until this build holds the skeleton comparison, and
+says so.
+
 ### Its tests
 
 `TestTheFixturesHoldNoProductionIdentity` holds the redaction and every committed file under
 `testdata/issue-reads/`: no `@`, no key that is no placeholder, no uuid but the placeholder uuids,
 and no field outside its placeholders. `TestTheRatesReachEachSeededTarget` builds the rates of
-`rates-lines.log` over `census-sample.jsonl`. `TestTheDriverSpreadsEachVariantByItsWeights` holds
-the driver's draw to the weights. In `internal/dispatch/api`, which holds the route table,
-`TestTheIssueReadsWorkloadNamesEveryRouteOfR1` holds the workload to the inventory of R1's routes,
-and `TestEveryHiddenQueryRouteMeasuresEveryFormOfItsQuery` holds each route's forms to its
-declared query.
+`rates-lines.log` over `census-sample.jsonl`. `TestTheShapesHoldTheCensusCounts` converts
+`census-sample.jsonl` and holds every count of it to the shapes, read once as one file and once
+as two that share lines, with a lost artifact and a changed count as its negative controls;
+`TestTheTextTargetsMarkTheDocumentsTheWritesUpload` holds the marks `writes.json` makes, and
+`TestTheWritesTextHoldsTheRecordedStructure` the writes' text to its structure and its exact size.
+`TestTheDriverSpreadsEachVariantByItsWeights` holds the driver's draw to the weights. In
+`internal/dispatch/api`, which holds the route table, `TestTheIssueReadsWorkloadNamesEveryRouteOfR1`
+holds the workload to the inventory of R1's routes, and
+`TestEveryHiddenQueryRouteMeasuresEveryFormOfItsQuery` holds each route's forms to its declared
+query.
 
 ## The guard
 

@@ -1,0 +1,457 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"maps"
+	"net/http"
+	"net/url"
+	"os"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// loadgen issue-reads-capture-writes reads production's answers for the writes the SQL seed
+// cannot make, with the pod's own Dispatch credential (DISPATCH_URL, DISPATCH_TOKEN_FILE, as
+// replay-fetch reads them) and at most -rate reads a second, and records of them only sizes,
+// structures, counts and placeholders (writes.json, the contract of the run's tools): for each
+// document an artifact line of the census targets, its text read (production's live text: its
+// size and block structure, and which version it is, newest, an older one by its distance from
+// the newest, or none, from the answer's unsettled and version) and its newest version's own
+// text; each other Markdown version a line targets, its structure; each JSON file version a line
+// targets, the gzip size of its bytes; each coverage target's GET /api/v1/issues/{key}/coverage
+// and each steps target's GET /api/v1/issues/{key}/steps. The coverage and steps targets are the
+// issues the workload's coverage and steps variants weigh (-workload), or every issue of the
+// census where no workload is given. No production text, slug, name, session id or caller enters
+// the file; the map from each production name to its placeholder (-map, the one
+// issue-reads-shapes writes) gives every placeholder.
+
+// captureRun is one capture: production's client, the pace, the placeholders and what it found.
+type captureRun struct {
+	base, token string
+	client      *http.Client
+	pace        *time.Ticker
+	ph          *placeholders
+	reads       int
+	skipped     map[string]int
+}
+
+// get reads path from production at the run's pace and answers its status and body.
+func (c *captureRun) get(ctx context.Context, path string) (int, []byte, error) {
+	<-c.pace.C
+	c.reads++
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+path, nil)
+	if err != nil {
+		return 0, nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	req.Header.Set("User-Agent", "loadgen-issue-reads/capture-writes")
+	resp, err := c.client.Do(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	return resp.StatusCode, body, err
+}
+
+// getJSON reads path and decodes its 200 answer into v; any other status is the capture's
+// failure, naming the path's placeholder target and never the path.
+func (c *captureRun) getJSON(ctx context.Context, path, target string, v any) error {
+	status, body, err := c.get(ctx, path)
+	if err != nil {
+		return fmt.Errorf("read %s: %w", target, err)
+	}
+	if status != http.StatusOK {
+		return fmt.Errorf("read %s: production answers %d", target, status)
+	}
+	if err := json.Unmarshal(body, v); err != nil {
+		return fmt.Errorf("read %s: %w", target, err)
+	}
+	return nil
+}
+
+// runIssueReadsCaptureWrites is loadgen issue-reads-capture-writes.
+func runIssueReadsCaptureWrites(args []string) error {
+	fs := flag.NewFlagSet("issue-reads-capture-writes", flag.ExitOnError)
+	var census censusFiles
+	fs.Var(&census, "census", "a census file (census.sh's JSON lines); give it once for each")
+	mapFile := fs.String("map", "", "map.json: each production name and its placeholder (issue-reads-shapes' -map-out)")
+	out := fs.String("out", "", "writes.json")
+	workloadFile := fs.String("workload", "", "the workload file whose coverage and steps variants name the coverage and steps targets (default: every issue of the census)")
+	rate := fs.Float64("rate", 5, "production reads a second at most")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
+	}
+	if len(census) == 0 || *mapFile == "" || *out == "" {
+		return errors.New("-census, -map and -out are required")
+	}
+	if *rate <= 0 || *rate > 5 {
+		return errors.New("-rate is at most 5 reads a second, the pace production's capture keeps")
+	}
+	base, tokenFile := os.Getenv("DISPATCH_URL"), os.Getenv("DISPATCH_TOKEN_FILE")
+	if base == "" || tokenFile == "" {
+		return errors.New("DISPATCH_URL and DISPATCH_TOKEN_FILE must be set: the pod's own Dispatch credential")
+	}
+	token, err := os.ReadFile(tokenFile)
+	if err != nil {
+		return fmt.Errorf("read DISPATCH_TOKEN_FILE: %w", err)
+	}
+	read, placeholderCensus, err := readShapesCensus(census)
+	if err != nil {
+		return err
+	}
+	if _, err := os.Stat(*mapFile); err != nil {
+		return fmt.Errorf("-map: %w", err)
+	}
+	ph, err := readPlaceholders(*mapFile, placeholderCensus)
+	if err != nil {
+		return err
+	}
+	coverage, steps, err := captureIssueTargets(read, ph, *workloadFile)
+	if err != nil {
+		return err
+	}
+	c := &captureRun{base: strings.TrimRight(base, "/"), token: strings.TrimSpace(string(token)),
+		client: &http.Client{Timeout: 120 * time.Second}, pace: time.NewTicker(time.Duration(float64(time.Second) / *rate)),
+		ph: ph, skipped: map[string]int{}}
+	defer c.pace.Stop()
+	ctx := context.Background()
+	writes := writesFile{Documents: []writesDocument{}, Coverage: []writesCoverage{}, Steps: []writesSteps{}}
+	started := time.Now()
+	if err := c.captureArtifacts(ctx, read, &writes); err != nil {
+		return err
+	}
+	if err := c.captureCoverage(ctx, coverage, &writes); err != nil {
+		return err
+	}
+	if err := c.captureSteps(ctx, steps, &writes); err != nil {
+		return err
+	}
+	if err := writeJSONOut(*out, writes, false); err != nil {
+		return err
+	}
+	fmt.Printf("issue-reads-capture-writes: %d production reads in %s: %d text targets, %d served Markdown versions, %d JSON files, %d coverage and %d steps targets\n",
+		c.reads, time.Since(started).Round(time.Second), len(writes.Documents), len(writes.Versions), len(writes.Files), len(writes.Coverage), len(writes.Steps))
+	for _, why := range slices.Sorted(maps.Keys(c.skipped)) {
+		fmt.Printf("issue-reads-capture-writes: left out %d: %s\n", c.skipped[why], why)
+	}
+	return nil
+}
+
+// captureIssueTargets is the production keys of the coverage and the steps targets: the issues
+// the workload's v1-issue-coverage and v1-issue-steps variants weigh, through the map back to
+// production's keys, or every issue of the census.
+func captureIssueTargets(census *shapesCensus, ph *placeholders, workloadFile string) (coverage, steps []string, err error) {
+	if workloadFile == "" {
+		for _, line := range census.issues {
+			coverage, steps = append(coverage, line.Key), append(steps, line.Key)
+		}
+		return coverage, steps, nil
+	}
+	var w struct {
+		Variants []struct {
+			Name    string `json:"name"`
+			Weights []struct {
+				Target struct {
+					Issue string `json:"issue"`
+				} `json:"target"`
+			} `json:"weights"`
+		} `json:"variants"`
+	}
+	if err := readJSONFile(workloadFile, &w); err != nil {
+		return nil, nil, err
+	}
+	production := map[string]string{}
+	for key, placeholder := range ph.Issues {
+		production[placeholder] = key
+	}
+	for _, v := range w.Variants {
+		var into *[]string
+		switch v.Name {
+		case "v1-issue-coverage":
+			into = &coverage
+		case "v1-issue-steps":
+			into = &steps
+		default:
+			continue
+		}
+		for _, weight := range v.Weights {
+			key, ok := production[weight.Target.Issue]
+			if !ok {
+				return nil, nil, fmt.Errorf("the workload's %s weighs %s, which the map names no production issue for", v.Name, weight.Target.Issue)
+			}
+			*into = append(*into, key)
+		}
+	}
+	return coverage, steps, nil
+}
+
+// placeholderOf is the artifact's placeholder name and its owner's as the map holds them.
+func (c *captureRun) placeholderOf(known *knownArtifact) (artifact, ownerKind, owner string, ok bool) {
+	ph, held := c.ph.Artifacts[known.row.ID]
+	if !held {
+		return "", "", "", false
+	}
+	switch known.row.OwnerKind {
+	case "issue":
+		owner, ok = c.ph.Issues[known.row.Owner]
+	case "project":
+		owner, ok = c.ph.Projects[known.row.Owner]
+	case "session":
+		owner, ok = c.ph.Sessions[known.row.Owner]
+	}
+	return ph.Name, known.row.OwnerKind, owner, ok
+}
+
+// captureArtifacts reads each artifact a line of the census targets: a document's text and its
+// newest version's text, each other Markdown version a line serves, and each served JSON file
+// version's bytes.
+func (c *captureRun) captureArtifacts(ctx context.Context, census *shapesCensus, writes *writesFile) error {
+	for _, id := range census.order {
+		known := census.artifacts[id]
+		served := []seedRead{}
+		for _, number := range slices.Sorted(maps.Keys(known.reads)) {
+			if r := known.reads[number]; r.Served {
+				served = append(served, r)
+			}
+		}
+		if len(served) == 0 {
+			continue
+		}
+		name, ownerKind, owner, ok := c.placeholderOf(known)
+		if !ok {
+			return fmt.Errorf("the map holds no placeholder of an artifact the census targets: run issue-reads-shapes with this census and -map-out first")
+		}
+		versions := "/api/v1/artifacts/" + url.PathEscape(id) + "/versions/"
+		textTarget := known.row.Kind == "doc" && known.reads[known.row.Newest].Representation == "markdown"
+		if textTarget {
+			document, err := c.captureDocument(ctx, id, name, ownerKind, owner, known.row.Newest)
+			if err != nil {
+				return err
+			}
+			writes.Documents = append(writes.Documents, document)
+		}
+		for _, r := range served {
+			switch {
+			case r.Representation == "markdown" && (!textTarget || r.Number != known.row.Newest):
+				var version struct {
+					Markdown string `json:"markdown"`
+				}
+				if err := c.getJSON(ctx, versions+strconv.Itoa(r.Number), name, &version); err != nil {
+					return err
+				}
+				blocks, err := documentStructure(version.Markdown)
+				if err != nil {
+					c.skipped["a served Markdown version whose structure does not parse"]++
+					continue
+				}
+				writes.Versions = append(writes.Versions, writesVersion{Artifact: name, OwnerKind: ownerKind, Owner: owner,
+					Number: r.Number, Bytes: len(version.Markdown), Blocks: blocks})
+			case r.Representation == "bytes" && jsonMediaType(r.Mime):
+				status, body, err := c.get(ctx, versions+strconv.Itoa(r.Number)+"?download=true")
+				if err != nil || status != http.StatusOK {
+					return fmt.Errorf("download version %d of %s: %d %v", r.Number, name, status, err)
+				}
+				writes.Files = append(writes.Files, writesFileVersion{Artifact: name, OwnerKind: ownerKind, Owner: owner,
+					Number: r.Number, Bytes: int64(len(body)), GzipBytes: gzipLength(body)})
+			}
+		}
+	}
+	return nil
+}
+
+// captureDocument reads one text target: its newest version's text, of the number the census
+// gives, and its text read, whose unsettled and version say which version the live text is.
+func (c *captureRun) captureDocument(ctx context.Context, id, name, ownerKind, owner string, newest int) (writesDocument, error) {
+	document := writesDocument{Artifact: name, OwnerKind: ownerKind, Owner: owner}
+	var version struct {
+		Markdown string `json:"markdown"`
+	}
+	if err := c.getJSON(ctx, "/api/v1/artifacts/"+url.PathEscape(id)+"/versions/"+strconv.Itoa(newest), name, &version); err != nil {
+		return document, err
+	}
+	blocks, err := documentStructure(version.Markdown)
+	if err != nil {
+		return document, fmt.Errorf("the structure of %s's newest version: %w", name, err)
+	}
+	document.Newest = writesText{Number: newest, Bytes: len(version.Markdown), Blocks: blocks}
+	var text struct {
+		Markdown  string `json:"markdown"`
+		Unsettled bool   `json:"unsettled"`
+		Version   *int   `json:"version"`
+	}
+	if err := c.getJSON(ctx, "/api/v1/artifacts/"+url.PathEscape(id)+"/text", name, &text); err != nil {
+		return document, err
+	}
+	switch {
+	case text.Unsettled || text.Version == nil:
+		document.Live = writesLive{Matches: "none"}
+	case *text.Version >= newest:
+		document.Live = writesLive{Matches: "newest"}
+		if *text.Version > newest {
+			c.skipped["a text target production wrote a version past the census's newest of (taken as its newest)"]++
+		}
+		return document, nil
+	default:
+		document.Live = writesLive{Matches: "older", Distance: newest - *text.Version}
+	}
+	live, err := documentStructure(text.Markdown)
+	if err != nil {
+		return document, fmt.Errorf("the structure of %s's live text: %w", name, err)
+	}
+	document.Live.Bytes, document.Live.Blocks = len(text.Markdown), live
+	return document, nil
+}
+
+// jsonMediaType says mime is a JSON media type, which the server gzips (compressibleAnswer).
+func jsonMediaType(mime string) bool {
+	base, _, _ := strings.Cut(strings.ToLower(mime), ";")
+	base = strings.TrimSpace(base)
+	return base == "application/json" || strings.HasSuffix(base, "+json")
+}
+
+// captureCoverage reads each coverage target's coverage: whether it has a plan, and each
+// requirement's counts of what serves it.
+func (c *captureRun) captureCoverage(ctx context.Context, keys []string, writes *writesFile) error {
+	for _, key := range keys {
+		placeholder, ok := c.ph.Issues[key]
+		if !ok {
+			return fmt.Errorf("the map holds no placeholder of a coverage target")
+		}
+		var coverage struct {
+			HasPlan      bool `json:"has_plan"`
+			Requirements []struct {
+				Checks    int `json:"checks"`
+				PlanTasks int `json:"plan_tasks"`
+			} `json:"requirements"`
+		}
+		if err := c.getJSON(ctx, "/api/v1/issues/"+url.PathEscape(key)+"/coverage", placeholder, &coverage); err != nil {
+			return err
+		}
+		entry := writesCoverage{Issue: placeholder, HasPlan: coverage.HasPlan, Requirements: []writesRequirement{}}
+		for _, r := range coverage.Requirements {
+			entry.Requirements = append(entry.Requirements, writesRequirement{Checks: r.Checks, PlanTasks: r.PlanTasks})
+		}
+		writes.Coverage = append(writes.Coverage, entry)
+	}
+	return nil
+}
+
+// captureSteps reads each steps target's tasks and step rows, every task id, session, agent,
+// model and role key replaced by a placeholder and every report by its size.
+func (c *captureRun) captureSteps(ctx context.Context, keys []string, writes *writesFile) error {
+	for _, key := range keys {
+		placeholder, ok := c.ph.Issues[key]
+		if !ok {
+			return fmt.Errorf("the map holds no placeholder of a steps target")
+		}
+		var answer struct {
+			Tasks []struct {
+				Task    string    `json:"task"`
+				Needs   *[]string `json:"needs"`
+				Planned []struct {
+					Name string `json:"name"`
+				} `json:"planned"`
+				Steps []struct {
+					Step       int        `json:"step"`
+					Kind       string     `json:"kind"`
+					Role       string     `json:"role"`
+					Type       string     `json:"type"`
+					Agent      string     `json:"agent"`
+					Session    string     `json:"session"`
+					Model      string     `json:"model"`
+					Generation int64      `json:"generation"`
+					StartedAt  *time.Time `json:"started_at"`
+					EndedAt    *time.Time `json:"ended_at"`
+					Result     string     `json:"result"`
+					ReturnedTo *int       `json:"returned_to"`
+					Report     *string    `json:"report"`
+				} `json:"steps"`
+			} `json:"tasks"`
+		}
+		if err := c.getJSON(ctx, "/api/v1/issues/"+url.PathEscape(key)+"/steps", placeholder, &answer); err != nil {
+			return err
+		}
+		names := stepNames{tasks: map[string]string{}, values: map[string]string{}}
+		entry := writesSteps{Issue: placeholder, Tasks: []writesTask{}}
+		for _, t := range answer.Tasks {
+			task := writesTask{Task: names.task(t.Task), Steps: []writesStep{}}
+			if t.Needs != nil {
+				needs := make([]string, 0, len(*t.Needs))
+				for _, need := range *t.Needs {
+					needs = append(needs, names.task(need))
+				}
+				task.Needs = &needs
+			}
+			for _, planned := range t.Planned {
+				task.Planned = append(task.Planned, names.role(planned.Name))
+			}
+			for _, s := range t.Steps {
+				step := writesStep{Step: s.Step, Kind: s.Kind, Role: names.role(s.Role), Generation: s.Generation,
+					StartedAt: s.StartedAt, EndedAt: s.EndedAt, Result: s.Result, ReturnedTo: s.ReturnedTo,
+					Type: names.value("type", s.Type), Agent: names.value("agent", s.Agent), Model: names.value("model", s.Model)}
+				if s.Session != "" {
+					step.Session = c.ph.session(s.Session)
+				}
+				if s.Report != nil {
+					step.Report = &writesBytes{Bytes: len(*s.Report)}
+				}
+				if task.Plan == nil || s.Generation > task.Plan.Generation {
+					task.Plan = &writesPlanID{Generation: s.Generation}
+				}
+				task.Steps = append(task.Steps, step)
+			}
+			entry.Tasks = append(entry.Tasks, task)
+		}
+		writes.Steps = append(writes.Steps, entry)
+	}
+	return nil
+}
+
+// stepNames gives one issue's task ids and free values their placeholders: task-<n>, and
+// <field>-<n> for each other value.
+type stepNames struct {
+	tasks, values map[string]string
+}
+
+func (n stepNames) task(id string) string {
+	if placeholder, ok := n.tasks[id]; ok {
+		return placeholder
+	}
+	placeholder := "task-" + strconv.Itoa(len(n.tasks)+1)
+	n.tasks[id] = placeholder
+	return placeholder
+}
+
+func (n stepNames) value(field, value string) string {
+	if value == "" {
+		return ""
+	}
+	key := field + "\x00" + value
+	if placeholder, ok := n.values[key]; ok {
+		return placeholder
+	}
+	placeholder := field + "-" + strconv.Itoa(len(n.values)+1)
+	n.values[key] = placeholder
+	return placeholder
+}
+
+// role is a step's role as the plan names it: the role, which is one of the workflow's words, and
+// its key, which is free text, replaced.
+func (n stepNames) role(name string) string {
+	role, key, keyed := strings.Cut(name, ":")
+	if !keyed {
+		return role
+	}
+	return role + ":" + n.value("key", key)
+}

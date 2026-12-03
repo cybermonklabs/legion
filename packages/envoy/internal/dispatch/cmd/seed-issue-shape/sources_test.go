@@ -1,0 +1,266 @@
+package seedissueshape
+
+import (
+	"bytes"
+	"compress/gzip"
+	"fmt"
+	"hash/fnv"
+	"math/rand/v2"
+	"strings"
+)
+
+// step is one statement of the seed and what it writes, which a failure names.
+type step struct {
+	what      string
+	statement string
+	args      []any
+}
+
+// sourceSteps is every statement that writes the sources citing the shape's issue under host,
+// in order. Each writes one kind of row with generate_series or unnest, its counts bound as
+// arguments.
+//
+// The citing documents' blocks state BlockRelations relations, block b of them the
+// ((b - 1) mod documents + 1)'th document's, so the current relations, which come first, give
+// the first documents a current block each; a relation's older tuples, TupleRows less one a
+// relation, go round the relations one at a time, each before its newest tuple, which states the
+// mention where the relation is current and retracts it where not.
+func sourceSteps(shape Shape, host string) []step {
+	issue, project := shape.Key, shape.sourcesProject()
+	all := []step{
+		{"create the citing documents", `
+			insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
+			select $1, $4, 'cite-' || n, 'cite-' || n, 'doc', $3::jsonb from generate_series(1, $2) n`,
+			[]any{host, shape.CitingDocuments, shapeActor, project}},
+		{"list the citing blocks", `
+			create temporary table shape_blocks on commit drop as
+			select a.id as artifact_id, a.ref_key || '#b' || b as node_id, 'b' || b as block_id,
+			       b <= $3 as current,
+			       $4 / nullif($2, 0) + case when b <= $4 % nullif($2, 0) then 1 else 0 end as older
+			from generate_series(1, $2) b
+			join artifacts a on a.issue_key = $5 and a.slug = 'cite-' || ((b - 1) % $1 + 1)`,
+			[]any{shape.CitingDocuments, shape.BlockRelations, shape.CurrentRelations, shape.TupleRows - shape.BlockRelations, host}},
+		{"index the citing blocks", `
+			insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
+			select artifact_id, block_id, node_id, 'paragraph', 'sha', 'excerpt', 1, now() from shape_blocks`, nil},
+		{"store the citing blocks' nodes", `
+			insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+			select 'block', node_id, 'paragraph', 'project', 'live', now(), $1::jsonb, 0 from shape_blocks`,
+			[]any{shapeActor}},
+		{"state the blocks' tuples", `
+			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+			select 'block', node_id, 'mentions', 'issue', $1, now(), $2::jsonb, 0, asserted
+			from (select node_id, t as turn, true as asserted
+			      from shape_blocks cross join lateral generate_series(1, older) t
+			      union all select node_id, 2147483647, current from shape_blocks) t
+			order by turn, node_id`,
+			[]any{issue, shapeActor}},
+		{"carry the current relations", `
+			insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version, node_kind, node_address)
+			select artifact_id, block_id, node_id, 'issue', $1, 'mentions', 1, 'block', node_id from shape_blocks where current`,
+			[]any{issue}},
+		// A citing document with no version has no excerpt, so its mention starts at
+		// excerpt_version 0; null would leave a backlog of owed excerpts no production issue has.
+		{"mention the issue from the citing documents", `
+			insert into refs (from_kind, from_id, to_kind, to_id, excerpt_version)
+			select 'artifact', a.id::text, 'issue', $1, 0 from artifacts a
+			where a.issue_key = $2 and a.slug = any (select 'cite-' || n from generate_series(1, $3) n)`,
+			[]any{issue, host, shape.DocumentMentions}},
+	}
+	all = append(all, itemSteps(shape, host, "comment", "body", true, shape.Comments)...)
+	all = append(all, itemSteps(shape, host, "message", "body", false, shape.Messages)...)
+	all = append(all, itemSteps(shape, host, "ask", "question", true, shape.Asks)...)
+	return all
+}
+
+// citingItem is one item the seed writes under the host to cite the issue: the text its own text
+// column holds, the labels of the options an ask cites the issue from beside its question, and
+// how many of the item's blocks cite it (blocks, 0 for an item whose one citing block is no longer
+// in its text).
+type citingItem struct {
+	text   string
+	labels []string
+	blocks int
+}
+
+// citingItems is the items of kind that cite the shape's issue: links.Items of them, the links
+// going round them one at a time, each with its own text naming its kind and its number, so the
+// seed reads each item's rows back by its own. Each citation names the issue as
+// `dispatch://<key>`, the reference form every deployment's parser reads, so a re-index of the
+// text with the server's grammar (refs.ReindexOwed, which a server's start drains) writes back
+// the link the seed writes beside it. A comment's and a message's citations are its paragraphs,
+// since the blocks of their index are the paragraphs the body splits into (itemblocks.Split); an
+// ask's are its question and its options, since the blocks of an ask's index are its question,
+// each of its options and its answer (refs.AskParts).
+func citingItems(key, kind string, links ItemLinks) []citingItem {
+	items := make([]citingItem, 0, links.Items)
+	for number := 1; number <= links.Items; number++ {
+		blocks := links.Links / links.Items
+		if number <= links.Links%links.Items {
+			blocks++
+		}
+		lines := make([]string, max(blocks, 1))
+		for index := range lines {
+			lines[index] = fmt.Sprintf("Shape %s %d cites dispatch://%s, citation %d.", kind, number, key, index+1)
+		}
+		item := citingItem{text: lines[0], blocks: blocks}
+		if kind == "ask" {
+			item.labels = lines[1:]
+		} else {
+			item.text = strings.Join(lines, "\n\n")
+		}
+		items = append(items, item)
+	}
+	return items
+}
+
+// itemSteps writes an item of kind under the host for each of citingItems: its text column holds
+// that item's text, and an ask's options column the options it cites the issue from; then the
+// item's own mention of the issue, and one block for each of the item's citing blocks, in its
+// blocks and block-refs tables, each citing the issue, at its place in the item; an item with no
+// current citation holds one block at no place. column names the item's text column and revised
+// says the blocks table carries the revision a block changed at. The citing asks' opening events
+// are writeShape's to append, after every step.
+func itemSteps(shape Shape, host, kind, column string, revised bool, links ItemLinks) []step {
+	items := citingItems(shape.Key, kind, links)
+	if len(items) == 0 {
+		return nil
+	}
+	table, blocks, blockRefs := kind+"s", kind+"_blocks", kind+"_block_refs"
+	revision, revisionValue := "", ""
+	if revised {
+		revision, revisionValue = ", changed_revision", ", 1"
+	}
+	listed := "shape_" + kind + "_blocks"
+	texts, labels, counts := make([]string, 0, len(items)), make([]string, 0, len(items)), make([]int, 0, len(items))
+	for _, item := range items {
+		texts, counts = append(texts, item.text), append(counts, item.blocks)
+		options := make([]string, 0, len(item.labels))
+		for _, label := range item.labels {
+			options = append(options, fmt.Sprintf(`{"label": %q}`, label))
+		}
+		labels = append(labels, "["+strings.Join(options, ", ")+"]")
+	}
+	write := step{"create the citing " + table, `
+		insert into ` + table + ` (issue_key, author, ` + column + `)
+		select $1, $2::jsonb, t.cites from unnest($3::text[]) t(cites)`,
+		[]any{host, shapeActor, texts}}
+	if kind == "ask" {
+		write = step{"create the citing asks", `
+			insert into asks (issue_key, author, question, options)
+			select $1, $2::jsonb, t.cites, t.options::jsonb
+			from unnest($3::text[], $4::text[]) t(cites, options)`,
+			[]any{host, shapeActor, texts, labels}}
+	}
+	return []step{
+		write,
+		{"mention the issue from the citing " + table, `
+			insert into refs (from_kind, from_id, to_kind, to_id)
+			select '` + kind + `', id::text, 'issue', $1 from ` + table + `
+			where issue_key = $2 and ` + column + ` = any($3::text[])`,
+			[]any{shape.Key, host, texts}},
+		{"list the citing " + table + "' blocks", `
+			create temporary table ` + listed + ` on commit drop as
+			select s.id, 'b' || b as block_id, '` + kind + `/' || s.id || '#b' || b as node_id,
+			       case when t.blocks > 0 then b - 1 end as position
+			from ` + table + ` s
+			join unnest($2::text[], $3::int[]) t(cites, blocks) on t.cites = s.` + column + `
+			cross join lateral generate_series(1, greatest(t.blocks, 1)) b
+			where s.issue_key = $1`,
+			[]any{host, texts, counts}},
+		{"index the citing " + table + "' blocks", `
+			insert into ` + blocks + ` (` + kind + `_id, block_id, node_id, position, removed_at, type, text_sha256, excerpt, made_at, changed_at` + revision + `)
+			select id, block_id, node_id, position, case when position is null then now() end, 'paragraph', 'sha', 'excerpt', now(), now()` +
+			revisionValue + ` from ` + listed, nil},
+		{"cite the issue from the citing " + table + "' blocks", `
+			insert into ` + blockRefs + ` (` + kind + `_id, block_id, from_node, to_kind, to_id, kind)
+			select id, block_id, node_id, 'issue', $1, 'mentions' from ` + listed,
+			[]any{shape.Key}},
+	}
+}
+
+// servedBytes is the bytes of one served file version, size bytes long, the same on every seed
+// of the same artifact and number: for a JSON file whose gzip size the capture measured, JSON
+// text whose gzip size is within 5% of it (gzipShaped); for any other, bytes of a random source,
+// since the server compresses JSON answers alone (api/response_compression.go) and serves any
+// other file at the cost of its size.
+func servedBytes(name string, number int, mime string, read VersionRead) []byte {
+	seed := fnv.New64a()
+	fmt.Fprintf(seed, "%s/%d", name, number)
+	random := rand.New(rand.NewPCG(seed.Sum64(), uint64(number)))
+	if jsonMime(mime) {
+		return gzipShaped(random, read.Bytes, read.GzipBytes)
+	}
+	body := make([]byte, read.Bytes)
+	for index := range body {
+		body[index] = byte(random.UintN(256))
+	}
+	return body
+}
+
+// jsonMime says mime is a JSON media type.
+func jsonMime(mime string) bool {
+	base, _, _ := strings.Cut(strings.ToLower(mime), ";")
+	base = strings.TrimSpace(base)
+	return base == "application/json" || strings.HasSuffix(base, "+json")
+}
+
+// gzipShaped is JSON text of size bytes, {"d":"<chars>"}, whose chars are random letters first
+// and one repeated letter after: the random part's length is found by halving the range until
+// the text's gzip size is within 5% of target, or as near as the range comes. A target of 0 (no
+// size measured) gives random letters throughout.
+func gzipShaped(random *rand.Rand, size, target int64) []byte {
+	const head, tail = `{"d":"`, `"}`
+	if size < int64(len(head)+len(tail)) {
+		return bytes.Repeat([]byte(" "), int(size))
+	}
+	const letters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+	chars := size - int64(len(head)+len(tail))
+	randomPart := make([]byte, chars)
+	for index := range randomPart {
+		randomPart[index] = letters[random.IntN(len(letters))]
+	}
+	build := func(random int64) []byte {
+		body := make([]byte, 0, size)
+		body = append(body, head...)
+		body = append(body, randomPart[:random]...)
+		body = append(body, bytes.Repeat([]byte("a"), int(chars-random))...)
+		return append(body, tail...)
+	}
+	if target == 0 {
+		return build(chars)
+	}
+	low, high := int64(0), chars
+	best, bestDistance := build(chars), int64(-1)
+	for low <= high {
+		middle := (low + high) / 2
+		candidate := build(middle)
+		got := gzipSize(candidate)
+		distance := got - target
+		if distance < 0 {
+			distance = -distance
+		}
+		if bestDistance < 0 || distance < bestDistance {
+			best, bestDistance = candidate, distance
+		}
+		if distance*20 <= target {
+			return candidate
+		}
+		if got < target {
+			low = middle + 1
+		} else {
+			high = middle - 1
+		}
+	}
+	return best
+}
+
+// gzipSize is the length of body gzipped at the default level, as the server's compression
+// writes it.
+func gzipSize(body []byte) int64 {
+	var out bytes.Buffer
+	writer := gzip.NewWriter(&out)
+	_, _ = writer.Write(body)
+	_ = writer.Close()
+	return int64(out.Len())
+}

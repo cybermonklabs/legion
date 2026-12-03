@@ -1,0 +1,240 @@
+package main
+
+import (
+	"bytes"
+	"compress/gzip"
+	"fmt"
+	"hash/fnv"
+	"math/rand/v2"
+	"strconv"
+	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+)
+
+// The issue-read run's documents hold synthetic text of the sizes and the block structure of
+// production's (the architect's decision on the copy's bytes, in the contract of the run's tools):
+// the capture records each served Markdown version's top-level blocks, each its type as the
+// document schema names it, its byte length and, for a table or a list, its rows
+// (documentStructure), and never the text; the writes make text of that structure whose stored
+// rendering is the recorded size exactly (structuredMarkdown).
+
+// documentStructure is markdown's top-level blocks: each its node type, the bytes of markdown
+// from its start to the next block's (the last to the end), and a table's rows or a list's items.
+func documentStructure(markdown string) ([]writesBlock, error) {
+	doc, starts, err := pmdoc.ParseWithSourceStarts(markdown)
+	if err != nil {
+		return nil, err
+	}
+	blocks := make([]writesBlock, 0, len(doc.Children))
+	for index, child := range doc.Children {
+		start := starts[index]
+		if start < 0 {
+			continue
+		}
+		end := len(markdown)
+		for next := index + 1; next < len(starts); next++ {
+			if starts[next] >= 0 {
+				end = starts[next]
+				break
+			}
+		}
+		block := writesBlock{Type: child.Type, Bytes: end - start}
+		switch child.Type {
+		case "table", "bullet_list", "ordered_list":
+			block.Rows = len(child.Children)
+		}
+		blocks = append(blocks, block)
+	}
+	return blocks, nil
+}
+
+// textBlock is one block of structuredMarkdown being sized: its type and rows, the attributes of
+// a typed block (its id and, for a serving block, what it serves), and the length of its filler.
+type textBlock struct {
+	writesBlock
+	attrs  string
+	filler int
+}
+
+// blockOverhead is about how many bytes of a block of the type its syntax takes beside its
+// filler, the first guess structuredMarkdown then corrects against the rendering.
+func blockOverhead(b textBlock) int {
+	switch b.Type {
+	case "heading":
+		return 3
+	case "bullet_list", "ordered_list":
+		return 3 * max(b.Rows, 1)
+	case "table":
+		return 8 * max(b.Rows, 2)
+	case "code_block":
+		return 8
+	case "blockquote":
+		return 2
+	case "hr":
+		return 3
+	case "paragraph":
+		return 0
+	default:
+		return 8 + len(b.Type) + len(b.attrs)
+	}
+}
+
+// typedBlockTypes are the typed blocks structuredMarkdown writes as such, each of the form
+// :::type{attrs}, content and a closing :::; any other type it does not know it writes as a
+// paragraph of its size.
+var typedBlockTypes = map[string]bool{
+	"requirement": true, "check": true, "plan_task": true, "decision": true, "ask": true, "callout": true,
+}
+
+// textBlocks are the blocks of one text; render is their markdown, each filler drawn from words.
+type textBlocks []textBlock
+
+func (blocks textBlocks) render(words *fillerWords) string {
+	parts := make([]string, 0, len(blocks))
+	for _, b := range blocks {
+		parts = append(parts, b.markdown(words))
+	}
+	return strings.Join(parts, "\n\n") + "\n"
+}
+
+func (b textBlock) markdown(words *fillerWords) string {
+	switch b.Type {
+	case "heading":
+		return "## " + words.text(max(b.filler, 1))
+	case "bullet_list", "ordered_list":
+		rows := max(b.Rows, 1)
+		lines := make([]string, rows)
+		for index := range lines {
+			marker := "- "
+			if b.Type == "ordered_list" {
+				marker = strconv.Itoa(index+1) + ". "
+			}
+			lines[index] = marker + words.text(max(share(b.filler, rows, index), 1))
+		}
+		return strings.Join(lines, "\n")
+	case "table":
+		rows := max(b.Rows, 2)
+		lines := []string{"| " + words.text(max(share(b.filler, rows, 0), 1)) + " |", "| --- |"}
+		for index := 1; index < rows; index++ {
+			lines = append(lines, "| "+words.text(max(share(b.filler, rows, index), 1))+" |")
+		}
+		return strings.Join(lines, "\n")
+	case "code_block":
+		return "```\n" + words.text(max(b.filler, 1)) + "\n```"
+	case "blockquote":
+		return "> " + words.text(max(b.filler, 1))
+	case "hr":
+		return "---"
+	}
+	if typedBlockTypes[b.Type] {
+		if b.Type == "ask" {
+			return ":::ask{" + b.attrs + ` multiple="false" urgency="low"}` + "\n" + words.text(max(b.filler, 1)) +
+				"?\n\n- Yes: " + words.text(4) + "\n- No: " + words.text(4) + "\n:::"
+		}
+		return ":::" + b.Type + "{" + b.attrs + "}\n" + words.text(max(b.filler, 1)) + "\n:::"
+	}
+	return words.text(max(b.filler, 1))
+}
+
+// share is the index'th of rows shares of total.
+func share(total, rows, index int) int {
+	part := total / rows
+	if index < total%rows {
+		part++
+	}
+	return part
+}
+
+// fillerWords is a source of plain words, letters alone, so no character of them is markdown
+// syntax: the same seed gives the same words.
+type fillerWords struct {
+	random *rand.Rand
+}
+
+func newFillerWords(seed string) *fillerWords {
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(seed))
+	return &fillerWords{random: rand.New(rand.NewPCG(h.Sum64(), 7))}
+}
+
+// text is n bytes of words: lower-case letters in words of 2 to 9, single spaces between them,
+// never a space at either end.
+func (w *fillerWords) text(n int) string {
+	var out strings.Builder
+	out.Grow(n)
+	for out.Len() < n {
+		if out.Len() > 0 {
+			if n-out.Len() < 2 {
+				out.WriteByte('a')
+				continue
+			}
+			out.WriteByte(' ')
+		}
+		word := 2 + w.random.IntN(8)
+		for range min(word, n-out.Len()) {
+			out.WriteByte(byte('a' + w.random.IntN(26)))
+		}
+	}
+	return out.String()
+}
+
+// textAttrs is what structuredMarkdown gives each typed block beside its type: its id and, for a
+// block a coverage write makes serve a requirement, what it serves.
+type textAttrs func(index int, block writesBlock) string
+
+// structuredMarkdown is markdown of blocks, in their order and of their types and rows, whose
+// rendering as a replacement stores it (docs.ReplacementRendering, which an upload of a document
+// stores) is bytes long exactly: each block's filler starts at its recorded size less its
+// syntax's, and the difference the rendering leaves is taken from or given to the largest block,
+// until the rendering's size is bytes. It answers that rendering, which is the text the version
+// then holds. seed makes the words, so two calls of one seed answer one text; attrs names each
+// typed block's attributes. An empty structure is one paragraph of the size.
+func structuredMarkdown(seed string, bytes int, blocks []writesBlock, attrs textAttrs) (string, error) {
+	if len(blocks) == 0 {
+		blocks = []writesBlock{{Type: "paragraph", Bytes: bytes}}
+	}
+	sized := make(textBlocks, len(blocks))
+	largest := 0
+	for index, block := range blocks {
+		sized[index] = textBlock{writesBlock: block}
+		if typedBlockTypes[block.Type] {
+			sized[index].attrs = attrs(index, block)
+		}
+		sized[index].filler = max(block.Bytes-2-blockOverhead(sized[index]), 1)
+		if block.Bytes > blocks[largest].Bytes {
+			largest = index
+		}
+	}
+	for range 12 {
+		rendered, err := docs.ReplacementRendering(sized.render(newFillerWords(seed)))
+		if err != nil {
+			return "", fmt.Errorf("render %d blocks of %d bytes: %w", len(sized), bytes, err)
+		}
+		delta := bytes - len(rendered)
+		if delta == 0 {
+			return rendered, nil
+		}
+		sized[largest].filler += delta
+		if sized[largest].filler < 1 {
+			return "", fmt.Errorf("the %d blocks recorded take more than %d bytes as this build renders them", len(blocks), bytes)
+		}
+	}
+	return "", fmt.Errorf("no text of %d blocks renders to %d bytes exactly", len(blocks), bytes)
+}
+
+// typedIDs gives each typed block the id t<index>, the attributes every typed block needs.
+func typedIDs(prefix string) textAttrs {
+	return func(index int, _ writesBlock) string { return "#" + prefix + strconv.Itoa(index+1) }
+}
+
+// gzipLength is body's length gzipped at the default level, as the server's compression of a JSON
+// answer writes it (api/response_compression.go).
+func gzipLength(body []byte) int64 {
+	var out bytes.Buffer
+	writer := gzip.NewWriter(&out)
+	_, _ = writer.Write(body)
+	_ = writer.Close()
+	return int64(out.Len())
+}

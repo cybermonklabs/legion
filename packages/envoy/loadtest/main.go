@@ -84,6 +84,20 @@ commands:
                    slow and 5xx lines and the census; writes the workload file
   issue-reads      the issue-read run's driver: every variant of the workload file open-loop at its
                    rate on the stack in stack.json; writes issue-reads-driver.json and meta.json
+  issue-reads-shapes
+                   the seed-issue-shape shape file from one or more census files: one shape per issue
+                   line, and per artifact line and project or session page no issue shape holds;
+                   extends the placeholder map (-map-out) and, with -text-targets writes.json, marks
+                   the documents whose newest version the writes upload
+  issue-reads-capture-writes
+                   writes.json from production at 5 reads a second at most (DISPATCH_URL,
+                   DISPATCH_TOKEN_FILE): each text target's size, structure and live version, each
+                   served version's structure or gzip size, coverage and steps; sizes and placeholders
+  issue-reads-writes
+                   on the seeded stack in stack.json, the writes of writes.json through the API (and
+                   the live states no route leaves, in Postgres); writes targets.json
+  issue-reads-readback
+                   every count of the shapes read back from the stack's API; exit 1 on a difference
 
 Run "loadgen <command> -h" for a command's flags.
 `
@@ -171,6 +185,14 @@ func main() {
 		err = runIssueReadsRates(os.Args[2:])
 	case "issue-reads":
 		err = runIssueReads(os.Args[2:])
+	case "issue-reads-shapes":
+		err = runIssueReadsShapes(os.Args[2:])
+	case "issue-reads-capture-writes":
+		err = runIssueReadsCaptureWrites(os.Args[2:])
+	case "issue-reads-writes":
+		err = runIssueReadsWrites(os.Args[2:])
+	case "issue-reads-readback":
+		err = runIssueReadsReadback(os.Args[2:])
 	case "trigger-sql":
 		fmt.Print(commitTriggerSQL)
 	case "box-busy":

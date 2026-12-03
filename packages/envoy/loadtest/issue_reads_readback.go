@@ -1,0 +1,431 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"math"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+)
+
+// loadgen issue-reads-readback is the read-back of plan task 6 step 2, run on the seeded stack
+// before the clock: every count the shapes give, read through the stack's API, and then the
+// answer skeletons against production's. Each difference is printed by target and path, and any
+// fails the command.
+//
+// The counts: each shaped issue's v1 read (found; its artifacts, children, the issues it blocks,
+// its own comments; a route_status where it has a route and no claim, since the roster read then
+// ran; its claim's kind) and its asks in each state (GET /api/v1/issues/{key}/asks, by state, so
+// a seed whose open count matches and whose total does not fails); each artifact of the shapes in
+// targets.json, of its kind, at its newest version, holding its count of versions; each served
+// version by a download, of its content type and exactly its size, in the body and its
+// Content-Length, from the source production's is in (the row, or the file store by its hash:
+// the row's own bytes, read in Postgres); each text target's text read, never empty, and within
+// 1% of its newest version's size where it answers that version; each project's v1 list, which
+// answers every artifact of the project but an issue's primary document, at the shapes' count of
+// them (and what the writes added); and each session's v1 list, its newest 100, and its v2 list's
+// total, under a person's credential.
+//
+// The skeleton comparison (loadgen issue-reads-skeleton compare, with the schema flags passed to
+// it) is another tool's, and this build holds none: until it does, the read-back holds the counts
+// alone and says so on its last line, and -skeletons is read for its presence only.
+
+// readbackRun is one read-back: the stack, the shapes, the targets and the differences found.
+type readbackRun struct {
+	api         *api
+	pool        *pgxpool.Pool
+	shapes      []seedShape
+	targets     issueReadsTargets
+	differences []string
+	reads       int
+}
+
+// differ records one difference of target at path.
+func (r *readbackRun) differ(target, path, format string, args ...any) {
+	r.differences = append(r.differences, target+" "+path+": "+fmt.Sprintf(format, args...))
+}
+
+// get reads path as who and answers its status, headers and body.
+func (r *readbackRun) get(ctx context.Context, path string, as who) (int, http.Header, []byte, error) {
+	r.reads++
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.api.base+path, nil)
+	if err != nil {
+		return 0, nil, nil, err
+	}
+	req.Header.Set("User-Agent", "loadgen-issue-reads/readback")
+	if as.person != "" {
+		req.Header.Set("X-Dispatch-User", as.person)
+	} else {
+		req.Header.Set("Authorization", "Bearer "+r.api.token)
+	}
+	resp, err := r.api.client.Do(req)
+	if err != nil {
+		return 0, nil, nil, err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	return resp.StatusCode, resp.Header, body, err
+}
+
+// getJSON reads path and decodes its 200 answer into v, recording a difference where it is not.
+func (r *readbackRun) getJSON(ctx context.Context, target, path string, as who, v any) bool {
+	status, _, body, err := r.get(ctx, path, as)
+	switch {
+	case err != nil:
+		r.differ(target, path, "the read failed: %v", err)
+		return false
+	case status != http.StatusOK:
+		r.differ(target, path, "answers %d %s", status, trunc(body))
+		return false
+	}
+	if err := json.Unmarshal(body, v); err != nil {
+		r.differ(target, path, "answers no JSON of its form: %v", err)
+		return false
+	}
+	return true
+}
+
+// runIssueReadsReadback is loadgen issue-reads-readback.
+func runIssueReadsReadback(args []string) error {
+	fs := flag.NewFlagSet("issue-reads-readback", flag.ExitOnError)
+	var ep endpointFlags
+	ep.register(fs)
+	shapesFile := fs.String("shapes", "", "the shape file the SQL seed wrote")
+	targetsFile := fs.String("targets", "", "targets.json (loadgen issue-reads-writes)")
+	skeletons := fs.String("skeletons", "", "skeletons.json (loadgen issue-reads-skeleton capture)")
+	schemas := fs.String("schemas", "", "the deployed release's OpenAPI document, for the skeleton comparison")
+	baseSchemas := fs.String("base-schemas", "", "the base's OpenAPI document, for the skeleton comparison")
+	if err := parseArgs(fs, args); err != nil {
+		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
+	}
+	if *shapesFile == "" || *targetsFile == "" || *skeletons == "" {
+		return errors.New("-shapes, -targets and -skeletons are required")
+	}
+	r := &readbackRun{}
+	if err := readJSONFile(*shapesFile, &r.shapes); err != nil {
+		return err
+	}
+	if err := readJSONFile(*targetsFile, &r.targets); err != nil {
+		return err
+	}
+	ctx := context.Background()
+	e, err := ep.resolve()
+	if err != nil {
+		return err
+	}
+	if err := checkStack(ctx, e); err != nil {
+		return err
+	}
+	if r.pool, err = pgxpool.New(ctx, e.pg); err != nil {
+		return err
+	}
+	defer r.pool.Close()
+	r.api = newAPI(e.dispatch, e.token, 16)
+	started := time.Now()
+	for _, check := range []func(context.Context) error{r.checkIssues, r.checkArtifacts, r.checkLists} {
+		if err := check(ctx); err != nil {
+			return err
+		}
+	}
+	for _, difference := range r.differences {
+		fmt.Println("DIFFERENCE " + difference)
+	}
+	fmt.Printf("issue-reads-readback: %d reads in %s, %d differences in the counts\n", r.reads,
+		time.Since(started).Round(time.Second), len(r.differences))
+	fmt.Printf("issue-reads-readback: the skeleton comparison did not run: this build holds no skeleton code (loadgen issue-reads-skeleton compare), so %s, %s and %s were not compared; the counts alone were read back\n",
+		*skeletons, cmpOrString(*schemas, "-schemas"), cmpOrString(*baseSchemas, "-base-schemas"))
+	if len(r.differences) > 0 {
+		return fmt.Errorf("%d differences", len(r.differences))
+	}
+	return nil
+}
+
+// checkIssues reads each shaped issue back.
+func (r *readbackRun) checkIssues(ctx context.Context) error {
+	type read struct {
+		Key          string            `json:"key"`
+		Blocks       []string          `json:"blocks"`
+		CommentCount int               `json:"comment_count"`
+		Artifacts    []json.RawMessage `json:"artifacts"`
+		Children     []json.RawMessage `json:"children"`
+		RouteStatus  *string           `json:"route_status"`
+		Claim        *struct {
+			Actor struct {
+				Kind string `json:"kind"`
+			} `json:"actor"`
+		} `json:"claim"`
+	}
+	owned := map[string]int{}
+	for _, shape := range r.shapes {
+		for _, a := range shape.Artifacts {
+			if a.OwnerKind == "" || a.OwnerKind == "issue" {
+				owner := cmpOrString(a.Owner, shape.Key)
+				owned[owner]++
+			}
+		}
+	}
+	for owner := range r.writtenArtifacts() {
+		if owner.ownerKind == "issue" {
+			owned[owner.owner]++
+		}
+	}
+	for _, shape := range r.shapes {
+		if shape.Key == "" {
+			continue
+		}
+		key := shape.Key
+		path := "/api/v1/issues/" + url.PathEscape(key)
+		var issue read
+		if !r.getJSON(ctx, key, path, who{}, &issue) {
+			continue
+		}
+		for _, count := range []struct {
+			name      string
+			got, want int
+		}{
+			{"artifacts", len(issue.Artifacts), owned[key]},
+			{"children", len(issue.Children), shape.Children},
+			{"blocks", len(issue.Blocks), shape.BlockedIssues},
+			{"comment_count", issue.CommentCount, shape.OwnComments},
+		} {
+			if count.got != count.want {
+				r.differ(key, path+" ."+count.name, "%d, and the shape gives %d", count.got, count.want)
+			}
+		}
+		claim := ""
+		if issue.Claim != nil {
+			claim = issue.Claim.Actor.Kind
+		}
+		wantClaim := ""
+		if shape.Claim != nil {
+			wantClaim = map[string]string{"session": "session", "person": "user"}[shape.Claim.Kind]
+		}
+		if claim != wantClaim {
+			r.differ(key, path+" .claim", "held by a %q, and the shape gives %q", claim, wantClaim)
+		}
+		if shape.Route != "" && shape.Claim == nil && issue.RouteStatus == nil {
+			r.differ(key, path+" .route_status", "null for a routed issue with no claim: the roster read did not run")
+		}
+		counts := map[string]int{}
+		for _, state := range []string{"open", "answered", "all"} {
+			var asks []struct {
+				State string `json:"state"`
+			}
+			if !r.getJSON(ctx, key, path+"/asks?state="+state, who{}, &asks) {
+				continue
+			}
+			counts[state] = len(asks)
+		}
+		for _, count := range []struct {
+			state     string
+			got, want int
+		}{
+			{"open", counts["open"], shape.OpenAsks},
+			{"answered", counts["answered"], shape.AnsweredAsks},
+			{"all", counts["all"], shape.OpenAsks + shape.AnsweredAsks + shape.ResolvedAsks},
+		} {
+			if count.got != count.want {
+				r.differ(key, path+"/asks?state="+count.state, "%d asks, and the shape gives %d", count.got, count.want)
+			}
+		}
+	}
+	return nil
+}
+
+// writtenArtifacts is each artifact of targets.json no shape holds: the documents the writes
+// added (a coverage target's serving documents and plan), by owner.
+func (r *readbackRun) writtenArtifacts() map[artifactRef]int {
+	shaped := shapeArtifacts(r.shapes)
+	names := map[string]bool{}
+	for ref := range shaped {
+		names[ref.name] = true
+	}
+	written := map[artifactRef]int{}
+	for name, a := range r.targets.Artifacts {
+		if !names[name] {
+			written[artifactRef{a.OwnerKind, a.Owner, ""}]++
+		}
+	}
+	return written
+}
+
+// checkArtifacts holds each artifact of the shapes to targets.json and its versions, and reads
+// each served version and each text target back.
+func (r *readbackRun) checkArtifacts(ctx context.Context) error {
+	shaped := shapeArtifacts(r.shapes)
+	ids := make([]string, 0, len(shaped))
+	refs := map[string]artifactRef{}
+	for ref, a := range shaped {
+		target, ok := r.targets.Artifacts[ref.name]
+		if !ok || target.OwnerKind != ref.ownerKind || target.Owner != ref.owner {
+			r.differ(ref.refKey(), "targets.json", "not among the stack's artifacts")
+			continue
+		}
+		if target.Kind != a.Kind || target.Newest != a.newest() && a.Versions > 0 {
+			r.differ(ref.refKey(), "targets.json", "a %s at version %d, and the shape gives a %s at %d", target.Kind, target.Newest, a.Kind, a.newest())
+		}
+		ids = append(ids, target.ID)
+		refs[target.ID] = ref
+	}
+	counted := map[string]int{}
+	rows, err := r.pool.Query(ctx, `select a.id::text, count(v.id) from public.artifacts a left join public.artifact_versions v on v.artifact_id = a.id
+		where a.id = any($1::uuid[]) group by a.id`, ids)
+	if err != nil {
+		return err
+	}
+	for rows.Next() {
+		var id string
+		var count int
+		if err := rows.Scan(&id, &count); err != nil {
+			rows.Close()
+			return err
+		}
+		counted[id] = count
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for id, ref := range refs {
+		if a := shaped[ref]; counted[id] != a.Versions {
+			r.differ(ref.refKey(), "versions", "%d, and the shape gives %d", counted[id], a.Versions)
+		}
+	}
+	for id, ref := range refs {
+		a := shaped[ref]
+		for _, read := range a.Reads {
+			if read.Served {
+				r.checkDownload(ctx, id, ref, read)
+			}
+		}
+		if a.TextTarget {
+			r.checkText(ctx, id, ref, a)
+		}
+	}
+	return nil
+}
+
+// checkDownload downloads one served version and holds its content type, its size and its source
+// to the shape's.
+func (r *readbackRun) checkDownload(ctx context.Context, id string, ref artifactRef, read seedRead) {
+	path := "/api/v1/artifacts/" + id + "/versions/" + strconv.Itoa(read.Number) + "?download=true"
+	status, header, body, err := r.get(ctx, path, who{})
+	if err != nil || status != http.StatusOK {
+		r.differ(ref.refKey(), path, "answers %d (%v)", status, err)
+		return
+	}
+	mime := read.Mime
+	if read.Representation == "markdown" {
+		mime = "text/markdown; charset=utf-8"
+	}
+	if got := header.Get("Content-Type"); got != mime {
+		r.differ(ref.refKey(), path+" Content-Type", "%q, and the shape gives %q", got, mime)
+	}
+	if int64(len(body)) != read.Bytes || header.Get("Content-Length") != strconv.FormatInt(read.Bytes, 10) {
+		r.differ(ref.refKey(), path, "%d bytes (Content-Length %s), and the shape gives %d", len(body), header.Get("Content-Length"), read.Bytes)
+	}
+	if read.Representation != "bytes" {
+		return
+	}
+	var inRow bool
+	if err := r.pool.QueryRow(ctx, `select content is not null from public.artifact_versions where artifact_id = $1 and number = $2`,
+		id, read.Number).Scan(&inRow); err != nil {
+		r.differ(ref.refKey(), path+" source", "the row of the version cannot be read: %v", err)
+		return
+	}
+	if got := map[bool]string{true: "row", false: "object"}[inRow]; got != read.Source {
+		r.differ(ref.refKey(), path+" source", "served from the %s, and production's from the %s", got, read.Source)
+	}
+}
+
+// checkText reads one text target's text: never empty, and within 1% of its newest version's size
+// where it answers that version.
+func (r *readbackRun) checkText(ctx context.Context, id string, ref artifactRef, a *seedArtifact) {
+	path := "/api/v1/artifacts/" + id + "/text"
+	var text struct {
+		Markdown  string `json:"markdown"`
+		Unsettled bool   `json:"unsettled"`
+		Version   *int   `json:"version"`
+	}
+	if !r.getJSON(ctx, ref.refKey(), path, who{}, &text) {
+		return
+	}
+	if text.Markdown == "" {
+		r.differ(ref.refKey(), path+" .markdown", "empty")
+		return
+	}
+	if text.Unsettled || text.Version == nil || *text.Version != a.newest() {
+		return
+	}
+	for _, read := range a.Reads {
+		if read.Number == a.newest() && read.Representation == "markdown" && read.Bytes > 0 &&
+			math.Abs(float64(len(text.Markdown))-float64(read.Bytes)) > float64(read.Bytes)/100 {
+			r.differ(ref.refKey(), path+" .markdown", "%d bytes, and its newest version is %d", len(text.Markdown), read.Bytes)
+		}
+	}
+}
+
+// checkLists holds each project's v1 list to the shapes' count of its artifacts but issues'
+// primary documents, the writes' added documents with them, and each session's v1 list to its
+// newest 100 and its v2 list's total to its count.
+func (r *readbackRun) checkLists(ctx context.Context) error {
+	projects, sessions := map[string]int{}, map[string]int{}
+	for ref, a := range shapeArtifacts(r.shapes) {
+		switch ref.ownerKind {
+		case "session":
+			sessions[ref.owner]++
+		case "project":
+			projects[ref.owner]++
+		default:
+			project, _, _ := strings.Cut(ref.owner, "-")
+			if _, ok := projects[project]; !ok {
+				projects[project] = 0
+			}
+			if !a.Primary {
+				projects[project]++
+			}
+		}
+	}
+	for owner, count := range r.writtenArtifacts() {
+		if owner.ownerKind == "issue" {
+			project, _, _ := strings.Cut(owner.owner, "-")
+			if _, held := projects[project]; held {
+				projects[project] += count
+			}
+		}
+	}
+	for project, want := range projects {
+		path := "/api/v1/projects/" + url.PathEscape(project) + "/artifacts"
+		var list []json.RawMessage
+		if r.getJSON(ctx, project, path, who{}, &list) && len(list) != want {
+			r.differ(project, path, "%d artifacts, and the shapes give %d", len(list), want)
+		}
+	}
+	for session, want := range sessions {
+		path := "/api/v1/agents/" + url.PathEscape(session) + "/artifacts"
+		var list []json.RawMessage
+		if r.getJSON(ctx, session, path, who{person: issueReadsPerson}, &list) && len(list) != min(want, 100) {
+			r.differ(session, path, "%d artifacts, and the shapes give %d of which it lists the newest 100", len(list), want)
+		}
+		var page struct {
+			Total int `json:"total"`
+		}
+		v2 := "/api/v2/agents/" + url.PathEscape(session) + "/artifacts"
+		if r.getJSON(ctx, session, v2, who{person: issueReadsPerson}, &page) && page.Total != want {
+			r.differ(session, v2+" .total", "%d, and the shapes give %d", page.Total, want)
+		}
+	}
+	return nil
+}
