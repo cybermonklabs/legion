@@ -41,9 +41,9 @@ import (
 //
 // The copy is read once, by TestThePrioritiesReadAnswersAsTheMergeBaseAnswers.
 
-// prioritiesReadMergeBase is the commit the copy below is frozen at: 36267ca7, main, on which
+// prioritiesReadMergeBase is the commit the copy below is frozen at: ab9c434a, main, on which
 // this branch is built.
-const prioritiesReadMergeBase = "36267ca7f326fe9dc622d65c27a76e24c028df27"
+const prioritiesReadMergeBase = "ab9c434a19de6d9bbae0a01fe60678d23fe9adab"
 
 var (
 	mergeBasePriorityInFlightStatuses = []string{"in_progress", "testing", "needs_review", "retro"}
@@ -91,10 +91,14 @@ const mergeBasePriorityListQuery = `
 		order by attributes->>'rank' collate "C", id
 	`
 
-// mergeBasePriorityMemberTerms is priorityMemberTerms at the merge base: the relations of the
-// live priorities ($1) read from the tuple log, and the descent from each stated issue down the
-// parent links, each step joining issues on parent_key.
-var mergeBasePriorityMemberTerms = `members_seed as (
+// mergeBasePriorityMemberTerms is priorityMemberTerms at the merge base, with
+// priorityMemberChildrenTerm and priorityMemberWalk written out: the (parent, child) pairs of
+// issues read once, the relations of the live priorities ($1) read from the tuple log, and the
+// descent from each stated issue down the parent links, each step joining those pairs on
+// parent_key.
+var mergeBasePriorityMemberTerms = `member_children as materialized (
+		select parent_key collate "C" as parent_key, key from issues where parent_key is not null
+	), members_seed as (
 		select newest.from_id as key, newest.to_id as priority
 		from (
 			` + mergeBaseAdvancesTupleRead(`, t.asserted`, `and t.to_id = any($1::text[])`) + `
@@ -104,7 +108,7 @@ var mergeBasePriorityMemberTerms = `members_seed as (
 		select s.key, s.priority, 0 as depth from members_seed s
 		union all
 		select c.key, m.priority, m.depth + 1
-		from members_spread m join issues c on c.parent_key = m.key
+		from members_spread m join member_children c on c.parent_key = m.key
 		where m.depth < ` + mergeBaseParentDepthCapSQL + `
 	), members as materialized (
 		select distinct key, priority from members_spread
@@ -153,10 +157,9 @@ const mergeBasePriorityFaultRowColumns = `'key', i.key, 'title', i.title, 'proje
 var mergeBasePriorityReadQuery = `with recursive ` + mergeBasePriorityMemberTerms + `, member_issue as materialized (
 		select i.key, i.title, i.project_key, i.status, i.assignee, i.claimed_by, i.claimed_at, i.updated_at,
 		       i.closed_at, i.last_seq, i.last_event_at, i.last_event_at_seq
-		from members m
+		from (select distinct key collate "C" as key from members) m
 		join issues i on i.key = m.key
 		where ` + mergeBasePriorityProjectFilter + `
-		group by i.key
 	), member_event as materialized (
 		select member_issue.key,
 		       case when member_issue.last_event_at_seq = member_issue.last_seq then member_issue.last_event_at
@@ -583,7 +586,10 @@ func (a *mergeBaseAdvancesScan) resolve() []model.IssueAdvance {
 //
 // On the corpus it compares in each of the three states of the newest-event pairs
 // (mergeBaseCorpusStates), one subtest each, in order: after the fill, every pair null, and after
-// an append of the release before. Before the first, it holds the fill (holdNewestEventFill).
+// an append of the release before. Before the first, it holds the fill (holdNewestEventFill). In
+// each state, and on the store with no live priority, it compares on both of the read's paths
+// (mergeBaseReadPaths): over the stored membership, the fill of priority_members done, and over
+// the walk, the fill not done.
 func TestThePrioritiesReadAnswersAsTheMergeBaseAnswers(t *testing.T) {
 	t.Parallel()
 	corpus := seedPrioritiesReadCorpus(t)
@@ -599,28 +605,39 @@ func TestThePrioritiesReadAnswersAsTheMergeBaseAnswers(t *testing.T) {
 			if state.setup != nil {
 				state.setup(t, corpus.database)
 			}
-			compareReadsWithMergeBase(t, corpus.database, "the corpus "+state.name, [][]string{{}, largest[:1], largest}, func(form prioritiesReadForm, projects []string, want model.Priorities) {
-				switch {
-				case len(projects) == 0:
-					holdReadCorpusAnswer(t, want, form, "the read below this change")
-				case want.PriorityWorkParked.Count == 0:
-					t.Errorf("%s with %s answers no parked work in the read below this change, so its comparison proves little", form.called, projectsNamed(projects))
-				}
-			})
+			for _, filled := range mergeBaseReadPaths {
+				compareReadsWithMergeBase(t, corpus.database, "the corpus "+state.name, filled, [][]string{{}, largest[:1], largest}, func(form prioritiesReadForm, projects []string, want model.Priorities) {
+					switch {
+					case len(projects) == 0:
+						holdReadCorpusAnswer(t, want, form, "the read below this change")
+					case want.PriorityWorkParked.Count == 0:
+						t.Errorf("%s with %s answers no parked work in the read below this change, so its comparison proves little", form.called, projectsNamed(projects))
+					}
+				})
+			}
 		})
 	}
 
 	empty := seedNoLivePriority(t)
-	compareReadsWithMergeBase(t, empty.database, "a store with no live priority", [][]string{{}, empty.projects[:1], empty.projects}, func(form prioritiesReadForm, projects []string, want model.Priorities) {
-		if want.Empty != mergeBasePriorityNoneWritten || len(want.Priorities) != 0 {
-			t.Errorf("%s with %s on a store with no live priority answers %d priorities and empty %q in the read below this change, want none and the sentence saying why",
-				form.called, projectsNamed(projects), len(want.Priorities), want.Empty)
-		}
-		if want.WorkUnderNoPriority.Count == 0 {
-			t.Errorf("%s with %s on a store with no live priority counts no work under none in the read below this change, so its comparison proves little", form.called, projectsNamed(projects))
-		}
-	})
+	for _, filled := range mergeBaseReadPaths {
+		compareReadsWithMergeBase(t, empty.database, "a store with no live priority", filled, [][]string{{}, empty.projects[:1], empty.projects}, func(form prioritiesReadForm, projects []string, want model.Priorities) {
+			if want.Empty != mergeBasePriorityNoneWritten || len(want.Priorities) != 0 {
+				t.Errorf("%s with %s on a store with no live priority answers %d priorities and empty %q in the read below this change, want none and the sentence saying why",
+					form.called, projectsNamed(projects), len(want.Priorities), want.Empty)
+			}
+			if want.WorkUnderNoPriority.Count == 0 {
+				t.Errorf("%s with %s on a store with no live priority counts no work under none in the read below this change, so its comparison proves little", form.called, projectsNamed(projects))
+			}
+		})
+	}
 }
+
+// mergeBaseReadPaths are the two ways readPriorities reads the member issues, which
+// TestThePrioritiesReadAnswersAsTheMergeBaseAnswers compares on each store and in each state, each
+// named by what the fill's record reads for the comparison: from priority_members once the fill
+// has recorded itself done (true: priorityReadQuery, prioritySummaryQuery), and by the walk before
+// it has (false: priorityReadWalkQuery, prioritySummaryWalkQuery).
+var mergeBaseReadPaths = []bool{true, false}
 
 // mergeBaseCorpusStates are the three states of the corpus's newest-event pairs that
 // TestThePrioritiesReadAnswersAsTheMergeBaseAnswers compares the two reads in, each made by its
@@ -781,13 +798,28 @@ func appendAsTheReleaseBefore(t *testing.T, database *store.Store) {
 	t.Logf("appended an event as the release before does to %d member issues, one for each of the %d live priorities: %v", len(appended), len(ids), appended)
 }
 
-// compareReadsWithMergeBase makes each form of the read with each list of projects of the
-// server over database, and holds the bytes it writes to those of the frozen copy's answer over
-// the same database, encoded as the route encodes it (WriteJSON). check is handed the copy's
+// compareReadsWithMergeBase makes each form of the read with each list of projects of a server
+// over database whose fill of priority_members reads done where filled is set and not done where
+// it is not, and holds the bytes it writes to those of the frozen copy's answer over the same
+// database, encoded as the route encodes it (WriteJSON). It writes the fill's record to filled
+// before the server's first read, holds that the server reads it so (priorityMembersFilled),
+// which picks the statements it sends, and names the path in each line. check is handed the copy's
 // answer of each, to hold it to what the store was built to hold.
-func compareReadsWithMergeBase(t *testing.T, database *store.Store, over string, projectLists [][]string, check func(prioritiesReadForm, []string, model.Priorities)) {
+func compareReadsWithMergeBase(t *testing.T, database *store.Store, over string, filled bool, projectLists [][]string, check func(prioritiesReadForm, []string, model.Priorities)) {
 	t.Helper()
-	handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: database, identity: headerIdentity(database)})
+	ctx := context.Background()
+	if _, err := database.Pool.Exec(ctx, `update priority_members_fill set done = $1`, filled); err != nil {
+		t.Fatalf("write the fill of priority_members done = %t over %s: %v", filled, over, err)
+	}
+	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: database, identity: headerIdentity(database)})
+	if got := served.priorityMembersFilled(ctx); got != filled {
+		t.Fatalf("the server over %s reads the fill of priority_members done = %t, want %t", over, got, filled)
+	}
+	if filled {
+		over += ", over the stored membership"
+	} else {
+		over += ", over the walk"
+	}
 	frozen := directServer(Deps{Store: database})
 	for _, form := range prioritiesReadForms {
 		for _, projects := range projectLists {
@@ -796,7 +828,7 @@ func compareReadsWithMergeBase(t *testing.T, database *store.Store, over string,
 			if response.Code != http.StatusOK {
 				t.Fatalf("read %s over %s: status=%d body=%.300s", target, over, response.Code, response.Body.String())
 			}
-			want, _, err := frozen.mergeBaseReadPriorities(context.Background(), slices.Clone(projects), form.summary)
+			want, _, err := frozen.mergeBaseReadPriorities(ctx, slices.Clone(projects), form.summary)
 			if err != nil {
 				t.Fatalf("read %s with the read below this change over %s: %v", target, over, err)
 			}
@@ -806,8 +838,8 @@ func compareReadsWithMergeBase(t *testing.T, database *store.Store, over string,
 			t.Logf("%s with %s over %s: the server answers %d bytes, sha256 %x; the read below this change %d bytes, sha256 %x",
 				form.called, projectsNamed(projects), over, len(got), sha256.Sum256(got), len(wanted), sha256.Sum256(wanted))
 			if !bytes.Equal(got, wanted) {
-				t.Errorf("%s with %s answers %d bytes, sha256 %x, want the read below this change's %d bytes, sha256 %x; the first JSON path where they differ: %s",
-					form.called, projectsNamed(projects), len(got), sha256.Sum256(got), len(wanted), sha256.Sum256(wanted), firstJSONDifference(got, wanted))
+				t.Errorf("%s with %s over %s answers %d bytes, sha256 %x, want the read below this change's %d bytes, sha256 %x; the first JSON path where they differ: %s",
+					form.called, projectsNamed(projects), over, len(got), sha256.Sum256(got), len(wanted), sha256.Sum256(wanted), firstJSONDifference(got, wanted))
 			}
 			check(form, projects, want)
 		}
@@ -900,7 +932,8 @@ type noLivePriority struct {
 	projects []string
 }
 
-// seedNoLivePriority writes that deployment, with JIT off on its connections as on the corpus's.
+// seedNoLivePriority writes that deployment, with JIT off on its connections as on the corpus's,
+// and runs the fill of priority_members over it (fillPriorityMembers), as a deployment's boot does.
 func seedNoLivePriority(t *testing.T) noLivePriority {
 	t.Helper()
 	database := withJITOff(t, storetest.Open(t))
@@ -936,6 +969,7 @@ func seedNoLivePriority(t *testing.T) noLivePriority {
 	copySeededRows(t, database, "events", seededEventColumns, eventRows)
 	copySeededRows(t, database, "priority_nodes", seededNodeColumns, [][]any{gone})
 	copySeededRows(t, database, "priority_tuples", seededTupleColumns, tuples)
+	fillPriorityMembers(t, database)
 	settleSpeedCorpus(t, database)
 	return noLivePriority{database: database, projects: projects}
 }

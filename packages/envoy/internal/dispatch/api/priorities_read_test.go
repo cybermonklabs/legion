@@ -13,6 +13,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -344,6 +345,27 @@ func TestPrioritiesRead(t *testing.T) {
 			summary.WorkUnderNoPriority.ByProject, summary.PriorityWorkParked.ByPriority)
 	}
 
+	// The reads above walk the issues, since no fill of priority_members has run on this store.
+	// Once it has run, a server reads the member issues from priority_members, which the writes
+	// above kept through its triggers (priorityMembersFilled), and answers each read byte for byte
+	// as the walk did.
+	targets := []string{"", "project=" + bulkFaultProject, "project=CORE", "summary=true"}
+	walked := make([][]byte, len(targets))
+	for index, query := range targets {
+		walked[index] = readPrioritiesBytes(t, handler, query)
+	}
+	fillPriorityMembers(t, database)
+	stored, _, _, storedServer := newRegisteredTestServer(t, testServerOptions{store: database})
+	if !storedServer.priorityMembersFilled(context.Background()) {
+		t.Fatal("a server over the filled store reads the fill of priority_members as not done, so its reads would walk the issues")
+	}
+	for index, query := range targets {
+		if got := readPrioritiesBytes(t, stored, query); !bytes.Equal(got, walked[index]) {
+			t.Errorf("GET /api/v1/priorities?%s over the stored membership answers %d bytes, want the walk's %d byte for byte:\n%.600s\nwant\n%.600s",
+				query, len(got), len(walked[index]), got, walked[index])
+		}
+	}
+
 	// A deployment that has written no priority: the empty list, the sentence saying why, and
 	// no error.
 	empty, _ := newTestHandlerWithStore(t)
@@ -370,6 +392,17 @@ func readPriorities(t *testing.T, handler http.Handler, query string) model.Prio
 		t.Fatalf("read %s: status=%d body=%s", target, response.Code, response.Body.String())
 	}
 	return decodeBody[model.Priorities](t, response)
+}
+
+// readPrioritiesBytes reads GET /api/v1/priorities with the query the caller names and answers
+// the bytes the route wrote.
+func readPrioritiesBytes(t *testing.T, handler http.Handler, query string) []byte {
+	t.Helper()
+	response := dispatchRequest(t, handler, http.MethodGet, "/api/v1/priorities?"+query, nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("read /api/v1/priorities?%s: status=%d body=%s", query, response.Code, response.Body.String())
+	}
+	return response.Body.Bytes()
 }
 
 // priorityIDsOf is the ids a body draws, in the order it draws them.
