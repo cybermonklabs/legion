@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
@@ -186,10 +187,49 @@ func takeoverRecoveryScanHasCapacity(stream *nats.StreamInfo) bool {
 	return stream.Config.MaxConsumers <= 0 || stream.Config.MaxConsumers-stream.State.Consumers > 4
 }
 
-// scanTakeoverRecoverySubjects asks the server for the last header of every subject in subjects.
-// It creates at most one fixed-name consumer and leaves that consumer to the server's inactivity
-// cleanup. A changed stream, consumer, or partial pull preserves positive headers but proves no
-// subject absent.
+// takeoverRecoveryScanConsumerConfig returns the only configuration a recovery scan may create.
+// The create-only request refuses a consumer an earlier or concurrent scan already owns.
+func takeoverRecoveryScanConsumerConfig(name, attempt string, subjects []string) jetstream.ConsumerConfig {
+	return jetstream.ConsumerConfig{
+		Name:               name,
+		Durable:            name,
+		DeliverPolicy:      jetstream.DeliverLastPerSubjectPolicy,
+		AckPolicy:          jetstream.AckNonePolicy,
+		FilterSubjects:     slices.Clone(subjects),
+		HeadersOnly:        true,
+		InactiveThreshold:  takeoverRecoveryScanInactive,
+		MaxRequestBatch:    takeoverRecoveryScanReplies,
+		MaxRequestMaxBytes: takeoverRecoveryScanBytes,
+		MaxRequestExpires:  takeoverRecoveryScanWait,
+		Metadata:           map[string]string{"takeover_recovery_attempt": attempt},
+	}
+}
+
+func takeoverRecoveryScanConsumerMatches(info *jetstream.ConsumerInfo, created time.Time, name, attempt string, subjects []string) bool {
+	if info == nil {
+		return false
+	}
+	config := takeoverRecoveryScanConsumerConfig(name, attempt, subjects)
+	return info.Stream == bus.Stream &&
+		info.Name == name &&
+		info.Created.Equal(created) &&
+		info.Config.Name == config.Name &&
+		info.Config.Durable == config.Durable &&
+		info.Config.DeliverPolicy == config.DeliverPolicy &&
+		info.Config.AckPolicy == config.AckPolicy &&
+		info.Config.FilterSubject == "" &&
+		slices.Equal(info.Config.FilterSubjects, config.FilterSubjects) &&
+		info.Config.HeadersOnly == config.HeadersOnly &&
+		info.Config.InactiveThreshold == config.InactiveThreshold &&
+		info.Config.MaxRequestBatch == config.MaxRequestBatch &&
+		info.Config.MaxRequestMaxBytes == config.MaxRequestMaxBytes &&
+		info.Config.MaxRequestExpires == config.MaxRequestExpires &&
+		maps.Equal(info.Config.Metadata, config.Metadata)
+}
+
+// scanTakeoverRecoverySubjects observes the last header of every former-holder subject in subjects.
+// It proves each absent subject with an exact stream query, never a query over the agent keyspace.
+// A changed stream, consumer, or partial pull preserves positive headers but proves no subject absent.
 func scanTakeoverRecoverySubjects(ctx context.Context, cfg listenerDeliveryHandlerConfig, budget *takeoverRecoveryRequestBudget, name, attempt string, subjects []string) (takeoverRecoverySubjectScan, error) {
 	result := takeoverRecoverySubjectScan{present: make(map[string]struct{})}
 	if len(subjects) == 0 {
@@ -200,7 +240,7 @@ func scanTakeoverRecoverySubjects(ctx context.Context, cfg listenerDeliveryHandl
 		return result, nil
 	}
 	js := cfg.client.JS()
-	before, err := js.StreamInfo(bus.Stream, &nats.StreamInfoRequest{SubjectsFilter: contracts.LegacyAgentSubject(">")}, nats.Context(ctx))
+	before, err := js.StreamInfo(bus.Stream, nats.Context(ctx))
 	if err != nil {
 		return result, fmt.Errorf("read stream before recovery subject scan: %w", err)
 	}
@@ -210,125 +250,110 @@ func scanTakeoverRecoverySubjects(ctx context.Context, cfg listenerDeliveryHandl
 		result.consumerCount = before.State.Consumers
 		return result, nil
 	}
-	expected := make(map[string]struct{}, len(subjects))
-	for _, subject := range subjects {
-		if before.State.Subjects[subject] > 0 {
-			expected[subject] = struct{}{}
-		}
-	}
-	if len(expected) == 0 {
-		if !budget.take() {
-			return result, nil
-		}
-		after, err := js.StreamInfo(bus.Stream, &nats.StreamInfoRequest{SubjectsFilter: contracts.LegacyAgentSubject(">")}, nats.Context(ctx))
-		if err != nil {
-			return result, fmt.Errorf("read stream after empty recovery subject scan: %w", err)
-		}
-		if before.Config.Metadata[bus.StreamIDMetadataKey] == after.Config.Metadata[bus.StreamIDMetadataKey] &&
-			before.State.FirstSeq == after.State.FirstSeq && before.State.NumDeleted == after.State.NumDeleted {
-			result.complete = true
-			for _, subject := range subjects {
-				if after.State.Subjects[subject] > 0 {
-					result.complete = false
-					break
-				}
-			}
-		}
+	streamID := before.Config.Metadata[bus.StreamIDMetadataKey]
+	if streamID == "" {
 		return result, nil
-	}
-	if !budget.take() || !budget.take() {
-		return result, nil
-	}
-	consumer, err := js.AddConsumer(bus.Stream, &nats.ConsumerConfig{
-		Name:               name,
-		Durable:            name,
-		DeliverPolicy:      nats.DeliverLastPerSubjectPolicy,
-		AckPolicy:          nats.AckNonePolicy,
-		FilterSubjects:     subjects,
-		HeadersOnly:        true,
-		InactiveThreshold:  takeoverRecoveryScanInactive,
-		MaxRequestBatch:    takeoverRecoveryScanReplies,
-		MaxRequestMaxBytes: takeoverRecoveryScanBytes,
-		MaxRequestExpires:  takeoverRecoveryScanWait,
-		Metadata:           map[string]string{"takeover_recovery_attempt": attempt},
-	})
-	if err != nil {
-		return result, fmt.Errorf("create recovery subject scan consumer %s: %w", name, err)
-	}
-	if consumer.Config.Metadata["takeover_recovery_attempt"] != attempt {
-		return result, fmt.Errorf("recovery subject scan consumer %s belongs to another recovery attempt", name)
 	}
 	conn := cfg.client.Connection()
 	if conn == nil {
 		return result, errors.New("recovery subject scan has no NATS connection")
 	}
-	inbox := conn.NewRespInbox()
-	replies, err := conn.SubscribeSync(inbox)
+	createJS, err := jetstream.New(conn)
 	if err != nil {
-		return result, fmt.Errorf("subscribe to recovery subject scan replies: %w", err)
-	}
-	if err := conn.Flush(); err != nil {
-		return result, fmt.Errorf("flush recovery subject scan reply subscription: %w", err)
-	}
-	defer replies.Unsubscribe()
-	request, err := json.Marshal(struct {
-		Batch    int  `json:"batch"`
-		NoWait   bool `json:"no_wait"`
-		MaxBytes int  `json:"max_bytes"`
-	}{Batch: takeoverRecoveryScanReplies, NoWait: true, MaxBytes: takeoverRecoveryScanBytes})
-	if err != nil {
-		return result, err
-	}
-	if err := conn.PublishRequest("$JS.API.CONSUMER.MSG.NEXT."+bus.Stream+"."+name, inbox, request); err != nil {
-		return result, fmt.Errorf("pull recovery subject scan: %w", err)
-	}
-	pullCtx, cancel := context.WithTimeout(ctx, takeoverRecoveryScanWait)
-	defer cancel()
-	for range takeoverRecoveryScanReplies {
-		message, err := replies.NextMsgWithContext(pullCtx)
-		if err != nil {
-			if errors.Is(err, context.DeadlineExceeded) {
-				break
-			}
-			return result, fmt.Errorf("read recovery subject scan reply: %w", err)
-		}
-		if message.Header.Get("Status") != "" {
-			break
-		}
-		metadata, err := message.Metadata()
-		if err != nil || metadata.Sequence.Stream > before.State.LastSeq {
-			continue
-		}
-		result.present[message.Subject] = struct{}{}
+		return result, fmt.Errorf("open recovery subject scan JetStream client: %w", err)
 	}
 	if !budget.take() {
 		return result, nil
 	}
-	afterConsumer, err := js.ConsumerInfo(bus.Stream, name, nats.Context(ctx))
+	consumer, err := createJS.CreateConsumer(ctx, bus.Stream, takeoverRecoveryScanConsumerConfig(name, attempt, subjects))
+	if err != nil {
+		return result, fmt.Errorf("create recovery subject scan consumer %s: %w", name, err)
+	}
+	created := consumer.CachedInfo()
+	if created == nil {
+		return result, fmt.Errorf("create recovery subject scan consumer %s returned no information", name)
+	}
+	if created.NumPending != 0 {
+		if !budget.take() {
+			return result, nil
+		}
+		inbox := conn.NewRespInbox()
+		replies, err := conn.SubscribeSync(inbox)
+		if err != nil {
+			return result, fmt.Errorf("subscribe to recovery subject scan replies: %w", err)
+		}
+		if err := conn.Flush(); err != nil {
+			_ = replies.Unsubscribe()
+			return result, fmt.Errorf("flush recovery subject scan reply subscription: %w", err)
+		}
+		defer replies.Unsubscribe()
+		request, err := json.Marshal(struct {
+			Batch    int  `json:"batch"`
+			NoWait   bool `json:"no_wait"`
+			MaxBytes int  `json:"max_bytes"`
+		}{Batch: takeoverRecoveryScanReplies, NoWait: true, MaxBytes: takeoverRecoveryScanBytes})
+		if err != nil {
+			return result, err
+		}
+		if err := conn.PublishRequest("$JS.API.CONSUMER.MSG.NEXT."+bus.Stream+"."+name, inbox, request); err != nil {
+			return result, fmt.Errorf("pull recovery subject scan: %w", err)
+		}
+		pullCtx, cancel := context.WithTimeout(ctx, takeoverRecoveryScanWait)
+		defer cancel()
+		for range takeoverRecoveryScanReplies {
+			message, err := replies.NextMsgWithContext(pullCtx)
+			if err != nil {
+				if errors.Is(err, context.DeadlineExceeded) {
+					break
+				}
+				return result, fmt.Errorf("read recovery subject scan reply: %w", err)
+			}
+			if message.Header.Get("Status") != "" {
+				break
+			}
+			metadata, err := message.Metadata()
+			if err != nil || metadata.Sequence.Stream > before.State.LastSeq {
+				continue
+			}
+			result.present[message.Subject] = struct{}{}
+		}
+	}
+	for _, subject := range subjects {
+		if result.has(subject) {
+			continue
+		}
+		if !budget.take() {
+			return result, nil
+		}
+		info, err := js.StreamInfo(bus.Stream, &nats.StreamInfoRequest{SubjectsFilter: subject}, nats.Context(ctx))
+		if err != nil {
+			return result, fmt.Errorf("read recovery subject %s: %w", subject, err)
+		}
+		if info.Config.Metadata[bus.StreamIDMetadataKey] != streamID || info.State.Subjects[subject] != 0 {
+			return result, nil
+		}
+	}
+	if !budget.take() {
+		return result, nil
+	}
+	afterConsumer, err := consumer.Info(ctx)
 	if err != nil {
 		return result, fmt.Errorf("read recovery subject scan consumer: %w", err)
 	}
+	if !takeoverRecoveryScanConsumerMatches(afterConsumer, created.Created, name, attempt, subjects) || afterConsumer.NumPending != 0 {
+		return result, nil
+	}
 	if !budget.take() {
 		return result, nil
 	}
-	after, err := js.StreamInfo(bus.Stream, &nats.StreamInfoRequest{SubjectsFilter: contracts.LegacyAgentSubject(">")}, nats.Context(ctx))
+	after, err := js.StreamInfo(bus.Stream, nats.Context(ctx))
 	if err != nil {
 		return result, fmt.Errorf("read stream after recovery subject scan: %w", err)
 	}
-	if afterConsumer.Config.Metadata["takeover_recovery_attempt"] != attempt || afterConsumer.Created != consumer.Created {
+	if after.Config.Metadata[bus.StreamIDMetadataKey] != streamID {
 		return result, nil
 	}
-	if before.Config.Metadata[bus.StreamIDMetadataKey] != after.Config.Metadata[bus.StreamIDMetadataKey] ||
-		before.State.FirstSeq != after.State.FirstSeq || before.State.NumDeleted != after.State.NumDeleted {
-		return result, nil
-	}
-	result.complete = afterConsumer.NumPending == 0
-	for subject := range expected {
-		if _, found := result.present[subject]; !found || after.State.Subjects[subject] == 0 {
-			result.complete = false
-			break
-		}
-	}
+	result.complete = true
 	return result, nil
 }
 
@@ -419,6 +444,10 @@ func scheduleTakeoverRecovery(ctx context.Context, cfg listenerDeliveryHandlerCo
 				continue
 			}
 			for _, stored := range bySubject[subject] {
+				if !work.take() {
+					state.deferSubject(subject)
+					break
+				}
 				record := stored.Record
 				record.Finished = true
 				if _, err := writeTakeoverRecord(ctx, cfg, stored, record); err != nil && !errors.Is(err, bus.ErrTakeoverRecordMoved) {

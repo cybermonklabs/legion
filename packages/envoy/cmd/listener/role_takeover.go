@@ -647,7 +647,13 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 	}
 	lifeOver := started.Sub(lifeFrom) > life
 	result := takeoverPassResult{record: stored}
+	postHour := !handover && takeoverNeedsScheduledRecovery(cfg, stored)
+	limited := postHour && cfg.takeoverRecoverySweep != nil
 	written := func(record bus.TakeoverRecord, done bool, err error) (takeoverPassResult, error) {
+		if record.Finished && limited && !cfg.takeoverRecoverySweep.take() {
+			result.done = true
+			return result, nil
+		}
 		sequence, writeErr := writeTakeoverRecord(ctx, cfg, stored, record)
 		if err := errors.Join(err, writeErr); err != nil {
 			return result, err
@@ -703,9 +709,7 @@ func runTakeoverPass(ctx context.Context, cfg listenerDeliveryHandlerConfig, sto
 		return written(record, true, nil)
 	}
 	agent := contracts.LegacyAgentSubject(record.Previous)
-	postHour := !handover && takeoverNeedsScheduledRecovery(cfg, stored)
 	bounded := !handover && (lifeOver || postHour)
-	limited := postHour && cfg.takeoverRecoverySweep != nil
 	if limited && !cfg.takeoverRecoverySweep.permits(agent) {
 		result.done = true
 		return result, nil

@@ -198,7 +198,6 @@ collect:
 	}
 }
 
-
 func TestTakeoverRecoveryCrashRigUsesThreeReplicas(t *testing.T) {
 	// Not parallel: this control starts a three-server NATS cluster.
 	cluster := testnats.StartCluster(t, 3)
@@ -860,6 +859,16 @@ func runTakeoverRecoveryCohort(t *testing.T, age time.Duration, records int) []r
 			version:   version,
 			leaderCPU: cpu,
 		})
+		if pass < 2 {
+			// Production sweeps are five minutes apart, so this 30-second inactive consumer has
+			// expired before the next one. Delete it here rather than wait in this three-server test.
+			if finished > beforeFinished {
+				if err := cfg.client.JS().DeleteConsumer(bus.Stream, takeoverRecoveryScanNames("gke", false)[0]); err != nil {
+					t.Fatalf("remove the scan consumer before the next scheduled sweep: %v", err)
+				}
+			}
+			_ = wire.count(cfg.client)
+		}
 	}
 	return result
 }
