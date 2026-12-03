@@ -110,8 +110,12 @@ type Unchecked struct {
 // requests, as R6 judges it. A check that needs a fact or an answer the record does not hold, a
 // line of a pull request in a GitHub stack, with its stack unread, or based on another branch, and
 // every line of a post that matched no structured verdict, are Unchecked, with the reason.
-func Judge(rec *Record, res *Result) Judgement {
-	j := &judging{rec: rec, moments: map[time.Time]*moment{}}
+func Judge(rec *Record, res *Result) Judgement { return judge(rec, res, nil) }
+
+// judge is Judge, telling needed, where set (Collect), each conflict question and forward-merge
+// pair it looks up at a base the record holds no answer for.
+func judge(rec *Record, res *Result, needed *neededBuilder) Judgement {
+	j := &judging{rec: rec, needed: needed, moments: map[time.Time]*moment{}}
 	last := map[string]string{}
 	for k := range res.Posts {
 		post := &res.Posts[k]
@@ -131,9 +135,11 @@ func Judge(rec *Record, res *Result) Judgement {
 	return j.out
 }
 
-// judging is one run of Judge: the moments it rebuilt, by time, and what it found.
+// judging is one run of Judge: the moments it rebuilt, by time, what it found, and the sink its
+// moments tell each answer the record lacks (nil for none).
 type judging struct {
 	rec     *Record
+	needed  *neededBuilder
 	moments map[time.Time]*moment
 	out     Judgement
 }
@@ -142,7 +148,7 @@ func (j *judging) moment(at time.Time) *moment {
 	key := at.UTC()
 	m, ok := j.moments[key]
 	if !ok {
-		m = newMoment(j.rec, at)
+		m = newMoment(j.rec, at, j.needed)
 		j.moments[key] = m
 	}
 	return m
@@ -399,17 +405,19 @@ func (j *judging) newSuccess(k int, post *Post, m *moment, wasSuccess bool) {
 }
 
 // moment is the record's facts at one time: the default branch's head and each pull request's
-// facts, rebuilt once.
+// facts, rebuilt once. needed, where set (Collect), is told each conflict question and
+// forward-merge pair a lookup at base finds the record holds no answer for.
 type moment struct {
-	rec   *Record
-	at    time.Time
-	base  string
-	pulls map[int]*pullFacts
-	all   []*pullFacts
+	rec    *Record
+	at     time.Time
+	base   string
+	pulls  map[int]*pullFacts
+	all    []*pullFacts
+	needed *neededBuilder
 }
 
-func newMoment(rec *Record, at time.Time) *moment {
-	return &moment{rec: rec, at: at, base: rec.MainAt(at), pulls: map[int]*pullFacts{}}
+func newMoment(rec *Record, at time.Time, needed *neededBuilder) *moment {
+	return &moment{rec: rec, at: at, base: rec.MainAt(at), pulls: map[int]*pullFacts{}, needed: needed}
 }
 
 // pullFacts is one pull request's facts at a moment.
@@ -554,7 +562,7 @@ func (m *moment) facts(s PullState) *pullFacts {
 // approvalReadiness is f's readiness by its approvals, as R2 has it: an approval at the head, or
 // carried there by forward merges of the base alone, and no required check failed at the head.
 func (m *moment) approvalReadiness(f *pullFacts, approvals []string) {
-	rec, s := m.rec, f.s
+	s := f.s
 	if slices.Contains(approvals, s.Head) {
 		f.approved = s.Head
 	}
@@ -563,7 +571,7 @@ func (m *moment) approvalReadiness(f *pullFacts, approvals []string) {
 		if f.approved != "" {
 			break
 		}
-		answer, ok := rec.ForwardMergeAt(m.base, conflicts.ForwardMergePair{From: commit, To: s.Head})
+		answer, ok := m.forwardMergeAt(conflicts.ForwardMergePair{From: commit, To: s.Head})
 		switch {
 		case !ok || answer.Error != "":
 			if missing == "" {
@@ -661,7 +669,7 @@ func (m *moment) landsOnMain(q *pullFacts) (bool, string) {
 // answers it, with the answer in words; or, where the record holds no answer or an error, what
 // it lacks.
 func (m *moment) conflict(head, protected string) (bool, string, string) {
-	a, ok := m.rec.AnswerAt(m.base, conflicts.Question{Head: head, Protected: protected})
+	a, ok := m.answerAt(conflicts.Question{Head: head, Protected: protected})
 	switch {
 	case !ok:
 		return false, "", fmt.Sprintf("the record holds no answer at %s whether landing %s adds a conflict to %s", short(m.base), short(head), short(protected))
@@ -673,6 +681,25 @@ func (m *moment) conflict(head, protected string) (bool, string, string) {
 		words += " in " + strings.Join(a.Files, ", ")
 	}
 	return a.Verdict == conflicts.VerdictConflict, words, ""
+}
+
+// answerAt is the record's conflict answer to q at m's base, telling m.needed where it holds none.
+func (m *moment) answerAt(q conflicts.Question) (conflicts.Answer, bool) {
+	a, ok := m.rec.AnswerAt(m.base, q)
+	if !ok && m.needed != nil {
+		m.needed.question(m.base, q)
+	}
+	return a, ok
+}
+
+// forwardMergeAt is the record's forward-merge answer to pair at m's base, telling m.needed where
+// it holds none.
+func (m *moment) forwardMergeAt(pair conflicts.ForwardMergePair) (conflicts.ForwardMergeAnswer, bool) {
+	a, ok := m.rec.ForwardMergeAt(m.base, pair)
+	if !ok && m.needed != nil {
+		m.needed.pair(m.base, pair)
+	}
+	return a, ok
 }
 
 // judgedAt is the pull requests at whose ranks p's head is judged (R6): the ready subjects at the

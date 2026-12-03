@@ -11,9 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -154,8 +152,10 @@ func EncodeNeeded(w io.Writer, n *Needed) error {
 // Collect replays rec with the record's conflict worker replaced by a collecting one: a question
 // or forward-merge pair the record answers is answered from it; one the record does not answer is
 // answered Clean (a pair: ForwardMergeOnly false) and listed in Needed under its base. After the
-// run, any missing conflict question or forward-merge pair that leaves Judge or Merges unchecked
-// (including R4's pairs at the base before each merge) is added to Needed too.
+// run, Judge and Merges check res against rec, and each conflict question or forward-merge pair
+// they look up that the record does not answer (including R4's pairs at the base before each
+// merge) is added to Needed too: every one that leaves them unchecked, and any whose check another
+// fact already decides.
 func Collect(ctx context.Context, st *store.Store, rec *Record, opt Options) (*Needed, *Result, error) {
 	collector := newNeededBuilder()
 	cleanOf := func(q conflicts.Question) conflicts.Answer {
@@ -181,8 +181,8 @@ func Collect(ctx context.Context, st *store.Store, rec *Record, opt Options) (*N
 	if err != nil {
 		return collector.build(rec.Repo), res, err
 	}
-	collectJudge(rec, res, collector)
-	collectMerges(rec, collector)
+	judge(rec, res, collector)
+	merges(rec, res, collector)
 	return collector.build(rec.Repo), res, nil
 }
 
@@ -250,273 +250,4 @@ func (b *neededBuilder) build(repo string) *Needed {
 		})
 	}
 	return out
-}
-
-// collectJudge adds to add every conflict question or forward-merge pair the record lacks that
-// leaves a check of Judge(rec, res) unchecked.
-func collectJudge(rec *Record, res *Result, add *neededBuilder) {
-	moments := map[time.Time]*moment{}
-	momentAt := func(at time.Time) *moment {
-		key := at.UTC()
-		m, ok := moments[key]
-		if !ok {
-			m = newMoment(rec, at)
-			moments[key] = m
-		}
-		return m
-	}
-	for k := range res.Posts {
-		post := &res.Posts[k]
-		if post.Verdict == nil {
-			continue
-		}
-		m := momentAt(post.At)
-		for _, line := range post.Verdict.PullRequests {
-			if line.Kind != mergewindow.Held && line.Kind != mergewindow.Free {
-				continue
-			}
-			p := m.pull(line.Number)
-			if p == nil || !p.open || p.s.Head != post.Head || p.stack != "" || p.s.Base != rec.DefaultBranch {
-				continue
-			}
-			if line.Kind == mergewindow.Free {
-				collectFree(rec, m, p, add)
-				continue
-			}
-			collectHeld(rec, m, p, line, add)
-			collectTop(rec, m, p, add)
-		}
-	}
-}
-
-func collectHeld(rec *Record, m *moment, p *pullFacts, line mergewindow.PullRequestVerdict, add *neededBuilder) {
-	ranks, unread := m.judgedAt(p)
-	for _, h := range line.Holders {
-		var c cond
-		if unread != "" {
-			c.open = append(c.open, unread)
-		}
-		q := m.pull(h.Number)
-		if q == nil || !q.open {
-			continue
-		}
-		onMain, trunkUnread := m.landsOnMain(q)
-		c.need(onMain, trunkUnread, "trunk")
-		if q.stack != "" && onMain {
-			c.open = append(c.open, q.stack)
-		}
-		c.need(q.ready, q.readyUnread, "ready")
-		if unread == "" {
-			above, rankUnread := aboveAny(q, ranks)
-			c.need(above, rankUnread, "rank")
-		}
-		conflict, _, answerUnread := m.conflict(p.s.Head, q.s.Head)
-		c.need(conflict, answerUnread, "conflict")
-		if len(c.failed) > 0 || len(c.open) == 0 {
-			continue
-		}
-		if unread != "" {
-			addSharedHeadForwards(rec, m, p, add)
-		}
-		if q.readyUnread != "" {
-			addMissingForwards(rec, m, q, add)
-		}
-		question := conflicts.Question{Head: p.s.Head, Protected: q.s.Head}
-		if _, ok := rec.AnswerAt(m.base, question); !ok {
-			add.question(m.base, question)
-		}
-	}
-}
-
-func collectTop(rec *Record, m *moment, p *pullFacts, add *neededBuilder) {
-	switch {
-	case p.readyUnread != "":
-		addMissingForwards(rec, m, p, add)
-		return
-	case !p.ready || !p.rank.Known:
-		return
-	}
-	var candidates []*pullFacts
-	for _, q := range m.open() {
-		if q.n == p.n {
-			continue
-		}
-		onMain, trunkUnread := m.landsOnMain(q)
-		above, rankUnread := aboveAny(q, []*pullFacts{p})
-		if onMain && q.ready && above {
-			return
-		}
-		if (onMain || trunkUnread != "") && (q.ready || q.readyUnread != "") && (above || rankUnread != "") {
-			candidates = append(candidates, q)
-		}
-	}
-	for _, q := range candidates {
-		if q.readyUnread != "" {
-			addMissingForwards(rec, m, q, add)
-		}
-	}
-}
-
-func collectFree(rec *Record, m *moment, p *pullFacts, add *neededBuilder) {
-	ranks, unread := m.judgedAt(p)
-	if unread != "" {
-		addSharedHeadForwards(rec, m, p, add)
-		return
-	}
-	var openRanks []*pullFacts
-	for _, r := range ranks {
-		holder, open := m.holderOf(p, r)
-		switch {
-		case holder != "":
-		case len(open) > 0:
-			openRanks = append(openRanks, r)
-		default:
-			return
-		}
-	}
-	for _, r := range openRanks {
-		for _, q := range m.open() {
-			if q.s.Head == p.s.Head {
-				continue
-			}
-			onMain, trunkUnread := m.landsOnMain(q)
-			if !onMain && trunkUnread == "" || !q.ready && q.readyUnread == "" {
-				continue
-			}
-			above, rankUnread := aboveAny(q, []*pullFacts{r})
-			if q.stack != "" {
-				above, rankUnread = false, firstOf(rankUnread, q.stack)
-			}
-			if !above && rankUnread == "" {
-				continue
-			}
-			conflict, _, answerUnread := m.conflict(p.s.Head, q.s.Head)
-			if !conflict && answerUnread == "" {
-				continue
-			}
-			if firstOf(trunkUnread, q.readyUnread, rankUnread, answerUnread) == "" {
-				continue
-			}
-			if q.readyUnread != "" {
-				addMissingForwards(rec, m, q, add)
-			}
-			question := conflicts.Question{Head: p.s.Head, Protected: q.s.Head}
-			if _, ok := rec.AnswerAt(m.base, question); !ok {
-				add.question(m.base, question)
-			}
-		}
-	}
-}
-
-// collectMerges adds to add every conflict question or forward-merge pair the record lacks that
-// leaves a pair of Merges(rec, res) unchecked, including R4's pairs at the base before each merge.
-func collectMerges(rec *Record, add *neededBuilder) {
-	for i := range rec.Pulls {
-		p := &rec.Pulls[i]
-		for _, state := range p.States {
-			if state.State != "merged" || state.At.Before(rec.From) || !state.At.Before(rec.To) {
-				continue
-			}
-			before := state.At.Add(-time.Nanosecond)
-			m := newMoment(rec, before)
-			merged := m.pull(p.Number)
-			if merged == nil || !merged.open || merged.s.Base != rec.DefaultBranch {
-				continue
-			}
-			entered := state.At
-			for _, stay := range p.Queue {
-				if stay.Entered.Before(state.At) {
-					entered = stay.Entered
-				}
-			}
-			for _, r := range m.open() {
-				if r.n == merged.n || r.s.Base != rec.DefaultBranch {
-					continue
-				}
-				var c cond
-				c.need(r.ready, r.readyUnread, "ready")
-				above, rankUnread := aboveAny(r, []*pullFacts{merged})
-				c.need(above, rankUnread, "rank")
-				conflict, _, answerUnread := m.conflict(merged.s.Head, r.s.Head)
-				c.need(conflict, answerUnread, "conflict")
-				if len(c.failed) > 0 {
-					continue
-				}
-				since, sinceUnread := readySince(rec, r.n, before, entered)
-				c.need(!since.IsZero() && !since.After(entered), sinceUnread, "since")
-				if len(c.failed) > 0 || len(c.open) == 0 {
-					continue
-				}
-				if r.readyUnread != "" {
-					addMissingForwards(rec, m, r, add)
-				}
-				question := conflicts.Question{Head: merged.s.Head, Protected: r.s.Head}
-				if _, ok := rec.AnswerAt(m.base, question); !ok {
-					add.question(m.base, question)
-				}
-				if sinceUnread != "" {
-					collectReadySinceForwards(rec, r.n, before, entered, add)
-				}
-			}
-		}
-	}
-}
-
-// collectReadySinceForwards walks readinessChanges(rec, n, before) back to entered and adds any
-// missing forward-merge pairs that leave pull request n's readiness unread along the span.
-func collectReadySinceForwards(rec *Record, n int, before, entered time.Time, add *neededBuilder) {
-	var since time.Time
-	for _, at := range readinessChanges(rec, n, before) {
-		rm := newMoment(rec, at)
-		f := rm.pull(n)
-		switch {
-		case f == nil || !f.open || !f.ready && f.readyUnread == "":
-			return
-		case f.readyUnread != "":
-			if !since.IsZero() && !since.After(entered) {
-				return
-			}
-			addMissingForwards(rec, rm, f, add)
-		}
-		since = at
-	}
-}
-
-// addSharedHeadForwards adds missing forward-merge pairs for any subject sharing p's head at m.
-func addSharedHeadForwards(rec *Record, m *moment, p *pullFacts, add *neededBuilder) {
-	for _, q := range m.open() {
-		onMain, trunkUnread := m.landsOnMain(q)
-		if q.s.Head == p.s.Head && q.subject && (onMain || trunkUnread != "") && q.readyUnread != "" {
-			addMissingForwards(rec, m, q, add)
-		}
-	}
-}
-
-// addMissingForwards adds any forward-merge pair that f's approvalReadiness at m lacked in rec.
-func addMissingForwards(rec *Record, m *moment, f *pullFacts, add *neededBuilder) {
-	if f == nil || !f.open || f.ready || f.readyUnread == "" || f.approved != "" || f.s.Draft {
-		return
-	}
-	if f.s.Queued && f.queueUnread == "" {
-		return
-	}
-	byPull := func(u Unread) bool { return u.Pull == f.n }
-	if m.unreadOf(UnreadState, byPull) != "" || m.unreadOf(UnreadReviews, byPull) != "" {
-		return
-	}
-	var approvals []string
-	for _, v := range f.s.Reviews {
-		if v.WriteAccess && v.State == "APPROVED" {
-			approvals = append(approvals, v.Commit)
-		}
-	}
-	if slices.Contains(approvals, f.s.Head) {
-		return
-	}
-	for _, commit := range approvals {
-		pair := conflicts.ForwardMergePair{From: commit, To: f.s.Head}
-		if _, ok := rec.ForwardMergeAt(m.base, pair); !ok {
-			add.pair(m.base, pair)
-		}
-	}
 }

@@ -64,13 +64,17 @@ func (b BrokenMerge) VerdictText() string {
 // or before m's last queue entry before tm through tm, and to whose head the record answers that
 // landing m's head on B adds a conflict. A pair whose facts the record leaves open, and none
 // decided against it, is listed with Unchecked set.
-func Merges(rec *Record, res *Result) []BrokenMerge {
+func Merges(rec *Record, res *Result) []BrokenMerge { return merges(rec, res, nil) }
+
+// merges is Merges, telling needed, where set (Collect), each conflict question and forward-merge
+// pair it looks up at a base the record holds no answer for.
+func merges(rec *Record, res *Result, needed *neededBuilder) []BrokenMerge {
 	var list []BrokenMerge
 	for i := range rec.Pulls {
 		p := &rec.Pulls[i]
 		for _, state := range p.States {
 			if state.State == "merged" && !state.At.Before(rec.From) && state.At.Before(rec.To) {
-				list = append(list, brokenBy(rec, res, p, state.At)...)
+				list = append(list, brokenBy(rec, res, p, state.At, needed)...)
 			}
 		}
 	}
@@ -80,10 +84,10 @@ func Merges(rec *Record, res *Result) []BrokenMerge {
 	return list
 }
 
-// brokenBy is every pair R4 lists for the merge of p at at.
-func brokenBy(rec *Record, res *Result, p *Pull, at time.Time) []BrokenMerge {
+// brokenBy is every pair R4 lists for the merge of p at at, its lookups told to needed.
+func brokenBy(rec *Record, res *Result, p *Pull, at time.Time, needed *neededBuilder) []BrokenMerge {
 	before := at.Add(-time.Nanosecond)
-	m := newMoment(rec, before)
+	m := newMoment(rec, before, needed)
 	merged := m.pull(p.Number)
 	if merged == nil || !merged.open || merged.s.Base != rec.DefaultBranch {
 		return nil
@@ -109,14 +113,14 @@ func brokenBy(rec *Record, res *Result, p *Pull, at time.Time) []BrokenMerge {
 		if len(c.failed) > 0 {
 			continue
 		}
-		since, sinceUnread := readySince(rec, r.n, before, entered)
+		since, sinceUnread := readySince(rec, r.n, before, entered, needed)
 		c.need(!since.IsZero() && !since.After(entered), sinceUnread, "")
 		if len(c.failed) > 0 {
 			continue
 		}
 		var files []string
 		if conflict {
-			answer, _ := rec.AnswerAt(m.base, conflicts.Question{Head: merged.s.Head, Protected: r.s.Head})
+			answer, _ := m.answerAt(conflicts.Question{Head: merged.s.Head, Protected: r.s.Head})
 			files = answer.Files
 		}
 		list = append(list, BrokenMerge{Merged: merged.n, Broken: r.n, At: at, Base: m.base, MergedHead: merged.s.Head, BrokenHead: r.s.Head,
@@ -129,11 +133,11 @@ func brokenBy(rec *Record, res *Result, p *Pull, at time.Time) []BrokenMerge {
 // readySince is the start of pull request n's last span of readiness up to before, walking back
 // from before over the times its readiness can change; the zero time where it is not ready at
 // before. Where the walk meets a readiness the record leaves unread while the span still starts
-// after entered, it answers what the record lacks.
-func readySince(rec *Record, n int, before, entered time.Time) (time.Time, string) {
+// after entered, it answers what the record lacks. Its moments' lookups are told to needed.
+func readySince(rec *Record, n int, before, entered time.Time, needed *neededBuilder) (time.Time, string) {
 	var since time.Time
 	for _, at := range readinessChanges(rec, n, before) {
-		f := newMoment(rec, at).pull(n)
+		f := newMoment(rec, at, needed).pull(n)
 		switch {
 		case f == nil || !f.open || !f.ready && f.readyUnread == "":
 			return since, ""
