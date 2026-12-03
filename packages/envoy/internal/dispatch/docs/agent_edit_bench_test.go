@@ -182,7 +182,8 @@ type agentEditFixture struct {
 	// sections is how many numbered sections the prose holds, one paragraph each.
 	sections int
 	// other is the second envoy-dispatch task on the same database, whose append leaves this
-	// process's room behind the head; nil until the behind row asks for it.
+	// process's room behind the head. It lives as long as the fixture: a row's own b runs its
+	// cleanups after each of its runs, so a task made on it would be shut down under the next run.
 	other *Service
 	// documents numbers the issues, artifacts and comments the fixture makes, so each iteration's
 	// document is its own.
@@ -199,6 +200,7 @@ func newAgentEditFixture(b *testing.B, markdown string) *agentEditFixture {
 	fixture := &agentEditFixture{
 		database: database,
 		service:  newAgentEditService(b, database),
+		other:    newAgentEditService(b, storetest.SecondProcess(b, database)),
 		markdown: markdown,
 		sections: strings.Count(markdown, "## Section "),
 	}
@@ -657,11 +659,7 @@ func (f *agentEditFixture) storedTreeRows(b *testing.B) int64 {
 // as a second task has (storetest.SecondProcess, process_pair_test.go's newProcessPair). It runs
 // no room sync, so a room of this process takes what it appends only where a row catches that
 // room up.
-func (f *agentEditFixture) otherProcess(b *testing.B) *Service {
-	b.Helper()
-	if f.other == nil {
-		f.other = newAgentEditService(b, storetest.SecondProcess(b, f.database))
-	}
+func (f *agentEditFixture) otherProcess() *Service {
 	return f.other
 }
 
@@ -676,7 +674,7 @@ func (f *agentEditFixture) appendOnTheOtherProcess(b *testing.B, artifactID stri
 		Find: fmt.Sprintf("Paragraph %d holds", last),
 		With: fmt.Sprintf("Paragraph %d was written by the other task and holds", last),
 	}}
-	if _, err := joinedApplyOps(f.otherProcess(b), artifactID, ops, agentEditActor, nil); err != nil {
+	if _, err := joinedApplyOps(f.otherProcess(), artifactID, ops, agentEditActor, nil); err != nil {
 		b.Fatalf("the other task's edit of %s: %v", artifactID, err)
 	}
 	if !f.roomStandsBehind(b, artifactID) {

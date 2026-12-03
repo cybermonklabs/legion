@@ -32,15 +32,15 @@ metadata:
     theorem.dev/omp-session: &omp-session "SESSIONVALUE"
   annotations:
     theorem.dev/omp-session-title: &omp-session-title "INFRA-7453: the agent edit cost measurement, MODEVALUE"
-    # one pod of 6 vCPU and 20 GiB for about 4 h: about 24 vCPU-h and 80 GiB-h.
-    theorem.dev/cost-usd: "1.60"
-    theorem.dev/expected-cpu-hours: "24"
-    theorem.dev/expected-memory-gib-hours: "80"
+    # one pod of 6 vCPU and 20 GiB for up to 10 h, on demand: about 60 vCPU-h and 200 GiB-h.
+    theorem.dev/cost-usd: "3.40"
+    theorem.dev/expected-cpu-hours: "60"
+    theorem.dev/expected-memory-gib-hours: "200"
 spec:
   backoffLimit: 0
   podReplacementPolicy: Failed
   ttlSecondsAfterFinished: 86400
-  activeDeadlineSeconds: 18000
+  activeDeadlineSeconds: 36000
   template:
     metadata:
       labels:
@@ -54,12 +54,12 @@ spec:
     spec:
       restartPolicy: Never
       automountServiceAccountToken: false
-      activeDeadlineSeconds: 18000
+      activeDeadlineSeconds: 36000
       terminationGracePeriodSeconds: 25
       nodeSelector:
-        cloud.google.com/compute-class: build-nosandbox-spot # no gVisor: the measurement is of the server's own allocation
-      tolerations:
-        [{ key: cloud.google.com/gke-spot, operator: Equal, value: "true", effect: NoSchedule }]
+        # No gVisor, since the measurement is of the server's own allocation; on demand, since the
+        # run cannot resume and lasts hours, and a Spot reclaim ended the first baseline run.
+        cloud.google.com/compute-class: build-nosandbox
       volumes:
         - name: shm
           emptyDir: { medium: Memory, sizeLimit: 1Gi } # CI's service runs with --shm-size=1g

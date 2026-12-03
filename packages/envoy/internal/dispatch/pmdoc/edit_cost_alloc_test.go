@@ -93,15 +93,27 @@ func TestThePrimitivesAllocateInProportion(t *testing.T) {
 	}
 
 	// The quote is one block's own text, found in that block alone, so the pass reads no other.
+	// It is taken from a block whose children are all text: the text the finder matches against
+	// carries a space where an inline leaf stands (buildFlattenedText writes one between two text
+	// nodes whose ranges do not touch) and TextContent carries none, so no block holding an
+	// image, a footnote reference or inline html is quoted by its own TextContent.
 	var quote string
 	var found int
 	for index, block := range million.Children {
-		if text := TextContent(block); isTextblock(block.Type) && len(text) > 400 && quote == "" {
+		if quote != "" || !isTextblock(block.Type) {
+			continue
+		}
+		text := TextContent(block)
+		plain := len(text) > 400
+		for _, child := range block.Children {
+			plain = plain && child.Type == "text"
+		}
+		if plain {
 			quote, found = text, index
 		}
 	}
 	if quote == "" {
-		t.Fatal("the 1 MiB document holds no textblock of more than 400 bytes to quote")
+		t.Fatal("the 1 MiB document holds no textblock of more than 400 bytes of text alone to quote")
 	}
 	if _, err := FindQuote(million, quote, nil, nil); err != nil {
 		t.Fatalf("the whole tree does not find the quote of block %d: %v", found, err)

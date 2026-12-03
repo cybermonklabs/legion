@@ -15,19 +15,21 @@ package docs
 // The contract this test holds the head to, beside the ones edit_cost_helpers_test.go lists:
 //
 //   - StoredTreesForTest(artifactID string, versions []int) []byte: TreesAtVersions over the
-//     document's versions, in the order asked for, as the JSON array storedTreeCursor decodes:
+//     document's versions, named by their own numbers and in the order asked for, as the JSON
+//     array storedTreeCursor decodes:
 //
 //	[
 //	  {"version": 1, "markdown": "# Spec\n", "from_markdown": false, "refused": ""},
 //	  {"version": 2, "markdown": "", "from_markdown": true, "refused": "block HTML is not accepted by Proof"}
 //	]
 //
-//     version is the version the cursor stands at; markdown is the render of the tree it folded
-//     to, and the empty string where it folded to none; from_markdown says the tree is the parse
-//     of that version's stored markdown rather than a fold of the stored history, which is what
-//     a version below a compaction's base comes back as; refused is the text of pmdoc's refusal
-//     of that markdown, and the empty string where it refused nothing. A refused cursor carries
-//     no tree, so its markdown is empty and its refusal is not.
+//     version is the version asked for, which stands at the cursor it records; markdown is the
+//     render of the tree that cursor folded to, and the empty string where it folded to none;
+//     from_markdown says the tree is the parse of that version's stored markdown rather than a
+//     fold of the stored history, which is what a version below a compaction's base comes back
+//     as, and what a version that records no cursor at all comes back as; refused is the text of
+//     pmdoc's refusal of that markdown, and the empty string where it refused nothing. A refused
+//     cursor carries no tree, so its markdown is empty and its refusal is not.
 
 import (
 	"context"
@@ -57,28 +59,30 @@ func TestTreesAtVersionsRenderEachVersionsMarkdown(t *testing.T) {
 	service.settle = stagedAhead
 	// A history of agent and browser edits, one version each, and a document holding a
 	// front-matter node that is not first among them: the versions a fold must come back from.
+	// Each write answers the number of the version it wrote, which is what the folds are asked
+	// for: the document already holds the version its creation wrote (newTestService), whose
+	// markdown no write of this test replaces.
 	seedServiceText(t, service, artifactID, "# Spec\n\nAlpha paragraph holds the words the edits rewrite.\n")
-	stored := []string{storedTreesVersion(t, service, artifactID, nil)}
-	stored = append(stored, storedTreesVersion(t, service, artifactID, []model.EditOp{
-		{Op: "replace", Find: "Alpha paragraph holds", With: "Alpha paragraph now holds"},
-	}))
-	storedTreesBrowserEdit(t, service, artifactID, "Bravo paragraph the browser wrote stands under it.\n")
-	stored = append(stored, storedTreesVersion(t, service, artifactID, nil))
-	stored = append(stored, storedTreesVersion(t, service, artifactID, []model.EditOp{
-		{Op: "insert", After: "end", Markdown: "Charlie paragraph the agent wrote closes it.\n"},
-	}))
-
-	versions := make([]int, 0, len(stored))
-	for number := range stored {
-		versions = append(versions, number+1)
+	var versions []int
+	var stored []string
+	write := func(ops []model.EditOp) {
+		t.Helper()
+		number, markdown := storedTreesVersion(t, service, artifactID, ops)
+		versions, stored = append(versions, number), append(stored, markdown)
 	}
+	write(nil)
+	write([]model.EditOp{{Op: "replace", Find: "Alpha paragraph holds", With: "Alpha paragraph now holds"}})
+	storedTreesBrowserEdit(t, service, artifactID, "Bravo paragraph the browser wrote stands under it.\n")
+	write(nil)
+	write([]model.EditOp{{Op: "insert", After: "end", Markdown: "Charlie paragraph the agent wrote closes it.\n"}})
+
 	cursors := storedTrees(t, service, artifactID, versions)
 	if len(cursors) != len(stored) {
-		t.Fatalf("the folds answered %d cursors, want one per version of the %d the document has", len(cursors), len(stored))
+		t.Fatalf("the folds answered %d cursors, want one per version of the %d the test wrote", len(cursors), len(stored))
 	}
 	for at, cursor := range cursors {
-		if cursor.Version != at+1 {
-			t.Errorf("cursor %d stands at version %d, want version %d", at+1, cursor.Version, at+1)
+		if cursor.Version != versions[at] {
+			t.Errorf("cursor %d stands at version %d, want version %d", at+1, cursor.Version, versions[at])
 		}
 		if cursor.Refused != "" {
 			t.Errorf("version %d came back refused (%s), want the tree its stored markdown renders", cursor.Version, cursor.Refused)
@@ -162,8 +166,9 @@ func storedTrees(t *testing.T, service *Service, artifactID string, versions []i
 }
 
 // storedTreesVersion writes one version of the document - the operations', or a version of what
-// the document holds now where there are none - and answers the markdown it stored.
-func storedTreesVersion(t *testing.T, service *Service, artifactID string, ops []model.EditOp) string {
+// the document holds now where there are none - and answers that version's number and the
+// markdown it stored.
+func storedTreesVersion(t *testing.T, service *Service, artifactID string, ops []model.EditOp) (int, string) {
 	t.Helper()
 	if len(ops) > 0 {
 		if _, err := editCostApply(service, artifactID, ops, nil); err != nil {
@@ -179,7 +184,7 @@ func storedTreesVersion(t *testing.T, service *Service, artifactID string, ops [
 	if number == 0 {
 		t.Fatal("the document has no version after the write that should have written one")
 	}
-	return versionMarkdown(t, service.store, artifactID, number)
+	return number, versionMarkdown(t, service.store, artifactID, number)
 }
 
 // storedTreesBrowserEdit appends one paragraph to the document's live tree, as a browser's

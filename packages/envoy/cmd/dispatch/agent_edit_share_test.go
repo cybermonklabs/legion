@@ -34,7 +34,7 @@ import (
 //	agent-edit-share: window from=<RFC 3339> to=<RFC 3339> hours=<n>
 //	agent-edit-share: lines read=<n> requests=<n> other=<n>
 //	agent-edit-share: request lines edits=<n> other=<n>
-//	agent-edit-share: edit lines in_window=<n> outside_window=<n>
+//	agent-edit-share: edit lines in_window=<n> outside_window=<n> other_routes=<n>
 //	agent-edit-share: route <route pattern> lines=<n>
 //	agent-edit-share: status <status> lines=<n>
 //	agent-edit-share: agent edits=<A> flagged=<F> not_flagged=<N> uncertain=<U>
@@ -52,7 +52,10 @@ import (
 // status those lines hold, both over the window's edit lines alone, each in the order the route
 // table and the statuses ascend. `request lines` counts every line whose `msg` is `dispatch:
 // request` by whether it is an edit line, so its `other` holds the writes the command keeps only
-// an `elapsed_ms` of and every other route's requests. A request uncertain for more than one
+// an `elapsed_ms` of and every other route's requests. `other_routes` counts, of those, the
+// `POST` lines of another route ending in `/edits`, which are no edit lines and of which the
+// command reads nothing but their route, so every one read is counted, inside the window or
+// outside it. A request uncertain for more than one
 // reason counts under the first of its reasons in the order the `uncertain` line names them, and
 // `unknown_state` is a state the command cannot flag: one read back from a version's markdown
 // and one no fold reaches. `longest edit line` is the longest `elapsed_ms` of the window's edit
@@ -258,11 +261,18 @@ func TestAgentEditShareCountsAndSharesTheFlaggedEdits(t *testing.T) {
 	seedEditCostArtifact(t, ctx, database, "filename-taker", "moved.md")
 	seedEditCostArtifact(t, ctx, database, "taken-slug", "taken-taker.md")
 
-	// A POST of another route, a write that is no edit - the shape a PUT line of production has,
-	// which the command keeps only the elapsed_ms of - and a line of another message.
+	// A POST of another route, a POST of another route ending in `/edits` - a route no build of
+	// this tree mounts, which the command counts by its route and reads no document of - a write
+	// that is no edit, the shape a PUT line of production has, which the command keeps only the
+	// elapsed_ms of, and a line of another message.
 	keep(like(func(line *requestLine) {
 		line.route, line.path = "/api/v1/issues/{key}/comments", "/api/v1/issues/"+editCostIssue+"/comments"
 		line.at = at(20 * time.Second)
+	}), false)
+	keep(like(func(line *requestLine) {
+		line.route = "/api/v2/issues/{key}/artifacts/{slug}/edits"
+		line.path = "/api/v2/issues/" + editCostIssue + "/artifacts/a-document/edits"
+		line.at = at(23 * time.Second)
 	}), false)
 	writeLine := requestLine{
 		at: at(21 * time.Second), elapsed: 1234 * time.Millisecond, method: http.MethodPut,
@@ -297,9 +307,9 @@ func TestAgentEditShareCountsAndSharesTheFlaggedEdits(t *testing.T) {
 	}
 	for _, want := range []string{
 		fmt.Sprintf("agent-edit-share: window from=%s to=%s hours=%d", from.Format(time.RFC3339), to.Format(time.RFC3339), hours),
-		"agent-edit-share: lines read=34 requests=33 other=1",
-		"agent-edit-share: request lines edits=31 other=2",
-		"agent-edit-share: edit lines in_window=29 outside_window=2",
+		"agent-edit-share: lines read=35 requests=34 other=1",
+		"agent-edit-share: request lines edits=31 other=3",
+		"agent-edit-share: edit lines in_window=29 outside_window=2 other_routes=1",
 		"agent-edit-share: route /api/v1/artifacts/{id}/edits lines=25",
 		"agent-edit-share: route /api/v1/issues/{key}/artifacts/{slug}/edits lines=4",
 		"agent-edit-share: status 200 lines=26",
