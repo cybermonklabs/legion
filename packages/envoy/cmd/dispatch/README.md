@@ -56,8 +56,9 @@ Each item below names a variable, then its purpose.
 
   The NATS nkey user Dispatch connects as: a file holding the seed (trimmed; wins), or the seed.
   A set but unusable value refuses startup naming the variable and path; neither set connects without a credential.
-  A NATS that does not answer at boot, or refuses the credential, refuses nothing:
-  the server starts and serves, each of its NATS clients connects in the background and retries forever, and a refused credential is logged at ERROR at most once a minute (Running more than one process, below).
+  A NATS server that cannot be reached or refuses the credential at boot does not stop Dispatch.
+  The clients connect in the background and retry indefinitely, and a refused credential is logged at ERROR at most once a minute.
+  A server that confirms the notification stream is missing does stop the boot (Running more than one process, below).
 
 - `NATS_SERVICE_TOKEN_FILE`, `NATS_SERVICE_GOOGLE_AUDIENCE`
 
@@ -301,6 +302,10 @@ One middleware around the router reads that address once for each request, befor
 
 `DISPATCH_ALLOWED_LOGINS`, `DISPATCH_APP_CLIENT_SECRET` and `DISPATCH_ASSET_STORE_BUCKET` are removed:
 a boot that still sets any of them is refused, naming what replaced it.
+
+`ENVOY_STREAM_MAX_BYTES` no longer configures Dispatch: the shared listener owns the notification stream's byte limit.
+Dispatch logs a warning if the variable is set and ignores its value.
+`ENVOY_NATS_REPLICAS` still configures Dispatch's webhook redelivery bucket.
 
 Agents normally authenticate with a personal `dsp_` token minted in Settings, sent as `Authorization: Bearer <token>`.
 `DISPATCH_AGENT_TOKEN` remains the shared devbox fallback and does not attribute callers to an owner.
@@ -755,10 +760,12 @@ Its table shows each delivery's GUID, event and action as `githubapp.ShownBody` 
 
 It reads the same App credentials and NATS configuration as the server, and opens the database `DATABASE_URL` names for the rate limits every process shares;
 it migrates nothing, so it runs against a database the server of its release has already migrated.
-It owns nothing on the bus: unlike the server it neither creates nor updates `ENVOY_NOTIFICATIONS`, and it refuses a NATS server that is not the machine it runs on, naming the URL by its position in `NATS_URLS`.
-It opens the redelivery bucket as the server does, at `ENVOY_NATS_REPLICAS` copies (creating it, or raising one it finds with fewer), so run it with the server's value;
-a value other than a whole number from 1 to 5 stops it before it connects.
-It runs no keeper: the server's keeper raises the bucket back to the server's value every 30 seconds, and a refused raise names the bucket, `raise KV_envoy_webhook_redelivery: ENVOY_NATS_REPLICAS=3: context deadline exceeded` under a grant without its stream update.
+Like the server, it neither creates nor updates `ENVOY_NOTIFICATIONS`.
+It refuses a NATS server that is not the machine it runs on unless `ENVOY_ALLOW_REMOTE_NATS=1`, naming the URL by its position in `NATS_URLS`.
+It opens the redelivery bucket as the server does, at `ENVOY_NATS_REPLICAS` copies, creating it or raising its replica count when it opens the bucket.
+Use the server's value: a value other than a whole number from 1 to 5 stops the command before it connects.
+Neither the command nor the server runs a keeper for the bucket.
+A refused raise names the bucket, for example `raise KV_envoy_webhook_redelivery: ENVOY_NATS_REPLICAS=3: context deadline exceeded` under a grant without its stream update.
 Run inside the Dispatch container it reaches that deployment's NATS with `ENVOY_ALLOW_REMOTE_NATS=1 envoy-dispatch redeliver-webhooks …`.
 It connects as the nkey user `NATS_NKEY_SEED_FILE` (or `NATS_NKEY_SEED`) names and runs no `!` command, so it never reads `envoy.natsSeed`:
 a run against a NATS that requires a user needs `NATS_NKEY_SEED_FILE`.
@@ -1353,7 +1360,7 @@ Set `DISPATCH_PPROF_PORT` to a port to serve the Go profiler (`net/http/pprof`) 
 It binds the loopback address only, so nothing outside the pod reaches it; unset or empty, nothing listens.
 `0` serves it on a port the kernel chooses, which the server logs as `dispatch: pprof listening addr=127.0.0.1:<port>`: a test harness asks for that, since a port it picked and let go of is any program's to take before the server binds it.
 Any other value that is not a port 1-65535, or a port already taken, refuses startup naming the variable.
-The profiler binds before anything connects, so a slow boot can be profiled too.
+The profiler binds after the publisher's notification-stream start check but before database migrations and the rest of boot.
 The listener closes at once when the process is told to stop, cutting off a profile in flight, so it never delays the shutdown (and the shutdown's own drain cannot be profiled).
 A `gcp:Dispatch` deployment turns it on with the component's `pprofPort` input (`packages/envoy/infra/README.md`), which sets the variable on the `envoy-dispatch` container;
 setting it by hand on the Deployment rolls the pods and is reverted by the next update.
@@ -1426,7 +1433,7 @@ Run the commands from a checkout of this repository with `bun install` run, each
 1. `bun scripts/e2e/lib/h2-settings.ts https://<dispatch>/` exits 0: the proxy does not advertise extended CONNECT (the section above).
 
 2. `curl -s https://<dispatch>/healthz` prints a body with `"idempotency_keys":true`: this build judges `Idempotency-Key` (Keyed writes, below).
-   The field is a fact of the build, so a `503` for a database or NATS that is down carries it too;
+   The field is a fact of the build, so a `503` for a database that is down carries it too;
    a body without it is a Dispatch that would make a retried write twice, and the `dispatch` command sends a failed write again under its key and asks nothing first, so that build must not serve.
 
 3. `bun scripts/e2e/lib/dispatch-keyed-comment.ts --url https://<dispatch> --bearer-file <token file> --issue <scratch issue>` posts one comment twice under one `Idempotency-Key`, as a page whose first answer was lost asks again.
@@ -1708,12 +1715,21 @@ What the two processes share, and what each keeps to itself:
   Builds before this registry do not register:
   the first release that carries it announces as soon as its own processes agree, and a process of an earlier release that starts during that release still publishes its own start, so that release is deployed with no process of the earlier one serving beside it (production ran one pod with `Recreate` for it).
 
-- Neither NATS nor an OIDC issuer gates the boot.
-  A process whose NATS does not answer, or refuses its credential, starts and serves everything that does not need the bus, and each of its NATS clients connects in the background, retrying forever;
-  the outbox publishes what was written meanwhile once the bus answers, the webhook redelivery sweep opens its KV bucket on its first pass with NATS connected, and the agent conversation relay answers `503 STREAM_UNAVAILABLE` until then.
-  A sign-in issuer or service-account issuer that cannot be reached is discovered in the background (Identity, above);
-  until then only what needs it answers `503`.
-  `/healthz` reports each as `nats`, `signin` and `service_tokens`, and none of them fails the probe.
+- A definite answer that the notification stream is missing stops the boot.
+  Dispatch's publisher connects in the background with `bus.Connect` and runs no stream keeper.
+  With NATS enabled, it waits up to five seconds to connect and then up to five seconds for a read of `ENVOY_NOTIFICATIONS`.
+  If the stream exists, boot continues.
+  If NATS confirms the stream is missing, Dispatch logs the stream's name and exits `1` before binding a port.
+  Provision the stream before starting Dispatch, normally by starting a shared listener on that bus.
+  If NATS does not answer, refuses the credential, or cannot answer the stream read, Dispatch logs what happened and starts serving.
+  Each NATS client retries its connection in the background.
+  The webhook redelivery sweep opens its KV bucket on its first pass with NATS connected, and the agent conversation relay answers `503 STREAM_UNAVAILABLE` until it can connect.
+  The publisher checks the stream after connecting, after each connection change while connected and every ten seconds while connected.
+  The outbox retries unpublished events once the stream is available.
+  Dispatch never repairs the stream itself.
+  A sign-in or service-account issuer that cannot be reached is discovered in the background (Identity, above).
+  Until then only what needs it answers `503`.
+  `/healthz` reports `nats`, `missing_streams`, `signin` and `service_tokens`, and none of these fields fails the probe.
 
 - Each build's dashboard assets are in the database.
   Every process publishes its web dist's assets at boot, before it listens (`internal/dispatch/dashboard`, migration `0136`), and answers a local miss under `/assets/` from there (Routes, below), so a page of one build served by one process is served its chunks by a process of another build.
@@ -1967,12 +1983,16 @@ So for each surface the two builds share, this is what build N+1 may change whil
   This is the one statement of that rule; the other documents point here for it.
 
 - **NATS.**
-  The settings of the stream `ENVOY_NOTIFICATIONS` and of the delivery durables carry a generation in their metadata (`dispatch.stream-generation`, `dispatch.consumer-generation`).
-  A change to the stream's `MaxAge`, `Duplicates` or subjects, or to a durable's config, takes a new generation (`streamConfigGeneration` in `internal/bus/stream.go`, `consumerConfigGeneration` in `internal/dispatch/delivery/intake.go`, each pinned by a test row).
-  A build that finds a higher generation deployed leaves the stream as it is and recreates a durable with the deployed config, so build N never reverts what build N+1 set.
-  Dispatch keeps the stream's deployed replica count, and keeps its deployed consumer cap where that is higher than its own (`streamMaxConsumers`): the cap, like the replica count and the byte limit, is only ever raised, so it takes no generation and the two builds never lower each other's.
-  Every ensure keeps a deployed subject it does not know, unless it overlaps a subject of its own, and each client publishes a topic on the transport the deployed stream's subjects call for (`bus.Client.UsesCoreTransport`), so build N publishes a topic under a subject only build N+1 adds to the stream too, with its message id; a topic build N stores itself is never sent over core NATS, and while the deployed stream does not capture it the publish sends nothing and fails with `bus.ErrSubjectNotDeployed`, so the queue of a message to a session no listener holds settles failed and the build announcer leaves its announcement unpublished for the next pass.
-  No subject is retired while a running build publishes to it: retiring one is an operator step (`internal/bus/stream.go`, `streamReconciliation`).
+  Dispatch does not create, reconcile or keep `ENVOY_NOTIFICATIONS` across a roll.
+  Shared listeners alone own the stream and its configuration generation (`dispatch.stream-generation`, `streamConfigGeneration` in `internal/bus/stream.go`).
+  An earlier Dispatch build that still owns the stream may reconcile it until that process stops.
+  Delivery durables still carry `dispatch.consumer-generation`, and a durable configuration change takes a new generation (`consumerConfigGeneration` in `internal/dispatch/delivery/intake.go`).
+  An intake that finds a higher generation recreates its durable with the deployed configuration, so build N does not revert what build N+1 set.
+  Each client uses the transport the deployed stream's subjects call for (`bus.Client.UsesCoreTransport`).
+  A topic that an older build does not store itself but a newer listener added to the stream is published with its message id.
+  A topic the client stores itself is never sent over core NATS.
+  If the deployed stream does not capture it, the publish sends nothing and fails with `bus.ErrSubjectNotDeployed`, so a queued message to a session no listener holds settles failed and the build announcer leaves its announcement unpublished for the next pass.
+  Retiring a subject remains an operator step once no deployed build needs it (`streamReconciliation`).
   Each delivery durable has one intake holder at a time, the process that holds its `duty.Hold` (above).
 
 - **Messages.**
@@ -2065,7 +2085,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
 
 The two-build test checks this rule (`cmd/dispatch/twobuild_*_test.go`, `go test -tags twobuild
 ./cmd/dispatch`, CI job `dispatch-two-builds`).
-`packages/envoy/scripts/build-dispatch-build.sh` builds the previous release from its commit, and the test runs it beside this tree on one Postgres, cloned at this tree's schema, and one NATS.
+`packages/envoy/scripts/build-dispatch-build.sh` builds the previous release from its commit, and the test runs it beside this tree on one Postgres, cloned at this tree's schema, and one NATS whose notification stream the test provisions.
 It drives each build's `dispatch` command against the other build's server, reads and edits each build's stored documents and opens their document socket on the other build, passes messages both ways while it checks that the stream and consumer settings stay as they are, races a write of each build on one issue, the previous build's committing first, boots the previous build, with its web app, while a write of this tree is between its owner lock and its write, and boots it with no web app while a write of this tree holds the gate longer than the registration's bound, which refuses that registration and keeps every heartbeat of this tree inside the live window.
 On the previous build it makes a document again where this build removed one, and removes a document this build made, once it has read whether that build writes document nodes (`twobuild_nodes_test.go`): beside a build that writes none, it holds the census to naming the removed document's node `orphaned`, the backfill to leaving it, and this build's own passes (the block-index tick's object pass and the decisions step's phase 1) to curing every row the previous build left once that build stops; beside one that writes them, as this tree built as the previous build does (CI job `dispatch-two-builds-same`), it holds each node to that build's own statement and the census to naming none.
 It also runs the page admission across the earlier build's departure.
@@ -2078,10 +2098,10 @@ In the run beside the first-rollout build, `DISPATCH_E2E_FIRST_ROLLOUT_COMMIT` h
 Generations and holds protect from the release after the first one that carries them.
 The build before them compares stream and consumer settings with no generation, binds its delivery durable by lookup with no hold, and refuses a request member it does not declare.
 So each protection binds from the release after the one that introduces it, and that release would ideally change no request member, stream or consumer setting, or loop interval.
-This one changes no stream setting from the release before it.
-The stream's subjects in the release before this one already carry a team's own topic `notifications.team.>` and its exception lane `notifications.envoy.exceptions.notifications.team.>` (both since `legion-envoy-v30.8.0`) and the listener's own lanes `notifications.envoy.kept.>` and `notifications.envoy.resume.>`, at the same `MaxAge`, `Duplicates` and `Discard`, so the two builds of a roll compile one set of settings between them.
-What this release adds is the stamp: generations 1 to 4 exist on this change alone, and generation 4 is the pinned row of the settings it ships (`internal/bus/stream_config_test.go`, `streamGenerations`), which is generation 3's subjects with the team topic and its exception lane added.
-So the next build that changes a setting takes generation 5, and a build of this release leaves a stream of that generation alone (`keepStream`).
+The release that introduced stream generations kept its predecessor's stream settings.
+That predecessor already carried `notifications.team.>` and `notifications.envoy.exceptions.notifications.team.>` (since `legion-envoy-v30.8.0`) and the listener's `notifications.envoy.kept.>` and `notifications.envoy.resume.>` lanes, at the same `MaxAge`, `Duplicates` and `Discard`.
+The introduction pinned generation 4, generation 3's settings plus the team lanes (`streamGenerations` in `internal/bus/stream_config_test.go`).
+An owning build that finds a higher generation leaves that stream alone (`keepStream`).
 A build before the stamp keeps a deployed subject that overlaps none of its own (`reconcileSubjects`), so it leaves those subjects in place whatever the stamp says.
 The document elements of version 3 are already out: the three typed blocks `requirement`, `plan_task` and `check` ship from `legion-envoy-v29.1.0`, the first release carrying the commit that added them.
 Every release from that one on, `legion-envoy-v29.2.0` and this one included, reads and creates them at manifest version 3, and reads a document holding them as a document of its own schema.
@@ -6221,6 +6241,9 @@ Each item below names a path with its method and identity, then its purpose.
   Every other field is reported and never decides `ok` or the status, and a deploy check that needs one asserts it itself (`nats: true`, `files: true`, `signin: true`):
   `nats`, whether the server's publisher is connected to NATS (`null` with `DISPATCH_NATS_DISABLED=1`), so a bus outage is `200` with `nats: false` while the process serves and its outbox waits for the bus;
   the client pings every second and declares a connection lost at two pings outstanding, so a silently cut bus reads `false` within two to three seconds;
+  `missing_streams`, the cached result of the last stream read accepted by the publisher's watcher: `[]` when it found `ENVOY_NOTIFICATIONS`, `["ENVOY_NOTIFICATIONS"]` when it found no stream, or `null` if presence is unknown or NATS is disabled.
+  The probe sends NATS no request.
+  A deploy check that needs the stream asserts `nats: true` and `missing_streams: []` itself.
   `files`, whether the file store's bucket answers its two-second probe (S3:
   `HeadBucket`; Cloud Storage: a metadata read of a key no upload writes, which a missing object answers healthy) where `DISPATCH_FILE_STORE_BUCKET` is set (`null` when it is not), so a bucket outage fails uploads and downloads and nothing else;
   `signin` and `service_tokens`, whether the sign-in issuer's and the service-account token issuer's discovery documents have been read (`false` before, `null` where that issuer is not configured).
@@ -6307,6 +6330,8 @@ Each item below names a path with its method and identity, then its purpose.
 - `/metrics` (GET; none)
 
   The process's metrics in the Prometheus text format:
+  `envoy_dispatch_nats_stream_missing{stream="ENVOY_NOTIFICATIONS"}` is `1` when the last accepted read found the stream missing and `0` when it found the stream present.
+  There is no sample when presence is unknown and no metric family when NATS is disabled.
   `envoy_dispatch_outbox_publish_failures_total{reason}`, one count per destination of an outbox publish attempt that was not reached, `reason` being `denied` (the server refused it under the connection's own publish permissions), `refused` (NATS refuses the envelope or its subject however often it is retried), `unanswered` (NATS took the forward and the stream did not acknowledge the copy it stored, which is the whole of a forward's answer, for every holder alike) or `failed` (every other failure);
   and `envoy_dispatch_outbox_role_forwards_held_total{holder_state}`, one count per role forward a holder's resolution held pending with nothing sent, `holder_state` being `unresponsive` (the holder is past the live window), `undated` (nothing dates the holder) or `unresolved` (the role claim or the holder's session could not be read).
   A hold is a wait for that session to answer and no failure of the bus, so it is counted there and never under the publish failures an alert watches.

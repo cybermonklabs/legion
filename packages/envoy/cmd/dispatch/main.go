@@ -480,9 +480,12 @@ func main() {
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	// NATS clients connect in the background (serverBus), so a bus that is down or refuses the
-	// credential leaves the process serving. The publisher's bounded start check refuses only a
-	// bus that answers that its notification stream does not exist.
+	// INFRA-555: NATS clients connect in the background (serverBus), so a bus that is down or
+	// refuses the credential at boot leaves the process serving everything that needs no bus.
+	// Only a configuration error ends boot in the constructor: for example, an unusable seed
+	// or proxy setting, or a server on another machine without ENVOY_ALLOW_REMOTE_NATS.
+	// The publisher's bounded start check refuses only a definitive answer that the
+	// notification stream does not exist.
 	var natsClient *bus.Client
 	var presence *streamPresence
 	if boot.NATSDisabled {

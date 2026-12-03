@@ -34,8 +34,10 @@ var ErrUnavailable = errors.New("NATS is unreachable")
 
 // ErrNotAcknowledged is wrapped by the outcome of a window's send that did not get a JetStream
 // acknowledgement on a current connection: the acknowledgement timed out, no responders
-// answered, or the server refused the expected stream on an async publish. The caller backs off
-// and counts an attempt, rather than resending on the next connection as it does ErrUnavailable.
+// answered, or the server refused the expected stream on an async publish. A refusal of the
+// expected stream stores nothing. On a timeout or a no-responders answer, the server may or may
+// not have stored the envelope. The caller backs off and counts an attempt, rather than
+// resending on the next connection as it does ErrUnavailable.
 //
 // A Request that ran out of time went unanswered because the stream did not acknowledge the copy
 // it was asked to store, which is the whole of a request's outcome: nobody else answers one,

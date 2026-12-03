@@ -1,7 +1,8 @@
-// Package bustest provisions the notification stream and opens buckets for tests that run
-// without a listener. It also holds the deployed stream the listener start tests begin from,
-// their checks and drift table, the fill for full-stream tests, the narrowing of a hub move's
-// quiesce with its restore (narrow.go), and the close of a client through the shared wait.
+// Package bustest provides fixtures for tests that run without a listener: it provisions the
+// notification stream through testnatsstream and opens test buckets. It also holds the deployed
+// stream, checks and drift table used only by listener start tests, the fill for full-stream
+// tests, the narrowing of a hub move's quiesce with its restore (narrow.go), and the close of a
+// client through the shared wait.
 // The bus's own tests cannot import it (it imports the bus) and keep their own copies: the fixture
 // deployedClusterStream, the drift table in internal/bus/stream_replicas_test.go,
 // narrowedAsTheQuiesce in internal/bus/adhoc_topic_test.go, and closeClient in
@@ -90,11 +91,10 @@ type StreamDrift struct {
 	Change func(*natsgo.StreamConfig)
 }
 
-// StreamDrifts are the three drifts a start must correct: a subject the stream lacks, an age and a
-// duplicate window of one minute, and no duplicate window at all. The start tests of
-// envoy-listener and envoy-dispatch (cmd/listener/stream_replicas_test.go,
-// cmd/dispatch/stream_replicas_test.go) both range over this table. Each call returns a new slice,
-// so a caller that changes one entry changes no other caller's run.
+// StreamDrifts are the three drifts a shared listener's start must correct: a subject the stream
+// lacks, an age and a duplicate window of one minute, and no duplicate window at all.
+// Only the listener's start tests (cmd/listener/stream_replicas_test.go) range over this table.
+// Each call returns a new slice, so changing one entry changes no other caller's run.
 func StreamDrifts() []StreamDrift {
 	return []StreamDrift{
 		{"a changed subject list", func(c *natsgo.StreamConfig) { c.Subjects = c.Subjects[:len(c.Subjects)-1] }},

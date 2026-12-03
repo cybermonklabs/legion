@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  Dispatch's publisher no longer creates, changes or keeps the `ENVOY_NOTIFICATIONS` stream. Provision it before starting Dispatch, normally with a shared Envoy listener.
+  If NATS confirms the stream is missing, Dispatch exits before binding a port. If the stream exists, Dispatch starts. If NATS cannot be reached or the stream read fails, Dispatch starts and checks again in the background.
+  `/healthz` reports `missing_streams`: `[]` when present, `["ENVOY_NOTIFICATIONS"]` when missing, and `null` when unknown or when NATS is disabled. The field does not change readiness. The `envoy_dispatch_nats_stream_missing{stream="ENVOY_NOTIFICATIONS"}` gauge reports `1` for missing and `0` for present. It has no sample when presence is unknown and is absent when NATS is disabled.
+  The `gcp:Dispatch` component no longer passes `ENVOY_STREAM_MAX_BYTES` to the app container. It still passes the setting to the dispatch-listener.
+time: 2026-12-03T16:12:12Z
+custom:
+  Issue: INFRA-7371

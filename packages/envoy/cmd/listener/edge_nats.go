@@ -63,7 +63,7 @@ const edgeStreamRead = 10 * time.Second
 
 // edgeStreamPresent reads the stream's info within timeout on c and answers nil when the server
 // holds it. A stream the server does not hold is refused naming it: an edge listener may not create
-// one (natsgrant.Edge), and a shared listener or Dispatch, whose grants may, creates it. A read that
+// one (natsgrant.Edge), and a shared listener creates it. A read that
 // failed otherwise is refused naming the stream and the connection's last error, which is the
 // server's refusal when the grant did not let the listener read the answer: a subscription to its
 // own inboxes refused names the inbox prefix there. Both errors are wrapped, so the start's wait
@@ -82,7 +82,7 @@ func edgeStreamPresent(client *bus.Client, c clock.Timeouts, timeout time.Durati
 	case err == nil:
 		return nil
 	case errors.Is(err, nats.ErrStreamNotFound):
-		return fmt.Errorf("edge mode: the server holds no %s stream, and an edge listener may not create it: a shared listener or Dispatch creates it", bus.Stream)
+		return fmt.Errorf("edge mode: the server holds no %s stream, and an edge listener may not create it: a shared listener creates it", bus.Stream)
 	}
 	if last := client.Connection().LastError(); last != nil {
 		return fmt.Errorf("edge mode: read the %s stream: %w (the connection's last error: %w)", bus.Stream, err, last)

@@ -63,7 +63,7 @@ func edgeLiveGrant(t *testing.T) natsgrant.Permissions {
 
 // edgeLiveHub is one hub-image server whose only users are nkey users, each held to a grant of
 // natsgrant's as a hub renders its static users, with each user's seed, and the client of
-// Dispatch's user on it, which created the stream as Dispatch's server does.
+// Dispatch's user on it, which the fixture uses to provision the stream before the edge starts.
 type edgeLiveHub struct {
 	server interface {
 		Logs(context.Context) (io.ReadCloser, error)
@@ -74,7 +74,7 @@ type edgeLiveHub struct {
 }
 
 // startEdgeLiveHub starts a server whose users are grants, by name. The user dispatch names
-// creates the stream, as Dispatch's server does, and makes buckets: the edge's grant creates and
+// provisions the stream for the test and makes buckets: the edge's grant creates and
 // raises no bucket's stream, so an edge listener finds each bucket the shared listeners made at
 // their start, and Dispatch's user, whose grant holds each one's create, makes them here before
 // any edge starts.
