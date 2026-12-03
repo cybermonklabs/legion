@@ -52,8 +52,9 @@ var _ Store = (*Postgres)(nil)
 func NewStore() *Postgres { return &Postgres{} }
 
 // PublishState turns the state events on: from this call on, each write of an issue or a slot that
-// moves what Dispatch observes of it — the issue's phase, tree or waitingOn (PutIssue,
-// ObservationOf), its slot's index (PutSlot, ReleaseSlot, ReleaseSlotForWait, ReleaseTreeSlots) —
+// moves what Dispatch observes of it — the issue's phase, tree, waitingOn or step role (PutIssue,
+// IssueObservation, scanObservedIssue), its slot's index (PutSlot, ReleaseSlot,
+// ReleaseSlotForWait, ReleaseTreeSlots) —
 // queues one state_change row for each issue it moved, naming each field of it the write moved, in
 // the write's own transaction, so the change and its event commit together or not at all, and a
 // write of the admission block that moves it queues its state_admission row (QueueAdmissionBlock).
@@ -149,7 +150,8 @@ func (s *Postgres) Processed(ctx context.Context, tx pgx.Tx, source, eventID str
 // no document (PutIssue). It reads claim_left, the entry of the newest claim release that left the
 // issue's claim (RecordClaimLeft), as the JSON it stores, null for none, and
 // branch_started_generation, the newest generation whose start of the working copy at the issue's
-// branch has run (MarkBranchStarted), as it stands. The four issues.memory_*
+// branch has run (MarkBranchStarted), as it stands, and observed_step_role, the step role the
+// issue's last write recorded (Issue.ObservedStepRole), as it stands. The four issues.memory_*
 // columns are no part of it: what a unit was drawn is an assignment row of its own (AssignmentsOf,
 // AssignmentsFor), and nothing this release's daemon runs reads the columns but the back-fill of
 // 20261111045636_experiment_assignments. The merge snapshot reads as the empty Merge where none
@@ -160,7 +162,7 @@ func (s *Postgres) Processed(ctx context.Context, tx pgx.Tx, source, eventID str
 // below), never text built again at every call.
 var issueColumns = `key, tree, project, title, parent, phase, generation, status, rank, handed_over, taken_back, linger_until, held_from, last_dispatch_seq, coalesce(hold_reason, ''), dispatch_status, repo, default_branch, github_repo, repo_before, repo_corrected_at, repo_change_pending, repo_change_reason, awaiting_ask, awaiting_gate_version, coalesce(awaiting_artifact, ''), awaiting_answered_at, coalesce(awaiting_answered_by, ''), coalesce(awaiting_answered_detail, ''), coalesce(awaiting_answered_document_at = awaiting_answered_at, false), coalesce(awaiting_answered_version, 0), coalesce(awaiting_answered_artifact, ''), coalesce(awaiting_answered_step, ''), awaiting_since_seq, awaiting_since, handout_seq, coalesce(declared_seq, 0), declared_at, nullif(ancestry, '{}'), handed_over_from, coalesce(told_parent, ''), moved_at, tree_stalled_told_at, released_for_wait_at, coalesce(view_of, ''), children_wait_start, children_wait_task, children_wait_reason, children_wait_since, nullif(children_wait_children, '{}'), children_waited_at, members_owed, priority, resolved_known, resolved_priority, priority_from, ` +
 	`coalesce(merge_number, 0), coalesce(merge_head, ''), coalesce(merge_sha, ''), coalesce(merge_base, ''), coalesce(merge_repo, ''), merged_at, ` +
-	`close_wait_since, close_wait, closed_on_checks_at, coalesce(next_change, 0), coalesce(next_change_follows, 0), branch_started_generation, next_changes, merger_completion_owed, standing_told_at, claim_left, ` +
+	`close_wait_since, close_wait, closed_on_checks_at, coalesce(next_change, 0), coalesce(next_change_follows, 0), branch_started_generation, next_changes, merger_completion_owed, standing_told_at, coalesce(observed_step_role, ''), claim_left, ` +
 	pods.RunningColumn("issues.key", "issues.generation")
 
 var issueByKeySQL = "select " + issueColumns + " from issues where key = $1"
@@ -828,6 +830,7 @@ func scanIssue(row scanner) (*Issue, error) {
 	var childrenWaitChildren []string
 	var priority, resolvedPriority *int
 	var claimLeft, running []byte
+	var observedStepRole string
 	var mergedAt *time.Time
 	var closeWait []byte
 	var nextChange, branchStarted int64
@@ -842,7 +845,7 @@ func scanIssue(row scanner) (*Issue, error) {
 		&childrenWaitedAt, &issue.MembersOwed, &priority, &issue.Resolved.Known, &resolvedPriority, &issue.Resolved.From,
 		&issue.Merge.Number, &issue.Merge.Head, &issue.Merge.SHA, &issue.Merge.Base, &issue.Merge.Repo, &mergedAt,
 		&issue.CloseWaitSince, &closeWait, &issue.ClosedOnChecksAt, &nextChange, &issue.NextChangeFollows, &branchStarted, &issue.NextChanges, &issue.MergerCompletionOwed, &issue.StandingToldAt,
-		&claimLeft, &running); err != nil {
+		&observedStepRole, &claimLeft, &running); err != nil {
 		return nil, err
 	}
 	issue.Merge.MergedAt = utcOrZero(mergedAt)
@@ -924,6 +927,7 @@ func scanIssue(row scanner) (*Issue, error) {
 		issue.ClaimLeft = &left
 	}
 	issue.Generation = uint64(generation)
+	issue.ObservedStepRole = claim.Role(observedStepRole)
 	// An issue that stands at no step has no running steps whatever its plan rows hold (RunningOf),
 	// so its column is not decoded.
 	if standsAtStep(issue.WorkingPhase()) {
@@ -1155,16 +1159,18 @@ func (s *Postgres) Phases(ctx context.Context, tx pgx.Tx, issue string) ([]Phase
 // listedPhaseColumns is the columns of a phases row that AllPhases reads, in scanListedPhase's
 // order: the columns the state route reads of a row (projection.Project, projection.Observe),
 // with the step the row runs, its task and its place, which with the entry pick a role's row now
-// among its rows (PhaseRowOf).
+// among its rows (PhaseRowOf), and with the claim name the worker on the role's step (WorkerClaim).
 const listedPhaseColumns = `issue, role, claim, handoff_commit, pass, handoff_record, handoff_version, rounds, backward_moves, decision, entry, step_task, step_place`
 
 // AllPhases is the phases rows of project's issues, by issue, in one statement. Each issue's rows
 // are the rows Phases answers for that issue, in the same order (by role), with the columns the
 // state route reads (listedPhaseColumns): the issue, the role, the claim, the handoff commit, the
 // pass, the handoff record and its version, the rounds, the counts of the moves back, the review
-// decision, the entry and the step the row runs, its task and its place. Every other field of a
-// row is zero. An issue with no row has no entry, which reads as the empty list Phases answers for
-// it. The state route reads it in place of one statement for each issue it lists.
+// decision, the entry and the step the row runs, its task and its place, which with the claim name
+// the worker on the role's step (WorkerClaim), whose given entry and handshake an issue's view
+// shows. Every other field of a row is zero. An issue with no row has no entry, which reads as the
+// empty list Phases answers for it. The state route reads it in place of one statement for each
+// issue it lists.
 //
 // The database is shared by every project's daemon, and a row is keyed by an issue, so the
 // project of a row is the project of the issue record it is keyed by: the statement keeps the
@@ -1372,7 +1378,7 @@ const pullRequestColumns = `issue, ` + pullRequestPlan + `, repo, number, branch
 	generation, snapshot, statuses, pushes, head_moves, head_run, review_seen, review_seen_at, state,
 	checked_head, mergeability, merge_state, reviews_requested, head_checks, null_mergeable_reads, null_mergeable_since,
 	evidence_read_at, state_read_at,
-	conflicting_head, merge_sha, conflict_read, merge_forward, conflict_notice, merged_at`
+	conflicting_head, merge_sha, conflict_read, merge_forward, conflict_notice, merged_at, merged_into_issue_base`
 
 // pullRequestPlan is the tasks of the plan of a pull_requests row's issue at the issue's
 // generation, each as its id, its branch, its needs, its state and its place, in task id order, as
@@ -1821,9 +1827,9 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 		failing, cancelled, check_runs, generation, snapshot, statuses, pushes, head_moves,
 		head_run, review_seen, review_seen_at, state, checked_head, mergeability, merge_state, reviews_requested, head_checks,
 		null_mergeable_reads, null_mergeable_since, evidence_read_at, state_read_at, conflicting_head, merge_sha, conflict_read,
-		merge_forward, conflict_notice, merged_at, fix_attempts, blocked_attempts, head_counted)
+		merge_forward, conflict_notice, merged_at, merged_into_issue_base, fix_attempts, blocked_attempts, head_counted)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26,
-		$27, $28, $29, $30, $31, $32, $33, $34, $35, 0, 0, '')
+		$27, $28, $29, $30, $31, $32, $33, $34, $35, $36, 0, 0, '')
 		on conflict (issue, branch) do update set repo = excluded.repo, number = excluded.number,
 		base = excluded.base, base_moved = excluded.base_moved,
 		head_sha = excluded.head_sha, head_updated_at = excluded.head_updated_at,
@@ -1838,7 +1844,7 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 		state_read_at = excluded.state_read_at,
 		conflicting_head = excluded.conflicting_head, merge_sha = excluded.merge_sha,
 		conflict_read = excluded.conflict_read, merge_forward = excluded.merge_forward, conflict_notice = excluded.conflict_notice,
-		merged_at = excluded.merged_at,
+		merged_at = excluded.merged_at, merged_into_issue_base = excluded.merged_into_issue_base,
 		stacked_check_base = case when pull_requests.number = excluded.number and excluded.state = 'merged'
 			then pull_requests.stacked_check_base else '' end,
 		stacked_check_after = case when pull_requests.number = excluded.number and excluded.state = 'merged'
@@ -1849,7 +1855,7 @@ func (s *Postgres) PutPullRequest(ctx context.Context, tx pgx.Tx, pr PullRequest
 		pr.ReviewSeen.ID, pr.ReviewSeen.SubmittedAt, pr.State, pr.CheckedHead,
 		pr.Mergeability, pr.MergeState, pr.ReviewsRequested, pr.HeadChecks, pr.NullMergeableReads, pr.NullMergeableSince, pr.EvidenceReadAt,
 		pr.StateReadAt,
-		pr.ConflictingHead, pr.MergeSHA, conflictRead, mergeForward, conflictNotice, mergedAt,
+		pr.ConflictingHead, pr.MergeSHA, conflictRead, mergeForward, conflictNotice, mergedAt, pr.MergedIntoIssueBase,
 	)
 	if err != nil {
 		return fmt.Errorf("put pull request for %s: %w", pr.Issue, err)
@@ -2487,6 +2493,38 @@ func (s *Postgres) ClaimSession(ctx context.Context, tx pgx.Tx, token claim.Toke
 	return session, nil
 }
 
+// IssueClaim is one stored claim of an issue: its token, which names its agent, and its stored
+// role, the role of the step its agent runs or ran last.
+type IssueClaim struct {
+	Token claim.Token
+	Role  claim.Role
+}
+
+// IssueClaims is every stored claim of issue in project, the claims' project token as
+// claims.project holds it, in any state, with its stored role, ordered by token. Two claims of an
+// issue can hold one role — the claim of an agent on a step of another role, beside that role's
+// own claim — so a walk over every claim of an issue reads them here rather than one claim for
+// each role.
+func (s *Postgres) IssueClaims(ctx context.Context, tx pgx.Tx, project, issue string) ([]IssueClaim, error) {
+	rows, err := tx.Query(ctx, `select token, role from claims where project = $1 and issue = $2 order by token`, project, issue)
+	if err != nil {
+		return nil, fmt.Errorf("read the claims of %s: %w", issue, err)
+	}
+	defer rows.Close()
+	var claims []IssueClaim
+	for rows.Next() {
+		var token, role string
+		if err := rows.Scan(&token, &role); err != nil {
+			return nil, fmt.Errorf("read the claims of %s: %w", issue, err)
+		}
+		claims = append(claims, IssueClaim{Token: claim.Token(token), Role: claim.Role(role)})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read the claims of %s: %w", issue, err)
+	}
+	return claims, nil
+}
+
 // ClearGeneration empties one issue's generation-scoped facts: a merged or closed pull request,
 // the counters of one still open, its design gates, what its holders took of the approved design
 // and its recorded handoffs, once forget has been run over the decisions kept on it and the
@@ -2922,7 +2960,7 @@ func scanPullRequest(row scanner) (*PullRequest, error) {
 		&pr.CheckedHead, &pr.Mergeability, &pr.MergeState, &pr.ReviewsRequested, &pr.HeadChecks, &pr.NullMergeableReads,
 		&pr.NullMergeableSince, &pr.EvidenceReadAt,
 		&pr.StateReadAt, &pr.ConflictingHead, &pr.MergeSHA,
-		&conflictRead, &mergeForward, &conflictNotice, &mergedAt); err != nil {
+		&conflictRead, &mergeForward, &conflictNotice, &mergedAt, &pr.MergedIntoIssueBase); err != nil {
 		return nil, err
 	}
 	if mergedAt != nil {
