@@ -1,0 +1,19 @@
+kind: Added
+body: |-
+  `src/dispatch-api-fence.ts` (re-exported by `src/dispatch-api.ts` and generated into Go in
+  `packages/envoy/internal/contracts/generated.go`) adds `LEGION_EPOCH_HEADER` (`Legion-Epoch`),
+  `STALE_EPOCH_CODE` (`STALE_EPOCH`), `EPOCH_NOT_RAISED_CODE` (`EPOCH_NOT_RAISED`),
+  `FENCE_BUSY_CODE` (`FENCE_BUSY`), `FENCE_NOT_CHECKED_CODE` (`FENCE_NOT_CHECKED`) and
+  `ROLE_HOLDERS_CHANGED_CODE` (`ROLE_HOLDERS_CHANGED`).
+
+  Both OpenAPI documents (`schemas/dispatch-openapi.json` and `schemas/dispatch-openapi-v2.json`)
+  add `GET` and `PUT /api/v1/projects/{key}/legion/fence` and `/api/v2/projects/{key}/legion/fence`
+  with `LegionFenceAnswer` (`project`, `epoch`, `raised_at`, `raised_by`) and `PutLegionFenceInput`
+  (`epoch`), list `EPOCH_INPUT`, `EPOCH_NOT_RAISED` and `STALE_EPOCH` on every other write
+  operation's refusal codes and `FENCE_WRITER`, `FENCE_INPUT`, `FENCE_BUSY` and `FENCE_NOT_CHECKED`
+  on the raise, add required `revision` to `IssueRoleHolders` and optional nullable
+  `expected_revision` to `IssueRoleHoldersInput`, and add `ROLE_HOLDERS_CHANGED` to the role-holder
+  PUT refusal codes.
+time: 2026-12-03T02:02:28Z
+custom:
+  Issue: INFRA-7307

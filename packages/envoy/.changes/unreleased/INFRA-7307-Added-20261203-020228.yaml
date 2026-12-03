@@ -1,0 +1,44 @@
+kind: Added
+body: |-
+  Dispatch keeps one epoch fence per Legion daemon project (`legion_fences`, migration
+  `20261202165325_legion_fences`), starting at 0 until raised. A daemon write (a write whose broker
+  token proves `legion-daemon:<project>`, including writes to issues of another project) may send
+  `Legion-Epoch: <project>/<epoch>`, compared against that project's fence before any effect (key
+  claim and body read included) and again before each writing transaction commits: an epoch below
+  the fence, or no header once the fence is above 0, answers `409 STALE_EPOCH`; an epoch above the
+  fence answers `409 EPOCH_NOT_RAISED`; a malformed, repeated or wrong-project header answers
+  `400 EPOCH_INPUT`; no header while the fence is 0 passes unfenced; and non-daemon writes ignore
+  the header. A writing transaction at an isolation level other than read committed rolls back and
+  answers `500 INTERNAL`; a document write refused before `COMMIT` rolls back cleanly without
+  failing live rooms.
+
+  `PUT /api/v1/projects/{key}/legion/fence` and `PUT /api/v2/projects/{key}/legion/fence` (keyed at
+  `/api/v2`), with body `{"epoch": <e>}`, raise a project's fence and return
+  `{project, epoch, raised_at, raised_by}`. Only that project's daemon (`legion-daemon:{key}`,
+  `legion-status`, without `person`) may raise it (`403 FENCE_WRITER` before the keyed layer); an
+  invalid epoch answers `400 FENCE_INPUT` before the keyed layer; an epoch at or below the fence
+  answers `200` at once with no change; a higher epoch waits for older writing transactions to
+  finish (`503 FENCE_BUSY` with `Retry-After: 1` past 5 s) and refuses to raise while any server
+  process of an earlier build stands in `server_processes` (`503 FENCE_NOT_CHECKED` with
+  `Retry-After: 30`). `GET /api/v1/projects/{key}/legion/fence` and its `/api/v2` path return the
+  fence (epoch 0 with `raised_at` and `raised_by` null before any raise), answering
+  `404 PROJECT_NOT_FOUND` for both a missing project and a private project the caller does not see.
+  `envoy_dispatch_legion_fence_checks_total` (`check`, `outcome`) and
+  `envoy_dispatch_legion_fence_raises_total` (`outcome`) count checks and raises on `/metrics`.
+
+  Two-builds rule: each server process records `server_processes.fence_protocol` (1 for this build,
+  0 for earlier builds), and a database trigger refuses `fence_protocol = 0` registrations once any
+  fence stands, so no raise succeeds beside an earlier build and no earlier build starts once a
+  fence is raised (rolling back past a standing fence requires clearing `legion_fences` first).
+
+  An issue's role-holder set carries a `revision` (`issue_role_holder_revisions`, migration
+  `20261202231036_issue_role_holder_revisions`), kept by triggers on `issue_role_holders` across
+  builds (0 before any pair changes). `GET` and `PUT` of `/api/v1/issues/{key}/role-holders` and
+  `/api/v2/issues/{key}/role-holder-set` return `revision`, and `PUT` accepts optional
+  `expected_revision` (a named exception to the two-builds unknown-member rule, since no client
+  sends it before this build serves everywhere), answering `409 ROLE_HOLDERS_CHANGED` with nothing
+  stored when another revision stands (including when pairs match) and `400 INVALID_ROLE_HOLDER` if
+  negative.
+time: 2026-12-03T02:02:28Z
+custom:
+  Issue: INFRA-7307
