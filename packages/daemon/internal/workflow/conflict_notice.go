@@ -46,15 +46,29 @@ func conflictNoticeRole(issue record.Issue, at phase.Phase) claim.Role {
 }
 
 // conflictStepLeft says whether owner, the claim a notice of issue standing at at was addressed
-// to, is no longer of the role the notice is owed to there, at step alone: every step of a role
-// the deployment defines runs as step, so there only the role tells the addressee from the role of
-// the step now running. In every other phase the phase says it, and this answers false.
-func conflictStepLeft(issue record.Issue, at phase.Phase, owner claim.Token) bool {
+// to, is no longer the claim the notice is owed to there, at step alone: every step of a role the
+// deployment defines runs as step, so there only the claim tells the addressee from the worker of
+// the step now running. That claim is the one of the worker on the step of the notice's role
+// (conflictNoticeRole), read from the issue's phases rows in tx (record.ReadWorkerClaim), as the
+// notice is addressed (addressRoles), and never a role read off owner's token, which names the
+// claim's agent. An architect's claim is its own token, whose row runs no step, and the notice it
+// is owed can be the owning architect's of another issue, so it is told by its slot. In every
+// other phase the phase says it, and this answers false.
+func conflictStepLeft(ctx context.Context, phases record.PhaseReader, tx pgx.Tx, issue record.Issue, at phase.Phase, owner claim.Token) (bool, error) {
 	if at != phase.Step {
-		return false
+		return false, nil
 	}
-	slot, _ := owner.Slot()
-	return claim.Role(slot) != conflictNoticeRole(issue, at)
+	role := conflictNoticeRole(issue, at)
+	if role == claim.RoleArchitect {
+		slot, _ := owner.Slot()
+		return slot != claim.Agent(claim.RoleArchitect), nil
+	}
+	project, err := claim.ProjectToken(issue.Project)
+	if err != nil {
+		return false, err
+	}
+	worker, err := record.ReadWorkerClaim(ctx, phases, tx, project, issue.Key, role)
+	return err == nil && owner != worker, err
 }
 
 // tellConfirmedConflict assigns the notice and queues its first row in one transaction.
@@ -67,8 +81,14 @@ func (e *Engine) tellConfirmedConflict(ctx context.Context, tx pgx.Tx, issue rec
 	}
 	state := conflictNoticeOf(pr, issue.Generation)
 	at := record.StandsAt(issue)
-	if state != nil && (state.Delivered || state.Phase == at && !conflictStepLeft(issue, at, state.Owner)) {
+	if state != nil && state.Delivered {
 		return nil
+	}
+	if state != nil && state.Phase == at {
+		left, err := conflictStepLeft(ctx, e.store, tx, issue, at, state.Owner)
+		if err != nil || !left {
+			return err
+		}
 	}
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
 		return err
@@ -81,8 +101,8 @@ func (e *Engine) tellConfirmedConflict(ctx context.Context, tx pgx.Tx, issue rec
 			return err
 		}
 	}
-	addressed, err := e.addressRoles(issue.Project, []roleRecipient{{issue: owner, role: role, row: issue.Key}},
-		e.logUnnamable(ctx, "workflow: could not address a conflict notice", "pullRequest", pr.Number))
+	addressed, err := e.addressRoles(ctx, tx, issue.Project, []roleRecipient{{issue: owner, role: role, row: issue.Key}},
+		e.logUnnamable(ctx, "workflow: could not address a conflict notice", "pullRequest", pr.Number), nil)
 	if err != nil || len(addressed) == 0 {
 		return err
 	}
@@ -109,8 +129,10 @@ func matchesConflictNotice(pr *record.PullRequest, notice record.ConflictDeliver
 // the issue left (conflictStepLeft).
 func ConflictNoticeAt(ctx context.Context, records record.Store, tx pgx.Tx, key string, notice record.ConflictDelivery, token claim.Token) (*record.Issue, *record.PullRequest, error) {
 	issue, err := records.Issue(ctx, tx, key)
-	if err != nil || issue == nil || !record.InWorkflow(*issue) || issue.Generation != notice.Generation || record.StandsAt(*issue) != notice.Phase ||
-		conflictStepLeft(*issue, notice.Phase, token) {
+	if err != nil || issue == nil || !record.InWorkflow(*issue) || issue.Generation != notice.Generation || record.StandsAt(*issue) != notice.Phase {
+		return nil, nil, err
+	}
+	if left, err := conflictStepLeft(ctx, records, tx, *issue, notice.Phase, token); err != nil || left {
 		return nil, nil, err
 	}
 	pr, err := records.PullRequestRow(ctx, tx, key)
@@ -145,17 +167,19 @@ func tellConflictAgain(ctx context.Context, records record.Store, tx pgx.Tx, iss
 	return records.Enqueue(ctx, tx, row)
 }
 
-func (e *Engine) conflictNoticesAtLaunch(ctx context.Context, tx pgx.Tx, owner record.Issue, fact intake.ClaimReady) error {
+// conflictNoticesAtLaunch tells a launch of the claim fact names the confirmed conflicts it owns a
+// notice of that no row or earlier delivery covers (tellConflictAgain). token is the claim of the
+// worker on a phase worker's ready's role's step, which claimReady reads; an architect's ready
+// passes none, and its claim is the architect's own token, whose row runs no step.
+func (e *Engine) conflictNoticesAtLaunch(ctx context.Context, tx pgx.Tx, owner record.Issue, fact intake.ClaimReady, token claim.Token) error {
 	if fact.Launch == 0 || !record.InWorkflow(owner) {
 		return nil
 	}
-	project, err := claim.ProjectToken(owner.Project)
-	if err != nil {
-		return err
-	}
-	token, err := claim.NewToken(project, owner.Key, fact.Role)
-	if err != nil {
-		return err
+	if token == "" {
+		var err error
+		if token, err = stepClaim(owner, owner.Key, fact.Role); err != nil {
+			return err
+		}
 	}
 	if fact.Role != claim.RoleArchitect {
 		pr, err := e.store.PullRequestRow(ctx, tx, owner.Key)
