@@ -162,16 +162,16 @@ func TestTheChangedMethodGivesTheWorkersAnswer(t *testing.T) {
 	)
 	// Stacked questions on base1.
 	stackedPairs := [][2]string{
-		{o.SHA("x_one"), o.SHA("p50")},  // clean stack
-		{o.SHA("x_one"), o.SHA("p40")},  // upper conflicts with base1
-		{o.SHA("x_one"), upperOnly},     // clean even when lower conflicts with protectedX2
-		{o.SHA("x_one"), upperS5},       // upper conflicts with p11
-		{o.SHA("p40"), aboveP40},        // lower conflicts with base1
-		{staleBelow, o.SHA("m_new")},    // out-of-date stack
-		{o.SHA("p40"), o.SHA("m_new")},  // out-of-date stack whose lower ALSO conflicts with base1
-		{belowA, headAB},                // same (base1, headAB), lower A -> conflict with p11
-		{belowB, headAB},                // same (base1, headAB), lower B -> clean with p11
-		{belowBaseDiff, headBaseDiff},   // same (below, head) clean on base1, conflicts on base2
+		{o.SHA("x_one"), o.SHA("p50")}, // clean stack
+		{o.SHA("x_one"), o.SHA("p40")}, // upper conflicts with base1
+		{o.SHA("x_one"), upperOnly},    // clean even when lower conflicts with protectedX2
+		{o.SHA("x_one"), upperS5},      // upper conflicts with p11
+		{o.SHA("p40"), aboveP40},       // lower conflicts with base1
+		{staleBelow, o.SHA("m_new")},   // out-of-date stack
+		{o.SHA("p40"), o.SHA("m_new")}, // out-of-date stack whose lower ALSO conflicts with base1
+		{belowA, headAB},               // same (base1, headAB), lower A -> conflict with p11
+		{belowB, headAB},               // same (base1, headAB), lower B -> clean with p11
+		{belowBaseDiff, headBaseDiff},  // same (below, head) clean on base1, conflicts on base2
 	}
 	for _, pair := range stackedPairs {
 		for _, prot := range []string{o.SHA("p11"), o.SHA("p12"), protectedX2} {
@@ -325,12 +325,12 @@ func TestParseMergeTreeStdin(t *testing.T) {
 
 	// Wrong count, truncated terminator, bad status, bad tree SHA, extra fields on clean record.
 	for name, out := range map[string][]byte{
-		"wrong count":         valid,
-		"missing terminator":  []byte("1\x00" + treeA + "\x00"),
-		"bad status":          []byte("2\x00" + treeA + "\x00\x00"),
-		"bad tree sha":        []byte("1\x00not-a-sha\x00\x00"),
+		"wrong count":          valid,
+		"missing terminator":   []byte("1\x00" + treeA + "\x00"),
+		"bad status":           []byte("2\x00" + treeA + "\x00\x00"),
+		"bad tree sha":         []byte("1\x00not-a-sha\x00\x00"),
 		"extra field on clean": []byte("1\x00" + treeA + "\x00extra.txt\x00\x00"),
-		"empty":               nil,
+		"empty":                nil,
 	} {
 		n := 1
 		if name == "wrong count" {

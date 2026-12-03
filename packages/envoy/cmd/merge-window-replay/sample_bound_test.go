@@ -45,7 +45,7 @@ type fixtureData struct {
 	base1       string
 	base2       string
 	needed      neededSet
-	expected struct {
+	expected    struct {
 		clean               int
 		conflict            int
 		changeConflictsBase int
