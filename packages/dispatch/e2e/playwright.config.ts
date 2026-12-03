@@ -425,33 +425,33 @@ const parallelProjects = [
   // WebKit writes each space of the name it read from `filename*` as `_`, which the row of a name
   // with spaces reads.
   // The following tester rows are in `table-controls` and `table-controls-interactions`.
-  // Rows each measured in this engine: the
+  // The rows the round-25 tester pinned, each measured in this engine: the
   // rows that the issue header's Status list keeps the option its arrows mark active inside its
   // box, that a second Enter on the held Snooze selected asks leaves the focus where the pick
   // alone puts it, that the Delivery page's Filter panel and the Inbox's Type list draw no count
   // before the read they count answers, that a Move with only closed issues marked keeps no
   // press live, that each chip Tab reaches in the Inbox's +N more panel stands wholly inside it,
   // and that taking off the Inbox's only narrowing at 390 leaves the focus on a control in sight.
-  // Rows each measured in this engine: the
+  // The rows the round-26 tester pinned, each measured in this engine: the
   // rows that the shared list keeps the option it marks active inside its box when a typed word
   // narrows it and when Enter ticks a value, that the Delivery page's session-groups editor, the
   // project List's Claimed by and header filters and an Inbox card's Reaches draw no count before
   // the read they count answers, that a double click on a marked row's held control and the List
   // bar's partly cut landing leave the focus where it belongs, and that a Board move whose dry run
   // is out leaves the focus where the reader's click put it.
-  // Rows each measured in this engine: the
+  // The rows the round-27 tester pinned, each measured in this engine: the
   // rows that with the agent list refused the project List's header filters draw each count the
   // list does not decide, that a Tab onto the moving card's link while a Board move's dry run is
   // out leaves the focus on the moved card, and that the selection bar's return shows its landing
   // whole by the least scroll: to a row the table has not drawn, to a row at the place cut by 70%,
   // and at 390 to a checkbox cut by the window's bottom edge.
-  // Rows each measured in this engine: the
+  // The rows the round-28 tester pinned, each measured in this engine: the
   // rows that with the agent list refused the project List's header filters keep each count the
   // list does not decide while a later poll of the list is out, and that the selection bar's
   // return shows its landing whole by the least scroll: on the Inbox after Dismiss with the row
   // marked last cut by 30%, after Dismiss with it cut by 70% and after Snooze with it cut by 70%,
   // and at 390 on the List after Take out of epic with the rows marked last far below the view.
-  // Rows each measured in this engine: the
+  // The rows the round-29 tester pinned, each measured in this engine: the
   // rows that with the agent list refilling from the start the project List still says the list is
   // refilling while a poll is out five minutes on; that a `j` while the selection bar's landing is
   // owed leaves the focus on a control of the Inbox list once the rows the bar took have gone; that
@@ -593,32 +593,32 @@ const parallelProjects = [
   // `Content-Disposition`, and whether it asks the server again for a download address it holds,
   // where an older version's name changes once a newer one exists: `download-names`'s six rows.
   // The following tester rows are in `table-controls` and `table-controls-interactions`.
-  // Rows each measured in this engine: the
+  // The rows the round-25 tester pinned, each measured in this engine: the
   // rows that the issue header's Status list keeps the option its arrows mark active inside its
   // box, that a second Enter on the held Snooze selected asks leaves the focus where the pick
   // alone puts it, that the Delivery page's Filter panel and the Inbox's Type list draw no count
   // before the read they count answers, that a Move with only closed issues marked keeps no
   // press live, that each chip Tab reaches in the Inbox's +N more panel stands wholly inside it,
   // and that taking off the Inbox's only narrowing at 390 leaves the focus on a control in sight.
-  // Rows each measured in this engine: the
+  // The rows the round-26 tester pinned, each measured in this engine: the
   // rows that the shared list keeps the option it marks active inside its box when a typed word
   // narrows it and when Enter ticks a value, that the Delivery page's session-groups editor, the
   // project List's Claimed by and header filters and an Inbox card's Reaches draw no count before
   // the read they count answers, and that a double click on a marked row's held control and the
   // List bar's partly cut landing leave the focus where it belongs.
-  // Rows each measured in this engine: the
+  // The rows the round-27 tester pinned, each measured in this engine: the
   // rows that with the agent list refused the project List's header filters draw each count the
   // list does not decide, that a Tab onto the moving card's link while a Board move's dry run is
   // out leaves the focus on the moved card, and that the selection bar's return shows its landing
   // whole by the least scroll: to a row the table has not drawn, to a row at the place cut by 70%,
   // and at 390 to a checkbox cut by the window's bottom edge.
-  // Rows each measured in this engine: the
+  // The rows the round-28 tester pinned, each measured in this engine: the
   // rows that with the agent list refused the project List's header filters keep each count the
   // list does not decide while a later poll of the list is out, and that the selection bar's
   // return shows its landing whole by the least scroll: on the Inbox after Dismiss with the row
   // marked last cut by 30%, after Dismiss with it cut by 70% and after Snooze with it cut by 70%,
   // and at 390 on the List after Take out of epic with the rows marked last far below the view.
-  // Rows each measured in this engine: the
+  // The rows the round-29 tester pinned, each measured in this engine: the
   // rows that with the agent list refilling from the start the project List still says the list is
   // refilling while a poll is out five minutes on; that a `j` while the selection bar's landing is
   // owed leaves the focus on a control of the Inbox list once the rows the bar took have gone; that
