@@ -2,6 +2,7 @@ import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
+import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { spawnWithin } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { fileRowLimit, RIG_STEP, SCRIPT_RUN } from "./test-limit";
@@ -10,7 +11,7 @@ setDefaultTimeout(fileRowLimit(SCRIPT_RUN));
 
 const script = path.join(import.meta.dir, "controller-p0-world-check.ts");
 const freshDir = temporaryDirectories("controller-p0-world-check");
-const broker = "https://not-a-broker.invalid/pane-fixture-value";
+const broker = `https://broker.invalid/${fixtureSecret("pane")}`;
 
 function settingsPath(home: string) {
   const file = path.join(home, ".config/agent-secrets/config");
@@ -74,7 +75,7 @@ test("T47: uses the last literal pane assignments and ignores the invoking proce
   const directory = w.dir("directory");
   mkdirSync(path.join(directory, "agent-secrets"));
   const nonexecutable = w.dir("nonexecutable");
-  writeFileSync(path.join(nonexecutable, "agent-secrets"), "not executable\n", { mode: 0o600 });
+  writeFileSync(path.join(nonexecutable, "agent-secrets"), "", { mode: 0o600 });
   w.check("", [
     `PATH=${directory}:${nonexecutable}:${alias}`,
     `HOME=${w.home}$(touch "${w.marker}")`,
@@ -166,7 +167,7 @@ test("T47: checks the passwd home even with a clean pane HOME", () => {
   const w = world();
   writeFileSync(settingsPath(w.home), brokerSettings, { mode: 0o600 });
   const passwdConfig = settingsPath(w.passwd);
-  writeFileSync(passwdConfig, `AGENT_SECRETS_URL=${broker}`, { mode: 0o600 });
+  writeFileSync(passwdConfig, brokerSettings, { mode: 0o600 });
   w.check(`the settings file names a broker: ${passwdConfig}`, [`HOME=${w.dir("clean-home")}`]);
 });
 
