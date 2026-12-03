@@ -640,7 +640,7 @@ Every launcher of the test hooks starts it:
 the browser suite (`packages/dispatch/e2e/run-server.sh`), `scripts/e2e/verification-results.sh`, this directory's process tests and the acceptance image, which the `dispatchd-test` stage of `docker/Dockerfile` builds.
 It serves what the production build serves, and beside it the test hooks and the end-to-end tests' own settings.
 The production build, `go build ./cmd/dispatch` with no tag, compiles neither:
-it mounts no hook, and it refuses to start when any of the 26 `DISPATCH_TEST_*` settings is set, naming it (`DISPATCH_TEST_SETTLE_DELAY is a setting of dispatchd-test, the build with -tags testhooks, and this build refuses it`).
+it mounts no hook, and it refuses to start when any of the 31 `DISPATCH_TEST_*` settings is set, naming it (`DISPATCH_TEST_SETTLE_DELAY is a setting of dispatchd-test, the build with -tags testhooks, and this build refuses it`).
 A `DISPATCH_TEST_` variable that is no setting of either build, such as the tests' `DISPATCH_TEST_DATABASE_URL`, is never read.
 
 `dispatchd-test settings` prints the table `envoy-dispatch settings` prints and then the end-to-end tests' settings, each with its default and its one line (`cmd/dispatch/settings_testhooks.go`).
@@ -1883,7 +1883,7 @@ Every pool's size is fixed in code (`internal/dispatch/store/pool.go`), and a se
 | Rooms (`RoomsPoolSize`) | 4 | Document loads; `application_name=dispatch-rooms`. |
 | Compaction (`compactionPoolSize`) | 2 | A document's compaction: the read transaction of the rows it folds, and its write back under the document's lock (`Pool.Compaction`); `application_name=dispatch-compaction`. |
 | Display tree fill (`textTreePoolSize`) | 2 | The background fill's own reads and writes (`Pool.TextTrees`, `texttreefill`): a pass reads its next batch of texts only once the batch before it is stored, and stores a batch with at most two readings in flight, so two is every connection it can use. |
-| Health (`healthPoolSize`) | 1 | The `/healthz` probe. |
+| Health (`healthPoolSize`) | 1 | The boot and `/healthz` probes; `application_name=dispatch-health`. |
 | Outbox (`outboxPoolSize`) | 2 | The events outbox's scan and, beside it, the renewal of its publisher hold (`duty.Hold`). |
 | Horizon (`horizonPoolSize`) | 2 | The event log's safe horizon (`events.Horizon`): its observations, its marks and the reads beside them, its stall diagnosis and its persist write. |
 | Registry (`registryPoolSize`) | 1 | Held for the life of the process: the heartbeat that stamps its row in the registry of live server processes every 5 seconds (`processes.Register`). |

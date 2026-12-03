@@ -4,14 +4,15 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // A reinstall that moves what this process may create writes the numbers it serves now into its
@@ -54,18 +55,10 @@ func TestAReinstallRefreshesThisProcesssRegistryRow(t *testing.T) {
 	if want == before {
 		t.Fatalf("this build's install of the migrated store answers the boot's numbers %+v: the migration moved nothing the row holds", want)
 	}
-	deadline := time.Now().Add(schemaHealthWait)
-	for {
+	testwait.Until(t, fmt.Sprintf("the process's registry row to hold schema numbers %+v after the reinstall", want), func() (withOutput[schemaNumbers], bool) {
 		held := registeredSchema(t, ctx, database.Pool)
-		if held == want {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the process's registry row holds schema numbers %+v %v after the reinstall, want %+v, what it serves now:\n%s",
-				held, schemaHealthWait, want, server.Output.String())
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
+		return readWith(held, server.Output), held == want
+	})
 }
 
 // installedNumbersOf is the schema numbers this build serves over the store as it stands: the

@@ -1,10 +1,12 @@
 # The envoy_go filter's gate: what job envoy-go reads. Its steps are in the jobs of the file it
 # calls (ENVOY_GO_FILE): the unit step in the legs of envoy-go-legs, each over the packages
 # .github/go-legs.yaml lists for it, and the job's other steps beside them in envoy-go-alone,
-# envoy-go-race-impossible, envoy-go-skips and envoy-go-natslive; the job envoy-go itself only
-# restates their result. So each citation names one of those jobs. Every go test and go vet here
-# passes the module's base tag, testhooks (BASE_TAGS), joined with its own, but the step that tests
-# the production build untagged (PRODUCTION_TESTS_STEP), which PRODUCTION_BUILD_STEPS names.
+# envoy-go-race-impossible, envoy-go-skips and envoy-go-natslive. ci-ok reads them through the
+# result of ci.yaml's envoy-go, and no job of the file carries that id, so the gate names ci.yaml
+# as the file that holds it (`workflow=CI`) and each citation names one of those jobs. Every go
+# test and go vet here passes the module's base tag, testhooks (BASE_TAGS), joined with its own,
+# but the step that tests the production build untagged (PRODUCTION_TESTS_STEP), which
+# PRODUCTION_BUILD_STEPS names.
 #
 # The tests of the production build, run with no tag and by name in envoy-go-alone, the job with a
 # Postgres beside the plain run's other rows that need one: every test of a `//go:build
@@ -49,7 +51,7 @@ PRODUCTION_PASSED_SCRIPT = (
     else "::error::the untagged run of the production build reported no pass of \(join(", ")): a -run that matches no test passes, so each named test must report a pass of its own, and a pass of a subtest, whose Test holds a /, is none\n" | halt_error(1) end
 ' """ + f'"$RUNNER_TEMP/go-test-events/{PRODUCTION_REPORT}.jsonl"')
 
-GATE = gate("envoy_go", "envoy-go", runs=[
+GATE = gate("envoy_go", "envoy-go", workflow=CI, runs=[
     step_run(ENVOY_NATSLIVE_JOB, "Integration test envoy (a real NATS server, in the test process)",
              "go test -tags testhooks ./internal/integration/ -timeout 300s -count=1", ENVOY, ["./internal/integration/"],
              workflow=ENVOY_GO_FILE, tags="testhooks"),
@@ -177,7 +179,7 @@ GATE = gate("envoy_go", "envoy-go", runs=[
      f"{ENVOY_GO_FILE}'s env hands it to every go test of the file's jobs as GOFLAGS' -exec, so each test "
      f"binary of {at(ENVOY_LEGS_JOB, UNIT_TEST_STEP, ENVOY_GO_FILE)} and of every other go test there runs through it"),
     (".github/actions/go-test-events-check/**", at(ENVOY_LEGS_JOB, "Check the job kept go test events", ENVOY_GO_FILE)),
-) + go_cpu_reads(ENVOY_LEGS_JOB, ENVOY_GO_FILE)
+) + CI_SELF + job_self("envoy-go") + go_cpu_reads(ENVOY_LEGS_JOB, ENVOY_GO_FILE)
   + ceiling_reads(ENVOY_LEGS_JOB, ENVOY_GO_FILE) + service_settings_reads(ENVOY_LEGS_JOB, ENVOY_GO_FILE)
   + install_jj(ENVOY_SKIPS_JOB, ENVOY_GO_FILE)
   + setup_go(ENVOY_LEGS_JOB, f"{ENVOY}/go.mod", ENVOY_GO_FILE) + bun_job(ENVOY_LEGS_JOB, ENVOY_GO_FILE)

@@ -40,11 +40,14 @@ func applyStagedSetting(boot bootConfig) {
 }
 
 // applyCoverageSettings applies the DISPATCH_TEST_COVERAGE_* settings: they shorten the coverage
-// counts fill's timeout and the coverage route's bound and make fills fail. main calls it before
-// the counts loop starts. The production build's twin does nothing.
+// counts fill's timeout, its first retry bound and the coverage route's bound and make fills fail.
+// main calls it before the counts loop starts. The production build's twin does nothing.
 func applyCoverageSettings(boot bootConfig) {
 	if boot.CoverageFillTimeout > 0 {
 		embedqueue.ShortenCoverageFillTimeoutForTest(boot.CoverageFillTimeout)
+	}
+	if boot.CoverageFillBackoff > 0 {
+		embedqueue.ShortenCoverageBackoffForTest(boot.CoverageFillBackoff)
 	}
 	if boot.CoverageStatementTimeout > 0 {
 		embedqueue.ShortenCoverageBoundForTest(boot.CoverageStatementTimeout)

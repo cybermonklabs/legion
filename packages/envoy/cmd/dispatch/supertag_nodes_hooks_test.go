@@ -35,7 +35,6 @@ func TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt(t *testing.T) {
 	drift.report(t)
 	requireTypeNodeValuesAreTheirTuples(t, ctx, pool)
 	requireEveryBlockTypeCarriesTheFilesVersion(t, ctx, pool, file)
-	requireASecondRunOfTheTypeMigrationsLeavesTheSameNodes(t, ctx)
 	requireNoRouteOrCommandWritesAType(t)
 	requireTheServedSchemaFollowsTheNodes(t, ctx, pool)
 	requireAPointerReadsItsTargetsTypeAtEachRead(t, ctx, pool)

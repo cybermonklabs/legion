@@ -3,7 +3,6 @@
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
@@ -210,6 +209,17 @@ func addTestSettingCases(cases map[string]func(t *testing.T)) {
 				t.Error("DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START=true: ArchitectureImportAtStart true, want only 1 to set it")
 			}
 		},
+		"DISPATCH_TEST_CI_RECONCILE_AT_START": func(t *testing.T) {
+			if boot := resolveWith(t, map[string]string{}); boot.CIReconcileAtStart {
+				t.Error("DISPATCH_TEST_CI_RECONCILE_AT_START unset: CIReconcileAtStart true")
+			}
+			if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_CI_RECONCILE_AT_START": "1"}); !boot.CIReconcileAtStart {
+				t.Error("DISPATCH_TEST_CI_RECONCILE_AT_START=1: CIReconcileAtStart false")
+			}
+			if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_CI_RECONCILE_AT_START": "true"}); boot.CIReconcileAtStart {
+				t.Error("DISPATCH_TEST_CI_RECONCILE_AT_START=true: CIReconcileAtStart true, want only 1 to set it")
+			}
+		},
 		"DISPATCH_TEST_CI_RECONCILE_INTERVAL": func(t *testing.T) {
 			if boot := resolveWith(t, map[string]string{}); boot.CIReconcileInterval != 0 {
 				t.Errorf("DISPATCH_TEST_CI_RECONCILE_INTERVAL unset: CIReconcileInterval = %v, want 0 (cireconcile.Interval's five minutes)", boot.CIReconcileInterval)
@@ -327,6 +337,32 @@ func addTestSettingCases(cases map[string]func(t *testing.T)) {
 					fmt.Sprintf("DISPATCH_TEST_COVERAGE_FILL_TIMEOUT=%q (expected a positive Go duration)", invalid))
 			}
 		},
+		"DISPATCH_TEST_COVERAGE_FILL_BACKOFF": func(t *testing.T) {
+			const name = "DISPATCH_TEST_COVERAGE_FILL_BACKOFF"
+			t.Run("unset", func(t *testing.T) {
+				if boot := resolveWith(t, nil); boot.CoverageFillBackoff != 0 {
+					t.Errorf("%s unset: CoverageFillBackoff = %v, want 0 (embedqueue's own)", name, boot.CoverageFillBackoff)
+				}
+			})
+			for _, want := range []time.Duration{100 * time.Millisecond, 10 * time.Second} {
+				t.Run(want.String(), func(t *testing.T) {
+					boot := resolveWith(t, map[string]string{name: want.String()})
+					if boot.CoverageFillBackoff != want {
+						t.Errorf("%s: CoverageFillBackoff = %v, want %v", name, boot.CoverageFillBackoff, want)
+					}
+				})
+			}
+			t.Run("above_maximum", func(t *testing.T) {
+				refusedWith(t, map[string]string{name: "11s"},
+					name+`="11s" (expected at most 10s`)
+			})
+			t.Run("nonpositive", func(t *testing.T) {
+				for _, invalid := range []string{"0s", "-1s"} {
+					refusedWith(t, map[string]string{name: invalid},
+						fmt.Sprintf("%s=%q (expected a positive Go duration)", name, invalid))
+				}
+			})
+		},
 		"DISPATCH_TEST_COVERAGE_STATEMENT_TIMEOUT": func(t *testing.T) {
 			if boot := resolveWith(t, map[string]string{}); boot.CoverageStatementTimeout != 0 {
 				t.Errorf("DISPATCH_TEST_COVERAGE_STATEMENT_TIMEOUT unset: CoverageStatementTimeout = %v, want 0 (embedqueue's 10 s)", boot.CoverageStatementTimeout)
@@ -380,6 +416,23 @@ func addTestSettingCases(cases map[string]func(t *testing.T)) {
 			refusedWith(t, map[string]string{"DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT": "999us"},
 				`DISPATCH_TEST_SEARCH_FILL_LOCK_TIMEOUT="999us" (expected at least 1ms`)
 		},
+		"DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY": func(t *testing.T) {
+			const name = "DISPATCH_TEST_SEARCH_FILL_STANDBY_RETRY"
+			if boot := resolveWith(t, nil); boot.SearchFillStandbyRetry != 0 {
+				t.Errorf("%s unset: SearchFillStandbyRetry = %v, want 0 (the default interval)", name, boot.SearchFillStandbyRetry)
+			}
+			for _, want := range []time.Duration{500 * time.Millisecond, 10 * time.Second} {
+				if boot := resolveWith(t, map[string]string{name: want.String()}); boot.SearchFillStandbyRetry != want {
+					t.Errorf("%s=%s: SearchFillStandbyRetry = %v, want %v", name, want, boot.SearchFillStandbyRetry, want)
+				}
+			}
+			for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
+				refusedWith(t, map[string]string{name: invalid},
+					fmt.Sprintf("%s=%q (expected a positive Go duration)", name, invalid))
+			}
+			refusedWith(t, map[string]string{name: "11s"},
+				name+`="11s" (expected at most 10s`)
+		},
 		"DISPATCH_TEST_HTTP_DRAIN": func(t *testing.T) {
 			if boot := resolveWith(t, map[string]string{}); boot.HTTPDrain != 0 {
 				t.Errorf("DISPATCH_TEST_HTTP_DRAIN unset: HTTPDrain = %v, want 0 (httpDrainBeforeDocuments' eleven seconds)", boot.HTTPDrain)
@@ -399,6 +452,46 @@ func addTestSettingCases(cases map[string]func(t *testing.T)) {
 			}
 			refusedWith(t, map[string]string{"DISPATCH_TEST_HTTP_DRAIN": "11.001s"},
 				`DISPATCH_TEST_HTTP_DRAIN="11.001s" (expected at most 11s`)
+		},
+		"DISPATCH_TEST_RATE_READING_BEFORE_RESET": func(t *testing.T) {
+			const name = "DISPATCH_TEST_RATE_READING_BEFORE_RESET"
+			if boot := resolveWith(t, nil); boot.RateReadingBeforeReset != 0 {
+				t.Errorf("%s unset: RateReadingBeforeReset = %v, want 0 (the default lead)", name, boot.RateReadingBeforeReset)
+			}
+			if boot := resolveWith(t, map[string]string{name: "60s"}); boot.RateReadingBeforeReset != time.Minute {
+				t.Errorf("%s=60s: RateReadingBeforeReset = %v, want 60s", name, boot.RateReadingBeforeReset)
+			}
+			for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
+				refusedWith(t, map[string]string{name: invalid},
+					fmt.Sprintf("%s=%q (expected a positive Go duration)", name, invalid))
+			}
+			refusedWith(t, map[string]string{name: "61s"},
+				name+`="61s" (expected at most 1m0s`)
+		},
+		"DISPATCH_TEST_OIDC_DISCOVERY_RETRY": func(t *testing.T) {
+			const name = "DISPATCH_TEST_OIDC_DISCOVERY_RETRY"
+			t.Run("unset", func(t *testing.T) {
+				if boot := resolveWith(t, nil); boot.OIDCDiscoveryRetry != 0 {
+					t.Errorf("%s unset: OIDCDiscoveryRetry = %v, want 0 (the default waits)", name, boot.OIDCDiscoveryRetry)
+				}
+			})
+			t.Run("accepted", func(t *testing.T) {
+				for _, want := range []time.Duration{100 * time.Millisecond, time.Second} {
+					if boot := resolveWith(t, map[string]string{name: want.String()}); boot.OIDCDiscoveryRetry != want {
+						t.Errorf("%s=%s: OIDCDiscoveryRetry = %v, want %v", name, want, boot.OIDCDiscoveryRetry, want)
+					}
+				}
+			})
+			t.Run("rejects above bound", func(t *testing.T) {
+				refusedWith(t, map[string]string{name: "2s"},
+					name+`="2s" (expected at most 1s,`)
+			})
+			t.Run("rejects invalid", func(t *testing.T) {
+				for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
+					refusedWith(t, map[string]string{name: invalid},
+						fmt.Sprintf("%s=%q (expected a positive Go duration)", name, invalid))
+				}
+			})
 		},
 		"DISPATCH_TEST_ROSTER_UNCACHED": func(t *testing.T) {
 			if boot := resolveWith(t, map[string]string{"DISPATCH_TEST_ROSTER_UNCACHED": "1"}); !boot.ListenerRosterUncached {
@@ -459,85 +552,31 @@ func addTestSettingCases(cases map[string]func(t *testing.T)) {
 			if boot := resolveWith(t, map[string]string{}); boot.CreateStaged {
 				t.Error("unset: CreateStaged true")
 			}
-			// Its reader: a process started with it takes a document that puts a decision block,
-			// and a plan that puts plan_role, both of which its manifest stages for the next
-			// version, into a document that holds none. The same process started without it refuses
-			// each, as a typed block it reads but cannot write yet. A subprocess runs the shipped
-			// manifest alone, so this case writes the elements the shipped manifest stages now that
-			// stand in a document by themselves: decision and plan_role, since a reading sits in a
-			// decision or an ask and shaped is an attribute of an ask. It moves to the next staged
-			// element at each version that makes decision or plan_role creatable; pmdoc's
-			// TestATestProcessCreatesAStagedElementOnlyWhenTold holds the hook on a made-up element.
-			// This manifest creates plan_task's merges, so each process, with the setting or without
-			// it, takes a plan that puts merges into a document that holds none.
-			t.Run("process", func(t *testing.T) {
-				staged := []struct{ element, name, content string }{
-					{"decision", "decision.md", "The day it ships.\n\n:::decision{#decide}\nWe chose Friday.\n:::\n"},
-					{"plan_role", "plan.md", ":::plan_task{#default}\nShip it.\n:::\n\n:::plan_role{#prober type=\"testing\" model=\"m\"}\nProbe it.\n:::\n"},
-				}
-				merges, err := json.Marshal(map[string]string{
-					"name":    "merges.md",
-					"content": ":::plan_task{#default merges=\"true\"}\nShip it.\n:::\n",
-				})
-				if err != nil {
-					t.Fatal(err)
-				}
-				for _, run := range []struct {
-					env     map[string]string
-					status  int
-					refuses bool
-				}{
-					{env: nil, status: http.StatusBadRequest, refuses: true},
-					{env: map[string]string{"DISPATCH_TEST_CREATE_STAGED": "1"}, status: http.StatusCreated},
-				} {
-					database := storetest.Open(t)
-					process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{Env: run.env})
-					process.waitHealthy(t)
-					process.createProject(t, "ACME", "Acme")
-					key, _ := process.createIssueIn(t, "ACME", "A decision in a document of its own", "Ship it.")
-					for _, document := range staged {
-						body, err := json.Marshal(map[string]string{"name": document.name, "content": document.content})
-						if err != nil {
-							t.Fatal(err)
-						}
-						answer := process.send(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", string(body), asUser(dispatchTestLogin))
-						var refused struct {
-							Error string `json:"error"`
-						}
-						refusal := ""
-						if run.refuses {
-							refusal = fmt.Sprintf("this Dispatch build reads typed block %q but cannot write it yet", document.element)
-						}
-						if err := json.Unmarshal(answer.body, &refused); err != nil || answer.status != run.status || !strings.Contains(refused.Error, refusal) {
-							t.Errorf("%v: the post of a document holding a %s block answered %s, want %d %q", run.env, document.element, answer, run.status, refusal)
-						}
-					}
-					planned := process.send(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts", string(merges), asUser(dispatchTestLogin))
-					if planned.status != http.StatusCreated {
-						t.Errorf("%v: the post of a plan that puts merges into a document that holds none answered %s, want %d: this build creates merges", run.env, planned, http.StatusCreated)
-					}
-				}
-			})
+			// Its reader, a process that takes the documents putting the elements its manifest stages
+			// into a document that holds none, is TestAProcessCreatesAStagedElementOnlyWhenTold,
+			// whose two process boots run beside the package's other tests.
 		},
 	})
 }
 
 // dispatchd-test's own rows of the settings table (testSettingRows, which its init appends), the
-// names the production build refuses (testSettingNames) and the base's DISPATCH_TEST_* settings
-// (baseTestSettingNames) are one list: the production build refuses exactly what dispatchd-test
-// takes, and dispatchd-test takes every setting the base took. The table ends with those rows, in
-// the base's order, so `dispatchd-test settings` prints the base's test rows as the base printed
-// them.
+// names the production build refuses (testSettingNames) and the DISPATCH_TEST_* settings written
+// out for the tests, the base's and then the later ones (everyTestSettingName), are one list: the
+// production build refuses exactly what dispatchd-test takes, and dispatchd-test takes every
+// setting the base took. The table ends with those rows, the base's first and in the base's order,
+// so `dispatchd-test settings` prints the base's test rows as the base printed them, and then the
+// later ones.
 func TestTheTestSettingRowsAreTheRefusedNames(t *testing.T) {
 	t.Parallel()
 	var rows []string
 	for _, row := range testSettingRows {
 		rows = append(rows, row.Name)
 	}
+	want := everyTestSettingName()
 	for _, mismatch := range nameMismatches("the testhooks rows", rows, "testSettingNames", testSettingNames) {
 		t.Error(mismatch)
 	}
-	for _, mismatch := range nameMismatches("testSettingNames", testSettingNames, "the base's settings", baseTestSettingNames) {
+	for _, mismatch := range nameMismatches("testSettingNames", testSettingNames, "the base's settings and the later ones", want) {
 		t.Error(mismatch)
 	}
 	if len(settings) < len(rows) {
@@ -547,8 +586,8 @@ func TestTheTestSettingRowsAreTheRefusedNames(t *testing.T) {
 	for _, row := range settings[len(settings)-len(rows):] {
 		tail = append(tail, row.Name)
 	}
-	if !slices.Equal(tail, baseTestSettingNames) {
-		t.Errorf("the settings table ends with %q, want the base's DISPATCH_TEST_* rows in the base's order, %q", tail, baseTestSettingNames)
+	if !slices.Equal(tail, want) {
+		t.Errorf("the settings table ends with %q, want the base's DISPATCH_TEST_* rows in the base's order and then the later ones, %q", tail, want)
 	}
 }
 
