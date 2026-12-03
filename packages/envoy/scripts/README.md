@@ -1822,6 +1822,26 @@ its cache of the build by before it builds.
 packages/envoy/scripts/build-dispatch-build.sh --previous-release --resolve
 ```
 
+## capture-stored-formats.sh
+
+Captures the `artifact_versions` rows that one Dispatch release stores, for the stored-format
+fixtures of `internal/dispatch/api/testdata/stored-formats/` (its `README.md` names each fixture's
+release, commit and command), which `TestEveryStoredFormatIsAdmittedAndReadsBackAsAtTheBase` reads.
+It builds the release's server alone from `git archive <tag>`, with the tag's own `go.mod` and
+`GOTOOLCHAIN=auto`, boots it on the empty database `CAPTURE_DATABASE_URL` names, signs in as that
+release's own local harness does, and drives it with `curl`: a project, an issue, a document, its
+replacement and a named version. Once the server has stopped it writes
+`select to_jsonb(v) - 'search' from artifact_versions v order by number` to `<out-dir>/rows.jsonl`.
+
+```bash
+CAPTURE_DATABASE_URL='postgres://<user>@127.0.0.1:5432/<empty database>?sslmode=disable' \
+  packages/envoy/scripts/capture-stored-formats.sh legion-envoy-v<version> <out-dir>
+```
+
+It needs `git`, `tar`, `go`, `curl`, `jq` and `psql`, and a clone that holds the tag. A capture of
+every release builds sixteen servers, which is heavy work: run it in a Kubernetes Job, not on a
+machine that runs other work.
+
 ## Measuring the related-item check on a project's duplicates
 
 `related-recall.sh` copies one project's pairs of issues closed one into the other, and every other
