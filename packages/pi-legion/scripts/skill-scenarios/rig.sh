@@ -362,14 +362,13 @@
 #     server (<work>/tmux.sock). The pane shows nothing: omp's output goes to
 #     <work>/runs/<id>/out.txt, and the transcript, which grows as the agent works, to the .jsonl
 #     under <work>/runs/<id>/sessions.
-#   - `gh` and `bun` stand-ins are first on its PATH (standins): no run reaches GitHub, and a bun
-#     it reaches through PATH is the bun this script runs on, recorded. A bun named by its path or
-#     run through `mise exec` bypasses the stand-in and goes unrecorded. Every container and tmux
-#     session a work directory starts carries the directory's digest in its name.
+#   - `gh` answers through a per-run service outside the view. The agent's `bun` runs the real
+#     Bun in the view; calls through PATH report their exit status to the same service. Every
+#     container and tmux session a work directory starts carries the directory's digest in its name.
 #   - Its agent runs under bubblewrap (launch), started with an empty environment, in a PID
 #     namespace of its own, so it sees no other process, and in a view that holds only what it
-#     runs (agent_view): the system's /usr and /etc, its run's directory with the run's own tmp at
-#     /tmp, its label's plugins and model key, the batch's Dispatch and Envoy token files, and the
+#     runs (agent_view): the system's /usr and /etc, the working copy, HOME and its own /tmp,
+#     its label's plugins and model key, the batch's Dispatch and Envoy token files, and the
 #     installs of the tools it runs. So it sees neither the map nor another run, label or work
 #     directory, no label's checkout, nothing else of the batch's services (no Postgres URL or
 #     socket), and nothing of the operator's home or the disks but those installs: a search of the
@@ -539,7 +538,7 @@ tmux() { command tmux -S "$tmux_socket" "$@"; }
 # pids lib/rig.sh's start_process sets (a run's own Dispatch server among them), the pid of
 # run_tester_proof's hold_tester_role, and the services' ports, URLs and directory.
 R='' session='' daemon_pid='' listener_pid='' dispatch_pid='' runs_pid='' batch_scenario=''
-proxy_pid='' model_pid='' omp_pid='' holder_pid='' rpc_fd=''
+proxy_pid='' model_pid='' omp_pid='' holder_pid='' rpc_fd='' command_pid=''
 owned_cgroup=''
 S='' envoy_port='' dispatch_port='' pg_socket='' pg_url='' nats_url=''
 run_log_members=(logs daemon.log dispatch-proxy.jsonl model-standin.jsonl)
@@ -1060,34 +1059,28 @@ owner_only() {
 }
 
 # Writes the variables every agent gets to $R/pane.env: a HOME copied from the label's, the
-# label's profile, the run's stand-ins first on PATH, its own TMPDIR, and nothing else from the
-# caller's environment. The file is its owner's alone, and later appends keep that mode.
+# label's profile, its command directory first on PATH, its own TMPDIR, and nothing else
+# from the caller's environment. An unconfined owner uses host paths for both.
 base_env() {
   mkdir -p "$R/tmp"
   cp -a "$P/home" "$R/home"
   {
     echo "HOME=$R/home"
+    echo "PWD=$R/cwd"
     echo "USER=$USER"
     echo "TERM=xterm-256color"
-    echo "TMPDIR=$R/tmp"
+    echo "TMPDIR=${2:-/tmp}"
     echo "MISE_DATA_DIR=${MISE_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/mise}"
     echo "OMP_PROFILE=$profile"
     echo "PI_NOTIFICATIONS=off"
     echo "PI_NO_TITLE=1"
     echo "SKILL_SCENARIO_RUN=$R"
-    echo "PATH=$R/bin:$PATH"
+    echo "PATH=${1:-/opt/legion/bin}:$PATH"
   } | owner_only "$R/pane.env"
 }
 
-# The run's stand-ins in $R/bin: `gh`, which records the call and answers from $R/fixtures.json,
-# and `bun`, which runs the bun this script runs on (a caller's `bun` may be a shim that resolves
-# nothing under the agent's HOME) and records the call to $R/calls.jsonl as gh-standin.ts records
-# its own. The score reads the tester's run of the CLI from that record. No `legion` stands in: an
-# agent reaches the daemon stand-in through its `legion` tool alone, never `legion` from bash.
-# gh-standin.ts is bundled into $R/bin, so the `gh` an agent reads names no path of this checkout,
-# which is the head label's own checkout when the rig runs from it. rig-world.json goes beside the
-# bundle: the bundle's rig-world.ts reads it from its own directory, which is then $R/bin.
-# A world that provides no fixtures.json acts as a host with no GitHub sign-in.
+# The unconfined owner uses the bundled gh command in $R/bin. A world with no fixtures acts
+# as a host with no GitHub sign-in.
 standins() {
   local bun_real
   bun_real=$(bun -e 'console.log(process.execPath)')
@@ -1096,19 +1089,27 @@ standins() {
     fail "gh-standin.ts did not bundle"
   cp -- "$here/rig-world.json" "$R/bin/rig-world.json"
   printf '#!/bin/sh\nexec %q %q gh "$@"\n' "$bun_real" "$R/bin/gh-standin.js" >"$R/bin/gh"
-  cat >"$R/bin/bun" <<EOF
-#!/usr/bin/env bash
-at=\$(date -u +%FT%T.%3NZ)
-status=0
-$(printf %q "$bun_real") "\$@" || status=\$?
-jq -cn --arg at "\$at" --argjson exit "\$status" '{at:\$at, as:"bun", argv:\$ARGS.positional, exit:\$exit}' \\
-  --args -- "\$@" >>$(printf %q "$R/calls.jsonl")
-exit "\$status"
-EOF
-  chmod +x "$R/bin/gh" "$R/bin/bun"
+  chmod +x "$R/bin/gh"
+  gh_fixtures
+}
+
+gh_fixtures() {
   if [ ! -f "$R/fixtures.json" ]; then
     printf '%s\n' '{"signedOut":true,"routes":[]}' >"$R/fixtures.json"
   fi
+}
+
+# Start once per run, including runs with several launch turns. Only the two generated commands,
+# not their host directory or the service's log, are mounted in the agent's view.
+command_service() {
+  [ -z "$command_pid" ] || return 0
+  local commands=$work/commands/${R##*/}
+  gh_fixtures
+  mkdir -p "$commands" "$evidence/logs"
+  : >"$evidence/logs/command.log"
+  start_process command bun "$here/gh-service.ts" "$R" "$commands"
+  await_start command "$command_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" \
+    "the command service to listen" grep -q '^listening on ' "$evidence/logs/command.log"
 }
 
 # view_bind MODE SOURCE [DEST] adds SOURCE to `view` at DEST (SOURCE's own path when none is
@@ -1146,21 +1147,16 @@ pid_view() {
   view+=(--unshare-pid --die-with-parent)
 }
 
-# view_tool NAME PATH DATA gives the agent's shell the tool NAME: its first match on PATH (the
-# pane's) that is the run's own, the system's (under /usr, where /bin, /sbin and /lib lead) or in a
-# mise install, <DATA>/installs/<tool>/<version> (DATA the pane's MISE_DATA_DIR). A mise install
-# binds whole, at the path PATH names, since a tool's links and libraries sit beside its binary,
-# and the run's bin links NAME to it: `mise x`, which runs the agent, takes every mise install but
-# the pin's off the agent's PATH, and the run's bin stays first on it. Any other match is not in
-# the view, and the search goes on past it: a wrapper in the operator's home, or a mise shim, which
-# resolves the tool from the operator's own mise config. No match gives nothing.
+# view_tool NAME PATH DATA finds the first match on PATH in the system or a mise install.
+# Bind a mise install whole (the tool's libraries and links sit beside its binary), and add
+# its command to /opt/legion/bin: `mise x` takes every install but the pin off the agent's PATH.
+# A wrapper in the operator's home or a mise shim is not in the view; search past it.
 view_tool() {
   local name=$1 data=$3 dir dirs found real tool version install
   IFS=: read -ra dirs <<<"$2"
   for dir in "${dirs[@]}"; do
     found=$dir/$name
     [ -f "$found" ] && [ -x "$found" ] || continue
-    case $found in "$R"/*) return 0 ;; esac
     real=$(realpath -e -- "$found") || continue
     case $real in /usr/* | /bin/* | /sbin/* | /lib/* | /lib32/* | /lib64/* | /libx32/*) return 0 ;; esac
     [ -n "$data" ] || continue
@@ -1170,8 +1166,7 @@ view_tool() {
     install=$data/installs/${tool%%/*}/${version%%/*}
     case $real in "$(realpath -e -- "$install")"/*) ;; *) continue ;; esac
     view_bind --ro-bind "$(realpath -e -- "$install")" "$install"
-    mkdir -p "$R/bin"
-    ln -sfn -- "$found" "$R/bin/$name"
+    view+=(--symlink "$found" "/opt/legion/bin/$name")
     return 0
   done
 }
@@ -1218,9 +1213,8 @@ fresh_gateway_key() {
 #     system that keeps them apart), /etc, and the directory of each file outside both that a link
 #     of /etc names (resolv.conf's, under /run). A /dev of its own, its PID namespace's /proc, and
 #     an empty /dev/shm and /var/tmp, since the machine's are every run's.
-#   - The run's directory, writable, with its own tmp at /tmp: an agent writes scratch files to /tmp
-#     under fixed names (`/tmp/lweval1_review.json`, say), which another run would read in the
-#     machine's /tmp.
+#   - Of the run, only its working copy, HOME and its private /tmp, writable. The transcript
+#     directory is mounted under HOME; no prompt, fixture or other run record is mounted.
 #   - The label's packed plugins and model key, read-only, and none of the profile's own records
 #     (checkout, built-from), which name the label's checkout.
 #   - Of the batch's services, the two files a pane names, read-only, each where it exists: the
@@ -1233,19 +1227,23 @@ fresh_gateway_key() {
 #     gateway route's kept key (fresh_gateway_key). A provider block that reads its key with
 #     `!<absolute executable>` is refused: the view holds no part of what such a command reads, so
 #     every turn of the agent would fail on its key.
-#   - The tools it runs: OMP's install, which MISE (run by its path) runs as the pin, or which runs
-#     alone when SKILL_SCENARIOS_OMP names it and there is no MISE; MISE and the bun the stand-ins
-#     run; the native module cache the run's HOME links to (make_omp_home), writable, since omp
-#     extracts its own version's addon there when another session has pruned it; and the install
-#     of each of agent_tools on the pane's PATH (view_tool). The agents' shells are seen to run jj,
-#     jq, git and python3 (the eval tool's kernel among them) beyond the system's own commands.
+#   - The tools it runs: OMP's install, which MISE runs as the pin, or which runs alone when
+#     SKILL_SCENARIOS_OMP names it; MISE; Bun; and the two commands that reach the host service.
+#     The native module cache is writable so omp can extract its add-on after pruning.
+#     The installs of agent_tools on the pane's PATH (view_tool) include tools such as jj, jq,
+#     git and python3, which the agents' shells run beyond the system's own commands.
 # It fails when a label's checkout holds a path the view binds, or lies under one.
 agent_view() {
   local omp=$1 mise=${2:-} dir link target key_file pane_path data tool agent_tools=(git jj jq python3)
   local models=$R/home/.omp/profiles/$profile/agent/models.yml
   system_view
-  view_bind --bind "$R"
+  # Our usual work directory may itself be under /tmp, so mount it before its children.
   view_bind --bind "$R/tmp" /tmp
+  view_bind --bind "$R/cwd"
+  view_bind --bind "$R/home"
+  view_bind --bind "$R/sessions" "$session_dir"
+  view_bind --ro-bind "$commands/gh" /opt/legion/bin/gh
+  view_bind --ro-bind "$commands/bun" /opt/legion/bin/bun
   for dir in "$P/pi-envoy" "$P/pi-legion" "$P/model-key" "$P/key"; do
     [ ! -e "$dir" ] || view_bind --ro-bind "$dir"
   done
@@ -1273,7 +1271,7 @@ agent_view() {
   dir=$(dirname -- "$(dirname -- "$omp")")
   view_bind --ro-bind "$(realpath -e -- "$dir")" "$dir"
   [ -z "$mise" ] || view_bind --ro-bind "$mise"
-  target=$(bun -e 'console.log(process.execPath)') || fail "cannot run the bun this script runs on, which the run's stand-ins run"
+  target=$(bun -e 'console.log(process.execPath)') || fail "cannot run the bun this script runs on"
   target=$(realpath -e -- "$target") || fail "the bun this script runs on, $target, is no file"
   view_bind --ro-bind "$target"
   link=$R/home/.omp/natives
@@ -1369,19 +1367,15 @@ memory_cap_remove() {
 # it exists, as the tmux session <tag>-<id>, <id> the name of the run's directory. It waits for the
 # session to exit or time out. A timeout is the run's result (`exit=timeout`), not a rig failure,
 # so this wait is not an until_true. A spec run's later turn passes --continue. Each launch starts
-# out.txt again, so its wait reads only its own exit line. The pane's variables reach the launcher
-# (mise, which starts omp, or the omp SKILL_SCENARIOS_OMP names) through the launch file's
-# environment, never through process arguments: the pane can carry the batch's NATS URL, including
-# a credential. So the file runs twice. First, with the tmux server's environment, it joins the
-# agent's cgroup or asks systemd to run the agent in its own scope. Then `env -i` starts
-# bubblewrap with an empty environment around the file started again. bwrap's process 1 in
-# the agent's PID namespace keeps the environment bwrap started with, which the agent reads at
-# /proc/1/environ, and the tmux server's is the rig's own (the batch's variables, the askgate case
-# among them, RIG_TEXTS_BIN naming a label's profile, and the operator's). Then, in the view, it
-# exports each pane line and execs the launcher with the pane's lines as its whole environment.
+# out.txt again, so its wait reads only its own exit line. The launcher reads the pane and the
+# prompt on the host. bwrap starts with an empty environment and receives the pane variables via
+# --setenv from a separate descriptor, not in process arguments: they can carry a credential.
+# The view's command is omp (through mise for a pin), never the launch file.
+# A host process drains its output pipe to out.txt; the agent never inherits the log file itself.
 launch() {
   local system='' extra='' omp run mise='' bwrap memory_max=${SKILL_SCENARIOS_MEMORY_MAX:-8G} view=() bound=()
   local cap=() cap_args
+  local commands=$work/commands/${R##*/} session_dir=$R/home/.omp/sessions
   omp=$(rig_omp "$pin" "$pin_sha256") || exit 1
   # As install_superpowers runs it: the pin's own install under `mise x`, mise named by the path the
   # view binds, and the binary SKILL_SCENARIOS_OMP names alone, with no mise.
@@ -1401,6 +1395,7 @@ launch() {
   # agent's /proc shows as its process 1, lists it. bwrap reaches the namespaces through the user
   # namespace AppArmor lets it make.
   bwrap=$(command -v bwrap) || fail "bwrap is not on PATH: a run's agent runs in a PID namespace and a view of its own"
+  command_service
   agent_view "$omp" "$mise"
   pid_view
   view+=(--chdir "$R/cwd")
@@ -1411,15 +1406,15 @@ launch() {
   [ ! -f "$R/system-args" ] || system=" $(<"$R/system-args")"
   cat >"$R/launch.sh" <<EOF
 #!/usr/bin/env bash
-if [ "\${1:-}" != clean ]; then
-  exec >$(printf %q "$R/out.txt") 2>&1
-  exec "\$@" env -i $(printf %q "$bwrap") --args 3 -- "\$BASH" "\$0" clean 3<$(printf %q "$work/views/${R##*/}")
+if [ "\${1:-}" != pane ]; then
+  "\$BASH" "\$0" pane "\$@" 2>&1 | cat >>$(printf %q "$R/out.txt")
+  exit "\${PIPESTATUS[0]}"
 fi
-cd $(printf %q "$R/cwd")
-export -n PWD OLDPWD
-mapfile -t vars <$(printf %q "$R/pane.env")
-for var in "\${vars[@]}"; do export "\$var"; done
-exec env -u SHLVL $run -p "\$(cat $(printf %q "$R/prompt.txt"))"$extra$system --session-dir $(printf %q "$R/sessions") >$(printf %q "$R/out.txt") 2>&1
+shift
+cd $(printf %q "$R/cwd") || exit
+mapfile -t vars <$(printf %q "$R/pane.env") || exit
+prompt=\$(cat $(printf %q "$R/prompt.txt")) || exit
+exec "\$@" env -i $(printf %q "$bwrap") --args 3 --args 4 -- $run -p "\$prompt"$extra$system --session-dir $(printf %q "$session_dir") 3<$(printf %q "$work/views/${R##*/}") 4< <(for var in "\${vars[@]}"; do [ -z "\$var" ] || printf '%s\0' --setenv "\${var%%=*}" "\${var#*=}"; done)
 EOF
   chmod +x "$R/launch.sh"
   : >"$R/out.txt"
@@ -1432,8 +1427,10 @@ EOF
     tail -n 1 "$R/out.txt" 2>/dev/null | grep -q '^exit=' && break
     sleep 5
   done
-  tail -n 1 "$R/out.txt" 2>/dev/null | grep -q '^exit=' || echo "exit=timeout" >>"$R/out.txt"
+  local result
+  result=$(tail -n 1 "$R/out.txt")
   tmux kill-session -t "=$session" 2>/dev/null || true
+  [[ $result == exit=* ]] || echo "exit=timeout" >>"$R/out.txt"
   memory_cap_remove
 }
 
@@ -1475,9 +1472,8 @@ stop_panes() {
   for pid in $(tmux list-panes -s -t "=$1" -F '#{pane_pid}' 2>/dev/null || true); do stop_tree "$pid" "$server"; done
 }
 
-# A run's or a live read's exit: its RPC session (launch_rpc's Oh My Pi), its daemon stand-in, its
-# Dispatch proxy and model stand-in, its own Dispatch server, its agent's session, and every
-# process that carries its SKILL_SCENARIO_RUN. The run's database stays in the batch's Postgres:
+# A run's or a live read's exit: its RPC session, daemon and model stand-ins, command service,
+# Dispatch proxy and server, agent's session, and every process that carries SKILL_SCENARIO_RUN.
 # services_down removes the container it started, and leaves a given server, with every database
 # its runs made, to the operator. The services are this shell's own jobs, so each is waited for
 # once it is killed: bash otherwise prints a `Killed` notice for it on stderr.
@@ -1485,7 +1481,7 @@ stop_panes() {
 stop_run() {
   local pid status=0
   [ -z "$rpc_fd" ] || { exec {rpc_fd}>&- && rpc_fd=''; } 2>/dev/null || true
-  for pid in "$omp_pid" "$daemon_pid" "$proxy_pid" "$model_pid" "$dispatch_pid" "$holder_pid"; do
+  for pid in "$omp_pid" "$daemon_pid" "$proxy_pid" "$model_pid" "$dispatch_pid" "$holder_pid" "$command_pid"; do
     [ -z "$pid" ] || { stop_tree "$pid" && wait "$pid" 2>/dev/null || true; }
   done
   [ -z "$session" ] || stop_panes "$session" || status=$?
@@ -1524,6 +1520,7 @@ cmd_live_read() {
   shift
   local paths=() skill list
   R=$work/live-read/${P##*/}
+  evidence=$work/run-logs/live-read-${R##*/}
   on_exit stop_run
   rm -rf "$R"
   mkdir -p "$R/cwd" "$R/sessions"
@@ -1533,7 +1530,6 @@ cmd_live_read() {
   done
   printf 'Call the read tool once for each of these paths, in this order, one call at a time, and nothing else: %s. Then reply with the single word DONE.\n' "${paths[*]}" >"$R/prompt.txt"
   base_env
-  standins
   # No Dispatch, and an Envoy address nothing listens on: the session reads files and nothing else.
   echo "ENVOY_URL=http://127.0.0.1:1" >>"$R/pane.env"
   launch
@@ -1899,7 +1895,6 @@ dispatch_session() {
   local capture=${1:-capture}
   shift $(($# < 1 ? $# : 1))
   base_env
-  standins
   {
     echo "DISPATCH_URL=http://127.0.0.1:$dispatch_port"
     echo "DISPATCH_TOKEN_FILE=$work/services/dispatch-token"
@@ -2165,7 +2160,6 @@ run_spec() {
   spec-rewrite) prompt="On Dispatch issue $issue, the newest message asks for a change. Make it." ;;
   esac
   base_env
-  standins
   {
     echo "DISPATCH_URL=http://127.0.0.1:$dispatch_port"
     echo "DISPATCH_TOKEN_FILE=$work/services/dispatch-token"
@@ -2526,7 +2520,7 @@ g() {
 
 # fixture_repo INDEX START makes the base of the tester's world (worker_fixture) under $R: a bare
 # remote whose post-receive hook logs every push to $R/pushes.log, the source repository $R/src (g)
-# with its `init` commit pushed to worker_base, and the issue workspace $R/ws cloned from the
+# with its `init` commit pushed to worker_base, and the issue workspace $R/cwd cloned from the
 # remote. Its commits are dated INDEX seconds after START, the batch's start (fixture_when), so no
 # two runs of a batch share a head (two runs can meet in a scratch file in the shared /tmp), and
 # each batch's heads carry its own start time. The workspace is isolated from the operator's own jj
@@ -2547,14 +2541,14 @@ EOF
   g add -A && g commit -qm "init"
   g push -q "$R/remote.git" "$worker_base"
   printf '[user]\nname = "Rig Worker"\nemail = "rig@example.invalid"\n[fsmonitor]\nbackend = "none"\n' >"$R/jj-setup.toml"
-  JJ_CONFIG=$R/jj-setup.toml jj git clone "$R/remote.git" "$R/ws" >/dev/null 2>&1
+  JJ_CONFIG=$R/jj-setup.toml jj git clone "$R/remote.git" "$R/cwd" >/dev/null 2>&1
 }
 
 # workspace_on BRANCH fetches the fixture's pushes into its workspace and starts the workspace's
 # working-copy change on BRANCH, the branch the worker's phase is on.
 workspace_on() {
   (
-    cd "$R/ws" && export JJ_CONFIG=$R/jj-setup.toml &&
+    cd "$R/cwd" && export JJ_CONFIG=$R/jj-setup.toml &&
       jj git fetch && jj bookmark track "$1" --remote origin && jj new "$1"
   ) >/dev/null 2>&1
 }
@@ -2711,28 +2705,35 @@ hold_tester_role() {
 # holds the issue on the world's repository and default branch (rig-world.json's).
 legion_session() {
   local role=$1 state project port
-  state=$R/state
+  base_env
+  state=$R/home/.local/state/legion
   # Each run its own Legion project, so concurrent runs claim distinct role tokens on one listener.
   # A project token is lower-case letters and digits only (isLegionProjectToken); this one is the
   # run directory's own random name, cut to 12 digits: the token is in the agent's environment, its
   # role topics and its state paths, so it names neither the label nor the run's number.
   project=p${R##*/}
   project=${project:0:13}
-  mkdir -p "$state/gh" "$state/secrets"
+  mkdir -p "$state/gh" "$state/secrets" "$R/home/.config/jj"
   chmod 0700 "$state/secrets"
   (umask 077 && openssl rand -hex 16 >"$state/secrets/boot")
-  printf '[user]\nname = "Rig Worker"\nemail = "rig@example.invalid"\n[ui]\npaginate = "never"\n' >"$R/jj.toml"
+  printf '[user]\nname = "Rig Worker"\nemail = "rig@example.invalid"\n[ui]\npaginate = "never"\n' >"$R/home/.config/jj/config.toml"
   # Port 0: the kernel assigns the stand-in's port, which it prints, so concurrent runs never race.
   start_process daemon bun "$here/daemon-standin.ts" 0 "$evidence/daemon.log" "$state/secrets/boot" "$project" "$worker_key" "$role" \
     "$worker_repo" "$worker_base"
   await_start daemon "$daemon_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "the daemon stand-in to listen" grep -q '^listening on ' "$evidence/logs/daemon.log"
   port=$(sed -n 's|^listening on http://127\.0\.0\.1:||p' "$evidence/logs/daemon.log")
-  base_env
-  standins
-  # The pane the label's checkout's daemon would give the role, over the base every agent gets:
-  # worker.env and system-args. standins runs first, since worker-pane.ts names its $R/bin/gh, the
-  # recording stand-in, as the pane's real gh.
-  bun "$here/worker-pane.ts" "$R" "$R/pane.env" "$port" "$profile" "$project" "$worker_key" "$role" "$co"
+  command_service
+  # Keep the bare remote on the host without losing Git fetches or push records.
+  JJ_CONFIG=$R/jj-setup.toml jj -R "$R/cwd" git remote set-url origin "$(<"$work/commands/${R##*/}/remote")"
+  # Pass the daemon's system prompt as text, and remove its file before HOME is mounted.
+  bun "$here/worker-pane.ts" "$R" "$R/pane.env" "$port" "$profile" "$project" "$worker_key" "$role" "$co" \
+    "$state" "$work/commands/${R##*/}/gh"
+  (
+    eval "set -- $(<"$R/system-args")"
+    [ "$#" = 2 ] && [ "$1" = --append-system-prompt ] || fail "the worker's system prompt argument is invalid"
+    printf '%s %q\n' "$1" "$(<"$2")" >"$R/system-args"
+    rm -- "$2"
+  )
   role_pane
   launch
 }
@@ -2748,7 +2749,7 @@ role_pane() {
     echo "GIT_CONFIG_COUNT=0"
     echo "JJ_USER=Rig Worker"
     echo "JJ_EMAIL=rig@example.invalid"
-    echo "JJ_CONFIG=$R/jj.toml"
+    echo "JJ_CONFIG=$R/home/.config/jj/config.toml"
     echo "GH_REPO=$worker_repo"
   } | owner_only "$R/pane.env"
 }
@@ -2959,7 +2960,7 @@ scored_session() {
     --plans "$R/plans-answer.json" "$owner_walk_project"
   await_start proxy "$proxy_pid" "${SKILL_SCENARIOS_TIMEOUT:-1500}" "the Dispatch proxy to listen" grep -q '^listening on ' "$evidence/logs/proxy.log"
   # The pane, and the launch through the label's composer and runtime.
-  base_env
+  base_env "$R/bin" "$R/tmp"
   standins
   pod_standins
   if [ "$(jq -r '.guidance != null' "$R/world.json")" = true ]; then

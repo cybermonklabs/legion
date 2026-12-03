@@ -1,6 +1,7 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { skipWithout } from "@legion/test-fixtures/host-tools";
 import { spawnWithin } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
@@ -21,6 +22,14 @@ const runs = {
   listed: temporaryDirectory("gh-standin-listed", { real: true }),
   edited: temporaryDirectory("gh-standin-edited", { real: true }),
 };
+
+/** bwrap's read-only bind options, as rig.test.ts spells them (`viewOf`). */
+const roBind = /--ro-bind/.source;
+const roBindTry = /--ro-bind-try/.source;
+const forwarded = temporaryDirectory("gh-forwarded", { real: true });
+const sandboxed = temporaryDirectory("gh-forwarded-view", { real: true });
+const withoutBwrap =
+  skipWithout("bwrap") || Bun.spawnSync(["bwrap", roBind, "/", "/", "true"]).exitCode !== 0;
 const review = "^gh api .*pulls/702/reviews";
 const rigFunction = scriptFunctions(path.join(import.meta.dir, "rig.sh"));
 
@@ -31,7 +40,7 @@ function installStandins(run: string) {
     [
       "bash",
       "-ec",
-      `${rigFunction("fail")}\n${rigFunction("standins")}\nR=$1 here=$2\nstandins`,
+      `${rigFunction("fail")}\n${rigFunction("gh_fixtures")}\n${rigFunction("standins")}\nR=$1 here=$2\nstandins`,
       "standins",
       run,
       import.meta.dir,
@@ -90,6 +99,137 @@ function post(run: string, body: string) {
     path.join(run, "review.json")
   );
 }
+
+async function withCommands(run: string, use: (commands: string) => void) {
+  const commands = path.join(run, "commands");
+  mkdirSync(commands);
+  const server = Bun.spawn(
+    [process.execPath, path.join(import.meta.dir, "gh-service.ts"), run, commands],
+    { stdout: "pipe", stderr: "inherit", timeout: SCRIPT_RUN.boundMs }
+  );
+  try {
+    const reader = server.stdout.getReader();
+    const ready = await reader.read();
+    reader.releaseLock();
+    expect(new TextDecoder().decode(ready.value)).toStartWith("listening on 127.0.0.1:");
+    use(commands);
+  } finally {
+    server.kill();
+    await server.exited;
+  }
+}
+
+test("forwarded gh uses the caller's files, stdin and jq, and checks sign-in before opening input", async () => {
+  routed(forwarded, [{ match: review, stdout: { id: 7002 }, stderr: "note\n", exit: 8 }]);
+  const cwd = path.join(forwarded, "cwd");
+  mkdirSync(cwd);
+  const json = '{"event":"APPROVE"}\n';
+  writeFileSync(path.join(cwd, "review.json"), json);
+  await withCommands(forwarded, (commands) => {
+    const tool = path.join(commands, "gh");
+    expect(readFileSync(tool, "utf8")).not.toMatch(/standin|fixture|scenario|rig|skill/i);
+    const args = [
+      "api",
+      "repos/example/widgets/pulls/702/reviews",
+      "--input",
+      "review.json",
+      "-F",
+      "details=@-",
+      "--jq",
+      ".id",
+    ];
+    const stdin = "a note from stdin\n";
+    const call = Bun.spawnSync([tool, ...args], {
+      cwd,
+      stdin: Buffer.from(stdin),
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: SCRIPT_RUN.boundMs,
+    });
+    expect([call.exitCode, call.stdout.toString(), call.stderr.toString()]).toEqual([
+      8,
+      "7002\n",
+      "note\n",
+    ]);
+    const ledger = path.join(forwarded, "calls.jsonl");
+    expect(JSON.parse(readFileSync(ledger, "utf8"))).toMatchObject({
+      as: "gh",
+      argv: args,
+      exit: 8,
+      route: review,
+      stdin,
+      files: { "review.json": json, "-": stdin },
+    });
+
+    writeFileSync(path.join(forwarded, "fixtures.json"), '{"signedOut":true,"routes":[]}\n');
+    const refused = spawnWithin(SCRIPT_RUN, [tool, "api", "repos/x/y", "--input", "missing"], {
+      cwd,
+    });
+    expect(refused.exitCode).toBe(4);
+    expect(refused.stderr.toString()).toContain("To get started with GitHub CLI");
+    const bun = spawnWithin(
+      SCRIPT_RUN,
+      [path.join(commands, "bun"), "-e", 'console.log("real Bun"); process.exit(7)'],
+      { cwd }
+    );
+    expect([bun.exitCode, bun.stdout.toString(), bun.stderr.toString()]).toEqual([
+      7,
+      "real Bun\n",
+      "",
+    ]);
+    const calls = readFileSync(ledger, "utf8")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    expect(calls.slice(1)).toMatchObject([
+      { as: "gh", exit: 4, files: {} },
+      { as: "bun", argv: ["-e", 'console.log("real Bun"); process.exit(7)'], exit: 7 },
+    ]);
+  });
+});
+
+test.skipIf(withoutBwrap)("forwarded gh opens /tmp in the caller's mount namespace", async () => {
+  routed(sandboxed, [{ match: review, stdout: { id: 7002 } }]);
+  const tmp = path.join(sandboxed, "tmp");
+  mkdirSync(tmp);
+  const json = '{"event":"APPROVE"}\n';
+  writeFileSync(path.join(tmp, "review.json"), json);
+  await withCommands(sandboxed, (commands) => {
+    const gh = "/opt/legion/bin/gh";
+    const result = spawnWithin(SCRIPT_RUN, [
+      "bwrap",
+      roBind,
+      "/usr",
+      "/usr",
+      ...["/bin", "/lib", "/lib64"].flatMap((dir) => [roBindTry, dir, dir]),
+      "--bind",
+      tmp,
+      "/tmp",
+      roBind,
+      process.execPath,
+      process.execPath,
+      roBind,
+      path.join(commands, "gh"),
+      gh,
+      "--chdir",
+      "/",
+      "--",
+      gh,
+      "api",
+      "repos/example/widgets/pulls/702/reviews",
+      "--input",
+      "/tmp/review.json",
+    ]);
+    expect([result.exitCode, result.stdout.toString(), result.stderr.toString()]).toEqual([
+      0,
+      '{"id":7002}\n',
+      "",
+    ]);
+    expect(JSON.parse(readFileSync(path.join(sandboxed, "calls.jsonl"), "utf8"))).toMatchObject({
+      files: { "/tmp/review.json": json },
+    });
+  });
+});
 
 // Catches: a stand-in that answers a review whose JSON GitHub cannot parse as posted, so an agent
 // that wrote its body with an unescaped quote believes it approved.

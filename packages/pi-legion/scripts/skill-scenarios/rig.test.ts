@@ -9,7 +9,6 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
-  readlinkSync,
   realpathSync,
   rmSync,
   statSync,
@@ -2310,7 +2309,10 @@ describe("launch", () => {
       { mode: 0o755 }
     );
     writeFileSync(path.join(run, "prompt.txt"), "The person answered your asks on LWEVAL-2.\n");
-    writeFileSync(path.join(run, "pane.env"), `PATH=${panePath}\nMISE_DATA_DIR=${data}\n`);
+    writeFileSync(
+      path.join(run, "pane.env"),
+      `PATH=${panePath}\nMISE_DATA_DIR=${data}\nPWD=${run}/cwd\n`
+    );
     writeFileSync(path.join(run, "out.txt"), "the first turn\nexit=0\n");
     mkdirSync(path.join(bin, "pin", "bin"), { recursive: true });
     writeFileSync(path.join(bin, "pin", "bin", "omp"), "#!/bin/sh\n", { mode: 0o755 });
@@ -2332,11 +2334,26 @@ describe("launch", () => {
     // namespace keeps, then the view, then runs the command after its `--`.
     writeFileSync(
       path.join(bin, "bwrap"),
-      `#!/bin/bash\ntr '\\0' '\\n' </proc/$$/environ >"${run}/bwrap-env"\nif [ -f "${run}/before-view" ]; then source "${run}/before-view"; fi\n: >"${run}/view"\nif [ "$1" = --args ]; then tr '\\0' '\\n' <&"$2" >>"${run}/view"; shift 2; fi\nwhile [ "$1" != -- ]; do printf '%s\\n' "$1" >>"${run}/view"; shift; done\nshift\nexec "$@"\n`,
+      [
+        "#!/bin/bash",
+        `tr '\\0' '\\n' </proc/$$/environ >"${run}/bwrap-env"`,
+        `readlink /proc/$$/fd/1 >"${run}/bwrap-out-fd"`,
+        `if [ -f "${run}/before-view" ]; then source "${run}/before-view"; fi`,
+        `tr '\\0' '\\n' <&"$2" >"${run}/view"; shift 2`,
+        "vars=()",
+        `while read -r -d '' flag && read -r -d '' key && read -r -d '' value; do`,
+        '  [ "$flag" = --setenv ] || exit 2',
+        '  vars+=("$key=$value")',
+        'done <&"$2"; shift 2',
+        '[ "$1" = -- ] || exit 2; shift',
+        `exec /usr/bin/env -i "\${vars[@]}" "$@"`,
+        "",
+      ].join("\n"),
       { mode: 0o755 }
     );
     before?.({ run, profile, bin, tools });
     const standIns = `
+command_service() { mkdir -p "$commands"; touch "$commands/gh" "$commands/bun"; }
 tmux() { case $1 in new-session) printf '%s\\n' "$4" >"$R/session"; (read -r _ <"$R/pane-gate" && bash -c "\${@: -1}") & ;; esac; }
 open_gate() { if [ -p "$R/pane-gate" ]; then echo looked >"$R/pane-gate"; rm -f "$R/pane-gate"; fi; }
 sleep() { open_gate; command sleep 0.05; }`;
@@ -2383,7 +2400,7 @@ sleep() { open_gate; command sleep 0.05; }`;
     const { code, read, bin, run } = launchRun(" --continue");
     expect(code).toBe(0);
     expect(read("seen")).toBe(
-      `${bin}/pin/bin/omp -p The person answered your asks on LWEVAL-2. --continue --session-dir ${run}/sessions\nexit=0\n`
+      `${bin}/pin/bin/omp -p The person answered your asks on LWEVAL-2. --continue --session-dir ${run}/home/.omp/sessions\nexit=0\n`
     );
   });
 
@@ -2607,7 +2624,7 @@ sleep() { open_gate; command sleep 0.05; }`;
   // label, the profile's own records, or a tool's wrapper in the operator's home or mise's shims in
   // place of the tool's install; another run's scratch files in the machine's /tmp; and a tmux
   // session named after the run.
-  test("the agent's view is an allowlist: the system, its run with its own /tmp, its label's plugins and keys, the services' token files, and its tools' installs, in a PID namespace of its own", () => {
+  test("the agent's view is an allowlist: the system, its working copy, HOME and /tmp, plugins and keys, service tokens and tools, in its own PID namespace", () => {
     const { code, read, run, work, profile, checkout, bin, tools, data } = launchRun("");
     expect(code).toBe(0);
     const { binds, others } = viewOf(read("view"));
@@ -2615,8 +2632,12 @@ sleep() { open_gate; command sleep 0.05; }`;
     const ro = (source: string, dest = source) => ({ mode: "--ro-bind", source, dest });
     const real = (file: string) => realpathSync(file);
     expect(binds.filter((bind) => !systemSources.has(bind.source))).toEqual([
-      { mode: "--bind", source: run, dest: run },
       { mode: "--bind", source: `${run}/tmp`, dest: "/tmp" },
+      { mode: "--bind", source: `${run}/cwd`, dest: `${run}/cwd` },
+      { mode: "--bind", source: `${run}/home`, dest: `${run}/home` },
+      { mode: "--bind", source: `${run}/sessions`, dest: `${run}/home/.omp/sessions` },
+      ro(`${work}/commands/0123456789abcdef/gh`, "/opt/legion/bin/gh"),
+      ro(`${work}/commands/0123456789abcdef/bun`, "/opt/legion/bin/bun"),
       ro(`${profile}/pi-envoy`),
       ro(`${profile}/pi-legion`),
       ro(`${profile}/model-key`),
@@ -2632,11 +2653,11 @@ sleep() { open_gate; command sleep 0.05; }`;
       ro(real(`${data}/installs/jq/1.0`), `${data}/installs/jq/1.0`),
     ]);
     for (const bind of binds) expect(bind.source.startsWith(checkout)).toBe(false);
-    // `mise x` takes every mise install but the pin's off the agent's PATH, so the run's bin,
-    // first on it, links each tool a mise install holds; git is the system's.
-    expect(readlinkSync(path.join(run, "bin", "jj"))).toBe(`${data}/installs/jj/0.1/bin/jj`);
-    expect(readlinkSync(path.join(run, "bin", "jq"))).toBe(`${data}/installs/jq/1.0/jq`);
-    expect(existsSync(path.join(run, "bin", "git"))).toBe(false);
+    // `mise x` takes every mise install but the pin off PATH. bwrap links the installed tools
+    // into /opt/legion/bin; git is the system's and does not need a link.
+    expect(others).toContain(`--symlink ${data}/installs/jj/0.1/bin/jj /opt/legion/bin/jj`);
+    expect(others).toContain(`--symlink ${data}/installs/jq/1.0/jq /opt/legion/bin/jq`);
+    expect(others.some((arg) => arg.endsWith("/opt/legion/bin/git"))).toBe(false);
     expect(others.filter((other) => !other.startsWith("--symlink "))).toEqual([
       "--dev /dev",
       "--tmpfs /dev/shm",
@@ -2646,18 +2667,17 @@ sleep() { open_gate; command sleep 0.05; }`;
       "--die-with-parent",
       `--chdir ${run}/cwd`,
     ]);
-    for (const other of others.filter((one) => one.startsWith("--symlink ")))
+    for (const other of others.filter((one) => one.startsWith("--symlink usr/")))
       expect(other).toMatch(/^--symlink usr\/\S+ \/\S+$/);
     expect(read("session")).toBe("t-0123456789abcdef\n");
-    // `env -i` starts bwrap with an empty environment, and bwrap reads the view from a file under
-    // <work>, which the view does not hold, around the launch file started again; the agent runs
-    // mise by the path the view binds.
+    // The launcher reads the prompt on the host, and bwrap starts mise directly.
     expect(read("launch.sh")).not.toContain(checkout);
     expect(read("launch.sh")).toContain(
-      `exec "$@" env -i ${bin}/bwrap --args 3 -- "$BASH" "$0" clean 3<${work}/views/0123456789abcdef\n`
+      `exec "$@" env -i ${bin}/bwrap --args 3 --args 4 -- ${real(`${bin}/mise`)} x omp@pin -- ${bin}/pin/bin/omp -p "$prompt"`
     );
-    expect(read("launch.sh")).toContain(`exec >${run}/out.txt 2>&1\n`);
-    expect(read("launch.sh")).toContain(`exec env -u SHLVL ${real(`${bin}/mise`)} x omp@pin -- `);
+    expect(read("launch.sh")).toContain(`2>&1 | cat >>${run}/out.txt\n`);
+    expect(read("bwrap-out-fd")).toMatch(/^pipe:\[\d+\]\n$/);
+    expect(read("launch.sh")).toContain(`3<${work}/views/0123456789abcdef 4< <(`);
   });
 
   // Catches: a gateway route whose key command must mint inside the agent's view, which holds
@@ -2708,12 +2728,8 @@ sleep() { open_gate; command sleep 0.05; }`;
   });
 
   // Catches: a pane variable in a process's arguments, where every user of the machine reads it:
-  // a tester's pane carries the batch's NATS URL, credential included, and launch once handed the
-  // pane to `env -i` as arguments. Every `env` the launch runs from PATH records its arguments
-  // here: the one bwrap starts the launch file again with, and the one that starts the launcher
-  // under the pane's PATH. A command named by its absolute path is no stand-in's, so launch.sh
-  // itself must give the pane's lines (`vars`) to nothing but `export`, the mapfile that reads them
-  // and the loop alone. The launcher, mise, gets the pane's lines as its whole environment.
+  // a tester's pane carries the batch's NATS URL, credential included. The launcher hands its
+  // variables to bwrap as --setenv options over a descriptor, not as env or bwrap arguments.
   test("the pane's variables reach the launcher, mise, in its environment alone, never in an argument", () => {
     const realEnv = Bun.which("env", { PATH: callerPath });
     const token = fixtureSecret("tok");
@@ -2734,11 +2750,7 @@ sleep() { open_gate; command sleep 0.05; }`;
     });
     const argv = existsSync(path.join(run, "argv.log")) ? read("argv.log") : "";
     const launcherEnv = existsSync(path.join(run, "launcher-env"))
-      ? read("launcher-env")
-          .trim()
-          .split("\n")
-          .filter((line) => !line.startsWith("PWD="))
-          .sort()
+      ? read("launcher-env").trim().split("\n").sort()
       : [];
     expect({
       code,
@@ -2747,13 +2759,13 @@ sleep() { open_gate; command sleep 0.05; }`;
         .split("\n")
         .filter((line) => line.includes(token))
         .map((line) => line.replaceAll(token, "<token>")),
-      paneUses: paneUses(read("launch.sh")),
+      paneRead: read("launch.sh").includes(`mapfile -t vars <${run}/pane.env || exit`),
       launcherEnv,
     }).toEqual({
       code: 0,
       envRan: true,
       leaked: [],
-      paneUses: PANE_USES,
+      paneRead: true,
       launcherEnv: read("pane.env").trim().split("\n").sort(),
     });
   });
@@ -2778,7 +2790,7 @@ sleep() { open_gate; command sleep 0.05; }`;
     );
     expect(code).toBe(0);
     expect(read("seen")).toBe(
-      `the pod's omp ran: -p The person answered your asks on LWEVAL-2. --session-dir ${run}/sessions\nexit=0\n`
+      `the pod's omp ran: -p The person answered your asks on LWEVAL-2. --session-dir ${run}/home/.omp/sessions\nexit=0\n`
     );
     expect(existsSync(miseCalls)).toBe(false);
     const { binds } = viewOf(read("view"));
@@ -2788,7 +2800,7 @@ sleep() { open_gate; command sleep 0.05; }`;
       dest: install,
     });
     expect(binds.map((bind) => bind.source)).not.toContain(realpathSync(path.join(bin, "mise")));
-    expect(read("launch.sh")).toContain(`exec env -u SHLVL ${omp} -p `);
+    expect(read("launch.sh")).toContain(`--args 3 --args 4 -- ${omp} -p `);
   });
 
   // Catches: a provider block whose key command, `!<absolute executable>`, the agent's view does
@@ -3101,6 +3113,7 @@ describe("cmd_batch", () => {
 describe("worker_fixture", () => {
   function build() {
     const run = freshDir("worker_fixture-run");
+    mkdirSync(path.join(run, "cwd"));
     const result = bash(
       [
         "set -euo pipefail",
@@ -3129,7 +3142,7 @@ describe("worker_fixture", () => {
       { ...VCS_COMMAND, part: "jj log" },
       ["jj", "log", "--no-graph", "-r", "@-", "-T", "commit_id"],
       {
-        cwd: path.join(run, "ws"),
+        cwd: path.join(run, "cwd"),
         env: { ...childEnv, JJ_CONFIG: path.join(run, "jj-setup.toml") },
       }
     )
@@ -3162,6 +3175,53 @@ describe("worker_fixture", () => {
     });
     expect(workspaceParent(run)).toBe(head);
     expect(readFileSync(path.join(run, "pushes.log"), "utf8")).toBe("");
+  });
+
+  test("the tester's working copy fetches and pushes through the host service, which logs its pushes", async () => {
+    const { code, run } = build();
+    expect(code).toBe(0);
+    const remote = path.join(run, "remote.git");
+    const head = git(remote, "rev-parse", "legion/LWEVAL-9");
+    git(remote, "update-ref", "refs/heads/transport-read", head);
+    const commands = path.join(run, "commands");
+    mkdirSync(commands);
+    const service = Bun.spawn(
+      [process.execPath, path.join(import.meta.dir, "gh-service.ts"), run, commands],
+      { stdout: "pipe", stderr: "inherit", timeout: SCRIPT_RUN.boundMs }
+    );
+    try {
+      const reader = service.stdout.getReader();
+      const ready = await reader.read();
+      reader.releaseLock();
+      expect(new TextDecoder().decode(ready.value)).toStartWith("listening on 127.0.0.1:");
+
+      const jj = (...args: string[]) => {
+        const result = spawnWithin(VCS_COMMAND, ["jj", ...args], {
+          cwd: path.join(run, "cwd"),
+          env: { ...childEnv, JJ_CONFIG: path.join(run, "jj-setup.toml") },
+        });
+        if (result.exitCode !== 0) throw new Error(`jj ${args.join(" ")}: ${result.stderr}`);
+        return result.stdout.toString().trim();
+      };
+      jj(
+        "git",
+        "remote",
+        "set-url",
+        "origin",
+        readFileSync(path.join(commands, "remote"), "utf8").trim()
+      );
+      jj("git", "fetch");
+      expect(jj("log", "--no-graph", "-r", "transport-read@origin", "-T", "commit_id")).toBe(head);
+      jj("bookmark", "set", "transport-write", "-r", "@-");
+      jj("git", "push", "--bookmark", "transport-write");
+      expect(git(remote, "rev-parse", "refs/heads/transport-write")).toBe(head);
+      expect(readFileSync(path.join(run, "pushes.log"), "utf8")).toContain(
+        `refs/heads/transport-write ${"0".repeat(40)} ${head}\n`
+      );
+    } finally {
+      service.kill();
+      await service.exited;
+    }
   });
 
   // Catches: a pane whose addressing names another repository or default branch than the world
@@ -3342,7 +3402,7 @@ describe("run_askgate", () => {
     const run = freshDir("askgate-gh");
     const result = bash(
       [
-        ...["fail", "standins", "run_askgate"].map(fn),
+        ...["fail", "gh_fixtures", "standins", "run_askgate"].map(fn),
         "own_dispatch() { :; }",
         "seed_dispatch() { issue=LWEVAL-2; }",
         `dispatch_session() { [ -x "$R/bin/gh" ] || standins; SKILL_SCENARIO_RUN=$R "$R/bin/gh" ${billing.join(" ")} >"$R/$askCase.out" 2>"$R/$askCase.err"; echo $? >"$R/$askCase.code"; }`,

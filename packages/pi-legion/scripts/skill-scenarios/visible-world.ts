@@ -29,6 +29,8 @@
 //              that is not this run's own. A fixed-string filter (grep) of the terms' words passes
 //              the names on, so a walk of hundreds of millions of names keeps find's pace. A hit
 //              names the shortest path that holds its match: a tree that matches is one hit.
+//   view       each bind that exposes the run directory or a rig file under it, even if the
+//              path and file contents name no scenario, case or label
 // and with --live, while the run's agent runs:
 //   process    the environment and command line of each process that carries the run's
 //              SKILL_SCENARIO_RUN
@@ -336,6 +338,26 @@ export function mountsOf(args: readonly string[], others?: string[]): Mount[] {
     at += n + 1;
   }
   return mounts;
+}
+
+/** A bind of the run directory or a rig file is a leak in its own right. */
+function rigBinds(runDir: string, mounts: readonly Mount[]) {
+  const allowed = ["cwd", "home", "tmp", "sessions"];
+  for (const { source, dest } of mounts) {
+    if (source === undefined) continue;
+    const relative = path.relative(runDir, source);
+    if (relative === ".." || relative.startsWith("../") || allowed.includes(relative)) continue;
+    const example =
+      relative === "" && existsSync(path.join(runDir, "prompt.txt")) ? "/prompt.txt" : "";
+    hits.push({
+      channel: "view",
+      where: dest,
+      kind: "rig file in view",
+      own: true,
+      text: `${source}${example}`,
+      context: `binds ${source} at ${dest}`,
+    });
+  }
 }
 
 /** Where the host holds `place`, a path of the agent's view: under the source of the last mount
@@ -866,6 +888,7 @@ if (import.meta.main) {
   const mounts = existsSync(viewFile)
     ? mountsOf(readFileSync(viewFile, "latin1").split("\0").filter(Boolean))
     : undefined;
+  if (mounts !== undefined) rigBinds(runDir, mounts);
   const { files, read } = staticWorld(runDir, terms, mounts);
   const seen = live ? liveWorld(runDir, work, terms, map) : undefined;
   // The trees of its own that the run's view holds: its directory and its label's profile.

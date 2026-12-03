@@ -5,6 +5,7 @@ body: |-
   The skill-scenarios rig keeps service logs outside the agent's view and includes them in stored run archives. It still scores older runs from logs kept inside their run directories.
   Skill scenarios without GitHub fixtures get signed-out `gh` responses before the stand-in reads request files. `gh auth status --json hosts` reports an empty set of hosts and exits zero.
   The skill-scenarios live world reader checks Dispatch databases on a given Postgres server without Docker.
+  Skill scenarios started through `launch` keep prompts, fixtures and tool records outside the agent's view, and `gh` gets its answers from a service outside that view.
 time: 2026-12-02T03:00:00Z
 custom:
     Issue: INFRA-6538

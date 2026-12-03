@@ -106,6 +106,8 @@ export const RIG_GH_TOKEN = fixtureSecret("gh");
  * the issue's workspace, the stand-in daemon's port, and the Oh My Pi profile. */
 export interface WorkerLaunch {
   readonly rig: string;
+  readonly stateDir?: string;
+  readonly workspace?: string;
   readonly port: number;
   readonly profile: string;
 }
@@ -164,8 +166,8 @@ export async function workerPane(
     env[key] = value;
   }
   const home = env.HOME ?? os.homedir();
-  const stateDir = path.join(launch.rig, "state");
-  const workspace = path.join(launch.rig, "ws");
+  const stateDir = launch.stateDir ?? path.join(launch.rig, "state");
+  const workspace = launch.workspace ?? path.join(launch.rig, "ws");
   const profileEnv = {
     ...env,
     OMP_PROFILE: launch.profile,

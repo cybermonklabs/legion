@@ -42,6 +42,8 @@ const works = {
   dispatch: temporaryDirectory("visible-world-dispatch", { real: true }),
 };
 
+const runBinds = temporaryDirectory("visible-world-run-binds", { real: true });
+
 // The view rows walk a real bubblewrap view, which needs bwrap and a user namespace it may make
 // (AppArmor lets a user make one on some hosts and not on others). Read once, so one warning
 // names what is missing for the whole file.
@@ -197,7 +199,7 @@ function viewArgs(run: string, binds: readonly string[]): string[] {
       // Not on this system.
     }
   }
-  view.push("--bind", run, run);
+  view.push("--bind", path.join(run, "cwd"), path.join(run, "cwd"));
   for (const bind of binds) view.push("--ro-bind", bind, bind);
   view.push("--proc", "/proc", "--dev", "/dev", "--unshare-pid", "--die-with-parent");
   return view;
@@ -212,6 +214,38 @@ function viewFile(work: string, run: string, binds: readonly string[]) {
     `${viewArgs(run, binds).join("\0")}\0`
   );
 }
+
+test("only a bind of the run directory or its rig files is reported as a rig file in view", () => {
+  const run = runIn(runBinds, { "fixture.json": "{}\n" });
+  const file = path.join(runBinds, "views", path.basename(run));
+  mkdirSync(path.dirname(file), { recursive: true });
+  const allowed = [
+    "--bind",
+    `${run}/cwd`,
+    `${run}/cwd`,
+    "--bind",
+    `${run}/home`,
+    `${run}/home`,
+    "--bind",
+    `${run}/tmp`,
+    "/tmp",
+    "--bind",
+    `${run}/sessions`,
+    `${run}/home/.omp/sessions`,
+  ];
+  for (const name of ["home/.omp/sessions", "tmp", "sessions"])
+    mkdirSync(path.join(run, name), { recursive: true });
+  writeFileSync(file, `${allowed.join("\0")}\0`);
+  expect(search(run).out).not.toContain("rig file in view");
+  writeFileSync(
+    file,
+    `${[...allowed, "--bind", run, run, "--ro-bind", `${run}/fixture.json`, "/input"].join("\0")}\0`
+  );
+  const { code, out } = search(run);
+  expect(code).toBe(1);
+  expect(out).toContain(`view\t${run}\trig file in view (own)\t${run}/prompt.txt\t`);
+  expect(out).toContain(`view\t/input\trig file in view (own)\t${run}/fixture.json\t`);
+});
 
 // Catches: a search that reads the run's own files and the names above it, and so reports clean
 // while the agent's view holds, deep in a directory outside the run, a name that tells its case

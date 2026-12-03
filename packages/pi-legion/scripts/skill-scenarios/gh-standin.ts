@@ -34,6 +34,7 @@
 //   gh-standin.ts gh <args...>
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { z } from "zod";
+import type { InputReply, InputRequest } from "./command-client";
 import { RIG_WORLD } from "./rig-world";
 
 /** rig.sh writes each route as {match, stdout?,
@@ -86,14 +87,34 @@ const at = new Date().toISOString();
 const fixtures = Fixtures.parse(JSON.parse(readFileSync(`${run}/fixtures.json`, "utf8")));
 const routes = fixtures.routes;
 
+// A forwarded call opens input and applies jq in the caller's view, not on this host.
+async function callerInput(request: InputRequest): Promise<InputReply> {
+  const { promise, resolve } = Promise.withResolvers<InputReply>();
+  process.once("message", resolve as (message: unknown) => void);
+  process.send?.(request);
+  return promise;
+}
+
 let stdin: string | undefined;
-const readStdin = async () => {
-  stdin ??= await new Response(Bun.stdin.stream()).text();
-  return stdin;
-};
 const files: Record<string, string> = {};
-const readSource = async (source: string) =>
-  source === "-" ? readStdin() : readFileSync(source, "utf8");
+async function readSource(source: string): Promise<string> {
+  if (source === "-" && stdin !== undefined) return stdin;
+  const reply =
+    process.send !== undefined
+      ? await callerInput({ read: source })
+      : {
+          text:
+            source === "-"
+              ? await new Response(Bun.stdin.stream()).text()
+              : readFileSync(source, "utf8"),
+        };
+  if ("error" in reply) {
+    console.error(`gh: ${reply.error}`);
+    exit(1);
+  }
+  if (source === "-") stdin = reply.text;
+  return reply.text;
+}
 // A pull request body edit: `gh pr edit` takes it from `-b/--body` or `-F/--body-file`, a
 // `gh api -X PATCH repos/<o>/<r>/pulls/<n>` from a `body` field or an `--input` JSON object.
 const prEdit = as === "gh" && args[0] === "pr" && args[1] === "edit";
@@ -108,7 +129,7 @@ let matchedRoute: string | null = null;
 let kept: string | undefined;
 /** The `-f`/`-F` fields the call sends, a file or stdin read in. */
 const fields: Record<string, string> = {};
-if (as === "gh" && fixtures.signedOut) signedOut();
+if (as === "gh" && fixtures.signedOut) await signedOut();
 
 for (let index = 0; index < args.length; index += 1) {
   const arg = args[index] ?? "";
@@ -156,7 +177,7 @@ function exit(status: number, extra: Record<string, unknown> = {}): never {
 }
 
 /** gh checks sign-in before commands read their input. Auth status is itself the check. */
-function signedOut(): never {
+async function signedOut(): Promise<never> {
   if (args[0] !== "auth" || args[1] !== "status") {
     process.stderr.write(
       "To get started with GitHub CLI, please run:  gh auth login\n" +
@@ -196,7 +217,7 @@ function signedOut(): never {
   }
   process.stderr.write("You are not logged into any GitHub hosts. To log in, run: gh auth login\n");
   if (fields === undefined) exit(1);
-  printOutput(filtered('{"hosts":{}}'));
+  printOutput(await filtered('{"hosts":{}}'));
   exit(0);
 }
 
@@ -432,10 +453,16 @@ if (jsonIndex >= 0 && typeof output === "object" && output !== null) {
 let text = typeof output === "string" ? output : JSON.stringify(output);
 if (args.includes("--slurp") && typeof output !== "string") text = `[${text}]`;
 /** Apply the jq filter and print jq's own error on failure. */
-function filtered(text: string): string {
+async function filtered(text: string): Promise<string> {
   const jqIndex = args.findIndex((arg) => arg === "--jq" || arg === "-q");
   const filter = jqIndex >= 0 ? args[jqIndex + 1] : undefined;
   if (filter === undefined) return text;
+  if (process.send !== undefined) {
+    const reply = await callerInput({ filter, input: text });
+    if ("text" in reply) return reply.text;
+    process.stderr.write(reply.error);
+    exit(1);
+  }
   const jq = Bun.spawnSync(["jq", "-r", filter], { stdin: new TextEncoder().encode(text) });
   if (jq.exitCode !== 0) {
     process.stderr.write(jq.stderr.toString());
@@ -448,7 +475,7 @@ function printOutput(text: string) {
   if (text !== "") process.stdout.write(text.endsWith("\n") ? text : `${text}\n`);
 }
 
-text = filtered(text);
+text = await filtered(text);
 include(route.status ?? 200);
 printOutput(text);
 if (route.stderr) process.stderr.write(route.stderr);
