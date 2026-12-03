@@ -1,4 +1,6 @@
-prosemirror-view 1.42.3 with two changes, in both files the package loads.
+prosemirror-view 1.42.3 with three changes, in both files the package loads. Each paragraph below
+names the upstream change that replaces its change. Delete this whole patch once the repository
+resolves prosemirror-view 1.43.0 or later, which holds all three.
 
 The focus handler of 1.42.9: upstream commit 2978d100a6, "Only sync selection on focus if it has
 changed at focus time, not right after"
@@ -7,19 +9,42 @@ ProseMirror's 20 ms timer writes the old selection back only while the page's se
 stands where it stood at the focus, so a caret move made right after the focus is kept when a long
 task holds the timer back. 1.42.9 itself needs prosemirror-model ^1.25.12, whose attribute check
 refuses Milkdown 7.22.1's image with no title, so the repository stays on 1.42.3 and takes this
-one change. Take it out of this patch once the repository resolves prosemirror-view 1.42.9 or
-later.
+change.
 
 The keydown handler reads a caret the page moved just before the key, whose move the browser has
 not reported yet (its selectionchange waits behind the key), so the key acts where the caret is
 and not on the selection the editor last read. A key of a composition is the input method's, and
-reads nothing. No release of prosemirror-view holds this change.
+reads nothing. Replaced by 1.43.0's changelog entry "Make sure DOM selection changes and mutations
+are read before a key is handled."
+
+An update that sets no selection of its own, as a decoration change, writes nothing over a caret
+the page moved and has not reported yet (its selectionchange waits behind the update), so a key's
+caret move is kept and the editor reads it at the browser's report or at the next key's keydown.
+The page's selection is taken before the update writes the DOM, and is kept only while the update
+leaves it where it stood. Replaced by 1.43.0's changelog entry "Dispatching a transaction right
+after the user changes the selection but before the corresponding `selectionchange` fires will
+now, if possible, no longer overwrite that selection change."
 
 diff --git a/dist/index.cjs b/dist/index.cjs
-index 6ee53e1db4c61e2eeca5617e84cb16ce8b4730a0..849dea4b9a3503bfca9617c8fd029139ca1fc961 100644
+index 6ee53e1db4c61e2eeca5617e84cb16ce8b4730a0..91e5d9200c2682724d93e81babee870aafd096e1 100644
 --- a/dist/index.cjs
 +++ b/dist/index.cjs
-@@ -3018,7 +3018,10 @@ editHandlers.keydown = function (view, _event) {
+@@ -2331,6 +2331,14 @@ function hasFocusAndSelection(view) {
+   if (view.editable && !view.hasFocus()) return false;
+   return hasSelection(view);
+ }
++function unreadSelectionMove(view, prev, state) {
++  if (view.composing || !state.selection.eq(prev.selection) || !hasFocusAndSelection(view)) return null;
++  var sel = view.domSelectionRange();
++  if (view.domObserver.currentSelection.eq(sel)) return null;
++  var moved = new SelectionState();
++  moved.set(sel);
++  return moved;
++}
+ function hasSelection(view) {
+   var sel = view.domSelectionRange();
+   if (!sel.anchorNode) return false;
+@@ -3018,7 +3026,10 @@ editHandlers.keydown = function (view, _event) {
    view.input.lastKeyCode = event.keyCode;
    view.input.lastKeyCodeTime = Date.now();
    if (android && chrome && event.keyCode == 13) return;
@@ -31,7 +56,7 @@ index 6ee53e1db4c61e2eeca5617e84cb16ce8b4730a0..849dea4b9a3503bfca9617c8fd029139
    if (ios && event.keyCode == 13 && !event.ctrlKey && !event.altKey && !event.metaKey) {
      var now = Date.now();
      view.input.lastIOSEnter = now;
-@@ -3667,9 +3670,15 @@ handlers.focus = function (view) {
+@@ -3667,9 +3678,15 @@ handlers.focus = function (view) {
      view.dom.classList.add("ProseMirror-focused");
      view.domObserver.start();
      view.focused = true;
@@ -50,11 +75,50 @@ index 6ee53e1db4c61e2eeca5617e84cb16ce8b4730a0..849dea4b9a3503bfca9617c8fd029139
    }
  };
  handlers.blur = function (view, _event) {
+@@ -5164,6 +5181,7 @@ var EditorView = function () {
+       if (updateSel) {
+         this.domObserver.stop();
+         var forceSelUpdate = updateDoc && (ie || chrome) && !this.composing && !prev.selection.empty && !state.selection.empty && selectionContextChanged(prev.selection, state.selection);
++        var unreadMove = unreadSelectionMove(this, prev, state);
+         if (updateDoc) {
+           var chromeKludge = chrome ? this.trackWrites = this.domSelectionRange().focusNode : null;
+           if (this.composing) this.input.compositionNode = findCompositionNode(this);
+@@ -5175,7 +5193,9 @@ var EditorView = function () {
+           if (chromeKludge && (!this.trackWrites || !this.dom.contains(this.trackWrites))) forceSelUpdate = true;
+         }
+         var mouseDown = this.input.mouseDown;
+-        if (forceSelUpdate || !(mouseDown && this.domObserver.currentSelection.eq(this.domSelectionRange()) && anchorInRightPlace(this) && mouseDown.delaySelUpdate())) {
++        if (!forceSelUpdate && unreadMove && unreadMove.eq(this.domSelectionRange())) {
++          syncNodeSelection(this, state.selection);
++        } else if (forceSelUpdate || !(mouseDown && this.domObserver.currentSelection.eq(this.domSelectionRange()) && anchorInRightPlace(this) && mouseDown.delaySelUpdate())) {
+           selectionToDOM(this, forceSelUpdate);
+         } else {
+           syncNodeSelection(this, state.selection);
 diff --git a/dist/index.js b/dist/index.js
-index 012237dd813a21d86d6d527263b49c5af0a0e2f0..76aa1d6b6d1915b1172ef5d1f13069ed3a0dbf65 100644
+index 012237dd813a21d86d6d527263b49c5af0a0e2f0..ec7e189f728b5ed5d41594566e1f08fd32a96078 100644
 --- a/dist/index.js
 +++ b/dist/index.js
-@@ -3198,8 +3198,15 @@ editHandlers.keydown = (view, _event) => {
+@@ -2408,6 +2408,19 @@ function hasFocusAndSelection(view) {
+         return false;
+     return hasSelection(view);
+ }
++// For an update that sets no selection of its own: a copy of the page's selection when it moved
++// since the editor last read it, as a key moves the caret before the browser reports the move
++// (its selectionchange waits behind the update). Null otherwise.
++function unreadSelectionMove(view, prev, state) {
++    if (view.composing || !state.selection.eq(prev.selection) || !hasFocusAndSelection(view))
++        return null;
++    let sel = view.domSelectionRange();
++    if (view.domObserver.currentSelection.eq(sel))
++        return null;
++    let moved = new SelectionState;
++    moved.set(sel);
++    return moved;
++}
+ function hasSelection(view) {
+     let sel = view.domSelectionRange();
+     if (!sel.anchorNode)
+@@ -3198,8 +3211,15 @@ editHandlers.keydown = (view, _event) => {
      // and handling them eagerly tends to corrupt the input.
      if (android && chrome && event.keyCode == 13)
          return;
@@ -71,7 +135,7 @@ index 012237dd813a21d86d6d527263b49c5af0a0e2f0..76aa1d6b6d1915b1172ef5d1f13069ed
      // On iOS, if we preventDefault enter key presses, the virtual
      // keyboard gets confused. So the hack here is to set a flag that
      // makes the DOM change code recognize that what just happens should
-@@ -3908,10 +3915,15 @@ handlers.focus = view => {
+@@ -3908,10 +3928,15 @@ handlers.focus = view => {
          view.dom.classList.add("ProseMirror-focused");
          view.domObserver.start();
          view.focused = true;
@@ -91,3 +155,29 @@ index 012237dd813a21d86d6d527263b49c5af0a0e2f0..76aa1d6b6d1915b1172ef5d1f13069ed
      }
  };
  handlers.blur = (view, _event) => {
+@@ -5578,6 +5603,9 @@ class EditorView {
+             // #1011, #1013, #1035).
+             let forceSelUpdate = updateDoc && (ie || chrome) && !this.composing &&
+                 !prev.selection.empty && !state.selection.empty && selectionContextChanged(prev.selection, state.selection);
++            // Taken before the update writes the DOM, so a selection the update itself moves, by
++            // rewriting or removing the node it stands in, is not taken for the reader's move.
++            let unreadMove = unreadSelectionMove(this, prev, state);
+             if (updateDoc) {
+                 // If the node that the selection points into is written to,
+                 // Chrome sometimes starts misreporting the selection, so this
+@@ -5599,7 +5627,14 @@ class EditorView {
+             // can cause a spurious DOM selection update, disrupting mouse
+             // drag selection.
+             let mouseDown = this.input.mouseDown;
+-            if (forceSelUpdate ||
++            if (!forceSelUpdate && unreadMove && unreadMove.eq(this.domSelectionRange())) {
++                // A selection the browser moved and has not reported yet (its selectionchange
++                // waits behind this update), as a key moves the caret, is kept: an update that
++                // sets no selection of its own writes nothing over it, and the editor reads the
++                // move at the browser's report or at the next key's keydown.
++                syncNodeSelection(this, state.selection);
++            }
++            else if (forceSelUpdate ||
+                 !(mouseDown && this.domObserver.currentSelection.eq(this.domSelectionRange()) &&
+                     anchorInRightPlace(this) && mouseDown.delaySelUpdate())) {
+                 selectionToDOM(this, forceSelUpdate);
