@@ -10,10 +10,11 @@ import (
 
 	"golang.org/x/tools/go/analysis/analysistest"
 
+	"github.com/sjawhar/envoy/internal/lint/internal/linttest"
 	"github.com/sjawhar/envoy/internal/lint/keyedwrite"
 )
 
-// The rule of the deleted TestEveryKeyedWriteCommitsInsideATransactionTheMarkHooks, in two roots
+// In two roots
 // that hold api, a main package and a test package: from the handlers of the keyed routes (a
 // POST, a test hook's POST, a PUT of a row /api/v2 binds, a POST of a row /api/v2 alone serves),
 // each bare write on the shared pool or another pool is reported where it is made, in the
@@ -49,11 +50,10 @@ func TestEachBareWriteAKeyedHandlerReachesIsReported(t *testing.T) {
 			at(97, "api.server.reset, a bare write: truncate notes"),
 		)
 	}
-	expect(t, reported(t, analysistest.TestData(), "github.com/sjawhar/envoy/cmd/tool", "github.com/sjawhar/envoy/internal/dispatch/apitest"), want...)
+	linttest.Expect(t, linttest.ReportedElsewhere(t, analysistest.TestData(), keyedwrite.Analyzer, "github.com/sjawhar/envoy/cmd/tool", "github.com/sjawhar/envoy/internal/dispatch/apitest"), want...)
 }
 
-// The rows of the deleted control TestTheKeyedWriteGuardSeesWhatItGuards, and of the stale entries
-// of the rule's censuses: writeComment renamed (the control's plant) and persistSuggestions, the
+// The stale entries of the rule's censuses: writeComment renamed (the plant) and persistSuggestions, the
 // shared pool's begin and horizontest's dialed QueryRow gone are reported at their package's
 // clause; a function of keyedwrite.Reached no keyed handler reaches, one of ReadsThroughAPool
 // that reads through no pool statement, one of GoroutineWork that starts nothing, and one of
@@ -62,7 +62,7 @@ func TestEachBareWriteAKeyedHandlerReachesIsReported(t *testing.T) {
 // value.
 func TestAStaleEntryOfACensusIsReported(t *testing.T) {
 	t.Parallel()
-	expect(t, reported(t, filepath.Join(analysistest.TestData(), "stale"), "github.com/sjawhar/envoy/cmd/tool"),
+	linttest.Expect(t, linttest.ReportedElsewhere(t, filepath.Join(analysistest.TestData(), "stale"), keyedwrite.Analyzer, "github.com/sjawhar/envoy/cmd/tool"),
 		"cmd/tool: internal/dispatch/api/api.go:35: keyedwrite: the route reader cannot read the Method of a route of package api",
 		"cmd/tool: internal/dispatch/api/api.go:5: keyedwrite: the rule finds no function api.server.persistSuggestions, which a census of keyedwrite names",
 		"cmd/tool: internal/dispatch/api/api.go:5: keyedwrite: the rule finds no function api.server.writeComment, which a census of keyedwrite names",
@@ -83,9 +83,9 @@ func TestAStaleEntryOfACensusIsReported(t *testing.T) {
 // horizontest's.
 func TestAStopThatNoLongerImplementsItsInterfaceIsReported(t *testing.T) {
 	t.Parallel()
-	got := reported(t, filepath.Join(analysistest.TestData(), "unimplemented"), "github.com/sjawhar/envoy/cmd/tool")
+	got := linttest.ReportedElsewhere(t, filepath.Join(analysistest.TestData(), "unimplemented"), keyedwrite.Analyzer, "github.com/sjawhar/envoy/cmd/tool")
 	got = slices.DeleteFunc(got, func(line string) bool { return !strings.Contains(line, "internal/dispatch/horizontest/") })
-	expect(t, got,
+	linttest.Expect(t, got,
 		"cmd/tool: internal/dispatch/horizontest/horizontest.go:16: keyedwrite: keyedwrite.Stops stops at horizontest.dialed.QueryRow as an implementation of specresults.RowQueryer.QueryRow, and no call of that method in the program resolves to it",
 	)
 }
@@ -124,74 +124,5 @@ func TestEveryEntryNamesAFileOfTheModule(t *testing.T) {
 		if _, err := os.Stat(filepath.Join("..", "..", "..", filepath.FromSlash(entry.File))); err != nil {
 			t.Errorf("%s names %s, which is no file of the module: %v", entry.Name, entry.File, err)
 		}
-	}
-}
-
-// recorder takes analysistest's complaints in place of a *testing.T, so a test can judge a
-// diagnostic that analysistest cannot match to a // want row: one a root reports in a file of
-// another package.
-type recorder struct {
-	complaints []string
-}
-
-func (r *recorder) Errorf(format string, args ...any) {
-	r.complaints = append(r.complaints, fmt.Sprintf(format, args...))
-}
-
-// reported runs the analyzer over patterns of dir, holding each // want row of a pass's own files
-// as analysistest holds it, and returns each diagnostic a pass reports in a file of another
-// package as "<pass>: <file>:<line>: <message>", the pass named by its package's ID and the file
-// by its path in the module, each less the module's path, sorted.
-func reported(t *testing.T, dir string, patterns ...string) []string {
-	t.Helper()
-	var complaints recorder
-	results := analysistest.Run(&complaints, dir, keyedwrite.Analyzer, patterns...)
-	module := filepath.Join(dir, "src", "github.com", "sjawhar", "envoy")
-	var got, elsewhere []string
-	for _, result := range results {
-		if result.Pass == nil {
-			continue
-		}
-		own := map[string]bool{}
-		for _, file := range result.Pass.Files {
-			own[result.Pass.Fset.File(file.Pos()).Name()] = true
-		}
-		for _, diagnostic := range result.Diagnostics {
-			at := result.Pass.Fset.Position(diagnostic.Pos)
-			if own[at.Filename] {
-				continue
-			}
-			file, err := filepath.Rel(module, at.Filename)
-			if err != nil {
-				t.Fatal(err)
-			}
-			pass := strings.ReplaceAll(result.Action.Package.ID, "github.com/sjawhar/envoy/", "")
-			got = append(got, fmt.Sprintf("%s: %s:%d: %s", pass, filepath.ToSlash(file), at.Line, diagnostic.Message))
-			elsewhere = append(elsewhere, fmt.Sprintf(":%d:%d: unexpected diagnostic: %s", at.Line, at.Column, diagnostic.Message))
-		}
-	}
-	// analysistest matches a diagnostic to the // want rows of the reporting pass's own files
-	// alone, so it takes each of those for unexpected. Anything else it says is a fault.
-	for _, complaint := range complaints.complaints {
-		if !slices.ContainsFunc(elsewhere, func(suffix string) bool { return strings.HasSuffix(complaint, suffix) }) {
-			t.Errorf("analysistest: %s", complaint)
-		}
-	}
-	slices.Sort(got)
-	return got
-}
-
-// expect holds got to want, line by line, each line of want the start of its line of got.
-func expect(t *testing.T, got []string, want ...string) {
-	t.Helper()
-	matches := len(got) == len(want)
-	for index := range want {
-		if !matches {
-			break
-		}
-		matches = strings.HasPrefix(got[index], want[index])
-	}
-	if !matches {
-		t.Errorf("the roots report in other packages' files\n\t%s\nwant lines starting\n\t%s", strings.Join(got, "\n\t"), strings.Join(want, "\n\t"))
 	}
 }

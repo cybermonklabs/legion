@@ -16,8 +16,14 @@ import (
 	"golang.org/x/tools/go/analysis"
 )
 
-// modulePath is the import path of the module whose files a Site names, packages/envoy.
-const modulePath = "github.com/sjawhar/envoy"
+// ModulePath is the import path of this module, packages/envoy: the module whose files a Site
+// names, and whose packages the code rules read.
+const ModulePath = "github.com/sjawhar/envoy"
+
+// InModule is whether path is the import path of a package of the module.
+func InModule(path string) bool {
+	return path == ModulePath || strings.HasPrefix(path, ModulePath+"/")
+}
 
 // Site is a place in a file of the module, named the way a fact can carry it from the pass of the
 // package that holds the file to the pass of a package that imports it: a token.Pos means
@@ -71,11 +77,11 @@ func SiteOf(pass *analysis.Pass, pos token.Pos) (site Site, ok bool) {
 // package is not a package of the module.
 func At(pass *analysis.Pass, site Site, format string, args ...any) error {
 	if !filepath.IsLocal(filepath.FromSlash(site.Path)) || site.Line < 1 || site.Column < 1 {
-		return fmt.Errorf("report: %s names no place in a file of module %s", site, modulePath)
+		return fmt.Errorf("report: %s names no place in a file of module %s", site, ModulePath)
 	}
 	dir, ok := moduleDir(pass)
 	if !ok {
-		return fmt.Errorf("report: the files of package %s are not in a directory of module %s, so %s has no file to name", pass.Pkg.Path(), modulePath, site)
+		return fmt.Errorf("report: the files of package %s are not in a directory of module %s, so %s has no file to name", pass.Pkg.Path(), ModulePath, site)
 	}
 	Reportf(pass, place(pass.Fset, filepath.Join(dir, filepath.FromSlash(site.Path)), site.Line, site.Column), format, args...)
 	return nil
@@ -124,7 +130,7 @@ func firstPackageClause(pass *analysis.Pass) token.Pos {
 // the directory of "<path>". ok is false when the package's path is not in the module or no file
 // of the pass sits in the directory that path names.
 func moduleDir(pass *analysis.Pass) (dir string, ok bool) {
-	within, ok := strings.CutPrefix(pass.Pkg.Path(), modulePath)
+	within, ok := strings.CutPrefix(pass.Pkg.Path(), ModulePath)
 	if !ok || (within != "" && within[0] != '/') {
 		return "", false
 	}

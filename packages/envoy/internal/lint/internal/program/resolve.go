@@ -2,6 +2,7 @@ package program
 
 import (
 	"fmt"
+	"iter"
 	"path"
 	"slices"
 	"strconv"
@@ -12,7 +13,7 @@ import (
 )
 
 // Program is the merged program of a closure: every function its summaries keep, each call
-// resolved as the deleted graph (copyLockGraph) resolved one. A call names what the type checker
+// resolved the same way for every rule. A call names what the type checker
 // says it names: a function or method; an interface method, which reaches the method of every
 // type of the closure that implements its interface; or the literal it calls in place. A call
 // through a variable or a field reaches every function the closure stores in it, and a function
@@ -71,6 +72,34 @@ type CallSite struct {
 
 // Site is where c is.
 func (c *CallSite) Site() report.Site { return c.Func.Package.Site(c.Call.At) }
+
+// Runs is each function the call itself runs, in turn: what it names (Named), then what the
+// variable or field it runs through holds (Stored).
+func (c *CallSite) Runs() iter.Seq[*Func] {
+	return func(yield func(*Func) bool) {
+		for _, lists := range [2][]*Func{c.Named, c.Stored} {
+			for _, fn := range lists {
+				if !yield(fn) {
+					return
+				}
+			}
+		}
+	}
+}
+
+// Targets is each function the call can run, in turn: what it runs (Runs), then each function it
+// is passed (Passed).
+func (c *CallSite) Targets() iter.Seq[*Func] {
+	return func(yield func(*Func) bool) {
+		for _, lists := range [3][]*Func{c.Named, c.Stored, c.Passed} {
+			for _, fn := range lists {
+				if !yield(fn) {
+					return
+				}
+			}
+		}
+	}
+}
 
 // Before is each call of the function that can come before c on some path.
 func (c *CallSite) Before() []*CallSite {
@@ -217,9 +246,9 @@ func (p *Program) Declaration(file, name string) (fn *Func, pkg *Package) {
 // PackageOf is the import path of the package of file, a path relative to the module directory.
 func PackageOf(file string) string {
 	if dir := path.Dir(file); dir != "." {
-		return modulePath + "/" + dir
+		return report.ModulePath + "/" + dir
 	}
-	return modulePath
+	return report.ModulePath
 }
 
 // Stale is where a rule reports a census entry stale that names fn of pkg (Declaration): fn's
@@ -391,13 +420,13 @@ func (p *Program) String() string {
 					values = append(values, short(fn))
 				}
 			}
-			functions = append(functions, "store "+strings.TrimPrefix(pkg.Strings[store.Var], modulePath+"/")+" {"+strings.Join(values, " ")+"}")
+			functions = append(functions, "store "+strings.TrimPrefix(pkg.Strings[store.Var], report.ModulePath+"/")+" {"+strings.Join(values, " ")+"}")
 		}
-		header := fmt.Sprintf("%s (declares %d", strings.TrimPrefix(strings.TrimPrefix(pkg.Path, modulePath), "/"), pkg.Declared)
+		header := fmt.Sprintf("%s (declares %d", strings.TrimPrefix(strings.TrimPrefix(pkg.Path, report.ModulePath), "/"), pkg.Declared)
 		if len(pkg.Imports) > 0 {
 			var imports []string
 			for _, imported := range pkg.Imports {
-				imports = append(imports, strings.TrimPrefix(imported.Path, modulePath+"/"))
+				imports = append(imports, strings.TrimPrefix(imported.Path, report.ModulePath+"/"))
 			}
 			header += ", imports " + strings.Join(imports, " ")
 		}
@@ -405,7 +434,7 @@ func (p *Program) String() string {
 			header += ", copy lock " + strconv.Quote(pkg.CopyLock)
 		}
 		if len(pkg.Bodies) > 0 {
-			header += ", bodies " + strings.ReplaceAll(strings.Join(pkg.Bodies, " "), modulePath+"/", "")
+			header += ", bodies " + strings.ReplaceAll(strings.Join(pkg.Bodies, " "), report.ModulePath+"/", "")
 		}
 		header += ")"
 		if len(functions) > 0 {
@@ -495,7 +524,7 @@ func (p *Program) render(fn *Func) string {
 			// What a call of an interface method or through a variable runs is the closure's to
 			// say; what a call of a function runs is that function.
 			runs := []string{}
-			for _, target := range slices.Concat(site.Named, site.Stored) {
+			for target := range site.Runs() {
 				runs = append(runs, short(target))
 			}
 			if len(runs) == 0 {

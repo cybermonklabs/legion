@@ -28,6 +28,7 @@ import (
 
 	"golang.org/x/tools/go/analysis"
 
+	"github.com/sjawhar/envoy/internal/lint/internal/astread"
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 )
 
@@ -109,34 +110,13 @@ func run(pass *analysis.Pass) (any, error) {
 // another form is reported where it is, never passed over; ok is false when no file of the pass
 // declares the list, or it is no composite literal, either reported.
 func censusNames(pass *analysis.Pass) (names []string, ok bool) {
-	variable, _ := pass.Pkg.Scope().Lookup(census).(*types.Var)
-	var value ast.Expr
-	for _, file := range pass.Files {
-		for _, declaration := range file.Decls {
-			general, isGeneral := declaration.(*ast.GenDecl)
-			if !isGeneral || general.Tok != token.VAR {
-				continue
-			}
-			for _, spec := range general.Specs {
-				valueSpec, isValue := spec.(*ast.ValueSpec)
-				if !isValue || len(valueSpec.Names) != len(valueSpec.Values) {
-					continue
-				}
-				for index, declared := range valueSpec.Names {
-					if variable != nil && pass.TypesInfo.Defs[declared] == variable {
-						value = valueSpec.Values[index]
-					}
-				}
-			}
-		}
-	}
+	value := astread.Value(pass.Files, census)
 	if value == nil {
 		report.Absence(pass, token.NoPos, "no file of package specgraph declares %s with a value, so nothing names the input types a History must be among", census)
 		return nil, false
 	}
-	literal, isLiteral := value.(*ast.CompositeLit)
+	literal, isLiteral := astread.Composite(pass, value, census, "the types it names")
 	if !isLiteral {
-		report.Reportf(pass, value.Pos(), "%s is no composite literal, so the rule cannot read the types it names", census)
 		return nil, false
 	}
 	for _, element := range literal.Elts {

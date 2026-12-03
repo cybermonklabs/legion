@@ -13,6 +13,7 @@ import (
 	"golang.org/x/tools/go/analysis/analysistest"
 
 	"github.com/sjawhar/envoy/internal/lint/gatenames"
+	"github.com/sjawhar/envoy/internal/lint/internal/linttest"
 )
 
 // The packages each tree of testdata holds.
@@ -20,15 +21,6 @@ const (
 	apiPackage  = "github.com/sjawhar/envoy/internal/dispatch/api"
 	rootPackage = "github.com/sjawhar/envoy/cmd/dispatch"
 )
-
-// recorder takes analysistest's complaints in place of a *testing.T.
-type recorder struct {
-	errors []string
-}
-
-func (r *recorder) Errorf(format string, args ...any) {
-	r.errors = append(r.errors, fmt.Sprintf(format, args...))
-}
 
 // matchedElsewhere is each complaint analysistest makes of a diagnostic judged in another pass
 // than the one whose files hold its line: one cmd/dispatch's pass reports at a line of api's file
@@ -52,9 +44,9 @@ type row struct {
 // those two shapes, and its checks of the facts' rows stand.
 func runRows(t *testing.T, dir string, patterns ...string) {
 	t.Helper()
-	var complaints recorder
+	var complaints linttest.Recorder
 	results := analysistest.Run(&complaints, dir, gatenames.Analyzer, patterns...)
-	for _, complaint := range complaints.errors {
+	for _, complaint := range complaints.Complaints {
 		if !matchedElsewhere.MatchString(complaint) {
 			t.Errorf("analysistest: %s", complaint)
 		}

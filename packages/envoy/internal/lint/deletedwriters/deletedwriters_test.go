@@ -15,8 +15,7 @@ var packages = []string{
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc",
 }
 
-// The rule of scanForTheDeletedWriters, the parsing part of the deleted
-// TestAnAnswerIsHeldOnceOnTheAskNode: a declaration of IsAnswerAttribute (the plant, in pmdoc) or
+// A declaration of IsAnswerAttribute (the plant, in pmdoc) or
 // setAskServerAttributes (a method in pmdoc, a function in docs) is reported; the kept
 // rollWindowAskAttributes, which opens with its fleet guard, the kept restoresApprovedText,
 // another name, and a test file's declaration are not.

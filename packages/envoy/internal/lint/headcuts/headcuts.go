@@ -18,7 +18,6 @@ package headcuts
 
 import (
 	"go/ast"
-	"go/token"
 	"maps"
 	"path"
 	"slices"
@@ -26,6 +25,7 @@ import (
 
 	"golang.org/x/tools/go/analysis"
 
+	"github.com/sjawhar/envoy/internal/lint/internal/astread"
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 )
 
@@ -117,22 +117,7 @@ func run(pass *analysis.Pass) (any, error) {
 		if path.Dir(file) != directory || found[key] {
 			continue
 		}
-		report.Absence(pass, declarationOf(files[file], function), "%s is an entry of headcuts.Exempt and makes no plain cut any more: take it off the list", key)
+		report.Absence(pass, astread.DeclarationOf(files[file], function), "%s is an entry of headcuts.Exempt and makes no plain cut any more: take it off the list", key)
 	}
 	return nil, nil
-}
-
-// declarationOf is where a stale entry is reported: the declaration of the function named
-// function in file, else file's package clause, else nowhere (token.NoPos), for a file gone from
-// its package.
-func declarationOf(file *ast.File, function string) token.Pos {
-	if file == nil {
-		return token.NoPos
-	}
-	for _, declared := range file.Decls {
-		if fn, ok := declared.(*ast.FuncDecl); ok && fn.Name.Name == function {
-			return fn.Pos()
-		}
-	}
-	return file.Package
 }

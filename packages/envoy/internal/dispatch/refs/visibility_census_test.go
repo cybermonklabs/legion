@@ -39,7 +39,7 @@ import (
 // of the census fails there, named.
 //
 // A read that takes no acting person is out of that reach by construction, since the predicate
-// binds the acting credential and such a read has none to bind. So the storereads analyzer also
+// binds the acting credential and such a read has none to bind. So the code-rule analyzer storereads also
 // holds every exported read of the store that takes none to readsWithoutAViewer, which names it
 // with the reason it answers no reader. A read in neither place fails there, named, and so does
 // an entry of that table that names no such read.
@@ -134,7 +134,7 @@ const (
 )
 
 // readsWithoutAViewer names each exported read of the store that takes no acting person, with
-// the reason it binds no predicate (the storereads analyzer holds it to the package's source).
+// the reason it binds no predicate (the code-rule analyzer storereads holds it to the package's source).
 var readsWithoutAViewer = map[string]string{
 	"AskPartIDs":           nodeDetail,
 	"BlockChanges":         nodeDetail,

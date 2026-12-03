@@ -5,11 +5,11 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"testing"
 
-	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/analysis/analysistest"
+
+	"github.com/sjawhar/envoy/internal/lint/internal/linttest"
 )
 
 // serverFile is the testdata's file of api's handlers, whose functions the rows' census names.
@@ -46,8 +46,8 @@ func reads(root string) []string {
 	}
 }
 
-// The rule of the deleted TestNoV2HandlerReadsTheRawQuery, in each root that holds api: a read
-// the index's handler hands a call in a function literal, the plant of the deleted rule in
+// In each root that holds api: a read
+// the index's handler hands a call in a function literal, the plant in
 // listUsersV2, a read of a helper a /api/v2 handler calls, one a /api/v1 handler and a /api/v2 one
 // both reach, and one no handler reaches are reported where they are. What the rule leaves is
 // not: the decoder the census lists, a /api/v1 handler's read, a test hook's, the read of a row
@@ -61,7 +61,7 @@ func TestEachRawQueryReadAV2HandlerReachesIsReported(t *testing.T) {
 		want = append(want, reads(root)...)
 	}
 	slices.Sort(want)
-	expect(t, reported(t, analysistest.TestData(), newAnalyzer(census), roots...), want...)
+	linttest.Expect(t, linttest.Reported(t, analysistest.TestData(), newAnalyzer(census), roots...), want...)
 }
 
 // Each census check: a reader the census lists that reads no raw query (each), and one that is
@@ -95,7 +95,7 @@ func TestAStaleEntryOfACensusIsReported(t *testing.T) {
 		at("server.go", 71, "api.linkSuccessor builds a successorWriter at internal/dispatch/api/server.go:71, which v2rawquery.V1OnlyWriters holds to api.pageSize (held to another)"),
 	)
 	slices.Sort(want)
-	expect(t, reported(t, analysistest.TestData(), newAnalyzer(stale), "github.com/sjawhar/envoy/cmd/server"), want...)
+	linttest.Expect(t, linttest.Reported(t, analysistest.TestData(), newAnalyzer(stale), "github.com/sjawhar/envoy/cmd/server"), want...)
 }
 
 // A rule that reaches no index from the /api/v2 handlers says so and judges nothing more, since it
@@ -105,7 +105,7 @@ func TestAnIndexTheRuleDoesNotReachStopsIt(t *testing.T) {
 	t.Parallel()
 	unreached := census
 	unreached.Index = Function{serverFile, "server.listIssues"}
-	expect(t, reported(t, analysistest.TestData(), newAnalyzer(unreached), "github.com/sjawhar/envoy/cmd/server"),
+	linttest.Expect(t, linttest.Reported(t, analysistest.TestData(), newAnalyzer(unreached), "github.com/sjawhar/envoy/cmd/server"),
 		"cmd/server: internal/dispatch/api/server.go:17: v2rawquery: the rule reads 2 /api/v2 handlers and does not reach api.server.listIssues, GET /api/v2's (v2rawquery.Index)")
 }
 
@@ -114,7 +114,7 @@ func TestAnIndexTheRuleDoesNotReachStopsIt(t *testing.T) {
 // /api/v2 handler is reported at api's clause, where the index is gone.
 func TestATableTheReaderCannotReadIsReported(t *testing.T) {
 	t.Parallel()
-	expect(t, reported(t, filepath.Join(analysistest.TestData(), "noroutes"), Analyzer, "github.com/sjawhar/envoy/cmd/server"),
+	linttest.Expect(t, linttest.Reported(t, filepath.Join(analysistest.TestData(), "noroutes"), Analyzer, "github.com/sjawhar/envoy/cmd/server"),
 		"cmd/server: internal/dispatch/api/api.go:3: v2rawquery: the rule reads 0 /api/v2 handlers and does not reach api.server.getRouteIndexV2, GET /api/v2's (v2rawquery.Index)")
 }
 
@@ -133,78 +133,5 @@ func TestEveryEntryNamesAFileOfTheModule(t *testing.T) {
 		if _, err := os.Stat(filepath.Join("..", "..", "..", filepath.FromSlash(entry.File))); err != nil {
 			t.Errorf("%s names %s, which is no file of the module: %v", entry.Name, entry.File, err)
 		}
-	}
-}
-
-// recorder takes analysistest's complaints in place of a *testing.T, so a test can judge a
-// diagnostic that analysistest cannot match to a // want row: one a root reports in a file of
-// another package, or in a file of its own that a package of the run shares with it.
-type recorder struct {
-	complaints []string
-}
-
-func (r *recorder) Errorf(format string, args ...any) {
-	r.complaints = append(r.complaints, fmt.Sprintf(format, args...))
-}
-
-// reported runs a over patterns of dir, holding each // want row of a pass's own files as
-// analysistest holds it, and returns each other diagnostic as "<pass>: <file>:<line>: <message>",
-// the pass named by its package's ID and the file by its path in the module, each less the
-// module's path, sorted. A diagnostic no // want row matches is one analysistest calls
-// unexpected; each such complaint is taken as that diagnostic, and any other complaint fails the
-// test. api's own test variant, a root, reports in api's files, which the plain api pass of the
-// same run reads too, so those rows are held here rather than by // want rows the plain pass would
-// miss.
-func reported(t *testing.T, dir string, a *analysis.Analyzer, patterns ...string) []string {
-	t.Helper()
-	var complaints recorder
-	results := analysistest.Run(&complaints, dir, a, patterns...)
-	module := filepath.Join(dir, "src", "github.com", "sjawhar", "envoy")
-	unexpected := map[string]int{}
-	for _, complaint := range complaints.complaints {
-		unexpected[complaint]++
-	}
-	var got []string
-	for _, result := range results {
-		if result.Pass == nil {
-			continue
-		}
-		for _, diagnostic := range result.Diagnostics {
-			at := result.Pass.Fset.Position(diagnostic.Pos)
-			gopath := filepath.ToSlash(strings.TrimPrefix(at.Filename, filepath.Join(dir, "src")+string(filepath.Separator)))
-			complaint := fmt.Sprintf("%s:%d:%d: unexpected diagnostic: %s", gopath, at.Line, at.Column, diagnostic.Message)
-			if unexpected[complaint] == 0 {
-				continue
-			}
-			unexpected[complaint]--
-			file, err := filepath.Rel(module, at.Filename)
-			if err != nil {
-				t.Fatal(err)
-			}
-			pass := strings.ReplaceAll(result.Action.Package.ID, "github.com/sjawhar/envoy/", "")
-			got = append(got, fmt.Sprintf("%s: %s:%d: %s", pass, filepath.ToSlash(file), at.Line, diagnostic.Message))
-		}
-	}
-	for complaint, count := range unexpected {
-		if count > 0 {
-			t.Errorf("analysistest: %s", complaint)
-		}
-	}
-	slices.Sort(got)
-	return got
-}
-
-// expect holds got to want, line by line, each line of want the start of its line of got.
-func expect(t *testing.T, got []string, want ...string) {
-	t.Helper()
-	matches := len(got) == len(want)
-	for index := range want {
-		if !matches {
-			break
-		}
-		matches = strings.HasPrefix(got[index], want[index])
-	}
-	if !matches {
-		t.Errorf("the roots report\n\t%s\nwant lines starting\n\t%s", strings.Join(got, "\n\t"), strings.Join(want, "\n\t"))
 	}
 }

@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/expectsreply"
 )
 
-// The rule of the parsing subtest of TestNoDispatchServerPathWritesExpectsReplyFalse: a
+// A
 // non-test file under internal/dispatch that names contracts.ExpectsReplyNone (the plant in
 // outbox, and one in api in parentheses) or listenerwire.ExpectsReplyNone is reported; the value
 // that marshals to "optional", a field of that name on another value, a comment, a test file, and

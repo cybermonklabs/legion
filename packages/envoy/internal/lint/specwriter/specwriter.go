@@ -106,10 +106,6 @@ const (
 	docsPackage = "github.com/sjawhar/envoy/internal/dispatch/docs"
 )
 
-// writerCheck is the check of a spec's writer, named as package program names a function: its
-// package's name, then its own.
-const writerCheck = "api.refuseSpecWriter"
-
 // sinkTypes are the two types a sink is called through, as package program names a method.
 var sinkTypes = []string{"docs.API.", "docs.Service."}
 
@@ -130,15 +126,11 @@ func run(pass *analysis.Pass, census Census) error {
 	for _, unread := range result.Routes.Unreadable {
 		program.Report(pass, unread.Site, "the route reader cannot read a declaration of package api (%s), so the rule cannot tell what its route serves or what scope it needs", unread.Why)
 	}
-	for index := range result.Routes.Declarations {
-		for _, unread := range result.Routes.Declarations[index].Unread {
-			if slices.Contains(unreadFields, unread.Field) {
-				program.Report(pass, unread.Site, "the route reader cannot read the %s of a route of package api (%s), so the rule cannot tell what the route serves or what scope it needs", unread.Field, unread.Why)
-			}
-		}
+	for unread := range result.Routes.UnreadFields(unreadFields...) {
+		program.Report(pass, unread.Site, "the route reader cannot read the %s of a route of package api (%s), so the rule cannot tell what the route serves or what scope it needs", unread.Field, unread.Why)
 	}
-	if len(p.Named(writerCheck)) == 0 {
-		program.Report(pass, program.Stale(nil, api), "%s, the check every route that writes a checked document calls, is not declared: write it (spec_writer.go), or point the rule at its replacement", writerCheck)
+	if len(p.Named(program.SpecWriterCheck)) == 0 {
+		program.Report(pass, program.Stale(nil, api), "%s, the check every route that writes a checked document calls, is not declared: write it (spec_writer.go), or point the rule at its replacement", program.SpecWriterCheck)
 	}
 	mounted := result.Routes.Routes()
 	if len(mounted) == 0 {
@@ -209,7 +201,7 @@ func run(pass *analysis.Pass, census Census) error {
 		case !isServed:
 			program.Report(pass, program.Stale(nil, api), "specwriter.Exempt names %s, which the server declares no route at: delete its line, or point it at the route that replaced it", exemption.Route)
 		case reaches[exemption.Route] != nil && reaches[exemption.Route].checks:
-			program.Report(pass, declaration.Site, "%s: its path calls %s now, so its exemption in specwriter.Exempt (%s) is no longer true: delete the route's line", exemption.Route, writerCheck, exemption.Reason)
+			program.Report(pass, declaration.Site, "%s: its path calls %s now, so its exemption in specwriter.Exempt (%s) is no longer true: delete the route's line", exemption.Route, program.SpecWriterCheck, exemption.Reason)
 		}
 	}
 	return nil
@@ -326,11 +318,9 @@ func (w *walk) step(fn *program.Func) *step {
 			site := call.Site()
 			s.sinks[sink] = append(s.sinks[sink], fmt.Sprintf("%s:%d", site.Path, site.Line))
 		}
-		for _, callees := range [][]*program.Func{call.Named, call.Stored, call.Passed} {
-			for _, callee := range callees {
-				if enters(callee) && !slices.Contains(s.next, callee) {
-					s.next = append(s.next, callee)
-				}
+		for callee := range call.Targets() {
+			if enters(callee) && !slices.Contains(s.next, callee) {
+				s.next = append(s.next, callee)
 			}
 		}
 	}

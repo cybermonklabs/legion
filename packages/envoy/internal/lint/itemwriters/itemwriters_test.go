@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/itemwriters"
 )
 
-// The rule of the deleted TestEveryWriterOfAnItemRowIsOnTheOwnerLockCensus: a function the census
+// A function the census
 // does not name that writes an item row (the plant in readHandoffBodies, a constant it runs, a
 // write in a common table expression) or a table the rule cannot read (one a format verb fills,
 // one a runtime value fills, and a batch label built the same way) is reported; the census's

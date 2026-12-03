@@ -30,7 +30,6 @@ package storereads
 
 import (
 	"go/ast"
-	"go/constant"
 	"go/token"
 	"go/types"
 	"slices"
@@ -38,6 +37,7 @@ import (
 
 	"golang.org/x/tools/go/analysis"
 
+	"github.com/sjawhar/envoy/internal/lint/internal/astread"
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 )
 
@@ -165,21 +165,16 @@ func censusEntries(pass *analysis.Pass, tests []*ast.File) (listed []entry, ok b
 		return nil, true
 	}
 	key := func(expression ast.Expr) {
-		value := pass.TypesInfo.Types[expression].Value
-		if value == nil || value.Kind() != constant.String {
+		name, ok := astread.StringValue(pass, expression)
+		if !ok {
 			report.Reportf(pass, expression.Pos(), "a name of %s the rule cannot read as a string constant", census)
 			return
 		}
-		listed = append(listed, entry{name: constant.StringVal(value), at: expression.Pos()})
+		listed = append(listed, entry{name: name, at: expression.Pos()})
 	}
-	for _, file := range pass.Files {
-		value := packageValue(pass, file, variable)
-		if value == nil {
-			continue
-		}
-		literal, isLiteral := value.(*ast.CompositeLit)
+	if value := astread.Value(pass.Files, census); value != nil {
+		literal, isLiteral := astread.Composite(pass, value, census, "the reads it names")
 		if !isLiteral {
-			report.Reportf(pass, value.Pos(), "%s is no composite literal, so the rule cannot read the reads it names", census)
 			return nil, false
 		}
 		for _, element := range literal.Elts {
@@ -218,28 +213,6 @@ func censusEntries(pass *analysis.Pass, tests []*ast.File) (listed []entry, ok b
 	return listed, true
 }
 
-// packageValue is the value file declares variable with at the package level, or nil.
-func packageValue(pass *analysis.Pass, file *ast.File, variable *types.Var) ast.Expr {
-	for _, declaration := range file.Decls {
-		general, ok := declaration.(*ast.GenDecl)
-		if !ok || general.Tok != token.VAR {
-			continue
-		}
-		for _, spec := range general.Specs {
-			value, ok := spec.(*ast.ValueSpec)
-			if !ok || len(value.Names) != len(value.Values) {
-				continue
-			}
-			for index, declared := range value.Names {
-				if pass.TypesInfo.Defs[declared] == variable {
-					return value.Values[index]
-				}
-			}
-		}
-	}
-	return nil
-}
-
 // recordedReads is the name each record("<name>", ...) call of graphReads gives the read it
 // records: the viewer reads the census runs. A call whose name the rule cannot read as a string
 // constant is reported where it is.
@@ -259,12 +232,12 @@ func recordedReads(pass *analysis.Pass, tests []*ast.File) map[string]bool {
 				if name, ok := call.Fun.(*ast.Ident); !ok || name.Name != record || len(call.Args) == 0 {
 					return true
 				}
-				value := pass.TypesInfo.Types[call.Args[0]].Value
-				if value == nil || value.Kind() != constant.String {
+				name, ok := astread.StringValue(pass, call.Args[0])
+				if !ok {
 					report.Reportf(pass, call.Args[0].Pos(), "a %s call of %s whose read the rule cannot read as a string constant", record, families)
 					return true
 				}
-				recorded[constant.StringVal(value)] = true
+				recorded[name] = true
 				return true
 			})
 		}

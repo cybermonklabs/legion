@@ -2,8 +2,7 @@
 // as a whole: the order the copy lock is taken in, the writes a keyed route reaches, the raw
 // query a /api/v2 handler reads, the decision-block and spec-writer checks a route reaches, the
 // projected tables a store write covers, and the fixture writers the server imports. Those rules
-// were tests that built one call graph of the server from its source (copyLockGraph in
-// internal/dispatch/api/copy_lock_order_test.go): every function, method and function literal of
+// read one call graph of the server from its source: every function, method and function literal of
 // the module's packages that `go list -deps ./cmd/dispatch` lists, read from their non-test
 // files; each call resolved to what the type checker says it names, an interface method call to
 // the method of every type of the module that implements it, and a call through a variable or a
@@ -18,14 +17,13 @@
 // package; it keeps besides the checks a rule names (api's blockBoundError and refuseSpecWriter,
 // itemblocks.Check), so a rule can tell one gone, and the declared function whose body holds a
 // literal it keeps, which names the literal. A file whose name ends _test.go adds nothing to a
-// summary, since the tests the rules replace read non-test files alone (the deleted
-// copy_lock_order_test.go parsed GoFiles), and a package of another module has none.
+// summary, since the rules about the program judge non-test files alone, and a package of another
+// module has none.
 //
 // The rules are judged in each root pass (IsRoot): the pass of a main package, and each pass
 // whose files hold a _test.go file, which is how go vet runs a test package's diagnostics. A
 // root reads the merged program of its closure from the Result (Result.Program), with each
-// interface call and each call through a variable or field resolved as the deleted graph
-// resolved it, to what that closure holds.
+// interface call and each call through a variable or field resolved to what that closure holds.
 //
 // Analyzer holds no rule and reports nothing. It stays out of lint.Analyzers: the multichecker
 // runs it because the rules about the program require it.
@@ -43,9 +41,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/internal/routes"
 	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
 )
-
-// modulePath is the import path of the module whose program the summaries hold, packages/envoy.
-const modulePath = "github.com/sjawhar/envoy"
 
 // Analyzer summarises each package of the module and carries the summaries of its closure to the
 // packages that import it.
@@ -415,7 +410,7 @@ func run(pass *analysis.Pass) (any, error) {
 	if read, ok := pass.ResultOf[routes.Analyzer].(*routes.Result); ok {
 		result.Routes = read.Table
 	}
-	if !inModule(pass.Pkg.Path()) {
+	if !report.InModule(pass.Pkg.Path()) {
 		return result, nil
 	}
 	closure := carried(pass)
@@ -433,11 +428,6 @@ func run(pass *analysis.Pass) (any, error) {
 		pass.ExportPackageFact(result.Summary)
 	}
 	return result, nil
-}
-
-// inModule is whether path is the path of a package of the module.
-func inModule(path string) bool {
-	return path == modulePath || strings.HasPrefix(path, modulePath+"/")
 }
 
 // carried is every package the facts of the pass's imports carry, by path.

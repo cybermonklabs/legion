@@ -22,13 +22,14 @@ package lockorderdoc
 import (
 	"go/ast"
 	"go/token"
-	"path/filepath"
-	"regexp"
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
 
+	"github.com/sjawhar/envoy/internal/lint/internal/astread"
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
+	"github.com/sjawhar/envoy/internal/lint/internal/routes"
+	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
 )
 
 // Analyzer reports each clause of Clauses that the doc comment of api's markInboxReadThreads does
@@ -41,7 +42,7 @@ var Analyzer = &analysis.Analyzer{
 
 const (
 	// apiPackage is the package whose comment holds the order.
-	apiPackage = "github.com/sjawhar/envoy/internal/dispatch/api"
+	apiPackage = routes.APIPackage
 	// orderFile is the file that declares the method, and orderMethod the method whose doc
 	// comment is the order, declared on *server.
 	orderFile   = "inbox_read.go"
@@ -62,19 +63,11 @@ var Clauses = []string{
 	"takes no owner lock at all",
 }
 
-// whitespace is a run of whitespace, which the folded comment reads as one space.
-var whitespace = regexp.MustCompile(`\s+`)
-
 func run(pass *analysis.Pass) (any, error) {
 	if pass.Pkg.Path() != apiPackage {
 		return nil, nil
 	}
-	var file *ast.File
-	for _, candidate := range pass.Files {
-		if filepath.Base(pass.Fset.File(candidate.Pos()).Name()) == orderFile {
-			file = candidate
-		}
-	}
+	file := astread.FileNamed(pass, orderFile)
 	if file == nil {
 		report.Absence(pass, token.NoPos, "package api holds no %s, whose func (s *server) %s states the store's lock order in its doc comment: write the order there, in the one place every writer reads it", orderFile, orderMethod)
 		return nil, nil
@@ -111,7 +104,7 @@ func orderDeclaration(file *ast.File) *ast.FuncDecl {
 }
 
 // folded is the run of // lines that ends the doc comment, as one lower-case line: the lines
-// joined by a space, each // a space, each run of whitespace one space.
+// joined by a space, each // a space, each run of whitespace one space (sqltext.Collapse).
 func folded(doc *ast.CommentGroup) string {
 	if doc == nil {
 		return ""
@@ -125,5 +118,5 @@ func folded(doc *ast.CommentGroup) string {
 		lines = append(lines, comment.Text)
 	}
 	text := strings.ReplaceAll(strings.Join(lines, " "), "//", " ")
-	return strings.ToLower(whitespace.ReplaceAllString(text, " "))
+	return sqltext.Collapse(text)
 }

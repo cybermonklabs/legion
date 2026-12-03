@@ -11,9 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -30,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/lint/projectionwrites"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
@@ -46,11 +45,12 @@ var projectedTables = slices.Sorted(maps.Keys(censustest.ProjectedColumns))
 // The source half is the code-rule analyzer projectionwrites (internal/lint/projectionwrites): it
 // names every statement of the module's Go code that writes a projected table, so a new writer
 // cannot arrive unnoticed, and holds each one that makes or unmakes a row or sets a column the
-// store states to the store writer's call path. This test holds the SQL of the same rule - no
-// migration, and no stored function or trigger of the schema, makes or unmakes a row of a
-// projected table or sets a column the store states (projectedColumns, which holds every column
-// of a projected table the census compares, as graphcensus's
-// TestEveryColumnTheCensusComparesIsOneTheProjectionScanHolds requires) - and its Postgres halves
+// store states to the store writer's call path. This test holds the SQL of the same rule, read as
+// the analyzer reads a string (projectionwrites.Clauses) - no migration, and no stored function or
+// trigger of the schema, makes or unmakes a row of a projected table or sets a column the store
+// states (censustest.ProjectedColumns, which holds every column of a projected table the census
+// compares, as graphcensus's TestEveryColumnTheCensusComparesIsOneTheProjectionScanHolds requires)
+// - and its Postgres halves
 // are the proof: a failure injected between the two writes leaves neither side, a row whose node
 // was never written is refused inside the statement that writes it, the real write paths leave
 // every row they insert with its node and its tuples from the transaction that inserted the row,
@@ -94,262 +94,6 @@ func TestNoProjectionRowIsWrittenWithoutTheStore(t *testing.T) {
 	})
 }
 
-// --- the statement scan -----------------------------------------------------------------
-
-// projectionWriteHead matches the head of every statement that writes a projected table
-// (projectedTables): an insert or a delete, which makes or unmakes a row, and an update, which
-// changes columns of a row that is already there.
-var projectionWriteHead = regexp.MustCompile(`(?is)\b(insert\s+into|delete\s+from|update)\s+(?:only\s+)?(` +
-	literalAlternation(projectedTables) + `)\b`)
-
-// literalAlternation is a regular expression matching any one of words, each read literally.
-func literalAlternation(words []string) string {
-	quoted := make([]string, len(words))
-	for index, word := range words {
-		quoted[index] = regexp.QuoteMeta(word)
-	}
-	return strings.Join(quoted, "|")
-}
-
-// projectedColumns are the columns of each projected table that the store states, each with
-// what states it: censustest.ProjectedColumns, which says why each one stands there, and which
-// graphcensus's TestEveryColumnTheCensusComparesIsOneTheProjectionScanHolds holds to every
-// column of a projected table the census compares.
-var projectedColumns = censustest.ProjectedColumns
-
-// anchorKeysOutsideTheTuple are the keys of a comment's anchor that its anchored_to tuple does
-// not state: where in the artifact the anchor sits and whether it still finds its text. A
-// jsonb_set of these alone sets no projected column.
-var anchorKeysOutsideTheTuple = []string{"block_id", "orphaned", "quote"}
-
-// updateSet matches what follows an update's table up to its assignments: the alias the
-// statement may give the table, and set.
-var updateSet = regexp.MustCompile(`(?is)^\s+(?:(?:as\s+)?\w+\s+)?set\b`)
-
-// setListEnd matches the words an update's set list ends at, where they stand outside
-// parentheses and quotes.
-var setListEnd = regexp.MustCompile(`(?i)\b(?:from|where|returning)\b`)
-
-// assignedColumn matches a column an assignment names. anchorColumn and anchorKeyPath match the
-// first two arguments of a jsonb_set anchorKeys reads: the anchor itself, and the path of one of
-// its keys.
-var (
-	assignedColumn = regexp.MustCompile(`^[a-z_][a-z0-9_$]*$`)
-	anchorColumn   = regexp.MustCompile(`(?i)^(?:\w+\.)?anchor$`)
-	anchorKeyPath  = regexp.MustCompile(`(?i)^'\{\s*"?([a-z_][a-z0-9_]*)"?\s*\}'(?:\s*::\s*text\s*\[\s*\])?$`)
-)
-
-// matchedClause is one statement found that writes a projected table: its table, how the scan
-// names it, and whether the store writer's call path must hold it.
-type matchedClause struct {
-	table, text string
-	held        bool
-}
-
-// projectionClauses finds every statement of text that writes a projected table. An insert and
-// a delete are held, and an update is held when it sets a column a tuple projects or when the
-// scan cannot read what it sets.
-func projectionClauses(text string) []matchedClause {
-	var found []matchedClause
-	for _, match := range projectionWriteHead.FindAllStringSubmatchIndex(text, -1) {
-		verb := strings.ToLower(strings.Join(strings.Fields(text[match[2]:match[3]]), " "))
-		clause := matchedClause{table: strings.ToLower(text[match[4]:match[5]]), held: true}
-		clause.text = verb + " " + clause.table
-		if verb == "update" {
-			clause.text, clause.held = updateClause(clause.table, text[match[1]:])
-		}
-		found = append(found, clause)
-	}
-	return found
-}
-
-// updateClause reads what an update of table sets, rest being the statement after the table's
-// name, and answers how the scan names the update and whether it sets a column a tuple
-// projects (updateSets).
-func updateClause(table, rest string) (string, bool) {
-	named, held := updateSets(table, rest)
-	return updateText(table, named), held
-}
-
-// updateText is how the scan names an update of the table label names, which sets what named
-// says (updateSets): nil for a set list the scan cannot read.
-func updateText(label string, named []string) string {
-	if named == nil {
-		return "update " + label + ", whose set list the scan cannot read"
-	}
-	return "update " + label + " setting " + strings.Join(named, ", ")
-}
-
-// updateSets reads the set list of an update of table, rest being the statement after the
-// table's name: each assignment as the scan names it, and whether one sets a column a tuple
-// projects (projectedColumns, read for that table). An assignment the scan cannot read is held
-// as one that does, and so is a set list it cannot find, for which it answers no names.
-func updateSets(table, rest string) ([]string, bool) {
-	set := updateSet.FindStringIndex(rest)
-	if set == nil {
-		return nil, true
-	}
-	assignments, _ := splitOutside(rest[set[1]:], setListEnd)
-	named := []string{}
-	held := false
-	for _, assignment := range assignments {
-		target, value, ok := strings.Cut(assignment, "=")
-		columns := assignedColumns(target)
-		if !ok || columns == nil {
-			named = append(named, strconv.Quote(strings.Join(strings.Fields(assignment), " "))+", which the scan cannot read")
-			held = true
-			continue
-		}
-		for _, column := range columns {
-			states, projected := projectedColumns[table][column]
-			switch {
-			case table == "comments" && column == "anchor" && len(columns) == 1:
-				write, projects := anchorWrite(value)
-				named = append(named, write)
-				held = held || projects
-			case projected:
-				named = append(named, column+" ("+states+")")
-				held = true
-			default:
-				named = append(named, column)
-			}
-		}
-	}
-	return named, held
-}
-
-// assignedColumns answers the columns the target of one assignment names - one column, or a
-// parenthesised list of them - each without the subscript or field it may assign into, and nil
-// for a target the scan cannot read.
-func assignedColumns(target string) []string {
-	target = strings.TrimSpace(target)
-	if strings.HasPrefix(target, "(") && strings.HasSuffix(target, ")") {
-		target = target[1 : len(target)-1]
-	}
-	var columns []string
-	for _, name := range strings.Split(target, ",") {
-		name = strings.TrimSpace(name)
-		if cut := strings.IndexAny(name, "[."); cut >= 0 {
-			name = name[:cut]
-		}
-		name = strings.ToLower(strings.Trim(name, `"`))
-		if !assignedColumn.MatchString(name) {
-			return nil
-		}
-		columns = append(columns, name)
-	}
-	return columns
-}
-
-// anchorWrite names what value, what an assignment gives a comment's anchor, writes of it, and
-// whether that sets the column the anchored_to tuple projects. A jsonb_set of keys of
-// anchorKeysOutsideTheTuple alone, one over another, keeps the artifact that tuple names and
-// sets nothing it projects. A jsonb_set of the artifact_id key sets it, and so does every other
-// write of the anchor - the whole anchor, or a key the scan cannot tell from the artifact's.
-func anchorWrite(value string) (string, bool) {
-	keys, readable := anchorKeys(value)
-	if !readable || len(keys) == 0 {
-		return "anchor (" + projectedColumns["comments"]["anchor"] + ")", true
-	}
-	slices.Sort(keys)
-	keys = slices.Compact(keys)
-	named := "the anchor's " + strings.Join(keys, " and ") + " key"
-	if len(keys) > 1 {
-		named += "s"
-	}
-	for _, key := range keys {
-		if !slices.Contains(anchorKeysOutsideTheTuple, key) {
-			return named + " (" + projectedColumns["comments"]["anchor"] + ")", true
-		}
-	}
-	return named, false
-}
-
-// anchorKeys reads value as the anchor itself or a jsonb_set of one key of what it is given,
-// that being the anchor or another such jsonb_set, and answers the keys it sets, innermost first.
-// It answers false for any other value.
-func anchorKeys(value string) ([]string, bool) {
-	value = strings.TrimSpace(value)
-	if anchorColumn.MatchString(value) {
-		return []string{}, true
-	}
-	open := strings.IndexByte(value, '(')
-	if open < 0 || !strings.EqualFold(strings.TrimSpace(value[:open]), "jsonb_set") {
-		return nil, false
-	}
-	inside := value[open+1:]
-	arguments, end := splitOutside(inside, nil)
-	if end == len(inside) || inside[end] != ')' || strings.TrimSpace(inside[end+1:]) != "" {
-		return nil, false
-	}
-	if len(arguments) != 3 && len(arguments) != 4 {
-		return nil, false
-	}
-	path := anchorKeyPath.FindStringSubmatch(strings.TrimSpace(arguments[1]))
-	if path == nil {
-		return nil, false
-	}
-	keys, readable := anchorKeys(arguments[0])
-	if !readable {
-		return nil, false
-	}
-	return append(keys, strings.ToLower(path[1])), true
-}
-
-// splitOutside splits text at its commas that stand outside parentheses, quotes and SQL
-// comments, up to the first closing parenthesis text did not open, the first semicolon, or the
-// first match of stop, each outside them too. It answers the parts and the index it stopped at.
-func splitOutside(text string, stop *regexp.Regexp) ([]string, int) {
-	ends := map[int]bool{}
-	if stop != nil {
-		for _, at := range stop.FindAllStringIndex(text, -1) {
-			ends[at[0]] = true
-		}
-	}
-	var parts []string
-	depth, start := 0, 0
-	for index := 0; index < len(text); index++ {
-		switch char := text[index]; {
-		case char == '\'' || char == '"':
-			index = closingQuote(text, index)
-		case strings.HasPrefix(text[index:], "--"):
-			if newline := strings.IndexByte(text[index:], '\n'); newline >= 0 {
-				index += newline
-			} else {
-				index = len(text)
-			}
-		case char == '(':
-			depth++
-		case char == ')' && depth > 0:
-			depth--
-		case depth > 0:
-			// Inside parentheses only their nesting is read.
-		case char == ')' || char == ';' || ends[index]:
-			return append(parts, text[start:index]), index
-		case char == ',':
-			parts = append(parts, text[start:index])
-			start = index + 1
-		}
-	}
-	return append(parts, text[start:]), len(text)
-}
-
-// closingQuote answers the index of the quote that closes the one at open, a doubled quote
-// standing for one inside, or the end of text where none does.
-func closingQuote(text string, open int) int {
-	for index := open + 1; index < len(text); index++ {
-		if text[index] != text[open] {
-			continue
-		}
-		if index+1 < len(text) && text[index+1] == text[open] {
-			index++
-			continue
-		}
-		return index
-	}
-	return len(text)
-}
-
 // requireNoMigrationWritesAProjection reads every migration of the schema: none of them makes
 // or unmakes a row of a projected table or sets a column a tuple projects, so no row of one and
 // no such column was ever written outside a writer. An update of another column, which restates
@@ -370,12 +114,12 @@ func requireNoMigrationWritesAProjection(t *testing.T) {
 			t.Fatalf("read migration %s: %v", entry.Name(), err)
 		}
 		read++
-		for _, clause := range projectionClauses(pgmigrate.WithoutComments(string(body))) {
-			if !clause.held {
-				t.Logf("migration %s: %s: no column it sets is one a tuple projects", entry.Name(), clause.text)
+		for _, clause := range projectionwrites.Clauses(pgmigrate.WithoutComments(string(body))) {
+			if !clause.Held {
+				t.Logf("migration %s: %s: no column it sets is one a tuple projects", entry.Name(), clause.Text)
 				continue
 			}
-			t.Errorf("migration %s writes %s: %s", entry.Name(), clause.table, clause.text)
+			t.Errorf("migration %s writes %s: %s", entry.Name(), clause.Table, clause.Text)
 		}
 	}
 	if read == 0 {
@@ -536,12 +280,12 @@ func catalogueProjectionWrites(t *testing.T, ctx context.Context, run *projectio
 			t.Fatalf("read a row of the catalogue: %v", err)
 		}
 		read++
-		for _, clause := range projectionClauses(pgmigrate.WithoutComments(body)) {
-			if !clause.held {
-				t.Logf("%s: %s: no column it sets is one a tuple projects", name, clause.text)
+		for _, clause := range projectionwrites.Clauses(pgmigrate.WithoutComments(body)) {
+			if !clause.Held {
+				t.Logf("%s: %s: no column it sets is one a tuple projects", name, clause.Text)
 				continue
 			}
-			writes = append(writes, fmt.Sprintf("%s writes %s: %s", name, clause.table, clause.text))
+			writes = append(writes, fmt.Sprintf("%s writes %s: %s", name, clause.Table, clause.Text))
 		}
 	}
 	if err := rows.Err(); err != nil {

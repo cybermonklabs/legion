@@ -43,6 +43,7 @@ import (
 	"golang.org/x/tools/go/analysis"
 
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
+	"github.com/sjawhar/envoy/internal/lint/internal/routes"
 )
 
 // Analyzer reports each refuse… or within… name a comment of api cites that no package of the
@@ -55,12 +56,10 @@ var Analyzer = &analysis.Analyzer{
 }
 
 const (
-	// module is the import path of this module.
-	module = "github.com/sjawhar/envoy"
 	// apiPackage is the package whose comments the rule reads, and rootPackage the program whose
 	// pass judges the comments of its non-test files.
-	apiPackage  = module + "/internal/dispatch/api"
-	rootPackage = module + "/cmd/dispatch"
+	apiPackage  = routes.APIPackage
+	rootPackage = report.ModulePath + "/cmd/dispatch"
 )
 
 // TSGateNames is each refuse… or within… name that a comment of api cites and that only a .ts or
@@ -84,7 +83,6 @@ type declared struct {
 	Names []string
 }
 
-// AFact marks declared as a fact.
 func (*declared) AFact() {}
 
 func (d *declared) String() string { return "declares " + strings.Join(d.Names, ", ") }
@@ -95,7 +93,6 @@ type cited struct {
 	Citations []Citation
 }
 
-// AFact marks cited as a fact.
 func (*cited) AFact() {}
 
 func (c *cited) String() string {
@@ -118,7 +115,7 @@ type Citation struct {
 }
 
 func run(pass *analysis.Pass) (any, error) {
-	if pass.Pkg.Path() != module && !strings.HasPrefix(pass.Pkg.Path(), module+"/") {
+	if !report.InModule(pass.Pkg.Path()) {
 		return nil, nil
 	}
 	names := declaredNames(pass)

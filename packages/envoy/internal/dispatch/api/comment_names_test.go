@@ -19,7 +19,7 @@ var tsGateDeclaration = regexp.MustCompile(`(?m)^(?:func (?:\([^)]*\) )?|\s*(?:e
 // TestEveryTSGateNameIsDeclared: each name gatenames.TSGateNames admits for a comment of this
 // package is declared, outside comment lines, in the .ts or .tsx file the census names beside it,
 // from the repository's root. A census entry that names any other file is refused: a check of Go
-// code is declared in Go, where the code rule reads it. Each file the census names is named in a
+// code is declared in Go, where the code-rule analyzer gatenames reads it. Each file the census names is named in a
 // //ci:reads line of this file, so CI runs this test when the file changes.
 func TestEveryTSGateNameIsDeclared(t *testing.T) {
 	t.Parallel()
@@ -27,7 +27,7 @@ func TestEveryTSGateNameIsDeclared(t *testing.T) {
 	root := ""
 	for name, file := range gatenames.TSGateNames {
 		if !strings.HasSuffix(file, ".ts") && !strings.HasSuffix(file, ".tsx") {
-			t.Errorf("gatenames.TSGateNames admits %s for %s, which is no .ts or .tsx file: a check of Go code is declared in Go, where the code rule gatenames reads it", name, file)
+			t.Errorf("gatenames.TSGateNames admits %s for %s, which is no .ts or .tsx file: a check of Go code is declared in Go, where the code-rule analyzer gatenames reads it", name, file)
 			continue
 		}
 		if root == "" {

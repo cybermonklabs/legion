@@ -13,6 +13,7 @@ import (
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/analysis/analysistest"
 
+	"github.com/sjawhar/envoy/internal/lint/internal/linttest"
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 )
 
@@ -56,24 +57,16 @@ var siteAt = &analysis.Analyzer{
 	},
 }
 
-// recorder takes analysistest's complaints in place of a *testing.T, so a test can judge a
-// diagnostic that analysistest cannot match to a // want comment: one in a file that is not the
-// reporting pass's own.
-type recorder struct {
-	errors []string
-}
-
-func (r *recorder) Errorf(format string, args ...any) {
-	r.errors = append(r.errors, fmt.Sprintf(format, args...))
-}
-
 func TestASiteInAnotherPackagesFileIsReportedAtItsLine(t *testing.T) {
 	t.Parallel()
 	testdata := analysistest.TestData()
 	helperFile := filepath.Join(testdata, "src", "github.com", "sjawhar", "envoy", "internal", "helper", "helper.go")
 	line, column := placeOf(t, helperFile, "plantedSite")
 
-	var complaints recorder
+	// The recorder takes analysistest's complaints in place of a *testing.T, so the test judges a
+	// diagnostic analysistest cannot match to a // want comment: one in a file that is not the
+	// reporting pass's own.
+	var complaints linttest.Recorder
 	results := analysistest.Run(&complaints, testdata, siteAt, "github.com/sjawhar/envoy/cmd/root")
 
 	var got []string
@@ -93,7 +86,7 @@ func TestASiteInAnotherPackagesFileIsReportedAtItsLine(t *testing.T) {
 	// analysistest matches a diagnostic only to the // want comments of the reporting pass's own
 	// files, so it takes this one, in the helper's file, for unexpected. Anything else it says is
 	// a fault of the test.
-	for _, complaint := range complaints.errors {
+	for _, complaint := range complaints.Complaints {
 		if !strings.Contains(complaint, "unexpected diagnostic: siteat: the planted site of ") {
 			t.Errorf("analysistest: %s", complaint)
 		}

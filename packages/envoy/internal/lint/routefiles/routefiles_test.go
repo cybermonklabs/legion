@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/routefiles"
 )
 
-// The rule of the deleted TestEachRouteIsDeclaredInTheFileItsNameNames: a route declared in a
+// A route declared in a
 // file of another route's name (the plant, a routeDecl and a routeRow), each route of a route file
 // that declares two, a declaration outside any route file, a pattern that names no file, and a
 // declaration whose route the rule cannot read are reported; a routeDecl and a routeRow each in

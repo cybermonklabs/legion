@@ -23,11 +23,12 @@ package goingauthorrule
 import (
 	"go/ast"
 	"go/token"
-	"path/filepath"
 
 	"golang.org/x/tools/go/analysis"
 
+	"github.com/sjawhar/envoy/internal/lint/internal/astread"
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
+	"github.com/sjawhar/envoy/internal/lint/internal/routes"
 )
 
 // Analyzer reports a copy of the author rule in api's going routes, and a test of graphstore's
@@ -40,7 +41,7 @@ var Analyzer = &analysis.Analyzer{
 
 const (
 	// apiPackage is the package of the going routes, and routesFile their file.
-	apiPackage = "github.com/sjawhar/envoy/internal/dispatch/api"
+	apiPackage = routes.APIPackage
 	routesFile = "going_routes.go"
 	// copyOfTheRule is the function a copy of the author rule was once declared as.
 	copyOfTheRule = "goingActorNamesSomebody"
@@ -65,12 +66,7 @@ func run(pass *analysis.Pass) (any, error) {
 	if pass.Pkg.Path() != apiPackage {
 		return nil, nil
 	}
-	var file *ast.File
-	for _, candidate := range pass.Files {
-		if filepath.Base(pass.Fset.File(candidate.Pos()).Name()) == routesFile {
-			file = candidate
-		}
-	}
+	file := astread.FileNamed(pass, routesFile)
 	if file == nil {
 		report.Absence(pass, token.NoPos, "package api holds no %s, whose going routes ask graphstore's author rule (graphstore.ProvesAuthor) and its test of a run's owner (graphstore.NamesCredential)", routesFile)
 		return nil, nil
@@ -96,7 +92,7 @@ func run(pass *analysis.Pass) (any, error) {
 	for _, test := range tests {
 		made := calls[test.name]
 		if len(made) == 0 {
-			report.Absence(pass, declarationOf(file, test.holder), "the going routes call graphstore.%s 0 times, want %s (%s): a route that does not ask it keeps a rule of its own", test.name, test.why, test.holder)
+			report.Absence(pass, astread.DeclarationOf(file, test.holder), "the going routes call graphstore.%s 0 times, want %s (%s): a route that does not ask it keeps a rule of its own", test.name, test.why, test.holder)
 			continue
 		}
 		for _, extra := range made[1:] {
@@ -104,15 +100,4 @@ func run(pass *analysis.Pass) (any, error) {
 		}
 	}
 	return nil, nil
-}
-
-// declarationOf is where a missing call is reported: the declaration of the function or method
-// named function in file, else file's package clause.
-func declarationOf(file *ast.File, function string) token.Pos {
-	for _, declared := range file.Decls {
-		if fn, ok := declared.(*ast.FuncDecl); ok && fn.Name.Name == function {
-			return fn.Pos()
-		}
-	}
-	return file.Package
 }

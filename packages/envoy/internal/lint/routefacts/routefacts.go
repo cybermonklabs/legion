@@ -29,6 +29,7 @@ import (
 	"golang.org/x/tools/go/analysis"
 
 	"github.com/sjawhar/envoy/internal/dispatch/routefile"
+	"github.com/sjawhar/envoy/internal/lint/internal/astread"
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 	"github.com/sjawhar/envoy/internal/lint/internal/routes"
 	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
@@ -43,9 +44,6 @@ var Analyzer = &analysis.Analyzer{
 	Run:       run,
 	FactTypes: []analysis.Fact{new(methodText)},
 }
-
-// modulePath is the import path of the module whose packages export methodText.
-const modulePath = "github.com/sjawhar/envoy"
 
 // methodText is the text of an exported package-level variable of the module as a key reads it,
 // where that differs from the text package sqltext gives it because the value reads a Method
@@ -65,29 +63,15 @@ var v2RouteKey = regexp.MustCompile(`^(GET|POST|PUT|PATCH|DELETE) /api/v2(/|$)`)
 var httpMethods = map[string]bool{"MethodGet": true, "MethodPost": true, "MethodPut": true, "MethodPatch": true, "MethodDelete": true}
 
 func run(pass *analysis.Pass) (any, error) {
-	if path := pass.Pkg.Path(); path != modulePath && !strings.HasPrefix(path, modulePath+"/") {
+	if !report.InModule(pass.Pkg.Path()) {
 		return nil, nil
 	}
 	keys := &keyReader{pass: pass, folded: pass.ResultOf[sqltext.Analyzer].(*sqltext.Result), values: map[*types.Var]ast.Expr{}}
 	var declared []*types.Var
-	for _, file := range pass.Files {
-		for _, declaration := range file.Decls {
-			general, ok := declaration.(*ast.GenDecl)
-			if !ok || general.Tok != token.VAR {
-				continue
-			}
-			for _, spec := range general.Specs {
-				value := spec.(*ast.ValueSpec)
-				if len(value.Names) != len(value.Values) {
-					continue
-				}
-				for index, name := range value.Names {
-					if object, ok := pass.TypesInfo.Defs[name].(*types.Var); ok {
-						keys.values[object] = value.Values[index]
-						declared = append(declared, object)
-					}
-				}
-			}
+	for name, value := range astread.Vars(pass.Files) {
+		if object, ok := pass.TypesInfo.Defs[name].(*types.Var); ok {
+			keys.values[object] = value
+			declared = append(declared, object)
 		}
 	}
 	// Another package can name only an exported variable, and reads it as sqltext folds it unless

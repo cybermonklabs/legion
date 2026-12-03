@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/copyrule"
 )
 
-// The rule of the deleted TestOnlyHolderReadsTheCopyRule, with the rows of its controls: a
+// A
 // statement of the rule named outside its definitions and Holder's body (a caller in api, the
 // plant in the outbox's copyHolder, a second reader beside the definitions and one beside Holder,
 // a method named Holder), and a fragment of its SQL in a string there (an inlined copy, a copy
@@ -38,7 +38,7 @@ func TestEveryEntryNamesAFileOfTheModule(t *testing.T) {
 	t.Parallel()
 	for _, path := range append([]string{copyrule.RuleFile, copyrule.HolderFile}, copyrule.Callers...) {
 		if _, err := os.Stat(filepath.Join("..", "..", "..", filepath.FromSlash(path))); err != nil {
-			t.Errorf("the copyrule analyzer names %s, which is no file of the module: %v", path, err)
+			t.Errorf("the code-rule analyzer copyrule names %s, which is no file of the module: %v", path, err)
 		}
 	}
 }

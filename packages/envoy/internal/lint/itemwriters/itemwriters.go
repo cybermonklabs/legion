@@ -46,6 +46,7 @@ import (
 
 	"golang.org/x/tools/go/analysis"
 
+	"github.com/sjawhar/envoy/internal/lint/internal/astread"
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
 )
@@ -371,7 +372,7 @@ func run(pass *analysis.Pass) (any, error) {
 			answered[entry][write.function] = true
 		}
 	}
-	within, ok := strings.CutPrefix(pass.Pkg.Path(), "github.com/sjawhar/envoy/")
+	within, ok := strings.CutPrefix(pass.Pkg.Path(), report.ModulePath+"/")
 	if !ok {
 		return nil, nil
 	}
@@ -383,7 +384,7 @@ func run(pass *analysis.Pass) (any, error) {
 			if answered[file][function] {
 				continue
 			}
-			report.Absence(pass, declarationOf(files[file], function), "%s %s is an entry of itemwriters.ItemRowWriters that answers no writer of an item row, so it says nothing: "+
+			report.Absence(pass, astread.DeclarationOf(files[file], function), "%s %s is an entry of itemwriters.ItemRowWriters that answers no writer of an item row, so it says nothing: "+
 				"delete it, or name the function that writes the row now", file, function)
 		}
 	}
@@ -417,21 +418,6 @@ func censusEntry(path, function string) (string, bool) {
 	return "", false
 }
 
-// declarationOf is where a stale entry is reported: the declaration of the function named
-// function in file, else file's package clause, else nowhere (token.NoPos), for a file gone from
-// its package.
-func declarationOf(file *ast.File, function string) token.Pos {
-	if file == nil {
-		return token.NoPos
-	}
-	for _, declared := range file.Decls {
-		if fn, ok := declared.(*ast.FuncDecl); ok && fn.Name.Name == function {
-			return fn.Pos()
-		}
-	}
-	return file.Package
-}
-
 // unspelledTableWrites is every write in a function of file whose table a runtime value fills: a
 // + chain whose left side ends in an insert, an update or a delete's keywords and whose next
 // operand is one the fold cannot read. The folded statement holds no table word for such a write -
@@ -458,11 +444,12 @@ func unspelledTableWrites(folded *sqltext.Result, file *ast.File) []located {
 			if _, ok := folded.Text(chain.Y); ok {
 				return true
 			}
-			if _, ok := folded.Text(chain.X); !ok {
+			text, ok := folded.Text(chain.X)
+			if !ok {
 				return true
 			}
-			// The left side has text, so it is the one statement the fold finds in it, folded.
-			left := folded.In(chain.X)[0].Text
+			// The left side, folded as a statement's text is.
+			left := sqltext.Collapse(text)
 			if !writeKeywordTail.MatchString(left) {
 				return true
 			}

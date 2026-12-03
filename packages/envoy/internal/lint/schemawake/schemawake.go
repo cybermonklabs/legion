@@ -20,12 +20,12 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
-	"path/filepath"
 	"strconv"
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
 
+	"github.com/sjawhar/envoy/internal/lint/internal/astread"
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 )
 
@@ -120,12 +120,7 @@ func judgeRegistrations(pass *analysis.Pass) {
 // calls a Handle of schemanodes.Channel, or does not build one schemanodes.Installer whose
 // OnSwitch calls CloseDocumentSockets once.
 func judgeServer(pass *analysis.Pass) {
-	var server *ast.File
-	for _, file := range pass.Files {
-		if filepath.Base(pass.Fset.File(file.Pos()).Name()) == serverFile {
-			server = file
-		}
-	}
+	server := astread.FileNamed(pass, serverFile)
 	if server == nil {
 		report.Absence(pass, token.NoPos, "cmd/dispatch has no %s, the file that registers the block schema's wake and runs its installer", serverFile)
 		return
@@ -141,7 +136,7 @@ func judgeServer(pass *analysis.Pass) {
 					registered = true
 				}
 			}
-			if strings.HasSuffix(calledName(node.Fun), "Handle") && len(node.Args) > 0 && isSchemaChannel(node.Args[0], channelValue) {
+			if strings.HasSuffix(astread.CalledName(node.Fun), "Handle") && len(node.Args) > 0 && isSchemaChannel(node.Args[0], channelValue) {
 				report.Reportf(pass, node.Pos(), "%s registers the block schema's channel as a notification handler: the reinstall would then run on the hub's goroutine, which must not block; register it through %s.%s", serverFile, schemaName, registerWake)
 			}
 		case *ast.CompositeLit:
@@ -200,18 +195,6 @@ func isQualified(expr ast.Expr, name string) bool {
 	}
 	qualifier, ok := selector.X.(*ast.Ident)
 	return ok && qualifier.Name == schemaName
-}
-
-// calledName is the name a call's function is written by: an identifier, or a selector's last
-// name.
-func calledName(fun ast.Expr) string {
-	switch fun := fun.(type) {
-	case *ast.Ident:
-		return fun.Name
-	case *ast.SelectorExpr:
-		return fun.Sel.Name
-	}
-	return ""
 }
 
 // isSchemaChannel is whether expr names the schema's channel: schemanodes.Channel, or a string

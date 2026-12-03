@@ -32,9 +32,10 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/lint/askedofexpr"
 )
 
 // sqlCode is a SQL text with its comments blanked, read by PostgreSQL's lexical rules, so that no
@@ -145,34 +146,13 @@ func sqlIdentifierByte(c byte) bool {
 	return c == '_' || c == '$' || c >= 0x80 || (c >= '0' && c <= '9') || (c|0x20 >= 'a' && c|0x20 <= 'z')
 }
 
-// The SQL lexical rules ruleNeedle reads, as PostgreSQL's lexer has them (src/backend/parser/scan.l):
-//   - sqlSpace is a character of space between two tokens (scan.l's space). In the .sql count a
-//     comment between two tokens is space too, since sqlCode blanks each comment to one space.
-//   - sqlIdentifierCont is a character an unquoted identifier goes on with (ident_cont): a letter,
-//     `_`, a digit, `$` and any character past ASCII. Its first character is any of these but a
-//     digit or `$` (ident_start).
-//   - sqlIdentifier is one identifier: unquoted; quoted, in which a doubled quote stands for one;
-//     or quoted with Unicode escapes (U&"…"), with the UESCAPE clause that may follow it.
-const (
-	sqlSpace          = `[\t\n\v\f\r ]`
-	sqlIdentifierCont = `a-z0-9_$\x{80}-\x{10FFFF}`
-	sqlIdentifier     = `(?:[a-z_\x{80}-\x{10FFFF}][` + sqlIdentifierCont + `]*|(?:u&)?"(?:[^"]|"")*"(?:` +
-		sqlSpace + `*uescape` + sqlSpace + `*'[^']')?)`
-)
-
-// ruleNeedle is the rule's needle, `coalesce(a.asked_of`, in each spelling SQL's lexical rules give
-// it: `coalesce` in any case; any space; any number of qualifiers, each an identifier of any
-// spelling (an alias, a table, a schema); and the column, unquoted in any case and read whole, or
-// quoted, with or without U&. It does not decode a column whose quoted name spells a character
-// with a Unicode escape (U&"asked\005fof"). The count of the module's .sql files reads it, and the
-// code-rule analyzer askedofexpr reads the module's Go with the same needle.
-var ruleNeedle = regexp.MustCompile(`(?i)\bcoalesce` + sqlSpace + `*\(` + sqlSpace + `*(?:` + sqlIdentifier +
-	sqlSpace + `*\.` + sqlSpace + `*)*(?:asked_of(?:[^` + sqlIdentifierCont + `]|$)|(?:u&)?(?-i:"asked_of"))`)
-
 // sqlRuleCount is the number of copies of the rule in a SQL text, read with its comments blanked
-// (sqlCode).
+// (sqlCode): the code-rule analyzer askedofexpr's needle (askedofexpr.RuleNeedle), `coalesce(
+// a.asked_of` in each spelling SQL's lexical rules give it, which reads a comment between two
+// tokens as space, since sqlCode blanks each comment to one space. It does not decode a column
+// whose quoted name spells a character with a Unicode escape (U&"asked\005fof").
 func sqlRuleCount(text string) int {
-	return len(ruleNeedle.FindAllStringIndex(sqlCode(text), -1))
+	return len(askedofexpr.RuleNeedle.FindAllStringIndex(sqlCode(text), -1))
 }
 
 // sqlFilesSpellingTheRule is each .sql file of the module that spells the rule (sqlRuleCount), as

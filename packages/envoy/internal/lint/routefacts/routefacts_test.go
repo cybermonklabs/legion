@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/routefacts"
 )
 
-// The rule of the deleted TestNoTableOutsideARouteFileIsKeyedByAV2Route, with its control: a key
+// A key
 // that names an /api/v2 route, written as a literal, a constant, a + of a net/http method and a
 // literal, a variable of the package, and a constant and two variables of another package, one
 // written from a net/http method and read through its fact (the plant after getRouteIndex among

@@ -41,6 +41,7 @@ import (
 	"golang.org/x/tools/go/analysis"
 
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
+	"github.com/sjawhar/envoy/internal/lint/internal/routes"
 )
 
 // Analyzer reports each line of the Legion board's read path that computes a fact or adds elapsed
@@ -55,9 +56,9 @@ var Analyzer = &analysis.Analyzer{
 
 const (
 	// module is the prefix of every import path of this module.
-	module = "github.com/sjawhar/envoy/"
+	module = report.ModulePath + "/"
 	// The packages whose files the rule reads.
-	apiPackage         = module + "internal/dispatch/api"
+	apiPackage         = routes.APIPackage
 	legionPackage      = module + "internal/dispatch/legion"
 	legionfactsPackage = module + "internal/dispatch/legionfacts"
 	metricsPackage     = module + "internal/dispatch/legion/metrics"
@@ -112,7 +113,6 @@ type closeLengths struct {
 	Lines int
 }
 
-// AFact marks closeLengths as a fact.
 func (*closeLengths) AFact() {}
 
 func (c *closeLengths) String() string {

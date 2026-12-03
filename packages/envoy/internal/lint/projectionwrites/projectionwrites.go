@@ -197,16 +197,10 @@ var projectedColumns = censustest.ProjectedColumns
 var anchorKeysOutsideTheTuple = []string{"block_id", "orphaned", "quote"}
 
 // Each pattern writes the space between two words of SQL as \s+, so this package's own source
-// folds to no statement a rule refuses.
+// folds to no statement a rule refuses. The head of a write of a projected table and what follows
+// an update's table up to its assignments (its alias and set) are package program's
+// (ProjectionWriteHead, UpdateGoesOn), which keeps the literals that hold such a head.
 var (
-	// projectionWriteHead matches the head of every statement that writes a projected table: an
-	// insert or a delete, which makes or unmakes a row, and an update, which changes columns of a
-	// row that is already there.
-	projectionWriteHead = regexp.MustCompile(`(?is)\b(insert\s+into|delete\s+from|update)\s+(?:only\s+)?(` +
-		literalAlternation(slices.Sorted(maps.Keys(projectedColumns))) + `)\b`)
-	// updateSet matches what follows an update's table up to its assignments: the alias the
-	// statement may give the table, and set.
-	updateSet = regexp.MustCompile(`(?is)^\s+(?:(?:as\s+)?\w+\s+)?set\b`)
 	// setListEnd matches the words an update's set list ends at, where they stand outside
 	// parentheses and quotes.
 	setListEnd = regexp.MustCompile(`(?i)\b(?:from|where|returning)\b`)
@@ -217,15 +211,6 @@ var (
 	anchorColumn   = regexp.MustCompile(`(?i)^(?:\w+\.)?anchor$`)
 	anchorKeyPath  = regexp.MustCompile(`(?i)^'\{\s*"?([a-z_][a-z0-9_]*)"?\s*\}'(?:\s*::\s*text\s*\[\s*\])?$`)
 )
-
-// literalAlternation is a regular expression matching any one of words, each read literally.
-func literalAlternation(words []string) string {
-	quoted := make([]string, len(words))
-	for index, word := range words {
-		quoted[index] = regexp.QuoteMeta(word)
-	}
-	return strings.Join(quoted, "|")
-}
 
 // write is one statement that writes a projected table. held marks one a store write must cover:
 // an insert, a delete, or an update that sets a column a tuple projects.
@@ -440,16 +425,14 @@ func reaches(units map[*program.Func]*unit, from []*unit) map[*unit]bool {
 		queue = queue[1:]
 		for _, member := range u.members {
 			for _, call := range member.Calls {
-				for _, targets := range [][]*program.Func{call.Named, call.Stored} {
-					for _, target := range targets {
-						declared := target.Declared()
-						if declared == nil {
-							continue
-						}
-						if next := units[declared]; next != nil && !reached[next] {
-							reached[next] = true
-							queue = append(queue, next)
-						}
+				for target := range call.Runs() {
+					declared := target.Declared()
+					if declared == nil {
+						continue
+					}
+					if next := units[declared]; next != nil && !reached[next] {
+						reached[next] = true
+						queue = append(queue, next)
 					}
 				}
 			}
@@ -472,8 +455,8 @@ type matchedClause struct {
 // cannot read what it sets.
 func projectionClauses(text string) []matchedClause {
 	var found []matchedClause
-	for _, match := range projectionWriteHead.FindAllStringSubmatchIndex(text, -1) {
-		verb := strings.ToLower(strings.Join(strings.Fields(text[match[2]:match[3]]), " "))
+	for _, match := range program.ProjectionWriteHead.FindAllStringSubmatchIndex(text, -1) {
+		verb := program.VerbOf(text[match[2]:match[3]])
 		clause := matchedClause{table: strings.ToLower(text[match[4]:match[5]]), offset: match[0], held: true}
 		clause.text = verb + " " + clause.table
 		if verb == "update" {
@@ -482,6 +465,26 @@ func projectionClauses(text string) []matchedClause {
 		found = append(found, clause)
 	}
 	return found
+}
+
+// Clause is one statement of a SQL text that writes a projected table: its table, how the rule
+// names it, and whether a store write must cover it.
+type Clause struct {
+	Table, Text string
+	Held        bool
+}
+
+// Clauses is each statement of text, a SQL text such as a migration's or a stored function's,
+// that writes a projected table, in the text's order, as the rule reads each string of the
+// module's Go: an insert and a delete are held, and an update is held when it sets a column a
+// tuple projects or when the rule cannot read what it sets.
+func Clauses(text string) []Clause {
+	found := projectionClauses(text)
+	clauses := make([]Clause, len(found))
+	for index, clause := range found {
+		clauses[index] = Clause{Table: clause.table, Text: clause.text, Held: clause.held}
+	}
+	return clauses
 }
 
 // updateClause reads what an update of table sets, rest being the statement after the table's
@@ -509,7 +512,7 @@ func updateText(label string, named []string) string {
 // (projectedColumns, read for that table). An assignment the rule cannot read is held as one that
 // does, and so is a set list it cannot find, for which it answers no names.
 func updateSets(table, rest string) ([]string, bool) {
-	set := updateSet.FindStringIndex(rest)
+	set := program.UpdateGoesOn.FindStringIndex(rest)
 	if set == nil {
 		return nil, true
 	}

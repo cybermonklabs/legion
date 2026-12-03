@@ -54,6 +54,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
+	"github.com/sjawhar/envoy/internal/lint/internal/astread"
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
 )
@@ -70,7 +71,7 @@ var Analyzer = &analysis.Analyzer{
 
 const (
 	// module is the prefix of every import path of this module.
-	module = "github.com/sjawhar/envoy/"
+	module = report.ModulePath + "/"
 	// graphstoreImportPath is the path a file outside the store's package names it by, and
 	// graphstoreDirectory its directory within the module, where its writers are named bare.
 	graphstoreImportPath = module + "internal/dispatch/graphstore"
@@ -182,7 +183,7 @@ func run(pass *analysis.Pass) (any, error) {
 			if _, ok := found[site]; ok {
 				continue
 			}
-			report.Absence(pass, declarationOf(files[file], function), "lockstep.StoreWriteCallSites lists %s, and no file of the module holds a call of a store writer there any more: take it off the list, since the proofs of the writers rest on it naming the ones there are", site)
+			report.Absence(pass, astread.DeclarationOf(files[file], function), "lockstep.StoreWriteCallSites lists %s, and no file of the module holds a call of a store writer there any more: take it off the list, since the proofs of the writers rest on it naming the ones there are", site)
 		}
 	}
 	judgeDriverTests(pass, within)
@@ -271,54 +272,25 @@ func siteKey(relative, function string) string {
 	return strings.TrimPrefix(relative, dispatchPrefix) + "#" + function
 }
 
-// declarationOf is where a stale entry is reported: the declaration of the function named
-// function in file, else file's package clause, else nowhere (token.NoPos), for a file gone from
-// its package.
-func declarationOf(file *ast.File, function string) token.Pos {
-	if file == nil {
-		return token.NoPos
-	}
-	for _, declared := range file.Decls {
-		if fn, ok := declared.(*ast.FuncDecl); ok && fn.Name.Name == function {
-			return fn.Pos()
-		}
-	}
-	return file.Package
-}
-
 // judgeDrivers reports, in lockstep's pass, each entry of the register whose driver is no
 // "<package dir>#<TestName>", at the driver.
 func judgeDrivers(pass *analysis.Pass) {
+	var source []*ast.File
 	for _, file := range pass.Files {
-		if strings.HasSuffix(pass.Fset.File(file.Pos()).Name(), "_test.go") {
-			continue
+		if !strings.HasSuffix(pass.Fset.File(file.Pos()).Name(), "_test.go") {
+			source = append(source, file)
 		}
-		for _, declaration := range file.Decls {
-			general, ok := declaration.(*ast.GenDecl)
-			if !ok || general.Tok != token.VAR {
-				continue
-			}
-			for _, spec := range general.Specs {
-				value, ok := spec.(*ast.ValueSpec)
-				if !ok || len(value.Names) != len(value.Values) {
-					continue
-				}
-				for index, name := range value.Names {
-					if name.Name == census {
-						judgeEntries(pass, value.Values[index])
-					}
-				}
-			}
-		}
+	}
+	if rows := astread.Value(source, census); rows != nil {
+		judgeEntries(pass, rows)
 	}
 }
 
 // judgeEntries reports each entry of the register's literal whose driver is malformed, and a
 // literal or an entry the rule cannot read.
 func judgeEntries(pass *analysis.Pass, rows ast.Expr) {
-	literal, ok := rows.(*ast.CompositeLit)
+	literal, ok := astread.Composite(pass, rows, census, "the drivers it names")
 	if !ok {
-		report.Reportf(pass, rows.Pos(), "%s is no composite literal, so the rule cannot read the drivers it names", census)
 		return
 	}
 	for _, element := range literal.Elts {
@@ -370,12 +342,9 @@ func judgeDriverTests(pass *analysis.Pass, within string) {
 	if len(drivers) == 0 {
 		return
 	}
-	first := tests[0]
-	for _, file := range tests[1:] {
-		if pass.Fset.File(file.Pos()).Name() < pass.Fset.File(first.Pos()).Name() {
-			first = file
-		}
-	}
+	first := slices.MinFunc(tests, func(a, b *ast.File) int {
+		return strings.Compare(pass.Fset.File(a.Pos()).Name(), pass.Fset.File(b.Pos()).Name())
+	})
 	declared := map[string]bool{}
 	read := func(name string, file *ast.File) {
 		built, err := builtWithNoTag(pass, name)

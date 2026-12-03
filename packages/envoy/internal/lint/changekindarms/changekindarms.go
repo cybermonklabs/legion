@@ -25,12 +25,13 @@ import (
 	"go/ast"
 	"go/token"
 	"go/types"
-	"path/filepath"
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
 
+	"github.com/sjawhar/envoy/internal/lint/internal/astread"
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
+	"github.com/sjawhar/envoy/internal/lint/internal/routes"
 )
 
 // Analyzer reports each ChangeKind constant of delivery that no top-level switch on a change's
@@ -44,7 +45,7 @@ var Analyzer = &analysis.Analyzer{
 const (
 	// apiPackage is the package whose classifiers the rule reads, and deliveryPackage the package
 	// whose kinds they must name.
-	apiPackage      = "github.com/sjawhar/envoy/internal/dispatch/api"
+	apiPackage      = routes.APIPackage
 	deliveryPackage = "github.com/sjawhar/envoy/internal/dispatch/delivery"
 	// kindPrefix starts the name of each kind of change.
 	kindPrefix = "ChangeKind"
@@ -63,10 +64,7 @@ func run(pass *analysis.Pass) (any, error) {
 	}
 	named := map[*types.Const]bool{}
 	at := token.NoPos
-	for _, file := range pass.Files {
-		if filepath.Base(pass.Fset.File(file.Pos()).Name()) != classifierFile {
-			continue
-		}
+	if file := astread.FileNamed(pass, classifierFile); file != nil {
 		for _, declaration := range file.Decls {
 			function, ok := declaration.(*ast.FuncDecl)
 			if !ok || function.Body == nil || (function.Name.Name != classifier && function.Name.Name != rowClassifier) {

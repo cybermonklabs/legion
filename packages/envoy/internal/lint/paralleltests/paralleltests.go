@@ -24,13 +24,12 @@ package paralleltests
 import (
 	"go/ast"
 	"go/parser"
-	"go/token"
-	"path/filepath"
 	"slices"
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
 
+	"github.com/sjawhar/envoy/internal/lint/internal/astread"
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 	"github.com/sjawhar/envoy/testparallel"
 )
@@ -44,10 +43,9 @@ var Analyzer = &analysis.Analyzer{
 }
 
 // Packages is every package of this module whose tests run beside each other, by import path, and
-// the rule judges these alone: the packages that ran testparallel.Require from a test of their own
-// when the rule moved here. A package that comes to run its tests beside each other adds its path
-// here in the change that makes it so (docs/testing.md). TestEveryCensusPackageHasATest holds that
-// each names a directory of the module that holds a test file.
+// the rule judges these alone. A package that comes to run its tests beside each other adds its
+// path here in the change that makes it so (docs/testing.md). TestEveryCensusPackageHasATest
+// holds that each names a directory of the module that holds a test file.
 var Packages = []string{
 	"github.com/sjawhar/envoy/cmd/cipherd",
 	"github.com/sjawhar/envoy/cmd/listener",
@@ -93,20 +91,8 @@ func run(pass *analysis.Pass) (any, error) {
 	if strings.HasSuffix(pass.Pkg.Path(), "_test") {
 		return nil, nil
 	}
-	for _, name := range pass.IgnoredFiles {
-		if !strings.HasSuffix(name, "_test.go") {
-			continue
-		}
-		content, err := pass.ReadFile(name)
-		if err != nil {
-			report.Absence(pass, token.NoPos, "the rule cannot read %s, a test file the build leaves out: %v", filepath.Base(name), err)
-			continue
-		}
-		file, err := parser.ParseFile(pass.Fset, name, content, parser.ParseComments|parser.SkipObjectResolution)
-		if err != nil {
-			report.Absence(pass, token.NoPos, "the rule cannot parse %s, a test file the build leaves out: %v", filepath.Base(name), err)
-			continue
-		}
+	isTest := func(name string) bool { return strings.HasSuffix(name, "_test.go") }
+	for file := range astread.IgnoredFiles(pass, parser.ParseComments|parser.SkipObjectResolution, "a test file", isTest) {
 		if file.Name.Name == pass.Pkg.Name() || file.Name.Name == pass.Pkg.Name()+"_test" {
 			judge(pass, file)
 		}

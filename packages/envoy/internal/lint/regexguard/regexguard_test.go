@@ -9,8 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/regexguard"
 )
 
-// The rule of the deleted TestEveryPatternOfTheRulesIsBuiltThroughTheGuard, with each plant of its
-// control: a function of regexp that takes a pattern used outside wordRegexp is reported (the
+// A function of regexp that takes a pattern used outside wordRegexp is reported (the
 // plant nameWord's MustCompile beside the guard, Compile and MustCompilePOSIX through another name
 // of the package, MatchString, Match, CompilePOSIX, MatchReader taken as a value, and Compile in a
 // method of the guard's name), and so is a dot import of regexp; the guard's own MustCompile, a

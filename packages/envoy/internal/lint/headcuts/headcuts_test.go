@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/headcuts"
 )
 
-// The rule of the deleted TestEveryHeadCutOfDispatchTextIsListed: a plain cut at a site Exempt
+// A plain cut at a site Exempt
 // does not list is reported (text.HeadRunes, the plant in refs.FirstLine among them;
 // text.HeadWords in a function literal; contracts.OneLineSummary), and so is a listed site that
 // makes no plain cut any more (its function cuts no head, its function is gone, its file is

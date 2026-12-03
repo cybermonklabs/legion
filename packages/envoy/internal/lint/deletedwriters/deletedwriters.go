@@ -47,7 +47,7 @@ const (
 	approvedText = "restoresApprovedText"
 )
 
-// deleted is the writers the change deleted.
+// deleted are the two writers of an ask's answer that docs and pmdoc no longer declare.
 var deleted = []string{"setAskServerAttributes", "IsAnswerAttribute"}
 
 // keptFunctions is the fact package pmdoc exports when it declares a kept function: their names,
@@ -56,7 +56,6 @@ type keptFunctions struct {
 	Names []string
 }
 
-// AFact marks keptFunctions as a fact.
 func (*keptFunctions) AFact() {}
 
 func (k *keptFunctions) String() string { return "kept " + strings.Join(k.Names, ", ") }

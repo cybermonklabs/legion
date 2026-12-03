@@ -2,12 +2,12 @@ package program
 
 import (
 	"go/ast"
-	"go/token"
 	"go/types"
 	"reflect"
 	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/lint/internal/astread"
 	"github.com/sjawhar/envoy/internal/lint/internal/routes"
 )
 
@@ -50,23 +50,9 @@ func (b *builder) recordBodies() {
 // name to one value, which a union body may name for its arms.
 func (b *builder) packageValues() map[*types.Var]ast.Expr {
 	values := map[*types.Var]ast.Expr{}
-	for _, file := range b.sources {
-		for _, declaration := range file.Decls {
-			general, ok := declaration.(*ast.GenDecl)
-			if !ok || general.Tok != token.VAR {
-				continue
-			}
-			for _, spec := range general.Specs {
-				value := spec.(*ast.ValueSpec)
-				if len(value.Names) != len(value.Values) {
-					continue
-				}
-				for index, name := range value.Names {
-					if object, ok := b.pass.TypesInfo.Defs[name].(*types.Var); ok {
-						values[object] = value.Values[index]
-					}
-				}
-			}
+	for name, value := range astread.Vars(b.sources) {
+		if object, ok := b.pass.TypesInfo.Defs[name].(*types.Var); ok {
+			values[object] = value
 		}
 	}
 	return values

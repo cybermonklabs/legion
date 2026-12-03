@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/boardreadpath"
 )
 
-// The rule of the deleted TestNoCodeOnTheBoardsReadPathComputesAFact: on the board's read path, a
+// On the board's read path, a
 // line that calls into the fact computation is reported (the plant in readLegionBoard, a call of
 // legionfacts.ComputeProject; an exported function of metrics; a bare ComputeProject in
 // legionfacts), and so are a line that adds elapsed time to a stored value outside the close and a

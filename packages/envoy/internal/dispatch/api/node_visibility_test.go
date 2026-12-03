@@ -663,7 +663,7 @@ func personNodeOn(page personNodes, id string) bool {
 // requireOneAuthorRule is two of the author rule's three parts: the deployment's shared agent
 // bearer proves no author, and a write that asks to reserve a node for its author on that bearer
 // is refused and the refusal says why. The third, that the going routes ask that one rule rather
-// than keeping a copy of it, is the code rule goingauthorrule (internal/lint/goingauthorrule).
+// than keeping a copy of it, is the code-rule analyzer goingauthorrule (internal/lint/goingauthorrule).
 func requireOneAuthorRule(t *testing.T) {
 	t.Helper()
 	// The shared bearer resolves as {}: it names no session, no person and no workload, and

@@ -37,6 +37,7 @@ package copylockorder
 
 import (
 	"fmt"
+	"iter"
 	"slices"
 	"strings"
 
@@ -57,11 +58,6 @@ var Analyzer = &analysis.Analyzer{
 
 // docsPackage declares the copy lock's statement, projectCopiesLock.
 const docsPackage = "github.com/sjawhar/envoy/internal/dispatch/docs"
-
-// advisoryLock is the word of every statement that takes an advisory lock: package program keeps
-// the text of those statements alone, so the rule tells the copy lock's statement among them only
-// while it holds the word.
-const advisoryLock = "pg_advisory"
 
 // Effect is what a function takes in the transaction it runs in.
 type Effect uint8
@@ -157,17 +153,16 @@ var LockTakers = []LockTaker{
 	{Function{"internal/dispatch/api/issue_create.go", "server.createIssue"}, PendingRow | EventAppend},
 }
 
-// Callees is what call runs on its caller's goroutine, as the rule reads a call, in three lists
-// read in turn: what it names, what the variable or field it runs through holds, and each
-// function it is passed, unless it is a Go method or the AfterFunc of a package
-// AfterFuncPackages lists, which runs that function on a goroutine of its own and leaves the third
-// list empty. The lists are the call's own, which a reader leaves as they are.
-func Callees(call *program.CallSite) [3][]*program.Func {
+// Callees is what call runs on its caller's goroutine, as the rule reads a call: each function it
+// can run (program.CallSite.Targets), unless it is a Go method or the AfterFunc of a package
+// AfterFuncPackages lists, which runs each function it is passed on a goroutine of its own, so
+// only what the call itself runs (program.CallSite.Runs).
+func Callees(call *program.CallSite) iter.Seq[*program.Func] {
 	name := call.Callee.Name[strings.LastIndex(call.Callee.Name, ".")+1:]
 	if name == "Go" || (name == "AfterFunc" && slices.Contains(AfterFuncPackages, call.Callee.Path)) {
-		return [3][]*program.Func{call.Named, call.Stored}
+		return call.Runs()
 	}
-	return [3][]*program.Func{call.Named, call.Stored, call.Passed}
+	return call.Targets()
 }
 
 func run(pass *analysis.Pass) (any, error) {
@@ -185,11 +180,11 @@ func run(pass *analysis.Pass) (any, error) {
 		program.Report(pass, docs.Site(docs.Clause), "docs.projectCopiesLock, the statement the copy lock is taken with, is gone, so the rule cannot tell the copy lock: point the rule at its replacement")
 		return nil, nil
 	}
-	if !strings.Contains(docs.CopyLock, advisoryLock) {
+	if !strings.Contains(docs.CopyLock, program.AdvisoryLockWord) {
 		// The rule sees no function take the copy lock, so its order and its lock takers say
 		// nothing until it can.
 		program.Report(pass, docs.Site(docs.CopyLockAt), "docs.projectCopiesLock, %q, holds no %s, and the program summary keeps the text of an advisory lock's statement alone, so the rule cannot tell the copy lock: teach package program to keep the statement the copy lock is taken with",
-			docs.CopyLock, advisoryLock)
+			docs.CopyLock, program.AdvisoryLockWord)
 		return nil, nil
 	}
 	own := map[*program.Func]bool{}
@@ -257,10 +252,8 @@ func takes(p *program.Program, copyLock string) map[*program.Func]Effect {
 				if call.Call.Flags&program.InGo != 0 {
 					continue
 				}
-				for _, callees := range Callees(call) {
-					for _, callee := range callees {
-						effect |= reach[callee]
-					}
+				for callee := range Callees(call) {
+					effect |= reach[callee]
 				}
 			}
 			if effect != reach[fn] {
@@ -277,11 +270,9 @@ func takes(p *program.Program, copyLock string) map[*program.Func]Effect {
 func reportOffences(pass *analysis.Pass, fn *program.Func, reach map[*program.Func]Effect, own map[*program.Func]bool) {
 	held := make([]Effect, len(fn.Calls))
 	for index, call := range fn.Calls {
-		for _, callees := range Callees(call) {
-			for _, callee := range callees {
-				if !own[callee] {
-					held[index] |= reach[callee]
-				}
+		for callee := range Callees(call) {
+			if !own[callee] {
+				held[index] |= reach[callee]
 			}
 		}
 		held[index] &^= CopyLock
@@ -291,10 +282,8 @@ func reportOffences(pass *analysis.Pass, fn *program.Func, reach map[*program.Fu
 			continue
 		}
 		var effect Effect
-		for _, callees := range Callees(call) {
-			for _, callee := range callees {
-				effect |= reach[callee]
-			}
+		for callee := range Callees(call) {
+			effect |= reach[callee]
 		}
 		if effect&CopyLock == 0 {
 			continue

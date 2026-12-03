@@ -15,8 +15,8 @@ var packages = []string{
 	"github.com/sjawhar/envoy/internal/dispatch/delivery",
 }
 
-// The rule of the deleted TestTouchedByHasAnArmForEveryChangeKind: a kind of change no arm names
-// is reported at touchedBy (ChangeKindIssueFilings, whose arm the deleted test's plant removed; a
+// A kind of change no arm names
+// is reported at touchedBy (ChangeKindIssueFilings, whose arm the plant removed; a
 // kind named only in a switch nested in another statement, only in a switch on another field, or
 // only by a classifier of the same name in another file); kinds touchedBy or touchedByDeliveryRow
 // names in an arm of their own or in a shared arm, and a constant of delivery whose name is not a

@@ -9,7 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/punctdoc"
 )
 
-// The rule of the deleted TestThePlainPunctuationIsWhatItsDocCommentLists: a constant whose
+// A constant whose
 // doc comment's Runes: line lists other runes than it holds (the plant, `_` added to the
 // constant) is reported at its name; a test file's constant is not read.
 func TestAPunctuationItsDocCommentDoesNotListIsReported(t *testing.T) {

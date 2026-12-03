@@ -23,17 +23,17 @@ import (
 const (
 	// docsPackage is the document service's package, which declares the copy lock's statement
 	// (copyLockConstant).
-	docsPackage      = modulePath + "/internal/dispatch/docs"
+	docsPackage      = report.ModulePath + "/internal/dispatch/docs"
 	copyLockConstant = "projectCopiesLock"
 	// graphstorePackage is the package of the store's writers (graphstoretest.WriteFunctions).
-	graphstorePackage = modulePath + "/internal/dispatch/graphstore"
-	// decisionBlockRefusal over a call of decisionBlockCheck is the shared check of a body's
-	// decision block, and specWriterCheck the check of a spec's writer, each named as the deleted
-	// graph names a function: its package's name, then its own. The summaries keep the three
+	graphstorePackage = report.ModulePath + "/internal/dispatch/graphstore"
+	// DecisionBlockRefusal over a call of DecisionBlockCheck is the shared check of a body's
+	// decision block, and SpecWriterCheck the check of a spec's writer, each named as a Func's
+	// Name names a function: its package's name, then its own. The summaries keep the three
 	// functions, so a rule can tell one gone.
-	decisionBlockRefusal = "api.blockBoundError"
-	decisionBlockCheck   = "itemblocks.Check"
-	specWriterCheck      = "api.refuseSpecWriter"
+	DecisionBlockRefusal = "api.blockBoundError"
+	DecisionBlockCheck   = "itemblocks.Check"
+	SpecWriterCheck      = "api.refuseSpecWriter"
 )
 
 // Each pattern writes the space between two words of SQL as \s+, so this package's own source
@@ -41,12 +41,13 @@ const (
 // matches the one space it holds.
 var (
 	pendingRowWrite = regexp.MustCompile(`\b(?:insert\s+into|delete\s+from|update)\s+doc_settlements_pending\b`)
-	eventInsert     = regexp.MustCompile(`\binsert\s+into\s+events\b`)
-	whitespace      = regexp.MustCompile(`\s+`)
+	// EventInsertStatement is an insert into the table events (EventInsert).
+	EventInsertStatement = regexp.MustCompile(`\binsert\s+into\s+events\b`)
 )
 
-// advisoryLock is the word every statement that takes an advisory lock holds.
-const advisoryLock = "pg_advisory"
+// AdvisoryLockWord is the word every statement that takes an advisory lock holds (AdvisoryLock):
+// the summaries keep the text of those statements alone.
+const AdvisoryLockWord = "pg_advisory"
 
 // rawQueryReads are the reads of the raw query, by the path of the package that declares the
 // field or method read and its name: the URL's Query method and RawQuery field, and the
@@ -439,17 +440,17 @@ func (b *builder) readEffects(n *node) {
 		if !ok {
 			return true
 		}
-		statement := collapse(text)
+		statement := sqltext.Collapse(text)
 		var kinds StatementKind
 		held := ""
-		if strings.Contains(statement, advisoryLock) {
+		if strings.Contains(statement, AdvisoryLockWord) {
 			kinds |= AdvisoryLock
 			held = statement
 		}
 		if pendingRowWrite.MatchString(statement) {
 			kinds |= PendingRow
 		}
-		if eventInsert.MatchString(statement) {
+		if EventInsertStatement.MatchString(statement) {
 			kinds |= EventInsert
 		}
 		if kinds != 0 {
@@ -478,12 +479,8 @@ func (b *builder) readEffects(n *node) {
 				}
 			}
 		case *ast.BasicLit:
-			if projections && x.Kind == token.STRING {
-				text, err := strconv.Unquote(x.Value)
-				if err != nil {
-					text = x.Value
-				}
-				if projectionWriteHead.MatchString(text) {
+			if projections {
+				if _, text, ok := stringLiteral(x); ok && ProjectionWriteHead.MatchString(text) {
 					fn.Projections = append(fn.Projections, Literal{At: b.pos(x.Pos()), Text: text, Raw: strings.HasPrefix(x.Value, "`")})
 				}
 			}
@@ -500,7 +497,7 @@ func (b *builder) readEffects(n *node) {
 	n.effects = holds(fn)
 	if n.object != nil {
 		switch guardName(n.object) {
-		case decisionBlockRefusal, decisionBlockCheck, specWriterCheck:
+		case DecisionBlockRefusal, DecisionBlockCheck, SpecWriterCheck:
 			n.check = true
 		}
 	}
@@ -526,14 +523,14 @@ func (b *builder) readCall(n *node, c *call, projections bool) {
 		}
 	}
 	switch guardName(called) {
-	case specWriterCheck:
+	case SpecWriterCheck:
 		fn.SpecChecks = append(fn.SpecChecks, b.pos(c.expr.Pos()))
-	case decisionBlockRefusal:
+	case DecisionBlockRefusal:
 		checked := false
 		for _, argument := range c.expr.Args {
 			ast.Inspect(argument, func(visited ast.Node) bool {
 				inner, ok := visited.(*ast.CallExpr)
-				if !ok || b.calledName(inner) != decisionBlockCheck {
+				if !ok || b.calledName(inner) != DecisionBlockCheck {
 					return !checked
 				}
 				checked = true
@@ -597,7 +594,7 @@ func (b *builder) sql(n *node, expression ast.Expr) *SQL {
 		}
 	}
 	text, known := b.fold.Text(expression)
-	return &SQL{Param: -1, Text: collapse(text), Known: known}
+	return &SQL{Param: -1, Text: sqltext.Collapse(text), Known: known}
 }
 
 // readOnly reports whether a BeginTx call opens a read-only transaction: an argument names
@@ -613,12 +610,6 @@ func readOnly(c *ast.CallExpr) bool {
 		})
 	}
 	return read
-}
-
-// collapse lower-cases text and collapses each run of its whitespace to one space, as package
-// sqltext gives a statement's text.
-func collapse(text string) string {
-	return whitespace.ReplaceAllString(strings.ToLower(text), " ")
 }
 
 // markHandlers marks each method that serves a route of package api, on api's pass.
@@ -729,7 +720,7 @@ func (b *builder) record() {
 	b.recordStores()
 	for _, file := range b.sources {
 		for _, spec := range file.Imports {
-			if path, err := strconv.Unquote(spec.Path.Value); err == nil && inModule(path) {
+			if path, err := strconv.Unquote(spec.Path.Value); err == nil && report.InModule(path) {
 				b.pkg.Imports = append(b.pkg.Imports, Import{Path: path, At: b.pos(spec.Pos())})
 			}
 		}
@@ -737,7 +728,7 @@ func (b *builder) record() {
 	if b.pass.Pkg.Path() == docsPackage {
 		if lock, ok := b.pass.Pkg.Scope().Lookup(copyLockConstant).(*types.Const); ok && b.inSource(lock.Pos()) &&
 			lock.Val().Kind() == constant.String {
-			b.pkg.CopyLock = collapse(constant.StringVal(lock.Val()))
+			b.pkg.CopyLock = sqltext.Collapse(constant.StringVal(lock.Val()))
 			b.pkg.CopyLockAt = b.pos(lock.Pos())
 		}
 	}
@@ -805,7 +796,7 @@ func (b *builder) recordCalls(n *node) []Call {
 					continue
 				}
 				text, known := b.fold.Text(argument)
-				record.Args = append(record.Args, Arg{Index: at, Text: collapse(text), Known: known})
+				record.Args = append(record.Args, Arg{Index: at, Text: sqltext.Collapse(text), Known: known})
 			}
 		}
 		calls[index] = record
@@ -824,7 +815,7 @@ func (b *builder) readsArguments(c *call) bool {
 		return true
 	case c.names.iface != nil:
 		named, ok := c.names.iface.Signature().Recv().Type().(*types.Named)
-		return !ok || (named.Obj().Pkg() != nil && inModule(named.Obj().Pkg().Path()))
+		return !ok || (named.Obj().Pkg() != nil && report.InModule(named.Obj().Pkg().Path()))
 	}
 	return false
 }
@@ -935,7 +926,7 @@ func (b *builder) inSource(p token.Pos) bool {
 // once.
 func (b *builder) interfaceMethod(fn *types.Func) Value {
 	recv := fn.Signature().Recv().Type()
-	key := types.TypeString(recv, pathQualifier)
+	key := types.TypeString(recv, nil)
 	index, ok := b.ifaces[key]
 	if !ok {
 		iface := Interface{Key: key}
@@ -959,9 +950,6 @@ func (b *builder) interfaceMethod(fn *types.Func) Value {
 	return Value{Interface: index + 1, Method: method}
 }
 
-// pathQualifier writes each package by its path.
-func pathQualifier(pkg *types.Package) string { return pkg.Path() }
-
 // signature is a method's signature without its receiver and its parameters' names, as
 // types.Identical compares two.
 func signature(sig *types.Signature) string {
@@ -978,7 +966,7 @@ func signature(sig *types.Signature) string {
 					t = slice.Elem()
 				}
 			}
-			text.WriteString(types.TypeString(t, pathQualifier))
+			text.WriteString(types.TypeString(t, nil))
 		}
 	}
 	text.WriteString("func(")
@@ -1071,11 +1059,7 @@ func (b *builder) recordStores() {
 				for index, value := range n.Rhs {
 					switch target := ast.Unparen(n.Lhs[index]).(type) {
 					case *ast.Ident:
-						if object := info.Defs[target]; object != nil {
-							store(object, value)
-						} else {
-							store(info.Uses[target], value)
-						}
+						store(info.ObjectOf(target), value)
 					case *ast.SelectorExpr:
 						if selection, ok := info.Selections[target]; ok {
 							store(selection.Obj(), value)

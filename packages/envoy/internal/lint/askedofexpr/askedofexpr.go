@@ -3,14 +3,14 @@
 //
 // An ask waits on the person it was handed to, else the assignee of its issue, else the default
 // assignee of the project reached through either owner. Every read that names that person - the
-// six reads Reads lists - names the constant instead of spelling the rule again, and the rule's
+// six reads that reads lists - names the constant instead of spelling the rule again, and the rule's
 // opening and the join that reaches the project through either owner are spelled once in the
 // module's Go, in ask_rows.go. A read with its own copy of the rule answers a different person:
 // the two-step spelling that stops at the assignee sends a question standing on an issue nobody
 // holds to nobody.
 //
 // The rule reads each non-test file of the module as written, its comments included, for the
-// rule's opening in each spelling SQL's lexical rules give it (ruleNeedle) and for the join; and
+// rule's opening in each spelling SQL's lexical rules give it (RuleNeedle) and for the join; and
 // it reads the declarations of package api for the six reads. The opening is the needle rather
 // than the whole expression, because a read that reintroduced the two-step spelling, under any
 // alias, is what the count exists to catch, and the whole expression would count it zero times.
@@ -29,6 +29,7 @@ import (
 	"golang.org/x/tools/go/analysis"
 
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
+	"github.com/sjawhar/envoy/internal/lint/internal/routes"
 )
 
 // Analyzer reports each spelling of the rule for which person an ask waits on outside ask_rows.go,
@@ -54,10 +55,7 @@ var reads = []string{
 	"handAskOn's query", "askWaitingOnPerson's query",
 }
 
-// apiPackage is the package, by its directory within packages/envoy, that declares the reads.
-const apiPackage = "internal/dispatch/api"
-
-// The SQL lexical rules ruleNeedle reads, as PostgreSQL's lexer has them (src/backend/parser/scan.l):
+// The SQL lexical rules RuleNeedle reads, as PostgreSQL's lexer has them (src/backend/parser/scan.l):
 //   - sqlSpace is a character of space between two tokens (scan.l's space).
 //   - sqlIdentifierCont is a character an unquoted identifier goes on with (ident_cont): a letter,
 //     `_`, a digit, `$` and any character past ASCII. Its first character is any of these but a
@@ -71,12 +69,12 @@ const (
 		sqlSpace + `*uescape` + sqlSpace + `*'[^']')?)`
 )
 
-// ruleNeedle is the rule's opening, the coalesce over an ask's asked_of, in each spelling SQL's
+// RuleNeedle is the rule's opening, the coalesce over an ask's asked_of, in each spelling SQL's
 // lexical rules give it: coalesce in any case; any space; any number of qualifiers, each an
 // identifier of any spelling (an alias, a table, a schema); and the column, unquoted in any case
 // and read whole, or quoted, with or without U&. A file's text is read as it stands, so a SQL
 // comment inside the needle is no space, and a quote that a Go string escapes (\") is no quote.
-var ruleNeedle = regexp.MustCompile(`(?i)\bcoalesce` + sqlSpace + `*\(` + sqlSpace + `*(?:` + sqlIdentifier +
+var RuleNeedle = regexp.MustCompile(`(?i)\bcoalesce` + sqlSpace + `*\(` + sqlSpace + `*(?:` + sqlIdentifier +
 	sqlSpace + `*\.` + sqlSpace + `*)*(?:asked_of(?:[^` + sqlIdentifierCont + `]|$)|(?:u&)?(?-i:"asked_of"))`)
 
 // ruleJoin is the join the rule needs that makes it its own, the project reached through either
@@ -86,19 +84,18 @@ var ruleJoin = regexp.MustCompile(`left\s+join\s+projects\s+p\s+on\s+p\.key\s+=\
 
 // spellings are the two texts written once, in RuleFile, each with how a message names it, and
 // holds, a text every match holds once the file is lower-cased, or "" where the rule reads the
-// file whole. ruleNeedle's (?i) lets no letter of "coale" stand for anything but its two cases,
+// file whole. RuleNeedle's (?i) lets no letter of "coale" stand for anything but its two cases,
 // and the needle stops before the s, which it also matches as ſ.
 var spellings = []struct {
 	pattern *regexp.Regexp
 	name    string
 	holds   string
 }{
-	{ruleNeedle, "the rule for which person an ask waits on", "coale"},
+	{RuleNeedle, "the rule for which person an ask waits on", "coale"},
 	{ruleJoin, "the join the rule reads, the project reached through either owner", ""},
 }
 
 func run(pass *analysis.Pass) (any, error) {
-	within, _ := strings.CutPrefix(pass.Pkg.Path(), "github.com/sjawhar/envoy/")
 	ruleFileRead := false
 	var files []*ast.File
 	for _, file := range pass.Files {
@@ -146,20 +143,24 @@ func run(pass *analysis.Pass) (any, error) {
 			}
 		}
 	}
-	if within != apiPackage {
+	if pass.Pkg.Path() != routes.APIPackage {
 		return nil, nil
 	}
 	if !ruleFileRead {
 		report.Absence(pass, token.NoPos, "%s is gone from package api, so the rule for which person an ask waits on is written nowhere the rule can hold it to", RuleFile)
 	}
-	declarations := map[string]ast.Node{}
-	where := map[string]token.Pos{}
+	// declarations are each declaration of package api by the name a read is listed under, with
+	// the place a finding names it at.
+	type declaration struct {
+		node ast.Node
+		at   token.Pos
+	}
+	declarations := map[string]declaration{}
 	for _, file := range files {
 		for _, declared := range file.Decls {
 			switch node := declared.(type) {
 			case *ast.FuncDecl:
-				declarations[node.Name.Name+"'s query"] = node
-				where[node.Name.Name+"'s query"] = node.Name.Pos()
+				declarations[node.Name.Name+"'s query"] = declaration{node: node, at: node.Name.Pos()}
 			case *ast.GenDecl:
 				for _, spec := range node.Specs {
 					value, ok := spec.(*ast.ValueSpec)
@@ -167,21 +168,20 @@ func run(pass *analysis.Pass) (any, error) {
 						continue
 					}
 					for _, name := range value.Names {
-						declarations[name.Name] = value
-						where[name.Name] = name.Pos()
+						declarations[name.Name] = declaration{node: value, at: name.Pos()}
 					}
 				}
 			}
 		}
 	}
 	for _, read := range reads {
-		node, declared := declarations[read]
+		found, declared := declarations[read]
 		if !declared {
 			report.Absence(pass, token.NoPos, "%s is no longer declared in package api: the reads this rule holds to %s have moved", read, expressionName)
 			continue
 		}
-		if !namesTheExpression(node) {
-			report.Reportf(pass, where[read], "%s does not name %s: a read with its own copy of the rule answers a different person", read, expressionName)
+		if !namesTheExpression(found.node) {
+			report.Reportf(pass, found.at, "%s does not name %s: a read with its own copy of the rule answers a different person", read, expressionName)
 		}
 	}
 	return nil, nil

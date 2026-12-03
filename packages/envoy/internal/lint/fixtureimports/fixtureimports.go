@@ -29,10 +29,7 @@ import (
 var Analyzer = newAnalyzer(issuecolumns.Writers)
 
 // serverPackage is the server's main package, whose pass judges the rule.
-const serverPackage = modulePath + "/cmd/dispatch"
-
-// modulePath is the module's import path, which a message leaves out of a package's.
-const modulePath = "github.com/sjawhar/envoy"
+const serverPackage = report.ModulePath + "/cmd/dispatch"
 
 // newAnalyzer is the rule over writers, the census whose exemptions it holds.
 func newAnalyzer(writers []issuecolumns.Writer) *analysis.Analyzer {
@@ -90,7 +87,7 @@ func run(pass *analysis.Pass, writers []issuecolumns.Writer) error {
 			for _, fixture := range fixtures {
 				if target.Path == fixture.pkg || strings.HasPrefix(target.Path, fixture.pkg+"/") {
 					program.Report(pass, pkg.Site(imported.At), "the server program imports %s, which declares functions in the directory of %s, a writer issuecolumns.Writers exempts as imported by no package of the server: a request would reach writes R26 never judges",
-						strings.TrimPrefix(target.Path, modulePath+"/"), fixture.writer)
+						strings.TrimPrefix(target.Path, report.ModulePath+"/"), fixture.writer)
 				}
 			}
 		}

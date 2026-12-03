@@ -26,6 +26,7 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"iter"
 	"net/http"
 	"reflect"
 	"regexp"
@@ -35,11 +36,12 @@ import (
 
 	"golang.org/x/tools/go/analysis"
 
+	"github.com/sjawhar/envoy/internal/lint/internal/astread"
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 )
 
 // APIPackage is the package whose route files declare the server's routes.
-const APIPackage = "github.com/sjawhar/envoy/internal/dispatch/api"
+const APIPackage = report.ModulePath + "/internal/dispatch/api"
 
 // The fields of a declaration the reader reads, which an Unread names.
 const (
@@ -146,6 +148,21 @@ type Arm struct {
 // Unknown reports whether the reader could not read field of the declaration.
 func (d *Declaration) Unknown(field string) bool {
 	return slices.ContainsFunc(d.Unread, func(unread Unread) bool { return unread.Field == field })
+}
+
+// UnreadFields is each field the reader could not read of each declaration of the table that is
+// one of fields, in the table's order and then each declaration's: what a rule that reads those
+// fields reports, never passing a row over. A declaration read not at all is in Unreadable.
+func (t *Table) UnreadFields(fields ...string) iter.Seq[Unread] {
+	return func(yield func(Unread) bool) {
+		for index := range t.Declarations {
+			for _, unread := range t.Declarations[index].Unread {
+				if slices.Contains(fields, unread.Field) && !yield(unread) {
+					return
+				}
+			}
+		}
+	}
 }
 
 // String names the declaration as a fact row of a test reads it: "row " for a routeRow, the
@@ -397,23 +414,9 @@ func (r *reader) table() {
 		}
 		declare[name] = function
 	}
-	for _, file := range files {
-		for _, declaration := range file.Decls {
-			general, ok := declaration.(*ast.GenDecl)
-			if !ok || general.Tok != token.VAR {
-				continue
-			}
-			for _, spec := range general.Specs {
-				value := spec.(*ast.ValueSpec)
-				if len(value.Names) != len(value.Values) {
-					continue
-				}
-				for index, name := range value.Names {
-					if object, ok := r.pass.TypesInfo.Defs[name].(*types.Var); ok {
-						r.values[object] = value.Values[index]
-					}
-				}
-			}
+	for name, value := range astread.Vars(files) {
+		if object, ok := r.pass.TypesInfo.Defs[name].(*types.Var); ok {
+			r.values[object] = value
 		}
 	}
 	for _, file := range files {

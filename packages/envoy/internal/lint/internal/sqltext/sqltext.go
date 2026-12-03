@@ -1,12 +1,12 @@
 // Package sqltext folds the text of each string expression of a package of the module, as the
 // code rules that read SQL read a statement: a string literal, or a + chain of literals,
 // constants and package-level string variables, lower-cased with each run of whitespace
-// collapsed to one space, so a clause written across several lines of a raw string, or split
-// between constants, reads as one statement. It is the module scan the Dispatch server's deleted
-// source guards shared (internal/dispatch/api/module_source_test.go: literalText, stringConstants,
-// sqlStatementsIn, sqlStatementsByFunction and literalsWithin), read per package: a constant's
-// value comes from go/types, of whichever package of the module declares it, and a package-level
-// variable of another package from the fact its own package's pass exports.
+// collapsed to one space (Collapse), so a clause written across several lines of a raw string,
+// or split between constants, reads as one statement. A constant's value comes from go/types, of
+// whichever package of the module declares it, and a package-level variable of another package
+// from the fact its own package's pass exports. Only the module's own files are read, so a
+// package of another module gives the fold no text: its constants and variables are no part of a
+// statement's known text.
 //
 // Analyzer holds no rule and reports nothing. The rules that read folded text require it and
 // read its Result; it stays out of lint.Analyzers, and the multichecker runs it because they
@@ -27,12 +27,9 @@ import (
 	"sync"
 
 	"golang.org/x/tools/go/analysis"
-)
 
-// modulePath is the import path of the module whose text the fold reads, packages/envoy. The
-// module scan read the module's own files and nothing else, so a package of another module
-// gives the fold no text: its constants and variables are no part of a statement's known text.
-const modulePath = "github.com/sjawhar/envoy"
+	"github.com/sjawhar/envoy/internal/lint/internal/report"
+)
 
 // Analyzer folds the string expressions of each package of the module and gives the rules that
 // require it the statements of the package's files (Result).
@@ -67,8 +64,8 @@ type File struct {
 	Syntax *ast.File
 	// Name is the file's own name, not one a //line directive gives it.
 	Name string
-	// Test is whether Name ends _test.go. The module scan read no test file, so a rule that
-	// judges what it judged passes over every statement of a test file.
+	// Test is whether Name ends _test.go. The rules that read SQL judge the non-test files alone,
+	// so each passes over every statement of a test file.
 	Test bool
 	// statements folds the file's statements the first time Statements is called.
 	statements func() []Statement
@@ -100,28 +97,33 @@ type Statement struct {
 	Text string
 }
 
-// Text is the text of expression as the fold reads it, neither lower-cased nor collapsed (the
-// module scan's literalText). A string literal is its text. A name is the value of the
-// package-level constant or string variable of the module it names, bare in its own package or
-// qualified by its package. A + chain is its operands' texts joined, where at least one operand
-// has text: an operand that has none (a call, a runtime value) is replaced by the string literals
-// within it (literalsWithin), padded with a space on each side, so a clause a runtime value is
-// built around is still read, and no fragment welds itself to the operand beyond it. Nothing is
-// inserted between two operands that both have text, so a keyword split across a + ("for upd" +
-// "ate") reads as one word. Anything else has no text, and ok is false.
+// Text is the text of expression as the fold reads it, neither lower-cased nor collapsed. A
+// string literal is its text. A name is the value of the package-level constant or string
+// variable of the module it names, bare in its own package or qualified by its package. A + chain
+// is its operands' texts joined, where at least one operand has text: an operand that has none (a
+// call, a runtime value) is replaced by the string literals within it (LiteralsWithin), padded
+// with a space on each side, so a clause a runtime value is built around is still read, and no
+// fragment welds itself to the operand beyond it. Nothing is inserted between two operands that
+// both have text, so a keyword split across a + ("for upd" + "ate") reads as one word. Anything
+// else has no text, and ok is false.
 func (r *Result) Text(expression ast.Expr) (text string, ok bool) {
 	return r.fold.text(expression)
 }
 
 // In is every statement under node, a declaration, a function body or one expression of a file
-// of the pass (the module scan's sqlStatementsIn): each outermost expression that has text. Its
-// statements carry no Function and no Value.
+// of the pass: each outermost expression that has text. Its statements carry no Function and no
+// Value.
 func (r *Result) In(node ast.Node) []Statement {
 	return r.fold.statementsIn(node, "", "")
 }
 
 // whitespace is a run of whitespace, which a statement's text collapses to one space.
 var whitespace = regexp.MustCompile(`\s+`)
+
+// Collapse is text as a statement's Text reads it: lower-cased, each run of whitespace one space.
+func Collapse(text string) string {
+	return whitespace.ReplaceAllString(strings.ToLower(text), " ")
+}
 
 // folder folds the expressions of one pass.
 type folder struct {
@@ -139,7 +141,7 @@ func run(pass *analysis.Pass) (any, error) {
 	}
 	for _, file := range pass.Files {
 		// A file the go command generates, such as a test binary's main, is no source of the
-		// module: the module scan read the module's .go files alone.
+		// module: the fold reads the module's .go files alone.
 		if name := pass.Fset.File(file.Pos()).Name(); strings.HasSuffix(name, ".go") {
 			result.Files = append(result.Files, File{Syntax: file, Name: name, Test: strings.HasSuffix(name, "_test.go")})
 		}
@@ -163,18 +165,17 @@ func run(pass *analysis.Pass) (any, error) {
 
 // inModule is whether pkg is a package of the module.
 func inModule(pkg *types.Package) bool {
-	return pkg != nil && (pkg.Path() == modulePath || strings.HasPrefix(pkg.Path(), modulePath+"/"))
+	return pkg != nil && report.InModule(pkg.Path())
 }
 
 // settle reads the text of each package-level variable of the package that is declared one name
-// to one value, as the module scan's stringConstants read every constant and variable. A variable
-// is routinely written from another (a row shape's columns, then its select), so the texts are
-// read to a fixpoint: every declaration is read again against the previous round's texts until a
-// round changes nothing. A variable read before the one it names has settled holds a gap where
-// that one's text goes, so a round can change a text already read, and the iteration is bounded
-// by the number of declarations and fails rather than spinning. The module scan keyed a name by
-// its package's name and dropped a name two packages of one name declared with different values;
-// a name here is its types.Object, which no other declaration shares, so none is dropped.
+// to one value. A variable is routinely written from another (a row shape's columns, then its
+// select), so the texts are read to a fixpoint: every declaration is read again against the
+// previous round's texts until a round changes nothing. A variable read before the one it names
+// has settled holds a gap where that one's text goes, so a round can change a text already read,
+// and the iteration is bounded by the number of declarations and fails rather than spinning. A
+// name is its types.Object, which no other declaration shares, so two packages of one name that
+// declare a name with different values are told apart.
 func (f *folder) settle(files []File) error {
 	type declaration struct {
 		object *types.Var
@@ -216,7 +217,7 @@ func (f *folder) settle(files []File) error {
 }
 
 // statementsOf is every statement of file, each with the function or the package-level value
-// whose declaration holds it (the module scan's sqlStatementsByFunction).
+// whose declaration holds it.
 func (f *folder) statementsOf(file *ast.File) []Statement {
 	var statements []Statement
 	// locate adds the statements under node, which is in function or, outside any function, in
@@ -309,7 +310,7 @@ func (f *folder) statementsIn(node ast.Node, function, value string) []Statement
 			Expr:     expression,
 			Function: function,
 			Value:    value,
-			Text:     whitespace.ReplaceAllString(strings.ToLower(text), " "),
+			Text:     Collapse(text),
 		})
 		// The whole concatenation is one statement; its parts are not statements of their own.
 		return false
@@ -353,10 +354,10 @@ func (f *folder) text(expression ast.Expr) (string, bool) {
 		// spells the clause. The splice is padded on both sides, so a fragment can never weld
 		// itself to the operand beyond it.
 		if !leftOK {
-			left = " " + literalsWithin(node.X) + " "
+			left = " " + LiteralsWithin(node.X) + " "
 		}
 		if !rightOK {
-			right = " " + literalsWithin(node.Y) + " "
+			right = " " + LiteralsWithin(node.Y) + " "
 		}
 		return left + right, true
 	}
@@ -396,11 +397,11 @@ func packageLevel(object types.Object) bool {
 	return object.Pkg() != nil && object.Parent() == object.Pkg().Scope()
 }
 
-// literalsWithin is every string literal inside an expression that has no text, joined by a
-// space, so the words of a clause built at run time still reach the statement. It is loose on
-// purpose: a literal that never reaches the query still lands in the text, and a rule's finding
-// built from one reads as a word the statement did not spell.
-func literalsWithin(expression ast.Expr) string {
+// LiteralsWithin is every string literal inside an expression, joined by a space, so the words of
+// a clause built at run time still reach the statement. It is loose on purpose: a literal that
+// never reaches the query still lands in the text, and a rule's finding built from one reads as a
+// word the statement did not spell.
+func LiteralsWithin(expression ast.Expr) string {
 	var parts []string
 	ast.Inspect(expression, func(node ast.Node) bool {
 		literal, ok := node.(*ast.BasicLit)

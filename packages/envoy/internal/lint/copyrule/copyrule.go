@@ -110,7 +110,7 @@ func run(pass *analysis.Pass) (any, error) {
 			return true
 		})
 	}
-	if within, ok := strings.CutPrefix(pass.Pkg.Path(), "github.com/sjawhar/envoy/"); ok && slices.Contains(Callers, within) && !calls {
+	if within, ok := strings.CutPrefix(pass.Pkg.Path(), report.ModulePath+"/"); ok && slices.Contains(Callers, within) && !calls {
 		report.Absence(pass, token.NoPos, "%s calls no copyrule.Holder: each road of a mention's copy reads the copy rule through Holder (%s), so both read it in one snapshot",
 			within, HolderFile)
 	}

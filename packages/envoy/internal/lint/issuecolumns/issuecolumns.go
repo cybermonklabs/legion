@@ -39,6 +39,7 @@ import (
 
 	"golang.org/x/tools/go/analysis"
 
+	"github.com/sjawhar/envoy/internal/lint/internal/astread"
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
 	"github.com/sjawhar/envoy/internal/lint/issueroute"
@@ -108,7 +109,7 @@ var statusLabelsOrParentWrite = append(issueroute.ColumnWrites("("+judgedIssueCo
 
 func run(pass *analysis.Pass) (any, error) {
 	folded := pass.ResultOf[sqltext.Analyzer].(*sqltext.Result)
-	within, inModule := strings.CutPrefix(pass.Pkg.Path(), "github.com/sjawhar/envoy/")
+	within, inModule := strings.CutPrefix(pass.Pkg.Path(), report.ModulePath+"/")
 	found := make([]int, len(Writers))
 	files := map[string]*ast.File{}
 	for _, file := range folded.Files {
@@ -278,23 +279,11 @@ func namesTheIssuesTable(expression ast.Expr) bool {
 	return ok && len(names) > 0 && names[len(names)-1] == "issues"
 }
 
-// calledName is the name of the function or the method that call calls, or the empty string for
-// a call of an expression of another shape.
-func calledName(call *ast.CallExpr) string {
-	switch callee := call.Fun.(type) {
-	case *ast.Ident:
-		return callee.Name
-	case *ast.SelectorExpr:
-		return callee.Sel.Name
-	}
-	return ""
-}
-
 // callsFunction says whether file calls the function name, as a function or as a method.
 func callsFunction(file *ast.File, name string) bool {
 	called := false
 	ast.Inspect(file, func(node ast.Node) bool {
-		if call, ok := node.(*ast.CallExpr); ok && calledName(call) == name {
+		if call, ok := node.(*ast.CallExpr); ok && astread.CalledName(call.Fun) == name {
 			called = true
 		}
 		return !called
@@ -351,7 +340,7 @@ func isLegionStatusGuard(statement ast.Stmt) bool {
 	if !ok {
 		return false
 	}
-	if call, ok := init.Rhs[0].(*ast.CallExpr); !ok || calledName(call) != legionStatusGuard {
+	if call, ok := init.Rhs[0].(*ast.CallExpr); !ok || astread.CalledName(call.Fun) != legionStatusGuard {
 		return false
 	}
 	condition, ok := guard.Cond.(*ast.BinaryExpr)

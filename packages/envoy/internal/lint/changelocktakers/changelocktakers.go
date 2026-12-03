@@ -25,15 +25,14 @@ package changelocktakers
 import (
 	"fmt"
 	"go/ast"
-	"go/constant"
 	"go/token"
-	"go/types"
 	"path/filepath"
 	"slices"
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
 
+	"github.com/sjawhar/envoy/internal/lint/internal/astread"
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 )
 
@@ -126,57 +125,17 @@ func run(pass *analysis.Pass) (any, error) {
 // a key in a form the rule cannot read is reported where it is, never passed over, and ok is
 // false when the census is gone or is no composite literal.
 func censusEntries(pass *analysis.Pass) (listed []entry, ok bool) {
-	value := censusValue(pass)
+	value := astread.Value(pass.Files, census)
 	if value == nil {
 		report.Absence(pass, token.NoPos, "no test file of package delivery declares %s with a value, so nothing holds the functions that take the change log's lock to the lock order tests", census)
 		return nil, false
 	}
-	literal, isLiteral := value.(*ast.CompositeLit)
+	literal, isLiteral := astread.Composite(pass, value, census, "the takers it names")
 	if !isLiteral {
-		report.Reportf(pass, value.Pos(), "%s is no composite literal, so the rule cannot read the takers it names", census)
 		return nil, false
 	}
-	for _, element := range literal.Elts {
-		pair, isPair := element.(*ast.KeyValueExpr)
-		if !isPair {
-			report.Reportf(pass, element.Pos(), "an entry of %s the rule cannot read as a taker and the test that drives it", census)
-			continue
-		}
-		key := pass.TypesInfo.Types[pair.Key].Value
-		if key == nil || key.Kind() != constant.String {
-			report.Reportf(pass, pair.Key.Pos(), "an entry of %s whose key the rule cannot read as a string constant", census)
-			continue
-		}
-		listed = append(listed, entry{taker: constant.StringVal(key), at: pair.Key.Pos()})
+	for _, key := range astread.Keys(pass, literal, census, "a taker and the test that drives it") {
+		listed = append(listed, entry{taker: key.Name, at: key.At})
 	}
 	return listed, true
-}
-
-// censusValue is the value a file of the pass declares the package-level changeLockGoTakers
-// with, or nil.
-func censusValue(pass *analysis.Pass) ast.Expr {
-	variable, _ := pass.Pkg.Scope().Lookup(census).(*types.Var)
-	if variable == nil {
-		return nil
-	}
-	for _, file := range pass.Files {
-		for _, declaration := range file.Decls {
-			general, isGeneral := declaration.(*ast.GenDecl)
-			if !isGeneral || general.Tok != token.VAR {
-				continue
-			}
-			for _, spec := range general.Specs {
-				value, isValue := spec.(*ast.ValueSpec)
-				if !isValue || len(value.Names) != len(value.Values) {
-					continue
-				}
-				for index, name := range value.Names {
-					if pass.TypesInfo.Defs[name] == variable {
-						return value.Values[index]
-					}
-				}
-			}
-		}
-	}
-	return nil
 }

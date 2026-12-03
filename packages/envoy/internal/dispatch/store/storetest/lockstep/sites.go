@@ -4,7 +4,7 @@ import "maps"
 
 // StoreWriteCallSites is the register of the store's writers (storeWriteCallSites), a fresh map
 // for each caller. It is held here, in a package no writer of the store imports, so the two
-// readers of it read one list: the storewriters analyzer (internal/lint/storewriters), which
+// readers of it read one list: the code-rule analyzer storewriters (internal/lint/storewriters), which
 // holds it to the module's source and each site's driver to a test of that site's package, and
 // graphcensus's TestTheSizingCountsEveryTupleTheWritersAppend, which drives every site it lists
 // and reads off graph_tuples what each one appended.
@@ -15,12 +15,12 @@ func StoreWriteCallSites() map[string]string { return maps.Clone(storeWriteCallS
 // internal/dispatch where it lives under it, and the function, without its receiver. Beside each
 // site is the test that drives its lock steps against the order written on api/inbox_read.go's
 // markInboxReadThreads, as "<package dir>#<Test>": the package's directory, named as a site's
-// file is (the storewriters analyzer's siteKey), and the test's name. Such a test runs the site's
+// file is (the code-rule analyzer storewriters' siteKey), and the test's name. Such a test runs the site's
 // real code, holds each step it takes in another transaction, and reads where the write waits and
 // which table locks it holds by then. graphstore's TestEveryStoreWriteTakesOneLockOrder proves the
 // order on that package's own writers. A site that is not listed has had nobody prove its steps,
 // and a site whose driver is missing or names no test of that package is one c-lock-order's run
-// drives no test of, so the storewriters analyzer reports each until it is put right.
+// drives no test of, so the code-rule analyzer storewriters reports each until it is put right.
 var storeWriteCallSites = map[string]string{
 	// The follow of an ask, which records the following session's node in the caller's
 	// transaction or write phase, and each site that moves that node onto the event it appends

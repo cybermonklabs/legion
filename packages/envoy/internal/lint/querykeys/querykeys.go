@@ -317,10 +317,8 @@ func readsOf(file *ast.File) reads {
 			}
 			switch argument := expression.Args[0].(type) {
 			case *ast.BasicLit:
-				if argument.Kind == token.STRING {
-					if text, err := strconv.Unquote(argument.Value); err == nil {
-						add(into, text, argument.Pos())
-					}
+				if text, ok := unquoted(argument); ok {
+					add(into, text, argument.Pos())
 				}
 			case *ast.Ident:
 				if !fromSlices(argument.Name) {
@@ -338,10 +336,8 @@ func readsOf(file *ast.File) reads {
 			}
 			switch index := expression.Index.(type) {
 			case *ast.BasicLit:
-				if index.Kind == token.STRING {
-					if text, err := strconv.Unquote(index.Value); err == nil {
-						add(read.query, text, index.Pos())
-					}
+				if text, ok := unquoted(index); ok {
+					add(read.query, text, index.Pos())
 				}
 			case *ast.Ident:
 				if !fromSlices(index.Name) {
@@ -423,11 +419,11 @@ func stringSlices(file *ast.File) (byName map[string][]element, rangedOver map[s
 		var elements []element
 		for _, each := range literal.Elts {
 			basic, ok := each.(*ast.BasicLit)
-			if !ok || basic.Kind != token.STRING {
+			if !ok {
 				return nil
 			}
-			text, err := strconv.Unquote(basic.Value)
-			if err != nil {
+			text, ok := unquoted(basic)
+			if !ok {
 				return nil
 			}
 			elements = append(elements, element{text: text, at: basic.Pos()})
@@ -467,4 +463,13 @@ func stringSlices(file *ast.File) (byName map[string][]element, rangedOver map[s
 		return true
 	})
 	return byName, rangedOver
+}
+
+// unquoted is the text of literal where it is a string literal, and false for any other.
+func unquoted(literal *ast.BasicLit) (string, bool) {
+	if literal.Kind != token.STRING {
+		return "", false
+	}
+	text, err := strconv.Unquote(literal.Value)
+	return text, err == nil
 }

@@ -11,6 +11,8 @@ import (
 	"testing"
 
 	"golang.org/x/tools/go/analysis/analysistest"
+
+	"github.com/sjawhar/envoy/internal/lint/internal/linttest"
 )
 
 // TestMain gives the analyzer the testdata's list, testdata/sleeps.txt, in place of the embedded
@@ -27,15 +29,6 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// recorder takes analysistest's complaints in place of a *testing.T.
-type recorder struct {
-	errors []string
-}
-
-func (r *recorder) Errorf(format string, args ...any) {
-	r.errors = append(r.errors, fmt.Sprintf(format, args...))
-}
-
 // unexpected is analysistest's complaint for a diagnostic no // want row matched: the
 // diagnostic's file, from the tree's src, its line and its column. A diagnostic in a file the build
 // leaves out is one, since analysistest reads no // want row of such a file.
@@ -49,9 +42,9 @@ var unexpected = regexp.MustCompile(`^(\S+):\d+:\d+: unexpected diagnostic: test
 func diagnostics(t *testing.T, dir, pattern string) (found []string, counts map[string]int) {
 	t.Helper()
 	moduleDir := filepath.Join(dir, "src", filepath.FromSlash(module))
-	var complaints recorder
+	var complaints linttest.Recorder
 	results := analysistest.Run(&complaints, dir, Analyzer, pattern)
-	for _, complaint := range complaints.errors {
+	for _, complaint := range complaints.Complaints {
 		if !unexpected.MatchString(complaint) {
 			t.Errorf("analysistest: %s", complaint)
 		}

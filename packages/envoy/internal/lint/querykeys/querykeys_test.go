@@ -11,8 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/querykeys"
 )
 
-// The rule of the deleted TestEveryQueryKeyAHandlerReadsIsNamedByItsParameters, with the
-// planted source of TestTheQueryKeyWalkSeesEveryFormThisPackageReadsAKeyIn as rows: a key read in
+// A key read in
 // each of the six forms that no struct names (Get and Has on a name holding the query, an index
 // of it, an index and a Get of the r.URL.Query() call, FormValue), the plant in listIssues, a key
 // only another file's route names, a Get of a multipart body's field, a FormValue no body names,

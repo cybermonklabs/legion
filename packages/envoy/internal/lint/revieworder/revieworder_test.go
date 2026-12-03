@@ -8,8 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/revieworder"
 )
 
-// The rule of the deleted TestEveryReviewReadOrdersByReviewOrder, with the shapes its control
-// TestTheReviewOrderGuardReadsBothOrders judged as rows: the order 0120 replaced (the plant in
+// The order 0120 replaced (the plant in
 // loadReviews among them), through a join and an alias, an order by another column with
 // ReviewOrder in no clause, either of two windows in the old order, and the reviews' own id
 // beside ReviewOrder are reported; ReviewOrder, a read that orders nothing, another table's

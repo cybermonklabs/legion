@@ -198,7 +198,7 @@ func Caused(ctx context.Context, tx pgx.Tx, write Uncaused, event int64) error {
 //
 // It is a function of this package and not a method of Uncaused, so every call of it outside the
 // package is a call of the store's writer by its package's name, which the register of this
-// store's writers finds and holds to its lock steps (the storewriters analyzer,
+// store's writers finds and holds to its lock steps (the code-rule analyzer storewriters,
 // internal/lint/storewriters).
 //
 // The nodes are not written again: the statement moves the event onto the rows already written,

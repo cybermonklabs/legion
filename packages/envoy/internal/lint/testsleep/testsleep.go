@@ -53,6 +53,7 @@ import (
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/types/typeutil"
 
+	"github.com/sjawhar/envoy/internal/lint/internal/astread"
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 )
 
@@ -71,7 +72,7 @@ var HelperPackages = map[string]string{}
 
 const (
 	// module is the import path of this module, packages/envoy.
-	module = "github.com/sjawhar/envoy"
+	module = report.ModulePath
 	// testwaitPackage is the package of the tests' shared waits, whose Pause is a sleep.
 	testwaitPackage = module + "/internal/testwait"
 	// remedy is what each message asks for in place of a sleep.
@@ -181,21 +182,11 @@ func run(pass *analysis.Pass) (any, error) {
 			judge(pass, file, sleeps(file, typed))
 		}
 	}
-	external := strings.HasSuffix(pass.Pkg.Path(), "_test")
-	for _, name := range pass.IgnoredFiles {
-		if external || !read(name) {
-			continue
-		}
-		content, err := pass.ReadFile(name)
-		if err != nil {
-			report.Absence(pass, token.NoPos, "the rule cannot read %s, a file the build leaves out: %v", filepath.Base(name), err)
-			continue
-		}
-		file, err := parser.ParseFile(pass.Fset, name, content, parser.SkipObjectResolution)
-		if err != nil {
-			report.Absence(pass, token.NoPos, "the rule cannot parse %s, a file the build leaves out: %v", filepath.Base(name), err)
-			continue
-		}
+	if strings.HasSuffix(pass.Pkg.Path(), "_test") {
+		return nil, nil
+	}
+	for file := range astread.IgnoredFiles(pass, parser.SkipObjectResolution, "a file", read) {
+		name := pass.Fset.File(file.Pos()).Name()
 		if file.Name.Name == pass.Pkg.Name() || strings.HasSuffix(name, "_test.go") && file.Name.Name == pass.Pkg.Name()+"_test" {
 			judge(pass, file, sleeps(file, imported(file)))
 		}

@@ -36,7 +36,7 @@ var Analyzer = &analysis.Analyzer{
 
 const (
 	// module is the prefix of every import path of this module.
-	module = "github.com/sjawhar/envoy/"
+	module = report.ModulePath + "/"
 	// specgraphPackage is the package whose imports the rule judges.
 	specgraphPackage = module + "internal/dispatch/specgraph"
 	// pgx is the prefix of every package of the database driver.
@@ -56,7 +56,6 @@ type Reach struct {
 	Packages []string
 }
 
-// AFact marks Reach as a fact.
 func (*Reach) AFact() {}
 
 func (r *Reach) String() string { return "reaches " + strings.Join(r.Packages, " ") }

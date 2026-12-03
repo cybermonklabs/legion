@@ -105,7 +105,7 @@ func run(pass *analysis.Pass) (any, error) {
 			report.Reportf(pass, call.Pos(), "%s names the route column in a set(\"route\", ...) call; only %s may write it. %s", site.Path, Writer, appendTheEvent)
 		}
 	}
-	if within, ok := strings.CutPrefix(pass.Pkg.Path(), "github.com/sjawhar/envoy/"); !ok || within != path.Dir(Writer) {
+	if within, ok := strings.CutPrefix(pass.Pkg.Path(), report.ModulePath+"/"); !ok || within != path.Dir(Writer) {
 		return nil, nil
 	}
 	if calls != WriterSetCalls {

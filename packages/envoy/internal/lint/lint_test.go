@@ -130,9 +130,8 @@ var deletedTests = []deletedTest{
 	{"internal/dispatch/specgraph/imports_test.go", "TestSpecgraphReachesNoStore", "specgraphimports"},
 }
 
-// TestEachDeletedTestHasItsAnalyzer holds that the rule of every deleted test is in the vet step:
-// the analyzer each row names is in lint.Analyzers. A row named twice would hide a test the
-// table leaves out, so each test is one row.
+// TestEachDeletedTestHasItsAnalyzer holds that the analyzer each row of the inventory names is in
+// lint.Analyzers, and that no deleted test, by its file and its name, has two rows.
 func TestEachDeletedTestHasItsAnalyzer(t *testing.T) {
 	t.Parallel()
 	analyzers := make(map[string]bool, len(lint.Analyzers))

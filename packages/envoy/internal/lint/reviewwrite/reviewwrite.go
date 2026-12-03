@@ -113,7 +113,7 @@ func run(pass *analysis.Pass) (any, error) {
 			}
 		}
 	}
-	if within, ok := strings.CutPrefix(pass.Pkg.Path(), "github.com/sjawhar/envoy/"); !ok || within != path.Dir(Writer) {
+	if within, ok := strings.CutPrefix(pass.Pkg.Path(), report.ModulePath+"/"); !ok || within != path.Dir(Writer) {
 		return nil, nil
 	}
 	at := token.NoPos

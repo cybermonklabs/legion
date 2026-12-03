@@ -16,12 +16,13 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
-	"path/filepath"
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
 
+	"github.com/sjawhar/envoy/internal/lint/internal/astread"
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
+	"github.com/sjawhar/envoy/internal/lint/internal/routes"
 )
 
 // Analyzer reports a plainPunctuation whose doc comment lists no runes, or other runes than its
@@ -34,7 +35,7 @@ var Analyzer = &analysis.Analyzer{
 
 const (
 	// apiPackage and resultsFile are the package and the file that declare the constant.
-	apiPackage  = "github.com/sjawhar/envoy/internal/dispatch/api"
+	apiPackage  = routes.APIPackage
 	resultsFile = "results.go"
 	// punctuation is the constant, and runesLine the opening of its comment's line of runes.
 	punctuation = "plainPunctuation"
@@ -45,12 +46,7 @@ func run(pass *analysis.Pass) (any, error) {
 	if pass.Pkg.Path() != apiPackage {
 		return nil, nil
 	}
-	var results *ast.File
-	for _, file := range pass.Files {
-		if filepath.Base(pass.Fset.File(file.Pos()).Name()) == resultsFile {
-			results = file
-		}
-	}
+	results := astread.FileNamed(pass, resultsFile)
 	if results == nil {
 		report.Absence(pass, token.NoPos, "%s is gone from package api, so the rule finds no %s whose doc comment lists its runes", resultsFile, punctuation)
 		return nil, nil

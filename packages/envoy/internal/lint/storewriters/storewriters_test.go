@@ -12,8 +12,8 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/storewriters"
 )
 
-// The rule of the deleted TestEveryStoreWriteCallSiteIsListed, over the register it imports
-// (lockstep.StoreWriteCallSites): a site that names a writer and the register does not list is
+// Over the register it imports (lockstep.StoreWriteCallSites): a site that names a writer and the
+// register does not list is
 // reported (the plant plantedStoreWrite, a writer passed on as a value, one named bare in the
 // store's own package and through a dot import, and one outside any function), and so are a
 // listed site that names no writer any more (its function, its function gone from its file, its

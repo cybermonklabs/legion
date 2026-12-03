@@ -131,13 +131,6 @@ const (
 	itemblocksPackage = "github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 )
 
-// bodyCheck is the shared check of a body, and bodyRefusal the helper that words its answer, each
-// named as package program names a function: its package's name, then its own.
-const (
-	bodyCheck   = "itemblocks.Check"
-	bodyRefusal = "api.blockBoundError"
-)
-
 // unionKinds are the body kinds whose request is each of the union's arms (apiRoute.Body.Arms).
 var unionKinds = []string{"bodyStateUnion", "bodyKindUnion"}
 
@@ -158,15 +151,11 @@ func run(pass *analysis.Pass, census Census) error {
 	for _, unread := range result.Routes.Unreadable {
 		program.Report(pass, unread.Site, "the route reader cannot read a declaration of package api (%s), so the rule cannot tell whether its route is keyed, what serves it or what it takes", unread.Why)
 	}
-	for index := range result.Routes.Declarations {
-		for _, unread := range result.Routes.Declarations[index].Unread {
-			if slices.Contains(unreadFields, unread.Field) {
-				program.Report(pass, unread.Site, "the route reader cannot read the %s of a route of package api (%s), so the rule cannot tell whether the route is keyed, what serves it or what it takes", unread.Field, unread.Why)
-			}
-		}
+	for unread := range result.Routes.UnreadFields(unreadFields...) {
+		program.Report(pass, unread.Site, "the route reader cannot read the %s of a route of package api (%s), so the rule cannot tell whether the route is keyed, what serves it or what it takes", unread.Field, unread.Why)
 	}
 	gone := false
-	for _, check := range []struct{ name, path string }{{bodyCheck, itemblocksPackage}, {bodyRefusal, apiPackage}} {
+	for _, check := range []struct{ name, path string }{{program.DecisionBlockCheck, itemblocksPackage}, {program.DecisionBlockRefusal, apiPackage}} {
 		if len(p.Named(check.name)) > 0 {
 			continue
 		}
@@ -209,13 +198,13 @@ func run(pass *analysis.Pass, census Census) error {
 		switch {
 		case exempted:
 			if checks(route) {
-				program.Report(pass, route.Declaration.Site, "%s reaches %s(%s(...)), so its exemption in decisionblock.Exempt (%s) is false: delete the route's line", name, bodyRefusal, bodyCheck, reason)
+				program.Report(pass, route.Declaration.Site, "%s reaches %s(%s(...)), so its exemption in decisionblock.Exempt (%s) is false: delete the route's line", name, program.DecisionBlockRefusal, program.DecisionBlockCheck, reason)
 			}
 		case !carriesBody(route.Declaration, bodies), checks(route):
 		default:
 			program.Report(pass, route.Declaration.Site, "%s takes a body string a person reads and never reaches %s(%s(...)), so it stores a decision block unrefused: "+
 				"call blockBoundError(itemblocks.Check(\"body\", <the body>)) in the handler, as the comment, message and broadcast writes do, or name the route in decisionblock.Exempt with the reason it is left alone",
-				name, bodyRefusal, bodyCheck)
+				name, program.DecisionBlockRefusal, program.DecisionBlockCheck)
 		}
 	}
 	for _, exemption := range census.Exempt {
@@ -231,7 +220,7 @@ func run(pass *analysis.Pass, census Census) error {
 		case !carriesBody(route.Declaration, bodies):
 			program.Report(pass, route.Declaration.Site, "the rule reads no body string on %s (decisionblock.Sees), the route that stores one", name)
 		case !checks(route):
-			program.Report(pass, route.Declaration.Site, "the rule does not reach %s(%s(...)) from %s (decisionblock.Sees), which calls it", bodyRefusal, bodyCheck, name)
+			program.Report(pass, route.Declaration.Site, "the rule does not reach %s(%s(...)) from %s (decisionblock.Sees), which calls it", program.DecisionBlockRefusal, program.DecisionBlockCheck, name)
 		}
 	}
 	return nil
@@ -269,11 +258,9 @@ func reachingTheCheck(p *program.Program) map[*program.Func]bool {
 			queue = append(queue, fn)
 		}
 		for _, call := range fn.Calls {
-			for _, callees := range [][]*program.Func{call.Named, call.Stored, call.Passed} {
-				for _, callee := range callees {
-					if callee.Package.Path == apiPackage {
-						callers[callee] = append(callers[callee], fn)
-					}
+			for callee := range call.Targets() {
+				if callee.Package.Path == apiPackage {
+					callers[callee] = append(callers[callee], fn)
 				}
 			}
 		}

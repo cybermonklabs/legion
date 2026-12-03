@@ -11,8 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/formgate"
 )
 
-// The rule of the deleted TestOnlyTheFormGateOpensOrAnswersAPersonsApproval, with the rows of its
-// controls: a writer that opens an ask off the census (the plant in loadReviews, an update that
+// A writer that opens an ask off the census (the plant in loadReviews, an update that
 // writes state open, one over two lines from a parameter, a constant, an identifier a copy
 // takes), a second caller of a person's review (directly, through a ledger, in a docs carry with
 // no gate, through a ledger there, and a docs method of the name on another receiver), a second

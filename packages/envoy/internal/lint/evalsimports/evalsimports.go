@@ -29,7 +29,7 @@ var Analyzer = &analysis.Analyzer{
 
 const (
 	// module is the prefix of every import path of this module.
-	module = "github.com/sjawhar/envoy/"
+	module = report.ModulePath + "/"
 	// reading is the reading's package, the one package of the module its files may import, and
 	// command the package of its command.
 	reading = module + "internal/dispatch/evals/independent"

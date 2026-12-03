@@ -17,16 +17,16 @@ package newestreview
 
 import (
 	"go/ast"
-	"go/constant"
 	"go/token"
 	"go/types"
 	"path/filepath"
-	"strconv"
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
 
+	"github.com/sjawhar/envoy/internal/lint/internal/astread"
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
+	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
 )
 
 // Analyzer reports each one-row read of artifact_reviews that approval_review.go declares and
@@ -55,24 +55,21 @@ func run(pass *analysis.Pass) (any, error) {
 		return nil, nil
 	}
 	var reviews *ast.File
-	var rows ast.Expr
-	tests := false
+	var tests []*ast.File
 	for _, file := range pass.Files {
 		name := pass.Fset.File(file.Pos()).Name()
 		if strings.HasSuffix(name, "_test.go") {
-			tests = true
-			if value := packageValue(file, census); value != nil {
-				rows = value
-			}
+			tests = append(tests, file)
 			continue
 		}
 		if filepath.Base(name) == reviewFile {
 			reviews = file
 		}
 	}
-	if !tests {
+	if len(tests) == 0 {
 		return nil, nil
 	}
+	rows := astread.Value(tests, census)
 	if rows == nil {
 		report.Absence(pass, token.NoPos, "no test file of package docs declares %s, so no newest-review read of %s is held to %s", census, reviewFile, reviewOrderIndex)
 		return nil, nil
@@ -99,7 +96,9 @@ func run(pass *analysis.Pass) (any, error) {
 				if index >= len(value.Values) {
 					continue
 				}
-				text := strings.ToLower(literalsOf(value.Values[index]))
+				// A query constant is written as a raw string spliced with ReviewColumns and
+				// ReviewOrder, and only its own literals, joined by a space, say which table it reads.
+				text := strings.ToLower(sqltext.LiteralsWithin(value.Values[index]))
 				if !strings.Contains(text, "from artifact_reviews") || !strings.Contains(text, "limit 1") {
 					continue
 				}
@@ -112,36 +111,12 @@ func run(pass *analysis.Pass) (any, error) {
 	return nil, nil
 }
 
-// packageValue is the value of the package-level variable name that file declares one name to
-// one value, or nil.
-func packageValue(file *ast.File, name string) ast.Expr {
-	for _, declaration := range file.Decls {
-		general, ok := declaration.(*ast.GenDecl)
-		if !ok || general.Tok != token.VAR {
-			continue
-		}
-		for _, spec := range general.Specs {
-			value, ok := spec.(*ast.ValueSpec)
-			if !ok || len(value.Names) != len(value.Values) {
-				continue
-			}
-			for index, declared := range value.Names {
-				if declared.Name == name {
-					return value.Values[index]
-				}
-			}
-		}
-	}
-	return nil
-}
-
 // plannedConstants is the constant each row of the census names: the string value of its
 // constant field, keyed or in its place. A census or a row in a form the rule cannot read is
 // reported where it is, never passed over, and ok is false when the census itself is such.
 func plannedConstants(pass *analysis.Pass, rows ast.Expr) (planned map[string]bool, ok bool) {
-	literal, ok := rows.(*ast.CompositeLit)
+	literal, ok := astread.Composite(pass, rows, census, "the constants it names")
 	if !ok {
-		report.Reportf(pass, rows.Pos(), "%s is no composite literal, so the rule cannot read the constants it names", census)
 		return nil, false
 	}
 	planned = map[string]bool{}
@@ -182,27 +157,9 @@ func rowConstant(pass *analysis.Pass, row ast.Expr) *string {
 	if field == nil {
 		return nil
 	}
-	value := pass.TypesInfo.Types[field].Value
-	if value == nil || value.Kind() != constant.String {
+	text, ok := astread.StringValue(pass, field)
+	if !ok {
 		return nil
 	}
-	text := constant.StringVal(value)
 	return &text
-}
-
-// literalsOf is every string literal of an expression, joined by a space: a query constant is
-// written as a raw string spliced with ReviewColumns and ReviewOrder, and only its own literals
-// say which table it reads.
-func literalsOf(expression ast.Expr) string {
-	var parts []string
-	ast.Inspect(expression, func(node ast.Node) bool {
-		literal, ok := node.(*ast.BasicLit)
-		if ok && literal.Kind == token.STRING {
-			if text, err := strconv.Unquote(literal.Value); err == nil {
-				parts = append(parts, text)
-			}
-		}
-		return true
-	})
-	return strings.Join(parts, " ")
 }

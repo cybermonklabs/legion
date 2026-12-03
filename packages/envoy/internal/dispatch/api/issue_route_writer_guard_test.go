@@ -14,7 +14,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"testing"
 
@@ -24,20 +23,10 @@ import (
 // moduleRoot is the envoy module's root, from this package.
 const moduleRoot = "../../.."
 
-// issuesColumnWrites matches a statement, lower-cased with its whitespace collapsed, that writes
-// a column of Dispatch's issues table that columns names: an update that sets it, an insert or a
-// copy that lists it. columns is one column's name, or a group of names such as (status|labels).
-func issuesColumnWrites(columns string) []*regexp.Regexp {
-	return []*regexp.Regexp{
-		regexp.MustCompile(`\bupdate (only )?(public\.)?issues\b( (as )?\w+)? set\b[^;]{0,400}?\b` + columns + ` ?=`),
-		regexp.MustCompile(`\binsert into (public\.)?issues ?\([^)]*\b` + columns + `\b`),
-		regexp.MustCompile(`\bcopy (public\.)?issues ?\([^)]*\b` + columns + `\b`),
-	}
-}
-
-// routeWrite matches a statement that writes the route column of Dispatch's issues table
-// (issuesColumnWrites).
-var routeWrite = issuesColumnWrites("route")
+// routeWrite matches a statement, lower-cased with its whitespace collapsed, that writes the
+// route column of Dispatch's issues table: the code-rule analyzer issueroute's own patterns
+// (issueroute.ColumnWrites), whose \s+ reads the one space a collapsed statement holds.
+var routeWrite = issueroute.ColumnWrites("route")
 
 func writesRoute(statement string) bool {
 	for _, pattern := range routeWrite {

@@ -139,7 +139,7 @@ type found struct {
 
 func run(pass *analysis.Pass) (any, error) {
 	folded := pass.ResultOf[sqltext.Analyzer].(*sqltext.Result)
-	within, inModule := strings.CutPrefix(pass.Pkg.Path(), "github.com/sjawhar/envoy/")
+	within, inModule := strings.CutPrefix(pass.Pkg.Path(), report.ModulePath+"/")
 	files := map[string]*ast.File{}
 	// writers and changes are the writers and the changes the pass finds, each by its name and
 	// its file.

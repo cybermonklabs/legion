@@ -20,11 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/keyedwrite"
 )
 
-// writeStatement is SQL that writes a row: an insert, an update (not a FOR UPDATE lock), a delete,
-// a merge or a truncate, anywhere in the statement, a CTE's included.
-var writeStatement = regexp.MustCompile(
-	`\b(?:insert into|delete from|merge into|truncate)\b|\bupdate [a-z_."]+(?: (?:as )?[a-z_]+)? set\b`)
-
 // sqlFunctionDefinition is a migration's create function: its name, and its dollar-quoted body.
 var sqlFunctionDefinition = regexp.MustCompile(
 	`(?is)create\s+(?:or\s+replace\s+)?function\s+([a-z_][a-z0-9_]*)\s*\(.*?\$\$(.*?)\$\$`)
@@ -56,7 +51,7 @@ func writingFunctions(root string) ([]string, error) {
 		changed = false
 		calls := writingCallOf(slices.Collect(maps.Keys(writing)))
 		for name, body := range bodies {
-			if !writing[name] && (writeStatement.MatchString(body) || (calls != nil && calls.MatchString(body))) {
+			if !writing[name] && (keyedwrite.WriteStatement.MatchString(body) || (calls != nil && calls.MatchString(body))) {
 				writing[name], changed = true, true
 			}
 		}

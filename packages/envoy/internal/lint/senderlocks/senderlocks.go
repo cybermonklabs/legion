@@ -38,7 +38,9 @@ import (
 
 	"golang.org/x/tools/go/analysis"
 
+	"github.com/sjawhar/envoy/internal/lint/internal/astread"
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
+	"github.com/sjawhar/envoy/internal/lint/internal/routes"
 )
 
 // Analyzer reports each function of package api that takes the mention sender's lock and
@@ -53,7 +55,7 @@ var Analyzer = &analysis.Analyzer{
 
 const (
 	// apiPackage is the package whose source and test files the rule reads.
-	apiPackage = "github.com/sjawhar/envoy/internal/dispatch/api"
+	apiPackage = routes.APIPackage
 	// census is the test file's variable that names the lock sites.
 	census = "mentionSenderLockSites"
 	// sender is the type whose mutex field, mutex, the census is of.
@@ -69,22 +71,18 @@ func run(pass *analysis.Pass) (any, error) {
 	if pass.Pkg.Path() != apiPackage {
 		return nil, nil
 	}
-	var files []*ast.File
-	var rows ast.Expr
-	tests := false
+	var files, tests []*ast.File
 	for _, file := range pass.Files {
 		if !strings.HasSuffix(pass.Fset.File(file.Pos()).Name(), "_test.go") {
 			files = append(files, file)
 			continue
 		}
-		tests = true
-		if value := packageValue(file, census); value != nil {
-			rows = value
-		}
+		tests = append(tests, file)
 	}
-	if !tests {
+	if len(tests) == 0 {
 		return nil, nil
 	}
+	rows := astread.Value(tests, census)
 	if rows == nil {
 		report.Absence(pass, token.NoPos, "no test file of package api declares %s, so nothing holds the claim model's names of the sender's lock sites to the source", census)
 		return nil, nil
@@ -153,23 +151,12 @@ type listedSite struct {
 // census or an entry in a form the rule cannot read is reported where it is, never passed over,
 // and ok is false when the census itself is such.
 func censusEntries(pass *analysis.Pass, rows ast.Expr) (listed []listedSite, ok bool) {
-	literal, ok := rows.(*ast.CompositeLit)
+	literal, ok := astread.Composite(pass, rows, census, "the functions it names")
 	if !ok {
-		report.Reportf(pass, rows.Pos(), "%s is no composite literal, so the rule cannot read the functions it names", census)
 		return nil, false
 	}
-	for _, element := range literal.Elts {
-		pair, ok := element.(*ast.KeyValueExpr)
-		if !ok {
-			report.Reportf(pass, element.Pos(), "an entry of %s the rule cannot read as a function's name and its lock site", census)
-			continue
-		}
-		key := pass.TypesInfo.Types[pair.Key].Value
-		if key == nil || key.Kind() != constant.String {
-			report.Reportf(pass, pair.Key.Pos(), "an entry of %s whose key the rule cannot read as a string constant", census)
-			continue
-		}
-		listed = append(listed, listedSite{name: constant.StringVal(key), at: pair.Key.Pos(), value: pair.Value})
+	for _, key := range astread.Keys(pass, literal, census, "a function's name and its lock site") {
+		listed = append(listed, listedSite{name: key.Name, at: key.At, value: key.Value})
 	}
 	return listed, true
 }
@@ -210,29 +197,6 @@ func senderMutexOf(pkg *types.Package) *types.Var {
 	for field := range fields.Fields() {
 		if field.Name() == mutex {
 			return field
-		}
-	}
-	return nil
-}
-
-// packageValue is the value of the package-level variable name that file declares one name to
-// one value, or nil.
-func packageValue(file *ast.File, name string) ast.Expr {
-	for _, declaration := range file.Decls {
-		general, ok := declaration.(*ast.GenDecl)
-		if !ok || general.Tok != token.VAR {
-			continue
-		}
-		for _, spec := range general.Specs {
-			value, ok := spec.(*ast.ValueSpec)
-			if !ok || len(value.Names) != len(value.Values) {
-				continue
-			}
-			for index, declared := range value.Names {
-				if declared.Name == name {
-					return value.Values[index]
-				}
-			}
 		}
 	}
 	return nil
@@ -298,11 +262,7 @@ func (s *source) local(expr ast.Expr) *types.Var {
 	if !ok {
 		return nil
 	}
-	object := s.info.Defs[ident]
-	if object == nil {
-		object = s.info.Uses[ident]
-	}
-	variable, ok := object.(*types.Var)
+	variable, ok := s.info.ObjectOf(ident).(*types.Var)
 	if !ok || variable.IsField() || variable.Parent() == nil || variable.Parent() == s.pkg.Scope() {
 		return nil
 	}

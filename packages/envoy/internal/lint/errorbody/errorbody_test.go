@@ -9,8 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/errorbody"
 )
 
-// The rule of the deleted TestNoSourceMakesACodeOrAnErrorBodyOutsideItsWriters, with its
-// sub-test's made-up code and body: an apicode.Code and an apicode.Condition literal, in api and
+// A made-up code and body: an apicode.Code and an apicode.Condition literal, in api and
 // in routes, and an errorBody literal outside the two writers (the plant in writeError, one at
 // package level, one of routes' own type, and one in a writeVersionedError of routes, which is not
 // api's writer) are reported; the writer's one literal, the test hooks' writer in api and in

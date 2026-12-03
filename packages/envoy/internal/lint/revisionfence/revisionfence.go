@@ -39,6 +39,7 @@ import (
 
 	"golang.org/x/tools/go/analysis"
 
+	"github.com/sjawhar/envoy/internal/lint/internal/astread"
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
 )
@@ -54,7 +55,7 @@ var Analyzer = &analysis.Analyzer{
 
 const (
 	// module is the prefix of every import path of this module.
-	module = "github.com/sjawhar/envoy/"
+	module = report.ModulePath + "/"
 	// refsPackage holds the fence and the writer outside it.
 	refsPackage = module + "internal/dispatch/refs"
 	// fenceFile declares the fence's statement and the writer that queues it.
@@ -179,7 +180,7 @@ func namesTheFence(pass *analysis.Pass, expression ast.Expr) bool {
 // revision test in the writer outside the fence.
 func judgeRefs(pass *analysis.Pass, folded *sqltext.Result, files map[string]*ast.File, fenced bool) {
 	if !fenced {
-		report.Absence(pass, declarationOf(files[fenceFile], "queueStand"), "%s queues no statement that writes a revision into document_block_versions, so no pass is fenced: it queues %s, the revision fence's statement, which asserts a revision only where the pass won the fence",
+		report.Absence(pass, astread.DeclarationOf(files[fenceFile], "queueStand"), "%s queues no statement that writes a revision into document_block_versions, so no pass is fenced: it queues %s, the revision fence's statement, which asserts a revision only where the pass won the fence",
 			fenceWriter, fenceStatement)
 	}
 	file := files[outsideFile]
@@ -209,33 +210,11 @@ func judgeRefs(pass *analysis.Pass, folded *sqltext.Result, files map[string]*as
 		if !ok {
 			return true
 		}
-		var name *ast.Ident
-		switch callee := call.Fun.(type) {
-		case *ast.Ident:
-			name = callee
-		case *ast.SelectorExpr:
-			name = callee.Sel
-		}
-		if name != nil && slices.Contains(revisionCalls, name.Name) {
-			report.Reportf(pass, call.Pos(), "%s carries a revision test (a call of %s): the item block pass is a writer outside the revision fence, which compares no revision it does not own", outsideWriter, name.Name)
+		if name := astread.CalledName(call.Fun); slices.Contains(revisionCalls, name) {
+			report.Reportf(pass, call.Pos(), "%s carries a revision test (a call of %s): the item block pass is a writer outside the revision fence, which compares no revision it does not own", outsideWriter, name)
 		}
 		return true
 	})
-}
-
-// declarationOf is where a missing fence is reported: the declaration of the function or method
-// named function in file, else file's package clause, else nowhere (token.NoPos), for a file gone
-// from its package.
-func declarationOf(file *ast.File, function string) token.Pos {
-	if file == nil {
-		return token.NoPos
-	}
-	for _, declared := range file.Decls {
-		if fn, ok := declared.(*ast.FuncDecl); ok && fn.Name.Name == function {
-			return fn.Pos()
-		}
-	}
-	return file.Package
 }
 
 // writesTheRevision reports whether a statement of document_block_versions, its text from the

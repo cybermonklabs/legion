@@ -33,7 +33,6 @@ package headsreads
 
 import (
 	"go/ast"
-	"go/constant"
 	"go/token"
 	"go/types"
 	"maps"
@@ -42,6 +41,7 @@ import (
 
 	"golang.org/x/tools/go/analysis"
 
+	"github.com/sjawhar/envoy/internal/lint/internal/astread"
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 )
 
@@ -68,6 +68,9 @@ const (
 	holdsCensus    = "processHolds"
 )
 
+// censusNames are the four censuses, in the order a missing one is reported.
+var censusNames = []string{readsCensus, answeredCensus, shapesCensus, holdsCensus}
+
 // headsRead is one row of resultsHeadsReads: the read's name, its one function and the name of
 // its statement, each with where the row says it.
 type headsRead struct {
@@ -91,26 +94,21 @@ func run(pass *analysis.Pass) (any, error) {
 	if pass.Pkg.Path() != deliveryPackage {
 		return nil, nil
 	}
-	var files []*ast.File
-	censuses := map[string]ast.Expr{}
-	tests := false
+	var files, tests []*ast.File
 	for _, file := range pass.Files {
 		if !strings.HasSuffix(pass.Fset.File(file.Pos()).Name(), "_test.go") {
 			files = append(files, file)
 			continue
 		}
-		tests = true
-		for _, name := range []string{readsCensus, answeredCensus, shapesCensus, holdsCensus} {
-			if value := packageValue(file, name); value != nil {
-				censuses[name] = value
-			}
-		}
+		tests = append(tests, file)
 	}
-	if !tests {
+	if len(tests) == 0 {
 		return nil, nil
 	}
+	censuses := map[string]ast.Expr{}
 	missing := false
-	for _, name := range []string{readsCensus, answeredCensus, shapesCensus, holdsCensus} {
+	for _, name := range censusNames {
+		censuses[name] = astread.Value(tests, name)
 		if censuses[name] == nil {
 			report.Absence(pass, token.NoPos, "no test file of package delivery declares %s, so the heads reads of the results path are held to no inventory", name)
 			missing = true
@@ -226,57 +224,16 @@ func run(pass *analysis.Pass) (any, error) {
 	return nil, nil
 }
 
-// packageValue is the value of the package-level variable name that file declares one name to
-// one value, or nil.
-func packageValue(file *ast.File, name string) ast.Expr {
-	for _, declaration := range file.Decls {
-		general, ok := declaration.(*ast.GenDecl)
-		if !ok || general.Tok != token.VAR {
-			continue
-		}
-		for _, spec := range general.Specs {
-			value, ok := spec.(*ast.ValueSpec)
-			if !ok || len(value.Names) != len(value.Values) {
-				continue
-			}
-			for index, declared := range value.Names {
-				if declared.Name == name {
-					return value.Values[index]
-				}
-			}
-		}
-	}
-	return nil
-}
-
-// stringValue is the value of expr where it is a string constant.
-func stringValue(pass *analysis.Pass, expr ast.Expr) (string, bool) {
-	value := pass.TypesInfo.Types[expr].Value
-	if value == nil || value.Kind() != constant.String {
-		return "", false
-	}
-	return constant.StringVal(value), true
-}
-
-// compositeOf is the census's literal, or a report at it where it is none.
-func compositeOf(pass *analysis.Pass, census string, value ast.Expr) (*ast.CompositeLit, bool) {
-	literal, ok := value.(*ast.CompositeLit)
-	if !ok {
-		report.Reportf(pass, value.Pos(), "%s is no composite literal, so the rule cannot read the names it holds", census)
-	}
-	return literal, ok
-}
-
 // stringList is each string constant of a census that is a list of names. An element the rule
 // cannot read is reported where it is.
 func stringList(pass *analysis.Pass, census string, value ast.Expr) ([]named, bool) {
-	literal, ok := compositeOf(pass, census, value)
+	literal, ok := astread.Composite(pass, value, census, "the names it holds")
 	if !ok {
 		return nil, false
 	}
 	var names []named
 	for _, element := range literal.Elts {
-		name, ok := stringValue(pass, element)
+		name, ok := astread.StringValue(pass, element)
 		if !ok {
 			report.Reportf(pass, element.Pos(), "an entry of %s the rule cannot read as a string constant", census)
 			continue
@@ -288,7 +245,7 @@ func stringList(pass *analysis.Pass, census string, value ast.Expr) ([]named, bo
 
 // holdEntries is each entry of processHolds, a map of a type's name to the fields it holds.
 func holdEntries(pass *analysis.Pass, value ast.Expr) ([]processHold, bool) {
-	literal, ok := compositeOf(pass, holdsCensus, value)
+	literal, ok := astread.Composite(pass, value, holdsCensus, "the names it holds")
 	if !ok {
 		return nil, false
 	}
@@ -297,7 +254,7 @@ func holdEntries(pass *analysis.Pass, value ast.Expr) ([]processHold, bool) {
 		pair, ok := element.(*ast.KeyValueExpr)
 		var name string
 		if ok {
-			name, ok = stringValue(pass, pair.Key)
+			name, ok = astread.StringValue(pass, pair.Key)
 		}
 		if !ok {
 			report.Reportf(pass, element.Pos(), "an entry of %s whose type the rule cannot read as a string constant", holdsCensus)
@@ -316,7 +273,7 @@ func holdEntries(pass *analysis.Pass, value ast.Expr) ([]processHold, bool) {
 // readRows is each row of resultsHeadsReads, by its read, function and statement fields, keyed or
 // in their places. A row whose field the rule cannot read as a string constant is reported.
 func readRows(pass *analysis.Pass, value ast.Expr) ([]headsRead, bool) {
-	literal, ok := compositeOf(pass, readsCensus, value)
+	literal, ok := astread.Composite(pass, value, readsCensus, "the names it holds")
 	if !ok {
 		return nil, false
 	}
@@ -357,7 +314,7 @@ func readRows(pass *analysis.Pass, value ast.Expr) ([]headsRead, bool) {
 			expr := fields[field.name]
 			text, ok := "", expr != nil
 			if ok {
-				text, ok = stringValue(pass, expr)
+				text, ok = astread.StringValue(pass, expr)
 			}
 			if !ok {
 				report.Reportf(pass, row.Pos(), "a row of %s whose %s field the rule cannot read as a string constant", readsCensus, field.name)

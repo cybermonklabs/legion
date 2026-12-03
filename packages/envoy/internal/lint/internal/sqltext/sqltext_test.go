@@ -50,7 +50,7 @@ var statements = &analysis.Analyzer{
 	},
 }
 
-// The statements of each shape the module scan read (sqlStatementsByFunction over literalText):
+// The statements of each shape the fold reads, each with its function or value:
 // a literal, a + chain with a constant of another package and with a variable of another package
 // through its fact, a gap padded and filled with the literals within it, a keyword split across
 // a +, the names of a declaration and of a method, and the names it does not read: a local, a

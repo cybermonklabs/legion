@@ -14,7 +14,7 @@
 // that uses it.
 //
 // It also holds the register of the store's writers, each beside the test that drives its lock
-// steps (StoreWriteCallSites), which graphstore's and graphcensus's tests both read.
+// steps (StoreWriteCallSites), which graphcensus's tests and the code-rule analyzer storewriters read.
 package lockstep
 
 import (

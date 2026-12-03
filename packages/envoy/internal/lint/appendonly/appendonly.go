@@ -45,10 +45,6 @@ var Analyzer = &analysis.Analyzer{
 	Run:  run,
 }
 
-// modulePath is the import path of the module, packages/envoy, whose constants a qualified name
-// is read through.
-const modulePath = "github.com/sjawhar/envoy"
-
 // sqlIdentifier matches one SQL identifier: a bare one, or a quoted one, inside which a doubled
 // quote stands for one.
 const sqlIdentifier = `(?:[a-z_][a-z0-9_$]*|"(?:[^"]|"")+")`
@@ -197,6 +193,29 @@ func removalsIn(value built) map[removal]token.Pos {
 			removals[found] = verb.pos
 		}
 	}
+	return removals
+}
+
+// Removal is one statement of a SQL text that takes rows out of the store: the line its verb is
+// on, counted from 1, and the clause from its verb to the store's table, its whitespace
+// collapsed.
+type Removal struct {
+	Line   int
+	Clause string
+}
+
+// Removals is each statement of text, a SQL text a file holds whole (a migration), that takes
+// rows out of the store once its SQL comments are gone, each once, sorted by line and then by
+// clause: the rule the analyzer holds each string of the module's Go to.
+func Removals(text string) []Removal {
+	found := removalsIn(built{{text: text, line: 1, multiline: true}})
+	removals := make([]Removal, 0, len(found))
+	for removal := range found {
+		removals = append(removals, Removal{Line: removal.line, Clause: removal.clause})
+	}
+	slices.SortFunc(removals, func(a, b Removal) int {
+		return cmp.Or(cmp.Compare(a.Line, b.Line), strings.Compare(a.Clause, b.Clause))
+	})
 	return removals
 }
 
@@ -486,7 +505,7 @@ func (e evaluation) value(expression ast.Expr) []built {
 		return e.named(x)
 	case *ast.SelectorExpr:
 		if object, ok := e.scan.pass.TypesInfo.Uses[x.Sel].(*types.Const); ok && object.Pkg() != nil &&
-			(object.Pkg().Path() == modulePath || strings.HasPrefix(object.Pkg().Path(), modulePath+"/")) {
+			report.InModule(object.Pkg().Path()) {
 			if text, ok := stringValue(object); ok {
 				return e.borrowed(x, []built{{{text: text}}})
 			}

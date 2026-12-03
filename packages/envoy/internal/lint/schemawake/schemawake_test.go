@@ -15,8 +15,7 @@ var packages = []string{
 	"github.com/sjawhar/envoy/cmd/dispatch",
 }
 
-// The rule of the parsing part of the deleted TestTheInstalledSchemaIsOneAtomicValue
-// (requireTheRegistrationIsAWake): the server's main.go registering a Handle of the schema's
+// The server's main.go registering a Handle of the schema's
 // channel, by schemanodes.Channel or by a literal of its value, under Handle or a name ending in
 // it, is reported; schemanodes' one Wake, the server's RegisterWake(listenerHub), a Wake of the
 // channel in main.go, a Handle of another channel or a route, one installer that closes the

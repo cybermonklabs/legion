@@ -1,15 +1,15 @@
 package projectionwrites
 
 import (
-	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
-	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/analysis/analysistest"
+
+	"github.com/sjawhar/envoy/internal/lint/internal/linttest"
 )
 
 // main is the file of the testdata's main package, whose functions the rows' census names.
@@ -38,7 +38,7 @@ var census = Census{
 // not api, and a test package that imports a test helper.
 var roots = []string{"github.com/sjawhar/envoy/cmd/server", "github.com/sjawhar/envoy/internal/dispatch/refs", "github.com/sjawhar/envoy/internal/tested"}
 
-// The rule of the deleted TestNoProjectionRowIsWrittenWithoutTheStore's source scan: the // want
+// The // want
 // rows of the main package cmd/server hold each branch (an insert, a delete, an update of a
 // projected column, an unreadable set list and assignment, an anchor's artifact_id key, a write in
 // a literal, a write whose table is built at run time unnamed, named and held, named with other
@@ -53,7 +53,7 @@ var roots = []string{"github.com/sjawhar/envoy/cmd/server", "github.com/sjawhar/
 func TestEveryHeldWriteIsCoveredByAStoreWrite(t *testing.T) {
 	t.Parallel()
 	helper := "internal/tested [internal/tested.test]: internal/helper/helper.go:7: projectionwrites: "
-	expect(t, reported(t, analysistest.TestData(), newAnalyzer(census), roots...),
+	linttest.Expect(t, linttest.ReportedElsewhere(t, analysistest.TestData(), newAnalyzer(census), roots...),
 		helper+"delete from comments inside helper.PlantedCommentPurge, which no store write reaches",
 		helper+"internal/helper/helper.go#helper.PlantedCommentPurge makes, unmakes or sets a projected column of a comments row (delete from comments at line 7), and it is none of the 3 writers of comments the rule names",
 	)
@@ -91,9 +91,9 @@ func TestAWriterCoveredAboveWithNoEntryIsReportedBelow(t *testing.T) {
 	t.Parallel()
 	uncovered := census
 	uncovered.CoveredAbove = nil
-	got := reported(t, analysistest.TestData(), newAnalyzer(uncovered), roots...)
+	got := linttest.ReportedElsewhere(t, analysistest.TestData(), newAnalyzer(uncovered), roots...)
 	got = slices.DeleteFunc(got, func(line string) bool { return strings.HasPrefix(line, "internal/tested ") })
-	expect(t, got,
+	linttest.Expect(t, got,
 		"internal/dispatch/refs_test [internal/dispatch/refs.test]: internal/dispatch/refs/refs.go:7: projectionwrites: update block_refs setting source_seq (the link's tuple, as its legacy_source_seq) inside refs.queueStamp, which no store write reaches: "+
 			"a row of a projected table is made, unmade or given a column a tuple projects only beside the store write that states it. Where a caller in a package above covers it, name it in projectionwrites.CoveredAbove, as {Writer: internal/dispatch/refs/refs.go#refs.queueStamp, Caller: <the covering caller>}",
 	)
@@ -110,7 +110,7 @@ func TestAStaleEntryOfCoveredAboveIsReportedWhereTheCallerIs(t *testing.T) {
 		{Writer: Function{"internal/dispatch/refs/refs.go", "refs.queueOther"}, Caller: Function{"internal/dispatch/api/api.go", "api.*server.otherDelivery"}, Through: "refs.QueueOther"},
 	}}
 	root := "cmd/server: internal/dispatch/"
-	expect(t, reported(t, filepath.Join(analysistest.TestData(), "stale"), newAnalyzer(stale),
+	linttest.Expect(t, linttest.ReportedElsewhere(t, filepath.Join(analysistest.TestData(), "stale"), newAnalyzer(stale),
 		"github.com/sjawhar/envoy/cmd/server", "github.com/sjawhar/envoy/internal/dispatch/refs"),
 		root+"api/api.go:12: projectionwrites: projectionwrites.CoveredAbove names internal/dispatch/api/api.go#api.*server.answerCommentDelivery as covering internal/dispatch/refs/refs.go#refs.queueStamp, and it no longer calls a store writer",
 		root+"api/api.go:17: projectionwrites: projectionwrites.CoveredAbove names internal/dispatch/api/api.go#api.*server.otherDelivery as covering internal/dispatch/refs/refs.go#refs.queueOther through refs.QueueOther, and it no longer reaches that writer",
@@ -135,74 +135,5 @@ func TestEveryEntryNamesAFileOfTheModule(t *testing.T) {
 		if _, err := os.Stat(filepath.Join("..", "..", "..", filepath.FromSlash(entry.File))); err != nil {
 			t.Errorf("%s names %s, which is no file of the module: %v", entry.Name, entry.File, err)
 		}
-	}
-}
-
-// recorder takes analysistest's complaints in place of a *testing.T, so a test can judge a
-// diagnostic that analysistest cannot match to a // want row: one a root reports in a file of
-// another package.
-type recorder struct {
-	complaints []string
-}
-
-func (r *recorder) Errorf(format string, args ...any) {
-	r.complaints = append(r.complaints, fmt.Sprintf(format, args...))
-}
-
-// reported runs a over patterns of dir, holding each // want row of a pass's own files as
-// analysistest holds it, and returns each diagnostic a pass reports in a file of another package
-// as "<pass>: <file>:<line>: <message>", the pass named by its package's ID and the file by its
-// path in the module, each less the module's path, sorted.
-func reported(t *testing.T, dir string, a *analysis.Analyzer, patterns ...string) []string {
-	t.Helper()
-	var complaints recorder
-	results := analysistest.Run(&complaints, dir, a, patterns...)
-	module := filepath.Join(dir, "src", "github.com", "sjawhar", "envoy")
-	var got, elsewhere []string
-	for _, result := range results {
-		if result.Pass == nil {
-			continue
-		}
-		own := map[string]bool{}
-		for _, file := range result.Pass.Files {
-			own[result.Pass.Fset.File(file.Pos()).Name()] = true
-		}
-		for _, diagnostic := range result.Diagnostics {
-			at := result.Pass.Fset.Position(diagnostic.Pos)
-			if own[at.Filename] {
-				continue
-			}
-			file, err := filepath.Rel(module, at.Filename)
-			if err != nil {
-				t.Fatal(err)
-			}
-			pass := strings.ReplaceAll(result.Action.Package.ID, "github.com/sjawhar/envoy/", "")
-			got = append(got, fmt.Sprintf("%s: %s:%d: %s", pass, filepath.ToSlash(file), at.Line, diagnostic.Message))
-			elsewhere = append(elsewhere, fmt.Sprintf(":%d:%d: unexpected diagnostic: %s", at.Line, at.Column, diagnostic.Message))
-		}
-	}
-	// analysistest matches a diagnostic to the // want rows of the reporting pass's own files
-	// alone, so it takes each of those for unexpected. Anything else it says is a fault.
-	for _, complaint := range complaints.complaints {
-		if !slices.ContainsFunc(elsewhere, func(suffix string) bool { return strings.HasSuffix(complaint, suffix) }) {
-			t.Errorf("analysistest: %s", complaint)
-		}
-	}
-	slices.Sort(got)
-	return got
-}
-
-// expect holds got to want, line by line, each line of want the start of its line of got.
-func expect(t *testing.T, got []string, want ...string) {
-	t.Helper()
-	matches := len(got) == len(want)
-	for index := range want {
-		if !matches {
-			break
-		}
-		matches = strings.HasPrefix(got[index], want[index])
-	}
-	if !matches {
-		t.Errorf("the roots report in other packages' files\n\t%s\nwant lines starting\n\t%s", strings.Join(got, "\n\t"), strings.Join(want, "\n\t"))
 	}
 }

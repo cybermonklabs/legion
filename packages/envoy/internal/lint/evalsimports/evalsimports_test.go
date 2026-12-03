@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/evalsimports"
 )
 
-// The rule of the deleted TestTheReadingImportsNothingItIsComparedWith: an import of a package of
+// An import of a package of
 // this module by a non-test file of the reading or its command is reported, named as the
 // computation the reading is compared with where it is one of them or below one (the plant,
 // legion/metrics, among them), and as a package of this module otherwise, in any form of import

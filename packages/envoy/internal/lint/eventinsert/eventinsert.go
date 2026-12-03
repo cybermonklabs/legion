@@ -33,12 +33,12 @@ import (
 	"go/token"
 	"maps"
 	"path"
-	"regexp"
 	"slices"
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
 
+	"github.com/sjawhar/envoy/internal/lint/internal/program"
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 	"github.com/sjawhar/envoy/internal/lint/internal/sqltext"
 )
@@ -64,10 +64,6 @@ var Writers = map[string]int{
 	"internal/dispatch/legion/legiontest/legiontest.go": 1,
 }
 
-// eventInsert is an insert into the table events. Its words are apart by \s+, so this source
-// folds to no insert of its own.
-var eventInsert = regexp.MustCompile(`\binsert\s+into\s+events\b`)
-
 func run(pass *analysis.Pass) (any, error) {
 	folded := pass.ResultOf[sqltext.Analyzer].(*sqltext.Result)
 	held := map[string]int{}
@@ -85,9 +81,10 @@ func run(pass *analysis.Pass) (any, error) {
 			writers[site.Path] = file
 		}
 		for _, statement := range file.Statements() {
-			// The text is folded to one space between words, so a match holds "into events"; the
-			// needle is no insert of its own, which this package's own pass would report.
-			if !strings.Contains(statement.Text, "into events") || !eventInsert.MatchString(statement.Text) {
+			// The text is folded to one space between words, so a match of package program's
+			// pattern of an insert into events holds "into events"; the needle is no insert of its
+			// own, which this package's own pass would report.
+			if !strings.Contains(statement.Text, "into events") || !program.EventInsertStatement.MatchString(statement.Text) {
 				continue
 			}
 			if writer {
@@ -100,7 +97,7 @@ func run(pass *analysis.Pass) (any, error) {
 				"internal/dispatch/events/broker.go", "internal/dispatch/legion/legiontest/legiontest.go", statement.Text)
 		}
 	}
-	within, ok := strings.CutPrefix(pass.Pkg.Path(), "github.com/sjawhar/envoy/")
+	within, ok := strings.CutPrefix(pass.Pkg.Path(), report.ModulePath+"/")
 	if !ok {
 		return nil, nil
 	}

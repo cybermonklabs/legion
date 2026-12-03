@@ -20,10 +20,10 @@ import (
 // the argument of a fmt.Sprintf verb at one. What such a write sets, and whether a store write
 // must cover it, is the rule's to read from the text kept here.
 
-// projectionWriteHead matches the head of every statement that writes a projected table: an
+// ProjectionWriteHead matches the head of every statement that writes a projected table: an
 // insert or a delete, which makes or unmakes a row, and an update, which changes columns of a row
-// that is already there.
-var projectionWriteHead = regexp.MustCompile(`(?is)\b(insert\s+into|delete\s+from|update)\s+(?:only\s+)?(` +
+// that is already there. Its first group is the verb, its second the table.
+var ProjectionWriteHead = regexp.MustCompile(`(?is)\b(insert\s+into|delete\s+from|update)\s+(?:only\s+)?(` +
 	literalAlternation(slices.Sorted(maps.Keys(censustest.ProjectedColumns))) + `)\b`)
 
 // literalAlternation is a regular expression matching any one of words, each read literally.
@@ -44,11 +44,11 @@ var (
 )
 
 // How a statement's text goes on past its table, by its verb's first word: an update's alias and
-// set, a delete's alias and where, using or returning or nothing more, an insert's column list or
-// rows. A head followed by anything else (`update %s: %w`, or a write step's description,
-// `"update " + table + " anchor"`) is prose and no statement.
+// set (UpdateGoesOn, which ends at the set), a delete's alias and where, using or returning or
+// nothing more, an insert's column list or rows. A head followed by anything else (`update %s:
+// %w`, or a write step's description, `"update " + table + " anchor"`) is prose and no statement.
 var (
-	updateGoesOn = regexp.MustCompile(`(?is)^\s+(?:(?:as\s+)?\w+\s+)?set\b`)
+	UpdateGoesOn = regexp.MustCompile(`(?is)^\s+(?:(?:as\s+)?\w+\s+)?set\b`)
 	deleteGoesOn = regexp.MustCompile(`(?is)^(?:\s+(?:as\s+)?\w+)?\s*(?:$|;|\b(?:where|using|returning)\b)`)
 	insertGoesOn = regexp.MustCompile(`(?is)^(?:\s+as\s+\w+)?\s*(?:\(|\b(?:select|values|default\s+values|overriding|with)\b)`)
 )
@@ -57,7 +57,7 @@ var (
 func goesOn(verb, rest string) bool {
 	switch strings.Fields(verb)[0] {
 	case "update":
-		return updateGoesOn.MatchString(rest)
+		return UpdateGoesOn.MatchString(rest)
 	case "delete":
 		return deleteGoesOn.MatchString(rest)
 	case "insert":
@@ -66,8 +66,8 @@ func goesOn(verb, rest string) bool {
 	return false
 }
 
-// verbOf is the verb a head's match spells, lower-cased, its words one space apart.
-func verbOf(text string) string {
+// VerbOf is the verb a head's match spells, lower-cased, its words one space apart.
+func VerbOf(text string) string {
 	return strings.ToLower(strings.Join(strings.Fields(text), " "))
 }
 
@@ -129,7 +129,7 @@ func (b *builder) concatenatedTableWrites(parts []ast.Expr) []RuntimeWrite {
 				rest.WriteString("{" + types.ExprString(part) + "}")
 			}
 		}
-		verb := verbOf(text[head[2]:head[3]])
+		verb := VerbOf(text[head[2]:head[3]])
 		if !goesOn(verb, rest.String()) {
 			continue
 		}
@@ -153,7 +153,7 @@ func (b *builder) formattedTableWrites(call *ast.CallExpr) []RuntimeWrite {
 	var found []RuntimeWrite
 	for _, head := range formattedTableHead.FindAllStringSubmatchIndex(format, -1) {
 		rest := format[head[1]:]
-		verb := verbOf(format[head[2]:head[3]])
+		verb := VerbOf(format[head[2]:head[3]])
 		if !goesOn(verb, rest) {
 			continue
 		}

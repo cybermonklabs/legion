@@ -229,9 +229,9 @@ const detachedWork = "goDetached"
 // no statement a rule refuses; a statement's text has its whitespace collapsed, so \s+ matches
 // the one space it holds.
 var (
-	// writeStatement is SQL that writes a row: an insert, an update (not a FOR UPDATE lock), a
+	// WriteStatement is SQL that writes a row: an insert, an update (not a FOR UPDATE lock), a
 	// delete, a merge or a truncate, anywhere in the statement, a CTE's included.
-	writeStatement = regexp.MustCompile(`\b(?:insert\s+into|delete\s+from|merge\s+into|truncate)\b|\bupdate\s+[a-z_."]+(?:\s+(?:as\s+)?[a-z_]+)?\s+set\b`)
+	WriteStatement = regexp.MustCompile(`\b(?:insert\s+into|delete\s+from|merge\s+into|truncate)\b|\bupdate\s+[a-z_."]+(?:\s+(?:as\s+)?[a-z_]+)?\s+set\b`)
 	// writingCall matches a call of a SQL function of WritingSQLFunctions.
 	writingCall = regexp.MustCompile(`\b(?:` + strings.Join(WritingSQLFunctions, "|") + `)\s*\(`)
 )
@@ -240,7 +240,7 @@ var (
 // write statement anywhere in it, or a call of a SQL function that writes one, which a select runs
 // as surely as an insert.
 func Writes(statement string) bool {
-	return writeStatement.MatchString(statement) || writingCall.MatchString(statement)
+	return WriteStatement.MatchString(statement) || writingCall.MatchString(statement)
 }
 
 // apiPackage is the package whose route table names the keyed routes.
@@ -262,13 +262,8 @@ func run(pass *analysis.Pass) (any, error) {
 	for _, unread := range result.Routes.Unreadable {
 		program.Report(pass, unread.Site, "the route reader cannot read a declaration of package api (%s), so the rule cannot tell whether its route is keyed or what serves it", unread.Why)
 	}
-	for index := range result.Routes.Declarations {
-		declaration := &result.Routes.Declarations[index]
-		for _, unread := range declaration.Unread {
-			if slices.Contains(unreadFields, unread.Field) {
-				program.Report(pass, unread.Site, "the route reader cannot read the %s of a route of package api (%s), so the rule cannot tell whether the route is keyed or what serves it", unread.Field, unread.Why)
-			}
-		}
+	for unread := range result.Routes.UnreadFields(unreadFields...) {
+		program.Report(pass, unread.Site, "the route reader cannot read the %s of a route of package api (%s), so the rule cannot tell whether the route is keyed or what serves it", unread.Field, unread.Why)
 	}
 	g := &guard{
 		program:  p,
@@ -330,10 +325,8 @@ func (g *guard) walk(fn *program.Func) {
 		if detached(call) {
 			continue
 		}
-		for _, callees := range [][]*program.Func{call.Named, call.Stored, call.Passed} {
-			for _, callee := range callees {
-				g.walk(callee)
-			}
+		for callee := range call.Targets() {
+			g.walk(callee)
 		}
 	}
 }
@@ -400,21 +393,19 @@ func (g *guard) report(pass *analysis.Pass, functions []*program.Func) {
 	}
 	for _, fn := range functions {
 		for _, call := range fn.Calls {
-			for _, callees := range copylockorder.Callees(call) {
-				for _, callee := range callees {
-					index, carries := g.carriers[callee]
-					switch {
-					case !carries:
-					case call.Call.Flags&program.ReadArgs == 0:
-						refuse(fn, call.Call.At, "a call of %s, which runs the statement its argument %d names on a bare pool, and the program summary holds no argument of this call: teach package program to read it", callee.Name, index)
-					case index < call.Call.Arity:
-						argument := slices.IndexFunc(call.Call.Args, func(argument program.Arg) bool { return argument.Index == index })
-						if argument < 0 {
-							judge(fn, call.Call.At, "", false, "statement for "+callee.Name)
-							continue
-						}
-						judge(fn, call.Call.At, call.Call.Args[argument].Text, call.Call.Args[argument].Known, "statement for "+callee.Name)
+			for callee := range copylockorder.Callees(call) {
+				index, carries := g.carriers[callee]
+				switch {
+				case !carries:
+				case call.Call.Flags&program.ReadArgs == 0:
+					refuse(fn, call.Call.At, "a call of %s, which runs the statement its argument %d names on a bare pool, and the program summary holds no argument of this call: teach package program to read it", callee.Name, index)
+				case index < call.Call.Arity:
+					argument := slices.IndexFunc(call.Call.Args, func(argument program.Arg) bool { return argument.Index == index })
+					if argument < 0 {
+						judge(fn, call.Call.At, "", false, "statement for "+callee.Name)
+						continue
 					}
+					judge(fn, call.Call.At, call.Call.Args[argument].Text, call.Call.Args[argument].Known, "statement for "+callee.Name)
 				}
 			}
 		}

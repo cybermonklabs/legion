@@ -33,6 +33,7 @@ import (
 
 	"golang.org/x/tools/go/analysis"
 
+	"github.com/sjawhar/envoy/internal/lint/internal/astread"
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
 )
 
@@ -70,14 +71,13 @@ func run(pass *analysis.Pass) (any, error) {
 	if !tests {
 		return nil, nil
 	}
-	value := censusValue(pass)
+	value := astread.Value(pass.Files, census)
 	if value == nil {
 		report.Absence(pass, token.NoPos, "no test file of package delivery declares %s with a value, so nothing holds the kinds the change log's check constraint must admit to the package's %s constants", census, kindPrefix)
 		return nil, nil
 	}
-	literal, isLiteral := value.(*ast.CompositeLit)
+	literal, isLiteral := astread.Composite(pass, value, census, "the kinds it names")
 	if !isLiteral {
-		report.Reportf(pass, value.Pos(), "%s is no composite literal, so the rule cannot read the kinds it names", census)
 		return nil, nil
 	}
 
@@ -153,33 +153,4 @@ func kindNamed(pass *analysis.Pass, element ast.Expr, kinds []kind) *types.Const
 		return nil
 	}
 	return object
-}
-
-// censusValue is the value a file of the pass declares the package-level changeKinds with, or
-// nil.
-func censusValue(pass *analysis.Pass) ast.Expr {
-	variable, _ := pass.Pkg.Scope().Lookup(census).(*types.Var)
-	if variable == nil {
-		return nil
-	}
-	for _, file := range pass.Files {
-		for _, declaration := range file.Decls {
-			general, isGeneral := declaration.(*ast.GenDecl)
-			if !isGeneral || general.Tok != token.VAR {
-				continue
-			}
-			for _, spec := range general.Specs {
-				value, isValue := spec.(*ast.ValueSpec)
-				if !isValue || len(value.Names) != len(value.Values) {
-					continue
-				}
-				for index, name := range value.Names {
-					if pass.TypesInfo.Defs[name] == variable {
-						return value.Values[index]
-					}
-				}
-			}
-		}
-	}
-	return nil
 }

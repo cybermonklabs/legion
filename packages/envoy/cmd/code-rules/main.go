@@ -1,6 +1,5 @@
 // Command code-rules judges the module's Go code by its code rules: it runs every analyzer of
-// lint.Analyzers, each the rule of a test that once checked it by reading the source. Every rule
-// is its analyzer's; the command states none of its own.
+// lint.Analyzers. Every rule is its analyzer's; the command states none of its own.
 //
 // Usage:
 //

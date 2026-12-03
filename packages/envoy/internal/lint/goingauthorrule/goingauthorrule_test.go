@@ -12,8 +12,7 @@ import (
 // apiPackage is the package of the going routes.
 const apiPackage = "github.com/sjawhar/envoy/internal/dispatch/api"
 
-// The rule of the deleted source-reading part of requireOneAuthorRule
-// (TestNoReadAnswersANodeTheActingPersonMayNotSee): a func goingActorNamesSomebody in the going
+// A func goingActorNamesSomebody in the going
 // routes (the plant) is reported, and so is each call of graphstore.ProvesAuthor or
 // graphstore.NamesCredential beyond the one; the asker's one call, the run's owner's one call, a
 // call a comment names and a method of the copy's name are not.

@@ -12,13 +12,14 @@ import (
 
 	"golang.org/x/tools/go/analysis/analysistest"
 
+	"github.com/sjawhar/envoy/internal/lint/internal/linttest"
 	"github.com/sjawhar/envoy/internal/lint/paralleltests"
 )
 
 // module is the import path of this module, packages/envoy.
 const module = "github.com/sjawhar/envoy"
 
-// The rule of the deleted TestEveryTestCallsParallelOrSaysWhyNot, one in each package of
+// In each package of
 // paralleltests.Packages, over a census package's internal and external test files: a test that
 // neither calls t.Parallel() first nor gives a reason is reported (one that calls it after another
 // statement, on another test's *testing.T, in a defer or in a subtest alone, one whose marker gives
@@ -41,15 +42,6 @@ func TestEachTestThatBreaksTheRuleIsReported(t *testing.T) {
 		module+"/internal/other")
 }
 
-// recorder takes analysistest's complaints in place of a *testing.T.
-type recorder struct {
-	errors []string
-}
-
-func (r *recorder) Errorf(format string, args ...any) {
-	r.errors = append(r.errors, fmt.Sprintf(format, args...))
-}
-
 // unexpected is analysistest's complaint for a diagnostic no // want row matched. A diagnostic in
 // a file the build leaves out is one, since analysistest reads no // want row of such a file.
 var unexpected = regexp.MustCompile(`^(\S+):\d+:\d+: unexpected diagnostic: paralleltests: `)
@@ -61,9 +53,9 @@ var unexpected = regexp.MustCompile(`^(\S+):\d+:\d+: unexpected diagnostic: para
 func diagnostics(t *testing.T, dir, pattern string) []string {
 	t.Helper()
 	moduleDir := filepath.Join(dir, "src", filepath.FromSlash(module))
-	var complaints recorder
+	var complaints linttest.Recorder
 	results := analysistest.Run(&complaints, dir, paralleltests.Analyzer, pattern)
-	for _, complaint := range complaints.errors {
+	for _, complaint := range complaints.Complaints {
 		if !unexpected.MatchString(complaint) {
 			t.Errorf("analysistest: %s", complaint)
 		}

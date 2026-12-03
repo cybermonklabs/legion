@@ -79,7 +79,7 @@ var nodePairs = []nodePair{
 // the same nodes in opposite orders both commit, over two nodes of one kind and over two
 // projected kinds, that a write waits at each step of the order and not at a later one, and that
 // the projections' foreign key orders nothing. That the order is written down where every other
-// writer reads it, the revision fence's step among it, is the code rule lockorderdoc
+// writer reads it, the revision fence's step among it, is the code-rule analyzer lockorderdoc
 // (internal/lint/lockorderdoc).
 func TestEveryStoreWriteTakesOneLockOrder(t *testing.T) {
 	ctx := context.Background()

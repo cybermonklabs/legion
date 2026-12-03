@@ -28,15 +28,15 @@ package searchcallers
 
 import (
 	"go/ast"
-	"go/constant"
 	"go/token"
-	"go/types"
 	"slices"
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
 
+	"github.com/sjawhar/envoy/internal/lint/internal/astread"
 	"github.com/sjawhar/envoy/internal/lint/internal/report"
+	"github.com/sjawhar/envoy/internal/lint/internal/routes"
 )
 
 // Analyzer reports each declaration of package api that names runSearch and that
@@ -50,7 +50,7 @@ var Analyzer = &analysis.Analyzer{
 
 const (
 	// apiPackage is the package whose source and test files the rule reads.
-	apiPackage = "github.com/sjawhar/envoy/internal/dispatch/api"
+	apiPackage = routes.APIPackage
 	// census is the test file's variable that names the entry points the record test drives.
 	census = "searchEntryPoints"
 	// entryPoint is the name of the function whose callers the census names.
@@ -132,57 +132,17 @@ func run(pass *analysis.Pass) (any, error) {
 // A census or a key in a form the rule cannot read is reported where it is, never passed over,
 // and ok is false when the census is gone or is no composite literal.
 func censusEntries(pass *analysis.Pass) (listed []entry, ok bool) {
-	value := censusValue(pass)
+	value := astread.Value(pass.Files, census)
 	if value == nil {
 		report.Absence(pass, token.NoPos, "no test file of package api declares %s with a value, so nothing holds the callers of %s to the entry points the record test drives", census, entryPoint)
 		return nil, false
 	}
-	literal, isLiteral := value.(*ast.CompositeLit)
+	literal, isLiteral := astread.Composite(pass, value, census, "the entry points it names")
 	if !isLiteral {
-		report.Reportf(pass, value.Pos(), "%s is no composite literal, so the rule cannot read the entry points it names", census)
 		return nil, false
 	}
-	for _, element := range literal.Elts {
-		pair, isPair := element.(*ast.KeyValueExpr)
-		if !isPair {
-			report.Reportf(pass, element.Pos(), "an entry of %s the rule cannot read as an entry point's name and its sources", census)
-			continue
-		}
-		key := pass.TypesInfo.Types[pair.Key].Value
-		if key == nil || key.Kind() != constant.String {
-			report.Reportf(pass, pair.Key.Pos(), "an entry of %s whose key the rule cannot read as a string constant", census)
-			continue
-		}
-		listed = append(listed, entry{name: constant.StringVal(key), at: pair.Key.Pos()})
+	for _, key := range astread.Keys(pass, literal, census, "an entry point's name and its sources") {
+		listed = append(listed, entry{name: key.Name, at: key.At})
 	}
 	return listed, true
-}
-
-// censusValue is the value a file of the pass declares the package-level searchEntryPoints with,
-// or nil.
-func censusValue(pass *analysis.Pass) ast.Expr {
-	variable, _ := pass.Pkg.Scope().Lookup(census).(*types.Var)
-	if variable == nil {
-		return nil
-	}
-	for _, file := range pass.Files {
-		for _, declaration := range file.Decls {
-			general, isGeneral := declaration.(*ast.GenDecl)
-			if !isGeneral || general.Tok != token.VAR {
-				continue
-			}
-			for _, spec := range general.Specs {
-				value, isValue := spec.(*ast.ValueSpec)
-				if !isValue || len(value.Names) != len(value.Values) {
-					continue
-				}
-				for index, name := range value.Names {
-					if pass.TypesInfo.Defs[name] == variable {
-						return value.Values[index]
-					}
-				}
-			}
-		}
-	}
-	return nil
 }

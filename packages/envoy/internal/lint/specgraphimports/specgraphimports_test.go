@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/lint/specgraphimports"
 )
 
-// The rule of the deleted TestSpecgraphReachesNoStore: an import of a non-test file of specgraph
+// An import of a non-test file of specgraph
 // that reaches a refused package is reported, naming what it brings in: a package below api
 // directly, graphstore (blank) with the pgx package it imports, and a package that is none of them
 // but imports a package below store (the plant's shape, a reach through the closure); the standard

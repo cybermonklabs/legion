@@ -58,7 +58,7 @@ var Analyzer = &analysis.Analyzer{
 
 const (
 	// module is the prefix of every import path of this module.
-	module = "github.com/sjawhar/envoy/"
+	module = report.ModulePath + "/"
 	// graphstorePackage declares the store's writers.
 	graphstorePackage = module + "internal/dispatch/graphstore"
 	// dispatchPrefix is the prefix a key's file drops.
