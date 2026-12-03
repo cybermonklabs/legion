@@ -6048,6 +6048,20 @@ A route that awaits its `/api/v2` route (`testdata/v1-awaiting-v2-routes.txt`) l
 While `DISPATCH_API_V1_END` is ahead `/api/v1` answers carry `Sunset` too, and once it has passed a `/api/v1` path answers `410 API_V1_ENDED`.
 With `DISPATCH_DEV_SIGNIN=1` a request whose `Host` is not the dashboard origin is refused `421 HOST_MISMATCH` (`requireHost`) before the router sets any of the three or answers the `410`, so that refusal, on a `/api/v1` path too, carries none of them.
 On any server, the `400 FORWARDED_FOR_INVALID` of a request from a peer in `DISPATCH_TRUSTED_PROXY_RANGES` whose `X-Forwarded-For` that proxy could not have written (`resolveClientAddress`) is answered before the router sets any of the three or answers the `410` too, so it carries none of them either.
+
+Every answer to a request whose credential resolved carries `Dispatch-Caller`, the caller that credential resolved as: on both versions' routes, on `GET /auth/whoami`, `POST /auth/logout` and `/api/github/rest/...`, and in the upgrade answer of `/ws/live` and `/ws/doc/{room}`; a `2xx`, a `304`, a refusal after the credential resolved and a keyed write's replay alike, each naming that request's own credential.
+Its value is an RFC 9651 Dictionary whose members are the members `GET /api/v2/me` answers for the same credential, in that answer's order: `kind`, `person`, `session`, `service`, `project`, `project_scope`, `scopes`, `cut` and `sign_in_required`.
+A member `GET /api/v2/me` answers null is left out.
+A text is an sf-string (`"…"`), or a Display String (`%"…"`) where it is not printable ASCII; `cut` is the text `GET /api/v2/me` answers.
+`scopes` is an Inner List of sf-strings, `()` for none, and `sign_in_required` a Boolean, which RFC 9651 writes as the key alone where it is true and `sign_in_required=?0` where it is false.
+A personal token of `alice@example.com` holding `person` is answered `Dispatch-Caller: kind="agent", person="alice@example.com", scopes=("person"), sign_in_required=?0`.
+A request that presents no credential, or whose credential is refused, gets no `Dispatch-Caller`, and neither does an answer of the sign-in routes (`/auth/start`, `/auth/callback`, `/auth/_dev/signin`), which read no credential the request presents, of the dashboard's files, or of an unknown path.
+A route whose handler reads no caller carries it where the request's credential resolved all the same: a personal token and a broker-issued token resolve on every route of the table, before its handler.
+The header is set on each request's own answer and never kept with one, so a comment list answered from what the server kept and a keyed write's replay each name the caller of the request they answer.
+It is read from the request's one resolution of its caller, so it costs no lookup and no database read of its own.
+Each operation of both OpenAPI documents declares it on each of its answers.
+A build before this change answers without it.
+
 An unknown path under `/api`, `/v1`, `/auth`, `/ws`, or `/healthz`, outside `/api/v2`, is a JSON 404 `{"code":"NOT_FOUND","error":"no route for GET
 /v1/issues","hint":"GET /api/v1 lists every route"}`, and no unknown path under those roots, `/api/v2`'s included, is answered the dashboard shell.
 Every server process publishes its dashboard build's assets into the database at boot (Running more than one process, above), so a missing local file under `/assets/` is read whole from the database under the same key (`assets/<file>`) before Dispatch answers, through a cache of at most 64 MiB the process's requests share;

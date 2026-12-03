@@ -1796,6 +1796,7 @@ func (e *openAPIEmitter) responses(route apiRoute, shape routeShape) (*openapi31
 			fmt.Sprintf("%d", status), openapi31.ResponseOrReference{Response: response})
 	}
 	responses.WithDefault(openapi31.ResponseOrReference{Response: (&openapi31.Response{
+		Headers: openAPIAnswerHeaders(),
 		Content: map[string]openapi31.MediaType{"application/json": {Schema: plain}},
 	}).WithDescription("A refusal: its code and its message, which every refusal this route does " +
 		"not give a richer body writes (writeError).")})
@@ -1854,9 +1855,10 @@ func (a *openAPIAnswer) hold(schema map[string]any) error {
 }
 
 // response renders one status: the shape it answers, or one of the shapes it answers, beside every
-// content type its bytes are served as.
+// content type its bytes are served as, and the headers every answer may carry
+// (openAPIAnswerHeaders).
 func (a *openAPIAnswer) response(status int) (*openapi31.Response, error) {
-	response := &openapi31.Response{Description: http.StatusText(status)}
+	response := &openapi31.Response{Description: http.StatusText(status), Headers: openAPIAnswerHeaders()}
 	if a.description != "" {
 		response.Description = a.description
 	}
@@ -1887,6 +1889,20 @@ func (a *openAPIAnswer) response(status int) (*openapi31.Response, error) {
 		response.Content = content
 	}
 	return response, nil
+}
+
+// openAPICallerHeaderText is what the document says of Dispatch-Caller on each answer, short since
+// every answer of the document repeats it; cmd/dispatch/README.md ("Routes") says the rest.
+const openAPICallerHeaderText = "GET /api/v2/me's answer for the request's credential, as an RFC 9651 " +
+	"Dictionary; absent where no credential resolved."
+
+// openAPIAnswerHeaders are the headers every answer of every operation may carry: Dispatch-Caller,
+// which a request whose credential resolved gets on any route, whatever its declared auth, and so
+// is never required. Each answer declares it whole: the document's every reference is to a
+// schema of components.schemas, and a header is none.
+func openAPIAnswerHeaders() map[string]openapi31.HeaderOrReference {
+	header := (&openapi31.Header{}).WithDescription(openAPICallerHeaderText).WithSchema(map[string]any{"type": "string"})
+	return map[string]openapi31.HeaderOrReference{callerHeader: {Header: header}}
 }
 
 // openAPIAdvised is the success shape of a route that carries write advice: the payload with an

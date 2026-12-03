@@ -22,6 +22,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -139,6 +140,15 @@ func (s *server) getMeV2(w http.ResponseWriter, r *http.Request) {
 		s.writeAuthenticationError(w, r, err)
 		return
 	}
+	WriteJSON(w, http.StatusOK, meOf(r, actor, human))
+}
+
+// meOf is GET /api/v2/me's answer for actor, the caller r's credential resolved as (human for a
+// person at a browser): the one builder of it, which getMeV2 answers and the Dispatch-Caller
+// header of every answer names (caller_header.go), so the two cannot drift. It reads the caller
+// and r's Authorization scheme alone, which says whether the caller is a broker-issued token
+// (signInRequiredOf), so it resolves nothing again and reads no database.
+func meOf(r *http.Request, actor model.Actor, human bool) meV2 {
 	me := meV2{Kind: "agent", Project: actor.Project, Service: actor.Service, Scopes: whoamiScopes(actor.Credential)}
 	switch {
 	case human:
@@ -155,8 +165,10 @@ func (s *server) getMeV2(w http.ResponseWriter, r *http.Request) {
 	if !human && actor.Credential != nil && actor.Credential.ProjectScope != "" {
 		me.ProjectScope = new(actor.Credential.ProjectScope)
 	}
-	_, me.SignInRequired = s.signInRequired(r)
-	WriteJSON(w, http.StatusOK, me)
+	if _, broker := ciphertoken.Presented(r); broker {
+		_, me.SignInRequired = signInRequiredOf(actor)
+	}
+	return me
 }
 
 // agentTokensV2Query is GET /api/v2/me/agent-tokens's query: one page.

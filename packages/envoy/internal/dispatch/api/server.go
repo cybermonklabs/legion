@@ -1269,9 +1269,12 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	}); ok {
 		// The document service admits a socket by its sign-in cookie alone, so its heartbeat
 		// re-checks that cookie and nothing the request carries beside it (signInStillResolves).
+		// The service resolves that person itself and names them on the access-log line alone,
+		// so the answer, the upgrade's own included, names the person the line names
+		// (holdLinePerson, NameCaller).
 		const pattern = "/ws/doc/{room}"
-		mux.Handle("GET "+pattern, accesslog.HandlerOn(pattern, s.whileCallerResolves(s.signInStillResolves,
-			trackTransactions(s.refuseUnstorableParameters(pattern, websocket.ServeHTTP))), s.clock()))
+		mux.Handle("GET "+pattern, NameCaller(accesslog.HandlerOn(pattern, holdLinePerson(s.whileCallerResolves(s.signInStillResolves,
+			trackTransactions(s.refuseUnstorableParameters(pattern, websocket.ServeHTTP)))), s.clock())))
 	}
 	mux.Handle("GET "+liveSocketPattern, s.liveSocketHandler(s.serveLiveSocket))
 	return s
@@ -1414,16 +1417,17 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 	if route.Method+" "+route.Pattern == statusChangeRoute {
 		handler = addChangedToRefusals(handler)
 	}
-	// The access-log line is outermost but for the mount and, on /api/v1, the Link writer
-	// (linkSuccessor), which answers nothing itself, so it records what every layer
-	// answered - a keyed replay, a refused login, an early answer the drain held - and the
-	// caller the first of them resolved. Compression sits just inside it, with nothing between
-	// them but the answers read's timing below, so every one of those answers is compressed for a
-	// caller that takes gzip and the line counts the bytes that went on the wire. The two
-	// websockets register mounts beside the table carry no compressed answer: the upgrade is not
-	// a body, and the frames after it are the socket's (compressAnswers). The route and its
-	// version are put on the request before any of them, so every layer that refuses answers for
-	// the version, and the code behind reads the route rather than the path (withMountedRoute).
+	// The access-log line is outermost but for the mount and the writers that answer nothing
+	// themselves - on /api/v1 the Link writer (linkSuccessor), and the caller's (NameCaller) - so
+	// it records what every layer answered - a keyed replay, a refused login, an early answer the
+	// drain held - and the caller the first of them resolved. Compression sits just inside it,
+	// with nothing between them but the answers read's timing below, so every one of those answers
+	// is compressed for a caller that takes gzip and the line counts the bytes that went on the
+	// wire. The two websockets register mounts beside the table carry no compressed answer: the
+	// upgrade is not a body, and the frames after it are the socket's (compressAnswers). The route
+	// and its version are put on the request before any of them, so every layer that refuses
+	// answers for the version, and the code behind reads the route rather than the path
+	// (withMountedRoute).
 	served := compressAnswers(handler)
 	if name := route.Method + " " + route.Pattern; (name == sessionAnswersRoute || name == sessionAnswersV2Route) && s.deps.AnswersLatency != nil {
 		// Just inside the access-log line, so the time of an answers read the keyword fill
@@ -1434,12 +1438,15 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 	}
 	served = accesslog.HandlerFuncOn(route.Pattern, served, s.clock())
 	if route.Version == apiV1 {
-		// Outermost of the writers, so the Link it sets when the status is written follows every
-		// layer's answer - a refusal before the handler, a keyed replay, the handler's own - and
-		// reads whatever value the handler resolved for it (v1_successor.go).
+		// Outermost of the writers but the caller's, so the Link it sets when the status is
+		// written follows every layer's answer - a refusal before the handler, a keyed replay, the
+		// handler's own - and reads whatever value the handler resolved for it (v1_successor.go).
 		served = linkSuccessor(route, served)
 	}
-	return withMountedRoute(route, served)
+	// Outermost of the writers, so the Dispatch-Caller it sets when the status is written follows
+	// every layer's answer, as the Link does, and names the caller whichever layer resolved it
+	// (caller_header.go).
+	return withMountedRoute(route, NameCaller(served))
 }
 
 // liveSocketPattern is the path of the live socket, which register mounts beside the table: the
@@ -1459,11 +1466,13 @@ const liveSocketPattern = accesslog.LiveSocketRoute
 // and READ_ONLY_TOKEN for every other. A results token is answered 403 RESULTS_ONLY_TOKEN and an
 // approve-only token 403 APPROVE_ONLY_TOKEN there too. The socket is admitted by whichever
 // credential optionalActor resolves - a bearer, a broker-issued token or a sign-in cookie - so
-// its heartbeat resolves that same credential again (callerStillResolves).
+// its heartbeat resolves that same credential again (callerStillResolves). The caller's writer
+// (NameCaller) is outermost, as it is on a row, so a refusal and the upgrade's own answer each
+// name the caller the request resolved.
 func (s *server) liveSocketHandler(serve http.HandlerFunc) http.Handler {
-	return accesslog.HandlerOn(liveSocketPattern, s.whileCallerResolves(s.callerStillResolves, s.decideBrokerToken(
+	return NameCaller(accesslog.HandlerOn(liveSocketPattern, s.whileCallerResolves(s.callerStillResolves, s.decideBrokerToken(
 		s.refuseLimitedToken(apiRoute{},
-			trackTransactions(s.refuseUnstorableParameters(liveSocketPattern, serve))))), s.clock())
+			trackTransactions(s.refuseUnstorableParameters(liveSocketPattern, serve))))), s.clock()))
 }
 
 // trackTransactions marks the request's context for the pool's nested-acquire check
@@ -1722,7 +1731,8 @@ func (s *server) refuseChangedLogin(handler http.HandlerFunc) http.HandlerFunc {
 // presentation is never retried as another kind. Which credential a request presents is
 // credentialOf's to say, which the read-only gate reads too (resolvePersonalToken). Each branch
 // names that caller on the request's access-log line (accesslog.Note), which costs the line what
-// the authentication already resolved and never a lookup of its own.
+// the authentication already resolved and never a lookup of its own, and a caller that resolved
+// is held for the request's answer to name (holdCaller, caller_header.go), at no cost beyond that.
 func (s *server) optionalActor(r *http.Request) (model.Actor, bool, error) {
 	// The caller may already be decided: a keyed write resolves before its handler
 	// (keyedWrites), and a DPoP presentation is decided once a request however many layers
@@ -1731,6 +1741,16 @@ func (s *server) optionalActor(r *http.Request) (model.Actor, bool, error) {
 	if caller, ok := r.Context().Value(resolvedCallerKey{}).(resolvedCaller); ok {
 		return caller.actor, caller.human, caller.err
 	}
+	actor, human, err := s.resolveActor(r)
+	if err == nil {
+		holdCaller(r.Context(), actor, human)
+	}
+	return actor, human, err
+}
+
+// resolveActor is optionalActor's resolution of a caller nothing has decided yet, by the
+// credential r presents.
+func (s *server) resolveActor(r *http.Request) (model.Actor, bool, error) {
 	presented, token := s.credentialOf(r)
 	switch presented {
 	case credentialBrokerToken:
@@ -1764,9 +1784,8 @@ func (s *server) optionalActor(r *http.Request) (model.Actor, bool, error) {
 		return model.Actor{}, false, err
 	}
 	accesslog.Note(r.Context(), accesslog.KindUser, login)
-	// A person at a browser is the person, so their cookie holds every scope and names no agent
-	// that acted for them. The cookie proved the login, so the actor is Proven.
-	return model.Actor{Kind: "user", ID: login, Credential: personCredential, Proven: true}, true, nil
+	// A person at a browser is the person (signedInPerson).
+	return signedInPerson(login), true, nil
 }
 
 // credentialKind is the credential a request presents, as credentialOf names it.

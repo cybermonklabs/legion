@@ -419,13 +419,16 @@ func mount(ctx *AppContext, mux api.RouteMux) (*router, api.Background) {
 		assets:       newAssetCache(maxCachedAssetBytes),
 	}
 	// Every route the server itself answers writes one access-log line (accesslog.Handler); the
-	// dashboard's own files, served by staticHandler, write none.
+	// dashboard's own files, served by staticHandler, write none. Every route that resolves a
+	// caller names that caller on its answer, outside the line (api.NameCaller): the three below
+	// whose caller login resolves, and the API's table and sockets, which api.Register mounts
+	// that way. The sign-in routes resolve no credential the request presents, so they name none.
 	mux.HandleFunc("GET /auth/start", accesslog.HandlerFunc("/auth/start", r.googleSignInHere(r.authStart)))
 	mux.HandleFunc("GET /auth/callback", accesslog.HandlerFunc("/auth/callback", r.googleSignInHere(r.authCallback)))
-	mux.HandleFunc("POST /auth/logout", accesslog.HandlerFunc("/auth/logout", r.authLogout))
-	mux.HandleFunc("GET /auth/whoami", accesslog.HandlerFunc("/auth/whoami", r.authWhoami))
+	mux.HandleFunc("POST /auth/logout", api.NameCaller(accesslog.HandlerFunc("/auth/logout", r.authLogout)))
+	mux.HandleFunc("GET /auth/whoami", api.NameCaller(accesslog.HandlerFunc("/auth/whoami", r.authWhoami)))
 	// The proxy's calls to GitHub are the API's, as every row's of the table are.
-	mux.HandleFunc(githubapi.Prefix, accesslog.HandlerFunc(githubapi.Prefix, api.TagGitHubCalls(r.apiGithubRest)))
+	mux.HandleFunc(githubapi.Prefix, api.NameCaller(accesslog.HandlerFunc(githubapi.Prefix, api.TagGitHubCalls(r.apiGithubRest))))
 	background := api.Register(mux, r.ctx.lifetime, r.ctx.apiDeps)
 	r.eventHead = ctx.eventHead
 	if r.eventHead == nil {
@@ -665,11 +668,12 @@ func (r *router) apiGithubRest(w http.ResponseWriter, req *http.Request) {
 	githubapi.ProxyREST(w, req, r.ctx.apiDeps.GitHub)
 }
 
-// login is the signed-in person the request's cookie names, and the caller its access-log line
-// names: the /auth routes and the GitHub proxy resolve their caller here and nowhere else. A
-// failure is answered as identity.WriteError answers it. The cookie's session is read on the
-// request's context (CookieIdentity.Login), so a client that leaves during that read ends it: the
-// answer is the same, but the line says 499, since the client's leaving is no server fault
+// login is the signed-in person the request's cookie names, the caller its access-log line names
+// and the caller its answer's Dispatch-Caller names (api.HoldSignedInPerson): the /auth routes
+// and the GitHub proxy resolve their caller here and nowhere else. A failure is answered as
+// identity.WriteError answers it. The cookie's session is read on the request's context
+// (CookieIdentity.Login), so a client that leaves during that read ends it: the answer is the
+// same, but the line says 499, since the client's leaving is no server fault
 // (accesslog.ClosedByClient). Any other failure that is not a refusal of the request's
 // credential (identity.Refusal's 500 IDENTITY_ERROR: the session store's, the membership's or
 // the people store's own error) is logged with its error, so a 500 says what it failed on.
@@ -684,6 +688,7 @@ func (r *router) login(w http.ResponseWriter, req *http.Request) (string, bool) 
 		return "", false
 	}
 	accesslog.Note(req.Context(), accesslog.KindUser, login)
+	api.HoldSignedInPerson(req.Context(), login)
 	return login, true
 }
 
