@@ -38,9 +38,9 @@ func (r *Runtime) refreshGitHubCredentialsEvery(ctx context.Context, interval ti
 // refreshGitHubCredentials brings the gh bundle of every tracked pane to the current render of its
 // role's GitHub credential, so the pane's gh (the `legion gh` wrapper's real gh) and the clone's
 // `legion git-credential` helper read the tokens the daemon holds now. It walks a snapshot of the
-// watch (trackedProcesses), takes each pane's role from its claim token's slot (claim.Token.Slot),
-// skipping a token that has no slot, and renders a tree pane's credential for the pane's own
-// repository: the one its launch built the gh bundle for, whose directory (ghconfig.RouteDir) is
+// watch (trackedProcesses) and takes each pane's role from its launch or stored claim (paneRole).
+// It skips a pane whose role it cannot determine. It renders a tree pane's credential for its
+// own repository: the one its launch built the gh bundle for, whose directory (ghconfig.RouteDir) is
 // the bundle's default, recorded on the tracked entry. For a tree pane adopted after a restart,
 // whose launch the runtime never saw, the repository is the one the claim's issue works, read
 // from the daemon's own state (Options.ClaimRepository).
@@ -54,8 +54,9 @@ func (r *Runtime) refreshGitHubCredentialsEvery(ctx context.Context, interval ti
 //
 // Nothing under the pane's gh directory, which the pane's own user can write, decides a repository
 // or an owner, and a bundle's default owner, the directory GH_CONFIG_DIR names, is never minting
-// authority. It rewrites only the directories whose hosts.yml differs
-// (ghconfig.WriteBundle), recreating a root that is gone. A repository that cannot be read, a
+// authority. It rewrites only the directories whose hosts.yml differs (ghconfig.WriteBundle),
+// and only if the pane is still watched when it takes the launch lock (writeWatchedBundle).
+// A repository that cannot be read, a
 // render that fails, or a render whose default is not the directory the pane's own repository
 // routes to by the bundle's pairs (ghconfig.RouteDir, which the bundle's default is chosen by:
 // the repository's owner, or the owner a configured pair moved it to) is logged and the pane
@@ -84,13 +85,16 @@ func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 	bundles := r.newGitHubBundles()
 	for _, entry := range r.trackedProcesses() {
 		token := entry.locator.Claim
-		slot, ok := token.Slot()
-		role := claim.Role(slot)
-		if !ok {
-			continue
-		}
+		role, err := r.paneRole(ctx, entry)
 		refreshFailed := func(err error) {
 			r.log.Warn("tmux runtime: github credential refresh failed", "claim", token, "role", role, "err", err)
+		}
+		if err != nil {
+			refreshFailed(err)
+			continue
+		}
+		if role == "" {
+			continue
 		}
 		repo := entry.ghRepo
 		if entry.issue == "" && role != claim.RoleController {
@@ -102,7 +106,6 @@ func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 			repo = recorded
 		}
 		var bundle ghconfig.Bundle
-		var err error
 		if role == claim.RoleController {
 			bundle, err = r.controllerCredential(ctx, entry.ghDefault)
 		} else {
@@ -125,7 +128,7 @@ func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 			}
 		}
 		root := runtime.GHConfigDir(r.stateDir, token)
-		changed, err := ghconfig.WriteBundle(root, bundle)
+		changed, err := r.writeWatchedBundle(entry, root, bundle)
 		if err != nil {
 			refreshFailed(fmt.Errorf("write the github credential: %w", err))
 			continue
@@ -136,4 +139,40 @@ func (r *Runtime) refreshGitHubCredentials(ctx context.Context) {
 				"expiresAt", written.ExpiresAt, "dirs", changed)
 		}
 	}
+}
+
+// writeWatchedBundle checks the pane under the launch lock and keeps that lock through the
+// refresh write. It does not write if the pane is no longer watched, so a relaunch that
+// already replaced the pane keeps its files. A relaunch that starts after the check waits
+// for the refresh, then writes its own files last.
+func (r *Runtime) writeWatchedBundle(entry trackedProcess, root string, bundle ghconfig.Bundle) ([]string, error) {
+	r.launchMu.Lock()
+	defer r.launchMu.Unlock()
+	r.trackedMu.Lock()
+	watched, ok := r.tracked[entry.locator.Incarnation]
+	r.trackedMu.Unlock()
+	if !ok || watched.locator.Claim != entry.locator.Claim {
+		return nil, nil
+	}
+	return r.writeBundle(root, bundle)
+}
+
+// paneRole uses the role the pane was launched as. If this runtime only adopted the pane,
+// it asks for the stored role instead. The controller's token already identifies its role.
+func (r *Runtime) paneRole(ctx context.Context, entry trackedProcess) (claim.Role, error) {
+	token := entry.locator.Claim
+	if token.IsController() {
+		return claim.RoleController, nil
+	}
+	if entry.role != "" {
+		return entry.role, nil
+	}
+	if _, _, named := token.Cut(); !named {
+		return "", nil
+	}
+	role, err := r.claimRole(ctx, token)
+	if err != nil {
+		return "", fmt.Errorf("the claim's role: %w", err)
+	}
+	return role, nil
 }

@@ -2827,6 +2827,10 @@ type OutboxRow struct {
 	// a row that runs after the resume carries it, so the wake the row takes of a released role
 	// is that pause's held wake (internal/daemon's wakeForDelivery, store.Store.TakePodWake).
 	HeldByPause int64
+	// AwaitsPodSince is the row's awaits_pod_since: where the row's last try ended in a wait for
+	// the issue's pod, the moment the first try of that wait ended, and nil otherwise
+	// (Postgres.RetryOutbox writes it, pods.StartWaitsForPodSQL reads it).
+	AwaitsPodSince *time.Time
 	// StateSeq, StateAt and StateTx are a state row's sequence, time and transaction (LaneState),
 	// which the row takes when the transaction that inserted it commits (the commit trigger of
 	// migration 20261126163320_state_events): the project's next sequence, the time every state
@@ -4004,6 +4008,14 @@ type Store interface {
 	// row, that row while it runs — by next_at then id. A start behind a branch row no one is
 	// running is not listed. Issue "" is every issue of project.
 	HeldRows(ctx context.Context, tx pgx.Tx, project, issue string, now time.Time) ([]HeldRow, error)
+	// StartsWaitingForPod is, for each issue of project, the roles whose start row waits because
+	// the issue's pod was built before the deployment defined them (its awaits_pod_since is set,
+	// pods.StartWaitsForPodSQL), distinct and in the order of their rows.
+	StartsWaitingForPod(ctx context.Context, tx pgx.Tx, project string) (map[string][]claim.Role, error)
+	// StartsWaitingForPodSince is those roles of each issue of project, in that order, each with
+	// when its wait began (WaitingStart): the oldest awaits_pod_since of its start rows that wait,
+	// the moment by the daemon's clock that the first try of the wait ended (RetryOutbox).
+	StartsWaitingForPodSince(ctx context.Context, tx pgx.Tx, project string) (map[string][]WaitingStart, error)
 	// OpenIntakeGiveUps is what the state shows of project's open give-ups: each consumer's count
 	// and newest stream sequence, and the newest records, at most newest, without their headers
 	// and payload (intake_failures.go).
@@ -4038,7 +4050,7 @@ type Store interface {
 	// again (UndeliveredHookPrompts.Message), leaving when it is due as it is. With no window to
 	// join it opens one: a new row made at now and due window after now.
 	NameUndeliveredHookPrompt(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, paragraph string, now time.Time, window time.Duration) (posts time.Time, opened bool, err error)
-	RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string) error
+	RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string, awaitsPodAt *time.Time) error
 	PendingStatusWrites(ctx context.Context, tx pgx.Tx, project string) ([]OutboxRow, error)
 	// StatePublication is project's counter row (state_publication): the sequence of the newest
 	// state row project's daemon committed, 0 while the project has none, and the store id the
@@ -4142,6 +4154,18 @@ type Store interface {
 	// outbox's checkLookHolds), so a row queued before the issue's last run carries the generation
 	// before it. The boot reads it (workflow's RepairOpenChecks).
 	QueuedLookStarts(ctx context.Context, tx pgx.Tx, issue string, role claim.Role) ([]SuperviseRequest, error)
+}
+
+// WaitingStart is a start row that waits because its issue's pod was built without the slot its
+// claim runs in or the role of its step, and when that wait began: the oldest awaits_pod_since of
+// the rows that wait with that role and slot (Store.StartsWaitingForPodSince). Role is the role of
+// the step; Slot is the slot of the claim the row names (claim.Token.Slot), a name no role need
+// have (`implementer-2`), and the role's own where the row names no claim, so a reader asks the pod
+// for the slot the launch would run in.
+type WaitingStart struct {
+	Role  claim.Role
+	Slot  claim.Agent
+	Since time.Time
 }
 
 // RoleRunKey identifies one role's run of an issue generation.

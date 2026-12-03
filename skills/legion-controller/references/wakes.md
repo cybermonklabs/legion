@@ -40,6 +40,10 @@ It comes only when the stall's replacement failed the architect's claim and the 
 
 The daemon could not ask the session store for a role's start. Open one finding ask for the operator that names the issue, the role and `reason`, however many notices the fault sends. Send no role a message, park nothing and write no status.
 
+## `pod-wait-held`
+
+Act as `skill://legion-controller/references/operations-steps.md#a-role-waiting-for-its-pod` says. It comes once per wait and hold.
+
 ## `provider-errors`
 
 Six turns of `role` in a row ended in a provider error; the daemon keeps prompting. It tells an architect too, except for a tree root architect's own run, which comes to you alone. Name the run and its model in the day's report, and send no architect anything. When one agent stays stuck, `compact` it; `fresh_session` it only when a later notice says it is still refused. A dead role (`CLAIM_NOT_RUNNING`) takes `fresh_session`.

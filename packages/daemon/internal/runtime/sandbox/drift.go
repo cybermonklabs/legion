@@ -21,6 +21,7 @@ import (
 var (
 	_ runtime.IssuePodReplacer = (*Runtime)(nil)
 	_ runtime.ActReader        = (*Runtime)(nil)
+	_ runtime.PlanSlotsDrift   = (*Runtime)(nil)
 )
 
 // A running issue pod whose configuration has drifted is not replaced where it is found: every
@@ -860,6 +861,63 @@ func rolesDrift(built, lacking []claim.Role) runtime.DriftReasons {
 		return nil
 	}
 	return runtime.DriftReasons{{Kind: runtime.DriftRoles, Text: "roles " + runtime.JoinRoles(built) + ", without " + runtime.JoinRoles(lacking)}}
+}
+
+// PodSlotsDrift satisfies runtime.PlanSlotsDrift: why the issue's live pod drifts from the slots
+// its plan in force names (slotsDrift), from one read of that plan's agents (Store.PlanAgents). It
+// is asked by the issue, as IssuePodDrift is, and the daemon's sweep and its boot readings ask it
+// once for each issue's pod rather than once for each claim. It reads the live pod's own spec, as
+// PodLacksRole does (livePod), so it and the launch's wait judge one pod: it answers nothing where
+// the issue has no Sandbox, no live pod, or one livePod excludes (a suspended Sandbox among them,
+// its pod on its way out), and reads no plan for one. A read of the plan that fails is returned,
+// and the caller reads the pod as unread.
+func (r *Runtime) PodSlotsDrift(ctx context.Context, issue string) (runtime.DriftReasons, error) {
+	name, err := issueSandboxName(r.project, issue)
+	if err != nil {
+		return nil, fmt.Errorf("sandbox runtime: pod slots drift of %s: %w", issue, err)
+	}
+	s, err := r.storedSandbox(name)
+	if err != nil {
+		return nil, fmt.Errorf("sandbox runtime: pod slots drift of %s: %w", issue, err)
+	}
+	pod := r.storedPod(name)
+	if s == nil || !r.livePod(s, pod) {
+		return nil, nil
+	}
+	agents, err := r.store.PlanAgents(ctx, r.project, issue)
+	if err != nil {
+		return nil, fmt.Errorf("sandbox runtime: pod slots drift of %s: read the agents of its issue's plan: %w", issue, err)
+	}
+	return r.slotsDrift(agents, pod), nil
+}
+
+// slotsDrift is the one reason a pod built before an agent of its issue's plan drifts by: where the
+// plan in force names agents (Store.PlanAgents) one of whose names no role of the runtime has
+// (agentSlots), and the live pod was built without a slot of that name (builtRoles over
+// lackedRoles, the one source every reader of what the pod holds reads, PodLacksRole among them),
+// `slots <the pod's>, now <the slots a launch of the issue binds now>`, of the kind of a pod built
+// before a role of the deployment (runtime.DriftRoles), which drains and opens a round at once
+// (runtime.DriftKind.StartWaits): the pod's roles are its launchers, one for each slot. So the
+// update round opens over the pod, whose read keeps a pod that holds work, and a start of that
+// agent, which waits while its pod lacks its slot (runtime.PodLacks, in the launch and in the
+// outbox's wait for its pod), waits for that round alone. A slot the pod holds and the plan no
+// longer names is no reason, since the pod still runs every agent there is, and neither is a pod no
+// launcher of this layout wrote, which binds none. Where the plan names no agent beside the
+// runtime's roles, as a plan of roles alone does, it reads nothing of the pod. Its slots are the
+// ones a launch builds (agentSlots, as issueSlots takes them), so an agent whose first step's role
+// names no App, which no build gives a slot, is no reason either: a round over it would build the
+// same pod again, and the next sweep would open another.
+func (r *Runtime) slotsDrift(agents map[claim.Agent]claim.Role, pod *corev1.Pod) runtime.DriftReasons {
+	slots := r.agentSlots(r.issueRoles, agents)
+	if len(slots) == 0 {
+		return nil
+	}
+	built := builtRoles(pod.Spec)
+	if len(lackedRoles(built, slots)) == 0 {
+		return nil
+	}
+	now := append(slices.Clone(r.issueRoles), slots...)
+	return runtime.DriftReasons{{Kind: runtime.DriftRoles, Text: "slots " + runtime.JoinRoles(built) + ", now " + runtime.JoinRoles(now)}}
 }
 
 // PodLacksRole satisfies runtime.IssuePodRoles: the uid of the issue's live pod (Runtime.livePod)

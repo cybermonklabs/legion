@@ -473,6 +473,19 @@ func TestARoleStartedInAKeptPodWhoseSandboxMovedIsStartedAsItsPodWasBuilt(t *tes
 	if want := "sandbox null, now " + testMicroVMSandboxShape; !slices.Equal(drifted, []string{want}) {
 		t.Fatalf("PodDrift = %q, want %q alone, or this case proves nothing", drifted, want)
 	}
+	// The time left when the daemon builds each start varies. Compare the two credentials
+	// without that number, after checking each launch supplied a positive wait.
+	for _, sent := range []*shimwire.LauncherStart{&start, &built} {
+		if sent.GitHubCredential == nil {
+			t.Fatal("the start into a kept pod named no credential")
+		}
+		if wait := time.Duration(sent.GitHubCredential.WaitMs) * time.Millisecond; wait <= 0 || wait > time.Hour {
+			t.Fatalf("the start's credential wait is %s, want a positive bound within its launch", wait)
+		}
+		credential := *sent.GitHubCredential
+		credential.WaitMs = 0
+		sent.GitHubCredential = &credential
+	}
 	if !reflect.DeepEqual(start, built) {
 		t.Errorf("the start into the kept gVisor pod is\n%+v\nwant the one a configuration naming no canary sends\n%+v", start, built)
 	}

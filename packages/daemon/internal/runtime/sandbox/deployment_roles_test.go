@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 // deploymentImplementer is the implementer of the rig's issue, LEGION-208.
@@ -35,6 +37,53 @@ func deploymentRig(t *testing.T) *rig {
 			o.DeploymentApps = appauth.DeploymentApps{"checker": appauth.Implement, "critic": appauth.Review}
 		}),
 		withProjectTokens(refusingOwnerTokens{refuse: new(atomic.Bool)}))
+}
+
+// The reviewer's stored role is no longer configured. Building the implementer's pod should
+// use the reviewer's own App for that slot. A later refresh must skip it without a warning.
+func TestABuildWritesTheSlotOfAClaimWhoseRoleNamesNoAppAsOneNoClaimRunsIn(t *testing.T) {
+	t.Parallel()
+	const checker claim.Role = "checker"
+	reviewer := claim.Token("legion-legion-legion-208-reviewer")
+	first, second := "first", "second"
+	tokens := generationTokens{refusingOwnerTokens: refusingOwnerTokens{refuse: new(atomic.Bool)}}
+	tokens.lease.Store(&first)
+	logs := &lockedLog{}
+	g := newRig(t, nil,
+		withOptions(func(o *Options) {
+			o.DeploymentApps = appauth.DeploymentApps{"critic": appauth.Review}
+			o.Log = slog.New(slog.NewTextHandler(logs, nil))
+		}),
+		withProjectTokens(&tokens))
+	g.store.mu.Lock()
+	g.store.claims = append(g.store.claims, supervise.Claim{Token: reviewer, Issue: testTree, Role: checker, Generation: 1})
+	g.store.mu.Unlock()
+	name := g.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree)).Sandbox.Name
+	const initialReview = "ghs_review_first_sjawhar"
+	if got := slotHostsToken(t, g, name, claim.RoleReviewer); got != initialReview {
+		t.Fatalf("the build wrote %q into the reviewer slot, want %q", got, initialReview)
+	}
+
+	tokens.lease.Store(&second)
+	g.r.refreshGitHubCredentials(g.ctx)
+	if failed := linesHolding(logs.String(), "github credential refresh failed"); len(failed) > 0 {
+		t.Errorf("the tick logged %q, want no refusal for the dropped role", failed)
+	}
+	if got := slotHostsToken(t, g, name, claim.RoleReviewer); got != initialReview {
+		t.Errorf("the tick left %q in the reviewer slot, want the build's %q", got, initialReview)
+	}
+	if got := slotHostsToken(t, g, name, claim.RoleImplementer); got != "ghs_implement_second_sjawhar" {
+		t.Errorf("the tick left %q in the implementer slot, want the new implement lease", got)
+	}
+}
+
+type generationTokens struct {
+	refusingOwnerTokens
+	lease atomic.Pointer[string]
+}
+
+func (g *generationTokens) Token(_ context.Context, app appauth.AppRole, owner string) (appauth.Lease, error) {
+	return appauth.Lease{Token: "ghs_" + string(app) + "_" + *g.lease.Load() + "_" + owner, ExpiresAt: staticCredentialExpiry}, nil
 }
 
 // The runtime holds the roles of its deployment (Options.DeploymentApps) as a field of its own, in

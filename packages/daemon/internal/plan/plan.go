@@ -20,6 +20,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
@@ -84,6 +85,16 @@ func (a Agent) ID() AgentID {
 		return AgentID("key:" + a.Key)
 	}
 	return AgentID("step:" + strconv.Itoa(a.Place) + ":" + a.Task)
+}
+
+// StoredAgentName is the name of the agent of a step whose agent key is key and whose stored name
+// is stored. A step of the key owner names no agent, since its agent is the tree's architect,
+// whose token names the tree and no name on the issue; every other step holds its stored name.
+func StoredAgentName(key string, stored claim.Agent) claim.Agent {
+	if (Agent{Key: key}).Owner() {
+		return ""
+	}
+	return stored
 }
 
 // DefaultTask is the id of the one task of an issue whose owner gives no plan, or whose

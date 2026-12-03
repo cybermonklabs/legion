@@ -184,3 +184,53 @@ func TestEnqueueStartTakesTheOlderOfTwoOwedRows(t *testing.T) {
 		}
 	})
 }
+
+// A start written over a row whose start waits for its issue's pod carries none of that wait: the
+// wait is the row's awaits_pod_since, which the replaced start's try recorded (RetryOutbox) and
+// EnqueueStart copies nothing of, so no start of the issue reads as waiting for its pod until a
+// try of the new start waits, whichever role it starts. The replaced row's last error rides over
+// as every replaced row's does, so the start written carries the text of the checker's wait,
+// which no reader decides on (pods.StartWaitsForPodSQL). The control is EnqueueStart copying the
+// column.
+func TestEnqueueStartCopiesNoWaitForThePodToTheRowItWrites(t *testing.T) {
+	ctx := context.Background()
+	at := time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name string
+		next claim.Role
+	}{
+		{name: "a start of another role", next: claim.RoleImplementer},
+		{name: "a start of the same role", next: "checker"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			st := migratedStore(t)
+			records := NewStore()
+			inTx(t, st, func(tx pgx.Tx) {
+				queueWaitingChecker(t, records, tx, at)
+				if waiting, err := records.StartsWaitingForPod(ctx, tx, "LEGION"); err != nil || !slices.Equal(waiting[podWaitIssue], []claim.Role{"checker"}) {
+					t.Fatalf("the starts of %s that wait for their pod before the write = %+v, %v; want [checker]", podWaitIssue, waiting[podWaitIssue], err)
+				}
+				must(t, records.EnqueueStart(ctx, tx, podWaitStart(t, tc.next, "Do the next step.", at)))
+				var id int64
+				var role, lastError string
+				if err := tx.QueryRow(ctx, `select id, payload->>'role', coalesce(last_error, '') from outbox
+					where issue = $1 and kind = 'supervise'`, podWaitIssue).Scan(&id, &role, &lastError); err != nil {
+					t.Fatalf("read the one start of %s: %v", podWaitIssue, err)
+				}
+				if role != string(tc.next) || lastError != podWaitText {
+					t.Fatalf("the start of %s left is of %q with last error %q, want of %q with the replaced row's %q", podWaitIssue, role, lastError, tc.next, podWaitText)
+				}
+				if since := awaitsPodSince(t, tx, id); since != nil {
+					t.Fatalf("the start of %s that EnqueueStart wrote waits for its pod from %s, want no wait", tc.next, since)
+				}
+				waiting, err := records.StartsWaitingForPod(ctx, tx, "LEGION")
+				if err != nil {
+					t.Fatalf("list the starts that wait for their pod: %v", err)
+				}
+				if len(waiting[podWaitIssue]) != 0 {
+					t.Fatalf("the starts of %s that wait for their pod = %+v, want none", podWaitIssue, waiting[podWaitIssue])
+				}
+			})
+		})
+	}
+}
