@@ -721,7 +721,7 @@ func compareHiddenRowWorlds(t *testing.T, slots sweepSlots) {
 			t.Run("hidden rows independent", func(t *testing.T) {
 				for _, mount := range slices.Sorted(maps.Keys(hiddenRowsIndependent)) {
 					t.Run(mount, func(t *testing.T) {
-						send := requests[mount](t, full).hidden(t)
+						send := sweepBuilder(t, requests, mount)(t, full).hidden(t)
 						stripAns := stripped.serve(t, stripped.alice.present(t, send))
 						fullAns := full.serve(t, full.alice.present(t, send))
 						if stripAns.Code != http.StatusOK || fullAns.Code != http.StatusOK {
@@ -752,10 +752,11 @@ func compareHiddenRowPair(t *testing.T, mounts []string, requests map[string]swe
 	publicValues := sweepPublicValues()
 	for _, mount := range mounts {
 		t.Run(mount, func(t *testing.T) {
+			build := sweepBuilder(t, requests, mount)
 			extraBlanked := sweepHiddenRowUncomparedByMount[mount]
 			for _, role := range sweepReaderRoles {
 				stripReader, fullReader := stripped.readers[role], full.readers[role]
-				send := requests[mount](t, full).hidden(t)
+				send := build(t, full).hidden(t)
 				stripAns := stripped.serve(t, stripReader.present(t, send))
 				fullAns := full.serve(t, fullReader.present(t, send))
 				if diff := compareHiddenRowAnswers(stripAns, fullAns, extraBlanked); diff != "" {
@@ -791,4 +792,16 @@ func compareHiddenRowPair(t *testing.T, mounts []string, requests map[string]swe
 			}
 		})
 	}
+}
+
+// sweepBuilder is mount's request builder in requests, failing t by the mount's name when it has
+// none: the inventory names each mount sweepRequests has no builder for, and a lookup that found
+// none would otherwise call a nil function and end the whole test binary.
+func sweepBuilder(t *testing.T, requests map[string]sweepRequest, mount string) sweepRequest {
+	t.Helper()
+	build, ok := requests[mount]
+	if !ok || build == nil {
+		t.Fatalf("%s has no request builder in sweepRequests, so the comparison sends it no request (the inventory names it)", mount)
+	}
+	return build
 }

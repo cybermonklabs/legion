@@ -1382,7 +1382,7 @@ func sweepMountRows(t *testing.T, slots sweepSlots) {
 							}
 							judge := newSweepJudge(t, world)
 							for _, mount := range mounts[first:last] {
-								t.Run(mount, func(t *testing.T) { judge.mount(t, mount, requests[mount]) })
+								t.Run(mount, func(t *testing.T) { judge.mount(t, mount, sweepBuilder(t, requests, mount)) })
 							}
 							if family.reads && first == 0 {
 								for _, check := range []struct {
