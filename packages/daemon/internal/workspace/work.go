@@ -277,10 +277,13 @@ func readWork(run func(args ...string) (string, error), jj, dir, revset string, 
 // run runs one command in the directory it is given, the one its -R names (RunCommand under the
 // caller's budget, starter and environment), and answers its trimmed standard output. global are
 // jj options the caller puts before each command's own, as for ReadWork. The listing reads no
-// working copy (--ignore-working-copy); each recording is a read of a task's working-copy commit,
-// which snapshots it, as ReadWork's first command does the issue's. An error other than a missing
-// directory fails the recording, so the caller answers no read rather than one that says the disk
-// holds no work.
+// working copy (--ignore-working-copy); each recording takes the task's working-copy lock without
+// waiting (tryLockTaskCopy) and then reads the working-copy commit, which snapshots it, as
+// ReadWork's first command does the issue's. Where another holder has the lock (such as a
+// ProvisionTask checkout), the read fails rather than waiting on jj's working-copy lock while
+// holding jj's git lock of the clone, so the pod is kept. An error other than a missing directory
+// fails the recording, so the caller answers no read rather than one that says the disk holds no
+// work.
 func SnapshotTaskWorkingCopies(run func(dir string, args ...string) (string, error), jj, dir, issue string, guard func(dir string) error, global ...string) error {
 	command := func(args ...string) []string {
 		return append(append([]string{jj}, global...), args...)
@@ -320,7 +323,13 @@ func SnapshotTaskWorkingCopies(run func(dir string, args ...string) (string, err
 				return err
 			}
 		}
-		if _, err := run(taskDir, command("log", "-R", taskDir, "-r", "@", "--no-graph", "-T", "commit_id")...); err != nil {
+		unlock, err := tryLockTaskCopy(taskDir)
+		if err != nil {
+			return err
+		}
+		_, err = run(taskDir, command("log", "-R", taskDir, "-r", "@", "--no-graph", "-T", "commit_id")...)
+		unlock()
+		if err != nil {
 			return err
 		}
 	}

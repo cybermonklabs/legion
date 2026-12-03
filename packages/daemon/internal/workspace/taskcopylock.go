@@ -51,20 +51,19 @@ const taskCopyLockPoll = 100 * time.Millisecond
 // ctx's reason. It tries the lock every taskCopyLockPoll rather than waiting in one flock, for the
 // reason CloneLocker.LockContext gives: a flock(2) that waits ends only at a signal.
 func lockTaskCopy(ctx context.Context, dir string, log func(string)) (func(), error) {
-	path := dir + taskCopyLockSuffix
-	file, err := rolefile.OpenRegular(unix.AT_FDCWD, path, path, unix.O_RDONLY|unix.O_CREAT, 0o600)
+	file, err := openTaskCopyLock(dir)
 	if err != nil {
 		return nil, fmt.Errorf("open the lock of the working copy %s, without which no provision of it runs: %w", dir, err)
 	}
 	took, err := tryFlock(file)
 	if err == nil && !took {
-		log(fmt.Sprintf("Another provision of the working copy %s holds its lock, through its checkout or while it brings the working copy up to date; this provision waits for the lock of its working copy, a flock of %s", dir, path))
+		log(fmt.Sprintf("Another provision of the working copy %s holds its lock, through its checkout or while it brings the working copy up to date; this provision waits for the lock of its working copy, a flock of %s", dir, file.Name()))
 		tick := time.NewTicker(taskCopyLockPoll)
 		defer tick.Stop()
 		for err == nil && !took {
 			select {
 			case <-ctx.Done():
-				err = fmt.Errorf("wait for the lock of the working copy %s, a flock of %s: %w", dir, path, context.Cause(ctx))
+				err = fmt.Errorf("wait for the lock of the working copy %s, a flock of %s: %w", dir, file.Name(), context.Cause(ctx))
 			case <-tick.C:
 				took, err = tryFlock(file)
 			}
@@ -75,6 +74,37 @@ func lockTaskCopy(ctx context.Context, dir string, log func(string)) (func(), er
 		return nil, err
 	}
 	return func() { _ = file.Close() }, nil
+}
+
+// tryLockTaskCopy takes the lock of the working copy of a task at dir without waiting
+// (lockTaskCopy), returning the function that lets it go. A lock held by another holder, such as
+// an in-flight ProvisionTask checkout, is returned as an error rather than waited on: the workspace
+// read (SnapshotTaskWorkingCopies) takes this before snapshotting a task's working copy so it
+// never waits on jj's working-copy lock while holding jj's git import and export lock of the whole
+// clone, and treats a busy lock as a read that cannot be made, so the pod is kept.
+func tryLockTaskCopy(dir string) (func(), error) {
+	file, err := openTaskCopyLock(dir)
+	if err != nil {
+		return nil, fmt.Errorf("open the lock of the working copy %s, without which no snapshot of it runs: %w", dir, err)
+	}
+	took, err := tryFlock(file)
+	if err != nil {
+		_ = file.Close()
+		return nil, err
+	}
+	if !took {
+		path := file.Name()
+		_ = file.Close()
+		return nil, fmt.Errorf("the working copy %s is locked (a flock of %s is held by another holder); refusing to snapshot it", dir, path)
+	}
+	return func() { _ = file.Close() }, nil
+}
+
+// openTaskCopyLock opens (creating if absent) the regular lock file beside dir without following
+// symlinks or blocking on fifos/devices.
+func openTaskCopyLock(dir string) (*os.File, error) {
+	path := dir + taskCopyLockSuffix
+	return rolefile.OpenRegular(unix.AT_FDCWD, path, path, unix.O_RDONLY|unix.O_CREAT, 0o600)
 }
 
 // tryFlock takes an exclusive flock of file when no other open file holds one, waiting for

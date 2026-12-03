@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -66,4 +67,59 @@ func TestAnUnpushedEditInATasksWorkingCopyHoldsTheIdleRelease(t *testing.T) {
 	if !slices.Contains(work, edited) {
 		t.Errorf("the read lists %v, want the task's edited working copy %s among its work: the release would delete the pod with it", work, edited)
 	}
+}
+
+// SnapshotTaskWorkingCopies takes each task's working-copy lock without waiting before running the
+// snapshotting jj log in that directory. When another holder keeps the lock (for example, an
+// in-flight ProvisionTask checkout), the read fails without running jj in that working copy, so
+// the caller answers no read and keeps the pod. Once the holder lets go, the snapshot succeeds and
+// releases the lock again.
+func TestSnapshotTaskWorkingCopiesFailsWithoutWaitingWhenTaskCopyLockIsHeld(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	run := newLocalRunner(t)
+	req := provisionRequest(t)
+	issue, err := Provision(ctx, run, req)
+	if err != nil {
+		t.Fatalf("Provision: %v", err)
+	}
+	const branch = "legion/WIDGETS-42.d"
+	pushRemoteBranch(t, run.remote, branch, "d.txt")
+	task, err := ProvisionTask(ctx, ctx, run, issue.Dir, branch, req.Log)
+	if err != nil {
+		t.Fatalf("ProvisionTask(%s): %v", branch, err)
+	}
+
+	unlock, err := lockTaskCopy(ctx, task.Dir, func(string) {})
+	if err != nil {
+		t.Fatalf("lockTaskCopy: %v", err)
+	}
+	var taskLogCalls int
+	runIn := func(dir string, args ...string) (string, error) {
+		if dir == task.Dir {
+			taskLogCalls++
+		}
+		return RunCommand(ctx, procgroup.NoReaper, testTimeout, time.Now(), setupEnvironment(), dir, nil, args)
+	}
+	err = SnapshotTaskWorkingCopies(runIn, "jj", issue.Dir, req.Issue, nil)
+	unlock()
+	lockPath := task.Dir + taskCopyLockSuffix
+	if err == nil || !strings.Contains(err.Error(), lockPath) {
+		t.Fatalf("SnapshotTaskWorkingCopies with held lock = %v, want an error naming %s", err, lockPath)
+	}
+	if taskLogCalls != 0 {
+		t.Fatalf("SnapshotTaskWorkingCopies ran %d jj commands in %s while its lock was held, want 0", taskLogCalls, task.Dir)
+	}
+
+	if err := SnapshotTaskWorkingCopies(runIn, "jj", issue.Dir, req.Issue, nil); err != nil {
+		t.Fatalf("SnapshotTaskWorkingCopies after unlock: %v", err)
+	}
+	if taskLogCalls != 1 {
+		t.Fatalf("SnapshotTaskWorkingCopies ran %d jj commands in %s after unlock, want 1", taskLogCalls, task.Dir)
+	}
+	release, err := tryLockTaskCopy(task.Dir)
+	if err != nil {
+		t.Fatalf("task-copy lock remained held after SnapshotTaskWorkingCopies returned: %v", err)
+	}
+	release()
 }
