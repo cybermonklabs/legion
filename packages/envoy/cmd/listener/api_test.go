@@ -3282,11 +3282,18 @@ func quotedOrAbsent(raw string) string {
 // A caller's message NATS cannot take whole is the caller's to fix, so both message routes answer
 // it 413 and say how large it was against the server's max payload, rather than a 500 that reads
 // as the listener's own failure.
+//
+// The routes count their 3.5 s budget (listenerSendRequestBudget) on the listener's clock, from
+// the request's arrival. Decoding, checking and encoding a 2 MiB message under the race detector,
+// beside the package's other parallel tests, can take a route past that budget before nats.go
+// refuses the payload, and the route then answers 503. The verdict here is the 413, not the
+// budget, so the routes run on a clock that does not move, and
+// TestASendAndAPublishAnswerABusThatStoppedAnsweringInsideTheBudget keeps the budget's 503.
 func TestMessageHandlersAnswerAMessageNATSCannotTakeWholeWith413(t *testing.T) {
 	t.Parallel()
 	client := setupPublishTestClient(t)
 	registry, sessions := setupSessionsTest(t, map[string][]string{}, []string{"ses_target"})
-	state := &listenerDeps{client: client, registry: registry, sessions: sessions}
+	state := &listenerDeps{client: client, registry: registry, sessions: sessions, clock: clocktest.New(time.Unix(0, 0))}
 	message := strings.Repeat("m", 2<<20)
 	for _, tc := range []struct {
 		path    string
