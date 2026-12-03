@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/clock"
 )
@@ -200,6 +201,7 @@ const (
 type RemovalDB interface {
 	Begin(ctx context.Context) (pgx.Tx, error)
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
 }
 
 // RemovalPass deletes the object of each hash a delete owes once no version holds the hash
@@ -279,11 +281,7 @@ func (p *RemovalPass) Pass(ctx context.Context) (next time.Time) {
 	if ctx.Err() != nil {
 		return next
 	}
-	if rows, err = p.DB.Query(ctx, pruneRemoved, removedKept.Seconds()); err == nil {
-		rows.Close()
-		err = rows.Err()
-	}
-	if err != nil && ctx.Err() == nil {
+	if _, err := p.DB.Exec(ctx, pruneRemoved, removedKept.Seconds()); err != nil && ctx.Err() == nil {
 		p.log().Error("dispatch: delete the removed rows of files' objects", "error", err)
 	}
 	return next

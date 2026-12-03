@@ -1020,13 +1020,9 @@ func TestFileDeleteBackfill(t *testing.T) {
 	issue := createInteractionIssue(t, handler, "BKFL", "Files a backfill meets a delete on", "The spec.\n").Key
 	owner := "/api/v1/issues/" + issue
 	bucket := newRemovalStore()
-	pass := func() *files.RemovalPass {
-		return &files.RemovalPass{DB: database.Pool, Store: bucket, EarlierBuild: earlierFileRemoval}
-	}
-	remove := func(t *testing.T, file model.Artifact) {
-		t.Helper()
-		requireDeleteAnswered(t, "delete "+file.Name, dispatchRequest(t, handler, http.MethodDelete, "/api/v1/artifacts/"+file.ID, nil, "alice"))
-	}
+	// The rig's delete and removal pass, on this server, which has no file store, and the bucket
+	// the passes are given.
+	rig := &removalRig{handler: handler, database: database, store: bucket, issue: issue, owner: owner}
 	// versionID is the id of the one version of file, which the passes name a row by.
 	versionID := func(t *testing.T, file model.Artifact) string {
 		t.Helper()
@@ -1068,7 +1064,7 @@ func TestFileDeleteBackfill(t *testing.T) {
 		report, err := files.RestoreRows(ctx, database.Pool, bucket, &out, files.PassOptions{
 			BetweenReadAndWrite: func(_ context.Context, version string) {
 				between = append(between, version)
-				remove(t, file)
+				rig.remove(t, file)
 			},
 		})
 		if err != nil || report.Done != 0 || len(report.Failed) != 0 {
@@ -1090,8 +1086,8 @@ func TestFileDeleteBackfill(t *testing.T) {
 		report, err := files.VerifyRows(ctx, database.Pool, bucket, &out, files.PassOptions{
 			BetweenReadAndWrite: func(_ context.Context, version string) {
 				between = append(between, version)
-				remove(t, file)
-				pass().Pass(ctx)
+				rig.remove(t, file)
+				rig.pass().Pass(ctx)
 			},
 		})
 		if err != nil || report.Done != 0 || len(report.Failed) != 0 {
@@ -1116,8 +1112,8 @@ func TestFileDeleteBackfill(t *testing.T) {
 		report, err := files.BackfillRows(ctx, database.Pool, bucket, &out, files.PassOptions{
 			BetweenReadAndWrite: func(_ context.Context, version string) {
 				between = append(between, version)
-				remove(t, file)
-				pass().Pass(ctx)
+				rig.remove(t, file)
+				rig.pass().Pass(ctx)
 				if state := removalOf(t, database, sha); !state.stands || !state.removed {
 					t.Fatalf("after the delete and a pass, before the backfill's Put, the removal is %+v, want it removed", state)
 				}
@@ -1137,7 +1133,7 @@ func TestFileDeleteBackfill(t *testing.T) {
 			t.Fatalf("after the backfill's Put the removal is %+v, want the hash owed again", state)
 		}
 
-		pass().Pass(ctx)
+		rig.pass().Pass(ctx)
 		if _, held := storedObject(t, bucket, sha); held {
 			t.Fatal("the next pass left the object the backfill's Put wrote, which no version holds")
 		}

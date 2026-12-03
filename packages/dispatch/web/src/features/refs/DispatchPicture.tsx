@@ -95,10 +95,11 @@ function BlockPicture({
  * without `@vN` shows its newest picture and follows a new version when one is uploaded. `block`
  * shows it at its own size, scaled down to the column's width, and opens it at full size on a
  * click; `inline` (a one-line place: an option label, a clamped preview) shows the 40 px thumbnail
- * beside its caption. Until a version-less source's summary is read, and for a target that is no
+ * beside its caption. Until the reads it rests on answer the picture live (`useReferenceTarget`'s
+ * `picture`: the summary, and for a pinned version its names read), and for a target that is no
  * picture the browser can draw - a document or another file referenced with the picture syntax,
- * a version whose bytes fail - it reads as a plain reference to it, its `RefLink`. A failed load
- * is that version's: a newer latest version draws again.
+ * a deleted image or version, a version whose bytes fail - it reads as a plain reference to it,
+ * its `RefLink`. A failed load is that version's: a newer latest version draws again.
  */
 export function DispatchPicture({
   caption,
@@ -113,13 +114,14 @@ export function DispatchPicture({
   const named = referencedArtifact(route);
   // Both pinned (`@vN`) and unpinned pictures read their target state before setting `src`, so
   // a browser cache cannot draw a deleted version or image (D10): `useReferenceTarget` checks
-  // reference-targets for pinned file versions and withholds `picture` while unread or deleted.
-  // As a picture, it starts that check beside the summary rather than after it (`picture`).
+  // reference-targets for pinned file versions and withholds `picture` while unread, deleted, or
+  // held stale. As a picture, it starts that check beside the summary rather than after it
+  // (`picture`). A route that names no artifact reads nothing, and so has no `picture`.
   const target = useReferenceTarget(named !== undefined ? route : undefined, {
     picture: true,
     text: false,
   });
-  const src = named === undefined || target.deleted !== null ? undefined : target.picture;
+  const src = target.picture;
   if (src === undefined || src === failedSrc) {
     // A picture names its artifact and nothing else - its caption is the alt text, not words
     // standing in for the artifact - so what is left when no picture can be drawn reads as the

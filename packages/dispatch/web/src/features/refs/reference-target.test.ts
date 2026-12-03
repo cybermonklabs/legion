@@ -1056,7 +1056,7 @@ test("a session the registry lists reads as its title trimmed, one it lists unti
 
 test("a deleted file, a pinned deleted version, and a pinned live version read their mark and picture state", async () => {
   const reads = spyReads();
-  const getReferenceTargets = spyOn(api, "getReferenceTargets").mockImplementation((refs) => {
+  reads.getReferenceTargets.mockImplementation((refs) => {
     const ref = refs[0] ?? "";
     if (ref === "dispatch://CORE-1/artifact/gone-tar-gz") {
       return Promise.resolve({
@@ -1090,9 +1090,6 @@ test("a deleted file, a pinned deleted version, and a pinned live version read t
       targets: [{ gone: false, kind: "artifact", name: "shot.png", ref }],
     });
   });
-  restore = () => {
-    getReferenceTargets.mockRestore();
-  };
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   queryClient.setQueryData(issueSummaryQuery("CORE-1").queryKey, {
     documents: [
@@ -1165,7 +1162,6 @@ test("a deleted file, a pinned deleted version, and a pinned live version read t
     expect(pinnedLive.result.current.missing).toBe(false);
   } finally {
     pinnedLive.unmount();
-    void reads;
   }
 });
 

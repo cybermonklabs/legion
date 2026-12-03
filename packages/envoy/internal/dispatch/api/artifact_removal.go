@@ -210,7 +210,7 @@ func (s *server) deleteFileAs(w http.ResponseWriter, r *http.Request, tx pgx.Tx,
 		s.writeHandlerError(w, r, fmt.Errorf("read the hashes of the live versions of %s: %w", artifact.ID, err))
 		return
 	}
-	s.queueFileTombstones(w, r, tx, artifact, actor, 0, hashes, map[string]any{"artifact": artifact})
+	s.queueFileTombstones(w, r, tx, artifact, actor, 0, hashes)
 }
 
 // removeArtifactVersion answers DELETE /api/v1/artifacts/{id}/versions/{number} and DELETE
@@ -280,7 +280,7 @@ func (s *server) removeArtifactVersion(w http.ResponseWriter, r *http.Request) {
 	if sha != nil {
 		hashes = []string{*sha}
 	}
-	s.queueFileTombstones(w, r, tx, artifact, actor, number, hashes, map[string]any{"artifact": artifact, "version": number})
+	s.queueFileTombstones(w, r, tx, artifact, actor, number, hashes)
 }
 
 // versionDeleteRead reads version $2 of the file $1 under the owner's lock: whether a delete took
@@ -294,14 +294,24 @@ const versionDeleteRead = `
 	       v.sha256
 	from artifact_versions v where v.artifact_id = $1 and v.number = $2`
 
+// fileTombstonesWrite makes a tombstone of each version of the file $1 a delete takes, by the
+// actor $2 (its JSON) at the statement's time: every live version where $3 is 0, else the live
+// version numbered $3. A tombstone's bytes and hash are cleared, and it keeps its number, its
+// size and its type. The two checks of migration 20261201174845_artifact_versions_deleted hold the
+// row to this shape: the mark set together, and no bytes and no hash beside it.
+const fileTombstonesWrite = `
+	update artifact_versions set content = null, sha256 = null, deleted_at = now(), deleted_by = $2
+	where artifact_id = $1 and ($3 = 0 or number = $3) and deleted_at is null`
+
 // queueFileTombstones is the write phase of the delete of a file (number 0: every live version
 // of it) or of one version (number), and its answer: in tx, which holds the owner's lock, joined
-// to a ledger, the tombstone of each version it deletes, the owed removal of each hash in hashes,
-// the hashes those versions held (files.QueueOweRemovals), and the artifact.removed event with
-// payload, appended to the file's owner; then the commit, the event's publication and 204.
+// to a ledger, the tombstone of each version it deletes (fileTombstonesWrite), the owed removal of
+// each hash in hashes, the hashes those versions held (files.QueueOweRemovals), and the
+// artifact.removed event, appended to the file's owner, its payload {artifact} for the whole file
+// and {artifact, version} for one version; then the commit, the event's publication and 204.
 func (s *server) queueFileTombstones(
 	w http.ResponseWriter, r *http.Request, tx pgx.Tx, artifact model.Artifact, actor model.Actor, number int,
-	hashes []string, payload map[string]any,
+	hashes []string,
 ) {
 	ctx := r.Context()
 	_, ledger := s.deps.Docs.Join(ctx, tx)
@@ -311,12 +321,7 @@ func (s *server) queueFileTombstones(
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// The two checks of migration 20261201174845_artifact_versions_deleted hold the row to this
-	// shape: the mark set together, and no bytes and no hash beside it.
-	if err := queueExec(ledger, `
-		update artifact_versions set content = null, sha256 = null, deleted_at = now(), deleted_by = $2
-		where artifact_id = $1 and ($3 = 0 or number = $3) and deleted_at is null
-	`, artifact.ID, deletedBy, number); err != nil {
+	if err := queueExec(ledger, fileTombstonesWrite, artifact.ID, deletedBy, number); err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("delete the versions of the file %s: %w", artifact.ID, err))
 		return
 	}
@@ -325,6 +330,10 @@ func (s *server) queueFileTombstones(
 	}); err != nil {
 		s.writeHandlerError(w, r, fmt.Errorf("owe the removal of the objects of the file %s: %w", artifact.ID, err))
 		return
+	}
+	payload := map[string]any{"artifact": artifact}
+	if number > 0 {
+		payload["version"] = number
 	}
 	removed, err := s.queueEvent(ledger, ownerForArtifact(artifact).event("artifact.removed", actor, payload))
 	if err != nil {

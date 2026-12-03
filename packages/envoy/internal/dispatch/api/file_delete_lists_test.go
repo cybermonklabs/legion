@@ -1,9 +1,7 @@
 package api
 
 import (
-	"encoding/json"
 	"maps"
-	"net/http"
 	"reflect"
 	"slices"
 	"strings"
@@ -88,25 +86,6 @@ func holdsArtifactRows(object reflect.Type) bool {
 	return false
 }
 
-// listedItems is the objects of the array member names in body ("" for the top level), by id.
-func listedItems(body []byte, member string) map[string]map[string]any {
-	var items []map[string]any
-	if member == "" {
-		_ = json.Unmarshal(body, &items)
-	} else {
-		var object map[string]json.RawMessage
-		_ = json.Unmarshal(body, &object)
-		_ = json.Unmarshal(object[member], &items)
-	}
-	listed := map[string]map[string]any{}
-	for _, item := range items {
-		if id, ok := item["id"].(string); ok {
-			listed[id] = item
-		}
-	}
-	return listed
-}
-
 // requireListedFileDeleted fails unless item is a deleted file's row, with the mark of its delete
 // at at by user alice and no bytes: no hash and no token, on the row or on any version it lists,
 // each of which carries its own mark.
@@ -174,18 +153,10 @@ func TestFileDeleteLists(t *testing.T) {
 		if strings.HasPrefix(pattern, "/api/v1/projects/") || strings.HasPrefix(pattern, "/api/v2/projects/") {
 			target = strings.ReplaceAll(pattern, "{key}", f.project)
 		}
-		read := func(target string) map[string]map[string]any {
-			t.Helper()
-			response := dispatchRequest(t, f.handler, http.MethodGet, target, nil, "alice")
-			if response.Code != http.StatusOK {
-				t.Fatalf("GET %s: status=%d body=%s", target, response.Code, response.Body.String())
-			}
-			return listedItems(response.Body.Bytes(), list.member)
-		}
-		listed := read(target)
+		listed := listedIDs(t, f.handler, target, list.member)
 		var withDeleted map[string]map[string]any
 		if list.includeDeleted {
-			withDeleted = read(target + "?include_deleted=true")
+			withDeleted = listedIDs(t, f.handler, target+"?include_deleted=true", list.member)
 		}
 		for _, subject := range f.subjects {
 			if list.issueOnly && !strings.HasPrefix(subject.owner, "/api/v1/issues/") {

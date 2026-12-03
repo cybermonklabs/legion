@@ -1,6 +1,7 @@
 package text
 
 import (
+	"math"
 	"net/url"
 	"regexp"
 	"strconv"
@@ -434,6 +435,34 @@ func parseArtifactSlug(value string) (string, bool) {
 		return "", false
 	}
 	return slug, true
+}
+
+// ArtifactPin is the version a reference to an artifact pins, as written: `@v<N>` after a
+// `dispatch://` reference's slug (parseArtifactSlug), and on a dashboard page `?v=<N>`, or
+// `?version=<N>` on a project's document page, its query read as the dashboard reads one
+// (parseServer, searchParams). raw is the reference and ref what ParseRef answered for it, whose
+// Project says which of the two a page names its version by. It is 0 where the reference pins
+// none, or pins a number no version can hold: a version's number is an integer column's, from 1
+// to math.MaxInt32. ParseRef reads the version and keeps none of it in the Ref it answers, since
+// the graph keys an artifact and every version of it as one target (TargetID), so the pin is read
+// again here from the reference as ParseRef cut it (ReferenceAt).
+func ArtifactPin(raw string, ref Ref) int {
+	written := ReferenceAt(strings.TrimSpace(raw), 0)
+	var version string
+	if rest, ok := strings.CutPrefix(written, "dispatch://"); ok {
+		_, version, _ = strings.Cut(rest[strings.LastIndexByte(rest, '/')+1:], "@v")
+	} else if page, err := url.Parse(written); err == nil {
+		param := "v"
+		if ref.Project != "" {
+			param = "version"
+		}
+		version = searchParams(page.RawQuery).Get(param)
+	}
+	number, err := strconv.Atoi(version)
+	if err != nil || number < 1 || number > math.MaxInt32 {
+		return 0
+	}
+	return number
 }
 
 // MaxBlockIDBytes bounds a block id, decoded, in UTF-8 bytes. The reference graph keys a block by

@@ -111,9 +111,9 @@ export function pictureView(
   // same path is skipped, and one after a failed load draws again.
   let shown: string | undefined;
   let lastState: WatchedPicture = { deleted: null, src: undefined };
-  const showLink = (state: Pick<WatchedPicture, "deleted" | "label"> = lastState) => {
+  const showLink = () => {
     shown = undefined;
-    link = fallbackLink(route, document, placeCaretAfter, state);
+    link = fallbackLink(route, document, placeCaretAfter, lastState);
     dom.replaceChildren(link);
   };
   const showPicture = (src: string) => {
@@ -125,7 +125,7 @@ export function pictureView(
     // browser raises at once is caught and replaces the picture rather than preceding it. A
     // picture a newer version already replaced falls back to nothing.
     img.addEventListener("error", () => {
-      if (img.parentNode === dom) showLink(lastState);
+      if (img.parentNode === dom) showLink();
     });
     // ProseMirror selects the node on mousedown and mouseup; the click after them opens it.
     img.addEventListener("click", (event) => {
@@ -139,17 +139,15 @@ export function pictureView(
     img.setAttribute("src", src);
   };
   let stopWatching = () => {};
-  if (named === undefined) {
-    showLink();
-  } else {
+  showLink();
+  if (named !== undefined) {
     // Both pinned (`@vN`) and unpinned pictures watch their target state before setting `src`, so
     // a cached deleted version is never drawn before the read confirms it is live (D10).
-    showLink();
     stopWatching = watchPicture(route, (state) => {
       lastState = state;
       const src = state.deleted !== null ? undefined : state.src;
       if (src !== undefined && src === shown) return;
-      if (src === undefined) showLink(state);
+      if (src === undefined) showLink();
       else showPicture(src);
     });
   }

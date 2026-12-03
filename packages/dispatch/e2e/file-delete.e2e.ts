@@ -5,7 +5,6 @@
  *  Delete version on the file's own page and reads back what the server then answers */
 import { expect, type Locator, type Page, test } from "@playwright/test";
 
-import type { ArtifactUploadResponse } from "../web/src/api/types";
 import {
   changeIssueStatus,
   createComment,
@@ -14,8 +13,8 @@ import {
   createMessage,
   createProject,
   createProjectDocument,
-  dashboardOrigin,
   uploadIssueFile,
+  uploadProjectFile,
 } from "./api";
 import { documentEditor } from "./editor";
 import { openIssueDetails } from "./issue-details";
@@ -43,23 +42,6 @@ function pdf(text: string): Uint8Array<ArrayBuffer> {
  *  posts: a new file, or the next version of the file the name finds. */
 function uploadPdf(issue: string, name: string, text: string) {
   return uploadIssueFile(issue, { bytes: pdf(text), contentType: "application/pdf", name });
-}
-
-/** Uploads ONE_PIXEL_PNG as the project image `name` through the signed-in page, as the multipart
- *  write `download-names.e2e.ts` sends: `page.request` carries the page's session cookie and no
- *  `Origin`, and the server refuses a cookie-authenticated write whose `Origin` is not the
- *  dashboard's (enforceCookieOrigin). */
-async function uploadProjectFile(
-  page: Page,
-  project: string,
-  file: { buffer: Buffer; mimeType: string; name: string }
-): Promise<ArtifactUploadResponse["artifact"]> {
-  const answer = await page.request.post(`/api/v1/projects/${project}/artifacts`, {
-    headers: { Origin: dashboardOrigin },
-    multipart: { file, name: file.name },
-  });
-  expect(answer.status(), await answer.text()).toBeLessThan(300);
-  return ((await answer.json()) as ArtifactUploadResponse).artifact;
 }
 
 /** Each `DELETE` of an artifact the page sends while a row runs, so a row reads whether Cancel
@@ -256,9 +238,9 @@ test("a project image drawn in a document is deleted from its page, which lands 
   page,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
-  const image = await uploadProjectFile(page, "CORE", {
-    buffer: Buffer.from(ONE_PIXEL_PNG, "base64"),
-    mimeType: "image/png",
+  const { artifact: image } = await uploadProjectFile("CORE", {
+    bytes: new Uint8Array(Buffer.from(ONE_PIXEL_PNG, "base64")),
+    contentType: "image/png",
     name: "diagram.png",
   });
   const pinnedAddress = `dispatch://CORE/artifact/${image.slug}@v1`;
@@ -328,9 +310,9 @@ test("a project file is deleted from its page, which lands on the project's docu
 }) => {
   await createProject({ key: "CORE", name: "Core" });
   const roadmap = await createProjectDocument("CORE", { content: "# Roadmap\n", name: "Roadmap" });
-  const file = await uploadProjectFile(page, "CORE", {
-    buffer: Buffer.from(pdf("The budget for the quarter.")),
-    mimeType: "application/pdf",
+  const { artifact: file } = await uploadProjectFile("CORE", {
+    bytes: pdf("The budget for the quarter."),
+    contentType: "application/pdf",
     name: "budget.pdf",
   });
 

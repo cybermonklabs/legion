@@ -680,40 +680,18 @@ describe("dispatch artifact under the name of a deleted file", () => {
       ],
     });
 
-    let stdout = "";
-    const code = await runDispatchCli(
-      [
-        "artifact",
-        "--project",
-        "DSP",
-        "--name",
-        "bundle.bin",
-        "--path",
-        pathOf("bundle.bin", textOf("second")),
-      ],
-      {
-        HOME: stateDir,
-        DISPATCH_HOST: "omp",
-        DISPATCH_SESSION_ID: "ses-1",
-        DISPATCH_URL: "http://127.0.0.1:9",
-        DISPATCH_TOKEN: TOKEN,
-        DISPATCH_STATE_DIR: stateDir,
-      },
-      {
-        stdout: (text) => {
-          stdout += text;
-        },
-        stderr: (text) => {
-          stdout += text;
-        },
-        readText: (filePath) => readFileSync(filePath, "utf-8"),
-        cwd: stateDir,
-        fetchImpl: stubDispatch,
-      }
-    );
+    const answer = await run([
+      "artifact",
+      "--project",
+      "DSP",
+      "--name",
+      "bundle.bin",
+      "--path",
+      pathOf("bundle.bin", textOf("second")),
+    ]);
 
-    expect(code, stdout).toBe(0);
-    expect(stdout).toContain("Uploaded bundle.bin as version 2");
+    expect(answer.code, answer.stdout).toBe(0);
+    expect(answer.stdout).toContain("Uploaded bundle.bin as version 2");
     expect(uploads).toEqual([{ name: "bundle.bin", precondition: undefined }]);
   });
 });

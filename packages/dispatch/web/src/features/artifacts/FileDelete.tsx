@@ -151,7 +151,7 @@ export function RemoveFile({
   version,
 }: {
   readonly artifact: Artifact;
-  readonly onRemoved?: (removed: Artifact, deletedVersion: number | undefined) => void;
+  readonly onRemoved?: (removed: Artifact) => void;
   readonly version?: number;
 }): ReactNode {
   const queryClient = useQueryClient();
@@ -173,17 +173,17 @@ export function RemoveFile({
         : `Delete version ${targetVersion} of ${target.name}`,
     method: "DELETE",
     write: ({ artifact: target, version: targetVersion }, bounds) =>
-      targetVersion === undefined
-        ? removedEvenIfGone(api.deleteArtifact(target.id, bounds), isArtifactNotFound)
-        : removedEvenIfGone(
-            api.deleteArtifactVersion(target.id, targetVersion, bounds),
-            isArtifactNotFound
-          ),
+      removedEvenIfGone(
+        targetVersion === undefined
+          ? api.deleteArtifact(target.id, bounds)
+          : api.deleteArtifactVersion(target.id, targetVersion, bounds),
+        isArtifactNotFound
+      ),
     onSettled: () => submitGuard.release(),
     onMutate: pressOfWrite,
-    onSuccess: (_result, { artifact: removed, version: deletedVersion }, press: WritePress) => {
+    onSuccess: (_result, { artifact: removed }, press: WritePress) => {
       const list = waitingForPausedReads(queryClient, () => refreshArtifact(queryClient, removed));
-      onRemoved?.(removed, deletedVersion);
+      onRemoved?.(removed);
       return holdThrough(removed.id, list, press).finally(() => setConfirming(false));
     },
   });

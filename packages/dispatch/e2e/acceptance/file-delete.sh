@@ -711,6 +711,12 @@ row_whole() {
   run "$row" "dispatch artifact-delete --version 1" artifact-delete --issue "$key" --artifact report.pdf --version 1
   pass "$row" "deleted version 1 of report.pdf"
   checks
+  # The Documents section the read after the delete is held to lists the file before it, so its
+  # leaving the file out below is the delete's.
+  run "$row" "dispatch read --issue before the delete" read --issue "$key"
+  sed -n '/^Documents:$/,/^Open asks:$/p' "$work/out" | grep -qF report.pdf ||
+    fail "$row" "dispatch read --issue's Documents list report.pdf before the delete" "$(<"$work/out")"
+  pass "$row" "dispatch read --issue's Documents list report.pdf before the delete"
   run "$row" "dispatch artifact-delete" artifact-delete --issue "$key" --artifact report.pdf
   printed_line "the command says what it deleted" "Deleted report.pdf (dispatch://$key/artifact/$slug)."
   gone "/api/v1/artifacts/$id" "GET /api/v1/artifacts/{id} of the deleted report.pdf"

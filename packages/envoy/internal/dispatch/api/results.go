@@ -1435,16 +1435,16 @@ func (s *server) refuseResultScreenshots(ctx context.Context, q queryer, issueKe
 
 // screenshotImage is the image document a result's screenshot names: the issue and the slug of
 // its dispatch:// reference, read by text.ParseRef with no origins, so a reference pinned to a
-// version names its image as an unpinned one does, and pin, the version it pins (artifactPin), 0
-// where it pins none. ok is false for a screenshot that names no artifact of an issue. The record
-// holds each screenshot to it (refuseResultScreenshots), and an image's references answer finds
-// the results that name it by it (artifactScreenshots).
+// version names its image as an unpinned one does, and pin, the version it pins
+// (text.ArtifactPin), 0 where it pins none. ok is false for a screenshot that names no artifact of
+// an issue. The record holds each screenshot to it (refuseResultScreenshots), and an image's
+// references answer finds the results that name it by it (artifactScreenshots).
 func screenshotImage(screenshot string) (issueKey, slug string, pin int, ok bool) {
 	ref, parsed := text.ParseRef(screenshot, text.Origins{})
 	if !parsed || ref.Kind != "artifact" || ref.IssueKey == "" {
 		return "", "", 0, false
 	}
-	return ref.IssueKey, ref.ID, artifactPin(screenshot, ref), true
+	return ref.IssueKey, ref.ID, text.ArtifactPin(screenshot, ref), true
 }
 
 // readThroughPullRequests teaches Dispatch the pull requests GitHub names for a result's

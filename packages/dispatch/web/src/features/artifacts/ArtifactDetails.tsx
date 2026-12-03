@@ -17,7 +17,7 @@ import {
 } from "../../theme/shell-classes";
 import { ChangeView } from "../doc/ChangeView";
 import { DeletedBody } from "../refs/PostMarks";
-import { postDeletion } from "../refs/post-marks";
+import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import { ReferencedBy } from "../refs/ReferencedBy";
 import { buildDispatchReference, documentRoute } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
@@ -27,6 +27,36 @@ import {
   versionLabel,
   versionsNewestFirst,
 } from "./ArtifactHeader";
+
+/** One side of a blob compare, `side` (`From` or `To`): the version's number, its size, and its
+ *  SHA-256, or, for a version a delete marked (`deleted`), who deleted it and when. */
+function BlobVersionColumn({
+  deleted,
+  side,
+  version,
+}: {
+  deleted: PostDeletion | null;
+  side: "From" | "To";
+  version: Version;
+}): ReactNode {
+  return (
+    <div className={`rounded-lg p-3 ${borderDefault} ${surfaceMutedBg}`}>
+      <p className={`text-xs font-medium ${textMutedOnSurfaceMuted}`}>
+        {side} · Version {version.number}
+      </p>
+      <p className={`mt-1 text-sm ${textSecondaryOnSurface}`}>
+        {formatArtifactBytes(version.size)}
+      </p>
+      {deleted !== null ? (
+        <DeletedBody className="mt-1 block text-xs" deleted={deleted} />
+      ) : (
+        <p className={`mt-1 break-all text-xs ${textMutedOnSurfaceMuted}`}>
+          SHA-256 {version.sha256}
+        </p>
+      )}
+    </div>
+  );
+}
 
 // A blob (image/file) has no markdown to diff, so its "compare" is size and checksum, not a
 // text diff — this is what a document's From/To compare falls back to when either side lacks
@@ -43,36 +73,8 @@ function BlobVersionComparison({ after, before }: { after: Version; before: Vers
   return (
     <section aria-label="Blob version comparison" className="space-y-2">
       <div className="grid grid-cols-2 gap-2">
-        <div className={`rounded-lg p-3 ${borderDefault} ${surfaceMutedBg}`}>
-          <p className={`text-xs font-medium ${textMutedOnSurfaceMuted}`}>
-            From · Version {before.number}
-          </p>
-          <p className={`mt-1 text-sm ${textSecondaryOnSurface}`}>
-            {formatArtifactBytes(before.size)}
-          </p>
-          {beforeDeleted !== null ? (
-            <DeletedBody className="mt-1 block text-xs" deleted={beforeDeleted} />
-          ) : (
-            <p className={`mt-1 break-all text-xs ${textMutedOnSurfaceMuted}`}>
-              SHA-256 {before.sha256}
-            </p>
-          )}
-        </div>
-        <div className={`rounded-lg p-3 ${borderDefault} ${surfaceMutedBg}`}>
-          <p className={`text-xs font-medium ${textMutedOnSurfaceMuted}`}>
-            To · Version {after.number}
-          </p>
-          <p className={`mt-1 text-sm ${textSecondaryOnSurface}`}>
-            {formatArtifactBytes(after.size)}
-          </p>
-          {afterDeleted !== null ? (
-            <DeletedBody className="mt-1 block text-xs" deleted={afterDeleted} />
-          ) : (
-            <p className={`mt-1 break-all text-xs ${textMutedOnSurfaceMuted}`}>
-              SHA-256 {after.sha256}
-            </p>
-          )}
-        </div>
+        <BlobVersionColumn deleted={beforeDeleted} side="From" version={before} />
+        <BlobVersionColumn deleted={afterDeleted} side="To" version={after} />
       </div>
       {identical ? <p className={`text-sm ${textMutedOnSurface}`}>Identical blobs.</p> : null}
     </section>

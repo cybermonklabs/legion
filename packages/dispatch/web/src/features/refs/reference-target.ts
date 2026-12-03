@@ -3,6 +3,7 @@ import {
   type QueryKey,
   QueryObserver,
   type QueryObserverOptions,
+  type QueryObserverResult,
   type QueryStatus,
   queryOptions,
   type UseQueryOptions,
@@ -10,7 +11,7 @@ import {
   useQueries,
   useQuery,
 } from "@tanstack/react-query";
-import { useContext } from "react";
+import { useContext, useRef } from "react";
 
 import { ApiError, api, artifactVersionPath, isArtifactDeleted, isRefusal } from "../../api/client";
 import { artifactAtAddress, primarySpec } from "../../api/issue-cache";
@@ -143,6 +144,45 @@ export function standsFailed(state: {
   return state.data === undefined && state.errorUpdateCount > 0;
 }
 
+/**
+ * Whether a read a picture rests on holds back its bytes: it was stale when the picture began to
+ * observe it (`staleAtMount`) and has not been fetched since. A summary or names read is never
+ * stale by age (`EVENT_FRESH`), so only an event's refresh marks it (`refreshQueries`), an
+ * `artifact.removed` among them; one that no reference observes stays marked until a reference
+ * mounts it, and then hands that old answer to the reference's first renders while it reads it
+ * again. A picture drawn from such an answer would set `src` to the bytes of a version deleted
+ * since, which the browser kept (R5, D10), so it waits on that read until it answers
+ * (`ReferenceData.pictureReadHeldStale`). A read an event marks stale after the mount holds
+ * nothing back: the picture already drawn stays until the refetch lands, and an answer then that
+ * the image is deleted takes it down, as any other event's does.
+ */
+function heldStale(
+  staleAtMount: boolean,
+  read: Pick<QueryObserverResult, "isFetchedAfterMount"> | undefined
+): boolean {
+  return staleAtMount && read !== undefined && !read.isFetchedAfterMount;
+}
+
+/**
+ * Whether `read` was stale when this reference began to observe it under `key` (`heldStale`): its
+ * `isStale` at the first render that observes it under that key, which a later key observes
+ * afresh, as the read's own observer under it does (`useReferenceQuery`). False while there is no
+ * read.
+ */
+function useStaleAtMount(
+  read: Pick<QueryObserverResult, "isStale"> | undefined,
+  key: string | undefined
+): boolean {
+  const observed = useRef<{ readonly key: string; readonly stale: boolean } | undefined>(undefined);
+  if (read === undefined || key === undefined) {
+    return false;
+  }
+  if (observed.current?.key !== key) {
+    observed.current = { key, stale: read.isStale };
+  }
+  return observed.current.stale;
+}
+
 export interface ReferenceTarget {
   /** What the target is called: its title, or for an ask, a comment, a message or a block the
    *  head of its own text, cut (`linkTitleMax`), which a card heads it with (`Unfurl`), and a
@@ -159,10 +199,10 @@ export interface ReferenceTarget {
    *  text. `undefined` while loading or for a target with nothing to say. */
   readonly description: string | undefined;
   /** The deletion of the comment or the issue message a reference names, or whose block it
-   *  names, or of the whole document a delete marked (`documentDeletion`), once read; null for
-   *  every other target and for one nobody deleted. A deleted post's body is cleared, and no read
-   *  answers a deleted document's text, so a card that drew `description` alone would say
-   *  nothing at all. */
+   *  names, or the mark of the delete of the document, file or image it names, or of the one
+   *  version of a file or image it pins (`artifactDeletion`), once read; null for every other
+   *  target and for one nobody deleted. A deleted post's body is cleared, and no read answers a
+   *  deleted document's text, so a card that drew `description` alone would say nothing at all. */
   readonly deleted: PostDeletion | null;
   /** When the author of that comment or issue message last replaced its body, once read; null
    *  for every other target and for a post nobody edited. */
@@ -508,12 +548,12 @@ export interface ReferenceData {
    *  an issue's artifacts with neither the slug nor, for a document, the name an artifact
    *  reference writes (`artifactAtAddress`), missing while the names read is out,
    *  after it fails and when it answers the address gone, and not missing only once it answers the
-   *  document with the mark of a delete (`documentDeletion`), a project's architecture without the
-   *  component, Dispatch's record of sessions without the session (one the registry lists, and
-   *  one that ended, are both known), the registry without a session that holds the role and the
-   *  record's issue's collaborators without it. False while loading and for any other failure, so
-   *  a reference that names a real target never loses its link to a slow or dropped read. The
-   *  document editor reads the same answer (`document-references.tsx`, through
+   *  document, file or image with the mark of a delete (`artifactDeletion`), a project's
+   *  architecture without the component, Dispatch's record of sessions without the session (one
+   *  the registry lists, and one that ended, are both known), the registry without a session that
+   *  holds the role and the record's issue's collaborators without it. False while loading and for
+   *  any other failure, so a reference that names a real target never loses its link to a slow or
+   *  dropped read. The document editor reads the same answer (`document-references.tsx`, through
    *  `useReferenceTarget`), so a comment and the editor cannot disagree. */
   readonly missing: boolean;
   /** The deletion of the comment or message a block reference's block belongs to: its graph
@@ -521,16 +561,25 @@ export interface ReferenceData {
    *  the post's own read's, once read. Null for a block of a post that stands, of an ask or of a
    *  document, and for every other target. */
   readonly blockDeletion: PostDeletion | null;
-  /** The delete of the whole document a document reference names: the mark the names read
-   *  answers for its address (`ReferenceTarget.deleted_at`, `deleted_by`), read only where the
-   *  summary that lists the document leaves it out (an issue's) or answers
-   *  `410 ARTIFACT_DELETED` (a project's), since neither carries a deleted document. Null for a
-   *  document that stands, while that read loads, and for every other target. */
-  readonly documentDeletion: PostDeletion | null;
+  /** The mark of the delete the names read answers for the artifact a document, file or image
+   *  reference names (`ReferenceTarget.deleted_at`, `deleted_by`): the delete of the whole
+   *  document, file or image, read where the summary that lists it leaves it out (an issue's) or
+   *  answers `410 ARTIFACT_DELETED` (a project's), since neither carries a deleted artifact; or the
+   *  delete of the one version of a live file or image a reference pins (`@vN`), which no summary
+   *  marks. Null for an artifact and a version that stand, while that read loads, and for every
+   *  other target. */
+  readonly artifactDeletion: PostDeletion | null;
   /** Whether a pinned file or image reference has had its version checked through
    *  `reference-targets` and confirmed live (not deleted, not gone). True for every unpinned
    *  reference, every document reference, and every conversation artifact. */
   readonly pinnedVersionChecked: boolean;
+  /** Whether a read a picture of the reference rests on was stale when this reference began to
+   *  observe it and has not been fetched since (`heldStale`): the summary that names the file or
+   *  image (the issue's, or the project document's) or the names read of its address. Until that
+   *  read answers again no picture is offered (`ReferenceTarget.picture`). A read an event marks
+   *  stale after the mount holds nothing back. False where neither read was stale at the mount,
+   *  and for a conversation's artifact, whose read no delete marks. */
+  readonly pictureReadHeldStale: boolean;
   /** Whether Dispatch refused a read of the post the reference names: the read of an ask, a
    *  comment, a message or a block, or the read that resolves a short id, answered a 4xx - a
    *  record that does not exist, an id no record can carry, a short id that names no one item, a
@@ -848,11 +897,23 @@ export function useReferenceData(
       ? undefined
       : { ...referenceTargetQuery(markReference), ...EVENT_FRESH }
   );
-  const namedDocument = names?.data?.targets[0];
-  // A deleted document is not gone (`!namedDocument.gone`) and carries `deleted_at`; a deleted
+  // Whether the summary that names the file or image, and its names read, were stale when this
+  // reference began to observe them, which holds back a picture's bytes (`pictureReadHeldStale`).
+  const pictureSummary = route?.kind === "artifact" ? issue : projectDocument;
+  const summaryStaleAtMount = useStaleAtMount(
+    pictureSummary,
+    route?.kind === "artifact"
+      ? summaryKey
+      : document === undefined
+        ? undefined
+        : `${document.project}/${document.slug}`
+  );
+  const namesStaleAtMount = useStaleAtMount(names, markReference);
+  const namedArtifact = names?.data?.targets[0];
+  // A deleted document is not gone (`!namedArtifact.gone`) and carries `deleted_at`; a deleted
   // file or a pinned deleted version of a live file is `gone: true` and carries `deleted_at` and
   // `deleted_by` (D10). Both read their mark through `postDeletion`.
-  const documentDeletion = namedDocument?.kind === "artifact" ? postDeletion(namedDocument) : null;
+  const artifactDeletion = namedArtifact?.kind === "artifact" ? postDeletion(namedArtifact) : null;
   const text = useReferenceQuery(
     options.text && artifact?.kind === "doc" ? artifactTextQuery(artifact.id, version) : undefined
   );
@@ -982,13 +1043,15 @@ export function useReferenceData(
       (route?.kind === "artifact" &&
         issue?.data !== undefined &&
         artifact === undefined &&
-        documentDeletion === null),
+        artifactDeletion === null),
     block: blockData,
     blockDeletion,
-    documentDeletion,
+    artifactDeletion,
     pinnedVersionChecked:
       pinnedLiveFile === undefined ||
-      (names?.data !== undefined && documentDeletion === null && namedDocument?.gone !== true),
+      (names?.data !== undefined && artifactDeletion === null && namedArtifact?.gone !== true),
+    pictureReadHeldStale:
+      heldStale(summaryStaleAtMount, pictureSummary) || heldStale(namesStaleAtMount, names),
     refused:
       (whole.prefix !== undefined && isRefusal(whole.resolution.error)) ||
       [block, ask, comment, messageQueryResult].some((read) => isRefusal(read?.error)),
@@ -1080,7 +1143,7 @@ export function useReferenceTarget(
     block,
     blockDeletion,
     comment,
-    documentDeletion,
+    artifactDeletion,
     component,
     issue,
     markdown,
@@ -1088,6 +1151,7 @@ export function useReferenceTarget(
     message,
     missing,
     personKnown,
+    pictureReadHeldStale,
     pinnedVersionChecked,
     refused,
     roleKnown,
@@ -1126,7 +1190,7 @@ export function useReferenceTarget(
   const post =
     kind === "comment" ? comment?.comment : kind === "message" ? message?.message : undefined;
   const deleted =
-    kind === "block" ? blockDeletion : kind === "document" ? documentDeletion : postDeletion(post);
+    kind === "block" ? blockDeletion : kind === "document" ? artifactDeletion : postDeletion(post);
   const edited = (kind === "block" ? block?.node.edited_at : post?.edited_at) ?? null;
   const author =
     kind === "ask" ? ask?.ask.author : kind === "block" ? block?.node.made_by?.[0] : post?.author;
@@ -1193,13 +1257,18 @@ export function useReferenceTarget(
     const named = route === undefined ? undefined : referencedArtifact(route);
     // For a pinned file/image reference, wait until the names read has answered live (no deletion)
     // before offering its bytes path, so a browser never serves a cached deleted version before
-    // learning that the version was deleted (D10).
+    // learning that the version was deleted (D10); and for any, wait while a read it rests on
+    // holds an answer an event marked stale, which may be from before a delete
+    // (`pictureReadHeldStale`).
     shown = {
       title: issueOrDocumentTitle(route, issue, artifact),
       description: text ?? (artifact === undefined ? issue?.status : undefined),
       descriptionTree: text === undefined ? undefined : markdownTree,
       picture:
-        named === undefined || documentDeletion !== null || !pinnedVersionChecked
+        named === undefined ||
+        artifactDeletion !== null ||
+        !pinnedVersionChecked ||
+        pictureReadHeldStale
           ? undefined
           : picturePath(named, artifact),
     };
@@ -1384,6 +1453,9 @@ function observePictureState<TData, TKey extends QueryKey>(
   onPicture: (state: WatchedPicture) => void
 ): () => void {
   const summaryObserver = new QueryObserver(queryClient, { ...options, ...REFERENCE_READ });
+  // Whether each read was stale when this watch began to observe it (`heldStale`).
+  const summaryStaleAtStart = summaryObserver.getCurrentResult().isStale;
+  let targetStaleAtStart = false;
   const reference = buildDispatchReference(route);
   let targetObserver: QueryObserver<
     ReferenceTargetsAnswer,
@@ -1417,6 +1489,7 @@ function observePictureState<TData, TKey extends QueryKey>(
       ...REFERENCE_READ,
     });
     targetObserver = observer;
+    targetStaleAtStart = observer.getCurrentResult().isStale;
     unsubscribeTarget = observer.subscribe(() => evaluate());
     return observer;
   };
@@ -1437,13 +1510,16 @@ function observePictureState<TData, TKey extends QueryKey>(
       emit({ deleted, label, src: undefined });
       return;
     }
+    // A read that was stale when this watch began to observe it, whose answer may be from before
+    // a delete, sets no `src` until it answers again (`heldStale`); a conversation's artifact no
+    // delete marks.
+    const readHeldStale =
+      route.kind !== "agent-artifact" &&
+      (heldStale(summaryStaleAtStart, summaryResult) ||
+        heldStale(targetStaleAtStart, targetResult));
     if (named.version !== undefined && route.kind !== "agent-artifact") {
       // Wait for reference-targets to answer live before setting `src` on a pinned version.
-      if (targetResult?.data === undefined) {
-        emit({ deleted: null, src: undefined });
-        return;
-      }
-      if (target?.gone) {
+      if (targetResult?.data === undefined || target?.gone || readHeldStale) {
         emit({ deleted: null, src: undefined });
         return;
       }
@@ -1456,7 +1532,7 @@ function observePictureState<TData, TKey extends QueryKey>(
         return;
       }
     }
-    const src = artifact === undefined ? undefined : picturePath(named, artifact);
+    const src = artifact === undefined || readHeldStale ? undefined : picturePath(named, artifact);
     const label = artifact?.name;
     emit({ deleted: null, label, src });
   };

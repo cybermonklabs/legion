@@ -111,6 +111,7 @@ export function ArtifactHeader({
   // when Dispatch answers it, by when the reader may have moved on, so its way back reads this
   // rather than the document the header drew when Delete was pressed (`onRemoved`).
   const drawn = useRef<string | undefined>(undefined);
+  const fileRemovable = fileRemovalIsOffered(artifact);
 
   useEffect(() => {
     drawn.current = artifact.id;
@@ -195,7 +196,7 @@ export function ArtifactHeader({
             </div>
           )}
         </div>
-        {showVersionPicker || toolbar !== undefined || fileRemovalIsOffered(artifact) ? (
+        {showVersionPicker || toolbar !== undefined || fileRemovable ? (
           <div className="flex min-w-0 flex-wrap items-center gap-3">
             {showVersionPicker ? (
               // The words beside the list are its trigger's name, which a screen reader hears
@@ -307,7 +308,7 @@ export function ArtifactHeader({
                 </div>
               </div>
             )}
-            {fileRemovalIsOffered(artifact) ? (
+            {fileRemovable ? (
               <div className="flex flex-wrap items-center gap-3">
                 {versionRemovalIsOffered(artifact, version) ? (
                   <RemoveFile
@@ -365,40 +366,21 @@ export function ArtifactBlobView({
       </p>
     );
   }
+  // A deleted version keeps its number, size and upload time, and holds no bytes: its view says
+  // who deleted it where the picture would be, and offers no download.
   const deleted = postDeletion(selected);
-  if (deleted !== null) {
-    return (
-      <section
-        aria-label={`${artifact.name} version ${selected.number}`}
-        className="space-y-3"
-        data-testid="deleted-version"
-      >
+  return (
+    <section
+      aria-label={`${artifact.name} version ${selected.number}`}
+      className="space-y-3"
+      data-testid={deleted === null ? undefined : "deleted-version"}
+    >
+      {deleted !== null ? (
         <DeletedSubjectLine
           deleted={deleted}
           subject={`Version ${selected.number} of ${artifact.name}`}
         />
-        <dl className="grid grid-cols-2 gap-3 text-sm">
-          <div>
-            <dt className={textMutedOnCanvas}>Version</dt>
-            <dd className={`font-medium ${textPrimaryOnCanvas}`}>{selected.number}</dd>
-          </div>
-          <div>
-            <dt className={textMutedOnCanvas}>Size</dt>
-            <dd className={`font-medium ${textPrimaryOnCanvas}`}>
-              {formatArtifactBytes(selected.size)}
-            </dd>
-          </div>
-        </dl>
-        <p className={`text-sm ${textMutedOnCanvas}`}>
-          Uploaded <Timestamp at={selected.created_at} />
-        </p>
-      </section>
-    );
-  }
-
-  return (
-    <section aria-label={`${artifact.name} version ${selected.number}`} className="space-y-3">
-      {artifact.kind === "image" ? (
+      ) : artifact.kind === "image" ? (
         <img
           alt={`${artifact.name} version ${selected.number}`}
           className={`h-auto w-full rounded-lg border ${borderDefault}`}
@@ -420,13 +402,15 @@ export function ArtifactBlobView({
       <p className={`text-sm ${textMutedOnCanvas}`}>
         Uploaded <Timestamp at={selected.created_at} />
       </p>
-      <a
-        className={`inline-flex min-h-11 items-center font-medium underline ${linkText} ${linkHoverText}`}
-        download=""
-        href={artifactVersionUrl(artifact.id, selected.number, { download: true })}
-      >
-        Download version {selected.number}
-      </a>
+      {deleted !== null ? null : (
+        <a
+          className={`inline-flex min-h-11 items-center font-medium underline ${linkText} ${linkHoverText}`}
+          download=""
+          href={artifactVersionUrl(artifact.id, selected.number, { download: true })}
+        >
+          Download version {selected.number}
+        </a>
+      )}
     </section>
   );
 }

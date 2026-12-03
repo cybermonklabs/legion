@@ -7,6 +7,7 @@ import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { realClock } from "../../__tests__/fake-clock";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { openList } from "../../__tests__/list-picks";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError } from "../../api/client";
@@ -465,9 +466,15 @@ test("row 9: after a 204 version delete, the version shows its deleted text and 
     expect(deleted.textContent).toContain("Version 1 of bundle.tar.gz was deleted by alice at ");
     expect(within(deleted).queryByRole("link", { name: /Download/u })).toBeNull();
     expect(screen.getByTestId("location").textContent).toBe(version1Path);
-    // Version 2 is unchanged.
-    expect((stored.versions ?? []).find((v) => v.number === 2)?.deleted_at).toBeUndefined();
-    expect((stored.versions ?? []).find((v) => v.number === 2)?.sha256).toBe("b".repeat(64));
+    // Version 2 is unchanged: the page's version list names it with no "(Deleted)" beside
+    // version 1's mark, and its own view still draws its bytes' download.
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    const versions = await openList(user, "Version");
+    expect(within(versions).getByRole("option", { name: "Version 1 (Deleted)" })).not.toBeNull();
+    await user.click(within(versions).getByRole("option", { name: "Version 2" }));
+    await waitFor(() => expect(screen.getByTestId("location").textContent).toBe(version2Path));
+    expect(screen.queryByTestId("deleted-version")).toBeNull();
+    expect(screen.getByRole("link", { name: "Download version 2" })).not.toBeNull();
   } finally {
     view.unmount();
     listArtifacts.mockRestore();

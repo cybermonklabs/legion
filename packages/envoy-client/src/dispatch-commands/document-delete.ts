@@ -95,16 +95,14 @@ export async function artifactDeleteCommand(context: CommandContext): Promise<Di
       }),
     };
   }
-  const targetVersion =
+  // The mark before the delete is the whole artifact's, or for `--version` that version's.
+  const target =
     version === undefined
-      ? undefined
+      ? resolved.artifact
       : (resolved.artifact.versions ?? []).find((entry) => entry.number === version);
-  const wasDeleted =
-    version === undefined
-      ? resolved.artifact.deleted_at !== undefined
-      : targetVersion?.deleted_at !== undefined;
-  const at = version === undefined ? resolved.artifact.deleted_at : targetVersion?.deleted_at;
-  const by = version === undefined ? resolved.artifact.deleted_by : targetVersion?.deleted_by;
+  const at = target?.deleted_at;
+  const by = target?.deleted_by;
+  const wasDeleted = at !== undefined;
   if (version === undefined) {
     await client.deleteArtifact(resolved.artifact.id, actor);
   } else {

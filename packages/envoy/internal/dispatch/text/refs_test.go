@@ -843,6 +843,42 @@ func TestExtractParsesAgentArtifactReferences(t *testing.T) {
 	}
 }
 
+// The version a reference to an artifact pins is read as ParseRef reads the reference: `@v<N>`
+// after a `dispatch://` slug, `?v=` on an issue's or an agent's page and `?version=` on a
+// project's document page, its query decoded as the dashboard decodes one. A reference that pins
+// nothing, a page's parameter of the other kind of page, and a number past what a version's
+// integer column holds all pin nothing.
+func TestArtifactPinReadsTheVersionAReferencePins(t *testing.T) {
+	const server = "https://dispatch.example"
+	for raw, want := range map[string]int{
+		"dispatch://CORE-1/artifact/shot-png":                           0,
+		"dispatch://CORE-1/artifact/shot-png@v3":                        3,
+		"dispatch://CORE/artifact/shot-png@v12":                         12,
+		"dispatch://agent/01a1058e-f14f/artifact/shot-png@v2":           2,
+		"dispatch://CORE-1/artifact/shot-png@v2147483647":               2147483647,
+		"dispatch://CORE-1/artifact/shot-png@v2147483648":               0,
+		server + "/issues/CORE-1/artifacts/shot-png":                    0,
+		server + "/issues/CORE-1/artifacts/shot-png?v=3":                3,
+		server + "/issues/CORE-1/artifacts/shot-png?v=%34":              4,
+		server + "/issues/CORE-1/artifacts/shot-png?version=3":          0,
+		server + "/projects/CORE/documents/shot-png?version=5":          5,
+		server + "/projects/CORE/documents/shot-png?v=5":                0,
+		server + "/agents/01a1058e-f14f/artifacts/shot-png?v=6":         6,
+		server + "/issues/CORE-1/artifacts/shot-png?v=7&v=8":            7,
+		server + "/issues/CORE-1/artifacts/shot-png?v=2147483648":       0,
+		server + "/projects/CORE/documents/shot-png?x=1&version=9#b-a1": 9,
+	} {
+		ref, ok := ParseRef(raw, NewOrigins(server))
+		if !ok || ref.Kind != "artifact" {
+			t.Errorf("ParseRef(%q) = %#v, %t; want an artifact", raw, ref, ok)
+			continue
+		}
+		if got := ArtifactPin(raw, ref); got != want {
+			t.Errorf("ArtifactPin(%q) = %d; want %d", raw, got, want)
+		}
+	}
+}
+
 // A party names a reader of the record rather than a record: the three kinds a reference names
 // one by answer IsParty and no other kind does. It is what keeps the graph from keying a node
 // for a party (refs.TargetOf) and what a comment reads its delivering parties by

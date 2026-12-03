@@ -129,15 +129,12 @@ func newestMark(t *testing.T, database *store.Store, artifactID string) time.Tim
 }
 
 // tombstoneUnderLock makes every live version of artifactID a tombstone by user alice inside tx,
-// the delete's own statement (queueFileTombstones), and commits tx, which holds the owner lock a
-// waiting write queued behind, so that write takes the lock after the delete committed.
+// with the delete's own statement (fileTombstonesWrite, number 0), and commits tx, which holds the
+// owner lock a waiting write queued behind, so that write takes the lock after the delete
+// committed.
 func tombstoneUnderLock(t *testing.T, ctx context.Context, tx pgx.Tx, artifactID string) {
 	t.Helper()
-	if _, err := tx.Exec(ctx, `
-		update artifact_versions set content = null, sha256 = null, deleted_at = now(),
-		       deleted_by = '{"kind": "user", "id": "alice"}'
-		where artifact_id = $1 and deleted_at is null
-	`, artifactID); err != nil {
+	if _, err := tx.Exec(ctx, fileTombstonesWrite, artifactID, []byte(`{"kind": "user", "id": "alice"}`), 0); err != nil {
 		t.Fatalf("delete the versions of %s under the held lock: %v", artifactID, err)
 	}
 	if err := tx.Commit(ctx); err != nil {

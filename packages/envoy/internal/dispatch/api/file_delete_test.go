@@ -14,13 +14,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -577,10 +574,7 @@ func TestFileDeleteOwesWithNoBucket(t *testing.T) {
 		t.Fatalf("the bucket holds %d objects after the delete, want the two it held: the delete deletes no object", bucket.Len())
 	}
 
-	pass := files.RemovalPass{
-		DB: database.Pool, Store: bucket,
-		EarlierBuild: func(ctx context.Context, tx pgx.Tx) (bool, error) { return processes.EarlierFileRemoval(ctx, tx) },
-	}
+	pass := files.RemovalPass{DB: database.Pool, Store: bucket, EarlierBuild: earlierFileRemoval}
 	pass.Pass(ctx)
 
 	if _, err := bucket.Get(ctx, files.SHA256(alone)); !errors.Is(err, files.ErrNotFound) {
@@ -596,11 +590,9 @@ func TestFileDeleteOwesWithNoBucket(t *testing.T) {
 	}
 }
 
-// TestFileDeletePicture: a picture of an issue, the case the delete of a document refused before
-// this build (the row "a picture" of TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused
-// on main, which answered 409 ARTIFACT_NOT_UNTOUCHED), uploaded with no file store, is deleted:
-// its row stays, its one version becomes a tombstone, its hash is owed, and the issue's history
-// holds one artifact.removed naming it.
+// TestFileDeletePicture: a picture of an issue, uploaded with no file store, is deleted: its row
+// stays, its one version becomes a tombstone, its hash is owed, and the issue's history holds one
+// artifact.removed naming it.
 func TestFileDeletePicture(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := newTestServer(t, testServerOptions{})
@@ -640,19 +632,9 @@ func TestFileDeleteKeepsWhatLinks(t *testing.T) {
 	owner := "/api/v1/issues/" + issue.Key
 	image := uploadImage(t, handler, issue.Key, "diagram.png", "pixels").Artifact
 	ref := "dispatch://" + issue.Key + "/artifact/" + image.Slug
-	created := func(path string, body map[string]any) string {
-		t.Helper()
-		response := dispatchRequest(t, handler, http.MethodPost, path, body, "alice")
-		if response.Code != http.StatusCreated {
-			t.Fatalf("POST %s: status=%d body=%s", path, response.Code, response.Body.String())
-		}
-		return decodeBody[struct {
-			ID string `json:"id"`
-		}](t, response).ID
-	}
-	comment := created(owner+"/comments", map[string]any{"body": "The diagram is at " + ref + "."})
-	ask := created(owner+"/asks", map[string]any{"question": "Is " + ref + " the diagram we keep?"})
-	message := created(owner+"/messages", map[string]any{"body": "See " + ref + " before the review."})
+	comment := postedID(t, handler, owner+"/comments", map[string]any{"body": "The diagram is at " + ref + "."})
+	ask := postedID(t, handler, owner+"/asks", map[string]any{"question": "Is " + ref + " the diagram we keep?"})
+	message := postedID(t, handler, owner+"/messages", map[string]any{"body": "See " + ref + " before the review."})
 	document := uploadDocument(t, handler, owner, "design.md", "# Design\n\n![The diagram]("+ref+")\n").Artifact
 	seedExec(t, database, "the approval of the document's version", `
 		insert into artifact_reviews (artifact_id, version, state, actor)

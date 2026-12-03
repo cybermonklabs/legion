@@ -435,6 +435,8 @@ test("ArtifactDetails encodes an author-set block id in the source deep link", a
 
 test("ArtifactDetails marks a deleted version row as deleted with no download link or SHA-256", async () => {
   const user = userEvent.setup();
+  // Version 1 held the bytes version 2 holds (the same size and SHA-256) before its delete, so
+  // only its mark keeps the compare below from reading the two as identical blobs.
   const withDeleted: Artifact = {
     ...artifact,
     versions: [
@@ -442,7 +444,8 @@ test("ArtifactDetails marks a deleted version row as deleted with no download li
         ...artifact.versions[0],
         deleted_at: "2026-12-01T10:00:00Z",
         deleted_by: { id: "alice", kind: "user" },
-        sha256: undefined,
+        sha256: artifact.versions[1].sha256,
+        size: artifact.versions[1].size,
       },
       artifact.versions[1],
     ],

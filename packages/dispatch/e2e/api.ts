@@ -749,6 +749,12 @@ export function uploadIssueFile(issue: string, input: FileUpload, login = "alice
   return postFile("/api/v1/issues/{key}/artifacts", { key: issue }, input, login);
 }
 
+/** Uploads bytes as a project artifact through the multipart form a project's documents page
+ *  posts: a file or an image, which the JSON body `createProjectDocument` sends cannot carry. */
+export function uploadProjectFile(project: string, input: FileUpload, login = "alice") {
+  return postFile("/api/v1/projects/{key}/artifacts", { key: project }, input, login);
+}
+
 /** Uploads bytes to an agent session's conversation through the multipart form a paste on the
  *  Agents page posts; answers the server's upload answer. */
 export function uploadAgentFile(sessionID: string, input: FileUpload, login = "alice") {
