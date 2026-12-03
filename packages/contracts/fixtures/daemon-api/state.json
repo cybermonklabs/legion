@@ -1080,6 +1080,9 @@
           "mode": "random",
           "drawnAt": "2126-09-21T18:42:11Z"
         }
+      ],
+      "startWaitsForPod": [
+        "checker"
       ]
     },
     "LEGION-240": {
