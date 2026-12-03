@@ -574,8 +574,10 @@ function addressedRow(
 
 /** The row the column selects by itself where nothing is selected: the row the address names
  *  (`addressedRow`), else the first row the reader can see among `visible`, else none. The row
- *  the column draws before it is selected (`columnPick`) and the row the settling effect selects
- *  (`settleBesideList`) are both read from this, so the two cannot differ. */
+ *  the column draws before it is selected (`columnPick`) is this. The settling effect
+ *  (`settleBesideList`) selects the same row: the addressed one through `readAddress`, which
+ *  reads `addressedRow`, and otherwise this, read once `readAddress` has recorded the address,
+ *  when it answers the first row the reader can see. */
 function columnDefaultRow(
   listed: readonly PlacedRow[],
   visible: readonly PlacedRow[],
