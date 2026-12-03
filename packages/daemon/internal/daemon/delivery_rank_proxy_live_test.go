@@ -366,15 +366,9 @@ func (p *deliveryRankProof) moveDuringRead() {
 	b.todo(m)
 	a.line(rankBoard, n1, n2)
 	b.line(rankBoard, m)
-	held := proxy.hold(p.t)
-	// A board move within the line triggers the read and leaves N1 ahead. Freeing the
-	// unrelated holder does not change the set of candidates in the answer.
-	a.before(n1.Key, holder.Key)
-	p.snapshot(held, n1.Key, n2.Key)
+	held := p.holdAfterFree(a, proxy, holder, n1.Key, n2.Key)
 	moved := a.before(n2.Key, n1.Key)
 	a.waitIssueApplied(moved)
-	a.free(holder, "backlog")
-	a.wait("slot free with stale answer still held", func(s api.State) bool { return len(holders(s)) == 0 })
 	held.open()
 	p.note("released the pre-move answer after Alpha recorded %s at sequence %d", n2.Key, moved.LastSeq)
 	a.newWinner(n2)
@@ -410,15 +404,25 @@ func (p *deliveryRankProof) returnDuringRead() {
 	b.todo(m)
 	a.line(rankBoard, n1, n2)
 	b.line(rankBoard, m)
-	held := proxy.hold(p.t)
-	a.before(n1.Key, n2.Key)
-	p.snapshot(held, n1.Key, n2.Key)
+	held := p.holdAfterFree(a, proxy, holder, n1.Key, n2.Key)
 	a.sendBack(returned)
-	a.free(holder, "backlog")
-	a.wait("slot free after return, with the previous line's answer still held", func(s api.State) bool { return len(holders(s)) == 0 })
 	held.open()
 	p.note("released the answer to the line without %s", returned.Key)
 	a.returnedWinner(returned)
+}
+
+// holdAfterFree holds the answer requested by the pass that frees the slot, not an
+// earlier answer that the change of holders would make stale by itself.
+func (p *deliveryRankProof) holdAfterFree(a *rankProject, proxy *rankProxy, holder scratchIssue, order ...string) *rankGate {
+	p.t.Helper()
+	held := proxy.hold(p.t)
+	a.free(holder, "backlog")
+	answer := p.rankDecision(p.snapshot(held, order...))
+	if len(answer.Holders) != 0 {
+		p.t.Fatalf("held answer lists holders %+v, want none after freeing %s", answer.Holders, holder.Key)
+	}
+	a.wait("slot free with the new answer held", func(s api.State) bool { return len(holders(s)) == 0 })
+	return held
 }
 
 func (p *deliveryRankProof) oldDispatch() {
