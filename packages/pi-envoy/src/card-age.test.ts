@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { renderInbound } from "@legion/envoy-client/delivery";
 import { envoyNoticeText, failureNoticeFields } from "@legion/envoy-client/delivery-ledger";
+import type { HostModel } from "@legion/pi-shared/pi-types";
 import { CardAges, duration, MATERIAL_WAIT_MS } from "./card-age";
 import { REPLAY_DELIVERED_ENTRY } from "./missed-messages";
 import { ServerClock } from "./server-clock";
@@ -836,7 +837,7 @@ describe("the card age on the request's model", () => {
       return {
         ages,
         listenerReply: () => listener.observe(new Date(now - AHEAD).toUTCString()),
-        request: (model: typeof responses | typeof opus, ...messages: unknown[]) =>
+        request: (model: HostModel, ...messages: unknown[]) =>
           ages.annotate(messages, branch, SESSION, model),
       };
     };
@@ -921,6 +922,31 @@ describe("the card age on the request's model", () => {
       { event_id: "evt-opus", at: LATE },
       { event_id: "evt-opus", at: LATE, clock_offset: AHEAD },
     ]);
+  });
+
+  // Each model keeps three of the four conditions of the host's `isAppendOnlyModel` and drops one,
+  // so it is not append-only: its card takes the first listener offset, as on claude-opus-5-5.
+  const oneConditionDropped: readonly (readonly [string, HostModel])[] = [
+    ["an API other than openai-responses", { ...responses, api: "openai-codex-responses" }],
+    ["no prefix binding", { ...responses, thinking: { prefixBinding: false } }],
+    ["no reasoning", { ...responses, reasoning: false }],
+    ["no developer role", { ...responses, compat: { supportsDeveloperRole: false } }],
+  ];
+
+  test.each(oneConditionDropped)("with %s, applies the first listener offset", (_, model) => {
+    const session = setup();
+    const later = session.process();
+    const message = card("evt-not-append-only", SENT, LATE);
+    session.branch().push(cardEntry(message, LATE));
+    later.ages.written(message, SESSION, session.branch);
+
+    expect(textOf(later.request(model, message), "evt-not-append-only")).toContain(
+      'waited: "4 h 45 min between at and delivered;'
+    );
+    later.listenerReply();
+    const after = textOf(later.request(model, message), "evt-not-append-only");
+    expect(after).not.toContain("waited:");
+    expect(after).toContain("clocks: \"this machine's clock runs 4 h 45 min ahead of");
   });
 
   test("a card with no recorded age takes its ledger or branch time at the first resume and keeps it at the next", () => {
