@@ -2857,7 +2857,7 @@ It reads `pg_settings` in the same statement and lifts the bound only where `sta
 The wait still ends when the request's context ends, and under any `lock_timeout` in force; the statements after it run under the bound in force before it.
 Each helper waits so for every caller, a request writer, a background pass and a boot path alike:
 
-- The owner lock (`store.LockOwner`, `LockOwners`, `LockOwnersShared`, `LockOwnerAndRead`, `LockOwnersAndRead`, and the owners' rows beside an earlier build), and so `docs`' `lockArtifactOwner` and `api`'s `lockIssueOwners`; a try (`TryLockOwners`) waits for nothing.
+- The owner lock (`store.LockOwner`, `LockOwners`, `LockOwnersShared`, `LockOwnerAndRead`, `LockOwnersAndRead`, `QueueLockOwner`, and the owners' rows beside an earlier build), and so `docs`' `lockArtifactOwner` and `api`'s `lockIssueOwners`; a try (`TryLockOwners`) waits for nothing.
 
 - The decision step's boot lock (`docs/decision_step.go`), a room's append lock (`docs/room_appends.go`) and `lockRoom`'s waiting room lock (`docs/persistence.go`, for `withRoomLock` writers and a failed room's eviction through `passRoomLock` or `writeCompaction`), all session-level.
 
@@ -2876,7 +2876,8 @@ Each helper waits so for every caller, a request writer, a background pass and a
 - The boot's dashboard publish and prune (`lockAssetsShared`, `lockAssets`), in `dashboard`; a process's registration and renewal (`lockRegistry`), in `processes`; the coverage counts' lock, under the counts transaction's own bound (`lockCounts`), in `embedqueue`; the observations' lock (`QueueLockObservations`), in `legion`; the cursors' table lock (`lockCursors`), in `legionfacts`; and the release before's term statistics row lock (`lockSearchTermTotalsBeforeSnapshots`), in `cmd/dispatch-seed`.
 
 A statement that takes a row lock and also does other work stays under the default: a `for update` read whose answer its caller reads, and a lock inside a larger statement, such as a `with … for no key update` ahead of the update or the delete it guards.
-A try (`pg_try_advisory_lock`, `for update skip locked`) waits for nothing, the write phase's owner lock (`store.QueueLockOwner`) takes again a lock its read phase holds, the shutdown settlement's room lock keeps its own 100 ms `lock_timeout`, and a migration's lock waits run under `pgmigrate.LockTimeout`.
+A try (`pg_try_advisory_lock`, `for update skip locked`) waits for nothing, the shutdown settlement's room lock keeps its own 100 ms `lock_timeout`, and a migration's lock waits run under `pgmigrate.LockTimeout`.
+The write phase's owner lock (`store.QueueLockOwner`) waits past the default like every lock-only statement, returning at once where the read phase holds it.
 Tests hold each: `TestTheGraphAppendRunsUnderItsOwnBoundAndGivesTheEarlierOneBack` and its kind read each bound inside its statement's transaction, `TestTheOwnerLocksWaitPastTheRolesDefault` and its kind hold each lock wait past a role default of 200 ms, and `TestALockWaitKeepsATransactionsOwnBound` and `TestTheInboxsLockWaitsKeepItsOwnBound` hold that a transaction's own bound still ends its lock waits.
 
 The runner also applies each migration with `standard_conforming_strings` on, `backslash_quote` at `safe_encoding` and `client_encoding` at `UTF8` (`textSettings` in `internal/pgmigrate/lock.go`), set in the statement that sets `lock_timeout`: transaction-local in `pgmigrate.Exec`, or session-local and restored on return in `pgmigrate.ExecNonTransactional`.

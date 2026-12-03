@@ -163,8 +163,10 @@ type OwnerLocker interface {
 // owner lock never queues behind an arrival, and an arrival waits only for the transactions that
 // held the gate when it asked for it.
 //
-// The write phase's statement (QueueLockOwner), which takes again a lock the transaction holds,
-// carries no fleet read and takes no gate: the transaction's read phase took both.
+// The write phase's statement (QueueLockOwner) carries no fleet read and takes no gate: a writer
+// that locked the owner in its read phase took both there and returns from this lock at once, and
+// any other waits on it past the role's default as every lock-only statement does
+// (WriteBatch.QueueLockWait).
 const (
 	ownerLock        = `select pg_advisory_xact_lock($1, hashtext($2::text)) as owner_lock`
 	ownersLock       = `select locked_key, legacy_fleet from public.owner_lock('exclusive', $1, $2::text[], $3, $4) as owner_lock`
@@ -525,11 +527,12 @@ func (read *guardedRead) scan(results pgx.BatchResults) error {
 }
 
 // QueueLockOwner queues owner's lock (LockOwner) on a write phase's batch, for a statement after it
-// in the same batch that the lock guards: a write that takes its owner's lock again where the
-// transaction took it in its read phase, which returns at once. It carries no fleet read: the
-// transaction's read phase made the one it acts on. Its failure is wrapped as LockOwner wraps it.
+// in the same batch that the lock guards. Where the transaction took the lock in its read phase it
+// returns at once; otherwise it lifts only the session's default statement_timeout for its wait and
+// keeps any bound the transaction set of its own (WriteBatch.QueueLockWait). It carries no fleet
+// read and takes no gate. Its failure is wrapped as LockOwner wraps it.
 func QueueLockOwner(b *WriteBatch, owner Owner) {
-	b.Queue(fmt.Sprintf("lock %s %s", owner.Kind, owner.Key), ownerLock, OwnerLockNamespace, owner.LockKey())
+	b.QueueLockWait(fmt.Sprintf("lock %s %s", owner.Kind, owner.Key), ownerLock, OwnerLockNamespace, owner.LockKey())
 }
 
 // lockKeys is each owner's lock key, in owners' order.
