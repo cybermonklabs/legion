@@ -106,8 +106,9 @@ const (
 // of an issue out of awaiting_children, where it waited on open children, names the start the
 // wait held (HeldStart) and why it was held (HeldReason: the daemon's own sentence of the cause
 // and the open children, with no word of any author's), and gives the words behind that cause, a
-// review's body, a move back's reason or the architect's retry's, in the held_words block, by their
-// author at their time (HeldWords).
+// move back's reason or the architect's retry's, in the held_words block, by their author at their
+// time (HeldWords). A review that asked for changes holds implementing, whose return starts the
+// held task, which carries the review's body in Body, so no person's words reach HeldWords.
 type PhaseAssignmentRecord struct {
 	TaskHead
 	Title  string      `json:"title"`

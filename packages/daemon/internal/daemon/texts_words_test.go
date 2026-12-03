@@ -44,8 +44,13 @@ type goldenWordsField struct {
 	unlessRef bool
 	// ref are the fields that name the item whose words a cut leaves out, where they are read
 	// whole: a dispatch:// link, a review's id, the handoff's phase and version. A list's index is
-	// written [], which is the index of the words' own record. None where the act is no item.
+	// written [], which is the index of the words' own record. None only where whyNoRef says why.
 	ref []string
+	// whyNoRef says why ref names no item, where bound is above 0: no item holds the words whole,
+	// or no words the bound cuts reach the field. A bounded row with neither fails
+	// TestEveryKindWithAnotherAuthorsWordsNamesTheirAct, and a sample that cuts the words of a row
+	// with neither fails goldenWordsProblems.
+	whyNoRef string
 	// by and at are the fields of a task that name the author and the time of the words where
 	// the block does not (texts.Words.By, At). A list's index is written [], as for ref. A
 	// notice's and a role message's words object names both for every words field
@@ -65,9 +70,15 @@ var goldenRoleAgents = claim.Roles
 // has a row here, and every sample of the golden file is held to its row (goldenWordsProblems).
 var goldenWords = []goldenWordsOf{
 	{kind: texts.PhaseAssignment, fields: []goldenWordsField{
-		{path: "held_words", act: "the words behind the cause of the start a wait for open children held: a worker's move back, " +
-			"or the body of a review that asked for changes, a person's or the reviewer's (workflow's heldCause)",
-			bound: texts.OneAct, wholeBy: goldenRoleAgents},
+		{path: "held_words", act: "the words behind the cause of a held testing, reviewing or accepting that a wait for open children held, " +
+			"which the task the return builds for it carries: the reason of an agent's own move back, by its role, the architect's among them, " +
+			"or the architect's words of its retry (workflow's heldCause, retryHeldCause)",
+			bound: texts.OneAct, wholeBy: goldenRoleAgents,
+			whyNoRef: "no person's words reach it, so the bound cuts none: only the return that builds the task of a held testing, reviewing " +
+				"or accepting gives it the wait's words (workflow's returnTask, rebuilt), and a review that asked for changes holds implementing, " +
+				"or a step of the type implementation (workflow's stepRows, review_rejected into implementing, and Walk.returnTarget), whose " +
+				"return starts the held task, which carries the review's body in body with review_id; the words it does carry are an agent's " +
+				"own, which go whole (wholeBy)"},
 		{path: "reason", act: "a worker's own move back, by its role, or the architect's words of its retry", by: "retried",
 			why: "an agent's own words, which R1 does not bound: a move back posts its reason on the issue, so Dispatch's own bound holds it " +
 				"(workflow's backwardReasonRefusal), and the architect's retry carries its words whole (workflow's PhaseAssignment)"},
@@ -123,7 +134,9 @@ var goldenWords = []goldenWordsOf{
 			why: "an agent's own words, which R1 does not bound: the notice carries them whole (workflow's HeldEscalationNotice)"},
 	}},
 	{kind: texts.MessageRefused, fields: []goldenWordsField{
-		{path: "begins", act: "the first line of the writer's own message or status write that Dispatch refused", bound: messageRefusedPreview},
+		{path: "begins", act: "the first line of the writer's own message or status write that Dispatch refused", bound: messageRefusedPreview,
+			whyNoRef: "Dispatch refused the words, so no item holds them whole: the notice quotes the head of their first line with the count " +
+				"of the rest, and quotes a status write's reason only where the reason was not posted (daemon's quoteRefused, statusWriteRefused)"},
 	}},
 	{kind: texts.DesignChangesRequested, fields: []goldenWordsField{
 		{path: "reason", act: "the reason of a person's changes request", bound: texts.OneAct, ref: []string{"ref"}},
@@ -237,8 +250,10 @@ func goldenWordsFieldsOf(t reflect.Type, path string) []string {
 // person's act, and a worker's summary in phase-finished or in a notice in its place. The kinds
 // are read from the one list (texts.Entries): each kind whose record type holds a field of another
 // author's words has a row of goldenWords that names each such field with the act its words are
-// of, and the bound its builder holds them to, or why it carries them whole. A row of a kind whose
-// record holds no such field, or of a field the record does not hold, fails too.
+// of, and the bound its builder holds them to, or why it carries them whole. A bounded field names
+// the reference of the item a cut leaves the rest of the words in, or why it names none (whyNoRef).
+// A row of a kind whose record holds no such field, or of a field the record does not hold, fails
+// too.
 func TestEveryKindWithAnotherAuthorsWordsNamesTheirAct(t *testing.T) {
 	t.Parallel()
 	rows := map[texts.Kind]goldenWordsOf{}
@@ -279,6 +294,11 @@ func TestEveryKindWithAnotherAuthorsWordsNamesTheirAct(t *testing.T) {
 				t.Errorf("goldenWords holds %s of %s to no bound and says not why", field.path, entry.Kind)
 			case field.bound > 0 && field.why != "":
 				t.Errorf("goldenWords holds %s of %s to the bound %d and says why it has none", field.path, entry.Kind, field.bound)
+			case field.bound > 0 && len(field.ref) == 0 && field.whyNoRef == "":
+				t.Errorf("goldenWords holds %s of %s to the bound %d, names no reference of the item a cut leaves the rest of its words in, "+
+					"and says not why no item holds them whole", field.path, entry.Kind, field.bound)
+			case field.whyNoRef != "" && (field.bound == 0 || len(field.ref) > 0):
+				t.Errorf("goldenWords says why %s of %s names no reference, and holds its words to no bound or names a reference", field.path, entry.Kind)
 			}
 		}
 	}
@@ -290,10 +310,11 @@ func TestEveryKindWithAnotherAuthorsWordsNamesTheirAct(t *testing.T) {
 // goldenWordsProblems is each rule of R1 that the words of s break, field by field (goldenWords):
 // a field that no row names; words past their bound, which is texts.EachOfSeveral each where the
 // text carries several acts of fields that say several; a cut (a rest counted, or more that
-// follows) that names no item's reference; words the builder was given past their bound (the
-// sample's want at path@whole) that the sample does not carry as their first part at the bound
-// with the count of the rest; a block of a task that names no author or no time where no field of
-// the task does; and an author or a time of the words that the sample's want gives otherwise.
+// follows) that names no item's reference, or of a field whose row names none and says not why
+// (whyNoRef); words the builder was given past their bound (the sample's want at path@whole) that
+// the sample does not carry as their first part at the bound with the count of the rest; a block
+// of a task that names no author or no time where no field of the task does; and an author or a
+// time of the words that the sample's want gives otherwise.
 func goldenWordsProblems(s *goldenSample, fields goldenFields) []string {
 	var problems []string
 	row, _ := goldenWordsOfKind(s.Kind)
@@ -340,7 +361,11 @@ func goldenWordsProblems(s *goldenSample, fields goldenFields) []string {
 			problems = append(problems, fmt.Sprintf("it carries %d UTF-16 units of %s (%s), past the bound %d", units, path, field.act, bound))
 		}
 		rest, more := meta(path, "rest"), meta(path, "more") == "true"
-		if (rest != "" || more) && !named {
+		switch cuts := rest != "" || more; {
+		case cuts && len(field.ref) == 0 && field.whyNoRef == "":
+			problems = append(problems, fmt.Sprintf("it cuts %s, and its row of goldenWords names no reference of the item it is read whole "+
+				"in and says not why no item holds it", path))
+		case cuts && !named:
 			problems = append(problems, fmt.Sprintf("it cuts %s and does not name %s, the reference of the item it is read whole in",
 				path, strings.Join(field.ref, " and ")))
 		}
