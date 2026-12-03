@@ -1682,8 +1682,9 @@ type SuperviseRequest struct {
 	// retro's finding (RetroWake), and the validation refuses any other row that carries it. The
 	// field is decoded strictly, as every field is (DecodeOutboxPayload), so a daemon of an earlier
 	// release refuses a row this one wrote and retries it on its backoff until this release runs
-	// again; a rollback deletes such rows first (docs/kubernetes.md, "Rolling back the release that
-	// reports a silent child architect"). Every other request carries none.
+	// again; a rollback deletes such rows first (docs/rollbacks/20261203120000_child_architect_silent.md,
+	// "Rolling back the release that reports a silent child architect"). Every other request carries
+	// none.
 	ExitWake bool `json:"exitWake,omitempty"`
 }
 

@@ -11,7 +11,8 @@ body: |-
     (migration `20261203120000`). Before this, a child architect that started no turn for more than
     a day reported nothing, and its notices waited on it. A rollback to the release before deletes
     the unsent `child-architect-silent` rows first; "Rolling back the release that reports a silent
-    child architect" in `docs/kubernetes.md` holds every statement it runs, in order.
+    child architect" in `docs/rollbacks/20261203120000_child_architect_silent.md` holds every
+    statement it runs, in order.
 time: 2026-12-03T15:00:00Z
 custom:
     Issue: INFRA-6630
