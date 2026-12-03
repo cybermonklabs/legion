@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion/metrics"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+	"github.com/sjawhar/envoy/internal/dispatch/prclose"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -93,6 +94,7 @@ var checkKinds = map[string]checkClass{
 	"project_access.project_access_principal_kind_check":                       words("access.PrincipalKinds", goWords(&access.PrincipalKinds), false),
 	"projects.projects_gated_steps_check":                                      words("model.GatedStepsKnown", goWords(&model.GatedStepsKnown), false),
 	"projects.projects_visibility_check":                                       words("model.ProjectVisibilities", goWords(&model.ProjectVisibilities), false),
+	"pull_request_closes.pull_request_closes_rule_check":                       words("prclose.Rules", goWords(&prclose.Rules), false),
 	"pull_request_heads.pull_request_heads_state_check":                        words("delivery.PullRequestHeadStates", delivery.PullRequestHeadStates, false),
 	"related_checks.related_checks_outcome_check":                              words("api.RelatedCheckOutcomes", goWords(&api.RelatedCheckOutcomes), false),
 	"related_checks.related_checks_reason_check":                               words("api.RelatedCheckReasons", goWords(&api.RelatedCheckReasons), true),
@@ -233,7 +235,6 @@ var checkKinds = map[string]checkClass{
 	"pull_request_closes.pull_request_closes_check":                                   rowInvariant,
 	"pull_request_closes.pull_request_closes_check1":                                  rowInvariant,
 	"pull_request_closes.pull_request_closes_check2":                                  rowInvariant,
-	"pull_request_closes.pull_request_closes_rule_check":                              onlySQL("prclose's candidate statement derives the rule in SQL, the issue's status for done and backlog and the literal idle otherwise; prclose's unexported rule constants only compare a read row"),
 	"pull_request_reads_owed.pull_request_reads_owed_reason_check":                    onlySQL("the reconciliation statements write their own reason literals"),
 	"pull_request_reviews.pull_request_reviews_state_check":                           onlySQL("the intake maps GitHub review events and states; it has no separate Go closed set for the stored states"),
 	"refs_forms_owed.refs_forms_owed_kind_check":                                      onlySQL("migrations and their triggers supply the kinds; Go drains the queue"),
