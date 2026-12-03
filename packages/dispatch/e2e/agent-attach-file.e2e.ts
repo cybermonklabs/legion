@@ -92,7 +92,7 @@ test("reloading during a chosen attachment keeps the live draft without sending 
   const attach = composer.getByRole("button", { exact: true, name: "Attach file" });
   const [chooser] = await Promise.all([
     page.waitForEvent("filechooser"),
-    testInfo.project.name === "iphone" ? attach.tap() : attach.click(),
+    testInfo.project.use.hasTouch === true ? attach.tap() : attach.click(),
   ]);
   await chooser.setFiles({
     buffer: Buffer.from("Notes for the designer.\n"),
