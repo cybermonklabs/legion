@@ -1,12 +1,12 @@
-# Gap review and gate
+# The root spec and the design gate
 
-Use only result, plan or spec versions that pass gap review. Return only decision-, plan- or delivery-changing faults; await author fix/evidence. Your cross-family review counts; else fresh `task` with text, rule, explicit other-family `model`. Outage/unavailability only: another model of author's family. Post verbatim verdict, refusals, fallback model/reason on issue.
+Use only result, plan or spec versions that pass gap review. Readers report only decision-, plan- or delivery-changing faults. Return them; await author fix/evidence. Review other-family work yourself; else fresh `task` with text, rule `skill://legion-worker/references/results.md#what-a-result-is`, explicit other-family `model`. Outage/unavailability only: another model of author's family. Post verbatim verdict, refusals, fallback model/reason on issue.
 
-Read this before you write a root spec, before any edit to an approved one, and on
-`design-approved` or `design-changes-requested`. A child's own architect runs no gate.
+Read for root spec drafts, approved spec edits, `design-approved` or `design-changes-requested`. No child gate.
 
 ## Writing the root spec
 
+- Refuse `unknown` without why data stays missing. Report the omitted reason first.
 - Write it as `skill://dispatch-writing-specs` says, extending the issue's primary document in
   place with `dispatch doc-edit`. Never post a second spec artifact: `dispatch artifact --force`
   replaces a whole document. Each point the person decides is a decision block.
@@ -51,7 +51,6 @@ whole suite is the CI job that runs it.
 ## Which steps are gated
 
 The `Design gate steps` sentence of your `Legion addressing` line names the gated steps, or `none`.
-Refuse specs or checks that omit why `unknown` data stays missing. Cite it first: `skill://legion-worker/references/results.md`.
 Each step records one document of the root issue:
 
 | Step | Document |

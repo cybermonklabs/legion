@@ -13,8 +13,7 @@ Your role prompt holds the lifecycle rules, this skill the procedures.
 
 - Act on each delivered wake by its row in `skill://legion-architect/references/wake-routing.md`; build no wait loop.
 
-- Check each claim against the code as fetched now (the default branch your addressing line names, or the head under review), and tell every reader you dispatch to do the same.
-  Gap review: see 1.3.
+- Check claims at the reviewed head or the default branch your addressing line names, as fetched now. Tell readers to do the same. Gap review: `skill://legion-architect/references/design-gate.md`.
 
 - Before you end a turn that waits on a person, make sure their question is open: a decision block, a `dispatch ask` or `dispatch request-approval`.
   A root's questions go on the root: one on a child starts no wait, and the tree stands still.
