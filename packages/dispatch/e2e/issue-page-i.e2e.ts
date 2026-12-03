@@ -2232,8 +2232,8 @@ function caretAgainstFirstLine(
 
 // A key pressed just after the page places the caret reaches the editor. The page puts the caret
 // in the row's block as the editable takes the focus (`caretInBlock`), and ProseMirror's focus
-// handler checks the page's caret 20 ms after that focus, and where a key came in between it
-// reads the page's caret instead of writing its own selection over it
+// handler checks the page's caret 20 ms after that focus, and writes its own selection back only
+// while that caret still stands where it stood at the focus
 // (patches/prosemirror-view@1.42.3.patch).
 // The row holds both sides of the race between that check and a key pressed before it, and no
 // time decides it: the editor's check waits until the row runs it, and the browser's reports of a
@@ -2282,6 +2282,140 @@ test("End pressed before the editor's check of a caret just placed, its move not
     expect(read.caret, "the editor's check took End's caret back from the line's end").toBe(
       read.firstLineEnd
     );
+  });
+});
+
+/**
+ * Holds, on each document `page` loads from now on, the hand-backs the editor's build makes
+ * between its tasks: a timer of no delay whose handler is a native function, a promise's
+ * `resolve` (`endOfTask`, proof-editor's `progressive-build.ts`). They are the one before the
+ * binding adopts the document, the one before the editor installs collaborators' carets
+ * (`lib.ts`), and the one after that install. A held hand-back waits for `runHandBacks`, oldest
+ * first, and the `let-hand-backs-go` event stops the holding and runs every one still held. Every
+ * other timer is set as before. The root's `data-held-hand-backs` says how many are held.
+ */
+async function holdTheBuildsHandBacks(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const held: (() => void)[] = [];
+    let holding = true;
+    const schedule = window.setTimeout.bind(window);
+    Object.assign(window, {
+      setTimeout: (handler: TimerHandler, timeout?: number, ...rest: unknown[]) => {
+        if (
+          !holding ||
+          (timeout ?? 0) !== 0 ||
+          typeof handler !== "function" ||
+          !Function.prototype.toString.call(handler).includes("[native code]")
+        ) {
+          return schedule(handler, timeout, ...rest);
+        }
+        held.push(() => handler(...rest));
+        document.documentElement.dataset.heldHandBacks = String(held.length);
+        return 0;
+      },
+    });
+    const run = (count: number) => {
+      for (const handBack of held.splice(0, count)) handBack();
+      document.documentElement.dataset.heldHandBacks = String(held.length);
+    };
+    document.addEventListener("run-hand-backs", (event) => {
+      run(event instanceof CustomEvent ? Number(event.detail) : 0);
+    });
+    document.addEventListener("let-hand-backs-go", () => {
+      holding = false;
+      run(held.length);
+    });
+  });
+}
+
+/** How many hand-backs `holdTheBuildsHandBacks` holds. */
+async function heldHandBacks(page: Page): Promise<number> {
+  return Number(await page.evaluate(() => document.documentElement.dataset.heldHandBacks ?? 0));
+}
+
+/** Runs the oldest `count` hand-backs that `holdTheBuildsHandBacks` holds, and answers how many
+ *  it still holds. */
+async function runHandBacks(page: Page, count: number): Promise<number> {
+  await page.evaluate((runs) => {
+    document.dispatchEvent(new CustomEvent("run-hand-backs", { detail: runs }));
+  }, count);
+  return heldHandBacks(page);
+}
+
+// End pressed on a caret a collaborator's caret shares reaches the line's end, though the editor
+// installs collaborators' carets between the caret's placement and the key. The update that
+// installs them into a running editor (`installCollabCursorsWhenReady`, proof-editor's `lib.ts`)
+// decided its decorations before the plugin had a view to ask whether the editor held the focus,
+// so it drew alice's caret, a widget that takes no typing, on bob's caret, and Chromium's End
+// moved bob's caret only past that widget, not to the line's end (`collab-cursor-plugin.ts`).
+// The row holds each hand-back bob's editor's build makes between its tasks and runs them one at
+// a time, so End is pressed once the install has run and before anything after it has, and no
+// time decides it. The statement is one run with no space in it, which the box breaks at its
+// width, and alice's caret and bob's both stand at its start.
+// SLOW(>=2s): a seeded issue and a spec, two readers' pages each loaded and waited on until its
+// caret is in the statement, then bob's editor's build run one hand-back at a time.
+test("End pressed on a caret that a collaborator's caret shares as the editor installs collaborators' carets takes the caret to the line's end", async ({
+  browser,
+}) => {
+  await phase(browser, seedNoChildren, async (page) => {
+    await page.setViewportSize({ height: 900, width: 1280 });
+    const words = "Tworeaderseditthisstatementwhoselinerunstotheendofthebox";
+    const spec = await createIssue({
+      force: true,
+      project: PROJECT,
+      spec: [
+        "# A statement two readers edit at once",
+        "",
+        "## Requirements",
+        "",
+        ":::requirement{#r-plain}",
+        words.repeat(6),
+        ":::",
+        "",
+      ].join("\n"),
+      title: "An issue whose statement two readers edit",
+    });
+    const statement = blockNodeId(await primarySlug(spec.key), "r-plain");
+    await enterNode(page, spec.key, statement, "the statement on alice's page", { enter: true });
+    const bob = await asUser(browser, "bob");
+    try {
+      await withIssuePage(bob, "bob");
+      const bobPage = await bob.newPage();
+      await bobPage.setViewportSize({ height: 900, width: 1280 });
+      await holdTheBuildsHandBacks(bobPage);
+      await enterNode(bobPage, spec.key, statement, "the statement on bob's page", { enter: true });
+      expect(
+        await heldHandBacks(bobPage),
+        "bob's editor holds no hand-back before its binding adopts the document"
+      ).toBe(1);
+      // The binding adopts the document in the task that hand-back runs in, and the install runs
+      // in the task the next one runs in.
+      await runHandBacks(bobPage, 1);
+      await expect
+        .poll(() => heldHandBacks(bobPage), {
+          message: "bob's editor did not hand back before it installs collaborators' carets",
+        })
+        .toBe(1);
+      await runHandBacks(bobPage, 1);
+      await expect
+        .poll(() => heldHandBacks(bobPage), {
+          message: "bob's editor did not hand back after it installed collaborators' carets",
+        })
+        .toBe(1);
+      await bobPage.keyboard.press("End");
+      await bobPage.evaluate(() => {
+        document.dispatchEvent(new CustomEvent("let-hand-backs-go"));
+      });
+      const read = await caretAgainstFirstLine(bobPage, words);
+      expect(read.firstLineEnd, "the statement's first line draws all of it").toBeLessThan(
+        read.length
+      );
+      expect(read.caret, "End stopped past alice's caret, before the line's end").toBe(
+        read.firstLineEnd
+      );
+    } finally {
+      await bob.close();
+    }
   });
 });
 

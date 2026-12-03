@@ -22,7 +22,9 @@ const INWARD_LABEL_CLASS = "proof-collab-cursor__label--inward";
  * a code line, an empty code block. Firefox is unaffected. The local caret already marks that
  * spot, so the peer's caret reappears as soon as the two part. An unfocused editor has no DOM
  * caret, only a stale selection, so it draws every peer; y-prosemirror republishes the local
- * cursor on focusin and focusout, and that awareness change redraws the decorations. Everything
+ * cursor on focusin and focusout, and that awareness change redraws the decorations. The update
+ * that installs this plugin into a running editor is read as a focused editor's, since the plugin
+ * has no view to ask yet, and the plugin's view draws an unfocused editor once more. Everything
  * else — the awareness updates, the peer's selection highlight, the builders — is
  * y-prosemirror's own plugin.
  */
@@ -38,11 +40,27 @@ export function collabCursorPlugin(awareness: Awareness): Plugin {
     ...peerCursors.spec,
     props: {
       ...peerCursors.spec.props,
+      // The update that installs this plugin into a running editor (`installCollabCursorsWhenReady`,
+      // `./lib.ts`) reads these decorations before ProseMirror makes the plugin's view, so with no
+      // editor to ask yet they are read as a focused editor's: a peer's caret drawn on the caret
+      // of an editor that holds the focus puts the DOM caret beside its widget, where Chromium's
+      // End moved the caret past the widget and not to the line's end.
       decorations: (state) =>
-        editor?.hasFocus() ? peerDecorationsAwayFromCaret(state) : yCursorPluginKey.getState(state),
+        editor === undefined || editor.hasFocus()
+          ? peerDecorationsAwayFromCaret(state)
+          : yCursorPluginKey.getState(state),
     },
     view: (view) => {
       editor = view;
+      // An unfocused editor draws every peer, one on its selection too, which the update that
+      // made this view left out: it is drawn once more.
+      if (!view.hasFocus()) {
+        queueMicrotask(() => {
+          if (!view.isDestroyed) {
+            view.dispatch(view.state.tr.setMeta(yCursorPluginKey, { awarenessUpdated: true }));
+          }
+        });
+      }
       const peers = peerCursorsView(view);
       const labels = labelPlacement(view);
       return {
