@@ -1420,6 +1420,9 @@ async function closeFromPalette(view: RenderResult): Promise<void> {
   view.rerender(<ActRegion palette />);
   act(() => button("Search").focus());
   await act(async () => {});
+  // The click, the palette's close and the give-back to the Status are one task, as the browser
+  // runs them: user-event's click awaits between its pointer events, and the frames that answer
+  // the reader's act would run in that gap.
   fireEvent.click(button("Close issue"));
   view.rerender(<ActRegion />);
   act(() => status.focus());
@@ -1500,6 +1503,9 @@ test("a write that goes out after the reader's press already had its write leave
   const view = render(<ActRegion />);
   try {
     act(() => button("Retry").focus());
+    // The key and the click the browser sends for it are one task, while the frames the keeper
+    // counts are held by hand (`letFramesRun`): user-event awaits between its events, so the frames
+    // that answer the press would run between the key and the click.
     fireEvent.keyDown(button("Retry"), { key: "Enter" });
     fireEvent.click(button("Retry"));
     view.rerender(<ActRegion writing />);
