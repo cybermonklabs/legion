@@ -1315,10 +1315,10 @@ func AtWork(issue Issue, gate TreeGate) bool {
 // It is the daemon's own rule's half (MainRule.KeepsSlot). The readers inside the admission pass,
 // the engine and the projection ask the rule they were given (LineFacts.KeepsSlot,
 // SlotRule.KeepsSlot). It is read outside any pass where the daemon's own rule is what is meant:
-// api's restartedIssue reads it of an issue a claim start restarts. It is also the name the
-// repository's comments and two migration headers state the rule under
-// (20261109060737_drop_awaiting_slot_notice, 20261110233602_past_review_starts_unmarked), so the
-// rule they name is still stated where they point.
+// api's restartedIssue reads it of an issue a claim start restarts. The repository's comments
+// and two migration headers (20261109060737_drop_awaiting_slot_notice,
+// 20261110233602_past_review_starts_unmarked) refer to KeepsSlot by name, so the current rule
+// is documented here.
 func KeepsSlot(issue Issue) bool {
 	return MainRule.KeepsSlot(issue)
 }

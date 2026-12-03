@@ -10,9 +10,9 @@ import (
 )
 
 // C2 of dispatch://INFRA-3107 names two kinds of issue that read `unclassified`: an issue in
-// `accepting` with neither a slot nor an owed start, and an issue whose tree root the record
-// does not hold. The first case now requires that the issue have no live binding
-// (record.SlotRule.KeepsSlotAt). The second reads `design_gate` instead, with `heldBy` naming
+// `accepting` with no live binding (record.SlotRule.KeepsSlotAt) and neither a slot nor an owed
+// start, and an issue whose tree root the record does not hold.
+// The second reads `design_gate` instead, with `heldBy` naming
 // the key no record holds. record.treeRoots names only issues that are their own tree root,
 // so ReadTreeGates builds no gate for an unrecorded root. TreeGate.Open() over no rows is
 // false, which is the ladder's design_gate arm
