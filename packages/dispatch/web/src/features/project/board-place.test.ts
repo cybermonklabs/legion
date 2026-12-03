@@ -521,6 +521,32 @@ async function reloadWhileOut(
   };
 }
 
+/**
+ * Holds alice's writes after a reload (`Writes.holdFor`), refuses the taken-up change with
+ * `fixtureRefusal("browser-only")` so the hold delays the mark's turn behind it, and Retries the
+ * refused change while the hold is still on. Returns the refused change's store id, which the
+ * Retry keeps.
+ */
+async function refuseAndRetryWhileHeld(
+  reloaded: Reloaded,
+  reject: (reason: unknown) => void
+): Promise<number | undefined> {
+  const writes = writesOf(reloaded.client);
+  act(() => writes.holdFor("alice"));
+  await act(async () => {
+    reject(fixtureRefusal("browser-only"));
+    await settle();
+  });
+  expect(held(reloaded.client), "the hold did not delay the mark's turn").toEqual([
+    ["write", "refused"],
+    ["board-place", "queued"],
+  ]);
+
+  const refused = writes.rows().find((write) => write.key === reloaded.change);
+  act(() => writes.retry(refused?.id ?? 0));
+  return refused?.id;
+}
+
 // The page the reload brings up takes the change and its mark up again: the mark waits behind the
 // change, which goes again under its key. Once it lands, the mark hears its landing
 // (`Writes.onOutcome`), and at its turn says in Pending changes that the place was not kept in the
@@ -620,18 +646,7 @@ test("after a reload a mark whose refused change is retried while a hold delays 
     const reloaded = await reloadWhileOut(change.promise);
     const writes = writesOf(reloaded.client);
     try {
-      act(() => writes.holdFor("alice"));
-      await act(async () => {
-        change.reject(fixtureRefusal("browser-only"));
-        await settle();
-      });
-      expect(held(reloaded.client), "the hold did not delay the mark's turn").toEqual([
-        ["write", "refused"],
-        ["board-place", "queued"],
-      ]);
-
-      const refused = writes.rows().find((write) => write.key === reloaded.change);
-      act(() => writes.retry(refused?.id ?? 0));
+      await refuseAndRetryWhileHeld(reloaded, change.reject);
       await act(async () => {
         writes.release("alice");
         await settle();
@@ -674,19 +689,8 @@ test("after a reload a mark whose refused change is retried and then discarded w
     const reloaded = await reloadWhileOut(change.promise);
     const writes = writesOf(reloaded.client);
     try {
-      act(() => writes.holdFor("alice"));
-      await act(async () => {
-        change.reject(fixtureRefusal("browser-only"));
-        await settle();
-      });
-      expect(held(reloaded.client), "the hold did not delay the mark's turn").toEqual([
-        ["write", "refused"],
-        ["board-place", "queued"],
-      ]);
-
-      const refused = writes.rows().find((write) => write.key === reloaded.change);
-      act(() => writes.retry(refused?.id ?? 0));
-      const retried = writes.rows().find((write) => write.id === refused?.id);
+      const retriedId = await refuseAndRetryWhileHeld(reloaded, change.reject);
+      const retried = writes.rows().find((write) => write.id === retriedId);
       expect(
         retried?.pressedKey,
         "the Retry did not make the change again under a new key"
@@ -695,7 +699,7 @@ test("after a reload a mark whose refused change is retried and then discarded w
 
       act(() => {
         expect(
-          writes.discard(refused?.id ?? 0),
+          writes.discard(retriedId ?? 0),
           "the reader could not discard the retried change"
         ).toBe(true);
       });

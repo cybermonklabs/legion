@@ -165,11 +165,12 @@ function drawnAt(
  * write goes on, and the drop's place is given up (`givePlaceUp`): once the change lands, the
  * lists are read again, so the card is drawn where Dispatch holds it, and no place is written.
  * What says so is the place's mark, a write of its own made as the question closes - the page's
- * own unload included - on the card's line behind the change (`markGivenUp`): once the change
- * has landed it says the place was not kept, on the board while it is drawn, so the reader can
- * move the card again, or in the shell's Pending changes once the board has gone, with Discard
- * and no Retry, there too after a reload; where the change did not land, it says so in words
- * that do not say it landed once the store keeps that change for a Retry, and else says nothing.
+ * own unload included - on the card's line behind the change (`markGivenUp`): at its turn it says
+ * the place was not kept, in the landed words where it knows the change landed, in words that do
+ * not say it landed wherever what the change comes to is unknown or still open, and nothing only
+ * where it knows the change ended unmade with no Retry left (`sayPlace`, board-place.ts). It says
+ * so on the board while it is drawn, so the reader can move the card again, or in the shell's
+ * Pending changes once the board has gone, with Discard and no Retry, there too after a reload.
  * The change is a plain write, which a reload makes again in any build of the page, and a build
  * that does not know the mark lets the mark alone go. A change that did not land is said in
  * `error`, read from the move's end (`landing`), or by the shell's Pending changes once the board

@@ -485,8 +485,8 @@ async function reloadRewritingKeptWrites(page: Page, rewrite: KeptWriteRewrite):
  * write store reads the tab as that build reads it, and drops each renamed write unmade
  * (`Writes.resume`). Such a build knows the mark's presentation (`once-refused`,
  * write-storage.ts's `PRESENTATIONS`) no better, and drops it for that as it loads; the rename
- * stands for both, since either drops every non-plain write alone. Fails the row where the load
- * renamed nothing, since a reload that met no non-plain write proves nothing of that build.
+ * stands for both, since each drops the mark and leaves the plain change. Fails the row where the
+ * load renamed nothing, since a reload that met no non-plain write proves nothing of that build.
  */
 export async function reloadIntoAnOlderBuild(page: Page): Promise<void> {
   const renamed = await reloadRewritingKeptWrites(page, {
