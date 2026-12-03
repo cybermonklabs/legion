@@ -45,9 +45,11 @@ import (
 // (model.Viewer.SeesEveryProject) is sent the relay's frames as they come, reading nothing more, as
 // every subscriber was before a project could be private; any other is sent those of each batch
 // that row security passes for the viewer its socket holds, in one read of the request store per
-// batch (sendReadable), and each comment, suggestion and message event among them is encoded
-// again as that viewer reads it, with the reads that mask makes (maskRelayedEvents). A replay reads
-// the log under that viewer too. The reads of the log's shape - its newest id, the row at the
+// batch (sendReadable). Each ask event among them carries the ask's referenced_by_count as that
+// viewer counts it, in one more read where the batch holds an ask event (countRelayedAsks), and
+// each comment, suggestion and message event among them is encoded again as that viewer reads it,
+// with the reads that mask makes (maskRelayedEvents). A replay reads the log under that viewer too.
+// The reads of the log's shape - its newest id, the row at the
 // relay's cursor, and the ids unbroken from 1 - are the
 // server's own, on the system store: they are positions in the whole log, and an event the caller
 // may not read, read under its viewer, would read as a reset of the log (events.EventLogWasReset)
@@ -345,7 +347,8 @@ func (s *server) sendReadable(ctx context.Context, stream liveStreamer, sub stri
 // ended. A sight that moved since the subscription started ends it (behind) first. A viewer that
 // sees every project is sent the whole run as the relay encoded it, reading nothing; any other is
 // sent each event row security passes for the viewer the socket holds now (readableEventIDs), as
-// that viewer reads it (maskRelayedEvents): the relay's frame where the read masks nothing of it.
+// that viewer reads it: each ask's count as it counts it (countRelayedAsks), and masked as it reads
+// the event (maskRelayedEvents). It is sent the relay's frame where neither changes an event.
 func (s *server) sendRun(ctx context.Context, stream liveStreamer, sub string, sight liveSight, run []relayedEvent) bool {
 	if len(run) == 0 {
 		return true
@@ -374,6 +377,11 @@ func (s *server) sendRun(ctx context.Context, stream liveStreamer, sub string, s
 		readable = readable[1:]
 		sent = append(sent, event)
 	}
+	sent, err = s.countRelayedAsks(viewing, sent)
+	if err != nil {
+		s.endEventsAfterFailure(ctx, stream, sub, "count what cites the asks the caller sees", err)
+		return false
+	}
 	sent, err = s.maskRelayedEvents(viewing, sent)
 	if err != nil {
 		s.endEventsAfterFailure(ctx, stream, sub, "read which issues and delivery sessions the caller sees", err)
@@ -385,6 +393,79 @@ func (s *server) sendRun(ctx context.Context, stream liveStreamer, sub string, s
 		}
 	}
 	return true
+}
+
+// countRelayedAsks is run with each ask event's referenced_by_count as the viewer ctx carries counts
+// it, in one statement on the request store (attachAskBacklinkCounts), and run itself, read with no
+// statement, where it holds no ask event that carries a count. It rewrites run in place, which is
+// the caller's own slice: each event whose count moves is encoded again, and every other keeps the
+// relay's encoding.
+//
+// The count is the one field the relay fills that row security narrows. The relay counts on the
+// system store, so a citation from a project the viewer may not read raises the relay's count and
+// not the viewer's own read of the same event (readEventRows), and the relay's frame would tell
+// that viewer that something it may not see cites the ask. Every other field the relay fills is
+// read from a row of the ask's or the post's own issue or document - the ask's opening event, its
+// parts, the document its anchor (resolveAnchor) or its approval names, and a post's marks - which
+// a viewer that may read the event reads too. It counts as everyReader, as the relay and the replay
+// read every event: a frame proves no author, so a node reserved for its author counts in no frame,
+// where the author's own GET /api/v2/events, read as its caller, counts it. A viewer that sees
+// every project is never asked: it reads every row the system store reads
+// (model.Viewer.ReadsEveryRow), so its count is the relay's.
+func (s *server) countRelayedAsks(ctx context.Context, run []relayedEvent) ([]relayedEvent, error) {
+	// The index in run of each ask event that carries a count, the count the relay gave it, and
+	// the ask it is of, which the read counts again.
+	at, relayed, asks := []int{}, []int{}, []*model.Ask{}
+	for index, event := range run {
+		if !askEventKinds[event.Event.Type] {
+			continue
+		}
+		raw, ok := event.Event.Payload.(json.RawMessage)
+		if !ok {
+			return nil, fmt.Errorf("decode %s payload: expected raw JSON", event.Event.Type)
+		}
+		var header struct {
+			ID    string `json:"id"`
+			Count *int   `json:"referenced_by_count"`
+		}
+		if err := json.Unmarshal(raw, &header); err != nil {
+			return nil, fmt.Errorf("decode %s payload: %w", event.Event.Type, err)
+		}
+		if header.Count == nil {
+			continue
+		}
+		at, relayed = append(at, index), append(relayed, *header.Count)
+		asks = append(asks, &model.Ask{ID: header.ID})
+	}
+	if len(asks) == 0 {
+		return run, nil
+	}
+	if err := attachAskBacklinkCounts(ctx, s.deps.Store.Pool, everyReader, asks); err != nil {
+		return nil, err
+	}
+	for ask, index := range at {
+		count := *asks[ask].ReferencedByCount
+		if count == relayed[ask] {
+			continue
+		}
+		event := run[index].Event
+		payload := map[string]any{}
+		if err := json.Unmarshal(event.Payload.(json.RawMessage), &payload); err != nil {
+			return nil, fmt.Errorf("decode %s payload: %w", event.Type, err)
+		}
+		payload[model.ReferencedByCountKey] = count
+		rewritten, err := json.Marshal(payload)
+		if err != nil {
+			return nil, fmt.Errorf("encode %s payload: %w", event.Type, err)
+		}
+		event.Payload = json.RawMessage(rewritten)
+		encoded, err := encodeLiveEvent(event)
+		if err != nil {
+			return nil, fmt.Errorf("encode event %d for its reader: %w", event.ID, err)
+		}
+		run[index] = relayedEvent{Event: event, Encoded: encoded}
+	}
+	return run, nil
 }
 
 // maskRelayedEvents is run as the viewer ctx carries reads it (maskEventsForReader): the relay's
@@ -616,7 +697,8 @@ func liveEventsStart(sub string, since int64, replayComplete bool) LiveEventsSta
 // liveEventFrame is event's frame on sub: its decimal id and its own JSON encoding, byte for byte,
 // which is what a page reads every event as. The relay encodes a live event once, and each
 // subscriber who sees every project is sent that encoding; for each other subscriber,
-// maskRelayedEvents encodes every comment, suggestion and message event again, as that
+// countRelayedAsks encodes again every ask event whose count that subscriber's viewer counts
+// otherwise, and maskRelayedEvents every comment, suggestion and message event, as that
 // subscriber's viewer reads it (maskDeliveryEvents). A replay encodes each missed event once, read
 // under the subscriber's viewer and masked by the same function (readEventRows). So a frame sent
 // live and the same frame replayed carry the same bytes where both reads find the event the same.

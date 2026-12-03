@@ -12,7 +12,9 @@ body: |-
   something of a project it may not read. Each route also names the owner operations its handler
   may make, and an owner read or lookup its route does not name fails the request. The kept
   answers of the issue event feeds and the comment lists, and their ETags, carry the reader's
-  sight, so no reader is served the bytes or a `304` of a list read under another reader's sight.
+  sight, so no reader is served the bytes or a `304` of a list read under another reader's sight,
+  and a live frame of an ask event on `/ws/live` carries the `referenced_by_count` its subscriber
+  counts, as that subscriber's own read of the event log does.
 
   A reader is answered as if an issue, a session or a repository it may not read did not exist:
   an event that names such an issue reads as it would where that issue did not exist, in the event
