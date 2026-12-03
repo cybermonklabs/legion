@@ -26,8 +26,11 @@ import { createEnvoyClient } from "../transport";
  * own registration (`registerWithRelay`, which every host makes, over `registrationTopics`) and
  * consumer read (`createConsumerDelivery`). Nothing here fakes a listener call.
  *
- * Run it from packages/envoy-client with `LEGION_E2E_ENVOY_STACK=1 bun test
- * src/__tests__/newer-subject-delivery.test.ts`; without the gate it is skipped.
+ * Run it from packages/envoy-client with `LEGION_E2E_ENVOY_STACK=1 bun run test:newer-subject`,
+ * the command CI's envoy-session-stall job runs, whose `--timeout` is the file's one guard, so the
+ * file sets none of its own. Link natsd and the listener first and set `LEGION_ENVOY_STACK_BIN` as
+ * packages/envoy-client/README.md says, since a start that builds them itself can take longer
+ * under load than the guard leaves it. Without the gate it is skipped.
  */
 
 const STREAM = "ENVOY_NOTIFICATIONS";
@@ -50,10 +53,10 @@ describe.skipIf(!envoyStackEnabled)("a topic only a newer build's stream subject
 
   beforeAll(async () => {
     stack = await startEnvoyStack({ work: stackDirectory });
-  }, 180_000);
+  });
   afterAll(async () => {
     await stack?.stop();
-  }, 60_000);
+  });
 
   test("is registered by a client that compiles no subject capturing it, and is delivered", async () => {
     if (stack === undefined) throw new Error("the Envoy stack did not start");
@@ -157,5 +160,5 @@ describe.skipIf(!envoyStackEnabled)("a topic only a newer build's stream subject
     } finally {
       await nats.close();
     }
-  }, 60_000);
+  });
 });

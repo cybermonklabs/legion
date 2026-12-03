@@ -367,7 +367,9 @@ freeze and one sent after it are each shown once, neither as a replay. A test th
 runs only with `LEGION_E2E_ENVOY_STACK=1`. This package's two stall files run from this directory
 through a script each, `LEGION_E2E_ENVOY_STACK=1 bun run test:stall:nats`
 (`src/__tests__/nats-stall.test.ts`) and `LEGION_E2E_ENVOY_STACK=1 bun run test:stall:session`
-(`test/session-stall.ts`, whose name `bun test` does not discover). Each script is the command its
+(`test/session-stall.ts`, whose name `bun test` does not discover). The newer-subject delivery row
+(`src/__tests__/newer-subject-delivery.test.ts`) runs the same way, through
+`LEGION_E2E_ENVOY_STACK=1 bun run test:newer-subject`. Each script is the command its
 step in the `envoy-session-stall` job queues in that job's harness pool, with the one guard of that
 command, its `--timeout`, and the row-deadline preload. `bun run test` is not that command: its
 first command's guard, 45000 ms, is far shorter than the stack's start when it builds natsd and
@@ -380,7 +382,7 @@ the listener itself: under the calibrated load a run of the pi-envoy freeze row 
 and builds nothing, and refuses to start when the value is not absolute or either binary is not a
 regular file there. The `envoy-session-stall` job links the two once into such a directory before
 its pool starts and sets the variable on each step whose suite starts this stack, so none of those
-suites links them beside rows that read real clocks. The stall scripts' guards are sized on stacks
+suites links them beside rows that read real clocks. The three scripts' guards are sized on stacks
 started that way, so run them as the job does: link the two first and add
 `LEGION_ENVOY_STACK_BIN=<dir>` to each command above. A start that builds the two itself can take
 longer under load than the guard leaves it.
