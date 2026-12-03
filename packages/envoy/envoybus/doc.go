@@ -1,5 +1,4 @@
 // Package envoybus provides Envoy's public bus operations for document rooms.
-// INFRA-7349 adds Dispatch's other bus operations to this package later.
 //
 // A request gets ErrNoResponders only if no subscription matches its subject.
 // A member subscribed to dispatch.rooms.<document>.* prevents that answer on
@@ -22,8 +21,9 @@
 // A subscription's final drop-count read during Close is the cutoff. Messages
 // still held or received after that read are discarded without being counted.
 // A connection event can also lose messages that no count includes. Lost
-// signals after the event; one signal covers possible losses before it, and
-// can arrive even if nothing was lost.
+// signals after each event the subscription lived through, and a subscription
+// made after an event takes no signal for it; one signal covers possible
+// losses before it, and can arrive even if nothing was lost.
 //
 // A subscription's drop function must return at once. It runs on the goroutine
 // that forwards messages from the receive channel to the handler queue.

@@ -97,8 +97,8 @@ func sinceMergeBase(t *testing.T, base set, name string) set {
 }
 
 // withRoomSubjects is dispatch, a Dispatch set of the merge-base fixture, with the document-room
-// subjects Dispatch gained after the merge base (dispatch://INFRA-7456): dispatch.rooms.> as the
-// last entry of its publish list and of its subscribe list.
+// subjects Dispatch gained after the merge base: dispatch.rooms.> as the last entry of its publish
+// list and of its subscribe list.
 func withRoomSubjects(dispatch set) set {
 	rooms := []string{"dispatch.rooms.>"}
 	return set{
