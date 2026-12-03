@@ -412,6 +412,7 @@ packages/envoy:
       - internal/kvchunk
       - internal/cputest
       - cmd/natstail
+      - cmd/dispatch-readme-guard
       - loadtest/browsertype
       - internal/dedupe
       - internal/testcleanup

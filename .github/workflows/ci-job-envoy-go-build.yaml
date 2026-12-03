@@ -242,6 +242,15 @@ jobs:
           go build -o "$RUNNER_TEMP/edited-migrations" ./internal/pgmigrate/cmd/edited-migrations
           "$RUNNER_TEMP/edited-migrations" --base "$base"
         working-directory: packages/envoy
+      # why: .github/ci-notes/ci.md#why-envoy-go-build-guards-the-dispatch-server-readme
+      - name: Check that a pull request that adds a route or a setting leaves the server README alone
+        env:
+          MIGRATION_BASE: ${{ inputs.migration-base }}
+        run: |
+          base=$(../../.github/scripts/edited-migrations-base.sh)
+          go build -o "$RUNNER_TEMP/dispatch-readme-guard" ./cmd/dispatch-readme-guard
+          "$RUNNER_TEMP/dispatch-readme-guard" --base "$base"
+        working-directory: packages/envoy
       # Every package of the module, its tests included, as macOS compiles it: the agent-secrets
       # command ships for darwin (.github/agent-secrets-client-targets.json), and a file with no
       # build constraint that uses a symbol only a `//go:build linux` file defines compiles on this

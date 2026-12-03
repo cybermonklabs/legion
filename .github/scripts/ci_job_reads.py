@@ -2777,6 +2777,12 @@ EDITED_MIGRATIONS_SCRIPT = "\n".join([
     'go build -o "$RUNNER_TEMP/edited-migrations" ./internal/pgmigrate/cmd/edited-migrations',
     '"$RUNNER_TEMP/edited-migrations" --base "$base"',
 ])
+DISPATCH_README_GUARD_STEP = "Check that a pull request that adds a route or a setting leaves the server README alone"
+DISPATCH_README_GUARD_SCRIPT = "\n".join([
+    f'base=$(../../{EDITED_MIGRATIONS_BASE})',
+    'go build -o "$RUNNER_TEMP/dispatch-readme-guard" ./cmd/dispatch-readme-guard',
+    '"$RUNNER_TEMP/dispatch-readme-guard" --base "$base"',
+])
 OPERATING_LIMITS_LINK_STEP = "Check that envoy-dispatch links every package that declares an operating limit"
 OPERATING_LIMITS_LINK_SCRIPT = ".github/scripts/check-operating-limits-linked.sh"
 OPERATING_LIMITS_LINK_GO = f"if ! dependencies=$(go -C {ENVOY} list -deps ./cmd/dispatch); then"

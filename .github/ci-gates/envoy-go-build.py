@@ -41,6 +41,11 @@ GATE = gate("envoy_go_build", "envoy-go-build", runs=[
          "go build of ./internal/pgmigrate/cmd/edited-migrations, whose binary the step then runs to "
          "compare each store's migrations with the base's", {"mode": "build"}),
     ]),
+    pinned_step("envoy-go-build", DISPATCH_README_GUARD_STEP, ENVOY, DISPATCH_README_GUARD_SCRIPT, [
+        (ENVOY, ["./cmd/dispatch-readme-guard"], "go build of the README guard", {"mode": "build"}),
+        (ENVOY, ["./cmd/dispatch"], "the guard builds the base and head servers if the README changed",
+         {"mode": "build"}),
+    ]),
     # One linux build of the listener per architecture the loop reads from the target list.
     pinned_step("envoy-go-build", PACK_STEP, ENVOY, PACK_SCRIPT, [
         (ENVOY, ["./cmd/listener"], f"GOOS=linux GOARCH={arch} go build ./cmd/listener",
@@ -118,6 +123,9 @@ GATE = gate("envoy_go_build", "envoy-go-build", runs=[
     (EDITED_MIGRATIONS_BASE, f"{at('envoy-go-build', EDITED_MIGRATIONS_STEP)} runs it for the base it compares with"),
     (".github/scripts/fetch-depth-if-shallow.sh",
      f"{at('envoy-go-build', EDITED_MIGRATIONS_STEP)}: edited-migrations-base.sh fetches the base through it"),
+    (EDITED_MIGRATIONS_BASE, f"{at('envoy-go-build', DISPATCH_README_GUARD_STEP)} runs it for the base it compares with"),
+    (f"{ENVOY}/cmd/dispatch/README.md",
+     f"{at('envoy-go-build', DISPATCH_README_GUARD_STEP)} compares this path with the base before building either server"),
     # The step judges the action's default path, .dispatch/spec, which holds no file on main;
     # the read names .dispatch whole because a read that matches no file is refused, and the
     # envoy_go_build filter names .dispatch whole too.

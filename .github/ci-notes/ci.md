@@ -3446,6 +3446,17 @@ An operating limit enters the reference only if `envoy-dispatch` imports the pac
 The build job compares Git's list of tracked `operating_limits.go` files with `go list -deps ./cmd/dispatch`.
 It refuses a declaration outside that import list, so a package can add a limit without editing a central list.
 
+### Why envoy-go-build guards the Dispatch server README
+
+The Dispatch server README links to the generated settings and API references instead of copying their lists.
+The guard refuses a README edit when the same change adds a setting, an API route, a test hook, or a path outside the route table.
+Otherwise, README edits are allowed.
+
+The guard uses the same base commit as the migration check.
+If the README is unchanged, the guard exits without building either server.
+If the README changed, it builds the base and current servers and compares the identities their commands print, not their descriptions or source files.
+If the base server has no `mounted-paths` command, the guard reports that it compared only settings and API routes.
+
 ## envoy-go-checks: envoy's script tests, in the merge queue only
 
 envoy's script tests: each step runs one bash harness of packages/envoy (scripts/, loadtest/
