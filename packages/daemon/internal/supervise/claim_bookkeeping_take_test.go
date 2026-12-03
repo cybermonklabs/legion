@@ -70,4 +70,30 @@ func TestTakeBookkeepingFollowsTheClaimContract(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("take claim restored with an unnumbered pending row", func(t *testing.T) {
+		for _, state := range []ClaimState{StateReady, StateWorking} {
+			t.Run(string(state), func(t *testing.T) {
+				h := newBareTakeHarness(t)
+				withWaits(&h.deps)
+				h.manualTakes()
+				c := fixture(state)
+				c.PluginContract = testTakeContract
+				h.restore(c)
+
+				if got := h.m.turns; got.generation != c.Generation || got.known {
+					t.Errorf("turn count after restore = %+v; want generation %d with an unknown count", got, c.Generation)
+				}
+				if got := h.m.connSeen; got != viewWhole {
+					t.Errorf("view after restore = %v; want %v", got, viewWhole)
+				}
+
+				// Ready receives a blind end, while Working receives the normal turn end.
+				h.must(StreamTurnEnd{Claim: h.token})
+				if got := h.m.turns; got.generation != c.Generation || got.known || got.ended != 1 {
+					t.Errorf("turn count after end = %+v; want one end and an unknown count in generation %d", got, c.Generation)
+				}
+			})
+		}
+	})
 }

@@ -2859,7 +2859,7 @@ func turnEnded(m *Machine, ctx context.Context, ev Event) error {
 	} else {
 		m.endTurn()
 	}
-	if takeRow || ranTake || (m.claim.Pending == nil && m.takeClaim()) {
+	if takeRow || ranTake || m.takeClaim() {
 		m.counted().ended++
 	}
 	m.turnsEnded.Add(1)
@@ -3013,7 +3013,7 @@ func (m *Machine) afterTurn(ctx context.Context) error {
 // can take it.
 func blindTurnEnded(m *Machine, ctx context.Context, _ Event) error {
 	p := m.claim.Pending
-	if pendingNumber(p) != 0 || (p == nil && m.takeClaim()) {
+	if pendingNumber(p) != 0 || m.takeClaim() {
 		count := m.counted()
 		count.ended++
 		if !count.known || m.reportedAhead.sequence <= count.ended {

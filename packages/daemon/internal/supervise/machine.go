@@ -2571,7 +2571,7 @@ func (m *Machine) build(c Claim) {
 	m.heldNames, m.unheldDelivery, m.refusalLogged, m.unagedSession = nil, "", "", ""
 	m.admitted.Store(nil)
 	m.resetTakeBuild()
-	if c.Locator != nil && (pendingNumber(c.Pending) != 0 || c.Pending == nil && m.takeClaim()) {
+	if c.Locator != nil && (pendingNumber(c.Pending) != 0 || m.takeClaim()) {
 		// A future take in this process cannot count the turns an earlier daemon saw.
 		m.turns = turnCount{generation: c.Generation}
 		if c.Pending == nil {
