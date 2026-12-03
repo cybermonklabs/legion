@@ -1795,7 +1795,7 @@ test("at 1280 by 800 the priorities pages draw production's owners and descripti
     // The description, closed: its start, the paragraphs run together, in at most two lines
     // ending in '…' where it runs on - a clamp of two lines whose text holds more than it shows,
     // or a text cut and ended in '…' - with the reference read as its short name, the issue's key
-    // or its title, and never as its `dispatch://` address.
+    // alone, and never as its `dispatch://` address or with the issue's title.
     const summary = (await cellUnder(table, row, "Priority")).getByText(/^Start with/).first();
     await expect(summary).toBeVisible();
     const closed = await settledValue("the closed row's excerpt", () =>
@@ -1821,11 +1821,11 @@ test("at 1280 by 800 the priorities pages draw production's owners and descripti
     soft(
       {
         address: closed.text.includes("dispatch://"),
-        shortName:
-          closed.text.includes(seed.rollout) || closed.text.includes("Daemon rollout to the fleet"),
+        key: closed.text.includes(seed.rollout),
+        title: closed.text.includes("Daemon rollout to the fleet"),
       },
-      `a closed row reads the reference by its short name (${closed.text.slice(0, 80)})`
-    ).toEqual({ address: false, shortName: true });
+      `a closed row reads the reference by its short name, its key alone (${closed.text.slice(0, 80)})`
+    ).toEqual({ address: false, key: true, title: false });
     // Open, the row draws the whole of it: both paragraphs.
     await row.getByRole("button", { name: new RegExp(`^Open #4 ${long.title}$`) }).click();
     const opened = page.getByRole("textbox", { exact: true, name: "Description of #4" });

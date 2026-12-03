@@ -193,9 +193,6 @@ export function AskAnswerArea<Name extends string, UploadDraft>({
         )}
       </div>
       <DraftUploadStatus upload={upload} />
-      {/* The reason a send refused, on screen beside the draft it was refused over once the
-          reader's act asked for it, and then the description its button carries
-          (`RefusableButton`'s `refusalShownBy`). */}
       {names.map((name) => {
         const reason = refusals[name];
         return reason === null || !shown.has(name) ? null : (
