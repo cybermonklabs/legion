@@ -1,0 +1,702 @@
+package main
+
+import (
+	"bytes"
+	"compress/gzip"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"io/fs"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
+	"github.com/sjawhar/envoy/internal/logging"
+)
+
+func TestMain(m *testing.M) {
+	slog.SetDefault(slog.New(slog.DiscardHandler))
+	os.Exit(m.Run())
+}
+
+var hexSHARe = regexp.MustCompile(`[0-9a-fA-F]{40}`)
+
+// fixtureFileNames lists repository file paths created by mergewindowtest.NewOrigin
+// and this test's extra base commit; none may appear in JSON output, stdout, or logs.
+var fixtureFileNames = []string{
+	"s.txt", "t.txt", "o.txt", "q.txt", "w.txt", "x.txt", "y.txt", "n.txt",
+	"r.txt", "k.txt", "g.txt", "p.txt", "u.txt",
+	"b.bin", "v.bin", "c.bin", "z.bin",
+	"new.txt", "d/inner.txt", "base2.txt",
+}
+
+type fixtureData struct {
+	repo        string
+	bareGit     string
+	workGit     string
+	worktreeGit string
+	base1       string
+	base2       string
+	needed      neededSet
+	expected struct {
+		clean               int
+		conflict            int
+		changeConflictsBase int
+	}
+}
+
+func buildFixture(t *testing.T) fixtureData {
+	t.Helper()
+	origin := mergewindowtest.NewOrigin(t)
+	work := origin.Clone(t)
+
+	base1 := origin.SHA("main")
+	base2 := origin.Commit(t, work, base1, "advance base2", map[string]string{
+		"base2.txt": "second base commit\n",
+	})
+
+	// Make a fresh bare clone without uploadpack.allowFilter / allowAnySHA1InWant
+	// configured on it so the tests prove setupReadOnlyOrigin never relies on or
+	// mutates --git's configuration.
+	bareDir := filepath.Join(t.TempDir(), "fixture-bare.git")
+	origin.Git(t, t.TempDir(), "clone", "--quiet", "--bare", origin.URL()+"/o/r.git", bareDir)
+	origin.Git(t, bareDir, "fetch", "--quiet", "origin", "+refs/fixture/*:refs/fixture/*")
+
+	// Add a linked git worktree so tests verify --git resolves worktrees via
+	// git rev-parse --git-common-dir without modifying either the main clone or worktree.
+	wtDir := filepath.Join(t.TempDir(), "linked-wt")
+	origin.Git(t, work, "worktree", "add", "--quiet", "--detach", wtDir, base2)
+
+	questions := []conflicts.Question{
+		// Clean verdicts (3):
+		{Below: "", Head: origin.SHA("m_new"), Protected: origin.SHA("p11")},
+		{Below: "", Head: origin.SHA("m_far"), Protected: origin.SHA("p11")},
+		{Below: origin.SHA("x_one"), Head: origin.SHA("p50"), Protected: origin.SHA("p11")},
+		// Conflict verdicts (2):
+		{Below: "", Head: origin.SHA("m_conflict"), Protected: origin.SHA("p11")},
+		{Below: "", Head: origin.SHA("m_file"), Protected: origin.SHA("p15")},
+		// Base-conflicting verdicts (2):
+		{Below: "", Head: origin.SHA("p12"), Protected: origin.SHA("p11")},
+		{Below: "", Head: origin.SHA("p16"), Protected: origin.SHA("p11")},
+	}
+
+	var f fixtureData
+	f.repo = "o/r"
+	f.bareGit = bareDir
+	f.workGit = work
+	f.worktreeGit = wtDir
+	f.base1 = base1
+	f.base2 = base2
+	f.needed = neededSet{
+		Repo: f.repo,
+		Bases: []neededBase{
+			{Base: base1, Questions: questions},
+			{Base: base2, Questions: questions},
+		},
+	}
+	f.expected.clean = 3
+	f.expected.conflict = 2
+	f.expected.changeConflictsBase = 2
+	return f
+}
+
+func writeQuestionsGzip(t *testing.T, needed neededSet) string {
+	t.Helper()
+	// Include a Pairs field on each base to verify it is tolerated and ignored.
+	type baseWithPairs struct {
+		Base      string                       `json:"Base"`
+		Questions []conflicts.Question         `json:"Questions"`
+		Pairs     []conflicts.ForwardMergePair `json:"Pairs"`
+	}
+	payload := struct {
+		Repo  string          `json:"Repo"`
+		Bases []baseWithPairs `json:"Bases"`
+	}{
+		Repo:  needed.Repo,
+		Bases: make([]baseWithPairs, len(needed.Bases)),
+	}
+	for i, b := range needed.Bases {
+		payload.Bases[i] = baseWithPairs{
+			Base:      b.Base,
+			Questions: b.Questions,
+			Pairs:     []conflicts.ForwardMergePair{{From: b.Base, To: b.Base}},
+		}
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatalf("marshal questions: %v", err)
+	}
+	path := filepath.Join(t.TempDir(), "questions.json.gz")
+	f, err := os.Create(path)
+	if err != nil {
+		t.Fatalf("create questions.json.gz: %v", err)
+	}
+	gz := gzip.NewWriter(f)
+	if _, err := gz.Write(raw); err != nil {
+		t.Fatalf("write gzip questions: %v", err)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatalf("close gzip questions: %v", err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatalf("close file: %v", err)
+	}
+	return path
+}
+
+func writeQuestionsPlain(t *testing.T, needed neededSet) string {
+	t.Helper()
+	raw, err := json.Marshal(needed)
+	if err != nil {
+		t.Fatalf("marshal plain questions: %v", err)
+	}
+	path := filepath.Join(t.TempDir(), "questions.json")
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatalf("write plain questions: %v", err)
+	}
+	return path
+}
+
+type fileSnap struct {
+	rel  string
+	mode fs.FileMode
+	size int64
+	hash string
+}
+
+func snapshotDir(t *testing.T, root string) []fileSnap {
+	t.Helper()
+	var snaps []fileSnap
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil {
+			return err
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		snap := fileSnap{rel: rel, mode: info.Mode(), size: info.Size()}
+		if !d.IsDir() {
+			data, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			sum := sha256.Sum256(data)
+			snap.hash = hex.EncodeToString(sum[:])
+		}
+		snaps = append(snaps, snap)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("snapshot %s: %v", root, err)
+	}
+	slices.SortFunc(snaps, func(a, b fileSnap) int { return strings.Compare(a.rel, b.rel) })
+	return snaps
+}
+
+func assertNoSensitiveLeaks(t *testing.T, label, text string) {
+	t.Helper()
+	if match := hexSHARe.FindString(text); match != "" {
+		t.Errorf("%s leaked a 40-hex commit SHA: %q", label, match)
+	}
+	for _, name := range fixtureFileNames {
+		if strings.Contains(text, name) {
+			t.Errorf("%s leaked repository file path %q", label, name)
+		}
+	}
+}
+
+func TestSampleModeGzipped(t *testing.T) {
+	t.Parallel()
+	fx := buildFixture(t)
+	questionsPath := writeQuestionsGzip(t, fx.needed)
+	outPath := filepath.Join(t.TempDir(), "nested", "out", "sample.json")
+
+	beforeSnap := snapshotDir(t, fx.bareGit)
+
+	var stdout, stderr bytes.Buffer
+	log := slog.New(logging.NewCloudHandler(&stderr))
+	err := run(t.Context(), []string{
+		"sample",
+		"--repo", fx.repo,
+		"--git", fx.bareGit,
+		"--questions", questionsPath,
+		"--clean", "3",
+		"--conflicting", "4",
+		"--seed", "42",
+		"--parallel", "2",
+		"--out", outPath,
+	}, log, &stdout)
+	if err != nil {
+		t.Fatalf("sample failed: %v\nstderr=%s", err, stderr.String())
+	}
+
+	afterSnap := snapshotDir(t, fx.bareGit)
+	if !slices.Equal(beforeSnap, afterSnap) {
+		t.Fatalf("--git directory was modified by sample")
+	}
+
+	rawJSON, err := os.ReadFile(outPath)
+	if err != nil {
+		t.Fatalf("read sample output: %v", err)
+	}
+
+	assertNoSensitiveLeaks(t, "sample JSON", string(rawJSON))
+	assertNoSensitiveLeaks(t, "sample stdout", stdout.String())
+	assertNoSensitiveLeaks(t, "sample stderr", stderr.String())
+
+	// Ensure only the documented top-level keys are emitted.
+	var keyMap map[string]any
+	if err := json.Unmarshal(rawJSON, &keyMap); err != nil {
+		t.Fatalf("unmarshal sample JSON map: %v", err)
+	}
+	wantKeys := []string{
+		"agreements", "change_conflicts_base", "clean", "clean_target",
+		"conflict", "conflicting", "conflicting_target", "disagreements",
+		"elapsed_seconds", "errors", "pool_questions", "repo",
+		"sampled_questions", "seed",
+	}
+	gotKeys := make([]string, 0, len(keyMap))
+	for k := range keyMap {
+		gotKeys = append(gotKeys, k)
+	}
+	slices.Sort(gotKeys)
+	if !slices.Equal(gotKeys, wantKeys) {
+		t.Fatalf("sample JSON keys = %v, want %v", gotKeys, wantKeys)
+	}
+
+	var got sampleOutput
+	if err := json.Unmarshal(rawJSON, &got); err != nil {
+		t.Fatalf("unmarshal sampleOutput: %v", err)
+	}
+	wantTotal := fx.expected.clean + fx.expected.conflict + fx.expected.changeConflictsBase
+	wantConflicting := fx.expected.conflict + fx.expected.changeConflictsBase
+	if got.Repo != fx.repo {
+		t.Errorf("repo = %q, want %q", got.Repo, fx.repo)
+	}
+	if got.Seed != 42 {
+		t.Errorf("seed = %d, want 42", got.Seed)
+	}
+	if got.CleanTarget != 3 || got.ConflictingTarget != 4 {
+		t.Errorf("targets = (%d, %d), want (3, 4)", got.CleanTarget, got.ConflictingTarget)
+	}
+	if got.PoolQuestions != wantTotal || got.SampledQuestions != wantTotal {
+		t.Errorf("pool/sampled = (%d, %d), want (%d, %d)", got.PoolQuestions, got.SampledQuestions, wantTotal, wantTotal)
+	}
+	if got.Clean != fx.expected.clean {
+		t.Errorf("clean = %d, want %d", got.Clean, fx.expected.clean)
+	}
+	if got.Conflict != fx.expected.conflict {
+		t.Errorf("conflict = %d, want %d", got.Conflict, fx.expected.conflict)
+	}
+	if got.ChangeConflictsBase != fx.expected.changeConflictsBase {
+		t.Errorf("change_conflicts_base = %d, want %d", got.ChangeConflictsBase, fx.expected.changeConflictsBase)
+	}
+	if got.Conflicting != wantConflicting {
+		t.Errorf("conflicting = %d, want %d", got.Conflicting, wantConflicting)
+	}
+	if got.Errors != 0 {
+		t.Errorf("errors = %d, want 0", got.Errors)
+	}
+	if got.Disagreements != 0 {
+		t.Errorf("disagreements = %d, want 0", got.Disagreements)
+	}
+	if got.Agreements != wantTotal {
+		t.Errorf("agreements = %d, want %d", got.Agreements, wantTotal)
+	}
+	if got.ElapsedSeconds < 0 {
+		t.Errorf("elapsed_seconds = %v, want >= 0", got.ElapsedSeconds)
+	}
+}
+
+func TestSampleModePlainJSONAndWorktree(t *testing.T) {
+	t.Parallel()
+	fx := buildFixture(t)
+	questionsPath := writeQuestionsPlain(t, fx.needed)
+	outPath := filepath.Join(t.TempDir(), "sample-plain.json")
+
+	beforeSnap := snapshotDir(t, fx.worktreeGit)
+	beforeMainSnap := snapshotDir(t, fx.workGit)
+
+	var stdout, stderr bytes.Buffer
+	log := slog.New(logging.NewCloudHandler(&stderr))
+	err := run(t.Context(), []string{
+		"sample",
+		"--git", fx.worktreeGit,
+		"--questions", questionsPath,
+		"--clean", "2",
+		"--conflicting", "2",
+		"--seed", "0",
+		"--out", outPath,
+	}, log, &stdout)
+	if err != nil {
+		t.Fatalf("sample on worktree failed: %v\nstderr=%s", err, stderr.String())
+	}
+
+	afterSnap := snapshotDir(t, fx.worktreeGit)
+	if !slices.Equal(beforeSnap, afterSnap) {
+		t.Fatalf("--git worktree was modified by sample")
+	}
+	afterMainSnap := snapshotDir(t, fx.workGit)
+	if !slices.Equal(beforeMainSnap, afterMainSnap) {
+		t.Fatalf("--git worktree main repo was modified by sample")
+	}
+
+	rawJSON, err := os.ReadFile(outPath)
+	if err != nil {
+		t.Fatalf("read sample-plain.json: %v", err)
+	}
+	assertNoSensitiveLeaks(t, "sample plain JSON", string(rawJSON))
+	assertNoSensitiveLeaks(t, "sample plain stdout", stdout.String())
+	assertNoSensitiveLeaks(t, "sample plain stderr", stderr.String())
+
+	var got sampleOutput
+	if err := json.Unmarshal(rawJSON, &got); err != nil {
+		t.Fatalf("unmarshal sampleOutput: %v", err)
+	}
+	if got.Disagreements != 0 || got.Agreements != len(fx.needed.Bases[1].Questions) {
+		t.Errorf("agreements=%d disagreements=%d, want %d and 0", got.Agreements, got.Disagreements, len(fx.needed.Bases[1].Questions))
+	}
+}
+
+func TestBoundMode(t *testing.T) {
+	t.Parallel()
+	fx := buildFixture(t)
+	questionsPath := writeQuestionsGzip(t, fx.needed)
+
+	cases := []struct {
+		name     string
+		cpu      string
+		replicas string
+		wantCPU  int
+		wantRep  int
+	}{
+		{name: "cpu2_replicas1", cpu: "2", replicas: "1", wantCPU: 2, wantRep: 1},
+		{name: "cpu1_replicas2", cpu: "1", replicas: "2", wantCPU: 1, wantRep: 2},
+	}
+
+	wantTotal := fx.expected.clean + fx.expected.conflict + fx.expected.changeConflictsBase
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			outPath := filepath.Join(t.TempDir(), "out", tc.name+".json")
+			var stdout, stderr bytes.Buffer
+			log := slog.New(logging.NewCloudHandler(&stderr))
+
+			err := run(t.Context(), []string{
+				"bound",
+				"--repo", fx.repo,
+				"--git", fx.bareGit,
+				"--questions", questionsPath,
+				"--cpu", tc.cpu,
+				"--replicas", tc.replicas,
+				"--out", outPath,
+			}, log, &stdout)
+			if err != nil {
+				t.Fatalf("bound failed: %v\nstderr=%s", err, stderr.String())
+			}
+
+			rawJSON, err := os.ReadFile(outPath)
+			if err != nil {
+				t.Fatalf("read bound JSON: %v", err)
+			}
+			assertNoSensitiveLeaks(t, "bound JSON", string(rawJSON))
+			assertNoSensitiveLeaks(t, "bound stdout", stdout.String())
+			assertNoSensitiveLeaks(t, "bound stderr", stderr.String())
+
+			var keyMap map[string]any
+			if err := json.Unmarshal(rawJSON, &keyMap); err != nil {
+				t.Fatalf("unmarshal bound JSON map: %v", err)
+			}
+			wantKeys := []string{"cold_target", "cpu", "replicas", "repo", "total_cpu", "warm_setup", "warm_target"}
+			gotKeys := make([]string, 0, len(keyMap))
+			for k := range keyMap {
+				gotKeys = append(gotKeys, k)
+			}
+			slices.Sort(gotKeys)
+			if !slices.Equal(gotKeys, wantKeys) {
+				t.Fatalf("bound JSON keys = %v, want %v", gotKeys, wantKeys)
+			}
+
+			var got boundOutput
+			if err := json.Unmarshal(rawJSON, &got); err != nil {
+				t.Fatalf("unmarshal boundOutput: %v", err)
+			}
+			if got.Repo != fx.repo {
+				t.Errorf("repo = %q, want %q", got.Repo, fx.repo)
+			}
+			if got.CPU != tc.wantCPU || got.Replicas != tc.wantRep || got.TotalCPU != tc.wantCPU*tc.wantRep {
+				t.Errorf("sizing = (cpu=%d, replicas=%d, total=%d), want (%d, %d, %d)",
+					got.CPU, got.Replicas, got.TotalCPU, tc.wantCPU, tc.wantRep, tc.wantCPU*tc.wantRep)
+			}
+
+			// Warm setup checks.
+			if got.WarmSetup.Questions != wantTotal || got.WarmSetup.Answered != wantTotal || got.WarmSetup.Errors != 0 {
+				t.Errorf("warm_setup = %+v, want questions=%d answered=%d errors=0", got.WarmSetup, wantTotal, wantTotal)
+			}
+			if got.WarmSetup.WallSeconds < 0 {
+				t.Errorf("warm_setup.wall_seconds = %v, want >= 0", got.WarmSetup.WallSeconds)
+			}
+
+			// Warm target checks.
+			checkTarget := func(label string, s boundTargetStats) {
+				t.Helper()
+				if s.Questions != wantTotal || s.Answered != wantTotal || s.Errors != 0 {
+					t.Errorf("%s counts = %+v, want questions=%d answered=%d errors=0", label, s, wantTotal, wantTotal)
+				}
+				if s.Clean != fx.expected.clean || s.Conflict != fx.expected.conflict || s.ChangeConflictsBase != fx.expected.changeConflictsBase {
+					t.Errorf("%s verdicts = (clean=%d conflict=%d base=%d), want (%d, %d, %d)",
+						label, s.Clean, s.Conflict, s.ChangeConflictsBase,
+						fx.expected.clean, fx.expected.conflict, fx.expected.changeConflictsBase)
+				}
+				if !s.Within300s {
+					t.Errorf("%s within_300s = false, want true", label)
+				}
+				if s.AnsweredWithin300s != wantTotal {
+					t.Errorf("%s answered_within_300s = %d, want %d", label, s.AnsweredWithin300s, wantTotal)
+				}
+				if s.WallSeconds < 0 {
+					t.Errorf("%s wall_seconds = %v, want >= 0", label, s.WallSeconds)
+				}
+			}
+
+			checkTarget("warm_target", got.WarmTarget)
+			checkTarget("cold_target", got.ColdTarget.boundTargetStats)
+			if got.ColdTarget.PassesNeeded < 1 {
+				t.Errorf("cold_target.passes_needed = %d, want >= 1", got.ColdTarget.PassesNeeded)
+			}
+		})
+	}
+
+	t.Run("single_base_skips_warm_setup", func(t *testing.T) {
+		t.Parallel()
+		singleNeeded := neededSet{
+			Repo:  fx.repo,
+			Bases: []neededBase{fx.needed.Bases[1]},
+		}
+		singlePath := writeQuestionsGzip(t, singleNeeded)
+		outPath := filepath.Join(t.TempDir(), "single-base.json")
+		var stdout, stderr bytes.Buffer
+		log := slog.New(logging.NewCloudHandler(&stderr))
+
+		err := run(t.Context(), []string{
+			"bound",
+			"--repo", fx.repo,
+			"--git", fx.bareGit,
+			"--questions", singlePath,
+			"--cpu", "1",
+			"--replicas", "1",
+			"--out", outPath,
+		}, log, &stdout)
+		if err != nil {
+			t.Fatalf("single-base bound failed: %v\nstderr=%s", err, stderr.String())
+		}
+		rawJSON, err := os.ReadFile(outPath)
+		if err != nil {
+			t.Fatalf("read single-base bound JSON: %v", err)
+		}
+		assertNoSensitiveLeaks(t, "single-base bound JSON", string(rawJSON))
+		assertNoSensitiveLeaks(t, "single-base bound stdout", stdout.String())
+		assertNoSensitiveLeaks(t, "single-base bound stderr", stderr.String())
+
+		var got boundOutput
+		if err := json.Unmarshal(rawJSON, &got); err != nil {
+			t.Fatalf("unmarshal single-base boundOutput: %v", err)
+		}
+		if got.WarmSetup.Questions != 0 || got.WarmSetup.Answered != 0 || got.WarmSetup.WallSeconds != 0 {
+			t.Errorf("warm_setup = %+v, want zero stats when skipped", got.WarmSetup)
+		}
+		if got.WarmTarget.Answered != wantTotal || got.ColdTarget.Answered != wantTotal {
+			t.Errorf("answered = (warm=%d, cold=%d), want (%d, %d)", got.WarmTarget.Answered, got.ColdTarget.Answered, wantTotal, wantTotal)
+		}
+	})
+}
+
+func TestCLIErrors(t *testing.T) {
+	t.Parallel()
+	dummyGit := t.TempDir()
+	sha := strings.Repeat("a", 40)
+	questionsPath := writeQuestionsGzip(t, neededSet{
+		Repo: "o/r",
+		Bases: []neededBase{{
+			Base:      sha,
+			Questions: []conflicts.Question{{Head: sha, Protected: sha}},
+		}},
+	})
+	badSHAPath := writeQuestionsPlain(t, neededSet{
+		Repo: "o/r",
+		Bases: []neededBase{{
+			Base:      "not-a-sha",
+			Questions: []conflicts.Question{{Head: sha, Protected: sha}},
+		}},
+	})
+	outPath := filepath.Join(t.TempDir(), "out.json")
+
+	cases := []struct {
+		name    string
+		args    []string
+		wantSub string
+	}{
+		{
+			name:    "no subcommand",
+			args:    nil,
+			wantSub: "missing subcommand",
+		},
+		{
+			name:    "unknown subcommand",
+			args:    []string{"bogus"},
+			wantSub: "unknown subcommand",
+		},
+		{
+			name:    "sample missing git",
+			args:    []string{"sample", "--questions", questionsPath, "--out", outPath},
+			wantSub: "--git is required",
+		},
+		{
+			name:    "sample missing questions",
+			args:    []string{"sample", "--git", dummyGit, "--out", outPath},
+			wantSub: "--questions is required",
+		},
+		{
+			name:    "sample missing out",
+			args:    []string{"sample", "--git", dummyGit, "--questions", questionsPath},
+			wantSub: "--out is required",
+		},
+		{
+			name:    "sample repo mismatch",
+			args:    []string{"sample", "--repo", "other/repo", "--git", dummyGit, "--questions", questionsPath, "--out", outPath},
+			wantSub: "does not match",
+		},
+		{
+			name:    "sample bad base sha",
+			args:    []string{"sample", "--git", dummyGit, "--questions", badSHAPath, "--out", outPath},
+			wantSub: "not a 40-char lowercase hex commit SHA",
+		},
+		{
+			name:    "sample non-positive clean",
+			args:    []string{"sample", "--git", dummyGit, "--questions", questionsPath, "--clean", "0", "--out", outPath},
+			wantSub: "--clean must be > 0",
+		},
+		{
+			name:    "sample non-positive conflicting",
+			args:    []string{"sample", "--git", dummyGit, "--questions", questionsPath, "--conflicting", "-1", "--out", outPath},
+			wantSub: "--conflicting must be > 0",
+		},
+		{
+			name:    "sample negative seed",
+			args:    []string{"sample", "--git", dummyGit, "--questions", questionsPath, "--seed", "-1", "--out", outPath},
+			wantSub: "--seed must be >= 0",
+		},
+		{
+			name:    "sample negative parallel",
+			args:    []string{"sample", "--git", dummyGit, "--questions", questionsPath, "--parallel", "-1", "--out", outPath},
+			wantSub: "--parallel must be >= 0",
+		},
+		{
+			name:    "bound missing git",
+			args:    []string{"bound", "--questions", questionsPath, "--out", outPath},
+			wantSub: "--git is required",
+		},
+		{
+			name:    "bound missing questions",
+			args:    []string{"bound", "--git", dummyGit, "--out", outPath},
+			wantSub: "--questions is required",
+		},
+		{
+			name:    "bound missing out",
+			args:    []string{"bound", "--git", dummyGit, "--questions", questionsPath},
+			wantSub: "--out is required",
+		},
+		{
+			name:    "bound repo mismatch",
+			args:    []string{"bound", "--repo", "other/repo", "--git", dummyGit, "--questions", questionsPath, "--out", outPath},
+			wantSub: "does not match",
+		},
+		{
+			name:    "bound non-positive cpu",
+			args:    []string{"bound", "--git", dummyGit, "--questions", questionsPath, "--cpu", "0", "--out", outPath},
+			wantSub: "--cpu must be > 0",
+		},
+		{
+			name:    "bound non-positive replicas",
+			args:    []string{"bound", "--git", dummyGit, "--questions", questionsPath, "--replicas", "0", "--out", outPath},
+			wantSub: "--replicas must be > 0",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var stdout, stderr bytes.Buffer
+			log := slog.New(logging.NewCloudHandler(&stderr))
+			err := run(t.Context(), tc.args, log, &stdout)
+			if err == nil {
+				t.Fatalf("expected error containing %q, got nil", tc.wantSub)
+			}
+			if !strings.Contains(err.Error(), tc.wantSub) {
+				t.Fatalf("error = %q, want substring %q", err.Error(), tc.wantSub)
+			}
+			assertNoSensitiveLeaks(t, "error message", err.Error())
+		})
+	}
+}
+
+func TestAnswersEqual(t *testing.T) {
+	t.Parallel()
+	q := conflicts.Question{
+		Below:     "",
+		Head:      strings.Repeat("a", 40),
+		Protected: strings.Repeat("b", 40),
+	}
+	base := conflicts.Answer{
+		Question:  q,
+		Verdict:   conflicts.VerdictConflict,
+		Files:     []string{"a.txt", "b.txt"},
+		FileCount: 2,
+		Method:    conflicts.MethodVersion,
+	}
+	if !answersEqual(base, base) {
+		t.Fatal("identical answers must be equal")
+	}
+
+	diffVerdict := base
+	diffVerdict.Verdict = conflicts.VerdictClean
+	if answersEqual(base, diffVerdict) {
+		t.Fatal("different verdicts must not be equal")
+	}
+
+	diffFiles := base
+	diffFiles.Files = []string{"a.txt"}
+	if answersEqual(base, diffFiles) {
+		t.Fatal("different files must not be equal")
+	}
+
+	diffCount := base
+	diffCount.FileCount = 3
+	if answersEqual(base, diffCount) {
+		t.Fatal("different file counts must not be equal")
+	}
+
+	diffErr := base
+	diffErr.Error = "boom"
+	if answersEqual(base, diffErr) {
+		t.Fatal("different errors must not be equal")
+	}
+
+	diffMethod := base
+	diffMethod.Method = conflicts.MethodVersion + 1
+	if answersEqual(base, diffMethod) {
+		t.Fatal("different methods must not be equal")
+	}
+}
