@@ -720,12 +720,13 @@ one. Three things have to be true first; Dispatch checks the first for you.
   servers that are running in the database, with a fingerprint of each key that reveals nothing of
   it, and a server whose keys a running server does not share refuses to start: it logs why,
   naming the other server and the steps of [changing the session key](#changing-the-session-key),
-  and exits before it serves anything. Before it exits it waits up to 15 seconds and one more
-  report (5 seconds) for the other server to stop reporting in, so a server started right after
-  another was killed, which never removed itself from the database, starts once the killed
-  server's record lapses; a server that is running keeps reporting in and keeps it refused. A
-  rolling update to a changed key stalls the same way on the first new server while the old ones
-  keep serving. A server that stopped reporting in for longer than 15 seconds (frozen, or cut off
+  and exits before it serves anything.
+  Before it exits it waits up to the [registry's live window](/legion/dispatch/reference/limits/) and one more
+  [heartbeat interval](/legion/dispatch/reference/limits/) for the other server to stop reporting in,
+  so a server started right after another was killed, which never removed itself from the database, starts once the killed server's record lapses.
+  A server that is running keeps reporting in and keeps it refused.
+  A rolling update to a changed key stalls the same way on the first new server while the old ones keep serving.
+  A server that stopped reporting in for longer than the [registry's live window](/legion/dispatch/reference/limits/) (frozen, or cut off
   from the database) is not counted meanwhile, so it checks its keys again before it counts once
   more: beside a running server whose keys it does not share, it logs why, finishes the requests
   it is answering, and exits 1.
@@ -738,25 +739,22 @@ one. Three things have to be true first; Dispatch checks the first for you.
   ([Migrations](#migrations)), because a rolling update runs both versions against the one
   database while it lasts.
 
-A second server also costs connections, and Postgres counts them per server. Each server opens up
-to 64 connections for requests, up to 32 for the work it runs once across the servers, the
-intakes' holds and the keyword fill's hold, up to 8 for saving what people type in documents,
-up to 4 for loading
-documents, up to 2 for compacting documents, up to 2 for the background fill of documents'
-display trees, one for the health check, two for publishing
-notifications, up to 2 for reading where the event log is safe to stream from (the event horizon),
-and one for its entry in the list of running servers, which it renews every five seconds. It also
-holds up to five more open for as long as it runs. Four of them wait on Postgres notifications:
-one for delivery, one for the live socket's event-feed relay, one for publishing notifications,
-and one that the server shares for everything else, its document sessions and the waking of its
-background work when the rows that work reads change included. The other servers on the same
-database find each server by the name of that shared connection. The fifth sends the cursors of
-the server's document sessions and its questions and answers to the other servers about a
-document. It opens the first time the server has one to send. A document edit's own notification
-goes out in the transaction that writes the edit, and needs no connection of its own. That is 123
-connections for one server at its ceiling, and twice that for two, past a default Postgres's
-limit of 100. Check the database's connection limit before you start the second server: a limit
-sized for one server, with whatever else uses that database counted in, is the thing that runs
+A second server also costs connections, and Postgres counts them per server.
+Each server opens connections up to the [pool limits](/legion/dispatch/reference/limits/) for requests,
+for the work it runs once across the servers, the intakes' holds and the keyword fill's hold,
+for saving what people type in documents, for loading documents, for compacting documents,
+for the background fill of documents' display trees, for the health check, for publishing notifications,
+for reading where the event log is safe to stream from (the event horizon), and for its entry in the list of running servers,
+which it renews at the [registry heartbeat interval](/legion/dispatch/reference/limits/).
+It also holds [listener connections](/legion/dispatch/reference/limits/) open while it runs.
+The [connections that wait on Postgres notifications](/legion/dispatch/reference/limits/) are for delivery, the live socket's event-feed relay, publishing notifications,
+and one that the server shares for everything else, its document sessions and the waking of its background work when the rows that work reads change included.
+The other servers on the same database find each server by the name of that shared connection.
+A separate connection sends the cursors of the server's document sessions and its questions and answers to the other servers about a document.
+It opens the first time the server has one to send.
+A document edit's own notification goes out in the transaction that writes the edit, and needs no connection of its own.
+The [connection budgets for one server and for two servers](/legion/dispatch/reference/limits/) show why two servers at their ceiling exceed the default Postgres limit of 100.
+Check the database's connection limit before you start the second server: a limit sized for one server, with whatever else uses that database counted in, is the thing that runs
 out.
 
 What a reader sees while two servers are serving:
@@ -839,9 +837,10 @@ earlier version again.
 
 ## Migrations
 
-Dispatch applies its database migrations every time it starts, before it serves anything. Servers
-starting together take turns, so a migration runs once. Each migration waits at most five seconds
-for a lock. When something holds the table longer, the start fails and names the migration and
+Dispatch applies its database migrations every time it starts, before it serves anything.
+Servers starting together take turns, so a migration runs once.
+Each migration waits for a lock up to the [default migration lock timeout](/legion/dispatch/reference/limits/).
+When something holds the table longer, the start fails and names the migration and
 what it waited on; end the holder, or let it finish, and start again.
 
 Dispatch records each migration it applies: the name and sha256 of the file the version first
