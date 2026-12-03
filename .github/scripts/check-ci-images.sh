@@ -134,6 +134,8 @@
 # A REFERENCE in those files is one of:
 #   * a job's `services:` or `container:` image, read from the parsed YAML, never grepped;
 #   * a buildx `driver-opts` `image=` value;
+#   * each line of `with.images` on a step that calls `./.github/actions/pull-test-images`.
+#     Only the Envoy smoke job's expression is read elsewhere: its source is the Dockerfile;
 #   * a `FROM` argument, continuations joined, with each `ARG`'s default substituted into it.
 #     Docker builds `FROM` the default when no `--build-arg` overrides it, so the default is the
 #     image the build fetches. A `FROM` naming an earlier stage of the same Dockerfile is not a
@@ -362,9 +364,9 @@ IMAGE_FROM = {
         "(packages/daemon/internal/testnats/nats.go, packages/daemon/internal/ompsessions/searchpath_test.go, "
         "packages/envoy/internal/testnats/nats.go, packages/envoy/internal/testpg/testpg.go, "
         "packages/envoy/internal/tests3/seaweedfs.go), "
-        "or comes from the `images:` input, which ci.yaml's envoy-smoke job fills with the FROM "
-        "arguments of packages/envoy/docker/Dockerfile; every one of those files is in the reach "
-        "above, and this check reads the references in them"
+        "or comes from the `images:` input. This check reads literal inputs in the calling step. "
+        "The envoy-smoke job supplies an expression from the FROM arguments of "
+        "packages/envoy/docker/Dockerfile, which this check reads in that file."
     ),
     ("packages/pi-legion/scripts/skill-scenarios/rig.sh", "nats_image"): (
         "scripts/e2e/lib/nats-image.sh sets it to testnats.HubImage, the Go string constant "
@@ -1196,8 +1198,8 @@ def scan_source(path: Path, lines: list[str]) -> None:
 
 
 def scan_workflow(path: Path, lines: list[str]) -> None:
-    """Rules 4, 5 and 6 over a workflow or a composite action: each job's runner and service
-    images, each buildx driver-opts image=, and every run: script."""
+    """Rules 4–7 over a workflow or a composite action: runner and service images, buildx
+    driver-opts image=, literal pull-test-images inputs, and run: scripts."""
     try:
         parsed = yaml.load("\n".join(lines), Loader=LineLoader)
     except yaml.YAMLError as error:
@@ -1253,6 +1255,21 @@ def scan_workflow(path: Path, lines: list[str]) -> None:
                             value,
                             "this buildx driver's image",
                         )
+                if step.get("uses") == "./.github/actions/pull-test-images" and "images" in with_:
+                    image_input = with_["images"]
+                    from_dockerfile = (
+                        path == Path(".github/workflows/ci-job-envoy-smoke.yaml")
+                        and image_input == "${{ steps.base-images.outputs.images }}"
+                    )
+                    if not from_dockerfile:
+                        for image in str(image_input).splitlines():
+                            if image := image.strip():
+                                note(
+                                    path,
+                                    locate(lines, key_line(with_, "images"), image),
+                                    image,
+                                    "this pull-test-images action's images input",
+                                )
             script = step.get("run")
             if isinstance(script, str):
                 scan_shell(path, script, key_line(step, "run"), lines)

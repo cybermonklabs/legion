@@ -713,6 +713,31 @@ check "a tagged reference fails" "$(is "$status" 1)"
 check "says a tag can move" "$(contains "$out" 'a name the registry can move')"
 check "names the service and its line" "$(contains "$out" "ci.yaml${colon}8: the nats service")"
 
+root=$(fixture action-images-tag-not-digest)
+cat >> "$root/.github/workflows/ci.yaml" <<YAML
+      - uses: ./.github/actions/pull-test-images
+        with:
+          images: |
+            $REGISTRY@$NATS
+            $REGISTRY:nats-2.10-0a1b2c3d
+YAML
+run_check tree "$root"
+check "a tagged literal in the action's images input fails" "$(is "$status" 1)"
+check "names the action input and the unpinned line" \
+  "$(contains "$out" "ci.yaml${colon}16: this pull-test-images action's images input")"
+check "says a tag can move" "$(contains "$out" 'a name the registry can move')"
+
+root=$(fixture action-images-unreadable)
+cat >> "$root/.github/workflows/ci.yaml" <<'YAML'
+      - uses: ./.github/actions/pull-test-images
+        with:
+          images: ${{ vars.TEST_IMAGE }}
+YAML
+run_check tree "$root"
+check "an unreadable image supplied through an expression fails" "$(is "$status" 1)"
+check "names the action input and asks for a digest" \
+  "$(contains "$out" "ci.yaml${colon}14: this pull-test-images action's images input .*Write $REGISTRY@<digest>")"
+
 echo "case: rule 6 — a reference whose digest no row holds"
 root=$(fixture digest-unknown)
 sed -i "s|$NATS|$UNKNOWN|" "$root/packages/envoy-client/test/nats-server.ts"

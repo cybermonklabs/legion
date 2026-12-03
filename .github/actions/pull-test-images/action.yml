@@ -11,9 +11,10 @@ inputs:
     description: >-
       One per line: a Go file, relative to the repository root, and the name of the string
       constant in it whose value is an image, as `packages/envoy/internal/testnats/nats.go Image`.
-    required: true
+    required: false
+    default: ""
   images:
-    description: More images to pull, one per line, as a job's build reads from a Dockerfile.
+    description: Image references to pull, one per line.
     required: false
     default: ""
 runs:

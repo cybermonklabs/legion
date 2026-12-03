@@ -183,15 +183,9 @@ jobs:
       # supervises under tmux and refuses to start without it, which is also what the Stage 1
       # proof's boot needs (`scripts/e2e/stage1-skeleton.sh#tmux is required`).
       # why: .github/ci-notes/ci-job-daemon-go.md#why-tmux-setup-checks-the-runner-first
-      - &install_tmux
-        name: Install tmux
+      - name: Install tmux
         timeout-minutes: 5
-        run: |
-          if ! tmux -V 2>/dev/null; then
-            sudo apt-get update &&
-              sudo apt-get install -y --no-install-recommends tmux &&
-              tmux -V
-          fi
+        uses: ./.github/actions/install-tmux
 
       # The workspace and boundary tests drive a real jj, the one the worker image ships (its
       # working-copy filters are among what they plant), and the daemon resolves jj at boot and
@@ -525,7 +519,9 @@ jobs:
 
       # internal/daemon's tests boot the daemon on the tmux runtime, which resolves tmux.
       # why: .github/ci-notes/ci-job-daemon-go.md#why-tmux-setup-checks-the-runner-first
-      - *install_tmux
+      - name: Install tmux
+        timeout-minutes: 5
+        uses: ./.github/actions/install-tmux
 
       # internal/launcher's TestPGDisk tests run the worker image's real legion-testpg, each on a
       # cluster of its own (newPGDiskRig), and t.Fatal rather than skip under GITHUB_ACTIONS where
