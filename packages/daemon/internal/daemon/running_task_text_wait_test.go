@@ -96,7 +96,7 @@ func (r *ownerStepsRig) waitChildPullRequest(child string, number int, state rec
 }
 
 // personSetsChildDone is a person setting child, a child of the walk's issue, done in Dispatch, and
-// the relay of the issue.updated event Dispatch stores for that write, which carries the issue as
+// the relay of the issue.closed event Dispatch stores for that write, which carries the issue as
 // Dispatch answered the write, its parent among it (relayIssueEvent). It waits for the child to
 // stand done.
 func (r *ownerStepsRig) personSetsChildDone(child string) {
@@ -104,7 +104,7 @@ func (r *ownerStepsRig) personSetsChildDone(child string) {
 	r.t.Helper()
 	var moved createdIssue
 	r.person(http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"status": status}, http.StatusOK, &moved)
-	r.relayIssueEvent(child, status, "issue.updated", moved)
+	r.relayIssueEvent(child, status, "issue.closed", moved)
 	r.waitPhaseOf(child, phase.Done)
 }
 
