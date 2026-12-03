@@ -96,9 +96,14 @@ func readReadsSubjects(t *testing.T, database *store.Store, head vectorsets.Set)
 	if head.Store == vectorsets.SetRowsStore {
 		subjects.headIdentity = head.Identity
 	}
+	// Only a word that search's parser reads as that one word, unnegated: websearch_to_tsquery
+	// reads a lexeme such as "-99" (a signed integer the seed's text holds) as `!'99'`, which
+	// matches almost every item, and as the rare word it read more than the common word.
 	rows, err := database.Pool.Query(ctx, `
 		select s.lexeme, s.ndoc from search_term_stats s
-		where s.project_key = $1 and s.ndoc >= $2 order by s.ndoc desc, s.lexeme`, subjects.project, readsRareFloor)
+		where s.project_key = $1 and s.ndoc >= $2
+		  and websearch_to_tsquery('english', s.lexeme)::text = '''' || s.lexeme || ''''
+		order by s.ndoc desc, s.lexeme`, subjects.project, readsRareFloor)
 	if err != nil {
 		t.Fatalf("read %s's words: %v", subjects.project, err)
 	}

@@ -2207,7 +2207,7 @@ For the floor fit, give `DISPATCH_RECALL_FLOORS="$(seq -s, 0 0.01 0.9)"` with th
 `TestSearchReadsNoMoreBuffersThanMain`, in `internal/dispatch/api`, is the reads check of dispatch://INFRA-5538 (RC4, the check `cc-reads`).
 It runs `main`'s meaning statements of search, which `internal/dispatch/api/testdata/main_meaning_statements` holds, beside this build's statements for the vector set that a server reads, each under `EXPLAIN (ANALYZE, BUFFERS)`.
 It runs each pair over every project and narrowed to the project with the most issues, for five queries: a common, a medium and a rare word of that project, a five-word question that holds the common word, and a 30-word sentence.
-The words come from `search_term_stats`.
+The words come from `search_term_stats`, and each is one that search's parser reads as that one word: `websearch_to_tsquery` reads a lexeme such as `-99` as `!'99'`, which matches almost every item.
 The query vector is the stored vector of one issue of that project, on each side the vector of the set that the side reads.
 For each query it prints the shared hit and read blocks of both statements.
 It fails where this build's statement reads more shared buffers than `main`'s, and the failure names the scans whose reads differ.
