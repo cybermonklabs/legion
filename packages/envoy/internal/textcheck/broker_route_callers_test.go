@@ -18,6 +18,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"go/types"
 	"io/fs"
 	"maps"
 	"os"
@@ -45,9 +46,19 @@ const repository = "../../../.."
 const brokerRoutesTable = "../cipher/api/routes_table.go"
 
 // keySetRouteWrappers are the adapters of the route table whose caller presents an identity token
-// the broker checks against an issuer's key set: a row whose handler is a call of one of them is
-// a route of the class.
+// the broker checks against an issuer's key set: a row whose handler is a call of one of them,
+// bare or inside bounded(bound, h), is a route of the class.
 var keySetRouteWrappers = []string{"accountAuth", "serviceAuth", "edgeListenerAuth", "operatorAuth"}
+
+// otherRouteAdapters are the route table's other adapters, whose caller presents no identity token
+// the broker checks against a key set: public takes no credential, launcherAuth and
+// launcherEndAuth take a Proof header signed with the key the broker holds for a machine login's
+// credential, sessionAuth, sessionEndAuth and renewAuth one signed with the key a session
+// enrolled, and signInAuth the cookie of a session on the broker's own approval page. A row they
+// serve is no route of the class by its adapter; those of their routes that check a token in the
+// request body are in bodyTokenRoutes. Naming them lets the reading refuse an adapter it knows
+// nothing of, rather than take its routes for no route of the class.
+var otherRouteAdapters = []string{"public", "launcherAuth", "launcherEndAuth", "sessionAuth", "sessionEndAuth", "renewAuth", "signInAuth"}
 
 // bodyTokenRoutes are the routes that check a token in the request body, which no adapter marks:
 // the token login, the pod enrolment and the renewal with a pod token, the token exchange's
@@ -303,56 +314,109 @@ func TestEveryCallerOfAnUnreadableKeySetRouteIsAClientThatWaitsItOut(t *testing.
 	}
 }
 
-// keySetRoutePaths is the path of every route that checks a token against a key set: each row of
-// the route table whose handler is a call of one of keySetRouteWrappers, its pattern up to its
-// first wildcard segment, so /v1/grants/{id}/revoke-by-approver is /v1/grants/, beside
-// bodyTokenRoutes. It fails t when a wrapper serves no row, which would be a table this reading
-// no longer understands.
+// keySetRoutePaths is the path of every route that checks a token against a key set, beside
+// bodyTokenRoutes: each row of routes() in the route table whose handler is a call of one of
+// keySetRouteWrappers (adapterOf), its pattern up to its first wildcard segment, so
+// /v1/grants/{id}/revoke-by-approver is /v1/grants/. Every other row's handler must be a call of
+// one of otherRouteAdapters. It fails t when a row is not {http.Method…, "<pattern>", <handler>},
+// when a row's handler calls an adapter neither list names, and when an adapter of either list
+// serves no row: each is a table this reading no longer understands, which could leave a route of
+// the class out of the paths.
 func keySetRoutePaths(t *testing.T) []string {
 	t.Helper()
-	file, err := parser.ParseFile(token.NewFileSet(), brokerRoutesTable, nil, parser.SkipObjectResolution)
+	files := token.NewFileSet()
+	file, err := parser.ParseFile(files, brokerRoutesTable, nil, parser.SkipObjectResolution)
 	if err != nil {
 		t.Fatalf("parse the route table: %v", err)
 	}
+	var table *ast.CompositeLit
+	for _, decl := range file.Decls {
+		if fn, ok := decl.(*ast.FuncDecl); ok && fn.Recv == nil && fn.Name.Name == "routes" && fn.Body != nil {
+			for _, stmt := range fn.Body.List {
+				if ret, ok := stmt.(*ast.ReturnStmt); ok && len(ret.Results) == 1 {
+					table, _ = ret.Results[0].(*ast.CompositeLit)
+				}
+			}
+		}
+	}
+	if table == nil {
+		t.Fatalf("%s has no routes() that returns its rows as one composite literal: the reading of the table no longer matches it", brokerRoutesTable)
+	}
 	paths := slices.Clone(bodyTokenRoutes)
 	served := map[string]int{}
-	ast.Inspect(file, func(n ast.Node) bool {
-		row, ok := n.(*ast.CompositeLit)
-		if !ok || len(row.Elts) != 3 {
-			return true
-		}
-		call, ok := row.Elts[2].(*ast.CallExpr)
+	readable := true
+	for _, elt := range table.Elts {
+		method, pattern, handler, ok := routeRow(elt)
 		if !ok {
-			return true
+			t.Errorf("cannot read the row of routes() at %s: a row is {http.Method…, \"<pattern>\", <handler>}", files.Position(elt.Pos()))
+			readable = false
+			continue
 		}
-		wrapper, ok := call.Fun.(*ast.Ident)
-		if !ok || !slices.Contains(keySetRouteWrappers, wrapper.Name) {
-			return true
+		adapter := adapterOf(handler)
+		switch {
+		case slices.Contains(keySetRouteWrappers, adapter):
+			if wildcard := strings.Index(pattern, "{"); wildcard >= 0 {
+				pattern = pattern[:wildcard]
+			}
+			paths = append(paths, pattern)
+		case !slices.Contains(otherRouteAdapters, adapter):
+			t.Errorf("cannot classify %s %s of %s: its handler %s is no call of an adapter keySetRouteWrappers or otherRouteAdapters names. Add the adapter to keySetRouteWrappers if its caller presents an identity token the broker checks against a key set, else to otherRouteAdapters; or, if it wraps an adapter as bounded does, teach adapterOf to read through it",
+				method, pattern, brokerRoutesTable, types.ExprString(handler))
+			readable = false
+			continue
 		}
-		literal, ok := row.Elts[1].(*ast.BasicLit)
-		if !ok || literal.Kind != token.STRING {
-			t.Errorf("a row of %s whose handler is %s has no pattern literal", brokerRoutesTable, wrapper.Name)
-			return true
+		served[adapter]++
+	}
+	for _, adapter := range slices.Concat(keySetRouteWrappers, otherRouteAdapters) {
+		if served[adapter] == 0 {
+			t.Errorf("no row of %s is served by %s: the reading of the table's rows no longer matches it, or the table has no such adapter and its list should not name it", brokerRoutesTable, adapter)
+			readable = false
 		}
-		pattern, err := strconv.Unquote(literal.Value)
-		if err != nil {
-			t.Errorf("the pattern %s of %s: %v", literal.Value, brokerRoutesTable, err)
-			return true
-		}
-		if wildcard := strings.Index(pattern, "{"); wildcard >= 0 {
-			pattern = pattern[:wildcard]
-		}
-		paths = append(paths, pattern)
-		served[wrapper.Name]++
-		return true
-	})
-	for _, wrapper := range keySetRouteWrappers {
-		if served[wrapper] == 0 {
-			t.Fatalf("no row of %s is served by %s: the reading of the table's rows no longer matches it", brokerRoutesTable, wrapper)
-		}
+	}
+	if !readable {
+		t.FailNow()
 	}
 	slices.Sort(paths)
 	return slices.Compact(paths)
+}
+
+// routeRow reads elt as a row of routes(), {http.Method…, "<pattern>", <handler>}: the route's
+// method, its pattern and its handler as written. ok is false for an element of any other shape.
+func routeRow(elt ast.Expr) (method, pattern string, handler ast.Expr, ok bool) {
+	row, isRow := elt.(*ast.CompositeLit)
+	if !isRow || len(row.Elts) != 3 {
+		return "", "", nil, false
+	}
+	constant, isMethod := row.Elts[0].(*ast.SelectorExpr)
+	literal, isLiteral := row.Elts[1].(*ast.BasicLit)
+	if !isMethod || !strings.HasPrefix(constant.Sel.Name, "Method") || !isLiteral || literal.Kind != token.STRING {
+		return "", "", nil, false
+	}
+	pattern, err := strconv.Unquote(literal.Value)
+	if err != nil {
+		return "", "", nil, false
+	}
+	return strings.ToUpper(strings.TrimPrefix(constant.Sel.Name, "Method")), pattern, row.Elts[2], true
+}
+
+// adapterOf is the name of the adapter a row's handler calls, reading each bounded(bound, h) as h,
+// since bounded sets how long the route may work and not who may call it; "" for a handler that,
+// so read, is no call of a function by its name.
+func adapterOf(handler ast.Expr) string {
+	for {
+		call, ok := handler.(*ast.CallExpr)
+		if !ok {
+			return ""
+		}
+		fun, ok := call.Fun.(*ast.Ident)
+		if !ok {
+			return ""
+		}
+		if fun.Name != "bounded" || len(call.Args) != 2 {
+			return fun.Name
+		}
+		handler = call.Args[1]
+	}
 }
 
 // construction is one call of a client package's constructor: the file it is in and the
