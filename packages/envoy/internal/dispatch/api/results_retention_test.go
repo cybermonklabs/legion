@@ -2034,8 +2034,13 @@ func TestTheResultRetentionDeadlineIncludesItsTransaction(t *testing.T) {
 	old, _ := rig.supersede(issue, retentionCommit(951), retentionCommit(952))
 	rig.close(issue, "8 days")
 	var reached, deletedInTransaction bool
+	var start time.Time
 	rig.served.retentionBeforeCommit = func(ctx context.Context, tx pgx.Tx) error {
 		reached = true
+		deadline, ok := ctx.Deadline()
+		if latest := start.Add(passTimeout + time.Second); !ok || deadline.After(latest) {
+			t.Errorf("transaction context deadline = %v, present = %t; want a deadline no later than %v", deadline, ok, latest)
+		}
 		var left int
 		if err := tx.QueryRow(ctx, `select count(*) from check_results where id::text = $1`, old).Scan(&left); err != nil {
 			return err
@@ -2045,6 +2050,7 @@ func TestTheResultRetentionDeadlineIncludesItsTransaction(t *testing.T) {
 		return err
 	}
 
+	start = time.Now()
 	err := rig.pass(nil)
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("pass error is %v; want the pass deadline to cancel its transaction", err)

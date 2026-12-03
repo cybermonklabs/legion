@@ -277,8 +277,9 @@ func markHeadNotStored(err error) error {
 // The transaction's first statement takes lockHeadLinkRead, keyed by the lowercased repository
 // and number, so the writers of one pull request take turns whatever spelling each brings, also
 // where no row exists yet. headIssueBefore, a statement after the lock that sees every commit of
-// the lock's previous holder, finds the stored row without regard to case, and the write goes
-// under the spelling the row is stored under, through the primary key (repo, number).
+// the lock's previous holder, finds the stored row without regard to case, preferring the
+// writer's spelling if several match. The write uses the chosen spelling and the primary key
+// (repo, number).
 //
 // broker is what the attribution's own events are appended through, and it may be nil: a nil
 // broker writes the row and appends nothing, so a caller that holds none hands over nothing
@@ -321,9 +322,8 @@ func UpsertPullRequestHead(ctx context.Context, pool *store.Pool, broker *events
 	if err != nil {
 		return err
 	}
-	if stored {
-		head.Repo = storedRepo
-	} else if head.attributionCheck != nil {
+	head.Repo = storedRepo
+	if !stored && head.attributionCheck != nil {
 		// There is no row to lock yet. Insert an unattributed row, or wait for the
 		// concurrent first writer, then take that row's lock before checking the inputs.
 		if _, err := tx.Exec(ctx, insertHeadForAttribution,
@@ -466,18 +466,18 @@ func writeHeadAttributionAndLinkRead(
 	return changes, nil
 }
 
-// headIssueBefore reads the stored row of the pull request without regard to the case of its
-// repository name, for no key update so that no other writer moves it between this read and the
-// write that follows. It answers the spelling the row is stored under (the caller's where none
-// is), the issue the row credits, the "from" of the move, which may be nobody, and whether a row
-// was stored. Its caller holds lockHeadLinkRead, so this read, a statement after the lock, sees
-// every commit of the lock's previous holder.
+// headIssueBefore finds the pull request's stored row without regard to repository case. If
+// several rows match, it prefers the caller's exact spelling and otherwise takes the first by
+// repo. It locks only the chosen row for no key update and returns its spelling and issue, if
+// any. If no row matches, it returns the caller's spelling and reports that there is no row.
+// The caller holds lockHeadLinkRead, so this read sees every commit of the previous lock holder.
 func headIssueBefore(ctx context.Context, tx pgx.Tx, repoFull string, number int) (string, *string, bool, error) {
 	var repo string
 	var issue *string
 	err := tx.QueryRow(ctx, `
 		select repo, issue_key from pull_request_heads
-		where lower(repo) = lower($1) and number = $2 for no key update
+		where lower(repo) = lower($1) and number = $2
+		order by (repo = $1) desc, repo limit 1 for no key update
 	`, repoFull, number).Scan(&repo, &issue)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return repoFull, nil, false, nil
@@ -1655,14 +1655,15 @@ func MarkPullRequestHeadChecked(ctx context.Context, pool *store.Pool, repoFull 
 
 // stampRefusedWindowHead preserves the delivery batch's stamp without changing
 // an unread issue into a known lack of attribution in the merge window.
+// It stamps every stored spelling of the pull request, but the window owes at most one read.
 func stampRefusedWindowHead(ctx context.Context, pool *store.Pool, repoFull, canonical string, number int, now time.Time) error {
 	_, err := pool.Exec(ctx, `
 		with stamped as (`+stampPullRequestHeadChecked+`
-			returning number, state, issue_key
+			returning state, issue_key
 		), owed as (
 			insert into pull_request_link_reads (repo, number, generation, due_at)
-			select lower($5), number, nextval('pull_request_link_read_generations'), clock_timestamp() + $6::interval
-			from stamped where state = 'open' and issue_key is null
+			select lower($5), $2::integer, nextval('pull_request_link_read_generations'), clock_timestamp() + $6::interval
+			where exists (select from stamped where state = 'open' and issue_key is null)
 			on conflict (repo, number) do update set generation = excluded.generation
 			returning repo
 		)

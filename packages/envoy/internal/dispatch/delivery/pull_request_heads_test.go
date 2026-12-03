@@ -630,6 +630,41 @@ func TestUpsertPullRequestHeadKeepsTheFirstRepositorySpelling(t *testing.T) {
 	}
 }
 
+func TestUpsertPullRequestHeadPrefersTheWritersRepositorySpelling(t *testing.T) {
+	t.Parallel()
+	for _, repo := range []string{"Acme/Widgets", "acme/widgets"} {
+		t.Run(repo, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			const number = 41
+			other := PullRequestHead{
+				Repo: "Acme/Widgets", Number: number, HeadSHA: "other-head", HeadRef: "topic", BaseRef: "main", State: "open",
+			}
+			head := other
+			head.Repo, head.HeadSHA = "acme/widgets", "old-head"
+			// Seed both primary keys directly, in the same order whichever spelling the writer uses.
+			for _, row := range []PullRequestHead{other, head} {
+				if applied, err := upsertHeadRow(ctx, pool, row); err != nil || !applied {
+					t.Fatalf("seed %s#%d: applied=%t, error=%v", row.Repo, number, applied, err)
+				}
+			}
+
+			if head.Repo != repo {
+				head, other = other, head
+			}
+			head.HeadSHA, head.BaseRef = "new-head", "release"
+			if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
+				t.Fatal(err)
+			}
+			for _, want := range []PullRequestHead{head, other} {
+				if got := readHead(t, ctx, pool, want.Repo, number); got.HeadSHA != want.HeadSHA || got.BaseRef != want.BaseRef {
+					t.Errorf("%s#%d stores %s on %s, want %s on %s", want.Repo, number, got.HeadSHA, got.BaseRef, want.HeadSHA, want.BaseRef)
+				}
+			}
+		})
+	}
+}
+
 // HeadStoredAt compares the repository without case, and the two spellings meet here: a row the
 // intake writes carries GitHub's own spelling of the repository, from the envelope's
 // `full_name` (`Acme/Widgets`), while the results read passes the lowercase spelling an issue's
@@ -1619,12 +1654,14 @@ func TestFreshPullRequestHeadKeepsIncompleteWindowAttributionPending(t *testing.
 		name         string
 		pullStatus   int
 		commitStatus int
+		otherRepo    string
 		answered     bool
 		pending      bool
 	}{
-		{"complete attribution", http.StatusOK, http.StatusOK, true, false},
-		{"unread commit messages", http.StatusOK, http.StatusForbidden, true, true},
-		{"refused head read", http.StatusNotFound, http.StatusOK, false, true},
+		{"complete attribution", http.StatusOK, http.StatusOK, "", true, false},
+		{"unread commit messages", http.StatusOK, http.StatusForbidden, "", true, true},
+		{"refused head read", http.StatusNotFound, http.StatusOK, "", false, true},
+		{"refused head read with two repository spellings", http.StatusNotFound, http.StatusOK, "Acme/Gadgets", false, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -1633,10 +1670,20 @@ func TestFreshPullRequestHeadKeepsIncompleteWindowAttributionPending(t *testing.
 			attributor := unrenamed().WithMergeWindow([]string{gadgetsRepo})
 			const number = 533
 			const sha = "2626262626262626262626262626262626262626"
-			if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
+			stored := PullRequestHead{
 				Repo: gadgetsRepo, Number: number, HeadSHA: sha, HeadRef: "topic", BaseRef: "main", State: "open",
-			}); err != nil {
+			}
+			if err := UpsertPullRequestHead(ctx, pool, nil, stored); err != nil {
 				t.Fatal(err)
+			}
+			repos := []string{gadgetsRepo}
+			if row.otherRepo != "" {
+				// Seed a second primary key without folding repository case.
+				stored.Repo = row.otherRepo
+				if applied, err := upsertHeadRow(ctx, pool, stored); err != nil || !applied {
+					t.Fatalf("seed the second spelling: applied=%t, error=%v", applied, err)
+				}
+				repos = append(repos, row.otherRepo)
 			}
 			fake := newFakeGitHub(t)
 			fake.handle("GET /repos/acme/gadgets/pulls/533", func(w http.ResponseWriter, _ *http.Request) {
@@ -1655,17 +1702,25 @@ func TestFreshPullRequestHeadKeepsIncompleteWindowAttributionPending(t *testing.
 			if answered && head.AttributionComplete != !row.pending {
 				t.Fatalf("fresh head: attribution complete = %v, want %v", head.AttributionComplete, !row.pending)
 			}
-			var pending bool
-			var checkedAt *time.Time
+			for _, repo := range repos {
+				got := readHead(t, ctx, pool, repo, number)
+				if got.CheckedAt == nil || !got.CheckedAt.Equal(now) {
+					t.Errorf("%s#%d checked_at = %v, want %v", repo, number, got.CheckedAt, now)
+				}
+			}
+			var owed, canonical int
 			if err := pool.QueryRow(ctx, `
-				select checked_at, exists (select from pull_request_link_reads where repo = $1 and number = $2)
-				from pull_request_heads where repo = $1 and number = $2
-			`, gadgetsRepo, number).Scan(&checkedAt, &pending); err != nil {
+				select count(*), count(*) filter (where repo = $2)
+				from pull_request_link_reads where number = $1
+			`, number, gadgetsRepo).Scan(&owed, &canonical); err != nil {
 				t.Fatal(err)
 			}
-			if checkedAt == nil || !checkedAt.Equal(now) || pending != row.pending {
-				t.Fatalf("stored head: checked_at = %v, window read pending = %v; want %v and %v",
-					checkedAt, pending, now, row.pending)
+			wantOwed := 0
+			if row.pending {
+				wantOwed = 1
+			}
+			if owed != wantOwed || canonical != wantOwed {
+				t.Errorf("owed reads = %d, under %s = %d; want %d of each", owed, gadgetsRepo, canonical, wantOwed)
 			}
 		})
 	}
