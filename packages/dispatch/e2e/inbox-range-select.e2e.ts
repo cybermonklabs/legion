@@ -880,6 +880,58 @@ test("the keyboard makes the same range from the anchor", async ({ browser }) =>
   }
 });
 
+// The shift key with the movement keys extends the run as the hand moves, the way every list
+// does (dispatch://INFRA-2431/spec, "The keyboard"): a run carried back onto its anchor is the
+// anchor alone, as the reader marked it, and a key whose hand cannot move, at the list's top,
+// changes no mark.
+test("Shift+K back onto the anchor, or at the list's top, keeps the anchor's own mark", async ({
+  browser,
+}) => {
+  await setLiveSessions([THREAD_SESSION]);
+  await createProject({ key: "CORE", name: "Core" });
+  const mirror = await createIssue({ project: "CORE", title: "Mirror retries" });
+  await patchIssue(mirror.key, { priority: 2 });
+  await seedBulkReplyThreads({ count: 6, issueKey: mirror.key, prefix: "Mirror" });
+
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await inboxPage(alice);
+    await expect(rows(page)).toHaveCount(6);
+    const drawn = await drawnIds(inboxList(page));
+    await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", drawn[0] ?? "");
+    await page.mouse.move(0, 0);
+    await page.locator("body").focus();
+
+    // `x` on the second row is the anchor; `Shift+J` takes the run to the third, and `Shift+K`
+    // carries it back onto the anchor, which stays marked alone.
+    await selectWithKeys(page, drawn, 1);
+    await page.keyboard.press("x");
+    await expectCount(page, 1);
+    await page.keyboard.press("Shift+J");
+    await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", drawn[2] ?? "");
+    await expectCount(page, 2);
+    expect(await markedIds(page)).toEqual(drawn.slice(1, 3));
+    await page.keyboard.press("Shift+K");
+    await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", drawn[1] ?? "");
+    await expect.poll(() => markedIds(page)).toEqual([drawn[1]]);
+    await expectCount(page, 1);
+    await bar(page).getByRole("button", { name: "Clear selection" }).click();
+    await expect(bar(page)).toHaveCount(0);
+
+    // At the list's top `k` moves the hand nowhere, so `Shift+K` there changes no mark.
+    await page.locator("body").focus();
+    await selectWithKeys(page, drawn, 0);
+    await page.keyboard.press("x");
+    await expectCount(page, 1);
+    await page.keyboard.press("Shift+K");
+    await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", drawn[0] ?? "");
+    await expect.poll(() => markedIds(page)).toEqual([drawn[0]]);
+    await expectCount(page, 1);
+  } finally {
+    await alice.close();
+  }
+});
+
 // SLOW(>=2s): twelve seeded rows drawn as cards in the drawer, a shift-click ten rows down, then a
 // scroll back and a five-step pointer drag across one row's words.
 test("a shift-click selects no text and keeps the focus on its checkbox", async ({ browser }) => {
