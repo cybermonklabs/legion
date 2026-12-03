@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -51,6 +52,64 @@ func TestProductionBinariesRefuseTheTestTimeUnit(t *testing.T) {
 		t.Parallel()
 		agentSecretsRefusesTheTestTimeUnit(t, buildAgentSecrets(t))
 	})
+}
+
+// TestBrokerWithTestTimeUnitStartsLocallyAndStillRefusesProduction is the positive and
+// production-refusal control for the cipher_test_time_unit build (buildBrokerWithTestTimeUnit):
+// on the development store outside a cluster with a real test database, it starts on
+// BROKER_TEST_SECOND=50ms with BROKER_LEASE_SECONDS=30 and BROKER_SWEEP_SECONDS=1 and answers 200
+// on /healthz; on every non-development store in backends.All() outside a cluster, and on the
+// development store inside a cluster (KUBERNETES_SERVICE_HOST set), it still refuses
+// BROKER_TEST_SECOND=50ms and BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL=50ms before opening its
+// database, naming each setting.
+func TestBrokerWithTestTimeUnitStartsLocallyAndStillRefusesProduction(t *testing.T) {
+	t.Parallel()
+	binary := buildBrokerWithTestTimeUnit(t)
+	t.Run("starts locally on the development store", func(t *testing.T) {
+		t.Parallel()
+		databaseURL := storetest.URL(t)
+		memorySecretsFile := writeTempFile(t, "memory-secrets.json", []byte(`{"secrets": []}`))
+		broker := startBroker(t, brokerOptions{
+			Binary: binary,
+			Env: []string{
+				"BROKER_DATABASE_URL=" + databaseURL,
+				"BROKER_LISTEN_ADDR=127.0.0.1:0",
+				"BROKER_PUBLIC_URL=http://127.0.0.1:0",
+				"BROKER_SECRETS_STORE=memory",
+				"BROKER_MEMORY_SECRETS_FILE=" + memorySecretsFile,
+				"KUBERNETES_SERVICE_HOST=",
+				"BROKER_TEST_SECOND=50ms",
+				"BROKER_LEASE_SECONDS=30",
+				"BROKER_SWEEP_SECONDS=1",
+			},
+		})
+		requireHealthy(t, broker.Addr)
+	})
+	projectAccess := []string{"BROKER_PROJECT_ACCESS_URL=http://127.0.0.1:18084", "BROKER_PROJECT_ACCESS_TOKEN_FILE=/run/stack/token"}
+	stores := backends.All()
+	if len(stores) == 0 {
+		t.Fatal("UNKNOWN: the registry holds no store, so no broker row ran")
+	}
+	for _, b := range stores {
+		storeEnv, ok := refusalStoreEnv[b.ID()]
+		if !ok {
+			t.Fatalf("the registry holds the store %s (ID %s) and refusalStoreEnv gives it no settings: add them, so that its broker is held to these refusals too", b.Name(), b.ID())
+		}
+		rows := []brokerRefusalRow{
+			{"test second 50ms", []string{"BROKER_TEST_SECOND=50ms"}, []string{"BROKER_TEST_SECOND", "BROKER_SECRETS_STORE=" + b.Name() + " is no development store"}},
+			{"project access failure TTL 50ms", append([]string{"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL=50ms"}, projectAccess...), []string{"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL", "BROKER_SECRETS_STORE=" + b.Name() + " is no development store"}},
+		}
+		if b.Development() {
+			rows = []brokerRefusalRow{
+				{"test second in a cluster", []string{"BROKER_TEST_SECOND=50ms", "KUBERNETES_SERVICE_HOST=34.118.224.1"}, []string{"BROKER_TEST_SECOND", "KUBERNETES_SERVICE_HOST"}},
+				{"project access failure TTL in a cluster", append([]string{"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL=50ms", "KUBERNETES_SERVICE_HOST=34.118.224.1"}, projectAccess...), []string{"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL", "KUBERNETES_SERVICE_HOST"}},
+			}
+		}
+		t.Run("refuses "+b.ID(), func(t *testing.T) {
+			t.Parallel()
+			assertBrokerRefusesRows(t, binary, b.Name(), storeEnv, rows)
+		})
+	}
 }
 
 // refusalStoreEnv is each registered store's own settings, by its registry ID, as config.Load and
@@ -122,45 +181,53 @@ func brokerRefusesTheTestTimeUnit(t *testing.T, binary string) {
 		}
 		t.Run(b.ID(), func(t *testing.T) {
 			t.Parallel()
-			for _, row := range rows {
-				t.Run(row.name, func(t *testing.T) {
-					t.Parallel()
-					// The row names every setting it reads, the two test settings and the
-					// Dispatch included, so none comes from the environment the test runs in.
-					env := append([]string{
-						"BROKER_DATABASE_URL=postgres://nonexistent-host-this-test-must-never-reach/db",
-						"BROKER_PUBLIC_URL=https://secrets.internal.example",
-						"BROKER_SECRETS_STORE=" + b.Name(),
-						"BROKER_TEST_SECOND=",
-						"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL=",
-						"BROKER_PROJECT_ACCESS_URL=",
-						"BROKER_PROJECT_ACCESS_TOKEN_FILE=",
-						"KUBERNETES_SERVICE_HOST=",
-					}, storeEnv(t)...)
-					env = append(env, row.env...)
-					exit, out := startRefusedBroker(t, binary, env)
-					var wrong []string
-					if exit == 0 {
-						wrong = append(wrong, "it exited 0")
-					}
-					for _, want := range row.want {
-						if !strings.Contains(out, want) {
-							wrong = append(wrong, fmt.Sprintf("its output does not name %q", want))
-						}
-					}
-					// main logs how it signs in to its database just before it opens it, and
-					// names a failure to open it "open the database": a refusal is before both.
-					if len(recordsWith(out, "database sign-in", nil)) != 0 || strings.Contains(out, "open the database") {
-						wrong = append(wrong, "it reached for its database, which the refusal must come before")
-					}
-					if strings.Contains(out, "broker listening") {
-						wrong = append(wrong, `it logged "broker listening"`)
-					}
-					if len(wrong) > 0 {
-						t.Errorf("the broker on %s with %q exited %d, and %s; want a non-zero exit before it reaches for its database, its output naming each of %q. Its output:\n%s",
-							b.Name(), row.env, exit, strings.Join(wrong, ", "), row.want, out)
-					}
-				})
+			assertBrokerRefusesRows(t, binary, b.Name(), storeEnv, rows)
+		})
+	}
+}
+
+// assertBrokerRefusesRows runs each row of rows against binary on storeName, failing t unless the
+// broker exits non-zero before reaching for its database or logging "broker listening", with output
+// naming every string in row.want.
+func assertBrokerRefusesRows(t *testing.T, binary, storeName string, storeEnv func(*testing.T) []string, rows []brokerRefusalRow) {
+	t.Helper()
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			// The row names every setting it reads, the two test settings and the
+			// Dispatch included, so none comes from the environment the test runs in.
+			env := append([]string{
+				"BROKER_DATABASE_URL=postgres://nonexistent-host-this-test-must-never-reach/db",
+				"BROKER_PUBLIC_URL=https://secrets.internal.example",
+				"BROKER_SECRETS_STORE=" + storeName,
+				"BROKER_TEST_SECOND=",
+				"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL=",
+				"BROKER_PROJECT_ACCESS_URL=",
+				"BROKER_PROJECT_ACCESS_TOKEN_FILE=",
+				"KUBERNETES_SERVICE_HOST=",
+			}, storeEnv(t)...)
+			env = append(env, row.env...)
+			exit, out := startRefusedBroker(t, binary, env)
+			var wrong []string
+			if exit == 0 {
+				wrong = append(wrong, "it exited 0")
+			}
+			for _, want := range row.want {
+				if !strings.Contains(out, want) {
+					wrong = append(wrong, fmt.Sprintf("its output does not name %q", want))
+				}
+			}
+			// main logs how it signs in to its database just before it opens it, and
+			// names a failure to open it "open the database": a refusal is before both.
+			if len(recordsWith(out, "database sign-in", nil)) != 0 || strings.Contains(out, "open the database") {
+				wrong = append(wrong, "it reached for its database, which the refusal must come before")
+			}
+			if strings.Contains(out, "broker listening") {
+				wrong = append(wrong, `it logged "broker listening"`)
+			}
+			if len(wrong) > 0 {
+				t.Errorf("the broker on %s with %q exited %d, and %s; want a non-zero exit before it reaches for its database, its output naming each of %q. Its output:\n%s",
+					storeName, row.env, exit, strings.Join(wrong, ", "), row.want, out)
 			}
 		})
 	}

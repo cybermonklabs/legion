@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The secrets broker's `BROKER_TEST_SECOND` (default `1s` when unset) and `BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL` (default `2s` when unset) and `agent-secrets renew`'s `AGENT_SECRETS_RENEW_TEST_SECOND` (default `1s` when unset) are test-only time settings. Every ordinary build of `cipherd` and `agent-secrets` refuses them at start naming the setting, and `cipherd` also refuses `BROKER_TEST_SECOND` and `BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL` in a cluster (`KUBERNETES_SERVICE_HOST` set) and on any production secret store. `BROKER_LEASE_TEST_SECONDS` is replaced by `BROKER_TEST_SECOND` and refused as a removed setting.
+time: 2026-12-03T20:33:00Z
+custom:
+  Issue: INFRA-6802
