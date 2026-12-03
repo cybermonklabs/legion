@@ -218,16 +218,13 @@ function watchDrawFrames(
   };
 }
 
-// A frame-only target returns undefined while pending and null if its surface is gone.
-type DrawTarget = string | Element | (() => Element | null | undefined);
-
 /** Prefer an Element Timing paint. Otherwise report the measured two-frame upper bound, not
  * an exact paint. Only first screens hold that bound for a delayed Element Timing entry. */
 function waitForDraw(
   route: RouteVisit,
   since: number,
   root: ParentNode & Node,
-  targetOf: DrawTarget,
+  targetOf: string | Element,
   done: (draw: Draw) => void,
   {
     firstScreen = false,
@@ -258,7 +255,6 @@ function waitForDraw(
   };
   const drawn = (entry: ElementPaint) => {
     if (
-      typeof targetOf === "function" ||
       !stillHere(route) ||
       !Number.isFinite(entry.renderTime) ||
       entry.renderTime <= since ||
@@ -285,14 +281,7 @@ function waitForDraw(
       return;
     }
     let result: Element | undefined;
-    if (typeof targetOf === "function") {
-      const found = targetOf();
-      if (found === null) {
-        finish();
-        return;
-      }
-      result = found;
-    } else if (typeof targetOf === "string") {
+    if (typeof targetOf === "string") {
       for (const found of root.querySelectorAll(targetOf)) {
         if (!visible(found)) continue;
         result = found;
@@ -339,7 +328,6 @@ const namedDraws = new Map<() => void, () => void>();
 function clearNamedPresses(reason: "identity" | "view"): void {
   for (const end of reason === "identity" ? namedDraws.keys() : namedDraws.values()) end();
   namedWrites.clear();
-  pendingAnswerRemovals = new WeakMap();
   recentPresses.length = 0;
 }
 
@@ -425,6 +413,14 @@ export function beginNamedPress(
   } else if (name === "dispatch.agent-live.send") {
     if (route.screen !== "live" || route.liveSession === null) return;
   } else if (route.issueKey === undefined || route.issueKey !== issueKey) {
+    return;
+  }
+  // An issue visit covers every tab and the margin. Only the Conversation panel owns this mark.
+  if (
+    name === "dispatch.issue.answer" &&
+    (!(event.target instanceof Element) ||
+      event.target.closest("#main-content #issue-conversation-panel") === null)
+  ) {
     return;
   }
   return {
@@ -515,34 +511,15 @@ export function finishNamedRequest(
   }
 }
 
-function namedResultRoot(press: NamedPress, target: string | Element): Element | null {
-  const main = document.getElementById("main-content");
-  if (main === null) return null;
-  const margin =
-    press.name === "dispatch.issue.answer" && typeof target !== "string"
-      ? target.closest("[data-testid=desktop-margin-shell]")
-      : null;
-  return margin !== null && margin.parentElement === main.parentElement ? margin : main;
-}
-
 /** Redisplay from a different cache entry, route, or already painted row is not this result. */
 export function drawNamedResult(
   press: NamedPress,
   target: string | Element,
   isCurrent?: () => boolean
 ): (() => void) | undefined {
-  const root = namedResultRoot(press, target);
-  if (root !== null) return waitForNamedResult(press, root, target, isCurrent);
-}
-
-function waitForNamedResult(
-  press: NamedPress,
-  root: Element,
-  target: DrawTarget,
-  isCurrent?: () => boolean
-): (() => void) | undefined {
+  const root = document.getElementById("main-content");
   const request = press.request;
-  if (request === undefined || !recent(press)) return;
+  if (root === null || request === undefined || !recent(press)) return;
   if (namedDraws.size === PRESS_LIMIT) namedDraws.keys().next().value?.();
   const route = press.visit;
   const cancel = waitForDraw(
@@ -617,8 +594,6 @@ function namedPressEventTiming(press: NamedPress): NamedPressEventParts | undefi
   };
 }
 
-let pendingAnswerRemovals = new WeakMap<object, NamedPress>();
-
 export interface NamedAnswerDraw {
   readonly id: string;
   readonly at: string;
@@ -630,8 +605,6 @@ interface NamedAnswerTarget {
   readonly previousAt: string | undefined;
   readonly root: Element | null;
   readonly surface: { current: NamedAnswerDraw | undefined };
-  // A null removal means the pressed row could not be identified. Never fall back to a card.
-  readonly removal: { row: Element; region: Element } | null | undefined;
 }
 
 /** The form survives replacement of its open body with the saved answer's body. */
@@ -639,44 +612,10 @@ export function captureNamedAnswer(
   press: NamedPress,
   id: string,
   previousAt: string | undefined,
-  surface: NamedAnswerTarget["surface"],
-  removesRow: boolean
+  surface: NamedAnswerTarget["surface"]
 ): void {
-  if (!(press.target instanceof Element)) return;
-  const root = namedResultRoot(press, press.target);
-  const row = removesRow ? press.target.closest(OPEN_MARGIN_ASK) : null;
-  const region = row?.closest("[data-margin-review]");
-  const removal =
-    row?.getAttribute("data-margin-item") === id && region != null ? { region, row } : null;
-  press.answerTarget = { id, previousAt, removal: removesRow ? removal : undefined, root, surface };
-}
-
-const OPEN_MARGIN_ASK = "[data-margin-item][data-margin-section=needs-you]";
-
-/** Only the form handling this exact response can observe its deferred Inbox removal. */
-export function watchNamedAnswerRemoval(answer: object): void {
-  const press = pendingAnswerRemovals.get(answer);
-  if (press === undefined) return;
-  pendingAnswerRemovals.delete(answer);
-  const target = press.answerTarget;
-  if (target === undefined || target.root === null || target.removal == null || !recent(press))
-    return;
-  const { root, removal } = target;
-  const { region, row } = removal;
-  const regionIsVisible = () => root.isConnected && root.contains(region) && visible(region);
-  if (
-    !region.contains(row) ||
-    !row.matches(OPEN_MARGIN_ASK) ||
-    row.getAttribute("data-margin-item") !== target.id ||
-    !regionIsVisible() ||
-    !visible(row)
-  ) {
-    return;
-  }
-  waitForNamedResult(press, root, () => {
-    if (!regionIsVisible()) return null;
-    return row.isConnected ? undefined : region;
-  });
+  const root = document.getElementById("main-content");
+  press.answerTarget = { id, previousAt, root, surface };
 }
 
 const COMMENT_ROW = "[data-issue-comment-result]";
@@ -697,8 +636,8 @@ interface NamedDrawTargets {
 }
 
 function answerTargets(answer: NamedAnswerTarget): NamedDrawTargets | undefined {
-  const { root, removal, surface } = answer;
-  if (root === null || removal !== undefined) return;
+  const { root, surface } = answer;
+  if (root === null) return;
   const atRequest = surface.current?.at;
   return {
     keyOf: (element) => {
@@ -927,8 +866,7 @@ export function recordNamedWriteAnswer(press: NamedPress, answer: unknown): void
       answer.answer.at !== "" &&
       answer.answer.at !== target.previousAt
     ) {
-      if (target.removal === undefined) press.result?.confirm(answer.answer.at);
-      else if (target.removal !== null) pendingAnswerRemovals.set(answer, press);
+      press.result?.confirm(answer.answer.at);
       return;
     }
   } else if ("id" in answer && typeof answer.id === "string" && UUID.test(answer.id)) {

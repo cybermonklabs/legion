@@ -1133,12 +1133,15 @@ Use the browser context's init script to observe buffered Element Timing entries
 For each page, compare the first-screen action's `duration_ms` with the main content's `renderTime` from that navigation.
 Require `render_source: element`; a `frame_bound` is not an exact paint.
 
-On an issue, create an ask without an anchor (`POST /api/v1/issues/<KEY>/asks`) that waits on the signed-in user.
-Open `/issues/<KEY>` on the spec tab and answer it from **Needs you** in `[data-testid=desktop-margin-shell]`.
-Delay the answer POST response in the browser to see that the row stays pending. Let the response through with its headers unchanged.
-The row then leaves while the margin stays open. Require one `dispatch.issue.answer` with `render_source: frame_bound` and `render_bound_ms`.
-Match the action's `request_id` to the response's `Dispatch-Timing-Id` and to the access log line.
-Repeat with an ask anchored to text in the spec. Its visible completion record remains the result.
+Create separate asks for the signed-in user, then answer one in the issue's Conversation tab.
+Require one `dispatch.issue.answer` for the returned completion record.
+Match the action's `request_id` to the response's `Dispatch-Timing-Id` and the access log line.
+
+Answer an unanchored ask from **Needs you** in `[data-testid=desktop-margin-shell]` on the spec tab.
+Hold the answer POST response and check that the row leaves before you release it.
+Check the `Issue answer` RUM action and confirm that no `dispatch.issue.answer` appears.
+Check for the same action and no named mark for an anchored margin ask and for answers from the margin on the Conversation tab.
+The request log records `POST /api/v1/asks/{id}/answer` for both surfaces.
 
 #### Save and validate a report
 

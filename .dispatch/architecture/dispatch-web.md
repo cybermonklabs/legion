@@ -28,15 +28,13 @@ Leaving the view or signing out cancels any pending first-screen mark.
 Four named presses measure from the trusted click or key's native timestamp to the first visible result:
 
 - `dispatch.inbox.open`: the selected Reply or Agent row's reading pane draws the thread from its uncached primary read. A cached or already outstanding read does not qualify. A row whose text came with the Inbox needs no extra request.
-- `dispatch.issue.answer`: the visible ask card draws the exact completion record from its own Answer submission.
-  An unanchored margin ask counts when the successful answer removes its original **Needs you** row from the same visible review region.
-  Dispatch checks that the row and region are visible before the write removes the row.
-  Removal uses a two-frame bound, not Element Timing. A filter, closed panel or tab change does not count as removal by the answer.
+- `dispatch.issue.answer`: the issue's Conversation card draws the exact completion record from its own Answer submission.
 - `dispatch.issue.comment`: the issue shows the saved comment with the ID returned by its own submission.
 - `dispatch.agent-live.send`: the front live view shows the saved user turn with the ID returned by Send. The pending turn and the agent's reply do not qualify.
 
-The answer can draw in `#main-content` or in the issue details panel beside it, marked `data-testid="desktop-margin-shell"`.
-All other named results draw in `#main-content`.
+All named results draw in `#main-content`.
+Margin answers use the fixed `Issue answer` RUM action and Interaction to Next Paint, not a named mark.
+An unanchored ask leaves **Needs you** when the answer goes out, before the response.
 Named presses and reply display use the two-frame estimate immediately if Element Timing has not supplied a paint.
 
 The API transport sends `Dispatch-Timing: 1` on the first watched request.
@@ -120,7 +118,6 @@ Which writes hold, by the exact keys they hold, and until when. A write holds on
 - `["user-state"]`: a pin or an unpin of an issue, or of one item of an issue (`writePin`, the issue page's header, the issue header), until its answer: it is the viewer's own state, which nobody else writes, and no event ends it.
 - `["user-agent-state"]`: an agent's pin (`features/agents/pins.ts`), until the viewer's `user_agent_state.updated` for that session: every session's unread count is in it, which agents' replies move.
 - `["inbox"]`: an answer or a decline that takes the row out, until `ask.answered` or `ask.resolved` for the ask by the viewer; a hand-on, until `ask.asked_of` for the ask by the viewer; a snooze or an un-snooze, until the viewer's `user_state.updated` naming `snoozed`, and a bulk snooze until one of those for each ask. The Inbox lists the asks other people open.
-  An answer from an unanchored issue ask's open margin card keeps the row and holds the Inbox read until the response or the hold deadline, not the live event. A response containing the ask removes its row; without that body the form refetches the Inbox instead.
 - The Inbox's threads (`["me", "replies", "inbox", "inbox"]`), the Dismissed pages (`["me", "replies", "inbox", "dismissed"]`, a dismiss or a restore only) and the unread count (`["me", "replies", "count"]`): Mark all read, a dismiss and a restore, until the viewer's `user_thread_state.updated` naming no thread. The threads gain other people's replies.
 - The owner's comments (`["comments", KEY]`, or `["artifact", id, "comments"]` on a document): a resolve, a reopen, an accept or a reject in the margin, until its `comment.resolved`, `comment.reopened`, `suggestion.accepted` or `suggestion.rejected` for the comment by the viewer (`useMarginItems.ts`). The same actions in the Conversation tab or on the issue page's focused node show no value before Dispatch answers, and hold nothing.
 - `["issue", KEY]` and `["architecture", project]`: a components save, until the viewer's `issue.updated` of the issue naming `components`. The issue's coverage, results and steps under `["issue", KEY, …]` are not held.

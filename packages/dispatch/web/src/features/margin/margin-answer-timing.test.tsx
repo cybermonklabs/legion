@@ -1,11 +1,13 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
+import { nextFrame } from "../../__tests__/frames";
 import { api } from "../../api/client";
 import type { Ask } from "../../api/types";
 import {
+  DISPATCH_TIMING,
   DISPATCH_TIMING_ID,
   identifyBrowserUser,
   startBrowserVisit,
@@ -21,13 +23,6 @@ beforeAll(async () => {
   await warmMarkdownRenderer();
 });
 
-const unanchoredAsk: Ask = {
-  ...anchoredAsk,
-  anchor: null,
-  id: "00000000-0000-4000-8000-0000000000a1",
-  question: "Approve the release?",
-};
-
 /** A press the browser made: React hands the handlers this native event, and the named presses
  *  time only trusted ones. */
 function trustedClick(target: Element): void {
@@ -36,12 +31,13 @@ function trustedClick(target: Element): void {
   target.dispatchEvent(event);
 }
 
-// On the issue page the margin (`desktop-margin-shell`, beside `#main-content`) lists an issue-level
-// ask under Needs you. Its answer takes the ask out of Needs you: the card's result is that the
-// answered ask leaves the list. Spec R1 names answering an ask on the issue page a named press, so
-// that answer gives a `dispatch.issue.answer` mark joined to its request, as it does on the
-// Conversation tab.
-test("an unanchored ask answered in the issue margin gives its named answer mark", async () => {
+const tabs = ["spec", "conversation"] as const;
+test.each(tabs)("the %s margin uses a fixed action without a named mark", async (tab) => {
+  const ask: Ask = {
+    ...anchoredAsk,
+    anchor: tab === "conversation" ? anchoredAsk.anchor : null,
+    id: "00000000-0000-4000-8000-0000000000a1",
+  };
   const tracking = spyOn(rum, "rumTracking").mockReturnValue(true);
   const mark = spyOn(rum, "rumMark").mockImplementation(() => {});
   const reset = spyOn(rum, "setRumUser").mockReturnValue("changed");
@@ -61,7 +57,7 @@ test("an unanchored ask answered in the issue margin gives its named answer mark
   document.body.append(shell);
   const timingId = "6b8adbc8-9422-4055-9250-4d858c646d17";
   const answeredAsk: Ask = {
-    ...unanchoredAsk,
+    ...ask,
     answer: { at: "2026-09-10T00:01:00Z", selected: ["Ship"], text: null, user: "alice" },
     state: "answered",
   };
@@ -72,13 +68,13 @@ test("an unanchored ask answered in the issue margin gives its named answer mark
     },
   });
   queryClient.setQueryData(["issue", issue.key], issue);
-  queryClient.setQueryData(["inbox"], [unanchoredAsk]);
+  queryClient.setQueryData(["inbox"], [ask]);
   queryClient.setQueryData(["asks", issue.key], []);
   queryClient.setQueryData(["user-state"], {});
   queryClient.setQueryData(["comments", issue.key], []);
   const getAsk = spyOn(api, "getAsk").mockResolvedValue({
     answers: [],
-    ask: unanchoredAsk,
+    ask,
     claimant: null,
     edits: [],
     followers: [],
@@ -91,18 +87,18 @@ test("an unanchored ask answered in the issue margin gives its named answer mark
   const getIssue = spyOn(api, "getIssue").mockResolvedValue(issue);
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
   const listIssueAsks = spyOn(api, "listIssueAsks").mockResolvedValue([]);
-  // The answer goes through the client's own transport, which opts in to timing and reads the
-  // response's timing ID, as in the browser.
+  // Use the real transport and a valid response timing ID. A margin answer must not opt in.
+  const answerPath = `/api/v1/asks/${ask.id}/answer`;
   async function answerFetch(input: RequestInfo | URL): Promise<Response> {
     const url = new URL(input instanceof Request ? input.url : String(input), location.href);
-    if (url.pathname !== `/api/v1/asks/${unanchoredAsk.id}/answer`) {
+    if (url.pathname !== answerPath) {
       throw new Error(`unexpected request ${url.pathname}`);
     }
     return Response.json(answeredAsk, { headers: { [DISPATCH_TIMING_ID]: timingId } });
   }
   answerFetch.preconnect = () => {};
   const fetchAnswer = spyOn(globalThis, "fetch").mockImplementation(answerFetch);
-  const path = buildIssuePath({ key: issue.key, kind: "issue" });
+  const path = buildIssuePath({ key: issue.key, kind: tab });
   history.replaceState(null, "", path);
   startBrowserVisit(path, "/issues/:key/*", "issue", issue.key, null);
   const view = render(
@@ -118,7 +114,7 @@ test("an unanchored ask answered in the issue margin gives its named answer mark
   try {
     const needsYou = await waitFor(() => {
       const card = margin.querySelector<HTMLElement>(
-        `[data-margin-item="${unanchoredAsk.id}"][data-margin-section="needs-you"]`
+        `[data-margin-item="${ask.id}"][data-margin-section="needs-you"]`
       );
       if (card === null) throw new Error("no Needs you card");
       return card;
@@ -126,21 +122,17 @@ test("an unanchored ask answered in the issue margin gives its named answer mark
     const ship = await within(needsYou).findByRole("radio", { name: "Ship" });
     await act(async () => trustedClick(ship));
     const answer = within(needsYou).getByRole("button", { name: "Answer" });
+    expect(answer).toHaveAttribute("data-dd-action-name", "Issue answer");
     await act(async () => trustedClick(answer));
-    await waitFor(() => expect(fetchAnswer).toHaveBeenCalled());
-    await waitFor(
-      () =>
-        expect(mark).toHaveBeenCalledWith(
-          "dispatch.issue.answer",
-          expect.objectContaining({
-            issue_key: issue.key,
-            request_id: timingId,
-            request_route: "/api/v1/asks/{id}/answer",
-          })
-        ),
-      { timeout: 3000 }
-    );
-    expect(screen.queryByText("Approve the release?")).toBeNull();
+    const write = await waitFor(() => {
+      const sent = fetchAnswer.mock.calls.find(([input]) => input === answerPath);
+      if (sent === undefined) throw new Error("margin answer was not sent");
+      return sent[1];
+    });
+    expect(write?.method).toBe("POST");
+    expect(new Headers(write?.headers).has(DISPATCH_TIMING)).toBe(false);
+    for (const _ of [0, 1, 2, 3]) await nextFrame();
+    expect(mark.mock.calls.map(([name]) => name)).not.toContain("dispatch.issue.answer");
   } finally {
     view.unmount();
     identifyBrowserUser(undefined);

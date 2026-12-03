@@ -38,7 +38,6 @@ import {
   type NamedAnswerDraw,
   type NamedPress,
   registerNamedWrite,
-  watchNamedAnswerRemoval,
 } from "../../lib/browser-timings";
 import { appendToDraft, type DraftUpload, useDraftUpload } from "../artifacts/ArtifactUpload";
 import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
@@ -80,8 +79,6 @@ interface UseAskAnswerFormOptions {
   initialThreadUpdatedAt?: number;
   /** Called once the server has recorded the reader's answer from this card. */
   onAnswered?: (id: string) => void;
-  /** Keep the open card's Inbox row until its answer returns. */
-  deferRowRemoval?: boolean;
   /** Opens the form for an answer the viewer may change, instead of its completion record. */
   initiallyChanging?: boolean;
   /** Whether the press that opened this card still gives its focus to the initial change. */
@@ -296,7 +293,6 @@ export function useAskAnswerForm({
   answer,
   ask,
   createReply,
-  deferRowRemoval,
   getAskThread,
   initialThread,
   initialThreadUpdatedAt,
@@ -471,8 +467,6 @@ export function useAskAnswerForm({
       }
       if (!changed) onAnswered?.(press.ask.id);
       invalidateOwnerReads(queryClient, press.ask);
-      // The outstanding write removes the Inbox row immediately after this callback.
-      if (press.deferRowRemoval && updatedAsk !== null) watchNamedAnswerRemoval(updatedAsk);
     },
   });
   // A question back carries its ask as an answer does, for the same reason.
@@ -606,22 +600,16 @@ export function useAskAnswerForm({
       // Each press is answered on its own: the refusal of the last one goes with it.
       setFormRefusal(formRefusalKey, undefined);
       const answerSelection = isApproval || hasOptions ? selected : [];
-      const input = answerAskInput(displayedAsk, answerSelection, text, replacing.current);
       const timing = beginNamedPress("dispatch.issue.answer", event, displayedAsk.issue_key);
-      const keepRow =
-        deferRowRemoval === true &&
-        displayedAsk.state === "open" &&
-        input.expected_answer_at === undefined;
       if (timing !== undefined) {
-        captureNamedAnswer(timing, ask.id, displayedAsk.answer?.at, answerTiming, keepRow);
+        captureNamedAnswer(timing, ask.id, displayedAsk.answer?.at, answerTiming);
       }
       mutation.mutate({
         ask,
         at: pressOn(refusalSurface, formRefusalVersionsOf(displayedAsk)),
-        input,
+        input: answerAskInput(displayedAsk, answerSelection, text, replacing.current),
         questionWords: question.line(),
         timing,
-        ...(keepRow ? { deferRowRemoval: keepRow } : undefined),
       });
     });
   };
