@@ -338,9 +338,11 @@ func TestLandingAnswersWhatThePerResourceRoutesAnswer(t *testing.T) {
 	// path names, and every field the row's column does not read null. Each row is opened by the
 	// address's item, among every person's rows: a question written as a decision block of the
 	// spec, which opens the spec; alice's comment anchored in the decisions document, which opens
-	// that document; her message on the issue; her ask, as its thread; and her message to ses-1.
-	// Somebody else writes in each thread after the issue's landing above, which is what puts the
-	// thread in her Inbox. A question in no document reads nothing beyond its row.
+	// that document; her message on the issue; the thread of her ask on an issue bob holds; and
+	// her message to ses-1. Somebody else writes in each thread after the issue's landing above,
+	// which is what puts the thread in her Inbox. Her ask waits on bob, the issue's assignee, so
+	// her Inbox lists its thread as one of hers: an ask that waited on her would be listed as
+	// the ask itself. A question in no document reads nothing beyond its row.
 	specBlocks := decodeBody[[]model.ArtifactBlock](t, dispatchRequest(t, handler, http.MethodGet,
 		"/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks", nil, "alice"))
 	if len(specBlocks) == 0 {
@@ -362,6 +364,18 @@ func TestLandingAnswersWhatThePerResourceRoutesAnswer(t *testing.T) {
 	createThreadComment(t, handler, issue.Key, map[string]any{"body": "Changed as asked.", "reply_to": change.ID}, "bob")
 	createIssueMessage(t, handler, issue.Key, map[string]any{"body": "a reply to alice's message", "in_reply_to": message.ID}, "bob")
 	createThreadComment(t, handler, issue.Key, map[string]any{"body": "It carries the ask.", "ask_id": question}, "bob")
+	// Bob reads his own replies once, which signs him in, so the issue can be assigned to him.
+	getMyReplies(t, handler, "bob", "")
+	bobs := createSpecIssue(t, handler, "LAND", "# Bob's\n\nAn issue bob holds.\n")
+	assignIssue(t, handler, bobs.Key, "bob")
+	handed := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+bobs.Key+"/asks",
+		map[string]any{"question": "Does the landing read this thread?"}, "alice")
+	if handed.Code != http.StatusCreated {
+		t.Fatalf("create the ask on bob's issue: status=%d body=%s", handed.Code, handed.Body.String())
+	}
+	threaded := decodeBody[model.Ask](t, handed).ID
+	createThreadComment(t, handler, bobs.Key, map[string]any{"body": "Read it, please.", "ask_id": threaded}, "alice")
+	createThreadComment(t, handler, bobs.Key, map[string]any{"body": "It reads it.", "ask_id": threaded}, "bob")
 	sent := postAgentMessage(t, handler, "ses-1", map[string]any{"body": "Does the landing read this conversation?", "delivery": "btw"}, "alice")
 	if sent.Code != http.StatusCreated {
 		t.Fatalf("message ses-1: status=%d body=%s", sent.Code, sent.Body.String())
@@ -395,8 +409,8 @@ func TestLandingAnswersWhatThePerResourceRoutesAnswer(t *testing.T) {
 		{"a message thread", "reply:" + message.ID,
 			map[string]string{"issue_key": issue.Key},
 			map[string]string{"issue": issueRoute, "messages": issueRoute + "/messages"}},
-		{"an ask's thread", "reply:" + question, nil,
-			map[string]string{"ask_thread": "/api/v1/asks/" + question}},
+		{"an ask's thread", "reply:" + threaded, nil,
+			map[string]string{"ask_thread": "/api/v1/asks/" + threaded}},
 		{"an agent's thread", "agent:" + direct,
 			map[string]string{"session_id": "ses-1"},
 			map[string]string{"agent_messages": "/api/v1/agents/ses-1/messages"}},

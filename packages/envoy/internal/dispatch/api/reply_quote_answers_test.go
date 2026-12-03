@@ -217,13 +217,14 @@ func TestEveryAnswerThatCanHoldAReplyBlockCarriesItsQuote(t *testing.T) {
 	// also are further reads of an answer of answers, each held to the replies it carries as the
 	// answer's own row is. The Inbox's landing carries what its reading column reads of the thread
 	// it opens (inbox.opened_reads), each read through its route's loader: the issue's comments
-	// for alice's comment thread, the issue's messages for her message thread, and the ask's
-	// thread for the ask she replied to.
+	// for alice's comment thread, and the issue's messages for her message thread. The ask she
+	// replied to waits on her, so her Inbox lists it as the ask itself, which the shell's inbox
+	// carries with its thread, and not as a thread of hers; an ask's thread that the column opens
+	// is read by the loader of GET /api/v1/asks/{id}, whose answer this census reads above.
 	also := map[string][]answerRead{
 		"GET /api/v1/landing 200": {
 			{openedReads("reply:" + f.posts["comment"]), always("comment", "callback")},
 			{openedReads("reply:" + f.posts["message"]), always("message", "session")},
-			{openedReads("reply:" + f.posts["ask"]), always("ask")},
 		},
 	}
 
