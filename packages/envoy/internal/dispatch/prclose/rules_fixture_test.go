@@ -311,6 +311,7 @@ type rulesGitHub struct {
 	patchRefusal       int // Refuse the next PATCH without closing the pull request.
 	loseCommentAnswer  bool
 	loseUnstoredAnswer bool
+	loseCloseAnswer    bool // Close the pull request on the next PATCH, then answer 502.
 	commentCreatedAt   time.Time
 }
 
@@ -487,6 +488,11 @@ func (f *rulesGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			}
 			pull.state = "closed"
 			f.pulls[n] = pull
+			if f.loseCloseAnswer {
+				f.loseCloseAnswer = false
+				w.WriteHeader(http.StatusBadGateway)
+				return
+			}
 			encodeFixture(f.t, w, map[string]string{"state": "closed"})
 			return
 		}
