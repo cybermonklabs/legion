@@ -44,9 +44,11 @@ import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { KEPT_SEND_RESUME_MS, resetWriteStorage } from "../writes/write-storage";
 import { plainWrite, type Writes, writesOf } from "../writes/write-store";
 import { AssigneeControl } from "./AssigneeControl";
+import { pickLabel } from "./issue-field-writes";
 import { issuePriority } from "./issue-priority";
 import { PriorityControl } from "./PriorityControl";
 import { RepoControl } from "./RepoControl";
+import { useIssueDueDate } from "./useIssueDueDate";
 import { useIssueFieldWrite } from "./useIssueFieldWrite";
 
 // The rows of dispatch://INFRA-299: every pick of a priority, an assignee or a repository joins
@@ -68,6 +70,7 @@ const summary: IssueSummary = {
   components: { mode: "inherit", ids: [], unknown: [], reason: null, inherited_from: null },
   created_at: issue.created_at,
   created_by: issue.created_by,
+  due_date: null,
   key: issue.key,
   labels: [],
   last_seq: 1,
@@ -2625,6 +2628,360 @@ test("an Inherit pick of the repository shows the repository the issue showed be
     unmount();
     patchIssue.mockRestore();
   }
+});
+
+// The rows below: an issue's due date, a day of the calendar or none, is a
+// field of the write store as its repository is - one pick of it on the issue's line, kept across
+// a reload, put back as Dispatch last confirmed it - and a Dispatch that predates the field still
+// settles a pick of every other field from its answer.
+
+/** Dispatch's side of CORE-1's due date: the day it stores (`store`), which a read of the issue's
+ *  detail answers (`detail`). */
+function dueDateReads(day: string | null) {
+  let stored = day;
+  return {
+    detail: mock(async (): Promise<IssueDetails> => ({ ...details, due_date: stored })),
+    store: (next: string | null) => {
+      stored = next;
+    },
+  };
+}
+
+/** The write engine of CORE-1's due date in the page whose query client is `client`, as a control
+ *  drawn on the issue's detail runs it: with the day the detail holds, which `detailRead` answers
+ *  when the page reads the issue again. */
+function renderDueDate(client: DispatchQueryClient, detailRead: () => Promise<IssueDetails>) {
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  );
+  return renderHook(
+    () => {
+      const cached = useQuery({
+        ...issueQuery(issue.key),
+        queryFn: detailRead,
+        staleTime: Number.POSITIVE_INFINITY,
+      });
+      return useIssueDueDate(issue.key, cached.data?.due_date ?? null);
+    },
+    { wrapper }
+  );
+}
+
+/** CORE-1's due date as each cache a pick shows on holds it now: its detail and its row of its
+ *  project's list. The Inbox draws no due date. */
+function cachedDueDates(client: DispatchQueryClient) {
+  return {
+    detail: client.getQueryData<IssueDetails>(detailKey)?.due_date,
+    list: client.getQueryData<IssueSummary[]>(listKey)?.[0]?.due_date,
+  };
+}
+
+test("a due-date pick joins the issue's line in the write store and patches due_date alone", async () => {
+  const status = Promise.withResolvers<Issue>();
+  const save = Promise.withResolvers<Issue>();
+  const patchIssue = answerIssuePatches()
+    .mockImplementationOnce(() => status.promise)
+    .mockImplementationOnce(() => save.promise);
+  const client = signedIn();
+  const dispatch = dueDateReads(null);
+  const dueDate = renderDueDate(client, dispatch.detail);
+  try {
+    // Another write of the issue is out ahead of the pick: its status, from the issue page.
+    act(() => {
+      void writesOf(client)
+        .run({
+          detail: null,
+          kind: plainWrite,
+          label: "CORE-1 set to done",
+          presentation: "indicator",
+          request: issuePatchRequest(issue.key, { status: "done" }),
+          target: `issue:${issue.key}`,
+        })
+        .catch(() => undefined);
+    });
+    await act(async () => {
+      dueDate.result.current.submit("2026-12-10");
+      await Promise.resolve();
+    });
+    // The pick waits its turn on the issue's line behind the status, and shows on the issue's
+    // detail and its row of the project's list from its press.
+    expect(
+      writesOf(client)
+        .rows()
+        .map((row) => [row.target, row.status])
+    ).toEqual([
+      ["issue:CORE-1", "sending"],
+      ["issue:CORE-1", "queued"],
+    ]);
+    expect(dueDate.result.current.shown).toBe("2026-12-10");
+    expect(cachedDueDates(client)).toEqual({ detail: "2026-12-10", list: "2026-12-10" });
+    expect(bodies(patchIssue)).toEqual([{ status: "done" }]);
+
+    await act(async () => {
+      status.resolve({ ...issue, status: "done" });
+      await status.promise;
+    });
+    // Its request is the issue's PATCH of the due date alone.
+    await waitFor(() =>
+      expect(bodies(patchIssue)).toEqual([{ status: "done" }, { due_date: "2026-12-10" }])
+    );
+    expect(patchIssue).toHaveBeenLastCalledWith("CORE-1", { due_date: "2026-12-10" }, keyedAttempt);
+    dispatch.store("2026-12-10");
+    await act(async () => {
+      save.resolve({ ...issue, due_date: "2026-12-10", status: "done" });
+      await save.promise;
+    });
+    await waitFor(() => expect(writesOf(client).rows()).toEqual([]));
+    // Landed, the issue is read again, as Dispatch holds it.
+    await waitFor(() => expect(dispatch.detail).toHaveBeenCalledTimes(1));
+    expect(cachedDueDates(client)).toEqual({ detail: "2026-12-10", list: "2026-12-10" });
+    expect(dueDate.result.current.shown).toBe("2026-12-10");
+    expect(dueDate.result.current.failed).toBe(false);
+  } finally {
+    dueDate.unmount();
+    patchIssue.mockRestore();
+  }
+});
+
+test("a due-date pick behind a waiting due-date pick takes it out: one request carries the newest", async () => {
+  const first = Promise.withResolvers<Issue>();
+  const patchIssue = answerIssuePatches()
+    .mockImplementationOnce(() => first.promise)
+    .mockImplementation(stores);
+  const client = signedIn();
+  const dispatch = dueDateReads(null);
+  const dueDate = renderDueDate(client, dispatch.detail);
+  const pick = (day: string) =>
+    act(async () => {
+      dueDate.result.current.submit(day);
+      await Promise.resolve();
+    });
+  const writes = writesOf(client);
+  try {
+    await pick("2026-12-03");
+    await pick("2026-12-10");
+    await pick("2026-12-17");
+    // The second pick, waiting unsent behind the first, is taken out by the third: it puts
+    // nothing back, and every cache shows the newest.
+    expect(writes.rows().map((row) => [writes.requestOf(row.id)?.body, row.status])).toEqual([
+      [{ due_date: "2026-12-03" }, "sending"],
+      [{ due_date: "2026-12-17" }, "queued"],
+    ]);
+    expect(dueDate.result.current.shown).toBe("2026-12-17");
+    expect(cachedDueDates(client)).toEqual({ detail: "2026-12-17", list: "2026-12-17" });
+
+    dispatch.store("2026-12-17");
+    await act(async () => {
+      first.resolve({ ...issue, due_date: "2026-12-03" });
+      await first.promise;
+    });
+    await waitFor(() => expect(writes.rows()).toEqual([]));
+    expect(bodies(patchIssue)).toEqual([{ due_date: "2026-12-03" }, { due_date: "2026-12-17" }]);
+    await waitFor(() => expect(dispatch.detail).toHaveBeenCalled());
+    expect(dueDate.result.current.shown).toBe("2026-12-17");
+    expect(cachedDueDates(client)).toEqual({ detail: "2026-12-17", list: "2026-12-17" });
+    expect(dueDate.result.current.failed).toBe(false);
+  } finally {
+    dueDate.unmount();
+    patchIssue.mockRestore();
+  }
+});
+
+// The day put back is the one in Dispatch's newest answer, kept apart from the pick shown over
+// it: 2026-12-10 is out when a read of the issue answers 2026-12-05, which another person set.
+// Once 2026-12-10 is refused, every surface shows 2026-12-05 - the project's list, which nothing
+// reads again here, among them - not the 2026-12-03 the issue showed before the pick.
+test("a refused due-date pick puts back the day Dispatch last confirmed", async () => {
+  const save = Promise.withResolvers<Issue>();
+  const patchIssue = answerIssuePatches().mockImplementationOnce(() => save.promise);
+  const client = signedIn();
+  client.setQueryData(detailKey, { ...details, due_date: "2026-12-03" });
+  client.setQueryData(listKey, [{ ...summary, due_date: "2026-12-03" }]);
+  const dispatch = dueDateReads("2026-12-03");
+  const dueDate = renderDueDate(client, dispatch.detail);
+  try {
+    await act(async () => {
+      dueDate.result.current.submit("2026-12-10");
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(bodies(patchIssue)).toEqual([{ due_date: "2026-12-10" }]));
+    dispatch.store("2026-12-05");
+    await act(() => client.refetchQueries({ queryKey: detailKey }));
+    expect(cachedDueDates(client)).toEqual({ detail: "2026-12-10", list: "2026-12-10" });
+
+    await act(async () => {
+      save.reject(closed());
+      await save.promise.catch(() => undefined);
+    });
+    await waitFor(() => expect(dueDate.result.current.failed).toBe(true));
+    expect(cachedDueDates(client)).toEqual({ detail: "2026-12-05", list: "2026-12-05" });
+    expect(dueDate.result.current.shown).toBe("2026-12-05");
+    // The issue is read again, as Dispatch holds it.
+    await waitFor(() => expect(dispatch.detail).toHaveBeenCalledTimes(2));
+    expect(dueDate.result.current.shown).toBe("2026-12-05");
+  } finally {
+    dueDate.unmount();
+    patchIssue.mockRestore();
+  }
+});
+
+test("a due-date pick kept across a reload is sent again", async () => {
+  const resent = Promise.withResolvers<void>();
+  const patchIssue = answerIssuePatches()
+    .mockImplementationOnce(() => Promise.withResolvers<Issue>().promise)
+    .mockImplementation(async (key, input) => {
+      await resent.promise;
+      return stores(key, input);
+    });
+  try {
+    const before = signedIn();
+    const dueDate = renderDueDate(before, dueDateReads(null).detail);
+    await act(async () => {
+      dueDate.result.current.submit("2026-12-10");
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(bodies(patchIssue)).toEqual([{ due_date: "2026-12-10" }]));
+    // The page that made the pick goes, its kept writes with it, and the next one finds what the
+    // tab kept and takes it up signed in as the same person.
+    dueDate.unmount();
+    const kept = keptWrites();
+    resetWriteStorage();
+    for (const [name, value] of kept) window.sessionStorage.setItem(name, value);
+    const after = signedInHolding();
+    writesOf(after).resume("alice");
+    // The first read of the issue after the reload, composed before Dispatch had the pick, has it
+    // laid over it.
+    await act(() => after.fetchQuery({ ...issueQuery(issue.key), queryFn: async () => details }));
+    expect(after.getQueryData<IssueDetails>(detailKey)?.due_date).toBe("2026-12-10");
+
+    await act(async () => resent.resolve());
+    await waitFor(() => expect(writesOf(after).rows()).toEqual([]));
+    // Sent again under its key, as the request it was.
+    expect(bodies(patchIssue)).toEqual([{ due_date: "2026-12-10" }, { due_date: "2026-12-10" }]);
+    const keys = patchIssue.mock.calls.map((call) => call[2].key);
+    expect(keys[1]).toBe(keys[0] as string);
+  } finally {
+    patchIssue.mockRestore();
+  }
+});
+
+/** `answer` as a Dispatch that predates due dates answers it: with no `due_date`. */
+function predatingDueDates(answer: Issue): Issue {
+  const { due_date: _dueDate, ...older } = answer;
+  return older as Issue;
+}
+
+// A Dispatch that predates due dates answers a save with an issue that carries no `due_date`,
+// and that answer still settles a pick of every other field: each shows what Dispatch stored and
+// resolved - the canonical email of the person picked, the priority and the repository the issue
+// inherits - not the value picked, on the issue's detail and on its row of the project's list,
+// which nothing reads again here.
+test("an assignee, a priority and a repository pick answered by a Dispatch that predates due dates still settle from the answer", async () => {
+  const assignee = Promise.withResolvers<Issue>();
+  const priority = Promise.withResolvers<Issue>();
+  const repo = Promise.withResolvers<Issue>();
+  const patchIssue = answerIssuePatches()
+    .mockImplementationOnce(() => assignee.promise)
+    .mockImplementationOnce(() => priority.promise)
+    .mockImplementationOnce(() => repo.promise);
+  const client = signedIn();
+  const own = { repo: "acme/gadgets", resolved_repo: "acme/gadgets" };
+  client.setQueryData(detailKey, { ...details, ...own });
+  client.setQueryData(listKey, [{ ...summary, ...own }]);
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  );
+  const pickers = renderHook(
+    () => ({
+      assignee: useIssueFieldWrite(issue.key, "assignee", issue.assignee),
+      priority: useIssueFieldWrite(issue.key, "priority", 1),
+      repo: useIssueFieldWrite(issue.key, "repo", own.repo),
+    }),
+    { wrapper }
+  );
+  const shown = (on: Partial<Issue> | undefined) => ({
+    assignee: on?.assignee,
+    priority: on?.priority,
+    priority_from: on?.priority_from,
+    repo: on?.repo,
+    resolved_priority: on?.resolved_priority,
+    resolved_repo: on?.resolved_repo,
+  });
+  try {
+    await act(async () => {
+      pickers.result.current.assignee.submit("Bob@Example.com");
+      await Promise.resolve();
+    });
+    await act(async () => {
+      pickers.result.current.priority.submit(null);
+      await Promise.resolve();
+    });
+    await act(async () => {
+      pickers.result.current.repo.submit(null);
+      await Promise.resolve();
+    });
+    // Dispatch stores the person by their canonical email.
+    const assigned = { ...issue, ...own, assignee: "bob@example.com", last_seq: 2 };
+    await act(async () => {
+      assignee.resolve(predatingDueDates(assigned));
+      await assignee.promise;
+    });
+    await waitFor(() => expect(bodies(patchIssue)).toHaveLength(2));
+    // With no priority of its own, the issue works at the P0 it inherits from CORE-0.
+    const inheriting = {
+      ...assigned,
+      last_seq: 3,
+      priority: null,
+      priority_from: "CORE-0",
+      resolved_priority: 0,
+    } satisfies Issue;
+    await act(async () => {
+      priority.resolve(predatingDueDates(inheriting));
+      await priority.promise;
+    });
+    await waitFor(() => expect(bodies(patchIssue)).toHaveLength(3));
+    // With no repository of its own, it works in its project's default.
+    await act(async () => {
+      repo.resolve(
+        predatingDueDates({ ...inheriting, last_seq: 4, repo: null, resolved_repo: "acme/widgets" })
+      );
+      await repo.promise;
+    });
+    await waitFor(() => expect(writesOf(client).rows()).toEqual([]));
+    expect(bodies(patchIssue)).toEqual([
+      { assignee: "Bob@Example.com" },
+      { priority: null },
+      { repo: null },
+    ]);
+    const settled = {
+      assignee: "bob@example.com",
+      priority: null,
+      priority_from: "CORE-0",
+      repo: null,
+      resolved_priority: 0,
+      resolved_repo: "acme/widgets",
+    };
+    expect(shown(client.getQueryData<IssueSummary[]>(listKey)?.[0])).toEqual(settled);
+    expect(shown(client.getQueryData<IssueDetails>(detailKey))).toEqual(settled);
+    expect(pickers.result.current.assignee.failed).toBe(false);
+    expect(pickers.result.current.priority.failed).toBe(false);
+    expect(pickers.result.current.repo.failed).toBe(false);
+  } finally {
+    pickers.unmount();
+    patchIssue.mockRestore();
+  }
+});
+
+// The shell's indicator names each pick by its issue, its field and its value.
+test("pickLabel names a due date and its clear", () => {
+  const set = pickLabel({ field: "due_date", issueKey: "CORE-1", value: "2026-12-03" });
+  const cleared = pickLabel({ field: "due_date", issueKey: "CORE-1", value: null });
+  expect(set).toStartWith("CORE-1 ");
+  expect(set).toContain("due");
+  expect(set).toContain("2026-12-03");
+  expect(cleared).toStartWith("CORE-1 ");
+  expect(cleared).toContain("due date");
+  expect(cleared).not.toContain("null");
 });
 
 test("a second pick waits in the Pending changes list as Waiting to send, and its Discard puts back the newest live pick", async () => {
