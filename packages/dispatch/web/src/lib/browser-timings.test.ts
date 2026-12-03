@@ -9,10 +9,14 @@ import {
   DISPATCH_TIMING,
   DISPATCH_TIMING_ID,
   displayTiming,
+  drawNamedAnswer,
+  finishNamedRequest,
   identifyBrowserUser,
+  recordNamedWriteAnswer,
   recordSendPress,
   registerNamedWrite,
   startBrowserVisit,
+  startNamedRequest,
 } from "./browser-timings";
 import * as rum from "./rum";
 import { readRumConfig, scrubRumEvent } from "./rum";
@@ -391,6 +395,80 @@ test("an Inbox read opts in only on its first attempt and joins the response tim
     else Object.defineProperty(document, "hidden", hidden);
     startView.mockRestore();
     reset.mockRestore();
+    tracking.mockRestore();
+  }
+});
+
+// On the issue page's default tab the ask's only card is in the desktop margin, which the app
+// shell draws beside `#main-content`, not inside it. Answering there is answering an ask on the
+// issue page (spec R1), so its returned answer must give the named mark as in the Conversation tab.
+test("an issue answer pressed in the margin card beside the main content gives its named mark", async () => {
+  const tracking = spyOn(rum, "rumTracking").mockReturnValue(true);
+  const mark = spyOn(rum, "rumMark").mockImplementation(() => {});
+  const reset = spyOn(rum, "setRumUser").mockReturnValue("changed");
+  const startView = spyOn(rum, "startRumView").mockImplementation(() => {});
+  const hidden = Object.getOwnPropertyDescriptor(document, "hidden");
+  Object.defineProperty(document, "hidden", { configurable: true, value: false });
+  const originalURL = location.href;
+  const main = document.createElement("main");
+  main.id = "main-content";
+  const margin = document.createElement("aside");
+  margin.dataset.testid = "desktop-margin-shell";
+  document.body.append(main, margin);
+  const issueKey = "EXAMPLE-1";
+  const path = `/issues/${issueKey}`;
+  const timingId = "6b8adbc8-9422-4055-9250-4d858c646d17";
+  const answerIn = async (host: HTMLElement) => {
+    const card = document.createElement("section");
+    const button = document.createElement("button");
+    card.append(button);
+    host.append(card);
+    const press = beginNamedPress(
+      "dispatch.issue.answer",
+      { isTrusted: true, target: button, timeStamp: performance.now() - 1, type: "click" },
+      issueKey
+    );
+    expect(press).toBeDefined();
+    if (press === undefined) return;
+    const startedAt = startNamedRequest(press);
+    expect(startedAt).toBeDefined();
+    if (startedAt === undefined) return;
+    await nextFrame();
+    finishNamedRequest(press, "/api/v1/asks/{id}/answer", startedAt, timingId);
+    const answer = { id: "00000000-0000-4000-8000-000000000021" };
+    recordNamedWriteAnswer(press, answer);
+    const result = document.createElement("p");
+    result.textContent = "Answered";
+    result.getBoundingClientRect = () => new DOMRect(0, 0, 20, 20);
+    card.append(result);
+    drawNamedAnswer(answer, result);
+    for (const _ of [0, 1, 2, 3]) await nextFrame();
+  };
+  try {
+    history.replaceState(null, "", path);
+    startBrowserVisit(path, "/issues/:key/*", "issue", issueKey, null);
+    await answerIn(main);
+    expect(mark).toHaveBeenCalledTimes(1);
+    await answerIn(margin);
+    expect(mark).toHaveBeenCalledTimes(2);
+    expect(mark).toHaveBeenLastCalledWith(
+      "dispatch.issue.answer",
+      expect.objectContaining({
+        issue_key: issueKey,
+        request_id: timingId,
+        request_route: "/api/v1/asks/{id}/answer",
+      })
+    );
+  } finally {
+    identifyBrowserUser(undefined);
+    main.remove();
+    margin.remove();
+    history.replaceState(null, "", originalURL);
+    if (hidden === undefined) Reflect.deleteProperty(document, "hidden");
+    else Object.defineProperty(document, "hidden", hidden);
+    startView.mockRestore();
+    reset.mockRestore();
+    mark.mockRestore();
     tracking.mockRestore();
   }
 });
