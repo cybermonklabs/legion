@@ -18,8 +18,9 @@
 -- the release before starts, through psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1. The tables hold
 -- the rows of every project of the database, so every daemon of it moves together. The release
 -- before needs none of it, since it names no table of these; it is owed to the roll-forward, which
--- runs this file again once the version row is gone. What the drops cost is each project's
--- settings, which a person sets again, and its record of changes, which starts again from id 1.
+-- runs this file again once the version row is gone; docs/kubernetes.md ("Rolling back the release
+-- that admits by signals") states the order of the release's ways back and what dropping these
+-- tables costs.
 --
 -- begin;
 -- drop table if exists signal_settings;

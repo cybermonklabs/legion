@@ -753,23 +753,8 @@ What each part is for:
   The loader refuses a name that is no `owner/name` and a repository the list names twice,
   compared without case and through `repository_renames`, and a daemon that predates the key
   refuses it at boot, as it does any key it does not know.
-- **`projects.<KEY>.signal_token_limit_per_minute` and `signal_token_model_pattern`** (optional) describe the project's model provider to the provider's headroom, a signal of admission by signals:
-
-  ```yaml
-  projects:
-    WIDGETS:
-      signal_token_limit_per_minute: 5500000
-      signal_token_model_pattern: '^claude-'
-  ```
-
-  The limit is the uncached input tokens the project's sessions may spend in a minute: fresh input and cache writes, never cache reads.
-  Without it the headroom reads as not recorded, never as zero.
-  Each minute keeps the limit that was in force when it began, so a daemon restarted with another limit reads no earlier minute again.
-  The model pattern selects the models whose tokens count against the limit, and every model counts without it; a request of another model is still kept, and its tokens count nowhere.
-  The model pattern is a Go regular expression (RE2 syntax), and a model counts where the pattern matches anywhere in the name a host gives it; anchor it with `^` and `$` to match the whole name.
-  The loader refuses, naming the key and why, an empty pattern, which would count every model as leaving the key out does, and a pattern that Go does not compile, with Go's own reason.
-  A refused file is refused whole, so none of its keys takes effect.
-  [Admission by signals](/legion/legion/admission-signals/) says what the headroom reads, how `legion state` shows it, and how a person turns the rule on and sets its limit.
+- **`projects.<KEY>.signal_token_limit_per_minute` and `signal_token_model_pattern`** (optional) describe the project's model provider to the provider's headroom, a signal of admission by signals: the token limit a minute, and the models whose tokens count against it.
+  [The provider's configuration](/legion/legion/admission-signals/#the-providers-configuration) says what each key means and what the loader refuses.
 - **`projects.<KEY>.watched_workflows`** (optional) names the workflows whose completed runs on
   their repository's default branch reach the project's controller:
 
@@ -1792,12 +1777,10 @@ Closing the terminal leaves the project without one, and the daemon logs
   `--json` carries the same reading as `admission.slots`, with the number of P0 holders as `p0`, and each holder's state and the moment it entered it on its slot (`state`, `since`).
   The controller's tick notice carries the reading as `slots`, and the `legion` tool's `read_state` summary prints the line.
 
-  A daemon that keeps admission by signals prints one more line after the `slots` line, which the sample above leaves out, `signals: admission by signals on; idle 0.25 limit 0.5 does not hold; queue not recorded (the daemon has not begun keeping the merge queue's events) limit none does not hold; …`: whether the rule is on, and each of its five series by its signal and part, with its value or `not recorded` and the reason, its limit or `limit none`, and whether it holds admission, since when where a pass dated the hold.
-  [Admission by signals](/legion/legion/admission-signals/) says what each signal is, how to read it here and in `--json`, and how a person turns the rule on and off and sets or clears each limit.
+  A daemon that keeps admission by signals prints one more line after the `slots` line, `signals:`, which the sample above leaves out.
+  [Admission by signals](/legion/legion/admission-signals/#read-the-signals) says what that line gives, what each signal is, and how a person turns the rule on and off and sets or clears each limit.
 
   The daemon holds the definitions of these five signals, which admission can read below P0, in `packages/daemon/internal/signals`.
-  The daemon registers the reader of its live signals at every boot (`Admission.UseLiveSignals`), so an admission pass reads the five signals as the daemon computes them from what it keeps of their inputs.
-  Admission by signals is off until a person turns it on, and while it is off the pass admits below P0 under the cap.
   Each signal is computed at a moment from what the daemon records, and a signal that has no record at that moment, or no limit, holds no start.
   Lower is better for each, and a signal holds a start where its value is at or above its limit.
 
@@ -1811,14 +1794,13 @@ Closing the terminal leaves the project without one, and the daemon logs
   - `provider`: the share of the project's limit that its uncached input tokens used in the last whole minute before the moment, over the limit in force in that minute.
     The provider's refusals hold no start.
 
-  - `kills`: the number of the memory kills in the project's issue pods in the hour before the moment: each process that the memory guard ended and each that the pod's microVM kernel stopped, of a role or of no role.
+  - `kills`: issue-pod memory kills over the preceding hour; [`kills`](/legion/legion/admission-signals/#kills) says which kills count.
 
   - `approvals`: the number of open asks, approval requests among them, that wait on the project's default assignee at the moment.
     An ask waits on the person it is asked of, else on its issue's assignee, else on the project's default assignee.
 
   A limit is legal where it is above 0 and at most 1 for `idle`, at most 168 hours for `queue` and at most 10 for `provider`, and where it is a whole number from 1 to 1,000,000 for `kills` and `approvals` (`signals.CheckLimit`).
-  When admission by signals is on, an admission pass that is not the controller tick's starts an issue below P0 that takes a slot while each signal that has a limit is under it and the holders below P0 are fewer than the cap, which is then a ceiling only (`signals.Decide`); the tick's pass starts no such issue.
-  A P0 issue starts outside the cap as it does with the rule off, and no pass takes a slot from a holder because a signal is over its limit.
+  [What the rule does](/legion/legion/admission-signals/#what-the-rule-does) says which starts admission by signals holds while it is on (`signals.Decide`).
 
   The `waiting line` block under it names the issues of `admission.waiting`, in the order the
   daemon promotes them.

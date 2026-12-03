@@ -16,11 +16,10 @@
 -- paragraph (migrations.WayBack), run with every daemon that shares the database stopped and before
 -- the release before starts, through psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1. Dropping the
 -- table and deleting this version row lets the roll-forward apply this migration anew, and
--- admission then writes the row again (admit's commitDeadline). The fence then starts again
--- from 1, and each firing is applied once under an event id that names it
--- (`signal-deadline:<project>:<fence>`, source 'signals'), so the way back also deletes the
--- processed_events marks of the firings: kept, they would take each firing of a fence that fired
--- before the rollback for a duplicate, which runs no pass.
+-- admission then writes the row again (admit's commitDeadline). Deleting the 'signals'
+-- processed_events marks clears old fence ids so a roll forward starting from fence 1 runs each
+-- firing anew; docs/kubernetes.md ("Rolling back the release that admits by signals") states the
+-- order of the release's ways back.
 --
 -- begin;
 -- drop table if exists signal_deadlines;

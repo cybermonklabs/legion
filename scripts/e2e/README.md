@@ -423,12 +423,7 @@ Each item below names a script, then what it proves.
 
 - `admission-signals.sh`
 
-  a person turns admission by signals on and sets each limit while the daemon runs, and the daemon keeps each change (dispatch://INFRA-5899), driven through the whole daemon `legion start` boots, over a PostgreSQL the caller names and a `nats-server` of the run's own, with each change made by the `legion` binary this checkout builds:
-  with the merge queue's wait over its limit, which the daemon reads from a recorded GitHub timeline, and the rule on, a P0 issue starts as it does with the rule off, the two issues below P0 wait, `legion state --json` names the queue holding with its value and its limit, and the daemon logs each start it held;
-  a lower limit still under the value holds the first of them again at its own pass, the proof's negative control, and the limit raised above the value starts it with no restart;
-  a restart over the same store reads back the switch, the limit, who set them, why and every entry of the record of changes;
-  a limit outside its signal's range is refused with its reason and changes nothing, as is a limit on the provider's part `refusals`, which the provider does not have, and a limit cleared while the rule is on takes that limit alone away;
-  and with the rule off the cap starts the second issue once its Dispatch link is gone, though the queue still reads over its limit, while no write of an admission reading reached Dispatch
+  the live proof of [Admission by signals](../../docs/site/src/content/docs/legion/admission-signals.md) (dispatch://INFRA-5899), driven through the whole daemon `legion start` boots, over a PostgreSQL the caller names and a `nats-server` of the run's own, with each change made by the `legion` binary this checkout builds ([`admission-signals.sh`](#admission-signalssh))
 
 - `sub-architect.sh`
 
@@ -5232,7 +5227,7 @@ LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable
   [LEGION_E2E_NATS_BIN=<nats-server>] bash scripts/e2e/admission-signals.sh     # → "admission signals e2e: PASS in <n>s", exit 0
 ```
 
-dispatch://INFRA-5899's live proof (its check `c-live`) that a person turns admission by signals on and sets each limit while the daemon runs, and that the daemon keeps each change.
+dispatch://INFRA-5899's live proof (its check `c-live`) of [Admission by signals](../../docs/site/src/content/docs/legion/admission-signals.md): turning the rule on and off and setting and clearing limits while the daemon runs, with each change kept across a restart.
 Runs on any Linux host with `go`, `git`, `jj` 0.38 or later (the daemon's boot refuses to start without them), `awk` and `python3` (for [`lib/loopback-dsn.py`](#libloopback-dsnpy)) — no Docker, no cluster, no agent.
 `LEGION_TEST_PG_DSN` is required and names the PostgreSQL the daemon migrates and runs on;
 the script starts none, so CI's service, a devbox container and a pod's own embedded PostgreSQL all satisfy it on a loopback address.

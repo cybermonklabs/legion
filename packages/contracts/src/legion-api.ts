@@ -1457,11 +1457,8 @@ const legionSignalsReading = z.object({
   provider: z.object({ minutes: z.array(legionProviderMinute).optional() }).optional(),
 });
 
-/** `api.SignalChange` (`store.SignalChange`) — one entry of the record of changes of admission by
- * signals, exactly the nine members of the spec, each written whether `null` or not: `signal` and
- * `part` `null` for the switch, `value` `null` for a cleared limit and for a value the daemon
- * cannot compute, `absent` the reason it cannot, and `setBy` and `reason` set for a limit and the
- * switch alone. A hold and the switch are 1 or 0. */
+/** `api.SignalChange` (`store.SignalChange`) — one entry of the signal-change record;
+ * `store.SignalChange` states the nine members and when each is `null`. */
 const legionSignalChange = z.object({
   id: z.number().int().positive().optional(),
   at: timestamp.optional(),
@@ -1988,8 +1985,8 @@ const legionObservedIssue = z.object({
  * state's admission block the view leaves out are `slots`, the slots reading, and `signals`, the
  * reading of admission by signals, which only the full state serves: each is for `legion state`
  * alone, and reading either would cost every observed read the holders' claims and the stranded
- * judgement. The view carries `signalChanges`, the newest entries of the record of changes of
- * admission by signals, as the full state does. `issues` lists every issue the full state lists. The
+ * judgement. The view carries `signalChanges` (`legionSignalChange`), as the full state does.
+ * `issues` lists every issue the full state lists. The
  * daemon serves the view at the caller's contract with the full state's own rule, so at each
  * contract every member is the member the full state serves there: a caller below the entry's
  * number gets no `stateSeq`, `stateId` or `stateRun` in either answer.
@@ -2074,10 +2071,9 @@ const legionStateSeq = z.number().int().positive();
 
 /** One state event, one row of the project's state lane with the sequence its commit took: a
  * `change` names an issue and each field of it that one write moved; an `admission` is the
- * judged admission block (`legionAdmission`, including `p0Holders` and `signalChanges`, the entries
- * of the record of changes of admission by signals written since the admission event before it and
- * never fewer than the newest 50, and without `p0Bound`, `slots` and `signals`, which the state
- * route reads separately) after a pass that changed it; a `boot` is the
+ * judged admission block (`legionAdmission`, including `p0Holders` and `signalChanges`, as
+ * `store.PublishedSignalChangesTx` selects them, and without `p0Bound`, `slots` and `signals`,
+ * which the state route reads separately) after a pass that changed it; a `boot` is the
  * first event of a daemon's run, the settings the state route serves (`legionSettings`) and
  * `schemaVersion`, the highest migration version the daemon's store records once that boot's
  * migrations ran. A reader compares it with the version its starting point holds (the state
@@ -2309,20 +2305,10 @@ const modelRequestEndedAt = LegionInstant.refine(
   { error: "endedAt is required" }
 );
 
-/** `claim.ModelRequest`, one model request a host made for a session of the project, and nothing
- * else of it: no prompt, no answer and no text of an error. `id` is the host's own, unique within
- * the claim's launch generation and kept across the host's retries, so a request reported twice is
- * kept once. `session` is the session the request ran in (the role's own, a subagent's or the
- * controller's), `model` the model the host called, and `endedAt` when the request ended, which
- * places it in its UTC minute. A host that learns a later end of a request it reported (the Claude
- * Code bridge, which reads a request as one stream line per content block and may report it before
- * its last block) reports it again under the same `id` with that end, and the daemon moves the
- * request to the later end's minute; an earlier or equal end moves nothing. `uncachedInputTokens`
- * is its fresh input plus its cache writes, never its cache reads, and absent where the host did
- * not learn it: a request of a model the project counts with none leaves its minute's tokens
- * unknown, so the headroom of that minute is not recorded, never the sum of the other requests.
- * `id`, `session` and `model` are each refused where Go's strings.TrimSpace empties them
- * (`modelRequestField`), and `endedAt` where the daemon's decode or its zero check refuses it
+/** `claim.ModelRequest`, one model request a host made for a session of the project;
+ * `claim.ModelRequest` and `record.Store.KeepModelRequests` state the fields and daemon-side rules.
+ * `id`, `session` and `model` are refused where Go's `strings.TrimSpace` empties them
+ * (`modelRequestField`), and `endedAt` where the daemon's decode or zero check refuses it
  * (`modelRequestEndedAt`). */
 export const LegionModelRequest = z.strictObject({
   id: modelRequestField("id"),
@@ -2366,9 +2352,8 @@ export const LegionModelRequestsBootRequest = z.strictObject({
   ...modelRequestsFields,
 });
 
-/** `claim.ModelRequestsRequest`, the body of `POST /legion/v1/claims/model-requests`: a host's
- * batch of the model requests of the sessions it runs for one launch of a claim, under exactly one
- * of the two caller identities above. It names no project: the project is the claim's. */
+/** `claim.ModelRequestsRequest`, the body of `POST /legion/v1/claims/model-requests`, under
+ * exactly one of the two caller identities above (`claim.ModelRequestsRequest` states the contract). */
 export const LegionModelRequestsRequest = z.union([
   LegionModelRequestsAgentRequest,
   LegionModelRequestsBootRequest,
@@ -3266,13 +3251,8 @@ export const LEGION_SIGNALS = ["idle", "queue", "provider", "kills", "approvals"
 export const LEGION_SIGNAL_PARTS = ["headroom"] as const;
 export const LEGION_SIGNAL_ACTIONS = ["on", "off", "set-limit", "clear-limit"] as const;
 
-/** `api.ProjectSignalsRequest`, the controller's change of admission by signals on a person's cited
- * word: its grant, the `action` (`on`, `off`, `set-limit`, `clear-limit`), for a limit the series
- * by its `signal` and, for the provider, its `part`, the `limit` to set, and the person's cited
- * `reason`, which every action requires. The daemon refuses a grant that is not a controller's
- * (`CONTROLLER_REQUIRED`), and an unknown action, a name of no series, a limit outside its series'
- * range, a member the action does not take and a blank reason (`SIGNAL_SETTING_INVALID`), each
- * changing nothing. */
+/** `api.ProjectSignalsRequest`, the controller's `POST /legion/v1/project/signals` body;
+ * `api.ProjectSignalsRequest` and `api`'s `changeSignals` state the fields and refusals. */
 export const LegionProjectSignalsRequest = z.strictObject({
   grantId: nonEmptyString,
   action: z.enum(LEGION_SIGNAL_ACTIONS),

@@ -307,11 +307,10 @@ export interface LegionDaemonClient {
   readonly projectResume: (
     input: z.input<typeof LegionProjectResumeRequest>
   ) => Promise<z.output<typeof LegionProjectResumeResponse>>;
-  /** The controller's change of admission by signals on a person's cited word (`signals_on`,
-   * `signals_off`, `set_signal_limit`, `clear_signal_limit`): the daemon turns admission by
-   * signals on or off, or sets or clears one signal's limit, and records the person's reason, the
-   * effect `legion project signals` runs for an operator. The answer is whether the change moved
-   * the setting, and the settings as they stand. */
+  /** Controller admission-by-signals mutation (`signals_on`, `signals_off`, `set_signal_limit`,
+   * `clear_signal_limit`), the controller counterpart of `legion project signals`;
+   * `api.ProjectSignalsRequest`, `api`'s `changeSignals`, and `api.ProjectSignalsResponse` state
+   * the fields, refusals, and answer. */
   readonly projectSignals: (
     input: z.input<typeof LegionProjectSignalsRequest>
   ) => Promise<z.output<typeof LegionProjectSignalsResponse>>;

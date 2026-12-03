@@ -5,8 +5,7 @@
  * is reported under, the moment every clock starts at, an answered request as the host carries
  * it, the reporter's warnings and the two refusals a report can be answered with, the fake clock
  * every reporter runs on, the one builder of the reporter (`reporterOn`), a turn of the event
- * loop (`turn`), and the rig of the hand-written rows (`rig`). It holds no test, so `bun test`
- * runs none of it.
+ * loop (`turn`), and the rig of the hand-written rows (`rig`). Not a test file.
  */
 import { createLegionDaemonClient, type LegionDaemonClient } from "@legion/pi-shared/daemon-client";
 import type { ClaimCapability } from "@legion/pi-shared/legion-phase-ops";
@@ -337,9 +336,7 @@ export function rig(
       },
     }
   );
-  /** Waits until every report on its way is answered and handled, but while the daemon holds an
-   * answer on the rig's clock: that answer waits for `advance`, so this lets every callback
-   * already queued run instead. */
+  /** Waits for settled sends, or yields a turn when a held answer waits for `advance` (`Rig.advance`). */
   const handled = async (): Promise<void> => {
     if (clock.holding() === 0) return reporter.settled();
     await turn();

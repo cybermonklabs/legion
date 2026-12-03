@@ -15,12 +15,11 @@
 -- There is no down file. This directory keeps none, so the way back is the one transaction that
 -- closes this header, its last paragraph (migrations.WayBack), run with every daemon of the
 -- database stopped and before the earlier image is pinned, through psql '<postgres_dsn>' -X -v
--- ON_ERROR_STOP=1. It runs first of the ways back of the release that admits by signals, and
--- before the way back of 20261203030347_outbox_kinds on a rollback that goes on past that release:
--- it deletes the queued queue_timeline_read rows of the outbox first, since the foreign key
--- outbox_kind_fkey refuses the delete of a kind a row still carries, then deletes the
--- queue_timeline_read row of outbox_kinds, and then deletes this migration's schema_version row,
--- so that the roll forward inserts the kind again. Each statement runs again with no error.
+-- ON_ERROR_STOP=1. docs/kubernetes.md ("Rolling back the release that admits by signals") states
+-- the order of the release's ways back (including its ordering against 20261203030347_outbox_kinds).
+-- This transaction deletes queued queue_timeline_read rows before deleting the kind row from
+-- outbox_kinds (for outbox_kind_fkey) and this migration's schema_version row so a roll forward
+-- inserts the kind again; each statement is idempotent.
 --
 -- begin;
 -- delete from outbox where kind = 'queue_timeline_read';

@@ -158,7 +158,7 @@ The approvals change only at events, so this signal has no crossing of its own f
 
 ### The limits
 
-A signal holds admission where it reads at or over its limit, so a limit of 0 would hold every start below P0, and each range starts above 0.
+Because a limit holds admission at or above it ([What the rule does](#what-the-rule-does)), a limit of 0 would hold every start below P0, so each legal range starts above 0.
 The daemon refuses a limit outside its series' range and changes nothing.
 
 | Series | Unit | Legal limit | Step of a value entry |
