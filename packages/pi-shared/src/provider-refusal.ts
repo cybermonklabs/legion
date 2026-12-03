@@ -111,8 +111,8 @@ export function lastAssistantMessage(event: AgentEndEvent): AgentEndMessage | un
  * message (`lastAssistantMessage`), and `clean` for a run with no assistant message at all.
  *
  * The `agent_end` handler of `packages/pi-legion/extensions/legion.ts` is the one caller: a
- * settled turn read here is what moves the session down its model chain or puts the chain's wait
- * back to the base (`packages/pi-legion/src/model-fallback.ts`).
+ * settled turn a content filter ended is what the plugin records with Oh My Pi as a failure of
+ * the model that served it (`packages/pi-legion/src/model-fallback.ts`).
  */
 export function classifyTurnEnd(event: AgentEndEvent): ProviderTurnOutcome {
   return classifyProviderTurn(lastAssistantMessage(event));
@@ -123,10 +123,9 @@ export function classifyTurnEnd(event: AgentEndEvent): ProviderTurnOutcome {
  * names, and a provider error for every other text, as `classifyProviderTurn` reads it. No text
  * answers `clean`: a text is an error's.
  *
- * This is the entry point for a caller that holds a text and no message, which is what the
- * host's `retry_fallback_applied` hands one (`packages/pi-legion/src/model-fallback.ts`). A
- * content filter answers the same outcome either way, its category included, so a refusal reads
- * the same whichever of the two a caller has.
+ * This is the entry point for a caller that holds a text and no message, such as the reason of
+ * the host's `retry_fallback_applied`. A content filter answers the same outcome either way, its
+ * category included, so a refusal reads the same whichever of the two a caller has.
  */
 export function classifyProviderError(text: string): ProviderTurnOutcome {
   return filterFromText(text.replace(REQUEST_FAILED, "").trim()) ?? { kind: "provider-error" };

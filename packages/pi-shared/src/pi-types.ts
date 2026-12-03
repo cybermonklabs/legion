@@ -1,4 +1,3 @@
-import type { Model } from "@oh-my-pi/pi-ai";
 import type { ExtensionAgentsApi } from "@oh-my-pi/pi-coding-agent";
 import type { Component } from "@oh-my-pi/pi-tui";
 
@@ -24,29 +23,6 @@ export interface HostModel {
    * v18.18.6-sami.20261130-161159). A model the host hands back carries it; one a caller names
    * by provider and id does not. */
   readonly identity?: { readonly class?: string };
-}
-
-/** The host's `ModelRegistry`, as far as this package reads it: the two members a retry fallback
- * chain's resolution needs as its `RetryFallbackModelLookup`
- * (`packages/coding-agent/src/session/retry-fallback-chains.ts:38-42` at the pinned tag), and the
- * suppression the host's own turn recovery reads before it picks a fallback, by the entry's own
- * selector and by the key of the model it resolves to, so an extension stepping down the same
- * chain can skip the entries the host suppresses. The host also passes over a route the OpenAI
- * `cyber_policy` closure holds closed until a person's next prompt (`isRetryFallbackEntrySuppressed`,
- * `session/turn-recovery.ts:2602-2611` at the pinned tag), and this registry does not expose that
- * closure: such an extension can pick a closed route. Before the next model call the host moves
- * the session off it to an open fallback where its chain has one, and holds the call otherwise
- * (`#leaveClosedRoute` and `installCyberPolicyGuard`, `session/agent-session.ts:4047-4053` and
- * `:4718-4721`).
- * Each is a method of the live registry, which reads private state of its own, so a caller calls
- * it on the registry rather than handing it over detached. */
-export interface HostModelRegistry {
-  /** The model one provider and id name, or undefined when this deployment disables the provider
-   * or holds no such model. */
-  readonly find?: (provider: string, modelId: string) => Model | undefined;
-  /** Whether the host holds any model of this provider, discovery included. */
-  readonly hasProvider?: (provider: string) => boolean;
-  readonly isSelectorSuppressed?: (selector: string) => boolean;
 }
 
 export interface SessionContext {
@@ -152,28 +128,24 @@ export interface SessionContext {
    * `extensibility/extensions/types.ts:584-602` at the pinned tag). */
   readonly models?: {
     readonly list: () => readonly HostModel[];
+    /** On the host of Oh My Pi's router (LINUX-2309's member), the route serving the session:
+     * the router chooses it once for each run, so between runs it names the route of the run
+     * that last ended. */
     readonly current: () => HostModel | undefined;
     readonly resolve: (spec: string) => HostModel | undefined;
     /**
-     * Epoch ms: when the host's own cooldown of `model` ends (its model registry's cooldown of
-     * the model, or OpenAI's `cyber_policy` hold for an OpenAI model or one whose family it cannot
-     * tell), or undefined when the host holds none on it (LINUX-2309's Oh My Pi member). Absent on
-     * the pinned host.
+     * Records a failure the extension classified, of `model` (a model the host handed out, such
+     * as `current()`'s): the host cools that model's route until `untilMs`, else for the backoff
+     * `reason` reads as (five minutes for a text that names no known limit), and never shortens a
+     * later cooldown the route already has. It makes no switch: the router chooses the route of
+     * the session's next run. The host writes the cooldown into the session's transcript, shares
+     * it with the session's subagents, and returns its end (epoch ms). Oh My Pi's router has it
+     * (`ctx.models.recordFailure`, LINUX-2309's member); a host without the router does not.
      */
-    readonly cooldownUntil?: (model: HostModel) => number | undefined;
-    /**
-     * Tells the host that the session left `from` because `from` failed, after `pi.setModel` moved
-     * it: the host cools `from` until `untilMs`, or for its usual cooldown for `reason` (the error
-     * text) without one, records `from` as the model to return to unless a fallback of its own is
-     * already active, and returns there at the first turn after that cooldown ends (LINUX-2309's Oh
-     * My Pi member). A host that has it owns every fallback's cooldown and return, and the plugin's
-     * model fallback keeps neither (`packages/pi-legion/src/model-fallback.ts`). Absent on the
-     * pinned host.
-     */
-    readonly recordFallback?: (
-      from: HostModel,
-      options?: { readonly untilMs?: number; readonly reason?: string }
-    ) => void;
+    readonly recordFailure?: (
+      model: HostModel,
+      failure: { readonly reason: string; readonly untilMs?: number }
+    ) => number;
   };
   /**
    * The host's `ctx.compact()`: compacts the session's history. A compaction aborts the turn in
@@ -192,11 +164,6 @@ export interface SessionContext {
     readonly origin?: "outside" | "inside";
     readonly mode?: "soft" | "remote" | "snapcompact";
   }) => Promise<void>;
-  /** The host's own `ModelRegistry` (`packages/coding-agent/src/config/model-registry.ts` at the
-   * pinned tag), as far as this package reads it. Every member is optional, as the neighbouring
-   * host declarations are: a host build that exposes none still satisfies the type, and the
-   * caller decides what it can do without. */
-  readonly modelRegistry?: HostModelRegistry;
   /**
    * The host's `ctx.getAsyncJobSnapshot()`: this session's async-job manager as it stands now, or
    * null when no session owns the context (upstream `docs/extensions.md`, "Handler context"). Read
@@ -222,18 +189,6 @@ export interface SessionContext {
      */
     readonly setWidget?: (key: string, lines: string[] | undefined) => void;
   };
-}
-
-/** The branch entry a model change leaves, as `sessionManager.getBranch()` hands it
- * (`packages/coding-agent/src/session/session-entries.ts:154-162` at the pinned tag).
- * `resolvedModelIsFallback` marks a change the host's own fallback walk made. */
-export interface ModelChangeEntry {
-  readonly type: "model_change";
-  readonly id: string;
-  readonly timestamp?: string;
-  readonly model?: string;
-  readonly role?: string;
-  readonly resolvedModelIsFallback?: boolean;
 }
 
 /**
@@ -358,11 +313,6 @@ export interface ToolResultEvent {
 /** One of a run's messages, as far as an `agent_end` handler reads it. */
 export interface AgentEndMessage {
   readonly role?: string;
-  /** The provider and the model id the reply came from (`AssistantMessage.provider` and `.model`,
-   * `packages/ai/src/types.ts:1473-1475` at the pinned tag): the model that served this request,
-   * which can differ from the model the session is on once the reply has ended. */
-  readonly provider?: string;
-  readonly model?: string;
   /** How an assistant reply ended: `stop` settled normally, `aborted` was an interrupt, `error` a
    * provider failure, `length` a truncation. */
   readonly stopReason?: string;
@@ -867,15 +817,6 @@ export interface PiApi {
   readonly setSessionName: (name: string) => Promise<void>;
   readonly getActiveTools: () => readonly string[];
   readonly setActiveTools: (tools: string[]) => Promise<void>;
-  /**
-   * Switches the session's model, as `/model` does; false when no API key for that model is
-   * available (`ExtensionAPI`, `extensibility/extensions/types.ts:2274-2281` at the pinned tag).
-   */
-  readonly setModel?: (model: HostModel) => Promise<boolean>;
-  /** The session's thinking level, and a setter for it (same `ExtensionAPI` block at the pinned
-   * tag): a model switch that leaves a level the new model refuses needs both. */
-  readonly getThinkingLevel?: () => string | undefined;
-  readonly setThinkingLevel?: (level: string) => void;
   readonly on: <Event extends keyof PiEventContract>(
     event: Event,
     handler: (
