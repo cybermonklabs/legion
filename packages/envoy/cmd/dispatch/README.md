@@ -2771,24 +2771,31 @@ A statement production measured past 20 s keeps a bound of its own, set by a sta
 | The embedding queue's commit, `embedqueue/queue.go` `commitEmbeddings` | `commitStatementTimeout` | 110 s |
 | The full priorities read, `api/priority_queries.go` `priorityReadQuery` | `priorityReadStatementTimeout` | 70 s |
 
-A statement whose only work is to take a lock lifts the session's default `statement_timeout` for that statement alone and gives the bound in force before back after it (`store.LiftDefaultStatementTimeout`, `store.QueueLiftDefaultStatementTimeout`, `store.ExecLockWait`, `store.QueueLockWait`): its holder may rightly hold the lock past the default, a block-index pass over a large document holds its owner's lock for tens of seconds, and a wait spends no database time.
+Each statement whose only work is to take a lock, a row lock and a table lock as much as an advisory lock, lifts only the session's default `statement_timeout`, for that statement alone, and keeps a bound its transaction set of its own, giving the bound in force before back after it (`store.LiftDefaultStatementTimeout`, `store.QueueLiftDefaultStatementTimeout`, `store.ExecLockWait`, `store.QueueLockWait`, `store.WriteBatch.QueueLockWait`): its holder may rightly hold the lock past the default, a block-index pass over a large document holds its owner's lock for tens of seconds, and a wait spends no database time.
 It reads `pg_settings` in the same statement and lifts the bound only where `statement_timeout` equals its `reset_val`: a transaction that set a bound of its own — such as the Inbox's mark-all, dismissal and marks transactions, which bound every statement at 10 s (`boundInboxStatements`) because they hold owners' locks in shared mode — keeps that bound on its lock waits too.
 The wait still ends when the request's context ends, and under any `lock_timeout` in force; the statements after it run under the bound in force before it.
-Each helper waits so for every caller, a background pass included:
+Each helper waits so for every caller, a request writer, a background pass and a boot path alike:
 
 - The owner lock (`store.LockOwner`, `LockOwners`, `LockOwnersShared`, `LockOwnerAndRead`, `LockOwnersAndRead`, and the owners' rows beside an earlier build), and so `docs`' `lockArtifactOwner` and `api`'s `lockIssueOwners`; a try (`TryLockOwners`) waits for nothing.
 
 - The decision step's boot lock (`docs/decision_step.go`), a room's append lock (`docs/room_appends.go`) and `lockRoom`'s waiting room lock (`docs/persistence.go`, for `withRoomLock` writers and a failed room's eviction through `passRoomLock` or `writeCompaction`), all session-level.
 
-- A document's room (`lockDocumentRoom`), a project's documents (`LockProjectArtifacts`), a project's copied asks (`lockProjectCopies`) and a document's conditional edit queue (`lockConditionalEditQueue`), in `docs`.
+- A document's room (`lockDocumentRoom`), a project's documents (`LockProjectArtifacts`), a project's copied asks (`lockProjectCopies`), a document's conditional edit queue (`lockConditionalEditQueue`) and a settlement's take of the document's revision fence row (`lockSettlementFence`), in `docs`.
 
-- A conversation's artifacts, a project's and the deployment's issue dependencies, a project's rank allocation, a root's spec terms and a person's marks, in `api`.
+- A conversation's artifacts, a project's and the deployment's issue dependencies, a project's rank allocation, a root's spec terms, a person's marks, the row of the message a delivery is accepted on (`lockDeliveredMessage`) and of the parent a reply names a block of (`queueReplyParentMessageLock`), and the Inbox's rows under its own 10 s: the Agent threads' roots (`lockInboxAgentRoots`), the caller's dismissals of them (`lockInboxAgentThreads`) and the caller's threads (`lockInboxThreads`), in `api`.
 
 - A group's name, the Slack channels and an owner's groups, in `access`; a person's machine-login approvals (`store.LockMachineLoginApprovals`) and the per-person session-owner locks of `store.RecordReachedProjects`.
 
 - A repository's deploys, the session groups and the change log's lock, in `delivery`; the priority order's rank allocation, in `prioritystore`.
 
-A statement that takes a row lock and also returns data (a `for update` read) stays under the default, as do the lock waits of no request writer (the dashboard publish, the process registry, the search items worker, the coverage counts, the Legion intake).
+- The repository rename pass's lock and its rows' locks, under the pass's own 5 s `lock_timeout` (`lockRepoRenamePass`, `lockRepoRenameRows`), and the search items lock of the worker and the fill (`lockSearchItems`), in `store`.
+
+- An item's block state row (`ItemIndexing.queueStateLock`), in `refs`; the nodes a scope fill fills (`lockScopeNodes`), in `graphstore`; and the backfill's document block index rows and owed asks (`lockBlockIndexRow`, `lockOwedAsks`), in `graphcensus`.
+
+- The boot's dashboard publish and prune (`lockAssetsShared`, `lockAssets`), in `dashboard`; a process's registration and renewal (`lockRegistry`), in `processes`; the coverage counts' lock, under the counts transaction's own bound (`lockCounts`), in `embedqueue`; the observations' lock (`QueueLockObservations`), in `legion`; the cursors' table lock (`lockCursors`), in `legionfacts`; and the release before's term statistics row lock (`lockSearchTermTotalsBeforeSnapshots`), in `cmd/dispatch-seed`.
+
+A statement that takes a row lock and also does other work stays under the default: a `for update` read whose answer its caller reads, and a lock inside a larger statement, such as a `with … for no key update` ahead of the update or the delete it guards.
+A try (`pg_try_advisory_lock`, `for update skip locked`) waits for nothing, the write phase's owner lock (`store.QueueLockOwner`) takes again a lock its read phase holds, the shutdown settlement's room lock keeps its own 100 ms `lock_timeout`, and a migration's lock waits run under `pgmigrate.LockTimeout`.
 Tests hold each: `TestTheGraphAppendRunsUnderItsOwnBoundAndGivesTheEarlierOneBack` and its kind read each bound inside its statement's transaction, `TestTheOwnerLocksWaitPastTheRolesDefault` and its kind hold each lock wait past a role default of 200 ms, and `TestALockWaitKeepsATransactionsOwnBound` and `TestTheInboxsLockWaitsKeepItsOwnBound` hold that a transaction's own bound still ends its lock waits.
 
 The runner also applies each migration with `standard_conforming_strings` on, `backslash_quote` at `safe_encoding` and `client_encoding` at `UTF8` (`textSettings` in `internal/pgmigrate/lock.go`), set in the statement that sets `lock_timeout`: transaction-local in `pgmigrate.Exec`, or session-local and restored on return in `pgmigrate.ExecNonTransactional`.
