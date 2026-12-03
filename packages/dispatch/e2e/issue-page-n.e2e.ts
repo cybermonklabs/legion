@@ -15,6 +15,7 @@ import { readFile, writeFile } from "node:fs/promises";
 import { ISSUE_LABEL_MAX } from "@legion/contracts";
 import { fixture } from "../web/src/__tests__/pmdoc-fixtures";
 import type { ArtifactUploadResponse } from "../web/src/api/types";
+import { ASK_DECLINE_WORDS } from "../web/src/features/ask-body/ask-body-words";
 import { conversationItemId, eventItemId, pinnedItemMarker } from "../web/src/features/issue/pins";
 import { FOOT_HEIGHT_PROPERTY } from "../web/src/features/issue-page/identity-block";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
@@ -3017,8 +3018,10 @@ async function holdVerificationReads(
  * Verification view, whose reads the caller holds (`holdVerificationReads`), with its loading line;
  * the document a spec block cites, opened from Documents' list, with its heading and its editor's
  * words; the spec at the address whose `?mark=` is the short id of the first thread and of its
- * twin (`seedColourStates`), with the page's list of the two over the editor (`ItemMatches`); the
- * issue's address of a comment with that short id, with the same list in the outline's place; and
+ * twin (`seedColourStates`), with the page's list of the two over the editor (`ItemMatches`); that
+ * spec with its question card's Decline to answer dialog open over the page, pressed open as a
+ * reader opens it; the issue's address of a comment with that short id, with the same list in the
+ * outline's place; and
  * each of the four views and Threads at its address (`openPageState`), a view with no loading
  * line left.
  */
@@ -3059,6 +3062,18 @@ async function openColourState(
   }
   if (state === "document-matches" || state === "item-matches") {
     await openPageState(page, seeded.key, { kind: state });
+    return;
+  }
+  if (state === "decline-dialog") {
+    await openPageState(page, seeded.key, { kind: "document-matches" });
+    await openedArtifact(page)
+      .getByRole("button", { exact: true, name: ASK_DECLINE_WORDS.decline })
+      .first()
+      .click();
+    await expect(
+      page.getByRole("dialog", { exact: true, name: ASK_DECLINE_WORDS.decline }),
+      `${where} draws no Decline to answer dialog`
+    ).toBeVisible();
     return;
   }
   if (state === "loading") {
@@ -3141,10 +3156,10 @@ async function seedColourStates(): Promise<AdvancingIssueSeed> {
 // `styles.css` eases a control's colours over 150 ms, so each load turns transitions off before
 // its scheme changes, as `e2e/accessibility.e2e.ts` does, and the pointer rests in the window's
 // top left corner, so no element is read in its hover colours.
-// SLOW(>=2s): R7's seed, twenty-four loads, four of Details' lists opened at each width, and
-// forty-eight readings of every element of the page and of Details.
+// SLOW(>=2s): R7's seed, twenty-six loads, four of Details' lists opened at each width, and
+// fifty-two readings of every element of the page and of Details.
 test("every colour of the page and of Details is a page colour", async ({ browser }) => {
-  // Not measured in a browser yet: twenty-four loads, at the 1.7 s a load that "the filter row is
+  // Not measured in a browser yet: twenty-six loads, at the 1.7 s a load that "the filter row is
   // one line at every width" measured (27 loads in 47.0 s), and Details' four lists opened at
   // each width; the bound is several times that, for a slow leg.
   test.setTimeout(180_000);
