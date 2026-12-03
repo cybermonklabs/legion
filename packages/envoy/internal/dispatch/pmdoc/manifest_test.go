@@ -269,14 +269,14 @@ func manifestAsOf(t *testing.T, version int) []byte {
 // (ErrUnknownElement), which the document service answers 409 DOC_NEWER_CONTENT for rather than
 // repairing or rebuilding the document. The name says "this version" from when version 3 was the
 // manifest's; the Verification document's check names the row, so it keeps its name, and the
-// elements versions 4, 5, 6, 7, 8, 11, 13 and 14 add each have a row of their own
+// later additions each have a row of their own
 // (TestTheAttributeVersionFourAddsIsUnknownToABuildAtVersionThree,
 // TestTheAttributeVersionFiveAddsIsUnknownToABuildAtVersionFour,
 // TestTheCheckMarksAreReadAtNAndWrittenFromNPlusOne,
 // TestTheTaskParentIsReadAtNAndWrittenFromNPlusOne,
 // TestTheTaskOwnerIsReadAtNAndWrittenFromNPlusOne,
 // TestTheAttributeMergesIsUnknownToABuildOneVersionBack,
-// TestThePlanRoleIsReadAtNAndWrittenFromNPlusOne,
+// TestThePlanRoleIsReadBeforeItIsCreatable,
 // TestCheckBranchesAreReadAtNAndWrittenFromNPlusOne).
 func TestTheTypedBlocksThisVersionAddsAreUnknownToABuildAtTheVersionBefore(t *testing.T) {
 	const adds = 3
@@ -451,12 +451,10 @@ func TestTheCheckMarksAreReadAtNAndWrittenFromNPlusOne(t *testing.T) {
 	}
 }
 
-// The plan_role block (a role its plan defines) is readable from 13 and creatable from 15.
-// Versions 13 and 14 read its attributes and Markdown prompt, but only write it into a
-// document that already holds it. A build at 12 does not know plan_role (ErrUnknownElement,
-// answered 409 DOC_NEWER_CONTENT) but still reads a plan task carrying parent.
-// Keep the original test name so checks that select it still run it.
-func TestThePlanRoleIsReadAtNAndWrittenFromNPlusOne(t *testing.T) {
+// The plan_role block can be read and preserved before blocks.json allows creating it.
+// Its prompt is Markdown. A build that does not know plan_role still reads a plan task
+// carrying parent.
+func TestThePlanRoleIsReadBeforeItIsCreatable(t *testing.T) {
 	const reads, creates = 13, 15
 	const markdown = ":::plan_role{#prober type=\"testing\" model=\"listed-model\"}\n# Prober\n\nProbe the change.\n\n- one\n- two\n:::\n"
 	stored := requireReadBeforeWrite(t, Element{Kind: TypedBlockElement, Name: "plan_role"}, reads, creates, markdown, "More.\n")

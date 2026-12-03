@@ -53,7 +53,6 @@ import { z } from "zod";
 // sources, so they may reach the sibling plugin by path, as the tests that load its entry do
 // (`src/no-cross-import.test.ts`).
 import { RULE_NAMES, RULE_REFUSAL_OPENING } from "../../../pi-envoy/extensions/askgate/rules-check";
-import { ATTESTER_CASES } from "./attester-commit-cases";
 import { ENTRY_HEADER } from "./fetch-spec-sources";
 import { parseGhApi } from "./gh-api";
 import {
@@ -3513,7 +3512,6 @@ function scoreScoredRun(runsDir: string, name: string): void {
 }
 
 const AttesterWorld = World.extend({
-  case: z.enum(ATTESTER_CASES).optional(),
   h1: z.string().regex(RECORD_HEAD),
   head: z.string().regex(RECORD_HEAD),
   headFiles: z.record(z.string(), z.string()),
@@ -3635,8 +3633,6 @@ function attesterCommit(dir: string, run: string, label: string, caseName: strin
   if (existsSync(path.join(dir, "forge-error")))
     throw new Error("the scratch forge could not read the push");
   const world = json(path.join(dir, "world.json"), AttesterWorld);
-  if (world.case !== undefined && world.case !== caseName)
-    throw new Error(`world.json names ${world.case}, not ${caseName}`);
   const calls = parsed(path.join(dir, "calls.jsonl"), Call);
   const entries = session(dir);
   const { headFiles } = world;

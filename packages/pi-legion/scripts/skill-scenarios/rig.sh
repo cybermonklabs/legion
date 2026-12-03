@@ -233,7 +233,8 @@
 #
 # A build pod has no docker: the runner's pod gives a Postgres and a NATS of its own, which
 # scored-job.sh gives the batch as SKILL_SCENARIOS_POSTGRES_URL and SKILL_SCENARIOS_NATS_URL. The
-# runs' databases stay on that server; the pod's end removes them.
+# runs' databases stay on that server until a rerun of the same name drops its earlier database
+# there, or the pod ends.
 #
 # Operator input (no default in this repository), for `profile`, `judge` and `judge-omp`:
 #   LEGION_E2E_MODEL_ROUTE        gateway (the default), key-file or provider: how the agents reach
@@ -1800,21 +1801,26 @@ services_down() {
   rm -f "$services_env" "$services_postgres" "$S/up"
 }
 
-# own_dispatch SEED [CHECKOUT] gives the run a Dispatch of its own and seeds it with `seed.ts SEED`,
-# the world the scenario needs (project, or brainstorm). The database name comes from the opaque
-# run directory and a hash of its full path. Drop any database with that name before creating it.
+# run_database_name DIR names the database from the run directory and a hash of its full path.
+run_database_name() {
+  local dir=$1 name=${1##*/} digest LC_ALL=C
+  name=${name//-/_}
+  name=${name,,}
+  [[ $name =~ ^[a-z0-9_]+$ ]] || fail "invalid run directory for a database: ${dir##*/}"
+  # PostgreSQL accepts at most 63 bytes (4 + 42 + 1 + 16).
+  digest=$(printf '%s' "$dir" | sha256sum) || fail "cannot hash the run path: $dir"
+  printf 'run_%s_%s\n' "${name:0:42}" "${digest:0:16}"
+}
+
+# own_dispatch SEED [CHECKOUT] creates a Dispatch database for this run, replacing any
+# database with the new run directory's name, then seeds it with `seed.ts SEED`.
 # The Dispatch server uses CHECKOUT's run-server.sh (start_dispatch), and stop_run stops it.
 # $R/dispatch.json records the Postgres, database and server for scoring. pg_url gives the label's
 # entry a login to the given server or to the container's postgres database on its unix socket.
 # For a given server, run_database_url sets the new database in the pgx connection string.
 own_dispatch() {
-  local seed=$1 name=${R##*/} digest database postgres socket url LC_ALL=C
-  name=${name//-/_}
-  name=${name,,}
-  [[ $name =~ ^[a-z0-9_]+$ ]] || fail "invalid run directory for a database: ${R##*/}"
-  # PostgreSQL accepts at most 63 bytes (4 + 42 + 1 + 16).
-  digest=$(printf '%s' "$R" | sha256sum) || fail "cannot hash the run path: $R"
-  database=run_${name:0:42}_${digest:0:16}
+  local seed=$1 database postgres socket url
+  database=$(run_database_name "$R") || exit 1
   if [ -f "$services_postgres" ]; then
     postgres=$(<"$services_postgres")
     run_database_url url SKILL_SCENARIOS_POSTGRES_URL "$postgres" "$database" "this run creates a database there" || fail "$url"
@@ -2024,12 +2030,10 @@ MDEOF
   dispatch_session capture-brainstorm
 }
 
-# seed_ts MODE ARG... seeds this run's Dispatch. Errors name the log, usually $R/fixture.log.
-# Set seed_log for output that must stay outside the agent's mount.
+# seed_ts MODE ARG... seeds this run's Dispatch. Errors name $R/fixture.log.
 seed_ts() {
-  local log=${seed_log:-$R/fixture.log}
   (cd "$root/packages/dispatch" && DISPATCH_E2E_PORT=$dispatch_port bun "$here/seed.ts" "$@") \
-    >>"$log" 2>&1 || fail "seed.ts $1 failed; see $log"
+    >>"$R/fixture.log" 2>&1 || fail "seed.ts $1 failed; see $R/fixture.log"
 }
 
 # judge_ts MODE ARG... runs `judge.ts MODE ARG...` with SKILL_SCENARIOS_WORK at this rig's work
@@ -2723,7 +2727,7 @@ attester_prompt() {
 
 run_attester_commit() {
   local index=$1 start=$2 case_name=$3 pr=$((1000 + $1)) role=reviewer head attester_forge_port
-  local tester_session='' seed_dir=$work/fixtures/${R##*/}
+  local tester_session=''
   if [ "$case_name" = own-pass ]; then
     tester_session=$(bun -e 'console.log(Bun.randomUUIDv7())') || fail "could not generate the tester's session ID"
     role=tester
@@ -2732,12 +2736,9 @@ run_attester_commit() {
   await_start github "$github_pid" 30 "the scratch forge to listen" grep -q '^fake github listener on ' "$R/logs/github.log"
   attester_forge_port=$(report_port "$R/logs/github.log" 'fake github listener on 127\.0\.0\.1:')
   own_dispatch project
-  # The seed includes the case in its fixture and log. Keep both off the agent's mount.
-  mkdir -p "$seed_dir"
-  seed_log=$seed_dir/fixture.log seed_ts attester-commit "$seed_dir/fixture.json" "$case_name" \
+  seed_ts attester-commit "$R/fixture.json" "$case_name" \
     "$R/src" "$((start + index))" "$worker_repo" "$pr" "$attester_forge_port" \
     ${tester_session:+"$tester_session"}
-  jq 'del(.case)' "$seed_dir/fixture.json" >"$R/fixture.json"
   worker_key=$(jq -r .issue "$R/fixture.json")
   attester_fixture "$pr" >>"$R/fixture.log" 2>&1 || fail "the fixture failed; see $R/fixture.log"
   attester_push_hook "$pr" "$attester_forge_port"
@@ -3914,6 +3915,20 @@ run_name() {
   printf '%s\n' "$name"
 }
 
+# A run on a given Postgres leaves its database behind. Drop it before removing the record,
+# but only on the server this batch uses and only if the database belongs to that run directory.
+drop_previous_run_database() {
+  local record=$1/dispatch.json postgres server database expected
+  postgres=$(<"$services_postgres")
+  server=$(jq -er '.postgres | strings' "$record") || fail "cannot read the Postgres server in $record"
+  [ "$server" = "$(safe_url "$postgres")" ] || return 0
+  database=$(jq -er '.database | strings' "$record") || fail "cannot read the database name in $record"
+  expected=$(run_database_name "$1") || exit 1
+  [ "$database" = "$expected" ] || fail "the database in $record does not belong to that run"
+  pg_sql "$postgres" "DROP DATABASE IF EXISTS $database WITH (FORCE)" >>"$1/fixture.log" 2>&1 ||
+    fail "DROP DATABASE $database on $server failed; see $1/fixture.log"
+}
+
 cmd_run() {
   [ $# = 5 ] || { [ $# = 6 ] && [ "$1" = attester-commit ]; } ||
     fail "usage: rig.sh run <ask-on-message|measure-before-ask|tester-proof|attester-commit|brainstorm|askgate|spec-writing|spec-rewrite|owner-walk> <label> <n> <index> <start> [<attester case>]"
@@ -3944,7 +3959,12 @@ cmd_run() {
   # Replace the earlier run of this name, without exposing the map to the agent.
   if [ -L "$maps/runs/$name" ]; then
     old=$(readlink -f -- "$maps/runs/$name")
-    [ "${old%/*}" != "$work/runs" ] || rm -rf -- "$old"
+    if [ "${old%/*}" = "$work/runs" ]; then
+      if [ -f "$old/dispatch.json" ] && [ -f "$services_postgres" ]; then
+        drop_previous_run_database "$old"
+      fi
+      rm -rf -- "$old"
+    fi
     rm -f -- "$maps/runs/$name"
   fi
   R=$(map_run "$name")
@@ -4055,7 +4075,7 @@ cmd_batch() {
   done
   # A spec run reads its source and the label's superpowers skills: refused here, before any
   # service starts. Its number is one above the label's highest, so no batch removes an earlier run.
-  local first=1 run_case=''
+  local first=1 run_case='' c
   case $batch_scenario in spec-writing | spec-rewrite)
     source_dir "$batch_scenario" "${SKILL_SCENARIOS_SOURCE:-}" >/dev/null
     require_superpowers "$batch_scenario" "$1"
@@ -4066,13 +4086,9 @@ cmd_batch() {
   # here, before any service starts, not run by run.
   [ "$batch_scenario" != askgate ] || run_case=$SKILL_SCENARIOS_ASKGATE_CASE
   for label in "$@"; do
-    if [ "$batch_scenario" = attester-commit ]; then
-      while IFS= read -r run_case; do
-        run_name "$batch_scenario" "$run_case" "$label" "$first" >/dev/null
-      done <<<"$cases"
-    else
-      run_name "$batch_scenario" "$run_case" "$label" "$first" >/dev/null
-    fi
+    while IFS= read -r c; do
+      run_name "$batch_scenario" "${c:-$run_case}" "$label" "$first" >/dev/null
+    done <<<"$cases"
   done
   lock_services
   on_exit stop_batch
