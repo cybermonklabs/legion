@@ -27,6 +27,13 @@ body: |-
   each link table (`refs`, `block_refs`, `ask_block_refs`, `comment_block_refs`,
   `message_block_refs`) of the links into blocks, keyed on `to_id` in byte order (`collate "C"`),
   which the range needs because the database's collation orders text ignoring punctuation.
+
+  The backlinks read's in statement leaves the issue's own nodes out of its answer against only
+  the targets that are no block, and its out statement leaves out the mentions a block of the same
+  document or ask holds by an anti-join against the block links it already reads, in place of one
+  probe of the block links tables for each mention: on that copy, for issues of 1,800 own
+  documents, the route went from 414-458 ms to 172 ms at p95 with its caches warm, and for the
+  most linked issue the out statement's cold time went from about 3.8-4.1 s to 1.2 s.
 time: 2026-12-02T17:47:59Z
 custom:
     Issue: INFRA-7284
