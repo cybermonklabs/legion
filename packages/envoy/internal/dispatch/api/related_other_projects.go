@@ -23,7 +23,7 @@ import (
 // the ask belongs to another project than the one that asks. Whether somebody answered it and
 // what the answer says are the ask's node's (askNodeStateOf, askNodeAnswerTextOf).
 // The result does not include answer content.
-// project test has two parts, and the `is not null` part is necessary: `null <> $2` is unknown,
+// The project test has two parts, and the `is not null` part is necessary: `null <> $2` is unknown,
 // so an ask that belongs to no project would drop out of the answer and nothing would say so.
 //
 // Those tests sit inside the candidate CTE, before its LIMIT. The transaction that runs the

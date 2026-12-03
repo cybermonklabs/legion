@@ -63,7 +63,7 @@ const quotedBlock = "A **quoted** paragraph of its own.";
 
 /** The question of an answered ask the related-item check finds. Its rare words are the ones
  *  `relatedDraft` is typed with, and the issue the ask sits on carries none of them, so the ask
- *  itself is what the check offers and the panel draws its answer
+ *  itself is what the check offers and the panel shows its state and link
  *  (`e2e/create-issue-decision-claim.e2e.ts` seeds the same shape). */
 const hangarQuestion = "Which zeppelin hangar stores the blimps over winter?";
 
