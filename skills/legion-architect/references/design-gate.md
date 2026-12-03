@@ -1,6 +1,6 @@
-# Gap review and the design gate
+# Gap review and gate
 
-Get a pass on the result, plan or spec version before approval, registration, use or report. Refuse unexplained `unknown` per `skill://legion-worker/references/results.md`. Report only faults that change a decision, plan or delivery. Review other-family work; else send it and the rule to fresh `task` with explicit other-family `model`. Only on outage or unavailability use another model of the author's family. Post verdict verbatim on the issue; name refusals or substitutes and why.
+Get a pass on the result, plan or spec version before approval, registration, use or report. Refuse `unknown` with no reason it stays open per `skill://legion-worker/references/results.md`. Report only faults that change decisions, plans or delivery. Review other-family work; else give text and rule to fresh `task` with explicit other-family `model`. Only on outage or unavailability use another model of the author's family. Post verdict verbatim on the issue; name refusals or substitutes and why.
 
 Read this before you write a root spec, before any edit to an approved one, and on
 `design-approved` or `design-changes-requested`. A child's own architect runs no gate.
