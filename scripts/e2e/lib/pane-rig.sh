@@ -41,8 +41,10 @@
 # and, where the entry script needs them, after pane_rig_daemon:
 #
 #   pane_rig_hostile ISSUE               the issue whose stub plants what a hostile pane leaves and
-#                                        acts on the pane user's helpers of the boot gate
-#   pane_rig_hostile_act WORD            what that stub does to each such helper from then on
+#                                        acts on the pane user's helpers of the boot gate and on
+#                                        that user's own pi-legion manifest
+#   pane_rig_hostile_act WORD            what that stub does to each such helper, or to that
+#                                        manifest, from then on
 #   pane_rig_hostile_said ISSUE NAME     a record that stub wrote of what it did, one JSON document
 #   pane_rig_listed                      every claim the daemon serves, or a failure within a minute
 #   pane_rig_stop_daemon                 the daemon's stop, SIGTERM by the pid the run started it with
@@ -53,8 +55,9 @@
 # every condition it reads as it was observed (`observed`), and the first one that does not hold
 # ends the run non-zero, naming it (`fail`).
 #
-# Two inputs it may set before the run: pane_rig_legion, a `legion` it built at a path it had to
-# name beforehand, and pane_rig_settings, settings of its own for this run's legion.yaml.
+# Three inputs it may set before the run: pane_rig_legion, a `legion` it built at a path it had to
+# name beforehand; pane_rig_settings, settings of its own for this run's legion.yaml; and
+# pane_rig_with_project, which has that legion.yaml name the run's project under `projects`.
 #
 # Everything the run starts is its own, and is ended by the pid it was started with or the socket
 # it was made on (pane_rig_teardown): the daemon, its private tmux server, the outer tmux server,
@@ -102,6 +105,9 @@ xdg_config_home=''
 # the directory a provision's credential is made in (paneuser.CredentialsDir).
 pane_rig_clones=''
 pane_rig_credentials=''
+# The pi-legion manifest the boot gate reads (pane_rig_daemon): under a pane user, the one that
+# user's own profile holds.
+pane_rig_gate_manifest=''
 # The daemon's whole environment, NAME=VALUE each (pane_rig_daemon_environment).
 pane_rig_environment=()
 # The daemon's own credentials, which no pane may hold: the URL of the run's own database, the
@@ -112,12 +118,15 @@ daemon_dsn=''
 daemon_pgpassword=''
 errands_token=''
 
-# The two inputs a caller sets before it calls the run, each empty for the run's own default:
+# The three inputs a caller sets before it calls the run, each empty for the run's own default:
 # pane_rig_legion, a `legion` the caller built at a path it had to name beforehand (a sudo rule's,
-# pane_rig_build), and pane_rig_settings, settings of the caller's own written into this run's
-# legion.yaml at its top level, one line each (pane_rig_write_config).
+# pane_rig_build); pane_rig_settings, settings of the caller's own written into this run's
+# legion.yaml at its top level, one line each (pane_rig_write_config); and pane_rig_with_project,
+# which, set, has that legion.yaml name the run's own project under `projects`, with the
+# `github_apps` a file that names projects must name (pane_rig_write_config).
 pane_rig_legion=''
 pane_rig_settings=()
+pane_rig_with_project=''
 
 # What each pane's stub is told to do: the paths it reads, the issues whose stub ignores SIGTERM
 # and the end of its input, and the issues whose stub is hostile (pane_rig_hostile). They reach it
@@ -127,13 +136,16 @@ pane_rig_deaf=()
 pane_rig_hostiles=()
 # What a hostile stub is told beyond that, through the same file: the file its word is read from
 # (pane_rig_hostile_act), how long the boot gate's load probe takes while that word asks it to act,
-# and the flood it tries to write on a helper's output, as many lines of that many bytes each, each
-# line's text beginning with the mark.
+# the flood it tries to write on a helper's output, as many lines of that many bytes each, each
+# line's text beginning with the mark, and the version it writes into its own pi-legion manifest,
+# a MiB of text beginning with its own mark.
 pane_rig_hostile_control=''
 pane_rig_gate_pause=3
 pane_rig_flood_lines=150
 pane_rig_flood_bytes=65536
 pane_rig_flood_mark='pane-rig flood line'
+pane_rig_long_version_bytes=$((1 << 20))
+pane_rig_long_version_mark='pane-rig long version'
 
 # The nats-server the run builds when the box has none: the version packages/envoy/go.mod pins, as
 # lib/live-daemon-proof.sh installs it.
@@ -374,9 +386,12 @@ pane_rig_services() {
 # pane_rig_daemon [PANE_USER] writes the stub Oh My Pi, the plugin manifests its boot gate reads,
 # this run's legion.yaml and the daemon's operator bearer, starts the outer tmux server and
 # `legion start` inside it, and waits for the daemon to answer. With PANE_USER,
-# `runtime.tmux.pane_user` names that user, the gate's manifests are installed under that user's
-# own home — the gate runs as that user through the operator's sudo rule and reads them there —
-# and every directory the run made above what a pane reads is opened for that user to walk down.
+# `runtime.tmux.pane_user` names that user, the gate's manifests are the ones that user's own
+# profile holds — the gate runs as that user through the operator's sudo rule and reads them
+# there, and the caller installed them as that user's own, as an operator installs a pane user's
+# plugins (pane_user_box_provision), so this run writes none — and every directory the run made
+# above what a pane reads is opened for that user to walk down. pane_rig_gate_manifest is the
+# pi-legion manifest the gate reads, from then on.
 pane_rig_daemon() {
   local gate_home
   pane_user=${1:-}
@@ -390,12 +405,17 @@ pane_rig_daemon() {
     >"$work/role-prompt.md"
 
   pane_rig_write_stub
-  gate_home=$daemon_home
   if [ -n "$pane_user" ]; then
     gate_home=$(pane_rig_home_of "$pane_user") ||
       fail "$pane_user is the pane user, and this box has no such account: $gate_home"
+    pane_rig_gate_manifest=$gate_home/.omp/plugins/node_modules/@sjawhar/pi-legion/package.json
+    [ -r "$pane_rig_gate_manifest" ] ||
+      fail "the pane user $pane_user's own profile holds no pi-legion manifest this run can read at $pane_rig_gate_manifest, and its caller installs one there"
+    note "the gate reads $pane_rig_gate_manifest, the pane user's own: $(stat -c '%U %a' "$pane_rig_gate_manifest")"
+  else
+    pane_rig_write_plugin_manifests "$daemon_home"
+    pane_rig_gate_manifest=$daemon_home/.omp/plugins/node_modules/@sjawhar/pi-legion/package.json
   fi
-  pane_rig_write_plugin_manifests "$gate_home"
   keep_port daemon_keeper daemon_port
   daemon_url=http://127.0.0.1:$daemon_port
   pane_rig_write_config
@@ -546,8 +566,8 @@ pane_rig_home_of() {
 # The stub of a hostile pane (pane_rig_hostile) does what a pane of the pane user's may do to the
 # daemon before it sleeps: it plants entries of its own where the daemon makes and reads
 # directories that user writes, and then, until it is told to end, acts on each helper of the boot
-# gate's op that runs as its own user as the run's word says (pane_rig_hostile_act), writing a
-# record of each thing it did beside its report.
+# gate's op that runs as its own user, or on its own user's pi-legion manifest, as the run's word
+# says (pane_rig_hostile_act), writing a record of each thing it did beside its report.
 pane_rig_write_stub() {
   pane_rig_write_instructions
   # The one value the stub carries of this run, written as Python's own literal for the path, so
@@ -555,6 +575,7 @@ pane_rig_write_stub() {
   cat >"$stub" <<'EOF'
 #!/usr/bin/env python3
 """The stub Oh My Pi of scripts/e2e/lib/pane-rig.sh: the boot gate's probe, and a pane's agent."""
+import hashlib
 import json
 import os
 import pwd
@@ -688,19 +709,43 @@ def replace_with_symlink(path, target):
 # bytes a name may have on Linux.
 MANY_ENTRIES = 30
 NAME_BYTES = 250
+# OWNER_ENTRIES and REPO_ENTRIES are how many entries at long names the hostile pane plants where
+# the boot's credential fix-up reads as the pane user (paneuser.SharedClones), which names each
+# entry it passes: OWNER_ENTRIES at an owner's level below the shared clones, and REPO_ENTRIES at a
+# repository's level below pane-holder, a directory of its own there. Together they are more than
+# the fix-up names with a line each, so its count of the rest is read too. The boot's read for an
+# earlier daemon's clone names the owner's level as well, and passes pane-holder and everything
+# below it with no word, so of the clones row it names the OWNER_ENTRIES and the symlink
+# pane-link: ten, which it names with a line each, so pane-link is always among them.
+OWNER_ENTRIES = 9
+REPO_ENTRIES = 30
+
+
+def long_names(parent, prefix, count):
+    """count symlinks to / in parent at names of NAME_BYTES that begin with prefix: how many it
+    made, and why it stopped short, '' where it did not."""
+    for i in range(count):
+        try:
+            os.symlink("/", os.path.join(parent, ("%s%02d-" % (prefix, i)).ljust(NAME_BYTES, "x")))
+        except OSError as refused:
+            return i, refused.strerror or str(refused)
+    return count, ""
 
 
 def plant(hostile):
     """What a hostile pane leaves where the daemon makes and reads directories the pane user
-    writes: below the shared clones, a symlink at an owner's name, a directory of its own at
-    another, and in that one an empty .git at a clone's name and a .git at a name no repository
+    writes: below the shared clones, a symlink at an owner's name, directories of its own at two
+    others, and in the first an empty .git at a clone's name and a .git at a name no repository
     has; and at panes/credentials, the name the daemon makes in the panes' own state directory, a
     symlink to a directory of its own beside it. Each entry is recorded with what came of making
-    it, in hostile-planted.json beside the report. Apart from them, in `many`, it records the
-    MANY_ENTRIES symlinks at names of NAME_BYTES it plants in the workspaces row, the data a pane
-    controls that the boot's read for an earlier daemon's clone names in the daemon's log."""
+    it, in hostile-planted.json beside the report. Apart from them it records the symlinks at
+    names of NAME_BYTES it plants, the data a pane controls that a boot step names in the daemon's
+    log: in `many`, the MANY_ENTRIES in the workspaces row, which the boot's read for an earlier
+    daemon's clone names; in `fixup`, the OWNER_ENTRIES at an owner's level below the shared
+    clones and the REPO_ENTRIES in pane-holder, which the boot's credential fix-up names."""
     clones, credentials = hostile["clones"], hostile["credentials"]
     owner = os.path.join(clones, "pane-owner")
+    holder = os.path.join(clones, "pane-holder")
     mine = os.path.join(os.path.dirname(credentials), "credentials-of-the-pane")
     steps = [
         ("a symlink at an owner's name below the shared clones", os.path.join(clones, "pane-link"),
@@ -709,6 +754,7 @@ def plant(hostile):
         ("an empty .git at a clone's name, with no repository in it",
          os.path.join(owner, "widgets", ".git"), make_dirs),
         ("a .git at a name that is no repository's", os.path.join(owner, "not+a+repo", ".git"), make_dirs),
+        ("a directory of the pane user's own at another owner's name below the shared clones", holder, make_dir),
         ("a directory of the pane user's own beside panes/credentials", mine, make_dir),
         ("a file in that directory", os.path.join(mine, "token"), write_file),
         ("a symlink at panes/credentials, the name the daemon makes, to that directory", credentials,
@@ -723,17 +769,13 @@ def plant(hostile):
             error = refused.strerror or str(refused)
         planted.append({"kind": kind, "path": path, "error": error})
     workspaces = os.path.join(os.path.dirname(os.path.dirname(clones)), "workspaces")
-    names, error = [], ""
-    for i in range(MANY_ENTRIES):
-        name = ("pane-many-%02d-" % i).ljust(NAME_BYTES, "x")
-        try:
-            os.symlink("/", os.path.join(workspaces, name))
-            names.append(name)
-        except OSError as refused:
-            error = refused.strerror or str(refused)
-            break
-    many = {"row": workspaces, "names": len(names), "bytes": NAME_BYTES, "error": error}
-    write_whole(os.path.join(os.getcwd(), "hostile-planted.json"), {"planted": planted, "many": many})
+    names, error = long_names(workspaces, "pane-many-", MANY_ENTRIES)
+    many = {"row": workspaces, "names": names, "bytes": NAME_BYTES, "error": error}
+    owner_names, owner_error = long_names(clones, "pane-long-", OWNER_ENTRIES)
+    repo_names, repo_error = long_names(holder, "pane-long-", REPO_ENTRIES)
+    fixup = {"clones": clones, "holder": holder, "owner_names": owner_names, "repo_names": repo_names,
+             "bytes": NAME_BYTES, "error": owner_error or repo_error}
+    write_whole(os.path.join(os.getcwd(), "hostile-planted.json"), {"planted": planted, "many": many, "fixup": fixup})
 
 
 def helpers_of_this_user(op):
@@ -795,17 +837,86 @@ def flood(pid, hostile):
     return written, ""
 
 
+# MANIFEST_WORDS are the words on which a hostile pane rewrites its own user's pi-legion manifest,
+# the one the boot gate reads as that user, once each (rewrite_the_manifest). NO_CONTRACT is a
+# daemon API contract no daemon speaks: every contract is 1 or more (VerifyBootGate refuses a
+# request that names less).
+MANIFEST_WORDS = ("long-version", "right-contract", "put-back")
+NO_CONTRACT = 0
+
+
+def the_manifest():
+    """The pi-legion manifest the boot gate reads as this user: the one its own profile holds,
+    under the HOME a helper of this user's runs with."""
+    return os.path.join(os.environ.get("HOME", ""), ".omp", "plugins", "node_modules", "@sjawhar",
+                        "pi-legion", "package.json")
+
+
+def rewrite_the_manifest(word, hostile, kept):
+    """This user's own pi-legion manifest rewritten as word says, written whole through a rename
+    in its own directory: `long-version` puts hostile["long_version_bytes"] bytes of text that
+    begin with hostile["long_version_mark"] at its version and NO_CONTRACT at its
+    legion.daemonApiVersion, so the gate's contract probe refuses it, naming that version;
+    `right-contract` puts back the contract it held, the long version left as it is, so the gate
+    passes it and logs that version; `put-back` writes back the bytes it held before the first
+    rewrite, which kept holds from then on. It answers the record of what it did: the manifest,
+    its owner, the length of the version and the contract it wrote, the digests of what it wrote
+    and of what it held first, and why it could not, '' where it could."""
+    path = the_manifest()
+    record = {"word": word, "path": path, "uid": os.getuid(), "error": ""}
+    try:
+        record["owner"] = os.lstat(path).st_uid
+        with open(path, "rb") as opened:
+            now = opened.read()
+        original = kept.setdefault("original", now)
+        if word == "put-back":
+            data = original
+        else:
+            document = json.loads(original if word == "long-version" else now)
+            legion = dict(document.get("legion") or {})
+            if word == "long-version":
+                mark = hostile["long_version_mark"]
+                document["version"] = mark + "x" * (hostile["long_version_bytes"] - len(mark))
+                legion["daemonApiVersion"] = NO_CONTRACT
+            else:
+                legion["daemonApiVersion"] = (json.loads(original).get("legion") or {}).get("daemonApiVersion")
+            document["legion"] = legion
+            data = json.dumps(document).encode()
+        temporary = f"{path}.part"
+        with open(temporary, "wb") as writing:
+            writing.write(data)
+        os.chmod(temporary, 0o644)
+        os.replace(temporary, path)
+        written = json.loads(data)
+    except (OSError, ValueError) as refused:
+        record["error"] = getattr(refused, "strerror", None) or str(refused)
+        return record
+    record.update({
+        "version_bytes": len(str(written.get("version", ""))),
+        "contract": (written.get("legion") or {}).get("daemonApiVersion"),
+        "sha256": hashlib.sha256(data).hexdigest(),
+        "original_sha256": hashlib.sha256(original).hexdigest(),
+    })
+    return record
+
+
 def act_on_the_helpers(hostile):
     """A hostile pane's loop: each helper of the boot gate's op of this user's that it has not
     acted on yet is stopped or flooded while the run's word is `stop` or `flood`, with a record of
-    the act beside the report, and left alone while it is anything else, until the word is `end`,
-    which ends the loop with a record of its own."""
-    acted = set()
+    the act beside the report, and left alone while it is anything else; on each of
+    MANIFEST_WORDS, the first time the run says it, it rewrites its own pi-legion manifest
+    (rewrite_the_manifest), with a record of that beside the report; and the word `end` ends the
+    loop with a record of its own."""
+    acted, rewritten, kept = set(), set(), {}
     while True:
         word = hostile_word(hostile)
         if word == "end":
             write_whole(os.path.join(os.getcwd(), "hostile-ended.json"), {"acted": len(acted)})
             return
+        if word in MANIFEST_WORDS and word not in rewritten:
+            rewritten.add(word)
+            write_whole(os.path.join(os.getcwd(), f"hostile-manifest-{word}.json"),
+                        rewrite_the_manifest(word, hostile, kept))
         if word not in ("stop", "flood"):
             time.sleep(0.1)
             continue
@@ -895,11 +1006,11 @@ pane_rig_ignores_sigterm() {
 }
 
 # pane_rig_hostile ISSUE makes the stub of every pane of ISSUE from here on a hostile pane of the
-# pane user's: it plants a symlink, directories of its own and an empty .git where the daemon makes
-# and reads directories that user writes (pane_rig_clones and pane_rig_credentials, as plant in
-# the stub lists them), records each in hostile-planted.json beside its report, and then acts on
-# each helper of the boot gate's op of its own user as pane_rig_hostile_act says, until it is told
-# to end.
+# pane user's: it plants a symlink, directories of its own, an empty .git and symlinks at long
+# names where the daemon makes and reads directories that user writes (pane_rig_clones and
+# pane_rig_credentials, as plant in the stub lists them), records each in hostile-planted.json
+# beside its report, and then acts on each helper of the boot gate's op of its own user, and on
+# its own pi-legion manifest, as pane_rig_hostile_act says, until it is told to end.
 pane_rig_hostile() {
   pane_rig_hostiles+=("$1")
   pane_rig_write_instructions
@@ -911,8 +1022,14 @@ pane_rig_hostile() {
 # helper's own log lines take on its output through /proc/<pid>/fd/1, each with
 # pane_rig_flood_bytes bytes of filler, and any other word leaves it alone; `end` ends the loop.
 # While the word is `stop` or `flood`, the gate's load probe answers pane_rig_gate_pause seconds
-# late, as a real Oh My Pi's load takes seconds, so the loop finds the helper alive. The word
-# reaches the stub through one file every user may read, written whole.
+# late, as a real Oh My Pi's load takes seconds, so the loop finds the helper alive. Three words
+# rewrite the stub's own pi-legion manifest, the one the gate reads as its user, once each:
+# `long-version` puts pane_rig_long_version_bytes of text beginning with
+# pane_rig_long_version_mark at its version and a contract no daemon speaks, 0, at its
+# legion.daemonApiVersion, so the gate refuses it naming that version; `right-contract` puts the
+# contract back and leaves the long version, so the gate passes it and logs that version; and
+# `put-back` writes the manifest back as it was. The word reaches the stub through one file every
+# user may read, written whole.
 pane_rig_hostile_act() {
   printf '%s\n' "$1" >"$pane_rig_hostile_control.part"
   chmod 0644 "$pane_rig_hostile_control.part"
@@ -922,8 +1039,9 @@ pane_rig_hostile_act() {
 
 # pane_rig_hostile_said ISSUE NAME prints a record the hostile stub of ISSUE's pane wrote of what
 # it did, one JSON document, and fails while there is none: `planted`, the entries it planted;
-# `stopped` and `flooded`, a helper it stopped or tried to flood; `ended`, the end of its loop.
-# Each is written whole beside the stub's report, in the pane's working copy.
+# `stopped` and `flooded`, a helper it stopped or tried to flood; `manifest-<word>`, its rewrite
+# of its own pi-legion manifest on that word; `ended`, the end of its loop. Each is written whole
+# beside the stub's report, in the pane's working copy.
 pane_rig_hostile_said() {
   local -a found=()
   found=("$(pane_rig_workspace "$1")/hostile-$2"*.json)
@@ -936,9 +1054,9 @@ pane_rig_hostile_said() {
 # reach a pane that runs as another user.
 pane_rig_write_instructions() {
   python3 -c 'import json, sys
-path, control, clones, credentials, pause, lines, size, mark = sys.argv[1:9]
-deaf, hostile = int(sys.argv[9]), int(sys.argv[10])
-words = sys.argv[11:]
+path, control, clones, credentials, pause, lines, size, mark, version_bytes, version_mark = sys.argv[1:11]
+deaf, hostile = int(sys.argv[11]), int(sys.argv[12])
+words = sys.argv[13:]
 document = {
     "ignore_sigterm": words[:deaf],
     "hostile": {
@@ -950,6 +1068,8 @@ document = {
         "flood_lines": int(lines),
         "flood_bytes": int(size),
         "flood_mark": mark,
+        "long_version_bytes": int(version_bytes),
+        "long_version_mark": version_mark,
     },
     "reads": words[deaf + hostile:],
 }
@@ -957,7 +1077,8 @@ with open(path, "w", encoding="utf-8") as writing:
     json.dump(document, writing)
     writing.write("\n")' "$instructions" "$pane_rig_hostile_control" "$pane_rig_clones" \
     "$pane_rig_credentials" "$pane_rig_gate_pause" "$pane_rig_flood_lines" "$pane_rig_flood_bytes" \
-    "$pane_rig_flood_mark" "${#pane_rig_deaf[@]}" "${#pane_rig_hostiles[@]}" \
+    "$pane_rig_flood_mark" "$pane_rig_long_version_bytes" "$pane_rig_long_version_mark" \
+    "${#pane_rig_deaf[@]}" "${#pane_rig_hostiles[@]}" \
     ${pane_rig_deaf[@]+"${pane_rig_deaf[@]}"} ${pane_rig_hostiles[@]+"${pane_rig_hostiles[@]}"} \
     ${pane_rig_asked[@]+"${pane_rig_asked[@]}"}
   chmod 0644 "$instructions"
@@ -967,7 +1088,9 @@ with open(path, "w", encoding="utf-8") as writing:
 # boot gate reads: pi-legion's, carrying the daemon API contract this checkout speaks, which is
 # what the gate holds the plugin to, and pi-envoy's, which owns the Envoy entry the load probe
 # names. The checkout's own pi-legion manifest declares no contract, so the contract is read from
-# the working tree the way a pack writes it (lib/pack-plugin.sh).
+# the working tree the way a pack writes it (lib/pack-plugin.sh). pane_rig_daemon installs them
+# under the daemon's HOME for a run with no pane user, and lib/pane-user-box.sh's provisioning,
+# as root, under the pane user's, which it then gives to that user.
 pane_rig_write_plugin_manifests() {
   local home=$1 plugins contract
   plugins=$home/.omp/plugins/node_modules/@sjawhar
@@ -991,8 +1114,7 @@ with open(sys.argv[2], "w", encoding="utf-8") as writing:
     json.dump({"name": package["name"], "version": package["version"]}, writing)
 ' "$root/packages/pi-envoy/package.json" "$plugins/pi-envoy/package.json" ||
     fail "the gate's pi-envoy manifest could not be written"
-  # The gate reads them as the user the panes run as, which under a pane user is not the user that
-  # wrote them.
+  # The gate reads them as the user the panes run as, and the run's daemon user reads them too.
   chmod -R a+rX "$home/.omp"
   note "the gate reads $plugins/pi-legion/package.json, which declares daemon API contract $contract"
 }
@@ -1001,6 +1123,15 @@ with open(sys.argv[2], "w", encoding="utf-8") as writing:
 # directory and NATS, each setting the caller named (pane_rig_settings), the `pane_env` PATH, and
 # the pane user where the caller named one. The file holds the daemon's database URL, so it is
 # written 0600 and belongs to the daemon's own user, as an operator writes it.
+#
+# With pane_rig_with_project it also names the project under `projects`. That is what makes a boot
+# resolve the host's git, jj and gh, and run the credential fix-up of the shared clones, which
+# under a pane user runs as that user and names each entry it passes below them (readTmux and
+# reconfigureCloneCredential, packages/daemon/internal/daemon). A file that names projects must
+# name github_apps beside them (resolveStage3, internal/config), so it names two Apps, each with
+# a token_command that refuses and reaches nothing. The file names no dispatch_url, so no workflow
+# opens (openWorkflow): nothing logs in as an App or proves a key, the tmux runtime is handed no
+# token source and writes no pane a gh file (tmuxRuntime), and neither command is ever run.
 pane_rig_write_config() {
   local pane_user_line=''
   [ -z "$pane_user" ] || pane_user_line="    pane_user: $pane_user"
@@ -1025,6 +1156,19 @@ worker_boot_timeout_seconds: 600
 EOF
     [ "${#pane_rig_settings[@]}" = 0 ] ||
       printf '%s\n' "${pane_rig_settings[@]}" >>"$work/legion.yaml"
+    if [ -n "$pane_rig_with_project" ]; then
+      cat >>"$work/legion.yaml" <<EOF
+projects:
+  $project: {}
+github_apps:
+  implement:
+    app_id: "1"
+    token_command: "echo 'pane-rig: this run mints no GitHub token' >&2; exit 1"
+  review:
+    app_id: "2"
+    token_command: "echo 'pane-rig: this run mints no GitHub token' >&2; exit 1"
+EOF
+    fi
     cat >>"$work/legion.yaml" <<EOF
 runtime:
   tmux:

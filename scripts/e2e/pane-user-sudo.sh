@@ -17,8 +17,8 @@
 #     legion.yaml that holds `postgres_dsn`, the operator bearer's file, a NATS seed of the
 #     daemon's own, `~/.pgpass` and `~/.postgresql/postgresql.key`.
 #
-# That box is lib/pane-user-box.sh's, which pane-user-hostile.sh provisions too; this proof adds the
-# pinned jj, which its round-trip row runs.
+# That box is lib/pane-user-box.sh's, which pane-user-hostile.sh provisions too, and it holds the
+# pinned jj this proof's round-trip row runs.
 #
 # Then, as the daemon user, through scripts/e2e/lib/pane-rig.sh: `legion start` under
 # `runtime: tmux` with `runtime.tmux.pane_user`, a tree's root claim and two worker claims of that
@@ -95,20 +95,10 @@ phase=${PANE_USER_SUDO_PHASE:-}
 
 # ---- the box ----------------------------------------------------------------------------------
 
-# provision_the_box does everything this proof needs root for — the box (pane_user_box_provision)
-# and the jj the round-trip row's workspace act runs — and then becomes the daemon user.
+# provision_the_box does everything this proof needs root for (pane_user_box_provision, which
+# installs the jj the round-trip row's workspace act runs too), and then becomes the daemon user.
 provision_the_box() {
   pane_user_box_provision pane-user-sudo "${PANE_USER_SUDO_EVIDENCE_DIR:-}"
-  # The jj the round-trip row's workspace act runs, as the pane user, at the version CI pins and
-  # held to its digest (.github/ci-tools.yaml, the `jj` row). It goes where every user runs it.
-  (
-    # shellcheck source-path=SCRIPTDIR source=../../.github/scripts/ci-tools.sh
-    source "$root/.github/scripts/ci-tools.sh" && ci_tools_fetch jj /usr/local/bin/jj
-  ) >>"$evidence/logs/jj.log" 2>&1 || fail "the pinned jj did not install; see $evidence/logs/jj.log"
-  chmod 0755 /usr/local/bin/jj
-  note "installed $(jj --version)"
-
-  # The rest of the run is the daemon user's.
   pane_user_box_become_the_daemon_user "$script" \
     PANE_USER_SUDO_PHASE=daemon-user \
     PANE_USER_SUDO_EVIDENCE_DIR="$evidence"

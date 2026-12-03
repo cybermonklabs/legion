@@ -1221,13 +1221,13 @@ docker run --rm -v "$PWD:/legion" -w /legion golang:1.27.3-trixie \
   bash scripts/e2e/pane-user-sudo.sh          # → "pane-user-sudo: PASS", exit 0
 ```
 
-Needs root in a throwaway Linux container with Go and this checkout, and nothing else: it installs tmux, sudo, PostgreSQL and the pinned jj, makes two Unix accounts and a group, writes a rule into `/etc/sudoers.d` and starts a PostgreSQL cluster, so it runs on no shared box.
+Needs root in a throwaway Linux container with Go and this checkout, and nothing else: it installs tmux, sudo, PostgreSQL, the pinned jj and Debian's gh, makes two Unix accounts and a group, writes a rule into `/etc/sudoers.d` and starts a PostgreSQL cluster, so it runs on no shared box.
 The image is Debian 13's, because the round-trip row runs jj, which needs git 2.42 or later, and Debian 12 ships git 2.39.
 It takes no secret, and reaches Debian's package archive, the Go module proxy and the GitHub Container Registry copy of the pinned jj (`.github/ci-tools.yaml`) alone.
 `PANE_USER_SUDO_EVIDENCE_DIR` (a fresh directory under `/tmp` by default, kept and printed) keeps the transcript, the daemon's log, each pane's report and each Go row's output.
 
 The run has two halves in one file: the provisioning, which needs root, and the run itself, which the first half `exec`s as the daemon user it made, so the proof's last line is that run's.
-The box and the start of that run are [`lib/pane-user-box.sh`](#libpane-user-boxsh)'s, which [`pane-user-hostile.sh`](#pane-user-hostilesh) runs on too; this proof adds the pinned jj.
+The box and the start of that run are [`lib/pane-user-box.sh`](#libpane-user-boxsh)'s, which [`pane-user-hostile.sh`](#pane-user-hostilesh) runs on too, and the box holds the pinned jj the round-trip row runs.
 That run is the one every pane proof makes ([`lib/pane-rig.sh`](#libpane-rigsh)), with `pane_rig_daemon` told the pane account this half created.
 The daemon's `legion` is built at the path the sudo rule names, because that rule is written before the run and can name no path under the run's own directory.
 
@@ -1238,25 +1238,34 @@ docker run --rm -v "$PWD:/legion" -w /legion golang:1.27.3-trixie \
   bash scripts/e2e/pane-user-hostile.sh       # → "pane-user-hostile: PASS", exit 0
 ```
 
-Needs what [`pane-user-sudo.sh`](#pane-user-sudosh) needs, root in a throwaway Linux container with Go and this checkout, and nothing else, and provisions the same box ([`lib/pane-user-box.sh`](#libpane-user-boxsh)) without jj.
-It takes no secret, and reaches Debian's package archive and the Go module proxy alone.
-`PANE_USER_HOSTILE_EVIDENCE_DIR` (a fresh directory under `/tmp` by default, kept and printed) keeps the transcript, the daemon's log, each pane's report, each record the hostile stub wrote, what the planted entries were before and after the restart, and what `legion config check` printed.
+Needs what [`pane-user-sudo.sh`](#pane-user-sudosh) needs, root in a throwaway Linux container with Go and this checkout, and nothing else, and provisions the same box ([`lib/pane-user-box.sh`](#libpane-user-boxsh)), with the pinned jj and Debian's gh.
+It takes no secret, and reaches Debian's package archive, the Go module proxy and the GitHub Container Registry copy of the pinned jj (`.github/ci-tools.yaml`) alone.
+`PANE_USER_HOSTILE_EVIDENCE_DIR` (a fresh directory under `/tmp` by default, kept and printed) keeps the transcript, the daemon's log, each pane's report, each record the hostile stub wrote, what the planted entries were before and after the restart, the start failure the gate's refusal left, and what `legion config check` printed.
 
-One worker claim's pane is hostile ([`pane_rig_hostile`](#libpane-rigsh)): its stub, run as the pane user, plants its entries where the daemon makes and reads directories that user writes, and then acts on each helper `legion worker-shim host gate` of its own user it finds by that process's own `/proc/<pid>/cmdline`, as the run's word says.
+One worker claim's pane is hostile ([`pane_rig_hostile`](#libpane-rigsh)): its stub, run as the pane user, plants its entries where the daemon makes and reads directories that user writes, and then acts on each helper `legion worker-shim host gate` of its own user it finds by that process's own `/proc/<pid>/cmdline`, or on its own user's pi-legion manifest, as the run's word says.
 The act the run holds the daemon to is a launch's run of the boot gate as the pane user, whose bound is `slow_command_timeout_seconds` plus the minute `launchProbeSpare` adds (`packages/daemon/internal/daemon/bootgate.go`).
 The run sets `slow_command_timeout_seconds` to 10, and `launchProbeSpare` has no setting, so the stopped launch waits 70 s; a whole run takes about ten minutes, most of them the provisioning.
 While the stub acts, its answer to the gate's load probe comes three seconds late, as a real Oh My Pi's load takes seconds, so the loop finds the helper alive.
 
-The run's `legion.yaml` names no project, so its boot resolves no git and makes neither the credential fix-up of the shared clones nor the backfill, the two boot steps that read a clone's `.git` and its name.
-The empty `.git` and the name no repository has stand below a directory of the pane user's own, which the boot's read for an earlier daemon's clone passes with no word and reads nothing below; the fix-up's and the backfill's passing over such entries are the Go rows' (`clonecredential_paneuser_test.go` and `backfill_paneuser_test.go` in `packages/daemon/internal/daemon`).
-The fix-up is also the helper whose output names the entries of a directory a pane writes, so the bound on what a helper names is a Go row's too (`TestTheBootsCredentialFixUpNamesTheFirstEntriesItsHelperNamesAndCountsTheRest` in `panelog_bound_test.go`); the run plants thirty symlinks at 250-byte names in the workspaces row, which the boot's own read names.
+The run's `legion.yaml` names the run's own project under `projects` ([`pane_rig_with_project`](#libpane-rigsh)), with the `github_apps` a file that names projects must name, and no `dispatch_url`.
+So the boot resolves the host's git, jj and gh, and runs the credential fix-up of the shared clones, which under a pane user runs as that user and names each entry it passes below them.
+No workflow opens, so nothing logs in as an App, mints a token or writes a pane a gh file, and each App's `token_command`, which refuses, is never run, so nothing reaches GitHub.
+Two helpers of the pane user's name data a pane controls, and the run holds each of their lines to its bound.
+The fix-up names the entries the stub plants below the shared clones: nine symlinks at 250-byte names at an owner's level, and thirty more in a directory of the pane user's own.
+The gate's refusal names the version of the pane user's own pi-legion manifest, which the stub rewrites to a MiB of text.
+The pane user owns its own Oh My Pi profile, as a real pane user does, so its stub can write that manifest.
+The empty `.git` and the name no repository has stand below a directory of the pane user's own.
+The boot's read for an earlier daemon's clone passes that directory with no word and reads nothing below it; the fix-up, which runs as that user, passes both with a line each, or counted, and writes nothing there.
+The backfill of the records' repositories runs only with a workflow, so its passing over such entries is a Go row's (`backfill_paneuser_test.go` in `packages/daemon/internal/daemon`).
+The run also plants thirty symlinks at 250-byte names in the workspaces row, which the boot's own read names.
 
 | check | what it holds |
 | :--- | :--- |
-| `the-hostile-pane-plants` | the stub runs as the pane user and planted each entry with no error, each owned by the pane user, and more than ten symlinks at long names in the workspaces row |
+| `the-hostile-pane-plants` | the stub runs as the pane user and planted each entry with no error, each owned by the pane user; more than ten symlinks at long names in the workspaces row; and symlinks at long names below the shared clones, some at an owner's level, fewer than ten, and some in a directory of its own there, more than ten in all |
 | `a-stopped-gate-helper-holds-its-launch-to-the-bound` | the stub stopped its own user's gate helper, which `ps` shows stopped; the daemon answers `/healthz` and a claims read meanwhile; the launch fails at its gate's bound (no sooner than the bound after its spawn began), its start failure and a line of the daemon's log naming the gate op and the bound; the helper is gone and no helper of the pane user's stands stopped; the retry, its helper left alone, starts its pane |
 | `a-pane-cannot-write-its-helpers-output` | the stub's write of long log lines on its own user's gate helper's output through `/proc/<pid>/fd/1` is refused `Permission denied`, since that pipe is the daemon's user's; the claim's pane starts |
-| `a-restart-boots-over-what-the-pane-left` | with the stub's loop ended and the daemon stopped, `legion config check` as the daemon user exits 0; the daemon started again serves; its boot names the symlink at `panes/credentials` it renamed aside and the symlink below the shared clones it passed, and nothing at or below the pane's own directories; it names one to ten of the entries in the workspaces row with a line each and counts the rest in one line, and no line of its log is longer than 8 KiB; the aside name holds the pane's symlink, `panes/credentials` is the daemon's directory, every other entry stands as the pane left it, and a claim spawned after the restart starts its pane |
+| `a-long-version-in-the-manifest-reaches-the-daemon-cut` | the stub, as the pane user, rewrites its own pi-legion manifest to a version of 1 MiB that begins with a mark and a contract no daemon speaks; a launch fails with the gate's refusal, and its start failure holds at most 4 KiB of the version and names the bytes cut; no line the daemon logged meanwhile is longer than 8 KiB; the daemon answers `/healthz` and a claims read; with the contract put back and the long version left, the retry passes the gate and starts its pane, and the gate's line of that pass, relayed from the helper, holds at most 4 KiB of the version, names `cut_bytes` and is no longer than 8 KiB; the stub puts the manifest back as it was |
+| `a-restart-boots-over-what-the-pane-left` | with the stub's loop ended and the daemon stopped, `legion config check` as the daemon user exits 0; the daemon started again serves; its boot names the symlink at `panes/credentials` it renamed aside and the symlink below the shared clones it passed, and no line but the fix-up's names anything at or below the pane's own directories; it names one to ten of the entries in the workspaces row with a line each and counts the rest in one line; its credential fix-up names one to ten of the thirty-nine entries at long names below the shared clones with a line each and counts the rest in one line, the entries named and counted holding every one planted; no line of its log is longer than 8 KiB; the aside name holds the pane's symlink, `panes/credentials` is the daemon's directory, every other entry stands as the pane left it, and a claim spawned after the restart starts its pane |
 | `the-pane-user-has-nothing-left` | once the tree is closed, `ps -u <pane user>` lists nothing |
 
 ## stage3-devbox-workflow.sh
@@ -9714,7 +9723,7 @@ It sources [`lib/rig.sh`](#librigsh) and [`lib/transcript.sh`](#libtranscriptsh)
 The daemon is started inside a tmux server of the run's own, because what a pane inherits is read from the daemon's own environment and an operator's daemon is often started from a terminal that is itself a tmux pane.
 Its own PATH and its `pane_env` PATH both lead with the daemon's launcher directory ([`legion_path`](#librigsh)) and are two different strings, so a pane that inherited the daemon's own is read as the failure it is.
 
-Four inputs a caller may set before the run:
+Five inputs a caller may set before the run:
 
 - `pane_rig_legion`
 
@@ -9724,6 +9733,11 @@ Four inputs a caller may set before the run:
 - `pane_rig_settings`
 
   settings of the caller's own, one line each, written into this run's `legion.yaml` at its top level
+
+- `pane_rig_with_project`
+
+  has this run's `legion.yaml` name the run's own project under `projects`, with two Apps under `github_apps`, each a `token_command` that refuses, and no `dispatch_url`.
+  The project makes the boot resolve the host's git, jj and gh and run the credential fix-up of the shared clones; with no workflow nothing runs either App's command, writes a pane a gh file or reaches GitHub
 
 - `pane_rig_print_logs`
 
@@ -9756,8 +9770,11 @@ Each item below names a function, then what it does.
 
 - `pane_rig_daemon [PANE_USER]`
 
-  writes the stub Oh My Pi, the plugin manifests the boot gate reads, this run's `legion.yaml` and the daemon's operator bearer, starts the outer tmux server and `legion start` inside it, and waits for the daemon to answer.
-  With PANE_USER, `runtime.tmux.pane_user` names that user, the gate's manifests are installed under that user's own home, since the gate runs as that user through the operator's sudo rule, and every directory the run made above what a pane reads is opened for that user to walk down
+  writes the stub Oh My Pi, this run's `legion.yaml` and the daemon's operator bearer, starts the outer tmux server and `legion start` inside it, and waits for the daemon to answer.
+  With no PANE_USER it writes the plugin manifests the boot gate reads under the daemon's own `HOME`.
+  With PANE_USER, `runtime.tmux.pane_user` names that user, and every directory the run made above what a pane reads is opened for that user to walk down.
+  The gate runs as that user through the operator's sudo rule and reads the manifests of that user's own profile, which the caller installed as that user's own (`pane_user_box_provision`), so the run writes none and fails where it finds none.
+  `pane_rig_gate_manifest` is the pi-legion manifest the gate reads, from then on
 
 - `pane_rig_reads PATH…` and `pane_rig_ignores_sigterm ISSUE`
 
@@ -9787,7 +9804,7 @@ Each item below names a function, then what it does.
 
 - `pane_rig_hostile ISSUE`, `pane_rig_hostile_act WORD` and `pane_rig_hostile_said ISSUE NAME`
 
-  the issue whose stub plants what a hostile pane leaves and then acts on gate helpers of its own user, the word (`stop`, `flood`, `idle` or `end`) that tells that loop what to do next, and a record (`planted`, `stopped`, `flooded` or `ended`) it wrote beside its report
+  the issue whose stub plants what a hostile pane leaves and then acts on gate helpers of its own user and on its own pi-legion manifest; the word that tells that loop what to do next (`stop`, `flood`, `idle` or `end`, or, for the manifest, `long-version`, `right-contract` or `put-back`); and a record (`planted`, `stopped`, `flooded`, `manifest-<word>` or `ended`) it wrote beside its report
 
 - `pane_rig_listed`, `pane_rig_stop_daemon`, `pane_rig_start_daemon` and `pane_rig_config_check`
 
@@ -9803,7 +9820,7 @@ The throwaway container provisioning and the start of the daemon user's run shar
 
 - `pane_user_box_provision SLUG EVIDENCE`
 
-  installs tmux, sudo and PostgreSQL, starts a cluster whose `pg_hba` asks the daemon's role for a password, makes the daemon user, the pane user and its group, writes the sudo rule under `/etc/sudoers.d` and checks it with `visudo -c`, and builds `legion` at the path that rule names
+  installs tmux, sudo, PostgreSQL, Debian's gh and the pinned jj (`ci_tools_fetch jj`), starts a cluster whose `pg_hba` asks the daemon's role for a password, makes the daemon user, the pane user and its group, installs the two plugin manifests the boot gate reads into the pane user's own Oh My Pi profile and gives it to that user, writes the sudo rule under `/etc/sudoers.d` and checks it with `visudo -c`, and builds `legion` at the path that rule names
 
 - `pane_user_box_become_the_daemon_user SCRIPT NAME=VALUE…`
 

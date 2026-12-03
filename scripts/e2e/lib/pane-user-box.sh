@@ -6,10 +6,13 @@
 # here:
 #
 #   - tmux, which the daemon supervises its panes under, sudo, which a pane switches user
-#     through, and PostgreSQL, its store, are installed;
+#     through, and PostgreSQL, its store, are installed, and so are the tools a boot whose
+#     configuration names a project resolves beside git: the pinned jj and Debian's gh;
 #   - a PostgreSQL cluster whose pg_hba asks the daemon's role for a password, so that the
 #     daemon's `~/.pgpass` is a key it really reads;
 #   - a daemon user, a pane user with a group of its own, and the daemon user in that group;
+#   - the pane user's own Oh My Pi profile, holding the two plugin manifests the boot gate reads
+#     as that user, installed as that user's own, as an operator installs a pane user's plugins;
 #   - the sudo rule, `<daemon user> ALL=(<pane user>) NOPASSWD:SETENV: <legion> worker-shim *`, in
 #     a file of /etc/sudoers.d that `visudo -c` accepts;
 #   - `legion` built where both users can run it, at the path that rule names;
@@ -74,12 +77,25 @@ pane_user_box_provision() {
   # PostgreSQL, the daemon's store, with the client the run makes its own database with; python3,
   # which the rig's helpers run, with the YAML reader .github/scripts/ci-tools.sh reads its
   # manifest with; jq, which scripts/daemon-contract.sh and the rig read JSON with; curl, which
-  # reads the daemon's health and fetches the tools a caller installs; and procps, for the `ps`
-  # that reads whether the pane user has a process left.
+  # reads the daemon's health and fetches the tools a caller installs; procps, for the `ps` that
+  # reads whether the pane user has a process left; and gh, the real one a boot resolves where its
+  # configuration names a project (resolveTools, which refuses a gh that is a script):
+  # .github/ci-tools.yaml has no gh row, so it is Debian 13's package, pinned by the release as
+  # every other package here is.
   apt-get install -y --no-install-recommends tmux sudo postgresql postgresql-client python3 \
-    python3-yaml jq curl procps ca-certificates >>"$evidence/logs/apt.log" 2>&1 ||
+    python3-yaml jq curl procps ca-certificates gh >>"$evidence/logs/apt.log" 2>&1 ||
     fail "the packages this proof needs did not install; see $evidence/logs/apt.log"
-  note "installed $(tmux -V), $(sudo --version | sed -n 1p) and $(psql --version)"
+  note "installed $(tmux -V), $(sudo --version | sed -n 1p), $(psql --version) and $(gh --version | sed -n 1p)"
+  # The jj a boot whose configuration names a project resolves (resolveTools, held to
+  # checkJJVersion's floor) and pane-user-sudo.sh's round-trip row runs as the pane user, at the
+  # version CI pins and held to its digest (.github/ci-tools.yaml, the `jj` row). It goes where
+  # every user runs it.
+  (
+    # shellcheck source-path=SCRIPTDIR source=../../../.github/scripts/ci-tools.sh
+    source "$root/.github/scripts/ci-tools.sh" && ci_tools_fetch jj /usr/local/bin/jj
+  ) >>"$evidence/logs/jj.log" 2>&1 || fail "the pinned jj did not install; see $evidence/logs/jj.log"
+  chmod 0755 /usr/local/bin/jj
+  note "installed $(jj --version)"
 
   # The cluster the packages above made, named by postgresql-common's own tool rather than read
   # out of /etc/postgresql: it lists the version and the name of every cluster it knows.
@@ -107,17 +123,19 @@ EOF
     fail "the daemon user $daemon_user was not put in the pane user's group $pane_group"
   note "the daemon user is $(id "$daemon_user"), and the pane user $(id "$pane_account")"
 
-  # The pane user's Oh My Pi plugins, where the boot gate reads them as that user: an operator
-  # installs them for the pane user, and this run stands in for that install with the two plugin
-  # manifests the rig writes (pane_rig_write_plugin_manifests). The directory is made here, as
-  # root, and given to the daemon user, who writes the manifests; the pane user's home is opened
-  # to its own group, the daemon user among it, for that write, and every file under it stays
-  # readable by the pane user. Nothing else of the pane user's home is the daemon's.
+  # The pane user's own Oh My Pi profile, where the boot gate reads the plugins as that user: an
+  # operator installs a pane user's plugins as that user, so the profile is that user's to write,
+  # as every pane's is (docs/deployment.md, "Running panes as their own user"). This run stands
+  # in for that install with the two plugin manifests the rig writes
+  # (pane_rig_write_plugin_manifests), written here as root and given to the pane user whole. The
+  # pane user's home is opened to its own group, the daemon user among it, which reads the
+  # manifests and writes nothing there.
   pane_home=$(pane_rig_home_of "$pane_account") || fail "the pane user's home could not be read: $pane_home"
   chmod 0750 "$pane_home" || fail "the pane user's home $pane_home could not be opened to its group"
-  install -d -o "$daemon_user" -g "$pane_group" -m 0755 "$pane_home/.omp" ||
-    fail "the pane user's plugin directory $pane_home/.omp could not be made"
-  note "the pane user's plugin directory is $pane_home/.omp, which the daemon user writes the gate's manifests into"
+  pane_rig_write_plugin_manifests "$pane_home"
+  chown -R "$pane_account:$pane_group" "$pane_home/.omp" ||
+    fail "the pane user's profile $pane_home/.omp could not be given to the pane user"
+  note "the pane user's profile is $pane_home/.omp, its own: $(find "$pane_home/.omp" -name package.json -printf '%p %u %M; ')"
 
   password=$(od -An -N12 -tx1 /dev/urandom | tr -d ' \n')
   sql=$(mktemp "/root/$slug-sql.XXXXXXXX")

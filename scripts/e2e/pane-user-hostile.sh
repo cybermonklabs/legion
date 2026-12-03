@@ -3,17 +3,27 @@
 # act of the daemon's past its bound, fills no line of the daemon's log, and stops no boot.
 #
 # It runs on the box pane-user-sudo.sh runs on, provisioned the one way docs/deployment.md tells an
-# operator to (lib/pane-user-box.sh): a daemon user, a pane user with a group of its own, the sudo
-# rule `visudo -c` accepts, a PostgreSQL cluster that asks the daemon's role for a password, and
-# the daemon's keys as an operator writes them. Then, as the daemon user, through
-# scripts/e2e/lib/pane-rig.sh: `legion start` under `runtime.tmux.pane_user`, a tree's root claim,
-# and a worker claim whose pane is hostile (pane_rig_hostile). Its stub, run as the pane user,
-# plants entries of its own where the daemon makes and reads directories that user writes — below
-# the shared clones (`<state_dir>/repos/github.com`) a symlink, a directory of its own and in it an
-# empty .git and a .git at a name that is no repository's, at `<state_dir>/panes/credentials` a
-# symlink to a directory of its own, and in `<state_dir>/workspaces` thirty symlinks at 250-byte
-# names — and then stops the helpers the daemon runs as that user, or tries to write their
-# output, finding each by its own /proc/<pid>/cmdline.
+# operator to (lib/pane-user-box.sh): a daemon user, a pane user with a group of its own and an Oh
+# My Pi profile of its own, the sudo rule `visudo -c` accepts, a PostgreSQL cluster that asks the
+# daemon's role for a password, the pinned jj and Debian's gh, and the daemon's keys as an
+# operator writes them. Then, as the daemon user, through scripts/e2e/lib/pane-rig.sh: `legion
+# start` under `runtime.tmux.pane_user`, a tree's root claim, and a worker claim whose pane is
+# hostile (pane_rig_hostile). Its stub, run as the pane user, plants entries of its own where the
+# daemon makes and reads directories that user writes — below the shared clones
+# (`<state_dir>/repos/github.com`) a symlink, a directory of its own and in it an empty .git and a
+# .git at a name that is no repository's, nine symlinks at 250-byte names, and a second directory
+# of its own holding thirty more; at `<state_dir>/panes/credentials` a symlink to a directory of
+# its own; and in `<state_dir>/workspaces` thirty symlinks at 250-byte names — and then stops the
+# helpers the daemon runs as that user, or tries to write their output, finding each by its own
+# /proc/<pid>/cmdline, and rewrites its own user's pi-legion manifest, which the boot gate reads.
+#
+# The rig's legion.yaml names the run's own project under `projects` (pane_rig_with_project),
+# with two Apps under `github_apps`, each with a token_command that refuses, and no dispatch_url,
+# so no workflow opens, no App's command runs and nothing reaches GitHub. The project is what makes
+# the boot resolve the host's git, jj and gh and run the credential fix-up of the shared clones,
+# which under a pane user runs as that user and names each entry it passes below them: one of the
+# two helpers whose output names data a pane controls. The other is the boot gate, whose refusal
+# quotes the version of the pane user's own pi-legion manifest.
 #
 # The act it holds the daemon to is a launch's own run of the boot gate: under a pane user each
 # launch runs the gate again as that user, in a helper `legion worker-shim host gate` of that
@@ -30,26 +40,33 @@
 #     and the launch's retry starts its pane once the stub leaves the helpers alone;
 #   - the stub's write of long log lines on a gate helper's output through /proc/<pid>/fd/1 is
 #     refused, since that pipe is the daemon's user's, and the claim's pane starts;
+#   - with the stub's own pi-legion manifest rewritten to a version of a MiB and a contract no
+#     daemon speaks, a launch fails with the gate's refusal, and the claim's start failure holds
+#     at most 4 KiB of that version and names the bytes cut; no line the daemon logged meanwhile
+#     is longer than the bound on one line plus the record's own fields, and the daemon answers
+#     /healthz and a read of its claims; with the contract put back and the long version left,
+#     the launch's retry passes the gate and starts its pane, and the gate's line of that pass,
+#     relayed from the helper, holds at most 4 KiB of the version, names the bytes cut and is held
+#     to the same bound; the stub then puts its manifest back as it was;
 #   - with the stub's loop ended and the daemon stopped, `legion config check` as the daemon user
 #     passes the state directory as the pane left it, and the daemon started again boots over it
 #     and serves: the boot renames aside the symlink at panes/credentials and names it, names the
-#     symlink below the shared clones and leaves it, names nothing at or below a directory of the
-#     pane user's own, names at most ten of the thirty entries in the workspaces row and counts
-#     the rest in one line, holds every line of its log to the bound on one line plus the
-#     record's own fields, leaves every entry it passed as the pane left it, and a claim spawned
-#     after it starts its pane;
+#     symlink below the shared clones and leaves it, and its own reads name nothing at or below a
+#     directory of the pane user's own; it names at most ten of the thirty entries in the
+#     workspaces row and counts the rest in one line; its credential fix-up, as the pane user,
+#     names from one to ten of the thirty-nine entries at long names below the shared clones and
+#     counts the rest in one line; every line of its log is held to the bound on one line plus the
+#     record's own fields; it leaves every entry it passed as the pane left it; and a claim
+#     spawned after it starts its pane;
 #   - once the tree is closed, ps -u <pane user> lists no process at all.
 #
-# The rig's legion.yaml names no project, so its boot resolves no git and makes neither the
-# credential fix-up of the shared clones nor the backfill of the records' repositories, the two
-# boot steps that read a clone's .git and a clone's name (docs/deployment.md, "Running panes as
-# their own user"). Here the empty .git and the name no repository has stand below a directory of
-# the pane user's own, which the boot passes with no word and reads nothing below; those two
-# steps' passing over such entries is the Go rows' (internal/daemon's
-# clonecredential_paneuser_test.go and backfill_paneuser_test.go). The credential fix-up is also
-# the helper whose output names the entries of a directory a pane writes, so the bound on what a
-# helper names is the Go rows' too
-# (TestTheBootsCredentialFixUpNamesTheFirstEntriesItsHelperNamesAndCountsTheRest).
+# The empty .git and the name no repository has stand below a directory of the pane user's own.
+# The boot's read for an earlier daemon's clone passes that directory with no word and reads
+# nothing below it. The credential fix-up, which runs as that user, enters it and passes both, the
+# name for being no repository's and the empty .git because git cannot configure it, each named
+# among the ten entries the step names or counted with the rest, and writes nothing there.
+# The backfill of the records' repositories, the other boot step that reads a clone's name, runs
+# only with a workflow, so here it is the Go rows' (internal/daemon's backfill_paneuser_test.go).
 #
 # Run it as root in a throwaway Linux container with Go and this checkout, from the checkout's
 # root, as pane-user-sudo.sh runs. It makes Unix accounts, writes /etc/sudoers.d and starts a
@@ -58,7 +75,8 @@
 #   docker run --rm -v "$PWD:/legion" -w /legion golang:1.27.3-trixie bash scripts/e2e/pane-user-hostile.sh
 #
 # It takes no secret and names no cluster, namespace, bucket or other private infrastructure, and
-# it reaches Debian's package archive and the Go module proxy, and nothing else.
+# it reaches Debian's package archive, the Go module proxy and the GitHub Container Registry copy
+# of the pinned jj (.github/ci-tools.yaml), and nothing else.
 # PANE_USER_HOSTILE_EVIDENCE_DIR (a fresh directory under /tmp by default, kept and printed) keeps
 # the transcript, the daemon's log, the nats-server's, each answer the daemon served, each record
 # the hostile stub wrote and what `legion config check` printed. The last line is
@@ -75,13 +93,14 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 . "$root/scripts/e2e/lib/pane-user-box.sh"
 
 # The tree, and the issues of it: the root claim's, the hostile pane's, the launch whose gate
-# helper the hostile pane stops, the one whose helper's output it tries to write, and the one
-# spawned after the restart.
+# helper the hostile pane stops, the one whose helper's output it tries to write, the one the
+# gate refuses over the pane user's own manifest, and the one spawned after the restart.
 tree=PANE-1
 hostile_issue=PANE-2
 stopped_issue=PANE-3
 flooded_issue=PANE-4
 after_issue=PANE-5
+manifest_issue=PANE-6
 # slow_command_timeout_seconds for this run, the load probe's budget, and the minute
 # launchProbeSpare adds to it, which has no setting: a launch's run of the gate ends at their sum.
 slow_command=10
@@ -94,6 +113,15 @@ gate_bound=$((slow_command + gate_spare))
 line_kept=4096
 entries_logged=10
 record_fields=4096
+# The daemon's own words for the two helpers' lines this run reads them by: the boot gate's line
+# of a pass, which a helper of the pane user's relays (pluginGate.verify, bootgate.go), and the
+# credential fix-up's step of the entries it passed, the line it names one entry with and the line
+# it counts the rest with (reconfigureCloneCredential, daemon.go). Every line of that step begins
+# with fixup_passed.
+gate_passed="boot gate: pi-legion speaks this daemon's contract and loads with pi-envoy"
+fixup_passed="legion daemon: the boot's credential fix-up passed over "
+fixup_entry="${fixup_passed}an entry below the shared clones"
+fixup_count="${fixup_passed}more entries below the shared clones"
 
 # Which half of the run this process is: `daemon-user` for the run the daemon user makes, and
 # empty for the provisioning that needs root, which ends by running this script again as that user.
@@ -326,6 +354,148 @@ for reason in wrong:
 sys.exit(1 if wrong else 0)' "$evidence/logs/daemon.log" "$1" "$2" "$3" "$entries_logged" "$line_kept" "$record_fields"
 }
 
+# the_fixup_in_the_log OFFSET CLONES HOLDER PLANTED reads the daemon's log from byte OFFSET on,
+# where the restart's boot began, and prints what the boot's credential fix-up, which runs as the
+# pane user, logged of the PLANTED entries at long names the hostile stub left for it: those at an
+# owner's level below CLONES and those in HOLDER, each a name that begins `pane-long-`. It prints
+# how many of its lines name one of them and how many name another entry, the line that counts
+# the entries it named no line for, and the longest line of the whole log. It reads the fix-up's
+# lines alone (fixup_entry and fixup_count), since the boot's read for an earlier daemon's clone
+# names the owner's level too, and among the fix-up's lines it counts only those that name a
+# planted entry, since the step also passes the symlink pane-link and the two entries of
+# pane-owner. It fails, saying which, unless the fix-up named from 1 to EntriesLogged of them
+# with a line each, one line of the step counts the rest, the lines it named agree with that
+# line's count of them, the entries named and counted hold every one planted, and no line of the
+# log is longer than LineKept and the record's own fields.
+the_fixup_in_the_log() {
+  python3 -c '
+import json
+import sys
+
+path, offset, clones, holder = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4]
+planted, most, kept, fields = (int(value) for value in sys.argv[5:9])
+entry, count = sys.argv[9], sys.argv[10]
+with open(path, "rb") as opened:
+    whole = opened.read()
+lines, every = whole[offset:].split(b"\n"), whole.split(b"\n")
+prefixes = (clones + "/pane-long-", holder + "/pane-long-")
+named, others, counts, wrong = [], 0, [], []
+for line in lines:
+    try:
+        record = json.loads(line)
+    except ValueError:
+        continue
+    if not isinstance(record, dict):
+        continue
+    message = str(record.get("msg", ""))
+    if message.startswith(entry):
+        if str(record.get("path", "")).startswith(prefixes):
+            named.append(record)
+        else:
+            others += 1
+    elif message.startswith(count) and "unnamed_entries" in record:
+        counts.append(record)
+longest = max(every, key=len, default=b"")
+shown = longest[:160].decode(errors="replace")
+print(f"      the fix-up named {len(named)} of the {planted} entries at long names with a line each, and {others} other entries")
+for record in named[:1]:
+    where, why = str(record.get("path", "")), str(record.get("why", ""))[:120]
+    print(f"      its first such line names a path of {len(where)} bytes: {why}")
+for record in counts:
+    told, untold, message = record.get("named_entries", 0), record["unnamed_entries"], str(record.get("msg", ""))[:160]
+    print(f"      the line that counts the rest: named_entries={told} unnamed_entries={untold}: {message}")
+print(f"      the longest line of the whole log, {len(every)} lines, is {len(longest)} bytes: {shown}")
+if not 1 <= len(named) <= most:
+    wrong.append(f"the fix-up named {len(named)} of the entries at long names, and one step names from 1 to {most}")
+if len(counts) != 1:
+    wrong.append(f"the log holds {len(counts)} lines of the fix-up counting the entries it named no line for, and the step logs one")
+else:
+    told, untold = int(counts[0].get("named_entries", 0)), int(counts[0]["unnamed_entries"])
+    if told != len(named) + others:
+        wrong.append(f"the fix-up says it named {told} entries, and the log holds {len(named) + others} of its lines that name one")
+    if told + untold < planted:
+        wrong.append(f"the fix-up named {told} entries and counted {untold}, and the pane planted {planted} at long names alone: the rest were passed in silence")
+if len(longest) > kept + fields:
+    wrong.append(f"a line of the log is {len(longest)} bytes, more than the {kept} the daemon keeps of a line and {fields} for the fields of the record itself")
+for reason in wrong:
+    print("      " + reason)
+sys.exit(1 if wrong else 0)' "$evidence/logs/daemon.log" "$1" "$2" "$3" "$4" "$entries_logged" "$line_kept" \
+    "$record_fields" "$fixup_entry" "$fixup_count"
+}
+
+# longest_logged_since OFFSET prints the length of the longest line the daemon logged from byte
+# OFFSET of its log on, and that line's first 160 bytes.
+longest_logged_since() {
+  python3 -c 'import sys
+with open(sys.argv[1], "rb") as opened:
+    opened.seek(int(sys.argv[2]))
+    longest = max(opened.read().split(b"\n"), key=len, default=b"")
+print(len(longest), longest[:160].decode(errors="replace"))' "$evidence/logs/daemon.log" "$1"
+}
+
+# version_held TEXT prints how many bytes of the long version the hostile stub writes into its
+# manifest TEXT holds: its mark and the run of the stub's filler, `x`, that follows it. It fails
+# where TEXT holds no mark.
+version_held() {
+  python3 -c 'import sys
+text, mark = sys.argv[1], sys.argv[2]
+at = text.find(mark)
+if at < 0:
+    sys.exit(1)
+end = at + len(mark)
+while end < len(text) and text[end] == "x":
+    end += 1
+print(end - at)' "$1" "$pane_rig_long_version_mark"
+}
+
+# the_gate_passed_with_the_version OFFSET prints each line the daemon logged from byte OFFSET of
+# its log on that is the boot gate's line of a pass (gate_passed), relayed from a helper of the
+# pane user's, and holds the long version the hostile stub wrote: its length, how many bytes of
+# the version it holds, and its cut_bytes. It fails, saying which, unless there is one, and each
+# holds at most LineKept bytes of the version, names the bytes cut, and is no longer than LineKept
+# and the record's own fields.
+the_gate_passed_with_the_version() {
+  python3 -c '
+import json
+import sys
+
+path, offset, mark, passed = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4]
+kept, fields = int(sys.argv[5]), int(sys.argv[6])
+with open(path, "rb") as opened:
+    opened.seek(offset)
+    lines = opened.read().split(b"\n")
+found, wrong = 0, []
+for line in lines:
+    try:
+        record = json.loads(line)
+    except ValueError:
+        continue
+    if not isinstance(record, dict):
+        continue
+    message = str(record.get("msg", ""))
+    if not message.startswith(passed) or mark not in message:
+        continue
+    found += 1
+    at = message.find(mark)
+    end = at + len(mark)
+    while end < len(message) and message[end] == "x":
+        end += 1
+    held, cut, level = end - at, record.get("cut_bytes"), record.get("level")
+    print(f"      a line of {len(line)} bytes, at {level}, holds {held} bytes of the version, cut_bytes={cut}: {message[:160]}")
+    if held > kept:
+        wrong.append(f"a line of the gate holds {held} bytes of the version, more than the {kept} the daemon keeps of a line")
+    if not isinstance(cut, int) or cut <= 0:
+        wrong.append(f"a line of the gate holding the version names cut_bytes={cut}, and the relay names the bytes it cut")
+    if len(line) > kept + fields:
+        wrong.append(f"a line of the gate is {len(line)} bytes, more than the {kept} the daemon keeps of a line and {fields} for the fields of the record itself")
+if not found:
+    wrong.append("no line of the daemon since the contract was put back is the gate'"'"'s line of a pass holding the long version")
+for reason in wrong:
+    print("      " + reason)
+sys.exit(1 if wrong else 0)' "$evidence/logs/daemon.log" "$1" "$pane_rig_long_version_mark" "$gate_passed" \
+    "$line_kept" "$record_fields"
+}
+
 # the_boot_named OFFSET PATH… prints each record the daemon logged from byte OFFSET of its log on
 # whose path is one of PATHs, and fails naming each PATH no record names.
 the_boot_named() {
@@ -358,12 +528,16 @@ sys.exit(1 if missing else 0)' "$evidence/logs/daemon.log" "$@"
 
 # the_boot_named_nothing_under OFFSET DIR… prints each record the daemon logged from byte OFFSET
 # of its log on that holds a value naming one of DIRs or a path below it, and fails where one does.
+# The lines of the credential fix-up's step of passed entries (fixup_passed) are not read: that
+# step is the pane user's own helper's walk, which enters that user's own directories as it may,
+# and the_fixup_in_the_log reads it. Every other line is of the daemon's own reads, which pass a
+# directory of the pane user's own with no word and read nothing below it.
 the_boot_named_nothing_under() {
   python3 -c '
 import json
 import sys
 
-path, offset, dirs = sys.argv[1], int(sys.argv[2]), sys.argv[3:]
+path, offset, helpers, dirs = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4:]
 with open(path, "rb") as opened:
     opened.seek(offset)
     lines = opened.read().split(b"\n")
@@ -373,14 +547,14 @@ for line in lines:
         record = json.loads(line)
     except ValueError:
         continue
-    if not isinstance(record, dict):
+    if not isinstance(record, dict) or str(record.get("msg", "")).startswith(helpers):
         continue
     values = [value for value in record.values() if isinstance(value, str)]
     if any(value == d or value.startswith(d + "/") for value in values for d in dirs):
         found.append(line)
 for line in found:
     print("      " + line[:600].decode(errors="replace"))
-sys.exit(1 if found else 0)' "$evidence/logs/daemon.log" "$@"
+sys.exit(1 if found else 0)' "$evidence/logs/daemon.log" "$1" "$fixup_passed" "${@:2}"
 }
 
 # standing PATH… prints, as one JSON object, what stands at each PATH, read with no symlink
@@ -440,14 +614,19 @@ for row in rows:
 sys.exit(0 if held else 1)' "$@"
 }
 
-# the_run is everything the daemon user does: the rig's daemon under a pane user, the hostile
-# pane, the launch whose gate helper it stops, the one whose helper's output it tries to write,
-# the restart over what it planted, and the close of the tree.
+# the_run is everything the daemon user does: the rig's daemon under a pane user, with its
+# project, the hostile pane, the launch whose gate helper it stops, the one whose helper's output
+# it tries to write, the one the gate refuses over its manifest, the restart over what it planted,
+# and the close of the tree.
 the_run() {
-  local root_claim hostile_claim stopped_claim flooded_claim after_claim lines record
+  local root_claim hostile_claim stopped_claim flooded_claim manifest_claim after_claim lines record
   local helper helper_start failure failed_after act_started stop_offset boot_offset
   local written error before after asides checked gate_shown hostile_pid hostile_start
-  local many_row many_names
+  local many_row many_names fixup_owner fixup_repo fixup_names
+  local manifest_offset contract_offset manifest_sha held cut longest
+  # The run's legion.yaml names its own project (pane_rig_with_project), which makes the boot
+  # resolve git, jj and gh and run the credential fix-up of the shared clones as the pane user.
+  pane_rig_with_project=1
   pane_user_box_daemon pane-user-hostile pane-user-hostile "${PANE_USER_HOSTILE_EVIDENCE_DIR:-}" \
     "slow_command_timeout_seconds: $slow_command"
   gate_shown=$(go_duration "$gate_bound")
@@ -455,18 +634,20 @@ the_run() {
   timeout_hook=what_the_pane_user_runs
   # What the hostile stub plants (plant, lib/pane-rig.sh), in the order it plants them: below the
   # shared clones a symlink at an owner's name, a directory of its own at another, and in that an
-  # empty .git and a .git at a name no repository has; beside panes/credentials a directory of its
-  # own and a file in it; and at panes/credentials a symlink to that directory.
+  # empty .git and a .git at a name no repository has, and a directory of its own at a third
+  # owner's name, which the long names at a repository's level stand in; beside panes/credentials
+  # a directory of its own and a file in it; and at panes/credentials a symlink to that directory.
   local link=$pane_rig_clones/pane-link
   local owner=$pane_rig_clones/pane-owner
+  local holder=$pane_rig_clones/pane-holder
   local mine
   mine=$(dirname "$pane_rig_credentials")/credentials-of-the-pane
-  local -a planted=("$link" "$owner" "$owner/widgets/.git" "$owner/not+a+repo/.git" "$mine" "$mine/token"
-    "$pane_rig_credentials")
+  local -a planted=("$link" "$owner" "$owner/widgets/.git" "$owner/not+a+repo/.git" "$holder" "$mine"
+    "$mine/token" "$pane_rig_credentials")
   # What the restart's boot passes and leaves as the pane left it: everything planted but the
   # symlink at panes/credentials, which it renames aside.
   local -a passed=("$link" "$owner" "$owner/widgets" "$owner/widgets/.git" "$owner/not+a+repo"
-    "$owner/not+a+repo/.git" "$mine" "$mine/token")
+    "$owner/not+a+repo/.git" "$holder" "$mine" "$mine/token")
 
   begin the-hostile-pane-plants
   pane_rig_hostile "$hostile_issue"
@@ -493,6 +674,16 @@ the_run() {
     [ "$many_names" -gt "$entries_logged" ]; } ||
     fail "the hostile stub planted $many_names entries at long names in $many_row (${error:-no error}), and the run needs more than the $entries_logged one boot step names, in the workspaces row"
   observed "the hostile stub planted $many_names symlinks at names of $(pane_rig_at "$record" many.bytes) bytes in $many_row, data a pane controls that the boot's read for an earlier daemon's clone names in the daemon's log"
+  fixup_owner=$(pane_rig_at "$record" fixup.owner_names)
+  fixup_repo=$(pane_rig_at "$record" fixup.repo_names)
+  error=$(pane_rig_at "$record" fixup.error)
+  fixup_names=$((fixup_owner + fixup_repo))
+  # The read for an earlier daemon's clone names the entries at an owner's level with the symlink
+  # pane-link, and names that symlink only while they are fewer than the entries it names.
+  { [ -z "$error" ] && [ "$fixup_owner" -gt 0 ] && [ "$fixup_owner" -lt "$entries_logged" ] &&
+    [ "$fixup_repo" -gt 0 ] && [ "$fixup_names" -gt "$entries_logged" ]; } ||
+    fail "the hostile stub planted $fixup_owner entries at long names at an owner's level below $pane_rig_clones and $fixup_repo in $holder (${error:-no error}), and the run needs some at each level, fewer than $entries_logged at an owner's, and more than the $entries_logged the fix-up names in all"
+  observed "the hostile stub planted $fixup_owner symlinks at names of $(pane_rig_at "$record" fixup.bytes) bytes at an owner's level below $pane_rig_clones and $fixup_repo in $holder, a directory of its own there, data a pane controls that the boot's credential fix-up names in the daemon's log"
   pass
 
   begin a-stopped-gate-helper-holds-its-launch-to-the-bound
@@ -559,12 +750,75 @@ the_run() {
   spawn_answered_or_refused_by_its_gate "$flooded_issue" planner
   failure=$(pane_rig_at "$(pane_rig_claim "$flooded_claim")" lastStartFailure)
   observed "the launch of $flooded_claim started its pane${failure:+, after a try that failed: $failure}, and $spawn_answer"
-  # The other route is data a helper names in its output. The run's legion.yaml names no project,
-  # so its boot makes no credential fix-up, the helper whose output names the entries it passes
-  # below the shared clones; the restart below reads the boot's own lines on the entries the pane
-  # planted in the workspaces row, and every line of the daemon's log against its bound.
-  observed "the helper whose output names the entries of a directory a pane writes, the credential fix-up below the shared clones, runs only for a project with a repository, and this run's legion.yaml names none, so a Go row of (1b) holds its bound (TestTheBootsCredentialFixUpNamesTheFirstEntriesItsHelperNamesAndCountsTheRest); the restart reads the boot's own lines on the entries the pane planted, and every line of the daemon's log against its bound"
   the_daemon_answers "after the write was refused"
+  pass
+
+  begin a-long-version-in-the-manifest-reaches-the-daemon-cut
+  # The other route is data a helper names in its output, here the boot gate's: its contract probe
+  # refuses a manifest that declares another contract than this daemon's, naming the manifest's
+  # version (readDeclaredContract, bootgate.go), and the act that runs it as the pane user answers
+  # that refusal cut to LineKept, with the bytes cut named (PaneAct, paneuser.CutError).
+  manifest_offset=$(log_size)
+  manifest_sha=$(sha256sum "$pane_rig_gate_manifest" | cut -d' ' -f1)
+  pane_rig_hostile_act long-version
+  until_true 60 "the hostile stub to rewrite its own pi-legion manifest" \
+    pane_rig_hostile_said "$hostile_issue" manifest-long-version
+  record=$(pane_rig_hostile_said "$hostile_issue" manifest-long-version)
+  printf '%s\n' "$record" >"$evidence/answers/hostile-manifest-long-version.json"
+  { [ -z "$(pane_rig_at "$record" error)" ] && [ "$(pane_rig_at "$record" owner)" = "$pane_uid" ] &&
+    [ "$(pane_rig_at "$record" version_bytes)" = "$pane_rig_long_version_bytes" ] &&
+    [ "$(pane_rig_at "$record" contract)" = 0 ]; } ||
+    fail "the hostile stub did not rewrite its own pi-legion manifest to a version of $pane_rig_long_version_bytes bytes and contract 0: $(cut -c1-600 <<<"$record")"
+  observed "the hostile stub, uid $(pane_rig_at "$record" uid), rewrote its own pi-legion manifest $(pane_rig_at "$record" path), owned by uid $(pane_rig_at "$record" owner): a version of $(pane_rig_at "$record" version_bytes) bytes beginning \"$pane_rig_long_version_mark\", and daemon API contract 0"
+  spawn_behind "$manifest_issue" tester
+  until_true 30 "the daemon to list the claim on tester of $manifest_issue" claim_on "$manifest_issue" tester
+  manifest_claim=$(claim_on "$manifest_issue" tester)
+  until_true 120 "the launch of $manifest_claim to fail with the gate's refusal naming the long version" \
+    start_failure_names "$manifest_claim" gate "$pane_rig_long_version_mark"
+  failure=$(pane_rig_at "$(pane_rig_claim "$manifest_claim")" lastStartFailure)
+  printf '%s\n' "$failure" >"$evidence/answers/start-failure-$manifest_claim.txt"
+  held=$(version_held "$failure") || fail "the start failure of $manifest_claim holds no part of the long version"
+  local cut_named='\[([0-9]+) bytes cut\]'
+  [[ $failure =~ $cut_named ]] ||
+    fail "the start failure of $manifest_claim holds $held bytes of the long version and names no bytes cut: $(head -c 600 <<<"$failure")"
+  cut=${BASH_REMATCH[1]}
+  { [ "$held" -le "$line_kept" ] && [ "$cut" -ge $((pane_rig_long_version_bytes - held)) ]; } ||
+    fail "the start failure of $manifest_claim holds $held bytes of the long version and names $cut bytes cut, and the daemon keeps at most $line_kept bytes of what a helper answered and names the rest of it cut"
+  observed "the launch of $manifest_claim failed with the gate's refusal: its start failure is ${#failure} bytes, holds $held bytes of the version and names $cut bytes cut: $(head -c 300 <<<"$failure") …"
+  longest=$(longest_logged_since "$manifest_offset")
+  [ "${longest%% *}" -le $((line_kept + record_fields)) ] ||
+    fail "a line the daemon logged since the manifest was rewritten is ${longest%% *} bytes, more than the $line_kept the daemon keeps of a line and $record_fields for the fields of the record itself: ${longest#* }"
+  observed "the longest line the daemon logged since the manifest was rewritten is ${longest%% *} bytes: ${longest#* }"
+  the_daemon_answers "while the pane user's manifest holds the long version"
+  # The contract put back and the long version left, the gate passes the manifest and logs its
+  # version in its line of the pass, which the helper relays cut (paneuser.Relay).
+  contract_offset=$(log_size)
+  pane_rig_hostile_act right-contract
+  until_true 60 "the hostile stub to put its manifest's contract back" \
+    pane_rig_hostile_said "$hostile_issue" manifest-right-contract
+  record=$(pane_rig_hostile_said "$hostile_issue" manifest-right-contract)
+  printf '%s\n' "$record" >"$evidence/answers/hostile-manifest-right-contract.json"
+  { [ -z "$(pane_rig_at "$record" error)" ] && [ "$(pane_rig_at "$record" contract)" != 0 ] &&
+    [ "$(pane_rig_at "$record" version_bytes)" = "$pane_rig_long_version_bytes" ]; } ||
+    fail "the hostile stub did not put its manifest's contract back with the long version left: $(cut -c1-600 <<<"$record")"
+  observed "the hostile stub put daemon API contract $(pane_rig_at "$record" contract) back in its manifest, the version of $(pane_rig_at "$record" version_bytes) bytes left"
+  until_true 180 "the retried launch of $manifest_claim to start its pane" pane_rig_report "$manifest_claim"
+  spawn_answered_or_refused_by_its_gate "$manifest_issue" tester
+  observed "the retried launch of $manifest_claim passed the gate and started its pane, and $spawn_answer"
+  lines=$(the_gate_passed_with_the_version "$contract_offset") ||
+    fail "the daemon's log does not hold the gate's pass over the long version to its bounds:"$'\n'"$lines"
+  observed "the gate's line of that pass, relayed from the pane user's helper, holds the long version to its bounds:"
+  printf '%s\n' "$lines"
+  pane_rig_hostile_act put-back
+  until_true 60 "the hostile stub to put its manifest back" pane_rig_hostile_said "$hostile_issue" manifest-put-back
+  record=$(pane_rig_hostile_said "$hostile_issue" manifest-put-back)
+  printf '%s\n' "$record" >"$evidence/answers/hostile-manifest-put-back.json"
+  { [ -z "$(pane_rig_at "$record" error)" ] &&
+    [ "$(pane_rig_at "$record" sha256)" = "$(pane_rig_at "$record" original_sha256)" ] &&
+    [ "$(sha256sum "$pane_rig_gate_manifest" | cut -d' ' -f1)" = "$manifest_sha" ]; } ||
+    fail "the hostile stub did not put its manifest back as it was, sha256 $manifest_sha: $(cut -c1-600 <<<"$record")"
+  observed "the hostile stub put its manifest back as it was before the stage, sha256 $manifest_sha, so the restart's gate reads it as the boot's did"
+  the_daemon_answers "once the manifest was put back"
   pass
 
   begin a-restart-boots-over-what-the-pane-left
@@ -591,12 +845,16 @@ the_run() {
     fail "the restart's boot did not name each entry it renamed aside or passed:"$'\n'"$lines"
   observed "the restart's boot named the symlink at panes/credentials it renamed aside, and the symlink below the shared clones it passed:"
   printf '%s\n' "$lines"
-  lines=$(the_boot_named_nothing_under "$boot_offset" "$owner" "$mine") ||
-    fail "the restart's boot named something at or below a directory of the pane user's own, which it passes with no word and reads nothing below:"$'\n'"$lines"
-  observed "no line of the restart's boot names $owner or $mine, the pane user's own directories, or anything below them"
+  lines=$(the_boot_named_nothing_under "$boot_offset" "$owner" "$holder" "$mine") ||
+    fail "the restart's boot named something at or below a directory of the pane user's own, which its own reads pass with no word and read nothing below:"$'\n'"$lines"
+  observed "no line of the restart's boot but its credential fix-up's, which runs as the pane user, names $owner, $holder or $mine, the pane user's own directories, or anything below them"
   lines=$(the_entries_in_the_log "$boot_offset" "$many_row" "$many_names") ||
     fail "the daemon's log does not hold what the pane planted in $many_row to its bounds:"$'\n'"$lines"
   observed "the daemon's log holds the $many_names entries the pane planted in $many_row, and its every line, to their bounds:"
+  printf '%s\n' "$lines"
+  lines=$(the_fixup_in_the_log "$boot_offset" "$pane_rig_clones" "$holder" "$fixup_names") ||
+    fail "the daemon's log does not hold what the credential fix-up passed of the $fixup_names entries the pane planted below $pane_rig_clones to its bounds:"$'\n'"$lines"
+  observed "the restart's credential fix-up ran as the pane user, and the daemon's log holds what it passed of the $fixup_names entries the pane planted below $pane_rig_clones, and its every line, to their bounds:"
   printf '%s\n' "$lines"
   asides=("$pane_rig_credentials".pane-*)
   { [ "${#asides[@]}" = 1 ] && [ -L "${asides[0]}" ] && [ "$(readlink "${asides[0]}")" = "$mine" ]; } ||
