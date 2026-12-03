@@ -93,9 +93,9 @@ func TestEachDaysReadAnswersWhatItsWindowsReadAnswers(t *testing.T) {
 				if got.Refused[i] != nil || !reflect.DeepEqual(got.Deploys[i], want) {
 					t.Errorf("%s: deploys = %+v, refusal = %+v, want the window's deploys %+v and no refusal", day, got.Deploys[i], got.Refused[i], want)
 				}
-				merged, err := ReadMergedRows(ctx, pool, settings, day, to)
+				merged, err := ListPullRequestsInWindow(ctx, pool, day, to)
 				if err != nil {
-					t.Fatalf("%s: ReadMergedRows: %v", day, err)
+					t.Fatalf("%s: ListPullRequestsInWindow: %v", day, err)
 				}
 				if gotShipped, wantShipped := shippedIDs(got.Deploys[i].ShippedBy(merged)), shippedIDs(want.ShippedBy(merged)); !reflect.DeepEqual(gotShipped, wantShipped) {
 					t.Errorf("%s: the day's deploys ship %v, want %v", day, gotShipped, wantShipped)

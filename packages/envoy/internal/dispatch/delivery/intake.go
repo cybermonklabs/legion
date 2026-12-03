@@ -289,8 +289,8 @@ func (in *Intake) routeWorkflowEnvelope(ctx context.Context, settings *DeliveryS
 	case settings.DeployWorkflowPath:
 		return in.handleWorkflowEnvelope(ctx, *settings, DeliveryRunKindDeploy, payload)
 	case settings.PRChecksWorkflowPath:
-		// A pr_checks run is no part of the shipping rule (shippingRunJoin reads deploy runs
-		// alone), so storing one can ship nothing: the envelope ends with no deployed pass.
+		// A pr_checks run records no deploy (RecordProductionDeploys reads deploy runs alone), so
+		// storing one can ship nothing: the envelope ends with no deployed pass.
 		_, err := in.handleWorkflowEnvelope(ctx, *settings, DeliveryRunKindPRChecks, payload)
 		return false, err
 	default:

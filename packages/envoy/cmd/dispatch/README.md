@@ -2247,13 +2247,16 @@ A process that finds it held tries again
   `DISPATCH_TEST_ARCHITECTURE_IMPORT_AT_START=1` runs the architecture import's first pass as the process starts, rather than after the random delay, for an end-to-end test that must see a pass inside its window, as `DISPATCH_TEST_RECONCILE_AT_START=1` does for the delivery reconcile, and a deployment never sets either.
   GitHub has no feed of what these three would miss.
   A reconcile pass reads the pull request heads first: the rows a write left unread and the rows an older attribution rule judged, never a row a read has stamped on a timer (`delivery.ListStalePullRequestHeads`).
-  It runs whether or not the deployment has delivery settings and outside the deploy repository's permission check (`Reconcile.runOnce`), since every deployment compares a recorded result with those heads;
-  every other step of the pass is gated on the settings and on that check, so a deployment with no settings runs the head pass and nothing else.
-  After the runs and the attribution of stored pull requests to issues, the pass records the production deploys of the runs it reached (`delivery.RecordProductionDeploys`), then attributes the merged pull requests to deploys (`Reconcile.reconcileDeployAttribution`), then appends the `issue.deployed` of each pull request whose deploy is now attributed (`delivery.RecordDeployedEvents`), and last deletes the records of applied GitHub deliveries older than seven days (`delivery.PruneAppliedDeliveries`).
-  The attribution step reads at most 200 merged pull requests with no row of `pull_request_deploys`, oldest merge first, and spends at most 100 GitHub calls a pass: for each it asks whether each deploy of its repository recorded at or after the merge holds its merge commit, oldest deploy first, from `commit_holds` and else from GitHub's compare, and stores the first that holds it.
-  It logs `dispatch delivery: attributed pull requests to deploys` with `pull_requests` and `calls`.
+  Beside the head pass it deletes the records of applied GitHub deliveries older than seven days (`delivery.PruneAppliedDeliveries`), since the intake records them whether or not delivery is configured.
+  Both run before the pass reads the settings and outside the deploy repository's permission check (`Reconcile.runOnce`), the head pass since every deployment compares a recorded result with those heads;
+  every other step of the pass is gated on the settings and on that check, so a deployment with no settings runs the head pass and the prune and nothing else.
+  After the runs and the attribution of stored pull requests to issues, the pass records the production deploys of the runs it reached (`delivery.RecordProductionDeploys`), then attributes the merged pull requests to deploys (`Reconcile.reconcileDeployAttribution`), then appends the `issue.deployed` of each pull request whose deploy is now attributed (`delivery.RecordDeployedEvents`).
+  The attribution step reads at most 200 merged pull requests with no row of `pull_request_deploys`, oldest merge first, and spends at most 100 GitHub calls a pass: for each it asks whether each deploy of its repository recorded and deployed at or after the merge holds its merge commit, oldest deploy first, from `commit_holds` and else from GitHub's compare, and stores the first that holds it.
+  A deploy made before the merge cannot hold the merge commit, so the bound changes no attribution: `recorded_at` covers a sender's `deployed_at` later than the truth, and `deployed_at` covers a row recorded late, such as the first `RecordProductionDeploys` pass, which records every earlier deploy at once.
+  An answer GitHub cannot give (a rate limit, an unreadable repository, a 5xx) leaves the pull request for the next pass and skips the later pull requests of its repository for the rest of the pass, so a repository GitHub does not answer for costs one call a pass.
+  It logs `dispatch delivery: attributed pull requests to deploys` with `listed`, `pull_requests` and `calls`.
 
-- The deploy fan-out (`delivery.RunDeployFanOut`) appends the `deploy.recorded` events each recorded deploy of a new build owes.
+- The deploy fan-out (`delivery.RunDeployFanOut`) appends the `deploy.recorded` events each recorded deploy owes: every new deploy a route records (`delivery.RecordDeploy`), a config-only roll at a new generation included, and each deploy `delivery.RecordProductionDeploys` records whose commit is not its program's current deploy's, outside the repository's first such pass.
   It runs a pass at start, when `dispatch_deploy_fan_out` says a deploy write that owes events committed, and every minute (`delivery.DeployFanOutScan`), so a deploy whose notification reached no listening process still reaches its issues.
   It takes no lease: each transaction takes the oldest deploy that owes events `for no key update skip locked`, so two processes never announce one deploy, and announces it on the next 50 issues after its cursor (`delivery.DeployFanOutBatch`) under those issues' owner locks.
 
@@ -7500,7 +7503,9 @@ Each item below names a path with its method and identity, then its purpose.
   The record takes the advisory lock of its repository and program alone and no issue-owner lock.
   The delivery timeline also records program `delivery` after its configured production job succeeds.
   The run's overall conclusion alone cannot establish that job's success.
-  A deploy of a new build owes `deploy.recorded` to the affected open recording issues and check-owning issues, once per issue: the deploy fan-out worker appends them after the record commits, in batches of 50 issues, each batch under those issues' owner locks.
+  Every new deploy this route records owes `deploy.recorded` to the affected open recording issues and check-owning issues, once per issue, a config-only roll at a new generation included.
+  A deploy the delivery timeline records owes them when its commit is not its program's current deploy's, except in the repository's first such pass, which records every earlier deploy run at once (`delivery.RecordProductionDeploys`).
+  The deploy fan-out worker appends them after the record commits, in batches of 50 issues, each batch under those issues' owner locks.
   Its payload is `{repo, program, commit, deployed_at, source}`.
   It promises no check verdict.
   Recipients have an unretracted stored live result for that repository and either that program or no named program.

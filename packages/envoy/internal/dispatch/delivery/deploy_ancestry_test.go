@@ -168,15 +168,15 @@ func (rig *attributionRig) statusOf(t *testing.T, repo string, number int) Deplo
 // TestAPullRequestOfEitherRepositoryIsDeployedWhenTheDeployedCommitContainsItsMerge: a pull request
 // of the deploy repository and one of another repository that has deploys are each deployed by the
 // first deploy of their repository whose commit holds their merge, by GitHub's compare answering
-// behind or identical, though that deploy was deployed before the pull request merged.
+// behind or identical.
 func TestAPullRequestOfEitherRepositoryIsDeployedWhenTheDeployedCommitContainsItsMerge(t *testing.T) {
 	t.Parallel()
 	rig := newAttributionRig(t)
 	merged := time.Now().Add(-48 * time.Hour)
 	rig.merged(t, "acme/widgets", 1, commitNumbered(101), merged)
 	rig.merged(t, "acme/legion", 2, commitNumbered(102), merged)
-	widgets := rig.deployed(t, "acme/widgets", "renderer", commitNumbered(1), merged.Add(-time.Hour))
-	legion := rig.deployed(t, "acme/legion", "daemon", commitNumbered(2), merged.Add(-time.Hour))
+	widgets := rig.deployed(t, "acme/widgets", "renderer", commitNumbered(1), merged.Add(time.Hour))
+	legion := rig.deployed(t, "acme/legion", "daemon", commitNumbered(2), merged.Add(time.Hour))
 	rig.compares.answer(commitNumbered(1), commitNumbered(101), answerBehind)
 	rig.compares.answer(commitNumbered(2), commitNumbered(102), answerIdentical)
 	for _, repo := range []string{"acme/widgets", "acme/legion"} {
@@ -329,6 +329,37 @@ func TestAnAttributionPassSpendsAtMostItsCallAllowance(t *testing.T) {
 	}
 }
 
+// TestADeployMadeBeforeTheMergeIsNeverAsked: 150 deploys recorded at one instant after a merge but
+// deployed before it, more than a pass's call allowance, and one deployed after it whose commit
+// holds the merge: the pass asks GitHub about none of the earlier ones, which cannot hold the
+// merge commit, and attributes the pull request to the later one with one call.
+func TestADeployMadeBeforeTheMergeIsNeverAsked(t *testing.T) {
+	t.Parallel()
+	rig := newAttributionRig(t)
+	merged := time.Now().Add(-48 * time.Hour)
+	merge := commitNumbered(1001)
+	rig.merged(t, "acme/widgets", 1, merge, merged)
+	const before = 150
+	if _, err := rig.pool.Exec(rig.ctx, `insert into deploys (repo, program, commit_sha, deployed_at, source, url, recorded_by)
+		select 'acme/widgets', 'renderer', lpad(to_hex(n), 40, '0'), $1::timestamptz - n * interval '1 minute', 'route', '',
+			'{"kind":"system","id":"test"}'
+		from generate_series(1, $2::int) n`, merged, before); err != nil {
+		t.Fatalf("store the deploys deployed before the merge: %v", err)
+	}
+	for n := 1; n <= before; n++ {
+		rig.compares.answer(commitNumbered(n), merge, answerAhead)
+	}
+	holder := rig.deployed(t, "acme/widgets", "renderer", commitNumbered(500), merged.Add(time.Hour))
+	rig.compares.answer(commitNumbered(500), merge, answerBehind)
+	rig.pass(t)
+	if total, _ := rig.compares.calls(); total != 1 {
+		t.Fatalf("the pass made %d calls, want 1: a deploy deployed before the merge is no candidate", total)
+	}
+	if got := rig.deployOf(t, "acme/widgets", 1); got != holder {
+		t.Fatalf("acme/widgets#1 is deployed by %d, want %d, the first deploy after its merge that holds it", got, holder)
+	}
+}
+
 // TestAHoldUnknownLeavesThePullRequestListed: where GitHub cannot answer for the first deploy, the
 // pass attributes nothing, not even to a later deploy that holds the merge, and the next pass that
 // can read the first deploy's answer attributes the pull request to it.
@@ -353,5 +384,41 @@ func TestAHoldUnknownLeavesThePullRequestListed(t *testing.T) {
 	rig.pass(t)
 	if got := rig.deployOf(t, "acme/widgets", 1); got != first {
 		t.Fatalf("acme/widgets#1 is deployed by %d, want %d, the first deploy that holds its merge", got, first)
+	}
+}
+
+// TestAnUnreadableRepositoryCostsOneCallAPassAndTheOthersAreStillAttributed: 101 pull requests of
+// a repository GitHub cannot answer for, one more than a pass's call allowance, merged before a
+// pull request of a readable repository: each pass asks about the first of them alone, one call,
+// and leaves all of them listed, and the first pass still attributes the readable repository's
+// pull request, with one call more.
+func TestAnUnreadableRepositoryCostsOneCallAPassAndTheOthersAreStillAttributed(t *testing.T) {
+	t.Parallel()
+	rig := newAttributionRig(t)
+	merged := time.Now().Add(-48 * time.Hour)
+	unreadable := attributionPassCalls + 1
+	rig.deployed(t, "acme/gadgets", "renderer", commitNumbered(1), merged.Add(time.Hour))
+	for number := 1; number <= unreadable; number++ {
+		rig.merged(t, "acme/gadgets", number, commitNumbered(1000+number), merged.Add(time.Duration(number)*time.Second))
+		rig.compares.answer(commitNumbered(1), commitNumbered(1000+number), answerFails)
+	}
+	rig.merged(t, "acme/widgets", 1, commitNumbered(2001), merged.Add(time.Hour))
+	holder := rig.deployed(t, "acme/widgets", "renderer", commitNumbered(2), merged.Add(2*time.Hour))
+	rig.compares.answer(commitNumbered(2), commitNumbered(2001), answerBehind)
+	before := 0
+	for pass, want := range []int{2, 1} {
+		rig.pass(t)
+		total, _ := rig.compares.calls()
+		if total-before != want {
+			t.Fatalf("pass %d made %d calls, want %d: one for acme/gadgets, which GitHub cannot answer for, and one for each other pull request it can attribute", pass+1, total-before, want)
+		}
+		before = total
+		if got := rig.deployOf(t, "acme/widgets", 1); got != holder {
+			t.Fatalf("after pass %d acme/widgets#1 is deployed by %d, want %d", pass+1, got, holder)
+		}
+		pending, err := listUnattributedPullRequests(rig.ctx, rig.pool, attributionPassPullRequests)
+		if err != nil || len(pending) != unreadable {
+			t.Fatalf("after pass %d the pull requests left to attribute number %d, %v: want acme/gadgets's %d", pass+1, len(pending), err, unreadable)
+		}
 	}
 }

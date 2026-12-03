@@ -19,9 +19,10 @@ const (
 	ConclusionWaiting        Conclusion = "waiting"
 )
 
-// ConclusionClass is what a conclusion proves. Every reader of a conclusion in Dispatch (the
-// delivery intake, the measures and the results read) decides by it, so no two of them can read
-// one conclusion two ways.
+// ConclusionClass is what a conclusion proves. The measures (measures.OutcomeOf) and the results
+// read (delivery.ProofOfCheckRun) class a conclusion by it (Conclusion.Class), so no two of them can
+// read one conclusion two ways. The delivery intake and reconcile class none: they store only the
+// conclusions delivery_runs and delivery_run_jobs take, and any other as none.
 type ConclusionClass int
 
 const (

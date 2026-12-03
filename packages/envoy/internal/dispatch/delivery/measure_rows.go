@@ -21,8 +21,7 @@ import (
 // ListPullRequestsOnDays, and ReadDaysDeploys and ReadCIDays for each deploy repository.
 // An answered day matches its own ListPullRequestsInWindow, ReadDeploys or ReadCIRows read.
 // Each day has its own pull request and run bounds; a day past a bound is refused alone and by
-// name. Earlier apply runs still take the oldest maxRunsPerWindow, as in ReadDeploys.
-// Both callers count a deploy's shipped pull requests by the same rule (Deploys.ShippedBy).
+// name. Both callers count a deploy's shipped pull requests by the same rule (Deploys.ShippedBy).
 //
 // Reads that take q can use either the pool or a read-only transaction with a fixed snapshot.
 // readAll runs statements side by side on the pool and sequentially in a transaction.
@@ -44,17 +43,17 @@ func readAll(ctx context.Context, q Querier, reads ...func(ctx context.Context) 
 
 type MergedRows struct {
 	// PullRequests is every population pull request merged in [from, to), as
-	// ListPullRequestsInWindow lists them.
+	// ListPullRequestsInWindow lists them, each with the deploy attributed to it
+	// (DeliveryPullRequest.Deploy).
 	PullRequests []DeliveryPullRequest
 	// ApplyRuns is the deploy runs on main of the deploy repository that GitHub created at or
-	// after from, oldest creation first, not cut at to: a pull request merged just before to may
-	// first ship after it, so bounding the read to [from, to) would read it as waiting.
-	// ReadMergedRows reads every such run (listRuns); ReadWindowRows every one created up to the
-	// bound past which no run ships a pull request merged before to first, with no bound for a
-	// window ending at the present (windowApplyRunsCreated). A production job on another branch
-	// ships no pull request. ApplyJobs is their jobs: the jobs a deploy is judged by
+	// after from, oldest creation first, not cut at to. ReadMergedRows reads every such run
+	// (listRuns); ReadWindowRows every one created up to the first completion of a successful
+	// production job among the runs created at or after to, with no bound for a window ending at
+	// the present (windowApplyRunsCreated). ApplyJobs is their jobs: the jobs a deploy is judged by
 	// (Production.JudgedJobNames), which judge each run as its every job would, and with them,
-	// for the timeline, each of the run's jobs that failed.
+	// for the timeline, each of the run's jobs that failed. No pull request's deploy is read from
+	// them: it is the stored attribution.
 	ApplyRuns []DeliveryRun
 	ApplyJobs map[int64][]DeliveryRunJob
 }
@@ -62,24 +61,14 @@ type MergedRows struct {
 // ReadMergedRows reads MergedRows for [from, to) in q: the pull requests, and every apply run
 // followed by their production jobs, side by side on the pool (readAll).
 func ReadMergedRows(ctx context.Context, q Querier, settings DeliverySettings, from, to time.Time) (MergedRows, error) {
-	return readMergedRows(ctx, q, settings, from, to, "", nil)
-}
-
-// readMergedRows is ReadMergedRows, narrowed to repo's pull requests when repo is non-empty and,
-// with createdBefore set, to only the apply runs GitHub created before it.
-func readMergedRows(ctx context.Context, q Querier, settings DeliverySettings, from, to time.Time, repo string, createdBefore *time.Time) (MergedRows, error) {
 	var rows MergedRows
 	err := readAll(ctx, q,
 		func(ctx context.Context) (err error) {
-			if repo != "" {
-				rows.PullRequests, err = listRepoPullRequestsInWindow(ctx, q, repo, from, to)
-			} else {
-				rows.PullRequests, err = ListPullRequestsInWindow(ctx, q, from, to)
-			}
+			rows.PullRequests, err = ListPullRequestsInWindow(ctx, q, from, to)
 			return err
 		},
 		func(ctx context.Context) error {
-			applies, err := readApplyRows(ctx, q, settings, from, createdBefore)
+			applies, err := ReadApplyRows(ctx, q, settings, from)
 			rows.ApplyRuns, rows.ApplyJobs = applies.Runs, applies.Jobs
 			return err
 		})
@@ -107,12 +96,7 @@ type ApplyRows struct {
 // of every window starting at or after from: MergedRows.ApplyRuns and ApplyJobs as ReadMergedRows
 // reads them for a window from from.
 func ReadApplyRows(ctx context.Context, q Querier, settings DeliverySettings, from time.Time) (ApplyRows, error) {
-	return readApplyRows(ctx, q, settings, from, nil)
-}
-
-// readApplyRows is ReadApplyRows, with createdBefore as readMergedRows takes it.
-func readApplyRows(ctx context.Context, q Querier, settings DeliverySettings, from time.Time, createdBefore *time.Time) (ApplyRows, error) {
-	runs, err := listRuns(ctx, q, settings.DeployRepo, DeliveryRunKindDeploy, "main", from, createdBefore)
+	runs, err := listRuns(ctx, q, settings.DeployRepo, DeliveryRunKindDeploy, "main", from)
 	if err != nil {
 		return ApplyRows{}, err
 	}
@@ -135,10 +119,9 @@ func readApplyRows(ctx context.Context, q Querier, settings DeliverySettings, fr
 // (listWindowRuns) and the production jobs of both in one more, where reading each list and its
 // jobs apart read the window's production jobs twice, three times the window's for the measures
 // of a compare range, whose apply runs reached to the present (dispatch://INFRA-2916, R8). The apply
-// runs stop at the bound past which no run ships first a pull request of the window or of
-// Deploys.Earlier (windowApplyRunsCreated), so every pull request's deploy is the one
-// ReadMergedRows' runs give it. The pull requests are read side by side with the runs and their
-// jobs.
+// runs stop at windowApplyRunsCreated's bound, and no pull request's deploy is read from them
+// (DeliveryPullRequest.Deploy is the stored attribution). The pull requests are read side by side
+// with the runs and their jobs.
 func ReadWindowRows(ctx context.Context, pool *store.Pool, settings DeliverySettings, from, to time.Time, failedJobs, deploys bool) (MergedRows, Deploys, error) {
 	var rows MergedRows
 	var window Deploys
@@ -391,21 +374,22 @@ func ReadDeployHistory(ctx context.Context, pool *store.Pool, deployRepos, names
 
 // Deploys is the measures' deploys of a window: every deploy run on main of the deploy repository
 // started in it, whatever its event, with the jobs it is judged by (Production.JudgedJobNames), the
-// deploys among them, and the rows from before the window that decide which pull requests merged
-// before it those deploys ship. Whether a run reached production is decided on these runs and
-// their jobs, never on the creation-time listing containment reads, so every run a window counts
-// is judged.
+// deploys among them, and Earlier, the deploy repository's pull requests merged before the window
+// that those deploys can ship (ReadDeploys). Whether a run reached production is decided on these
+// runs and their jobs, so every run a window counts is judged.
 type Deploys struct {
 	Started RunsWithJobs
 	Applies []Apply
-	Earlier MergedRows
+	Earlier []DeliveryPullRequest
 }
 
-// ReadDeploys reads Deploys for [from, to) in q. The earlier rows start at since: the latest
-// creation among the deploys that succeeded before the first of Applies completed
-// (ReadLatestShipBefore; the beginning of time where none did), since a pull request merged before
-// it had shipped by then and so ships with none of Applies; or the creation of one of Applies,
-// where one was created earlier still, so that run is among the apply runs. Nothing earlier is
+// ReadDeploys reads Deploys for [from, to) in q. Earlier is the deploy repository's pull requests
+// merged from since to from, each with its attributed deploy (listRepoPullRequestsInWindow). since
+// is the latest creation among the deploy runs that succeeded before the first of Applies
+// completed (ReadLatestShipBefore; the beginning of time where none did), or the creation of one
+// of Applies, where one was created earlier still. A pull request merged before that latest
+// creation merged before a deploy that succeeded ahead of every one of Applies, whose commit holds
+// its merge on a main whose history is linear, so none of Applies is its deploy. Nothing earlier is
 // read where the window holds no deploy, or since is not before from.
 func ReadDeploys(ctx context.Context, q Querier, settings DeliverySettings, from, to time.Time) (Deploys, error) {
 	started, err := listRunsWithJobsStartedIn(ctx, q, settings.DeployRepo, DeliveryRunKindDeploy, "main", "", from, to, settings.Production().JudgedJobNames())
@@ -416,7 +400,7 @@ func ReadDeploys(ctx context.Context, q Querier, settings DeliverySettings, from
 }
 
 // deploysOf is the Deploys of a window from from whose deploy runs, with the jobs each is judged by,
-// are started: the deploys among them, and the earlier rows ReadDeploys reads, in q.
+// are started: the deploys among them, and the earlier pull requests ReadDeploys reads, in q.
 func deploysOf(ctx context.Context, q Querier, settings DeliverySettings, from time.Time, started RunsWithJobs) (Deploys, error) {
 	production := settings.Production()
 	deploys := Deploys{Started: started, Applies: ProductionApplies(started.Runs, started.Jobs, production).Applies}
@@ -435,7 +419,7 @@ func deploysOf(ctx context.Context, q Querier, settings DeliverySettings, from t
 	if !since.Before(from) {
 		return deploys, nil
 	}
-	if deploys.Earlier, err = readMergedRows(ctx, q, settings, since, from, settings.DeployRepo, &from); err != nil {
+	if deploys.Earlier, err = listRepoPullRequestsInWindow(ctx, q, settings.DeployRepo, since, from); err != nil {
 		return Deploys{}, err
 	}
 	return deploys, nil
@@ -443,18 +427,18 @@ func deploysOf(ctx context.Context, q Querier, settings DeliverySettings, from t
 
 // ShippedBy is, for each of d.Applies that ships a pull request, the pull requests attributed to
 // its deploy (DeliveryPullRequest.Deploy, the first deploy whose commit holds the merge), whenever
-// they merged: those of window (ReadMergedRows or ReadWindowRows of d's window) and those merged
-// before it, of d.Earlier, each list in that order. A deploy is one with pull requests when it ships
-// one, whenever the pull request merged (dispatch://INFRA-2916): the deploy-frequency measure's
-// with_prs (measures.Run.ShippedPRs) uses this rule on the delivery routes.
-// The pointers are into window's and d.Earlier's lists.
-func (d Deploys) ShippedBy(window MergedRows) map[int64][]*DeliveryPullRequest {
+// they merged: those of window (the pull requests ReadWindowRows or ListPullRequestsInWindow reads
+// of d's window) and those merged before it, of d.Earlier, each list in that order. A deploy is one
+// with pull requests when it ships one, whenever the pull request merged (dispatch://INFRA-2916):
+// the deploy-frequency measure's with_prs (measures.Run.ShippedPRs) uses this rule on the delivery
+// routes. The pointers are into window and d.Earlier.
+func (d Deploys) ShippedBy(window []DeliveryPullRequest) map[int64][]*DeliveryPullRequest {
 	deploys := make(map[int64]bool, len(d.Applies))
 	for _, apply := range d.Applies {
 		deploys[apply.RunID] = true
 	}
 	shipped := map[int64][]*DeliveryPullRequest{}
-	for _, prs := range [][]DeliveryPullRequest{window.PullRequests, d.Earlier.PullRequests} {
+	for _, prs := range [][]DeliveryPullRequest{window, d.Earlier} {
 		for i := range prs {
 			if deploy := prs[i].Deploy; deploy != nil && deploy.RunID != nil && deploys[*deploy.RunID] {
 				shipped[*deploy.RunID] = append(shipped[*deploy.RunID], &prs[i])
@@ -501,8 +485,6 @@ func ReadCIRows(ctx context.Context, q Querier, deployRepo string, from, to time
 // maxRunsPerWindow for each list of its own runs. A day past either bound is refused alone and
 // by name (RefusedWindow), with none of the rows the refused window decides. Every other day is
 // answered whole. A day's earlier pull request window can also cause a refusal (Deploys.Earlier).
-// Its earlier apply runs instead answer the oldest maxRunsPerWindow, as listRuns does for one
-// window.
 
 // RefusedRows identifies the rows that exceeded a window's bound. Its zero value denotes pull
 // requests merged in the window.
@@ -602,10 +584,10 @@ func ListPullRequestsOnDays(ctx context.Context, q Querier, days []time.Time) ([
 
 // listPullRequestsInWindows lists, for each window [from[i], to[i]), what ListPullRequestsInWindow
 // lists of it, in its order, in one statement, a pull request of two windows in each; narrowed to
-// repo's pull requests when repo is non-empty, as readMergedRows narrows a window's earlier rows
-// (Deploys.Earlier). Each window is bounded on its own: the statement reads at most
-// maxPullRequestsPerWindow+1 pull requests of each window, whatever the others hold, and a window
-// that holds more than maxPullRequestsPerWindow is refused alone, where ListPullRequestsInWindow
+// repo's pull requests when repo is non-empty, as listRepoPullRequestsInWindow narrows a window's
+// earlier pull requests (Deploys.Earlier). Each window is bounded on its own: the statement reads
+// at most maxPullRequestsPerWindow+1 pull requests of each window, whatever the others hold, and a
+// window that holds more than maxPullRequestsPerWindow is refused alone, where ListPullRequestsInWindow
 // answers the oldest maxPullRequestsPerWindow: its list is empty, and the second answer, aligned
 // with the windows, holds its refusal, naming the window and the bound, and nil for every window
 // answered. No window answers part of its rows, so which of a window's rows the statement takes
@@ -707,45 +689,6 @@ func listRunsStartedOnDays(ctx context.Context, q Querier, repo string, kind Del
 		return nil, nil, err
 	}
 	return listed, refused, nil
-}
-
-// listDeployRunsCreatedInWindows lists the earlier apply runs (Deploys.Earlier) in one statement.
-// Each window takes its oldest maxRunsPerWindow deploy runs on main by creation time and run ID,
-// as listRuns does for one window. No window is refused, and a run of two windows is in each.
-func listDeployRunsCreatedInWindows(ctx context.Context, q Querier, repo string, from, to []time.Time) ([][]DeliveryRun, error) {
-	listed := make([][]DeliveryRun, len(from))
-	for i := range listed {
-		listed[i] = []DeliveryRun{}
-	}
-	if len(from) == 0 {
-		return listed, nil
-	}
-	rows, err := q.Query(ctx, `
-		select `+RunColumns+`, d.i
-		from unnest($2::timestamptz[], $3::timestamptz[]) with ordinality as d(from_at, to_at, i)
-		cross join lateral (
-			select `+RunColumns+`
-			from delivery_runs r
-			where r.repo = $1 and r.kind = 'deploy' and r.head_branch = 'main'
-				and `+runCreatedAt+` >= d.from_at and `+runCreatedAt+` < d.to_at
-			order by `+runCreatedAt+`, r.run_id
-			limit $4
-		) r
-		order by d.i, `+runCreatedAt+`, r.run_id
-	`, repo, from, to, maxRunsPerWindow)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var window int
-		run, err := scanRun(rows, &window)
-		if err != nil {
-			return nil, err
-		}
-		listed[window-1] = append(listed[window-1], run)
-	}
-	return listed, rows.Err()
 }
 
 // daysRunsQuery reads deploy runs on main of $1 that are apply runs of a day's window
@@ -853,8 +796,8 @@ type DaysDeploys struct {
 	Refused []*RefusedWindow
 	// Applies holds the apply and started runs of days within their own run bounds, with their
 	// production jobs (the jobs a deploy is judged by). Only an answered day can take its part
-	// (ApplyRows.Since). Its part holds the run that first ships each pull request merged before
-	// the day's end. It may also hold runs created after its apply bound from other days.
+	// (ApplyRows.Since). Its part holds every run created in the day's window up to the day's
+	// apply bound (applyRunsCreated). It may also hold runs created after that bound from other days.
 	Applies ApplyRows
 }
 
@@ -866,9 +809,7 @@ type DaysDeploys struct {
 //
 // For days that can ship earlier pull requests, it reads their earlier windows (Deploys.Earlier).
 // A day whose earlier pull requests exceed maxPullRequestsPerWindow is refused as well, with no
-// Deploys and a refusal naming that earlier window. Earlier apply runs do not cause a refusal:
-// each earlier window takes its oldest maxRunsPerWindow as ReadDeploys does. All other days are
-// answered whole.
+// Deploys and a refusal naming that earlier window. All other days are answered whole.
 func ReadDaysDeploys(ctx context.Context, pool *store.Pool, settings DeliverySettings, days []time.Time, applies bool) (DaysDeploys, error) {
 	from, to, err := dayWindows(days)
 	if err != nil {
@@ -973,30 +914,9 @@ func ReadDaysDeploys(ctx context.Context, pool *store.Pool, settings DeliverySet
 	if len(earlier) == 0 {
 		return read, nil
 	}
-	var prs [][]DeliveryPullRequest
-	var refused []*RefusedWindow
-	var earlierRuns [][]DeliveryRun
-	var earlierJobs map[int64][]DeliveryRunJob
-	if err := store.ReadSideBySide(ctx,
-		func(ctx context.Context) (err error) {
-			prs, refused, err = listPullRequestsInWindows(ctx, pool, earlierFrom, earlierTo, repo)
-			return err
-		},
-		func(ctx context.Context) (err error) {
-			if earlierRuns, err = listDeployRunsCreatedInWindows(ctx, pool, repo, earlierFrom, earlierTo); err != nil {
-				return err
-			}
-			var ids []int64
-			seen := map[int64]bool{}
-			for _, run := range slices.Concat(earlierRuns...) {
-				if !seen[run.RunID] {
-					seen[run.RunID], ids = true, append(ids, run.RunID)
-				}
-			}
-			earlierJobs, err = ListRunJobsForRuns(ctx, pool, repo, ids, names)
-			return err
-		}); err != nil {
-		return DaysDeploys{}, fmt.Errorf("read the rows before %d days that their deploys can ship: %w", len(earlier), err)
+	prs, refused, err := listPullRequestsInWindows(ctx, pool, earlierFrom, earlierTo, repo)
+	if err != nil {
+		return DaysDeploys{}, fmt.Errorf("read the pull requests before %d days that their deploys can ship: %w", len(earlier), err)
 	}
 	for k, i := range earlier {
 		if refused[k] != nil {
@@ -1004,13 +924,7 @@ func ReadDaysDeploys(ctx context.Context, pool *store.Pool, settings DeliverySet
 			delete(read.Applies.windows, days[i].Unix())
 			continue
 		}
-		own := make(map[int64][]DeliveryRunJob, len(earlierRuns[k]))
-		for _, run := range earlierRuns[k] {
-			if held, named := earlierJobs[run.RunID]; named {
-				own[run.RunID] = held
-			}
-		}
-		read.Deploys[i].Earlier = MergedRows{PullRequests: prs[k], ApplyRuns: earlierRuns[k], ApplyJobs: own}
+		read.Deploys[i].Earlier = prs[k]
 	}
 	return read, nil
 }

@@ -317,7 +317,7 @@ func waitingSets(t *testing.T, ctx context.Context, pool *store.Pool, at time.Ti
 	}
 	sqlSet = map[int]string{}
 	for _, w := range waiting {
-		sqlSet[w.Number] = shipment(w.DeployRun, w.DeployedAt)
+		sqlSet[w.Number] = shipmentOf(w.Deploy)
 	}
 
 	epoch := time.Unix(0, 0)
@@ -325,7 +325,7 @@ func waitingSets(t *testing.T, ctx context.Context, pool *store.Pool, at time.Ti
 	if err != nil {
 		t.Fatalf("ListPullRequestsInWindow: %v", err)
 	}
-	deployRuns, err := listRuns(ctx, pool, waitingRepo, DeliveryRunKindDeploy, "main", epoch, nil)
+	deployRuns, err := listRuns(ctx, pool, waitingRepo, DeliveryRunKindDeploy, "main", epoch)
 	if err != nil {
 		t.Fatalf("listRuns: %v", err)
 	}
@@ -357,11 +357,7 @@ func waitingSets(t *testing.T, ctx context.Context, pool *store.Pool, at time.Ti
 		if deploy != nil && deploy.DeployedAt.Before(at) {
 			continue // shipped by at
 		}
-		if deploy == nil {
-			goSet[pr.Number] = shipment(nil, nil)
-		} else {
-			goSet[pr.Number] = shipment(deploy.RunID, &deploy.DeployedAt)
-		}
+		goSet[pr.Number] = shipmentOf(deploy)
 	}
 	return sqlSet, goSet
 }
@@ -371,6 +367,14 @@ func shipment(run *int64, at *time.Time) string {
 		return "no deploy yet"
 	}
 	return fmt.Sprintf("run %d at %s", *run, at.UTC().Format(time.RFC3339))
+}
+
+// shipmentOf is shipment of deploy, the deploy attributed to a pull request, nil for none.
+func shipmentOf(deploy *PullRequestDeploy) string {
+	if deploy == nil {
+		return shipment(nil, nil)
+	}
+	return shipment(deploy.RunID, &deploy.DeployedAt)
 }
 
 func describeWaiting(set map[int]string) string {

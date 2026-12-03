@@ -56,10 +56,12 @@ const (
 )
 
 // OutcomeOf is a conclusion as the Pipeline counts it, by the conclusion's class
-// (githubapp.ConclusionClass): a pass is a success, a fail a failure and cancelled is cancelled;
-// no result and a run still in progress are not counted, and the second result is false. Unlike
-// the prototype (pipeline.py:38-47), it counts startup_failure, action_required and stale as
-// failures (dispatch://INFRA-7389, the decision that they are a fail).
+// (githubapp.Conclusion.Class): a pass is a success, a fail a failure and cancelled is cancelled;
+// no result and a run still in progress are not counted, and the second result is false. It reads
+// stored conclusions, which hold only the values their columns take: success, failure and
+// cancelled for a run, and skipped and timed_out too for a job. The intake and the reconcile store
+// any other conclusion as none (delivery.StoredRun and delivery.RunJobs), so startup_failure,
+// action_required and stale reach no measure.
 func OutcomeOf[C ~string](conclusion *C) (Outcome, bool) {
 	if conclusion == nil {
 		return "", false

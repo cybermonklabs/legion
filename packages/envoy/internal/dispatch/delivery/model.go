@@ -40,8 +40,8 @@ type DeliverySettings struct {
 // Production is the rule that names a run's production job and says whether it applied: the job
 // names the settings list (a deploy repository that renamed its job lists both, so history and new
 // runs count), and the step whose success means a successful job applied, nil when the settings name
-// none. Every reader of a deploy (containment, the waiting list, the production cell, the Pipeline
-// card) goes through it.
+// none. Every reader of a run's production job (ProductionApplies, RecordProductionDeploys, the
+// production cell, the Pipeline card) goes through it.
 type Production struct {
 	JobNames  []string
 	ApplyStep *string
@@ -264,11 +264,13 @@ type DeliveryRunJob struct {
 	ApplyStepConclusion *DeliveryJobConclusion `json:"apply_step_conclusion"`
 }
 
-// DeployedStatus is a population pull request's deploy state: "not_tracked" for a PR outside the
-// configured deploy repository (nothing is watching it -- never "waiting", which would inflate a
-// count that should only ever shrink to zero as deploys catch up); "deployed" once a qualifying
-// apply exists; "waiting" otherwise. A branded type (not a bare string), matching the contract's
-// own closed union (`packages/contracts/src/dispatch-api.ts`'s `DeployedStatus` literal type).
+// DeployedStatus is a population pull request's deploy state (ComputeDeployedStatus):
+// "not_tracked" for a PR of a repository that is neither the configured deploy repository nor one
+// that has a deploy (nothing is watching it -- never "waiting", which would inflate a count that
+// should only ever shrink to zero as deploys catch up); "deployed" for a PR with an attributed
+// deploy (pull_request_deploys); "waiting" otherwise. A branded type (not a bare string), matching
+// the contract's own closed union (`packages/contracts/src/dispatch-api.ts`'s `DeployedStatus`
+// literal type).
 type DeployedStatus string
 
 const (
@@ -334,7 +336,7 @@ type DeliveryRunProductionView struct {
 	CompletedAt *time.Time             `json:"completed_at"`
 }
 
-// DeliveryShippedPRView is one population pull request a deploy run shipped first.
+// DeliveryShippedPRView is one population pull request attributed to a deploy run's deploy.
 type DeliveryShippedPRView struct {
 	ID    string `json:"id"`
 	Title string `json:"title"`

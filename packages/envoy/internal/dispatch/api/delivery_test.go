@@ -242,7 +242,7 @@ func TestDeliveryProductionRuleSelectsLaterAppliedListedJob(t *testing.T) {
 	if err != nil {
 		t.Fatalf("list waiting pull requests: %v", err)
 	}
-	if len(waiting) != 1 || waiting[0].DeployRun == nil || *waiting[0].DeployRun != run.RunID || waiting[0].DeployedAt == nil || !waiting[0].DeployedAt.Equal(appliedAt) {
+	if len(waiting) != 1 || waiting[0].Deploy == nil || waiting[0].Deploy.RunID == nil || *waiting[0].Deploy.RunID != run.RunID || !waiting[0].Deploy.DeployedAt.Equal(appliedAt) {
 		t.Fatalf("SQL waiting result = %+v, want run %d at %s", waiting, run.RunID, appliedAt)
 	}
 	timing := measures.DeployJobs([]delivery.DeliveryRun{run}, map[int64][]delivery.DeliveryRunJob{run.RunID: jobs}, []measures.DeployJobCard{{

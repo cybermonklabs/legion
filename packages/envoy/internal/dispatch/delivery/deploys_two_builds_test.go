@@ -74,6 +74,7 @@ func TestTheDeployStatementsOfTheBuildBeforeRunOnTheNewSchema(t *testing.T) {
 	if err != nil {
 		t.Fatalf("the old read of the live check issues: %v", err)
 	}
+	defer rows.Close()
 	for rows.Next() {
 		var key string
 		if err := rows.Scan(&key); err != nil {

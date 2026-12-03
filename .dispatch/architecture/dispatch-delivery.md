@@ -10,19 +10,23 @@ The views in `model.go` are what the Delivery page's reads answer: `GET /api/v1/
 
 A merged pull request is deployed by the first deploy of its repository whose commit holds its merge commit, whatever the times, for a pull request of any repository that has deploys (`deploy_attribution.go`).
 The reconcile's attribution step (`Reconcile.reconcileDeployAttribution`) stores that deploy in `pull_request_deploys`, one row for each pull request, never updated or deleted, so a rollback ships nothing again.
-A pass reads at most 200 pull requests, oldest merge first, and spends at most 100 GitHub calls: it asks `Branches.CommitHolds` about each deploy recorded at or after the merge, oldest first, until one holds it.
+A pass reads at most 200 pull requests, oldest merge first, and spends at most 100 GitHub calls: it asks `Branches.CommitHolds` about each deploy of the pull request's repository recorded and deployed at or after the merge, oldest deploy first, until one holds it.
+A deploy made before the merge cannot hold the merge commit, so the bound changes no attribution; `recorded_at` covers a sender's `deployed_at` later than the truth, and `deployed_at` covers a row recorded late, such as the first `RecordProductionDeploys` pass, which records every earlier deploy at once.
 `CommitHolds` answers from `commit_holds` first, else from `githubapp.Client.CommitOnBranch`, which reads page 2 of GitHub's compare with one commit and decodes only `status`.
-An unknown answer (a rate limit, an unreadable repository, a 5xx) leaves the pull request listed for the next pass.
+An unknown answer (a rate limit, an unreadable repository, a 5xx) leaves the pull request listed for the next pass and skips the later pull requests of its repository for the rest of the pass, so a repository GitHub does not answer for costs one call a pass.
 Every reader of a pull request's deploy (the timeline's pull requests and deploy runs, `Deploys.ShippedBy`, the measures, the SQL waiting line and `RecordDeployedEvents`) joins the stored row (`pullRequestShipJoin`), and none decides by time.
 A repository that has a row in `deploys` is tracked (`ComputeDeployedStatus`), and its pull request with no row waits.
 
 A deploy write (`RecordDeploy` from the deploy routes, `RecordProductionDeploys` from the intake and the reconcile) takes the advisory lock of its repository and program alone, inserts the row and commits; it takes no issue-owner lock.
-A deploy of a new build owes its `deploy.recorded` events (`fanned_out_at` null), and the write wakes the fan-out worker (`RunDeployFanOut`, `dispatch_deploy_fan_out`), which also scans each minute.
+Every new deploy `RecordDeploy` records owes its `deploy.recorded` events (`fanned_out_at` null), a config-only roll at a new generation included.
+A deploy `RecordProductionDeploys` records owes them when its commit is not the program's current deploy's (a rerun of the current build owes none), except in the repository's first such pass, which records every earlier deploy run at once and owes none.
+The write that records a deploy owing events wakes the fan-out worker (`RunDeployFanOut`, `dispatch_deploy_fan_out`), which also scans each minute.
 The worker announces one deploy at a time, oldest first, under `for no key update skip locked`, so two processes never take one deploy: each transaction reads the next 50 open issues with a live production or graph result after its cursor, filtered by repository in SQL, takes their owner locks, appends the events and moves the cursor.
 A deploy carries an optional `generation`, `image_digest` and `config_fingerprint`.
 With a generation, the deploy is keyed by its repository, program and generation: the same generation again records nothing, one below the program's newest is `DeployNotNewest`, and any other is a new deploy whatever its commit, so a config-only roll opens a new observation window.
 
-`githubapp.Conclusion` holds the 11 conclusions GitHub documents for a check run, a check suite, a job and a workflow run, each with one class (pass, fail, no result, cancelled or not completed); the intake, the measures and the results read class a conclusion by it.
+`githubapp.Conclusion` holds the 11 conclusions GitHub documents for a check run, a check suite, a job and a workflow run, each with one class (pass, fail, no result, cancelled or not completed); the measures (`measures.OutcomeOf`) and the results read class a conclusion by `Conclusion.Class`.
+The intake and the reconcile store only the conclusions the columns take, `success`, `failure` and `cancelled` in `delivery_runs` and `skipped` and `timed_out` too in `delivery_run_jobs`, and any other as none (`mapRunConclusion`, `mapJobConclusion`), so no measure sees `startup_failure`, `action_required` or `stale`.
 
 A GitHub delivery can reach the intake more than once.
 `applied_deliveries` records each effect a delivery applied, keyed by GitHub's delivery id (the envelope's `SourceEventID`) and the effect's name, in the effect's own transaction (`claimEffect`, `appliedOnce`): a delivery seen again writes none of the effects it applied, and a failed apply records nothing.

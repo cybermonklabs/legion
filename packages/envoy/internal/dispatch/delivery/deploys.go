@@ -9,7 +9,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -257,39 +256,4 @@ func RecordProductionDeploys(ctx context.Context, pool *store.Pool, settings Del
 		return 0, err
 	}
 	return len(candidates), nil
-}
-
-// liveCheckIssues reads stored result attributes, never a document: the open issues, after the key
-// after and at most limit of them in key order, that hold a live production or graph result of
-// program, as the recording issue or as the check's owner, and that resolve to repo. The
-// repository is resolved in the same statement (refs.IssueRepoTerms), so a page of issues costs
-// one statement; an issue whose parent chain runs past refs.IssueDepthCap resolves to none.
-func liveCheckIssues(ctx context.Context, q Querier, repo, program, after string, limit int) ([]string, error) {
-	rows, err := q.Query(ctx, `with recursive subjects as (
-			select distinct candidate.issue_key as key
-			from check_results r
-			cross join lateral (values (r.issue_key), (r.check_issue_key)) candidate(issue_key)
-			where r.check_subject in ('production', 'graph')
-				and (r.check_program = $1 or r.check_program = '')
-				and not exists (select 1 from check_result_retractions x where x.result_id = r.id)
-		), `+refs.IssueRepoTerms+`
-		select i.key
-		from issues i `+refs.IssueRepoJoin+`
-		where i.key in (select key from subjects) and i.closed_at is null and i.key > $3
-			and not `+refs.IssueRepoTooDeep+` and lower(`+refs.IssueRepoResolved+`) = lower($2)
-		order by i.key
-		limit $4`, program, repo, after, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var issues []string
-	for rows.Next() {
-		var issue string
-		if err := rows.Scan(&issue); err != nil {
-			return nil, err
-		}
-		issues = append(issues, issue)
-	}
-	return issues, rows.Err()
 }

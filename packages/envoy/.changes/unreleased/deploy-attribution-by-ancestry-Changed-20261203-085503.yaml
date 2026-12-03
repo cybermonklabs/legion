@@ -12,9 +12,10 @@ body: |-
   and `POST /api/v2/deploys` take an optional `generation`, `image_digest` and
   `config_fingerprint`: a deploy with a generation is keyed by repository, program and generation,
   so a config-only roll records a new deploy and opens a new observation window. One type holds
-  GitHub's 11 conclusions with one class each; the measures now count `startup_failure`,
-  `action_required` and `stale` as failures, as the results read does. The intake applies each
-  effect of a GitHub delivery once, keyed by its delivery id, for seven days.
+  GitHub's 11 conclusions with one class each, by which the measures and the results read class a
+  conclusion; the intake stores only the conclusions its columns take (`success`, `failure` and
+  `cancelled`, and for a job `skipped` and `timed_out` too) and any other as none. The intake
+  applies each effect of a GitHub delivery once, keyed by its delivery id, for seven days.
 time: 2026-12-03T08:55:03Z
 custom:
     Issue: deploy-attribution-by-ancestry

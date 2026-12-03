@@ -287,7 +287,8 @@ func (r *Reconcile) runOnce(ctx context.Context) {
 	// The runs backfills log and resume their own failures and never reach record(): a rate limit
 	// one meets must not hold last_reconcile_at or set last_error while every regular step
 	// succeeded. Each walks at most backfillWindowsPerPass hours a pass. The created_at backfill
-	// reads deploy runs alone, since containment is the one reader of a run's creation.
+	// reads deploy runs alone, since only the reads of deploy runs (a window's apply runs and
+	// ReadLatestShipBefore) read a run's creation.
 	r.backfillRuns(ctx, backfillStep(DeliveryRunKindDeploy), owner, repo, settings.DeployRepo, settings.DeployWorkflowPath, DeliveryRunKindDeploy, production, now)
 	if settings.PRChecksWorkflowPath != settings.DeployWorkflowPath {
 		r.backfillRuns(ctx, backfillStep(DeliveryRunKindPRChecks), owner, repo, settings.DeployRepo, settings.PRChecksWorkflowPath, DeliveryRunKindPRChecks, production, now)
@@ -952,9 +953,8 @@ func (r *Reconcile) reconcileRun(ctx context.Context, owner, repo, repoFull stri
 	return UpsertRunJobs(ctx, r.pool, repoFull, run.RunID, jobs, JobsComplete(jobs))
 }
 
-// mapRunConclusionPtr adapts mapRunConclusion (which intake.go calls with the envelope's raw
-// string, always present) to FetchedRun.Conclusion's pointer (nil while a run is still in
-// progress).
+// mapRunConclusionPtr is mapRunConclusion of FetchedRun.Conclusion's pointer, nil while a run is
+// still in progress: the conclusion every fetched run stores (StoredRun).
 func mapRunConclusionPtr(raw *string) *DeliveryRunConclusion {
 	if raw == nil {
 		return nil

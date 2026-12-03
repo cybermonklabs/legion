@@ -259,11 +259,13 @@ func markHeadNotStored(err error) error {
 // (ReadThroughCommitPulls). Both statements are `on conflict … do update`, so a write made
 // again writes the same pair and costs nothing.
 //
-// A write with nothing to pair and no event to append — an open pull request an incomplete read
-// wrote, a merge whose base branch or merge commit nobody read — runs its one statement on the
-// pool as it always did. A transaction around a single statement buys nothing and costs a round
-// trip at each end, and every caller of this function makes far more writes of that shape than
-// of the other.
+// A write with nothing to pair, no event to append and no delivery id in ctx — an open pull
+// request an incomplete read wrote, a merge whose base branch or merge commit nobody read — runs
+// its one statement on the pool. A transaction around a single statement buys nothing and costs a
+// round trip at each end, and every caller of this function makes far more writes of that shape
+// than of the other. A write with a delivery id in ctx (deliveryIDOf: the intake's) opens a
+// transaction even so, to claim its effect (claimEffect, effectPullRequestHead) beside the row,
+// so a delivery seen again writes the head no second time.
 //
 // broker is what the attribution's own events are appended through, and it may be nil: a nil
 // broker writes the row and appends nothing, so a caller that holds none hands over nothing

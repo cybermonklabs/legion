@@ -55,8 +55,8 @@ type Run struct {
 	StartedAt         time.Time
 	Conclusion        *delivery.DeliveryRunConclusion
 	ReachedProduction bool // the production job concluded success (delivery.ProductionApplies found it)
-	// ShippedPRs is every population PR whose first shipping apply is this run, whenever it
-	// merged and before facets (delivery.Deploys.ShippedBy).
+	// ShippedPRs is every population PR attributed to this run's deploy, whenever it merged and
+	// before facets (delivery.Deploys.ShippedBy).
 	ShippedPRs int
 }
 
@@ -251,8 +251,8 @@ func windowDays(window Window) []time.Time {
 
 // DeployFrequencyDay is deploy-frequency's part of one UTC day, from the deploy runs started that
 // day (dora.ts:169-174): the runs that reached production, a cancelled one included, with how many
-// of those shipped a pull request in CountWithPRs. A deploy shipped a pull request when it is the
-// first shipping apply of any population pull request, whenever that pull request merged
+// of those shipped a pull request in CountWithPRs. A deploy shipped a pull request when any
+// population pull request is attributed to it, whenever that pull request merged
 // (Run.ShippedPRs): with_prs is the deploy's own, so the delivery routes and the day rows count
 // one deploy alike in every window that holds it. Counting only the pull requests merged inside
 // the window would count a deploy that shipped only pull requests merged before a window as one

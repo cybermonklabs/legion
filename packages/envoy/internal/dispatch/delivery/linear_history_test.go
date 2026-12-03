@@ -25,7 +25,7 @@ func attributeLinearHistory(t *testing.T, ctx context.Context, pool *store.Pool,
 		}
 	}
 	epoch := time.Unix(0, 0)
-	runs, err := listRuns(ctx, pool, repo, DeliveryRunKindDeploy, "main", epoch, nil)
+	runs, err := listRuns(ctx, pool, repo, DeliveryRunKindDeploy, "main", epoch)
 	if err != nil {
 		t.Fatalf("read the deploy runs: %v", err)
 	}
@@ -55,6 +55,7 @@ func attributeLinearHistory(t *testing.T, ctx context.Context, pool *store.Pool,
 	if err != nil {
 		t.Fatalf("read the pull requests: %v", err)
 	}
+	defer rows.Close()
 	var numbers []int32
 	var merges []string
 	var deploys []int64

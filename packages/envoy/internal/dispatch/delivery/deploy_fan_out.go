@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -101,7 +102,7 @@ func fanOutBatch(ctx context.Context, pool *store.Pool, broker *events.Broker) (
 	if err := broker.LockOwners(ctx, tx, owners...); err != nil {
 		return 0, false, err
 	}
-	events := make([]model.Event, 0, len(owners))
+	recorded := make([]model.Event, 0, len(owners))
 	for _, owner := range owners {
 		owner.Type, owner.Actor = "deploy.recorded", deploy.RecordedBy
 		owner.Payload = struct {
@@ -115,7 +116,7 @@ func fanOutBatch(ctx context.Context, pool *store.Pool, broker *events.Broker) (
 		if err != nil {
 			return 0, false, err
 		}
-		events = append(events, event)
+		recorded = append(recorded, event)
 	}
 	if len(issues) < DeployFanOutBatch {
 		_, err = tx.Exec(ctx, `update deploys set fanned_out_at = now(), fan_out_cursor = null where id = $1`, deploy.ID)
@@ -128,8 +129,36 @@ func fanOutBatch(ctx context.Context, pool *store.Pool, broker *events.Broker) (
 	if err := tx.Commit(ctx); err != nil {
 		return 0, false, err
 	}
-	for _, event := range events {
+	for _, event := range recorded {
 		broker.Publish(event)
 	}
-	return len(events), true, nil
+	return len(recorded), true, nil
+}
+
+// liveCheckIssues reads stored result attributes, never a document: the open issues, after the key
+// after and at most limit of them in key order, that hold a live production or graph result of
+// program, as the recording issue or as the check's owner, and that resolve to repo. The
+// repository is resolved in the same statement (refs.IssueRepoTerms), for the open issues after
+// the cursor alone, so a page of issues costs one statement; an issue whose parent chain runs past
+// refs.IssueDepthCap resolves to none.
+func liveCheckIssues(ctx context.Context, q Querier, repo, program, after string, limit int) ([]string, error) {
+	rows, err := q.Query(ctx, `with recursive subjects as (
+			select distinct candidate.issue_key as key
+			from check_results r
+			cross join lateral (values (r.issue_key), (r.check_issue_key)) candidate(issue_key)
+			join issues issue on issue.key = candidate.issue_key and issue.closed_at is null and issue.key > $3
+			where r.check_subject in ('production', 'graph')
+				and (r.check_program = $1 or r.check_program = '')
+				and not exists (select 1 from check_result_retractions x where x.result_id = r.id)
+		), `+refs.IssueRepoTerms+`
+		select i.key
+		from issues i `+refs.IssueRepoJoin+`
+		where i.key in (select key from subjects)
+			and not `+refs.IssueRepoTooDeep+` and lower(`+refs.IssueRepoResolved+`) = lower($2)
+		order by i.key
+		limit $4`, program, repo, after, limit)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
 }

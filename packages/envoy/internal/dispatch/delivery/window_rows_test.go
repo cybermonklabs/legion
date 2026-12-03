@@ -101,7 +101,7 @@ func TestAWindowsReadAnswersWhatItsTwoReadsAnswer(t *testing.T) {
 						t.Fatalf("%s: apply run %d's jobs = %v, want %v", label, run.RunID, jobNames(got), jobNames(want))
 					}
 				}
-				if got, want := shippedIDs(deploys.ShippedBy(merged)), shippedIDs(wantDeploys.ShippedBy(wantMerged)); !reflect.DeepEqual(got, want) {
+				if got, want := shippedIDs(deploys.ShippedBy(merged.PullRequests)), shippedIDs(wantDeploys.ShippedBy(wantMerged.PullRequests)); !reflect.DeepEqual(got, want) {
 					t.Fatalf("%s: the deploys ship %v, over every apply run %v", label, got, want)
 				}
 				shippedAfterEnd += truth.check(t, label, settings, from, to, merged, deploys)
@@ -144,7 +144,7 @@ type windowTruth struct {
 func readWindowTruth(t *testing.T, ctx context.Context, pool *store.Pool, production Production) windowTruth {
 	t.Helper()
 	epoch, end := time.Unix(0, 0), time.Date(2100, 1, 1, 0, 0, 0, 0, time.UTC)
-	runs, err := listRuns(ctx, pool, waitingRepo, DeliveryRunKindDeploy, "main", epoch, nil)
+	runs, err := listRuns(ctx, pool, waitingRepo, DeliveryRunKindDeploy, "main", epoch)
 	if err != nil {
 		t.Fatalf("read every deploy run on main: %v", err)
 	}
@@ -195,7 +195,7 @@ func (h windowTruth) check(t *testing.T, label string, settings DeliverySettings
 	if !slices.Equal(gotWindow, wantWindow) {
 		t.Fatalf("%s: the window's pull requests = %v, want those stored as merged in it, %v", label, gotWindow, wantWindow)
 	}
-	for _, pr := range deploys.Earlier.PullRequests {
+	for _, pr := range deploys.Earlier {
 		read[id(pr)] = true
 	}
 	deployIDs := map[int64]bool{}
@@ -229,7 +229,7 @@ func (h windowTruth) check(t *testing.T, label string, settings DeliverySettings
 			}
 		}
 	}
-	gotShipped := shippedIDs(deploys.ShippedBy(merged))
+	gotShipped := shippedIDs(deploys.ShippedBy(merged.PullRequests))
 	for _, ids := range gotShipped {
 		slices.Sort(ids)
 	}
@@ -493,10 +493,10 @@ func TestTheEarlierPullRequestsAreTheDeployRepositorysAloneBeforeTheRowCap(t *te
 	if len(deploys.Applies) != 1 || deploys.Applies[0].RunID != 1 {
 		t.Fatalf("the window's deploys = %+v, want run 1 alone", deploys.Applies)
 	}
-	if earlier := deploys.Earlier.PullRequests; len(earlier) != 1 || earlier[0].Repo != waitingRepo || earlier[0].Number != 1 {
+	if earlier := deploys.Earlier; len(earlier) != 1 || earlier[0].Repo != waitingRepo || earlier[0].Number != 1 {
 		t.Fatalf("the earlier pull requests number %d, want %s#1 alone: another repository's pull requests must not stand in them or fill their cap", len(earlier), waitingRepo)
 	}
-	if got, want := shippedIDs(deploys.ShippedBy(merged)), map[int64][]string{1: {waitingRepo + "#1"}}; !reflect.DeepEqual(got, want) {
+	if got, want := shippedIDs(deploys.ShippedBy(merged.PullRequests)), map[int64][]string{1: {waitingRepo + "#1"}}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the deploys ship %v, want %v", got, want)
 	}
 	if got := merged.PullRequests; len(got) != 1 || got[0].Repo != "acme/other" || got[0].Number != 2 {
@@ -541,7 +541,7 @@ func TestEachDaysEarlierPullRequestsAreBoundedByTheirOwnWindow(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadDaysDeploys with %d pull requests, the bound, in the first day's earlier window %s: %v", maxPullRequestsPerWindow, firstWindow, err)
 	}
-	first, second := read.Deploys[0].Earlier.PullRequests, read.Deploys[1].Earlier.PullRequests
+	first, second := read.Deploys[0].Earlier, read.Deploys[1].Earlier
 	if len(first) != maxPullRequestsPerWindow || first[0].Number != 1001 || first[len(first)-1].Number != 1000+maxPullRequestsPerWindow {
 		t.Fatalf("the first day's earlier pull requests number %d, want %s#1001 to #%d, every one of its window's, oldest merge first", len(first), waitingRepo, 1000+maxPullRequestsPerWindow)
 	}
@@ -549,11 +549,10 @@ func TestEachDaysEarlierPullRequestsAreBoundedByTheirOwnWindow(t *testing.T) {
 		t.Fatalf("the second day's earlier pull requests number %d, want %s#1 alone", len(second), waitingRepo)
 	}
 	shipped := func(day int) map[int64][]string {
-		window, err := read.Applies.Since(days[day])
-		if err != nil {
+		if _, err := read.Applies.Since(days[day]); err != nil {
 			t.Fatalf("the apply runs of %s: %v", days[day].Format(time.DateOnly), err)
 		}
-		return shippedIDs(read.Deploys[day].ShippedBy(MergedRows{ApplyRuns: window.Runs, ApplyJobs: window.Jobs}))
+		return shippedIDs(read.Deploys[day].ShippedBy(nil))
 	}
 	newest := fmt.Sprintf("%s#%d", waitingRepo, 1000+maxPullRequestsPerWindow)
 	if got := shipped(0); len(got) != 1 || len(got[1]) != maxPullRequestsPerWindow || got[1][len(got[1])-1] != newest {
@@ -573,19 +572,19 @@ func TestEachDaysEarlierPullRequestsAreBoundedByTheirOwnWindow(t *testing.T) {
 	refused := read.Refused[0]
 	if refused == nil {
 		t.Fatalf("ReadDaysDeploys answered %d earlier pull requests of the first day and refused none: its window %s holds %d, past the bound of %d, and the share the second day's window leaves unused is not the first's",
-			len(read.Deploys[0].Earlier.PullRequests), firstWindow, maxPullRequestsPerWindow+1, maxPullRequestsPerWindow)
+			len(read.Deploys[0].Earlier), firstWindow, maxPullRequestsPerWindow+1, maxPullRequestsPerWindow)
 	}
 	if !refused.From.Equal(time.Time{}) || !refused.To.Equal(days[0]) || refused.Repo != waitingRepo || refused.Bound != maxPullRequestsPerWindow ||
 		!strings.Contains(refused.String(), firstWindow) || !strings.Contains(refused.String(), strconv.Itoa(maxPullRequestsPerWindow)) {
 		t.Fatalf("ReadDaysDeploys refused the first day as %q, want the window of its earlier rows %s of %s and the bound %d", refused, firstWindow, waitingRepo, maxPullRequestsPerWindow)
 	}
 	if !reflect.DeepEqual(read.Deploys[0], Deploys{}) {
-		t.Fatalf("ReadDaysDeploys answered %d deploy runs and %d earlier pull requests of the refused first day, want none", len(read.Deploys[0].Started.Runs), len(read.Deploys[0].Earlier.PullRequests))
+		t.Fatalf("ReadDaysDeploys answered %d deploy runs and %d earlier pull requests of the refused first day, want none", len(read.Deploys[0].Started.Runs), len(read.Deploys[0].Earlier))
 	}
 	if read.Refused[1] != nil {
 		t.Fatalf("ReadDaysDeploys refused the second day too (%s), want it answered as before", read.Refused[1])
 	}
-	if second := read.Deploys[1].Earlier.PullRequests; len(second) != 1 || second[0].Repo != waitingRepo || second[0].Number != 1 {
+	if second := read.Deploys[1].Earlier; len(second) != 1 || second[0].Repo != waitingRepo || second[0].Number != 1 {
 		t.Fatalf("beside the first day's refusal, the second day's earlier pull requests number %d, want %s#1 alone", len(second), waitingRepo)
 	}
 	if got, want := shipped(1), map[int64][]string{2: {waitingRepo + "#1"}}; !reflect.DeepEqual(got, want) {

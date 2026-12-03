@@ -433,40 +433,26 @@ func ForgetAttributionInputs(ctx context.Context, pool *store.Pool, repo string,
 	return nil
 }
 
-// WaitingPullRequest is one pull request ListPullRequestsWaitingAt answers, with the run of the
-// deploy that later shipped it and when, both nil while it still waits; DeployRun is nil too for a
-// deploy a route recorded, which has no run.
-type WaitingPullRequest struct {
-	DeliveryPullRequest
-	DeployRun  *int64
-	DeployedAt *time.Time
-}
-
 // ListPullRequestsWaitingAt lists the deploy repository's pull requests merged before at that had
 // not shipped by then, oldest merge first and those merged in one instant by id (as
 // ListPullRequestsInWindow orders them), up to maxPullRequestsPerWindow, each with the deploy that
-// shipped it afterwards: what the timeline's waiting line starts its window from. A pull request
-// had shipped by at where its stored deploy (pull_request_deploys, the first deploy whose commit
-// holds its merge) was deployed before at, and waits where it has none.
-func ListPullRequestsWaitingAt(ctx context.Context, pool *store.Pool, deployRepo string, at time.Time) ([]WaitingPullRequest, error) {
+// shipped it afterwards (DeliveryPullRequest.Deploy, nil while it still waits): what the
+// timeline's waiting line starts its window from. A pull request had shipped by at where its
+// stored deploy (pull_request_deploys, the first deploy whose commit holds its merge) was deployed
+// before at, and waits where it has none.
+func ListPullRequestsWaitingAt(ctx context.Context, pool *store.Pool, deployRepo string, at time.Time) ([]DeliveryPullRequest, error) {
 	rows, err := pool.Query(ctx, pullRequestsWaitingAtQuery, deployRepo, at, maxPullRequestsPerWindow)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	waiting := []WaitingPullRequest{}
+	waiting := []DeliveryPullRequest{}
 	for rows.Next() {
-		var w WaitingPullRequest
 		pr, err := scanShippedPullRequest(rows)
 		if err != nil {
 			return nil, err
 		}
-		if pr.Deploy != nil {
-			deployedAt := pr.Deploy.DeployedAt
-			w.DeployRun, w.DeployedAt = pr.Deploy.RunID, &deployedAt
-		}
-		w.DeliveryPullRequest = pr
-		waiting = append(waiting, w)
+		waiting = append(waiting, pr)
 	}
 	return waiting, rows.Err()
 }
@@ -1127,29 +1113,22 @@ func collectJobsByRun(ctx context.Context, q Querier, runs int, query string, ar
 const maxRunsPerWindow = 50_000
 
 // listRuns lists every run of kind on repo that GitHub created at since or later (runCreatedAt),
-// and with until set only those created before it, oldest creation first, narrowed to one head
-// branch when branch is non-empty (a null head_branch never matches it): the production applies'
-// input (ProductionApplies), which ReadMergedRows reads with "main", since a production job on
-// another branch ships no pull request, and with until the runs created before a window that its
-// deploys' shipped sets read (ReadDeploys). It reads by creation rather than by head commit time
-// because creation bounds what a run can ship: a run whose commit holds a merge made in the window
-// was created after that merge's commit reached main, while its head commit, which a merge queue
-// writes before the merge is recorded, can be timed before the window's start.
-// delivery_runs_kind_created indexes (repo, kind, runCreatedAt) to match this exact
-// filter/order. The bound is written into the statement only when it is set, so the plan of the
-// read with no bound keeps no test of an empty parameter.
-func listRuns(ctx context.Context, q Querier, repo string, kind DeliveryRunKind, branch string, since time.Time, until *time.Time) ([]DeliveryRun, error) {
-	bound, arguments := "", []any{repo, string(kind), since, branch, maxRunsPerWindow}
-	if until != nil {
-		bound, arguments = ` and `+runCreatedAt+` < $6`, append(arguments, *until)
-	}
+// oldest creation first, narrowed to one head branch when branch is non-empty (a null head_branch
+// never matches it): the production applies' input (ProductionApplies), which ReadApplyRows reads
+// with "main", since the delivery timeline records a deploy of a production job on main alone.
+// It reads by creation rather than by head commit time because creation bounds which merges a
+// run's commit can hold: a run whose commit holds a merge made in the window was created after
+// that merge's commit reached main, while its head commit, which a merge queue writes before the
+// merge is recorded, can be timed before the window's start. delivery_runs_kind_created indexes
+// (repo, kind, runCreatedAt) to match this exact filter/order.
+func listRuns(ctx context.Context, q Querier, repo string, kind DeliveryRunKind, branch string, since time.Time) ([]DeliveryRun, error) {
 	rows, err := q.Query(ctx, `
 		select `+RunColumns+`
 		from delivery_runs r
-		where r.repo = $1 and r.kind = $2 and `+runCreatedAt+` >= $3`+bound+` and ($4 = '' or r.head_branch = $4)
+		where r.repo = $1 and r.kind = $2 and `+runCreatedAt+` >= $3 and ($4 = '' or r.head_branch = $4)
 		order by `+runCreatedAt+`, r.run_id
 		limit $5
-	`, arguments...)
+	`, repo, string(kind), since, branch, maxRunsPerWindow)
 	if err != nil {
 		return nil, err
 	}
@@ -1158,10 +1137,9 @@ func listRuns(ctx context.Context, q Querier, repo string, kind DeliveryRunKind,
 
 // windowApplyRunsCreated is the creation of a window's apply runs (listWindowRuns) over the alias
 // r: at $2, the window's start, or later, and no later than firstShipCompletion's bound of the
-// deploy runs created at or after $3, the window's end. A pull request merged before the end, the
-// window's own and those merged before it that its deploys can ship (Deploys.Earlier), ships first
-// with a run created by that bound or with none, so a run created after it decides nothing a
-// route answers; and the measures of a window in the past read every run from its start to the
+// deploy runs created at or after $3, the window's end. The timeline lists the runs started in the
+// window, and a run created after the window's end started after it too, so a run past the bound
+// shows on no route; and the measures of a window in the past read every run from its start to the
 // present without it, twice the window's own for the 84-day compare range, which cost 37 to 49 ms
 // of its first paint at INFRA's size (dispatch://INFRA-2916, R8). A window ending at the present
 // holds no run created after it, so nothing bounds it. $4 and $5 are Production.JobNames and
