@@ -213,6 +213,8 @@ function matchOverlapping(
   const limit = overlapLimit(groups, rows, start, end);
   if (limit === 0) return;
   const candidateCount = groups.reduce((count, group) => count + group.candidates.length, 0);
+  const expansionCap = (end - start) * candidateCount;
+  let expansionsLeft = expansionCap;
   const pending: MatchProgress[] = [
     {
       rowIndex: start,
@@ -238,6 +240,10 @@ function matchOverlapping(
     if (row === undefined) continue;
     const state = `${rowIndex}:${cursors.join(",")}`;
     if ((seen.get(state) ?? -1) >= count) continue;
+    // A better path to the same cursors expands again, so it also costs one expansion.
+    if (expansionsLeft === 0)
+      throw new Error(`overlapping pod matching reached its ${expansionCap}-state search cap`);
+    expansionsLeft--;
     seen.set(state, count);
 
     const nextRow = rowIndex + 1;
