@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -453,7 +454,12 @@ func (s *server) unsubscribeSession(
 }
 
 // writeEnvoyError answers a listener failure: the listener's refilling answer as 503
-// ENVOY_REFILLING (writeEnvoyRefilling), any other ErrUnavailable as 503 ENVOY_UNAVAILABLE.
+// ENVOY_REFILLING (writeEnvoyRefilling), any other ErrUnavailable as 503 ENVOY_UNAVAILABLE, and
+// any other error as writeHandlerError answers it. An ErrUnavailable that is the request's own
+// client closing it - a read that left while it waited on the shared roster fetch
+// (readRouteRoster) - is answered the same 503, but its access-log line says 499: the client's
+// leaving is no fault of the listener's (accesslog.ClosedByClient). Every other ErrUnavailable,
+// a listener that did not answer within its bound among them, stays the 503 it is.
 func (s *server) writeEnvoyError(w http.ResponseWriter, r *http.Request, err error) {
 	var refilling *envoy.RefillingError
 	if errors.As(err, &refilling) {
@@ -461,6 +467,7 @@ func (s *server) writeEnvoyError(w http.ResponseWriter, r *http.Request, err err
 		return
 	}
 	if errors.Is(err, envoy.ErrUnavailable) {
+		accesslog.ClosedByClient(w, err)
 		writeError(w, r, apicode.EnvoyUnavailable, err.Error())
 		return
 	}

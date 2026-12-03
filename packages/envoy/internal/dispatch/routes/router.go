@@ -666,10 +666,20 @@ func (r *router) apiGithubRest(w http.ResponseWriter, req *http.Request) {
 }
 
 // login is the signed-in person the request's cookie names, and the caller its access-log line
-// names: the /auth routes and the GitHub proxy resolve their caller here and nowhere else.
+// names: the /auth routes and the GitHub proxy resolve their caller here and nowhere else. A
+// failure is answered as identity.WriteError answers it. The cookie's session is read on the
+// request's context (CookieIdentity.Login), so a client that leaves during that read ends it: the
+// answer is the same, but the line says 499, since the client's leaving is no server fault
+// (accesslog.ClosedByClient). Any other failure that is not a refusal of the request's
+// credential (identity.Refusal's 500 IDENTITY_ERROR: the session store's, the membership's or
+// the people store's own error) is logged with its error, so a 500 says what it failed on.
 func (r *router) login(w http.ResponseWriter, req *http.Request) (string, bool) {
 	login, err := r.ctx.Identity.Login(req)
 	if err != nil {
+		closed := accesslog.ClosedByClient(w, err)
+		if code, _ := identity.Refusal(err); code == apicode.IdentityError && !closed {
+			slog.Warn("dispatch: resolve the request's person failed", "error", err)
+		}
 		identity.WriteError(w, err)
 		return "", false
 	}

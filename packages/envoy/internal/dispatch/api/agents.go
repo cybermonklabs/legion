@@ -102,11 +102,12 @@ func (s *server) listAgents(w http.ResponseWriter, r *http.Request) {
 // and false: the stored copy of the listener's sessions every process shares (readRouteRoster,
 // the route_roster row), at most routeRosterTTL (5 s) old, so one listener call serves agents
 // lists and issue reads alike. A listener that did not answer answers 503 for as long as that copy
-// is a silence, a request that ends while it waits on the shared fetch answers 503 saying so, and
-// a failed read of the stored copy answers as the database's error. Once the process is shutting
-// down, a list the drain still serves asks the listener on its own request instead, since the
-// shared fetch runs on the process's lifetime and can no longer answer, and stores its answer
-// (fetchAndStoreRouteRoster), so GET /api/v2/agents pages the roster that request accepted.
+// is a silence, a request that ends while it waits on the shared fetch answers 503 saying so,
+// logged 499 where its own client closed it (writeEnvoyError), and a failed read of the stored
+// copy answers as the database's error. Once the process is shutting down, a list the drain still
+// serves asks the listener on its own request instead, since the shared fetch runs on the
+// process's lifetime and can no longer answer, and stores its answer (fetchAndStoreRouteRoster),
+// so GET /api/v2/agents pages the roster that request accepted.
 func (s *server) agentsRoster(w http.ResponseWriter, r *http.Request) (routeRoster, bool) {
 	if !s.requireAuthenticated(w, r) {
 		return routeRoster{}, false
