@@ -299,12 +299,13 @@ func (e *Engine) childrenHoldingSamePhaseStart(ctx context.Context, tx pgx.Tx, s
 
 // samePhaseExempt says whether R9 leaves alone a start of the step s's copy stands in that open
 // children would hold, because the role of that step stands on an entry a move out of retro or
-// merging raised (acceptedEntry), and answers that role's phases row. The role is that of the step
-// of s's own task (Walk.endingRole: the step at the task's place on a task with plan rows, the
-// phase's role on an issue with none), not the role of the first step that runs at the phase the
-// copy stands in, which at step, where every role of the deployment runs, can be another task's.
+// merging raised (acceptedEntry), and answers that role's phases row, read on s's walk
+// (phaseRowOn). The role is that of the step of s's own task (Walk.endingRole: the step at the
+// task's place on a task with plan rows, the phase's role on an issue with none), not the role of
+// the first step that runs at the phase the copy stands in, which at step, where every role of the
+// deployment runs, can be another task's.
 func (e *Engine) samePhaseExempt(ctx context.Context, tx pgx.Tx, s TaskScope) (record.PhaseRow, bool, error) {
-	entry, err := e.phaseRow(ctx, tx, s.issue.Key, s.walk.endingRole(s.issue.Phase))
+	entry, err := e.phaseRowOn(ctx, tx, s.issue, s.walk, s.walk.endingRole(s.issue.Phase))
 	if err != nil {
 		return record.PhaseRow{}, false, err
 	}
@@ -501,7 +502,7 @@ func (e *Engine) StopForChildren(ctx context.Context, tx pgx.Tx, issue record.Is
 		if err != nil {
 			return false, err
 		}
-		report, err := e.phaseRow(ctx, tx, issue.Key, accepted)
+		report, err := e.phaseRowOn(ctx, tx, issue, w, accepted)
 		if err != nil {
 			return false, err
 		}
@@ -687,7 +688,7 @@ func (e *Engine) ReturnFromChildren(ctx context.Context, tx pgx.Tx, issue record
 		if err != nil {
 			return err
 		}
-		if work, err = e.returnTask(ctx, tx, held, back.issue, at, pr, rebuilt); err != nil {
+		if work, err = e.returnTask(ctx, tx, held, back.issue, back.walk, at, pr, rebuilt); err != nil {
 			return err
 		}
 	}
@@ -706,7 +707,7 @@ func (e *Engine) ReturnFromChildren(ctx context.Context, tx pgx.Tx, issue record
 	}
 	e.logOnCommit(ctx, parentReturnsLine, "issue", issue.Key,
 		"tree", issue.Tree, "held", held.Start, "to", back.issue.Phase, "merged", merged)
-	if err := e.clearHandoff(ctx, tx, issue.Key, role); err != nil {
+	if _, err := e.clearHandoff(ctx, tx, back.issue, back.walk, role); err != nil {
 		return err
 	}
 	if err := e.start(ctx, tx, back, role, func(Standing) string { return work }, phase.AwaitingChildren, true); err != nil {
@@ -737,8 +738,9 @@ func (e *Engine) ReturnFromChildren(ctx context.Context, tx pgx.Tx, issue record
 // back on the task it held, which carries the reason its transition wrote. Either task names the
 // children of held that merged during the wait (mergedChildren).
 // at is the standing of the work in the phase back stands in (standingPart), which a task built
-// here carries as every start's task does.
-func (e *Engine) returnTask(ctx context.Context, tx pgx.Tx, held record.ChildrenWait, back record.Issue, at Standing, pr *record.PullRequest,
+// here carries as every start's task does, and w the walk of back's run, which the implementer's
+// row is read on (phaseRowOn).
+func (e *Engine) returnTask(ctx context.Context, tx pgx.Tx, held record.ChildrenWait, back record.Issue, w Walk, at Standing, pr *record.PullRequest,
 	rebuilt bool,
 ) (string, error) {
 	merged, err := e.mergedChildren(ctx, tx, back.Key, held.Children)
@@ -752,7 +754,7 @@ func (e *Engine) returnTask(ctx context.Context, tx pgx.Tx, held record.Children
 		}
 		return work, nil
 	}
-	implementer, err := e.phaseRow(ctx, tx, back.Key, claim.RoleImplementer)
+	implementer, err := e.phaseRowOn(ctx, tx, back, w, claim.RoleImplementer)
 	if err != nil {
 		return "", err
 	}
