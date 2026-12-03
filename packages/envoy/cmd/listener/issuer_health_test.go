@@ -9,18 +9,20 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // /healthz's issuer fields name each configured issuer's discovery and leave the answer they are
 // added to as it was: a pair that is not configured is null, a configured one is false until its
 // issuer is read, and the status code and every other field are the answer's own, a 503 included,
-// so the fields never decide the status. Each of healthzHandler's ways of writing an answer is
-// read: its own (the starting answer), writeDependencyHealth's (an unhealthy one), and
-// writeDependencyHealthWith's, whose extra fields the cutover marker's stall answer carries.
+// so the fields never decide the status. Three answers are read, each as writeHealth writes it:
+// the handler's own starting answer, a dependency's unhealthy one (dependencyHealth), and a
+// dependency's degraded one with extra fields (dependencyHealthWith), as the cutover marker's
+// stall answer carries.
 func TestTheHealthzIssuerFieldsNeverDecideTheAnswer(t *testing.T) {
 	t.Parallel()
 	auth := listenerAPIAuth{verifier: oidc.NewLazyVerifier("http://127.0.0.1:1", listenerTestAudience)}
-	issuers := func() map[string]any { return issuerHealthFields(auth) }
+	issuers := func(health *listenerwire.Health) { issuerHealthFields(auth, health) }
 	var starting atomic.Pointer[listenerDeps]
 	for _, c := range []struct {
 		name   string
@@ -40,7 +42,7 @@ func TestTheHealthzIssuerFieldsNeverDecideTheAnswer(t *testing.T) {
 			name: "an unhealthy dependency",
 			answer: func(w http.ResponseWriter) {
 				w.Header().Set("Content-Type", "application/json")
-				writeDependencyHealth(w, "session kv", errors.New("probe failed"), true, issuers)
+				writeHealth(w, dependencyHealth("session kv", errors.New("probe failed"), true), issuers)
 			},
 			status: http.StatusServiceUnavailable,
 			fields: map[string]string{"status": `"unhealthy"`, "error": `"session kv unavailable: probe failed"`},
@@ -49,8 +51,8 @@ func TestTheHealthzIssuerFieldsNeverDecideTheAnswer(t *testing.T) {
 			name: "a degraded dependency with extra fields",
 			answer: func(w http.ResponseWriter) {
 				w.Header().Set("Content-Type", "application/json")
-				writeDependencyHealthWith(w, "cutover marker read", errors.New("read failed"), false,
-					map[string]any{"bucket": "envoy_sessions", "key": "envoy.bucket"}, issuers)
+				writeHealth(w, dependencyHealthWith("cutover marker read", errors.New("read failed"), false,
+					listenerwire.Health{Bucket: "envoy_sessions", Key: "envoy.bucket"}), issuers)
 			},
 			status: http.StatusOK,
 			fields: map[string]string{"status": `"degraded"`, "error": `"cutover marker read unavailable: read failed"`,
