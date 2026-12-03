@@ -703,41 +703,75 @@ func awaitPollsCopyTuples(ctx context.Context, a *api, copyDocs []pollsCopyDoc) 
 	return nil
 }
 
+// pollsWrittenID is the id of what a keyed write of the polls seed made: the id its 2xx answer
+// names, or, for a write that landed with no answer to give (callResult.landed), the id of the
+// element of the list a GET of list answers whose field (under within, where within is not "")
+// holds text, as refReadBack finds a landed document by its name. Every body and question the
+// polls seed writes is one object's own, so at most one element holds it.
+func pollsWrittenID(ctx context.Context, a *api, res callResult, list, within, field, text string) (string, error) {
+	if !res.landed() {
+		if !res.ok() {
+			return "", fmt.Errorf("%d %s %v", res.status, trunc(res.body), res.err)
+		}
+		if id := idOf(res.body); id != "" {
+			return id, nil
+		}
+		return "", fmt.Errorf("no id in %s", trunc(res.body))
+	}
+	back := a.callRetry(ctx, http.MethodGet, list, who{}, nil)
+	if !back.ok() {
+		return "", fmt.Errorf("landed, and the read back of %s answered %d %s %v", list, back.status, trunc(back.body), back.err)
+	}
+	var rows []map[string]json.RawMessage
+	if err := json.Unmarshal(back.body, &rows); err != nil {
+		return "", fmt.Errorf("landed, and the read back of %s: %w", list, err)
+	}
+	for _, row := range rows {
+		if within != "" {
+			var inner map[string]json.RawMessage
+			if json.Unmarshal(row[within], &inner) != nil {
+				continue
+			}
+			row = inner
+		}
+		var got, id string
+		if json.Unmarshal(row[field], &got) == nil && got == text && json.Unmarshal(row["id"], &id) == nil && id != "" {
+			return id, nil
+		}
+	}
+	return "", fmt.Errorf("landed, and %s holds nothing whose %s is %q", list, field, text)
+}
+
 func writePollsReplyChains(ctx context.Context, a *api, chains []pollsChainPlan) ([]pollsReplyChain, error) {
 	out := make([]pollsReplyChain, len(chains))
 	g, gctx := errgroup.WithContext(ctx)
 	g.SetLimit(pollsWorkers)
 	for i, ch := range chains {
 		g.Go(func() error {
+			comments := "/api/v1/issues/" + ch.issue.Key + "/comments"
 			ids := make([]string, 0, ch.depth+1)
+			rootText := fmt.Sprintf("Polls reply chain %03d root (depth %d) on %s.", i+1, ch.depth, ch.issue.Key)
 			rootBody := map[string]any{
-				"body":  fmt.Sprintf("Polls reply chain %03d root (depth %d) on %s.", i+1, ch.depth, ch.issue.Key),
+				"body":  rootText,
 				"actor": sessionActor("ses-polls"),
 			}
-			rootRes := a.callRetryKeyed(gctx, http.MethodPost, "/api/v1/issues/"+ch.issue.Key+"/comments", who{}, rootBody,
-				fmt.Sprintf("polls-chain-%03d-0", i))
-			if !rootRes.ok() {
-				return fmt.Errorf("create chain %d root on %s: %d %s %v", i, ch.issue.Key, rootRes.status, trunc(rootRes.body), rootRes.err)
-			}
-			rootID := idOf(rootRes.body)
-			if rootID == "" {
-				return fmt.Errorf("create chain %d root on %s: no comment id in %s", i, ch.issue.Key, trunc(rootRes.body))
+			rootRes := a.callRetryKeyed(gctx, http.MethodPost, comments, who{}, rootBody, fmt.Sprintf("polls-chain-%03d-0", i))
+			rootID, err := pollsWrittenID(gctx, a, rootRes, comments, "", "body", rootText)
+			if err != nil {
+				return fmt.Errorf("create chain %d root on %s: %w", i, ch.issue.Key, err)
 			}
 			ids = append(ids, rootID)
 			for step := 1; step <= ch.depth; step++ {
+				replyText := fmt.Sprintf("Polls reply chain %03d step %d/%d on %s.", i+1, step, ch.depth, ch.issue.Key)
 				replyBody := map[string]any{
-					"body":     fmt.Sprintf("Polls reply chain %03d step %d/%d on %s.", i+1, step, ch.depth, ch.issue.Key),
+					"body":     replyText,
 					"reply_to": rootID,
 					"actor":    sessionActor("ses-polls"),
 				}
-				res := a.callRetryKeyed(gctx, http.MethodPost, "/api/v1/issues/"+ch.issue.Key+"/comments", who{}, replyBody,
-					fmt.Sprintf("polls-chain-%03d-%d", i, step))
-				if !res.ok() {
-					return fmt.Errorf("create chain %d reply %d on %s: %d %s %v", i, step, ch.issue.Key, res.status, trunc(res.body), res.err)
-				}
-				cid := idOf(res.body)
-				if cid == "" {
-					return fmt.Errorf("create chain %d reply %d on %s: no comment id in %s", i, step, ch.issue.Key, trunc(res.body))
+				res := a.callRetryKeyed(gctx, http.MethodPost, comments, who{}, replyBody, fmt.Sprintf("polls-chain-%03d-%d", i, step))
+				cid, err := pollsWrittenID(gctx, a, res, comments, "", "body", replyText)
+				if err != nil {
+					return fmt.Errorf("create chain %d reply %d on %s: %w", i, step, ch.issue.Key, err)
 				}
 				ids = append(ids, cid)
 			}
@@ -769,14 +803,11 @@ func writePollsAsks(ctx context.Context, a *api, asks []pollsAskPlan) (unanchore
 			if ak.anchored {
 				body["anchor"] = map[string]any{"artifact": "spec", "quote": ak.quote}
 			}
-			res := a.callRetryKeyed(gctx, http.MethodPost, "/api/v1/issues/"+ak.issue.Key+"/asks", who{}, body,
-				fmt.Sprintf("polls-ask-%03d", i))
-			if !res.ok() {
-				return fmt.Errorf("create ask %d on %s: %d %s %v", i, ak.issue.Key, res.status, trunc(res.body), res.err)
-			}
-			id := idOf(res.body)
-			if id == "" {
-				return fmt.Errorf("create ask %d on %s: no ask id in %s", i, ak.issue.Key, trunc(res.body))
+			asks := "/api/v1/issues/" + ak.issue.Key + "/asks"
+			res := a.callRetryKeyed(gctx, http.MethodPost, asks, who{}, body, fmt.Sprintf("polls-ask-%03d", i))
+			id, err := pollsWrittenID(gctx, a, res, asks+"?state=all", "", "question", ak.question)
+			if err != nil {
+				return fmt.Errorf("create ask %d on %s: %w", i, ak.issue.Key, err)
 			}
 			ids[i] = id
 			return nil
@@ -805,14 +836,11 @@ func writePollsMessages(ctx context.Context, a *api, msgs []pollsMessagePlan) ([
 				"body":  m.body,
 				"actor": sessionActor("ses-polls"),
 			}
-			res := a.callRetryKeyed(gctx, http.MethodPost, "/api/v1/issues/"+m.issue.Key+"/messages", who{}, body,
-				fmt.Sprintf("polls-msg-%03d", i))
-			if !res.ok() {
-				return fmt.Errorf("create message %d on %s: %d %s %v", i, m.issue.Key, res.status, trunc(res.body), res.err)
-			}
-			id := idOf(res.body)
-			if id == "" {
-				return fmt.Errorf("create message %d on %s: no message id in %s", i, m.issue.Key, trunc(res.body))
+			messages := "/api/v1/issues/" + m.issue.Key + "/messages"
+			res := a.callRetryKeyed(gctx, http.MethodPost, messages, who{}, body, fmt.Sprintf("polls-msg-%03d", i))
+			id, err := pollsWrittenID(gctx, a, res, messages, "message", "body", m.body)
+			if err != nil {
+				return fmt.Errorf("create message %d on %s: %w", i, m.issue.Key, err)
 			}
 			ids[i] = id
 			return nil
@@ -1077,13 +1105,16 @@ func verifyPollsReadBack(ctx context.Context, a *api, plan pollsPlan, ps pollsSe
 		}
 	}
 
-	passingCount, maxBody := 0, 0
+	passingCount, minFullBody, maxFullBody := 0, 0, 0
 	for _, w := range windows {
 		if w.PassesMaxChars {
 			passingCount++
 		}
-		if w.BodyBytes > maxBody {
-			maxBody = w.BodyBytes
+		if minFullBody == 0 || w.BodyBytes < minFullBody {
+			minFullBody = w.BodyBytes
+		}
+		if w.BodyBytes > maxFullBody {
+			maxFullBody = w.BodyBytes
 		}
 	}
 	if passingCount < pollsPassingWindowMin {
@@ -1121,8 +1152,8 @@ func verifyPollsReadBack(ctx context.Context, a *api, plan pollsPlan, ps pollsSe
 		return nil, err
 	}
 
-	log.Printf("seed-polls: verified %d block asks, %d copy docs, %d chain comments, %d asks, %d messages, %d full windows (%d passing max_chars=%d, body %d..%d B), %d empty windows",
+	log.Printf("seed-polls: verified %d block asks, %d copy docs, %d chain comments, %d asks, %d messages, %d full windows (%d passing max_chars=%d, body %d..%d B), %d empty windows (body at least %d B)",
 		gotBlockAsks.Load(), len(ps.CopiedDocs), gotChainComments.Load(), len(ps.QmapAsk), len(ps.QmapMessage),
-		len(windows), passingCount, pollsAnswersMaxChars, minEmptyBody, maxBody, len(plan.emptySessions))
+		len(windows), passingCount, pollsAnswersMaxChars, minFullBody, maxFullBody, len(plan.emptySessions), minEmptyBody)
 	return windows, nil
 }

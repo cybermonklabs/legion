@@ -790,8 +790,8 @@ series directory.
 ```bash
 # From a checkout of the head: the seed at the base, then each commit's polls and writes steps.
 packages/envoy/loadtest/polls-limits.sh <base> <head> <out>
-# The negative control on that seed, Dispatch built from a copy of the head with its change uncommitted.
-LOADTEST_REUSE_SEED=1 packages/envoy/loadtest/polls-limits.sh <base> <head> <out> --step control --control-src <copy>
+# The negative control on that kept seed, Dispatch built from a copy of the head with its change uncommitted.
+packages/envoy/loadtest/polls-limits.sh <base> <head> <out> --step control --control-src <copy>
 ```
 
 `polls-limits.sh` measures Dispatch's two polls, `GET /api/v1/references/questions` and
@@ -802,9 +802,10 @@ the head's, and it holds the run lock for its whole run (One run at a time, abov
 
 - **The seed**, made once by the base's server: `stack.sh setup` with
   `LOADTEST_DISPATCH_COMMIT=<base>`, `start`, and `seed --force --polls`, which runs
-  `loadgen seed-polls` after `seed-refs` (The seed, below). With `LOADTEST_REUSE_SEED=1` it takes
-  the kept seed, and refuses one that `seed.meta.json` does not mark `polls` or that another
-  Dispatch than `<base>` made. The head's server migrates each reset's copy at its boot.
+  `loadgen seed-polls` after `seed-refs` (The seed, below). With `LOADTEST_REUSE_SEED=1`, and
+  always for `--step control`, it takes the kept seed, and refuses one that `seed.meta.json` does
+  not mark `polls` or that another Dispatch than `<base>` made. The head's server migrates each
+  reset's copy at its boot.
 - **The steps**, each into `<out>/<step>`, each after `stack.sh setup` at its commit, refused
   where `bin/envoy-dispatch.json` names another commit, and each with
   `--before-window polls-check.sh`, which reads the poll fixtures' counts back in the database

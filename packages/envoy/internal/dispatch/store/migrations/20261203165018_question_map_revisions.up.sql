@@ -66,9 +66,10 @@
 -- where raw renames let several documents hold one address.
 --
 -- An ask's anchor can hold an artifact_id that is no uuid, or a JSON number, beside a block
--- document (an earlier release could store one, D/api/ask_anchor_artifact_test.go), so the anchor's
--- document is read as store.CastableUUID reads it, and a value that is no uuid names no document
--- and adds no key: the write goes on.
+-- document (an earlier release could store one,
+-- packages/envoy/internal/dispatch/api/ask_anchor_artifact_test.go), so the anchor's document is
+-- read as store.CastableUUID reads it, and a value that is no uuid names no document and adds no
+-- key: the write goes on.
 --
 -- The statements here are creates of new tables, indexes on them, functions in plpgsql and
 -- triggers, which the pre-deploy census exempts from its table-size limit (pgmigrate
@@ -78,10 +79,11 @@
 -- write of that table waits for the commit, and the migration waits for the writes already in
 -- flight. The triggers are created in the alphabetical order of their tables, so that the
 -- migration takes its locks in one order, and the functions and tables come first, because they
--- lock no existing table, so the window is the ten create trigger statements alone. The lock wait
--- is set below the deadlock check as 20261101182522's is (its header says why): a live writer that
--- writes two of these tables in the other order closes a cycle with this transaction, and this
--- transaction gives up first, applying nothing, and the runner applies it again.
+-- lock no existing table, so the window is the twenty-three create trigger statements on ten
+-- tables alone. The lock wait is set below the deadlock check as 20261101182522's is (its header
+-- says why): a live writer that writes two of these tables in the other order closes a cycle with
+-- this transaction, and this transaction gives up first, applying nothing, and the runner applies
+-- it again.
 set local lock_timeout = '500ms';
 
 create table question_document_revisions (

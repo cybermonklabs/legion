@@ -124,7 +124,9 @@ func TestCensusExemptsTheQuestionMapRevisionsFromTheTableLimit(t *testing.T) {
 	if !control.Refused() {
 		t.Fatalf("negative control with insert…select was not refused; report:\n%s", reportText(control))
 	}
-	if len(control.Pending) != 1 || control.Pending[0].TableSizeExemption != "" {
+	if len(control.Pending) != 1 {
+		t.Errorf("negative control pending = %d migrations (%+v), want %s alone", len(control.Pending), control.Pending, targetUp)
+	} else if control.Pending[0].TableSizeExemption != "" {
 		t.Errorf("negative control TableSizeExemption = %q, want empty", control.Pending[0].TableSizeExemption)
 	}
 	if got := strings.Join(refusals(control), "\n"); !strings.Contains(got, "above the ") {

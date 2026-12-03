@@ -1,9 +1,18 @@
 package main
 
 import (
+	"context"
+	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 func TestMakePollsPlanShapesEveryFixtureClass(t *testing.T) {
@@ -145,5 +154,91 @@ func TestMakePollsPlanShapesEveryFixtureClass(t *testing.T) {
 	}
 	if passing < 20 || minItems != 1 || maxItems != 25 {
 		t.Errorf("full windows: passing=%d (want >=20), items range=%d..%d (want 1..25)", passing, minItems, maxItems)
+	}
+}
+
+// TestPollsSeedReadsBackWhatALandedWriteMade: a reply chain's comment, an ask or a message that
+// landed with no answer to give (a 409 KEY_COMMITTED, or a replayed 2xx reading ANSWER_NOT_KEPT)
+// made its object, as every other keyed write of the seed takes it, so the seed reads it back
+// from its route's own list by its body or question and records the id it has there, and the
+// chain's reply names the root read back. The fake lists another object first, so only the
+// object's own text gives the right id. A refusal still stops the seed, and so does a landed write
+// whose list holds nothing of it.
+func TestPollsSeedReadsBackWhatALandedWriteMade(t *testing.T) {
+	issue := seedIssue{Key: "LGA-1"}
+	question := "Polls unanchored ask 001 on LGA-1: confirm rollout window?"
+	message := "Polls fixture message 001 on LGA-1 for question-map scope."
+	lists := map[string]string{
+		"/api/v1/issues/LGA-1/comments": `[{"id":"other","body":"Another comment."},` +
+			`{"id":"root","body":"Polls reply chain 001 root (depth 1) on LGA-1."},` +
+			`{"id":"reply","body":"Polls reply chain 001 step 1/1 on LGA-1."}]`,
+		"/api/v1/issues/LGA-1/asks":     fmt.Sprintf(`[{"id":"other","question":"Another question?"},{"id":"ask","question":%q}]`, question),
+		"/api/v1/issues/LGA-1/messages": fmt.Sprintf(`[{"message":{"id":"other","body":"Another message."}},{"message":{"id":"msg","body":%q}}]`, message),
+	}
+	notKept := map[string]bool{"polls-chain-000-1": true, "polls-msg-000": true}
+	var mu sync.Mutex
+	var replyTo, refused string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet {
+			list, ok := lists[r.URL.Path]
+			if !ok || (strings.HasSuffix(r.URL.Path, "/asks") && r.URL.Query().Get("state") != "all") {
+				w.WriteHeader(http.StatusNotFound)
+				_, _ = io.WriteString(w, `{"error":"no such list","code":"NOT_FOUND"}`)
+				return
+			}
+			_, _ = io.WriteString(w, list)
+			return
+		}
+		var body map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		key := r.Header.Get(contracts.IdempotencyKeyHeader)
+		mu.Lock()
+		if to, ok := body["reply_to"].(string); ok {
+			replyTo = to
+		}
+		refuse := key == refused
+		mu.Unlock()
+		switch {
+		case refuse:
+			w.WriteHeader(http.StatusConflict)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": "closed", "code": "ISSUE_CLOSED"})
+		case notKept[key]:
+			w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": "not kept", "code": contracts.IdempotencyAnswerNotKept})
+		default:
+			w.WriteHeader(http.StatusConflict)
+			_ = json.NewEncoder(w).Encode(map[string]any{"error": "landed", "code": contracts.IdempotencyKeyCommitted})
+		}
+	}))
+	defer srv.Close()
+	ctx := context.Background()
+	a := newAPI(srv.URL, "token", 2)
+
+	chains, err := writePollsReplyChains(ctx, a, []pollsChainPlan{{issue: issue, depth: 1}})
+	if err != nil || len(chains) != 1 || !slices.Equal(chains[0].CommentIDs, []string{"root", "reply"}) {
+		t.Fatalf("the landed chain gave %+v (%v), want its root and reply read back as root and reply", chains, err)
+	}
+	if replyTo != "root" {
+		t.Errorf("the reply named reply_to %q, want the root read back", replyTo)
+	}
+	unanchored, _, err := writePollsAsks(ctx, a, []pollsAskPlan{{issue: issue, question: question}})
+	if err != nil || !slices.Equal(unanchored, []string{"ask"}) {
+		t.Fatalf("the landed ask gave %v (%v), want it read back as ask", unanchored, err)
+	}
+	messages, err := writePollsMessages(ctx, a, []pollsMessagePlan{{issue: issue, body: message}})
+	if err != nil || !slices.Equal(messages, []string{"msg"}) {
+		t.Fatalf("the landed message gave %v (%v), want it read back as msg", messages, err)
+	}
+
+	if _, _, err := writePollsAsks(ctx, a, []pollsAskPlan{{issue: issue, question: "A question no list holds?"}}); err == nil ||
+		!strings.Contains(err.Error(), "holds nothing") {
+		t.Errorf("a landed ask its list does not hold gave %v, want the seed stopped", err)
+	}
+	mu.Lock()
+	refused = "polls-msg-000"
+	mu.Unlock()
+	if _, err := writePollsMessages(ctx, a, []pollsMessagePlan{{issue: issue, body: message}}); err == nil || !strings.Contains(err.Error(), "409") {
+		t.Errorf("a 409 ISSUE_CLOSED gave %v, want the seed stopped naming the status", err)
 	}
 }

@@ -9,8 +9,9 @@
 # (common.sh), as run-series.sh does, and writes everything under <out>:
 #
 #   1. The seed, made once by the base's server: stack.sh setup with LOADTEST_DISPATCH_COMMIT=<base>,
-#      start, and seed --force --polls. With LOADTEST_REUSE_SEED=1 the kept seed is used instead,
-#      and refused unless seed.meta.json marks it polls and names <base> as the Dispatch that made it.
+#      start, and seed --force --polls. With LOADTEST_REUSE_SEED=1, and always for --step control,
+#      the kept seed is used instead, and refused unless seed.meta.json marks it polls and names
+#      <base> as the Dispatch that made it.
 #   2. Each step: stack.sh setup at its commit, refused where bin/envoy-dispatch.json's
 #      dispatch_commit is not that commit, then one run-step.sh into <out>/<step> with
 #      --before-window polls-check.sh, its meta.json's dispatch_commit checked again after it:
@@ -22,7 +23,8 @@
 #      head runs head-polls and head-writes. --step control runs control-polls alone: Dispatch built
 #      from --control-src, a copy of the head checkout with the control's change left uncommitted
 #      (stack.sh setup with LOADTEST_DISPATCH_SRC), refused unless its build names <head> and is
-#      dirty. The control runs on the same seed as the base and the head (LOADTEST_REUSE_SEED=1).
+#      dirty. The control runs on the same seed as the base and the head: the kept one, whatever
+#      LOADTEST_REUSE_SEED says.
 #   3. A polls step that summary.json sets aside (its generator broke its schedule) gives no
 #      verdict: its directory moves to <out>/<step>.set-aside and the step runs once more, and the
 #      run stops, naming the step, where it is set aside again.
@@ -137,19 +139,25 @@ setup_at() {
   fi
 }
 
+# seed_once: the seed every step runs on, made by the base, or the kept one where
+# LOADTEST_REUSE_SEED=1 or --step control asks for it.
 seed_once() {
-  if [ "$reuse_seed" = 1 ]; then
-    [ -f "$ROOT/seed.meta.json" ] && [ -f "$ROOT/polls-seed.json" ] && [ "$(jq -r '.polls // false' "$ROOT/seed.meta.json")" = true ] ||
-      die "LOADTEST_REUSE_SEED=1, and $ROOT holds no seed made with --polls"
-    local made
-    made=$(jq -r .dispatch_commit "$ROOT/seed.meta.json")
-    [ "$made" = "$base" ] || die "LOADTEST_REUSE_SEED=1, and the kept seed was made by Dispatch $made, not the base $base"
-    note "reusing the seed the base made ($(jq -r .created_at "$ROOT/seed.meta.json"))"
+  local why made
+  if [ "$which_steps" = control ]; then
+    why="--step control runs on the kept seed"
+  elif [ "$reuse_seed" = 1 ]; then
+    why="LOADTEST_REUSE_SEED=1"
+  else
+    setup_at "$base"
+    "$stack" start
+    "$stack" seed --force --polls
     return
   fi
-  setup_at "$base"
-  "$stack" start
-  "$stack" seed --force --polls
+  [ -f "$ROOT/seed.meta.json" ] && [ -f "$ROOT/polls-seed.json" ] && [ "$(jq -r '.polls // false' "$ROOT/seed.meta.json")" = true ] ||
+    die "$why, and $ROOT holds no seed made with --polls; make it with a run of --step all or --step base without LOADTEST_REUSE_SEED"
+  made=$(jq -r .dispatch_commit "$ROOT/seed.meta.json")
+  [ "$made" = "$base" ] || die "$why, and the kept seed was made by Dispatch $made, not the base $base"
+  note "reusing the seed the base made ($(jq -r .created_at "$ROOT/seed.meta.json"))"
 }
 
 # read_cache_stats DIR PID FILE: while process PID runs the step in DIR, from its window's start,

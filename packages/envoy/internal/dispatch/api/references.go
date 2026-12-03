@@ -574,8 +574,11 @@ func (s *server) getReferenceQuestions(w http.ResponseWriter, r *http.Request) {
 			canonicalID = parsed.String()
 		}
 	}
+	// aad binds a whole-id read's tags, the one it checks and the one it seals: nil for a read by a
+	// prefix, or where the seal has no key.
+	var aad []byte
 	if canonicalID != "" && s.questionMapSeal.ready() {
-		aad := s.questionMapAAD(trees, kind, canonicalID, who)
+		aad = s.questionMapAAD(trees, kind, canonicalID, who)
 		matchedETag, notModified, checkErr := s.checkQuestionMapNotModified(r.Context(), aad, r.Header.Values("If-None-Match"))
 		if checkErr != nil {
 			s.writeHandlerError(w, r, checkErr)
@@ -595,8 +598,7 @@ func (s *server) getReferenceQuestions(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if tagState != nil && canonicalID != "" && s.questionMapSeal.ready() {
-		aad := s.questionMapAAD(trees, kind, canonicalID, who)
+	if tagState != nil && aad != nil {
 		if etag, sealErr := s.questionMapSeal.seal(aad, *tagState); sealErr == nil {
 			w.Header().Set("ETag", etag)
 		}

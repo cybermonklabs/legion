@@ -388,7 +388,9 @@ func TestAQuestionMapReadForACommentSendsTheSameStatementsAtEveryDepth(t *testin
 // the rows the second read's statements answer are under 1 KiB in all, where the markdown alone is
 // 45,793 bytes. The test reads only the statements the server ran, with the bytes of their rows,
 // and the route's answers, so a copy of it runs at an earlier commit, where every read answers the
-// whole markdown (c-map-cost's negative control).
+// whole markdown (c-map-cost's negative control), once the copy takes this tree's
+// store/storetest/sent.go with it: SentStatement.ResultBytes, the bytes of a statement's rows, is
+// this change's, and the earlier commit's storetest has no such field.
 func TestASecondReadOfAMapAtOneVersionReadsNoMarkdown(t *testing.T) {
 	t.Parallel()
 	server := newSentQuestionMapServer(t)

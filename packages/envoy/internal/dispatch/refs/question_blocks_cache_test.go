@@ -148,8 +148,11 @@ func TestAQuestionMapReadOfAnUnchangedVersionParsesNoMarkdown(t *testing.T) {
 	if md1 != 1 || p1 != 1 {
 		t.Fatalf("first read: markdown=%d parses=%d, want 1, 1", md1, p1)
 	}
-	if len(stmts1) != 1 || stmts1[0].ResultBytes < 45_793 {
-		t.Fatalf("first read: %d statements, %d bytes; want 1 statement with >= 45793 bytes", len(stmts1), stmts1[0].ResultBytes)
+	if len(stmts1) != 1 {
+		t.Fatalf("first read: %d statements, want 1", len(stmts1))
+	}
+	if stmts1[0].ResultBytes < 45_793 {
+		t.Fatalf("first read: 1 statement of %d bytes, want >= 45793 bytes", stmts1[0].ResultBytes)
 	}
 	assertMatchesCold("v1 first read", m1.Questions)
 
@@ -158,8 +161,11 @@ func TestAQuestionMapReadOfAnUnchangedVersionParsesNoMarkdown(t *testing.T) {
 	if md2 != 0 || p2 != 0 {
 		t.Fatalf("second read at v1: markdown=%d parses=%d, want 0, 0", md2, p2)
 	}
-	if len(stmts2) != 1 || stmts2[0].ResultBytes >= 1024 {
-		t.Fatalf("second read at v1: %d statements, %d bytes; want 1 statement under 1 KiB", len(stmts2), stmts2[0].ResultBytes)
+	if len(stmts2) != 1 {
+		t.Fatalf("second read at v1: %d statements, want 1", len(stmts2))
+	}
+	if stmts2[0].ResultBytes >= 1024 {
+		t.Fatalf("second read at v1: 1 statement of %d bytes, want under 1 KiB", stmts2[0].ResultBytes)
 	}
 	if !reflect.DeepEqual(m2.Questions, m1.Questions) {
 		t.Fatalf("second read map %#v != first %#v", m2.Questions, m1.Questions)
@@ -168,6 +174,9 @@ func TestAQuestionMapReadOfAnUnchangedVersionParsesNoMarkdown(t *testing.T) {
 	wantStamp1 := readStamp(doc, 1)
 	if len(rec.statements) != 1 {
 		t.Fatalf("second read recorded %d statements, want 1", len(rec.statements))
+	}
+	if args := rec.statements[0].args; len(args) < 3 {
+		t.Fatalf("second read's map statement bound %d arguments (%#v), want the document, the cached numbers and their stamps", len(args), args)
 	}
 	boundNums, okNums := rec.statements[0].args[1].([]int32)
 	boundStamps, okStamps := rec.statements[0].args[2].([]int64)
