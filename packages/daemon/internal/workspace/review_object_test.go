@@ -374,7 +374,7 @@ func (r *reviewCommandLog) Run(ctx context.Context, command Command) (Result, er
 }
 
 func TestPodReviewPreparationRunsEveryGitThroughItsRunner(t *testing.T) {
-	t.Parallel()
+	// Not parallel: changes the package's review staging root.
 	f := newReviewFixture(t)
 	base := f.commit("base", map[string]string{"notes.txt": "one\n"})
 	head := f.commit("head", map[string]string{"notes.txt": "one\ntwo\n"})
