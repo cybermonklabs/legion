@@ -2,6 +2,7 @@ package advisorystore
 
 import (
 	"context"
+	"strconv"
 	"strings"
 	"time"
 
@@ -192,6 +193,29 @@ func TryBuildAnnounce() Take { return take(&BuildAnnounce, Tried, Transaction, "
 func LockRepoRename() Take { return take(&RepoRename, Exclusive, Transaction, "", RepoRenameNamespace) }
 
 func LockMigration() Take { return take(&Migration, Tried, Session, "", MigrationKey) }
+
+// LockPullRequestLinkRead takes the link-read lock of pull request number of repo, as its head
+// write does before it reads the head's row.
+func LockPullRequestLinkRead(repo string, number int) Take {
+	return take(&PullRequestLinkRead, Exclusive, Transaction, repo+"#"+strconv.Itoa(number), repo, number)
+}
+
+// LockPullRequestLinkReads takes the link-read locks of numbers of repo in one statement, each key
+// once and in the order of the keys, as the park of owed link reads does before it locks any of
+// their rows.
+func LockPullRequestLinkReads(repo string, numbers []int64) Take {
+	t := Take{row: &PullRequestLinkRead, statement: PullRequestLinkRead.Statements[1], args: []any{repo, numbers}}
+	t.keys = make([]string, 0, len(numbers))
+	for _, number := range numbers {
+		t.keys = append(t.keys, repo+"#"+strconv.FormatInt(number, 10))
+	}
+	return t
+}
+
+// LockMergeWindowPostBudget takes the lock of installation's rolling post budget.
+func LockMergeWindowPostBudget(installation string) Take {
+	return take(&MergeWindowPostBudget, Exclusive, Transaction, installation, MergeWindowPostBudgetNamespace, installation)
+}
 
 func (t Take) Exec(ctx context.Context, q Execer) (pgconn.CommandTag, error) {
 	a := newAttempt(t)

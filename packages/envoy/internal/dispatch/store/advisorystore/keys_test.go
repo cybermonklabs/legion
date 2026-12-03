@@ -206,6 +206,15 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		return LockLegionObservations()
 	case &SearchItems:
 		return LockSearchItems()
+	case &PullRequestLinkRead:
+		number, err := strconv.Atoi(in["number"])
+		must(t, err)
+		if statement.SQL == PullRequestLinkReadsSQL {
+			return LockPullRequestLinkReads(in["repo"], []int64{int64(number)})
+		}
+		return LockPullRequestLinkRead(in["repo"], number)
+	case &MergeWindowPostBudget:
+		return LockMergeWindowPostBudget(in["installation"])
 	}
 	t.Fatalf("no fixture take for %s", row.Name)
 	return Take{}
