@@ -207,3 +207,31 @@ func finishCheckout(ctx context.Context, run Runner, workspace Workspace, bound 
 	}
 	return nil
 }
+
+// clearStaleAside deletes any removal-in-progress directory left at removingPath(dir) by an
+// interrupted reset or Remove before a provision takes the store lock. It uses Lstat so a symlink
+// left at the aside path is found and removed rather than followed. steps, when non-nil, begins the
+// "workspace-delete" step when an aside directory is present.
+func clearStaleAside(dir string, steps *Steps) error {
+	aside := removingPath(dir)
+	if _, err := os.Lstat(aside); err == nil {
+		steps.Begin("workspace-delete")
+		if err := rolefile.RemoveTree(aside); err != nil {
+			return fmt.Errorf("provision workspace %s: clear a stale removal-in-progress directory: %w", dir, err)
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("provision workspace %s: read whether a removal-in-progress directory is there: %w", dir, err)
+	}
+	return nil
+}
+
+// deleteResetAside deletes the directory resetUnfinishedWorkspace renamed aside for dir once the
+// store lock has been let go, so the space it held is free before the checkout writes the new tree.
+// steps, when non-nil, begins the "workspace-delete" step.
+func deleteResetAside(dir string, steps *Steps) error {
+	steps.Begin("workspace-delete")
+	if err := rolefile.RemoveTree(removingPath(dir)); err != nil {
+		return fmt.Errorf("reset workspace %s: remove its directory: %w", dir, err)
+	}
+	return nil
+}

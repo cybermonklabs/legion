@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
 	"path/filepath"
 	"strings"
 
@@ -74,15 +73,8 @@ func Provision(ctx context.Context, run Runner, request Request) (Workspace, err
 		return Workspace{}, err
 	}
 
-	// Lstat, so a link left at the aside path is found, and removed rather than followed.
-	aside := removingPath(workspace.Dir)
-	if _, err := os.Lstat(aside); err == nil {
-		request.Steps.Begin("workspace-delete")
-		if err := rolefile.RemoveTree(aside); err != nil {
-			return Workspace{}, fmt.Errorf("provision workspace %s: clear a stale removal-in-progress directory: %w", workspace.Dir, err)
-		}
-	} else if !errors.Is(err, fs.ErrNotExist) {
-		return Workspace{}, fmt.Errorf("provision workspace %s: read whether a removal-in-progress directory is there: %w", workspace.Dir, err)
+	if err := clearStaleAside(workspace.Dir, request.Steps); err != nil {
+		return Workspace{}, err
 	}
 
 	store := &storeLock{locker: request.StoreLock}
@@ -195,9 +187,8 @@ func Provision(ctx context.Context, run Runner, request Request) (Workspace, err
 	// A workspace-reset renamed the old workspace aside; delete it before the checkout, so the
 	// space it held is free before the new tree is written.
 	if marked {
-		request.Steps.Begin("workspace-delete")
-		if err := rolefile.RemoveTree(aside); err != nil {
-			return Workspace{}, fmt.Errorf("reset workspace %s: remove its directory: %w", workspace.Dir, err)
+		if err := deleteResetAside(workspace.Dir, request.Steps); err != nil {
+			return Workspace{}, err
 		}
 	}
 	if checkout {
@@ -596,14 +587,8 @@ func ProvisionTask(ctx, checkout context.Context, run Runner, issueWorkspace, br
 		return Workspace{}, err
 	}
 	defer unlockCopy()
-	// Lstat, so a link left at the aside path is found, and removed rather than followed.
-	aside := removingPath(task.Dir)
-	if _, err := os.Lstat(aside); err == nil {
-		if err := rolefile.RemoveTree(aside); err != nil {
-			return Workspace{}, fmt.Errorf("provision workspace %s: clear a stale removal-in-progress directory: %w", task.Dir, err)
-		}
-	} else if !errors.Is(err, fs.ErrNotExist) {
-		return Workspace{}, fmt.Errorf("provision workspace %s: read whether a removal-in-progress directory is there: %w", task.Dir, err)
+	if err := clearStaleAside(task.Dir, nil); err != nil {
+		return Workspace{}, err
 	}
 	exists, err := pathExists(task.Dir)
 	if err != nil {
@@ -658,8 +643,8 @@ func ProvisionTask(ctx, checkout context.Context, run Runner, issueWorkspace, br
 	// A workspace-reset renamed the old workspace aside; delete it before the checkout, so the
 	// space it held is free before the new tree is written.
 	if marked {
-		if err := rolefile.RemoveTree(aside); err != nil {
-			return Workspace{}, fmt.Errorf("reset workspace %s: remove its directory: %w", task.Dir, err)
+		if err := deleteResetAside(task.Dir, nil); err != nil {
+			return Workspace{}, err
 		}
 	}
 	if unfinished {
