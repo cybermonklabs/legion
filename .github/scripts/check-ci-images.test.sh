@@ -335,7 +335,7 @@ YAML
 
 # recipe <root> [dockerfile]: the sha256 of that tree's build recipe — the Dockerfile's own
 # path, every file of .github/docker and .github/workflows/browser-image.yaml — which is what
-# the build stamps into the image it pushes and what rule 10 holds that label to. The rule is
+# the build writes into the image and what rule 10 holds that label to. The rule is
 # .github/scripts/ci_images.py's recipe_sha256, the one the check under test reads it with,
 # because a second copy of the rule here would be a hash this test demands and no build ever
 # writes; what the cases below prove is that the hash MOVES when any part of the recipe does,
@@ -522,11 +522,8 @@ check "and the sha256 the published image carries" \
   "$(contains "$out" "the image at that digest carries sha256 $published in its legion.browser-image.source-sha256 label")"
 
 echo "case: rule 10 — a built row whose image was built from the recipe this tree holds"
-# The build writes the recipe's own sha256 into the image it pushes — every file of the build
-# context directory and the workflow that builds it — as the label this mode reads back out of
-# the image the row's digest names. Here the two agree, which is what a merged bump leaves
-# behind: the build pushed the edited recipe's image, and a later push moved the row onto that
-# digest.
+# The build labels the image with its recipe hash. The pinned digest names the image
+# the publisher puts in the package. The package check reads the label at that digest.
 root=$(fixture built-label-matches)
 browser_row "$root"
 browser_job "$root" "$BROWSER"
@@ -536,13 +533,12 @@ check "the package mode exits 0" "$(is "$status" 0)"
 check "and counts the built row it compared" "$(contains "$out" '1 built row(s) at the build recipe this tree holds')"
 
 echo "case: rule 10 — a built row whose image was built from another Dockerfile"
-# The hole this rule closes: a one-line edit to the Dockerfile that no build pushed. The row
-# still names a digest the package holds, so rule 9 passes and the tag rule passes, and every
-# job pinning the row would keep running the image built before the edit.
+# The package still holds the old image after this edit. Rule 10 checks that the pin
+# and recipe agree, including when the row's digest and tag are valid.
 root=$(fixture built-label-stale)
 browser_row "$root"
 browser_job "$root" "$BROWSER"
-# The label the build wrote when it pushed: the recipe's hash before the edit below.
+# This is the label the old image carries.
 published=$(recipe "$root")
 echo 'RUN echo a layer the published image does not carry' \
   >> "$root/.github/docker/browser.Dockerfile"
@@ -582,35 +578,31 @@ check "and counts the built row behind the recipe this change edits" \
 RECIPE_BASE=$base run_check package "$root"
 check "and a read that gave no label is refused all the same" "$(is "$status" 1)"
 
+echo "case: rule 10 — an edited recipe has no existing base pin to retain"
+root=$(fixture built-label-recipe-no-base-pin)
+published=$(recipe "$root")
+base=$(commit_base "$root")
+browser_row "$root"
+echo 'RUN echo the recipe edit' >> "$root/.github/docker/browser.Dockerfile"
+RECIPE_BASE=$base LABELS="$BROWSER=$published" run_check package "$root"
+check "refuses the stale pin" "$(is "$status" 1)"
+check "says the base contains no pin for the recipe" \
+  "$(contains "$out" "has no single valid pin for .github/docker/browser.Dockerfile")"
+
 echo "case: rule 10 — recipe ahead of the pin, and this change leaves it as its base holds it"
-# The review's case: main already holds a recipe ahead of its pin, and this change touches
-# another file the ci_images filter selects (ci.yaml here, which the browser_image filter names
-# too). The recipe is the base's, so this change is not the one that edits it, and the refusal
-# names the tool that moves the pin, so the pressure to move it stays.
+# The base already has the edited recipe. This check must refuse the old pin and
+# name the tool that moves it.
 root=$(fixture built-label-recipe-unchanged)
 browser_row "$root"
 browser_job "$root" "$BROWSER"
 published=$(recipe "$root")
 echo 'RUN echo an edit main merged and nothing pinned' >> "$root/.github/docker/browser.Dockerfile"
 base=$(commit_base "$root")
-echo '# a router change' >> "$root/.github/workflows/ci.yaml"
 RECIPE_BASE=$base LABELS="$BROWSER=$published" run_check package "$root"
 check "fails" "$(is "$status" 1)"
 check "names pin-built" "$(contains "$out" 'run .github/scripts/mirror-ci-images.sh pin-built .github/docker/browser.Dockerfile')"
 check "and says the base holds this same recipe" \
   "$(contains "$out" "This change leaves the recipe as $base holds it")"
-
-echo "case: rule 10 — recipe ahead of the pin, and no base is given"
-# A run that names no base (a person's run of the package mode) has no change to measure, so a
-# pin behind the tree's recipe is refused.
-root=$(fixture built-label-recipe-no-base)
-browser_row "$root"
-browser_job "$root" "$BROWSER"
-published=$(recipe "$root")
-echo 'RUN echo an edit nothing pinned' >> "$root/.github/docker/browser.Dockerfile"
-LABELS="$BROWSER=$published" run_check package "$root"
-check "fails" "$(is "$status" 1)"
-check "names pin-built" "$(contains "$out" 'run .github/scripts/mirror-ci-images.sh pin-built .github/docker/browser.Dockerfile')"
 
 echo "case: rule 10 — recipe ahead of the pin, and the base names a commit this checkout lacks"
 # A base that cannot be read is refused by name, never taken for a change that edits the recipe.

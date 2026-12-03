@@ -575,8 +575,8 @@ with open(f"{state}/tags", "w") as tags, open(f"{state}/package", "w") as packag
         package.write(f"{row['digest']}\n")
 # The label the image of a `built` row carries: the sha256 of the build recipe that row's
 # Dockerfile belongs to — every file of its context directory and the workflow that builds it
-# — which that workflow stamps into the image it pushes and the gate's rule 10 reads back out
-# of the published image. The stand-in head prints it after the status for that row's digest,
+# — which that workflow stamps into the image and the gate's rule 10 reads from the
+# pinned digest. The stand-in head prints the label after the status for that digest,
 # because a status alone would answer for the manifest and not for the label, and rule 10
 # refuses a built row answered that way. recipe_sha256 reads both paths from the repository
 # root, which is where every reader of a row runs, so the hash is taken there, and it is the

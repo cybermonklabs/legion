@@ -8,15 +8,12 @@ rests on. In the text here, "this workflow" refers to `.github/workflows/browser
 
 The browser image is the container every job of `.github/workflows/dispatch-browser.yaml` that can
 launch WebKit or Firefox runs in, pinned by digest in a `built:` row of `.github/ci-images.yaml`.
-Until this workflow, the pull request that changed the image's recipe pushed the image from its own
-run, with a token that could write the package, and a later pull request pinned that digest. A pull
-request runs its own head's copy of every workflow, so whatever it pushed was built by code no
-reviewer had to approve first.
+Pull request and merge group runs build and probe the image without publishing it.
+The build uses `.github/workflows/browser-image.yaml` in both cases.
 
-Now a pull request's run and a merge group's run build the image and probe it, and push nothing
-(`.github/workflows/browser-image.yaml`). After the change merges, this workflow runs on the push to
-main, builds the same recipe again with that same file, pushes the image and attests it as built
-by this workflow on `refs/heads/main`. The pin moves in a later pull request:
+After a recipe change merges, this workflow builds that recipe on `main`, publishes the image and
+attests it on `refs/heads/main`.
+The pin moves in a later pull request:
 `.github/scripts/mirror-ci-images.sh pin-built .github/docker/browser.Dockerfile` reads the image
 this workflow pushed for the tree's recipe, refuses it unless its label carries that recipe and
 GitHub verifies an attestation of this workflow on `refs/heads/main` for its digest, and then moves
@@ -36,21 +33,29 @@ The daily run's own `ci-ok` fails on that main commit.
 The merge group's own `ci-ok` job and pull requests' checks do not change.
 Merge the reviewed pin update to end this interval.
 
-Removing the write scope from the reviewed workflows stops an honest mistake, not a hostile pull
-request: `pull_request` runs the pull request's own workflow files, and this repository takes no
-fork pull requests, so a same-repository pull request can still grant its own run a package write.
+A pull request runs its own workflow files, so those files do not enforce this policy against an unreviewed change.
 
-What does not hold yet, and what to do meanwhile (dispatch://INFRA-6456 tracks both):
+## Verify a browser pin before approving
 
-- No CI gate checks where a pinned image came from. The image gate's package mode reads only the
-  image's label, which whoever built the image wrote. The attestation is checked only where a person
-  runs `pin-built`, so a reviewer of a pull request that moves the browser image's pin runs
-  `pin-built` again on a checkout of that pull request before approving, and approves only where it
-  verifies the attestation and changes no file (it prints `the row already pins …`).
-- Pull-request runs still write this same package: ci.yaml's ci-images job holds `packages: write`
-  on every pull request, to copy third-party images and tool assets. So a pull request can still
-  push an image there whose label carries the tree's recipe, and only the attestation tells it from
-  main's.
+Read the proposed row as data from the exact commit under review:
+`git show "$head:.github/ci-images.yaml"`.
+Set `digest` to the complete `sha256:…` value in the row for `.github/docker/browser.Dockerfile`.
+Run this command from a trusted checkout of `main`, not from the pull request's checkout:
+
+```sh
+gh attestation verify "oci://ghcr.io/cybermonklabs/legion/ci@$digest" \
+  --repo cybermonklabs/legion \
+  --cert-identity 'https://github.com/cybermonklabs/legion/.github/workflows/browser-image-publish.yaml@refs/heads/main' \
+  --source-ref refs/heads/main \
+  --deny-self-hosted-runners
+```
+
+Approve the pin only if this command verifies the exact proposed digest.
+Do not run scripts or import modules from the change under review to obtain this verdict.
+
+The image gate's package mode checks the recipe label, not provenance.
+The `ci-images` job also holds package write access to copy third-party images and tool assets.
+The attestation distinguishes the browser image built on `main` from other images in the package.
 
 ## Why the build hands over an archive, and the push runs skopeo
 

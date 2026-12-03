@@ -25,9 +25,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # The build and its probe, with no write scope; it hands the image over as the artifact
-  # browser-image-oci. The scopes are the ones browser-image.yaml declares, which GitHub requires
-  # a caller to grant.
+  # The build probes the image and uploads browser-image-oci without publication permissions.
+  # The caller grants contents and actions read, and checks write, as browser-image.yaml requires.
   build:
     uses: ./.github/workflows/browser-image.yaml
     permissions:

@@ -15,12 +15,12 @@ GATE = gate("ci_images", "ci-images", reads=reads(
                                      "rule 10 compares among them"),
     (".github/docker/**", f"{at('ci-images', PACKAGE_STEP)} hashes every file of the build "
                           f"context, which is this directory, and refuses the built row whose "
-                          f"published image carries another recipe's sha256 in its "
+                          f"pinned image carries another recipe's sha256 in its "
                           f"legion.browser-image.source-sha256 label"),
     (".github/workflows/browser-image.yaml", f"the other half of that recipe: "
                                              f"{at('ci-images', PACKAGE_STEP)} hashes this file "
                                              f"too, since its labels, outputs, platforms and "
-                                             f"action pins decide the bytes the build pushes"),
+                                             f"action pins decide the bytes the build produces"),
     (".github/ci-tools.yaml", f"{at('ci-images', TOOL_COPY_STEP)} fills the copy of every ghcr-mirror row it holds"),
     (".github/scripts/mirror-ci-tools.sh", f"{at('ci-images', TOOL_COPY_STEP)} runs it"),
     (".github/scripts/ci-tools.sh", f"{at('ci-images', TOOL_COPY_STEP)}: the filler reads a row's fields and "

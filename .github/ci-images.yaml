@@ -49,9 +49,9 @@
 # .github/workflows/browser-image-publish.yaml builds the recipe on main, pushes the image and
 # attests it. Then a later pull request runs `.github/scripts/mirror-ci-images.sh pin-built
 # <Dockerfile>`, which moves the row's `tag:` and `digest:` and every pin of the old digest onto
-# that image once its attestation verifies; no CI gate verifies it, so the reviewer of that pull
-# request runs pin-built again on its checkout and approves only where it changes no file. Until
-# that pull request merges, rule 10 refuses every other change the ci-images job reads: it
+# that image once its attestation verifies. Before approving a pin, verify the proposed digest
+# from a trusted checkout as .github/ci-notes/browser-image-publish.md describes.
+# Until that pin merges, rule 10 refuses every other change the ci-images job reads: it
 # compares the recipe with the one the commit the change lands onto holds, so a change that
 # leaves the recipe as it was, one to ci.yaml say, is refused.
 #

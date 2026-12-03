@@ -132,6 +132,10 @@ def recipe_tag(dockerfile: str, recipe: str) -> str:
 
 
 # ---------------------------------------------------------------- a built row's build recipe
+BUILD_WORKFLOW = ".github/workflows/browser-image.yaml"
+SOURCE_LABEL = "legion.browser-image.source-sha256"
+
+
 def recipe_sha256(dockerfile: str, workflow: str) -> str:
     """The sha256 of the whole recipe a `built:` row's image is built from: the Dockerfile's own
     path, every file of the build context directory, which is the directory that Dockerfile sits

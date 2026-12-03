@@ -96,7 +96,7 @@ fi
 
 # pin_built <Dockerfile>: the PIN-BUILT paragraph above.
 pin_built() {
-  local dockerfile=$1 plan registry recipe tag old_tag old_digest digest config label repository identity verified
+  local dockerfile=$1 plan registry recipe tag old_tag old_digest source_label digest config label repository identity verified
   if ! command -v gh >/dev/null 2>&1; then
     echo "::error file=.github/scripts/mirror-ci-images.sh::gh is not on PATH, and pin-built verifies the image's attestation with it." >&2
     return 1
@@ -107,7 +107,7 @@ from pathlib import Path
 
 import yaml
 
-from ci_images import BUILT, recipe_sha256, recipe_tag, row_kind
+from ci_images import BUILD_WORKFLOW, BUILT, SOURCE_LABEL, recipe_sha256, recipe_tag, row_kind
 
 dockerfile = os.environ["DOCKERFILE"]
 if not Path(dockerfile).is_file():
@@ -123,11 +123,12 @@ if len(rows) != 1:
         f"::error file=.github/ci-images.yaml::{len(rows)} rows of this file are built from "
         f"{dockerfile}, and pin-built moves exactly one"
     )
-recipe = recipe_sha256(dockerfile, ".github/workflows/browser-image.yaml")
-print("\t".join((document["registry"], recipe, recipe_tag(dockerfile, recipe), rows[0]["tag"], rows[0]["digest"])))
+recipe = recipe_sha256(dockerfile, BUILD_WORKFLOW)
+print("\t".join((document["registry"], recipe, recipe_tag(dockerfile, recipe),
+                 rows[0]["tag"], rows[0]["digest"], SOURCE_LABEL)))
 PY
   )
-  IFS=$'\t' read -r registry recipe tag old_tag old_digest <<<"$plan"
+  IFS=$'\t' read -r registry recipe tag old_tag old_digest source_label <<<"$plan"
   echo "recipe $recipe of $dockerfile"
   if ! digest=$(crane digest "$registry:$tag"); then
     echo "::error::$registry:$tag names no image: .github/workflows/browser-image-publish.yaml has not published this recipe from main. Merge the change to the recipe, wait for that workflow's run on the merge to pass, and run pin-built from a checkout of main." >&2
@@ -137,9 +138,9 @@ PY
     echo "::error::crane could not read the config of $registry@$digest, the image $registry:$tag names, so its recipe label is unread." >&2
     return 1
   fi
-  label=$(jq -r '.config.Labels["legion.browser-image.source-sha256"] // ""' <<<"$config")
+  label=$(jq -r --arg key "$source_label" '.config.Labels[$key] // ""' <<<"$config")
   if [ "$label" != "$recipe" ]; then
-    echo "::error::$registry@$digest, the image $registry:$tag names, carries recipe ${label:-nothing} in its legion.browser-image.source-sha256 label, and this tree's recipe is $recipe, so it is not main's image of this recipe." >&2
+    echo "::error::$registry@$digest, the image $registry:$tag names, carries recipe ${label:-nothing} in its $source_label label, and this tree's recipe is $recipe, so it is not main's image of this recipe." >&2
     return 1
   fi
   repository=${GITHUB_REPOSITORY:-}

@@ -664,6 +664,45 @@ check "and the job that names no permissions, nor its workflow" \
 check "not the job that grants write-all" "$(is "$(contains "$out" "job 'everything'")" false)"
 check "refuses those two and nothing else" "$(contains "$out" '^2 problem(s) across the 2 workflow file(s) under .github/workflows$')"
 
+echo "case: a browser build caller gets only its build permissions"
+root=$(fixture browser-build-scopes)
+cat > "$root/.github/workflows/browser-image.yaml" <<'YAML'
+name: Browser build
+on: workflow_call
+permissions:
+  actions: read
+  checks: write
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo build
+YAML
+cat > "$root/.github/workflows/ci.yaml" <<'YAML'
+name: Caller
+on: push
+permissions:
+  actions: read
+  checks: write
+  contents: read
+  issues: read
+jobs:
+  explicit:
+    permissions:
+      actions: read
+      checks: write
+      contents: read
+    uses: ./.github/workflows/browser-image.yaml
+  inherited:
+    uses: ./.github/workflows/browser-image.yaml
+YAML
+run_check "$root"
+check "refuses the extra inherited scope" "$(is "$status" 1)"
+check "names the job and the extra scope" \
+  "$(contains "$out" "job 'inherited' grants extra permissions [(]issues[)]")"
+check "accepts the explicit build scopes" "$(is "$(contains "$out" "job 'explicit'")" false)"
+
 # The command line the services below must carry, from the script the check under test reads it
 # from, so a change to the settings changes no case here.
 command=$("$script_dir/postgres-service-settings.sh" --command)

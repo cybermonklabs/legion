@@ -120,10 +120,10 @@
 #      .github/scripts/edited-migrations-base.sh picks and fetches into the checkout. This rule
 #      hashes the row's recipe as that commit holds it, with the recipe_sha256 of that commit's
 #      own .github/scripts/ci_images.py, so a change to the hash rule is a change of the recipe
-#      too, and admits a label that differs only where that hash differs from this tree's (a
-#      read that gave no label is refused all the same, and so is a base git cannot read). A
-#      base that holds no such Dockerfile, build workflow or ci_images.py held no such recipe, so
-#      the change that adds them edits it. With no RECIPE_BASE, as on a person's run or where the
+#      too. If the hash changes, an older recipe label passes only on the digest already pinned
+#      at that base. A read without a label or without a readable base pin cannot use this
+#      exception. A base without the Dockerfile, build workflow or hash module has no recipe.
+#      Adding those files counts as a recipe edit. With no RECIPE_BASE, as on a person's run or where the
 #      job could not fetch a base, no change edits the recipe: a current pin passes, and a pin
 #      behind the recipe is refused. So from the
 #      merge that edits the recipe until the pull request that pins main's image merges, main
@@ -138,10 +138,9 @@
 #      image's label, which the build that made the image writes, so it passes any image at the
 #      row's digest whose label carries this tree's recipe hash, whatever built its bytes, and a
 #      pull request's run can push such an image, since ci.yaml's ci-images job holds
-#      `packages: write` on the package. `pin-built` refuses an image without an attestation of
-#      .github/workflows/browser-image-publish.yaml on main, but only where a person runs it: no
-#      rule of this check holds the row itself to that attestation, so a reviewer of a change
-#      that moves the row runs `pin-built` again (.github/ci-notes/browser-image-publish.md).
+#      `packages: write` on the package. Before approving a change that moves the row, verify
+#      its proposed digest from a trusted checkout as .github/ci-notes/browser-image-publish.md
+#      describes. The package check does not verify that attestation.
 #
 # CI'S REACH is every .github/workflows/*.yaml, every .github/actions/*/action.yml, and each
 # other file a CI job runs that names an image. The first two kinds come from those two globs;
@@ -246,8 +245,10 @@ from typing import NamedTuple
 import yaml
 
 from ci_images import (
+    BUILD_WORKFLOW,
     BUILT,
     DIGEST,
+    SOURCE_LABEL,
     UPSTREAM,
     recipe_sha256,
     row_kind,
@@ -306,7 +307,6 @@ MIRROR_JOB = "ci.yaml's ci-images job"
 # of a row shares: a row carrying `upstream:` is a copy MIRROR_SCRIPT makes, and a row carrying
 # `built:` is an image this repository builds from the Dockerfile that key names, which nothing
 # copies.
-BUILD_WORKFLOW = ".github/workflows/browser-image.yaml"
 PUBLISH_WORKFLOW = ".github/workflows/browser-image-publish.yaml"
 PIN_COMMAND = f"{MIRROR_SCRIPT} pin-built"
 # The commit this run's change is measured against, which the ci-images job picks with
@@ -326,7 +326,6 @@ RECIPE_BASE = os.environ.get("RECIPE_BASE", "")
 # the only half of this check that can tell an edited recipe from the bytes the package
 # serves.
 BUILT_DOCKERFILE = ".github/docker/browser.Dockerfile"
-SOURCE_LABEL = "legion.browser-image.source-sha256"
 # How rule 10 reads an image's label: `crane config` answers the config a label is written in,
 # and the platform is named because this repository's build pushes linux/amd64 alone.
 # MIRROR_SCRIPT reads a row's Go version with this same call, and CRANE_ACTION is the step that
@@ -645,7 +644,7 @@ for row in rows:
         read_it = (
             f"Read it with `crane digest {one_line(source)}`."
             if kind == UPSTREAM
-            else f"It is the digest {BUILD_WORKFLOW} pushed when it built {one_line(source)}."
+            else f"It is the digest {PUBLISH_WORKFLOW} published for {one_line(source)}."
         )
         problems.append(
             f"{CI_IMAGES}:{key_line(row, 'digest')}: the row for {one_line(source)} has digest "
@@ -855,6 +854,26 @@ def base_recipe(dockerfile: str) -> tuple[str, str]:
         return hashed.stdout.strip(), ""
 
 
+def base_pin(dockerfile: str) -> tuple[str, str]:
+    result = subprocess.run(
+        ["git", "show", f"{RECIPE_BASE}:{CI_IMAGES}"], capture_output=True, text=True,
+    )
+    if result.returncode != 0:
+        return "", f"git could not read {CI_IMAGES} at {RECIPE_BASE}: {one_line(result.stderr)}"
+    try:
+        inventory = yaml.safe_load(result.stdout)
+    except yaml.YAMLError as error:
+        return "", f"{CI_IMAGES} at {RECIPE_BASE} is not valid YAML: {one_line(error)}"
+    rows = inventory.get("images") if isinstance(inventory, dict) else None
+    pins = [
+        row.get("digest") for row in rows
+        if row_kind(row) == (BUILT, dockerfile)
+    ] if isinstance(rows, list) else []
+    if len(pins) != 1 or not isinstance(pins[0], str) or not DIGEST.fullmatch(pins[0]):
+        return "", f"{CI_IMAGES} at {RECIPE_BASE} has no single valid pin for {one_line(dockerfile)}."
+    return pins[0], ""
+
+
 if MODE == PACKAGE:
     # Rule 1, a row's own shape, is the tree mode's, and that mode reads every change. A row
     # this mode cannot read is one it asks ghcr.io nothing about, so this mode names the rows
@@ -911,12 +930,9 @@ if MODE == PACKAGE:
             if read.label == tree_sha256:
                 compared += 1
                 continue
-            # The change that edits the recipe cannot pin the image built from it: only main
-            # publishes that image, after this change merges. So a label that differs is admitted
-            # where this run's change edits the recipe, which is where RECIPE_BASE holds another
-            # recipe than this tree, and refused for every other change, which names the pin tool.
-            # A read that gave no label is no label that differs: it is refused either way below.
-            # A base that could not be read is refused by name, never taken for an edit.
+            # A recipe edit can retain the base pin while it waits for main's publisher.
+            # It cannot use this exception to move the pin. Unreadable labels and bases
+            # are not evidence of an eligible edit.
             base_note = "" if RECIPE_BASE else (
                 " No commit this change lands onto was given (RECIPE_BASE is empty), so no "
                 "change counts as one that edits the recipe."
@@ -927,9 +943,16 @@ if MODE == PACKAGE:
                     problems.append(f"{CI_IMAGES}:{line}: {base_trouble}")
                     continue
                 if base_sha256 != tree_sha256:
-                    behind += 1
-                    continue
-                base_note = f" This change leaves the recipe as {RECIPE_BASE} holds it."
+                    original_digest, pin_trouble = base_pin(source)
+                    if pin_trouble:
+                        problems.append(f"{CI_IMAGES}:{line}: {pin_trouble}")
+                        continue
+                    if digest == original_digest:
+                        behind += 1
+                        continue
+                    base_note = f" A recipe edit can keep only the base pin {original_digest}."
+                else:
+                    base_note = f" This change leaves the recipe as {RECIPE_BASE} holds it."
             carried = read.trouble or (
                 f"the image at that digest carries sha256 {read.label} in its {SOURCE_LABEL} "
                 f"label"
@@ -944,7 +967,7 @@ if MODE == PACKAGE:
                 f"pin followed the change: every job pinning this row would keep running the "
                 f"image built before it.{base_note} Once {PUBLISH_WORKFLOW} has published this "
                 f"recipe from main, run {PIN_COMMAND} {one_line(source)} and merge what it "
-                f"writes; until then only a change that edits the recipe passes this rule."
+                f"writes; until then a recipe change can keep only the base pin."
             )
     verdict(
         f"between {CI_IMAGES} and the package",
