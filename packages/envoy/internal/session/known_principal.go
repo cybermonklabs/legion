@@ -180,15 +180,10 @@ type Admission struct {
 // answers 503 with Retry-After: 1, with nothing of the registration admitted. A store whose bucket
 // is not open can read and write nothing, and answers ErrKnownSessionsUnavailable with an
 // Admission whose write writes nothing (notOpen): the route admits that registration with no
-// principal recorded and a warning, and every handover is refused on that listener until the
-// bucket opens (cmd/listener's handoverRefusal). If the bucket never opened, the store retries
-// (repairUntilStopped, at most knownBucketRetryMax apart), and needs a grant that carries the
-// bucket to open it, so a 503 would refuse every registration and heartbeat for as long as that
-// lasts. A bucket deleted under the running store's watcher (knownBucketGone) stays not open until
-// an operator creates it with `envoy-infra buckets create` and the watcher follows it. The listener
-// serves without the bucket but refuses every claim's handover meanwhile. A nil store, the
-// listener's that could build no JetStream context at all and a test's, admits every registration,
-// as each of its writes answers nil.
+// principal recorded and a warning, and the claim route refuses every handover while the bucket
+// is not open (KnownSessions). A nil store, used when the listener could not build a JetStream
+// context or a test builds handlers without a store, admits every registration and returns nil
+// from every write.
 //
 // Of two registrations of one session that are each admitted before the other writes its record,
 // at most one writes it: each write is a compare-and-swap at its own admission's revision, and

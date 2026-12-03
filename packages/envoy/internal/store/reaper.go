@@ -28,7 +28,7 @@ const (
 	// its topics restarts that clock. It is the known-session record's retention too
 	// (session.KnownSessionRetention); both outlast the 72 hours the stream keeps a message.
 	// A Legion pod's idle release, whose backstop wakes it within the hour, is well inside it.
-	StoppedInterestRetention = 30 * 24 * time.Hour
+	StoppedInterestRetention = bus.KnownSessionBucketMaxAge
 )
 
 // InterestReapAllowance is the age past which Reap stops or deletes a dead session's interest:

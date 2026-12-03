@@ -3742,16 +3742,12 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		// registers again. The revision the admission read or wrote is the one the registration's
 		// own record write is fenced on, below.
 		//
-		// A store whose bucket is not open (session.ErrKnownSessionsUnavailable) can read and
-		// write no record. If its first open failed, the store retries (session.KnownSessions)
-		// but needs a grant that carries the bucket. A bucket deleted under the running store
-		// stays not open until an operator creates it with `envoy-infra buckets create`.
-		// A 503 here would refuse every registration and heartbeat for as long as the bucket
-		// is not open. Such a registration is admitted with no principal recorded, and answered
-		// with a warning that says so (knownBucketNotOpenWarning). This listener refuses every
-		// claim's handover while its bucket is not open (handoverRefusal), as the base did before
-		// any registration recorded a principal. The admission keeps that state, so its own write
-		// below writes nothing even where the bucket opened since (session.Admission).
+		// While the bucket is not open (session.KnownSessions), the store can read and write no
+		// record (session.ErrKnownSessionsUnavailable). A 503 here would refuse every registration
+		// and heartbeat. The listener instead admits the registration without recording its
+		// principal, warns the caller (knownBucketNotOpenWarning), and refuses every claim's
+		// handover (handoverRefusal). The admission keeps that state, so its own write below
+		// writes nothing even where the bucket opened since (session.Admission).
 		principal := requestPrincipal(r)
 		admission, err := d.known.AdmitRegistration(ctx, body.SessionID, principal)
 		if err != nil && !errors.Is(err, session.ErrKnownSessionsUnavailable) {

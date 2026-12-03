@@ -3351,13 +3351,16 @@ read, so those metric columns stay empty.
   `--stored-order-source` there too (The stored-order check, below).
 - **For browser typing:** the `--browsertype-commit` in this checkout's git store, with
   `packages/envoy/loadtest/browsertype` in its tree (Browser typing, below).
-- **Prebuilt binaries, to keep builds off the worker pod:** `up` builds loadgen (`./loadtest`) and
-  the stored-order checker (a static `envoy-dispatch`) with `go` on the worker unless
-  `LOADTEST_CLUSTER_LOADGEN` and `LOADTEST_CLUSTER_CHECKER` name static binaries built elsewhere,
-  such as a cluster Job. Each names one file, which `up` copies in place of that build, and `up`
-  refuses, before it creates anything, a variable that names no executable file, and a
-  `LOADTEST_CLUSTER_LOADGEN` whose `oidc-mint -h` lists no `-sub <subject>=<file>`, as it refuses
-  a built one (Dispatch's identity at the copy's listener, below).
+- **Prebuilt binaries, to keep builds off the worker pod:** `up` builds loadgen (`./loadtest`),
+  the stored-order checker (a static `envoy-dispatch`), and `fixturebuckets` (which provisions
+  the copy's NATS). Set `LOADTEST_CLUSTER_LOADGEN`, `LOADTEST_CLUSTER_CHECKER`, or
+  `LOADTEST_CLUSTER_FIXTUREBUCKETS`, respectively, to a static binary built elsewhere, such as
+  in a cluster Job. `up` copies each named binary instead of building it. Before it creates
+  anything, `up` refuses a nonempty value that does not name an executable regular file and
+  tells you to build the binary first or unset the variable to build it on the worker.
+  `up` also refuses a `LOADTEST_CLUSTER_LOADGEN` whose `oidc-mint -h` lists no
+  `-sub <subject>=<file>`, as it refuses a built one (Dispatch's identity at the copy's listener,
+  below).
   `LOADTEST_CLUSTER_CHECKER` must be built from the tree the checker would be built from (The
   stored-order check, below); `state.json`'s `stored_order` records `prebuilt: true`, since the
   caller vouches for that tree. `redeploy` with `LOADTEST_CLUSTER_CHECKER` set installs that file

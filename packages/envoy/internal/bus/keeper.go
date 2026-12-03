@@ -275,7 +275,7 @@ func grantRefused(err error) bool {
 type refusedBuckets map[string]refusedRequest
 
 // refusedRequest is one bucket's episode: the subject of the request the server refused, "" when
-// its refusal named none (refusedPublishSubject), and the time from which the bucket is asked
+// its refusal named none (RefusedPublishSubject), and the time from which the bucket is asked
 // about again.
 type refusedRequest struct {
 	subject string

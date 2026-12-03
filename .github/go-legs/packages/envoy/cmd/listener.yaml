@@ -231,7 +231,6 @@
   - TestASweepPassReadsNoPreviousHolderOfARecordPastItsLife  # 7.2 s
   - TestASweepsPassesFallAtItsPhaseOfTheClock  # 0.0 s
   - TestATakeoverClaimWhoseRecordDidNotStoreWritesNoClaim  # 0.4 s
-  - TestATakeoverCopyIsJudgedAnOutboxCopyByItsOwnKeyAfterEveryMove  # 0.0 s
   - TestATakeoverCopyThatStopsOrRunsAgainLosesNothing  # 49.5 s
   - TestATakeoverNarrowsTheFormerHolderWhileTheRoleCopyIsBehind  # 0.4 s
   - TestATakeoverNarrowsTheFormerHoldersFilterAtOnce  # 0.8 s
@@ -410,8 +409,8 @@
   - TestRoleSetHandlerSoftClaim  # 0.4 s
   - TestRoleSetHandler_Validation  # 0.3 s
   - TestRunSelfHealthMonitor_DoesNotTerminateOnSustainedConnectedTransientFailure  # 0.0 s
+  - TestRunSelfHealthMonitor_LeavesAMissingRoleBucketToTheOperator  # 0.4 s
   - TestRunSelfHealthMonitor_MovesADeadInterestRegistryToTheLiveConnection  # 0.6 s
-  - TestRunSelfHealthMonitor_RestartsWithoutItsRoleBucket  # 0.3 s
   - TestRunSelfHealthMonitor_RetriesPastTransientFailures  # 0.0 s
   - TestRunSelfHealthMonitor_ShutdownCutRebuildLogsNoError  # 0.0 s
   - TestRunSelfHealthMonitor_TerminatesAfterSustainedDisconnection  # 0.0 s

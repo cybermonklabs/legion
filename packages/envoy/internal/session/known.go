@@ -175,18 +175,19 @@ func WithKnownSessionClock(now func() time.Time) KnownSessionsOption {
 // and before the bucket opens, it answers no record and no match, so a publish leaves its counts
 // out and a send to a session with no entry answers 404, as on a listener that has no bucket.
 //
-// A store whose bucket is not open is the degraded listener: one whose NATS user may not open the
-// bucket keeps the store, which answers nothing and whose writes do nothing, and opens the bucket
-// as soon as an attempt of its own succeeds (repairUntilStopped). A bucket deleted under the
-// running store stays not open until an operator creates it with `envoy-infra buckets create`
-// and the watcher follows it. A registration through a store that cannot open its bucket
-// records no principal (AdmitRegistration and RecordRegistrationWithin answer
-// ErrKnownSessionsUnavailable), which the registration route admits with a warning, and the claim
-// route refuses every handover while it reads ErrKnownSessionsUnavailable. A nil *KnownSessions
-// answers nothing and writes nothing too, and answers every write nil, a registration's included,
-// for a listener that could not build a JetStream context at all and for a test that builds the
-// handlers without a store, so every method here is safe on a nil receiver and no call site
-// carries a nil check.
+// If the first open failed because the NATS user lacked the grant, the store keeps retrying and
+// opens the bucket once the grant is in place (repairUntilStopped). If the bucket was missing
+// at startup, an operator creates it with `envoy-infra buckets create`, and the next self-health
+// tick that finds it wakes the retry (BucketPresent). If the bucket was deleted under a running
+// store, the operator creates it the same way and the watcher follows the new bucket on its own.
+//
+// While the bucket is not open, a registration records no principal (AdmitRegistration and
+// RecordRegistrationWithin return ErrKnownSessionsUnavailable). The registration route admits
+// it with a warning, and the claim route refuses every handover while it reads
+// ErrKnownSessionsUnavailable. A nil *KnownSessions answers nothing and writes nothing,
+// returning nil even from a registration's write. It is used when the listener could not build
+// a JetStream context at all or a test builds handlers without a store. Every method is safe
+// on a nil receiver, so callers do not need a nil check.
 type KnownSessions struct {
 	now func() time.Time
 	log *slog.Logger
@@ -770,8 +771,11 @@ func (s *KnownSessions) RecordWithin(ctx context.Context, record KnownSession) e
 // bucket's leader, writes the principal the leader holds over that very revision, and reads the
 // leader again after a write another one beat, up to knownKeepAttempts times.
 //
-// It answers nil for a record written, a skip, a store whose bucket is not open and a record that
-// names no session, so a nil answer is no promise of a record; and otherwise the write's failure.
+// It returns nil after a successful write or a skipped write, when there is no watcher or the
+// record names no session, and when a write that keeps the stored principal finds that the bucket
+// was deleted. A registration's write that finds the bucket deleted returns
+// ErrKnownSessionsUnavailable; other failures return their error. A nil result does not promise
+// that a record was written.
 // RecordRegistrationWithin says what a registration's failure is read as, and cmd/listener's
 // answerRegistration how the registration route answers it. A subscription change (RecordWithin)
 // and a clean stop (TouchWithin) each answer whatever the write did, and the error is for the call
