@@ -25,21 +25,21 @@ import (
 // pod (record.UpdateAsk), the message that tells the merger its pull request left the merge queue
 // (record.MergeQueueRemoval), and each message of a merge forward, the ask to the implementer or,
 // in merging, the merger, and the word to the worker of the phase the issue stays in
-// (record.MergeForwardMessage). A start that waits for its pod is excepted (pods.StartWaitsForPodSQL,
-// below). Two reads of GitHub reach no session themselves, but their answers are what write a
-// message, so each holds the pod as its message does: the read that comes before a merge-queue
-// removal's message (record.MergeQueueRead), and the second read of a head a first read found
-// conflicting, whose confirmation writes a merge forward's messages (record.ConflictConfirm). The
-// issue's board writes — its Dispatch status, its messages on the Dispatch issue — reach no
-// session and hold no pod. The same set is what the release's boundary is read over
-// (IssueRelease), so the rule that holds a pod and the rule that cancels its release never
-// disagree about which row speaks to a role. Every kind of the role-message lane belongs here: one
-// left out lets the daemon release the issue's pod out from under the row that was just written
-// for one of its roles, and that role never reads it. An update ask holds the pod only while its
-// row is pending, which is one attempt where the publish goes through or finds no holder. A hook
-// prompt's or a phase-ended message's row waits up to an hour for a session to hold its role (the
-// daemon's keptRoleMessageEnded and keptRoleMessageHoldBound), and holds the pod for that wait
-// only while its role has a claim this pod answers (idleWaitingRow).
+// (record.MergeForwardMessage). A start that waits for its pod is excepted
+// (pods.StartWaitsForPodSQL, below). Two reads of GitHub reach no session themselves, but their
+// answers are what write a message, so each holds the pod as its message does: the read that
+// comes before a merge-queue removal's message (record.MergeQueueRead), and the second read of a
+// head a first read found conflicting, whose confirmation writes a merge forward's messages
+// (record.ConflictConfirm). The issue's board writes — its Dispatch status, its messages on the
+// Dispatch issue — reach no session and hold no pod. The same set is what the release's boundary
+// is read over (IssueRelease), so the rule that holds a pod and the rule that cancels its release
+// never disagree about which row speaks to a role. Every kind of the role-message lane belongs
+// here: one left out lets the daemon release the issue's pod out from under the row that was just
+// written for one of its roles, and that role never reads it. An update ask holds the pod only
+// while its row is pending, which is one attempt where the publish goes through or finds no
+// holder. A hook prompt's or a phase-ended message's row waits up to an hour for a session to
+// hold its role (the daemon's keptRoleMessageEnded and keptRoleMessageHoldBound), and holds the
+// pod for that wait only while its claim is one this pod answers (idleWaitingRow).
 var idleWaitingKinds = []string{"supervise", "notice", "phase_ended", "hook_prompt", "update_ask", "merge_queue_read",
 	"merge_queue_removal", "conflict_confirm", "merge_forward"}
 
@@ -71,9 +71,10 @@ var idleWaitingKinds = []string{"supervise", "notice", "phase_ended", "hook_prom
 // cannot run it, and the release is one of the two things that let it start, so it neither holds
 // the pod nor cancels the release.
 //
-// A hook prompt (record.HookPrompt) or a phase-ended message (record.PhaseEnded) to a role that has
-// no claim on the issue, or whose claim failed, was retired or was suspended for any cause but an
-// idle release (heldMessageForNoClaimThisPodAnswers). Such a role comes back only by a start or a
+// A hook prompt (record.HookPrompt) or a phase-ended message (record.PhaseEnded) whose claim — the
+// claim that works the step of the row's role, as record.WorkerClaim gives it — the issue does not
+// have, or whose claim failed, was retired or was suspended for any cause but an idle
+// release (heldMessageForNoClaimThisPodAnswers). Such a claim comes back only by a start or a
 // resume, the operator's or the controller's, and either brings a pod of its own, so a release
 // under the row loses it nothing: the row waits on and ends undelivered once its hour has passed,
 // a hook prompt with a message on the issue and a phase-ended message with a log line (the daemon's
@@ -103,11 +104,28 @@ const slotWaitingStart = `kind = 'supervise' and payload->>'op' = 'start' and co
 	and not exists (select 1 from slots where slots.issue = outbox.issue)`
 
 // heldMessageForNoClaimThisPodAnswers is the predicate, over an outbox row the statement names
-// `outbox`, of a hook prompt or a phase-ended message whose role has no claim on the issue that
-// runs, is starting, or was suspended by an idle release. The idle rule leaves such a row out
-// (idleWaitingRow).
+// `outbox`, of a hook prompt or a phase-ended message with no claim on the issue that runs, is
+// starting, or was suspended by an idle release, of the one claim the row is for: the claim
+// record.WorkerClaim gives the row's role, which is the claim of the role's phases row while that
+// row runs a step of the plan (step_task set), else the role's own claim, whose token names the
+// role's own agent (claim.NewToken, `legion-<project>-<issue, lower case>-<role>`), whatever role
+// that claim is on now. A claim takes the role of each step its agent runs, so a claim on the
+// row's role need not be the claim the row reaches: a row whose role's own claim has failed holds
+// no pod, though a keyed agent's claim on that role runs. The phases table keys a row by issue
+// and role, so the subquery reads one row at most. The claims it reads are the issue's own
+// project's, the project the issue's key names, in the spelling claims.project holds
+// (claim.ProjectToken of a Dispatch key): `c.project = lower(split_part(outbox.issue, '-', 1))`,
+// the part of the key the outbox's own scope reads (record's dueRowsSQL, claim.KeyOfProject).
+// Another project's operator spawn can make a claim of the issue under that project's token,
+// which this pod does not answer, so such a claim holds no pod. A phases row of the issue is its
+// own project's daemon's, and names only a claim of that project, so the subquery takes the row's
+// claim without the check of its project that record.WorkerClaim makes for a row of another
+// project's issue. The idle rule leaves such a row out (idleWaitingRow).
 const heldMessageForNoClaimThisPodAnswers = `kind in ('hook_prompt', 'phase_ended') and not exists (select 1 from claims c
-	where c.issue = outbox.issue and c.role = outbox.payload->>'role'
+	where c.issue = outbox.issue and c.project = lower(split_part(outbox.issue, '-', 1))
+		and c.token = coalesce((select p.claim from phases p where p.issue = outbox.issue and p.role = outbox.payload->>'role'
+				and p.step_task <> '' and p.claim <> ''),
+			'legion-' || c.project || '-' || lower(outbox.issue) || '-' || (outbox.payload->>'role'))
 		and (c.state not in ('suspended', 'failed', 'retired') or (c.state = 'suspended' and c.suspended_by = 'released')))`
 
 // retroHoldsPod is the predicate, over an issue row aliased i, of a pod a retro Legion runs after
@@ -928,8 +946,10 @@ var idleIssueSQL = `select i.tree, i.phase, coalesce(i.held_from, ''), i.status,
 // read in the same statement (retroHoldsPod, idleIssueSQL), and so are the view's running steps,
 // the read record.issueColumns makes of them (pods.RunningColumn), beside the phase its hold is
 // from, so the workflow reads them as the issue's own record reads them (record.IssueStanding).
+// The issue's phases rows are read beside its claims (phasesOf), so a reader of the view reads the
+// claim that works each role's step as the record gives it (pods.IdleView.Phases).
 func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records IdleRecords) (pods.IdleView, error) {
-	view := pods.IdleView{Issue: issue}
+	view := pods.IdleView{Issue: issue, Project: project}
 	var issueGeneration, rootGeneration int64
 	var issuePhase, rootPhase, heldFrom string
 	var running []byte
@@ -980,6 +1000,9 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 	}
 	if err := claims.Err(); err != nil {
 		return pods.IdleView{}, fmt.Errorf("read the claims of %s for its idle view: %w", issue, err)
+	}
+	if view.Phases, err = phasesOf(ctx, tx, issue); err != nil {
+		return pods.IdleView{}, fmt.Errorf("read the phases rows of %s for its idle view: %w", issue, err)
 	}
 	// The run and the entry each claim serves are supervise.Claim.ServingAt's answer at the
 	// issue's run and phase, the one reading every reader of what a claim owes takes
@@ -1070,4 +1093,28 @@ func readIdleView(ctx context.Context, tx pgx.Tx, project, issue string, records
 	}
 	view.Holding = holding
 	return view, nil
+}
+
+// phasesOf is issue's phases rows as tx reads them, keyed by role: each role's claim and the task
+// of the plan step its row runs (phases.claim and phases.step_task), what record.WorkerClaim reads
+// of a row, and nil where the issue has none. The idle view carries them (pods.IdleView.Phases).
+// The phases table keys a row by issue and role, so the map holds every row.
+func phasesOf(ctx context.Context, tx pgx.Tx, issue string) (map[claim.Role]pods.IdlePhase, error) {
+	rows, err := tx.Query(ctx, `select role, claim, step_task from phases where issue = $1`, issue)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var phases map[claim.Role]pods.IdlePhase
+	for rows.Next() {
+		var role, token, stepTask string
+		if err := rows.Scan(&role, &token, &stepTask); err != nil {
+			return nil, err
+		}
+		if phases == nil {
+			phases = map[claim.Role]pods.IdlePhase{}
+		}
+		phases[claim.Role(role)] = pods.IdlePhase{Claim: claim.Token(token), StepTask: stepTask}
+	}
+	return phases, rows.Err()
 }
