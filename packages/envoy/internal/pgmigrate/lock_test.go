@@ -2622,6 +2622,7 @@ func TestAPreDeadlineReadingIsBoundedByTheDeadline(t *testing.T) {
 		dialStarted := make(chan struct{}, 1)
 		dialCancelled := make(chan error, 1)
 		secondDial := make(chan struct{}, 1)
+		stopped := make(chan struct{})
 		var dialCount atomic.Int32
 		dial := func(ctx context.Context) (*pgx.Conn, error) {
 			if dialCount.Add(1) == 1 {
@@ -2634,11 +2635,23 @@ func TestAPreDeadlineReadingIsBoundedByTheDeadline(t *testing.T) {
 			case secondDial <- struct{}{}:
 			default:
 			}
+			// A cutting dial's own bound is deadlineCancelTimeout on the wall clock, which a
+			// stalled runner can outlast, so this one ends on the watch's stop instead (stop).
+			<-stopped
 			<-ctx.Done()
-			return nil, ctx.Err()
+			return nil, context.Canceled
 		}
 		w := startWatch(context.Background(), fake, interval, dial, 1, deadline, true)
-		defer w.stop()
+		// stop ends the watch's context before it lets the cutting dial return, so the dial ends
+		// on the stop and not on its own bound, and a test that fails early still ends the watch.
+		var release sync.Once
+		stop := func() error {
+			w.cancel()
+			release.Do(func() { close(stopped) })
+			_, _, err := w.stop()
+			return err
+		}
+		defer stop()
 		fake.AwaitArmedAt(t, "the first pre-D watch tick", start.Add(interval))
 		fake.Advance(interval)
 		testwait.Receive(t, "the pre-D dial to start", dialStarted)
@@ -2648,8 +2661,7 @@ func TestAPreDeadlineReadingIsBoundedByTheDeadline(t *testing.T) {
 			t.Fatalf("pre-D dial cancelled with %v, want context.DeadlineExceeded", err)
 		}
 		testwait.Receive(t, "the cutting reading to start immediately at D", secondDial)
-		_, _, watchErr := w.stop()
-		if watchErr != nil {
+		if watchErr := stop(); watchErr != nil {
 			t.Fatalf("watchErr = %v, want nil (pre-D dial cut at D must not record a watch failure)", watchErr)
 		}
 	})

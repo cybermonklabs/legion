@@ -4776,11 +4776,17 @@ A lock on an index is its table's: the planner locks every index of a table it p
 On PostgreSQL 18.7 a read of a table timed out behind an `alter index … set tablespace` of one of its indexes.
 `create index` with or without `concurrently`, `create trigger`, `create or replace function`, `create view`, `comment`, and an `insert`, `update`, `delete`, `merge` or `select` that calls no function outside `pg_catalog` and fires no trigger that a pending migration creates, replaces or enables, take none.
 The census cannot read which relations a `do` block, a `call`, a statement of an extension, a drop with `cascade`, a statement of a kind it does not know or a migration that does not parse take ACCESS EXCLUSIVE on.
+It does not follow the foreign keys of a table whose name needs quotes (one that `quote_ident` quotes, such as a name with upper case or a reserved word), so a `drop table` or a `truncate … cascade` of such a table is one of these too.
 Nor can it read the body of a function or of a trigger, so it treats these the same way:
 
 - a statement that calls a function outside `pg_catalog` where it runs, as `call f()` does: `select f()`, a function in a `from` list, a function in the expressions of an `insert`, `update`, `delete`, `merge` or `values`, and where DDL evaluates an expression now, a function in the default of an `add column`, in a generated expression, in an index expression, in a check constraint being validated, and in a `using` expression of `alter column … type`;
 
 - a statement that runs a function, or fires a trigger, that a pending migration creates, replaces or enables: this migration, or an earlier pending one.
+
+The census finds whether a write reaches such a trigger through the inheritance and partition trees of the catalog it reads, which no pending migration has changed yet.
+So it reads each tree that a pending migration changes as changed: a tree it creates or adds a partition or a child table to (`create table … partition by`, `… partition of` or `… inherits`, `attach partition` and `inherit`), and the tree of a table it runs `alter table only … enable trigger all` or `user` on, since Postgres gives a partition a copy of each row trigger of its parent, disabled where the parent's is, as it creates or attaches the partition.
+It holds every changed tree as one set: where such a trigger is on a table of any changed tree, it refuses every write of an event the trigger fires on to a table of any changed tree, whether or not the two tables are in one tree.
+Where a pending migration changed a tree under a changed session setting, which keeps the census from reading the tree's tables, it refuses every later write of an event such a trigger fires on.
 
 A schema-qualified function name is exact; an unqualified name resolves through the search path as Postgres resolves it, `pg_catalog` first unless the path names it, and the runner pins its search path.
 The census reads the catalog in its transaction to find whether the name resolves only to `pg_catalog` functions, and where it cannot tell it refuses.
@@ -4789,7 +4795,7 @@ Because such a migration can take ACCESS EXCLUSIVE on any relation, the census f
 Where the database holds no relation of the list, it refuses nothing.
 A relation that an earlier pending migration creates is not in the database the census reads, and the census does not refuse it.
 
-The census follows a pending function no further than a direct call and the trigger a write fires, and it admits each of these unread:
+The census admits each of these unread, since it follows a pending function no further than a direct call and the trigger a write fires, and a foreign key only where it can match the key's tables to the statement's by name:
 
 - A pending function reached through an operator or a cast is admitted unread.
 
@@ -4804,6 +4810,10 @@ The census follows a pending function no further than a direct call and the trig
 - A pending function reached through an existing expression index is admitted unread.
 
 - A pending migration that replaces a helper function that an existing trigger's function calls is admitted unread: the trigger and its function stay as they are, but the next write runs the new helper, and Postgres records no dependency for a call found only inside a function body's string, so the census cannot see that the trigger now reaches pending code.
+
+- A table a foreign key reaches from a table whose name needs quotes is admitted unread by the census's reading of the tables a migration locks (`pgmigrate.CensusTables`, "Pre-deploy census" above), which reads the statement's name without its quotes and the key's with them, so it does not follow the keys of such a table that a migration writes or drops.
+  A key that a pending migration adds is read from the migration's text, lower-cased and without quotes, so neither census finds a table of it whose name has upper case.
+  No table of Dispatch has a name that needs quotes.
 
 Such a placement of a lock-taking statement is not a pattern migrations use: the census reads the forms a migration author writes, which are a direct call of a function outside `pg_catalog`, a write that fires a trigger that a pending migration creates, replaces or enables, a `call` and a `do` block.
 

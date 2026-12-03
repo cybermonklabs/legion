@@ -161,9 +161,10 @@ type exclusiveReading struct {
 // A statement of any other kind, a do block, a call and a statement of an extension among them,
 // runs code the census does not read or is of a kind it does not know, and so is a drop with
 // cascade, whose reach beyond the foreign keys above the census does not read: each is one the
-// census cannot read every lock of (exclusiveReading.unread), and so is a migration that does not
-// parse. The census also does not read the body of a function or a trigger, so it refuses as
-// unread:
+// census cannot read every lock of (exclusiveReading.unread), and so are a migration that does
+// not parse and a drop table or a truncate … cascade of a table whose name needs quotes, whose
+// foreign keys the census does not follow (plainName). The census also does not read the body of
+// a function or a trigger, so it refuses as unread:
 //
 //   - any statement that evaluates an expression now and calls a function outside pg_catalog (or
 //     one whose schema cannot be shown to resolve only to pg_catalog through the search_path,
@@ -171,7 +172,9 @@ type exclusiveReading struct {
 //     index expression or predicate, an added column's default, generated expression or check, a
 //     validated check constraint, or an alter column … type using expression;
 //   - any statement that calls a function, or writes to a table in a way that fires a trigger,
-//     that a pending migration (this one or an earlier pending one) created, replaced or enabled.
+//     that a pending migration (this one or an earlier pending one) created, replaced or enabled,
+//     and, while a pending migration changes an inheritance or partition tree, a write that can
+//     fire such a trigger as pendingInh says.
 //
 // A statement that only defines code and does not run it now (create function, create view, create
 // trigger) stays admitted, and a write that fires an already-enabled trigger (whose function no
@@ -209,17 +212,19 @@ type exclusiveReader struct {
 	// pendingTriggers records each trigger a pending migration created, replaced or enabled, and
 	// each existing enabled trigger whose function a pending migration replaced.
 	pendingTriggers []pendingTrigger
-	// pendingInh records the normalized name (keyName) of each relation that a pending migration
-	// creates as a partitioned table, partition or inheritance child, or names in PARTITION OF,
-	// INHERITS, ATTACH PARTITION or INHERIT, and pendingInhOIDs records the OID of each existing
-	// member of those relations' inheritance or partition families in the pre-migration catalog.
-	// Together they mark every tree a pending migration changes so writes and enabled triggers on
-	// those trees fail closed.
+	// pendingInh holds the name (keyName) of each relation whose inheritance or partition tree a
+	// pending migration changes: one it creates as a partitioned table, a partition or an
+	// inheritance child, one it names in partition of, inherits, attach partition or inherit, and
+	// one it enables all or user triggers of with only (recordEnabledTrigger). pendingInhOIDs holds
+	// the oid of each existing member of those relations' trees in the catalog the census reads.
+	// The two hold every changed tree as one set: checkWrite refuses a write to a table of any
+	// changed tree, of an event that a pending trigger on a table of any changed tree fires on,
+	// where it cannot place the trigger in the written table's own family.
 	pendingInh     map[string]bool
 	pendingInhOIDs map[uint32]bool
 	// pendingInhUnplaced reports that a pending migration changed an inheritance or partition tree
-	// while its session settings were changed, so the census did not read that tree's existing
-	// members: every later write that can fire a pending trigger fails closed.
+	// under a changed session setting, where markPendingInh reads no tree's members: checkWrite
+	// then refuses every later write of an event that a pending trigger fires on, in a tree or not.
 	pendingInhUnplaced bool
 	// pendingChecks maps pendingCheckKey(table, name) of a named NOT VALID check constraint added
 	// by a pending migration to its unread function call descriptions, if any, so a later VALIDATE
@@ -474,8 +479,7 @@ func (r *exclusiveReader) statement(s statement, keys []foreignKey) (locks []exc
 		l, u, err := r.rename(s.body)
 		return l, singleUnread(u), err
 	case "DropStmt":
-		l, u, err := r.drop(s.body, keys)
-		return l, singleUnread(u), err
+		return r.drop(s.body, keys)
 	case "TruncateStmt":
 		l, u, err := r.truncate(s.body, keys)
 		return l, u, err
@@ -670,8 +674,19 @@ func (r *exclusiveReader) recordTrigger(body json.RawMessage) (string, error) {
 }
 
 // recordEnabledTrigger records triggers enabled by alter table … enable trigger on table (and its
-// partitions and child tables when inh is true), so a later write that fires one is refused.
+// partitions and child tables when inh is true), so a later write that fires one is refused. An
+// enable of all or user triggers of the table alone is read as a change of its tree
+// (markPendingInh): Postgres gives a partition a copy of each row trigger of its parent, disabled
+// where the parent's is, as a pending migration creates or attaches it, and the catalog the census
+// reads holds no such copy. Where the table is in a changed tree or a pending migration created
+// it, the census cannot read which triggers the statement enables, and it records one that fires
+// on every event.
 func (r *exclusiveReader) recordEnabledTrigger(table rangeVar, inh bool, subtype, name string) error {
+	if !inh && (subtype == "AT_EnableTrigAll" || subtype == "AT_EnableTrigUser") {
+		if err := r.markPendingInh(table); err != nil {
+			return err
+		}
+	}
 	created := slices.Contains(r.created, table)
 	searchOff := r.searchPathOff || r.localSearchPathOff
 	named := subtype == "AT_EnableTrig" || subtype == "AT_EnableAlwaysTrig" || subtype == "AT_EnableReplicaTrig"
@@ -706,7 +721,7 @@ func (r *exclusiveReader) recordEnabledTrigger(table rangeVar, inh bool, subtype
 	}
 	r.pendingTriggers = append(r.pendingTriggers, triggers...)
 	inPendingInh := r.pendingInh[table.keyName()] || (oid != 0 && r.pendingInhOIDs[oid])
-	needFallback := inh && (inPendingInh || created)
+	needFallback := inPendingInh || created
 	if !needFallback {
 		if len(triggers) > 0 {
 			return nil
@@ -1067,7 +1082,7 @@ func (r *exclusiveReader) checkWrite(rel rangeVar, events int) ([]string, error)
 		case (pt.oid == 0 || len(family) == 0) && pt.keyName == keyName:
 			unread = append(unread, pt.refusal())
 		case r.pendingInhUnplaced || ptInPendingInh && relInPendingInh:
-			unread = append(unread, "a write to an inheritance tree with a pending trigger the census cannot place")
+			unread = append(unread, "a write that can fire a trigger a pending migration creates, replaces or enables, while a pending migration changes an inheritance or partition tree whose new shape the census does not read,")
 		}
 	}
 	return unread, nil
@@ -1534,11 +1549,13 @@ var dropWords = map[string]string{
 
 // drop answers the locks of a drop (exclusiveReader says which). A drop with cascade can drop
 // objects the statement does not name, and the census reads only the foreign keys it drops, so it
-// is also a statement the census cannot read every lock of. A drop trigger, drop rule or drop
-// policy if exists of one that is not on its table takes no lock of the table, as PostgreSQL 18.7
-// showed, so the census reads none where the catalog holds no such object and no earlier pending
-// statement creates one (onTable): the idempotent drop before a create trigger is that form.
-func (r *exclusiveReader) drop(body json.RawMessage, keys []foreignKey) ([]exclusiveLock, string, error) {
+// is also a statement the census cannot read every lock of, and so is a drop of a table whose name
+// needs quotes, whose foreign keys the census does not follow (plainName). A drop trigger, drop
+// rule or drop policy if exists of one that is not on its table takes no lock of the table, as
+// PostgreSQL 18.7 showed, so the census reads none where the catalog holds no such object and no
+// earlier pending statement creates one (onTable): the idempotent drop before a create trigger is
+// that form.
+func (r *exclusiveReader) drop(body json.RawMessage, keys []foreignKey) ([]exclusiveLock, []string, error) {
 	var drop struct {
 		dropStmt
 		Objects    []json.RawMessage `json:"objects"`
@@ -1546,12 +1563,12 @@ func (r *exclusiveReader) drop(body json.RawMessage, keys []foreignKey) ([]exclu
 		Concurrent bool              `json:"concurrent"`
 	}
 	if json.Unmarshal(body, &drop) != nil {
-		return nil, "a drop that the census cannot read", nil
+		return nil, []string{"a drop that the census cannot read"}, nil
 	}
 	cascade := drop.Behavior == "DROP_CASCADE"
-	unread := ""
+	var unread []string
 	if cascade {
-		unread = "a drop with cascade, whose reach the census does not read,"
+		unread = append(unread, "a drop with cascade, whose reach the census does not read,")
 	}
 	kind, ok := dropWords[drop.RemoveType]
 	if !ok || drop.Concurrent {
@@ -1572,12 +1589,12 @@ func (r *exclusiveReader) drop(body json.RawMessage, keys []foreignKey) ([]exclu
 		}
 		v, named := name.rangeVar()
 		if !ok || !named {
-			return nil, "a drop that the census cannot read", nil
+			return nil, []string{"a drop that the census cannot read"}, nil
 		}
 		if onTable && drop.MissingOK && !slices.Contains(r.onTable, tableObject(drop.RemoveType, v, objectName)) {
 			on, err := r.holds(onTableQuery, v.sanitized(), objectName, drop.RemoveType)
 			if err != nil {
-				return nil, "", err
+				return nil, nil, err
 			}
 			if !on {
 				continue
@@ -1585,10 +1602,18 @@ func (r *exclusiveReader) drop(body json.RawMessage, keys []foreignKey) ([]exclu
 		}
 		targets, err := r.named(v, true)
 		if err != nil {
-			return nil, "", err
+			return nil, nil, err
 		}
 		locks = append(locks, locksOf(targets, kind, otherForm)...)
 		if drop.RemoveType != "OBJECT_TABLE" && drop.RemoveType != "OBJECT_FOREIGN_TABLE" {
+			continue
+		}
+		plain, err := r.plainName(v)
+		if err != nil {
+			return nil, nil, err
+		}
+		if !plain {
+			unread = append(unread, "a drop of a table whose name needs quotes, whose foreign keys the census does not follow,")
 			continue
 		}
 		from := v.keyName()
@@ -1604,7 +1629,7 @@ func (r *exclusiveReader) drop(body json.RawMessage, keys []foreignKey) ([]exclu
 			}
 			targets, err := r.targets(targetQuery, partner, false)
 			if err != nil {
-				return nil, "", err
+				return nil, nil, err
 			}
 			for i := range targets {
 				targets[i].how, targets[i].from = "key", v.sanitized()
@@ -1615,7 +1640,9 @@ func (r *exclusiveReader) drop(body json.RawMessage, keys []foreignKey) ([]exclu
 	return locks, unread, nil
 }
 
-// truncate answers the locks of a truncate (exclusiveReader says which).
+// truncate answers the locks of a truncate (exclusiveReader says which). A truncate … cascade of
+// a table whose name needs quotes is one the census cannot read every lock of, since it does not
+// follow that table's foreign keys (plainName).
 func (r *exclusiveReader) truncate(body json.RawMessage, keys []foreignKey) ([]exclusiveLock, []string, error) {
 	var truncate struct {
 		Relations []json.RawMessage `json:"relations"`
@@ -1624,6 +1651,7 @@ func (r *exclusiveReader) truncate(body json.RawMessage, keys []foreignKey) ([]e
 	if json.Unmarshal(body, &truncate) != nil {
 		return nil, []string{"a truncate that the census cannot read"}, nil
 	}
+	cascade := truncate.Behavior == "DROP_CASCADE"
 	var locks []exclusiveLock
 	var unread []string
 	emptied := map[string]rowWrite{}
@@ -1642,9 +1670,20 @@ func (r *exclusiveReader) truncate(body json.RawMessage, keys []foreignKey) ([]e
 			return nil, nil, err
 		}
 		locks = append(locks, locksOf(targets, "truncate", otherForm)...)
+		if !cascade {
+			continue
+		}
+		plain, err := r.plainName(relation.rangeVar)
+		if err != nil {
+			return nil, nil, err
+		}
+		if !plain {
+			unread = append(unread, "a truncate … cascade of a table whose name needs quotes, whose foreign keys the census does not follow,")
+			continue
+		}
 		emptied[relation.keyName()] = truncatesRows
 	}
-	if truncate.Behavior != "DROP_CASCADE" {
+	if !cascade {
 		return locks, unread, nil
 	}
 	reached := reachedByForeignKeys(emptied, keys)
@@ -1669,6 +1708,20 @@ func (r *exclusiveReader) truncate(body json.RawMessage, keys []foreignKey) ([]e
 	}
 	return locks, unread, nil
 }
+
+// plainName says whether each part of v's name, its schema where it names one, is one Postgres
+// writes without quotes (quote_ident), as keyName writes it. foreignKeys gives a key's tables as
+// regclass::text, which quotes a name that needs it (upper case, a leading digit, a character
+// other than a lower-case letter, a digit or _, or a keyword Postgres does not leave unreserved),
+// so the census cannot match the keys of a table whose name is not plain to the name a statement
+// gives it, and does not follow them. A name the read fails for reads as one that needs quotes.
+func (r *exclusiveReader) plainName(v rangeVar) (bool, error) {
+	return r.holds(plainNameQuery, v.Schemaname, v.Relname)
+}
+
+// plainNameQuery says whether $2, and $1 where it is not empty, are each the same as quote_ident
+// writes them.
+const plainNameQuery = `select quote_ident($2::text) = $2::text and ($1::text = '' or quote_ident($1::text) = $1::text)`
 
 // accessExclusiveMode is a lock table's mode for ACCESS EXCLUSIVE, the parse tree's number for
 // lockdefs.h's AccessExclusiveLock, which a lock table without a mode takes.

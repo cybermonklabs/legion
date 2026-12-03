@@ -20,9 +20,10 @@ import (
 // asks, a table a list can hold, with an index and a pre-existing NOT VALID check constraint,
 // asks_open, a view over it, f, a function outside pg_catalog, asks_existing_t, an enabled trigger
 // of asks, asks_disabled_t, a disabled trigger of asks, asks_parent and asks_parent_trig, existing
-// partitioned tables, asks_part, a standalone table with a disabled trigger to attach, asks_inh_parent
-// and asks_inh_child for inherit, asks_gp and its sub-partition asks_sub, and asks_base with
-// referencing tables asks_ref, "order" and "AsksRef" for truncate … cascade and quoted names.
+// partitioned tables, asks_parent_off, one with a disabled insert row trigger, asks_part, a
+// standalone table with a disabled trigger to attach, asks_inh_parent and asks_inh_child for
+// inherit, asks_gp and its sub-partition asks_sub, and asks_base with referencing tables asks_ref,
+// "order" and "AsksRef" for truncate … cascade and quoted names.
 const heldFixtureSQL = `
 create table schema_migrations (version bigint primary key);
 insert into schema_migrations (version) values (1);
@@ -38,6 +39,9 @@ alter table asks disable trigger asks_disabled_t;
 create table asks_parent (id int) partition by range (id);
 create table asks_parent_trig (id int) partition by range (id);
 create trigger asks_parent_trig_t before insert on asks_parent_trig for each row execute function asks_existing_f();
+create table asks_parent_off (id int) partition by range (id);
+create trigger asks_parent_off_t before insert on asks_parent_off for each row execute function asks_existing_f();
+alter table asks_parent_off disable trigger asks_parent_off_t;
 create table asks_part (id int);
 create trigger asks_part_disabled_t after delete on asks_part for each row execute function asks_existing_f();
 alter table asks_part disable trigger asks_part_disabled_t;
@@ -146,6 +150,7 @@ func TestCensusRefusesAccessExclusiveOnAHeldRelationAndNothingElse(t *testing.T)
 	unreadRefusal := func(what string) []string {
 		return append([]string{"the census cannot read which relations " + what + " takes ACCESS EXCLUSIVE on"}, unreadCommon...)
 	}
+	changedTree := unreadRefusal("a write that can fire a trigger a pending migration creates, replaces or enables, while a pending migration changes an inheritance or partition tree whose new shape the census does not read,")
 	for _, row := range []struct {
 		name       string
 		held       []HeldRelation
@@ -272,31 +277,35 @@ func TestCensusRefusesAccessExclusiveOnAHeldRelationAndNothingElse(t *testing.T)
 		{name: "an insert into an existing parent when a pending migration put a trigger on a new partition", migrations: []string{
 			"create table asks_p1 partition of asks_parent for values from (0) to (100); create function part_f() returns trigger language plpgsql as $$ begin return new; end $$; create trigger part_t after insert on asks_p1 for each row execute function part_f()",
 			"insert into asks_parent (id) values (1)",
-		}, says: unreadRefusal("a write to an inheritance tree with a pending trigger the census cannot place")},
+		}, says: changedTree},
 		{name: "an insert into a new partition when a pending migration put a row trigger on its existing parent", migrations: []string{
 			"create table asks_p1 partition of asks_parent for values from (0) to (100); create function part_f() returns trigger language plpgsql as $$ begin return new; end $$; create trigger part_t after insert on asks_parent for each row execute function part_f()",
 			"insert into asks_p1 (id) values (1)",
-		}, says: unreadRefusal("a write to an inheritance tree with a pending trigger the census cannot place")},
+		}, says: changedTree},
 		{name: "an insert into an existing parent when a pending migration attaches an existing partition with a pending trigger", migrations: []string{
 			"alter table asks_parent attach partition asks_part for values from (0) to (100); create function part_f() returns trigger language plpgsql as $$ begin return new; end $$; create trigger part_t after insert on asks_part for each row execute function part_f()",
 			"insert into asks_parent (id) values (1)",
-		}, says: unreadRefusal("a write to an inheritance tree with a pending trigger the census cannot place")},
+		}, says: changedTree},
 		{name: "an insert into an attached existing partition when a pending migration put a row trigger on its existing parent", migrations: []string{
 			"alter table asks_parent attach partition asks_part for values from (0) to (100); create function part_f() returns trigger language plpgsql as $$ begin return new; end $$; create trigger part_t after insert on asks_parent for each row execute function part_f()",
 			"insert into asks_part (id) values (1)",
-		}, says: unreadRefusal("a write to an inheritance tree with a pending trigger the census cannot place")},
+		}, says: changedTree},
 		{name: "an update on an existing parent when a pending migration inherits an existing child with a pending trigger", migrations: []string{
 			"alter table asks_inh_child inherit asks_inh_parent; create function inh_f() returns trigger language plpgsql as $$ begin return new; end $$; create trigger inh_t after update on asks_inh_child for each row execute function inh_f()",
 			"update asks_inh_parent set id = 1",
-		}, says: unreadRefusal("a write to an inheritance tree with a pending trigger the census cannot place")},
+		}, says: changedTree},
+		{name: "an update on an existing parent when a pending migration creates a child of it with a pending trigger", migrations: []string{
+			"create table asks_inh_new (id int) inherits (asks_inh_parent); create function inh_new_f() returns trigger language plpgsql as $$ begin return new; end $$; create trigger inh_new_t after update on asks_inh_new for each row execute function inh_new_f()",
+			"update asks_inh_parent set id = 1",
+		}, says: changedTree},
 		{name: "an insert into an existing grandparent when a pending migration put a trigger on a new sub-partition", migrations: []string{
 			"create table asks_leaf partition of asks_sub for values from (0) to (100); create function leaf_f() returns trigger language plpgsql as $$ begin return new; end $$; create trigger leaf_t after insert on asks_leaf for each row execute function leaf_f()",
 			"insert into asks_gp (id, sub) values (1, 1)",
-		}, says: unreadRefusal("a write to an inheritance tree with a pending trigger the census cannot place")},
+		}, says: changedTree},
 		{name: "an insert into an existing grandparent when a pending migration put a trigger on a new sub-partition under a changed session setting", migrations: []string{
 			"set local work_mem = '64MB'; create table asks_leaf partition of asks_sub for values from (0) to (100); create function leaf_f() returns trigger language plpgsql as $$ begin return new; end $$; create trigger leaf_t after insert on asks_leaf for each row execute function leaf_f()",
 			"insert into asks_gp (id, sub) values (1, 1)",
-		}, says: unreadRefusal("a write to an inheritance tree with a pending trigger the census cannot place")},
+		}, says: changedTree},
 		{name: "an insert into an unrelated table stays admitted when a pending migration attaches a partition with a pending trigger", migrations: []string{
 			"alter table asks_parent attach partition asks_part for values from (0) to (100); create function part_f() returns trigger language plpgsql as $$ begin return new; end $$; create trigger part_t after insert on asks_part for each row execute function part_f()",
 			"insert into asks (id) values (7)",
@@ -313,10 +322,22 @@ func TestCensusRefusesAccessExclusiveOnAHeldRelationAndNothingElse(t *testing.T)
 			"create table new_parent (id int) partition by range (id); alter table new_parent attach partition asks_part for values from (0) to (100); alter table new_parent enable trigger all",
 			"delete from new_parent where id = 1",
 		}, says: unreadRefusal("a write that fires a trigger on new_parent that a pending migration enables, whose body the census does not read,")},
-		{name: "a delete on an attached existing partition after enabling a named trigger through a new parent", migrations: []string{
-			"create table new_parent (id int) partition by range (id); alter table new_parent attach partition asks_part for values from (0) to (100); alter table new_parent enable trigger asks_part_disabled_t",
+		{name: "an insert into an existing table attached to a parent with a disabled insert row trigger after enable trigger all on the table alone", migrations: []string{
+			"alter table asks_parent_off attach partition asks_part for values from (0) to (100); alter table only asks_part enable trigger all",
+			"insert into asks_part (id) values (1)",
+		}, says: unreadRefusal("a write that fires a trigger on asks_part that a pending migration enables, whose body the census does not read,")},
+		{name: "an insert into a new partition of a parent with a disabled insert row trigger after enable trigger all on the partition alone", migrations: []string{
+			"create table asks_np partition of asks_parent_off for values from (100) to (200); alter table only asks_np enable trigger all",
+			"insert into asks_np (id) values (150)",
+		}, says: unreadRefusal("a write that fires a trigger on asks_np that a pending migration enables, whose body the census does not read,")},
+		{name: "a delete on an existing table attached to a new parent after enabling its own trigger by name", migrations: []string{
+			"create table new_parent (id int) partition by range (id); alter table new_parent attach partition asks_part for values from (0) to (100); alter table asks_part enable trigger asks_part_disabled_t",
 			"delete from asks_part where id = 1",
-		}, says: unreadRefusal("a write to an inheritance tree with a pending trigger the census cannot place")},
+		}, says: unreadRefusal("a write that fires a trigger on asks_part that a pending migration enables, whose body the census does not read,")},
+		{name: "a delete on an existing table attached to a new parent after enabling the parent's own trigger by name", migrations: []string{
+			"create table new_parent (id int) partition by range (id); create trigger new_parent_t after delete on new_parent for each row execute function asks_existing_f(); alter table new_parent disable trigger new_parent_t; alter table new_parent attach partition asks_part for values from (0) to (100); alter table new_parent enable trigger new_parent_t",
+			"delete from asks_part where id = 1",
+		}, says: changedTree},
 		{name: "a truncate cascade that fires a pending truncate trigger on a quoted reserved table name", migrations: []string{
 			`create function order_trunc_f() returns trigger language plpgsql as $$ begin return null; end $$; create trigger order_trunc_t after truncate on "order" for each statement execute function order_trunc_f()`,
 			"truncate asks_base cascade",
@@ -325,14 +346,22 @@ func TestCensusRefusesAccessExclusiveOnAHeldRelationAndNothingElse(t *testing.T)
 			`create function asks_ref_trunc_f() returns trigger language plpgsql as $$ begin return null; end $$; create trigger asks_ref_trunc_t after truncate on "AsksRef" for each statement execute function asks_ref_trunc_f()`,
 			"truncate asks_base cascade",
 		}, says: unreadRefusal(`a write that fires a trigger on "AsksRef" that a pending migration creates or replaces, whose body the census does not read,`)},
+		{name: "a truncate cascade of a table whose name needs quotes", migrations: []string{`truncate "order" cascade`},
+			says: unreadRefusal("a truncate … cascade of a table whose name needs quotes, whose foreign keys the census does not follow,")},
+		{name: "a truncate cascade of a table whose name needs no quotes and that reaches no held relation is admitted", migrations: []string{"truncate asks_base cascade"}},
+		{name: "a drop of a table whose name needs quotes", migrations: []string{`drop table "order"`},
+			says: unreadRefusal("a drop of a table whose name needs quotes, whose foreign keys the census does not follow,")},
+		{name: "a drop of a mixed-case table name that needs quotes", migrations: []string{`drop table "AsksRef"`},
+			says: unreadRefusal("a drop of a table whose name needs quotes, whose foreign keys the census does not follow,")},
+		{name: "a drop of a table whose name needs no quotes and whose key partner is not held is admitted", migrations: []string{"drop table asks_ref"}},
 		{name: "an insert into a new parent after attaching a quoted table whose trigger function was replaced", migrations: []string{
 			`create table new_order_parent (id int, base_id int) partition by range (id); alter table new_order_parent attach partition "order" for values from (0) to (100); create or replace function order_f() returns trigger language plpgsql as $$ begin return new; end $$`,
-			"insert into new_order_parent (id, base_id) values (1, 1)",
-		}, says: unreadRefusal("a write to an inheritance tree with a pending trigger the census cannot place")},
+			"insert into new_order_parent (id) values (1)",
+		}, says: changedTree},
 		{name: "a delete on a new parent after attaching a quoted table and enabling its trigger", migrations: []string{
 			`create table new_order_parent (id int, base_id int) partition by range (id); alter table new_order_parent attach partition "order" for values from (0) to (100); alter table "order" enable trigger order_disabled_t`,
 			"delete from new_order_parent where id = 1",
-		}, says: unreadRefusal("a write to an inheritance tree with a pending trigger the census cannot place")},
+		}, says: changedTree},
 		{name: "an insert that fires a trigger of asks that already exists is admitted", migrations: []string{"insert into asks (id) values (7)"}},
 		{name: "an update that fires a trigger of asks that already exists is admitted", migrations: []string{"update asks set kind = 'x' where id = 7"}},
 		{name: "a write to a table no pending trigger is on is admitted", migrations: []string{
@@ -811,9 +840,8 @@ func TestARefreshMaterializedViewTheCensusCannotReadIsUnread(t *testing.T) {
 	}
 }
 
-// rangeVarOfRegclass parses PostgreSQL's regclass::text formatting, stripping outer quotes,
-// unescaping doubled quotes, splitting only on unquoted dots, and preserving identifier case so
-// sanitized() and keyName() match pg_query's RangeVar.
+// Each row is a relation's name as regclass::text prints it, with the rangeVar, keyName and
+// sanitized name the census reads it as.
 func TestCensusRangeVarOfRegclass(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
