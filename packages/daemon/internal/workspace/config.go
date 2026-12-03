@@ -201,13 +201,16 @@ func (l *storeLock) unlock() {
 // workspace of, <state>/repos/github.com/<owner>/<repo> — under tmux the one every issue workspace
 // of the repository shares, under Kubernetes the issue pod's own on its own volume. Repo is the
 // repository, and DefaultBranch its default branch, which Provision sets from its request (Location
-// leaves it empty: no path depends on it).
+// leaves it empty: no path depends on it). TaskCopy reports whether this Workspace is a task's own
+// working copy beside its issue's (taskLocation, ProvisionTask), which has no default branch to
+// start at and whose bookmark refusals offer only ways out that keep the task's branch.
 type Workspace struct {
 	Dir           string
 	Bookmark      string
 	Clone         string
 	Repo          ghrepo.Repository
 	DefaultBranch string
+	TaskCopy      bool
 }
 
 // No runtime keeps the provisioning token from a tree agent with a boundary. In a Kubernetes issue

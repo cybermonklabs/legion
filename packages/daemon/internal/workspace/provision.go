@@ -502,7 +502,7 @@ func TaskDir(issueWorkspace, branch string) (string, error) {
 // taskLocation is the working copy Location names for the task whose branch is branch, of the
 // issue whose own working copy is issue: of the same clone, in the same directory of workspaces.
 // locationOf reads the issue's key from its directory, which Location lower-cases, so the key is
-// compared in lower case.
+// compared in lower case. TaskCopy is set when branch is a task's own branch (not the issue's own).
 func taskLocation(issue Workspace, branch string) (Workspace, error) {
 	name, err := Name(branch)
 	if err != nil {
@@ -512,7 +512,12 @@ func taskLocation(issue Workspace, branch string) (Workspace, error) {
 	if strings.ToLower(key) != filepath.Base(issue.Dir) {
 		return Workspace{}, fmt.Errorf("branch %s is of issue %s, not of the issue whose working copy is %s", branch, key, issue.Dir)
 	}
-	return Location(stateDirOf(issue.Dir), issue.Repo, name)
+	located, err := Location(stateDirOf(issue.Dir), issue.Repo, name)
+	if err != nil {
+		return Workspace{}, err
+	}
+	located.TaskCopy = located.Dir != issue.Dir
+	return located, nil
 }
 
 // ProvisionTask makes the working copy of the task whose branch is branch, beside its issue's own

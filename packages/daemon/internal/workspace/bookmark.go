@@ -89,7 +89,7 @@ func createWorkspace(ctx context.Context, run Runner, workspace Workspace, log f
 	var setAside []string
 	switch {
 	case local.conflict:
-		if local.hasDeletedSide() && origin.tracked && !origin.present && workspace.DefaultBranch != "" {
+		if local.hasDeletedSide() && origin.tracked && !origin.present && !workspace.TaskCopy {
 			if setAside, err = undescribedMove(ctx, run, workspace, local); err != nil {
 				return err
 			}
@@ -110,7 +110,7 @@ func createWorkspace(ctx context.Context, run Runner, workspace Workspace, log f
 			workspace.Bookmark, cloneDir, remote, origin.added[0], workspace.Dir,
 			wayOut(cloneDir, "bookmark", "set", jjString(workspace.Bookmark), "-r", originRow(workspace.Bookmark)),
 			wayOut(cloneDir, "bookmark", "forget", exactName(workspace.Bookmark)))
-		if workspace.DefaultBranch != "" {
+		if !workspace.TaskCopy {
 			refusal += fmt.Sprintf(". Start from %s instead: delete the branch on GitHub (the pull request's Delete branch button, or %s), and the next provisioning starts at %s",
 				workspace.DefaultBranch, deleteOnGitHub(workspace), workspace.DefaultBranch)
 		}
@@ -130,9 +130,9 @@ func createWorkspace(ctx context.Context, run Runner, workspace Workspace, log f
 		}
 	}
 	fromBase := revision == ""
-	// A task's working copy (ProvisionTask) names no default branch: it starts at the task's
-	// branch, which GitHub has from the task's start, and nowhere else.
-	if fromBase && workspace.DefaultBranch == "" {
+	// A task's working copy (ProvisionTask, Workspace.TaskCopy) has no default branch: it starts
+	// at the task's branch, which GitHub has from the task's start, and nowhere else.
+	if fromBase && workspace.TaskCopy {
 		return fmt.Errorf("Branch %s is neither in the shared clone %s nor on its origin; workspace %s was not created. A task's working copy starts at the task's branch, which the daemon makes on GitHub when the task starts",
 			workspace.Bookmark, cloneDir, workspace.Dir)
 	}
@@ -252,7 +252,7 @@ func conflictRefusal(workspace Workspace, local, origin bookmarkRow) error {
 	}
 	refusal := fmt.Sprintf("Bookmark %s is conflicted %s; workspace %s was not created. Keep %s: %s",
 		workspace.Bookmark, local.sides(), workspace.Dir, keep, wayOut(workspace.Clone, "bookmark", "set", jjString(workspace.Bookmark), "-r", commit))
-	if workspace.DefaultBranch == "" {
+	if workspace.TaskCopy {
 		return errors.New(refusal)
 	}
 	startAtBase := wayOut(workspace.Clone, "bookmark", "delete", exactName(workspace.Bookmark))
