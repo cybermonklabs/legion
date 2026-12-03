@@ -42,6 +42,8 @@ func TestThePrimitivesAllocateInProportion(t *testing.T) {
 	token := primitive(t, probe, "StreamedToken", wholeStreamedToken)
 	readBlock := primitive(t, probe, "ReadBlockInTransaction", wholeReadBlockInTransaction)
 	findQuote := primitive(t, probe, "FindQuote", wholeFindQuote)
+	rangeBlocks := primitive(t, probe, "RangeBlocks", wholeRangeBlocks)
+	blockBounds := primitive(t, probe, "BlockBounds", wholeBlockBounds)
 
 	million := generatedDocument(t, 1<<20)
 	markdown, err := Render(million)
@@ -123,13 +125,35 @@ func TestThePrimitivesAllocateInProportion(t *testing.T) {
 			t.Fatalf("read block %d: %v", found, err)
 		}
 	})
+	var located Range
 	bytes, allocations = allocatedBytes(func() {
-		if _, err := findQuote(doc, fragment, quote, nil, nil); err != nil {
+		if located, err = findQuote(doc, fragment, quote, nil, nil); err != nil {
 			t.Fatalf("locate the quote: %v", err)
 		}
 	})
 	t.Logf("P3 locating a quote of %d bytes on the 1 MiB document: %d bytes, %.0f allocations, beside %d bytes to read its candidate block", len(quote), bytes, allocations, candidate)
 	if bytes > editCostAllocBound+candidate {
 		t.Errorf("locating a quote on a document of %d bytes allocates %d bytes in one call; want at most %d, the bound beyond the %d bytes its candidate block's read allocates", len(markdown), bytes, editCostAllocBound+candidate, candidate)
+	}
+	bytes, allocations = allocatedBytes(func() {
+		first, last, err := rangeBlocks(doc, fragment, located)
+		if err != nil || first != found || last != found {
+			t.Fatalf("the quote's range spans blocks %d to %d (%v); want block %d", first, last, err, found)
+		}
+	})
+	t.Logf("P3 naming the blocks the quote's range spans on the 1 MiB document: %d bytes, %.0f allocations", bytes, allocations)
+	if bytes > editCostAllocBound {
+		t.Errorf("naming the blocks a range spans on a document of %d bytes allocates %d bytes in one call; want at most %d", len(markdown), bytes, editCostAllocBound)
+	}
+	bounds := make([]Range, 0, len(million.Children))
+	bytes, allocations = allocatedBytes(func() {
+		got, err := blockBounds(doc, fragment, bounds)
+		if err != nil || len(got) != len(million.Children) {
+			t.Fatalf("the bounds of the 1 MiB document's blocks: %d of %d (%v)", len(got), len(million.Children), err)
+		}
+	})
+	t.Logf("P3 positioning the %d top-level blocks of the 1 MiB document into a slice of their capacity: %d bytes, %.0f allocations", len(million.Children), bytes, allocations)
+	if bytes > editCostAllocBound {
+		t.Errorf("positioning the top-level blocks of a document of %d bytes allocates %d bytes beside the slice the caller gave; want at most %d", len(markdown), bytes, editCostAllocBound)
 	}
 }

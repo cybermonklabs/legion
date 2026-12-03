@@ -53,6 +53,12 @@ import (
 //     the top-level index of the block holding a node whose BlockIDAttr is id, nested ones
 //     included: the first holder in document order (an operation's), or with last the last
 //     holder in pre-order (a precondition's); false where none holds it.
+//     RangeBlocks(doc *crdt.Doc, fragment *crdt.YXmlFragment, target Range) (first, last int, err error):
+//     ValidDocument.BlockIndexes over the document read whole: the top-level blocks a located
+//     range spans, which an edit reads, and ErrTargetNotFound where an end lies in no block.
+//     BlockBounds(doc *crdt.Doc, fragment *crdt.YXmlFragment, dst []Range) ([]Range, error):
+//     dst with the ProseMirror range of every top-level block appended, in document order, as
+//     the document read whole positions them.
 //     FindQuote(doc *crdt.Doc, fragment *crdt.YXmlFragment, quote string, occurrence, near *int) (Range, error):
 //     QuoteFinder.Find over the document read whole.
 //     FindListItem(doc *crdt.Doc, fragment *crdt.YXmlFragment, quote string, occurrence *int) (Range, error):
@@ -282,6 +288,28 @@ func wholeBlockIndex(_ *crdt.Doc, fragment *crdt.YXmlFragment, id string, last b
 		}
 	}
 	return found, found >= 0
+}
+
+func wholeRangeBlocks(_ *crdt.Doc, fragment *crdt.YXmlFragment, target Range) (first, last int, err error) {
+	whole, err := ReadUnshared(fragment)
+	if err != nil {
+		return 0, 0, err
+	}
+	return whole.BlockIndexes(target)
+}
+
+func wholeBlockBounds(_ *crdt.Doc, fragment *crdt.YXmlFragment, dst []Range) ([]Range, error) {
+	whole, err := ReadUnshared(fragment)
+	if err != nil {
+		return dst, err
+	}
+	position := 0
+	for _, block := range whole.Node().Children {
+		end := position + nodeSize(block)
+		dst = append(dst, Range{From: position, To: end})
+		position = end
+	}
+	return dst, nil
 }
 
 func wholeFindQuote(_ *crdt.Doc, fragment *crdt.YXmlFragment, quote string, occurrence, near *int) (Range, error) {

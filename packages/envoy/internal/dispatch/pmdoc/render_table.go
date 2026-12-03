@@ -264,6 +264,10 @@ func (r *renderer) tableGrid(table *Node) (grid [][]*Node, headerCells int) {
 			for {
 				spanning, spanned := covered[[2]int{rowIndex, len(cells)}]
 				if !spanned && (len(cells) >= until || r.spanBudget == 0) {
+					// A gap under a span from a row above, left unfilled because the budget
+					// ran out: the row is shorter than the spans above it ask for, so what
+					// the table writes depends on the budget (renderer.spansCutShort).
+					r.spansCutShort = r.spansCutShort || len(cells) < until
 					return
 				}
 				if !spanned {
@@ -282,12 +286,17 @@ func (r *renderer) tableGrid(table *Node) (grid [][]*Node, headerCells int) {
 			rows := min(tableSpan(cell.Attrs["rowspan"]), len(table.Children)-rowIndex)
 			cells = append(cells, cell)
 			tail := min(columns-1, r.spanBudget)
+			r.spansCutShort = r.spansCutShort || tail < columns-1
 			r.spanBudget -= tail
 			for range tail {
 				cells = append(cells, emptyTableCell(kind, cell))
 			}
-			for below := 1; below < rows && r.spanBudget > 0; below++ {
+			for below := 1; below < rows; below++ {
 				covers := min(1+tail, r.spanBudget)
+				r.spansCutShort = r.spansCutShort || covers < 1+tail
+				if covers == 0 {
+					break
+				}
 				r.spanBudget -= covers
 				for offset := range covers {
 					covered[[2]int{rowIndex + below, column + offset}] = cell

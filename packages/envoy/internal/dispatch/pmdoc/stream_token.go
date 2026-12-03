@@ -1,0 +1,561 @@
+package pmdoc
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"hash"
+	"slices"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/reearth/ygo/crdt"
+)
+
+// StreamDocumentToken is the document token of the tree fragment holds, with its top-level block
+// touched[i] replaced by blocks[i]: "sha256:" and the lowercase hex SHA-256 of exactly the bytes
+// ValidDocument.TokenJSON writes for that document.
+//
+// It streams: the document's opening, each top-level block's encoding and the separators go into
+// one hasher as the pass reaches them. A touched block is encoded from its node by the token
+// encoder; every other one straight from its Yjs element, its attributes walked by the
+// transaction's attribute walk and its text read by ReadUnshared's rules, so the pass builds no
+// Node, holds no block and allocates nothing in proportion to the document: a text run of any
+// length is hashed through a bounded buffer rather than copied.
+//
+// touched is ascending, with one node in blocks for each index in it, and names top-level blocks
+// alone: a touched index inside a top-level text is refused. The error is the token encoder's for
+// that document, or the refusal the read gives (an embed ReadUnshared refuses, a mark whose
+// attributes are no object).
+//
+// The token stays "sha256:" and the hex of the hash of those bytes, and no other: deployed clients
+// hold tokens across releases as edit preconditions, so a single byte of difference refuses every
+// edit.
+func StreamDocumentToken(txn *crdt.Transaction, fragment *crdt.YXmlFragment, touched []int, blocks []*Node) (string, error) {
+	stream := newTokenStream()
+	if err := streamDocument(txn, fragment, touched, blocks, stream, nil); err != nil {
+		return "", err
+	}
+	return stream.token(), nil
+}
+
+// StreamDocumentTokenAndAnchors is StreamDocumentToken and, in the same pass, the quote, range and
+// attributes of each mark identity in keys, as FindMarks reads them over the whole tree: a write
+// that refreshes its open anchors after its batch takes both from one walk of the document, at a
+// cost in proportion to the anchored text alone. A key no text run carries is absent from the
+// answer, as FindMarks leaves an orphan out.
+func StreamDocumentTokenAndAnchors(txn *crdt.Transaction, fragment *crdt.YXmlFragment, touched []int, blocks []*Node, keys []MarkRef) (string, map[MarkRef]MarkFound, error) {
+	stream, anchors := newTokenStream(), newAnchorQuotes(keys)
+	if err := streamDocument(txn, fragment, touched, blocks, stream, anchors); err != nil {
+		return "", nil, err
+	}
+	return stream.token(), anchors.found(), nil
+}
+
+// StreamAnchorQuotes is the anchor quotes of StreamDocumentTokenAndAnchors without its token, for
+// a caller that needs no token: the same answer FindMarks gives over the whole tree.
+func StreamAnchorQuotes(txn *crdt.Transaction, fragment *crdt.YXmlFragment, keys []MarkRef) (map[MarkRef]MarkFound, error) {
+	anchors := newAnchorQuotes(keys)
+	if err := streamDocument(txn, fragment, nil, nil, nil, anchors); err != nil {
+		return nil, err
+	}
+	return anchors.found(), nil
+}
+
+// StreamBlockToken is a block precondition's token: "sha256:" and the hex SHA-256 of the token
+// span of the last node in pre-order whose block id is id, encoded from that node alone, which is
+// the span a read of the whole document hashes for that block (EncodeTokenJSON's blocks). It
+// answers false where no node carries the id.
+func StreamBlockToken(txn *crdt.Transaction, fragment *crdt.YXmlFragment, id string) (string, bool, error) {
+	if id == "" {
+		// A node with no block id carries no span, so no span is the empty id's.
+		return "", false, nil
+	}
+	var holder *crdt.YXmlElement
+	walk := &liveWalk{txn: txn, intoLeaves: true}
+	walk.enterElement = func(e *crdt.YXmlElement, _ int) error {
+		if value, ok := e.GetAttributeValue(BlockIDAttr); ok {
+			if held, _ := value.(string); held == id {
+				holder = e
+			}
+		}
+		return nil
+	}
+	if err := walk.fragment(fragment); err != nil {
+		return "", false, err
+	}
+	if holder == nil {
+		return "", false, nil
+	}
+	stream := newTokenStream()
+	span := &liveWalk{txn: txn, intoLeaves: true}
+	span.enterElement = func(e *crdt.YXmlElement, _ int) error { return stream.element(txn, e) }
+	span.leaveElement = func(*crdt.YXmlElement, int, int) error { stream.closeElement(); return nil }
+	span.openTextNode = func(_ int, attrs crdt.Attributes) error { stream.openText(attrs); return nil }
+	span.textChunk = func(chunk string) error { stream.textChunk(chunk); return nil }
+	span.closeTextNode = func(int, int) error { return stream.closeText() }
+	span.prepare()
+	if err := span.element(holder); err != nil {
+		return "", false, err
+	}
+	return stream.token(), true, nil
+}
+
+// streamDocument is one streaming pass over the document fragment holds, feeding the token stream
+// and the anchor quotes it was given, either of which may be absent.
+func streamDocument(txn *crdt.Transaction, fragment *crdt.YXmlFragment, touched []int, blocks []*Node, stream *tokenStream, anchors *anchorQuotes) error {
+	if txn == nil {
+		return fmt.Errorf("%w: a streamed token requires a transaction", ErrSchema)
+	}
+	if len(touched) != len(blocks) {
+		return fmt.Errorf("%d touched indexes, %d blocks", len(touched), len(blocks))
+	}
+	walk := &liveWalk{txn: txn, intoLeaves: true}
+	// inText says the walk is inside a top-level text, whose runs are top-level nodes of their
+	// own: a touched index names one of them, which no caller can replace.
+	inText := false
+	var runText strings.Builder
+	var marks []Mark
+	buffering := false
+	top, next := 0, 0
+
+	if stream != nil {
+		walk.enterElement = func(e *crdt.YXmlElement, _ int) error { return stream.element(txn, e) }
+		walk.leaveElement = func(*crdt.YXmlElement, int, int) error { stream.closeElement(); return nil }
+	}
+	walk.openTextNode = func(pos int, attrs crdt.Attributes) error {
+		if inText && next < len(touched) && touched[next] == top {
+			return fmt.Errorf("%w: touched block %d is not a top-level element", ErrSchema, top)
+		}
+		if stream != nil {
+			stream.openText(attrs)
+		}
+		buffering = false
+		if anchors == nil || walk.inLeaf > 0 {
+			return nil
+		}
+		var err error
+		if marks, err = marksOfYAttributes(marks[:0], attrs); err != nil {
+			return err
+		}
+		buffering = anchors.wants(marks)
+		runText.Reset()
+		return nil
+	}
+	walk.textChunk = func(chunk string) error {
+		if stream != nil {
+			stream.textChunk(chunk)
+		}
+		if buffering {
+			runText.WriteString(chunk)
+		}
+		return nil
+	}
+	walk.closeTextNode = func(pos, end int) error {
+		if stream != nil {
+			if err := stream.closeText(); err != nil {
+				return err
+			}
+		}
+		if inText {
+			top++
+		}
+		if anchors == nil || walk.inLeaf > 0 {
+			return nil
+		}
+		anchors.node(runText.String(), pos, end, marks)
+		if stream == nil && anchors.finished() {
+			// The token needs the rest of the document; the quotes do not.
+			walk.stop = true
+		}
+		return nil
+	}
+	walk.prepare()
+
+	if stream != nil {
+		stream.writeString(`{"type":"doc"`)
+		stream.content = append(stream.content, false)
+	}
+	var err error
+	fragment.EachChild(func(_ int, child crdt.XMLNode) bool {
+		switch c := child.(type) {
+		case *crdt.YXmlElement:
+			if next < len(touched) && touched[next] == top {
+				block := blocks[next]
+				next, top = next+1, top+1
+				if stream != nil {
+					if err = stream.node(block); err != nil {
+						return false
+					}
+				}
+				if anchors != nil {
+					anchors.fromNode(block, walk.pos)
+				}
+				walk.pos += nodeSize(block)
+				return true
+			}
+			err = walk.element(c)
+			top++
+		case *crdt.YXmlText:
+			inText = true
+			err = walk.text(c)
+			inText = false
+		default:
+			err = fmt.Errorf("%w: unexpected yjs child %T", ErrSchema, child)
+		}
+		return err == nil && !walk.stop
+	})
+	if err != nil {
+		return err
+	}
+	if next < len(touched) {
+		return fmt.Errorf("touched index %d of %d blocks", touched[next], top)
+	}
+	if stream != nil {
+		stream.closeDocument()
+	}
+	return nil
+}
+
+// tokenStreamBuffer is how many bytes the stream holds before it hashes them, and
+// tokenEscapeChunk how much of a text run it escapes at a time: both bound what the pass holds,
+// whatever the document's longest text.
+const (
+	tokenStreamBuffer = 4 << 10
+	tokenEscapeChunk  = 1 << 10
+)
+
+// tokenStream writes a document's token representation into a hasher, byte for byte what
+// EncodeTokenJSON writes into a buffer, through a bounded one. It keeps the token encoder for the
+// parts a node already in hand is encoded with - a touched block, a text node's marks and an
+// attribute value that is no string - and streams the rest.
+type tokenStream struct {
+	digest hash.Hash
+	buf    []byte
+	// escaped holds one chunk's escape, and carry the bytes of an incomplete UTF-8 sequence a
+	// chunk ended with, which the next chunk completes.
+	escaped []byte
+	carry   [4]byte
+	carried int
+	// enc encodes the nodes and values a stream does not write itself; its own scratch is reused
+	// by every node of the pass.
+	enc     tokenEncoder
+	entries []tokenEntry
+	marks   []Mark
+	// collect is the one closure the attribute walk is handed, made once.
+	collect func(key string, value any) bool
+	// content holds, for each node the stream has open, whether it has written a content item, so
+	// a node's content array is opened by its first child and closed with the node.
+	content []bool
+	// textOpen says the text node open has written its text field, and nodeAttrs is that node's
+	// live attribute set, which its marks are written from when it closes.
+	textOpen  bool
+	nodeAttrs crdt.Attributes
+}
+
+func newTokenStream() *tokenStream {
+	stream := &tokenStream{
+		digest: sha256.New(),
+		buf:    make([]byte, 0, tokenStreamBuffer+6*tokenEscapeChunk),
+	}
+	stream.collect = func(key string, value any) bool {
+		stream.entries = append(stream.entries, tokenEntry{name: key, value: value})
+		return true
+	}
+	return stream
+}
+
+// token is the token of everything written so far: "sha256:" and the lowercase hex of the hash, as
+// a document token is written.
+func (s *tokenStream) token() string {
+	if len(s.buf) > 0 {
+		s.digest.Write(s.buf)
+		s.buf = s.buf[:0]
+	}
+	var sum [sha256.Size]byte
+	return "sha256:" + hex.EncodeToString(s.digest.Sum(sum[:0]))
+}
+
+func (s *tokenStream) writeString(value string) {
+	s.buf = append(s.buf, value...)
+	s.hashFull()
+}
+
+func (s *tokenStream) writeByte(value byte) {
+	s.buf = append(s.buf, value)
+	s.hashFull()
+}
+
+func (s *tokenStream) write(value []byte) {
+	s.buf = append(s.buf, value...)
+	s.hashFull()
+}
+
+func (s *tokenStream) hashFull() {
+	if len(s.buf) >= tokenStreamBuffer {
+		s.digest.Write(s.buf)
+		s.buf = s.buf[:0]
+	}
+}
+
+// quoted writes value as appendTokenString writes it, quotes and all.
+func (s *tokenStream) quoted(value string) {
+	s.writeByte('"')
+	s.escape(value)
+	s.endEscape()
+	s.writeByte('"')
+}
+
+// escape writes chunk's JSON escape, byte for byte what appendTokenString writes for the whole
+// string its chunks make: it escapes the chunk a bounded piece at a time, and carries an
+// incomplete UTF-8 sequence at the chunk's end to the next chunk, so a sequence an item split
+// reads as the rune it is and never as the stray bytes of its halves.
+func (s *tokenStream) escape(chunk string) {
+	for s.carried > 0 {
+		for s.carried < len(s.carry) && len(chunk) > 0 {
+			s.carry[s.carried] = chunk[0]
+			s.carried++
+			chunk = chunk[1:]
+		}
+		if !utf8.FullRune(s.carry[:s.carried]) {
+			// The chunk is spent and the sequence is still short.
+			return
+		}
+		_, size := utf8.DecodeRune(s.carry[:s.carried])
+		s.escapePiece(string(s.carry[:size]))
+		copy(s.carry[:], s.carry[size:s.carried])
+		s.carried -= size
+	}
+	for len(chunk) > 0 {
+		cut := len(chunk)
+		if cut > tokenEscapeChunk {
+			cut = tokenEscapeChunk
+			// Cut no rune in half: a cut inside one would write each of its bytes as the
+			// replacement character, which the whole string does not.
+			for cut > 0 && !utf8.RuneStart(chunk[cut]) {
+				cut--
+			}
+			if cut == 0 {
+				cut = tokenEscapeChunk
+			}
+		} else if tail := incompleteTail(chunk); tail > 0 {
+			copy(s.carry[:], chunk[len(chunk)-tail:])
+			s.carried = tail
+			cut -= tail
+		}
+		s.escapePiece(chunk[:cut])
+		chunk = chunk[cut:]
+	}
+}
+
+// endEscape writes what a string's last chunk carried: bytes that begin a sequence nothing
+// completes, which appendTokenString writes as one replacement character each.
+func (s *tokenStream) endEscape() {
+	for s.carried > 0 {
+		_, size := utf8.DecodeRune(s.carry[:s.carried])
+		s.escapePiece(string(s.carry[:size]))
+		copy(s.carry[:], s.carry[size:s.carried])
+		s.carried -= size
+	}
+}
+
+func (s *tokenStream) escapePiece(piece string) {
+	s.escaped = appendTokenString(s.escaped[:0], piece)
+	s.write(s.escaped[1 : len(s.escaped)-1])
+}
+
+// incompleteTail is how many bytes at the end of value begin a UTF-8 sequence the bytes after
+// value would complete: 0 where value ends in a whole rune or in a byte that begins no sequence,
+// which reads as the replacement character wherever it stands.
+func incompleteTail(value string) int {
+	for back := 1; back <= 3 && back <= len(value); back++ {
+		lead := value[len(value)-back]
+		if lead < utf8.RuneSelf {
+			return 0
+		}
+		if lead < 0xC0 {
+			// A continuation byte: the sequence's lead is further back.
+			continue
+		}
+		size := 2
+		switch {
+		case lead >= 0xF0:
+			size = 4
+		case lead >= 0xE0:
+			size = 3
+		case lead < 0xC2:
+			// No rune begins with it, so it is a stray byte wherever it stands.
+			return 0
+		}
+		if size > back {
+			return back
+		}
+		return 0
+	}
+	return 0
+}
+
+// element opens an element's encoding: its type and its attributes, the content its children open
+// and the brace closeElement writes.
+func (s *tokenStream) element(txn *crdt.Transaction, e *crdt.YXmlElement) error {
+	s.openChild()
+	s.writeString(`{"type":`)
+	s.quoted(e.NodeName)
+	if err := s.attributes(txn, e); err != nil {
+		return err
+	}
+	s.content = append(s.content, false)
+	return nil
+}
+
+func (s *tokenStream) closeElement() {
+	last := len(s.content) - 1
+	if s.content[last] {
+		s.writeByte(']')
+	}
+	s.content = s.content[:last]
+	s.writeByte('}')
+}
+
+// closeDocument ends the document's own node, which no element opened.
+func (s *tokenStream) closeDocument() {
+	s.closeElement()
+}
+
+// openChild writes the separator before a node's next child, opening the content array where it is
+// the first. A node encoded on its own, a block's span, has no enclosing node and so no separator.
+func (s *tokenStream) openChild() {
+	if len(s.content) == 0 {
+		return
+	}
+	last := len(s.content) - 1
+	if s.content[last] {
+		s.writeByte(',')
+		return
+	}
+	s.content[last] = true
+	s.writeString(`,"content":[`)
+}
+
+// attributes writes an element's attrs field: the attributes the transaction's walk gives, each
+// passed through the reader's own rules before the token's filter - a live value liveNulls names
+// reads as nil and so is left out, and a typed block's written defaults the element lacks are
+// added - in the order encoding/json writes a map's keys.
+func (s *tokenStream) attributes(txn *crdt.Transaction, e *crdt.YXmlElement) error {
+	s.entries = s.entries[:0]
+	txn.EachXMLAttribute(e, s.collect)
+	for name, null := range liveNulls[e.NodeName] {
+		for index := range s.entries {
+			if s.entries[index].name == name && s.entries[index].value == null {
+				s.entries[index].value = nil
+			}
+		}
+	}
+	if typ, typed := typedBlock(e.NodeName); typed {
+		for _, attr := range typ.Attributes {
+			present := false
+			for index := range s.entries {
+				present = present || s.entries[index].name == attr.Name
+			}
+			if present {
+				continue
+			}
+			if value, ok := writtenDefault(typ, attr); ok {
+				s.entries = append(s.entries, tokenEntry{name: attr.Name, value: value})
+			}
+		}
+	}
+	server := serverAttributes(e.NodeName)
+	kept := s.entries[:0]
+	for _, entry := range s.entries {
+		if tokenAttrKept(server, entry.name, entry.value) {
+			kept = append(kept, entry)
+		}
+	}
+	s.entries = kept
+	if len(s.entries) == 0 {
+		return nil
+	}
+	slices.SortFunc(s.entries, func(left, right tokenEntry) int {
+		return strings.Compare(left.name, right.name)
+	})
+	s.writeString(`,"attrs":`)
+	s.writeByte('{')
+	for index, entry := range s.entries {
+		if index > 0 {
+			s.writeByte(',')
+		}
+		s.quoted(entry.name)
+		s.writeByte(':')
+		if err := s.value(entry.value); err != nil {
+			return err
+		}
+	}
+	s.writeByte('}')
+	return nil
+}
+
+// value writes one attribute value: a string streams, as a text run does, and every other value is
+// what the token encoder writes of it, which no document holds in proportion to its size.
+func (s *tokenStream) value(value any) error {
+	if text, ok := value.(string); ok {
+		s.quoted(text)
+		return nil
+	}
+	var err error
+	if s.buf, err = s.enc.value(s.buf, value); err != nil {
+		return err
+	}
+	s.hashFull()
+	return nil
+}
+
+// openText opens a text node's encoding, whose text field its first chunk writes: a node with no
+// text, an empty string embed, writes none, as the encoder leaves an empty text out.
+func (s *tokenStream) openText(attrs crdt.Attributes) {
+	s.openChild()
+	s.writeString(`{"type":"text"`)
+	s.textOpen = false
+	s.nodeAttrs = attrs
+}
+
+func (s *tokenStream) textChunk(chunk string) {
+	if !s.textOpen {
+		s.textOpen = true
+		s.writeString(`,"text":"`)
+	}
+	s.escape(chunk)
+}
+
+func (s *tokenStream) closeText() error {
+	if s.textOpen {
+		s.endEscape()
+		s.writeByte('"')
+		s.textOpen = false
+	}
+	if len(s.nodeAttrs) > 0 {
+		var err error
+		if s.marks, err = marksOfYAttributes(s.marks[:0], s.nodeAttrs); err != nil {
+			return err
+		}
+		if s.buf, err = s.enc.nodeMarks(s.buf, s.marks); err != nil {
+			return err
+		}
+		s.hashFull()
+	}
+	s.nodeAttrs = nil
+	s.writeByte('}')
+	return nil
+}
+
+// node writes a block the caller holds as a node, encoded by the token encoder: a touched block,
+// whose tree the edit changed, is the one block a streamed token encodes from a Node.
+func (s *tokenStream) node(block *Node) error {
+	s.openChild()
+	var err error
+	if s.buf, err = s.enc.node(s.buf, block); err != nil {
+		return err
+	}
+	s.hashFull()
+	return nil
+}

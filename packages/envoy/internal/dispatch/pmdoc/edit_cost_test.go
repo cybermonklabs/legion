@@ -454,10 +454,21 @@ func TestTheLocatorsAnswerWhatTheWholeTreeAnswers(t *testing.T) {
 	findQuote := primitive(t, probe, "FindQuote", wholeFindQuote)
 	findListItem := primitive(t, probe, "FindListItem", wholeFindListItem)
 	findHeading := primitive(t, probe, "FindHeading", wholeFindHeading)
+	rangeBlocks := primitive(t, probe, "RangeBlocks", wholeRangeBlocks)
+	blockBounds := primitive(t, probe, "BlockBounds", wholeBlockBounds)
 	zero, one := 0, 1
 	occurrences := []*int{nil, &zero, &one}
+	// spans holds the blocks a located range spans to the whole tree's answer.
+	spans := func(t *testing.T, name string, doc *crdt.Doc, fragment *crdt.YXmlFragment, target Range) {
+		t.Helper()
+		first, last, err := rangeBlocks(doc, fragment, target)
+		wantFirst, wantLast, wantErr := wholeRangeBlocks(doc, fragment, target)
+		if first != wantFirst || last != wantLast || !sameRefusal(err, wantErr) {
+			t.Errorf("%s: range %+v spans blocks %d to %d (%v); the whole tree answers %d to %d (%v)", name, target, first, last, err, wantFirst, wantLast, wantErr)
+		}
+	}
 	// quote holds one quote's answer to the whole tree's, with and without each occurrence and
-	// near, and answers the whole tree's answer without either.
+	// near, and the blocks each answer spans, and answers the whole tree's answer without either.
 	quote := func(t *testing.T, name string, doc *crdt.Doc, fragment *crdt.YXmlFragment, tree *Node, text string, near *int) (Range, error) {
 		t.Helper()
 		finder := NewQuoteFinder(tree)
@@ -467,6 +478,9 @@ func TestTheLocatorsAnswerWhatTheWholeTreeAnswers(t *testing.T) {
 				got, err := findQuote(doc, fragment, text, occurrence, hint)
 				if quoteAnswer(got, err) != quoteAnswer(want, wantErr) {
 					t.Errorf("%s: quote %q (occurrence %v, near %v): %s; the whole tree answers %s", name, text, deref(occurrence), deref(hint), quoteAnswer(got, err), quoteAnswer(want, wantErr))
+				}
+				if wantErr == nil {
+					spans(t, name, doc, fragment, want)
 				}
 			}
 		}
@@ -490,6 +504,11 @@ func TestTheLocatorsAnswerWhatTheWholeTreeAnswers(t *testing.T) {
 		if got, ok := blockIndex(doc, fragment, "no-block-holds-this-id", false); ok {
 			t.Errorf("%s: an id no node carries is at block %d", name, got)
 		}
+		gotBounds, err := blockBounds(doc, fragment, nil)
+		wantBounds, wantErr := wholeBlockBounds(doc, fragment, nil)
+		if !slices.Equal(gotBounds, wantBounds) || !sameRefusal(err, wantErr) {
+			t.Errorf("%s: the top-level blocks stand at %v (%v); the whole tree positions them at %v (%v)", name, gotBounds, err, wantBounds, wantErr)
+		}
 		quotes, positions := textblockQuotes(tree, 24)
 		for index, text := range quotes {
 			near := positions[min(index/3, len(positions)-1)]
@@ -499,6 +518,7 @@ func TestTheLocatorsAnswerWhatTheWholeTreeAnswers(t *testing.T) {
 			near := Size(tree) / 2
 			quote(t, name, doc, fragment, tree, text, &near)
 		}
+		spans(t, name+" past its end", doc, fragment, Range{From: Size(tree) + 2, To: Size(tree) + 2})
 		for _, heading := range tree.Children {
 			if heading.Type != "heading" {
 				continue

@@ -49,6 +49,15 @@ type elementCount struct {
 	// (emphasisDelimiters.OnMatch), and every table cell (lazyTableRows). Past nodeGuard*limit the
 	// parse stops making them.
 	nodes int
+	// standIn is the offset in the parsed source past which its bytes are the server's own - the
+	// stand-in footnote definitions one block's parse reads its calls against
+	// (WithStandInDefinitions, readRenderingBlock) - which charge nothing, or 0 where the server
+	// wrote none: the mirror of the server bytes a source opens with (parseCount.server).
+	standIn int
+	// measuring says the parse weighs every node it reads and refuses none past the limit: a
+	// measure of one top-level block's bytes sums what the whole document's parse weighs there,
+	// and its caller holds the sum of the blocks to the limit itself (Layout.Measure).
+	measuring bool
 }
 
 func newElementCount(limit int) elementCount {
@@ -67,8 +76,11 @@ type parseCount struct {
 	at, last int
 	stopped  bool
 	// server is how many bytes the parsed source opens with that the server wrote ahead of the
-	// caller's markdown - parseTableRows's header - which charge nothing.
-	server int
+	// caller's markdown - parseTableRows's header - which charge nothing, and standIn the offset
+	// past which the bytes are the server's own, 0 where none are (elementCount).
+	server, standIn int
+	// measuring is elementCount's.
+	measuring bool
 	// parent and children are the textblock the inline count last read and its child count then.
 	parent   ast.Node
 	children int
@@ -80,13 +92,13 @@ func (c *elementCount) countParse(pc parser.Context, server int) *parseCount {
 	if c.limit == 0 {
 		return nil
 	}
-	count := &parseCount{write: c, at: -1, server: server}
+	count := &parseCount{write: c, at: -1, server: server, standIn: c.standIn, measuring: c.measuring}
 	pc.Set(elementCountKey, count)
 	return count
 }
 
 func (p *parseCount) charge(n, offset int) bool {
-	if p.passed() || offset < p.server {
+	if p.passed() || offset < p.server || p.standIn > 0 && offset >= p.standIn {
 		return p.passed()
 	}
 	p.write.nodes += n
@@ -296,37 +308,52 @@ func (s DocumentSize) TooHeavy() bool { return !s.Counted || s.Elements > MaxDoc
 // tree nested that deep, and writes such short rows only where it leaves browser-made spans
 // unwritten.
 func MeasureDocument(markdown string) DocumentSize {
-	size := DocumentSize{Bytes: len(markdown)}
+	_, _, _, size := measureMarkdown(markdown)
+	return size
+}
+
+// measureMarkdown is what one parse of markdown, a whole document, counts of it: the elements
+// its tree weighs, the nodes goldmark made reading it, which the parse's guard counts, the cells
+// it padded its tables' short rows with on a write's budget, and the DocumentSize those give
+// (MeasureDocument). A parse that refused the markdown, or whose guard stopped it, weighs
+// nothing: the size is then uncounted, and the counts are what it made before it stopped. It is
+// the whole measure a layout's own stands in for (Layout.Measure), and the one a document no
+// block of which reads alone still takes.
+func measureMarkdown(markdown string) (weight, nodes, padding int, size DocumentSize) {
+	size = DocumentSize{Bytes: len(markdown)}
+	budget := NewWriteBudget()
 	source := []byte(markdown)
 	_, rest, unclosedFrontmatter := parseFrontmatterBlock(source)
-	root, count, pc, err := blockReader.read(source[rest:], unclosedFrontmatter, NewWriteBudget(), 0)
+	root, count, pc, err := blockReader.read(source[rest:], unclosedFrontmatter, budget, 0)
+	nodes, padding = budget.elements.nodes, budget.cells
 	if err != nil || count.passed() {
-		return size
+		return 0, nodes, padding, size
 	}
 	if refused, _ := pc.Get(tablePaddingErrorKey).(error); refused != nil {
-		return size
+		return 0, nodes, padding, size
 	}
 	for node := root; node != nil; node = nextInTree(root, node) {
-		size.Elements += nodeWeight(node, source[rest:])
+		weight += nodeWeight(node, source[rest:])
 	}
-	size.Counted = true
-	return size
+	size.Elements, size.Counted = weight, true
+	return weight, nodes, padding, size
 }
 
 // weigh charges the write the elements root, read from source, makes, which the parse p counts
 // made, and records where they take it past its limit. root is weighed without recursion, so a tree
 // nested as deep as the guard allows costs no stack. A tree the guard stopped is not weighed, and a
-// parse that counts nothing (a nil p) weighs nothing.
+// parse that counts nothing (a nil p) weighs nothing. A measuring parse weighs every node and
+// records nothing: its caller holds the sum to the limit (elementCount.measuring).
 func (p *parseCount) weigh(root ast.Node, source []byte) {
 	if p == nil || p.passed() {
 		return
 	}
 	for node := root; node != nil; node = nextInTree(root, node) {
-		if p.server > 0 && nodeOffset(node) < p.server {
+		if offset := nodeOffset(node); p.server > 0 && offset < p.server || p.standIn > 0 && offset >= p.standIn {
 			continue
 		}
 		p.write.made += nodeWeight(node, source)
-		if p.write.made > p.write.limit {
+		if !p.measuring && p.write.made > p.write.limit {
 			p.at = nodeOffset(node)
 			return
 		}

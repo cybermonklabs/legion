@@ -127,12 +127,12 @@ func (d ValidDocument) DeleteBlock(blockID string) (*Node, error) {
 	if !ok {
 		return nil, fmt.Errorf("%w: block %q", ErrTargetNotFound, blockID)
 	}
-	out := cloneNode(d.doc)
+	out, _ := pathCopy(d.doc, path[:len(path)-1])
 	removeAtPath(out, path)
 	if len(out.Children) == 0 {
 		out.Children = []*Node{{Type: "paragraph"}}
 	}
-	if err := out.Validate(); err != nil {
+	if err := validateRemoval(d.doc, out, path); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -426,14 +426,15 @@ func (d ValidDocument) DeleteTableRow(blockID string, index int) (*Node, error) 
 		return nil, tableIndexError(table, "row", strconv.Itoa(index), fmt.Sprintf("row index %d would remove the last remaining body row", index))
 	}
 
-	out := cloneNode(d.doc)
-	outTable := nodeAtPath(out, path)
+	out, outTable := pathCopy(d.doc, path)
 	children := make([]*Node, 0, len(outTable.Children)-1)
 	if index == 0 {
-		header := outTable.Children[1]
+		header := shallowCopy(outTable.Children[1])
 		header.Type = "table_header_row"
-		for _, cell := range header.Children {
-			cell.Type = "table_header"
+		for at, cell := range header.Children {
+			head := shallowCopy(cell)
+			head.Type = "table_header"
+			header.Children[at] = head
 		}
 		children = append(children, header)
 		children = append(children, outTable.Children[2:]...)
@@ -442,7 +443,7 @@ func (d ValidDocument) DeleteTableRow(blockID string, index int) (*Node, error) 
 		children = append(children, outTable.Children[index+1:]...)
 	}
 	outTable.Children = children
-	if err := out.Validate(); err != nil {
+	if err := validateChanged(out, path[0]); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -481,12 +482,13 @@ func (d ValidDocument) DeleteTableColumn(blockID string, index int) (*Node, erro
 		}
 	}
 
-	out := cloneNode(d.doc)
-	outTable := nodeAtPath(out, path)
-	for _, row := range outTable.Children {
-		row.Children = append(row.Children[:index:index], row.Children[index+1:]...)
+	out, outTable := pathCopy(d.doc, path)
+	for at, row := range outTable.Children {
+		cut := shallowCopy(row)
+		cut.Children = append(cut.Children[:index:index], cut.Children[index+1:]...)
+		outTable.Children[at] = cut
 	}
-	if err := out.Validate(); err != nil {
+	if err := validateChanged(out, path[0]); err != nil {
 		return nil, err
 	}
 	return out, nil
@@ -563,7 +565,7 @@ func (d ValidDocument) DeleteTextblock(r Range) (*Node, bool, error) {
 			}
 		}
 	}
-	out := cloneNode(doc)
+	out, _ := pathCopy(doc, removePath[:len(removePath)-1])
 	if hoistNested {
 		list := nodeAtPath(out, removePath[:len(removePath)-1])
 		index := removePath[len(removePath)-1]
@@ -579,7 +581,7 @@ func (d ValidDocument) DeleteTextblock(r Range) (*Node, bool, error) {
 	if len(out.Children) == 0 {
 		out.Children = []*Node{{Type: "paragraph"}}
 	}
-	if err := out.Validate(); err != nil {
+	if err := validateRemoval(doc, out, removePath); err != nil {
 		return nil, false, err
 	}
 	return out, true, nil
@@ -652,20 +654,18 @@ func (d ValidDocument) MoveBlock(blockID string, target Range, after bool) (*Nod
 	if anchorIndex < 0 {
 		return nil, ErrTargetNotFound
 	}
-	out := cloneNode(doc)
+	out, _ := pathCopy(doc, path[:len(path)-1])
 	if len(path) == 1 && path[0] == anchorIndex {
 		return out, nil
+	}
+	var source *Node
+	if len(path) > 1 {
+		source = out.Children[path[0]]
 	}
 	anchor := out.Children[anchorIndex]
 	block := nodeAtPath(out, path)
 	removeAtPath(out, path)
-	insertIndex := -1
-	for index, child := range out.Children {
-		if child == anchor {
-			insertIndex = index
-			break
-		}
-	}
+	insertIndex := blockIndexOf(out, anchor)
 	if insertIndex < 0 {
 		return nil, fmt.Errorf("%w: the anchor block was emptied by moving block %q out of it", ErrSchema, blockID)
 	}
@@ -677,10 +677,28 @@ func (d ValidDocument) MoveBlock(blockID string, target Range, after bool) (*Nod
 	children = append(children, block)
 	children = append(children, out.Children[insertIndex:]...)
 	out.Children = children
-	if err := out.Validate(); err != nil {
+	if err := validateMoved(out, source, insertIndex); err != nil {
 		return nil, err
 	}
 	return out, nil
+}
+
+// validateMoved is Validate of out, the document a move made: the block where the move put it,
+// and the block the moved one came out of, where that block is still in the document (source is
+// nil for a move of a top-level block, which left no block changed). Every other block is one
+// the document already held, shared by pointer, and the moved block is the one it held too.
+func validateMoved(out, source *Node, moved int) error {
+	if source == nil {
+		return validateChanged(out, moved)
+	}
+	at := blockIndexOf(out, source)
+	if at < 0 {
+		return validateChanged(out, moved)
+	}
+	if at < moved {
+		return validateChanged(out, at, moved)
+	}
+	return validateChanged(out, moved, at)
 }
 
 // moveListItem relocates a list item to the boundary inside the list holding target, the boundary
@@ -710,9 +728,10 @@ func moveListItem(doc *Node, path []int, blockID string, target Range, after boo
 	if !ok {
 		return nil, false, nil
 	}
-	out := cloneNode(doc)
-	item := nodeAtPath(out, path)
-	anchor := nodeAtPath(out, found.path)
+	out := shallowCopy(doc)
+	item := copiedPath(doc, out, path)
+	anchor := copiedPath(doc, out, found.path)
+	source, into := out.Children[path[0]], out.Children[found.path[0]]
 	list := anchor
 	if anchor.Type == "list_item" {
 		list = nodeAtPath(out, found.path[:len(found.path)-1])
@@ -739,10 +758,29 @@ func moveListItem(doc *Node, path []int, blockID string, target Range, after boo
 	children = append(children, item)
 	children = append(children, list.Children[index:]...)
 	list.Children = children
-	if err := out.Validate(); err != nil {
+	shareUnchanged(doc, out, blockIndexOf(out, source), blockIndexOf(out, into))
+	if err := validateMovedItem(out, source, into); err != nil {
 		return nil, true, err
 	}
 	return out, true, nil
+}
+
+// validateMovedItem is Validate of out, the document a move of a list item made: the blocks the
+// item came out of and the one it went into, where the move left each of them standing. Every
+// other block is one the document already held, shared by pointer.
+func validateMovedItem(out, source, into *Node) error {
+	from, to := blockIndexOf(out, source), blockIndexOf(out, into)
+	switch {
+	case from < 0 && to < 0:
+		return validateChanged(out)
+	case from < 0 || from == to:
+		return validateChanged(out, to)
+	case to < 0:
+		return validateChanged(out, from)
+	case from < to:
+		return validateChanged(out, from, to)
+	}
+	return validateChanged(out, to, from)
 }
 
 // listItemOfOnlyChild is the path of the list item a block is the whole content of, and false for

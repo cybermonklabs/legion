@@ -730,7 +730,9 @@ func TestIncrementalRenderGuards(t *testing.T) {
 		doc := &Node{Type: "doc", Children: []*Node{paragraph("[^b] stays text"), reference, footnoteDefinition("a", paragraph("Note."))}}
 		// Relabelled, the definition makes the first paragraph's `[^b]` a reference to escape.
 		spliceCase(t, "relabel", doc, map[int]*Node{2: footnoteDefinition("b", paragraph("Note."))}, false)
-		spliceCase(t, "definition text", doc, map[int]*Node{2: footnoteDefinition("a", paragraph("Note, longer."))}, false)
+		// The label set is the one it was, so the definition's own text splices (INFRA-7453's
+		// plan, P7).
+		spliceCase(t, "definition text", doc, map[int]*Node{2: footnoteDefinition("a", paragraph("Note, longer."))}, true)
 		spliceCase(t, "definition into a paragraph's place", doc, map[int]*Node{0: &Node{Type: "blockquote", Children: []*Node{footnoteDefinition("b", paragraph("x"))}}}, false)
 		spliceCase(t, "the reference's paragraph", doc, map[int]*Node{1: &Node{Type: "paragraph", Children: []*Node{{Type: "text", Text: "See [^a] and "}, {Type: "footnote_reference", Attrs: Attrs{"label": "a"}}}}}, true)
 	})
@@ -749,14 +751,15 @@ func TestIncrementalRenderGuards(t *testing.T) {
 		if err != nil || !strings.Contains(markdown, "* two") {
 			t.Fatalf("the second list should take the other marker: %q, %v", markdown, err)
 		}
-		// Written, the paragraph stands between the lists: the second takes `-` again.
-		spliceCase(t, "the empty paragraph written", doc, map[int]*Node{1: paragraph("between")}, false)
+		// Written, the paragraph stands between the lists: the second takes `-` again, which
+		// the splice writes by rendering that list again (INFRA-7453's plan, P7).
+		spliceCase(t, "the empty paragraph written", doc, map[int]*Node{1: paragraph("between")}, true)
 		spliceCase(t, "text in the second list", doc, map[int]*Node{2: bulletList(false, listItem(false, paragraph("two, more")))}, true)
 		spliceCase(t, "text in the first list", doc, map[int]*Node{0: bulletList(false, listItem(false, paragraph("one"), bulletList(false, listItem(false, paragraph("nested")))))}, true)
-		spliceCase(t, "a list becoming another kind", doc, map[int]*Node{2: {Type: "ordered_list", Attrs: Attrs{"order": float64(1), "spread": false}, Children: []*Node{listItem(false, paragraph("two"))}}}, false)
+		spliceCase(t, "a list becoming another kind", doc, map[int]*Node{2: {Type: "ordered_list", Attrs: Attrs{"order": float64(1), "spread": false}, Children: []*Node{listItem(false, paragraph("two"))}}}, true)
 		spliceCase(t, "a written paragraph emptied", &Node{Type: "doc", Children: []*Node{
 			bulletList(false, listItem(false, paragraph("one"))), paragraph("between"), bulletList(false, listItem(false, paragraph("two"))),
-		}}, map[int]*Node{1: paragraph("")}, false)
+		}}, map[int]*Node{1: paragraph("")}, true)
 	})
 	t.Run("G6 the span budget", func(t *testing.T) {
 		row := func(kind string, cells ...*Node) *Node { return &Node{Type: kind, Children: cells} }
@@ -778,7 +781,9 @@ func TestIncrementalRenderGuards(t *testing.T) {
 		nearly := &Node{Type: "doc", Children: []*Node{table(1000, 99, 99), paragraph("text"), table(1, 1, 3)}}
 		spliceCase(t, "spans past what is left", nearly, map[int]*Node{2: table(1000, 3, 3)}, false)
 		spliceCase(t, "spans within what is left", nearly, map[int]*Node{2: table(2, 2, 3)}, true)
-		spliceCase(t, "a block that charged spans", nearly, map[int]*Node{0: table(1000, 99, 99)}, false)
+		// The budget the block's own spans held is its own again, so a table the change leaves
+		// under it splices (INFRA-7453's plan, P7).
+		spliceCase(t, "a block that charged spans", nearly, map[int]*Node{0: table(1000, 99, 99)}, true)
 		spliceCase(t, "beside a block that charged spans", nearly, map[int]*Node{1: paragraph("text, more")}, true)
 	})
 	t.Run("G7 a blank empty code block in a typed block in a spread list", func(t *testing.T) {
@@ -929,12 +934,39 @@ func TestIncrementalRenderLayoutRecordsBlocksAndSize(t *testing.T) {
 			t.Errorf("block %d ends at %d in %q", index, end, markdown)
 		}
 	}
-	if size := layoutSize(layout); size < 5*5 || size > 5*5+64 {
-		t.Errorf("layoutSize = %d, want 5 bytes per block and the layout's own fields", size)
+	// The head holds for each block its end, its flags, the measure of it and the schema
+	// version it needs (layoutBlockBytes), beside the layout's own fields and the few bytes it
+	// keeps for the blocks that define a footnote label, charge span cells or hold an element
+	// this build cannot create yet, which this fixture's typed blocks do.
+	if size, want := layoutSize(layout), 5*layoutBlockBytes+int(unsafe.Sizeof(Layout{})); size < want || size > want+256 {
+		t.Errorf("layoutSize = %d, want %d and at most 256 bytes more: %d bytes for each of five blocks, the layout's own fields, and what it keeps for the blocks that hold a label or a staged element", size, want, layoutBlockBytes)
 	}
 }
 
-// layoutSize is how many bytes l holds: its own fields and its two slices' arrays.
+// layoutBlockBytes is what a layout holds for one top-level block: its end, its flags, the
+// measure of it the render recorded (blockRecord) and its since. A count added there without
+// being counted in layoutSize fails the size check above.
+const layoutBlockBytes = int(unsafe.Sizeof(uint32(0))) + 1 + int(unsafe.Sizeof(blockRecord{})) + int(unsafe.Sizeof(int32(0)))
+
+// layoutSize is how many bytes l holds: its own fields, the arrays of its per-block slices -
+// the ends, the flags, the records and the sinces - and the labels, the span charges and the
+// uncreatable elements it keeps for the blocks that hold them.
 func layoutSize(l *Layout) int {
-	return int(unsafe.Sizeof(*l)) + cap(l.ends)*int(unsafe.Sizeof(uint32(0))) + cap(l.flags)
+	size := int(unsafe.Sizeof(*l)) +
+		cap(l.ends)*int(unsafe.Sizeof(uint32(0))) +
+		cap(l.flags) +
+		cap(l.blocks)*int(unsafe.Sizeof(blockRecord{})) +
+		cap(l.since)*int(unsafe.Sizeof(int32(0))) +
+		cap(l.labels)*int(unsafe.Sizeof(blockLabels{})) +
+		cap(l.charges)*int(unsafe.Sizeof(blockCharge{})) +
+		cap(l.uncreatable)*int(unsafe.Sizeof(blockElements{}))
+	for _, block := range l.labels {
+		for _, label := range block.labels {
+			size += int(unsafe.Sizeof("")) + len(label)
+		}
+	}
+	for _, block := range l.uncreatable {
+		size += len(block.elements) * int(unsafe.Sizeof(Element{}))
+	}
+	return size
 }

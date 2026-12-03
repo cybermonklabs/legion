@@ -1,0 +1,320 @@
+package pmdoc
+
+import (
+	"bytes"
+	"fmt"
+	"runtime"
+	"strconv"
+	"sync"
+	"sync/atomic"
+
+	"github.com/reearth/ygo/crdt"
+)
+
+// BlockPrimitivesForTest answers INFRA-7453's edit-cost probe: the value whose exported methods
+// are the per-block primitives an agent edit runs in place of the whole-document computations,
+// which the package's tests reach by reflection alone. The contract those methods answer, and the
+// name of each, is the doc comment of blockPrimitives in edit_cost_probe_test.go; a tree without
+// this method, the base, holds no primitive at all, and a probe without a method holds no
+// primitive of that name, which is how one test file runs against both trees.
+//
+// It is a method of *Layout, called on a zero one, and reads nothing of the layout it is called
+// on. dispatch://INFRA-7385 will move this package's test hooks under `//go:build testhooks`
+// with no-op twins, so it stands in a file of its own.
+func (*Layout) BlockPrimitivesForTest() any {
+	return editCostPrimitives{}
+}
+
+// editCostPrimitives is the probe's value: one method for each primitive, taking and answering
+// only types the base has too. The rest of the contract's methods join it here as the work that
+// implements each primitive lands.
+type editCostPrimitives struct{}
+
+// VerbatimTextCause is P7's flag of a block that holds text the renderer writes as it stands.
+func (editCostPrimitives) VerbatimTextCause(block *Node, first bool) string {
+	return VerbatimTextCause(block, first)
+}
+
+// StreamedToken is P1's document token of the tree fragment holds, with its top-level block
+// touched[i] replaced by blocks[i].
+func (editCostPrimitives) StreamedToken(doc *crdt.Doc, fragment *crdt.YXmlFragment, touched []int, blocks []*Node) (string, error) {
+	var token string
+	var err error
+	doc.Transact(func(txn *crdt.Transaction) {
+		token, err = StreamDocumentToken(txn, fragment, touched, blocks)
+	})
+	return token, err
+}
+
+// StreamedBlockToken is P1's block precondition token: the span of the last node in pre-order
+// whose block id is id.
+func (editCostPrimitives) StreamedBlockToken(doc *crdt.Doc, fragment *crdt.YXmlFragment, id string) (string, bool, error) {
+	var token string
+	var found bool
+	var err error
+	doc.Transact(func(txn *crdt.Transaction) {
+		token, found, err = StreamBlockToken(txn, fragment, id)
+	})
+	return token, found, err
+}
+
+// ReadBlockInTransaction is P2's read of the top-level block at index, with the flag saying
+// whether ReadInTransaction would refuse it.
+func (editCostPrimitives) ReadBlockInTransaction(doc *crdt.Doc, fragment *crdt.YXmlFragment, index int) (*Node, bool, error) {
+	children := fragment.Children()
+	if index < 0 || index >= len(children) {
+		return nil, false, fmt.Errorf("block %d of %d", index, len(children))
+	}
+	element, ok := children[index].(*crdt.YXmlElement)
+	if !ok {
+		return nil, false, fmt.Errorf("top-level child %d is %T", index, children[index])
+	}
+	var block *Node
+	var refused bool
+	var err error
+	doc.Transact(func(txn *crdt.Transaction) {
+		block, refused, err = ReadBlockInTransaction(txn, element)
+	})
+	return block, refused, err
+}
+
+// BlockIndex is P3's block-id locator: the top-level index of the first holder of id in document
+// order, or with last the last holder in pre-order.
+func (editCostPrimitives) BlockIndex(doc *crdt.Doc, fragment *crdt.YXmlFragment, id string, last bool) (int, bool) {
+	var index int
+	var found bool
+	doc.Transact(func(txn *crdt.Transaction) {
+		index, found = NewLiveFinder(txn, fragment).BlockIndex(id, last)
+	})
+	return index, found
+}
+
+// RangeBlocks is P3's map from a located range to the top-level blocks it spans, which the edit
+// reads: the indexes of the blocks holding target's two ends.
+func (editCostPrimitives) RangeBlocks(doc *crdt.Doc, fragment *crdt.YXmlFragment, target Range) (first, last int, err error) {
+	doc.Transact(func(txn *crdt.Transaction) {
+		first, last, err = NewLiveFinder(txn, fragment).BlockIndexes(target)
+	})
+	return first, last, err
+}
+
+// BlockBounds is P3's ProseMirror range of every top-level block, in document order, which an
+// edit's sparse document stands its untouched blocks in.
+func (editCostPrimitives) BlockBounds(doc *crdt.Doc, fragment *crdt.YXmlFragment, dst []Range) (bounds []Range, err error) {
+	doc.Transact(func(txn *crdt.Transaction) {
+		bounds, err = NewLiveFinder(txn, fragment).BlockBounds(dst)
+	})
+	return bounds, err
+}
+
+// FindQuote is P3's quote locator.
+func (editCostPrimitives) FindQuote(doc *crdt.Doc, fragment *crdt.YXmlFragment, quote string, occurrence, near *int) (Range, error) {
+	var found Range
+	var err error
+	doc.Transact(func(txn *crdt.Transaction) {
+		found, err = NewLiveFinder(txn, fragment).Quote(quote, occurrence, near)
+	})
+	return found, err
+}
+
+// FindListItem is P3's list-item selector, which the edit route asks after a quote missed.
+func (editCostPrimitives) FindListItem(doc *crdt.Doc, fragment *crdt.YXmlFragment, quote string, occurrence *int) (Range, error) {
+	var found Range
+	var err error
+	doc.Transact(func(txn *crdt.Transaction) {
+		found, err = NewLiveFinder(txn, fragment).ListItem(quote, occurrence)
+	})
+	return found, err
+}
+
+// FindHeading is P3's `heading:Title` anchor locator.
+func (editCostPrimitives) FindHeading(doc *crdt.Doc, fragment *crdt.YXmlFragment, title string, occurrence *int) (Range, error) {
+	var found Range
+	var err error
+	doc.Transact(func(txn *crdt.Transaction) {
+		found, err = NewLiveFinder(txn, fragment).Heading(title, occurrence)
+	})
+	return found, err
+}
+
+// AnchorQuotes is the streamed anchor quotes of P1's pass: what FindMarks answers for keys. A
+// document the pass refuses answers nothing, as a refused read does.
+func (editCostPrimitives) AnchorQuotes(doc *crdt.Doc, fragment *crdt.YXmlFragment, keys []MarkRef) map[MarkRef]MarkFound {
+	var found map[MarkRef]MarkFound
+	doc.Transact(func(txn *crdt.Transaction) {
+		quotes, err := StreamAnchorQuotes(txn, fragment, keys)
+		if err != nil {
+			return
+		}
+		found = quotes
+	})
+	return found
+}
+
+// ParseTouchedBlocks is P4's parse of the blocks touched of the rendering layout was recorded
+// with.
+func (editCostPrimitives) ParseTouchedBlocks(markdown string, layout *Layout, touched []int) ([]*Node, error) {
+	return layout.ParseBlocks(markdown, touched)
+}
+
+// ParseRenderingFragment is P4's parse of one block's bytes, front matter recognised only where
+// frontMatter says.
+func (editCostPrimitives) ParseRenderingFragment(markdown string, frontMatter bool) (*Node, error) {
+	return ParseRenderingFragment(markdown, frontMatter)
+}
+
+// AgreeWithReadBack is P4's AgreeWithReadBack over the blocks first to last.
+func (editCostPrimitives) AgreeWithReadBack(before *Node, layout *Layout, doc *Node, first, last int, halves bool) *Node {
+	return layout.AgreeWithReadBack(before, doc, first, last, halves)
+}
+
+// StaleSpreads is P4's staleSpreads from the blocks of before.
+func (editCostPrimitives) StaleSpreads(before *Node, layout *Layout) (map[string]bool, bool) {
+	return layout.StaleSpreads(before)
+}
+
+// PathCopySplice is P5's Splice, which copies the path to its change.
+func (editCostPrimitives) PathCopySplice(doc ValidDocument, r Range, with *Node) (*Node, error) {
+	return doc.Splice(r, with)
+}
+
+// PathCopyDeleteBlock is P5's DeleteBlock.
+func (editCostPrimitives) PathCopyDeleteBlock(doc ValidDocument, id string) (*Node, error) {
+	return doc.DeleteBlock(id)
+}
+
+// PathCopyDeleteTextblock is P5's DeleteTextblock.
+func (editCostPrimitives) PathCopyDeleteTextblock(doc ValidDocument, r Range) (*Node, bool, error) {
+	return doc.DeleteTextblock(r)
+}
+
+// PathCopyInsertTableRows is P5's InsertTableRows, on a budget of its own.
+func (editCostPrimitives) PathCopyInsertTableRows(doc ValidDocument, target Range, markdown string, after bool) (*Node, bool, error) {
+	return doc.InsertTableRows(target, markdown, after, NewWriteBudget())
+}
+
+// PathCopyDeleteTableRow is P5's DeleteTableRow.
+func (editCostPrimitives) PathCopyDeleteTableRow(doc ValidDocument, id string, index int) (*Node, error) {
+	return doc.DeleteTableRow(id, index)
+}
+
+// PathCopyDeleteTableColumn is P5's DeleteTableColumn.
+func (editCostPrimitives) PathCopyDeleteTableColumn(doc ValidDocument, id string, index int) (*Node, error) {
+	return doc.DeleteTableColumn(id, index)
+}
+
+// PathCopyMoveBlock is P5's MoveBlock.
+func (editCostPrimitives) PathCopyMoveBlock(doc ValidDocument, id string, target Range, after bool) (*Node, error) {
+	return doc.MoveBlock(id, target, after)
+}
+
+// PathCopyRetypeBlock is P5's RetypeBlock.
+func (editCostPrimitives) PathCopyRetypeBlock(doc ValidDocument, id, typeName string, attributes Attrs) (*Node, error) {
+	return RetypeBlock(doc.Node(), id, typeName, attributes)
+}
+
+// AgentSplice is P7's Layout.Splice of the agent edit: the rendering of the new document, the
+// cause of a decline and the blocks it rendered beyond the change's own.
+func (editCostPrimitives) AgentSplice(markdown string, offsets []BlockOffset, layout *Layout, runs []BlockRun, read func(index int) (*Node, error)) (string, []BlockOffset, *Layout, bool, string, []int) {
+	return layout.AgentSplice(markdown, offsets, runs, read)
+}
+
+// LayoutSince is the document's since from the layout's per-block values.
+func (editCostPrimitives) LayoutSince(doc *Node, layout *Layout) int {
+	return layout.Since(doc)
+}
+
+// ReadBackPadding is P8's two counts for each top-level block, as the layout keeps them.
+func (editCostPrimitives) ReadBackPadding(doc *Node, layout *Layout) ([]int, []int) {
+	return layout.readBackPadding()
+}
+
+// LayoutMeasure is P8b's measure of the document from its blocks.
+func (editCostPrimitives) LayoutMeasure(markdown string, layout *Layout) (int, int, int, DocumentSize) {
+	return layout.Measure(markdown)
+}
+
+// ReadsBack is P8b's read-back verdict of the write, from the blocks.
+func (editCostPrimitives) ReadsBack(before *Node, layout *Layout, after *Node, runs []BlockRun) bool {
+	return layout.ReadsBack(before, after, runs)
+}
+
+// MisreadVerdict is P9's verdict of the write, from the touched blocks.
+func (editCostPrimitives) MisreadVerdict(before *Node, layout *Layout, after *Node, runs []BlockRun) error {
+	return layout.RefuseMisreadWrite(before, after, runs)
+}
+
+// WholeWork runs run and answers how many times it entered RefuseMisreadWrite's whole check and
+// how many whole documents it rendered (observeWholeReadBack, observeWholeRender).
+func (editCostPrimitives) WholeWork(run func()) (int, int) {
+	count := &wholeWork{}
+	id := goroutineID()
+	wholeWorkCounts.Store(id, count)
+	wholeWorkScopes.Add(1)
+	defer func() {
+		wholeWorkScopes.Add(-1)
+		wholeWorkCounts.Delete(id)
+	}()
+	run()
+	return count.checks, count.renders
+}
+
+// wholeWork is the whole-document work one WholeWork call counts on its own goroutine: the
+// times RefuseMisreadWrite's whole check was entered and the whole documents rendered.
+type wholeWork struct{ checks, renders int }
+
+// wholeWorkScopes is how many WholeWork calls are running. While none is - every process but a
+// test that counts, and every goroutine of a test process while it is not counting - the two
+// observers below read one atomic counter and return.
+var wholeWorkScopes atomic.Int64
+
+// wholeWorkCounts is the counts of each running WholeWork call, under the id of the goroutine
+// running it: a test counts the work of its own goroutine alone, so it counts none of what the
+// tests beside it do (every one of them runs in parallel).
+var wholeWorkCounts sync.Map
+
+// observeWholeRender records a render of a whole document (renderDocument), which a render of
+// one block alone is not (renderBlockAlone).
+func observeWholeRender() {
+	if count := countingWholeWork(); count != nil {
+		count.renders++
+	}
+}
+
+// observeWholeReadBack records an entry into RefuseMisreadWrite's whole check, the read-back of
+// the whole document before a write and the whole document after it.
+func observeWholeReadBack() {
+	if count := countingWholeWork(); count != nil {
+		count.checks++
+	}
+}
+
+// countingWholeWork is the counts of the WholeWork call running on this goroutine, or nil.
+func countingWholeWork() *wholeWork {
+	if wholeWorkScopes.Load() == 0 {
+		return nil
+	}
+	count, ok := wholeWorkCounts.Load(goroutineID())
+	if !ok {
+		return nil
+	}
+	return count.(*wholeWork)
+}
+
+// goroutineID is the id of the calling goroutine, read from the header of its own stack
+// ("goroutine 18 [running]:"), which is the one thing that tells one goroutine from another in
+// Go. WholeWork counts the work of the goroutine that calls it, so that a test counting it runs
+// beside the package's other tests; nothing else here reads it.
+func goroutineID() uint64 {
+	var buffer [64]byte
+	header := buffer[:runtime.Stack(buffer[:], false)]
+	fields := bytes.Fields(header)
+	if len(fields) < 2 {
+		return 0
+	}
+	id, err := strconv.ParseUint(string(fields[1]), 10, 64)
+	if err != nil {
+		return 0
+	}
+	return id
+}

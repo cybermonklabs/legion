@@ -1,0 +1,890 @@
+package pmdoc
+
+import (
+	"strings"
+	"unicode"
+	"unicode/utf16"
+
+	"github.com/reearth/ygo/crdt"
+)
+
+// LiveFinder locates an edit's targets in a live document, inside the transaction that holds it,
+// by streaming passes that read no block and allocate nothing in proportion to the document: it
+// answers what QuoteFinder, FindHeading and a block-id walk answer over the whole tree, range,
+// position and error alike.
+//
+// Where an answer needs the whole tree - a quote that matches nothing, whose miss names the
+// nearest blocks; an occurrence out of range; an ambiguity, whose candidates carry the text around
+// each match; and a list item's selector, which the edit route asks for only after a quote missed
+// - the finder reads the document whole, once, and answers from that read, as the base does.
+// WholeReads says whether it did, which a write counts.
+//
+// The passes validate nothing: a caller holding a document a read would refuse gets that refusal
+// only from an answer that reads the whole tree. An edit's document is one its room read and
+// rendered.
+type LiveFinder struct {
+	txn      *crdt.Transaction
+	fragment *crdt.YXmlFragment
+
+	// whole is the document read whole, read at the first answer that needs it, and wholeErr the
+	// refusal that read gave.
+	whole    ValidDocument
+	wholeErr error
+	read     bool
+	finder   *QuoteFinder
+	reads    int
+}
+
+// NewLiveFinder is a finder over the document fragment holds, read inside txn. The document must
+// not change while the finder is in use, which is what the transaction holding it gives.
+func NewLiveFinder(txn *crdt.Transaction, fragment *crdt.YXmlFragment) *LiveFinder {
+	return &LiveFinder{txn: txn, fragment: fragment}
+}
+
+// WholeReads is how many times the finder has read the whole document: at most one, which a write
+// counts as whole work.
+func (f *LiveFinder) WholeReads() int {
+	return f.reads
+}
+
+// BlockIndex is the top-level index of the block holding a node whose block id is id, nested nodes
+// included: the first holder in document order, which an operation takes, or with last the last
+// holder in pre-order, which a precondition takes (two blocks can carry one id until the write's
+// stamp repairs it). It answers false where no node carries the id.
+func (f *LiveFinder) BlockIndex(id string, last bool) (int, bool) {
+	found, top, depth, current := -1, 0, 0, 0
+	walk := &liveWalk{txn: f.txn, intoLeaves: true}
+	walk.enterElement = func(e *crdt.YXmlElement, _ int) error {
+		if depth == 0 {
+			current, top = top, top+1
+		}
+		depth++
+		held := ""
+		if value, ok := e.GetAttributeValue(BlockIDAttr); ok {
+			held, _ = value.(string)
+		}
+		if held != id {
+			return nil
+		}
+		if found < 0 || last {
+			found = current
+		}
+		if !last {
+			walk.stop = true
+		}
+		return nil
+	}
+	walk.leaveElement = func(*crdt.YXmlElement, int, int) error {
+		depth--
+		return nil
+	}
+	walk.closeTextNode = func(int, int) error {
+		// A text's runs are top-level nodes of their own; they carry no attributes, so they hold
+		// no block id.
+		if depth == 0 {
+			top++
+		}
+		return nil
+	}
+	if err := walk.fragment(f.fragment); err != nil {
+		return 0, false
+	}
+	if found < 0 {
+		return 0, false
+	}
+	return found, true
+}
+
+// BlockIndexes is ValidDocument.BlockIndexes over the live document: the top-level indexes of the
+// blocks holding target.From and target.To, each the first top-level node whose range holds the
+// position, found in one pass of positions that reads no block. It answers ErrTargetNotFound where
+// an endpoint lies in no top-level node, as BlockIndexes does.
+func (f *LiveFinder) BlockIndexes(target Range) (first, last int, err error) {
+	first, last = -1, -1
+	top := 0
+	err = f.topLevel(func(pos, end int) bool {
+		if first < 0 && target.From >= pos && target.From <= end {
+			first = top
+		}
+		if last < 0 && target.To >= pos && target.To <= end {
+			last = top
+		}
+		top++
+		return first < 0 || last < 0
+	})
+	if err != nil {
+		return 0, 0, err
+	}
+	if first < 0 || last < 0 {
+		return 0, 0, ErrTargetNotFound
+	}
+	return first, last, nil
+}
+
+// BlockBounds appends to dst the ProseMirror range of each top-level node of the document, in
+// document order, as the position walk counts them, and answers dst. It reads no block: what it
+// allocates is dst's growth alone, which a caller that passes a dst of the right capacity avoids.
+func (f *LiveFinder) BlockBounds(dst []Range) ([]Range, error) {
+	err := f.topLevel(func(pos, end int) bool {
+		dst = append(dst, Range{From: pos, To: end})
+		return true
+	})
+	return dst, err
+}
+
+// topLevel walks the document's top-level nodes in order, calling visit with each one's
+// ProseMirror range until visit answers false: a text's runs are top-level nodes of their own, as
+// BlockIndex counts them. It reads no block and allocates nothing per node.
+func (f *LiveFinder) topLevel(visit func(pos, end int) bool) error {
+	depth := 0
+	walk := &liveWalk{txn: f.txn}
+	at := func(pos, end int) {
+		if depth == 0 && !visit(pos, end) {
+			walk.stop = true
+		}
+	}
+	walk.enterElement = func(*crdt.YXmlElement, int) error {
+		depth++
+		return nil
+	}
+	walk.leaveElement = func(_ *crdt.YXmlElement, pos, end int) error {
+		depth--
+		at(pos, end)
+		return nil
+	}
+	walk.closeTextNode = func(pos, end int) error {
+		at(pos, end)
+		return nil
+	}
+	return walk.fragment(f.fragment)
+}
+
+// Quote is QuoteFinder.Find of quote over the document: the range of its match, the one the
+// occurrence names, or the one nearest the position near, and the miss or ambiguity the finder
+// answers. A quote written with an ATX marker (`## Title`) matches whole headings alone, at any
+// depth, as the finder matches it.
+func (f *LiveFinder) Quote(quote string, occurrence, near *int) (Range, error) {
+	needle, headings := quote, false
+	if marker := atxHeadingMarker.FindString(quote); marker != "" && marker != quote {
+		needle, headings = quote[len(marker):], true
+	}
+	pick := &quotePick{occurrence: occurrence, near: near}
+	var target quoteTarget = plainTarget{pick: pick}
+	if headings {
+		target = &headingFilter{pick: pick}
+	}
+	// A title of white space alone is no heading's text, as headingQuoteMatches answers before it
+	// matches anything.
+	if !headings || strings.TrimSpace(needle) != "" {
+		if err := f.cascade(needle, pick, target); err != nil {
+			return Range{}, err
+		}
+	}
+	if found, ok := pick.choice(); ok {
+		return found, nil
+	}
+	// A miss names the document's nearest blocks, an occurrence out of range names them and its
+	// count, and an ambiguity carries the text around every match, each of which the whole tree
+	// answers.
+	finder, err := f.wholeFinder()
+	if err != nil {
+		return Range{}, err
+	}
+	return finder.Find(quote, occurrence, near)
+}
+
+// ListItem is QuoteFinder.FindListItem of a quote that opens with a list item's marker, which the
+// edit route asks for after Find matched nothing: the items the marker selects are found in a
+// streaming pass of their own, which keeps every match that begins where an item begins its text
+// (listItemQuoteMatches) and reads no block. Only a miss, an occurrence out of range and an
+// ambiguity read the document whole, as Quote's do.
+func (f *LiveFinder) ListItem(quote string, occurrence *int) (Range, error) {
+	if item := ParseListItemQuote(quote); item.Text != "" {
+		pick := &quotePick{occurrence: occurrence}
+		if err := f.cascade(item.Text, pick, &listItemFilter{pick: pick, kind: item.Kind, checked: item.Checked}); err != nil {
+			return Range{}, err
+		}
+		if found, ok := pick.choice(); ok {
+			return found, nil
+		}
+	}
+	finder, err := f.wholeFinder()
+	if err != nil {
+		return Range{}, err
+	}
+	return finder.FindListItem(quote, occurrence)
+}
+
+// Heading is FindHeading of title: the range of the top-level heading whose text is title exactly,
+// the one the occurrence names, or the ambiguity repeated titles give. A title no heading holds is
+// the miss FindHeading gives, which ranks the document's headings.
+func (f *LiveFinder) Heading(title string, occurrence *int) (Range, error) {
+	matches, err := f.headingMatches(title)
+	if err != nil {
+		return Range{}, err
+	}
+	switch {
+	case len(matches) == 0:
+	case occurrence != nil:
+		if *occurrence >= 0 && *occurrence < len(matches) {
+			return matches[*occurrence].Range, nil
+		}
+	case len(matches) == 1:
+		return matches[0].Range, nil
+	default:
+		return Range{}, &ErrTargetAmbiguous{Target: title, Candidates: matches}
+	}
+	whole, err := f.wholeDocument()
+	if err != nil {
+		return Range{}, err
+	}
+	return whole.FindHeading(title, occurrence)
+}
+
+// headingMatches is every top-level heading whose text, as a read serves it (TextContent), is
+// title, with the heading's whole range and the text itself, as findHeading collects them. It
+// compares the text as the walk emits it, so it holds no heading's text.
+func (f *LiveFinder) headingMatches(title string) ([]Candidate, error) {
+	var matches []Candidate
+	depth, matching, at, same := 0, false, 0, false
+	const replacement = "\uFFFD"
+	feedByte := func(b byte) {
+		if !same {
+			return
+		}
+		if at >= len(title) || title[at] != b {
+			same = false
+			return
+		}
+		at++
+	}
+	feed := func(text string) {
+		for index := range len(text) {
+			if b := text[index]; b != 0 {
+				feedByte(b)
+				continue
+			}
+			// A read serves each U+0000 as U+FFFD (nulAsReplacement).
+			for inner := range len(replacement) {
+				feedByte(replacement[inner])
+			}
+		}
+	}
+	walk := &liveWalk{txn: f.txn, intoLeaves: true}
+	walk.enterElement = func(e *crdt.YXmlElement, _ int) error {
+		if depth == 0 && e.NodeName == "heading" {
+			matching, at, same = true, 0, true
+		}
+		depth++
+		if matching && e.NodeName == "hardbreak" {
+			// TextContent reads a hard break as a line feed.
+			feed("\n")
+		}
+		return nil
+	}
+	walk.leaveElement = func(e *crdt.YXmlElement, pos, end int) error {
+		depth--
+		if depth == 0 && e.NodeName == "heading" {
+			if matching && same && at == len(title) {
+				matches = append(matches, Candidate{Range: Range{From: pos, To: end}, Context: title})
+			}
+			matching = false
+		}
+		return nil
+	}
+	walk.textChunk = func(chunk string) error {
+		if matching {
+			feed(chunk)
+		}
+		return nil
+	}
+	if err := walk.fragment(f.fragment); err != nil {
+		return nil, err
+	}
+	return matches, nil
+}
+
+// wholeDocument is the document read whole, read once for every answer that needs it.
+func (f *LiveFinder) wholeDocument() (ValidDocument, error) {
+	if !f.read {
+		f.read = true
+		f.reads++
+		f.whole, f.wholeErr = ReadUnshared(f.fragment)
+	}
+	return f.whole, f.wholeErr
+}
+
+// wholeFinder is the finder over that read, which flattens the document's text once for every
+// quote it answers.
+func (f *LiveFinder) wholeFinder() (*QuoteFinder, error) {
+	whole, err := f.wholeDocument()
+	if err != nil {
+		return nil, err
+	}
+	if f.finder == nil {
+		f.finder = whole.QuoteFinder()
+	}
+	return f.finder, nil
+}
+
+// cascade runs the matcher cascade a quote goes through - exact text, then whitespace-normalized
+// text, then the quote rendered as markdown against inline markup - one streaming pass each,
+// keeping what target takes of each level's matches: the level a whole-document match takes,
+// since a level is tried only where no block matched at the level before it.
+func (f *LiveFinder) cascade(needle string, pick *quotePick, target quoteTarget) error {
+	if exact := newExactStream(needle); exact != nil {
+		if err := f.scan(exact, target); err != nil {
+			return err
+		}
+		if pick.count > 0 {
+			return nil
+		}
+	}
+	if normalized := newNormalizedStream(needle); normalized != nil {
+		if err := f.scan(normalized, target); err != nil {
+			return err
+		}
+		if pick.count > 0 {
+			return nil
+		}
+	}
+	if markdown := newMarkdownStream(needle); markdown != nil {
+		if err := f.scan(markdown, target); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// scan feeds the document's flattened text to one level's matcher, unit by unit: the text
+// buildFlattenedText builds, with the same space between two text nodes whose ranges do not touch
+// and the same U+FFFD for each U+0000, without holding any of it. target takes the matches the
+// level completes and narrows them where the finder narrows them, to a heading's whole text or to
+// a list item's own.
+func (f *LiveFinder) scan(stream quoteStream, target quoteTarget) error {
+	stream.collect(target.add)
+	tracker, tracksUnits := target.(unitTarget)
+	unit, at, lastEnd := 0, 0, -1
+	var markup inlineMarkup
+	take := func(r rune, pos int, held inlineMarkup) {
+		width := 1
+		if r > 0xFFFF {
+			width = 2
+		}
+		if tracksUnits {
+			tracker.unit(r, unit, width)
+		}
+		stream.take(r, pos, width, unit, held)
+		unit += width
+	}
+	walk := &liveWalk{txn: f.txn}
+	walk.enterElement = func(e *crdt.YXmlElement, pos int) error {
+		target.enterElement(e, pos)
+		return nil
+	}
+	walk.leaveElement = func(e *crdt.YXmlElement, pos, end int) error {
+		target.leaveElement(e, pos, end)
+		return nil
+	}
+	walk.openTextNode = func(pos int, attrs crdt.Attributes) error {
+		if lastEnd >= 0 && lastEnd != pos {
+			take(' ', lastEnd, 0)
+		}
+		markup, at = markupOfYAttributes(attrs), pos
+		return nil
+	}
+	walk.textChunk = func(chunk string) error {
+		for _, r := range chunk {
+			if r == 0 {
+				// A quote is matched against the text every read serves, so a browser's U+0000
+				// is U+FFFD here too; both are one UTF-16 unit, so no position moves.
+				r = '\uFFFD'
+			}
+			take(r, at, markup)
+			if r > 0xFFFF {
+				at += 2
+			} else {
+				at++
+			}
+		}
+		return nil
+	}
+	walk.closeTextNode = func(pos, end int) error {
+		lastEnd = end
+		target.closeTextNode(pos, end)
+		return nil
+	}
+	return walk.fragment(f.fragment)
+}
+
+// quoteTarget takes the matches one level of the cascade completes, in document order, and keeps
+// those the finder keeps. The walk brackets each element around them, which a target that reads a
+// match's place needs.
+type quoteTarget interface {
+	enterElement(e *crdt.YXmlElement, pos int)
+	leaveElement(e *crdt.YXmlElement, pos, end int)
+	closeTextNode(pos, end int)
+	add(match quoteMatch)
+}
+
+// unitTarget is a target that reads each unit of the flattened text as well, which the scan hands
+// it only where it implements this.
+type unitTarget interface {
+	unit(r rune, unit, width int)
+}
+
+// plainTarget keeps every match, as a quote that names no heading and no list item matches
+// anywhere in the text.
+type plainTarget struct {
+	pick *quotePick
+}
+
+func (plainTarget) enterElement(*crdt.YXmlElement, int)      {}
+func (plainTarget) leaveElement(*crdt.YXmlElement, int, int) {}
+func (plainTarget) closeTextNode(int, int)                   {}
+func (t plainTarget) add(match quoteMatch)                   { t.pick.add(match) }
+
+// quotePick keeps, of one level's matches, what the finder's choice reads: how many there were,
+// the first, the one the occurrence names and the one nearest near. It keeps nothing for any other
+// match, so a quote matching in a thousand places costs no more than one matching twice.
+type quotePick struct {
+	occurrence *int
+	near       *int
+	count      int
+	first      quoteMatch
+	chosen     quoteMatch
+	nearest    quoteMatch
+	hasNearest bool
+}
+
+func (p *quotePick) add(match quoteMatch) {
+	if p.count == 0 {
+		p.first = match
+	}
+	if p.occurrence != nil && *p.occurrence == p.count {
+		p.chosen = match
+	}
+	if p.near != nil {
+		// The first least match is the one Find with near takes (slices.MinFunc), so an equal
+		// match later never replaces it.
+		if !p.hasNearest || nearerFirst(*p.near)(match, p.nearest) < 0 {
+			p.nearest, p.hasNearest = match, true
+		}
+	}
+	p.count++
+}
+
+// choice is the range the finder's choice takes of what was kept, and false where the answer is
+// the miss, the occurrence out of range or the ambiguity the whole tree names (choose).
+func (p *quotePick) choice() (Range, bool) {
+	switch {
+	case p.count == 0:
+	case p.occurrence != nil:
+		if *p.occurrence >= 0 && *p.occurrence < p.count {
+			return p.chosen.Range, true
+		}
+	case p.count == 1:
+		return p.first.Range, true
+	case p.near != nil:
+		return p.nearest.Range, true
+	}
+	return Range{}, false
+}
+
+// headingFilter keeps, of a heading quote's matches, those that are a heading's whole text: the
+// match lies inside the heading and every character of the heading outside it is white space, as
+// wholeText reads it. A heading's matches are judged when it closes, since the text after a match
+// decides it.
+type headingFilter struct {
+	pick *quotePick
+	open bool
+	// from is the open heading's content start.
+	from int
+	// firstNonSpace and lastNonSpace are the unit indexes of the first and last unit of the
+	// heading that is not white space, or -1 where it holds none.
+	firstNonSpace int
+	lastNonSpace  int
+	pending       []quoteMatch
+}
+
+func (h *headingFilter) enterElement(e *crdt.YXmlElement, pos int) {
+	if e.NodeName != "heading" {
+		return
+	}
+	h.open, h.from = true, pos+1
+	h.firstNonSpace, h.lastNonSpace = -1, -1
+	h.pending = h.pending[:0]
+}
+
+func (h *headingFilter) closeTextNode(int, int) {}
+
+func (h *headingFilter) unit(r rune, unit, width int) {
+	if !h.open || unicode.IsSpace(r) {
+		return
+	}
+	// A character above U+FFFF is two units, neither of them white space.
+	if h.firstNonSpace < 0 {
+		h.firstNonSpace = unit
+	}
+	h.lastNonSpace = unit + width - 1
+}
+
+func (h *headingFilter) leaveElement(e *crdt.YXmlElement, _, end int) {
+	if e.NodeName != "heading" {
+		return
+	}
+	to := end - 1
+	for _, match := range h.pending {
+		if match.To > to {
+			continue
+		}
+		if h.firstNonSpace >= 0 && (match.textFrom > h.firstNonSpace || h.lastNonSpace >= match.textTo) {
+			continue
+		}
+		h.pick.add(match)
+	}
+	h.open, h.pending = false, h.pending[:0]
+}
+
+func (h *headingFilter) add(match quoteMatch) {
+	if !h.open || match.From < h.from {
+		return
+	}
+	h.pending = append(h.pending, match)
+}
+
+// listItemFilter keeps, of a list-item selector's matches, those that begin where an item the
+// selector names begins its own text, as listItemQuoteMatches keeps them: the first paragraph of
+// a list item of the marker's kind, and of its checked state where the selector carries a task
+// box. The marker's number is not matched, only its kind, as the base matches it.
+//
+// It reads each item's place from the elements the walk is inside, which is what textblockMarker
+// reads of a textblock's path: the paragraph is its item's first child, the item's list gives the
+// kind and the item its checked state. A match lies inside the paragraph it begins, so a match
+// that begins at the open paragraph's text start is one the base keeps, and the base keeps no
+// other.
+type listItemFilter struct {
+	pick    *quotePick
+	kind    MarkerKind
+	checked *bool
+	// stack holds the elements the walk is inside, outermost first.
+	stack []listItemFrame
+	// open says the walk is inside a paragraph the selector names, which began at from and stands
+	// at depth in the stack.
+	open  bool
+	from  int
+	depth int
+}
+
+// listItemFrame is one open element: its name, how many children of it the walk has left, and,
+// for a list item, the checked attribute it carries.
+type listItemFrame struct {
+	name     string
+	children int
+	checked  any
+}
+
+func (l *listItemFilter) enterElement(e *crdt.YXmlElement, pos int) {
+	if e.NodeName == "paragraph" && l.names() {
+		l.open, l.from, l.depth = true, pos+1, len(l.stack)
+	}
+	frame := listItemFrame{name: e.NodeName}
+	if e.NodeName == "list_item" {
+		frame.checked, _ = e.GetAttributeValue("checked")
+	}
+	l.stack = append(l.stack, frame)
+}
+
+func (l *listItemFilter) leaveElement(*crdt.YXmlElement, int, int) {
+	l.stack = l.stack[:len(l.stack)-1]
+	if l.open && len(l.stack) == l.depth {
+		l.open = false
+	}
+	l.child()
+}
+
+func (l *listItemFilter) closeTextNode(int, int) {
+	// A text's runs are children of the element holding them, which moves the child index of
+	// every block after them.
+	l.child()
+}
+
+func (l *listItemFilter) child() {
+	if len(l.stack) > 0 {
+		l.stack[len(l.stack)-1].children++
+	}
+}
+
+// names reports whether a paragraph beginning here is the first paragraph of a list item the
+// selector names.
+func (l *listItemFilter) names() bool {
+	if len(l.stack) < 2 {
+		return false
+	}
+	item := l.stack[len(l.stack)-1]
+	// A list item renders its marker before its first child only; every later child of the same
+	// item is indented under it.
+	if item.name != "list_item" || item.children != 0 {
+		return false
+	}
+	kind := MarkerNone
+	switch l.stack[len(l.stack)-2].name {
+	case "ordered_list":
+		kind = MarkerOrdered
+	case "bullet_list":
+		kind = MarkerBullet
+	}
+	if kind != l.kind {
+		return false
+	}
+	if l.checked == nil {
+		return true
+	}
+	checked, task := item.checked.(bool)
+	return task && checked == *l.checked
+}
+
+func (l *listItemFilter) add(match quoteMatch) {
+	if l.open && match.From == l.from {
+		l.pick.add(match)
+	}
+}
+
+// quoteStream is one level of the matcher cascade as a stream: it takes the flattened text's
+// characters in order, each with the ProseMirror position of its first UTF-16 unit, how many units
+// it takes, the index of its first unit and its inline markup, and hands each match it completes
+// to the function collect was given.
+type quoteStream interface {
+	collect(sink func(quoteMatch))
+	take(r rune, pos, width, unit int, markup inlineMarkup)
+}
+
+// exactStream matches a quote's UTF-16 units against the text's, as exactQuoteMatches matches
+// them: Knuth-Morris-Pratt over the units, with the positions of the last needle's worth of them
+// so a match that completes names where it began.
+type exactStream struct {
+	needle  []uint16
+	borders []int32
+	matched int
+	units   int
+	// ring holds the position of each of the last len(needle) units, by unit index.
+	ring []int32
+	sink func(quoteMatch)
+}
+
+// newExactStream is the exact level's matcher, or nil where the quote has no units to match.
+func newExactStream(quote string) *exactStream {
+	needle := utf16Units(quote)
+	if len(needle) == 0 {
+		return nil
+	}
+	return &exactStream{needle: needle, borders: kmpBorders(needle), ring: make([]int32, len(needle))}
+}
+
+func (e *exactStream) collect(sink func(quoteMatch)) { e.sink = sink }
+
+func (e *exactStream) take(r rune, pos, width, _ int, _ inlineMarkup) {
+	if width == 2 {
+		first, second := utf16.EncodeRune(r)
+		e.unit(uint16(first), pos)
+		e.unit(uint16(second), pos+1)
+		return
+	}
+	e.unit(uint16(r), pos)
+}
+
+func (e *exactStream) unit(value uint16, pos int) {
+	for e.matched > 0 && value != e.needle[e.matched] {
+		e.matched = int(e.borders[e.matched-1])
+	}
+	if value == e.needle[e.matched] {
+		e.matched++
+	}
+	e.ring[e.units%len(e.ring)] = int32(pos)
+	e.units++
+	if e.matched < len(e.needle) {
+		return
+	}
+	start := e.units - len(e.needle)
+	e.sink(quoteMatch{
+		Range:    Range{From: int(e.ring[start%len(e.ring)]), To: pos + 1},
+		textFrom: start,
+		textTo:   e.units,
+	})
+	e.matched = int(e.borders[e.matched-1])
+}
+
+// normalizedRecord is one character of the normalized text: the ProseMirror positions its source
+// units span, the unit indexes they span and the markup they carry, which is what a match reads of
+// the characters it covers.
+type normalizedRecord struct {
+	posFrom  int32
+	posEnd   int32
+	unitFrom int32
+	unitTo   int32
+	markup   inlineMarkup
+}
+
+// normalizedStream matches the quote's whitespace-normalized characters against the text's, as
+// normalizedQuoteMatches matches them, normalizing the text as the walk emits it: a run of white
+// space of any length collapses to one character whose source range is the whole run, so the
+// stream holds a window of the quote's length and nothing of the text's.
+//
+// With required set it is the markdown level (normalizedMarkdownQuoteMatches): a match counts only
+// where the text carries, under each of the quote's characters, the inline markup that character
+// was written with.
+type normalizedStream struct {
+	needle   []rune
+	required []inlineMarkup
+	borders  []int32
+	matched  int
+	chars    int
+	ring     []normalizedRecord
+	sink     func(quoteMatch)
+	// inSpace says a run of white space is open, and space holds what it has covered.
+	inSpace bool
+	space   normalizedRecord
+}
+
+// newNormalizedStream is the normalized level's matcher, or nil where the quote normalizes to
+// nothing, as normalizedQuoteMatches answers no match for it.
+func newNormalizedStream(quote string) *normalizedStream {
+	needle, _ := normalizedRanges(quote)
+	return newNormalizedStreamOf(needle, nil)
+}
+
+// newMarkdownStream is the markdown level's matcher: the quote read as markdown, matched by its
+// normalized characters and the markup they carry, or nil where the quote reads as no markdown of
+// its own, as markdownQuoteMatches answers no match for it.
+func newMarkdownStream(quote string) *normalizedStream {
+	rendered, marked := renderedMarkdownQuote(quote)
+	if !marked {
+		return nil
+	}
+	needle, spans := rendered.normalizedForm()
+	if len(needle) == 0 || len(spans) == 0 {
+		return nil
+	}
+	required := make([]inlineMarkup, len(needle))
+	for index, span := range spans {
+		required[index] = markupInRange(rendered.marks, span)
+	}
+	return newNormalizedStreamOf(needle, required)
+}
+
+func newNormalizedStreamOf(needle []rune, required []inlineMarkup) *normalizedStream {
+	if len(needle) == 0 {
+		return nil
+	}
+	return &normalizedStream{
+		needle:   needle,
+		required: required,
+		borders:  kmpBorders(needle),
+		ring:     make([]normalizedRecord, len(needle)),
+	}
+}
+
+func (n *normalizedStream) collect(sink func(quoteMatch)) { n.sink = sink }
+
+func (n *normalizedStream) take(r rune, pos, width, unit int, markup inlineMarkup) {
+	if unicode.IsSpace(r) {
+		if !n.inSpace {
+			n.inSpace = true
+			n.space = normalizedRecord{posFrom: int32(pos), unitFrom: int32(unit)}
+		}
+		n.space.posEnd, n.space.unitTo = int32(pos+width), int32(unit+width)
+		n.space.markup |= markup
+		return
+	}
+	if n.inSpace {
+		space := n.space
+		n.inSpace, n.space = false, normalizedRecord{}
+		if n.chars > 0 {
+			// A run of white space between two characters is one space; one before the first
+			// character of the text is dropped, as normalizedRanges drops it.
+			n.emit(' ', space)
+		}
+	}
+	n.emit(r, normalizedRecord{
+		posFrom:  int32(pos),
+		posEnd:   int32(pos + width),
+		unitFrom: int32(unit),
+		unitTo:   int32(unit + width),
+		markup:   markup,
+	})
+}
+
+func (n *normalizedStream) emit(r rune, record normalizedRecord) {
+	for n.matched > 0 && r != n.needle[n.matched] {
+		n.matched = int(n.borders[n.matched-1])
+	}
+	if r == n.needle[n.matched] {
+		n.matched++
+	}
+	n.ring[n.chars%len(n.ring)] = record
+	n.chars++
+	if n.matched < len(n.needle) {
+		return
+	}
+	start := n.chars - len(n.needle)
+	if n.carries(start) {
+		first := n.ring[start%len(n.ring)]
+		n.sink(quoteMatch{
+			Range:    Range{From: int(first.posFrom), To: int(record.posEnd)},
+			textFrom: int(first.unitFrom),
+			textTo:   int(record.unitTo),
+		})
+	}
+	n.matched = int(n.borders[n.matched-1])
+}
+
+// carries reports whether the match beginning at the normalized character start carries the markup
+// the quote's characters were written with, which the markdown level alone asks
+// (matchingInlineMarkup).
+func (n *normalizedStream) carries(start int) bool {
+	if n.required == nil {
+		return true
+	}
+	for index, required := range n.required {
+		if required == 0 {
+			continue
+		}
+		if n.ring[(start+index)%len(n.ring)].markup&required != required {
+			return false
+		}
+	}
+	return true
+}
+
+// utf16Units is value's UTF-16 units, what utf16.Encode makes of its runes, built without the
+// runes in between.
+func utf16Units(value string) []uint16 {
+	units := make([]uint16, 0, len16(value))
+	for _, r := range value {
+		if r > 0xFFFF {
+			first, second := utf16.EncodeRune(r)
+			units = append(units, uint16(first), uint16(second))
+			continue
+		}
+		units = append(units, uint16(r))
+	}
+	return units
+}
+
+// kmpBorders is the border table findAll builds of a needle: borders[index] is the length of the
+// longest proper prefix of needle[:index+1] that is also its suffix, which a streaming match falls
+// back along where an element differs.
+func kmpBorders[E comparable](needle []E) []int32 {
+	borders := make([]int32, len(needle))
+	length := int32(0)
+	for index := 1; index < len(needle); index++ {
+		for length > 0 && needle[index] != needle[length] {
+			length = borders[length-1]
+		}
+		if needle[index] == needle[length] {
+			length++
+		}
+		borders[index] = length
+	}
+	return borders
+}

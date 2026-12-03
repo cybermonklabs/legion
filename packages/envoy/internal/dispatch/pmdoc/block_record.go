@@ -1,0 +1,281 @@
+package pmdoc
+
+// What a render records of each top-level block beside its end and its flags (INFRA-7453's plan,
+// section 5, P8 and P8b): the weight, the node count and the table padding its bytes make, which
+// the document's own measure is the sum of (Layout.Measure), the cells the parser pads reading
+// the block's own rendering, which a read-back's budget is seeded with (blockReadBackPadding),
+// the task items it holds, the footnote labels it defines and the elements it holds that this
+// build reads but cannot create. An edit then weighs, reads back and parses the blocks it
+// touched and takes every other block's share from here, so its work is in proportion to its
+// change.
+
+// blockRecord is what a render measured of one top-level block. Its counts are int32: a block's
+// weight and node count are bounded by what one document may hold (MaxDocumentElements and the
+// parser's guard, which stops the parse), and its padding by a read-back's budget
+// (maxSpanCells).
+type blockRecord struct {
+	// weight is the elements the block's bytes make (nodeWeight), nodes the nodes goldmark made
+	// while it read them, which the parse's guard counts, and padding the cells it padded their
+	// tables' short rows with: each what the whole document's parse counts there.
+	weight, nodes, padding int32
+	// spanless and written are the cells the parser pads reading the block's own rendering,
+	// written with no cell for its tables' spans and with them (blockReadBackPadding), and -1
+	// where the block does not render alone.
+	spanless, written int32
+	// tasks and checked are the task items the block holds and the checked ones (CountTasks).
+	tasks, checked int32
+	flags          blockRecordFlags
+}
+
+// blockRecordFlags is what the measurement parse of one block's bytes says of them.
+type blockRecordFlags uint8
+
+const (
+	// blockReadsBack: the block's bytes parse back, as the parse ReadBack makes of the whole
+	// document's rendering reads them (readRenderingBlock).
+	blockReadsBack blockRecordFlags = 1 << iota
+	// blockPaddingRefused: that parse refused them for the cells padding their tables' short
+	// rows would add, and for no other shape.
+	blockPaddingRefused
+	// blockCounted: that parse built the whole tree, so weight is what the block's bytes weigh
+	// (MeasureDocument's Counted, for one block).
+	blockCounted
+)
+
+// emptyBlockRecord is the record of the one empty paragraph a document with no content holds,
+// which the render writes as nothing: it weighs nothing, reads back and is counted.
+func emptyBlockRecord() blockRecord {
+	return blockRecord{flags: blockReadsBack | blockCounted}
+}
+
+// blockLabels is the footnote labels one top-level block defines (FootnoteDefinitionLabels), kept
+// under the block's index.
+type blockLabels struct {
+	block  int32
+	labels []string
+}
+
+// blockElements is the elements one top-level block holds that this build reads but cannot create
+// (refuseUncreatable), kept under the block's index.
+type blockElements struct {
+	block    int32
+	elements []Element
+}
+
+// measure records what each top-level block of written, the document as the render wrote it,
+// measures in markdown, the bytes it wrote: the labels each definition block defines, the counts
+// of each block's bytes and the cells the parser pads reading each block's own rendering. A
+// document holding text the renderer writes as it stands (blockVerbatimText) is measured whole by
+// every caller instead (measuredBlocks): such text can change how the blocks after it read, so no
+// block of it is measured by its own bytes.
+func (l *Layout) measure(written *Node, markdown []byte) {
+	l.measuredBlocks = true
+	for _, flags := range l.flags {
+		if flags&blockVerbatimText != 0 {
+			l.measuredBlocks = false
+		}
+	}
+	for index, block := range written.Children {
+		if l.flags[index]&blockHoldsFootnoteDefinition == 0 {
+			continue
+		}
+		if labels := FootnoteDefinitionLabels(block); len(labels) > 0 {
+			l.labels = append(l.labels, blockLabels{block: int32(index), labels: labels})
+		}
+	}
+	keys := KeyFootnoteLabels(l.FootnoteLabels())
+	for index, block := range written.Children {
+		bytes := markdown[l.start(index):l.ends[index]]
+		l.blocks[index] = measureBlock(block, string(bytes), index == 0, keys)
+		l.recordUncreatable(index, block)
+	}
+}
+
+// measure records what the splice measured of the block it has just written, whose bytes start at
+// start: the record and the uncreatable elements a whole render records for it. The labels a
+// rendered block defines are recorded where it is rendered (splicer.render).
+func (s *splicer) measure(written *Node, start int) {
+	index := len(s.next.ends) - 1
+	bytes := s.r.b.Bytes()[start:]
+	s.next.blocks = append(s.next.blocks, measureBlock(written, string(bytes), index == 0, s.labelKeys()))
+	s.next.recordUncreatable(index, written)
+}
+
+// labelKeys is the keys of the new document's footnote labels (splicer.labels), made once for
+// the splice: the document defines the same labels before and after (G4), each under the block
+// that now defines it.
+func (s *splicer) labelKeys() FootnoteLabelKeys {
+	if !s.keyed {
+		s.keys, s.keyed = KeyFootnoteLabels(s.labels), true
+	}
+	return s.keys
+}
+
+// carry takes old block old's record, labels and uncreatable elements into the new layout,
+// under the index the new document gives the block, markdown being the block's own bytes. A
+// block the change made the document's first, or left no longer first, is measured again:
+// front matter is recognised there and nowhere else, so its bytes read otherwise.
+func (s *splicer) carry(old int, markdown string) {
+	index := int32(len(s.next.ends) - 1)
+	if old < len(s.l.blocks) {
+		record := s.l.blocks[old]
+		if (old == 0) != (index == 0) {
+			record = measured(record, markdown, index == 0, s.labelKeys())
+		}
+		s.next.blocks = append(s.next.blocks, record)
+	}
+	for _, labels := range s.l.labels {
+		if labels.block == int32(old) {
+			s.next.labels = append(s.next.labels, blockLabels{block: index, labels: labels.labels})
+		}
+	}
+	for _, elements := range s.l.uncreatable {
+		if elements.block == int32(old) {
+			s.next.uncreatable = append(s.next.uncreatable, blockElements{block: index, elements: elements.elements})
+		}
+	}
+}
+
+// measureBlock is the record of one top-level block: its task items, the cells the parser pads
+// reading its own rendering, and what one parse of markdown, the bytes the render wrote for it,
+// counts of them. first says the block opens the document, where front matter is recognised,
+// and labels are the document's footnote labels.
+func measureBlock(block *Node, markdown string, first bool, labels FootnoteLabelKeys) blockRecord {
+	progress := CountTasks(block)
+	spanless, written := blockPaddingCounts(block)
+	return measured(blockRecord{
+		spanless: int32(spanless), written: int32(written),
+		tasks: int32(progress.Total), checked: int32(progress.Done),
+	}, markdown, first, labels)
+}
+
+// measured is record with what one parse of markdown, one block's bytes standing where first
+// says, counts of them: the counts a block's place in its document gives it, which the rest of
+// the record does not depend on.
+func measured(record blockRecord, markdown string, first bool, labels FootnoteLabelKeys) blockRecord {
+	_, measure := readRenderingBlock(markdown, first, blockStandIns(markdown, labels))
+	record.weight, record.nodes, record.padding = int32(measure.weight), int32(measure.nodes), int32(measure.padding)
+	record.flags &^= blockReadsBack | blockPaddingRefused | blockCounted
+	if measure.read == nil {
+		record.flags |= blockReadsBack
+	} else if measure.paddingRefused {
+		record.flags |= blockPaddingRefused
+	}
+	if measure.counted {
+		record.flags |= blockCounted
+	}
+	return record
+}
+
+// recordUncreatable records the elements block holds that this build reads but cannot create, if
+// any: almost every document holds none, and a build whose manifest stages nothing reads no block
+// at all.
+func (l *Layout) recordUncreatable(index int, block *Node) {
+	manifest := active.Load()
+	if len(manifest.uncreatable) == 0 {
+		return
+	}
+	var held []Element
+	manifest.eachElement([]*Node{block}, func(element Element) bool {
+		if manifest.uncreatable[element] && !containsElement(held, element) {
+			held = append(held, element)
+		}
+		return true
+	})
+	if len(held) > 0 {
+		l.uncreatable = append(l.uncreatable, blockElements{block: int32(index), elements: held})
+	}
+}
+
+func containsElement(elements []Element, element Element) bool {
+	for _, held := range elements {
+		if held == element {
+			return true
+		}
+	}
+	return false
+}
+
+// FootnoteLabels is every footnote label the document l was recorded with defines, in document
+// order, as FootnoteDefinitionLabels gives them: what a block's own parse reads its calls against
+// (ParseBlocks), kept from the render that wrote each block that defines one, so no definition
+// block is read again. A document that defines none answers none.
+func (l *Layout) FootnoteLabels() []string {
+	if l == nil || len(l.labels) == 0 {
+		return nil
+	}
+	if len(l.labels) == 1 {
+		return l.labels[0].labels
+	}
+	labels := make([]string, 0, len(l.labels))
+	for _, block := range l.labels {
+		labels = append(labels, block.labels...)
+	}
+	return labels
+}
+
+// UncreatableElements is each element this build reads but cannot create that the blocks of l's
+// document other than those in touched hold, each once, in document order: what an operation's
+// own check asks of the blocks it does not read (refuseUncreatable). touched is ascending.
+func (l *Layout) UncreatableElements(touched []int) []Element {
+	var held []Element
+	for _, block := range l.uncreatable {
+		if containsIndex(touched, int(block.block)) {
+			continue
+		}
+		for _, element := range block.elements {
+			if !containsElement(held, element) {
+				held = append(held, element)
+			}
+		}
+	}
+	return held
+}
+
+// Tasks is the task items the document l was recorded with holds and the checked ones, the sums
+// of its blocks' (CountTasks).
+func (l *Layout) Tasks() TaskProgress {
+	var progress TaskProgress
+	for _, record := range l.blocks {
+		progress.Total += int(record.tasks)
+		progress.Done += int(record.checked)
+	}
+	return progress
+}
+
+// Measure is what the blocks of markdown, the rendering l was recorded with, weigh and count: the
+// summed element weight, the summed nodes the parser's guard reads, the summed cells its parses
+// pad their tables' short rows with, and the DocumentSize those give, which is
+// MeasureDocument(markdown). No block is parsed here: each block's counts are the ones the render
+// that wrote it recorded. A layout whose blocks were not measured (measuredBlocks) measures the
+// markdown whole.
+func (l *Layout) Measure(markdown string) (weight, nodes, padding int, size DocumentSize) {
+	if l == nil || !l.measuredBlocks || len(l.blocks) != len(l.ends) {
+		return measureMarkdown(markdown)
+	}
+	counted := true
+	for _, record := range l.blocks {
+		weight += int(record.weight)
+		nodes += int(record.nodes)
+		padding += int(record.padding)
+		counted = counted && record.flags&blockCounted != 0
+	}
+	size = DocumentSize{Bytes: len(markdown)}
+	if counted && nodes <= nodeGuard*MaxDocumentElements && padding <= maxTablePaddingCells {
+		size.Elements, size.Counted = weight, true
+	}
+	return weight, nodes, padding, size
+}
+
+// containsIndex reports whether indexes, ascending, holds index.
+func containsIndex(indexes []int, index int) bool {
+	for _, held := range indexes {
+		if held == index {
+			return true
+		}
+		if held > index {
+			return false
+		}
+	}
+	return false
+}

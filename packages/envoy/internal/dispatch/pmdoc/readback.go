@@ -260,6 +260,7 @@ func RefuseMisreadDocument(doc *Node) error {
 // the tables hold, and its parse pads the rows a span leaves short on the read-back's own budget
 // (ParseRendering).
 func RefuseMisreadWrite(before, after *Node) error {
+	observeWholeReadBack()
 	misread, err := newMisread(before, after, 0)
 	return refuseMisread(misread, nil, err)
 }
