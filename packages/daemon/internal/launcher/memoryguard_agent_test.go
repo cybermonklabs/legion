@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -76,7 +77,7 @@ func TestPodClassifierMarksTheAgentOfEachRoleAndNothingElse(t *testing.T) {
 	launcher := os.Getpid()
 	bin := t.TempDir()
 	omp := filepath.Join(bin, "omp")
-	if err := os.WriteFile(omp, []byte("#!/bin/sh\n"), 0o755); err != nil {
+	if err := testexec.WriteFile(omp, []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	link := filepath.Join(bin, "omp-link")
