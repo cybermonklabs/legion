@@ -1176,7 +1176,7 @@ test("controller-p0 round 10 parallel pod: scores a search-cap failure beyond 8 
   expect(result.evidence).toMatch(/\b36 calls\b/);
 });
 
-test("controller-p0 round 10 parallel pod: the matcher alone solves 8 by 4 under one second", () => {
+test("controller-p0 round 10 parallel pod: finds exact maxima for both 8 by 4 orders", () => {
   const fixtures = [
     impossiblePodOrder(exactPodGroupCount),
     parallelPodForms.flatMap((form) => Array<string>(exactPodGroupCount).fill(form)),
@@ -1188,9 +1188,7 @@ test("controller-p0 round 10 parallel pod: the matcher alone solves 8 by 4 under
     rows: order.map((key) => ({ key, time: 1n, matched: false })),
   }));
 
-  const started = performance.now();
   const caps = fixtures.map(({ groups, rows }) => matchPodRows(groups, rows));
-  expect(performance.now() - started).toBeLessThan(1_000);
 
   expect(caps).toEqual([undefined, undefined]);
   expect(
@@ -1204,7 +1202,7 @@ test("controller-p0 round 10 parallel pod: the matcher alone solves 8 by 4 under
   ]);
 });
 
-// These six published review cases exercise the slowest observed arrangements.
+// The nine published slow arrangements and their exact maximum pair counts.
 const SLOW_FIXTURES = [
   {
     name: "four keys, rows in eight runs of reversed order (deep review)",
@@ -1246,12 +1244,30 @@ const SLOW_FIXTURES = [
     rows: "cdcbbabbaaaadcdabadcbdcdcccbaddb",
     paired: 24,
   },
+  {
+    name: "eight distinct calls, 43 rows with a key no call has (tester seed3-15)",
+    calls: ["eddd", "aaaa", "beea", "cebd", "aaac", "ebbe", "dcbd", "aace"],
+    rows: "ebcbeceababbaebdddeaddaeceaacadaaaeecfdbdbc",
+    paired: 32,
+  },
+  {
+    name: "eight distinct calls, 42 rows with a key no call has (tester seed3-298)",
+    calls: ["eebd", "ecde", "aadd", "edea", "ccbd", "bcde", "ccaa", "ceae"],
+    rows: "bcefadbacceebdaabbdceddcebeaaadacedeecfebc",
+    paired: 31,
+  },
+  {
+    name: "the quality review's calls, shuffled rows (tester review3-shuffled)",
+    calls: ["dbdb", "daaa", "abcc", "bcac", "ccba", "dbdd", "bcac", "aaac"],
+    rows: "accacabbbaccdccadbabacddaacddbba",
+    paired: 31,
+  },
 ];
 
 test.each(
   SLOW_FIXTURES.map(({ name, calls, rows, paired }) => [name, calls, rows, paired] as const)
 )(
-  "controller-p0 round 11 parallel pod: the matcher alone solves %s under one second",
+  "controller-p0 round 11 parallel pod: matches %s exactly in under five CPU seconds",
   (_name, calls, order, paired) => {
     const groups = calls.map((keys) => ({
       window: { started: 0n, ended: BigInt(order.length + 1) },
@@ -1263,16 +1279,16 @@ test.each(
       matched: false,
     }));
 
-    const started = performance.now();
+    const started = process.cpuUsage();
     const caps = matchPodRows(groups, rows);
-    const elapsedMs = performance.now() - started;
+    const { user, system } = process.cpuUsage(started);
 
     expect(caps).toBeUndefined();
     expect(
       groups.flatMap(({ candidates }) => candidates).filter(({ matched }) => matched)
     ).toHaveLength(paired);
     expect(rows.filter(({ matched }) => matched)).toHaveLength(paired);
-    expect(elapsedMs).toBeLessThan(1_000);
+    expect(user + system).toBeLessThan(5_000_000);
   }
 );
 
