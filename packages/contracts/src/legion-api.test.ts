@@ -2951,10 +2951,10 @@ test("the state names the roots in work and each issue's gate root", () => {
 });
 
 // Contract 38: a release says which of its children it started and which it left held, with what
-// each held child waits on, with what it waits for, and since entry 20261203040110 (chain) each status write it queued, a todo
-// for each child in the wave's order. No plugin code reads the answer — the `legion` tool hands it
-// to the agent whole — so a body with `released` alone is read, and `held` carries the same
-// `{issue, blockedBy}` row the state's `blocked` does.
+// each held child waits on, and since entry 20261203040110 (chain) each status write it queued
+// (`queued`), a todo for each child in the wave's order. No plugin code reads the answer — the
+// `legion` tool hands it to the agent whole — so a body with `released` alone is read, and
+// `held` carries the same `{issue, blockedBy}` row the state's `blocked` does.
 test("a wave release answers what it started, what it held and what it queued", () => {
   expect(LegionWaveReleaseResponse.parse(fixture("wave-release.json"))).toEqual({
     released: ["LEGION-209"],

@@ -166,18 +166,15 @@ func owedStarts(t *testing.T, pool *pgxpool.Pool, issue string) []midPhaseStart 
 // because the state it is in is the one thing its own rows are about.
 func seedTreeAndMember(t *testing.T, pool *pgxpool.Pool, root, key string, stands phase.Phase, generation uint64) {
 	t.Helper()
-	seedTreeAndMemberForProject(t, pool, testProject, root, key, stands, generation, false)
+	seedTreeAndMemberForProject(t, pool, testProject, root, key, stands, generation)
 }
 
-func seedTreeAndMemberForProject(t *testing.T, pool *pgxpool.Pool, project, root, key string, stands phase.Phase, generation uint64, stopped bool) {
+func seedTreeAndMemberForProject(t *testing.T, pool *pgxpool.Pool, project, root, key string, stands phase.Phase, generation uint64) {
 	t.Helper()
 	top := record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: project, Title: "the root of " + key, Tree: root, Phase: phase.Accepting,
 		Generation: generation, Status: "needs_review", DispatchStatus: "needs_review", Rank: root,
 		HandedOver: true, LastDispatchSeq: 1}
-	if stopped {
-		top.Phase, top.Status, top.DispatchStatus = phase.Done, "done", "done"
-	}
 	putIssue(t, pool, top)
 	seedLifecycleForProject(t, pool, project, root)
 	parent := root
@@ -334,7 +331,7 @@ func capFiller(t *testing.T, pool *pgxpool.Pool, root, key string) {
 // Each row reads its slot as well, because one of the three it passes over, the architect's, is
 // answered by the pass before the repair ever reads it: no slot of an issue standing in accepting
 // survives the pass's own release of the slots an issue no longer needs (record.KeepsSlot), since
-// accepting keeps none (record.PhaseKeepsSlot). That row's guard stands behind the release, so what
+// accepting keeps none (record.SlotRule.PhaseKeepsSlot). That row's guard stands behind the release, so what
 // its slot reads is the pass's answer rather than the guard, and the repair's own skip of the
 // role passes the row over whatever its slot says.
 //

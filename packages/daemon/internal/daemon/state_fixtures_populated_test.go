@@ -278,7 +278,9 @@ func populatedRecord(s *seeding) {
 	} {
 		s.in("the slot of "+slot.Issue, func(ctx context.Context, tx pgx.Tx) error { return s.records.PutSlot(ctx, tx, slot) })
 	}
-	// The legacy tree rows stay written for rollback. Each running issue has its own lifecycle.
+	// Promotion opened each root's own lifecycle and kept the stored tree for the earlier release.
+	// LEGION-207 is closed, but its implementer still runs the production check in the kept pod.
+	// Admission opened LEGION-220 in a slot of its own and LEGION-211 for the phase its hand-over carried.
 	s.openTrees("LEGION", "LEGION-207", "LEGION-208", "LEGION-210", "LEGION-212", "LEGION-218", "LEGION-219", "LEGION-240", "LEGION-241")
 	s.openIssues("LEGION", "LEGION-211", "LEGION-220")
 	// LEGION-200's tree, which an operator opened for a root the daemon keeps no record of

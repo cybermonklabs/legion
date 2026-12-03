@@ -51,6 +51,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -768,27 +769,23 @@ func treeCleanups(rt *fake.Runtime) []string {
 func outboxKinds(t *testing.T, pool *pgxpool.Pool) []string {
 	t.Helper()
 	ctx := t.Context()
-	var table bool
-	if err := pool.QueryRow(ctx, `select to_regclass('outbox_kinds') is not null`).Scan(&table); err != nil {
-		t.Fatalf("check for the outbox_kinds table: %v", err)
-	}
 	var admitted []string
-	if table {
-		rows, err := pool.Query(ctx, `select kind from outbox_kinds`)
-		if err != nil {
-			t.Fatalf("query outbox_kinds: %v", err)
-		}
+	rows, err := pool.Query(ctx, `select kind from outbox_kinds`)
+	if err == nil {
 		admitted, err = pgx.CollectRows(rows, pgx.RowTo[string])
-		if err != nil {
-			t.Fatalf("read outbox_kinds: %v", err)
-		}
-	} else {
+	}
+	var pgErr *pgconn.PgError
+	switch {
+	case err == nil:
+	case errors.As(err, &pgErr) && pgErr.Code == "42P01":
 		var definition string
 		if err := pool.QueryRow(ctx, `select pg_get_constraintdef(oid) from pg_constraint
 			where conrelid = 'outbox'::regclass and conname = 'outbox_kind_check'`).Scan(&definition); err != nil {
 			t.Fatalf("read the outbox's kind check: %v", err)
 		}
 		admitted = strings.Split(definition, "'")
+	default:
+		t.Fatalf("read outbox_kinds: %v", err)
 	}
 	defined := make(map[string]struct{})
 	for _, lane := range record.OutboxLanes() {

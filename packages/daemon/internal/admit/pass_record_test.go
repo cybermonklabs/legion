@@ -274,7 +274,7 @@ func TestAPassThatStopsAStartedParentTakesItsSlotBackForTheChildrenWait(t *testi
 
 // A pause holds slot moves. The pass after the pause releases only the slots of issues
 // whose own counted status gives them back, and records the release once.
-func TestAReadmissionDuringAPauseRecordsTheSlotsItTakesBack(t *testing.T) {
+func TestTheFirstPassAfterPauseRecordsOnlyTheStoppedIssuesSlotRelease(t *testing.T) {
 	const root, child = "LEGION-208", "LEGION-209"
 	pool := migratedPool(t)
 	var logged bytes.Buffer

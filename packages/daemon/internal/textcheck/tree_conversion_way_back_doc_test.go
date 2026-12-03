@@ -1,6 +1,10 @@
 package textcheck
 
-import "testing"
+import (
+	"regexp"
+	"strings"
+	"testing"
+)
 
 // The way back of the release that stores no tree (dispatch://INFRA-4730, R22 of
 // dispatch://INFRA-3320) is in the header of store migration 20261122154645_issue_facts, which
@@ -48,5 +52,20 @@ func TestTheTreeConversionMigrationsEntryLinksItsWayBack(t *testing.T) {
 			"a rollback to a release before %s runs that section's step first",
 			wayBackGuide, phaseEntryMigration, err, treeConversionWayBackSection,
 			sectionAnchor(treeConversionWayBackSection), migration)
+	}
+}
+
+func TestTheNoTreeRollbackResumesUnfinishedProjectsWithoutTheRetentionVersion(t *testing.T) {
+	t.Parallel()
+	guide := shippedText(t, wayBackGuide)
+	// Check the instructions before the project's SQL and each earlier rollback that sends
+	// the operator to it. The database-wide SQL may already have committed.
+	guard := regexp.MustCompile("(?im)^.*(?:if.*(?:database|store) recorded|rollback of a store that recorded) `20261203194500_retention_end`.*\\(#rolling-back-the-release-that-stores-no-tree\\).*$")
+	for _, line := range guard.FindAllString(guide, -1) {
+		t.Errorf("the version row must not guard the whole no-tree rollback: %s", strings.TrimSpace(line))
+	}
+	const resume = "Run the following SQL and the Sandbox relabeling below for every project that has not finished both steps, even if the database no longer records `20261203194500_retention_end`."
+	if err := passageHeld(wayBackGuide, guide, resume, verbatim); err != nil {
+		t.Errorf("the guide must require unfinished projects to run both steps after the database-wide commit: %v", err)
 	}
 }

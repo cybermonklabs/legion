@@ -57,14 +57,14 @@ func TestTheHoldersBelowTheFirstWaitingIssueAreCountedByItsBandFirst(t *testing.
 			}, nil, issues)}
 
 			line, _ := Waiting(issues, slots, facts)
-			ranks := map[string]string{waiter.Key: waiter.Rank, above.Key: above.Rank, below.Key: below.Rank}
+			// These fixtures all stand at the top of their Dispatch chains.
 			members := make([]SlotsLineMember, len(line))
 			for i, entry := range line {
-				members[i] = SlotsLineMember{Entry: entry, RootRank: ranks[entry.RootKey]}
+				members[i] = SlotsLineMember{Entry: entry, RootKey: entry.RootKey, RootRank: entry.RootRank}
 			}
 			holders := []SlotHolder{
-				{Issue: above, RootRank: above.Rank, State: HolderWorking},
-				{Issue: below, RootRank: below.Rank, State: HolderWorking},
+				{Issue: above, RootKey: above.Key, RootRank: above.Rank, State: HolderWorking},
+				{Issue: below, RootKey: below.Key, RootRank: below.Rank, State: HolderWorking},
 			}
 			reading := SlotsReadingOf(4, holders, members, nil)
 			if want := (BelowFirstWaiting{Count: tc.want, First: waiter.Key}); reading.BelowFirstWaiting != want {
@@ -84,7 +84,7 @@ func TestTheHoldersBelowTheFirstWaitingIssueAreCountedByItsBandFirst(t *testing.
 func TestTheSlotsReadingCountsP0HoldersAsAdmissionP0HoldersDoes(t *testing.T) {
 	resolved := func(p Priority, from string) Resolved { return Resolved{Priority: p, From: from, Known: true} }
 	holder := func(key string, own Priority, dispatch Resolved) SlotHolder {
-		return SlotHolder{Issue: Issue{Key: key, Tree: key, Priority: own, Resolved: dispatch}, RootRank: key, State: HolderIdle}
+		return SlotHolder{Issue: Issue{Key: key, Tree: key, Priority: own, Resolved: dispatch}, RootKey: key, RootRank: key, State: HolderIdle}
 	}
 	for _, tc := range []struct {
 		name    string

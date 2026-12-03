@@ -391,48 +391,41 @@ func (r *treeDaemon) rollbackStep() []string {
 	if len(r.world.Migrations) == 0 {
 		t.Fatal("the release before recorded no migration of its own, so the proof cannot tell which steps the rollback crosses")
 	}
-	var printed []byte
-	for _, back := range []struct {
-		page, heading string
-		version       int
-	}{
-		{"20261203194500_retention_end.md", "## Removing the retention end kind", 20261203194500},
-		{"", "", 20261203085337},
-		{"20261203030347_outbox_kinds.md", "## Rolling back the release that keeps the outbox's kinds in a table", migrations.OutboxKinds},
-		{"", "", 20261201160224},
-	} {
-		if back.version == 20261203085337 {
-			printed = run("the step's SQL block", file)
+	wayBack := func(version int, page, heading string) {
+		t.Helper()
+		if slices.Contains(r.world.Migrations, version) {
+			return
 		}
-		if slices.Contains(r.world.Migrations, back.version) {
-			continue
-		}
-		if back.page == "" {
-			block, err := migrations.WayBack(back.version)
+		name := fmt.Sprint(version)
+		var sql string
+		if page == "" {
+			block, err := migrations.WayBack(version)
 			if err != nil {
-				t.Fatalf("read the way back of %d: %v", back.version, err)
+				t.Fatalf("read the way back of %d: %v", version, err)
 			}
-			path := filepath.Join(dir, fmt.Sprintf("%d.sql", back.version))
-			if err := os.WriteFile(path, []byte(block), 0o600); err != nil {
-				t.Fatalf("write the way back of %d: %v", back.version, err)
+			sql = block
+		} else {
+			text, err := os.ReadFile(filepath.Join(root, "docs", "rollbacks", page))
+			if err != nil {
+				t.Fatalf("read %s: %v", page, err)
 			}
-			run(fmt.Sprint(back.version), path)
-			continue
+			blocks := guideSection(string(text), heading)
+			if len(blocks) != 1 || blocks[0].language != "sql" {
+				t.Fatalf("%s: want one fenced SQL block under %s", page, heading)
+			}
+			name, sql = page, blocks[0].text
 		}
-		page, err := os.ReadFile(filepath.Join(root, "docs", "rollbacks", back.page))
-		if err != nil {
-			t.Fatalf("read %s: %v", back.page, err)
+		path := filepath.Join(dir, name+".sql")
+		if err := os.WriteFile(path, []byte(sql), 0o600); err != nil {
+			t.Fatalf("write the way back of %s: %v", name, err)
 		}
-		blocks := guideSection(string(page), back.heading)
-		if len(blocks) != 1 || blocks[0].language != "sql" {
-			t.Fatalf("%s: want one fenced SQL block under %s", back.page, back.heading)
-		}
-		path := filepath.Join(dir, back.page+".sql")
-		if err := os.WriteFile(path, []byte(blocks[0].text), 0o600); err != nil {
-			t.Fatalf("write the way back from %s: %v", back.page, err)
-		}
-		run(back.page, path)
+		run(name, path)
 	}
+	wayBack(20261203194500, "20261203194500_retention_end.md", "## Removing the retention end kind")
+	printed := run("the step's SQL block", file)
+	wayBack(20261203085337, "", "")
+	wayBack(migrations.OutboxKinds, "20261203030347_outbox_kinds.md", "## Rolling back the release that keeps the outbox's kinds in a table")
+	wayBack(20261201160224, "", "")
 	var held []string
 	for line := range strings.SplitSeq(strings.TrimSpace(string(printed)), "\n") {
 		if fields := strings.Split(line, "|"); len(fields) == 5 {

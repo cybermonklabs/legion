@@ -2373,7 +2373,7 @@ func (r *outbox) phaseEnded(ctx context.Context, row record.OutboxRow, payload r
 // agent keeps the row (supervise.ErrTaskSending, a wait), which runs again once the send has
 // settled.
 func (r *outbox) retireStoppedTask(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, issue record.Issue) error {
-	token, err := claim.NewToken(r.project, row.Issue, payload.Role)
+	token, err := payload.ClaimOf(r.project, row.Issue)
 	if err != nil {
 		return fmt.Errorf("derive claim for outbox row %d: %w", row.ID, err)
 	}
@@ -2405,7 +2405,7 @@ func (r *outbox) retireStoppedTask(ctx context.Context, row record.OutboxRow, pa
 // the send has settled. The lines name the look by its number alone, never the look id or the
 // task (R3 of dispatch://INFRA-3518).
 func (r *outbox) retireLookTask(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, issue record.Issue) error {
-	token, err := claim.NewToken(r.project, row.Issue, payload.Role)
+	token, err := payload.ClaimOf(r.project, row.Issue)
 	if err != nil {
 		return fmt.Errorf("derive claim for outbox row %d: %w", row.ID, err)
 	}
@@ -3167,7 +3167,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			}
 		}
 	}
-	token, err := claim.NewToken(r.project, row.Issue, payload.Role)
+	token, err := payload.ClaimOf(r.project, row.Issue)
 	if err != nil {
 		return fmt.Errorf("derive claim for outbox row %d: %w", row.ID, err)
 	}
@@ -5581,7 +5581,7 @@ func (r *outbox) checkLookHolds(ctx context.Context, row record.OutboxRow, paylo
 // a role that is not the retro's agent leave the row nothing to start, and it finishes without
 // acting, logged with why, as a check start whose look is gone does (checkLookHolds).
 func (r *outbox) retroHolds(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, issue record.Issue) (bool, error) {
-	agent, err := claim.NewToken(r.project, row.Issue, payload.Role)
+	agent, err := payload.ClaimOf(r.project, row.Issue)
 	if err != nil {
 		return false, fmt.Errorf("derive claim for outbox row %d: %w", row.ID, err)
 	}

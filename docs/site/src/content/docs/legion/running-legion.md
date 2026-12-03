@@ -218,10 +218,12 @@ attempts. Here is what those reads apply and what still needs a webhook or a sep
   the read after GitHub reports the pull request out of the merge queue can apply the merge.
   A merge into a non-default branch that the daemon records as the head of another Legion
   issue's pull request in the same project and repository closes nothing and tells the
-  architect above a child, or the root's own architect, `pr-merged-into-base`. A merge into
-  any other branch lets the daemon request a close for an issue awaiting its merge once every
-  direct Dispatch child is done, including parked children. The daemon tells the architect
-  `pr-merged` if the issue is not awaiting its merge or has a child that is not done.
+  architect above a child, or the root's own architect, `pr-merged-into-base`.
+  For a merge into any other branch, the daemon requests a close only if the issue is in
+  Legion's work, is awaiting its merge and every direct Dispatch child is done, including
+  parked children.
+  The daemon tells the architect `pr-merged` if the issue is out of Legion's work, is not
+  awaiting its merge or has a child that is not done.
   A close without merging tells the architect `pr-closed-unmerged`.
   The daemon records whether the base is another issue's branch when it records the merge, so
   a later run of the base issue does not change that decision.

@@ -270,7 +270,7 @@ func (e *Engine) ReturnMemberToWork(ctx context.Context, tx pgx.Tx, issue record
 	if err != nil {
 		return false, err
 	}
-	at, err := e.standingPart(ctx, tx, back, w, nil, nil)
+	at, err := e.standingPart(ctx, tx, back, w, standingInputs{})
 	if err != nil {
 		return false, err
 	}

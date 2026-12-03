@@ -1119,9 +1119,6 @@ func AtWork(issue Issue, holdsGate bool, gate TreeGate) bool {
 	}
 }
 
-// PhaseKeepsSlot says whether the daemon's own rule keeps a slot in at.
-func PhaseKeepsSlot(at phase.Phase) bool { return MainRule.PhaseKeepsSlot(at) }
-
 // KeepsSlot is the phase half of the daemon's own rule. Link waits are judged separately
 // by blockers.waitsOf.
 //
@@ -1495,10 +1492,7 @@ func Waiting(issues []Issue, slots []Slot, facts LineFacts) ([]LineEntry, []Held
 		tops[each.entry.Issue.Key] = chains.TopRecord(each.entry.Issue)
 	}
 	byRank := func(left, right Issue) bool {
-		if a, b := tops[left.Key], tops[right.Key]; a.Key != b.Key {
-			return RankLess(a, b)
-		}
-		return RankLess(left, right)
+		return rankLessUnder(left, right, tops[left.Key], tops[right.Key])
 	}
 	// A rule that places work that came back by the board's rank (SlotRule.Order,
 	// LineReturnedByRank) orders the returned part as the starting part is ordered, and the moment

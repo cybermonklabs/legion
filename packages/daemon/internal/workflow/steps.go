@@ -435,11 +435,11 @@ func (e *Engine) baselineTold(ctx context.Context, tx pgx.Tx, issue record.Issue
 		}
 		return before, nil
 	}
-	chains, err := record.ReadChainsOf(ctx, tx, e.store, issue.Project, []string{issue.Key})
+	root, err := e.gateRootOf(ctx, tx, issue)
 	if err != nil {
 		return err
 	}
-	return e.store.BaselineAgentTold(ctx, tx, issue.Key, told, chains.StateTree(issue.Key), e.now())
+	return e.store.BaselineAgentTold(ctx, tx, issue.Key, told, root.Key, e.now())
 }
 
 // startNamedStep writes the start of step, the step issue stands in on w, the walk of its run

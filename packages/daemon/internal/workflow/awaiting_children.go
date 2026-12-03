@@ -347,7 +347,7 @@ func (e *Engine) holdForChildren(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err := e.moveTask(ctx, tx, &moved, &w, to, record.TaskRunning); err != nil {
 		return err
 	}
-	at, err := e.standingPart(ctx, tx, moved, w, pr, nil)
+	at, err := e.standingPart(ctx, tx, moved, w, standingInputs{pullRequest: pr})
 	if err != nil {
 		return err
 	}
@@ -448,7 +448,7 @@ func awaitingChildrenNotice(parent string, from phase.Phase, hold childrenHold) 
 // delivers later: the wait keeps its start on the record (record.ChildrenWait), and the return
 // writes a start of its own from the moment the wait ended (ReturnFromChildren). The phase stops
 // at this pass, and the slot it held is the pass's own release to free, since awaiting_children
-// keeps none (record.PhaseKeepsSlot).
+// keeps none (record.SlotRule.PhaseKeepsSlot).
 //
 // A parent standing anywhere else is left as it stands, by the phase check that opens this
 // function (record.OpenChildHolds): held, whose release is a start the guard in retryPhase reads,
@@ -489,7 +489,7 @@ func (e *Engine) StopForChildren(ctx context.Context, tx pgx.Tx, issue record.Is
 		return false, err
 	}
 	role := issue.WorkerAt(issue.Phase)
-	at, err := e.standingPart(ctx, tx, issue, w, pr, nil)
+	at, err := e.standingPart(ctx, tx, issue, w, standingInputs{pullRequest: pr})
 	if err != nil {
 		return false, err
 	}
@@ -646,7 +646,7 @@ func (e *Engine) ReturnFromChildren(ctx context.Context, tx pgx.Tx, issue record
 	tells := back.Phase == phase.Accepting
 	work := ""
 	if starts || tells {
-		at, err := e.standingPart(ctx, tx, back, w, pr, nil)
+		at, err := e.standingPart(ctx, tx, back, w, standingInputs{pullRequest: pr})
 		if err != nil {
 			return err
 		}

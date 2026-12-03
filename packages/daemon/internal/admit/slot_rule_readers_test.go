@@ -382,7 +382,7 @@ func slotRuleReaders() []slotRuleReader {
 		slotRuleReader{
 			reader:  "admit's slotFor",
 			changes: []string{"KeepsSlotIn"},
-			rule:    ruleWithoutAdmitted(),
+			rule:    keepingNoSlotIn(phase.Admitted),
 			outcome: func(t *testing.T, rule record.SlotRule) string {
 				t.Helper()
 				pool := migratedPool(t)
@@ -460,7 +460,7 @@ func slotRuleReaders() []slotRuleReader {
 		slotRuleReader{
 			reader:  "admit's capLets in lineCanMove",
 			changes: []string{"KeepsSlotIn"},
-			rule:    ruleWithoutAdmitted(),
+			rule:    keepingNoSlotIn(phase.Admitted),
 			outcome: func(t *testing.T, rule record.SlotRule) string {
 				t.Helper()
 				pool := migratedPool(t)
@@ -490,7 +490,7 @@ func slotRuleReaders() []slotRuleReader {
 				t.Helper()
 				pool := migratedPool(t)
 				const root, member = "ACME-170", "ACME-171"
-				seedTreeAndMemberForProject(t, pool, acmeProject, root, member, phase.Retro, 1, false)
+				seedTreeAndMemberForProject(t, pool, acmeProject, root, member, phase.Retro, 1)
 				token := putWorkerClaimForProject(t, pool, acmeProject, root, member, claim.RoleImplementer, 1, supervise.StateSuspended,
 					supervise.SuspendedByDaemon)
 				inTx(t, pool, func(tx pgx.Tx) {
@@ -933,12 +933,6 @@ func treeOpenForProject(t *testing.T, pool *pgxpool.Pool, project, key string) b
 	t.Helper()
 	got := issue(t, pool, key)
 	return got.Project == project && got.Status == "in_progress"
-}
-
-func ruleWithoutAdmitted() record.SlotRule {
-	return ruleWith("main with no slot at admitted", func(rule *record.SlotRule) {
-		rule.KeepsSlotIn = slices.DeleteFunc(rule.KeepsSlotIn, func(at phase.Phase) bool { return at == phase.Admitted })
-	})
 }
 
 // treeWord says whether key's tree stands open.

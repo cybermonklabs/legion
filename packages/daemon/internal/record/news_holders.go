@@ -86,7 +86,7 @@ type NewsClaims struct {
 	root    Issue
 	chains  *Chains
 	runs    func(claim.Token) bool
-	owner   func(string) string
+	walk    *OwnerWalk
 }
 
 // NewNewsClaims reads news holders under the gate root from the caller's chains.
@@ -94,8 +94,6 @@ func NewNewsClaims(root Issue, chains *Chains) *NewsClaims {
 	project, _ := claim.ProjectToken(root.Project)
 	return &NewsClaims{root: root, chains: chains, project: project}
 }
-
-func (c *NewsClaims) Root() Issue { return c.root }
 
 // Facts reads what the gate owes from the same chains that identify its claim holders.
 func (c *NewsClaims) Facts(ctx context.Context, tx pgx.Tx, records Store, steps []DesignStep) (NewsFacts, error) {
@@ -175,23 +173,18 @@ func (c *NewsClaims) HoldsRecord(ctx context.Context, tx pgx.Tx, records Store, 
 // owningIssue reads the claims of the issues on the Dispatch chains once, then walks the
 // member's chain. It makes no owner up where that chain is unknown.
 func (c *NewsClaims) owningIssue(ctx context.Context, tx pgx.Tx, records Store, member Issue) (string, error) {
-	if c.owner == nil {
-		runs := c.runs
-		if runs == nil {
-			var keys []string
-			for _, key := range append(c.chains.GateTree(c.root.Key), member.Key) {
-				keys = append(append(keys, key), c.chains.Chain(key).Links...)
-			}
-			slices.Sort(keys)
-			var err error
-			runs, err = ArchitectRuns(ctx, records, tx, c.project, slices.Compact(keys))
+	if c.walk == nil {
+		if c.runs != nil {
+			c.walk = &OwnerWalk{project: c.project, chains: c.chains, runs: c.runs}
+		} else {
+			walk, err := OwnerWalkOver(ctx, records, tx, c.root.Project, c.chains, append(c.chains.GateTree(c.root.Key), member.Key))
 			if err != nil {
 				return "", err
 			}
+			c.walk = &walk
 		}
-		c.owner = func(key string) string { return OwningIssue(c.project, c.chains, key, false, runs) }
 	}
-	return c.owner(member.Key), nil
+	return c.walk.Owner(member.Key, false), nil
 }
 
 // WithLiveView makes c weigh the owner walk by runs, the daemon's outbox's live view of whether an

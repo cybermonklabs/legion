@@ -20,7 +20,7 @@ import (
 // store reads it in SQL, by these JSON names, from the copy the prompt a confirmed turn answers
 // carried (supervise.Delivery.Carried, persisted as pending_task_deliveries.carried_news): while the
 // delivery holds that confirmation, the copy is the delivery's credit, which every read of what an
-// audience took counts (the SQL function design_news_told_of, Postgres.TreeTold), and once the
+// audience took counts (Postgres.TreeTold), and once the
 // turn's result says the turn ran, the write that records it folds the copy into the told rows
 // (store's settleDesignNews). A take-back or a retirement of the delivery ends its credit with its
 // row and writes nothing else. So the prompt that carried an item is the one thing that says the

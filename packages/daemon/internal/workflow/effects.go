@@ -537,7 +537,7 @@ func (e *Engine) start(ctx context.Context, tx pgx.Tx, issue record.Issue, w Wal
 		}
 		return e.tellOwnersAcceptance(ctx, tx, issue, w, told, pr)
 	}
-	at, err := e.standingPart(ctx, tx, issue, w, pr, nil)
+	at, err := e.standingPart(ctx, tx, issue, w, standingInputs{pullRequest: pr})
 	if err != nil {
 		return err
 	}
@@ -700,7 +700,7 @@ func (e *Engine) restart(ctx context.Context, tx pgx.Tx, issue record.Issue, w W
 	if err != nil {
 		return err
 	}
-	at, err := e.standingPart(ctx, tx, issue, w, pr, &stepWorkers{rows: rows})
+	at, err := e.standingPart(ctx, tx, issue, w, standingInputs{pullRequest: pr, workers: &stepWorkers{rows: rows}})
 	if err != nil {
 		return err
 	}
@@ -1606,7 +1606,7 @@ func (e *Engine) resumeTaskFrom(ctx context.Context, tx pgx.Tx, issue record.Iss
 // it, as it is composed: ResumeTask with none of a send's decorations. workers is the issue's
 // phases rows where the caller read them, nil for none (standingPart).
 func (e *Engine) resumeTaskOn(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, workers *stepWorkers) (string, error) {
-	at, err := e.standingPart(ctx, tx, issue, w, nil, workers)
+	at, err := e.standingPart(ctx, tx, issue, w, standingInputs{workers: workers})
 	if err != nil {
 		return "", err
 	}

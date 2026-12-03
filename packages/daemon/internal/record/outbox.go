@@ -1427,9 +1427,8 @@ type SuperviseRequest struct {
 	// own token: a row of a walk over every claim of an issue names each stored claim it reaches
 	// that is not its role's own (workflow's claimTargets, SuperviseClaimNamed). A row that names
 	// none stands for Role's own token (ClaimOf), so a row of a role's own claim carries no claim
-	// key, and with no plan that names a key no row carries one. The executor of this release
-	// reads Role alone, and acts on that role's own token. A release before this field refuses a
-	// row that carries it (DisallowUnknownFields).
+	// key, and with no plan that names a key no row carries one. A release before this field
+	// refuses a row that carries it (DisallowUnknownFields).
 	Claim claim.Token `json:"claim,omitempty"`
 	Task  string      `json:"task,omitempty"`
 	// Kept is what an architect start's Task named of the decisions its root keeps

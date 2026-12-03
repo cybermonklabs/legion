@@ -47,19 +47,21 @@ const newsModelLatest = 40
 // opening comes; the turn of a prompt that told nothing of its run mostly ends in its result, so the
 // run gets on to the next news. A newer task can take the place of a confirmed task whose turn runs.
 //
-// A seed makes two hand-overs, each listed six times while the reviewer is in no turn, no tester's
-// turn runs and two versions are left to approve, so both come early enough. The first is held to
-// the inheritance of the tester's standing credit by the fresh reviewer. The first drive
-// takes the credit back after the reviewer's own credit depended on it; the second re-enters
-// the child while the tester's old-run credit still stands.
+// A seed makes two hand-overs, each listed six times while neither worker is in a turn and two
+// versions are left to approve. The first passes the tester's standing credit to the fresh
+// reviewer. No re-entry clears it while the tester's first turn still runs. In that window a
+// reviewer result is listed twelve times, turn-start six extra times, each approval once, and
+// fail-writes not at all. Once the reviewer has taken its prompt, tester-provider-error is
+// listed six times to take the tester's credit back. The second hand-over gives re-entry four
+// chances while handoverClearDue holds, so it can clear the run with the tester's credit still
+// standing. Each approval is listed six times once that credit is stale.
 //
 // Otherwise a re-entry is listed while the reviewer holds a prompt or is in a turn: the claim then
 // holds what the clear must leave counting for nothing. Main's re-admission of the tree has no step
 // here: in this branch a person's done and todo on the root returns it to work in the same run and
 // leaves the child holding its own gate (record.Store.MarkHoldsGate), out of the one tree this
-// model follows, which TestAMembersCreditCountsNothingOnceItHoldsItsOwnGate holds. The sweep, which
-// queues the reconcile of a tree owed news, is listed twice more while the child's row knows no
-// version and no reconcile is queued. A seed makes at most newsModelClears re-entries beside the
+// model follows, which TestAMembersCreditCountsNothingOnceItHoldsItsOwnGate holds.
+// A seed makes at most newsModelClears re-entries beside the
 // second hand-over's, so the steps left are spent telling the run the last one began. The restart
 // waits until the reviewer holds nothing and the root architect is in no turn (restart). The root
 // architect's task is listed three times while it has news to carry (rootTaskEnabled) and has not

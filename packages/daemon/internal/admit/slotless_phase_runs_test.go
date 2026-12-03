@@ -271,7 +271,7 @@ func TestAcceptingRetroAndMergingRunWithNoSlot(t *testing.T) {
 	})
 }
 
-// A return from accepting to reviewing is work in a phase that keeps a row (record.PhaseKeepsSlot):
+// A return from accepting to reviewing is work in a phase that keeps a row (record.SlotRule.PhaseKeepsSlot):
 // the review's outcome can send the change back to be written again. So the architect's move back
 // of an issue that holds no row in accepting writes the reviewer's start marked for a row, and
 // with the cap full that start stays unclaimable and the issue waits in the line. The row the cap

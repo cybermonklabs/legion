@@ -1150,7 +1150,7 @@ var thisRelease = map[int]bool{
 	20261126163320: true, 20261126164240: true, 20261128145833: true,
 	20261128211638: true, 20261129041016: true,
 	// The observed step role (20261130141611) fills issues.observed_step_role from 20261117034837's
-	// plan_tasks and plan_steps, and the agents migration depends on design_news_told.
+	// plan_tasks and plan_steps. Applied alone before those tables exist, it fails.
 	20261130141611: true,
 	20261201022639: true, 20261201022640: true, designNewsAgentsVersion: true,
 	doneByChecksVersion: true, mergedNewWorkVersion: true,

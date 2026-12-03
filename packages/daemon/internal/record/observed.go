@@ -125,7 +125,7 @@ func issueChanges(before *IssueObservation, after IssueObservation) ([]StateFiel
 }
 
 // observedIssueColumns is the issue-row projection read around each write. It includes the
-// persistently observed role, not the current role from the plan, and never the legacy tree.
+// observed_step_role, the role the last write recorded, not the plan's current role or the stored tree (Issue.Tree).
 const observedIssueColumns = `phase, awaiting_ask, awaiting_gate_version, coalesce(awaiting_artifact, ''), awaiting_answered_at, coalesce(awaiting_answered_by, ''), awaiting_since, observed_step_role`
 
 // scanObservedIssue reads one row of observedIssueColumns, then extra: the destinations of any

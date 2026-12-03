@@ -526,8 +526,8 @@ func rekeyed(item record.DeliveryNewsItem, told record.DesignTold) record.Delive
 // item's issue, and root, the gate root of the tree the issue stands in on the Dispatch chain, with
 // its generation (record.DeliveryNewsItem.Generation, Root and TreeGeneration), as the transaction
 // reads them. The credit of the prompt that carries it counts only while the record still holds
-// that run, and only in a read of that gate root's tree (the SQL functions design_news_counts and
-// design_news_told_of), so a send after a clear of a generation marks the item with the next run,
+// that run, and only in a read of that gate root's tree (record.Postgres.TreeTold), so a send
+// after a clear of a generation marks the item with the next run,
 // and tells that run what it is owed now.
 func inRun(item record.DeliveryNewsItem, generation uint64, root record.Issue) record.DeliveryNewsItem {
 	item.Generation, item.Root, item.TreeGeneration = generation, root.Key, root.Generation

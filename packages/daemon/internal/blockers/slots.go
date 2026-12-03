@@ -100,7 +100,7 @@ func SlotsReading(in SlotsInputs) (record.SlotsReading, map[string]record.SlotHo
 		state, since := slotHolderState(issue, slot, claimsOf[issue.Key], stranded, in.Rows, in.Facts)
 		root := in.Facts.Chains.TopRecord(issue)
 		holder := record.SlotHolder{Issue: issue, Priority: record.PriorityOf(issue, root),
-			RootRank: root.Rank, State: state, Since: since}
+			RootKey: root.Key, RootRank: root.Rank, State: state, Since: since}
 		holders = append(holders, holder)
 		byHolder[issue.Key] = holder
 	}
@@ -115,7 +115,8 @@ func SlotsReading(in SlotsInputs) (record.SlotsReading, map[string]record.SlotHo
 	}
 	members := make([]record.SlotsLineMember, len(in.Line))
 	for i, entry := range in.Line {
-		members[i] = record.SlotsLineMember{Entry: entry, RootRank: in.Facts.Chains.TopRecord(entry.Issue).Rank,
+		root := in.Facts.Chains.TopRecord(entry.Issue)
+		members[i] = record.SlotsLineMember{Entry: entry, RootKey: root.Key, RootRank: root.Rank,
 			HeldBack: len(LineWaitsOn(in.Rows, in.Facts.Chains, entry)) > 0, Blocked: blocked[entry.Issue.Key], Held: held[entry.Issue.Key]}
 	}
 	var waitingParents []record.Issue

@@ -1167,7 +1167,7 @@ begin merger-merges-with-its-own-squash-message
 gh api "repos/$repo/git/refs" -f ref="refs/heads/$merge_base" -f sha="$main_sha" >/dev/null
 gh -R "$repo" pr edit "${pr_of[$root1]}" --base "$merge_base" >/dev/null
 note "$repo#${pr_of[$root1]} retargeted to its own base $merge_base at main $main_sha"
-# This branch waits for each Dispatch child to be done, including parked children.
+# A merged issue closes only once each direct Dispatch child is done, including parked children.
 set_status "$child" done
 set_status "$child2" done
 root1_children_done() {

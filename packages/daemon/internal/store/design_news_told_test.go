@@ -670,7 +670,7 @@ func TestAConfirmationRaisesOnlyTheRecordOfItsOwnAgent(t *testing.T) {
 }
 
 // The mark of a record's opening (record.DesignTold.OpeningMark), as every reader reads the record
-// (record.TreeNewsFacts, through the SQL function design_news_told_in), orders the last write of
+// (record.TreeNewsFacts through record.Postgres.TreeTold), orders the last write of
 // its opening among every such write. A record an entry writes from the gate holds 0. Each
 // settlement of the opening, owed or not, marks the record above the mark before, and so does a
 // close; a raise and a fill leave the mark as it stands. A fresh agent's record holds the mark of

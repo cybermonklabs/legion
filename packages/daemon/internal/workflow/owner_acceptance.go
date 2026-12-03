@@ -83,7 +83,7 @@ func (e *Engine) tellOwnersAcceptance(ctx context.Context, tx pgx.Tx, issue reco
 	if err != nil {
 		return err
 	}
-	at, err := e.standingPart(ctx, tx, issue, w, pr, nil)
+	at, err := e.standingPart(ctx, tx, issue, w, standingInputs{pullRequest: pr})
 	if err != nil {
 		return err
 	}

@@ -1522,15 +1522,22 @@ func TestANewGenerationFoldsTheRowsOfARole(t *testing.T) {
 			other.Tree = issue.Tree
 			must(t, records.PutIssue(ctx, tx, other))
 			for _, place := range []int{0, 1} {
-				must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: other.Key, Role: claim.RoleImplementer, StepTask: "t", StepPlace: place, Entry: int64(place + 1)}))
+				must(t, records.PutPhase(ctx, tx, PhaseRow{Issue: other.Key, Role: claim.RoleImplementer,
+					StepTask: "t", StepPlace: place, Entry: int64(place + 1),
+					HandoffRecord: fmt.Sprintf("report-%d", place), HandoffVersion: 1, Verdict: "pass"}))
+			}
+			before, err := records.Phases(ctx, tx, other.Key)
+			must(t, err)
+			if len(before) != 2 {
+				t.Fatalf("seeded %d sibling rows, want two", len(before))
 			}
 			if _, err := records.ClearGeneration(ctx, tx, issue, forgetNothing); err != nil {
 				return err
 			}
 			rows, err := records.Phases(ctx, tx, other.Key)
 			must(t, err)
-			if len(rows) != 2 || rows[0].StepTask != "t" || rows[1].StepPlace != 1 || rows[1].Entry != 2 {
-				t.Fatalf("clearing %s changed the steps of %s: %+v", issue.Key, other.Key, rows)
+			if !reflect.DeepEqual(rows, before) {
+				t.Fatalf("clearing %s changed the steps of %s: got %+v, want %+v", issue.Key, other.Key, rows, before)
 			}
 			return nil
 		}},

@@ -1331,28 +1331,7 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 			return intake.Result{}, err
 		}
 		if holds {
-			// The two rows differ: only the controller's copy carries the failure record, and
-			// its reason leaves out what that record already says.
-			died := record.Notice{Kind: "worker-died", Role: fact.Role, Phase: issue.Phase, Reason: deathReason(fact, false)}
-			if !record.InLegionsWork(*issue) {
-				return intake.Result{}, e.notice(ctx, tx, issue.Key, died)
-			}
-			// Both rows say whether the daemon starts the failed owner again at acceptance.
-			restarted := ""
-			if noStartOfItsOwn(fact) == "" {
-				restart, err := e.restartFailedOwner(ctx, tx, *issue)
-				if err != nil {
-					return intake.Result{}, err
-				}
-				restarted = rootRestartSentence(*issue, restart)
-			}
-			died.Reason += restarted
-			if err := e.notice(ctx, tx, issue.Key, died); err != nil {
-				return intake.Result{}, err
-			}
-			failure := noticeFailure(fact)
-			died.Failure, died.Reason = failure, strings.TrimPrefix(deathReason(fact, failure != nil)+restarted, " ")
-			return intake.Result{}, e.enqueue(ctx, tx, issue.Key, record.ControllerNotice(died))
+			return intake.Result{}, e.gateArchitectFailed(ctx, tx, *issue, fact)
 		}
 		if !record.InLegionsWork(*issue) {
 			return intake.Result{}, nil
@@ -1469,6 +1448,30 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 	}
 	return intake.Result{}, e.notice(ctx, tx, issue.Key, record.Notice{Kind: "worker-died", Role: fact.Role, Phase: from,
 		Failure: failure, Reason: deathReason(fact, failure != nil)})
+}
+
+// gateArchitectFailed tells the gate architect first, then the controller if the issue is in work.
+func (e *Engine) gateArchitectFailed(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.ClaimFailed) error {
+	// Only the controller's copy carries the failure record, and its reason omits what that record says.
+	died := record.Notice{Kind: "worker-died", Role: fact.Role, Phase: issue.Phase, Reason: deathReason(fact, false)}
+	if !record.InLegionsWork(issue) {
+		return e.notice(ctx, tx, issue.Key, died)
+	}
+	restarted := ""
+	if noStartOfItsOwn(fact) == "" {
+		restart, err := e.restartFailedOwner(ctx, tx, issue)
+		if err != nil {
+			return err
+		}
+		restarted = rootRestartSentence(issue, restart)
+	}
+	died.Reason += restarted
+	if err := e.notice(ctx, tx, issue.Key, died); err != nil {
+		return err
+	}
+	failure := noticeFailure(fact)
+	died.Failure, died.Reason = failure, strings.TrimPrefix(deathReason(fact, failure != nil)+restarted, " ")
+	return e.enqueue(ctx, tx, issue.Key, record.ControllerNotice(died))
 }
 
 // noStartOfItsOwn is the clause a worker-died notice of a claim that failed on OpenAI's
@@ -2589,7 +2592,7 @@ func (e *Engine) retryPhase(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		if err != nil {
 			return "", err
 		}
-		at, err := e.standingPart(ctx, tx, issue, w, pr, nil)
+		at, err := e.standingPart(ctx, tx, issue, w, standingInputs{pullRequest: pr})
 		if err != nil {
 			return "", err
 		}
@@ -3599,11 +3602,21 @@ func (e *Engine) gateOpened(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 // claim names it (record.SuperviseRequest.Claim) beside its stored role only where it is not that
 // role's own token (record.SuperviseClaimNamed); a row of a role's own claim, and a row of a role
 // whose worker claim is no stored claim, name the role alone, and a reader of a row's claim reads
-// such a row as the role's own claim (record.SuperviseRequest.ClaimOf). So with no plan that names
-// a key no row carries a claim. The executor at this head reads the role alone and stops that
-// role's own token (the daemon's outbox), not the claim a row names.
+// such a row as the role's own claim (record.SuperviseRequest.ClaimOf).
 func (e *Engine) everyClaim(ctx context.Context, tx pgx.Tx, issue record.Issue, op record.SuperviseOp, reason string, except ...claim.Token) error {
-	targets, err := e.claimTargets(ctx, tx, issue, except...)
+	return e.everyClaimWithWorkers(ctx, tx, issue, op, reason, nil, except...)
+}
+
+// everyClaimWithWorkers reuses a phase read the close made to find the production checker.
+func (e *Engine) everyClaimWithWorkers(ctx context.Context, tx pgx.Tx, issue record.Issue, op record.SuperviseOp, reason string, workers *stepWorkers, except ...claim.Token) error {
+	if workers == nil {
+		read, err := e.workersOf(ctx, tx, issue)
+		if err != nil {
+			return err
+		}
+		workers = &read
+	}
+	targets, err := e.claimTargets(ctx, tx, issue, *workers, except...)
 	if err != nil {
 		return err
 	}
@@ -3636,11 +3649,7 @@ type claimTarget struct {
 // (record.IssueRoles: Legion's own and each role of the deployment that ran on it) whose worker
 // claim (record.WorkerClaim) is none of the stored claims and none of except is a target by the
 // role alone, and the executor treats a request for a claim that does not exist as done.
-func (e *Engine) claimTargets(ctx context.Context, tx pgx.Tx, issue record.Issue, except ...claim.Token) ([]claimTarget, error) {
-	workers, err := e.workersOf(ctx, tx, issue)
-	if err != nil {
-		return nil, err
-	}
+func (e *Engine) claimTargets(ctx context.Context, tx pgx.Tx, issue record.Issue, workers stepWorkers, except ...claim.Token) ([]claimTarget, error) {
 	claims, err := e.store.IssueClaims(ctx, tx, workers.project, issue.Key)
 	if err != nil {
 		return nil, err
@@ -3747,7 +3756,6 @@ func (e *Engine) workerClaim(ctx context.Context, tx pgx.Tx, issue record.Issue,
 // one issue, or for a role's worker and its row, in one fact, reads the rows once under the fact
 // lock (the ready of a claim, claimReady, hands its read to each reader of it).
 type stepWorkers struct {
-	record.Store
 	issue   string
 	project string
 	rows    []record.PhaseRow
@@ -3759,7 +3767,7 @@ func (e *Engine) workersOf(ctx context.Context, tx pgx.Tx, issue record.Issue) (
 }
 
 // readStepWorkers also serves a reader with no engine (MergeForwardAskEnded).
-func readStepWorkers(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue) (stepWorkers, error) {
+func readStepWorkers(ctx context.Context, store record.PhaseReader, tx pgx.Tx, issue record.Issue) (stepWorkers, error) {
 	project, err := claim.ProjectToken(issue.Project)
 	if err != nil {
 		return stepWorkers{}, err
@@ -3768,7 +3776,7 @@ func readStepWorkers(ctx context.Context, store record.Store, tx pgx.Tx, issue r
 	if err != nil {
 		return stepWorkers{}, fmt.Errorf("read the phases rows of %s: %w", issue.Key, err)
 	}
-	return stepWorkers{Store: store, issue: issue.Key, project: project, rows: rows}, nil
+	return stepWorkers{issue: issue.Key, project: project, rows: rows}, nil
 }
 
 // fenceStore reuses the phase rows when an effect is queued from this same read. Its caller
@@ -3777,14 +3785,19 @@ func (w *stepWorkers) fenceStore(store record.Store) record.Store {
 	if w == nil {
 		return store
 	}
-	return w
+	return phaseFenceStore{Store: store, workers: w}
 }
 
-func (w *stepWorkers) Phases(ctx context.Context, tx pgx.Tx, issue string) ([]record.PhaseRow, error) {
-	if issue == w.issue {
-		return w.rows, nil
+type phaseFenceStore struct {
+	record.Store
+	workers *stepWorkers
+}
+
+func (s phaseFenceStore) Phases(ctx context.Context, tx pgx.Tx, issue string) ([]record.PhaseRow, error) {
+	if issue == s.workers.issue {
+		return s.workers.rows, nil
 	}
-	return w.Store.Phases(ctx, tx, issue)
+	return s.Store.Phases(ctx, tx, issue)
 }
 
 // of is the claim of the worker on role's step (record.WorkerClaim over the rows read).

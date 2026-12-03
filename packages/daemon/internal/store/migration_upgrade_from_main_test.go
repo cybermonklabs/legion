@@ -238,23 +238,15 @@ func TestADatabaseMainMigratedWithRowsOfItsNewestKindsUpgrades(t *testing.T) {
 	if len(kinds) != 41 {
 		t.Fatalf("main's outbox_kinds holds %v, want the 41 kinds of %d", kinds, migrations.OutboxKinds)
 	}
-	for _, kind := range kinds {
-		if _, err := store.pool.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
-			values ($1, 'LEGION-208', '{}', 0, now(), '')`, kind); err != nil {
-			t.Fatalf("queue the %s row main's daemon writes: %v", kind, err)
-		}
+	if _, err := store.pool.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+		select kind, 'LEGION-208', '{}', 0, now(), '' from outbox_kinds order by kind`); err != nil {
+		t.Fatalf("queue one row of each kind main's daemon writes: %v", err)
 	}
 	if _, err := store.Migrate(ctx); err != nil {
 		t.Fatalf("upgrade the database main migrated with a row of each of %v pending: %v", kinds, err)
 	}
-	for _, kind := range kinds {
-		var pending int
-		if err := store.pool.QueryRow(ctx, `select count(*) from outbox where kind = $1`, kind).Scan(&pending); err != nil {
-			t.Fatalf("count the %s rows the upgrade left: %v", kind, err)
-		}
-		if pending != 1 {
-			t.Fatalf("%s rows after the upgrade = %d, want the pending one kept", kind, pending)
-		}
+	if once := rowsAsText(t, store, `select kind from outbox group by kind having count(*) = 1 order by kind`); !slices.Equal(once, kinds) {
+		t.Fatalf("outbox kinds with exactly one pending row after the upgrade = %v, want %v", once, kinds)
 	}
 	if version, err := store.SchemaVersion(ctx); err != nil || version != statusCountOwnersVersion {
 		t.Fatalf("after the upgrade the store reports schema version %d (%v), want this branch's newest %d", version, err, statusCountOwnersVersion)
@@ -586,7 +578,7 @@ const readmittedApprovalArtifactVersion = 20261122212816
 // every other one above its newest. One that main at 6b7b64cf migrated holds it, an open
 // production check with its look id and opened generation among its rows, and lacks INFRA-4730's
 // three, below its newest, 20261127193428, and nothing else; its upgrade moves the store's schema
-// 20261203194600, above main's newest.
+// version to 20261203194600, above main's newest.
 // The merge of main 5dd96109 brought #5919's design gate verdict (20261127204213): the verdict's
 // columns, told_open, basis_root_version and carried on design_gates, the table
 // design_gate_verdict_boots, and no outbox kind. It stands above the claim left. No database of
@@ -720,8 +712,8 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 				t.Errorf("queue a %s row after the upgrade: %v", kind, err)
 			}
 		}
-		if err := queueRowOfKind(store, "merge_holds_changed"); err == nil {
-			t.Error("the upgraded store took a merge_holds_changed row, want it refused by outbox_kind_fkey")
+		if err := queueRowOfKind(store, "merge_holds_changed"); !refusedForItsKind(err) {
+			t.Errorf("queue merge_holds_changed = %v, want refusal by outbox_kind_fkey", err)
 		}
 	}
 	for _, release := range []releaseDatabase{
@@ -778,8 +770,8 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 				if err := queueRowOfKind(store, "retention_end"); err != nil {
 					t.Errorf("queue a retention_end row after the upgrade: %v", err)
 				}
-				if err := queueRowOfKind(store, "merge_holds_changed"); err == nil {
-					t.Error("the upgraded store took a merge_holds_changed row, want it refused by outbox_kind_fkey")
+				if err := queueRowOfKind(store, "merge_holds_changed"); !refusedForItsKind(err) {
+					t.Errorf("queue merge_holds_changed = %v, want refusal by outbox_kind_fkey", err)
 				}
 			},
 		},
@@ -972,8 +964,8 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 				if err := queueRowOfKind(store, "retention_end"); err != nil {
 					t.Errorf("queue a retention_end row after the upgrade: %v", err)
 				}
-				if err := queueRowOfKind(store, "merge_holds_changed"); err == nil {
-					t.Error("the upgraded store took a merge_holds_changed row, want it refused by outbox_kind_fkey")
+				if err := queueRowOfKind(store, "merge_holds_changed"); !refusedForItsKind(err) {
+					t.Errorf("queue merge_holds_changed = %v, want refusal by outbox_kind_fkey", err)
 				}
 			},
 		},
@@ -995,8 +987,8 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 				if err := queueRowOfKind(store, "retention_end"); err != nil {
 					t.Errorf("queue a retention_end row after the upgrade: %v", err)
 				}
-				if err := queueRowOfKind(store, "merge_holds_changed"); err == nil {
-					t.Error("the upgraded store took a merge_holds_changed row, want it refused by outbox_kind_fkey")
+				if err := queueRowOfKind(store, "merge_holds_changed"); !refusedForItsKind(err) {
+					t.Errorf("queue merge_holds_changed = %v, want refusal by outbox_kind_fkey", err)
 				}
 				const resolved = `select row(resolved_known, resolved_priority, priority_from)::text from issues where key = 'LEGION-703'`
 				if got, want := rowsAsText(t, store, resolved), []string{"(t,0,OTHER-7)"}; !slices.Equal(got, want) {
@@ -1478,7 +1470,7 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 		{
 			name:   "main at e95fb04f",
 			newest: mergedNewWorkVersion,
-			lacks:  []int{holdsGateVersion, issueFactsVersion, claimsIssueVersion, declineWorkKeyVersion, outboxAwaitsPodVersion},
+			lacks:  []int{holdsGateVersion, issueFactsVersion, claimsIssueVersion, declineWorkKeyVersion},
 			seed: func(t *testing.T, store *Store) {
 				// This database admits #6610's three kinds before the upgrade.
 				queueKinds(t, store)
@@ -1515,7 +1507,7 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 		{
 			name:   "main at fbf8cf6f",
 			newest: branchRefusalsVersion,
-			lacks:  []int{holdsGateVersion, issueFactsVersion, claimsIssueVersion, declineWorkKeyVersion, outboxAwaitsPodVersion},
+			lacks:  []int{holdsGateVersion, issueFactsVersion, claimsIssueVersion, declineWorkKeyVersion},
 			seed: func(t *testing.T, store *Store) {
 				queueKinds(t, store)
 				execAll(t, store,
@@ -1537,7 +1529,7 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 		{
 			name:   "main at cef0916a",
 			newest: migrations.TaskCopies,
-			lacks:  []int{holdsGateVersion, issueFactsVersion, claimsIssueVersion, declineWorkKeyVersion, outboxAwaitsPodVersion},
+			lacks:  []int{holdsGateVersion, issueFactsVersion, claimsIssueVersion, declineWorkKeyVersion},
 			seed:   queueKinds,
 			check: func(t *testing.T, store *Store) {
 				var pending int
@@ -1556,7 +1548,7 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 		{
 			name:   "main at 576300b5",
 			newest: pullRequestsByTaskVersion,
-			lacks:  []int{holdsGateVersion, issueFactsVersion, claimsIssueVersion, declineWorkKeyVersion, outboxAwaitsPodVersion},
+			lacks:  []int{holdsGateVersion, issueFactsVersion, claimsIssueVersion, declineWorkKeyVersion},
 			seed: func(t *testing.T, store *Store) {
 				queueKinds(t, store)
 				for _, sql := range []string{
@@ -1587,10 +1579,12 @@ func TestTheDatabasesOfMainAndOfThisBranchAtTheMergeEachTakeWhatTheyLack(t *test
 			},
 		},
 	} {
-		// Every historical release above preceded #6728, even those whose newest
-		// migration already sorts above its slots-reading migration.
-		if release.newest >= slotsReadingVersion {
-			release.lacks = append(release.lacks, slotsReadingVersion)
+		// These historical releases did not yet have either of these migrations, even when
+		// the migration sorts below their newest.
+		for _, version := range []int{slotsReadingVersion, outboxAwaitsPodVersion} {
+			if release.newest >= version {
+				release.lacks = append(release.lacks, version)
+			}
 		}
 		t.Run(release.name, func(t *testing.T) { upgradeFrom(t, release) })
 	}

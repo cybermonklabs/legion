@@ -958,7 +958,7 @@ func TestStateAddressDialsLoopbackForAWildcardBind(t *testing.T) {
 // A pane has no legion.yaml; it has the daemon's URL (LEGION_DAEMON_URL) and its issue
 // (LEGION_ISSUE), which the daemon names on every pane. From there `legion state` reads the state
 // the daemon serves and prints the pane's issue record. The state carries no admission block: the
-// record is all this reads, and an issue at testing holds a slot (record.PhaseKeepsSlot), which an
+// record is all this reads, and an issue at testing holds a slot (record.SlotRule.PhaseKeepsSlot), which an
 // empty `active` would deny.
 func TestStateInAPaneReadsTheDaemonItNamesAndPrintsTheIssueRecord(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory.
@@ -2302,7 +2302,7 @@ func TestOperatorCommandsPrintTheLoadersRefusalWithoutURLUserinfo(t *testing.T) 
 // The daemon serves a pending write only beside its issue's record (projection's Project), so the
 // state carries both records, each in the phase whose status its write carries
 // (workflow.PhaseStatus). It carries no admission block: the line reads none, and LEGION-208, at
-// testing, holds a slot (record.PhaseKeepsSlot), which an empty `active` would deny.
+// testing, holds a slot (record.SlotRule.PhaseKeepsSlot), which an empty `active` would deny.
 func TestPlainStateSummarizesThePendingStatusWrites(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory.
 	daemon := `"daemon":{"project":"LEGION","schemaVersion":6,"boots":1,"firstBootAt":"2026-09-23T00:00:00Z","startedAt":"2026-09-23T00:00:00Z"},` +
@@ -2412,7 +2412,7 @@ func TestPlainStateSummarizesTheHeldLifecycleRows(t *testing.T) {
 func TestPlainStateSummarizesTheAgentsInAToolCall(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory.
 	// No admission block: the line reads the claims alone, and an issue at implementing holds a
-	// slot (record.PhaseKeepsSlot), which an empty `active` would deny.
+	// slot (record.SlotRule.PhaseKeepsSlot), which an empty `active` would deny.
 	daemon := `"daemon":{"project":"LEGION","schemaVersion":6,"boots":1,"firstBootAt":"2026-09-23T00:00:00Z","startedAt":"2026-09-23T00:00:00Z"},` +
 		`"pendingStatusWrites":[]`
 	// The architect's call ended; the implementer's has a start and no end, which is the shape a
@@ -2553,7 +2553,7 @@ func TestPlainStateSummarizesTheOpenProductionChecks(t *testing.T) {
 func TestPlainStateSummarizesTheMergeWaits(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory.
 	// No admission block: the line reads the issues alone, and an issue at reviewing or
-	// implementing holds a slot (record.PhaseKeepsSlot), which an empty `active` would deny.
+	// implementing holds a slot (record.SlotRule.PhaseKeepsSlot), which an empty `active` would deny.
 	daemon := `"daemon":{"project":"LEGION","schemaVersion":6,"boots":1,"firstBootAt":"2026-09-23T00:00:00Z","startedAt":"2026-09-23T00:00:00Z"},` +
 		`"pendingStatusWrites":[]`
 	// Two waits holding a merge state and a read time: LEGION-208's `headUpdatedAt` is the day
@@ -2660,7 +2660,7 @@ func TestPlainStateSummarizesTheMergeWaits(t *testing.T) {
 
 // An operator reading plain `legion state` is told which roots wait on a person, how many of them
 // a person answered and the daemon's own published waiting line still names, and each by key with
-// what it waits on: such a root keeps its slot while it waits (record.PhaseKeepsSlot), so `active`
+// what it waits on: such a root keeps its slot while it waits (record.SlotRule.PhaseKeepsSlot), so `active`
 // alone does not say what it waits for. The state carries no admission block, since the line
 // reads the issues alone and each root here would stand in `active`.
 func TestPlainStateNamesTheRootsWaitingOnAPerson(t *testing.T) {
@@ -2862,7 +2862,7 @@ func TestTheShippedWordsNameTheWaitingLineBlock(t *testing.T) {
 func TestPlainStateCountsTheIssuesInEachDeclaredExperimentsArms(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory.
 	// No admission block: the lines read none, and an issue at implementing holds a slot
-	// (record.PhaseKeepsSlot), which an empty `active` would deny.
+	// (record.SlotRule.PhaseKeepsSlot), which an empty `active` would deny.
 	daemon := `"daemon":{"project":"LEGION","schemaVersion":6,"boots":1,"firstBootAt":"2026-09-23T00:00:00Z","startedAt":"2026-09-23T00:00:00Z"},` +
 		`"pendingStatusWrites":[]`
 	// The settings as the daemon serves them: the project's own experiments, in the file's
@@ -3331,7 +3331,7 @@ func TestPlainStateCountsTheMemoryLineFromTheMemoryFieldsOfADaemonThatServesNoAs
 // Each case serves the record its stranded claims stand in: the daemon names a stranded claim
 // only on an issue it records, and every claim of an issue is on that issue's view (projection's
 // Project). It carries no admission block: the line reads none, and every issue here holds a slot
-// (record.PhaseKeepsSlot), which an empty `active` would deny.
+// (record.SlotRule.PhaseKeepsSlot), which an empty `active` would deny.
 func TestPlainStateNamesTheClaimsNothingWillWake(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory.
 	daemon := `"daemon":{"project":"LEGION","schemaVersion":6,"boots":1,"firstBootAt":"2026-09-23T00:00:00Z","startedAt":"2026-09-23T00:00:00Z"},` +
@@ -3508,7 +3508,7 @@ func TestPlainStateNamesTheClaimsNothingWillWake(t *testing.T) {
 // on its issue's record: LEGION-208's new implementer waits for its first launch
 // (supervise.WakeLaunch), and LEGION-210's idle reviewer for the relaunch the stale-plugin lane
 // raises (supervise.WakePluginRefresh). The state carries no admission block: the line reads
-// none, and both issues hold a slot (record.PhaseKeepsSlot), which an empty `active` would deny.
+// none, and both issues hold a slot (record.SlotRule.PhaseKeepsSlot), which an empty `active` would deny.
 func TestPlainStateNamesTheWakesThePacingHolds(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process; it changes the whole process's working directory.
 	daemon := `"daemon":{"project":"LEGION","schemaVersion":6,"boots":1,"firstBootAt":"2026-09-23T00:00:00Z","startedAt":"2026-09-23T00:00:00Z"},` +
@@ -3698,7 +3698,7 @@ func plainStateOf(t *testing.T, served string) string {
 // in its repositories block only where a live record of the same read names it (internal/daemon's
 // source.State and repositoriesOf), so a state that lists one carries a record naming it. It
 // carries no admission block beside them, since each of these records holds a slot
-// (record.PhaseKeepsSlot), which an empty `active` would deny.
+// (record.SlotRule.PhaseKeepsSlot), which an empty `active` would deny.
 func recordsOn(repos ...string) string {
 	records := make([]string, len(repos))
 	for i, repo := range repos {

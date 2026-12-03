@@ -3652,7 +3652,7 @@ func (a *Admission) finishFencedStarts(ctx context.Context, tx pgx.Tx, issues []
 		issue, recorded := byKey[owed.Issue]
 		if recorded && record.InLegionsWork(issue) && owed.Generation == issue.Generation && owed.Phase == issue.Phase {
 			// An issue or role that cannot name a claim stays owed but has no run to read.
-			if _, err := claim.NewToken(project, owed.Issue, owed.Role); err != nil {
+			if !claim.IsIssueKey(owed.Issue) || !claim.IsRole(owed.Role) {
 				continue
 			}
 			kept = append(kept, owedRow{owed: owed})

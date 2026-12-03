@@ -23,7 +23,7 @@ const (
 	// architect its task, taking no further slot.
 	AwaitingPerson Phase = "awaiting_person"
 	// AwaitingChildren is a parent that held a phase start because a Dispatch child of it is still
-	// open: it keeps none of the cap's slots while it waits (record.PhaseKeepsSlot leaves it out),
+	// open: it keeps none of the cap's slots while it waits (record.SlotRule.PhaseKeepsSlot leaves it out),
 	// shows in_progress in Dispatch (workflow's phaseStatus), and no worker of it is woken for its
 	// work. When no open child is left it comes back as the step its return takes (record's
 	// ReturnStep): the start it held, or for a held testing, reviewing or accepting the first step

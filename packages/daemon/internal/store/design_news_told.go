@@ -59,6 +59,8 @@ func (s *Store) gateRootsOf() GateRoots {
 }
 
 // settleDesignNews folds a ran delivery's own and inherited credits into the agent records.
+// Folding the same copy again changes nothing. Once folded, the inherited copies are deleted,
+// so rewriting a final delivery does not need to read the row it replaces.
 func settleDesignNews(ctx context.Context, tx pgx.Tx, token claim.Token, d supervise.Delivery, carried []byte, mark int64, roots GateRoots) error {
 	if d.ConfirmedAt.IsZero() || !d.Ran || len(carried) == 0 {
 		return nil
@@ -75,20 +77,16 @@ func settleDesignNews(ctx context.Context, tx pgx.Tx, token claim.Token, d super
 		where inherited.claim_token = $3 and inherited.confirmed_at = $2::timestamptz)`
 	if _, err := tx.Exec(ctx, copies+`
 		select design_news_folded(item.issue, item.audience, coalesce(item.agent, ''), copies.session,
-			jsonb_agg(jsonb_build_object('step', item.step, 'from', item."from", 'to', item."to")), $2::timestamptz)
-		from copies cross join jsonb_to_recordset(coalesce(copies.carried -> 'items', '[]'::jsonb))
-			as item (issue text, audience text, agent text, step text, "from" int, "to" int, generation bigint, root text, tree_generation bigint)
+			jsonb_agg(item.link), $2::timestamptz)
+		from copies cross join lateral design_news_credits_under(copies.carried, null) item
 		where item.root = $4::jsonb ->> item.issue
-			and design_news_counts(item.issue, item.generation, item.root, item.tree_generation)
 		group by item.issue, item.audience, item.agent, copies.session`, carried, d.ConfirmedAt, string(token), under); err != nil {
 		return fmt.Errorf("fold what delivery %s on %s told: %w", d.ID, token, err)
 	}
 	if _, err := tx.Exec(ctx, copies+`
 		select design_news_opening_told(opened.issue, opened.audience, coalesce(opened.agent, ''), opened.seq, $5::bigint)
-		from copies cross join jsonb_to_recordset(coalesce(copies.carried -> 'openings', '[]'::jsonb))
-			as opened (issue text, audience text, agent text, seq int, closed boolean, generation bigint, root text, tree_generation bigint)
-		where opened.root = $4::jsonb ->> opened.issue and not coalesce(opened.closed, false)
-			and design_news_counts(opened.issue, opened.generation, opened.root, opened.tree_generation)`,
+		from copies cross join lateral design_news_openings_under(copies.carried, null) opened
+		where opened.root = $4::jsonb ->> opened.issue`,
 		carried, d.ConfirmedAt, string(token), under, mark); err != nil {
 		return fmt.Errorf("clear what delivery %s on %s told of the opening: %w", d.ID, token, err)
 	}

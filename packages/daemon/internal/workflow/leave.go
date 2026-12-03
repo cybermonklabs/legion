@@ -162,8 +162,14 @@ func (e *Engine) leaveWith(ctx context.Context, tx pgx.Tx, issue record.Issue, s
 	}
 	// Spare the claims whose production check or retro will keep working after the close.
 	var spared []claim.Token
+	var workers *stepWorkers
 	if (path.carrier != nil || path.waitFor != "") && e.checkRole() != "" {
-		checking, err := e.workerClaim(ctx, tx, issue, e.checkRole())
+		read, err := e.workersOf(ctx, tx, issue)
+		if err != nil {
+			return err
+		}
+		workers = &read
+		checking, err := workers.of(e.checkRole())
 		if err != nil {
 			return err
 		}
@@ -175,7 +181,7 @@ func (e *Engine) leaveWith(ctx context.Context, tx pgx.Tx, issue record.Issue, s
 	if spared, err = e.spareRetroAgent(ctx, tx, issue, spared); err != nil {
 		return err
 	}
-	if err := e.everyClaim(ctx, tx, issue, op, fmt.Sprintf("%s is %s", issue.Key, status), spared...); err != nil {
+	if err := e.everyClaimWithWorkers(ctx, tx, issue, op, fmt.Sprintf("%s is %s", issue.Key, status), workers, spared...); err != nil {
 		return err
 	}
 	if err := e.releaseParkedClaim(ctx, tx, issue, status); err != nil {

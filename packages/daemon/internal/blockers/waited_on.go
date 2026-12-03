@@ -125,11 +125,11 @@ func WaitedOn(ctx context.Context, tx pgx.Tx, store record.Store, project string
 func ReadPlan(project string, keys, parents []string) (listProject, all bool, single []string) {
 	switch {
 	case len(keys) > ReadFanout:
-		return true, true, foreignKeys(project, keys)
+		return true, true, ForeignKeys(project, keys)
 	case len(parents) == 0:
 		return false, false, keys
 	default:
-		return true, false, foreignKeys(project, keys)
+		return true, false, ForeignKeys(project, keys)
 	}
 }
 
@@ -153,8 +153,8 @@ func OwnKey(project, key string) bool {
 	return claim.KeyProject(key) == project
 }
 
-// foreignKeys is the keys of keys that are not of project (OwnKey), in their order.
-func foreignKeys(project string, keys []string) []string {
+// ForeignKeys returns the keys that are not of project (OwnKey), in their order.
+func ForeignKeys(project string, keys []string) []string {
 	var foreign []string
 	for _, key := range keys {
 		if !OwnKey(project, key) {

@@ -35,33 +35,32 @@ func scanTold(row scanner) (DesignTold, error) {
 func (s *Postgres) TreeTold(ctx context.Context, tx pgx.Tx, root string, members []string) ([]DesignTold, error) {
 	rows, err := tx.Query(ctx, `
 		with standing as (select carried, mark from design_news_standing()),
-		credit as (
-			select item.issue, item.audience, design_news_recipient(item.issue, item.audience, coalesce(item.agent, '')) as agent,
-				jsonb_build_object('step', item.step, 'from', item."from", 'to', item."to") as link
-			from standing cross join jsonb_to_recordset(coalesce(carried -> 'items', '[]'::jsonb))
-				as item (issue text, audience text, agent text, step text, "from" int, "to" int, generation bigint, root text, tree_generation bigint)
-			where item.issue = any($2) and item.root = $1
-				and design_news_counts(item.issue, item.generation, item.root, item.tree_generation)),
+		credits as (
+			select item.issue, item.audience,
+				design_news_recipient(item.issue, item.audience, coalesce(item.agent, '')) as agent,
+				jsonb_agg(item.link) as links
+			from standing cross join lateral design_news_credits_under(standing.carried, $1) item
+			where item.issue = any($2)
+			group by item.issue, item.audience, 3),
 		cleared as (
-			select opened.issue, opened.audience, design_news_recipient(opened.issue, opened.audience, coalesce(opened.agent, '')) as agent,
-				opened.seq, standing.mark
-			from standing cross join jsonb_to_recordset(coalesce(carried -> 'openings', '[]'::jsonb))
-				as opened (issue text, audience text, agent text, seq int, closed boolean, generation bigint, root text, tree_generation bigint)
-			where opened.issue = any($2) and opened.root = $1 and not coalesce(opened.closed, false)
-				and design_news_counts(opened.issue, opened.generation, opened.root, opened.tree_generation)),
+			select opened.issue, opened.audience,
+				design_news_recipient(opened.issue, opened.audience, coalesce(opened.agent, '')) as agent,
+				opened.seq, max(standing.mark) as mark
+			from standing cross join lateral design_news_openings_under(standing.carried, $1) opened
+			where opened.issue = any($2)
+			group by opened.issue, opened.audience, 3, opened.seq),
 		pair as (
 			select issue, audience, agent from design_news_told where issue = any($2)
-			union select issue, audience, agent from credit)
+			union select issue, audience, agent from credits)
 		select pair.issue, pair.audience, pair.agent, coalesce(told.session, ''),
 			design_news_known(coalesce(told.versions, '{}'::jsonb), coalesce(told.unreached, '[]'::jsonb)
-				|| coalesce((select jsonb_agg(credit.link) from credit
-					where (credit.issue, credit.audience, credit.agent) = (pair.issue, pair.audience, pair.agent)), '[]'::jsonb)),
+				|| coalesce(credits.links, '[]'::jsonb)),
 			coalesce(told.opening_owed, false) and clear.mark is null,
 			coalesce(told.opening_seq, 0), coalesce(clear.mark, told.opening_mark, 0), told.told_at
 		from pair left join design_news_told told using (issue, audience, agent)
-		left join lateral (select max(cleared.mark) as mark from cleared
-			where (cleared.issue, cleared.audience, cleared.agent) = (pair.issue, pair.audience, pair.agent)
-				and cleared.seq = told.opening_seq and told.opening_owed) clear on true
+		left join credits using (issue, audience, agent)
+		left join cleared clear on (clear.issue, clear.audience, clear.agent) = (pair.issue, pair.audience, pair.agent)
+			and clear.seq = told.opening_seq and told.opening_owed
 		order by pair.issue, pair.audience, pair.agent`, root, members)
 	if err != nil {
 		return nil, fmt.Errorf("read what the holders of the tree of %s took: %w", root, err)

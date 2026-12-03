@@ -132,12 +132,7 @@ func (w *workflowRuntime) waitedOn(ctx context.Context) (waitingSet, error) {
 // (blockers.Blocked), and the copy's row of it, which DispatchIssuesOf reads whatever its
 // project. It is nil where every key is this project's, and then reads nothing.
 func (w *workflowRuntime) foreignReads(ctx context.Context, tx pgx.Tx, keys []string, blocked []record.BlockedIssue) (map[string]foreignRead, error) {
-	var foreignKeys []string
-	for _, key := range keys {
-		if !w.ownDispatchKey(key) {
-			foreignKeys = append(foreignKeys, key)
-		}
-	}
+	foreignKeys := blockers.ForeignKeys(w.dispatchProject, keys)
 	if len(foreignKeys) == 0 {
 		return nil, nil
 	}
@@ -167,27 +162,8 @@ func (w *workflowRuntime) foreignReads(ctx context.Context, tx pgx.Tx, keys []st
 	return reads, nil
 }
 
-// readObserved is Dispatch's answer for waiting's keys and parents' children. Where no issue has
-// started a phase, it is one read of the issue's row (IssueRow) for each key while they number
-// blockerReadFanout or fewer; above that it is one whole-project listing, whose every summary is
-// taken — it is one request for all of them, and a summary of a key not asked for is a reading of
-// Dispatch like any other, which changes a value only where the copy holds it from an older
-// reading or from none (record.Store.PutDispatchIssue). A key of another project is read one at a
-// time in every branch, since the listing is of this daemon's project alone and names no issue of
-// another.
-//
-// The children of parents are read from the listing, which is the one read of Dispatch the daemon
-// makes that names an issue's children (dispatch.IssueSummary.Parent). Above the bound the listing
-// takes them with every other summary. At or below it, where some parent stands, the turn lists
-// the project once and takes the summary of each key of this project it waits on and of each
-// issue whose parent is one of parents (blockers.Taken). The listing already holds every key of
-// this project, with the fields a single read gives (blockers.Observed), so the turn reads none of
-// them singly as well: that would repeat up to blockers.ReadFanout requests on nearly every turn of
-// a project at work. A child filed and not released reaches the daemon so within one wake
-// interval, and so does its close, its move to icebox and its move to another parent, since every
-// child the mirror already holds under a started parent is among keys (waitedOn). That branch
-// takes the keys and the children alone, not the whole listing, so a turn writes the mirror rows
-// of what it waits on and of those children and no others.
+// readObserved is Dispatch's answer for the keys and the parents' children, read by the
+// plan blockers.ReadPlan gives.
 //
 // This turn is the only reader of a foreign key: an event whose subject key is another project's
 // is dropped undecoded (intake.decodeDispatchFact), so a foreign blocker's close reaches the
@@ -279,7 +255,7 @@ func (w *workflowRuntime) readObserved(ctx context.Context, waiting waitingSet) 
 // row would be written under the empty project, which drops it out of every project's read, and
 // leaving it out as a failed read is keeps the row as the last answer that named one left it. The
 // caller logs the reason (logBlockerFailure, logForeignRead). The key's own prefix decides which
-// keys the turn reads singly (ownDispatchKey); the project a mirror row carries is the one this
+// keys the turn reads singly (blockers.ReadPlan and blockers.OwnKey); the project a mirror row carries is the one this
 // read saw on the issue.
 func (w *workflowRuntime) readBlocker(ctx context.Context, key string) (intake.IssueStatus, error) {
 	issue, err := w.dispatch.IssueRow(ctx, key)
@@ -311,8 +287,4 @@ func (w *workflowRuntime) logBlockerFailure(key string, err error) {
 	default:
 		w.log.Warn("the controller tick's re-read of a blocker failed", "issue", key, "error", err)
 	}
-}
-
-func (w *workflowRuntime) ownDispatchKey(key string) bool {
-	return blockers.OwnKey(w.dispatchProject, key)
 }

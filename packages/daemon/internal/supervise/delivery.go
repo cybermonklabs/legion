@@ -235,7 +235,7 @@ type Delivery struct {
 	News []byte
 	// Carried is the copy of News that the prompt whose turn this delivery's confirmation takes
 	// carried, and, while the delivery is confirmed, its credit: what its audiences are read as
-	// having taken from it (the claim store's design_news_told_in), held by this delivery's row and
+	// having taken from it (record.Postgres.TreeTold), held by this delivery's row and
 	// by nothing else, so the write that takes the confirmation back, or the retirement, ends exactly
 	// that credit, whatever has been credited since. News is rendered again at each send, so a later
 	// prompt can carry more than the earlier one whose turn starts — the late turn of a prompt whose
@@ -806,7 +806,7 @@ func (m *Machine) given(request RequestDeliver) bool {
 // (Delivery.NewsOnly). It holds no work, only the news, and the start of an entry carries that
 // same news itself: the start executor reads what the record owes the claim when the start runs
 // (the daemon's newsForStart), and p's news is still owed then, since a task no turn confirmed
-// holds no credit (the claim store counts only a confirmed row's copy, design_news_told_in), and
+// holds no credit (record.Postgres.TreeTold counts only a confirmed row's copy), and
 // the send renders it again from the record (currentNews). So the entry's task goes first and
 // alone, and the work the role is owed never waits a turn and a backoff behind news. Kept in front
 // of it, p would also hold a root architect's entry out of the first stall arm, which reads only a
@@ -834,7 +834,7 @@ func (m *Machine) given(request RequestDeliver) bool {
 //
 // A superseded p ends no credit, since it holds none: its retirement removes a row no turn
 // confirmed, and the claim store counts only a confirmed row's copy as a credit
-// (design_news_told_in). So what p carried of the approved design stays owed on the told rows,
+// (record.Postgres.TreeTold). So what p carried of the approved design stays owed on the told rows,
 // whatever became of p before — never sent, sent and acknowledged by a daemon before a restart, or
 // confirmed by a turn whose confirmation was then taken back — and the task that takes its place,
 // or the reconcile, tells it.
@@ -1316,7 +1316,7 @@ func (m *Machine) asksRoot(d Delivery) bool {
 // unsentNews says whether d carries news of the approved design (Delivery.News) that no
 // acknowledged prompt carried (Delivery.Carried). The write that records its confirmation makes
 // what the prompt its turn answers carried the delivery's credit, its items and the opening it
-// carried (the claim store reads the copy a confirmed row holds, design_news_told_in, and folds it
+// carried (record.Postgres.TreeTold reads the copy a confirmed row holds, and the claim store folds it
 // once the turn's result says it ran, settleDesignNews), so its confirmation must come from a turn
 // that such a prompt started. The mark is the copy, not Delivery.Prompted: Prompted is set as the
 // send goes out, before the send adopts the working copy and mints its identity, so a send whose
@@ -3108,7 +3108,7 @@ func (m *Machine) takeBackPending(ctx context.Context, read bool) error {
 // alone, sendUnproven), so no turn of a prompt that carried news of the approved design can start
 // any more, and the copy of that news goes with the confirmation (Delivery.Carried, copyTurnNews,
 // which writes none with no prompt outstanding): the write that records the take-back ends the
-// credit the copy held, and no other (the claim store's design_news_told_in).
+// credit the copy held, and no other (record.Postgres.TreeTold).
 func (m *Machine) takeBackConfirmation(p *Delivery) (cleared, handshakeMoved bool) {
 	cleared = !p.ConfirmedAt.IsZero()
 	handshake, handshakeMoved := m.claim.Handshake.unconfirmed(*p)

@@ -81,18 +81,12 @@
 -- (design_news_current) over issues.tree, the tree the record stored, which no decision of this
 -- release reads (R22 of dispatch://INFRA-3320): a tree is its gate root and the issues in Legion's
 -- work whose gate root it is on the Dispatch chain (record.Chains.GateTree), which no statement
--- reads. So the two stay for the release before, and this release reads through four functions of
--- its own, which the daemon gives the gate root and the issues of its tree. design_news_counts is
--- design_news_current with the gate root named: each item and opening a delivery carries names the
--- gate root it was rendered under (record.DeliveryNewsItem.Root, DeliveryOpening.Root) beside the
--- generation of its issue and of that root, and counts only while the record holds both at those
--- generations. design_news_credits_under and design_news_openings_under read a delivery's copy as
--- design_news_credits and design_news_openings do, through design_news_counts: those rendered under
--- the gate root named, or, where none is named (the claim store's fold), each under its own.
--- design_news_told_of is design_news_told_in over the issues named, counting only the credits
--- rendered under their gate root (record.Postgres.TreeTold). An item or an opening a build before
--- this one rendered names no gate root, so it counts for nothing and folds nothing, and its news
--- is told once more. A daemon of the release before calls none of the four.
+-- reads. Those functions stay for the release before. The daemon gives its reads the gate root
+-- and its members (record.Postgres.TreeTold), and gives the claim store's fold each credited
+-- issue's current gate root (settleDesignNews). Both use the readers below. Each item and
+-- opening names the gate root it was rendered under beside the generation of its issue and
+-- of that root, and design_news_counts requires both generations to match. A copy without a
+-- gate root counts for nothing and folds nothing, so its news is told once more.
 --
 -- A daemon of the release before names none of these columns and tables in any statement — it
 -- neither selects the new columns nor inserts them, and an insert of its takes each one's default.
@@ -323,10 +317,10 @@ $$;
 -- the link design_news_known reads ({step, from, to}), with the gate root it was rendered under,
 -- which the claim store's fold holds to the gate root its issue stands under now.
 create function design_news_credits_under(carried jsonb, under text)
-  returns table (issue text, audience text, link jsonb, root text) language sql stable as $$
-  select item.issue, item.audience, jsonb_build_object('step', item.step, 'from', item."from", 'to', item."to"), item.root
+  returns table (issue text, audience text, agent text, link jsonb, root text) language sql stable as $$
+  select item.issue, item.audience, item.agent, jsonb_build_object('step', item.step, 'from', item."from", 'to', item."to"), item.root
   from jsonb_to_recordset(coalesce(carried -> 'items', '[]'::jsonb))
-    as item (issue text, audience text, step text, "from" int, "to" int, generation bigint, tree_generation bigint, root text)
+    as item (issue text, audience text, agent text, step text, "from" int, "to" int, generation bigint, tree_generation bigint, root text)
   where (under is null or item.root = under) and design_news_counts(item.issue, item.generation, item.root, item.tree_generation)
 $$;
 
@@ -335,42 +329,10 @@ $$;
 -- gate root it was rendered under. An opening the copy says closed is none of them, and one that
 -- names no seq is returned with none, which matches no row.
 create function design_news_openings_under(carried jsonb, under text)
-  returns table (issue text, audience text, seq integer, root text) language sql stable as $$
-  select opened.issue, opened.audience, opened.seq, opened.root
+  returns table (issue text, audience text, agent text, seq integer, root text) language sql stable as $$
+  select opened.issue, opened.audience, opened.agent, opened.seq, opened.root
   from jsonb_to_recordset(coalesce(carried -> 'openings', '[]'::jsonb))
-    as opened (issue text, audience text, seq int, closed boolean, generation bigint, tree_generation bigint, root text)
+    as opened (issue text, audience text, agent text, seq int, closed boolean, generation bigint, tree_generation bigint, root text)
   where not coalesce(opened.closed, false) and (under is null or opened.root = under)
     and design_news_counts(opened.issue, opened.generation, opened.root, opened.tree_generation)
-$$;
-
--- design_news_told_of is every told row of members, the issues of the tree of the gate root root,
--- as its audience took it: design_news_told_in's read, over the issues the daemon names and the
--- credits rendered under root (design_news_credits_under, design_news_openings_under).
-create function design_news_told_of(root text, members text[])
-  returns table (issue text, audience text, versions jsonb, opening_owed boolean, opening_seq integer, told_at timestamptz)
-  language sql stable as $$
-  with standing as (
-    select delivery.carried_news from pending_task_deliveries delivery
-    where delivery.confirmed_at is not null and not delivery.carried_ran and delivery.carried_news is not null),
-  credit as (
-    select credited.issue, credited.audience, credited.link
-    from standing cross join design_news_credits_under(standing.carried_news, $1) credited
-    where credited.issue = any($2)),
-  cleared as (
-    select opened.issue, opened.audience, opened.seq
-    from standing cross join design_news_openings_under(standing.carried_news, $1) opened
-    where opened.issue = any($2)),
-  pair as (
-    select told.issue, told.audience from design_news_told told where told.issue = any($2)
-    union
-    select credit.issue, credit.audience from credit)
-  select pair.issue, pair.audience,
-    design_news_known(coalesce(told.versions, '{}'::jsonb), coalesce(told.unreached, '[]'::jsonb)
-      || coalesce((select jsonb_agg(credit.link) from credit
-        where credit.issue = pair.issue and credit.audience = pair.audience), '[]'::jsonb)),
-    coalesce(told.opening_owed, false) and not exists (select 1 from cleared
-      where cleared.issue = pair.issue and cleared.audience = pair.audience and cleared.seq = told.opening_seq),
-    coalesce(told.opening_seq, 0), told.told_at
-  from pair left join design_news_told told on told.issue = pair.issue and told.audience = pair.audience
-  order by pair.issue, pair.audience
 $$;

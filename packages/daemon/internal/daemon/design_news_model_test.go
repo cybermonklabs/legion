@@ -737,8 +737,18 @@ func (m *newsModel) toldRows() map[record.ToldKey]record.DesignTold {
 	m.t.Helper()
 	rows := map[record.ToldKey]record.DesignTold{}
 	m.r.inTx(func(tx pgx.Tx) error {
-		facts, _, err := record.ReadTreeNewsFacts(m.r.ctx, m.r.records, tx, config.DesignGateRootIssues.Steps(), "LEGION", m.r.root)
-		for _, row := range facts.Told {
+		chains, err := record.ReadChains(m.r.ctx, tx, m.r.records, "LEGION", []string{m.r.root})
+		if err != nil {
+			return err
+		}
+		root := chains.StateTree(m.r.root)
+		keys := chains.GateTree(root)
+		keys = slices.DeleteFunc(keys, func(key string) bool {
+			_, recorded := chains.Record(key)
+			return !recorded
+		})
+		told, err := m.r.records.TreeTold(m.r.ctx, tx, root, keys)
+		for _, row := range told {
 			rows[record.ToldKey{Issue: row.Issue, Audience: row.Audience, Agent: row.Agent}] = row
 		}
 		return err

@@ -354,12 +354,15 @@ func (c *Chains) TopIssue(key string) string {
 // TopRecord is the top issue whose rank the line reads. If the chain is unknown or
 // holds no other recorded issue in Legion's work, the line reads the issue's own rank.
 func (c *Chains) TopRecord(issue Issue) Issue {
-	if c != nil && c.Chain(issue.Key).Known() {
-		if top := c.TopIssue(issue.Key); top != issue.Key {
-			if record, ok := c.Record(top); ok {
-				return record
-			}
-		}
+	if c == nil || !c.Chain(issue.Key).Known() {
+		return issue
+	}
+	top := c.TopIssue(issue.Key)
+	if top == issue.Key {
+		return issue
+	}
+	if record, ok := c.Record(top); ok {
+		return record
 	}
 	return issue
 }

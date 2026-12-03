@@ -2,8 +2,11 @@ package blockers
 
 import (
 	"cmp"
+	"context"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -44,6 +47,43 @@ func (f *slotsLine) hold(issue record.Issue) {
 	f.slots = append(f.slots, record.Slot{Issue: issue.Key, Index: len(f.slots), AdmittedAt: slotsAdmitted})
 }
 
+// slotsChainRows supplies the copy's rows without a database; the placement test runs even
+// without a test Postgres. Only ReadChains' three reads are used.
+type slotsChainRows struct {
+	record.Store
+	issues []record.Issue
+	rows   []record.ChainRow
+}
+
+func (s slotsChainRows) ChainRows(context.Context, pgx.Tx, string, []string) ([]record.ChainRow, error) {
+	return s.rows, nil
+}
+
+func (s slotsChainRows) DispatchChildren(context.Context, pgx.Tx, string, []string) (map[string][]record.DispatchIssueRow, error) {
+	return nil, nil
+}
+
+func (s slotsChainRows) IssuesByKey(context.Context, pgx.Tx, []string) ([]record.Issue, error) {
+	return s.issues, nil
+}
+
+func (f *slotsLine) readChains(t *testing.T) {
+	t.Helper()
+	source := slotsChainRows{issues: f.issues}
+	for _, issue := range f.issues {
+		row := record.ChainRow{Key: issue.Key, Status: issue.Status, Present: true}
+		if issue.Parent != nil {
+			row.Parent = *issue.Parent
+		}
+		source.rows = append(source.rows, row)
+	}
+	var err error
+	f.facts.Chains, err = record.ReadChains(t.Context(), nil, source, "ACME", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
 // The slots reading counts the holders below the first issue that waits for a slot in the line's
 // own order: by the band of the priority that places each first, and within one band by
 // its tree root's rank and then its own. The line is the one record.Waiting builds over the
@@ -51,6 +91,7 @@ func (f *slotsLine) hold(issue record.Issue) {
 //
 // The chain supplies the fallback priority and rank of the highest issue in Legion's work.
 func TestTheSlotsReadingPlacesEachHolderByThePriorityThatPlacesIt(t *testing.T) {
+	t.Parallel()
 	said := func(line []record.LineEntry) []string {
 		keys := make([]string, len(line))
 		for i, entry := range line {
@@ -134,12 +175,25 @@ func TestTheSlotsReadingPlacesEachHolderByThePriorityThatPlacesIt(t *testing.T) 
 			},
 			first: "ACME-1", want: 1,
 		},
+		{
+			name: "a shared stored tree disagrees with the order of two Dispatch top issues",
+			build: func(f *slotsLine) {
+				waiter := slotsIssue("ACME-1", "ACME-1", "todo", phase.Admitted, "m", record.P1)
+				holder := slotsIssue("ACME-3", "ACME-2", "in_progress", phase.Implementing, "a", record.P1)
+				// The holder's own rank sorts before the waiter; its Dispatch parent sorts after.
+				holder.Tree = waiter.Key
+				f.add(waiter)
+				f.add(slotsIssue("ACME-2", "ACME-2", "in_progress", phase.Implementing, "z", record.P1))
+				f.hold(holder)
+			},
+			first: "ACME-1", want: 1,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := &slotsLine{facts: record.LineFacts{Rule: record.MainRule,
 				Gates: map[string]record.TreeGate{}, ChildWaits: map[string]record.ChildWait{}}}
 			tc.build(f)
-			f.facts.Chains = chainsOf(t, f.issues)
+			f.readChains(t)
 
 			line, _ := record.Waiting(f.issues, f.slots, f.facts)
 			reading, _ := SlotsReading(SlotsInputs{Cap: 4, Issues: f.issues, Slots: f.slots, Facts: f.facts, Line: line})

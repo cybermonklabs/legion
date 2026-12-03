@@ -433,6 +433,11 @@ func ownersPart(task string) (before, text, after string, ok bool) {
 	return closed[:line+label], text, task[last+1:], true
 }
 
+type standingInputs struct {
+	pullRequest *record.PullRequest
+	workers     *stepWorkers
+}
+
 // standingPart is where the work of a worker started in issue's phase stands (Standing): the
 // working copy line its task opens with and the part of its task after the continue line. Every
 // start names its working copy: the issue's (WorkingCopy), and for a step, the retro or the merge
@@ -457,11 +462,11 @@ func ownersPart(task string) (before, text, after string, ok bool) {
 //
 // When pr is merged and the retro task names findings, the topic is that of the architect of
 // the gate root on the issue's Dispatch chain. A test key that cannot name a claim has no topic.
-func (e *Engine) standingPart(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, pr *record.PullRequest, workers *stepWorkers) (Standing, error) {
+func (e *Engine) standingPart(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, in standingInputs) (Standing, error) {
 	var rows []record.PhaseRow
 	if place, _ := w.PlaceOf(issue.Phase); w.Stored && place.Kind == record.PlaceStep {
-		if workers != nil {
-			rows = workers.rows
+		if in.workers != nil {
+			rows = in.workers.rows
 		} else {
 			var err error
 			if rows, err = e.store.Phases(ctx, tx, issue.Key); err != nil {
@@ -470,7 +475,7 @@ func (e *Engine) standingPart(ctx context.Context, tx pgx.Tx, issue record.Issue
 		}
 	}
 	at, err := standingText(issue, e.cfg.WorkspaceDir, w, rows)
-	if err != nil || !namesFindings(issue, pr) {
+	if err != nil || !namesFindings(issue, in.pullRequest) {
 		return at, err
 	}
 	chains, err := record.ReadChainsOf(ctx, tx, e.store, issue.Project, []string{issue.Key})

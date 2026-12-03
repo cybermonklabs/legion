@@ -248,7 +248,7 @@ func (e *Engine) openRetroAfterClose(ctx context.Context, tx pgx.Tx, issue recor
 			return fmt.Errorf("open the retro after the close of %s run %d: settle its tree-unit experiments: %w", issue.Key, plan.run, err)
 		}
 	}
-	at, err := e.standingPart(ctx, tx, stood, w, nil, nil)
+	at, err := e.standingPart(ctx, tx, stood, w, standingInputs{})
 	if err != nil {
 		return err
 	}

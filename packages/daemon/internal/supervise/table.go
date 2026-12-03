@@ -1980,7 +1980,7 @@ func ackedInTurn(m *Machine, ctx context.Context, ev Event) error {
 // carried, and the next prompt carries it again. The credit it made of the news of the approved
 // design goes with it: the copy goes (Delivery.Carried), and the write of the delivery without it
 // ends that credit, since the store counts only the copy a confirmed row holds
-// (design_news_told_in). A refused send writes no copy of its own news, since only an
+// (record.Postgres.TreeTold). A refused send writes no copy of its own news, since only an
 // acknowledgement does (acked): a task whose every send was refused here — its adoption refused,
 // its identity not minted, its prompt answered busy — is one no acknowledged prompt carried, which
 // no turn of the agent's own confirms across a restart (unsentNews).

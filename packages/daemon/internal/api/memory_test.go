@@ -433,15 +433,18 @@ func TestTheStateRouteServesAPodItsPluginContractsIssues(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			body := stateFrom(t, populatedState(t), tc.remote, tc.claims)
 
-			// Only LEGION-208 and LEGION-220 hold a draw. LEGION-209 has not started and
-			// holds no draw of its own. Root issues carry the gated step, including the
-			// checker fixtures; LEGION-207 and LEGION-214 need the basis contract for
-			// their returned step. Only issues in the waiting line carry their place.
+			// Only LEGION-208 and LEGION-220 hold a draw; LEGION-209 has not started.
+			// The gated roots include LEGION-240 and LEGION-241 at their checker step.
+			// LEGION-207 and LEGION-214 show a carried gate only at the basis contract.
+			// Only issues in the waiting line carry their place.
 			drawn := map[string]bool{"LEGION-208": true, "LEGION-220": true}
 			gated := map[string]bool{"LEGION-207": true, "LEGION-208": true, "LEGION-210": true, "LEGION-211": true, "LEGION-212": true,
 				"LEGION-214": true, "LEGION-216": true, "LEGION-218": true, "LEGION-219": true, "LEGION-240": true, "LEGION-241": true}
 			onBasis := map[string]bool{"LEGION-207": true, "LEGION-214": true}
 			lined := map[string]bool{"LEGION-211": true, "LEGION-212": true, "LEGION-216": true}
+			// LEGION-214 is in Legion's work despite its removed label. LEGION-215 carries no
+			// gated step of its own, but its chain reaches LEGION-208 through LEGION-217.
+			// Both count for the quiet-time reading, as do LEGION-240 and LEGION-241.
 			measured := map[string]bool{"LEGION-208": true, "LEGION-209": true, "LEGION-210": true, "LEGION-211": true, "LEGION-212": true,
 				"LEGION-214": true, "LEGION-215": true, "LEGION-216": true, "LEGION-218": true, "LEGION-219": true, "LEGION-220": true, "LEGION-240": true, "LEGION-241": true}
 			// LEGION-208 and LEGION-220 hold their own and the tree draw; LEGION-209
@@ -464,6 +467,7 @@ func TestTheStateRouteServesAPodItsPluginContractsIssues(t *testing.T) {
 			entried := map[string]bool{"LEGION-208": true, "LEGION-211": true, "LEGION-218": true, "LEGION-219": true, "LEGION-220": true, "LEGION-240": true}
 			timed := map[string]bool{"LEGION-208": true}
 			stalled := map[string]bool{"LEGION-210": true, "LEGION-219": true}
+			// The reviewing roots wait for GitHub's merge state for their review round.
 			waits := map[string]bool{"LEGION-218": true, "LEGION-219": true}
 			for key, view := range issueViews(t, body) {
 				carries := view["memoryGroup"] != nil || view["memoryDrawMode"] != nil || view["memoryDrawnAt"] != nil
