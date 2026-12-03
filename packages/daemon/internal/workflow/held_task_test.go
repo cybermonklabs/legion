@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -193,5 +194,121 @@ func TestAHeldTasksStepTakesNoWork(t *testing.T) {
 		if want := []claim.Token{wakeToken(t, claim.RoleImplementer)}; !slices.Equal(woke, want) {
 			t.Fatalf("the settlement woke %v, want %v: a's implementer, and not b's reviewer, whose step is held", woke, want)
 		}
+	})
+}
+
+// A task held by a failed claim holds its issue only where no other task runs, and the write that
+// puts the issue in held dates that hold at the engine's clock (record.Hold.Since, holdBegan), as
+// every move into held does. The plan seedRolesAToE writes, where the first step starts a and b and
+// b's pass leaves b done and starts c at its reviewer's step, is read three ways. In the
+// first, a failed claim of c's reviewer while a runs holds c alone: the issue stands where a runs,
+// with no hold and no time. An hour later a's implementation passes, a is done with no task
+// running, and the move leaves the issue held for c's failed claim, which its write dates at the
+// move. In the second, the owner's stop of a leaves c running; the failed claim of c's reviewer an
+// hour later puts the issue in held for a's stop and c's failed claim, which its write dates at the
+// failure, not at the stop, which held no issue. In the third, a's implementer fails too, which
+// holds the issue for both failed claims at that moment, and the owner's stop of a an hour later
+// leaves it held, so its hold keeps the moment it began.
+//
+// The fault it catches is a hold of the issue that begins at no moment, or at that of an earlier
+// write (its controls: arrive dating only a hold it was given, which leaves the first hold with no
+// time, claimFailed dating nothing, which leaves the second's, and stopTask reading the copy's
+// phase for the phase the issue stood in, which dates the third again).
+func TestTheIssueHeldForAFailedClaimOfATaskIsDatedWhereItsWriteHoldsIt(t *testing.T) {
+	t.Parallel()
+	later := stepClock.Add(time.Hour)
+	// held fails unless key stands held with its hold begun at want, why being the step the test
+	// reads it after, and answers the issue.
+	held := func(t *testing.T, pool *pgxpool.Pool, key, why string, want time.Time) record.Issue {
+		t.Helper()
+		issue := storedIssue(t, pool, key)
+		if issue.Phase != phase.Held || issue.Hold == nil || issue.Hold.Since == nil || !issue.Hold.Since.Equal(want) {
+			t.Fatalf("%s %s stands in %s with hold %+v, want held with its hold begun at %s", key, why, issue.Phase, issue.Hold, want.Format(time.RFC3339))
+		}
+		return issue
+	}
+	// dated is how many hold times the store holds for key (issue_holds).
+	dated := func(t *testing.T, pool *pgxpool.Pool, key string) int {
+		t.Helper()
+		var n int
+		if err := pool.QueryRow(t.Context(), "select count(*) from issue_holds where issue = $1", key).Scan(&n); err != nil {
+			t.Fatalf("count the hold times of %s: %v", key, err)
+		}
+		return n
+	}
+	// cRuns is the plan at the point c starts: a runs at its implementer's step and c at its
+	// reviewer's, b done.
+	cRuns := func(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue) {
+		t.Helper()
+		pool := migratedPool(t)
+		engine := returnEngine()
+		root := stepRoot(t, pool, phase.Admitted)
+		seedRolesAToE(t, pool, root)
+		firstStep(t, pool, engine, root.Key)
+		taskMoves(t, pool, engine, root.Key, "b", TriggerTesterPassed, "")
+		tasks := tasksOf(t, pool, engine, root.Key)
+		assertRuns(t, tasks, "a", stepPlace(1))
+		assertTask(t, tasks, "b", record.TaskDone, stepPlace(1))
+		assertRuns(t, tasks, "c", stepPlace(1))
+		return pool, engine, root
+	}
+
+	t.Run("a's move to done leaves the issue held for c's failed claim", func(t *testing.T) {
+		pool, engine, root := cRuns(t)
+		mustTake(t, "the failure of c's reviewer", applyFacts(t, pool, engine)("reviewer-failed", failedClaim(root.Key, claim.RoleReviewer)))
+		tasks := tasksOf(t, pool, engine, root.Key)
+		assertRuns(t, tasks, "a", stepPlace(1))
+		assertHeld(t, tasks, "c", stepPlace(1), "")
+		if issue := storedIssue(t, pool, root.Key); issue.Phase == phase.Held || issue.Hold != nil || dated(t, pool, root.Key) != 0 {
+			t.Fatalf("%s after c's failed claim stands in %s with hold %+v and %d hold times, want it running where a runs, with no hold and no time",
+				root.Key, issue.Phase, issue.Hold, dated(t, pool, root.Key))
+		}
+
+		clockReads(engine, later)
+		taskMoves(t, pool, engine, root.Key, "a", TriggerImplementationReady, "")
+
+		tasks = tasksOf(t, pool, engine, root.Key)
+		assertTask(t, tasks, "a", record.TaskDone, stepPlace(1))
+		assertHeld(t, tasks, "c", stepPlace(1), "")
+		issue := held(t, pool, root.Key, "after a's implementation passed", later)
+		if issue.Hold.From != phase.Reviewing || issue.Hold.Reason != "" {
+			t.Fatalf("%s after a's implementation passed is held %+v, want held from reviewing for c's failed claim", root.Key, issue.Hold)
+		}
+	})
+
+	t.Run("c's failed claim leaves the issue held for a's stop", func(t *testing.T) {
+		pool, engine, root := cRuns(t)
+		mustTake(t, "the owner's stop of a", applyFacts(t, pool, engine)("stop-a", ownersStop(t, root, "a")))
+		assertTask(t, tasksOf(t, pool, engine, root.Key), "a", record.TaskStopped, stepPlace(1))
+		if issue := storedIssue(t, pool, root.Key); issue.Phase == phase.Held || issue.Hold != nil || dated(t, pool, root.Key) != 0 {
+			t.Fatalf("%s after a's stop stands in %s with hold %+v and %d hold times, want it running where c runs, with no hold and no time",
+				root.Key, issue.Phase, issue.Hold, dated(t, pool, root.Key))
+		}
+
+		clockReads(engine, later)
+		mustTake(t, "the failure of c's reviewer", applyFacts(t, pool, engine)("reviewer-failed", failedClaim(root.Key, claim.RoleReviewer)))
+
+		tasks := tasksOf(t, pool, engine, root.Key)
+		assertTask(t, tasks, "a", record.TaskStopped, stepPlace(1))
+		assertHeld(t, tasks, "c", stepPlace(1), "")
+		held(t, pool, root.Key, "after c's failed claim", later)
+	})
+
+	t.Run("a stop of a task of an issue a failed claim holds keeps when the hold began", func(t *testing.T) {
+		pool, engine, root := cRuns(t)
+		apply := applyFacts(t, pool, engine)
+		mustTake(t, "the failure of c's reviewer", apply("reviewer-failed", failedClaim(root.Key, claim.RoleReviewer)))
+		clockReads(engine, later)
+		mustTake(t, "the failure of a's implementer", apply("implementer-failed", failedClaim(root.Key, claim.RoleImplementer)))
+		tasks := tasksOf(t, pool, engine, root.Key)
+		assertHeld(t, tasks, "a", stepPlace(1), "")
+		assertHeld(t, tasks, "c", stepPlace(1), "")
+		held(t, pool, root.Key, "after a's failed claim, with c's held", later)
+
+		clockReads(engine, later.Add(time.Hour))
+		mustTake(t, "the owner's stop of a", apply("stop-a", ownersStop(t, root, "a")))
+
+		assertTask(t, tasksOf(t, pool, engine, root.Key), "a", record.TaskStopped, stepPlace(1))
+		held(t, pool, root.Key, "after the owner's stop of a", later)
 	})
 }
