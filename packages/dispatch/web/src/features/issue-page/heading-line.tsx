@@ -14,6 +14,7 @@ import { CONTENTS_ENTRIES, CONTENTS_PANE, OUTLINE_SHEET } from "./IssueContents"
 import { HEADING_LINE_HEIGHT_PROPERTY, publishHeadingHeads } from "./identity-block";
 import type { TreeNode } from "./issue-tree";
 import { NodeGlyph } from "./NodeGlyph";
+import { EDITOR_BOX_ATTRIBUTE } from "./node-caret";
 import { headingLineCut, statedLine, useIssueNames, useOneLineBox } from "./one-line";
 import { authorText, pageChrome } from "./page-structure";
 import type { SlotProps } from "./slot-props";
@@ -89,6 +90,38 @@ export function headingAt({
     return { id, push: Math.min(0, topAt(next) - edge - height) };
   }
   return { id, push: 0 };
+}
+
+/** The box a row's editor draws its document in (`StagedDocument.tsx`'s `EditorBox`). */
+const EDITOR_BOX = `[${EDITOR_BOX_ATTRIBUTE}]`;
+
+/**
+ * Whether any of `records`, the changes the page's rows saw, can change which elements are the
+ * heads of the groups (`HeadingGroups.heads`), so that the page is searched for them again. A
+ * change inside the Contents pane cannot: the pane holds no head of the content column. Nor can
+ * one inside the box of a row's editor: the editor draws its document there, block by block as
+ * it builds a long one (`@legion/proof-editor`'s `progressive-build.ts`), and no view's head is
+ * drawn in that document - each is a row, statement or group the page itself draws
+ * (`heads` of `heading-groups.ts`, `SpecFilterBody.tsx`, `PlanFilterBody.tsx`,
+ * `VerificationFilterBody.tsx`, `DecisionsFilterBody.tsx`). A search of the whole page after each
+ * batch of blocks read every element of it, a frame at a time. Where the heads stand is read
+ * again after such a change as after any other, since the box grows with the blocks and moves
+ * the rows below it.
+ */
+export function changesHeads(records: readonly Pick<MutationRecord, "target">[]): boolean {
+  let previous: Node | undefined;
+  for (const { target } of records) {
+    // A batch is many records of one parent.
+    if (target === previous) continue;
+    previous = target;
+    if (
+      !(target instanceof Element) ||
+      (target.closest(CONTENTS_PANE) === null && target.closest(EDITOR_BOX) === null)
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /** How many frames the press waits for the Outline sheet to open and take the focus before it
@@ -259,13 +292,10 @@ export function HeadingLine({
     const later = () => {
       if (frame === 0) frame = requestAnimationFrame(read);
     };
-    // A change inside the pane changes no head of the column, and no place of one.
+    // A change inside the pane changes no head of the column, and no place of one; a change
+    // inside a row's editor box changes no head either (`changesHeads`).
     const rows = new MutationObserver((records) => {
-      if (
-        records.some(
-          ({ target }) => !(target instanceof Element) || target.closest(CONTENTS_PANE) === null
-        )
-      ) {
+      if (changesHeads(records)) {
         stale = true;
         later();
       }

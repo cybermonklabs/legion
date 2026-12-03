@@ -1,8 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
-import { type ReactNode, type Ref, useLayoutEffect, useRef } from "react";
+import { type ReactNode, type Ref, useLayoutEffect, useRef, useState } from "react";
 
 import { whoAmIQuery } from "../../api/queries";
 import type { Artifact } from "../../api/types";
+import { pageBuildingBox } from "../../theme/classes";
 import type { EditorHandle } from "../doc/editor";
 import { type DocumentToolbar, ProofDocument } from "../doc/ProofDocument";
 import { EVENT_FRESH } from "../refs/reference-target";
@@ -67,6 +68,10 @@ export function StagedDocument({
   // Whether the editor is made, and so the room has answered: `ProofDocument` hands it over as it
   // is made and takes it back as it is torn down.
   const editorMade = useRef(false);
+  // Whether the editor's build has ended, which releases the box that holds the build's layout to
+  // itself (`EditorBox`): `ProofDocument` hands the editor over after its last batch, and takes
+  // it back as it is torn down, and a build follows each editor it makes.
+  const [built, setBuilt] = useState(false);
   // A layout effect, so the commit that closes the issue takes the observer off before it hears
   // the mark the close sets: `disconnect` drops what it had not yet heard. The observer watches
   // the whole box, so it hears the mark of an article drawn in it after it starts.
@@ -85,6 +90,7 @@ export function StagedDocument({
   // `ProofDocument` reads the latest of these, so one made at each render reopens nothing.
   const takeEditor = (handle: EditorHandle | undefined) => {
     editorMade.current = handle !== undefined;
+    setBuilt(handle !== undefined);
     // The room answered before the editor was made, so the mark already says what it answered,
     // which an admission to write may not have changed.
     const readOnly =
@@ -96,7 +102,7 @@ export function StagedDocument({
   };
   return (
     <DocumentStage artifactId={artifact.id}>
-      <EditorBox ref={box}>
+      <EditorBox building={!built} ref={box}>
         {user.data === undefined ? (
           <p>Loading document…</p>
         ) : (
@@ -165,19 +171,31 @@ export function StagedDocument({
  * and at 390 px. The inset is across the box alone, so the height the row holds the box to and
  * the block it scrolls to the box's top (`holdEditorAtBlock`) are measured as they were.
  *
+ * While the editor is built (`building`) the box holds its own layout and paint
+ * (`pageBuildingBox`): the editor builds a document a batch of blocks at a time, and a batch
+ * drawn in a box that holds nothing of its own made the browser lay out the whole page again for
+ * each one, on a page of thousands of elements. Once the editor is built the box is released,
+ * since a box that holds its layout is also the containing block of the `position: fixed`
+ * elements the editor draws in it - its selection bar and an ask block's dialog - which the
+ * window places.
+ *
  * `ref` takes the box itself, where `StagedDocument` reads the article's mark.
  */
 export function EditorBox({
+  building = false,
   children,
   ref,
 }: {
+  /** Whether the editor in the box is still being built, which holds the box's layout and paint
+   *  to itself (`pageBuildingBox`). */
+  building?: boolean;
   children: ReactNode;
   ref?: Ref<HTMLDivElement>;
 }): ReactNode {
   return (
     <div className="min-w-0 [overflow-anchor:none]">
       <div
-        className="dispatch-edit-cue max-h-[calc(100dvh-var(--issue-identity-height,0px)-var(--issue-composer-height,0px))] overflow-y-auto overscroll-contain px-3 [&_.ProseMirror]:[overflow-wrap:anywhere]!"
+        className={`dispatch-edit-cue ${building ? pageBuildingBox : ""} max-h-[calc(100dvh-var(--issue-identity-height,0px)-var(--issue-composer-height,0px))] overflow-y-auto overscroll-contain px-3 [&_.ProseMirror]:[overflow-wrap:anywhere]!`}
         ref={ref}
         {...{ [EDITOR_BOX_ATTRIBUTE]: "" }}
       >

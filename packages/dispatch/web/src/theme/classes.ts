@@ -874,6 +874,19 @@ export const pageControlHitArea =
   "relative any-pointer-coarse:after:absolute any-pointer-coarse:after:inset-[min(0px,calc(50%-22px))]";
 
 /**
+ * The box a row's editor scrolls in, while the editor is built (`issue-page/StagedDocument.tsx`'s
+ * `EditorBox`): the box holds its own layout and paint, so the blocks each batch of the build
+ * draws in it (`@legion/proof-editor`'s `progressive-build.ts`) lay out that box alone, and not
+ * the thousands of elements of the page around it. The box is not size-contained, since its
+ * height is its content's, up to the room the window leaves it. Layout and paint containment
+ * make the box the containing block of its `position: fixed` descendants, which the editor draws
+ * in the box - the selection bar (`@legion/proof-editor`'s `dispatch-action-bar.ts`) and the
+ * dialog of an ask block in the document - so the box is held only while the editor builds, and
+ * once it is built they are placed by the window again.
+ */
+export const pageBuildingBox = "contain-layout contain-paint";
+
+/**
  * The issue page's one place to write, at the foot of its outline (the prototype's `#composer`
  * and `.cbox`): a box on the paper inside the hairline, its ink rule while the caret is in it,
  * and while it answers a question the waiting colour around it and on the line naming the

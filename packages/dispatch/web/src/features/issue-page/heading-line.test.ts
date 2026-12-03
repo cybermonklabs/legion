@@ -1,6 +1,6 @@
-import { expect, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
 
-import { headingAt } from "./heading-line";
+import { changesHeads, headingAt } from "./heading-line";
 
 /**
  * Which group the heading line under the view row names (design part 5, `headingAt`): the group
@@ -43,4 +43,56 @@ test("consecutive first lines of one group are that group, which the next group'
   const ids = ["r1", "no-statement", "no-statement", "no-statement", "r2"];
   expect(named(ids, [-900, -300, -200, 110, 400])).toEqual({ id: "no-statement", push: 0 });
   expect(named(ids, [-900, -300, -200, -100, 110])).toEqual({ id: "no-statement", push: -26 });
+});
+
+/**
+ * Which changes of the page make the heading line search it for the heads of its groups again
+ * (`changesHeads`): not one inside the Contents pane, and not one inside the box of a row's
+ * editor, which draws its document a batch of blocks at a time; any other, such as a row drawn
+ * or removed, does. The page here is two rows, the first with its editor's box, and the pane
+ * beside them.
+ */
+function aPage() {
+  document.body.innerHTML = `
+    <div data-issue-page>
+      <div data-testid="issue-contents"><a id="entry">An entry</a></div>
+      <div role="tree">
+        <div data-node-row aria-level="1" id="row">
+          <div data-editor-box id="box"><div class="ProseMirror" id="blocks"><p id="block"></p></div></div>
+        </div>
+        <div data-node-row aria-level="1" id="next"></div>
+      </div>
+    </div>`;
+  /** The changes `MutationObserver` reports for the elements named, in order. */
+  return (...ids: string[]) =>
+    ids.map((id) => {
+      const target = document.getElementById(id);
+      if (target === null) throw new Error(`The page draws no #${id}.`);
+      return { target };
+    });
+}
+
+afterEach(() => {
+  document.body.innerHTML = "";
+});
+
+test("a change among the page's rows has the heads searched for again", () => {
+  const changes = aPage();
+  expect(changesHeads(changes("row"))).toBe(true);
+  expect(changesHeads(changes("next"))).toBe(true);
+});
+
+test("a change inside the Contents pane does not", () => {
+  expect(changesHeads(aPage()("entry"))).toBe(false);
+});
+
+test("a batch of changes inside a row's editor box does not, whatever block they are in", () => {
+  const changes = aPage();
+  expect(changesHeads(changes("blocks", "blocks", "block", "box"))).toBe(false);
+});
+
+test("a batch that holds one change outside the box does, wherever it stands in the batch", () => {
+  const changes = aPage();
+  expect(changesHeads(changes("blocks", "blocks", "row"))).toBe(true);
+  expect(changesHeads(changes("next", "blocks"))).toBe(true);
 });
