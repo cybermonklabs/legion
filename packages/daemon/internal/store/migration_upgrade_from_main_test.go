@@ -223,9 +223,11 @@ func TestADatabaseMainMigratedUpgradesWithEveryRowItHolds(t *testing.T) {
 // 20261201022640, which adds controllers.publication_revision), the done-by-checks and
 // merged-new-work migrations and then the task copies (20261202072600), whose list, written after
 // every other, is the last word of the check before 20261203030347 replaces the check with
-// outbox_kinds. This historical baseline has recorded none of these versions (or any version above
-// migrations.OutboxKinds, such as 20261203093000). The upgrade applies them regardless of its
-// newest version: Store.apply asks whether each version is recorded.
+// outbox_kinds. The stacked merge record and the branch refusals write no such kind list, the
+// outbox kinds write none of the old kind, and the database main migrated holds no migration
+// above migrations.OutboxKinds, such as 20261203093000, which the loop below skips. Main has
+// recorded none of the versions this map names, and the upgrade applies each of them whatever
+// main's newest version is: Store.apply asks each migration whether its own version is recorded.
 var thisBranchsMigrationsMainLacks = map[int]bool{
 	// The baseline predates the stacked merge record, which writes no kind list.
 	mergedIntoIssueBaseVersion: true,
