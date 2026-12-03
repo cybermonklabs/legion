@@ -833,6 +833,26 @@ func (p *brokerProcess) AwaitRecord(t *testing.T, message string, fields map[str
 	return found[0]
 }
 
+// awaitLogCaughtUp waits until broker's log holds every line it wrote while answering what this
+// test has sent it so far, so that a count of a line read next counts all of them. A line is in
+// the log only once the process's stderr has been copied into it, which can come after the answer
+// it was written for has reached the test. So this sends broker one call it refuses, a request
+// with no proof, and waits for that refusal's own line, which the broker writes after every line
+// of the calls answered before it, under the answer id the refusal's body names.
+func awaitLogCaughtUp(t *testing.T, broker *brokerProcess) {
+	t.Helper()
+	pods := podBroker{t: t, base: "http://" + broker.Addr}
+	status, body := pods.post("/v1/requests", nil, map[string]any{})
+	var refused struct {
+		AnswerID string `json:"answer_id"`
+	}
+	pods.decode(body, &refused)
+	if status != http.StatusUnauthorized || refused.AnswerID == "" {
+		t.Fatalf("a request with no proof to %s = %d %s, want 401 naming its answer_id", pods.base, status, strings.TrimSpace(string(body)))
+	}
+	broker.AwaitRecord(t, answer.RefusalMessage, map[string]any{"answer_id": refused.AnswerID})
+}
+
 // MetricsAddr answers the address the broker's "broker metrics listening" line names, waiting for
 // that line as AwaitRecord does the first time it is asked and answering what it read after that.
 // It is how a test finds a broker's own metrics port when every broker it starts binds one the

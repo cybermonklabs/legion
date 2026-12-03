@@ -673,6 +673,7 @@ func TestAPairedAccountsPodExchangesUnderTheNameItsPairHolds(t *testing.T) {
 	if takes := recordsWith(paired.Log(), exchangeTookName, nil); len(takes) != 1 {
 		t.Fatalf("the paired broker logged %d %q lines, want the one take: %v", len(takes), exchangeTookName, takes)
 	}
+	awaitLogCaughtUp(t, unpaired)
 	if takes := recordsWith(unpaired.Log(), exchangeTookName, nil); len(takes) != 0 {
 		t.Fatalf("the unpaired broker logged %v, want no take: its refusal took nothing", takes)
 	}
@@ -769,6 +770,7 @@ func TestAPairIsRefusedANameAnExchangeEntryFixesThatItsPairHolds(t *testing.T) {
 	if holder, fixed := sessionHolder(t, paired.db, readerSession); holder != held || fixed {
 		t.Fatalf("after the paired account's refusal the name %s is held by %q (the configuration's hold: %t), want %q still, an ordinary claim", readerSession, holder, fixed, held)
 	}
+	awaitLogCaughtUp(t, paired.broker)
 	if takes := recordsWith(paired.broker.Log(), enrollmentTookName, nil); len(takes) != 0 {
 		t.Fatalf("the broker logged %v, want no take: its refusal took nothing", takes)
 	}
