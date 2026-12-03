@@ -484,9 +484,9 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// Ledger.ReadBackOf), which the advice's blocks read in place of parsing the same markdown
 	// again (documentBlocksFor).
 	documentReadBack := ledger.ReadBackOf(artifactID, markdown)
-	// The count is queued after the version's insert, so it names that version (LEGION-542), and
-	// it is taken from the tree the seed rendered its markdown from (docs.Stored), so this stage
-	// reads no markdown of its own.
+	// The count is queued after the version's insert, so it names that version, and it is taken
+	// from the tree the seed rendered its markdown from (docs.Stored), so this stage reads no
+	// markdown of its own.
 	if err := docs.RecordTaskProgress(documentCtx, tx, artifactID, stored.Tree); err != nil {
 		s.writeHandlerError(w, r, err)
 		return

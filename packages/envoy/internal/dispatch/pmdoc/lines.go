@@ -56,10 +56,10 @@ func (reader markdownReader) parse(source []byte, unclosedFrontmatter bool, budg
 // source's first server bytes the server's (origin), with the count and the parser context it
 // kept, or the refusal of markdown nested past either of parseSource's bounds, before anything else
 // refuses it. A display reader's parse is marked as one (displayParseKey), since a block nested
-// past a bound is no refusal there (nestingRefusal). It is the one goldmark read of markdown in
-// the package, so it is where the process's count of them is raised (MarkdownReads).
+// past a bound is no refusal there (nestingRefusal). It reads goldmark through readSource, as
+// parse.go's inline parses and decision_card.go's read do, and the count of this process's
+// markdown reads is raised there (MarkdownReads).
 func (reader markdownReader) read(source []byte, unclosedFrontmatter bool, budget *WriteBudget, server int) (ast.Node, *parseCount, parser.Context, error) {
-	markdownReads.Add(1)
 	pc, count := readContext(unclosedFrontmatter, budget, server, reader.display)
 	root, err := parseSource(reader.md.Parser(), source, pc)
 	return root, count, pc, err
@@ -658,7 +658,12 @@ func parseSource(p parser.Parser, source []byte, context parser.Context) (ast.No
 // lineRecordingParagraph recorded left on the document root. It is goldmark's tree as goldmark
 // read it, before any bound is held against it, which a reader that answers no refusal reads
 // instead of the refusal (FindDecisionCard).
+//
+// It is the one goldmark read of markdown in the package - markdownReader.read and parse.go's
+// parseInlineWithDefinitions and readInline reach it through parseSource, and decision_card.go
+// calls it itself - so it is where the process's count of them is raised (MarkdownReads).
 func readSource(p parser.Parser, source []byte, context parser.Context) ast.Node {
+	markdownReads.Add(1)
 	context.Set(tabFreeKey, bytes.IndexByte(source, '\t') < 0)
 	reader := &lastLineColumns{Reader: gmtext.NewReader(source)}
 	root := p.Parse(reader, parser.WithContext(context))

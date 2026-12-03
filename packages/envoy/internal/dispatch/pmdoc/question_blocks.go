@@ -61,12 +61,21 @@ func QuestionBlocks(markdown string) []QuestionBlock {
 	return scanBlocks(markdown, false).blocks
 }
 
+// AnswerSpan is one byte range of a document's markdown, half-open [Start, End): the value of an
+// attribute of an ask block's opening line, which that line's grammar writes, and no code context
+// of any kind (AnswerAttributeSpans). Its one reader drops each mention of the markdown that
+// starts inside one (refs.DocumentIndexed, through refs' inSpan).
+type AnswerSpan struct {
+	Start int
+	End   int
+}
+
 // AnswerAttributeSpans is the byte range in markdown of the value of each `selected` and
 // `answer` attribute an ask block's opening line carries, in the order the lines write them.
-// Those two attributes hold the words a person's answer was given in
-// (docs' answerWords), which a version stored before dispatch://INFRA-5570's build served alone
-// keeps in its opener and only a new write of the document takes off: the ask is the one source
-// of its own answer, so a document's index reads no reference written in one of them
+// Those two attributes hold the words a person's answer was given in (docs' answerWords), which
+// a version written while a build that kept an answered ask's words in its opener served keeps
+// there and only a new write of the document takes off: the ask is the one source of its own
+// answer, so a document's index reads no reference written in one of them
 // (refs.DocumentIndexed, refs.Reader.Mentions of an artifact), as it reads no bare key in code.
 // Every other attribute of the line stays read: `answered_by` holds a login, and
 // `copied_from` names the ask a block was copied from.
@@ -79,11 +88,7 @@ func QuestionBlocks(markdown string) []QuestionBlock {
 // string writes no range, since no mention falls in one. An id the document declares twice
 // writes a range for each of its openers, where QuestionBlocks keeps the first alone: a mention
 // in either opener is the answer's all the same.
-//
-// Block and Fenced are false on every range: a code context is what text.CodeRange was made for,
-// and this is the same shape for the same use, a reader dropping each mention that falls inside
-// one (text.Indexed).
-func AnswerAttributeSpans(markdown string) []text.CodeRange {
+func AnswerAttributeSpans(markdown string) []AnswerSpan {
 	return scanBlocks(markdown, true).answers
 }
 
@@ -173,7 +178,7 @@ type blockScan struct {
 	// readAnswers is that this scan records the byte range of each answer attribute of an ask
 	// opener (AnswerAttributeSpans), and answers those ranges, in line order.
 	readAnswers bool
-	answers     []text.CodeRange
+	answers     []AnswerSpan
 }
 
 // scanKind is the kind of a block that blockScan holds open.
@@ -638,14 +643,14 @@ func (scan *blockScan) recordAnswerSpans(line *scanLine, at int, spans map[strin
 	if !scan.readAnswers {
 		return
 	}
-	found := make([]text.CodeRange, 0, len(askAnswerAttributes))
+	found := make([]AnswerSpan, 0, len(askAnswerAttributes))
 	start := scan.starts[scan.index] + at
 	for _, attribute := range askAnswerAttributes {
 		span, held := spans[attribute]
 		if !held || span[0] == span[1] {
 			continue
 		}
-		found = append(found, text.CodeRange{Start: start + span[0], End: start + span[1]})
+		found = append(found, AnswerSpan{Start: start + span[0], End: start + span[1]})
 	}
 	if len(found) == 2 && found[0].Start > found[1].Start {
 		found[0], found[1] = found[1], found[0]

@@ -128,7 +128,7 @@ func edgesTo(t *testing.T, database *store.Store, key string) []string {
 }
 
 // oneSourceAnswerMarkdown is a document whose ask block's opening line carries the answer's own
-// words, as a version written before dispatch://INFRA-5570's build served alone holds them
+// words, as a version written while a build that kept them in the opener served holds them
 // (pmdoc/testdata/corpus/ask-answered.md): the question names question, the option names it too,
 // and the answer names answered.
 func oneSourceAnswerMarkdown(question, answered string) string {
@@ -186,8 +186,8 @@ func TestTheOneSourceDrainConvergesWhatAnOlderBuildIndexed(t *testing.T) {
 	// CORE-3, the opening line's answer names CORE-4.
 	decision := createIndexedDocument(t, database, service, "decision", oneSourceAnswerMarkdown("CORE-3", "CORE-4"))
 	// This build takes those attributes off every version it writes (withoutUnkeptAskAttributes)
-	// and off the text it serves, so the stored version is written here, as only a build from
-	// before dispatch://INFRA-5570 served alone leaves it.
+	// and off the text it serves, so the stored version is written here, as only a build that
+	// kept an answered ask's words in its opener leaves it.
 	if _, err := database.Pool.Exec(ctx, `
 		update artifact_versions set markdown = $2 where artifact_id = $1::uuid and number = 1
 	`, decision, oneSourceAnswerMarkdown("CORE-3", "CORE-4")); err != nil {

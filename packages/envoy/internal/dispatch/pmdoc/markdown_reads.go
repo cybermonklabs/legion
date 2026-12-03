@@ -3,9 +3,11 @@ package pmdoc
 import "sync/atomic"
 
 // markdownReads is how many times this process has read markdown with goldmark. Every read goes
-// through markdownReader.read (lines.go), the one way into the parses of parse.go and display.go,
-// which raises it; CountTasksMarkdown walks the tree of that same read (tasks.go), so its count is
-// raised there and it raises none of its own.
+// through readSource (lines.go), the package's one goldmark read, which raises it:
+// markdownReader.read, the way into the parses of parse.go and display.go, and parse.go's own
+// inline parses reach it through parseSource, and decision_card.go calls it itself.
+// CountTasksMarkdown walks the tree of a read already counted (tasks.go), so it raises none of
+// its own.
 var markdownReads atomic.Uint64
 
 // MarkdownReads is how many goldmark reads of markdown this process has made (markdownReads). It

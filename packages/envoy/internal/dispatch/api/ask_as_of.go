@@ -14,7 +14,8 @@ import (
 // an ask, each answer leaves out: the fields of askFieldsAtTheCut, the reach of an ask's
 // route, which the route roster gives now and which keeps no past state (loadAskReaches reads no
 // roster at a cut), of each reply of an ask's thread what commentsAtTheCut names, and of an
-// agent's answers the question of each ask whose wording no record gives (sessionAnswersAtTheCut).
+// agent's answers the question of each ask whose wording no record gives, and that question's
+// tree beside it where the answer carries display trees (sessionAnswersAtTheCut).
 // A request at no cut leaves out nothing.
 
 // leaveOutAskWording names the wording of the ask at place, which no record gives at the cut

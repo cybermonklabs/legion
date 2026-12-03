@@ -137,18 +137,17 @@ type AskText struct {
 // AskIndexedText is what each of ask's own indexes reads of its text, which the block a document
 // holds it as decides (model.Ask.BlockID):
 //
-//   - An ask no block holds - `dispatch ask`, POST /api/v1/issues/{key}/asks - is read whole, as
-//     it always was: its refs rows are the references of its question, and its part pairs
-//     (ask_block_refs) the references of each part's own text.
+//   - An ask no block holds - `dispatch ask`, POST /api/v1/issues/{key}/asks - is read whole:
+//     its refs rows are the references of its question, and its part pairs (ask_block_refs) the
+//     references of each part's own text.
 //   - An ask a document block holds indexes its answer alone. The document's version scan and
 //     its block index own the question and the options, which the block writes: a reword of such
 //     an ask writes its text into the document (api's rewordAsk through docs.SetAskBlockText),
 //     so each version of that text is a document version and the ask's row is a copy of it, and
-//     one mention has one source (dispatch://INFRA-7366, the architect's decision 1). So its
-//     refs rows are nothing, and of its parts only the answer pairs links, from the answer's own
-//     written words (model.AskAnswer.Text): the labels an answer selects are option labels,
-//     which api/ask_transitions.go refuses any other, and the block's option lines already hold
-//     them.
+//     one mention has one source. So its refs rows are nothing, and of its parts only the answer
+//     pairs links, from the answer's own written words (model.AskAnswer.Text): the labels an
+//     answer selects are option labels, which api/ask_transitions.go refuses any other, and the
+//     block's option lines already hold them.
 //
 // The parts themselves do not move: an ask holds the same parts, with the same texts, the same
 // identity hashes and the same ids whichever way this reads it (AskParts), the answer part's

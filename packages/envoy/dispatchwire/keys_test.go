@@ -45,7 +45,8 @@ type keyCase struct {
 var keyColumns = []string{"input", "issue_key", "project_key", "in_prose", "as_word", "spec_word", "result_word", "written"}
 
 // readKeyCases reads the table and holds its shape: every row holds each column and no other, with
-// a value, each input is one row, and the shared vectors of F-dispatch-server-320 are among them.
+// a value, each input is one row, and the shared vectors CORE-0, INFRA-007 and INFRA-1 are among
+// them.
 func readKeyCases(t *testing.T) []keyCase {
 	t.Helper()
 	raw, err := os.ReadFile("testdata/cases/keys.json")

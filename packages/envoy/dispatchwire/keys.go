@@ -3,12 +3,15 @@
 // imports the standard library alone (deps_test.go), so any package of the module can read it.
 //
 // A key is read in more than one way, and each way is a meaning of its own: a whole value that is
-// a key (IsIssueKey, IsProjectKey), the key that starts a text (IssueKeyPrefix), a key as a word of
-// plain text (IssueKeyWordPattern), and a key as a person writes it in the search bar
-// (WrittenIssueKey, CompactIssueKeys). Each is built from the same fragments, so no reading admits
-// a key another refuses: a number of 0 or with a leading zero is no key in any of them but the
-// search bar's, which reads the zeros away. testdata/cases/keys.json holds one row for each input
-// and one column for each meaning, and the test of each reader reads its own column.
+// a key (IsIssueKey, IsProjectKey), the key that starts a text (IssueKeyPrefix, SplitIssueKey), a
+// key as a word of plain text (IssueKeyWordPattern), and a key as a person writes it in the search
+// bar (WrittenIssueKey, CompactIssueKeys). Three of them are built from the fragments below -
+// ProjectKeyPattern, IssueKeyPattern and IssueKeyWordPattern - while the scanners, which read a
+// value byte by byte, and the search bar's two patterns restate those fragments in a reading of
+// their own. What holds the restatements to the rule is testdata/cases/keys.json, one row for each
+// input and one column for each meaning, each reader's test reading its own column: every reading
+// of one input is answered in one place, so no reading admits a key another refuses. A number of 0
+// or with a leading zero is no key in any of them but the search bar's, which reads the zeros away.
 package dispatchwire
 
 import (

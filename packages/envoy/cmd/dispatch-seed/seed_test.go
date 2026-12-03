@@ -1420,7 +1420,7 @@ func documentsMatching(t *testing.T, database *store.Store, query, word string) 
 //
 // It is one seed of its own: the checks below read every document's markdown and every ask's
 // row, which the pair of TestSeedAtASmallScale's databases is not needed for.
-func TestSeedIndexesNoKeyInCodeAndNoAskBlockQuestion(t *testing.T) {
+func TestSeedIndexesAnAddressInCodeAndNoAskBlockQuestion(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	seedAtOnce(t, database)

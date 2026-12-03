@@ -263,9 +263,11 @@ func TestANewAskBlocksQuestionReferenceResolvesAgainstItsOwnDocument(t *testing.
 //
 // The version that declares the block was written before this settlement opened the block's
 // ask, and a settlement that opens one writes no version of its own where the stored markdown
-// is unchanged, so the settlement owes the document a block index (reconcileAskBlocks) and the
-// reconciliation that drains it writes those edges, reading the latest version with the ask
-// stored.
+// is unchanged, so the edge is the scope queue's to write: the ask's insert owes the document's
+// whole scope a re-index with the whole grammar (trigger asks_refs_grammar_scope_insert), the
+// drain of that scope owes the document a block index where its own text writes a `#id` (docs'
+// reindexScope), and the reconciliation that drains that mark writes those edges, reading the
+// latest version with the ask stored.
 func TestQuestionReferencesToABlockOfTheSameEditResolve(t *testing.T) {
 	t.Parallel()
 	handler, database, documentService := blockAskHandlerWithDocuments(t)
@@ -293,7 +295,7 @@ func TestQuestionReferencesToABlockOfTheSameEditResolve(t *testing.T) {
 }
 
 // The edge the document holds is written by the reconciliation that drains the block index the
-// settlement owed, not by a write of the citing ask: the ask.opened of that block names no
+// scope queue owed, not by a write of the citing ask: the ask.opened of that block names no
 // target at all, since an ask a document block holds writes no reference of its own
 // (refs.AskIndexedText), and the drain appends no event, as refs.RebuildAll's re-index appends
 // none. The target's row is one the settlement's transaction queued, and a read of the asks

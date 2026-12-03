@@ -68,9 +68,11 @@ const (
 )
 
 // codeRanges is every code context of body, in order and never overlapping: a reference written
-// inside one is read and indexed as every other reference is and names nobody, so no party is
-// delivered to for it (Located.InCode). It is computed once per body, by the one walk every
-// extraction goes through (extractSpans), and read with inCode.
+// inside one is read and marked InCode (Located.InCode) and names nobody, so no party is
+// delivered to for it, and an index keeps it only where the text writes it as an address - a
+// bare issue key or a `#id` written there is held by no index, a `dispatch://` address or a
+// dashboard URL is (Indexed). It is computed once per body, by the one walk every extraction
+// goes through (extractSpans), and read with inCode.
 //
 // Every line is read through the containers open at it - a block quote's `>` with the one space
 // after it, a list item's own content indentation, a footnote definition's four columns - so a

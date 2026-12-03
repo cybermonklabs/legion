@@ -182,9 +182,9 @@ func (r *Reader) Mentions(body string) []text.Located {
 // DocumentIndexed is the mentions of a document's markdown that its index holds: the ones
 // text.Indexed keeps, less each written inside the `selected` or `answer` value of an ask
 // block's opening line (pmdoc.AnswerAttributeSpans). Those two values are a copy of a person's
-// answer that a version stored before dispatch://INFRA-5570's build served alone keeps, and the
-// ask is that answer's one source (AskIndexedText), so the document reads no reference in
-// either of them, as it reads no bare key in code.
+// answer that a version written while a build that kept an answered ask's words in its opener
+// served keeps, and the ask is that answer's one source (AskIndexedText), so the document reads
+// no reference in either of them, as it reads no bare key in code.
 //
 // Reader.Mentions of a document source answers it, and the seed, which writes a document's
 // edges itself, reads the same through it (cmd/dispatch-seed's write_docs.go). It costs the
@@ -218,8 +218,8 @@ func DocumentIndexed(markdown string, located []text.Located) []text.Located {
 
 // inSpan reports whether offset falls in one of spans, which AnswerAttributeSpans wrote in byte
 // order: the mention starting there was written inside an ask opener's answer attribute.
-func inSpan(spans []text.CodeRange, offset int) bool {
-	_, found := slices.BinarySearchFunc(spans, offset, func(span text.CodeRange, offset int) int {
+func inSpan(spans []pmdoc.AnswerSpan, offset int) bool {
+	_, found := slices.BinarySearchFunc(spans, offset, func(span pmdoc.AnswerSpan, offset int) int {
 		switch {
 		case span.End <= offset:
 			return -1

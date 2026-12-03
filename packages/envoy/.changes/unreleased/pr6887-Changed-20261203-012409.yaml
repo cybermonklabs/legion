@@ -28,8 +28,8 @@ body: |-
   answer alone, and the references read of such an ask, `GET
   /api/v1/references?from=dispatch://KEY/ask/<id>`, now lists its answer's links alone. Where one
   edit adds an ask block and cites it by `#id` in the same edit, no event names the cited ask:
-  the `#id` resolves only once the settlement has opened that ask, and the block index the
-  settlement owes the document writes that edge after it.
+  the `#id` resolves only once the settlement has opened that ask, and the re-index that the new
+  ask owes the document writes that edge after it.
 
   A new queue converges the edges already stored to these rules, with no command run. The
   migrations add it, its triggers owe it every write of a source and every edge an older build

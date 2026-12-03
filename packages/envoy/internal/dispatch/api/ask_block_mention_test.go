@@ -70,9 +70,12 @@ func awaitAskQuestion(t *testing.T, handler http.Handler, askID, question string
 	})
 }
 
-// drainBlockIndexes runs the block-index reconciliation until no document and no item is owed
-// one, which is what the server does on its own tick: a test that marked them owed
-// (refs.RebuildAll) waits for that drain rather than for a clock.
+// drainBlockIndexes runs the block-index reconciliation until it owes nothing: no `scope` row of
+// the whole grammar's queue, which owes a re-index of the sources around a document and owes the
+// document its own index where its text writes a `#id` (docs' reindexScope), and no document and
+// no item owed a block index. That is what the server does on its own tick: a test that marked
+// them owed (refs.RebuildAll), or whose settlement opened an ask block, waits for that drain
+// rather than for a clock.
 func drainBlockIndexes(t *testing.T, database *store.Store, service *docs.Service) {
 	t.Helper()
 	leases := storetest.Leases(t, database.Pool)
@@ -86,17 +89,19 @@ func drainBlockIndexes(t *testing.T, database *store.Store, service *docs.Servic
 		stop()
 		<-done
 	}()
-	testwait.UntilPolling(t, 20*time.Millisecond, "the block index to owe nothing (documents and items owed)", func() (string, bool) {
-		var documents, items int
+	testwait.UntilPolling(t, 20*time.Millisecond, "the block index to owe nothing (scopes, documents and items owed)", func() (string, bool) {
+		var scopes, documents, items int
 		if err := database.Pool.QueryRow(context.Background(), `
-			select (select count(*) from document_block_versions where version is null),
+			select (select count(*) from refs_grammar_owed where kind = 'scope'),
+			       (select count(*) from document_block_versions where version is null),
 			       (select count(*) from ask_block_state where owed_at is not null)
 			       + (select count(*) from comment_block_state where owed_at is not null)
 			       + (select count(*) from message_block_state where owed_at is not null)
-		`).Scan(&documents, &items); err != nil {
+		`).Scan(&scopes, &documents, &items); err != nil {
 			t.Fatalf("read what the block index owes: %v", err)
 		}
-		return fmt.Sprintf("%d documents and %d items owed", documents, items), documents == 0 && items == 0
+		return fmt.Sprintf("%d scopes, %d documents and %d items owed", scopes, documents, items),
+			scopes == 0 && documents == 0 && items == 0
 	})
 }
 
@@ -279,8 +284,8 @@ func TestAMentionInsideAnAskBlockMakesOneEdgeAndOneBacklink(t *testing.T) {
 	// opener carrying the answer's own words: the ask is that answer's one source, so the
 	// document's index reads no key in them (refs.DocumentIndexed). The version is written here
 	// because this build takes those attributes off every version it writes
-	// (docs' withoutUnkeptAskAttributes); only a build from before dispatch://INFRA-5570 served
-	// alone leaves them, and the latest version of a document nobody has written since holds
+	// (docs' withoutUnkeptAskAttributes); only a build that kept an answered ask's words in its
+	// opener leaves them, and the latest version of a document nobody has written since holds
 	// them still.
 	stored := mentionTargetIssue(t, handler, "AIM", "The way a stored answer names")
 	base[stored.Key] = issueBacklinkCount(t, handler, stored.Key)
@@ -308,7 +313,7 @@ func TestAMentionInsideAnAskBlockMakesOneEdgeAndOneBacklink(t *testing.T) {
 }
 
 // storedAnswerMarkdown is a document whose ask block's opening line carries the answer's own
-// words, as a version written before dispatch://INFRA-5570's build served alone holds them
+// words, as a version written while a build that kept them in the opener served holds them
 // (pmdoc/testdata/corpus/ask-answered.md): `selected` and `answer` beside the server's other
 // attributes, the answer naming key.
 func storedAnswerMarkdown(key string) string {

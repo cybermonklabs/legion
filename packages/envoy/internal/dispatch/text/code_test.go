@@ -49,7 +49,7 @@ func TestIndexedKeepsAnAddressInCodeAndDropsABareOne(t *testing.T) {
 		issues:    map[string]bool{"CORE-1": true},
 		questions: map[string]Ref{"q2": {Kind: "ask", IssueKey: "CORE-1", ID: "a2"}},
 	}
-	body := "Run `dispatch://CORE-2/spec` and `CORE-1` and #q2, and\n\n    dispatch://CORE-3\n"
+	body := "Run `dispatch://CORE-2/spec` and `CORE-1` and `#q2`, and\n\n    dispatch://CORE-3\n"
 	located, err := Mentions(body, NewOrigins("https://dispatch.test"), resolver)
 	if err != nil {
 		t.Fatalf("Mentions() error: %v", err)
@@ -60,7 +60,6 @@ func TestIndexedKeepsAnAddressInCodeAndDropsABareOne(t *testing.T) {
 	indexed := Indexed(located)
 	want := []Ref{
 		{Kind: "artifact", IssueKey: "CORE-2", ID: "spec"},
-		{Kind: "ask", IssueKey: "CORE-1", ID: "a2"},
 		{Kind: "issue", IssueKey: "CORE-3", ID: "CORE-3"},
 	}
 	if got := Refs(indexed); !reflect.DeepEqual(got, want) {

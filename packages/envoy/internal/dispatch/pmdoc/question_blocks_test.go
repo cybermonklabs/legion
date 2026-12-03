@@ -141,9 +141,6 @@ func TestAnswerAttributeSpansGiveTheAnswersWordsOfEveryAskOpener(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			var read []string
 			for _, span := range AnswerAttributeSpans(test.markdown) {
-				if span.Block || span.Fenced {
-					t.Errorf("the range %d-%d is marked a code block or a fence, want neither", span.Start, span.End)
-				}
 				if span.Start < 0 || span.End > len(test.markdown) || span.Start >= span.End {
 					t.Fatalf("the range %d-%d is no range of the markdown, whose length is %d", span.Start, span.End, len(test.markdown))
 				}
