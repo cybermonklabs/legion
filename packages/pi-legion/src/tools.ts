@@ -3,7 +3,7 @@ import {
   LEGION_ROLES,
   type LegionRole,
   type LegionStepRole,
-  parseRoleToken,
+  tokenAgent,
   zodSchemaApi,
 } from "@legion/contracts";
 import {
@@ -219,21 +219,14 @@ const pauseActorWords = (session: string | undefined): string =>
 const pauseWords = (id: number, since: string, by: string, reason: string): string =>
   `pause ${id} since ${since} by ${by}: ${reason}`;
 
-/** The daemon's project token, as the daemon derives it (`claim.ProjectToken`): the Dispatch project
- * lowercased with its non-alphanumeric characters dropped, "" for none, which reads as no project. */
-const projectTokenOf = (project: string | undefined): string =>
-  (project ?? "").toLowerCase().replace(/[^a-z0-9]/g, "");
-
 /** The pause line's name of a claim of `issue` on `role` whose token is `token`, by the rule `legion
  * state`'s pause line and the `why` name a claim (the daemon's `api.ClaimNameInIssue`): its issue and
- * role, and `(claim <token>)` beside them where the token's agent is not the role, so a second agent
- * of one role such as `implementer-2` reads apart from the role's own claim. `parseRoleToken`, the
- * twin of the daemon's `claim.Token.Cut`, reads the agent against `projectToken`; a token that is no
- * role token of the project (the controller's, or one of another project) is named by its issue and
- * role. */
-function pausedClaimName(projectToken: string, issue: string, role: string, token: string): string {
-  const parsed = parseRoleToken(projectToken, token);
-  const agent = parsed !== undefined && !("controller" in parsed) ? parsed.role : undefined;
+ * role, and `(claim <token>)` beside them where the token's agent is not the role, so a second agent of
+ * one role such as `implementer-2` reads apart from the role's own claim. `tokenAgent`, the twin of the
+ * daemon's `claim.Token.Cut`, reads the agent with no project needed; a token that names no agent (the
+ * controller's among them) is named by its issue and role. */
+function pausedClaimName(issue: string, role: string, token: string): string {
+  const agent = tokenAgent(token);
   return agent !== undefined && agent !== role
     ? `${issue} ${role} (claim ${token})`
     : `${issue} ${role}`;
@@ -242,12 +235,12 @@ function pausedClaimName(projectToken: string, issue: string, role: string, toke
 /**
  * The summary's line on the project's pause, in the words `legion state` prints for an operator
  * (`pausedSummary` and `lastPauseSummary` in `packages/daemon/cmd/legion/project.go`), so the
- * controller and an operator read the same words, but for the token beside a claim, which this
- * line gives by the summary's rule (`pausedClaimName`). The times are not the same text: `legion
- * state` prints each at whole seconds, and this line prints the daemon's own string. While the
- * project is paused: the pause, since when, by whom and why, the claims whose stop it still waits
- * on, each by its issue and role and, where they do not reach it, its token, and how many rows it
- * holds, which `legion state` leaves to its JSON. While the project runs after a pause has ended: that pause, then when and by whom it was
+ * controller and an operator read the same words: `legion state` and this line name a claim by the
+ * same agent-vs-role rule (`pausedClaimName`), its token beside its issue and role where the token's
+ * agent is not the role. The times are not the same text: `legion state` prints each at whole seconds,
+ * and this line prints the daemon's own string. While the project is paused: the pause, since when, by
+ * whom and why, the claims whose stop it still waits on, each by its issue and role and, for a second
+ * agent of a role, its token, and how many rows it holds, which `legion state` leaves to its JSON. While the project runs after a pause has ended: that pause, then when and by whom it was
  * ended. The state carries one of the two at most, and neither before the project's first pause,
  * when the summary has no such line.
  *
@@ -258,10 +251,7 @@ function pausedClaimName(projectToken: string, issue: string, role: string, toke
 function pauseSummary(state: LegionState): string | undefined {
   const paused = state.paused;
   if (paused !== undefined) {
-    const projectToken = projectTokenOf(state.daemon?.project);
-    const claims = paused.waitsOn.map((stop) =>
-      pausedClaimName(projectToken, stop.issue, stop.role, stop.claim)
-    );
+    const claims = paused.waitsOn.map((stop) => pausedClaimName(stop.issue, stop.role, stop.claim));
     const waitsOn =
       claims.length === 0
         ? "no claim"

@@ -5118,7 +5118,7 @@ func (s *Postgres) HeldRows(ctx context.Context, tx pgx.Tx, project, issue strin
 // issue's pod was built without the slot its claim runs in or the role of its step
 // (pods.StartWaitsForPodSQL), one for each role and claim and in the order of its oldest row, each
 // with the claim it acts on (StartClaim: the claim its row names, else the role's own), the slot that
-// claim runs in (StartSlot), and when its wait began: the oldest awaits_pod_since of its rows that
+// claim runs in (claim.Token.Slot), and when its wait began: the oldest awaits_pod_since of its rows that
 // wait. RetryOutbox writes that column, by the daemon's clock, at the first try of a row that ends in
 // the wait and keeps it at each later one, so it is the moment the wait began; a row's created_at is
 // not, since a start may begin to wait long after its row was queued. It is the daemon's one read of
@@ -5147,8 +5147,19 @@ func (s *Postgres) StartsWaitingForPodSince(ctx context.Context, tx pgx.Tx, proj
 		if start.Token, err = StartClaim(token, issue, start.Role, claim.Token(claimed)); err != nil {
 			return nil, fmt.Errorf("read when the starts of %s that wait for their pod began to wait: %w", project, err)
 		}
-		if start.Slot, err = StartSlot(start.Role, claim.Token(claimed)); err != nil {
-			return nil, fmt.Errorf("read when the starts of %s that wait for their pod began to wait: %w", project, err)
+		slot, ok := start.Token.Slot()
+		if !ok {
+			return nil, fmt.Errorf("read when the starts of %s that wait for their pod began to wait: the claim %s a start of %s acts on names no slot", project, start.Token, issue)
+		}
+		start.Slot = slot
+		// An unnamed start and a start naming the role's own token resolve to one (role, claim); the SQL
+		// groups by the raw claim, so merge the two here, at the oldest row's place (ordered by min(id))
+		// and the earlier date.
+		if at := slices.IndexFunc(waiting[issue], func(w WaitingStart) bool { return w.Role == start.Role && w.Token == start.Token }); at >= 0 {
+			if start.Since.Before(waiting[issue][at].Since) {
+				waiting[issue][at].Since = start.Since
+			}
+			continue
 		}
 		waiting[issue] = append(waiting[issue], start)
 	}

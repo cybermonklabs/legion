@@ -4839,6 +4839,9 @@ test("a claim, a registration and an operator's claim take a role of the deploym
       role: "checker",
     }).success
   ).toBeTrue();
+  // `claim` is required: a stop served without it is refused, so the summary never reads an absent
+  // token (api/pause.go's PauseStopView.Claim has no omitempty).
+  expect(stop.safeParse({ issue: "LEGION-241", role: "checker" }).success).toBeFalse();
 
   expect(
     LegionClaimRequest.safeParse({ grantId: "grant-208", issue: "LEGION-209", role: "controller" })

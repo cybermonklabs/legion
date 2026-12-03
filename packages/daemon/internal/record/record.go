@@ -3991,7 +3991,7 @@ type Store interface {
 	// issue's pod was built without the slot its claim runs in or the role of its step
 	// (pods.StartWaitsForPodSQL), one for each role and claim and in the order of its oldest row, each
 	// with the claim it acts on (StartClaim: the claim its row names, else the role's own), the slot
-	// that claim runs in (StartSlot), and when its wait began: the oldest awaits_pod_since of its rows
+	// that claim runs in (claim.Token.Slot), and when its wait began: the oldest awaits_pod_since of its rows
 	// that wait, the moment by the daemon's clock that the first try of the wait ended (RetryOutbox).
 	// It is the daemon's one read of the starts that wait: the served state names each by its claim,
 	// and the walk and a launch ask the pod for its slot. A role, an issue or a named claim no token
@@ -4154,30 +4154,14 @@ type WaitingStart struct {
 // names (SuperviseRequest.Claim) where it names one, else the role's own claim (claim.NewToken). A
 // named claim's project is the caller's to check, since the record cannot know the daemon's, and the
 // outbox refuses one of another project. It is the rule the outbox runs a start on
-// (internal/daemon's outbox), the slot a start waits for is the slot of (StartSlot), and the served
-// state names each waiting start by (Store.StartsWaitingForPodSince). A role or an issue no token
-// spells is an error.
+// (internal/daemon's outbox), the slot a start waits for is its claim's (claim.Token.Slot), and the
+// served state names each waiting start by it (Store.StartsWaitingForPodSince). A role or an issue no
+// token spells is an error; a named claim that spells no slot is caught where a caller takes its slot.
 func StartClaim(project, issue string, role claim.Role, named claim.Token) (claim.Token, error) {
 	if named != "" {
 		return named, nil
 	}
 	return claim.NewToken(project, issue, role)
-}
-
-// StartSlot is the slot a start acts on, the slot of the claim StartClaim gives it
-// (claim.Token.Slot): the slot of the claim its row names where it names one, else the role's own
-// (claim.Agent of role). A named claim that names no slot is malformed and is an error, which the row
-// decoder refuses at enqueue (validateOutboxPayload), so a persisted row's claim always resolves; a
-// reader never takes a malformed claim as none.
-func StartSlot(role claim.Role, named claim.Token) (claim.Agent, error) {
-	if named == "" {
-		return claim.Agent(role), nil
-	}
-	slot, ok := named.Slot()
-	if !ok {
-		return "", fmt.Errorf("the claim %q a start names has no slot", named)
-	}
-	return slot, nil
 }
 
 // RoleRunKey identifies one role's run of an issue generation.

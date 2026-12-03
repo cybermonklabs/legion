@@ -174,3 +174,13 @@ export function parseRoleToken(
     role,
   };
 }
+
+/** The agent a claim token names — everything after `legion-<project>-<issue project>-<number>-` — as
+ * the Go daemon's `claim.Token.Cut` reads it, needing no project: `undefined` for a token of any other
+ * shape, the controller's among them, and for one ending in a name no agent may take (`isStepRole`).
+ * The agent is the role of its first step, which a keyed or a numbered agent (`implementer-2`) ends in
+ * whatever role its step runs now, so a reader compares it with the step's role to tell them apart. */
+export function tokenAgent(token: string): string | undefined {
+  const agent = /^legion-[a-z0-9]+-[a-z][a-z0-9]*-[0-9]+-(.+)$/.exec(token)?.[1];
+  return agent !== undefined && isStepRole(agent) ? agent : undefined;
+}

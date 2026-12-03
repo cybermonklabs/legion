@@ -136,7 +136,7 @@ func TestAStartOfARoleThePodLacksWaitsAndMakesNoClaim(t *testing.T) {
 // A start whose try ends in a wait for its pod is recorded as waiting by its own row, through the
 // outbox's whole run of it: the lane's claim, the start's fence, the settle and its retry
 // (retryAt, which hands record.Store.RetryOutbox the moment of a wait for the pod). The state then
-// names the checker as waiting (record.Store.StartsWaitingForPod), and the row holds the moment
+// names the checker as waiting (record.Store.StartsWaitingForPodSince), and the row holds the moment
 // the try ended. A later try that ends in another error clears the wait: here the issue's record
 // has moved to another tree while the start backed off, so the start's tree check refuses it
 // with a plain error before its fence runs. The control is retryAt handing no moment for any

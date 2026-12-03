@@ -307,7 +307,7 @@ func TestWhyStateAnswersEveryIssueThatIsNotWorkingNow(t *testing.T) {
 }
 
 // The claim_stopped answer names the stranded claim as the state names a claim elsewhere. Two
-// claims of one issue can hold one role (record.WorkerClaim): LEGION-801's stranded worker is a
+// claims of one issue can hold one role: LEGION-801's stranded worker is a
 // second agent of the implementer role, `implementer-2`, and its answer names that claim by its
 // token beside the role, so it reads apart from LEGION-802's, whose stranded worker is the role's
 // own claim and is named by the role alone. Each case holds the values its answer is built from
