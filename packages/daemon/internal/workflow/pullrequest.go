@@ -307,27 +307,11 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 		// askMergeState).
 		return intake.Result{}, nil
 	}
-	row, err := e.workingRow(ctx, tx, *issue, claim.RoleImplementer)
+	row, err := phaseRowNow(ctx, e.store, tx, *issue, claim.RoleImplementer)
 	if err != nil || !row.Completed() {
 		return intake.Result{}, err
 	}
 	return intake.Result{}, e.implementationReady(ctx, tx, *issue, row, &pr)
-}
-
-// workingRow is role's phases row of issue, which a pull request's fact reads only while the issue
-// stands in the phase role works: the role's row now (record.PhaseRowOf), stamped with the issue and
-// the role. While the role works where the task stands, that row is the row of its step
-// (record.RoleRowAt), since a step's entry rises above every row of its role, so the fact reads it
-// with no walk, and a pull request of an issue whose plan this release does not walk is still
-// recorded.
-func (e *Engine) workingRow(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role) (record.PhaseRow, error) {
-	rows, err := e.store.Phases(ctx, tx, issue.Key)
-	if err != nil {
-		return record.PhaseRow{}, err
-	}
-	row := record.PhaseRowOf(rows, role)
-	row.Issue, row.Role = issue.Key, role
-	return row, nil
 }
 
 // pullRequestSynchronized records the pull request's new head and what the move leaves standing
@@ -408,7 +392,7 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 		}
 		return intake.Result{}, e.reaskRound(ctx, tx, *issue, pr, prior, byPush)
 	case phase.Implementing:
-		row, err := e.workingRow(ctx, tx, *issue, claim.RoleImplementer)
+		row, err := phaseRowNow(ctx, e.store, tx, *issue, claim.RoleImplementer)
 		if err != nil || !row.Completed() {
 			return intake.Result{}, err
 		}
@@ -481,7 +465,7 @@ func (e *Engine) reaskRound(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	if issue.Phase != phase.Reviewing {
 		return nil
 	}
-	reviewer, err := e.workingRow(ctx, tx, issue, claim.RoleReviewer)
+	reviewer, err := phaseRowNow(ctx, e.store, tx, issue, claim.RoleReviewer)
 	if err != nil {
 		return err
 	}
@@ -1054,7 +1038,7 @@ func (e *Engine) pullRequestMissing(ctx context.Context, tx pgx.Tx, fact intake.
 	if err != nil || issue == nil || issue.Phase != phase.Implementing {
 		return intake.Result{}, err
 	}
-	row, err := e.workingRow(ctx, tx, *issue, claim.RoleImplementer)
+	row, err := phaseRowNow(ctx, e.store, tx, *issue, claim.RoleImplementer)
 	if err != nil || row.HandoffCommit != fact.HandoffCommit {
 		return intake.Result{}, err
 	}
