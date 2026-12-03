@@ -26,6 +26,7 @@ import {
 } from "../features/refs/page-routes";
 import { buildDispatchReference, documentRoute, parseInboxSearch } from "../features/refs/routes";
 import { READING_PANE_QUERY } from "../features/shell/useDialog";
+import { writesOf } from "../features/writes/write-store";
 import { compareTimestamps, isTimestamp } from "../lib/timestamps";
 
 import {
@@ -1193,6 +1194,12 @@ export async function readLanding(
   if (document !== null && read.project !== undefined && read.slug !== undefined) {
     seedDocumentPage(client, { project: read.project, slug: read.slug }, document);
   }
+  // The writes this person's reload interrupted go on now, over the seeds above, before the page
+  // draws from them: a page drawn in the commit that signs the person in would otherwise paint
+  // the server's value under a pick the reload kept, since the take-up's writes to the caches
+  // reach a mounted reader only in a later task (`write-store.ts`'s `resume`, which takes them
+  // up once; `AuthenticatedApp` asks again where the viewer came another way).
+  writesOf(client).resume(viewer.login);
   return viewer;
 }
 

@@ -6,7 +6,6 @@ import {
   Suspense,
   useCallback,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -1444,17 +1443,17 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
 }
 
 function AuthenticatedApp({ user }: { user: AuthenticatedUser }): ReactNode {
-  // Signed in, and before the commit that draws the shell is painted, the writes this person's
-  // reload interrupted go on under their keys, and their refusals show again (`write-store.ts`):
-  // a composer's send, a broadcast, a pin, a read mark and every other write. The page draws in
-  // that very commit, from the landing's answer, so a take-up any later would leave its first
-  // frame showing the server's value under a pick the reload kept. In a layout effect, not in the
-  // render: a resume sends requests and writes to the store and the caches, which a render must
-  // not do, and React runs the render twice under StrictMode. The store takes them up once, so a
-  // later run does nothing.
+  // Signed in, and before any page's own write, the writes this person's reload interrupted go
+  // on under their keys, and their refusals show again (`write-store.ts`): a composer's send, a
+  // broadcast, a pin, a read mark and every other write. A cold page has taken them up already,
+  // as its landing read seeded the page (`readLanding`, `api/queries.ts`), so the page it draws in
+  // the commit that signs the person in shows the picks the reload kept; this takes them up where
+  // the viewer came another way. In an effect, not in the render: a resume sends requests and
+  // writes to the store, which a render must not do, and React runs the render twice under
+  // StrictMode. The store takes them up once, so a later effect does nothing.
   const queryClient = useQueryClient();
   const login = user.login;
-  useLayoutEffect(() => {
+  useEffect(() => {
     writesOf(queryClient).resume(login);
   }, [login, queryClient]);
   useEventFeed();

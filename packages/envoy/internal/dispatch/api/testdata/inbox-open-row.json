@@ -2369,7 +2369,12 @@
         "unread_count": 1
       }
     ],
-    "query": { "page": "inbox", "group": "project", "fold": ["ana@example.com:CORE"], "column": "1" },
+    "query": {
+      "page": "inbox",
+      "group": "project",
+      "fold": ["ana@example.com:CORE"],
+      "column": "1"
+    },
     "opened": "ask-03"
   },
   {
