@@ -128,6 +128,7 @@ import {
 } from "./issue-page-i";
 import { composerField } from "./issue-page-l";
 import { withIssuePage } from "./issue-page-option";
+import { settledValue } from "./settled";
 import { expect, test } from "./test";
 import { expectLoadSettled, watchApiRequests } from "./traffic";
 import { assertPageFits } from "./unclipped";
@@ -3175,10 +3176,18 @@ test("a body opens on focus and nothing opens on hover", async ({ browser }) => 
       "a[href]:visible, [data-dispatch-ref]:visible, [data-dispatch-href]:visible"
     );
     // The page's reads went quiet before the walk over the rows, and the poll above saw the
-    // pinned decision draw the links in its words, so one count holds every link drawn.
-    const linkCount = await links.count();
+    // pinned decision draw the links in its words. The sidebar's own reads - its blockers, its
+    // documents, its pull requests - land after the page draws (the design's 11.2), and each
+    // brings links of its own, so the count is taken once it holds still: a count taken before
+    // them named a link that was gone by the time the walk reached it.
+    const linkCount = await settledValue("the links the issue page draws", () => links.count());
     for (let index = 0; index < linkCount; index += 1) {
-      await links.nth(index).hover();
+      const link = links.nth(index);
+      // A link the sidebar's own reads draw can go while the walk is under way - a blocker's
+      // list redrawn, a document's name landing (the design's 11.2) - and a link that is no
+      // longer drawn opens no card either, so the walk passes over it.
+      if ((await link.count()) === 0) continue;
+      await link.hover();
       // A pointer resting on the link past the delay a card opens after on every other page:
       // the absence is the claim, so the wait is the span the card would have taken to open.
       await page.waitForTimeout(resting);

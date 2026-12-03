@@ -478,7 +478,19 @@ export function bandPlaces(page: Page, ids: readonly string[]): Promise<Record<s
     while (box !== null && !["auto", "scroll"].includes(getComputedStyle(box).overflowY)) {
       box = box.parentElement;
     }
-    const view = box === null ? { bottom: innerHeight, top: 0 } : box.getBoundingClientRect();
+    // Where no box of its own scrolls the history the page is that box, and its view is the
+    // band the page places content in: the window less its `scroll-padding`, which keeps the
+    // band that stays at the top clear of whatever a scroll brings into view (`styles.css`).
+    const paddingOf = (style: CSSStyleDeclaration, side: "Bottom" | "Top") =>
+      Number.parseFloat(side === "Top" ? style.scrollPaddingTop : style.scrollPaddingBottom) || 0;
+    const onPage = getComputedStyle(document.documentElement);
+    const view =
+      box === null
+        ? {
+            bottom: innerHeight - paddingOf(onPage, "Bottom"),
+            top: paddingOf(onPage, "Top"),
+          }
+        : box.getBoundingClientRect();
     const screen = view.bottom - view.top;
     const band = { bottom: view.bottom + screen, top: view.top - screen };
     const places: Record<string, { above: boolean; edge: boolean; near: boolean }> = {};
@@ -506,7 +518,14 @@ export function whollyInHistoryView(part: Locator): Promise<boolean> {
     while (box !== null && !["auto", "scroll"].includes(getComputedStyle(box).overflowY)) {
       box = box.parentElement;
     }
-    const view = box === null ? { bottom: innerHeight, top: 0 } : box.getBoundingClientRect();
+    const onPage = getComputedStyle(document.documentElement);
+    const view =
+      box === null
+        ? {
+            bottom: innerHeight - (Number.parseFloat(onPage.scrollPaddingBottom) || 0),
+            top: Number.parseFloat(onPage.scrollPaddingTop) || 0,
+          }
+        : box.getBoundingClientRect();
     const at = element.getBoundingClientRect();
     return at.height > 0 && at.top >= view.top - 1 && at.bottom <= view.bottom + 1;
   });

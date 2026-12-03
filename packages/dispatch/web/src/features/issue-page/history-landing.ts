@@ -3,7 +3,7 @@ import { type RefObject, useEffect, useLayoutEffect, useRef } from "react";
 import { useNavigationType } from "react-router-dom";
 
 import { whoAmIQuery } from "../../api/queries";
-import { placeInView } from "../doc/readers-place";
+import { moveTheBox, placeInView, placingPort } from "../doc/readers-place";
 import { scrollElementToTop } from "../doc/scroll-block";
 import { HISTORY_ENTRY_ATTRIBUTE } from "../margin/details-focus-keeper";
 import { EVENT_FRESH } from "../refs/reference-target";
@@ -69,11 +69,18 @@ function landEntry(
 
 /** Brings the heading to the top of the box Details scrolls in, and says it has landed
  *  (`HISTORY_HEADING_LANDED_EVENT`). Only the box Details scrolls in moves, never the page under
- *  it; the reader's own scroll after that is theirs. */
+ *  it; the reader's own scroll after that is theirs. Where no box of its own scrolls the
+ *  history, the page is that box - the sidebar holds the history in the page's flow (the
+ *  design's 11.2) - and the heading comes to the top of the band the page places content in,
+ *  which is under the band that stays at the top of the screen (`placingPort`,
+ *  `scroll-padding-top` in `styles.css`), so the heading is read and not covered. */
 function landHeading(element: HTMLElement): void {
   const box = scrollingAncestor(element);
-  if (box === null) return;
-  scrollElementToTop(element, box);
+  if (box === null) {
+    moveTheBox(null, element.getBoundingClientRect().top - placingPort(null).top);
+  } else {
+    scrollElementToTop(element, box);
+  }
   element.dispatchEvent(new CustomEvent(HISTORY_HEADING_LANDED_EVENT, { bubbles: true }));
 }
 

@@ -656,7 +656,10 @@ export function IssueSidebarGroups({
             <EmptyValue>No one</EmptyValue>
           ) : (
             <>
-              <ClaimChip claim={issue.claim} liveness={issue} />
+              {/* `inRow`: the row draws the label, so the chip does not draw "Claimed by" again
+                  (the design's 11.2, a field is "its 12 px label, then its value"), and its
+                  words wrap rather than being cut. */}
+              <ClaimChip claim={issue.claim} inRow liveness={issue} />
               {/* The name says what the tooltip said, so the control says it where the page
                   carries no tooltip: no element of the new issue page does (root R6; the
                   INFRA-6758 architect, 2026-12-03,

@@ -42,8 +42,8 @@ import { isLiveSocketUrl } from "./live-socket-watch";
  *   and opens it, with `aria-expanded`.
  * - **A row** of a section: the label column and the value, found by the label's words.
  * - **Pinned** `[data-testid="issue-pins"]`.
- * - **Files and documents** `[data-testid="issue-files"]`, the list of the issue's documents
- *   and files inside the panel, one link each.
+ * - **Files and documents** `[data-sidebar-row="Files and documents"]`, the Code group's row of
+ *   the issue's documents and files, one link each.
  * - **The Legion block**, the region named `CONTROL_LABELS.legion.heading` directly above the
  *   history, whose lines are `[data-legion-line="phase|place|read"]` (`LegionBlock.tsx`).
  */
@@ -65,19 +65,15 @@ export function detailsRow(page: Page, label: string): Locator {
   return marginSlot(page).locator(`[data-sidebar-row="${label}"], [data-sidebar-group="${label}"]`);
 }
 
-/** The one control that adds a property with no value yet, under Development's rows. */
-export function addControl(page: Page): Locator {
-  return marginSlot(page).getByRole("button", { exact: true, name: CONTROL_LABELS.add });
-}
-
 /** The reader's pins, under the sections. */
 export function pinsList(page: Page): Locator {
   return page.getByTestId("issue-pins");
 }
 
-/** Files and documents' list, inside the panel: one entry, a link, for each. */
+/** Files and documents, the sidebar's row of the Code group that lists the issue's documents
+ *  and files, one link each (the design's 11.2). Details drew them under `issue-files`. */
 export function filesList(page: Page): Locator {
-  return marginSlot(page).getByTestId("issue-files");
+  return marginSlot(page).locator('[data-sidebar-row="Files and documents"]');
 }
 
 /** The project every issue of the seed is in. */

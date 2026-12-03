@@ -177,7 +177,7 @@ export function IssueTitleRow({
   const box = `[grid-area:1/1] min-w-0 rounded-md border px-1 font-semibold tracking-[-0.012em] whitespace-pre-wrap [overflow-wrap:anywhere] ${type} ${pageInkText}`;
 
   return (
-    <div className="-mx-1 grid min-w-0">
+    <div className="relative -mx-1 grid min-w-0">
       {/* The heading holds the title and is no control: a press on it opens the editor (the
           design's 11.1 row 2), and it takes no Tab stop and answers no key of its own. Edit
           title below is the control the keyboard and a voice reader reach, since a heading
@@ -204,10 +204,20 @@ export function IssueTitleRow({
         // own cell: a press on the title itself lands on the heading, which opens the same
         // editor, so the control takes no room of its own and hides none of the title. It holds
         // no words: its name is its label and the heading's words are its description.
+        //
+        // It stands out of the row's flow, at the row's own start corner, so that the row is the
+        // heading's line box and nothing else: below 768 px the control is 36 px and one line of
+        // the title 30 px (20 px on 28 px in its 1 px rule), and a control sharing the heading's
+        // grid cell made that cell 36 px, which spent 6 px no part of the design's spacing scale
+        // names and made the band that stays 82 px at 761 px against the design's 76 px
+        // (Part 3, 15.1 and 11.1 row 2). `!` wins over the shared control's own
+        // `position: relative`, which every design control takes under a coarse pointer so that
+        // its 44 px press square can hang off it (`styles.css`); the square is this control's
+        // all the same, since an absolutely placed box is a containing block too.
         <button
           aria-describedby={headingId}
           aria-label={CONTROL_LABELS.edit_title}
-          className={`ds-control [grid-area:1/1] h-7 w-7 cursor-text self-start justify-self-start rounded-md border opacity-0 outline-none focus-visible:opacity-100 focus-visible:ring-2 max-md:h-9 max-md:w-9 ${borderTransparent} ${focusVisibleRing}`}
+          className={`ds-control absolute! top-0 left-0 h-7 w-7 cursor-text rounded-md border opacity-0 outline-none focus-visible:opacity-100 focus-visible:ring-2 max-md:h-9 max-md:w-9 ${borderTransparent} ${focusVisibleRing}`}
           onClick={openEdit}
           ref={editButton}
           type="button"

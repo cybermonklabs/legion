@@ -1616,18 +1616,21 @@ test("the band stays when the page scrolls, and on a phone the header goes @phon
       if (wide) {
         expect(Math.abs(scrolled.block.top), "the band left the top").toBeLessThanOrEqual(1);
         // The band that stays holds the tree's line and one line of the title: the design's
-        // control height (Part 3, 15.1: 28 px from 768 px up) under the band's 8 px of room
-        // above, the page title's 20 px on 28 px (11.1 row 2) in its 1 px rule, and 2 px below.
-        // R13's 63 px was `main`'s 22 px crumb row and its 29 px title line; the design's own
-        // control height replaces it, as the header's controls take it everywhere now.
+        // control height (Part 3, 15.1: 28 px from 768 px up, 36 px below) under the band's
+        // 8 px of room above, the page title's 20 px on 28 px (11.1 row 2) in its 1 px rule,
+        // and 2 px below - 68 px from 768 px up and 76 px below it. R13's 63 px was `main`'s
+        // 22 px crumb row and its 29 px title line; the design's own control height replaces
+        // it, as the header's controls take it everywhere now, so the bound is a width's and
+        // not one number.
+        const band = 8 + (width >= 768 ? 28 : 36) + 30 + 2;
         expect(
           scrolled.block.height,
-          `the band that stays is not the design's 68 px at ${width} px`
-        ).toBeGreaterThanOrEqual(66);
+          `the band that stays is not the design's ${band} px at ${width} px`
+        ).toBeGreaterThanOrEqual(band - 2);
         expect(
           scrolled.block.height,
-          `the band that stays is not the design's 68 px at ${width} px`
-        ).toBeLessThanOrEqual(69);
+          `the band that stays is not the design's ${band} px at ${width} px`
+        ).toBeLessThanOrEqual(band + 1);
         expect(scrolled.shadow, "the stuck band draws no shadow").not.toBe("none");
         expect(
           scrolled.properties.bottom,

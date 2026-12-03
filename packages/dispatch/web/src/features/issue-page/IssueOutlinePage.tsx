@@ -163,9 +163,11 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
       ) : null}
       <div className="flex min-w-0 flex-col items-stretch xl:flex-row xl:items-start">
         <IssueContentsPane {...props} />
+        {/* The column carries no `data-issue-body`: that is the body's own mark, which tells it
+            from a view drawn in its place (`slots/body.tsx`, `StageSlot`), and on the column it
+            stood over a view's rows too. The column is `issue-column`. */}
         <div
           className={`flex min-h-dvh min-w-0 flex-1 flex-col pt-2.5 ${PAGE_INSET}`}
-          data-issue-body=""
           data-testid="issue-column"
           {...{ [DOCUMENT_SCROLL_ATTRIBUTE]: "" }}
         >

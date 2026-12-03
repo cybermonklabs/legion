@@ -3642,7 +3642,10 @@ test("t v and t o open Details at the history and at the collaborators, and an a
   await phase(browser, seedAgentsThread, async (page, seeded) => {
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
     await expect(tree(page)).toBeVisible();
-    await expect(marginShell(page)).toBeHidden();
+    // No drawer stands over the page: the sidebar holds every field and the history (the
+    // design's 11.4, "Nothing is in a Details panel"), so what the keys and the addresses below
+    // open is the whole history in the sidebar's History group, not a panel.
+    await expect(marginShell(page), "the page opened with a drawer over it").toBeHidden();
     await expectOpeningLanded(page);
 
     await focusThePage(page);
@@ -3651,7 +3654,7 @@ test("t v and t o open Details at the history and at the collaborators, and an a
     await expect(page, "t v did not open the history").toHaveURL(
       new RegExp(`/issues/${seeded.key}/activity$`)
     );
-    await expect(marginShell(page)).toBeVisible();
+    await expect(marginShell(page), "t v opened a drawer over the page").toBeHidden();
     await expect
       .poll(() => focusInside(historyPanel(page)), "t v did not put the focus in the history")
       .toBe(true);
@@ -3659,13 +3662,6 @@ test("t v and t o open Details at the history and at the collaborators, and an a
       historyHeading(page),
       "t v left the history's heading out of view"
     ).toBeInViewport();
-    // At `/activity` the reader's Close is the later word.
-    await closeDetails(page);
-    await nextFrames(page);
-    await expect(
-      marginShell(page),
-      "Details opened again at /activity after its Close"
-    ).toBeHidden();
 
     // Every group of the sidebar shows, with no fold of its own (the design's 11.2), so the
     // collaborators' control is read in the sidebar's People group.
@@ -3683,7 +3679,7 @@ test("t v and t o open Details at the history and at the collaborators, and an a
 
     // And so does `t o`, from the issue's own address.
     await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-    await expect(marginShell(page)).toBeHidden();
+    await expect(marginShell(page), "the page opened with a drawer over it").toBeHidden();
     await expectOpeningLanded(page);
     await focusThePage(page);
     await page.keyboard.press("t");
@@ -5114,21 +5110,25 @@ test("a wide table or a long line of code in a history turn scrolls inside itsel
       // Read once the table and the code are drawn and two frames have laid them out, so one
       // instant's widths are the widths the reader sees.
       await nextFrames(page);
+      // The box the history scrolls in, or the page where no box of its own does: the sidebar
+      // holds the history in the page's flow (the design's 11.2), and the page is then what
+      // must never scroll sideways.
       const widths = await drawn.evaluate((item) => {
         let box = item.parentElement;
         while (box !== null && !/(auto|scroll)/.test(getComputedStyle(box).overflowY)) {
           box = box.parentElement;
         }
+        const scrolls = box ?? document.documentElement;
         const table = item.querySelector("table");
         return {
-          client: box?.clientWidth ?? 0,
-          scroll: box?.scrollWidth ?? 0,
+          client: box === null ? window.innerWidth : scrolls.clientWidth,
+          scroll: scrolls.scrollWidth,
           table: table?.scrollWidth ?? 0,
         };
       });
       expect(
         widths.client,
-        `at ${size.width} px the history has no box it scrolls in`
+        `at ${size.width} px neither a box nor the page scrolls the history`
       ).toBeGreaterThan(0);
       expect(
         widths.table,
@@ -8537,7 +8537,9 @@ test("the Legion block and the history follow a change with no reload", async ({
     const page = await alice.newPage();
     const reads = watchStepsReads(page, issue.key);
     await gotoIssue(page, `/issues/${issue.key}/activity`);
-    const phaseLine = marginShell(page)
+    // The Legion block stands with the whole history, in the sidebar's History group (the
+    // design's 11.2), which `/activity` opens.
+    const phaseLine = issueSidebar(page)
       .getByRole("region", { name: CONTROL_LABELS.legion.heading })
       .locator('[data-legion-line="phase"]');
     await expect(phaseLine).toContainText(PHASE_WORDS.steps.planning);

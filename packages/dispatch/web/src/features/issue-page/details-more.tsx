@@ -3,7 +3,13 @@ import { useLocation, useNavigate } from "react-router-dom";
 
 import { primarySpec } from "../../api/issue-cache";
 import type { IssueDetails, UserState } from "../../api/types";
-import { moveTheBox, nearestScroll, placeInView, whereTheReaderIs } from "../doc/readers-place";
+import {
+  moveTheBox,
+  nearestScroll,
+  placeInView,
+  placingPort,
+  whereTheReaderIs,
+} from "../doc/readers-place";
 import { ISSUE_SIDEBAR_ATTRIBUTE } from "../issue/IssueSidebar";
 import { stateForIssue } from "../issue/pins";
 import { buildIssuePath, type IssueRoute, parseIssuePath } from "../refs/page-routes";
@@ -450,11 +456,14 @@ function holdLandedPlace(target: string, frames: number): () => void {
     if (!focused) return;
     // The box that scrolls the control: the sidebar keeps no scroller of its own, so on the
     // new issue page it is the page's, which is the box the history's anchor scrolls too
-    // (`scrollingAncestor`, the same rule).
+    // (`scrollingAncestor`, the same rule). `null` is the page there, as it is for every other
+    // reader of a box in this file: its view is the window's, it is moved by `moveTheBox`'s own
+    // `window.scrollBy`, its scroll is the window's event, and its claim is keyed on the page's
+    // root, which the anchor hears under the same name (`claimedElement`).
     const scroller = scrollingAncestor(control);
-    if (scroller === null) {
-      return;
-    }
+    const viewOf = () => scroller?.getBoundingClientRect() ?? placingPort(null);
+    const claimed = scroller ?? document.documentElement;
+    const scrollTopOf = () => scroller?.scrollTop ?? window.scrollY;
     // The control's top as the place to keep, or null while it lies wholly outside the view; and
     // the claim of the box (`claimBox`) while a top is kept, which the history's anchor ends, and
     // the hold with it, as the reader takes the box back (`takeBox`).
@@ -462,15 +471,16 @@ function holdLandedPlace(target: string, frames: number): () => void {
     let claim: (() => void) | undefined;
     const keepTop = () => {
       const at = control.getBoundingClientRect();
-      kept = overlaps(at, scroller.getBoundingClientRect()) ? at.top : null;
+      kept = overlaps(at, viewOf()) ? at.top : null;
       if (kept !== null) {
-        claim ??= claimBox(scroller, release);
+        claim ??= claimBox(claimed, release);
         return;
       }
       claim?.();
       claim = undefined;
     };
     // The hold moves Details' box alone, never the page under it, and marks each move its own.
+    // Where the page is that box it moves the page, which is then the one box there is.
     const own = ownScrollMark();
     const scrollOwn = (by: number) => {
       const before = whereTheReaderIs(scroller);
@@ -486,11 +496,11 @@ function holdLandedPlace(target: string, frames: number): () => void {
     // not the control, and `nearestScroll` brings it in by its top from above the view and by its
     // foot from below it.
     const landing = control.getBoundingClientRect();
-    const view = scroller.getBoundingClientRect();
+    const view = viewOf();
     if (landed !== undefined && control.contains(landed)) {
       const drift = landed.getBoundingClientRect().top - view.top;
       if (drift !== 0) scrollOwn(drift);
-    } else if (landing.height <= view.height) {
+    } else if (landing.height <= view.bottom - view.top) {
       const by = nearestScroll(landing, view);
       if (by !== 0) scrollOwn(by);
     }
@@ -499,7 +509,7 @@ function holdLandedPlace(target: string, frames: number): () => void {
     // is at each change: what is drawn around the control later is watched from then on.
     let watched: ReadonlySet<Element> = new Set();
     const watch = () => {
-      const now = watchedIn(control, scroller);
+      const now = watchedIn(control, claimed);
       rewatch(sizes, watched, now);
       watched = now;
     };
@@ -514,12 +524,13 @@ function holdLandedPlace(target: string, frames: number): () => void {
       if (drift !== 0) scrollOwn(drift);
     });
     const scrolled = () => {
-      if (!own.take(scroller.scrollTop)) keepTop();
+      if (!own.take(scrollTopOf())) keepTop();
     };
     watch();
     control.addEventListener("focusout", release);
     control.addEventListener(HISTORY_HEADING_LANDED_EVENT, keepTop);
-    scroller.addEventListener("scroll", scrolled, { passive: true });
+    const scrollsHeard: EventTarget = scroller ?? window;
+    scrollsHeard.addEventListener("scroll", scrolled, { passive: true });
     stop = () => {
       own.end();
       claim?.();
@@ -527,7 +538,7 @@ function holdLandedPlace(target: string, frames: number): () => void {
       sizes.disconnect();
       control.removeEventListener("focusout", release);
       control.removeEventListener(HISTORY_HEADING_LANDED_EVENT, keepTop);
-      scroller.removeEventListener("scroll", scrolled);
+      scrollsHeard.removeEventListener("scroll", scrolled);
     };
   };
   // The opener focuses the control in its second frame, and this looks in that frame, after it.

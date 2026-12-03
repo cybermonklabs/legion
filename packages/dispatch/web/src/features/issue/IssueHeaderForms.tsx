@@ -2,7 +2,7 @@ import { type FormEvent, type KeyboardEvent, type ReactNode, useEffect, useRef }
 import { Link } from "react-router-dom";
 
 import { TruncatedText } from "../../components/TruncatedText";
-import { usePageWords } from "../../components/tooltips";
+import { usePageWords, useTooltips } from "../../components/tooltips";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { surfaceMutedHoverBg, textPrimaryOnSurface } from "../../theme/classes";
 import {
@@ -232,6 +232,7 @@ export function IssueRouteDetails({
   // The route the value names: the draft, so a route being saved reads at once; on a closed
   // issue, the route the issue holds.
   const route = isClosed ? (saved ?? "") : drafts.route;
+  const tooltips = useTooltips();
   // A `session:` route is an agent: its button names it as `AgentName` does, with the agent's own
   // live link beside it. A role route is its address.
   const routeSession = sessionOfAddress(route);
@@ -242,6 +243,10 @@ export function IssueRouteDetails({
         ? route
         : agentText.sessionText(routeSession, undefined)
   }`;
+  // Inside `NoTooltips` - the new issue page - the button carries no tooltip: no element of that
+  // page does (root R6; Verification v60 row 33). Its whole route is in its accessible name
+  // already (`routeLabel`), which is what the tooltip said. Today's pages keep the tooltip,
+  // which R6 does not bind.
   const routeButton = (name: ReactNode) => (
     <button
       aria-describedby={routeHintId}
@@ -249,7 +254,7 @@ export function IssueRouteDetails({
       className={quietValue}
       disabled={isClosed}
       onClick={() => onEditingChange(true)}
-      title={route === "" ? undefined : route}
+      title={tooltips && route !== "" ? route : undefined}
       type="button"
     >
       <TruncatedText>{name}</TruncatedText>

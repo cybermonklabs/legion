@@ -290,8 +290,13 @@ function focusedControl(): Element | null {
 
 /** True where `rect` and `box` share some height: what `rect` bounds lies in the view `box`
  *  bounds, wholly or in part. The one rule for "in view" that this anchor and Details' landing
- *  hold (`details-more.tsx`) each keep a place by. */
-export function overlaps(rect: Pick<DOMRect, "bottom" | "top">, box: DOMRect): boolean {
+ *  hold (`details-more.tsx`) each keep a place by. `box` is a box with a top and a foot: a
+ *  scroller's own rect, or the band the page places content in, which is the page's view where
+ *  the page is the box (`placingPort`). */
+export function overlaps(
+  rect: Pick<DOMRect, "bottom" | "top">,
+  box: Pick<DOMRect, "bottom" | "top">
+): boolean {
   return rect.bottom > box.top && rect.top < box.bottom;
 }
 
@@ -775,18 +780,26 @@ export class ViewportAnchor extends Component<
     }
   }
 
+  /** The element a claim of this host's box is keyed on (`claimBox`): the box the host named,
+   *  or the page's own root where the host names none and the page is what scrolls its list, as
+   *  the new issue page's sidebar does (the design's 11.2). A claim is a name both keepers
+   *  agree on, so each keeps the same box, and the page is one element here as it is one box
+   *  there. The rects this anchor measures are the host's own and are read elsewhere. */
+  private claimedElement(): Element {
+    return this.scrollerElement() ?? document.documentElement;
+  }
+
   /** True while another keeper of a place claims the box the host named (`claimBox`): this
    *  anchor then keeps no place there and moves the box for nothing. */
   private boxClaimed(): boolean {
-    const box = this.scrollerElement();
-    return box !== null && claimedBoxes.has(box);
+    return claimedBoxes.has(this.claimedElement());
   }
 
   /** Heard as another keeper claims `box` (`claimBox`): where it is the box the host named, the
    *  place kept there goes, the box gets its own scroll anchoring back (`keepPlace`), and no act
    *  of the reader's has come since the claim began (`actedSinceClaim`). */
   private readonly claimHeard = (box: Element): void => {
-    if (box !== this.scrollerElement()) return;
+    if (box !== this.claimedElement()) return;
     this.actedSinceClaim = false;
     this.keepPlace(null);
   };
@@ -807,8 +820,8 @@ export class ViewportAnchor extends Component<
    *  page's, nor a commit. The keeper can end its claim itself, its hold left running, by what
    *  `claimBox` returns. */
   private takeBox(): void {
-    const box = this.scrollerElement();
-    if (!this.ownsBox || box === null) return;
+    if (!this.ownsBox) return;
+    const box = this.claimedElement();
     const claim = claimedBoxes.get(box);
     if (claim === undefined) return;
     claimedBoxes.delete(box);
@@ -1152,10 +1165,10 @@ export class ViewportAnchor extends Component<
    *  history brings the control a press of its Show more gives the focus to into Details' view,
    *  and marks the offset that left the box at as this anchor's own (`ownScroll`), as every
    *  scroll of the anchor's own is: its event is no scroll of the reader's, and records no place.
-   *  Where the rows scroll in the document it moves nothing, since a host scrolls its own box and
-   *  never the page. */
+   *  Where the rows scroll in the document the page is the host's box - the new issue page's
+   *  sidebar holds its list in the page's flow (the design's 11.2) - and the page moves. */
   scrollBox(delta: number): void {
-    if (this.scrollerElement() !== null) this.moveBy(delta);
+    this.moveBy(delta);
   }
 
   /** A scroll of what scrolls the rows: the box the host named, or the document. Where it is

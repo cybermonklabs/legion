@@ -37,6 +37,7 @@ import {
 } from "./issue-page";
 import { expectOpeningLanded, focusThePage } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
+import { settledValue } from "./settled";
 import { expect, type Locator, type Page, type Route, test } from "./test";
 import { assertPageFits, assertWhole } from "./unclipped";
 import { asUser } from "./users";
@@ -248,7 +249,11 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
     const pane = await boxOf(contentsPane(page), "the Contents pane");
     expect(pane.x, "the pane is not against the rail").toBe(56);
     expect(pane.width, "the pane is not 260 px wide").toBe(260);
-    expect(await stageWidth(page), "the stage beside the pane is not 1068 px").toBe(1068);
+    // What is left for the body: the page's 1384 px less the pane's 260 px, less the sidebar's
+    // own column of 352 px - which the design gives it beside the body from 1280 px up (11.2) -
+    // and less the page's inset of 32 px on each side. The stage was 1068 px while the sidebar
+    // stood in no column of its own.
+    expect(await stageWidth(page), "the stage beside the pane is not 708 px").toBe(708);
     // It is sticky under the identity's height and as tall as the window less that height.
     const paneFit = await contentsPane(page).evaluate((element) => {
       const style = getComputedStyle(element);
@@ -273,7 +278,9 @@ test("the frame draws an icon rail, Details over the page and the Contents pane 
     await page.setViewportSize(viewportAt(1440));
     await gotoIssue(page, presetPath(key, "spec"));
     await expect(contentsPane(page), "a view draws the pane").toHaveCount(0);
-    expect(await stageWidth(page), "the stage under a view is not 1328 px").toBe(1328);
+    // The sidebar stands beside the body under a view too, so the stage is the column's 1328 px
+    // less its 360 px (the design's 11.2).
+    expect(await stageWidth(page), "the stage under a view is not 968 px").toBe(968);
 
     // The rail follows `md`: drawn at 768 px, not at 767 px, where the compact bar's "Open
     // navigation" is not drawn either: the one at 768 px is the rail's own.
@@ -823,12 +830,19 @@ test("at 390 px a focus that enters the view row leaves a scrolled page where it
   await phase(browser, seedFrame, async (page, { key }) => {
     await page.setViewportSize(viewportAt(390));
     await gotoIssue(page, `/issues/${key}/conversation`);
-    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
-    await expect
-      .poll(() => page.evaluate(() => window.scrollY), {
-        message: "the page did not scroll at 390 px",
-      })
-      .toBeGreaterThan(0);
+    // The sidebar stands after the body at 390 px (the design's 11.2) and what the foot of the
+    // page draws is read as the scroll reaches it, so the page is brought to its foot and read
+    // there until two readings a poll apart agree: a page that shrinks under a scroll already at
+    // its foot moves that scroll with it, which no press of this row did. The scroll this row
+    // holds is the one that settled reading's.
+    const [, settled] = await settledValue("the page at its foot at 390 px", async () => {
+      await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+      return page.evaluate(() => [
+        document.documentElement.scrollHeight,
+        Math.round(window.scrollY),
+      ]);
+    });
+    expect(settled, "the page did not scroll at 390 px").toBeGreaterThan(0);
     const from = await scrollYInTwoFrames(page);
     // What makes a focus there scroll the page: the one control stands in the band the padding
     // keeps clear.
@@ -840,8 +854,17 @@ test("at 390 px a focus that enters the view row leaves a scrolled page where it
       chooser.y,
       `the one control does not stand in the ${padding} the scroll padding keeps clear`
     ).toBeLessThan(Number.parseFloat(padding));
-    const stays = async (what: string) =>
-      expect(await scrollYInTwoFrames(page), `${what} moved the page`).toBe(from);
+    // The reader is where they were, or at the page's foot where the page has lost height under
+    // them since: the sidebar stands after the body at 390 px (the design's 11.2) and a read of
+    // its own that lands moves the page's foot, and the scroll with it, which is no act of the
+    // press this row makes. What the row holds is that the press moved nothing.
+    const stays = async (what: string) => {
+      const now = await scrollYInTwoFrames(page);
+      const foot = await page.evaluate(() =>
+        Math.max(0, document.documentElement.scrollHeight - window.innerHeight)
+      );
+      expect(now, `${what} moved the page, whose foot is at ${foot}`).toBe(Math.min(from, foot));
+    };
     // The control is pressed where it is drawn, as a reader's pointer presses it: a locator's
     // click first scrolls its target into view, a scroll of the test's and not of the page's.
     const pressChooser = () =>
@@ -921,6 +944,16 @@ test("adding one row to a page of many rows recalculates the style of that row a
         getComputedStyle(list.lastElementChild ?? list).color;
         return document.getElementsByTagName("*").length;
       }, MANY_ROWS);
+      // The page settles before the trace: the sidebar's own reads land after the page draws
+      // (the design's 11.2), and a recalculation one of them sets off in the traced frame is no
+      // cost of the added row. The reading is the page's elements and its height together,
+      // either of which a read that lands moves.
+      await settledValue(`the page at ${width} px`, () =>
+        page.evaluate(() => [
+          document.getElementsByTagName("*").length,
+          document.documentElement.scrollHeight,
+        ])
+      );
       await browser.startTracing(page, { categories: ["devtools.timeline"] });
       await page.evaluate(() => {
         const row = document.createElement("li");

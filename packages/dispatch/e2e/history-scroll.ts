@@ -26,13 +26,19 @@ const FIND_SCROLLPORT = `(() => {
 })()`;
 
 /** Where the reader is in the history's box (`top`, its scroll offset), and the furthest that box
- *  can be scrolled (`end`, its content's height less its own). It reads the box `FIND_SCROLLPORT`
- *  finds and never the window, so it needs that box's content taller than the box: where the
- *  content fits in it, no box is found, and it throws. */
+ *  can be scrolled (`end`, its content's height less its own). Where no box of its own scrolls
+ *  the history - the sidebar holds it in the page's flow (the design's 11.2) - it is the page's
+ *  own scroll and the page's own end. */
 export function historyScrollRange(page: Page): Promise<{ end: number; top: number }> {
   return page.evaluate(`(() => {
     const port = ${FIND_SCROLLPORT};
-    if (port === null) throw new Error("no box of Details scrolls the history");
+    if (port === null) {
+      const root = document.documentElement;
+      return {
+        end: Math.max(0, root.scrollHeight - window.innerHeight),
+        top: Math.round(window.scrollY),
+      };
+    }
     return { end: port.scrollHeight - port.clientHeight, top: port.scrollTop };
   })()`) as Promise<{ end: number; top: number }>;
 }
@@ -63,14 +69,22 @@ export async function scrollHistoryBy(page: Page, delta: number): Promise<void> 
   })()`);
 }
 
-/** The box the history is clipped to: the scrollport's own, or the window's where the page
- *  itself scrolls it. It is what the page measures the reader's place against
- *  (`features/shell/ViewportAnchor.tsx`'s `rowAtCenter`), so a test that reads where the
- *  reader is reads the same box. */
+/** The box the history is clipped to: the scrollport's own, or, where the page itself scrolls
+ *  it, the band the page places content in - the window less its `scroll-padding`, which keeps
+ *  the band that stays at the top of the screen clear of whatever a scroll brings into view
+ *  (`styles.css`, `placingPort` in `features/doc/readers-place.ts`). It is what the page
+ *  measures the reader's place against (`features/shell/ViewportAnchor.tsx`'s `rowAtCenter`,
+ *  Details' own landings), so a test that reads where the reader is reads the same box. */
 export function historyViewport(page: Page): Promise<{ bottom: number; top: number }> {
   return page.evaluate(`(() => {
     const port = ${FIND_SCROLLPORT};
-    if (port === null) return { bottom: window.innerHeight, top: 0 };
+    if (port === null) {
+      const onPage = getComputedStyle(document.documentElement);
+      return {
+        bottom: window.innerHeight - (Number.parseFloat(onPage.scrollPaddingBottom) || 0),
+        top: Number.parseFloat(onPage.scrollPaddingTop) || 0,
+      };
+    }
     const box = port.getBoundingClientRect();
     return { bottom: box.bottom, top: box.top };
   })()`) as Promise<{ bottom: number; top: number }>;

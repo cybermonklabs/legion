@@ -13,7 +13,7 @@ import type { IssueDetails, UserState } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { dateKey } from "../activity/activity-model";
-import { nearestScroll } from "../doc/readers-place";
+import { nearestScroll, placingPort } from "../doc/readers-place";
 import { writePin } from "../issue/pin-write";
 import { eventItemId, isPinnedEvent, stateForIssue } from "../issue/pins";
 import { HISTORY_ENTRY_ATTRIBUTE } from "../margin/details-focus-keeper";
@@ -619,10 +619,12 @@ export function IssueHistory({
   // that answered a turn here (`useHistoryLanding`), which brings the turn there before its
   // control takes the focus. The scroll is of Details' box alone, never of the page under it, and
   // the history's anchor takes it for its own (`scrollBox`), so its event records no place.
+  // Where no box of its own scrolls the history, the page is that box and its view is the band
+  // the page places content in (`placingPort`), under the band that stays at the top.
   const bringIntoBox = (element: HTMLElement) => {
     const box = scroller.current;
-    if (box === null) return;
-    const by = nearestScroll(element.getBoundingClientRect(), box.getBoundingClientRect());
+    const view = box?.getBoundingClientRect() ?? placingPort(null);
+    const by = nearestScroll(element.getBoundingClientRect(), view);
     if (by !== 0) anchor.current?.scrollBox(by);
   };
   // Gives `element` the focus, brought first into Details' view (`bringIntoBox`). The scroll comes
@@ -638,15 +640,12 @@ export function IssueHistory({
     focusKept.current = null;
     bringIntoBox(element);
     element.focus({ preventScroll: true });
-    const box = scroller.current;
-    if (box !== null) {
-      focusKept.current = keepFocusedInView(
-        element,
-        box,
-        (by) => anchor.current?.scrollBox(by),
-        handTo
-      );
-    }
+    focusKept.current = keepFocusedInView(
+      element,
+      scroller.current,
+      (by) => anchor.current?.scrollBox(by),
+      handTo
+    );
   };
   useLayoutEffect(() => {
     const press = pressed.current;
@@ -929,13 +928,17 @@ interface HeldParts {
  */
 function keepFocusedInView(
   element: HTMLElement,
-  box: HTMLElement,
+  box: HTMLElement | null,
   moveBy: (by: number) => void,
   handOn: (control: HTMLElement) => void
 ): AbortController {
   const kept = abortOnReaderAct();
   const entry = element.closest<HTMLElement>(`[${HISTORY_ENTRY_ATTRIBUTE}]`);
   const entryId = entry?.getAttribute(HISTORY_ENTRY_ATTRIBUTE);
+  // Where no box of its own scrolls the history the page is that box: its content is the
+  // document's, and its view is the band the page places content in (`placingPort`).
+  const root: ParentNode = box ?? document;
+  const viewOf = () => box?.getBoundingClientRect() ?? placingPort(null);
   // The focus has left the element: the keeping ends, and the focus goes on where the element
   // stopped being a control and took the focus to nothing with it.
   const left = () => {
@@ -944,7 +947,7 @@ function keepFocusedInView(
     const active = document.activeElement;
     const stands = element.isConnected && element.matches(ENTRY_CONTROLS);
     if (entryId == null || stands || (active !== null && active !== document.body)) return;
-    const control = box
+    const control = root
       .querySelector(`[${HISTORY_ENTRY_ATTRIBUTE}="${CSS.escape(entryId)}"]`)
       ?.querySelector<HTMLElement>(ENTRY_CONTROLS);
     if (control != null) handOn(control);
@@ -955,8 +958,8 @@ function keepFocusedInView(
       return;
     }
     const at = element.getBoundingClientRect();
-    const view = box.getBoundingClientRect();
-    if (at.height > view.height || !overlaps(at, view)) return;
+    const view = viewOf();
+    if (at.height > view.bottom - view.top || !overlaps(at, view)) return;
     const by = nearestScroll(at, view);
     if (by !== 0) moveBy(by);
   });
@@ -968,7 +971,9 @@ function keepFocusedInView(
     removals.disconnect();
   });
   sizes.observe(entry ?? element);
-  if (entryId != null) removals.observe(box, { childList: true, subtree: true });
+  if (entryId != null) {
+    removals.observe(box ?? document.documentElement, { childList: true, subtree: true });
+  }
   element.addEventListener("focusout", () => queueMicrotask(left), { signal: kept.signal });
   return kept;
 }

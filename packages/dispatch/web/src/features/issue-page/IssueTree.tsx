@@ -25,8 +25,8 @@ import { pointMarks } from "./current-point";
 import { ChangeDraftsProvider } from "./DecisionActions";
 import { type FocusedNode, useSetFocusedNode } from "./focused-node";
 import {
+  BOXES_BELOW_THE_BODY,
   bringOnScreen,
-  FOOT_BOX,
   FOOT_HEIGHT_PROPERTY,
   IDENTITY_HEIGHT_PROPERTY,
 } from "./identity-block";
@@ -1623,7 +1623,7 @@ export function focusedNodeOf(node: TreeNode): FocusedNode {
  * The panel goes back to the issue's own facts whenever the focus leaves the tree, except for
  * Details, or the control that opens it: Details is where a reader reads the node's facts, and
  * the next row focused replaces them. Nor does it while the focus is in the box at the page's
- * foot (`FOOT_BOX`), which Tab reaches from a row before Details where Details stands beside the
+ * foot (`BOXES_BELOW_THE_BODY`), which Tab reaches from a row before the sidebar where the
  * outline, so the row's controls in Details' facts are reached by Tab too (decision 570): the
  * focus leaving the box is read as leaving the tree, kept for Details and let go for anywhere
  * else but the tree, whose row the focus comes back to sets its own facts.
@@ -1683,7 +1683,10 @@ export function useReleaseFocus({
       inBox.current?.abort();
       if (to instanceof Node && tree.contains(to)) return;
       if (to instanceof Element && to.closest(`[${ISSUE_SIDEBAR_ATTRIBUTE}]`) !== null) return;
-      const box = to instanceof Element ? to.closest<HTMLElement>(FOOT_BOX) : null;
+      // The boxes a Tab from a row passes through before the sidebar: the box at the foot of
+      // the screen, and what references the issue above it, which the design draws at the foot
+      // of the page (11.3). The facts of the row stay while the focus is in either.
+      const box = to instanceof Element ? to.closest<HTMLElement>(BOXES_BELOW_THE_BODY) : null;
       if (box === null) {
         setFocusedNode(undefined);
         return;
