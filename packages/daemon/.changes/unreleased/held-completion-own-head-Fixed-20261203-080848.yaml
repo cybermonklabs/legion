@@ -6,7 +6,9 @@ body: |-
     moved the issue on it, and the next step's task then named a commit the pull request did not
     hold. An implementer's completion whose branch's open pull request stands at another head is
     refused `HANDOFF_NO_PULL_REQUEST`, naming both heads, and nothing is recorded: the same
-    completion is taken once the pull request's head is its commit.
+    completion is taken once the pull request's head is its commit. A completion the daemon takes
+    while it cannot read GitHub, with the pull request recorded open at another head, now waits
+    too, where it moved the issue at once; the push of its commit to the pull request moves it.
 time: 2026-12-03T08:08:48Z
 custom:
     Issue: held-completion-own-head

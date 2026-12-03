@@ -1525,10 +1525,11 @@ func (e *Engine) implementationReady(ctx context.Context, tx pgx.Tx, issue recor
 // heldImplementationReady moves issue on the completion its implementer's row holds once a pull
 // request event leaves pr, the pull request it recorded for the issue, at that completion's commit
 // (record.PhaseRow.HandoffCommit, the head its handoff record names), which the next step's task
-// names. Such a completion was taken while no pull request it moves on was recorded, as one the
-// route applied with GitHub unread can be (api's implementationPullRequest). A pull request
-// opened, reopened or moved to another head moves nothing: the completion waits for one at its
-// own commit, or for the implementer's next completion.
+// names. Such a completion was taken while the record held no pull request it moves on: none, one
+// closed without merging, or, for a completion the route applied with GitHub unread (api's
+// implementationPullRequest), one open at another head (handoff). A pull request opened, reopened
+// or moved to another head moves nothing: the completion waits for one at its own commit, or for
+// the implementer's next completion.
 func (e *Engine) heldImplementationReady(ctx context.Context, tx pgx.Tx, issue record.Issue, pr *record.PullRequest) error {
 	row, err := e.phaseRow(ctx, tx, issue.Key, claim.RoleImplementer)
 	if err != nil || !row.Completed() || row.HandoffCommit != pr.HeadSHA {
