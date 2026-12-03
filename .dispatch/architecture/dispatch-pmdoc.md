@@ -1,7 +1,7 @@
 ---
 title: Proof document schema (pmdoc)
 parent: dispatch-server
-depends_on: [contracts, dispatch-model, dispatch-text]
+depends_on: [contracts, dispatch-model, dispatch-store, dispatch-text]
 paths: [packages/envoy/internal/dispatch/pmdoc]
 ---
 Parse, render and search over the Proof document tree: the typed-block schema (`schema/blocks.json`), block-id minting and repair, and the fixtures generated from the fork's headless engine (`gen`). The package `pmdoc` imports three other packages of the server: `model`, `text` and the small byte-bounded cache `bytelru`. It also imports `internal/contracts`, the Go package of the `contracts` component, for the size limit of a markdown document (`MaxDocumentBytes`).
@@ -13,6 +13,7 @@ Among its attributes, the `plan_task` block declares `parent` (read from version
 A build at version 7 does not declare `owner`. It reads a document that holds `owner` as an element it does not know (`ErrUnknownElement`), and the document routes answer `409 DOC_NEWER_CONTENT` (`TestTheTaskOwnerIsReadAtNAndWrittenFromNPlusOne`). The store's migrations `20261128205540_graph_supertags_plan_task_owner` and `20261129030553_graph_supertags_plan_task_merges` add the two attributes in that order, `20261129151022_graph_supertags_decision_reading` gives the stored schema the `decision` and `reading` blocks and version 12, and `20261201075933_graph_supertags_plan_role` gives it the `plan_role` block and version 13 (`dispatch-store`).
 
 `schemanodes.Read` decodes supertag and attribute nodes directly into `schemanodes.SupertagAttributes` and `schemanodes.AttributeAttributes`.
+The package `pmdoc/schemanodes` imports `dispatch-store` for `store.Queryer`, the read interface its reads take.
 It first reads the highest version among live supertag nodes that declare a block type, in the same repeatable-read transaction as the nodes and their tuples.
 If that version is higher than `pmdoc.BuiltSchemaVersion()`, only this reader ignores unknown keys on those two kinds of nodes, and `schemanodes.InstallFromStore` installs at the built version.
 An invalid value for a known field still fails, and an equal or lower version leaves the decode strict.
