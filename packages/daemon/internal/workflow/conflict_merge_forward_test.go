@@ -856,7 +856,7 @@ func legacyRoundAsk(t *testing.T, pool *pgxpool.Pool, after time.Duration, why r
 // and each issue of a base push's batch (Config.ReadBaseMergeStates).
 func readingEngine(asked *[]string) *Engine {
 	engine := mergingEngineAt(firstConflictRead)
-	engine.cfg.ReadMergeState = func(issue string) { *asked = append(*asked, issue) }
+	engine.cfg.ReadMergeState = func(issue string, _ bool) { *asked = append(*asked, issue) }
 	engine.cfg.ReadBaseMergeStates = func(_, _ string, issues []string) { *asked = append(*asked, issues...) }
 	return engine
 }

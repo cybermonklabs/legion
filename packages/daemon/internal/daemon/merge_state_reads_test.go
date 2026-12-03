@@ -64,6 +64,40 @@ func approvedCapture(t *testing.T, pool *store.Pool) {
 	clearCaptureMergeState(t, pool)
 }
 
+// approvedCaptureAfterFix seeds CAPTURE-1 as approvedCapture does, with a plan of one task
+// (`implementer reviewer`) standing in reviewing and an ended fix 1 of that task: an approval
+// waiting on GitHub's merge state after a fix.
+func approvedCaptureAfterFix(t *testing.T, pool *store.Pool) {
+	t.Helper()
+	approvedCapture(t, pool)
+	ctx := context.Background()
+	records := record.NewStore()
+	started := time.Date(2026, 10, 8, 22, 0, 0, 0, time.UTC)
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		v := record.PlanVersion{Issue: "CAPTURE-1", Generation: 1, Version: 1, ArtifactID: "plan-CAPTURE-1", Source: record.PlanSourceOwner,
+			GivenBy: "owner", GivenAt: started}
+		tasks := []record.PlanTask{{Issue: "CAPTURE-1", Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Task a.", State: record.TaskWaiting, FixesCI: true}}
+		steps := []record.PlanStep{
+			{Issue: "CAPTURE-1", Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation"},
+			{Issue: "CAPTURE-1", Generation: 1, Task: "a", Position: 2, Role: "reviewer", Type: "review"}}
+		if err := records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
+			return err
+		}
+		if err := records.MoveTask(ctx, tx, "CAPTURE-1", 1, "a", record.TaskPlace{Kind: record.PlaceStep, Position: 2}, record.TaskRunning); err != nil {
+			return err
+		}
+		fix := record.TaskFix{Issue: "CAPTURE-1", Generation: 1, Task: "a", Fix: 1, State: record.FixReading, Check: "unit", Head: "prev", Place: 1}
+		if err := records.PutFix(ctx, tx, fix); err != nil {
+			return err
+		}
+		ended := started.Add(time.Minute)
+		fix.State, fix.Entry, fix.StartedAt, fix.EndedAt, fix.EndHead, fix.Way = record.FixEnded, 2, &started, &ended, "code", 2
+		return records.UpdateFix(ctx, tx, fix)
+	}); err != nil {
+		t.Fatalf("seed CAPTURE-1's task fix: %v", err)
+	}
+}
+
 // settledChecksOnCode is the CI settlement for the head CAPTURE-1's pull request stands at: one of
 // the facts after which the daemon reads GitHub's merge state when an approval stands.
 func settledChecksOnCode() intake.PullRequestChecks {
@@ -167,7 +201,7 @@ func TestTheMergeStateFollowsGitHubAfterTheLadderEndsOnUnknown(t *testing.T) {
 		rig.start(t)
 		// Implementing has no approval for the settlement to resume. Start the same ladder
 		// with an explicit read request so its confirmed answer can ask the implementer.
-		rig.w.queueMergeState("CAPTURE-1")
+		rig.w.queueMergeState("CAPTURE-1", false)
 		testwait.Eventually(t, "the read after the ladder to record GitHub's CONFLICTING and log itself", func() bool {
 			_, pr := capturePhase(t, rig.pool)
 			return pr.ConflictRead != nil && len(rig.follows(t)) >= 1
@@ -662,22 +696,23 @@ func (rig *readRig) confirmedAndDeferred(t *testing.T, reads int32) {
 }
 
 // A read of the merge state that a fact asks for after a fix - the read the approval of the head
-// the fix pushed waits on - is owed until an answer applies (climbMergeState). A read that fails
-// answers nothing about the head, and the read is made again with no other fact asking: a failed
-// read of GitHub hands the head to its base's reads (followOnBase), which read it on their ladder,
-// and a failed read of the record, which has no pull request to hand, is made again by the climb
-// after a wait, the ladder's wait first and twice the one before after each failure that follows
-// it, up to twenty of the ladder's, none of the failures counting as one of the climb's five
-// reads. A request for a read ends that wait, and the read is made at once (climbWait). Either way
-// GitHub's CONFLICTING then takes the road of every CONFLICTING answer: a first conflicting read,
-// the second read a minute on that confirms it, and, the issue standing in reviewing, the
-// deferral of the merge that a confirmed conflict makes there, which the engine logs and which
-// asks nobody (classify.ConflictDefersForRound, cybermonklabs/legion#6233).
+// the fix pushed waits on - survives a failed read (climbMergeState): a failed read of GitHub
+// hands the head to its base's reads (followOnBase), which read it on their ladder, and for an
+// issue with a fix of its task a failed read of the record, which has no pull request to hand, is
+// made again by the climb up to mergeStateRecordReadRetries times, waiting the ladder's wait first
+// and twice the one before after each failure up to twenty of the ladder's, none of the failures
+// counting as one of the climb's five reads, then logging and giving up at the bound. For an issue
+// with no fix of its task, a failed read of the record ends the climb at once with nil. A request
+// for a read ends a retry wait and reads at once (climbWait). Either way GitHub's CONFLICTING then
+// takes the road of every CONFLICTING answer: a first conflicting read, the second read a minute
+// on that confirms it, and, the issue standing in reviewing, the deferral of the merge that a
+// confirmed conflict makes there, which the engine logs and which asks nobody
+// (classify.ConflictDefersForRound, cybermonklabs/legion#6233).
 func TestTheAfterFixReadSurvivesItsFirstError(t *testing.T) {
 	t.Parallel()
 
 	t.Run("a failed read of GitHub hands the head to its base, whose CONFLICTING answer is recorded, confirmed and deferred for the round", func(t *testing.T) {
-		rig := newReadRig(t, approvedCapture, func(read int32) pullAnswer {
+		rig := newReadRig(t, approvedCaptureAfterFix, func(read int32) pullAnswer {
 			if read == 1 {
 				return unavailablePull
 			}
@@ -693,12 +728,12 @@ func TestTheAfterFixReadSurvivesItsFirstError(t *testing.T) {
 		}
 	})
 
-	t.Run("a failed read of the record is made again by the climb, and GitHub's CONFLICTING answer is confirmed and deferred for the round", func(t *testing.T) {
+	t.Run("a failed read of the record for an issue with a fix is made again by the climb, and GitHub's CONFLICTING answer is confirmed and deferred for the round", func(t *testing.T) {
 		// GitHub's answer is held until the test has seen the reader keep the read.
 		held := make(chan struct{})
 		var once sync.Once
 		release := func() { once.Do(func() { close(held) }) }
-		rig := newReadRig(t, approvedCapture, func(read int32) pullAnswer {
+		rig := newReadRig(t, approvedCaptureAfterFix, func(read int32) pullAnswer {
 			if read == 1 {
 				<-held
 			}
@@ -727,7 +762,7 @@ func TestTheAfterFixReadSurvivesItsFirstError(t *testing.T) {
 		held := make(chan struct{})
 		var once sync.Once
 		release := func() { once.Do(func() { close(held) }) }
-		rig := newReadRig(t, approvedCapture, func(read int32) pullAnswer {
+		rig := newReadRig(t, approvedCaptureAfterFix, func(read int32) pullAnswer {
 			if read == 1 {
 				<-held
 			}
@@ -744,8 +779,58 @@ func TestTheAfterFixReadSurvivesItsFirstError(t *testing.T) {
 		rig.confirmedAndDeferred(t, 2)
 	})
 
-	t.Run("a request for a read ends the wait after a failed read of the record and reads at once", func(t *testing.T) {
+	t.Run("a failed read of the record for an issue with a fix stops at the retry bound and logs giving up", func(t *testing.T) {
+		rig := newReadRig(t, approvedCaptureAfterFix, func(int32) pullAnswer { return conflictingPull })
+		// Shorten the wait unit so all mergeStateRecordReadRetries retries finish quickly.
+		rig.w.mergeStateRetry = time.Millisecond
+		left := &atomic.Int32{}
+		left.Store(mergeStateRecordReadRetries + 10)
+		rig.w.records = failingRecordReads{Store: rig.w.records, left: left}
+		rig.start(t)
+		testwait.Eventually(t, "the climb to give up at the retry bound and end", func() bool {
+			return !owesCapture(rig.w) && len(rig.lines(t, climbFailed)) >= mergeStateRecordReadRetries+1
+		})
+		failed := rig.lines(t, climbFailed)
+		if len(failed) != mergeStateRecordReadRetries+1 {
+			t.Fatalf("the climb logged %d failed reads (%v), want %d retries plus 1 give-up", len(failed), failed, mergeStateRecordReadRetries)
+		}
+		giveUp := failed[len(failed)-1]
+		msg, _ := giveUp["msg"].(string)
+		if !strings.Contains(msg, "at the retry bound") || giveUp["retries"] != float64(mergeStateRecordReadRetries) || giveUp["bound"] != float64(mergeStateRecordReadRetries) {
+			t.Fatalf("the final log line = %v, want give-up at retry bound %d", giveUp, mergeStateRecordReadRetries)
+		}
+		if got := rig.reads.Load(); got != 0 {
+			t.Fatalf("GitHub was read %d times, want 0", got)
+		}
+		if got := left.Load(); got != 9 {
+			t.Fatalf("remaining failing record reads = %d, want 9 (exactly %d attempts made)", got, mergeStateRecordReadRetries+1)
+		}
+	})
+
+	t.Run("a failed read of the record for an issue with no fix ends the climb at once with nil", func(t *testing.T) {
 		rig := newReadRig(t, approvedCapture, func(int32) pullAnswer { return conflictingPull })
+		rig.w.mergeStateRetry = time.Millisecond
+		left := &atomic.Int32{}
+		left.Store(5)
+		rig.w.records = failingRecordReads{Store: rig.w.records, left: left}
+		rig.start(t)
+		testwait.Eventually(t, "the climb to log the failed read and end with no retry", func() bool {
+			return !owesCapture(rig.w) && len(rig.lines(t, climbFailed)) >= 1
+		})
+		failed := rig.lines(t, climbFailed)
+		if len(failed) != 1 || failed[0]["handedToBase"] != false {
+			t.Fatalf("the climb logged %v, want one failed read with handedToBase=false and no retries", failed)
+		}
+		if got := left.Load(); got != 4 {
+			t.Fatalf("remaining failing record reads = %d, want 4 (exactly 1 attempt, no retry)", got)
+		}
+		if got := rig.reads.Load(); got != 0 {
+			t.Fatalf("GitHub was read %d times, want 0", got)
+		}
+	})
+
+	t.Run("a request for a read ends the wait after a failed read of the record and reads at once", func(t *testing.T) {
+		rig := newReadRig(t, approvedCaptureAfterFix, func(int32) pullAnswer { return conflictingPull })
 		// A wait of a minute after the failure, which the request must end long before.
 		rig.w.mergeStateRetry = time.Minute
 		left := &atomic.Int32{}
