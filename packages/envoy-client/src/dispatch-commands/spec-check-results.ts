@@ -56,9 +56,6 @@ function specCheckResultLine(result: SpecCheckResult): string {
   return `- #${result.seq} ${printable(predicate.check)}: ${printable(predicate.verdict)}. Job ${printable(predicate.job)}, ${leg}, run ${printable(predicate.run.run_id)} attempt ${predicate.run.attempt}, commit ${printable(commit)}.`;
 }
 
-/** The stored results section of `dispatch results --project`: one line each, newest first as
- *  Dispatch serves them, or one line when none is stored; or the results array as JSON with
- *  `json`. */
 function specCheckResultsOutput(
   project: string,
   commit: string,
@@ -76,10 +73,8 @@ function specCheckResultsOutput(
 }
 
 /** One read Dispatch recorded of an attempt of a CI-results run at the commit, as `dispatch
- *  results --project --reads` lists it: the run and its attempt, the run's workflow file and
- *  event, the outcome, with a refusal's code and words or a recorded read's count of the results
- *  it wrote, and when Dispatch recorded the read. Each field is Dispatch's or GitHub's text, so
- *  each prints by the rule of a runner's log (`printable`), as a result line does. */
+ *  results --project --reads` lists it. Each field is Dispatch's or GitHub's text, so each
+ *  prints by the rule of a runner's log (`printable`), as a result line does. */
 function specCheckRunReadLine(read: SpecCheckRunRead): string {
   const run = `run ${printable(read.run_id)} attempt ${printable(String(read.attempt))}, ${printable(read.workflow_path)} on ${printable(read.event)}`;
   const outcome =
@@ -89,10 +84,8 @@ function specCheckRunReadLine(read: SpecCheckRunRead): string {
   return `- ${run}: ${outcome}. Read at ${printable(read.read_at)}.`;
 }
 
-/** `dispatch results --project --reads`: the reads Dispatch recorded of the project's CI-results
- *  runs at the commit, newest first as Dispatch serves them, or the `run_reads` array as JSON with
- *  `json`; one line when none is recorded, and another when the answer holds no `run_reads`, which
- *  a Dispatch build before them does not answer, in text and with `json` alike. */
+/** `reads` is undefined when talking to a Dispatch server that does not answer `run_reads`; both
+ *  text and `json` print the one-line notice for that case rather than an empty list. */
 function specCheckRunReadsOutput(
   project: string,
   commit: string,

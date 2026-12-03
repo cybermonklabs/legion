@@ -39,8 +39,7 @@ type RunKey struct {
 	RunID, Attempt int64
 }
 
-// SpecCheckRead is k in the wire shape of model.SpecCheckRead: the repository lowercased, the
-// run id as decimal text, and the attempt as an int.
+// SpecCheckRead is k in the wire shape of model.SpecCheckRead.
 func (k RunKey) SpecCheckRead() model.SpecCheckRead {
 	return model.SpecCheckRead{
 		Repository: strings.ToLower(k.Repository),

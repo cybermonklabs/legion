@@ -13,4 +13,4 @@ body: |-
   a transaction, so it takes no `ACCESS EXCLUSIVE` lock; its census answers 0.
 time: 2026-12-03T14:02:24Z
 custom:
-    Issue: INFRA-6586
+    Issue: pr6939

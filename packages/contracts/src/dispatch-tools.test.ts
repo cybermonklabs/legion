@@ -724,9 +724,10 @@ describe("dispatchToolSpecs", () => {
       "Exactly one of issue and project is required. With issue, the read prints the checks of the issue's Verification document. With project, it prints the results that CI jobs stored for checks of the spec files at commit, or with reads the reads Dispatch recorded of the project's CI-results runs at commit.";
     expect(refusal({})).toEqual([owner]);
     expect(refusal({ ...project, issue: "DSP-1" })).toEqual([owner]);
-    expect(refusal({ project: "ACME" })).toEqual([
-      "With project, the read needs commit, the 40-character lowercase hex commit whose results it prints.",
-    ]);
+    const missingCommit =
+      "With project, the read needs commit, the 40-character lowercase hex commit whose results, or with reads whose CI-results run reads, it prints.";
+    expect(refusal({ project: "ACME" })).toEqual([missingCommit]);
+    expect(refusal({ project: "ACME", reads: true })).toEqual([missingCommit]);
     expect(
       refusal({ ...project, at: project.commit, brief: true, as_of: "2026-11-10T12:00:00Z" })
     ).toEqual([

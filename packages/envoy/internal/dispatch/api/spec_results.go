@@ -54,9 +54,7 @@ type specCheckResultsQuery struct {
 // specCheckResults is the body GET /api/v1/projects/{key}/results answers: the results of the
 // project at the commit, and beside them every read Dispatch recorded of a CI-results run of the
 // project at that commit (specresults.ReadsAt), whatever ?check= keeps of the results, so a
-// refusal is read with its code and words through Dispatch itself. RunReads is a list, empty
-// where Dispatch recorded no read, and never null, as its schema says (nullable false). A client
-// that reads results alone reads the answer it read before RunReads.
+// refusal is read with its code and words through Dispatch itself.
 type specCheckResults struct {
 	Results  []model.SpecCheckResult  `json:"results"`
 	RunReads []model.SpecCheckRunRead `json:"run_reads" nullable:"false"`

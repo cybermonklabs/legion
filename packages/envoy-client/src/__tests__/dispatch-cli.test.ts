@@ -165,8 +165,8 @@ const storedRunReads = [
     read_at: "2026-11-16T10:00:00.5Z",
   },
 ];
-/** The run_reads the stand-in answers beside storedSpecResults, none where it is undefined, as a
- *  Dispatch build before them answers. */
+/** The run_reads the stand-in answers beside storedSpecResults, omitted when undefined to
+ *  exercise a Dispatch server that does not answer run_reads. */
 let specRunReads: unknown[] | undefined = storedRunReads;
 const specResultQueries: string[] = [];
 /** The query of each search the stand-in was asked. */
@@ -1313,10 +1313,6 @@ describe("the dispatch CLI", () => {
     ]);
   });
 
-  // --reads lists Dispatch's recorded reads of CI-results runs at the commit in place of results,
-  // or the run_reads array with --json; an empty list says none is recorded, and an answer with no
-  // run_reads (a Dispatch build before them) prints the same one-line notice in text and with
-  // --json alike.
   test("dispatch results --project --reads lists each recorded read of the commit, or says none", async () => {
     const listed = await run(
       ["results", "--project", "ACME", "--commit", SPEC_COMMIT, "--reads"],
@@ -1370,7 +1366,12 @@ describe("the dispatch CLI", () => {
     expect(specResultQueries).toEqual(Array(6).fill(`?commit=${SPEC_COMMIT}`));
   });
 
-  test("dispatch results refuses --reads with --check or --issue before any request", async () => {
+  test("dispatch results refuses --reads without --commit or with --check or --issue before any request", async () => {
+    const withoutCommit = await run(["results", "--project", "ACME", "--reads"], omp);
+    expect(withoutCommit.code, withoutCommit.stdout).toBe(2);
+    expect(withoutCommit.stdout).toContain(
+      "With project, the read needs commit, the 40-character lowercase hex commit whose results, or with reads whose CI-results run reads, it prints."
+    );
     const withCheck = await run(
       ["results", "--project", "ACME", "--commit", SPEC_COMMIT, "--reads", "--check", "p-1"],
       omp
