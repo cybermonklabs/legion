@@ -158,7 +158,7 @@ export type {
   HostBlockRenderer,
 } from './block-schema';
 export type { StoredMark } from 'proof-sdk-upstream/src/editor/plugins/marks';
-export { BLOCK_ID_ATTR, BLOCK_ID_DOM_ATTR, blockIdOf, isIdentifiedBlock, setBlockIdGenerator } from './editor/schema/block-ids';
+export { BLOCK_ID_ATTR, BLOCK_ID_DOM_ATTR, blockIdOf, isIdentifiedBlock } from './editor/schema/block-ids';
 export { createTypedBlockCommands } from './typed-block-commands';
 export type {
   TypedBlockAttributeValue,
