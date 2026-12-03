@@ -152,7 +152,7 @@ type outboxDispatch struct {
 func (d *outboxDispatch) ListIssues(context.Context, string, []string) ([]dispatch.IssueSummary, error) {
 	return nil, nil
 }
-func (d *outboxDispatch) GetIssue(context.Context, string) (dispatch.Issue, error) {
+func (d *outboxDispatch) IssueRow(context.Context, string) (dispatch.Issue, error) {
 	return d.issue, d.getErr
 }
 
@@ -223,11 +223,23 @@ func (d *outboxDispatch) PutDesignGates(context.Context, string, []dispatch.Desi
 // upload answers the slug Dispatch files the name under, which for a message's document is its
 // name (record.MessageArtifact), a read of a plan document at a version finds none, since no
 // executor of the outbox reads one, and a read of an ask by its id Dispatch's 404, since it keeps
-// no ask either. It also takes every role-holder publication and keeps none, and lists no parked
-// labelled issue, so a person's approval prepared over it queues nothing. Every fake of the client
-// that no test drives through a message's document, an ask's read, a role-holder publication or a
-// person's handover by approval embeds it.
+// no ask either. The results read answers an issue with no Verification document, so no check,
+// and the read of an issue's children no child. It also takes every role-holder publication and
+// keeps none, and lists no parked labelled issue, so a person's approval prepared over it queues
+// nothing. Every fake of the client that no test drives through a message's document, the results
+// read, the children's read, an ask's read, a role-holder publication or a person's handover by
+// approval embeds it.
 type noArtifacts struct{}
+
+func (noArtifacts) IssueResults(_ context.Context, key string) (dispatch.IssueResults, error) {
+	return dispatch.IssueResults{Issue: key, Checks: []dispatch.CheckBlock{}}, nil
+}
+func (noArtifacts) IssueResultsAt(_ context.Context, key, _ string) (dispatch.IssueResults, error) {
+	return dispatch.IssueResults{Issue: key, Checks: []dispatch.CheckBlock{}}, nil
+}
+func (noArtifacts) IssueChildren(context.Context, string) ([]dispatch.IssueChild, error) {
+	return nil, nil
+}
 
 func (noArtifacts) Artifacts(context.Context, string) ([]dispatch.Artifact, error) {
 	return nil, nil
@@ -2338,10 +2350,11 @@ func TestAResidentWorkerIsHandedItsNewPhaseNotATaskLeftPendingFromTheLast(t *tes
 			issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: "LEGION-208", Title: "Workflow", Phase: phase.Reviewing, Generation: 1, Status: "needs_review"}
 			putOutboxIssue(t, pool, records, issue)
 			// The issue is at work in every phase this drives — reviewing, implementing, testing,
-			// retro — and the row seeded here covers the three that keep one (record.PhaseKeepsSlot),
-			// so each start of those is delivered as soon as the drain reaches it. The retro start
-			// waits for no row at all: retro keeps none, so that start carries no mark and is
-			// claimable the moment it commits (record.PhaseKeepsSlot, workflow.StartOrOwe).
+			// retro — and the row seeded here covers the three that keep one
+			// (record.SlotRule.PhaseKeepsSlot), so each start of those is delivered as soon as the
+			// drain reaches it. The retro start waits for no row at all: retro keeps none, so that
+			// start carries no mark and is claimable the moment it commits
+			// (record.SlotRule.PhaseKeepsSlot, workflow.StartOrOwe).
 			holdSlot(t, pool, issue.Key)
 			// The head is spelled as GitHub spells one, since a review the review App submits
 			// decides a round only when its Legion footer names the pull request's head
@@ -2721,7 +2734,8 @@ func TestPhaseHoldsAnswersFromTheIssuesCurrentPhase(t *testing.T) {
 		{name: "an issue the workflow never recorded", issue: "LEGION-999", queuedFor: phase.Implementing, generation: 1, want: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := holds(context.Background(), tc.issue, tc.queuedFor, tc.generation)
+			got, err := holds(context.Background(), supervise.Claim{Issue: tc.issue, Role: claim.RoleImplementer},
+				supervise.Delivery{Phase: tc.queuedFor, Generation: tc.generation})
 			if err != nil {
 				t.Fatalf("phaseHolds: %v", err)
 			}
@@ -2735,7 +2749,8 @@ func TestPhaseHoldsAnswersFromTheIssuesCurrentPhase(t *testing.T) {
 		Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: "LEGION", Title: "phase holds",
 		Phase: phase.Testing, Generation: 2, Status: "testing", Rank: "00000",
 	})
-	implementing, err := holds(context.Background(), "LEGION-208", phase.Implementing, 2)
+	implementing, err := holds(context.Background(), supervise.Claim{Issue: "LEGION-208", Role: claim.RoleImplementer},
+		supervise.Delivery{Phase: phase.Implementing, Generation: 2})
 	if err != nil {
 		t.Fatalf("phaseHolds after the phase moved: %v", err)
 	}

@@ -89,6 +89,62 @@ func mapJSON(id string, destination string) string {
 
 func registry(id string) string { return manifest.RegistryDir + "/" + id + "/manifest.json" }
 
+// Read returns the map together with the repository-relative directory that held it, so callers
+// can preserve that exact tree directory without rebuilding a path from the map ID.
+func TestReadReturnsLoadedMapAndDirectory(t *testing.T) {
+	testrepo.Isolate(t)
+	ctx := context.Background()
+	id := "20261201120000-read"
+	dir := testrepo.Init(t, map[string]string{
+		"src/a.txt":  "a\n",
+		registry(id): mapJSON(id, "dst"),
+	})
+	r, err := gitx.Open(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	head := testrepo.Git(t, dir, "rev-parse", "HEAD")
+
+	loaded, err := manifest.Read(ctx, r, head, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.ID != id || loaded.Dir != manifest.RegistryDir+"/"+id || loaded.Registry == "" {
+		t.Fatalf("Read = map %q at %q with registry %q; want map %q, directory %q and its tree", loaded.ID, loaded.Dir, loaded.Registry, id, manifest.RegistryDir+"/"+id)
+	}
+}
+
+// A missing map reports the Git object that was read without presenting its repository path raw.
+func TestReadMissingMapKeepsGitDiagnosticSafe(t *testing.T) {
+	testrepo.Isolate(t)
+	ctx := context.Background()
+	dir := testrepo.Init(t, map[string]string{"src/a.txt": "a\n"})
+	r, err := gitx.Open(ctx, dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	head := testrepo.Git(t, dir, "rev-parse", "HEAD")
+	id := "ordinary map café"
+	file := registry(id)
+
+	_, err = manifest.Read(ctx, r, head, id)
+	var refusal *refuse.Refusal
+	if !errors.As(err, &refusal) || refusal.Kind != "no-move-map" {
+		t.Fatalf("Read missing map = %v, want no-move-map refusal", err)
+	}
+	var output strings.Builder
+	if code := refuse.Print(&output, err); code != 1 {
+		t.Fatalf("Print missing map returned %d, want 1", code)
+	}
+	diagnostic := output.String()
+	if strings.Contains(diagnostic, file) {
+		t.Fatalf("missing-map diagnostic contains raw path %q: %q", file, diagnostic)
+	}
+	if object := refuse.Path(head + ":" + file); !strings.Contains(diagnostic, object) {
+		t.Fatalf("missing-map diagnostic does not identify Git object argument %q: %q", object, diagnostic)
+	}
+}
+
 // The maps a carry applies are the registry directories the target holds and the base does not,
 // read from the target, in the order the target's first-parent history added them: a map a
 // backdated branch added in a merge comes after the one main took first, a map only the branch
@@ -169,13 +225,17 @@ func TestManifestEnumerationFromTargetHistory(t *testing.T) {
 	// One commit that is no merge and adds two maps gives no order between them: refused.
 	testrepo.Git(t, dir, "checkout", "-q", "-b", "both", base)
 	both := testrepo.Commit(t, dir, map[string]string{
-		registry("20261201150000-c"): mapJSON("20261201150000-c", "dst-c"),
-		registry("20261201160000-d"): mapJSON("20261201160000-d", "dst-d"),
+		registry("20261201150000-café"): mapJSON("20261201150000-café", "dst-c"),
+		registry("20261201160000-d"):    mapJSON("20261201160000-d", "dst-d"),
 	}, nil, "two maps in one commit")
 	_, err = manifest.Enumerate(ctx, r, base, both)
 	var refusal *refuse.Refusal
 	if !errors.As(err, &refusal) || refusal.Kind != "unordered-move-map" || !strings.Contains(refusal.Reason, both) {
 		t.Fatalf("Enumerate over one commit adding two maps = %v, want an unordered-move-map refusal naming %s", err, both)
+	}
+	wantSubject := manifest.RegistryDir + `/{"20261201150000-caf\u00e9", "20261201160000-d"}`
+	if refusal.Subject != wantSubject {
+		t.Fatalf("unordered-move-map subject = %q, want %q", refusal.Subject, wantSubject)
 	}
 }
 

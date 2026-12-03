@@ -2,12 +2,16 @@ package check_test
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/tools/moves/internal/check"
 	"github.com/sjawhar/legion/tools/moves/internal/gitx"
 	"github.com/sjawhar/legion/tools/moves/internal/manifest"
+	"github.com/sjawhar/legion/tools/moves/internal/refuse"
 	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
 )
 
@@ -59,7 +63,7 @@ func loaded(t *testing.T, x repo, head string) manifest.Loaded {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return manifest.Loaded{Manifest: m, Dir: manifest.RegistryDir + "/" + moveID}
+	return m
 }
 
 // commitOn commits tree on parents and returns the commit.
@@ -127,11 +131,112 @@ func TestMoveRegeneratesItsWriteSet(t *testing.T) {
 			if err == nil {
 				t.Fatal("CheckRegenerates passed")
 			}
+			var mismatch *check.RegenerationMismatch
+			if !errors.As(err, &mismatch) {
+				t.Fatalf("CheckRegenerates returned %T, want a regeneration mismatch: %v", err, err)
+			}
 			if !strings.Contains(err.Error(), tc.says) {
 				t.Fatalf("CheckRegenerates failed with %q, which names no %s", err, tc.says)
 			}
 		})
 	}
+}
+
+// A move map mismatch is distinct from history that cannot identify one base: unrelated
+// histories, a shallow checkout hiding shared history and a criss-cross history preserve their
+// history-specific refusals and recovery advice.
+func TestCheckKeepsHistoryRefusalsDistinctFromRegenerationMismatch(t *testing.T) {
+	testrepo.Isolate(t)
+	ctx := context.Background()
+
+	t.Run("no merge base", func(t *testing.T) {
+		x := newRepo(t)
+		move := testrepo.MoveCommit(t, x.r, x.main, asksMap())
+		unrelated := commitOn(t, x, x.main+"^{tree}")
+
+		err := check.CheckRegenerates(ctx, x.r, move, unrelated, loaded(t, x, move))
+		var refusal *refuse.Refusal
+		if !errors.As(err, &refusal) || refusal.Kind != "no-merge-base" {
+			t.Fatalf("CheckRegenerates with unrelated histories = %T %v, want no-merge-base refusal", err, err)
+		}
+	})
+
+	t.Run("shallow checkout without a visible merge base", func(t *testing.T) {
+		source := newRepo(t)
+		testrepo.Git(t, source.dir, "checkout", "-q", "-b", "move", source.main)
+		data, err := json.Marshal(asksMap())
+		if err != nil {
+			t.Fatal(err)
+		}
+		head := testrepo.Commit(t, source.dir, map[string]string{
+			manifest.RegistryDir + "/" + moveID + "/manifest.json": string(data) + "\n",
+		}, nil, "move map")
+		testrepo.Git(t, source.dir, "checkout", "-q", "main")
+		target := testrepo.Commit(t, source.dir, map[string]string{"README.md": "target\n"}, nil, "target")
+		if got := testrepo.Git(t, source.dir, "merge-base", head, target); got != source.main {
+			t.Fatalf("source history merge base = %s, want %s", got, source.main)
+		}
+
+		parent := t.TempDir()
+		shallow := filepath.Join(parent, "shallow")
+		testrepo.Git(t, parent, "clone", "-q", "--no-local", "--depth=1", "--no-single-branch", source.dir, shallow)
+		testrepo.Git(t, shallow, "remote", "add", "backup", source.dir)
+		testrepo.Git(t, shallow, "checkout", "-q", "--detach", "origin/move")
+		if got := testrepo.Git(t, shallow, "rev-parse", "--is-shallow-repository"); got != "true" {
+			t.Fatalf("clone shallow state = %q, want true", got)
+		}
+		if got, err := testrepo.Try(shallow, "git", "merge-base", "HEAD", "origin/main"); err == nil || got != "" {
+			t.Fatalf("shallow checkout unexpectedly has visible merge base %q: %v", got, err)
+		}
+		r, err := gitx.Open(ctx, shallow)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		err = check.CheckRegenerates(ctx, r, "HEAD", "origin/main", loaded(t, repo{dir: shallow, r: r}, "HEAD"))
+		var refusal *refuse.Refusal
+		if !errors.As(err, &refusal) || refusal.Kind != "incomplete-history" {
+			t.Fatalf("CheckRegenerates with hidden shared history = %T %v, want incomplete-history refusal", err, err)
+		}
+		_, quoted, _ := strings.Cut(refusal.Next, "`")
+		command, _, _ := strings.Cut(quoted, "`")
+		args := strings.Fields(strings.ReplaceAll(command, "<remote>", "origin"))
+		if len(args) < 2 || args[0] != "git" || args[1] != "fetch" {
+			t.Fatalf("shallow history recovery did not provide a Git fetch command: %q", refusal.Next)
+		}
+		testrepo.Git(t, shallow, args[1:]...)
+		if got := testrepo.Git(t, shallow, "merge-base", "HEAD", "origin/main"); got != source.main {
+			t.Fatalf("merge base after following recovery = %q, want %q", got, source.main)
+		}
+	})
+
+	t.Run("multiple merge bases", func(t *testing.T) {
+		x := newRepo(t)
+		base := x.main
+		first := commitOn(t, x, edit(t, x, base+"^{tree}", map[string]string{"README.md": "first\n"}), base)
+
+		testrepo.Git(t, x.dir, "checkout", "-q", "-b", "move", base)
+		move := testrepo.MoveCommit(t, x.r, base, asksMap())
+		testrepo.Git(t, x.dir, "update-ref", "refs/heads/move", move)
+		testrepo.Git(t, x.dir, "reset", "--hard", move)
+		testrepo.Git(t, x.dir, "merge", "-q", "--no-edit", first)
+		head := testrepo.Git(t, x.dir, "rev-parse", "HEAD")
+
+		testrepo.Git(t, x.dir, "checkout", "-q", "main")
+		testrepo.Git(t, x.dir, "update-ref", "refs/heads/main", first)
+		testrepo.Git(t, x.dir, "reset", "--hard", first)
+		testrepo.Git(t, x.dir, "merge", "-q", "--no-edit", move)
+		target := testrepo.Git(t, x.dir, "rev-parse", "HEAD")
+
+		err := check.CheckRegenerates(ctx, x.r, head, target, loaded(t, x, head))
+		var refusal *refuse.Refusal
+		if !errors.As(err, &refusal) || refusal.Kind != "multiple-merge-bases" {
+			t.Fatalf("CheckRegenerates with criss-cross history = %T %v, want multiple-merge-bases refusal", err, err)
+		}
+		if !strings.Contains(refusal.Next, "merge or rebuild") {
+			t.Fatalf("multiple-merge-bases guidance is not history-specific: %q", refusal.Next)
+		}
+	})
 }
 
 // After main moved on and added a file under the move's source directory and a caller of the old

@@ -17,6 +17,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/sjawhar/legion/tools/moves/internal/refuse"
 )
 
 // Repo is one checkout: Dir is its root, and GitDir is git's store for it, which in a jj
@@ -28,6 +30,11 @@ type Repo struct {
 	JJ, Colocated bool
 }
 
+type quotedCause struct{ error }
+
+func (e quotedCause) Error() string { return refuse.Path(e.error.Error()) }
+func (e quotedCause) Unwrap() error { return e.error }
+
 // Open finds the innermost checkout that holds dir. A jj workspace is chosen when `jj root`
 // answers for dir and its root is the git toplevel or lies below it (a colocated workspace is a
 // git checkout too); a git checkout nested inside a jj workspace, such as a git worktree made
@@ -38,7 +45,7 @@ type Repo struct {
 func Open(ctx context.Context, dir string) (*Repo, error) {
 	abs, err := filepath.Abs(dir)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("make absolute path %s: %w", refuse.Path(dir), quotedCause{err})
 	}
 	cmd := exec.CommandContext(ctx, "git", "rev-parse", "--show-toplevel", "--absolute-git-dir")
 	cmd.Dir = abs
@@ -49,7 +56,7 @@ func Open(ctx context.Context, dir string) (*Repo, error) {
 	var lines []string
 	if gitErr == nil {
 		if lines = strings.Split(strings.TrimSpace(string(out)), "\n"); len(lines) != 2 {
-			return nil, fmt.Errorf("git rev-parse --show-toplevel --absolute-git-dir in %s answered %q", abs, out)
+			return nil, fmt.Errorf("git rev-parse --show-toplevel --absolute-git-dir in %s answered %s", refuse.Path(abs), refuse.Path(string(out)))
 		}
 	}
 	if root, err := jjLine(ctx, abs, "root"); err == nil && root != "" && (gitErr != nil || within(root, lines[0])) {
@@ -58,12 +65,12 @@ func Open(ctx context.Context, dir string) (*Repo, error) {
 		}
 		store, err := jjLine(ctx, root, "git", "root")
 		if err != nil {
-			return nil, fmt.Errorf("%s is a jj workspace whose git store jj does not name: %w", root, err)
+			return nil, fmt.Errorf("%s is a jj workspace whose git store jj does not name: %w", refuse.Path(root), err)
 		}
 		return &Repo{Dir: root, GitDir: store, JJ: true}, nil
 	}
 	if gitErr != nil {
-		return nil, fmt.Errorf("%s is in no git checkout or jj workspace: %w: %s", abs, gitErr, strings.TrimSpace(stderr.String()))
+		return nil, fmt.Errorf("%s is in no git checkout or jj workspace: %w", refuse.Path(abs), commandError("git", cmd.Args[1:], gitErr, stderr.String()))
 	}
 	return &Repo{Dir: lines[0], GitDir: lines[1]}, nil
 }
@@ -86,7 +93,7 @@ func jjLine(ctx context.Context, dir string, args ...string) (string, error) {
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
-		return "", fmt.Errorf("jj %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+		return "", commandError("jj", args, err, stderr.String())
 	}
 	return strings.TrimSpace(string(out)), nil
 }
@@ -116,15 +123,26 @@ func environment(extra []string) []string {
 	return append(env, extra...)
 }
 
-// exitError is a git command that ran and exited non-zero.
+// exitError describes a subprocess that ran but exited unsuccessfully.
 type exitError struct {
-	args   []string
-	code   int
-	stderr string
+	program string
+	args    []string
+	exit    *exec.ExitError
+	stderr  string
 }
 
 func (e *exitError) Error() string {
-	return fmt.Sprintf("git %s: exit status %d: %s", strings.Join(e.args, " "), e.code, e.stderr)
+	return fmt.Sprintf("%s %s: %s: %s", e.program, refuse.Paths(e.args), e.exit, refuse.Path(e.stderr))
+}
+
+func (e *exitError) Unwrap() error { return e.exit }
+
+func commandError(program string, args []string, err error, stderr string) error {
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		return &exitError{program: program, args: args, exit: exit, stderr: strings.TrimSpace(stderr)}
+	}
+	return fmt.Errorf("%s %s: %w", program, refuse.Paths(args), quotedCause{err})
 }
 
 // exec runs git with args, stdin as its standard input, and extra appended to the environment.
@@ -140,11 +158,7 @@ func (r *Repo) exec(ctx context.Context, extra []string, stdin []byte, args ...s
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
-		var exit *exec.ExitError
-		if errors.As(err, &exit) {
-			return stdout.Bytes(), &exitError{args: args, code: exit.ExitCode(), stderr: strings.TrimSpace(stderr.String())}
-		}
-		return nil, fmt.Errorf("git %s: %w", strings.Join(args, " "), err)
+		return stdout.Bytes(), commandError("git", args, err, stderr.String())
 	}
 	return stdout.Bytes(), nil
 }
@@ -162,11 +176,11 @@ func (r *Repo) Line(ctx context.Context, args ...string) (string, error) {
 	return strings.TrimSpace(string(out)), err
 }
 
-// exitCode is the exit status of a git command that ran and failed, or -1.
+// exitCode is the exit status of a subprocess that ran and failed, or -1.
 func exitCode(err error) int {
-	var exit *exitError
+	var exit *exec.ExitError
 	if errors.As(err, &exit) {
-		return exit.code
+		return exit.ExitCode()
 	}
 	return -1
 }
@@ -203,6 +217,87 @@ func (r *Repo) MergeBases(ctx context.Context, a, b string) ([]string, error) {
 	return strings.Fields(string(out)), nil
 }
 
+// SingleMergeBase returns the sole merge base of head and target. It preserves unreadable or
+// incomplete history, unrelated histories and criss-cross histories as distinct refusals, so
+// callers do not report a failed history read as a verified tree difference.
+func (r *Repo) SingleMergeBase(ctx context.Context, head, target string) (string, error) {
+	bases, err := r.MergeBases(ctx, head, target)
+	if err != nil {
+		return "", &refuse.Refusal{
+			Kind:    "cannot-read-merge-base",
+			Subject: Short(head),
+			Reason:  fmt.Sprintf("cannot read one merge base of %s and %s (shallow history: %s): %v", head, target, r.shallowState(ctx), err),
+			Next:    r.HistoryRecovery(ctx),
+		}
+	}
+	switch len(bases) {
+	case 1:
+		return bases[0], nil
+	case 0:
+		if shallow := r.shallowState(ctx); shallow != "false" {
+			history := "shallow"
+			if shallow != "true" {
+				history = "of unknown completeness"
+			}
+			return "", &refuse.Refusal{
+				Kind:    "incomplete-history",
+				Subject: Short(head),
+				Reason:  fmt.Sprintf("the branch %s and target %s have no visible merge base in this checkout, whose history is %s", Short(head), Short(target), history),
+				Next:    r.HistoryRecovery(ctx),
+			}
+		}
+		return "", &refuse.Refusal{
+			Kind:    "no-merge-base",
+			Subject: Short(head),
+			Reason:  fmt.Sprintf("the branch %s and the target %s share no history", Short(head), Short(target)),
+			Next:    "rerun this command with a target that shares the branch's history",
+		}
+	default:
+		return "", &refuse.Refusal{
+			Kind:    "multiple-merge-bases",
+			Subject: strings.Join(bases, ", "),
+			Reason:  fmt.Sprintf("the branch and the target have %d merge bases (a criss-cross history), and choosing one can silently drop changes", len(bases)),
+			Next:    "merge or rebuild the branch's edits onto the target by hand, then run the command again",
+		}
+	}
+}
+
+func (r *Repo) shallowState(ctx context.Context) string {
+	shallow, err := r.Line(ctx, "rev-parse", "--is-shallow-repository")
+	if err != nil {
+		return "unknown"
+	}
+	return shallow
+}
+
+// HistoryRecovery names a way to recover missing history. A jj fetch cannot deepen
+// a shallow non-colocated store, so that workspace needs a complete checkout.
+func (r *Repo) HistoryRecovery(ctx context.Context) string {
+	jjStore := r.JJ && !r.Colocated
+	if jjStore && r.shallowState(ctx) == "true" {
+		return "run the command again from a complete Git checkout or a colocated jj workspace; Jujutsu cannot unshallow this non-colocated workspace's Git store"
+	}
+
+	remotes, err := r.Line(ctx, "remote")
+	checkout := "this checkout"
+	if jjStore {
+		checkout = "this jj workspace"
+	}
+	if err != nil {
+		return "run the command again from a checkout with complete history; " + checkout + "'s remote configuration could not be read"
+	}
+	if remotes == "" {
+		return "run the command again from a checkout with complete history; " + checkout + " has no configured remote that can provide the missing history"
+	}
+	if jjStore {
+		return "run `jj git fetch --all-remotes` with a configured remote that holds both histories, then run the command again"
+	}
+	if r.shallowState(ctx) == "true" {
+		return "run `git fetch --unshallow <remote>` with a configured remote that holds both histories, then run the command again"
+	}
+	return "run `git fetch --all`; if Git still cannot read the history, use a fresh checkout with complete history"
+}
+
 // IsAncestor reports whether commit a is an ancestor of commit b, or b itself.
 func (r *Repo) IsAncestor(ctx context.Context, a, b string) (bool, error) {
 	_, err := r.Run(ctx, nil, "merge-base", "--is-ancestor", a, b)
@@ -232,7 +327,7 @@ func (r *Repo) LsTree(ctx context.Context, tree string) ([]Entry, error) {
 		meta, path, ok := strings.Cut(record, "\t")
 		fields := strings.Fields(meta)
 		if !ok || len(fields) != 3 {
-			return nil, fmt.Errorf("git ls-tree %s printed %q, which is no entry", tree, record)
+			return nil, fmt.Errorf("git ls-tree %s printed %+q, which is no entry", tree, record)
 		}
 		entries = append(entries, Entry{Mode: fields[0], Type: fields[1], OID: fields[2], Path: path})
 	}
@@ -267,11 +362,11 @@ func (r *Repo) Blobs(ctx context.Context, oids []string) (map[string][]byte, err
 		}
 		fields := strings.Fields(header)
 		if len(fields) != 3 || fields[1] != "blob" {
-			return nil, fmt.Errorf("git cat-file --batch answered %q for %s, which is no blob", strings.TrimSpace(header), oid)
+			return nil, fmt.Errorf("git cat-file --batch answered %+q for %s, which is no blob", strings.TrimSpace(header), oid)
 		}
 		size, err := strconv.Atoi(fields[2])
 		if err != nil {
-			return nil, fmt.Errorf("git cat-file --batch answered %q for %s: %w", strings.TrimSpace(header), oid, err)
+			return nil, fmt.Errorf("git cat-file --batch answered %+q for %s: %w", strings.TrimSpace(header), oid, quotedCause{err})
 		}
 		content := make([]byte, size)
 		if _, err := io.ReadFull(reader, content); err != nil {
@@ -411,8 +506,9 @@ func (r *Repo) asCommit(ctx context.Context, rev string) (string, error) {
 	return r.CommitTree(ctx, scratchIdentity, rev, nil, "legion-carry: a tree for merge-tree\n")
 }
 
-// Stage is one unmerged index entry that merge-tree reports: its mode, its object, its stage (1
-// the base, 2 ours, 3 theirs) and its path.
+// Stage is one unmerged entry merge-tree reports: its mode, object, path and stage number. The
+// number is merge-tree's representation (1 base, 2 first input, 3 second input), not a Git index
+// role; an adapter translates it before writing the index.
 type Stage struct {
 	Mode   string
 	OID    string
@@ -455,7 +551,7 @@ func (r *Repo) MergeTree(ctx context.Context, base, ours, theirs string) (MergeR
 	records := strings.Split(string(out), "\x00")
 	result := MergeResult{Tree: records[0], Clean: clean}
 	if result.Tree == "" {
-		return MergeResult{}, fmt.Errorf("git merge-tree printed no tree: %q", out)
+		return MergeResult{}, fmt.Errorf("git merge-tree printed no tree: %+q", out)
 	}
 	for _, record := range records[1:] {
 		if record == "" {
@@ -464,11 +560,11 @@ func (r *Repo) MergeTree(ctx context.Context, base, ours, theirs string) (MergeR
 		meta, path, ok := strings.Cut(record, "\t")
 		fields := strings.Fields(meta)
 		if !ok || len(fields) != 3 {
-			return MergeResult{}, fmt.Errorf("git merge-tree printed %q, which is no unmerged entry", record)
+			return MergeResult{}, fmt.Errorf("git merge-tree printed %+q, which is no unmerged entry", record)
 		}
 		number, err := strconv.Atoi(fields[2])
 		if err != nil || number < 1 || number > 3 {
-			return MergeResult{}, fmt.Errorf("git merge-tree printed %q, whose stage is not 1, 2 or 3", record)
+			return MergeResult{}, fmt.Errorf("git merge-tree printed %+q, whose stage is not 1, 2 or 3", record)
 		}
 		result.Stages = append(result.Stages, Stage{Mode: fields[0], OID: fields[1], Number: number, Path: path})
 		if !slices.Contains(result.Conflicted, path) {
@@ -479,7 +575,7 @@ func (r *Repo) MergeTree(ctx context.Context, base, ours, theirs string) (MergeR
 		return MergeResult{}, fmt.Errorf("git merge-tree reported a conflict and named no unmerged path")
 	}
 	if clean && len(result.Stages) > 0 {
-		return MergeResult{}, fmt.Errorf("git merge-tree exited 0 and named unmerged paths: %v", result.Conflicted)
+		return MergeResult{}, fmt.Errorf("git merge-tree exited 0 and named unmerged paths: %s", refuse.Paths(result.Conflicted))
 	}
 	return result, nil
 }
@@ -510,7 +606,7 @@ func (r *Repo) Grep(ctx context.Context, tree string, fixed []string, pathspecs 
 		}
 		_, path, ok := strings.Cut(record, ":")
 		if !ok {
-			return nil, fmt.Errorf("git grep printed %q, which names no path of %s", record, tree)
+			return nil, fmt.Errorf("git grep printed %+q, which names no path of %s", record, tree)
 		}
 		paths = append(paths, path)
 	}

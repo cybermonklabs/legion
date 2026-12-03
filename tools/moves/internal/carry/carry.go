@@ -70,7 +70,7 @@ func Run(ctx context.Context, o Options, stdout io.Writer) (Result, error) {
 		}
 		_, _ = fmt.Fprintf(stdout, "legion-carry: --base %s: these commits of the base, which %s does not hold, are treated as already in %s:\n", gitx.Short(base), target, target)
 		for line := range strings.Lines(string(held)) {
-			_, _ = fmt.Fprintf(stdout, "  %s", line)
+			_, _ = fmt.Fprintf(stdout, "  %s\n", refuse.Path(strings.TrimSuffix(line, "\n")))
 		}
 	}
 	if base == upstream {
@@ -130,7 +130,7 @@ func Run(ctx context.Context, o Options, stdout io.Writer) (Result, error) {
 	result.Exit = 2
 	_, _ = fmt.Fprintf(stdout, "legion-carry: CONFLICT: %d path(s) left for you to resolve:\n", len(merged.Conflicted))
 	for _, p := range merged.Conflicted {
-		_, _ = fmt.Fprintf(stdout, "  %s\n", p)
+		_, _ = fmt.Fprintf(stdout, "  %s\n", refuse.Path(p))
 	}
 	_, _ = fmt.Fprintf(stdout, "Next: %s\n", co.Next(vcs.Conflicted, m))
 	return result, nil
@@ -166,21 +166,5 @@ func mergeBase(ctx context.Context, r *gitx.Repo, explicit, head, upstream strin
 		}
 		return base, nil
 	}
-	bases, err := r.MergeBases(ctx, head, upstream)
-	if err != nil {
-		return "", err
-	}
-	switch len(bases) {
-	case 1:
-		return bases[0], nil
-	case 0:
-		return "", &refuse.Refusal{Kind: "no-merge-base", Subject: gitx.Short(head), Reason: fmt.Sprintf("the branch %s and the target %s share no history", gitx.Short(head), gitx.Short(upstream)),
-			Next: "carry onto a target the branch was made from"}
-	}
-	return "", &refuse.Refusal{
-		Kind:    "multiple-merge-bases",
-		Subject: strings.Join(bases, ", "),
-		Reason:  fmt.Sprintf("the branch and the target have %d merge bases (a criss-cross history), and choosing one can silently drop changes", len(bases)),
-		Next:    "merge or rebuild the branch's edits onto the target by hand; legion-carry carries a history with one merge base",
-	}
+	return r.SingleMergeBase(ctx, head, upstream)
 }

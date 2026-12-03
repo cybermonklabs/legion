@@ -1,0 +1,20 @@
+Description: declare gnulib's openat2 with tar 1.35's 3-argument _GL_FUNCDECL_SYS
+ Ubuntu's CVE-2025-45582-gnulib-1.patch backports gnulib's openat2 module, whose
+ declaration in gnu/fcntl.in.h passes a newer gnulib's 4 arguments to _GL_FUNCDECL_SYS;
+ tar 1.35's own c++defs.h takes 3. That declaration compiles only where the C library
+ has no openat2 wrapper, so Ubuntu's build on glibc 2.43 never compiles it, and its tar
+ calls glibc's openat2, which fails where the call answers ENOSYS. This build compiles
+ gnulib's openat2, with its ENOSYS fallback, so it needs the declaration.
+Bug-Ubuntu: https://bugs.launchpad.net/ubuntu/+source/tar/+bug/2166326/comments/5
+---
+--- a/gnu/fcntl.in.h
++++ b/gnu/fcntl.in.h
+@@ -264,7 +264,7 @@
+ # if !@HAVE_OPENAT2@
+ _GL_FUNCDECL_SYS (openat2, int,
+                   (int fd, char const *file, struct open_how const *how,
+-                   size_t size),
++                   size_t size)
+                   _GL_ARG_NONNULL ((2, 3)));
+ # endif
+ _GL_CXXALIAS_SYS (openat2, int,

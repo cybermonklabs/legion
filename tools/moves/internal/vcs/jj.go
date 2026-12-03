@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"slices"
-	"strconv"
 	"strings"
 	"sync/atomic"
 
@@ -49,6 +48,24 @@ func (j *jjCheckout) one(ctx context.Context, revset, template string) (string, 
 
 func (j *jjCheckout) quotedRoot() string { return shellQuoted(j.root) }
 
+func nulPaths(listed string) []string {
+	var paths []string
+	for path := range strings.SplitSeq(listed, "\x00") {
+		if path != "" {
+			paths = append(paths, path)
+		}
+	}
+	return paths
+}
+
+func (j *jjCheckout) changed(ctx context.Context, rev string) ([]string, error) {
+	listed, err := j.jj(ctx, "log", "--no-graph", "-r", rev, "-T", `diff.files().map(|entry| entry.path() ++ "\0").join("")`)
+	if err != nil {
+		return nil, err
+	}
+	return nulPaths(listed), nil
+}
+
 // Refuse refuses, in a colocated workspace, a git operation in progress, checked before any jj
 // command that loads the workspace (jj's own snapshot can clear git's rebase state); then a
 // working-copy commit with a conflict, one that is a merge already, one that holds changes of its
@@ -80,12 +97,12 @@ func (j *jjCheckout) Refuse(ctx context.Context) error {
 			Reason: "the working-copy commit @ is a merge already, and the carry makes the merge itself",
 			Next:   fmt.Sprintf("`jj -R %s abandon @`, then `jj -R %s new %s`, and run legion-carry again", root, root, gitx.Short(parents[0]))}
 	case !empty:
-		changed, err := j.jj(ctx, "diff", "--summary", "-r", "@")
+		changed, err := j.changed(ctx, "@")
 		if err != nil {
 			return err
 		}
 		return &refuse.Refusal{Kind: "dirty-working-copy", Subject: j.root,
-			Reason: "the working-copy commit @ holds changes of its own, and the carry starts from an empty working copy on the branch:\n" + strings.TrimRight(changed, "\n"),
+			Reason: "the working-copy commit @ holds changes of its own, and the carry starts from an empty working copy on the branch:\n" + refuse.Paths(changed),
 			Next:   fmt.Sprintf("describe them with `jj -R %s describe -m <message>` and run `jj -R %s new`, then run legion-carry again", root, root)}
 	}
 	if headConflict, err := j.one(ctx, "@-", "conflict"); err != nil {
@@ -338,7 +355,7 @@ func (j *jjCheckout) WriteConflict(ctx context.Context, m Merge) error {
 		clean, err = j.mergedClean(ctx, jjMerge, paths)
 	}
 	if err == nil && len(clean) > 0 {
-		if base, err = conflictTree(ctx, j.repo, m, stageBase, clean); err == nil {
+		if base, err = conflictTree(ctx, j.repo, m, mergeTreeBaseStage, clean); err == nil {
 			var made []string
 			jjMerge, made, err = j.mergeSides(ctx, env, m, base, branch, target)
 			helpers = append(helpers, made...)
@@ -348,7 +365,7 @@ func (j *jjCheckout) WriteConflict(ctx context.Context, m Merge) error {
 		}
 	}
 	if err == nil && len(clean) > 0 {
-		err = fmt.Errorf("jj merges %s clean even over a base that differs from both sides, so it cannot hold the conflict git found there: carry this branch in a git checkout of the same store", strings.Join(clean, ", "))
+		err = fmt.Errorf("jj merges %s clean even over a base that differs from both sides, so it cannot hold the conflict git found there: carry this branch in a git checkout of the same store", refuse.Paths(clean))
 	}
 	if err != nil {
 		return j.failed(ctx, "hold merge-tree's conflicts in jj", err, append(helpers, merge))
@@ -371,7 +388,7 @@ func (j *jjCheckout) WriteConflict(ctx context.Context, m Merge) error {
 	}
 	held, err := j.conflicted(ctx, "@")
 	if want := slices.Sorted(slices.Values(paths)); err != nil || !slices.Equal(held, want) {
-		return &refuse.Failure{What: "check that @ holds exactly merge-tree's conflicts", Err: fmt.Errorf("@ holds jj conflicts at %v and merge-tree conflicted at %v: %v", held, want, err), Next: j.leave(merge, m.Head)}
+		return &refuse.Failure{What: "check that @ holds exactly merge-tree's conflicts", Err: fmt.Errorf("@ holds jj conflicts at %s and merge-tree conflicted at %s: %v", refuse.Paths(held), refuse.Paths(want), err), Next: j.leave(merge, m.Head)}
 	}
 	return nil
 }
@@ -423,16 +440,11 @@ func (j *jjCheckout) mergedClean(ctx context.Context, jjMerge string, paths []st
 
 // conflicted lists the paths jj holds conflicted in revision rev, sorted.
 func (j *jjCheckout) conflicted(ctx context.Context, rev string) ([]string, error) {
-	listed, err := j.jj(ctx, "file", "list", "-r", rev, "-T", `if(conflict, path ++ "\n")`)
+	listed, err := j.jj(ctx, "file", "list", "-r", rev, "-T", `if(conflict, path ++ "\0")`)
 	if err != nil {
 		return nil, err
 	}
-	var paths []string
-	for line := range strings.Lines(listed) {
-		if p := strings.TrimRight(line, "\n"); p != "" {
-			paths = append(paths, p)
-		}
-	}
+	paths := nulPaths(listed)
 	slices.Sort(paths)
 	return paths, nil
 }
@@ -446,12 +458,8 @@ func (j *jjCheckout) Next(o Outcome, m Merge) string {
 		return fmt.Sprintf("the merge is @, the working-copy commit: change it as you need, then `jj -R %s new`, set your bookmark to it and push it", root)
 	case Conflicted:
 		paths := m.Paths()
-		quoted := make([]string, len(paths))
-		for i, p := range paths {
-			quoted[i] = strconv.Quote(p)
-		}
 		return fmt.Sprintf("@ is the merge, with jj conflicts in %s; in jj's markers the target is the side labelled %q, and your branch with the moves applied is the side labelled %q or with @'s own description %q (restore destination); jj picks per conflict which side it shows as the +++++++ snapshot and which as the %%%%%%%%%%%%%% diff; `jj -R %s resolve --tool :ours <path>` takes your branch's version and `--tool :theirs` the target's, or edit the markers; `jj -R %s resolve --list` lists what is left, then `jj -R %s new`; nothing pushes until they are resolved. To drop the carry, `jj -R %s abandon --ignore-immutable @` and `jj -R %s new %s`",
-			strings.Join(quoted, ", "), targetLabel(m), branchLabel, mergeTitle(m), root, root, root, root, root, gitx.Short(m.Head))
+			refuse.Paths(paths), targetLabel(m), branchLabel, mergeTitle(m), root, root, root, root, root, gitx.Short(m.Head))
 	case Applied:
 		return fmt.Sprintf("review the moved files in @, then `jj -R %s describe -m <message>` and `jj -R %s new`", root, root)
 	}

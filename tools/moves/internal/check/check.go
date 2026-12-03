@@ -10,26 +10,22 @@ import (
 
 	"github.com/sjawhar/legion/tools/moves/internal/gitx"
 	"github.com/sjawhar/legion/tools/moves/internal/manifest"
+	"github.com/sjawhar/legion/tools/moves/internal/refuse"
 	"github.com/sjawhar/legion/tools/moves/internal/transform"
 )
 
-// mergeBase is the one merge base of head and main. Where it cannot read exactly one, its error
-// says whether the history is shallow, which a one-commit-deep CI checkout is.
-func mergeBase(ctx context.Context, r *gitx.Repo, head, main string) (string, error) {
-	bases, err := r.MergeBases(ctx, head, main)
-	if err != nil || len(bases) != 1 {
-		shallow, _ := r.Line(ctx, "rev-parse", "--is-shallow-repository")
-		return "", fmt.Errorf("cannot read one merge base of %s and %s (merge bases %v, shallow history: %s): %v", head, main, bases, shallow, err)
-	}
-	return bases[0], nil
-}
+// RegenerationMismatch reports the verified differences between a map's expected tree and the
+// move head. History, transform and git read errors remain their own error classes.
+type RegenerationMismatch struct{ message string }
+
+func (m *RegenerationMismatch) Error() string { return m.message }
 
 // CheckRegenerates applies m to B, the merge base of head and main (after the move takes main
 // forward, main's commit, not head's first parent), and requires head's tree to be exactly that
 // tree, the map's own registry directory aside, and every path the map changes from B to be in
 // its writes.
 func CheckRegenerates(ctx context.Context, r *gitx.Repo, head, main string, m manifest.Loaded) error {
-	base, err := mergeBase(ctx, r, head, main)
+	base, err := r.SingleMergeBase(ctx, head, main)
 	if err != nil {
 		return err
 	}
@@ -47,9 +43,9 @@ func CheckRegenerates(ctx context.Context, r *gitx.Repo, head, main string, m ma
 			continue
 		}
 		if manifest.MatchAny(m.Writes, p) {
-			problems = append(problems, p+": the head differs from what the map makes of the merge base")
+			problems = append(problems, refuse.Path(p)+": the head differs from what the map makes of the merge base")
 		} else {
-			problems = append(problems, p+": the head changes this path, which is outside the map's writes and not what the map makes")
+			problems = append(problems, refuse.Path(p)+": the head changes this path, which is outside the map's writes and not what the map makes")
 		}
 	}
 	made, err := r.DiffPaths(ctx, base, want)
@@ -58,21 +54,21 @@ func CheckRegenerates(ctx context.Context, r *gitx.Repo, head, main string, m ma
 	}
 	for _, p := range made {
 		if !manifest.MatchAny(m.Writes, p) {
-			problems = append(problems, p+": the map writes this path, and its writes do not name it")
+			problems = append(problems, refuse.Path(p)+": the map writes this path, and its writes do not name it")
 		}
 	}
 	if len(problems) > 0 {
 		slices.Sort(problems)
-		return fmt.Errorf("move %s at %s is not its map applied to its merge base with main %s:\n  %s", m.ID, head, base, strings.Join(slices.Compact(problems), "\n  "))
+		return &RegenerationMismatch{message: fmt.Sprintf("move %s at %s is not its map applied to its merge base with main %s:\n  %s", m.ID, head, base, strings.Join(slices.Compact(problems), "\n  "))}
 	}
 	return nil
 }
 
 // CheckUnedited refuses a modification or an addition under any registry directory main already
 // holds, among the paths head changes from its merge base with main, and allows a whole such
-// directory deleted: R1 and R2 delete a map once no open pull request predates its move.
+// directory deleted. See "Delete a registry directory" in tools/moves/README.md.
 func CheckUnedited(ctx context.Context, r *gitx.Repo, head, main string) error {
-	base, err := mergeBase(ctx, r, head, main)
+	base, err := r.SingleMergeBase(ctx, head, main)
 	if err != nil {
 		return err
 	}
@@ -96,7 +92,7 @@ func CheckUnedited(ctx context.Context, r *gitx.Repo, head, main string) error {
 		}
 		id, _, _ := strings.Cut(rest, "/")
 		if slices.Contains(merged, id) && slices.Contains(kept, id) {
-			edited = append(edited, p)
+			edited = append(edited, refuse.Path(p))
 		}
 	}
 	if len(edited) > 0 {

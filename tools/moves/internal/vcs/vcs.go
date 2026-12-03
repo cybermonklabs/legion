@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/legion/tools/moves/internal/gitx"
+	"github.com/sjawhar/legion/tools/moves/internal/refuse"
 )
 
 // Outcome is what a run left in the checkout, for the Next line that tells the author what to do.
@@ -69,6 +70,23 @@ type Merge struct {
 	Stages []gitx.Stage
 }
 
+// Merge-tree's stage numbers, as m.Stages holds them: it merged U first, so stage 2 is the
+// target and stage 3 the branch. Git's index names the branch ours (stage 2) and the target
+// theirs (stage 3), so those stages have distinct names below.
+const (
+	mergeTreeBaseStage   = 1
+	mergeTreeTargetStage = 2
+	mergeTreeBranchStage = 3
+
+	indexBaseStage   = 1
+	indexOursStage   = 2
+	indexTheirsStage = 3
+)
+
+func invalidMergeTreeStage(number int, path string) error {
+	return fmt.Errorf("merge-tree reported stage %d for %s; expected 1, 2, or 3", number, refuse.Path(path))
+}
+
 // Paths lists the distinct paths of m.Stages, in their order.
 func (m Merge) Paths() []string {
 	var paths []string
@@ -95,7 +113,10 @@ func Detect(ctx context.Context, dir string) (Checkout, error) {
 
 // pointing are the caller's GIT_* variables that would point a command at another store, work
 // tree or index than the checkout's: run drops them.
-var pointing = []string{"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR"}
+var pointing = []string{
+	"GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
+	"GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+}
 
 // run runs a program in dir with the caller's own environment, as the person would run it: their
 // identity, their hooks and their filters apply; only the variables of pointing are dropped. It
@@ -112,7 +133,7 @@ func run(ctx context.Context, dir string, program string, args ...string) (strin
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	if err := cmd.Run(); err != nil {
-		return stdout.String(), fmt.Errorf("%s %s: %w: %s", program, strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+		return stdout.String(), fmt.Errorf("%s %s: %w: %s", program, refuse.Paths(args), err, refuse.Path(strings.TrimSpace(stderr.String())))
 	}
 	return stdout.String(), nil
 }

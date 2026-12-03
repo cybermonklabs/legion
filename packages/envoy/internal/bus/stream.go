@@ -36,7 +36,8 @@ const StreamIDMetadataKey = "envoy_stream_id"
 // The JetStream KV buckets Envoy's stores keep, each named for what it holds.
 const (
 	// InterestBucket holds each session's interests, the topics it subscribes to, keyed by session
-	// id (internal/store).
+	// id (internal/store). A stopped row keeps its topics for the next registration, but
+	// names no listener and does not route delivery.
 	InterestBucket = "envoy_interests"
 	// RoleClaimBucket holds each role lane's claim, its holder session, keyed by role
 	// (internal/store).
@@ -46,12 +47,13 @@ const (
 	SessionBucket = "envoy_sessions"
 	// KnownSessionBucket holds one record per session that registered in the last 30 days, keyed
 	// by session id (internal/session). A record says the session was known in the last 30 days,
-	// never that it is registered now: it outlives both stores that answer for a session that
-	// runs, the session entry (SessionBucket) and the interest row (InterestBucket), so a send to
-	// a stopped session is queued rather than refused and a publish counts that session as a
-	// recipient. The code that needs a live session or a role holder therefore never reads it:
-	// role resolution (roleHolderSessions.Holder in cmd/listener/role_holder.go) and the reapers
-	// each ask the stores whose records end when the session is gone.
+	// never that it is registered now: it outlives the session entry (SessionBucket), so a send
+	// to a stopped session is queued rather than refused and a publish counts that session as a
+	// recipient. A stopped interest row (InterestBucket) is kept for the same retention interval
+	// and names no listener. The code that needs a live session or a role holder therefore never
+	// reads the known-session record: role resolution (roleHolderSessions.Holder in
+	// cmd/listener/role_holder.go) and the reapers each ask the session store, whose records
+	// end when the session is gone.
 	KnownSessionBucket = "envoy_known_sessions"
 	// CIStateBucket holds the CI state of each commit of a pull request (internal/cistore).
 	CIStateBucket = "envoy_ci_state"
@@ -209,11 +211,11 @@ const DispatchTopicPrefix = NotificationTopicPrefix + "dispatch."
 
 // LegionWakeTopic is the one topic the listener reports a wake of a released Legion issue pod
 // on: a message published to a role topic with no live holder, a message sent to the agent
-// subject of a session that is gone, and the listener's own `listener_ready`. It is a new leaf
-// under notifications.legion.>, which the stream already carries, so it is retained with no
-// stream change and no new grant. Only the listener sees these, and it does not know which
-// daemon owns a session: every Legion daemon consumes the topic on a durable of its own and acts
-// only on a released claim of its own project.
+// subject of a session that is gone, a message published on a topic a gone session follows, and
+// the listener's own `listener_ready`. It is a new leaf under notifications.legion.>, which the
+// stream already carries, so it is retained with no stream change and no new grant. Only the
+// listener sees these, and it does not know which daemon owns a session: every Legion daemon
+// consumes the topic on a durable of its own and acts only on a released claim of its own project.
 const LegionWakeTopic = NotificationTopicPrefix + "legion.wake"
 
 // DispatchDeliveryDurable is the stream's durable consumer Dispatch's delivery intake binds, over
@@ -238,6 +240,10 @@ func ListenerDurable(machineID string) string {
 // ListenerQueue is the queue group the listener of machine machineID subscribes the role lanes in,
 // so NATS hands each role message to one of the machine's listeners while a rolling deploy runs two:
 // envoy-listener-<machineID> in the listener's spelling (listenerName).
+//
+// A claim's task value (legiontasks.Bucket) is no role message and travels on no role lane: it is
+// the delivered copy of the daemon's record of the claim's task, which the listener relays to the
+// session that holds the claim's role, and the record stays its one keeper.
 func ListenerQueue(machineID string) string {
 	return listenerName("envoy-listener-", machineID)
 }
@@ -327,7 +333,10 @@ const DeliverSubjectPrefix = NotificationTopicPrefix + "envoy.deliver."
 // session publishes each message of its consumer (SessionConsumerName) on, and the session
 // subscribes to. Every message a session on NATS gets travels on it: no session takes a message
 // from a plain NATS subscription of its own (packages/envoy/docs/architecture.md, "Session
-// consumers" under "Runtime shape").
+// consumers" under "Runtime shape"). The same listener publishes a Legion claim's task frame on
+// it too (cmd/listener's taskRelay): that frame is the delivered copy of the Legion daemon's
+// record of the claim's task, not a message of the consumer and not a second keeper of one, so it
+// is no second delivery design beside it.
 func DeliverSubject(sessionID string) string {
 	return DeliverSubjectPrefix + sessionID
 }
@@ -395,11 +404,12 @@ func SessionReplies(sessionID string) string {
 // the plugins, and each stand-in for one in the tests, the load test and the end-to-end scripts -
 // answers a message carrying this header done, when it carries a reply subject, before it decodes
 // anything, and takes nothing else from it: no frame, no envelope, no count. The plugins answer it
-// in their shared consumer delivery (packages/envoy-client/src/consumer-delivery.ts,
-// RelayHeader.probe); one older than the header answers the same bytes, which decode as no frame,
-// done too. A subscriber that is no session and holds the subject only through a wildcard -
-// natstail on notifications.>, an end-to-end capture of every notification - passes it over
-// unanswered and takes nothing from it either: an answer would speak for a session it is not.
+// in their shared consumer delivery (packages/envoy-client/src/consumer-delivery.ts, by
+// RelayHeader.probe of packages/envoy-client/src/relay-frame.ts); one older than the header
+// answers the same bytes, which decode as no frame, done too. A subscriber that is no session and
+// holds the subject only through a wildcard - natstail on notifications.>, an end-to-end capture
+// of every notification - passes it over unanswered and takes nothing from it either: an answer
+// would speak for a session it is not.
 const ConnectionProbeHeader = "Envoy-Probe"
 
 // KeptTopicPrefix begins the listener's kept lane: the role messages it kept because it could not
@@ -559,6 +569,11 @@ var privateStreamSubjects = []string{
 	// previous holder's role messages has read (TakeoverSubject): the listener alone reads the
 	// lane, and no session may register a topic under it.
 	TakeoverSubjectPrefix + ">",
+}
+
+// PrivateStreamSubjects returns a copy of the stream's private subject patterns.
+func PrivateStreamSubjects() []string {
+	return slices.Clone(privateStreamSubjects)
 }
 
 // ControllerNoticeRole reports the Legion role token whose holder topic's notices are for, and
@@ -736,8 +751,8 @@ const streamGenerationKey = "dispatch.stream-generation"
 // that is refused its own (`maximum consumers limit reached`, code 10026) and falls back to core
 // delivery. Before 2.15 a stream with no cap has no limit at all: v2.10.29 normalises a deployed
 // 0 to -1 (server/stream.go:1227) and checks the cap only while it is positive
-// (server/consumer.go around 808). The hub runs 2.15.1, where the default of 1000 is the failure
-// this cap answers.
+// (server/consumer.go around 808). The hubs run 2.15 (the VM hub 2.15.1, the clustered hub
+// 2.15.3), where the default of 1000 is the failure this cap answers.
 //
 // That 1000 is what the version gate stands for: serverDefaultsAnUnsetCap reads "nats-server 2.15
 // or later" and this binary takes it to mean "a stream with no cap is capped at 1000". An
@@ -1561,10 +1576,11 @@ func maxConsumersRefused(err error) bool {
 	return err != nil && strings.Contains(err.Error(), maxConsumersRefusal)
 }
 
-// unanswered reports whether err is a JetStream request's wait running out with no answer, rather
-// than the server's refusal.
+// unanswered reports whether err is a JetStream request that drew no answer, rather than the
+// server's refusal: its wait ran out (nats.ErrTimeout, context.DeadlineExceeded), or it was lost
+// with its connection (ErrRequestLostWithConnection).
 func unanswered(err error) bool {
-	return errors.Is(err, nats.ErrTimeout) || errors.Is(err, context.DeadlineExceeded)
+	return errors.Is(err, nats.ErrTimeout) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrRequestLostWithConnection)
 }
 
 // refusedSettings is err, the server's answer to request, a create (deployed nil) or an update of

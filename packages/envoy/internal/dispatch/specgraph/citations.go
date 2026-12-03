@@ -6,33 +6,24 @@ import (
 	"slices"
 )
 
-// CodeTests finds how many tests a check's test part picks in the code at one commit. GoCode is
-// the one for runner go.
 type CodeTests interface {
 	Find(t Test) (int, error)
 }
 
-// JobReport is what the citations job knows of one job of its workflow in one leg of its matrix
-// (Leg "" for none): whether the job ran, its result being success or failure; whether it left its
-// report; and the tests that its report holds.
 type JobReport struct {
 	Job, Leg       string
 	Ran, HasReport bool
 	Tests          []TestOutcome
 }
 
-// CitationFault is one check that CI refuses at a commit (R48): the check, the position of its
-// document, the rule it breaks and a Detail that begins with the rule.
 type CitationFault struct {
 	Check        string
 	Pos          Position
 	Rule, Detail string
 }
 
-// CitationFaults is the faults of one commit, one for each check that breaks a rule.
 type CitationFaults []CitationFault
 
-// The rules of R48, each the Rule of a CitationFault.
 const (
 	citeNoTest           = "no-test"
 	citeTestNotInCode    = "test-not-in-code"
@@ -98,7 +89,6 @@ func Citations(t Tree, in CitationInput) CitationFaults {
 	return faults
 }
 
-// cite is the first rule that the program check c breaks and what it names, or "".
 func (in CitationInput) cite(c Check) (rule, detail string) {
 	if c.Test == nil || !hasWord(c.Test.Runner) || !hasWord(c.Test.Selector) {
 		return citeNoTest, "the check names no test"
@@ -129,9 +119,6 @@ func (in CitationInput) cite(c Check) (rule, detail string) {
 	return citeTestNotRun, fmt.Sprintf("%s did not run %s (%s)", job, test.Selector, why)
 }
 
-// notRun is the job of test, with the first leg in sorted order whose report does not show test
-// run, and why it does not; why is "" when every leg ran test, and "the job did not run" when the
-// reports hold no leg of the job.
 func (in CitationInput) notRun(test Test) (job, why string) {
 	reported := false
 	firstLeg := ""
@@ -172,7 +159,6 @@ func notRunInLeg(test Test, leg JobReport) string {
 	if err != nil || len(matched) == 0 {
 		return "its report does not hold it"
 	}
-	// The first of these outcomes that a run of the test has decides.
 	someRun := func(outcome string) bool {
 		return slices.ContainsFunc(matched, func(o TestOutcome) bool { return o.Outcome == outcome })
 	}
