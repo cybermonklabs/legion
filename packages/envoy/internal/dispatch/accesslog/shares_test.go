@@ -403,17 +403,21 @@ func TestTheChargeKeysEachCredentialAsR4Orders(t *testing.T) {
 			lineCarries: []string{"caller_kind=token caller=owner@d.example "},
 		},
 		{
-			name:        "a service-account token, by its jti",
-			request:     direct,
-			note:        func(ctx context.Context) { NoteToken(ctx, KindService, serviceSubject, "11111111-2222-4333-8444-555555555555") },
+			name:    "a service-account token, by its jti",
+			request: direct,
+			note: func(ctx context.Context) {
+				NoteToken(ctx, KindService, serviceSubject, "11111111-2222-4333-8444-555555555555")
+			},
 			kind:        "token",
 			key:         "11111111-2222-4333-8444-555555555555",
 			lineCarries: []string{"caller_kind=service caller=" + serviceSubject + " "},
 		},
 		{
-			name:        "a service-account token with no jti, by its pod uid",
-			request:     direct,
-			note:        func(ctx context.Context) { NoteToken(ctx, KindService, serviceSubject, "33333333-4444-4555-8666-777777777777") },
+			name:    "a service-account token with no jti, by its pod uid",
+			request: direct,
+			note: func(ctx context.Context) {
+				NoteToken(ctx, KindService, serviceSubject, "33333333-4444-4555-8666-777777777777")
+			},
 			kind:        "token",
 			key:         "33333333-4444-4555-8666-777777777777",
 			lineCarries: []string{"caller_kind=service caller=" + serviceSubject + " "},
