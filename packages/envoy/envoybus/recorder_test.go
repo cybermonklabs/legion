@@ -1,3 +1,5 @@
+//go:build unix
+
 package envoybus_test
 
 import (
@@ -107,7 +109,9 @@ func roomFrames(wire []byte) []roomFrame {
 				return frames
 			}
 			if frame.subject == wireMarker && frame.command == "PUB" {
-				frame.marker = string(wire[:size])
+				if data, ok := openRoomFixture(frame.subject, wire[:size]); ok {
+					frame.marker = string(data)
+				}
 			}
 			wire = wire[size+2:]
 		case "SUB":

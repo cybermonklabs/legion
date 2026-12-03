@@ -12,6 +12,8 @@ body: |-
   fills and each connection event. A room request reads its replies as they come, until the
   reply its caller names or its deadline. No Dispatch server code uses the subjects yet.
   A closed `Rooms` refuses each operation with `ErrClosed`, and room tokens must be valid UTF-8.
+  Room operations seal every message with the caller's first 32-byte key and can open it with any
+  of the supplied keys.
 time: 2026-12-02T21:24:27Z
 custom:
     Issue: INFRA-7456

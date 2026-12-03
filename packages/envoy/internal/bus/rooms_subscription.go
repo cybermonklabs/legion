@@ -2,7 +2,9 @@ package bus
 
 import (
 	"errors"
+	"strings"
 	"sync"
+	"time"
 
 	"github.com/nats-io/nats.go"
 )
@@ -10,15 +12,15 @@ import (
 // RoomSubscription is an ordered stream of core room messages with a bounded receive
 // channel and a bounded handler queue. Messages held by a running callback are not queued.
 type RoomSubscription struct {
-	rooms      *Rooms
-	pattern    string
-	persistent bool
-	byteLimit  int
-	incoming   chan *nats.Msg
-	ready      chan struct{}
-	lost       chan struct{}
-	stop       chan struct{}
-	done       chan struct{}
+	rooms          *Rooms
+	pattern        string
+	requestSubject string // Nonempty only for a request's reply subscription.
+	byteLimit      int
+	incoming       chan *nats.Msg
+	ready          chan struct{}
+	lost           chan struct{}
+	stop           chan struct{}
+	done           chan struct{}
 
 	mu          sync.Mutex // Acquired after Rooms.mu when both are needed.
 	conn        *nats.Conn
@@ -31,15 +33,15 @@ type RoomSubscription struct {
 	reconnects uint64
 	up         bool
 	drops      RoomDrops
-	queue      []*nats.Msg // Ring, with the head at first and length count.
+	queue      []roomDelivery // Ring, with the head at first and length count.
 	first      int
 	count      int
 	bytes      int
 	peak       RoomRetained
 }
 
-// Dropped returns the cumulative drops counted at the queue and the receive channel.
-// A connection loss may discard messages that neither count includes.
+// Dropped returns the cumulative queue, channel and verification drops. A
+// connection loss may discard messages that none of the counts include.
 func (s *RoomSubscription) Dropped() RoomDrops {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -74,7 +76,7 @@ func (s *RoomSubscription) Done() <-chan struct{} { return s.done }
 // Close ends the subscription without waiting for callbacks, so the handler may
 // call it. It starts no further handler calls. The final channel drop-count
 // read is the cutoff: messages still held or received after it are discarded
-// without adding to either count.
+// without adding to any count.
 func (s *RoomSubscription) Close() error {
 	s.rooms.mu.Lock()
 	defer s.rooms.mu.Unlock()
@@ -148,29 +150,91 @@ func (s *RoomSubscription) forward(dropped func(RoomMessage)) {
 		case <-s.stop:
 			return
 		case msg := <-s.incoming:
-			if s.enqueue(msg) && dropped != nil {
-				dropped(roomMessage(msg))
+			delivery, verified := s.verify(msg, time.Now())
+			if s.enqueue(delivery, verified) && dropped != nil {
+				dropped(delivery.message)
 			}
 		}
 	}
 }
 
-// enqueue reports whether the queue dropped msg before the close cutoff.
-func (s *RoomSubscription) enqueue(msg *nats.Msg) (dropped bool) {
+type roomDelivery struct {
+	message      RoomMessage
+	bytes        int
+	noResponders bool
+}
+
+func (s *RoomSubscription) verify(msg *nats.Msg, now time.Time) (roomDelivery, bool) {
+	noResponders := false
+	if s.requestSubject != "" {
+		if msg.Subject != s.pattern {
+			return roomDelivery{}, false
+		}
+		noResponders = roomNoResponders(msg, s.requestSubject)
+	} else if !roomPatternMatches(s.pattern, msg.Subject) {
+		return roomDelivery{}, false
+	}
+
+	data := msg.Data
+	if !noResponders {
+		var ok bool
+		data, ok = s.rooms.seal.open(msg.Subject, msg.Data, now)
+		if !ok {
+			return roomDelivery{}, false
+		}
+	}
+	// Size is the original wire size, including addresses and headers. Count
+	// only the plaintext and the headers against the handler queue's bound.
+	size := msg.Size() - len(msg.Subject) - len(msg.Reply) - len(msg.Data) + len(data)
+	return roomDelivery{
+		message:      RoomMessage{Subject: msg.Subject, Data: data, reply: msg.Reply},
+		bytes:        size,
+		noResponders: noResponders,
+	}, true
+}
+
+func roomPatternMatches(pattern, subject string) bool {
+	if !validRoomSubject(subject, false) {
+		return false
+	}
+	if pattern == subject {
+		return true
+	}
+	pdoc, pkind, _ := strings.Cut(pattern[len(RoomSubjectPrefix):], ".")
+	doc, kind, _ := strings.Cut(subject[len(RoomSubjectPrefix):], ".")
+	return (pdoc == "*" || pdoc == doc) && (pkind == "*" || pkind == kind)
+}
+
+// The server's no-responders frame is the only unsealed reply we accept.
+// See testdata/room-replies/no-responders.json for the exact wire shape.
+func roomNoResponders(msg *nats.Msg, requestSubject string) bool {
+	if len(msg.Data) != 0 || msg.Reply != "" || len(msg.Header) != 2 {
+		return false
+	}
+	status, original := msg.Header["Status"], msg.Header["Nats-Subject"]
+	return len(status) == 1 && status[0] == "503" &&
+		len(original) == 1 && original[0] == requestSubject
+}
+
+// enqueue reports whether the queue dropped a verified delivery before the close cutoff.
+func (s *RoomSubscription) enqueue(delivery roomDelivery, verified bool) (dropped bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
 		return false
 	}
 	s.readChannelDrops()
-	size := roomPayloadBytes(msg)
-	if s.count == len(s.queue) || size > s.byteLimit-s.bytes {
+	if !verified {
+		s.drops.Unverified++
+		return false
+	}
+	if s.count == len(s.queue) || delivery.bytes > s.byteLimit-s.bytes {
 		s.drops.Queue++
 		return true
 	}
-	s.queue[(s.first+s.count)%len(s.queue)] = msg
+	s.queue[(s.first+s.count)%len(s.queue)] = delivery
 	s.count++
-	s.bytes += size
+	s.bytes += delivery.bytes
 	s.peak.QueueMessages = max(s.peak.QueueMessages, s.count)
 	s.peak.QueueBytes = max(s.peak.QueueBytes, s.bytes)
 	if s.count == 1 {
@@ -178,10 +242,6 @@ func (s *RoomSubscription) enqueue(msg *nats.Msg) (dropped bool) {
 	}
 	return false
 }
-
-// nats.go v1.55.0, nats.go:3958-3964 and :876-888: on receipt Size holds
-// the original wire payload size, which includes headers, plus the addresses.
-func roomPayloadBytes(msg *nats.Msg) int { return msg.Size() - len(msg.Subject) - len(msg.Reply) }
 
 // readChannelDrops reads under the NATS subscription lock, which processMsg
 // holds from a failed channel send through dropped++ (nats.go v1.55.0,
@@ -209,8 +269,8 @@ func signalRoom(ch chan<- struct{}) {
 func (s *RoomSubscription) work(handler func(RoomMessage)) {
 	defer close(s.done)
 	for {
-		if msg := s.next(); msg != nil {
-			handler(roomMessage(msg))
+		if delivery, ok := s.next(); ok {
+			handler(delivery.message)
 			continue
 		}
 		select {
@@ -223,16 +283,16 @@ func (s *RoomSubscription) work(handler func(RoomMessage)) {
 
 // next starts a delivery by removing it from the queue under the same lock as
 // Close. Its callback runs outside the lock and can itself call Close.
-func (s *RoomSubscription) next() *nats.Msg {
+func (s *RoomSubscription) next() (roomDelivery, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.count == 0 {
-		return nil
+		return roomDelivery{}, false
 	}
-	msg := s.queue[s.first]
-	s.queue[s.first] = nil
+	delivery := s.queue[s.first]
+	s.queue[s.first] = roomDelivery{}
 	s.first = (s.first + 1) % len(s.queue)
 	s.count--
-	s.bytes -= roomPayloadBytes(msg)
-	return msg
+	s.bytes -= delivery.bytes
+	return delivery, true
 }

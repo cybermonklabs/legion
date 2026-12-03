@@ -1,5 +1,20 @@
 // Package envoybus provides Envoy's public bus operations for document rooms.
 //
+// Rooms seals every message under the caller's keys. The first key seals, and
+// any key can open, so callers can rotate keys without stopping room traffic.
+// Dispatch's room keys come from HKDF over DISPATCH_SIGNING_KEY, as its
+// refresh-token key does (internal/dispatch/store/refresh_token_seal.go).
+//
+// A delivery that does not open, is more than 60 seconds off the receiver's
+// clock, or does not match the subscription's pattern or request's reply
+// subject is counted in Unverified. It never reaches the queue, a callback
+// or the drop function, and it does not signal Lost. Only requests accept the
+// server's exact unsealed no-responders frame.
+//
+// Within the 60-second window, a user that added the room subjects to the
+// notification stream can replay a captured sealed message on its original
+// subject.
+//
 // A request gets ErrNoResponders only if no subscription matches its subject.
 // A member subscribed to dispatch.rooms.<document>.* prevents that answer on
 // dispatch.rooms.<document>.<kind>. To probe an owner, use a kind that only the

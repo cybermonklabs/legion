@@ -19,7 +19,7 @@ var (
 	ErrNoResponders error = bus.ErrNoResponders
 	// ErrNoDeadline means the request's context did not have a deadline.
 	ErrNoDeadline error = bus.ErrNoDeadline
-	// ErrRepliesDropped accompanies the context error when the request dropped replies.
+	// ErrRepliesDropped accompanies the context error when the receive channel or queue dropped replies.
 	ErrRepliesDropped error = bus.ErrRepliesDropped
 	// ErrTooLarge means a payload or subject exceeded its send limit.
 	ErrTooLarge error = bus.ErrTooLarge
@@ -35,13 +35,15 @@ type Rooms struct {
 // ConnectRooms opens a dedicated connection in the background using the credentials
 // in environment, such as NATS_SERVICE_TOKEN_FILE. It does not wait for the server.
 // Pass os.LookupEnv to use the process environment.
-func ConnectRooms(name string, urls []string, environment func(string) (string, bool)) (*Rooms, error) {
-	client, err := bus.Connect(urls, bus.WithName(name), bus.WithEnvironment(environment),
+// Keys must be 32 bytes each. The first key seals messages; any key can open
+// them. At least one key is required, and the keys are copied before dialing.
+func ConnectRooms(name string, urls []string, environment func(string) (string, bool), keys [][]byte) (*Rooms, error) {
+	rooms, err := bus.ConnectRooms(urls, keys, bus.WithName(name), bus.WithEnvironment(environment),
 		bus.WithConnectInBackground(), bus.WithSilentCutDetection())
 	if err != nil {
 		return nil, err
 	}
-	return &Rooms{rooms: bus.NewRooms(client)}, nil
+	return &Rooms{rooms: rooms}, nil
 }
 
 // QueueBound caps the receive channel at Messages and the handler queue at both
@@ -69,9 +71,10 @@ type RoomSubscription struct {
 	sub *bus.RoomSubscription
 }
 
-// RoomDrops counts the messages dropped at the handler queue and at the receive channel.
+// RoomDrops counts drops at the handler queue, at the receive channel, and
+// during verification (wrong subject, invalid seal or time outside the window).
 type RoomDrops struct {
-	Queue, Channel uint64
+	Queue, Channel, Unverified uint64
 }
 
 // RoomRetained counts messages in the receive channel and messages and payload
@@ -99,7 +102,7 @@ func RoomPattern(document, kind string) (string, error) {
 	return bus.RoomPattern(document, kind)
 }
 
-// Publish sends one message on a room subject without confirming receipt. It
+// Publish seals and sends one message on a room subject without confirming receipt. It
 // returns ErrTooLarge for an oversized send and ErrReconnecting while disconnected.
 // Once Close begins, it returns ErrClosed instead.
 func (r *Rooms) Publish(subject string, data []byte) error {
@@ -129,11 +132,12 @@ func wrapHandler(handler func(RoomMessage)) func(bus.RoomMessage) {
 	return func(m bus.RoomMessage) { handler(roomMessage(m)) }
 }
 
-// Request sends once, then passes each reply, including empty replies, to each
+// Request seals and sends once, then passes each reply, including empty replies, to each
 // on the caller's goroutine until it returns true or the context ends. Request
 // requires a callback and a deadline, closes its reply subscription before returning, and
 // reports ErrNoResponders when no subscription matched. If the context ends
-// after a reply was dropped, the error also matches ErrRepliesDropped.
+// after the receive channel or queue dropped a reply, the error also matches
+// ErrRepliesDropped. Unverified deliveries do not cause ErrRepliesDropped.
 // Close ends an in-flight request with ErrClosed and refuses new requests
 // with the same error.
 func (r *Rooms) Request(ctx context.Context, subject string, data []byte, bound QueueBound, each func(RoomMessage) (done bool)) (Replies, error) {
@@ -145,7 +149,7 @@ func (r *Rooms) Request(ctx context.Context, subject string, data []byte, bound 
 	return Replies{Read: replies.Read, Dropped: RoomDrops(replies.Dropped)}, err
 }
 
-// Reply sends data to the reply address carried by request. It returns
+// Reply seals data and sends it to the reply address carried by request. It returns
 // ErrNotRoomSubject if the address is missing or is not the request's subject
 // followed by one literal UTF-8 token. Once Close begins, Reply returns ErrClosed.
 func (r *Rooms) Reply(request RoomMessage, data []byte) error {
@@ -160,7 +164,8 @@ func (r *Rooms) Connected() bool { return r.rooms.Connected() }
 // ConnectionChanged returns a channel that closes at the next connection event.
 func (r *Rooms) ConnectionChanged() <-chan struct{} { return r.rooms.ConnectionChanged() }
 
-// MaxPayload returns the server's payload limit in bytes, or zero before the first connection.
+// MaxPayload returns the largest message body that fits the server's payload
+// limit after sealing, or zero before the first connection.
 func (r *Rooms) MaxPayload() int64 { return r.rooms.MaxPayload() }
 
 // Close ends every subscription and drains the connection if it is up. During
@@ -168,8 +173,8 @@ func (r *Rooms) MaxPayload() int64 { return r.rooms.MaxPayload() }
 // handlers. Later calls return nil.
 func (r *Rooms) Close() error { return r.rooms.Close() }
 
-// Dropped returns the cumulative drops recorded at the queue and the receive
-// channel. Connection events can lose messages that neither count includes.
+// Dropped returns the cumulative queue, channel and verification drops.
+// Connection events can lose messages that none of the counts include.
 func (s *RoomSubscription) Dropped() RoomDrops { return RoomDrops(s.sub.Dropped()) }
 
 // Lost signals possible loss after a channel drop or a connection event the

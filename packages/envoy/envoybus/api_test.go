@@ -22,7 +22,7 @@ func TestTheRoomPackageHandsOutNoRawHandle(t *testing.T) {
 		"ConnectRooms", "ErrClosed", "ErrNoDeadline", "ErrNoResponders", "ErrNotRoomSubject", "ErrReconnecting", "ErrRepliesDropped", "ErrTooLarge",
 		"QueueBound", "QueueBound.Bytes", "QueueBound.Messages",
 		"Replies", "Replies.Dropped", "Replies.Read",
-		"RoomDrops", "RoomDrops.Channel", "RoomDrops.Queue",
+		"RoomDrops", "RoomDrops.Channel", "RoomDrops.Queue", "RoomDrops.Unverified",
 		"RoomMessage", "RoomMessage.Data", "RoomMessage.Subject",
 		"RoomPattern", "RoomRetained", "RoomRetained.ChannelMessages", "RoomRetained.QueueBytes", "RoomRetained.QueueMessages",
 		"RoomSubject", "RoomSubjectPrefix", "RoomSubscription", "RoomSubscription.Close", "RoomSubscription.Done",

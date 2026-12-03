@@ -5,6 +5,7 @@ package envoybus_test
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
@@ -23,6 +24,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/crypto/chacha20poly1305"
 
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/bus"
@@ -43,6 +45,13 @@ const (
 )
 
 var normalBound = envoybus.QueueBound{Messages: 128, Bytes: 1 << 20}
+
+const roomStampSize = 1 + 8
+const roomHeaderSize = roomStampSize + chacha20poly1305.NonceSizeX
+const roomOverhead = roomHeaderSize + chacha20poly1305.Overhead
+
+var roomKeys = [][]byte{bytes.Repeat([]byte{1}, chacha20poly1305.KeySize)}
+var nextRoomKey = bytes.Repeat([]byte{2}, chacha20poly1305.KeySize)
 
 func TestTheRoomOperationsOnDispatchsUser(t *testing.T) {
 	rig := startRoomHub(t)
@@ -78,6 +87,16 @@ func TestTheRoomOperationsOnDispatchsUser(t *testing.T) {
 	t.Run("R7", rig.noDeadline)
 	t.Run("R8", rig.refusedByGrant)
 	t.Run("R9", rig.explicitRefusal)
+	t.Run("S1", rig.jetStreamAnswersOnARoomSubject)
+	t.Run("S1-Request", rig.jetStreamAnswerOnAReplySubject)
+	t.Run("S2", rig.pushConsumerOnARoomSubject)
+	t.Run("S2-Request", rig.unverifiedReply)
+	t.Run("S3", rig.wrongKey)
+	t.Run("S4", rig.staleDelivery)
+	t.Run("S5", rig.rotateKeys)
+	t.Run("S6", rig.streamReadHoldsNoPlaintext)
+	t.Run("S7", rig.ciphertextOnWire)
+	t.Run("S8", rig.invalidKeys)
 }
 
 type roomHub struct {
@@ -136,7 +155,12 @@ func roomEnvironment(tokenFile string) func(string) (string, bool) {
 
 func dialRooms(t *testing.T, name, url, tokenFile string) *envoybus.Rooms {
 	t.Helper()
-	r, err := envoybus.ConnectRooms(t.Name()+"/"+name, []string{url}, roomEnvironment(tokenFile))
+	return dialRoomsWithKeys(t, name, url, tokenFile, roomKeys)
+}
+
+func dialRoomsWithKeys(t *testing.T, name, url, tokenFile string, keys [][]byte) *envoybus.Rooms {
+	t.Helper()
+	r, err := envoybus.ConnectRooms(t.Name()+"/"+name, []string{url}, roomEnvironment(tokenFile), keys)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, r.Close()) })
 	return r
@@ -197,7 +221,7 @@ func publishedAfterSubs(t *testing.T, admin *nats.Conn, r *envoybus.Rooms) {
 	const marker = "dispatch.rooms.readiness.done"
 	tap := roomTap(t, admin, marker)
 	require.NoError(t, r.Publish(marker, []byte(t.Name())))
-	require.Equal(t, t.Name(), string(tapMessage(t, tap).Data))
+	require.Equal(t, t.Name(), string(tapPlaintext(t, tapMessage(t, tap))))
 	require.NoError(t, tap.Unsubscribe())
 }
 
@@ -512,7 +536,7 @@ func (h roomHub) publishBeforeBind(t *testing.T) {
 	}()
 	require.NoError(t, testwait.Receive(t, "publisher to begin before subscribing", started))
 	first := tapMessage(t, tap)
-	require.EqualValues(t, 1, binary.LittleEndian.Uint64(first.Data))
+	require.EqualValues(t, 1, binary.LittleEndian.Uint64(tapPlaintext(t, first)))
 	require.NoError(t, tap.Unsubscribe())
 	got := make(chan int, 500)
 	sub := subscribe(t, receiver, relaySubject, envoybus.QueueBound{Messages: 8, Bytes: 1 << 20}, func(m envoybus.RoomMessage) {
@@ -635,13 +659,15 @@ func serverPayload(t *testing.T) {
 	tap := roomTap(t, admin, relaySubject)
 	r := dialRooms(t, "payload", url, "")
 	waitRoomConnection(t, r)
-	require.EqualValues(t, 4096, r.MaxPayload())
-	oversize := r.Publish(relaySubject, make([]byte, 4097))
+	require.EqualValues(t, 4096-roomOverhead, r.MaxPayload())
+	oversize := r.Publish(relaySubject, make([]byte, r.MaxPayload()+1))
 	require.ErrorIs(t, oversize, bus.ErrTooLarge)
 	require.ErrorIs(t, oversize, envoybus.ErrTooLarge)
-	data := bytes.Repeat([]byte{42}, 4096)
+	data := bytes.Repeat([]byte{42}, int(r.MaxPayload()))
 	require.NoError(t, r.Publish(relaySubject, data))
-	require.Equal(t, data, tapMessage(t, tap).Data, "oversized body was not sent")
+	wire := tapMessage(t, tap)
+	require.Len(t, wire.Data, 4096)
+	require.Equal(t, data, tapPlaintext(t, wire), "oversized body was not sent")
 	publishedAfterSubs(t, admin, r)
 	pending, _, err := tap.Pending()
 	require.NoError(t, err)
@@ -679,7 +705,7 @@ func reconnectInPlace(t *testing.T) {
 	r := h.dispatch(t, "receiver")
 	sub, inbox := roomInbox(t, r, relaySubject)
 	publishedAfterSubs(t, h.admin, r)
-	require.NoError(t, h.admin.Publish(relaySubject, []byte("before")))
+	require.NoError(t, r.Publish(relaySubject, []byte("before")))
 	require.Equal(t, "before", string(testwait.Receive(t, "publish before the outage", inbox).Data))
 	changed := r.ConnectionChanged()
 	h.StopServer(t)
@@ -870,7 +896,8 @@ func (h roomHub) replyTargetsAndWireControls(t *testing.T) {
 	inbox := h.watchSubjects(t, targets...)
 	writeWireMarker(t, r, "start")
 	for _, target := range targets {
-		require.NoError(t, h.admin.PublishRequest(querySubject, target, []byte(target)))
+		wire := sealRoomFixture(t, querySubject, []byte(target), time.Now())
+		require.NoError(t, h.admin.PublishRequest(querySubject, target, wire))
 		msg := testwait.Receive(t, "the fixture request with an invalid reply target", requests)
 		require.Equal(t, target, string(msg.Data))
 		require.ErrorIs(t, r.Reply(msg, []byte("bad")), envoybus.ErrNotRoomSubject, "reply target %q", target)
@@ -957,7 +984,7 @@ func (h roomHub) isolatedRoomConnection(t *testing.T) {
 	require.Equal(t, envoybus.RoomDrops{Queue: 9, Channel: 42}, drops)
 	require.NoError(t, testwait.Receive(t, "all 100 core publishes to confirm", done))
 	for n := 11; n <= 60; n++ {
-		require.Equal(t, 1024, len(tapMessage(t, tap).Data))
+		require.Len(t, tapMessage(t, tap).Data, 1024+roomOverhead)
 	}
 	noTapMessage(t, tap, 100*time.Millisecond)
 }
@@ -966,7 +993,8 @@ func (h roomHub) closedRooms(t *testing.T) {
 	r := h.dispatch(t, "closed")
 	_, inbox := roomInbox(t, r, relaySubject)
 	publishedAfterSubs(t, h.admin, r)
-	require.NoError(t, h.admin.PublishRequest(relaySubject, relaySubject+".r1", []byte("reply after close")))
+	wire := sealRoomFixture(t, relaySubject, []byte("reply after close"), time.Now())
+	require.NoError(t, h.admin.PublishRequest(relaySubject, relaySubject+".r1", wire))
 	request := testwait.Receive(t, "the admin's request on the rooms subscription", inbox)
 
 	silent := roomTap(t, h.admin, querySubject)
@@ -976,7 +1004,7 @@ func (h roomHub) closedRooms(t *testing.T) {
 		_, err := r.Request(ctx, querySubject, []byte("wait for close"), normalBound, readMore)
 		result <- err
 	}()
-	require.Equal(t, "wait for close", string(tapMessage(t, silent).Data))
+	require.Equal(t, "wait for close", string(tapPlaintext(t, tapMessage(t, silent))))
 
 	require.NoError(t, r.Close())
 	assertRoomsClosed(t, testwait.Receive(t, "the in-flight Request to return after Close", result), "in-flight Request")
@@ -1070,7 +1098,7 @@ func (h roomHub) namedReply(t *testing.T) {
 	}()
 	require.Equal(t, "A", testwait.Receive(t, "each to receive A before B answers", seen))
 	first := tapMessage(t, tap)
-	require.Equal(t, "A", string(first.Data))
+	require.Equal(t, "A", string(tapPlaintext(t, first)))
 	token, ok := strings.CutPrefix(first.Subject, querySubject+".")
 	require.True(t, ok && token != "" && !strings.Contains(token, "."), "reply subject %s", first.Subject)
 	releaseB()
@@ -1090,7 +1118,7 @@ func (h roomHub) namedReply(t *testing.T) {
 	}
 	var late []string
 	for range 2 {
-		late = append(late, string(tapMessage(t, tap).Data))
+		late = append(late, string(tapPlaintext(t, tapMessage(t, tap))))
 	}
 	require.Equal(t, []string{"B", "C"}, late)
 	require.NoError(t, tap.Unsubscribe())
@@ -1254,4 +1282,321 @@ func (h roomHub) waitForPublishRefusal(t *testing.T, subject string) {
 		}
 		return false
 	})
+}
+
+// sealRoomFixture constructs a wire frame independently of Rooms, so the stale
+// timestamp and the private reply address in fixtures are under the test's control.
+func sealRoomFixture(t *testing.T, subject string, data []byte, sent time.Time) []byte {
+	t.Helper()
+	aead, err := chacha20poly1305.NewX(roomKeys[0])
+	require.NoError(t, err)
+	wire := make([]byte, roomHeaderSize, roomOverhead+len(data))
+	wire[0] = 1
+	binary.BigEndian.PutUint64(wire[1:roomStampSize], uint64(sent.UnixMilli()))
+	nonce := wire[roomStampSize:roomHeaderSize]
+	rand.Read(nonce)
+	aad := append(bytes.Clone(wire[:roomStampSize]), subject...)
+	return aead.Seal(wire, nonce, data, aad)
+}
+
+func (h roomHub) unverifiedReply(t *testing.T) {
+	requester := h.dispatch(t, "requester")
+	queries := roomTap(t, h.admin, querySubject)
+	result := make(chan roomResult, 1)
+	go func() {
+		result <- requestRoom(t, requester, querySubject, nil, normalBound, atOnce, readMore)
+	}()
+	query := tapMessage(t, queries)
+	require.NoError(t, query.Respond([]byte("unsealed fixture")))
+	require.NoError(t, h.admin.FlushWithContext(testwait.Context(t)))
+	got := testwait.Receive(t, "the request deadline", result)
+	requireDeadline(t, got, atOnce)
+	require.Empty(t, got.bodies)
+	require.Zero(t, got.replies.Read)
+	require.Equal(t, envoybus.RoomDrops{Unverified: 1}, got.replies.Dropped)
+	require.NotErrorIs(t, got.err, envoybus.ErrRepliesDropped)
+}
+
+func (h roomHub) staleDelivery(t *testing.T) {
+	receiver := h.dispatch(t, "receiver")
+	sub, inbox := roomInbox(t, receiver, relaySubject)
+	publishedAfterSubs(t, h.admin, receiver)
+	require.NoError(t, h.admin.Publish(relaySubject,
+		sealRoomFixture(t, relaySubject, []byte("stale fixture"), time.Now().Add(-time.Minute-time.Second))))
+	require.NoError(t, h.admin.Publish(relaySubject,
+		sealRoomFixture(t, relaySubject, []byte("current fixture"), time.Now())))
+	got := testwait.Receive(t, "the current delivery after the stale one", inbox)
+	require.Equal(t, "current fixture", string(got.Data))
+	require.Equal(t, envoybus.RoomDrops{Unverified: 1}, sub.Dropped())
+	require.Equal(t, 1, sub.PeakRetained().QueueMessages)
+	require.Empty(t, sub.Lost())
+}
+
+func (h roomHub) ciphertextOnWire(t *testing.T) {
+	pub := h.dispatch(t, "publisher")
+	tap := roomTap(t, h.admin, relaySubject)
+	data := []byte("room wire fixture: plaintext must not appear")
+	require.NoError(t, pub.Publish(relaySubject, data))
+	wire := tapMessage(t, tap)
+	require.False(t, bytes.Contains(wire.Data, data), "the wire body holds the plaintext")
+	require.Len(t, wire.Data, len(data)+roomOverhead)
+	require.Equal(t, data, tapPlaintext(t, wire))
+}
+
+func (h roomHub) wrongKey(t *testing.T) {
+	receiver := h.dispatch(t, "receiver")
+	wrong := dialRoomsWithKeys(t, "wrong-key", h.URL(), h.dispatchToken, [][]byte{nextRoomKey})
+	waitRoomConnection(t, wrong)
+	inbox, dropped := make(chan envoybus.RoomMessage, 1), make(chan envoybus.RoomMessage, 1)
+	sub := subscribe(t, receiver, relaySubject, normalBound,
+		func(m envoybus.RoomMessage) { inbox <- m }, func(m envoybus.RoomMessage) { dropped <- m })
+	publishedAfterSubs(t, h.admin, receiver)
+	require.NoError(t, wrong.Publish(relaySubject, []byte("wrong key")))
+	requireUnverified(t, sub)
+	require.Empty(t, inbox)
+	require.Empty(t, dropped)
+}
+
+func (h roomHub) rotateKeys(t *testing.T) {
+	old := h.dispatch(t, "old")
+	rotated := dialRoomsWithKeys(t, "rotated", h.URL(), h.dispatchToken, [][]byte{nextRoomKey, roomKeys[0]})
+	waitRoomConnection(t, rotated)
+	_, rotatedInbox := roomInbox(t, rotated, relaySubject)
+	oldSub, oldInbox := roomInbox(t, old, ownerSubject)
+	publishedAfterSubs(t, h.admin, rotated)
+	publishedAfterSubs(t, h.admin, old)
+	require.NoError(t, old.Publish(relaySubject, []byte("old key")))
+	require.Equal(t, "old key", string(testwait.Receive(t, "the delivery with the second key", rotatedInbox).Data))
+	require.NoError(t, rotated.Publish(ownerSubject, []byte("new key")))
+	requireUnverified(t, oldSub)
+	require.Empty(t, oldInbox)
+}
+
+func requireUnverified(t *testing.T, sub *envoybus.RoomSubscription) {
+	t.Helper()
+	testwait.Eventually(t, "the unverified drop to be counted", func() bool {
+		return sub.Dropped().Unverified == 1
+	})
+	require.Equal(t, envoybus.RoomDrops{Unverified: 1}, sub.Dropped())
+	require.Zero(t, sub.PeakRetained().QueueMessages)
+	require.Empty(t, sub.Lost())
+}
+
+func (h roomHub) invalidKeys(t *testing.T) {
+	var lookedUp atomic.Bool
+	environment := func(string) (string, bool) {
+		lookedUp.Store(true)
+		return "", false
+	}
+	for _, row := range []struct {
+		keys [][]byte
+		want string
+	}{
+		{nil, "at least one"},
+		{[][]byte{roomKeys[0], make([]byte, 31)}, "key 1"},
+		{[][]byte{make([]byte, 33)}, "key 0"},
+	} {
+		rooms, err := envoybus.ConnectRooms(t.Name(), []string{h.URL()}, environment, row.keys)
+		if rooms != nil {
+			t.Cleanup(func() { _ = rooms.Close() })
+		}
+		require.ErrorContains(t, err, row.want)
+		require.Nil(t, rooms)
+	}
+	require.False(t, lookedUp.Load(), "key validation must precede reading connection settings")
+}
+
+func openRoomFixture(subject string, wire []byte) ([]byte, bool) {
+	if len(wire) < roomOverhead || wire[0] != 1 {
+		return nil, false
+	}
+	nonce := wire[roomStampSize:roomHeaderSize]
+	aad := append(bytes.Clone(wire[:roomStampSize]), subject...)
+	for _, key := range [][]byte{roomKeys[0], nextRoomKey} {
+		aead, err := chacha20poly1305.NewX(key)
+		if err != nil {
+			panic("invalid room fixture key length")
+		}
+		if data, err := aead.Open(nil, nonce, wire[roomHeaderSize:], aad); err == nil {
+			return data, true
+		}
+	}
+	return nil, false
+}
+
+func tapPlaintext(t *testing.T, msg *nats.Msg) []byte {
+	t.Helper()
+	data, ok := openRoomFixture(msg.Subject, msg.Data)
+	require.True(t, ok, "the raw tap must carry an authenticated room frame")
+	return data
+}
+
+// listenerConn is a raw connection as the listener's service user: a user whose grant holds no
+// room subject but may call the JetStream API, whose answers the server sends on any reply subject
+// the request names, room subjects included.
+func (h roomHub) listenerConn(t *testing.T) *nats.Conn {
+	t.Helper()
+	nc, err := bus.Dial(t.Name()+"/listener-raw", []string{h.URL()}, roomEnvironment(h.listenerToken))
+	require.NoError(t, err)
+	t.Cleanup(nc.Close)
+	return nc
+}
+
+// flushRefused flushes nc and fails when the server refused anything nc sent, so a row's
+// delivery is the server's answer and not a refusal read as silence.
+func flushRefused(t *testing.T, nc *nats.Conn) {
+	t.Helper()
+	require.NoError(t, nc.FlushWithContext(testwait.Context(t)))
+	require.NoError(t, nc.LastError())
+}
+
+// requireNoRoomDelivery holds that neither the handler nor the drop function was given anything
+// and that the subscription signalled no loss.
+func requireNoRoomDelivery(t *testing.T, sub *envoybus.RoomSubscription, inbox, dropped <-chan envoybus.RoomMessage) {
+	t.Helper()
+	require.Empty(t, inbox, "the handler was given a delivery")
+	require.Empty(t, dropped, "the drop function was given a delivery")
+	require.Empty(t, sub.Lost())
+}
+
+// S1: as the listener's user, the server's answer to two JetStream API requests whose reply
+// subject is a room subject lands on the subscription: the account info, and a direct get of a
+// key that user wrote in a bucket its grant writes, whose answer is that user's own bytes. Each
+// is counted as unverified and reaches neither the handler nor the drop function.
+func (h roomHub) jetStreamAnswersOnARoomSubject(t *testing.T) {
+	receiver := h.dispatch(t, "receiver")
+	inbox, dropped := make(chan envoybus.RoomMessage, 4), make(chan envoybus.RoomMessage, 4)
+	sub := subscribe(t, receiver, relaySubject, normalBound,
+		func(m envoybus.RoomMessage) { inbox <- m }, func(m envoybus.RoomMessage) { dropped <- m })
+	publishedAfterSubs(t, h.admin, receiver)
+
+	kv := testnats.CreateKeyValueOn(t, h.admin, &nats.KeyValueConfig{Bucket: bus.InterestBucket})
+	t.Cleanup(func() {
+		js, err := h.admin.JetStream()
+		require.NoError(t, err)
+		require.NoError(t, js.DeleteKeyValue(bus.InterestBucket))
+	})
+	listener := h.listenerConn(t)
+	forged := []byte("FORGED ROOM BYTES")
+	require.NoError(t, listener.Publish("$KV."+bus.InterestBucket+".forged", forged))
+	flushRefused(t, listener)
+	testwait.Eventually(t, "the listener's key to be stored", func() bool {
+		entry, err := kv.Get("forged")
+		return err == nil && bytes.Equal(entry.Value(), forged)
+	})
+
+	require.NoError(t, listener.PublishRequest("$JS.API.INFO", relaySubject, nil))
+	require.NoError(t, listener.PublishRequest(
+		"$JS.API.DIRECT.GET.KV_"+bus.InterestBucket+".$KV."+bus.InterestBucket+".forged", relaySubject, nil))
+	flushRefused(t, listener)
+	testwait.Eventually(t, "both answers to be counted as unverified", func() bool {
+		return sub.Dropped().Unverified == 2
+	})
+	require.Equal(t, envoybus.RoomDrops{Unverified: 2}, sub.Dropped())
+	require.Zero(t, sub.PeakRetained().QueueMessages)
+	requireNoRoomDelivery(t, sub, inbox, dropped)
+}
+
+// S1-Request: the same answer sent on a request's reply subject is counted as unverified, never
+// handed to the callback, and the request ends at its deadline with no ErrRepliesDropped. The
+// reply subject is read from the admin's tap, the test's own vantage.
+func (h roomHub) jetStreamAnswerOnAReplySubject(t *testing.T) {
+	requester := h.dispatch(t, "requester")
+	queries := roomTap(t, h.admin, querySubject)
+	listener := h.listenerConn(t)
+	result := make(chan roomResult, 1)
+	go func() {
+		result <- requestRoom(t, requester, querySubject, nil, normalBound, atOnce, readMore)
+	}()
+	query := tapMessage(t, queries)
+	require.NoError(t, listener.PublishRequest("$JS.API.INFO", query.Reply, nil))
+	flushRefused(t, listener)
+	got := testwait.Receive(t, "the request deadline", result)
+	requireDeadline(t, got, atOnce)
+	require.Empty(t, got.bodies)
+	require.Zero(t, got.replies.Read)
+	require.Equal(t, envoybus.RoomDrops{Unverified: 1}, got.replies.Dropped)
+	require.NotErrorIs(t, got.err, envoybus.ErrRepliesDropped)
+}
+
+// S2: as the listener's user, a push consumer on its own durable whose deliver subject is a room
+// subject, a subject NATS does not check, delivers a message that user stored onto the room
+// subscription, which counts it as unverified.
+func (h roomHub) pushConsumerOnARoomSubject(t *testing.T) {
+	receiver := h.dispatch(t, "receiver")
+	inbox, dropped := make(chan envoybus.RoomMessage, 4), make(chan envoybus.RoomMessage, 4)
+	sub := subscribe(t, receiver, relaySubject, normalBound,
+		func(m envoybus.RoomMessage) { inbox <- m }, func(m envoybus.RoomMessage) { dropped <- m })
+	publishedAfterSubs(t, h.admin, receiver)
+
+	listener := h.listenerConn(t)
+	durable := bus.ListenerDurable("example-hub")
+	const forgedSubject = "notifications.team.forged"
+	body, err := json.Marshal(map[string]any{"stream_name": bus.Stream, "config": map[string]any{
+		"durable_name": durable, "deliver_subject": relaySubject, "filter_subject": forgedSubject,
+		"ack_policy": "none", "deliver_policy": "all",
+	}})
+	require.NoError(t, err)
+	answer, err := listener.RequestWithContext(testwait.Context(t), "$JS.API.CONSUMER.CREATE."+bus.Stream+"."+durable, body)
+	require.NoError(t, err)
+	require.NotContains(t, string(answer.Data), `"error"`, "consumer create: %s", answer.Data)
+	t.Cleanup(func() {
+		js, err := h.admin.JetStream()
+		require.NoError(t, err)
+		require.NoError(t, js.DeleteConsumer(bus.Stream, durable))
+	})
+	require.NoError(t, listener.Publish(forgedSubject, []byte("FORGED ROOM BYTES")))
+	flushRefused(t, listener)
+	requireUnverified(t, sub)
+	requireNoRoomDelivery(t, sub, inbox, dropped)
+}
+
+// S6: as the listener's user, which may update the notification stream, add the room subjects to
+// it and read back a room message Dispatch published: the stored body is sealed, holds no 8-byte
+// run of the plaintext, and opens under the room key to that plaintext.
+func (h roomHub) streamReadHoldsNoPlaintext(t *testing.T) {
+	publisher := h.dispatch(t, "publisher")
+	listener := h.listenerConn(t)
+	js, err := h.admin.JetStream()
+	require.NoError(t, err)
+	info, err := js.StreamInfo(bus.Stream)
+	require.NoError(t, err)
+	original := info.Config
+	t.Cleanup(func() {
+		_, err := js.UpdateStream(&original)
+		require.NoError(t, err)
+	})
+	widened := original
+	widened.Subjects = append(slices.Clone(original.Subjects), bus.RoomSubjectPrefix+">")
+	body, err := json.Marshal(widened)
+	require.NoError(t, err)
+	answer, err := listener.RequestWithContext(testwait.Context(t), "$JS.API.STREAM.UPDATE."+bus.Stream, body)
+	require.NoError(t, err)
+	require.NotContains(t, string(answer.Data), `"error"`, "stream update: %s", answer.Data)
+
+	secret := []byte("DISPATCH ROOM SECRET: a plaintext that the stream must not hold")
+	require.NoError(t, publisher.Publish(relaySubject, secret))
+	request, err := json.Marshal(map[string]string{"last_by_subj": relaySubject})
+	require.NoError(t, err)
+	stored := testwait.Until(t, "the listener's read of the stored room message", func() ([]byte, bool) {
+		answer, err := listener.RequestWithContext(testwait.Context(t), "$JS.API.STREAM.MSG.GET."+bus.Stream, request)
+		if err != nil {
+			return nil, false
+		}
+		var read struct {
+			Message struct {
+				Subject string `json:"subject"`
+				Data    []byte `json:"data"`
+			} `json:"message"`
+		}
+		if json.Unmarshal(answer.Data, &read) != nil || read.Message.Subject != relaySubject {
+			return nil, false
+		}
+		return read.Message.Data, true
+	})
+	require.NotEmpty(t, stored)
+	for i := 0; i+8 <= len(secret); i++ {
+		require.False(t, bytes.Contains(stored, secret[i:i+8]), "the stored body holds the plaintext's bytes %q", secret[i:i+8])
+	}
+	require.Equal(t, secret, tapPlaintext(t, &nats.Msg{Subject: relaySubject, Data: stored}))
 }

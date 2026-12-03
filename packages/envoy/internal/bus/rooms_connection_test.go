@@ -66,7 +66,8 @@ func roomConnection(t *testing.T, hook func(context.Context, *nats.Conn) error) 
 	require.NoError(t, err)
 	t.Cleanup(client.Close)
 	client.AddReconnectHook(hook)
-	rooms := bus.NewRooms(client)
+	rooms, err := bus.NewRooms(client, [][]byte{make([]byte, 32)})
+	require.NoError(t, err)
 	t.Cleanup(func() { _ = rooms.Close() })
 	return roomConnectionTest{admin, client, proxy, rooms}
 }
@@ -78,7 +79,7 @@ func flushRoomConnection(t *testing.T, conn *nats.Conn) {
 
 func (rig roomConnectionTest) publish(t *testing.T, subject, data string) {
 	t.Helper()
-	require.NoError(t, rig.admin.Publish(subject, []byte(data)))
+	require.NoError(t, rig.admin.Publish(subject, bus.SealRoomForTest(rig.rooms, subject, []byte(data))))
 }
 
 func (rig roomConnectionTest) subscribe(t *testing.T, subject string, messages int, handler, dropped func(bus.RoomMessage)) *bus.RoomSubscription {
@@ -239,7 +240,8 @@ func TestARoomLossIsSignalledAtEachConnectionEvent(t *testing.T) {
 		before := settledRoomEvents(t, rig.client)
 		rig.cut(t)
 		for n := range 10 {
-			require.NoError(t, rig.admin.Publish(roomRelay, []byte{byte(n)}))
+			wire := bus.SealRoomForTest(rig.rooms, roomRelay, []byte{byte(n)})
+			require.NoError(t, rig.admin.Publish(roomRelay, wire))
 		}
 		flushRoomConnection(t, rig.admin)
 		rig.proxy.Restore()
@@ -388,7 +390,9 @@ func TestARoomRequestAcrossAConnectionEvent(t *testing.T) {
 				end <- result{replies, err}
 			}()
 			query := testwait.Receive(t, "the responder to receive the query", queries)
-			require.Equal(t, "query", string(query.Data))
+			body, verified := bus.OpenRoomForTest(rig.rooms, query.Subject, query.Data)
+			require.True(t, verified)
+			require.Equal(t, "query", string(body))
 			old := rig.client.Connection()
 			before := settledRoomEvents(t, rig.client)
 			if row.replace {
@@ -405,7 +409,7 @@ func TestARoomRequestAcrossAConnectionEvent(t *testing.T) {
 				require.Same(t, old, next)
 			}
 			flushRoomConnection(t, next)
-			require.NoError(t, query.Respond([]byte(named)))
+			require.NoError(t, query.Respond(bus.SealRoomForTest(rig.rooms, query.Reply, []byte(named))))
 			flushRoomConnection(t, rig.admin)
 			var got result
 			if row.replace {

@@ -1,6 +1,7 @@
 package bus
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"encoding/json"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/crypto/chacha20poly1305"
 
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -40,6 +42,9 @@ func TestRoomReplyShapes(t *testing.T) {
 
 	const subject = "dispatch.rooms.doc-1.query"
 	const reply = subject + ".CrTrSCWZi3mOIiR4gTSzNz"
+	seal, err := newRoomSeal([][]byte{make([]byte, chacha20poly1305.KeySize)})
+	require.NoError(t, err)
+	replySub := RoomSubscription{rooms: &Rooms{seal: seal}, pattern: reply, requestSubject: subject}
 	for _, row := range []struct {
 		name string
 		body []byte // nil means no subscription; []byte{} means an empty reply.
@@ -85,20 +90,17 @@ func TestRoomReplyShapes(t *testing.T) {
 			require.NoError(t, json.Unmarshal(raw, &want))
 			require.Equal(t, want, got)
 
-			read := 0
-			done, err := readRoomReply(&nats.Msg{Subject: want.Subject, Header: want.Header, Data: want.Data}, func(message RoomMessage) bool {
-				read++
-				require.Equal(t, want.Subject, message.Subject)
-				require.Equal(t, row.body, message.Data)
-				return true
-			})
-			if row.body == nil {
-				require.ErrorIs(t, err, ErrNoResponders)
-				require.Zero(t, read)
-			} else {
-				require.NoError(t, err)
-				require.True(t, done)
-				require.Equal(t, 1, read)
+			now := time.Now()
+			msg := nats.Msg{Subject: want.Subject, Header: want.Header, Data: want.Data}
+			if row.body != nil {
+				msg.Data = seal.seal(want.Subject, want.Data, now)
+			}
+			delivery, ok := replySub.verify(&msg, now)
+			require.True(t, ok)
+			require.Equal(t, row.body == nil, delivery.noResponders)
+			if row.body != nil {
+				require.Equal(t, want.Subject, delivery.message.Subject)
+				require.Equal(t, row.body, delivery.message.Data)
 			}
 		})
 	}
@@ -182,7 +184,8 @@ func TestARoomSubscriptionIsBoundAgainOnAReplacedConnection(t *testing.T) {
 	}))...)
 	require.NoError(t, err)
 	t.Cleanup(client.Close)
-	rooms := NewRooms(client)
+	rooms, err := NewRooms(client, [][]byte{make([]byte, chacha20poly1305.KeySize)})
+	require.NoError(t, err)
 	t.Cleanup(func() { _ = rooms.Close() })
 
 	const subject, stoppedSubject = "dispatch.rooms.doc-1.relay", "dispatch.rooms.doc-2.relay"
@@ -196,7 +199,7 @@ func TestARoomSubscriptionIsBoundAgainOnAReplacedConnection(t *testing.T) {
 		data := make([]byte, 1024)
 		for number := uint64(1); ; number++ {
 			binary.BigEndian.PutUint64(data, number)
-			if err := publisher.Publish(subject, data); err != nil {
+			if err := publisher.Publish(subject, SealRoomForTest(rooms, subject, data)); err != nil {
 				if number == 1 {
 					started <- err
 				}
@@ -263,4 +266,140 @@ func TestARoomSubscriptionIsBoundAgainOnAReplacedConnection(t *testing.T) {
 	require.NoError(t, testwait.Receive(t, "the publisher to stop", publisherDone))
 	_, err = publisher.Request(stoppedSubject, nil, 2*time.Second)
 	require.ErrorIs(t, err, nats.ErrNoResponders)
+}
+
+func TestRoomSeal(t *testing.T) {
+	t.Parallel()
+	const subject = "dispatch.rooms.doc-1.relay"
+	now := time.UnixMilli(1_800_000_000_123)
+	key := bytes.Repeat([]byte{1}, chacha20poly1305.KeySize)
+	otherKey := bytes.Repeat([]byte{2}, chacha20poly1305.KeySize)
+	makeSeal := func(keys ...[]byte) roomSeal {
+		t.Helper()
+		s, err := newRoomSeal(keys)
+		require.NoError(t, err)
+		return s
+	}
+	one := makeSeal(key)
+	other := makeSeal(otherKey)
+	rotated := makeSeal(otherKey, key)
+	data := []byte("room fixture")
+	wire := one.seal(subject, data, now)
+	require.Len(t, wire, 49+len(data))
+	require.Equal(t, byte(1), wire[0])
+	require.EqualValues(t, now.UnixMilli(), binary.BigEndian.Uint64(wire[1:9]))
+	require.NotEqual(t, wire, one.seal(subject, data, now), "each seal uses a fresh nonce")
+
+	changedTime := bytes.Clone(wire)
+	binary.BigEndian.PutUint64(changedTime[1:9], uint64(now.Add(time.Second).UnixMilli()))
+	changedBody := bytes.Clone(wire)
+	changedBody[len(changedBody)-1] ^= 1
+	badVersion := bytes.Clone(wire)
+	badVersion[0] = 0
+	for _, row := range []struct {
+		name    string
+		seal    roomSeal
+		subject string
+		wire    []byte
+		ok      bool
+	}{
+		{"round-trip", one, subject, wire, true},
+		{"wrong-key", other, subject, wire, false},
+		{"changed-subject", one, subject + "x", wire, false},
+		{"changed-time", one, subject, changedTime, false},
+		{"changed-ciphertext", one, subject, changedBody, false},
+		{"short", one, subject, wire[:48], false},
+		{"unversioned", one, subject, badVersion, false},
+		{"opens-with-second-key", rotated, subject, wire, true},
+		{"seals-with-first-key", other, subject, rotated.seal(subject, data, now), true},
+		{"oldest", one, subject, one.seal(subject, data, now.Add(-time.Minute)), true},
+		{"stale", one, subject, one.seal(subject, data, now.Add(-time.Minute-time.Millisecond)), false},
+		{"newest", one, subject, one.seal(subject, data, now.Add(time.Minute)), true},
+		{"future", one, subject, one.seal(subject, data, now.Add(time.Minute+time.Millisecond)), false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			got, ok := row.seal.open(row.subject, row.wire, now)
+			require.Equal(t, row.ok, ok)
+			if row.ok {
+				require.Equal(t, data, got)
+			}
+		})
+	}
+	t.Run("keys-copied", func(t *testing.T) {
+		clear(key)
+		clear(otherKey)
+		got, ok := rotated.open(subject, wire, now)
+		require.True(t, ok)
+		require.Equal(t, data, got)
+	})
+}
+
+func TestNewRoomsValidatesRoomKeys(t *testing.T) {
+	t.Parallel()
+	_, err := NewRooms(nil, nil)
+	require.ErrorContains(t, err, "at least one")
+	for _, size := range []int{31, 33} {
+		_, err := NewRooms(nil, [][]byte{make([]byte, 32), make([]byte, size)})
+		require.ErrorContains(t, err, "key 1")
+	}
+}
+
+func TestRoomDeliveryVerification(t *testing.T) {
+	t.Parallel()
+	const request = "dispatch.rooms.doc-1.query"
+	const reply = request + ".r1"
+	now := time.Now()
+	seal, err := newRoomSeal([][]byte{make([]byte, 32)})
+	require.NoError(t, err)
+	rooms := &Rooms{seal: seal}
+	requestSub := RoomSubscription{rooms: rooms, pattern: reply, requestSubject: request}
+	noResponders := func() nats.Header {
+		return nats.Header{"Status": {"503"}, "Nats-Subject": {request}}
+	}
+	for _, row := range []struct {
+		name   string
+		mutate func(*nats.Msg)
+	}{
+		{"wrong-delivery-subject", func(m *nats.Msg) { m.Subject = reply + "x" }},
+		{"data", func(m *nats.Msg) { m.Data = []byte("body") }},
+		{"reply-address", func(m *nats.Msg) { m.Reply = reply }},
+		{"extra-header", func(m *nats.Msg) { m.Header.Set("Extra", "value") }},
+		{"status-only", func(m *nats.Msg) { delete(m.Header, "Nats-Subject") }},
+		{"extra-status", func(m *nats.Msg) { m.Header.Add("Status", "503") }},
+		{"extra-original-subject", func(m *nats.Msg) { m.Header.Add("Nats-Subject", request) }},
+		{"wrong-status", func(m *nats.Msg) { m.Header.Set("Status", "502") }},
+		{"wrong-original-subject", func(m *nats.Msg) { m.Header.Set("Nats-Subject", request+"x") }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			msg := nats.Msg{Subject: reply, Header: noResponders()}
+			row.mutate(&msg)
+			_, ok := requestSub.verify(&msg, now)
+			require.False(t, ok)
+		})
+	}
+	sealed := nats.Msg{Subject: reply, Header: noResponders(), Data: seal.seal(reply, nil, now)}
+	delivery, ok := requestSub.verify(&sealed, now)
+	require.True(t, ok, "an authenticated empty reply is still a reply")
+	require.False(t, delivery.noResponders)
+	require.Empty(t, delivery.message.Data)
+
+	sub := RoomSubscription{rooms: rooms, pattern: "dispatch.rooms.doc-1.*"}
+	for _, subject := range []string{"dispatch.rooms.doc-2.query", "dispatch.rooms.doc-1.*", reply} {
+		msg := nats.Msg{Subject: subject, Data: seal.seal(subject, nil, now)}
+		_, ok := sub.verify(&msg, now)
+		require.False(t, ok, "off-pattern subject %q", subject)
+	}
+	msg := nats.Msg{Subject: request, Header: noResponders()}
+	_, ok = sub.verify(&msg, now)
+	require.False(t, ok, "normal subscriptions do not accept the status exception")
+}
+
+// SealRoomForTest prepares a room fixture for the external connection tests.
+func SealRoomForTest(rooms *Rooms, subject string, data []byte) []byte {
+	return rooms.seal.seal(subject, data, time.Now())
+}
+
+// OpenRoomForTest reads a room fixture from the external connection tests' raw tap.
+func OpenRoomForTest(rooms *Rooms, subject string, data []byte) ([]byte, bool) {
+	return rooms.seal.open(subject, data, time.Now())
 }
