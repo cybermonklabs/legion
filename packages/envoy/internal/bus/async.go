@@ -32,12 +32,10 @@ const publishAcknowledgementTimeout = 5 * time.Second
 // repeat by its dedupe key.
 var ErrUnavailable = errors.New("NATS is unreachable")
 
-// ErrNotAcknowledged is wrapped by the outcome of a window's send that NATS gave no
-// acknowledgement for on a connection that stayed current: no JetStream acknowledgement within
-// publishAcknowledgementTimeout, no responders for the stream's subject, or a Request the stream
-// did not acknowledge within its timeout. The envelope may or may not be stored, so the caller
-// backs it off and counts an attempt, rather than resending it on the next connection as it does
-// an ErrUnavailable.
+// ErrNotAcknowledged is wrapped by the outcome of a window's send that did not get a JetStream
+// acknowledgement on a current connection: the acknowledgement timed out, no responders
+// answered, or the server refused the expected stream on an async publish. The caller backs off
+// and counts an attempt, rather than resending on the next connection as it does ErrUnavailable.
 //
 // A Request that ran out of time went unanswered because the stream did not acknowledge the copy
 // it was asked to store, which is the whole of a request's outcome: nobody else answers one,
@@ -383,15 +381,14 @@ func (w *window) lifeEnded() <-chan struct{} {
 	return w.life
 }
 
-// sendJetStream publishes data, an envelope's encoding, to the stream on subject, under msgID as
-// its Nats-Msg-Id when that is not empty, and returns what waits for its acknowledgement. It
-// notes the time it put the message on the wire, which is what its acknowledgement reads a denial
-// of this send alone by (acknowledged). A failure is ErrUnavailable once the window's connection
-// is no longer current or nats.go reports the disconnect, and ErrNotAcknowledged when the
-// acknowledgement ran out of time or the server answered with no responders on a connection that
-// stayed current.
+// sendJetStream publishes data, an envelope's encoding, on subject and requires Stream to store
+// it. When msgID is not empty, it sets Nats-Msg-Id. It returns what waits for the acknowledgement
+// and notes the send time, so acknowledged can identify a denial of this send alone. A lost
+// connection answers ErrUnavailable. On a current connection, an acknowledgement timeout,
+// no responders, or a refusal of the expected stream answers ErrNotAcknowledged.
 func (w *window) sendJetStream(subject, msgID string, data []byte) (func() error, error) {
-	var options []nats.PubOpt
+	options := make([]nats.PubOpt, 0, 2)
+	options = append(options, nats.ExpectStream(Stream))
 	if msgID != "" {
 		options = append(options, nats.MsgId(msgID))
 	}
@@ -412,26 +409,24 @@ func (w *window) sendJetStream(subject, msgID string, data []byte) (func() error
 // channel full.
 const requestReplies = 4
 
-// Request publishes item's encoding to subject over core NATS on the window's connection, with a
-// reply inbox it subscribes first and a Nats-Msg-Id header of opts.MsgID, which every request
-// carries: an empty one is refused ErrNoForwardMsgID before anything is sent. It is pinned and
-// refused as a send of the window is: a subject NATS would not accept answers
+// Request publishes item's encoding to subject over core NATS on the window's connection. It
+// subscribes a reply inbox first, then sends with Nats-Expected-Stream set to Stream and Nats-Msg-Id
+// set to opts.MsgID. An empty msg ID is refused as ErrNoForwardMsgID before anything is sent. The
+// request is pinned and refused as a send of the window is: a subject NATS would not accept answers
 // ErrRefused, and a window whose connection was lost or reconnected answers ErrUnavailable, both in
 // the channel when Request returns, before anything is sent. So does a read of the connection's
 // state before the send that has not answered by the request's deadline, or by the window's
 // (observeToSend): ErrUnavailable named the ErrReconnecting it is taken for, or ErrWindowDeadline.
 // Otherwise the channel receives:
 //
-//   - nil on the stream's acknowledgement of a copy it holds, at a sequence and without an error,
-//     a duplicate's included (outcome): the request is stored on a subject the stream captures,
-//     and that acknowledgement is its whole outcome, since no receiver answers a request. A reply
-//     that is neither an acknowledgement nor a refusal is passed over and the wait goes on: the
-//     server's no-responders answer, and anything a subscriber of the subject sends;
-//   - the stream's refusal of the copy, the moment it comes back: an acknowledgement that carries
-//     an error settles the request as that error, a full stream's as ErrStreamFull (outcome,
-//     streamFull). It never wraps ErrNotAcknowledged, which says the stream gave no answer at
-//     all, and the request does not wait out opts.Timeout for an answer that is already in, as a
-//     window's PublishAsync (acknowledged) and Client.StartRequestStoredTo's Wait do not;
+//   - nil on Stream's acknowledgement of a copy it holds, at a sequence and without an error,
+//     a duplicate's included (requestOutcome). No receiver answers the request. A reply that is
+//     neither a JetStream acknowledgement nor a refusal is passed over and the wait goes on:
+//     the server's no-responders answer and ordinary replies from subscribers;
+//   - an error naming Stream when the server refuses Nats-Expected-Stream or another stream
+//     acknowledges the copy. Any other acknowledgement error settles the request as that error,
+//     a full stream's as ErrStreamFull (streamFull). These replies do not wrap ErrNotAcknowledged
+//     or wait out opts.Timeout;
 //   - ErrPublishDenied when the server denied the publish: the request's flush shows it
 //     (confirmFlushed), or, when a violation of another subject hid it there, the violation the
 //     connection recorded under this subject does (deniedPublish). The flush runs beside the wait
@@ -482,7 +477,10 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 		Subject: subject,
 		Reply:   inbox,
 		Data:    data,
-		Header:  nats.Header{nats.MsgIdHdr: []string{opts.MsgID}},
+		Header: nats.Header{
+			nats.MsgIdHdr:          {opts.MsgID},
+			nats.ExpectedStreamHdr: {Stream},
+		},
 	}
 	if subscribed := w.requestSubscribed.Load(); subscribed != nil {
 		(*subscribed)()
@@ -576,32 +574,11 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 			}
 			return nil
 		}
-		// outcome names what reply settles the request as, and reports false for a reply that
-		// settles nothing, so the wait goes on. The stream's own acknowledgement is the only
-		// reply that settles anything (acknowledgement): anything a subscriber of the subject
-		// sent is passed over, and no session subscribes to its agent subject. An
-		// acknowledgement that carries an error is the stream's refusal of the copy, which
-		// settles the request as that refusal, since the stream answered and nothing later
-		// changes its answer; a full stream's reaches the caller as ErrStreamFull, which is how
-		// a window's PublishAsync hands that refusal over too. An acknowledgement at a sequence
-		// answers the request with the copy it asked for, a duplicate's included; one with no
-		// sequence settles nothing, and nats-server 2.15.1, the version the module links and the
-		// VM hub runs, gives none: it records no id for a message its stream refused.
-		outcome := func(reply *nats.Msg) (bool, error) {
-			ack, ok := acknowledgement(reply)
-			if !ok || (ack.Error == nil && ack.Sequence == 0) {
-				return false, nil
-			}
-			if ack.Error != nil {
-				return true, fmt.Errorf("bus: request to %q: the stream refused the copy: %w", subject, streamFull(ack.Error))
-			}
-			return true, nil
-		}
 		// drained reads the replies already in, so an answer that arrived with the connection's
 		// loss or the deadline still counts.
 		drained := func() (bool, error) {
 			for len(replies) > 0 {
-				if settled, err := outcome(<-replies); settled {
+				if settled, err := requestOutcome(subject, <-replies); settled {
 					return true, err
 				}
 			}
@@ -669,7 +646,7 @@ func (w *window) request(subject string, item contracts.Envelope, opts RequestOp
 					flushSettled()
 				}
 			case reply := <-replies:
-				if settled, err := outcome(reply); settled {
+				if settled, err := requestOutcome(subject, reply); settled {
 					replied = true
 					return err
 				}
@@ -743,6 +720,26 @@ func acknowledgement(reply *nats.Msg) (replyAck, bool) {
 	return ack, true
 }
 
+// requestOutcome settles only on JetStream replies. A successful acknowledgement must name
+// Stream and a sequence, a duplicate's included. A refusal settles the request with its error;
+// nats-server 2.15.1 records no id for a message its stream refused.
+func requestOutcome(subject string, reply *nats.Msg) (bool, error) {
+	ack, ok := acknowledgement(reply)
+	if !ok || (ack.Error == nil && ack.Sequence == 0) {
+		return false, nil
+	}
+	if ack.Error != nil {
+		if errors.Is(ack.Error, expectedStreamMismatch) {
+			return true, fmt.Errorf("bus: request to %q: expected stream %q: %w", subject, Stream, ack.Error)
+		}
+		return true, fmt.Errorf("bus: request to %q: the stream refused the copy: %w", subject, streamFull(ack.Error))
+	}
+	if ack.Stream != Stream {
+		return true, fmt.Errorf("bus: request to %q: expected stream %q, acknowledged by %q", subject, Stream, ack.Stream)
+	}
+	return true, nil
+}
+
 // Probe pins the window to the client's connection when nothing has yet, waiting up to timeout
 // for one on the window clock (WithWindowClock), and flushes that connection within timeout
 // (probeFlush). A flush that fails or runs out of time, and a connection lost or reconnected
@@ -767,12 +764,17 @@ func (w *window) probeFlush(timeout time.Duration) error {
 	return w.client.flushWithin(context.Background(), w.conn, timeout)
 }
 
+// expectedStreamMismatch is JSStreamNotMatchErr in nats-server v2.15.1
+// (server/jetstream_errors_generated.go:608-609). nats.go v1.55.0 exposes no named
+// constant for it; jetstream/test/publish_test.go:469-483 checks the code as 10060.
+var expectedStreamMismatch = &nats.APIError{ErrorCode: 10060}
+
 // acknowledged waits for future's acknowledgement of a publish to topic, sent at sentAt, and names
-// what it came to: nil for a message the stream stored or holds, ErrPublishDenied for
-// a publish the server refused under the connection's own publish permissions, ErrUnavailable when
+// what it came to: nil for a message Stream stored or holds, ErrPublishDenied for a publish
+// the server refused under the connection's own publish permissions, ErrUnavailable when
 // the connection failed or nats.go reported the disconnect, ErrNotAcknowledged when the
-// acknowledgement ran out of time or the server answered with no responders on a connection that
-// stayed current, or the server's refusal, a full stream's as ErrStreamFull.
+// acknowledgement ran out of time, there were no responders on a current connection or the
+// server refused the expected stream, and ErrStreamFull or the server's other refusal.
 //
 // A denied publish is acknowledged by nothing, so the violation the connection reported
 // (deniedPublish) is the only evidence of it, read under this send's own subject and its own send
@@ -797,6 +799,9 @@ func (w *window) acknowledged(future nats.PubAckFuture, topic string, sentAt tim
 		}
 		if !w.current() || errors.Is(err, nats.ErrDisconnected) {
 			return fmt.Errorf("bus: %w: %w", ErrUnavailable, err)
+		}
+		if errors.Is(err, expectedStreamMismatch) {
+			return fmt.Errorf("bus: %w: expected stream %q: %w", ErrNotAcknowledged, Stream, err)
 		}
 		if errors.Is(err, nats.ErrAsyncPublishTimeout) || errors.Is(err, nats.ErrNoResponders) {
 			return fmt.Errorf("bus: %w: %w", ErrNotAcknowledged, err)

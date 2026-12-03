@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
+	"strings"
 	"testing"
 
 	natsgo "github.com/nats-io/nats.go"
@@ -222,5 +224,115 @@ func TestAWindowAnswersAnUnacknowledgedPublishOnACurrentConnectionAsNotAcknowled
 	}
 	if !client.Connected() {
 		t.Fatal("the client lost its connection while frozen; the test proves nothing about a current one")
+	}
+}
+
+// A successful publish to another stream would settle an event the outbox still owes
+// ENVOY_NOTIFICATIONS. The expected-stream header makes the other stream refuse it instead.
+func TestAWindowSendAnotherStreamWouldStoreIsNotAcknowledged(t *testing.T) {
+	t.Parallel()
+	client, js := windowWithAnotherStream(t, orderedStreamTopic)
+	answer := client.WindowUntil(nil).PublishAsync(numberedEnvelope(orderedStreamTopic, 0))
+	err := testwait.Receive(t, "the publish to another stream to be answered", answer)
+	if !errors.Is(err, bus.ErrNotAcknowledged) || !strings.Contains(err.Error(), bus.Stream) {
+		t.Errorf("publish to another stream answered %v, want ErrNotAcknowledged naming %s", err, bus.Stream)
+	}
+	checkWindowStreamRefusal(t, js, err)
+}
+
+// A role forward sent as a core request must also be refused before another stream stores it.
+func TestAWindowRequestAnotherStreamWouldStoreAnswersAnError(t *testing.T) {
+	t.Parallel()
+	const subject = "notifications.agent.other-stream"
+	client, js := windowWithAnotherStream(t, subject)
+	answer := client.WindowUntil(nil).Request(subject, numberedEnvelope(subject, 0), bus.RequestOptions{
+		MsgID: "window-request-to-another-stream",
+	})
+	err := testwait.Receive(t, "the request to another stream to be answered", answer)
+	if err == nil || !strings.Contains(err.Error(), bus.Stream) {
+		t.Errorf("request to another stream answered %v, want an error naming %s", err, bus.Stream)
+	}
+	checkWindowStreamRefusal(t, js, err)
+}
+
+const alternateWindowStream = "OTHER"
+
+func windowWithAnotherStream(t *testing.T, subject string) (*bus.Client, natsgo.JetStreamContext) {
+	t.Helper()
+	_, url := testnats.Start(t)
+	admin := testnats.Connect(t, url)
+	testnats.CreateStreamOn(t, admin, natsgo.StreamConfig{Name: bus.Stream, Subjects: []string{subject}})
+	client, err := bus.Connect([]string{url})
+	if err != nil {
+		t.Fatalf("connect the window's client: %v", err)
+	}
+	t.Cleanup(client.Close)
+	js, err := admin.JetStream()
+	if err != nil {
+		t.Fatalf("open the admin's JetStream context: %v", err)
+	}
+	if err := js.DeleteStream(bus.Stream); err != nil {
+		t.Fatalf("delete the notification stream: %v", err)
+	}
+	testnats.CreateStreamOn(t, admin, natsgo.StreamConfig{Name: alternateWindowStream, Subjects: []string{subject}})
+	return client, js
+}
+
+func checkWindowStreamRefusal(t *testing.T, js natsgo.JetStreamContext, err error) {
+	t.Helper()
+	var api *natsgo.APIError
+	if !errors.As(err, &api) || api.ErrorCode != 10060 {
+		t.Errorf("send answered %v, want the server's expected stream refusal (10060)", err)
+	}
+	info, err := js.StreamInfo(alternateWindowStream)
+	if err != nil {
+		t.Fatalf("read the other stream: %v", err)
+	}
+	if info.State.Msgs != 0 {
+		t.Errorf("the other stream holds %d messages, want none", info.State.Msgs)
+	}
+}
+
+// Run captured server replies through the same decision used by the window's request inbox.
+// Only the expected stream can acknowledge a copy; a no-responders reply leaves the wait open.
+func TestARequestSettlesOnlyOnTheNotificationStreamsAcknowledgement(t *testing.T) {
+	t.Parallel()
+	const subject = "notifications.agent.ack-capture"
+	for _, row := range []struct {
+		fixture   string
+		settled   bool
+		wantError bool
+	}{
+		{"notification-stream.json", true, false},
+		{"duplicate.json", true, false},
+		{"other-stream.json", true, true},
+		{"expected-stream-refused.json", true, true},
+		{"no-responders.json", false, false},
+	} {
+		t.Run(row.fixture, func(t *testing.T) {
+			data, err := os.ReadFile("testdata/acks/" + row.fixture)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var capture struct {
+				Data   string        `json:"data"`
+				Header natsgo.Header `json:"header"`
+				Status string        `json:"status"`
+			}
+			if err := json.Unmarshal(data, &capture); err != nil {
+				t.Fatalf("decode the captured reply: %v", err)
+			}
+			reply := &natsgo.Msg{Data: []byte(capture.Data), Header: capture.Header}
+			if status := reply.Header.Get("Status"); status != capture.Status {
+				t.Fatalf("reply status = %q, want the captured status %q", status, capture.Status)
+			}
+			settled, err := bus.RequestOutcomeForTest(subject, reply)
+			if settled != row.settled || (err != nil) != row.wantError {
+				t.Fatalf("request outcome = (%t, %v), want settled=%t and error=%t", settled, err, row.settled, row.wantError)
+			}
+			if row.wantError && !strings.Contains(err.Error(), bus.Stream) {
+				t.Fatalf("request error = %v, want it to name %s", err, bus.Stream)
+			}
+		})
 	}
 }

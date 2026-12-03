@@ -37,3 +37,15 @@ func AfterSeverResetForTest(reset func()) (restore func()) {
 	previous := severResetHook.Swap(&reset)
 	return func() { severResetHook.Store(previous) }
 }
+
+type streamReadStep uint8
+
+const (
+	beforeStreamJS streamReadStep = iota
+	beforeConnectionChanged
+	beforeConnected
+)
+
+// streamReadStepHook runs before the stream read and connection wait take a lock. Only tests set
+// it so they can end a live context at that step while holding the lock themselves.
+var streamReadStepHook atomic.Pointer[func(*Client, streamReadStep)]
