@@ -292,11 +292,13 @@ func cmpOr[T comparable](value, otherwise T) T {
 // clock, which stands where the test started it until something moves it: readPasses sets it to
 // each wait the reading arms on it, so a pass due at a reset's last minute runs then and reads the
 // time it was due at, and a fake GitHub's handler sets it to say how long its answer took.
-// readPasses keeps how long each armed wait was for in waits, and ends the reading once it has
-// armed its passes'th wait. A pass due at a time the fake has already reached arms no wait and runs
-// at once, so it adds none. between, where set, runs once the reading has armed a wait and before
-// the fake moves to it, with the number of that wait, for a test that changes GitHub between one
-// pass and the next.
+// readPasses keeps how long each wait the reading asked for was in waits, and ends the reading at
+// its passes'th. A pass due at a time the fake has already reached arms no wait and runs at once:
+// it is a wait of 0s in waits and counts toward passes like any other, so a test reads a pass at
+// once as a 0s wait, and a reading that runs pass after pass at one instant still ends at its
+// passes'th. between, where set, runs once the reading has asked for a wait and before the next
+// pass, with the number of that wait, for a test that changes GitHub between one pass and the
+// next.
 type passClock struct {
 	fake    *clocktest.Fake
 	passes  int
@@ -304,29 +306,58 @@ type passClock struct {
 	between func(pass int)
 }
 
+// readingClock is a passClock's fake as readRates has it in readPasses. Its Sleep, the reading's
+// wait for its next pass, hands readPasses the wait asked for, a 0s one too, and sleeps on the fake
+// only once readPasses resumes it, or returns once the reading's context ends.
+type readingClock struct {
+	*clocktest.Fake
+	asked   chan<- time.Duration
+	resumed <-chan struct{}
+}
+
+func (c readingClock) Sleep(ctx context.Context, d time.Duration) error {
+	select {
+	case c.asked <- d:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	select {
+	case <-c.resumed:
+		return c.Fake.Sleep(ctx, d)
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
 // readPasses runs the rate reading with client on clock until its passes are done, its lines as
-// JSON into written, and answers the lines. Each time the reading arms its wait for the next pass
-// on the fake, it reads how long the wait is, and runs between and moves the fake to its end, or,
-// at the passes'th, ends the reading's context and waits for readRates to return.
+// JSON into written, and answers the lines. Each time the reading asks for its wait for the next
+// pass, it keeps how long the wait is, and at the passes'th ends the reading's context and waits
+// for readRates to return; before that, it runs between and resumes the reading, and for a wait
+// longer than 0s waits for the reading to arm it on the fake and moves the fake to its end.
 func readPasses(t *testing.T, client *githubapp.Client, written *logtest.Buffer, clock *passClock) []map[string]any {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
+	asked, resumed := make(chan time.Duration), make(chan struct{})
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		readRates(ctx, client, slog.New(slog.NewJSONHandler(written, nil)), clock.fake)
+		readRates(ctx, client, slog.New(slog.NewJSONHandler(written, nil)), readingClock{Fake: clock.fake, asked: asked, resumed: resumed})
 	}()
 	for wait := 1; ; wait++ {
-		armed := clock.fake.AwaitArmed(t, fmt.Sprintf("the rate reading's wait %d for its next pass", wait), 1)
-		clock.waits = append(clock.waits, armed[0].Sub(clock.fake.Now()))
+		what := fmt.Sprintf("the rate reading's wait %d for its next pass", wait)
+		d := testwait.Receive(t, what, asked)
+		clock.waits = append(clock.waits, d)
 		if wait >= clock.passes {
 			break
 		}
 		if clock.between != nil {
 			clock.between(wait)
 		}
-		clock.fake.Set(armed[0])
+		resumed <- struct{}{}
+		if d > 0 {
+			clock.fake.Set(clock.fake.AwaitArmed(t, what, 1)[0])
+		}
 	}
 	cancel()
 	testwait.Receive(t, "the rate reading to return once its context ended", done)
@@ -498,9 +529,9 @@ func TestRateReadingIsOneJSONLine(t *testing.T) {
 // began outside that minute and ended inside it (the audit's sequence): installation 101 is read
 // with 70 s left of its core counter's hour, and installation 102's GraphQL read takes 30 s, so
 // the pass ends with 40 s left. The next pass is due at once, a time the reading's clock has
-// reached, so it runs with no wait armed: both passes are read before the reading arms its first
-// wait. It reads 101 first, and its line says before_reset; the pass after it is the interval
-// away, since that last minute was read.
+// reached, so it runs with no wait armed: the reading's wait before it is 0s. It reads 101 first,
+// and its line says before_reset; the pass after it is the interval away, since that last minute
+// was read.
 func TestAPassThatEndsInsideALastMinuteItBeganOutsideReadsItAtOnce(t *testing.T) {
 	start := time.Now().Truncate(time.Second)
 	github, _ := newRateReadingGitHub(t, start.Add(70*time.Second), start.Add(time.Hour),
@@ -508,7 +539,7 @@ func TestAPassThatEndsInsideALastMinuteItBeganOutsideReadsItAtOnce(t *testing.T)
 		rateInstallation{id: 102, owner: "example-org", repository: "example-org/gadgets", coreLimit: 5000, graphQLLimit: 5000,
 			coreReset: start.Add(time.Hour).Unix()},
 	)
-	clock := &passClock{fake: clocktest.New(start), passes: 1}
+	clock := &passClock{fake: clocktest.New(start), passes: 2}
 	base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		github.serve(w, r)
 		if r.URL.Path == "/rate_limit" && strings.Contains(r.Header.Get("Authorization"), "ghs_example_102_") && clock.fake.Now().Before(start.Add(30*time.Second)) {
@@ -518,15 +549,17 @@ func TestAPassThatEndsInsideALastMinuteItBeganOutsideReadsItAtOnce(t *testing.T)
 	var written logtest.Buffer
 	lines := readPasses(t, rateReadingClient(t, base), &written, clock)
 	if got := installationsOf(lines); !slices.Equal(got, []string{"101", "102", "101", "102"}) {
-		t.Fatalf("before the reading armed its first wait the passes read installations %v, want 101 and 102, then at once, with no wait armed, 101, in its last minute, first, and 102",
-			got)
+		t.Fatalf("the passes read installations %v, want 101 and 102, then 101, in its last minute, first, and 102", got)
 	}
 	if lines[0]["before_reset"] != false || lines[2]["before_reset"] != true || lines[3]["before_reset"] != false {
 		t.Errorf("installation 101's lines say before_reset %v then %v, and 102's second %v; want false, true and false",
 			lines[0]["before_reset"], lines[2]["before_reset"], lines[3]["before_reset"])
 	}
-	if clock.waits[0] != 10*time.Minute {
-		t.Errorf("the pass after the last-minute one was due %s later, want the interval, 10m0s", clock.waits[0])
+	if clock.waits[0] != 0 {
+		t.Errorf("the pass after the first was due %s later, want 0s: at once, with no wait armed", clock.waits[0])
+	}
+	if clock.waits[1] != 10*time.Minute {
+		t.Errorf("the pass after the last-minute one was due %s later, want the interval, 10m0s", clock.waits[1])
 	}
 }
 
@@ -595,7 +628,8 @@ func TestTheRateReadingSleepsOnItsClockUntilTheNextPass(t *testing.T) {
 // A reset read in its last minute asks for no second reading, though GitHub's next answer names
 // it a second later (its measured drift): the first pass reads the core reset 70 s out, the
 // before-reset pass reads it at 25 s with its header a second later, and the pass after that is
-// the interval away, not at once.
+// the interval away. A second reading at once shows as a wait of 0s after the before-reset pass
+// (passClock), whatever the reading waits after it.
 func TestAResetReadInItsLastMinuteThatDriftsASecondSchedulesNoSecondPass(t *testing.T) {
 	start := time.Now().Truncate(time.Second)
 	github, base := newRateReadingGitHub(t, start.Add(70*time.Second), start.Add(time.Hour),
@@ -616,14 +650,15 @@ func TestAResetReadInItsLastMinuteThatDriftsASecondSchedulesNoSecondPass(t *test
 		t.Fatalf("the before-reset pass's line is %v, want before_reset and the drifted reset", lines)
 	}
 	if clock.waits[1] != 10*time.Minute {
-		t.Errorf("the pass after the before-reset one was due %s later, want the interval, 10m0s", clock.waits[1])
+		t.Errorf("the pass after the before-reset one was due %s later, want the interval, 10m0s: a 0s wait is a second pass at once that reads the drifted reset again", clock.waits[1])
 	}
 }
 
 // A pass that tries an installation inside a counter's last minute and fails to read it has had
 // that minute: the next pass is the interval away, not at once, so a refusal there is not asked
-// again in a loop until the reset. Rows: the workflows answer names no core counter, and GitHub
-// refuses the installation list.
+// again in a loop until the reset. A pass at once is a wait of 0s after the before-reset pass
+// (passClock), and a loop of them ends at the reading's third wait, so its check still runs. Rows:
+// the workflows answer names no core counter, and GitHub refuses the installation list.
 func TestAFailedTryInsideALastMinuteSchedulesNoPassAtOnce(t *testing.T) {
 	for _, row := range []struct {
 		name  string
@@ -654,7 +689,7 @@ func TestAFailedTryInsideALastMinuteSchedulesNoPassAtOnce(t *testing.T) {
 				t.Fatalf("the before-reset pass logged %v, want its failure", lines)
 			}
 			if clock.waits[1] != 10*time.Minute {
-				t.Errorf("after the failed try in the last minute the next pass was due %s later, want the interval, 10m0s", clock.waits[1])
+				t.Errorf("after the failed try in the last minute the next pass was due %s later, want the interval, 10m0s: a 0s wait is a pass at once that tries the same minute again", clock.waits[1])
 			}
 		})
 	}
