@@ -178,19 +178,28 @@
 #                                                       mark and no daemon_proven row of the project,
 #                                                       and both counts as before it
 #                 marks-unchanged                       the same publication again: the same
-#   text        c-text (plan.md R10 and Departure D2): reads every command's --help from
+#   text        c-text (plan.md R10): reads every command's --help from
 #               `dispatch --help`, `dispatch claim` (and release) on a Legion-labelled issue,
 #               decoded GET /api/v1 and GET /api/v2, both committed OpenAPI documents,
 #               packages/envoy/cmd/dispatch/README.md outside its "Database migrations" section
 #               (skipping removed-settings lists and printing each skipped line),
 #               packages/envoy/infra/README.md and docs/site/src/content/docs/broker/concepts.md.
-#               Reads cybermonklabs/legion#6279's state at run time (exempting only
-#               components.x-refusal-codes.BROWSER_SIGN_IN_REQUIRED of dispatch-openapi-v2.json
-#               while OPEN). Prints every hit with its source, entry and line:
-#                 base-token-<id>, token-<id>           six bare tokens (three codes in all nine
+#               Prints every hit with its source, entry and line:
+#                 base-token-<id>, token-<id>           six bare tokens, each asserted at 51af16d8
+#                                                       (DOCUMENT_WRITER_NOT_ARCHITECT and
+#                                                       LEGION_STATUS_SCOPE_REQUIRED in all nine
 #                                                       sources; DISPATCH_LEGION_STATUS_SCOPE,
-#                                                       \bR26\b and `lets through` in the six
-#                                                       non-doc sources), each asserted at 51af16d8
+#                                                       \bR26\b and `lets through` in the six non-doc
+#                                                       sources); BROWSER_SIGN_IN_REQUIRED, which the
+#                                                       credential routes answer, only where the issue
+#                                                       routes' browser-only close stood: the issue
+#                                                       routes' entries of both indexes and both
+#                                                       OpenAPI documents, the --help of issue-update
+#                                                       and claim, and the documents' lines on closing
+#                                                       an issue with its children
+#                                                       (issue_route_entry); its base row reads the
+#                                                       base's status change on /api/v1 and issue
+#                                                       patch on /api/v2 (base_issue_route_token)
 #                 base-sentence-<nn>, sentence-<nn>     each base sentence in
 #                                                       writer-refusals-text.tsv, asserted at its
 #                                                       51af16d8 path:line and searched in all nine
@@ -211,8 +220,6 @@
 #   PASS: <section>/<row>
 #   FAIL: <section>/<row>: <status> <code> <message>
 #   DIFF: kept/openapi-compare: <ok|FAIL> <difference>
-#   INFO: text/pr-6279: state=<OPEN|CLOSED|MERGED>
-#   EXEMPT: text/openapi-v2: <path> (PR #6279 state=OPEN)
 #   SKIPPED: text/<source>:<lineno>: <line>
 #   HIT: text/<row>: source=<source> entry=<entry> line=<loc>: <line>
 #   <section>: <n> rows, <f> failed
@@ -2952,18 +2959,83 @@ base_file() {
   base_file_path="${base_files[$1]}"
 }
 
+# under_operation LOCATION OPERATION: whether the flattened OpenAPI LOCATION (an openapi-v1 or
+# openapi-v2 entry: keys joined with dots, array members as [n]) is OPERATION or lies below it.
+under_operation() {
+  [[ "$1" == "$2" || "$1" == "$2."* || "$1" == "$2["* ]]
+}
+
+# issue_route_entry SOURCE LOCATION TEXT: whether the entry of the text source SOURCE at LOCATION,
+# whose text is TEXT, is one where the issue routes' browser-only close stood. The text section
+# searches BROWSER_SIGN_IN_REQUIRED, which the credential routes answer, in these entries alone:
+#   api-v1, api-v2          the lines of PATCH /api/v1/issues/{key}, POST
+#                           /api/v1/issues/{key}/status-change and PATCH /api/v2/issues/{key}
+#   openapi-v1, openapi-v2  each key and string at or below one of those operations
+#   help                    the lines of `dispatch issue-update --help` and `dispatch claim --help`
+#   dispatch-readme, infra-readme, broker-concepts
+#                           the children-close filter: a line about closing an issue with its
+#                           children, one that holds include_children, include-children (and so
+#                           --include-children), "its children" or "descendant", in any case
+# No entry of claim, or of any other source, is one.
+issue_route_entry() {
+  local src="$1" location="$2" text="${3,,}"
+  case "$src" in
+    api-v1)
+      [[ "$location" == "PATCH /api/v1/issues/{key}" ||
+        "$location" == "POST /api/v1/issues/{key}/status-change" ]]
+      ;;
+    api-v2)
+      [[ "$location" == "PATCH /api/v2/issues/{key}" ]]
+      ;;
+    openapi-v1)
+      under_operation "$location" "paths./api/v1/issues/{key}.patch" ||
+        under_operation "$location" "paths./api/v1/issues/{key}/status-change.post"
+      ;;
+    openapi-v2)
+      under_operation "$location" "paths./api/v2/issues/{key}.patch"
+      ;;
+    help)
+      [[ "$location" == "dispatch issue-update --help:"* || "$location" == "dispatch claim --help:"* ]]
+      ;;
+    dispatch-readme | infra-readme | broker-concepts)
+      [[ "$text" == *include_children* || "$text" == *include-children* ||
+        "$text" == *"its children"* || "$text" == *descendant* ]]
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
+# base_issue_route_token ROW CODE: at $base_commit, the issue routes' browser-only close named CODE
+# in POST /api/v1/issues/{key}/status-change of dispatch-openapi.json and in PATCH
+# /api/v2/issues/{key} of dispatch-openapi-v2.json, each operation's object read whole. ROW passes
+# when both name it, and fails BASE_MISS naming each that does not.
+base_issue_route_token() {
+  local row="$1" code="$2" operation doc path method missed=""
+  local -a operations=(
+    "${openapi_documents[0]}|/api/v1/issues/{key}/status-change|post"
+    "${openapi_documents[1]}|/api/v2/issues/{key}|patch"
+  )
+  for operation in "${operations[@]}"; do
+    IFS='|' read -r doc path method <<<"$operation"
+    base_file "$doc"
+    jq -e --arg path "$path" --arg method "$method" --arg code "$code" \
+      '.paths[$path][$method] | tostring | contains($code)' "$base_file_path" >/dev/null 2>&1 ||
+      missed="${missed:+${missed}; }${method^^} ${path} of ${base_commit}:${doc}"
+  done
+  if [[ -z "$missed" ]]; then
+    row_pass "$row"
+  else
+    row_fail "$row" "base" "BASE_MISS" "${code} not named by ${missed}"
+  fi
+}
+
 run_text() {
-  require_commands gh awk grep
+  require_commands awk grep
 
   local sentence_file="$script_dir/writer-refusals-text.tsv"
   [[ -r "$sentence_file" ]] || fixture_fail "read sentence list" "missing ${sentence_file}"
-
-  # Departure D2: read cybermonklabs/legion#6279's state at run time and print it.
-  local pr_6279_state
-  pr_6279_state="$(gh pr view 6279 -R cybermonklabs/legion --json state --jq .state 2>"$work/gh.err")" ||
-    fixture_fail "read cybermonklabs/legion#6279 state" "$(<"$work/gh.err")"
-  [[ -n "$pr_6279_state" ]] || fixture_fail "read cybermonklabs/legion#6279 state" "empty state"
-  printf 'INFO: text/pr-6279: state=%s\n' "$pr_6279_state"
 
   # Collect every source into $work/text-sources/<source>.tsv as `<location><TAB><text>`.
   local src_dir="$work/text-sources"
@@ -3036,23 +3108,14 @@ run_text() {
         $p + "\t" + (gsub("[\r\n\t]+"; " "))
       else empty
       end;
-    (if $exempt == "1" then del(.components["x-refusal-codes"]["BROWSER_SIGN_IN_REQUIRED"]) else . end)
-    | walk_lines("")
+    walk_lines("")
   '
   local oa1="$repo_root/${openapi_documents[0]}" oa2="$repo_root/${openapi_documents[1]}"
   [[ -s "$oa1" ]] || fixture_fail "read ${oa1}" "no such file"
   [[ -s "$oa2" ]] || fixture_fail "read ${oa2}" "no such file"
-  jq -r --arg exempt 0 "$openapi_flatten_filter" "$oa1" >"$src_dir/openapi-v1.tsv" 2>"$work/jq" ||
+  jq -r "$openapi_flatten_filter" "$oa1" >"$src_dir/openapi-v1.tsv" 2>"$work/jq" ||
     fixture_fail "decode ${oa1}" "$(<"$work/jq")"
-  local exempt_v2_browser=0
-  if [[ "$pr_6279_state" == "OPEN" ]] &&
-    jq -e '.components["x-refusal-codes"]["BROWSER_SIGN_IN_REQUIRED"] != null' "$oa2" >/dev/null 2>&1; then
-    exempt_v2_browser=1
-    printf 'EXEMPT: text/openapi-v2: components.x-refusal-codes.BROWSER_SIGN_IN_REQUIRED (PR #6279 state=%s)\n' \
-      "$pr_6279_state"
-  fi
-  jq -r --arg exempt "$exempt_v2_browser" "$openapi_flatten_filter" "$oa2" \
-    >"$src_dir/openapi-v2.tsv" 2>"$work/jq" ||
+  jq -r "$openapi_flatten_filter" "$oa2" >"$src_dir/openapi-v2.tsv" 2>"$work/jq" ||
     fixture_fail "decode ${oa2}" "$(<"$work/jq")"
 
   # 7-9. Markdown docs: dispatch README (outside "Database migrations"), infra README, broker concepts.
@@ -3144,13 +3207,18 @@ run_text() {
 
   local -a non_doc_sources=(help claim api-v1 api-v2 openapi-v1 openapi-v2)
   local -a all_sources=(help claim api-v1 api-v2 openapi-v1 openapi-v2 dispatch-readme infra-readme broker-concepts)
+  local -a issue_route_sources=(help api-v1 api-v2 openapi-v1 openapi-v2 dispatch-readme infra-readme broker-concepts)
 
-  # List 1: six bare tokens. The three refusal codes are searched in all nine sources; the other
-  # three tokens are searched only in the six non-doc sources.
+  # List 1: six bare tokens. DOCUMENT_WRITER_NOT_ARCHITECT and LEGION_STATUS_SCOPE_REQUIRED are
+  # searched in all nine sources (scope all). BROWSER_SIGN_IN_REQUIRED, which the credential routes
+  # answer, is searched only in the entries of eight sources where the issue routes' browser-only
+  # close stood (scope issue-routes, issue_route_entry), and its base row reads the two base
+  # operations that named it (base_issue_route_token) in place of a base path (-). The other three
+  # tokens are searched only in the six non-doc sources (scope code).
   local -a bare_tokens=(
     $'document-writer-not-architect\tF\tDOCUMENT_WRITER_NOT_ARCHITECT\tDOCUMENT_WRITER_NOT_ARCHITECT\tpackages/contracts/schemas/dispatch-openapi.json\tall'
     $'legion-status-scope-required\tF\tLEGION_STATUS_SCOPE_REQUIRED\tLEGION_STATUS_SCOPE_REQUIRED\tpackages/contracts/schemas/dispatch-openapi.json\tall'
-    $'browser-sign-in-required\tF\tBROWSER_SIGN_IN_REQUIRED\tBROWSER_SIGN_IN_REQUIRED\tpackages/contracts/schemas/dispatch-openapi.json\tall'
+    $'browser-sign-in-required\tF\tBROWSER_SIGN_IN_REQUIRED\tBROWSER_SIGN_IN_REQUIRED\t-\tissue-routes'
     $'dispatch-legion-status-scope\tF\tDISPATCH_LEGION_STATUS_SCOPE\tDISPATCH_LEGION_STATUS_SCOPE\tpackages/contracts/schemas/dispatch-openapi.json\tcode'
     $'r26\tE\t(^|[^[:alnum:]_])R26([^[:alnum:]_]|$)\t\\bR26\\b\tpackages/contracts/schemas/dispatch-openapi.json\tcode'
     $'lets-through\tF\tlets through\tlets through\tpackages/contracts/schemas/dispatch-openapi.json\tcode'
@@ -3160,9 +3228,10 @@ run_text() {
   local -a target_sources=()
   for tok_spec in "${bare_tokens[@]}"; do
     IFS=$'\t' read -r tok_slug tok_mode tok_pat tok_label tok_base_path tok_scope <<<"$tok_spec"
-    base_file "$tok_base_path"
-
-    if [[ "$tok_mode" == "E" ]]; then
+    if [[ "$tok_scope" == "issue-routes" ]]; then
+      base_issue_route_token "base-token-${tok_slug}" "$tok_pat"
+    elif [[ "$tok_mode" == "E" ]]; then
+      base_file "$tok_base_path"
       if grep -qE -- "$tok_pat" "$base_file_path"; then
         row_pass "base-token-${tok_slug}"
       else
@@ -3170,6 +3239,7 @@ run_text() {
           "${tok_label} did not match ${base_commit}:${tok_base_path}"
       fi
     else
+      base_file "$tok_base_path"
       if grep -qF -- "$tok_pat" "$base_file_path"; then
         row_pass "base-token-${tok_slug}"
       else
@@ -3180,6 +3250,8 @@ run_text() {
 
     if [[ "$tok_scope" == "all" ]]; then
       target_sources=("${all_sources[@]}")
+    elif [[ "$tok_scope" == "issue-routes" ]]; then
+      target_sources=("${issue_route_sources[@]}")
     else
       target_sources=("${non_doc_sources[@]}")
     fi
@@ -3189,6 +3261,8 @@ run_text() {
       if [[ "$tok_mode" == "E" ]]; then
         while IFS=$'\t' read -r hit_loc hit_text; do
           [[ "$hit_text" =~ $tok_pat ]] || continue
+          [[ "$tok_scope" != "issue-routes" ]] ||
+            issue_route_entry "$search_src" "$hit_loc" "$hit_text" || continue
           hits=$((hits + 1))
           clean_hit="$(printf '%s' "$hit_text" | sanitize_line)"
           if [[ -z "$first_hit" ]]; then
@@ -3200,6 +3274,8 @@ run_text() {
       else
         while IFS=$'\t' read -r hit_loc hit_text; do
           [[ "$hit_text" == *"$tok_pat"* ]] || continue
+          [[ "$tok_scope" != "issue-routes" ]] ||
+            issue_route_entry "$search_src" "$hit_loc" "$hit_text" || continue
           hits=$((hits + 1))
           clean_hit="$(printf '%s' "$hit_text" | sanitize_line)"
           if [[ -z "$first_hit" ]]; then
