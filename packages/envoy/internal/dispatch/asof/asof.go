@@ -1,14 +1,16 @@
 // Package asof reads Dispatch as it stood at a past time, the cut. A route that answers as_of
-// runs its present statements under a context that carries the cut (WithCut). The store binds
-// each statement to the cut (Bind): it puts a definition at the cut of each shadowed table that
-// the statement names (a shadow, Shadows) in front of the statement as a WITH member of the same
-// name, and PostgreSQL resolves the table's name to that member before the table. So a past-time
-// read runs the present read's own filters, joins, order and paging. The package also holds the
-// tables a past-time read reads with no shadow (MachineryTables, CutReadTables), the fields that
-// a past-time answer can leave out (AbsentFields), and the read of the newest event id at the
-// cut that bounds an event log's page (NewestEventIDStatement).
+// runs its present statements under a context that carries the cut (WithCut). The cut decorator
+// over the server's pool (Decorate) binds each statement to the cut (Bind): it puts a definition
+// at the cut of each shadowed table that the statement names (a shadow, Shadows) in front of the
+// statement as a WITH member of the same name, and PostgreSQL resolves the table's name to that
+// member before the table. So a past-time read runs the present read's own filters, joins, order
+// and paging. The package also holds the tables a past-time read reads with no shadow
+// (MachineryTables, CutReadTables), the fields that a past-time answer can leave out
+// (AbsentFields), and the read of the newest event id at the cut that bounds an event log's page
+// (NewestEventIDStatement).
 //
-// The package imports no part of the store or of the API: the store imports it.
+// The package imports the store and no part of the API: its decorator wraps the store's pool
+// (store.Conn), and the store imports no part of it.
 package asof
 
 import (
@@ -101,8 +103,8 @@ func (e *InvalidError) Unwrap() error { return e.Err }
 
 type cutKey struct{}
 
-// WithCut returns ctx carrying cut. The store binds every statement it sends under ctx, or under
-// a context derived from it, to cut (store.Pool).
+// WithCut returns ctx carrying cut. A pool under the cut decorator (Decorate) binds every
+// statement it sends under ctx, or under a context derived from it, to cut.
 func WithCut(ctx context.Context, cut Cut) context.Context {
 	return context.WithValue(ctx, cutKey{}, cut)
 }
@@ -115,7 +117,7 @@ func CutFrom(ctx context.Context) (Cut, bool) {
 
 // WithoutCut returns ctx carrying no cut, for a read under a request at a cut that decides
 // whether the cut can be answered, such as the reach of the keyword table's fill
-// (store.TextVersionsAt): the store sends its statements unbound.
+// (store.TextVersionsAt): the decorator sends its statements unbound.
 func WithoutCut(ctx context.Context) context.Context {
 	return context.WithValue(ctx, cutKey{}, nil)
 }

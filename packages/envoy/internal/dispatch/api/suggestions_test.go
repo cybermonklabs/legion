@@ -269,7 +269,7 @@ func suggestionsBehindLock(
 	if err != nil {
 		t.Fatalf("open the call's one-connection pool: %v", err)
 	}
-	callStore := &store.Store{Pool: store.NewPool(opened)}
+	callStore := &store.Store{Pool: store.NewPool(opened, store.WithSameDecorators(deps.Store.Pool))}
 	// Registered before the lock's rollback, so the rollback runs first and this closes after.
 	t.Cleanup(callStore.Pool.Close)
 	conn, err := callStore.Pool.Acquire(context.Background())

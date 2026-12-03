@@ -40,6 +40,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	dispatchcipher "github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/cireconcile"
@@ -568,7 +569,12 @@ func main() {
 		slog.Info("dispatch: a targeted message to a session no store holds fails: queueing it needs NATS")
 	}
 
-	database, err := store.Open(ctx, boot.DatabaseURL)
+	// The one store the server serves from, under the cut decorator: every handler and every
+	// callee it hands this store's pool to (the API, the document service, the session answers,
+	// the display trees) reads at a request's cut through it, so a read at a cut is bound to it
+	// (asof.Decorate). The subcommands' stores (subcommands.go, redeliver.go, storedorder.go) serve
+	// no request and open undecorated.
+	database, err := store.Open(ctx, boot.DatabaseURL, asof.WithCutDecorator())
 	if err != nil {
 		slog.Error("dispatch: open database", "error", err)
 		os.Exit(1)

@@ -319,7 +319,9 @@ func TestAsOfCostOnACorpusCopy(t *testing.T) {
 			"(TestAsOfCostOnACorpusCopy's doc comment says how); the test times reads at a cut on it")
 	}
 	ctx := t.Context()
-	database, err := store.Open(ctx, databaseURL)
+	// Under the cut decorator, as the server opens the pool it serves from, so the reads it times
+	// are bound to their cuts; the pool Reopened opens from it carries the decorator too.
+	database, err := store.Open(ctx, databaseURL, asof.WithCutDecorator())
 	if err != nil {
 		t.Fatalf("open the corpus copy: %v", err)
 	}

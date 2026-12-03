@@ -42,7 +42,7 @@ func pooledDocumentHandlerWith(
 		if err != nil {
 			t.Fatalf("open test pool: %v", err)
 		}
-		database.Pool = store.NewPool(pool)
+		database.Pool = store.NewPool(pool, store.WithSameDecorators(database.Pool))
 		t.Cleanup(pool.Close)
 		service = docs.New(docs.Deps{Store: database, Settle: settle})
 		t.Cleanup(func() {

@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -72,6 +73,8 @@ const apiTestParallelism = 8
 
 // TestMain sets the package's default -parallel (apiTestParallelism) and runs its tests through
 // the Dispatch harness's Main, which waits for their databases to drop and drops their templates.
+// Each test's store is opened under the cut decorator, as the server opens the pool it serves from
+// (asof.WithCutDecorator), so a route that answers at a cut reads through it.
 // The contract rows' broker databases are each a test's own (brokerstoretest.URL), dropped in that
 // test's cleanup, so no broker harness wraps the run. Once the tests end it removes the counted
 // test binary that the walks of the list of terms share (removeCountedWalkBuild).
@@ -79,6 +82,7 @@ func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(apiTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
+	storetest.SetDefaultPoolOptions(asof.WithCutDecorator())
 	code := storetest.Main(m)
 	removeCountedWalkBuild()
 	os.Exit(code)
@@ -421,7 +425,10 @@ func newTestServer(t testing.TB, options testServerOptions) (http.Handler, *stor
 }
 
 // newRegisteredTestServer is newTestServer, answering also the server Register mounted, whose
-// delivery hub and open sockets a socket test reads.
+// delivery hub and open sockets a socket test reads. It fails t at once on a store whose pool
+// carries no decorator: the server's own pool reads at a cut through the cut decorator
+// (asof.WithCutDecorator), and a store a test opened beside storetest.Open, or reopened from one
+// without its decorators (store.WithSameDecorators), would answer a read at a cut with the present.
 func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Handler, *store.Store, Deps, *server) {
 	t.Helper()
 	if options.documentClock != nil && options.settle != 0 {
@@ -438,6 +445,9 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 	database := options.store
 	if database == nil {
 		database = storetest.Open(t)
+	}
+	if len(database.Pool.Decorators()) == 0 {
+		t.Fatal("newRegisteredTestServer: the store's pool carries no decorator, so a read at a cut would answer the present: open it with storetest.Open, or reopen it from one with store.WithSameDecorators")
 	}
 	if options.tracer != nil {
 		database = &store.Store{Pool: storetest.Traced(t, database.Pool, options.tracer, nil)}

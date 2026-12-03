@@ -48,7 +48,7 @@ func TestARefreshWhoseAnswerIsLostAfterItCommitsLeavesTheClaimUnknownUntilRead(t
 			t.Cleanup(pool.Close)
 			listener, _ := newMentionListener(t)
 			handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
-				store: &store.Store{Pool: store.NewPool(pool)}, envoyURL: listener.URL,
+				store: &store.Store{Pool: store.NewPool(pool, store.WithSameDecorators(database.Pool))}, envoyURL: listener.URL,
 				envoyTimeout: 30 * time.Second, outboxPublishes: true,
 			})
 			served.mentions.wait()
@@ -142,7 +142,7 @@ func TestALostRefreshNeverRevivesALapsedClaim(t *testing.T) {
 			t.Cleanup(pool.Close)
 			listener, state := newMentionListener(t)
 			handler, _, _, served := newRegisteredTestServer(t, testServerOptions{
-				store: &store.Store{Pool: store.NewPool(pool)}, envoyURL: listener.URL,
+				store: &store.Store{Pool: store.NewPool(pool, store.WithSameDecorators(database.Pool))}, envoyURL: listener.URL,
 				envoyTimeout: 30 * time.Second, outboxPublishes: true,
 			})
 			served.mentions.wait()

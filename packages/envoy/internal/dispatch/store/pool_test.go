@@ -621,7 +621,7 @@ func TestHorizonIsServedWhileTheSharedPoolIsFullyAcquired(t *testing.T) {
 
 // A refusal is keyed and logged by the call site that asked for the connection: one caller
 // tripping the guard in a loop logs its stack once, and another caller still logs its own.
-// Leaving Begin's guard to BeginTx, instead of to the unexported begin both entry points share,
+// Leaving Begin's guard to BeginTx, instead of running it in each of the two entry points,
 // records Begin's own frame instead, which is no call site at all - every caller the compiler
 // gives no inlined copy of Begin, a transaction opened through an interface (refs.Pool) among
 // them, then shares that single key and only the first of them ever logs a stack.

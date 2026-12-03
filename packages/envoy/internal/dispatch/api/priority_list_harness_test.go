@@ -53,7 +53,8 @@ func listingRequest(t *testing.T, handler http.Handler, trace *speedTrace, targe
 }
 
 // planCacheStore opens a pool of at most connections on database whose every connection runs
-// under plan_cache_mode = mode with JIT off, as production's Cloud SQL runs, closed when t ends.
+// under plan_cache_mode = mode with JIT off, as production's Cloud SQL runs, under database's
+// decorators, closed when t ends.
 func planCacheStore(t *testing.T, database *store.Store, mode string, connections int32) *store.Store {
 	t.Helper()
 	config := database.Pool.Config()
@@ -64,7 +65,7 @@ func planCacheStore(t *testing.T, database *store.Store, mode string, connection
 	if err != nil {
 		t.Fatalf("open a pool under plan_cache_mode = %s: %v", mode, err)
 	}
-	planned := &store.Store{Pool: store.NewPool(opened)}
+	planned := &store.Store{Pool: store.NewPool(opened, store.WithSameDecorators(database.Pool))}
 	t.Cleanup(planned.Pool.Close)
 	return planned
 }

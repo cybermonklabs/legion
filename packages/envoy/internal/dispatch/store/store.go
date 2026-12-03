@@ -76,8 +76,10 @@ const DSNSetting = "DATABASE_URL"
 // an "@" or a "/" leaves part of itself, is refused by DSNSetting alone before anything connects
 // (pgdsn.Refusal), and every failure to parse, open or reach the database is named without the
 // URL's password (pgdsn.ConnectError, which PoolConfig's and ConnConfig's parse answers too),
-// since Dispatch logs it.
-func Open(ctx context.Context, databaseURL string) (*Store, error) {
+// since Dispatch logs it. The pool serves under the decorators opts give (NewPool, WithDecorator):
+// the server's own pool under the past-time reads' (cmd/dispatch), a command's or a migration's
+// under none.
+func Open(ctx context.Context, databaseURL string, opts ...PoolOption) (*Store, error) {
 	if err := pgdsn.Refusal(DSNSetting, databaseURL); err != nil {
 		return nil, err
 	}
@@ -104,7 +106,7 @@ func Open(ctx context.Context, databaseURL string) (*Store, error) {
 		pool.Close()
 		return nil, pgdsn.ConnectError(DSNSetting, databaseURL, err)
 	}
-	return &Store{Pool: NewPool(pool)}, nil
+	return &Store{Pool: NewPool(pool, opts...)}, nil
 }
 
 // sessionSettings are the server settings every connection Dispatch opens on its database sends in

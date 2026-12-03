@@ -79,11 +79,20 @@ var shared struct {
 // (migrateWithThisTree).
 const openKey = "this tree's runner (storetest.Open)"
 
-// Open returns a store on a new database carrying every migration, dropped after t ends. It skips
-// t when DISPATCH_TEST_DATABASE_URL is unset.
+// Open returns a store on a new database carrying every migration, dropped after t ends, its pool
+// opened with the package's default options (SetDefaultPoolOptions). It skips t when
+// DISPATCH_TEST_DATABASE_URL is unset.
 func Open(t testing.TB) *store.Store {
 	t.Helper()
-	return OpenFrom(t, openKey, migrateWithThisTree)
+	return OpenWith(t, defaultPoolOptions...)
+}
+
+// OpenWith is Open with its pool opened with opts in place of the package's default options: a
+// test of what a store does under options of its own, or under none, which no test's TestMain
+// default decides for it.
+func OpenWith(t testing.TB, opts ...store.PoolOption) *store.Store {
+	t.Helper()
+	return openFrom(t, openKey, migrateWithThisTree, opts)
 }
 
 // migrateWithThisTree migrates the database databaseURL names with this tree's runner, and turns
@@ -158,10 +167,10 @@ func ready(t testing.TB) {
 	}
 }
 
-// clone returns a store on a new database cloned from template, dropped after t ends. The store's
-// pool closes before the drop runs (closeThroughTheSharedWait), and the drop, which runs after it,
-// ends the connections still held (dropDatabase's forced drop).
-func clone(t testing.TB, template string) *store.Store {
+// clone returns a store on a new database cloned from template, its pool opened with opts, dropped
+// after t ends. The store's pool closes before the drop runs (closeThroughTheSharedWait), and the
+// drop, which runs after it, ends the connections still held (dropDatabase's forced drop).
+func clone(t testing.TB, template string, opts []store.PoolOption) *store.Store {
 	t.Helper()
 	name := randomName(t, "dispatch_test_")
 	if err := adminExec(t, cloneStatement(name, template)); err != nil {
@@ -171,7 +180,7 @@ func clone(t testing.TB, template string) *store.Store {
 	if err := adminExec(t, testdb.WithoutJIT(name)); err != nil {
 		t.Fatalf("turn JIT off on the clone %s: %v", name, err)
 	}
-	database, err := store.Open(context.Background(), testdb.WithConnectDeadline(t, databaseURL(shared.server, name)))
+	database, err := store.Open(context.Background(), testdb.WithConnectDeadline(t, databaseURL(shared.server, name)), opts...)
 	if err != nil {
 		t.Fatalf("open isolated database: %v", err)
 	}
@@ -273,15 +282,22 @@ type templateDatabase struct {
 }
 
 // OpenFrom is Open for a database migrate brings to its schema instead of this tree's runner
-// alone: it returns a store on a new database cloned from the template of key, dropped after t
-// ends. The template is made once per key in the test binary, by the first test that asks: a new
-// empty database whose connection string migrate is given, which migrate migrates and leaves
-// with no connection open. That string's connect bound is the seconds left, when the template is
-// made, until the binary's deadline less testwait's margin (testdb.WithConnectDeadline with the
-// test that asks), so a template first asked for long after the admin pool opened still fails on
-// pgx's error inside the margin. A template whose migrate failed, or ended its test, fails every
-// test that asks for it again.
+// alone: it returns a store on a new database cloned from the template of key, its pool opened with
+// the package's default options (SetDefaultPoolOptions), dropped after t ends. The template is
+// made once per key in the test binary, by the first test that asks: a new empty database whose
+// connection string migrate is given, which migrate migrates and leaves with no connection open.
+// That string's connect bound is the seconds left, when the template is made, until the binary's
+// deadline less testwait's margin (testdb.WithConnectDeadline with the test that asks), so a
+// template first asked for long after the admin pool opened still fails on pgx's error inside the
+// margin. A template whose migrate failed, or ended its test, fails every test that asks for it
+// again.
 func OpenFrom(t testing.TB, key string, migrate func(databaseURL string) error) *store.Store {
+	t.Helper()
+	return openFrom(t, key, migrate, defaultPoolOptions)
+}
+
+// openFrom is OpenFrom with the clone's pool opened with opts.
+func openFrom(t testing.TB, key string, migrate func(databaseURL string) error, opts []store.PoolOption) *store.Store {
 	t.Helper()
 	ready(t)
 	templates.Lock()
@@ -327,7 +343,7 @@ func OpenFrom(t testing.TB, key string, migrate func(databaseURL string) error) 
 	if entry.err != nil {
 		t.Fatalf("prepare template database %q: %v", key, entry.err)
 	}
-	return clone(t, entry.name)
+	return clone(t, entry.name, opts)
 }
 
 // cloneStatement returns the create database that makes name a copy of template's files rather
@@ -394,6 +410,19 @@ func SetDefaultParallel() {
 	if err := flag.Set("test.parallel", strconv.Itoa(DefaultParallel)); err != nil {
 		panic("storetest: set the default -parallel: " + err.Error())
 	}
+}
+
+// defaultPoolOptions is what Open and OpenFrom open each test's pool with (SetDefaultPoolOptions).
+var defaultPoolOptions []store.PoolOption
+
+// SetDefaultPoolOptions sets the options Open and OpenFrom open each test's pool with, such as a
+// decorator that the package's code is served through in production: each package whose tests
+// read at a cut opens their stores under the cut decorator (asof.WithCutDecorator), as the server
+// opens its own. A package's TestMain calls it before Main or Run, so no test opens a store before
+// it. Each pool a test opens from a store's (Reopened, Traced, Planned and those built on them)
+// carries that store's decorators, so it needs no options of its own.
+func SetDefaultPoolOptions(opts ...store.PoolOption) {
+	defaultPoolOptions = opts
 }
 
 // Main runs the package's tests, then drops every template they were cloned from beside their

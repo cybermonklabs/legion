@@ -17,9 +17,11 @@ import (
 )
 
 // TestMain runs the package's tests storetest.DefaultParallel at a time (SetDefaultParallel), under
-// storetest.Main.
+// storetest.Main, each on a store under the cut decorator, as the server opens the pool it serves
+// from (asof.WithCutDecorator).
 func TestMain(m *testing.M) {
 	storetest.SetDefaultParallel()
+	storetest.SetDefaultPoolOptions(asof.WithCutDecorator())
 	os.Exit(storetest.Main(m))
 }
 

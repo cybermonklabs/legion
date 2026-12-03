@@ -10,7 +10,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
+// TestMain opens each test's store under the cut decorator, as the server opens the pool it serves
+// from, so a read at a cut reads through it.
+func TestMain(m *testing.M) {
+	storetest.SetDefaultPoolOptions(asof.WithCutDecorator())
+	os.Exit(storetest.Main(m))
+}
 
 // A cut is PostgreSQL's precision, a microsecond, and never later than the time the caller
 // named: a cut rounded up would read an event written after that time. The Dispatch-As-Of
