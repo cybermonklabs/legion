@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+    Each start of a step's worker names the agent of that step (`record.SuperviseRequest.Agent`):
+    the starts of a transition, the send of the work an entry owes, the phase's task a ready worker
+    is given, the boot's resume by rule, the silence repair, and the retro after a close, which names
+    the agent of the task's last implementation step. A walk with no plan rows, the merge and a step
+    of the key owner name none. Where the claim a start reaches holds another agent's session, the
+    outbox asks the process it runs to suspend, waits for its turn to end, and then starts the step's
+    agent in a session of its own; a claim of an issue that left the workflow, which no start has run
+    against, is retired at its start. Every daemon on one database moves to this release together: the
+    release before refuses a queued `supervise` row that carries the key `agent`, and a rollback runs
+    the way back of `20261202164935_claim_session_agent` first, which takes the key off each such row.
+time: 2026-12-03T03:21:39Z
+custom:
+    Issue: INFRA-4377
