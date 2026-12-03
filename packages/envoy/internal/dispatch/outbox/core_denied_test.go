@@ -174,7 +174,7 @@ func TestRunDeliversTheGrantedRoutesOfAnEventWhoseRoleForwardNATSDenies(t *testi
 	forwarded := subscribe(t, subscriber, holderSubject)
 	database := storetest.Open(t)
 	broker := events.NewBroker()
-	event := seedThreeDestinationEvent(t, database, broker)
+	event := seedRoutedCommentReply(t, database, broker)
 	stop := runRetriesHeld(t, outboxOn(database, client, broker))
 	defer stop()
 
@@ -211,7 +211,7 @@ func TestTheRetryAfterAGrantDeliversOnlyTheDeniedRoute(t *testing.T) {
 	forwarded := subscribe(t, subscriber, holderSubject)
 	database := storetest.Open(t)
 	broker := events.NewBroker()
-	event := seedThreeDestinationEvent(t, database, broker)
+	event := seedRoutedCommentReply(t, database, broker)
 	stop, retryNow := startRetryTest(t, outboxOn(database, client, broker))
 	defer stop()
 
@@ -227,8 +227,9 @@ func TestTheRetryAfterAGrantDeliversOnlyTheDeniedRoute(t *testing.T) {
 
 	destinations, _ := publishedDestinations(t, database, event.ID)
 	issueTopic := "notifications.dispatch.issue.T-1.comment.created"
-	if !slices.Equal(destinations, []string{issueTopic, authorTopic, roleTopic}) {
-		t.Fatalf("published_destinations = %v, want the issue topic, the author route, then the role route", destinations)
+	want := []string{issueTopic, contracts.DispatchIssueSubject("TT", "T-1", event.Type), authorTopic, roleTopic}
+	if !slices.Equal(destinations, want) {
+		t.Fatalf("published_destinations = %v, want %v", destinations, want)
 	}
 	testwait.Receive(t, "the role holder's forward after the grant", forwarded)
 	// Everything the two attempts published was answered before the event was marked published,
@@ -380,12 +381,9 @@ func TestRunRetriesAnIssueTopicNATSDenies(t *testing.T) {
 	}
 }
 
-// A notifying event has more than one JetStream destination - its owner topic and a session
-// route, a mention's copy, a claimant's or a document author's, every one of them a
-// notifications.agent.* subject the stream holds - and a grant that withholds those prefixes
-// denies every one of them. Each is named a denial, counted and backed off, as the single
-// destination above is: a reader of the issue topic is as silent either way, and the deployment's
-// alert is on the line that names the denial.
+// A notifying event can send to its legacy issue subject and a session route side by side.
+// A grant that withholds both denies both sends. The project-keyed subject shares the owner
+// chain with the legacy subject, so a denied legacy send stops the chain before it sends there.
 //
 // What makes this its own test is that nats.go keeps one last error per connection, so the
 // violations of the destinations one publish window sent together overwrite one another there.
@@ -411,9 +409,8 @@ func TestRunCountsEveryDeniedJetStreamDestinationOfOneEvent(t *testing.T) {
 	var logged lockedBuffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 
-	// notifications.dispatch.> (the owner topic) and notifications.agent.> (the session route)
-	// are both withheld and both are stream subjects, so the event's two publishes are both
-	// JetStream and both denied. $JS.API.> stays, so the stream is still created.
+	// Both chain heads are withheld: the legacy issue subject and the session route.
+	// The grant still lets the client create the stream through $JS.API.>.
 	client, _, _ := grantedNATS(t, "notifications.role.>", "_INBOX.>", "$JS.API.>")
 	database := storetest.Open(t)
 	broker := events.NewBroker()
@@ -424,7 +421,7 @@ func TestRunCountsEveryDeniedJetStreamDestinationOfOneEvent(t *testing.T) {
 		Payload: map[string]any{"title": "A person renamed the issue"},
 	})
 	if !event.Notify {
-		t.Fatalf("the appended event does not notify, so it has one destination and proves nothing: %#v", event)
+		t.Fatalf("the appended event does not notify, so it has no session route and proves nothing: %#v", event)
 	}
 	registry := metrics.New()
 	// holding pins the hold's row for the next hour, as the process the hold names holds it, so
@@ -437,7 +434,7 @@ func TestRunCountsEveryDeniedJetStreamDestinationOfOneEvent(t *testing.T) {
 	holding(t, deps).scan(context.Background(), hold)
 
 	if written := hold.written.Load(); written != 2 || !hold.passed.Load() {
-		t.Fatalf("the batch wrote %d sends and the hold's deadline passed: %t, want the event's two destinations written and the deadline passed during their answers; the publisher logged:\n%s",
+		t.Fatalf("the batch wrote %d sends and the hold's deadline passed: %t, want both chain heads written and the deadline passed during their answers; the publisher logged:\n%s",
 			written, hold.passed.Load(), logged.String())
 	}
 	if strings.Contains(logged.String(), "left unrecorded") {
@@ -550,9 +547,8 @@ func TestRunCountsADeniedSubjectOncePerRefusedMessage(t *testing.T) {
 		t.Fatalf("create issue T-2: %v", err)
 	}
 	// One comment on each issue, appended before the scan, so one batch sends both through one
-	// window, each to its own issue's topic under the denied notifications.dispatch. family. The
-	// actor is a session, so neither notifies and each has its owner topic alone: the only thing
-	// this test varies from the single-send case above is that the window carries two messages.
+	// window. Neither comment notifies, so both sends are to legacy issue subjects. The denied
+	// owner chain heads stop either event from sending on its project-keyed subject.
 	agent := model.Actor{Kind: "session", ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7"}
 	first := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"), Type: "comment.created", Actor: agent,

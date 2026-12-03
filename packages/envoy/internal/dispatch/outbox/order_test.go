@@ -240,8 +240,10 @@ func holdsBackASessionRouteTheStreamRefuses(t *testing.T) {
 		sequence[fmt.Sprintf("%s %d", message.Subject, id)] = seq
 	}
 	want := []int64{first.ID, second.ID, third.ID}
-	if !slices.Equal(order[topic], want) {
-		t.Fatalf("the topic family holds %v, want %v", order[topic], want)
+	for _, subject := range []string{topic, contracts.DispatchIssueSubject("TT", "T-1", first.Type)} {
+		if !slices.Equal(order[subject], want) {
+			t.Fatalf("%s holds %v, want %v", subject, order[subject], want)
+		}
 	}
 	if !slices.Equal(order[session], want) {
 		t.Fatalf("S's subject holds %v, want %v: each event only after the one before it", order[session], want)
@@ -481,14 +483,15 @@ func (r sessionOrderRig) settled(t *testing.T, id int64) bool {
 	return settled
 }
 
-// views is, in stream order, the event ids on each of session's subjects - its own and T-1's topic
-// family - and session's view of them: both together, a repeated event id dropped.
+// views reads the session's own subject and both issue forms in stream order. The combined view
+// drops a repeated source ID, as the host does with its logical event ID.
 func (r sessionOrderRig) views(t *testing.T, session string) (bySubject map[string][]int64, view []int64) {
 	t.Helper()
 	bySubject = map[string][]int64{}
 	seen := map[int64]bool{}
 	for _, message := range streamMessages(t, r.reader) {
-		if !strings.HasPrefix(message.Subject, "notifications.dispatch.issue.T-1.") && message.Subject != session {
+		if !strings.HasPrefix(message.Subject, "notifications.dispatch.issue.T-1.") &&
+			!strings.HasPrefix(message.Subject, "notifications.dispatch.issue.TT.T-1.") && message.Subject != session {
 			continue
 		}
 		id := envelopeEventID(t, message.Data)
@@ -549,6 +552,7 @@ func takesTheOwnersEventsInOrderThroughATopicFailure(t *testing.T, oneBatch bool
 	})
 
 	topic := "notifications.dispatch.issue.T-1.message.created"
+	projectTopic := contracts.DispatchIssueSubject("TT", "T-1", first.Type)
 	session := contracts.LegacyAgentSubject("S")
 	firstTo, firstAttempts := publishedDestinations(t, rig.database, first.ID)
 	secondTo, secondAttempts := publishedDestinations(t, rig.database, second.ID)
@@ -556,14 +560,16 @@ func takesTheOwnersEventsInOrderThroughATopicFailure(t *testing.T, oneBatch bool
 	want := []int64{first.ID, second.ID}
 	t.Logf("event %d went to %v after %d attempts; event %d went to %v after %d attempts", first.ID, firstTo, firstAttempts, second.ID, secondTo, secondAttempts)
 	t.Logf("the stream by subject: %v; S takes T-1's events as %v, want %v", bySubject, view, want)
-	if !slices.Equal(firstTo, []string{topic}) {
-		t.Fatalf("the first event went to %v, want the topic family alone", firstTo)
+	if want := []string{topic, projectTopic}; !slices.Equal(firstTo, want) {
+		t.Fatalf("the first event went to %v, want only %v", firstTo, want)
 	}
-	if !slices.Contains(secondTo, session) || !slices.Contains(secondTo, topic) {
-		t.Fatalf("the second event went to %v, want the topic family and S's own subject %s", secondTo, session)
+	if want := []string{topic, projectTopic, session}; !slices.Equal(secondTo, want) {
+		t.Fatalf("the second event went to %v, want %v", secondTo, want)
 	}
-	if !slices.Equal(bySubject[topic], want) {
-		t.Errorf("the topic family holds %v, want %v", bySubject[topic], want)
+	for _, subject := range []string{topic, projectTopic} {
+		if !slices.Equal(bySubject[subject], want) {
+			t.Errorf("%s holds %v, want %v", subject, bySubject[subject], want)
+		}
 	}
 	if !slices.Equal(bySubject[session], []int64{second.ID}) {
 		t.Errorf("S's subject holds %v, want only the second event %d", bySubject[session], second.ID)
@@ -626,6 +632,7 @@ func keepsTheOrderOnTheSessionsOwnSubject(t *testing.T) {
 func TestASendToASessionIsHeldBackBehindAFailedTopicSendOfItsBatch(t *testing.T) {
 	t.Parallel()
 	const topic = "notifications.dispatch.issue.T-1.message.created"
+	projectTopic := contracts.DispatchIssueSubject("TT", "T-1", "message.created")
 	agent, person := model.Actor{Kind: "session", ID: "agent-other"}, model.Actor{Kind: "user", ID: "alice"}
 	for _, tc := range []struct {
 		name  string
@@ -685,29 +692,32 @@ func TestASendToASessionIsHeldBackBehindAFailedTopicSendOfItsBatch(t *testing.T)
 				t.Fatalf("make the retry due: %v", err)
 			}
 			outbox.scan(ctx, unfenced{})
-			// The last event's own topic send and its session copy may go either way round: the
-			// copies of one event have no order among themselves (planChains), and the session drops
-			// whichever comes second as a repeat, which the checks after this one hold.
-			earlier := slices.Repeat([]string{topic}, len(written)-1)
-			want := append(slices.Clone(earlier), topic, tc.copyTopic)
-			alsoWant := append(slices.Clone(earlier), tc.copyTopic, topic)
+			// All earlier events reach both issue subjects before the last event's session copy.
+			// The session copy of the last event may come before, between, or after its topic sends.
 			sent := publisher.all()
-			if got := topicsOf(sent); !slices.Equal(got, want) && !slices.Equal(got, alsoWant) {
-				t.Fatalf("the retry sent %v, want %v or %v: the session's copy only once every earlier event reached the topic family", got, want, alsoWant)
+			prefix := slices.Repeat([]string{topic, projectTopic}, len(written)-1)
+			if len(sent) != len(prefix)+3 || !slices.Equal(topicsOf(sent[:len(prefix)]), prefix) {
+				t.Fatalf("the retry sent %v, want %v before the last event's three copies", topicsOf(sent), prefix)
 			}
-			last := sent[len(sent)-2:]
-			if last[0].EventID != last[1].EventID || last[0].EventID != fmt.Sprintf("dispatch-%d", written[len(written)-1].ID) {
-				t.Fatalf("the last event's two copies carry event ids %q and %q, want both dispatch-%d: a host drops a second copy by it",
-					last[0].EventID, last[1].EventID, written[len(written)-1].ID)
+			last := sent[len(prefix):]
+			lastTopics := topicsOf(last)
+			ownerTopics := slices.DeleteFunc(slices.Clone(lastTopics), func(subject string) bool { return subject == tc.copyTopic })
+			if !slices.Equal(ownerTopics, []string{topic, projectTopic}) {
+				t.Fatalf("the last event went to %v, want both issue subjects in order and one copy to %s", lastTopics, tc.copyTopic)
 			}
 			for _, copied := range last {
+				if want := fmt.Sprintf("dispatch-%d", written[len(written)-1].ID); copied.EventID != want {
+					t.Fatalf("the copy to %s carries event ID %q, want %q", copied.Topic, copied.EventID, want)
+				}
 				if !contracts.DedupeKeyNamesTheUpstreamEvent(copied) {
 					t.Fatalf("the copy to %s carries dedupe key %q from source %q, which names no event: a host would not drop a second copy by it",
 						copied.Topic, copied.DedupeKey, copied.Source)
 				}
 			}
-			if tc.copyTopic != roleTopic && last[0].DedupeKey != last[1].DedupeKey {
-				t.Fatalf("the last event's two copies carry dedupe keys %q and %q, want one key", last[0].DedupeKey, last[1].DedupeKey)
+			for _, copied := range last {
+				if copied.Topic != roleTopic && copied.DedupeKey != copied.EventID {
+					t.Fatalf("the copy to %s carries dedupe key %q, want its event ID %q", copied.Topic, copied.DedupeKey, copied.EventID)
+				}
 			}
 			for _, event := range written {
 				if publishedAt(t, database, event.ID) == nil {
@@ -724,13 +734,13 @@ func TestASendToASessionIsHeldBackBehindAFailedTopicSendOfItsBatch(t *testing.T)
 // (standInEnvelope), and the outbox never sends that subject again, so nothing of it can reach the
 // session after the later event. The earlier events are agents' messages, which go to the topic
 // family alone. The last is a person's message, which goes to the topic family and to S's own
-// subject. All of them are due in one scan's batch, and NATS refuses every envelope to the topic
-// family. That one scan sends the last event to S and publishes every event. Each event records
-// the topic subject in its refused_destinations and not in its published_destinations. With two
-// earlier events, the session send waits on the second one's topic send, which goes only after
-// NATS refused the first one's.
+// subject. All of them are due in one scan's batch, and NATS refuses every envelope to the
+// legacy issue subject. That one scan sends the project copies and the last event to S. Each event
+// records the legacy subject in its refused_destinations and not in its published_destinations.
+// With two earlier events, the session send waits for both earlier events' issue sends to settle.
 func TestASendToASessionGoesOnPastARefusedTopicSendOfItsBatch(t *testing.T) {
 	const topic = "notifications.dispatch.issue.T-1.message.created"
+	projectTopic := contracts.DispatchIssueSubject("TT", "T-1", "message.created")
 	agent, person := model.Actor{Kind: "session", ID: "agent-other"}, model.Actor{Kind: "user", ID: "alice"}
 	session := contracts.LegacyAgentSubject("S")
 	for _, earlier := range []int{1, 2} {
@@ -759,9 +769,10 @@ func TestASendToASessionGoesOnPastARefusedTopicSendOfItsBatch(t *testing.T) {
 				t.Errorf("the topic family was attempted %d times, want %d: each event's envelope, then its stand-in",
 					attempts[topic], 2*len(written))
 			}
-			if !slices.Equal(sent, []string{session}) {
-				t.Fatalf("NATS took %v, want the last event's send to %s alone: a topic send NATS refused for good still held the session send back",
-					sent, session)
+			ownerTopics := slices.DeleteFunc(slices.Clone(sent), func(subject string) bool { return subject == session })
+			if !slices.Equal(ownerTopics, slices.Repeat([]string{projectTopic}, len(written))) ||
+				len(sent) != len(written)+1 || !slices.Contains(sent[len(written)-1:], session) {
+				t.Fatalf("NATS took %v, want the project subject for each event and the last event's session copy after the earlier events", sent)
 			}
 			for _, event := range written {
 				row := readRefusedRow(t, database, event.ID)
@@ -773,9 +784,9 @@ func TestASendToASessionGoesOnPastARefusedTopicSendOfItsBatch(t *testing.T) {
 				if !stored || len(row.refused) != 1 || !strings.Contains(reason, bus.ErrTooLarge.Error()) {
 					t.Errorf("event %d has refused_destinations %v, want %s alone, with the refusal", event.ID, row.refused, topic)
 				}
-				want := []string{}
+				want := []string{projectTopic}
 				if event.ID == last.ID {
-					want = []string{session}
+					want = append(want, session)
 				}
 				if !slices.Equal(row.destinations, want) {
 					t.Errorf("event %d has published_destinations %v, want %v", event.ID, row.destinations, want)
@@ -785,11 +796,9 @@ func TestASendToASessionGoesOnPastARefusedTopicSendOfItsBatch(t *testing.T) {
 	}
 }
 
-// In one batch, an owner's send to a session waits for the answer to the owner's earlier topic
-// send, rather than going beside it (chainSend.after). Event 1 goes to the topic family alone and
-// event 2 to the topic family and to S's own subject, both due in one batch: the batch sends event
-// 1's topic send alone, and holds event 2's topic send behind it on the topic family's chain and
-// event 2's send to S until NATS answers it. Once it does, both go.
+// In one batch, an owner's send to a session waits for the answers to the owner's earlier topic
+// sends (chainSend.after). The first event goes to both issue subjects in order. The second
+// event's topic and session sends wait until NATS has answered both first-event sends.
 func TestASendToASessionWaitsForTheAnswerToAnEarlierTopicSendOfItsBatch(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -809,25 +818,36 @@ func TestASendToASessionWaitsForTheAnswerToAnEarlierTopicSendOfItsBatch(t *testi
 	defer stop()
 
 	topic := "notifications.dispatch.issue.T-1.message.created"
+	projectTopic := contracts.DispatchIssueSubject("TT", "T-1", "message.created")
 	session := contracts.LegacyAgentSubject("S")
 	waitFor(t, "the first event's topic sent", func() bool { return len(publisher.sent()) >= 1 })
 	if got := publisher.sent()[0]; got != topic {
 		t.Fatalf("sent %s first, want the first event's topic %s", got, topic)
 	}
 	publisher.accept(0, 1)
-	waitFor(t, "the second event's sends, once the first's topic send was answered", func() bool { return len(publisher.sent()) >= 3 })
-	if after := publisher.answeredBefore(); after[1] != 1 || after[2] != 1 {
-		t.Fatalf("the second event's sends saw %v answers, want both after the first topic's answer", after[1:3])
+	waitFor(t, "the first event's project subject sent", func() bool { return len(publisher.sent()) >= 2 })
+	if got := publisher.sent(); !slices.Equal(got, []string{topic, projectTopic}) {
+		t.Fatalf("sent %v before the first event's project subject was answered, want only its two issue subjects", got)
 	}
-	if got := publisher.sent()[1:]; !slices.Contains(got, topic) || !slices.Contains(got, session) {
-		t.Fatalf("sent %v once the first event's topic send was answered, want the second event's to the topic family and to %s", got, session)
+	publisher.accept(1, 2)
+	waitFor(t, "the second event's topic and session sends", func() bool { return len(publisher.sent()) >= 4 })
+	if after := publisher.answeredBefore(); after[2] != 2 || after[3] != 2 {
+		t.Fatalf("the second event's first sends saw %v answers, want both after both first-event topic answers", after[2:4])
 	}
-	publisher.accept(1, 3)
+	if got := publisher.sent()[2:]; !slices.Contains(got, topic) || !slices.Contains(got, session) {
+		t.Fatalf("sent %v after the first event was answered, want the second event's legacy subject and %s", got, session)
+	}
+	publisher.accept(2, 4)
+	waitFor(t, "the second event's project subject sent", func() bool { return len(publisher.sent()) >= 5 })
+	if got := publisher.sent()[4]; got != projectTopic {
+		t.Fatalf("sent %s last, want the second event's project subject %s", got, projectTopic)
+	}
+	publisher.accept(4, 5)
 	waitFor(t, "both events marked published", func() bool {
 		return publishedAt(t, database, first.ID) != nil && publishedAt(t, database, second.ID) != nil
 	})
-	if got := publisher.sent(); len(got) != 3 {
-		t.Fatalf("sent %v, want the three destinations once each", got)
+	if got := publisher.sent(); len(got) != 5 {
+		t.Fatalf("sent %v, want the five destinations once each", got)
 	}
 }
 
@@ -1879,8 +1899,9 @@ func TestARecordFromAProcessThatLostTheHoldWritesNoBackOff(t *testing.T) {
 			t.Fatalf("event %d: attempt_count %d, next_attempt_at %v, publish_error %v, want nothing scheduled by a process without the hold",
 				event.ID, attempts, nextAttempt, failure)
 		}
-		if !slices.Equal(destinations, []string{"notifications.dispatch.issue.T-2.message.created"}) {
-			t.Fatalf("event %d recorded %v, want the topic it reached", event.ID, destinations)
+		want := []string{"notifications.dispatch.issue.T-2.message.created", "notifications.dispatch.issue.TT.T-2.message.created"}
+		if !slices.Equal(destinations, want) {
+			t.Fatalf("event %d recorded %v, want %v", event.ID, destinations, want)
 		}
 	}
 }
