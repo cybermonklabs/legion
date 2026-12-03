@@ -225,34 +225,28 @@ export function refusalFrom(
 }
 
 /** `request` as it is kept: an upload's form by its fields, its file's place among them. */
-export function keptRequest({ body, messageSource, method, path }: WriteRequest): KeptRequest {
-  if (!(body instanceof FormData)) {
-    if (messageSource !== undefined) return { body, messageSource, method, path };
-    return body === undefined ? { method, path } : { body, method, path };
-  }
+export function keptRequest({ body, ...request }: WriteRequest): KeptRequest {
+  if (body === undefined) return request;
+  if (!(body instanceof FormData)) return { ...request, body };
   const form: KeptField[] = [];
   for (const [name, value] of body) {
     form.push(typeof value === "string" ? { name, value } : { file: true, name });
   }
-  return messageSource === undefined
-    ? { form, method, path }
-    : { form, messageSource, method, path };
+  return { ...request, form };
 }
 
 /** The request `kept` names, whole again: an upload's form with `file` in its file's place, or
  *  `undefined` when it names a file and none is given. */
 export function requestFrom(kept: KeptRequest, file?: File): WriteRequest | undefined {
   if (!("form" in kept)) return kept;
-  const { form, messageSource, method, path } = kept;
+  const { form, ...request } = kept;
   const body = new FormData();
   for (const field of form) {
     if ("value" in field) body.append(field.name, field.value);
     else if (file === undefined) return undefined;
     else body.append(field.name, file);
   }
-  return messageSource === undefined
-    ? { body, method, path }
-    : { body, messageSource, method, path };
+  return { ...request, body };
 }
 
 /** The kept writes of one page: `storage` holds them across a reload, and `unload` is where the

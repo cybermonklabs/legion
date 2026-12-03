@@ -442,7 +442,7 @@ function attempt(
  * an error of the page's own.
  */
 export function sendAttempt(sent: SentRequest): (bounds: WriteBounds) => Promise<unknown> {
-  const { edit, kind, owner, replyTo } = sent;
+  const { edit, kind, messageSource, owner, replyTo } = sent;
   if (edit !== undefined) {
     const body = sent.draft.body.trim();
     return (bounds) => edit.save(edit.id, body, edit.carried, bounds);
@@ -452,10 +452,7 @@ export function sendAttempt(sent: SentRequest): (bounds: WriteBounds) => Promise
       return () => Promise.reject(new Error("The direct session channel does not support asks."));
     }
     const message = agentMessage(sent);
-    const { messageSource } = sent;
-    return messageSource === undefined
-      ? (bounds) => api.createAgentMessage(owner.sessionId, message, bounds)
-      : (bounds) => api.createAgentMessage(owner.sessionId, message, bounds, messageSource);
+    return (bounds) => api.createAgentMessage(owner.sessionId, message, bounds, messageSource);
   }
   if (replyTo?.parentKind === "message" && owner.kind === "artifact") {
     return () => Promise.reject(new Error("Legacy message replies belong to an issue."));

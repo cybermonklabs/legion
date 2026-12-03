@@ -8,6 +8,7 @@ import {
   IDEMPOTENCY_KEY_TTL_MS,
   LIVE_SOCKET_MAX_AGE_CLOSE,
 } from "@legion/contracts/dispatch-api-constants";
+import { DISPATCH_LIVE_VIEW_MESSAGE_SOURCE } from "@legion/contracts/dispatch-api-limits";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -73,9 +74,24 @@ function sentKeys(createAgentMessage: Mock<typeof api.createAgentMessage>): stri
   return createAgentMessage.mock.calls.map(([, , bounds]) => bounds.key);
 }
 
-/** Each attempt's destination, input and write bounds, without its source marker. */
+/** Each attempt's destination, input, write bounds and optional source marker. */
 function sentAttempts(createAgentMessage: Mock<typeof api.createAgentMessage>) {
-  return createAgentMessage.mock.calls.map(([session, input, bounds]) => [session, input, bounds]);
+  return createAgentMessage.mock.calls.map(([session, input, bounds, source]) => [
+    session,
+    input,
+    bounds,
+    source,
+  ]);
+}
+
+/** The agent message requests' sources before `answerAgentMessages` drops the field. */
+function agentMessageSources(send: Mock<typeof api.send>) {
+  return send.mock.calls
+    .filter(
+      ([{ method, path }]) =>
+        method === "POST" && /^\/api\/v1\/agents\/[^/]+\/messages$/u.test(path)
+    )
+    .map(([request]) => request.messageSource);
 }
 
 const SESSION = "01a0e090-4848-7473-acc5-fc96e6a646d3";
@@ -904,6 +920,7 @@ test("the live view sends as Send by default where the session takes it, and as 
       SESSION,
       { body: "try the other branch", delivery: "steer" },
       keyedAttempt,
+      DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
     ])
   );
 
@@ -979,6 +996,9 @@ test("the live view's send retries under one key", async () => {
   expect(first).toMatch(/^[0-9a-f-]{36}$/);
   expect(later.slice(0, 2)).toEqual([first, first]);
   expect(later[2]).not.toBe(first);
+  expect(createAgentMessage.mock.calls.map(([, , , source]) => source)).toEqual(
+    Array.from({ length: 4 }, () => DISPATCH_LIVE_VIEW_MESSAGE_SOURCE)
+  );
 });
 
 // A send belongs to its session, not to the view: the live view going away - here unmounted with
@@ -1012,8 +1032,8 @@ test("leaving the live view leaves its send being tried, under its key", async (
     await jump(30 * 60_000);
     expect(createAgentMessage).toHaveBeenCalledTimes(5);
   });
-  expect(createAgentMessage.mock.calls.map(([, , bounds]) => bounds)).toEqual(
-    Array.from({ length: 5 }, () => keyedAttempt)
+  expect(createAgentMessage.mock.calls.map(([, , bounds, source]) => [bounds, source])).toEqual(
+    Array.from({ length: 5 }, () => [keyedAttempt, DISPATCH_LIVE_VIEW_MESSAGE_SOURCE])
   );
   expect(new Set(sentKeys(createAgentMessage)).size).toBe(1);
 });
@@ -1565,6 +1585,7 @@ test("picking a command puts /name in the message as plain text, and Enter sends
       SESSION,
       { body: "/compact", delivery: "steer" },
       keyedAttempt,
+      DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
     ])
   );
 });
@@ -1605,6 +1626,7 @@ test("arrow keys move through the commands, and after Escape Enter sends what wa
       SESSION,
       { body: "/rec", delivery: "steer" },
       keyedAttempt,
+      DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
     ])
   );
 });
@@ -1752,6 +1774,7 @@ test("a pick at the start writes the runnable command, and one inside a sentence
       SESSION,
       { body: "/skill:asd-ste100", delivery: "steer" },
       keyedAttempt,
+      DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
     ])
   );
 
@@ -2290,6 +2313,7 @@ for (const { list, note, sentence, word } of LIST_SILENCES) {
 test("a pick sends /model or /effort as a Send for a running session, whatever Send as says, the id unchanged", async () => {
   const user = userEvent.setup();
   const createAgentMessage = spyOnSwitchSends();
+  const send = spyOn(api, "send");
   const view = await renderWithPickers([settingsFrame(1), commandsFrame(2, SWITCHES)]);
   await user.selectOptions(screen.getByRole("combobox", { name: "Delivery mode" }), "btw");
 
@@ -2318,6 +2342,7 @@ test("a pick sends /model or /effort as a Send for a running session, whatever S
     )
   );
   expect(createAgentMessage).toHaveBeenCalledTimes(2);
+  expect(agentMessageSources(send)).toStrictEqual([undefined, undefined]);
 });
 
 // One switch at a time, and the person's next prompt from this page reaches the session only
@@ -2590,6 +2615,7 @@ test("Send stays pressable while the session is mid-turn, and a click sends at o
       SESSION,
       { body: "try the other branch", delivery: "steer" },
       keyedAttempt,
+      DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
     ])
   );
 });
@@ -2615,6 +2641,7 @@ test("Enter sends while the session is mid-turn", async () => {
       SESSION,
       { body: "stop after this file", delivery: "steer" },
       keyedAttempt,
+      DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
     ])
   );
 });
@@ -2734,6 +2761,7 @@ test("the live view's send waits for a pasted picture still uploading, by Send a
       SESSION,
       { body, delivery: "steer" },
       keyedAttempt,
+      DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
     ])
   );
 });
@@ -2958,6 +2986,7 @@ test("a draft outlives the view it was written in and comes back when it wakes",
 test("a pending switch holds its own session's Send, and a send out on another holds nothing there", async () => {
   const user = userEvent.setup();
   const { createAgentMessage, held: answers } = holdSends();
+  const send = spyOn(api, "send");
   renderLiveView({
     agentState: {},
     messages: [],
@@ -3011,6 +3040,7 @@ test("a pending switch holds its own session's Send, and a send out on another h
       keyedAttempt
     )
   );
+  expect(agentMessageSources(send)).toStrictEqual([undefined, DISPATCH_LIVE_VIEW_MESSAGE_SOURCE]);
   await waitFor(() => expect(screen.getAllByTestId("agent-send-held")).toHaveLength(1));
   expect(sendButton()).toHaveAttribute("title", "Type a message first.");
 
@@ -3084,6 +3114,7 @@ for (const capabilities of [[], ["future-capability"]]) {
         SESSION,
         { body: "are you there?", delivery: "aside" },
         keyedAttempt,
+        DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
       ])
     );
     // The send has landed, its failed attempt recorded, and the warning is still the page's.

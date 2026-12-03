@@ -722,12 +722,10 @@ export function agentMessageRequest(
   sessionID: string,
   input: Body<typeof agentMessagesPath, "post">,
   messageSource?: AgentMessageSource
-): WriteRequest<Answer<Op<typeof agentMessagesPath, "post">>> {
+) {
   return {
-    body: input,
+    ...writeRequest("post", agentMessagesPath, { session_id: sessionID }, input),
     messageSource,
-    method: "POST",
-    path: routeUrl(agentMessagesPath, { session_id: sessionID }),
   };
 }
 
