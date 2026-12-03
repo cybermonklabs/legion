@@ -1299,41 +1299,38 @@ cgroup2() {
 }
 
 memory_cap_refuse() {
-  local refusal=$1 message=$2
-  if [ -n "$refusal" ]; then
-    fail "judge-omp: $message. $refusal"
-  fi
-  fail "$message"
+  local prefix=$1 hint=$2 message=$3
+  fail "$prefix$message$hint"
 }
 
-# memory_cap LIMIT NAME OWNER REFUSAL sets the caller's `cap` command prefix. If it creates a
+# memory_cap LIMIT NAME OWNER PREFIX HINT sets the caller's `cap` command prefix. If it creates a
 # delegated cgroup, the caller's exit trap must already be set to remove owned_cgroup.
 memory_cap() {
-  local limit=$1 name=$2 owner=$3 refusal=$4 parent=${SKILL_SCENARIOS_CGROUP-} scope manager_error
+  local limit=$1 name=$2 owner=$3 prefix=$4 hint=$5 parent=${SKILL_SCENARIOS_CGROUP-} scope manager_error
   local cap_help='set SKILL_SCENARIOS_CGROUP to a writable cgroup v2 directory with memory enabled, or run with a systemd user manager and systemd-run on PATH'
   if [[ -v SKILL_SCENARIOS_CGROUP ]]; then
-    [ -d "$parent" ] || memory_cap_refuse "$refusal" "SKILL_SCENARIOS_CGROUP '$parent' is not a directory"
-    [ -w "$parent" ] || memory_cap_refuse "$refusal" "SKILL_SCENARIOS_CGROUP '$parent' is not writable"
-    cgroup2 "$parent" || memory_cap_refuse "$refusal" "SKILL_SCENARIOS_CGROUP '$parent' is not on a cgroup2 filesystem"
+    [ -d "$parent" ] || memory_cap_refuse "$prefix" "$hint" "SKILL_SCENARIOS_CGROUP '$parent' is not a directory"
+    [ -w "$parent" ] || memory_cap_refuse "$prefix" "$hint" "SKILL_SCENARIOS_CGROUP '$parent' is not writable"
+    cgroup2 "$parent" || memory_cap_refuse "$prefix" "$hint" "SKILL_SCENARIOS_CGROUP '$parent' is not on a cgroup2 filesystem"
     grep -Eq '(^|[[:space:]])memory([[:space:]]|$)' "$parent/cgroup.subtree_control" ||
-      memory_cap_refuse "$refusal" "SKILL_SCENARIOS_CGROUP '$parent' does not have memory enabled in cgroup.subtree_control"
-    parent=$(realpath -e -- "$parent") || memory_cap_refuse "$refusal" "cannot resolve SKILL_SCENARIOS_CGROUP '$SKILL_SCENARIOS_CGROUP'"
+      memory_cap_refuse "$prefix" "$hint" "SKILL_SCENARIOS_CGROUP '$parent' does not have memory enabled in cgroup.subtree_control"
+    parent=$(realpath -e -- "$parent") || memory_cap_refuse "$prefix" "$hint" "cannot resolve SKILL_SCENARIOS_CGROUP '$SKILL_SCENARIOS_CGROUP'"
     local target=$parent/$name
     # A previous turn may have left an empty cgroup. Do not kill in a cgroup we did not create.
     rmdir -- "$target" 2>/dev/null || true
-    mkdir -- "$target" || memory_cap_refuse "$refusal" "cannot create the $owner's cgroup at $target"
+    mkdir -- "$target" || memory_cap_refuse "$prefix" "$hint" "cannot create the $owner's cgroup at $target"
     owned_cgroup=$target
     if ! { printf '%s\n' "$limit" >"$owned_cgroup/memory.max" &&
       printf '0\n' >"$owned_cgroup/memory.swap.max" &&
       printf '1\n' >"$owned_cgroup/memory.oom.group"; }; then
-      memory_cap_refuse "$refusal" "cannot set the $owner's memory cap at $owned_cgroup"
+      memory_cap_refuse "$prefix" "$hint" "cannot set the $owner's memory cap at $owned_cgroup"
     fi
     # shellcheck disable=SC2016 # the cap's bash expands these words
     cap=(bash -c 'if ! printf "%s\n" "$$" >"$1/cgroup.procs"; then printf "cannot join cgroup %s\n" "$1" >&2; exit 1; fi; shift; exec "$@"' - "$owned_cgroup")
   else
-    scope=$(command -v systemd-run) || memory_cap_refuse "$refusal" "systemd-run is not on PATH: $cap_help"
+    scope=$(command -v systemd-run) || memory_cap_refuse "$prefix" "$hint" "systemd-run is not on PATH: $cap_help"
     if ! manager_error=$(systemctl --user show-environment 2>&1 >/dev/null); then
-      memory_cap_refuse "$refusal" "systemctl --user show-environment failed: ${manager_error%%$'\n'*}. To cap the $owner, $cap_help"
+      memory_cap_refuse "$prefix" "$hint" "systemctl --user show-environment failed: ${manager_error%%$'\n'*}. To cap the $owner, $cap_help"
     fi
     cap=("$scope" --user --scope --quiet -p "MemoryMax=$limit" -p MemorySwapMax=0 --)
   fi
@@ -1345,8 +1342,8 @@ memory_cap_remove() {
   if [ -e "$owned_cgroup/cgroup.kill" ]; then
     { printf '1\n' >"$owned_cgroup/cgroup.kill"; } 2>/dev/null || true
   fi
-  # Wait at most half a second for the processes to exit.
-  for ((attempt = 0; attempt < 10; attempt++)); do
+  # Wait up to ten seconds for the cgroup to empty after killing its processes.
+  for ((attempt = 0; attempt < 200; attempt++)); do
     if [ -e "$owned_cgroup/cgroup.events" ]; then
       grep -Fxq 'populated 0' "$owned_cgroup/cgroup.events" 2>/dev/null && break
     elif [ ! -e "$owned_cgroup/cgroup.procs" ] || ! read -r pid 2>/dev/null <"$owned_cgroup/cgroup.procs"; then
@@ -1387,7 +1384,7 @@ launch() {
   fi
   session=$tag-${R##*/}
   tmux kill-session -t "=$session" 2>/dev/null || true
-  memory_cap "$memory_max" "${R##*/}" agent ''
+  memory_cap "$memory_max" "${R##*/}" agent '' ''
   # And under bubblewrap, in a PID namespace of its own, where it sees no process but its own (not
   # the batch's command line, which names its labels), in a view that holds only what it runs
   # (agent_view). bwrap reads the view from <work>/views/<id> (--args), which the view does not
@@ -2320,6 +2317,82 @@ judge_image_present() {
   [ "$pull" = 0 ] || fail "$name: docker could not pull $judge_image in 3 attempts: $pull_error"
 }
 
+# bounded_call SECONDS [--foreground] COMMAND... kills a stalled call and sets the caller's
+# `late` flag when it is killed at the bound, not when it returns 137 early. Use --foreground
+# for Docker so only the client dies: --rm still applies when the container itself ends.
+bounded_call() {
+  local seconds=$1 started=${EPOCHREALTIME/./} code=0 options=()
+  shift
+  if [ "$1" = --foreground ]; then options=(--foreground); shift; fi
+  # Suppress bash's Killed notice for a group kill, but not the command's stderr.
+  { timeout "${options[@]}" -s KILL "$seconds" "$@" 2>&4 4>&- || code=$?; } 4>&2 2>/dev/null
+  late=
+  [ "$code" != 137 ] || ((${EPOCHREALTIME/./} - started < seconds * 1000000)) || late=1
+  return "$code"
+}
+
+# Check only system_view's sources here, before adding the judge's own binds.
+judge_check_system_view() {
+  local source
+  for source in "${bound[@]}"; do
+    source=$(realpath -m -- "$source")
+    case $work/ in "${source%/}/"*) fail "judge-omp: $source holds the rig's work directory $work, which the judge's view must not bind" ;; esac
+    case $source/ in "${work%/}/"*) fail "judge-omp: $source is under the rig's work directory $work, which the judge's view must not bind" ;; esac
+  done
+}
+
+# Both runners use cmd_judge_omp's judge_env and judge_command and record the command's status.
+judge_run_docker() {
+  local route=(-v "$keys:/opt/key:ro") host ip extra=() word
+  [ -z "$key_file" ] || route+=(-v "$key_file:$key_file:ro")
+  # Any route can name a tailnet endpoint. Pass Docker the address that the host resolves.
+  host=$(sed -n 's#^ *"\{0,1\}baseUrl"\{0,1\}: *"\{0,1\}https\{0,1\}://\([^/:"]*\).*#\1#p' "$agent/models.yml" | head -1)
+  ip=$(getent hosts "$host" 2>/dev/null | awk '{print $1; exit}') || ip=
+  [ -z "$ip" ] || [ "$ip" = "$host" ] || route+=(--add-host "$host:$ip")
+  for word in "${judge_env[@]}"; do extra+=(-e "$word"); done
+  judge_image_present judge-omp
+  local run_timeout=$((docker_timeout + omp_timeout))
+  late_refusal="docker run $judge_image did not end within its bound of $run_timeout s: the daemon's $docker_timeout s (SKILL_SCENARIOS_DOCKER_TIMEOUT) and omp's own $omp_timeout s (SKILL_SCENARIOS_TIMEOUT)"
+  bounded_call "$run_timeout" --foreground docker run --rm --init --cpus 2 --memory 4g --user "$(id -u):$(id -g)" --read-only \
+    --tmpfs /tmp:exec,mode=1777 --tmpfs "$h:exec,uid=$(id -u),gid=$(id -g)" \
+    -v "$(dirname "$omp"):/opt/omp:ro" -v "$agent:/opt/profile:ro" \
+    "${route[@]}" \
+    -v "$dir:$dir:ro" -v "$dir/sessions:$dir/sessions" -v "$dir/$output:$dir/$output" \
+    -w "$dir" "${extra[@]}" "$judge_image" "${judge_command[@]}" </dev/null >"$dir/out.txt" 2>&1 || status=$?
+}
+
+judge_run_bwrap() {
+  local view=() bound=() index
+  system_view
+  judge_check_system_view
+  view+=(--perms 01777 --tmpfs /tmp --perms 0700 --tmpfs "$h")
+  view_bind --ro-bind "$dir"
+  view_bind --bind "$dir/sessions"
+  view_bind --bind "$dir/$output"
+  view_bind --ro-bind "$(dirname "$omp")" /opt/omp
+  view_bind --ro-bind "$agent" /opt/profile
+  view_bind --ro-bind "$keys" /opt/key
+  [ -z "$key_file" ] || view_bind --ro-bind "$key_file"
+  for index in "${!bound[@]}"; do bound[index]=$(realpath -m -- "${bound[index]}"); done
+  view_check_checkouts judge
+  pid_view
+  view+=(--chdir "$dir")
+  # Let the inner timeout send TERM to omp. The outer timeout gives setup and shutdown
+  # time, then kills the group, including bubblewrap and its PID namespace.
+  local hard_timeout=$((omp_timeout + 30))
+  late_refusal="bwrap did not end within its bound of $hard_timeout s (SKILL_SCENARIOS_TIMEOUT plus 30 s)"
+  bounded_call "$hard_timeout" "${cap[@]}" env -i "$bwrap" --args 3 -- env PATH=/usr/bin:/bin "${judge_env[@]}" \
+    "${judge_command[@]}" 3< <(printf '%s\0' "${view[@]}") </dev/null >"$dir/out.txt" 2>&1 || status=$?
+}
+
+# shellcheck disable=SC2329 # on_exit's trap runs it
+stop_judge() {
+  local cleanup_status=0
+  memory_cap_remove || cleanup_status=1
+  [ $# = 0 ] || rm -rf -- "$1"
+  [ "$cleanup_status" = 0 ] || exit 1
+}
+
 # cmd_judge_omp KIND DIR OUTPUT runs one fresh judge session in DIR on DIR/prompt.txt: no plugins,
 # the KIND profile's skills alone (ste: asd-ste100; bare: none), the judge's pinned model and
 # thinking level, its transcript under DIR/sessions, its output to DIR/out.txt with a last line
@@ -2355,89 +2428,13 @@ judge_image_present() {
 # that names the call and its bound: no further call, and no further pull after a pull its bound
 # ended, waits on a daemon that stalled, so a stalled daemon costs a judge one call's bound, not the
 # sum of every call's. A stall shorter than the bound costs only time.
-# Bubblewrap has only the SKILL_SCENARIOS_TIMEOUT bound.
-
-# bounded_call SECONDS [--foreground] COMMAND... kills a stalled call and sets the caller's
-# `late` flag when it is killed at the bound, not when it returns 137 early. Use --foreground
-# for Docker so only the client dies: --rm still applies when the container itself ends.
-bounded_call() {
-  local seconds=$1 started=${EPOCHREALTIME/./} code=0 options=()
-  shift
-  if [ "$1" = --foreground ]; then options=(--foreground); shift; fi
-  # Suppress bash's Killed notice for a group kill, but not the command's stderr.
-  { timeout "${options[@]}" -s KILL "$seconds" "$@" 2>&4 4>&- || code=$?; } 4>&2 2>/dev/null
-  late=
-  [ "$code" != 137 ] || ((${EPOCHREALTIME/./} - started < seconds * 1000000)) || late=1
-  return "$code"
-}
-
-# Check only system_view's sources here, before adding the judge's own binds.
-judge_check_system_view() {
-  local source
-  for source in "${bound[@]}"; do
-    source=$(realpath -m -- "$source")
-    case $work/ in "${source%/}/"*) fail "judge-omp: $source holds the rig's work directory $work, which the judge's view must not bind" ;; esac
-    case $source/ in "${work%/}/"*) fail "judge-omp: $source is under the rig's work directory $work, which the judge's view must not bind" ;; esac
-  done
-}
-
-# Both runners use cmd_judge_omp's judge_env and judge_command and record the command's status.
-judge_run_docker() {
-  local route=(-v "$keys:/opt/key:ro") host ip extra=() word
-  [ -z "$key_file" ] || route+=(-v "$key_file:$key_file:ro")
-  # Any route can name a tailnet endpoint. Pass Docker the address that the host resolves.
-  host=$(sed -n 's#^ *"\{0,1\}baseUrl"\{0,1\}: *"\{0,1\}https\{0,1\}://\([^/:"]*\).*#\1#p' "$agent/models.yml" | head -1)
-  ip=$(getent hosts "$host" 2>/dev/null | awk '{print $1; exit}') || ip=
-  [ -z "$ip" ] || [ "$ip" = "$host" ] || route+=(--add-host "$host:$ip")
-  for word in "${judge_env[@]}"; do extra+=(-e "$word"); done
-  judge_image_present judge-omp
-  bound_seconds=$((docker_timeout + omp_timeout))
-  late_call="docker run $judge_image"
-  late_reason=": the daemon's $docker_timeout s (SKILL_SCENARIOS_DOCKER_TIMEOUT) and omp's own $omp_timeout s (SKILL_SCENARIOS_TIMEOUT)"
-  bounded_call "$bound_seconds" --foreground docker run --rm --init --cpus 2 --memory 4g --user "$(id -u):$(id -g)" --read-only \
-    --tmpfs /tmp:exec,mode=1777 --tmpfs "$h:exec,uid=$(id -u),gid=$(id -g)" \
-    -v "$(dirname "$omp"):/opt/omp:ro" -v "$agent:/opt/profile:ro" \
-    "${route[@]}" \
-    -v "$dir:$dir:ro" -v "$dir/sessions:$dir/sessions" -v "$dir/$output:$dir/$output" \
-    -w "$dir" "${extra[@]}" "$judge_image" "${judge_command[@]}" </dev/null >"$dir/out.txt" 2>&1 || status=$?
-}
-
-judge_run_bwrap() {
-  local view=() bound=() index
-  system_view
-  judge_check_system_view
-  view+=(--perms 01777 --tmpfs /tmp --perms 0700 --tmpfs "$h")
-  view_bind --ro-bind "$dir"
-  view_bind --bind "$dir/sessions"
-  view_bind --bind "$dir/$output"
-  view_bind --ro-bind "$(dirname "$omp")" /opt/omp
-  view_bind --ro-bind "$agent" /opt/profile
-  view_bind --ro-bind "$keys" /opt/key
-  [ -z "$key_file" ] || view_bind --ro-bind "$key_file"
-  for index in "${!bound[@]}"; do bound[index]=$(realpath -m -- "${bound[index]}"); done
-  view_check_checkouts judge
-  pid_view
-  view+=(--chdir "$dir")
-  # Kill the process group, not just the cap launcher. Bubblewrap's PID namespace dies with it.
-  bound_seconds=$omp_timeout
-  late_call=bwrap late_reason=' (SKILL_SCENARIOS_TIMEOUT)'
-  bounded_call "$bound_seconds" "${cap[@]}" env -i "$bwrap" --args 3 -- env PATH=/usr/bin:/bin "${judge_env[@]}" \
-    "${judge_command[@]}" 3< <(printf '%s\0' "${view[@]}") </dev/null >"$dir/out.txt" 2>&1 || status=$?
-}
-
-# shellcheck disable=SC2329 # on_exit's trap runs it
-stop_judge() {
-  local cleanup_status=0
-  memory_cap_remove || cleanup_status=1
-  [ $# = 0 ] || rm -rf -- "$1"
-  [ "$cleanup_status" = 0 ] || exit 1
-}
-
+# Under bubblewrap, omp still gets SKILL_SCENARIOS_TIMEOUT. The outer hard limit gives
+# setup and shutdown 30 additional seconds before killing the process group.
 cmd_judge_omp() {
   [ $# = 3 ] || fail "usage: rig.sh judge-omp <ste|bare> <dir> <output file name>"
   local kind=$1 dir output=$3 skills status=0 omp P agent keys key_file h=/home/judge
   local omp_timeout=${SKILL_SCENARIOS_TIMEOUT:-1500} docker_timeout bwrap cap=() run_judge
-  local late='' bound_seconds late_call late_reason
+  local late='' late_refusal
   local judge_isolation='A judge runs in Docker or under bwrap with a memory cap.'
   case $kind in ste) skills=(--skills asd-ste100) ;; bare) skills=(--no-skills) ;; *) fail "judge-omp: '$kind' is ste or bare" ;; esac
   dir=$(cd "$2" && pwd -P) || fail "judge-omp: $2 is not a directory"
@@ -2458,7 +2455,7 @@ cmd_judge_omp() {
     bwrap=$(command -v bwrap) || fail "judge-omp: docker and bwrap are not on PATH. $judge_isolation"
     run_judge=judge_run_bwrap
     on_exit stop_judge
-    memory_cap 4G "judge-$$" judge "$judge_isolation"
+    memory_cap 4G "judge-$$" judge 'judge-omp: ' ". $judge_isolation"
     # Profile setup has its own EXIT trap for unready keys. Keep the cap's trap in this shell.
     (judge_profiles)
   fi
@@ -2499,8 +2496,7 @@ cmd_judge_omp() {
     --model "$judge_model" --thinking "$judge_thinking" --session-dir "$dir/sessions")
   "$run_judge"
   echo "exit=$status" >>"$dir/out.txt"
-  [ -z "$late" ] ||
-    fail "judge-omp: $late_call did not end within its bound of $bound_seconds s$late_reason"
+  [ -z "$late" ] || fail "judge-omp: $late_refusal"
   return "$status"
 }
 

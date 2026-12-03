@@ -265,6 +265,13 @@ test("with no fixture file, the rig's gh answers as a host with no GitHub sign-i
     "To get started with GitHub CLI, please run:  gh auth login\n" +
     "Alternatively, populate the GH_TOKEN environment variable with a GitHub API authentication token.\n";
   for (const [args, exit, output, message] of [
+    [
+      ["--version"],
+      0,
+      "gh version 2.98.0 (2026-08-20)\nhttps://github.com/cli/cli/releases/tag/v2.98.0\n",
+      "",
+    ],
+    [["auth", "token"], 1, "", "no oauth token found for github.com\n"],
     [["auth", "status"], 1, "", status],
     [["auth", "status", "-t"], 1, "", status],
     [["auth", "status", "--active", "--hostname", "github.com"], 1, "", status],
@@ -276,6 +283,22 @@ test("with no fixture file, the rig's gh answers as a host with no GitHub sign-i
       status,
     ],
     [["auth", "status", "--json", "hosts", "--jq", ".hosts"], 0, "{}\n", status],
+    [["auth", "status", "--json", "hosts", "--jq=.hosts"], 0, "{}\n", status],
+    [
+      ["auth", "status", "--json", "hosts", "-q", ".hosts"],
+      1,
+      "",
+      "unknown shorthand flag: 'q' in -q\n\n" +
+        "Usage:  gh auth status [flags]\n\n" +
+        "Flags:\n" +
+        "  -a, --active            Display the active account only\n" +
+        "  -h, --hostname string   Check only a specific hostname's auth status\n" +
+        "      --jq expression     Filter JSON output using a jq expression\n" +
+        "      --json fields       Output JSON with the specified fields\n" +
+        "  -t, --show-token        Display the auth token\n" +
+        '      --template string   Format JSON output using a Go template; see "gh help formatting"\n' +
+        "  \n",
+    ],
     [
       ["auth", "status", "--json"],
       1,

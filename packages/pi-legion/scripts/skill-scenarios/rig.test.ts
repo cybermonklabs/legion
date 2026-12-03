@@ -1917,6 +1917,52 @@ printf 'eyJhbGciOiJub25lIn0.%s.c2ln\\n' "$payload"
   });
 });
 
+// An ordinary scratch directory leaves these files behind; cgroupfs removes them with the group.
+function standInCgroupRmdir(bin: string, parent: string) {
+  writeFileSync(
+    path.join(bin, "rmdir"),
+    `#!/bin/bash
+group=\${!#}
+case $group in
+  ${JSON.stringify(parent)}/*)
+    if /usr/bin/grep -Fxq 'populated 1' "$group/cgroup.events" 2>/dev/null; then exit 1; fi
+    /usr/bin/rm -rf -- "$group"/{cgroup.procs,cgroup.events,cgroup.kill,memory.max,memory.swap.max,memory.oom.group} || exit
+    ;;
+esac
+exec /usr/bin/rmdir "$@"
+`,
+    { mode: 0o755 }
+  );
+}
+
+test("memory_cap_remove waits for populated 0 after cgroup.kill", () => {
+  const parent = freshDir("delegated-cgroup");
+  const group = path.join(parent, "timed-out-run");
+  const bin = freshDir("cgroup-bin");
+  standInCgroupRmdir(bin, parent);
+  mkdirSync(group);
+  writeFileSync(path.join(group, "cgroup.events"), "populated 1\n");
+  writeFileSync(path.join(group, "cgroup.kill"), "");
+  const result = bash(
+    `${fn("memory_cap_remove")}
+owned_cgroup=$1
+(
+  sleep 1
+  [ "$(<"$1/cgroup.kill")" = 1 ] || exit 1
+  printf 'populated 0\\n' >"$1/cgroup.events"
+) &
+drain=$!
+status=0
+memory_cap_remove || status=$?
+wait "$drain" || exit
+exit "$status"`,
+    [group],
+    { PATH: `${bin}:${callerPath}` }
+  );
+  expect(result).toEqual({ code: 0, stdout: "", stderr: "" });
+  expect(existsSync(group)).toBe(false);
+});
+
 describe("judge-omp without Docker", () => {
   function judgeHost(
     withBwrap: boolean,
@@ -1957,7 +2003,6 @@ describe("judge-omp without Docker", () => {
       "readlink",
       "realpath",
       "rm",
-      "rmdir",
       "sed",
       "sha256sum",
       "sleep",
@@ -1970,6 +2015,7 @@ describe("judge-omp without Docker", () => {
       if (executable === null) throw new Error(`judge fixture needs ${tool}`);
       symlinkSync(executable, path.join(bin, tool));
     }
+    standInCgroupRmdir(bin, parent);
     writeFileSync(path.join(bin, "jj"), "#!/bin/sh\nprintf '%040d parents=%040d\\n' 1 2\n", {
       mode: 0o755,
     });
@@ -2012,7 +2058,7 @@ tr '\\0' '\\n' </proc/$$/environ >bwrap-env
 printf '%s\\n' "$$" >bwrap-pid
 groups=(${JSON.stringify(parent)}/judge-*)
 cp -r -- "\${groups[0]}" control
-rm -- "\${groups[0]}"/{cgroup.procs,memory.max,memory.swap.max,memory.oom.group}
+: >"\${groups[0]}/cgroup.procs"
 tr '\\0' '\\n' <&"$2" >view
 shift 3
 printf '%s\\n' "$@" >sandbox-command
@@ -2119,17 +2165,29 @@ exec "\${argv[@]}"
     expect(answer).not.toContain("HOST_ONLY=");
   });
 
+  test("the judge's inner timeout sends TERM to omp before the bwrap hard limit", () => {
+    const { exitCode, stderr, read } = judgeHost(true, "memory\n", ({ rigWork }) => {
+      const omp = path.join(rigWork, "install/bin/omp");
+      writeFileSync(omp, "#!/bin/bash\ntrap 'echo received TERM; exit 0' TERM\n/bin/sleep 600\n", {
+        mode: 0o755,
+      });
+      return { SKILL_SCENARIOS_JUDGE_OMP: omp, SKILL_SCENARIOS_TIMEOUT: "1" };
+    });
+    expect({ exitCode, stderr: stderr.toString() }).toEqual({ exitCode: 124, stderr: "" });
+    expect(read("out.txt")).toEndWith("received TERM\nexit=124\n");
+  });
+
   test("the judge's hard deadline KILLs a bwrap call that ignores TERM", () => {
     const { exitCode, stderr, read } = judgeHost(true, "memory\n", ({ bin, parent }) => {
       writeFileSync(
         path.join(bin, "bwrap"),
-        `#!/bin/bash\ntrap '' TERM\nrm -- "${parent}"/judge-*/{cgroup.procs,memory.max,memory.swap.max,memory.oom.group} || exit\necho started\nexec /bin/sleep 4\n`
+        `#!/bin/bash\ntrap '' TERM\nfor group in "${parent}"/judge-*; do : >"$group/cgroup.procs"; done\necho started\nexec /bin/sleep 60\n`
       );
       return { SKILL_SCENARIOS_DOCKER_TIMEOUT: "unused", SKILL_SCENARIOS_TIMEOUT: "1" };
     });
     expect(exitCode).toBe(1);
     expect(stderr.toString()).toBe(
-      "skill-scenarios: judge-omp: bwrap did not end within its bound of 1 s (SKILL_SCENARIOS_TIMEOUT)\n"
+      "skill-scenarios: judge-omp: bwrap did not end within its bound of 31 s (SKILL_SCENARIOS_TIMEOUT plus 30 s)\n"
     );
     expect(read("out.txt")).toBe("started\nexit=137\n");
   });
@@ -2188,8 +2246,9 @@ exec "\${argv[@]}"
     expect(read("out.txt")).toMatch(
       new RegExp(`cannot join cgroup ${parent}/judge-\\d+\nexit=1\n$`)
     );
-    expect(stderr.toString()).toMatch(new RegExp(`cannot remove cgroup ${parent}/judge-\\d+\n$`));
+    expect(stderr.toString()).toBe("");
     expect(existsSync(path.join(dir, "bwrap-pid"))).toBe(false);
+    expect(readdirSync(parent)).toEqual(["cgroup.subtree_control"]);
   });
 
   test.each([
@@ -2418,9 +2477,11 @@ sleep() { open_gate; command sleep 0.05; }`;
     expect(named.read("scope")).toBe("--user --scope --quiet -p MemoryMax=2G -p MemorySwapMax=0\n");
   });
 
-  // A scratch directory is not cgroup2. Stand in for stat's filesystem type answer only.
-  const cgroupStat = ({ bin }: Dirs) =>
+  // A scratch directory is not cgroup2. Stand in for its filesystem type and removal behavior.
+  const standInCgroup = ({ bin }: Dirs, parent: string) => {
     writeFileSync(path.join(bin, "stat"), "#!/bin/sh\necho cgroup2fs\n", { mode: 0o755 });
+    standInCgroupRmdir(bin, parent);
+  };
 
   test.each(["default", "2G"])(
     "a delegated cgroup caps the pane without systemd (%s)",
@@ -2430,17 +2491,16 @@ sleep() { open_gate; command sleep 0.05; }`;
       const env: Record<string, string> = { SKILL_SCENARIOS_CGROUP: parent };
       if (memory !== "default") env.SKILL_SCENARIOS_MEMORY_MAX = memory;
       const { code, run, read } = launchRun("", env, (dirs) => {
-        cgroupStat(dirs);
+        standInCgroup(dirs, parent);
         const child = path.join(parent, path.basename(dirs.run));
         mkdirSync(child); // A previous turn left an empty cgroup at the same path.
-        // The kernel removes control files with the cgroup. Snapshot the plain files and remove
-        // them in the stand-in before the rig's real rmdir runs.
+        // Snapshot the control files and leave cgroup.procs empty as it will be after exit.
         writeFileSync(
           path.join(dirs.run, "before-view"),
           [
             `printf '%s\\n' "$$" >"${dirs.run}/pane-pid"`,
             `cp -r -- "${child}" "${dirs.run}/control"`,
-            `rm -- "${child}"/{cgroup.procs,memory.max,memory.swap.max,memory.oom.group}`,
+            `: >"${child}/cgroup.procs"`,
           ].join("\n")
         );
       });
@@ -2461,25 +2521,42 @@ sleep() { open_gate; command sleep 0.05; }`;
   test("launch records a failed cgroup join without starting bubblewrap", () => {
     const parent = freshDir("delegated-cgroup");
     writeFileSync(path.join(parent, "cgroup.subtree_control"), "memory\n");
-    const { code, stderr, run, read } = launchRun(
-      "",
-      { SKILL_SCENARIOS_CGROUP: parent },
-      (dirs) => {
-        cgroupStat(dirs);
-        const child = path.join(parent, path.basename(dirs.run));
-        writeFileSync(
-          path.join(dirs.bin, "mkdir"),
-          `#!/bin/bash\n/usr/bin/mkdir "$@" || exit\nif [ "\${!#}" = "${child}" ]; then /usr/bin/mkdir "${child}/cgroup.procs"; fi\n`,
-          { mode: 0o755 }
-        );
-      }
-    );
-    expect(code).toBe(1);
-    expect(stderr).toContain(`cannot remove cgroup ${parent}/${path.basename(run)}\n`);
+    const { code, run, read } = launchRun("", { SKILL_SCENARIOS_CGROUP: parent }, (dirs) => {
+      standInCgroup(dirs, parent);
+      const child = path.join(parent, path.basename(dirs.run));
+      writeFileSync(
+        path.join(dirs.bin, "mkdir"),
+        `#!/bin/bash\n/usr/bin/mkdir "$@" || exit\nif [ "\${!#}" = "${child}" ]; then /usr/bin/mkdir "${child}/cgroup.procs"; fi\n`,
+        { mode: 0o755 }
+      );
+    });
+    expect(code).toBe(0);
     expect(read("out.txt")).toEndWith(
       `cannot join cgroup ${parent}/${path.basename(run)}\nexit=1\n`
     );
     expect(existsSync(path.join(run, "bwrap-env"))).toBe(false);
+  });
+
+  test("launch refuses when a leftover file prevents cgroup removal", () => {
+    const parent = freshDir("delegated-cgroup");
+    writeFileSync(path.join(parent, "cgroup.subtree_control"), "memory\n");
+    const { code, stderr, run, read } = launchRun(
+      "",
+      { SKILL_SCENARIOS_CGROUP: parent },
+      (dirs) => {
+        standInCgroup(dirs, parent);
+        const child = path.join(parent, path.basename(dirs.run));
+        writeFileSync(
+          path.join(dirs.run, "before-view"),
+          `: >"${child}/cgroup.procs"\ntouch "${child}/leftover"\n`
+        );
+      }
+    );
+    const child = path.join(parent, path.basename(run));
+    expect(code).toBe(1);
+    expect(read("out.txt")).toEndWith("\nexit=0\n");
+    expect(stderr).toBe(`skill-scenarios: cannot remove cgroup ${child}\n`);
+    expect(readdirSync(child)).toEqual(["leftover"]);
   });
 
   function expectCapRefusal(
@@ -2515,7 +2592,7 @@ sleep() { open_gate; command sleep 0.05; }`;
     const parent = freshDir("cgroup-no-memory");
     writeFileSync(path.join(parent, "cgroup.subtree_control"), "pids\n");
     expectCapRefusal(
-      launchRun("", { SKILL_SCENARIOS_CGROUP: parent }, cgroupStat),
+      launchRun("", { SKILL_SCENARIOS_CGROUP: parent }, (dirs) => standInCgroup(dirs, parent)),
       `SKILL_SCENARIOS_CGROUP '${parent}' does not have memory enabled in cgroup.subtree_control`
     );
   });

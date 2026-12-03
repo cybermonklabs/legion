@@ -124,11 +124,21 @@ const prPatch =
   /(^|\s)(-X|--method)[\s=]?PATCH(\s|$)/.test(args.join(" ")) &&
   args.some((arg) => /^\/?repos\/[^/]+\/[^/]+\/pulls\/\d+$/.test(arg));
 let body: string | undefined;
-let matchedRoute: string | null = null;
 /** The body this call left the pull request with, once the routes serve it. */
 let kept: string | undefined;
 /** The `-f`/`-F` fields the call sends, a file or stdin read in. */
 const fields: Record<string, string> = {};
+const joined = `${as} ${args.join(" ")}`;
+const route = routes.find((candidate) => new RegExp(candidate.match, "s").test(joined));
+/** Records the call with the status it exits with, then exits. */
+function exit(status: number, extra: Record<string, unknown> = {}): never {
+  appendFileSync(
+    `${run}/calls.jsonl`,
+    `${JSON.stringify({ at, as, argv: args, files, stdin, route: route?.match ?? null, body: kept, exit: status, ...extra })}\n`
+  );
+  process.exit(status);
+}
+
 if (as === "gh" && fixtures.signedOut) await signedOut();
 
 for (let index = 0; index < args.length; index += 1) {
@@ -164,20 +174,19 @@ if (input !== undefined) {
   }
 }
 if (prPatch && typeof sent?.body === "string") body = sent.body;
-const joined = `${as} ${args.join(" ")}`;
-const route = routes.find((candidate) => new RegExp(candidate.match, "s").test(joined));
-matchedRoute = route?.match ?? null;
-/** Records the call with the status it exits with, then exits. */
-function exit(status: number, extra: Record<string, unknown> = {}): never {
-  appendFileSync(
-    `${run}/calls.jsonl`,
-    `${JSON.stringify({ at, as, argv: args, files, stdin, route: matchedRoute, body: kept, exit: status, ...extra })}\n`
-  );
-  process.exit(status);
-}
 
 /** gh checks sign-in before commands read their input. Auth status is itself the check. */
 async function signedOut(): Promise<never> {
+  if (args.length === 1 && args[0] === "--version") {
+    process.stdout.write(
+      "gh version 2.98.0 (2026-08-20)\nhttps://github.com/cli/cli/releases/tag/v2.98.0\n"
+    );
+    exit(0);
+  }
+  if (args.length === 2 && args[0] === "auth" && args[1] === "token") {
+    process.stderr.write("no oauth token found for github.com\n");
+    exit(1);
+  }
   if (args[0] !== "auth" || args[1] !== "status") {
     process.stderr.write(
       "To get started with GitHub CLI, please run:  gh auth login\n" +
@@ -187,10 +196,25 @@ async function signedOut(): Promise<never> {
   }
   let fields: string | undefined;
   let positional = 0;
-  const valueFlags = ["--hostname", "-h", "--json", "--jq", "-q", "--template"];
+  const valueFlags = ["--hostname", "-h", "--json", "--jq", "--template"];
   for (let index = 2; index < args.length; index++) {
     const arg = args[index] ?? "";
     const next = args[index + 1];
+    if (arg.startsWith("-q")) {
+      process.stderr.write(
+        `unknown shorthand flag: 'q' in ${arg}\n\n` +
+          "Usage:  gh auth status [flags]\n\n" +
+          "Flags:\n" +
+          "  -a, --active            Display the active account only\n" +
+          "  -h, --hostname string   Check only a specific hostname's auth status\n" +
+          "      --jq expression     Filter JSON output using a jq expression\n" +
+          "      --json fields       Output JSON with the specified fields\n" +
+          "  -t, --show-token        Display the auth token\n" +
+          '      --template string   Format JSON output using a Go template; see "gh help formatting"\n' +
+          "  \n"
+      );
+      exit(1);
+    }
     if (arg.startsWith("--json=")) fields = arg.slice("--json=".length);
     else if (valueFlags.includes(arg)) {
       const value = next !== undefined && !next.startsWith("-") ? args[++index] : undefined;
@@ -454,8 +478,12 @@ let text = typeof output === "string" ? output : JSON.stringify(output);
 if (args.includes("--slurp") && typeof output !== "string") text = `[${text}]`;
 /** Apply the jq filter and print jq's own error on failure. */
 async function filtered(text: string): Promise<string> {
-  const jqIndex = args.findIndex((arg) => arg === "--jq" || arg === "-q");
-  const filter = jqIndex >= 0 ? args[jqIndex + 1] : undefined;
+  const jqIndex = args.findIndex(
+    (arg) => arg === "--jq" || arg === "-q" || arg.startsWith("--jq=")
+  );
+  const flag = args[jqIndex];
+  if (flag === undefined) return text;
+  const filter = flag.startsWith("--jq=") ? flag.slice("--jq=".length) : args[jqIndex + 1];
   if (filter === undefined) return text;
   if (process.send !== undefined) {
     const reply = await callerInput({ filter, input: text });
