@@ -1,5 +1,5 @@
 /**
- * The live views a person has open (INFRA-812, R2): one view per opened session, with the
+ * The live views a person has open: one view per opened session, with the
  * reader's place and whether the view is live. The same registry owns the person's unsent drafts,
  * including those the tab kept across a reload.
  *
@@ -57,7 +57,7 @@ const LIVE_DRAFTS: DraftKind<LiveDraft> = {
   isEmpty: ({ interruptedAttachment, pendingAttachments, text }) =>
     text === "" && pendingAttachments === 0 && !interruptedAttachment,
   kept: ({ text }) => text,
-  // A resumed write can store the file, but it cannot call the old composer's insert callback.
+  // A resumed write can store the file, but it cannot add the reference to the draft.
   parse: (text, entry) => ({
     interruptedAttachment: entry.unfinishedAttachment === true,
     pendingAttachments: 0,
@@ -127,6 +127,7 @@ export class LiveViews {
   readonly #entries = new Map<string, Entry>();
   readonly #drafts = draftStore("live", LIVE_DRAFTS);
   readonly #listeners = new Set<() => void>();
+  readonly #login: string | undefined;
   #closed = false;
   /** The session whose view is in front, or `null` while the person is on another page. */
   #front: string | null = null;
@@ -135,12 +136,13 @@ export class LiveViews {
   /** The sessions the person has pinned, which outlive every entry. */
   #pinned: ReadonlySet<string> = new Set<string>();
 
-  constructor(readonly login?: string) {
+  constructor(login?: string) {
+    this.#login = login;
     this.#drafts.signedIn(login);
   }
 
   isFor(login: string): boolean {
-    return !this.#closed && this.login === login;
+    return !this.#closed && this.#login === login;
   }
 
   signedOut(login: string): void {
@@ -152,8 +154,7 @@ export class LiveViews {
   close(): void {
     if (this.#closed) return;
     this.#closed = true;
-    if (this.login === undefined) this.#drafts.reload();
-    else this.#drafts.signedOut(this.login);
+    if (this.#login !== undefined) this.#drafts.signedOut(this.#login);
     window.clearTimeout(this.#linger);
     this.#entries.clear();
     this.#changed();
@@ -225,10 +226,6 @@ export class LiveViews {
   /** What the person has written to `sessionId` and not sent. */
   draft(sessionId: string): string {
     return this.#drafts.read(sessionId).text;
-  }
-
-  subscribeToDraft(sessionId: string, listener: () => void): () => void {
-    return this.#drafts.subscribe(sessionId, listener);
   }
 
   /** Writes the view's unsent text without changing its attachment status. */
@@ -370,8 +367,9 @@ export function liveViewsOf(client: QueryClient): LiveViews {
   return views;
 }
 
+/** Reuses an open registry for the same login. A different login replaces it. */
 export function liveViewsSignedIn(client: QueryClient, login: string | undefined): void {
-  // A lapse does not discard the same person's drafts. A sign-out or a different login does.
+  // A lapse leaves the registry and its drafts alone.
   if (login === undefined) return;
   const previous = registries.get(client);
   if (previous?.isFor(login)) return;
@@ -379,6 +377,7 @@ export function liveViewsSignedIn(client: QueryClient, login: string | undefined
   registries.set(client, new LiveViews(login));
 }
 
+/** Clears the signed-out person's live drafts from the page and the tab. */
 export function liveViewsSignedOut(client: QueryClient, login: string): void {
   liveViewsOf(client).signedOut(login);
 }

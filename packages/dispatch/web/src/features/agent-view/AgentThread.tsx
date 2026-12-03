@@ -55,7 +55,11 @@ import {
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
-import { appendToDraft, DraftUploadStatus, useDraftUpload } from "../artifacts/ArtifactUpload";
+import {
+  appendToDraft,
+  DraftUploadStatus,
+  useDraftUploadWithCounter,
+} from "../artifacts/ArtifactUpload";
 import { deliveryMode, MODE_LABELS } from "../conversation/delivery";
 import { PendingSendTurn } from "../conversation/PendingSendTurn";
 import type { SessionSends } from "../conversation/useSessionSends";
@@ -700,19 +704,19 @@ export function AgentThread({
   const interrupted = useSyncExternalStore(views.subscribe, () =>
     views.hasInterruptedAttachment(sessionId)
   );
-  const upload = useDraftUpload(
-    (reference) => views.finishAttachment(sessionId, (text) => appendToDraft(text, reference)),
-    {
-      finishedWithoutReference: () => views.finishAttachment(sessionId),
-      started: (count) => views.startAttachments(sessionId, count),
-    }
-  );
+  const upload = useDraftUploadWithCounter({
+    add: (count) => views.startAttachments(sessionId, count),
+    pending: attachmentsPending,
+    settle: (reference) =>
+      views.finishAttachment(
+        sessionId,
+        reference === undefined ? undefined : (text) => appendToDraft(text, reference)
+      ),
+  });
   const fileInputRef = useRef<HTMLInputElement>(null);
   // A file's reference joins the draft only once the upload succeeds. The Send control says
   // why it waits, and the form refuses a send while the upload is pending.
-  const uploading = attachmentsPending > 0;
-  const uploadStatus =
-    upload.pending === attachmentsPending ? upload : { ...upload, pending: attachmentsPending };
+  const uploading = upload.pending > 0;
   // The keys the reference doors serve that assistant-ui does not (`ReferenceTriggers`), handed
   // to them before the composer reads the key.
   const referenceKeys = useRef<ReferenceKeys | null>(null);
@@ -921,7 +925,7 @@ export function AgentThread({
             </RefusableButton>
           </div>
           {/* A pending upload or its refusal and Retry, below the draft it belongs to. */}
-          <DraftUploadStatus upload={uploadStatus} />
+          <DraftUploadStatus upload={upload} />
           {interrupted ? (
             <div className="flex flex-wrap items-center gap-x-3">
               <p className={`text-sm ${textMutedOnCanvas}`} role="status">

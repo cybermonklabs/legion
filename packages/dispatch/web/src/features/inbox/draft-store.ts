@@ -37,8 +37,6 @@ export interface DraftStore<D = string> {
    *  tells every field holding that key. An empty draft, as defined by `DraftKind`, forgets it.
    *  A draft that says what the key already holds is no write. */
   set(key: string, next: SetStateAction<D>): void;
-  /** Calls `listener` after the draft at `key` changes, until it is unsubscribed. */
-  subscribe(key: string, listener: () => void): () => void;
   /** Who is signed in now: `login`, or no one (`undefined`: the session lapsed). A draft is the
    *  person's who typed it, and the store outlives the shell, which another person signed in
    *  from another tab arrives in: their sign-in forgets every draft, the ones the tab keeps with
@@ -138,6 +136,10 @@ export const DRAFT_KEPT_UNITS = 65_536;
  * The most text one store keeps for a reload across all its drafts, in the same units. A draft
  * that would take the store past it stays in the page. The page says it is not kept, and the
  * store keeps it as soon as there is room again.
+ *
+ * Five stores can keep 262,144 UTF-16 code units each, about 2.5 MiB of draft text in total.
+ * With a 5 MiB `sessionStorage` budget, storage metadata and held writes (`write-storage.ts`)
+ * share the remaining space. This does not reserve space for held writes.
  */
 export const STORE_KEPT_UNITS = 262_144;
 
@@ -193,11 +195,10 @@ function dropUnknownStores(storage: Storage): void {
  * `name`, one of `STORE_NAMES`, as well (`ENTRY_PREFIX`), so it outlives a reload of the page
  * too, within the bounds above.
  *
- * Each of the app's draft stores is one of these - the two the composers' unsent drafts keep for
- * each query client (`unsent-drafts.ts`) and the answer drafts (`answer-drafts.ts`) - or the reply
- * drafts, records kept by their own `DraftKind` (`reply-drafts.ts`), and all of them are
- * `draftStore`, so a fix to the subscription, the listener cleanup, the updater, the sign-in, the
- * sign-out or the keeping reaches every one.
+ * The unsent, away and answer stores use this text store (`unsent-drafts.ts`, `answer-drafts.ts`).
+ * The reply and live view stores use their own `DraftKind` (`reply-drafts.ts`, `live-views.ts`).
+ * `draftStoresSignedIn` and `draftStoresSignedOut` notify the unsent, away, answer and reply stores.
+ * `liveViewsSignedIn` and `liveViewsSignedOut` manage the live view store (`live-views.ts`).
  * `storage` is the tab's own unless a test names another; undefined, as where the browser gives
  * the page none, it keeps nothing for a reload and says so.
  */
@@ -409,7 +410,6 @@ export function draftStore<D>(
         }
       }
     },
-    subscribe,
     useDraft,
   };
 }

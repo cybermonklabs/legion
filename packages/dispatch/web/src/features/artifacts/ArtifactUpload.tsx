@@ -315,32 +315,42 @@ export interface DraftUpload<Draft = void> {
   retry(): void;
 }
 
-/**
- * The one upload behind a draft's field - a composer's, an ask's answer, a reply under an ask:
- * every file selected, pasted or dropped uploads to the owner the caller names. Once the
- * server has it, `insert` receives the text to add (`uploadedFileText`) and the draft to add it
- * to. The owner rides the upload as its own mutation variable, as a send carries its request:
- * TanStack gives a pending mutation each new render's options before `mutationFn` runs, so an
- * owner read from the closure would follow a pick made in the paste's own task. The text, the
- * refreshed lists and a Retry all read that same owner. The draft rides with it for the same
- * reason: `insert` is the newest render's, and a host may draw one field for one draft after
- * another - an ask's card for the next ask - so the text of a file that lands, or that Retry
- * makes again, after the field moved on goes into the draft that received it, not the one the
- * field shows. The base rides too (`captureUploadBase`), read once for the press before the write
- * is made, so every attempt of that press sends the same bytes.
- * The picker marker rides with the same file, owner and draft, through both kinds of Retry.
- */
+interface DraftUploadCounter<Draft> {
+  readonly pending: number;
+  add(count: number): void;
+  /** Finishes one upload and adds its reference to the draft when Dispatch returns one. */
+  settle(reference: string | undefined, draft: Draft): void;
+}
+
+/** Uploads into a draft whose pending count belongs to this hook. */
 export function useDraftUpload<Draft = void>(
-  insert: (text: string, draft: Draft) => void,
-  lifecycle?: {
-    /** Runs for all accepted files before the first await. A successful `insert` finishes one. */
-    started(count: number): void;
-    /** Finishes an attempt that passed no reference to `insert`. */
-    finishedWithoutReference(): void;
-  }
+  insert: (reference: string, draft: Draft) => void
 ): DraftUpload<Draft> {
-  const queryClient = useQueryClient();
   const [pending, setPending] = useState(0);
+  return useDraftUploadWithCounter<Draft>({
+    add: (count) => setPending((current) => current + count),
+    pending,
+    settle: (reference, draft) => {
+      if (reference !== undefined) insert(reference, draft);
+      setPending((current) => current - 1);
+    },
+  });
+}
+
+/**
+ * Uploads into a draft whose caller owns the pending count.
+ *
+ * The owner and draft travel with the press. TanStack can give a pending mutation a later
+ * render's callbacks, but the reference and refreshed lists still belong to the original owner
+ * and draft. The base (`captureUploadBase`) stays with the press for retries under its key.
+ * The picker marker stays with the file, owner and draft through both kinds of Retry.
+ */
+export function useDraftUploadWithCounter<Draft = void>({
+  add,
+  pending,
+  settle,
+}: DraftUploadCounter<Draft>): DraftUpload<Draft> {
+  const queryClient = useQueryClient();
   const retryGuard = useSubmitGuard();
   // Each file is one write under a key of its own, its refusal shown here beside the draft, and
   // its file kept across a reload with it.
@@ -360,32 +370,25 @@ export function useDraftUpload<Draft = void>(
     file: ({ file }) => file,
     inline: true,
     label: ({ file }) => `Upload of ${file.name || "a file"}`,
-    // Stored either way; with no answer to give, its reference cannot be added to the draft, and
-    // the field says so (`upload.unanswered`).
-    onSuccess: (landed, { draft, file, owner }) => {
+    // Refresh the list even when Dispatch stored the file but returned no reference.
+    onSuccess: (_landed, { owner }) => {
       void refreshOwnerArtifacts(queryClient, owner);
-      if (landed !== null) insert(uploadedFileText(owner, file, landed), draft);
     },
-    onSettled: (landed) => {
-      if (landed === null || landed === undefined) lifecycle?.finishedWithoutReference();
-      setPending((count) => count - 1);
+    onSettled: (landed, _error, { draft, file, owner }) => {
+      settle(landed ? uploadedFileText(owner, file, landed) : undefined, draft);
       retryGuard.release();
     },
   });
-  /** Uploads `files` to `owner` for `draft`, each as a press of its own, in the order they were
-   *  taken in: each base is read before its press is made, which holds that order through the
-   *  reads. `pending` counts from the press rather than from `onMutate`, which the base read
-   *  comes before: a draft that said nothing was uploading would take a Reply over an upload to
-   *  come. */
+  // Count the whole batch before reading the first base. Read each base before making its
+  // press so the writes start in the order the files were accepted.
   const send = async (
     files: readonly File[],
     owner: ArtifactOwner,
     draft: Draft,
     uploadSource?: UploadSource
   ): Promise<void> => {
-    lifecycle?.started(files.length);
+    add(files.length);
     for (const file of files) {
-      setPending((count) => count + 1);
       const base = await captureUploadBase(owner, file);
       upload.mutate({ base, draft, file, owner, uploadSource });
     }
@@ -435,8 +438,7 @@ export function useDraftUpload<Draft = void>(
         }
         // The very same press, base and all: nothing is read for it, so the write counts as
         // pending from here, as `send` counts one of its own.
-        lifecycle?.started(1);
-        setPending((count) => count + 1);
+        add(1);
         upload.again(stopped);
       });
     },

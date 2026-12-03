@@ -273,7 +273,7 @@ export function AgentRuntimeThread({
       if (text !== composer.getState().text) composer.setText(text);
     };
     take();
-    const stopTaking = views.subscribeToDraft(sessionId, take);
+    const stopTaking = views.subscribe(take);
     const stopKeeping = composer.subscribe(() =>
       views.setDraft(sessionId, composer.getState().text)
     );

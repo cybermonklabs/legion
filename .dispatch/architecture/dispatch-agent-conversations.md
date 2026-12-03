@@ -8,8 +8,10 @@ The live view's **Attach file** button opens the browser's file chooser by keybo
 Selecting a file or image uploads it as an artifact of the displayed session.
 The reference joins that session's draft without replacing any text or sending the message.
 Closing the chooser without a selection leaves the draft unchanged.
-The tab keeps unsent text for the signed-in person and the displayed session.
-If the page reloads before it adds every file reference, the composer restores the draft.
+`LiveViews` keeps the session's draft when the composer is unmounted and restores it when the composer returns.
+The tab keeps the draft for the signed-in person.
+A session lapse keeps the draft. A confirmed sign-out or a different login discards it.
+If the page reloads before it adds every file reference, the composer restores the draft kept in the tab.
 It tells the person to attach any missing files again.
 The upload itself may already have reached Dispatch. Dismissing the notice does not change the draft text.
 
