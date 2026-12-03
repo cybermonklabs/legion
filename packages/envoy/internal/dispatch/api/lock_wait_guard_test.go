@@ -9,6 +9,7 @@ package api
 
 import (
 	"fmt"
+	"go/parser"
 	"slices"
 	"strings"
 	"testing"
@@ -162,12 +163,14 @@ var lockWaitExemptions = map[string]map[string]lockWaitReason{
 // (inLockWaitScope). Its sites are the statements the module scan finds there
 // (sqlStatementsByFunction, each fmt.Sprintf whose format resolves rendered too) that take a lock
 // that waits (takesALockThatWaits): an advisory lock but a try, the owner lock function at a level
-// that waits, a table lock with no nowait (lock table and its names, or lock and its names with a
-// mode, alone or inside SQL), or a row lock with no skip locked or nowait. A site is named by its
-// file and its location - its function, its package-level value, or value.field for a function
-// literal bound to a field of such a value (builderFields) - and stands in lockWaitHelperSites or
-// in lockWaitExemptions with its reason, or fails. An entry that names no site fails as stale, so a
-// rename or a move reds, and a site in both lists fails.
+// that waits, a table lock with no nowait (lock table and its names, lock and its names with a
+// mode, its names a gap where the source fills them at run time, or lock and its names that a
+// semicolon ends; alone, after another statement of the same text, or inside SQL), or a row lock
+// with no skip locked or nowait. A site is named by its file and its location - its function, its
+// package-level value, or value.field for a function literal bound to a field of such a value
+// (builderFields) - and stands in lockWaitHelperSites or in lockWaitExemptions with its reason, or
+// fails. An entry that names no site fails as stale, so a rename or a move reds, and a site in
+// both lists fails.
 //
 // A helper site's claim is checked from the source. In a function, or a field's function
 // literals, every call whose arguments carry the text of a lock that waits (argumentText) is a
@@ -187,7 +190,12 @@ var lockWaitExemptions = map[string]map[string]lockWaitReason{
 // of such a site rests on review and on its package's lock-wait test, and the log says so beside
 // it. A reference to a value that is no call's argument, as that field is, gives the check no call
 // to hold to a helper, and passes. A helper-listed function that runs its lock from a local
-// variable fails, since no call there carries the text.
+// variable fails, since no call there carries the text. Two spellings of a table lock with no mode
+// are beyond it too, and the server's code spells neither: a bare lock and a name, with no table
+// word and no semicolon (`lock issues`), reads the same as English such as `lock owners`; and
+// "lock table " + name renders as `lock table` and a gap, which reads the same as
+// internal/pgmigrate's own statement-kind text `lock table`. A statement spelled so goes through
+// a lock-wait helper all the same, though the inventory does not name it.
 //
 // An exemption's reason is checked as far as its statement shows it (lockWaitReason.problem): a
 // row lock whose answer its caller reads selects data, neither a constant nor a bare advisory
@@ -313,11 +321,25 @@ func TestTheLockWaitGuardSeesAPlantedLock(t *testing.T) {
 }
 
 // TestTheLockWaitInventoryReadsEachSpellingOfATableLock holds takesALockThatWaits to each spelling
-// Postgres takes of a table lock that waits, with or without its table word and its only, and to
-// texts that take no such lock: the words `lock table` alone, English that starts with lock, and a
-// lock with nowait, which waits for nothing.
+// Postgres takes of a table lock that waits, with or without its table word and its only, its
+// names a gap or a semicolon after them, alone or after another statement, and to texts that take
+// no such lock: the words `lock table` alone, English that starts with lock, a lock with nowait,
+// which waits for nothing, and the two spellings beyond the scan's reach
+// (TestEveryLockOnlyStatementWaitsThroughTheLockWaitHelpers).
 func TestTheLockWaitInventoryReadsEachSpellingOfATableLock(t *testing.T) {
 	t.Parallel()
+	// rendered is the text the scan reads in expression, Go source (argumentText), normalised.
+	rendered := func(expression string) string {
+		parsed, err := parser.ParseExpr(expression)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text, ok := argumentText(parsed, "api", nil)
+		if !ok {
+			t.Fatalf("the scan reads no text in %s", expression)
+		}
+		return normalSQL(text)
+	}
 	for _, row := range []struct {
 		statement string
 		waits     bool
@@ -332,6 +354,12 @@ func TestTheLockWaitInventoryReadsEachSpellingOfATableLock(t *testing.T) {
 		{`lock table , in share update exclusive mode`, true},
 		{`select 1; lock table issues in share mode`, true},
 		{`perform 1; lock issues in share mode`, true},
+		// A table's name that fmt.Sprintf fills at run time.
+		{rendered(`fmt.Sprintf("lock %s in exclusive mode", table)`), true},
+		{rendered(`fmt.Sprintf("LOCK ONLY %s IN SHARE ROW EXCLUSIVE MODE", table)`), true},
+		{`lock issues;`, true},
+		{`lock only public.issues, b;`, true},
+		{`set local statement_timeout = 0; lock table issues in share mode`, true},
 		{`lock table`, false},
 		{`select 1; lock table`, false},
 		{`lock owners`, false},
@@ -341,6 +369,10 @@ func TestTheLockWaitInventoryReadsEachSpellingOfATableLock(t *testing.T) {
 		{`lock table issues nowait`, false},
 		{`select 1; lock table issues nowait`, false},
 		{`select 1; lock issues in share mode nowait`, false},
+		{`set local statement_timeout = 0; lock table issues nowait`, false},
+		// The two spellings beyond the scan's reach.
+		{`lock issues`, false},
+		{rendered(`"lock table " + name`), false},
 	} {
 		if waits := takesALockThatWaits(row.statement); waits != row.waits {
 			t.Errorf("takesALockThatWaits(%q) = %t, want %t", row.statement, waits, row.waits)

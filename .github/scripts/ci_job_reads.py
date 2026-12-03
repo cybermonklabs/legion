@@ -2312,7 +2312,8 @@ TEXT_CHECK_TESTS = {
         "TestTheLockWaitGuardSeesAPlantedLock",
         "TestTheLockWaitInventoryReadsEachSpellingOfATableLock"},
     f"{ENVOY}/internal/dispatch/api/lock_wait_spelling_test.go": {
-        "TestTheLockWaitGuardSeesATableLockSpelledWithoutTable"},
+        "TestTheLockWaitGuardSeesATableLockSpelledWithoutTable",
+        "TestTheLockWaitGuardSeesATableLockWithARuntimeNameASemicolonOrAStatementBeforeIt"},
     f"{ENVOY}/internal/dispatch/api/one_expression_guard_test.go": {
         "TestOneExpressionDecidesWhoWaitsInOneSpelling"},
     f"{ENVOY}/internal/dispatch/api/review_order_guard_test.go": {

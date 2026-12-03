@@ -205,8 +205,10 @@ const (
 	tableLockMode = `(?:access share|row share|row exclusive|share update exclusive|share row exclusive|share|exclusive|access exclusive)`
 	// tableLockBody is a table lock clause, as Postgres takes it (LOCK [ TABLE ] [ ONLY ] name [,
 	// ...] [ IN lockmode MODE ]): lock table and its names, with or without a mode, or lock and its
-	// names with a mode, which keeps a short English text such as `lock owners` out.
-	tableLockBody = `lock (?:table (?:only )?` + tableLockNames + `(?: in ` + tableLockMode + ` mode\b)?|(?:only )?` + tableLockNames + ` in ` + tableLockMode + ` mode\b)`
+	// names with a mode, which keeps a short English text such as `lock owners` out. A name the
+	// source fills at run time renders as a gap, so lock with a mode may stand with no names
+	// (`lock in exclusive mode`).
+	tableLockBody = `lock (?:table (?:only )?` + tableLockNames + `(?: in ` + tableLockMode + ` mode\b)?|(?:only )?(?:` + tableLockNames + ` )?in ` + tableLockMode + ` mode\b)`
 )
 
 var (
@@ -217,8 +219,9 @@ var (
 	// ownerLockFunctionWait is the owner lock function at a level that waits.
 	ownerLockFunctionWait = regexp.MustCompile(`owner_lock\(\s*'(?:exclusive|shared)'`)
 	// tableLockStatement is a whole statement that is a table lock with no nowait, since a lock
-	// with nowait waits for nothing. A semicolon may end it.
-	tableLockStatement = regexp.MustCompile(`^` + tableLockBody + `;?$`)
+	// with nowait waits for nothing. A semicolon may end it, and one that ends it lets lock and its
+	// names stand with no mode (`lock issues;`), which no English text reads as.
+	tableLockStatement = regexp.MustCompile(`^(?:` + tableLockBody + `;?|lock (?:only )?` + tableLockNames + `;)$`)
 	// waitingTableLockClause is a table lock clause inside a larger SQL statement, with the nowait
 	// that makes it wait for nothing in its group.
 	waitingTableLockClause = regexp.MustCompile(`\b` + tableLockBody + `( nowait\b)?`)
@@ -232,13 +235,17 @@ var (
 )
 
 // takesALockThatWaits reports whether statement, normalised, takes a lock that waits for its
-// holder: it is a table lock statement with no nowait (tableLockStatement), or it reads as SQL, by
-// a select or a perform, and takes an advisory lock but a try, the owner lock function at a level
-// that waits, a table lock with no nowait (tableLockWaits), or a row lock with no skip locked or
-// nowait. A text that is only the words `lock table`, as internal/pgmigrate's tables of statement
-// kinds hold them, names no table and takes no lock.
+// holder: it is a table lock statement with no nowait (tableLockStatement); it holds a semicolon
+// and a table lock with no nowait (tableLockWaits), as a lock after another statement of the same
+// text does; or it reads as SQL, by a select or a perform, and takes an advisory lock but a try,
+// the owner lock function at a level that waits, a table lock with no nowait, or a row lock with no
+// skip locked or nowait. A text that is only the words `lock table`, as internal/pgmigrate's
+// tables of statement kinds hold them, names no table and takes no lock.
 func takesALockThatWaits(statement string) bool {
 	if tableLockStatement.MatchString(statement) {
+		return true
+	}
+	if strings.Contains(statement, ";") && tableLockWaits(statement) {
 		return true
 	}
 	if !lockWaitSQLWord.MatchString(statement) {
