@@ -4579,11 +4579,11 @@ func (s *Postgres) QueuedConflictNotice(ctx context.Context, tx pgx.Tx, issue st
 }
 
 // outboxColumns is an outbox row as scanOutbox reads it. held_by_pause is read as 0 for the null
-// of a row no pause held (OutboxRow.HeldByPause), the three state columns are null on every row
-// but a committed state row's (OutboxRow.StateSeq), and returns is the count of returns its issue
-// stood at when it was queued (OutboxRow.Returns).
+// of a row no pause held (OutboxRow.HeldByPause), awaits_pod_since is null on a row whose last
+// try did not end in a pod wait, and the three state columns are null on every row but a
+// committed state row's. returns is the issue's return count at the row's fence (OutboxRow.Returns).
 const outboxColumns = `id, kind, issue, payload, attempts, next_at, last_error, created_at, lease_token, lease_until,
-	coalesce(held_by_pause, 0) as held_by_pause, state_seq, state_at, state_tx, outbox.returns`
+	coalesce(held_by_pause, 0) as held_by_pause, awaits_pod_since, state_seq, state_at, state_tx, outbox.returns`
 
 func (s *Postgres) Enqueue(ctx context.Context, tx pgx.Tx, row OutboxRow) error {
 	if !json.Valid(row.Payload) {
@@ -5362,20 +5362,15 @@ func (s *Postgres) StartsWaitingForPod(ctx context.Context, tx pgx.Tx, project s
 	return waiting, nil
 }
 
-// StartsWaitingForPodSince is, for each issue of project, the roles whose start row waits for the
-// issue's pod (pods.StartWaitsForPodSQL), each once and in the order of its oldest such row, as
-// StartsWaitingForPod lists them, and each with when its wait began: the oldest awaits_pod_since of
-// that role's waiting rows. RetryOutbox writes that column, by the daemon's clock, at the first
-// try of a row that ends in the wait and keeps it at each later one, so it is the moment the wait
-// began; a row's created_at is not, since a start may begin to wait long after its row was queued.
-// It is the daemon's one read of the starts that wait: the walk's, and a launch's reading of a
-// round found open at the boot (internal/daemon's startsWaitingForPod). The roles open a round
-// over the pod, or keep one found open at the boot going, and the walk reads the dates against
-// the moment of a decline of it.
+// StartsWaitingForPodSince reads waiting starts per issue, grouped by role and named claim so
+// starts of two agents on one role can wait for different slots. It orders the groups by oldest
+// row and dates each wait from the earliest awaits_pod_since in its group.
+// RetryOutbox records when the first try of a wait ended, not when the row was queued. The sweep
+// uses the slot to read pod drift and the time to decide whether a decline still holds the pod.
 func (s *Postgres) StartsWaitingForPodSince(ctx context.Context, tx pgx.Tx, project string) (map[string][]WaitingStart, error) {
-	rows, err := tx.Query(ctx, `select issue, payload->>'role', min(awaits_pod_since) from outbox
+	rows, err := tx.Query(ctx, `select issue, payload->>'role', coalesce(payload->>'claim', ''), min(awaits_pod_since) from outbox
 		where split_part(issue, '-', 1) = $1 and `+pods.StartWaitsForPodSQL("outbox")+`
-		group by issue, payload->>'role' order by min(id)`, project)
+		group by issue, payload->>'role', coalesce(payload->>'claim', '') order by min(id)`, project)
 	if err != nil {
 		return nil, fmt.Errorf("read when the starts of %s that wait for their pod began to wait: %w", project, err)
 	}
@@ -5384,8 +5379,23 @@ func (s *Postgres) StartsWaitingForPodSince(ctx context.Context, tx pgx.Tx, proj
 	for rows.Next() {
 		var issue string
 		var start WaitingStart
-		if err := rows.Scan(&issue, &start.Role, &start.Since); err != nil {
+		var named claim.Token
+		if err := rows.Scan(&issue, &start.Role, &named, &start.Since); err != nil {
 			return nil, fmt.Errorf("read when the starts of %s that wait for their pod began to wait: %w", project, err)
+		}
+		if named != "" {
+			req := SuperviseRequest{Role: start.Role, Claim: named}
+			token, err := req.ClaimOf(strings.ToLower(project), issue)
+			if err != nil {
+				return nil, err
+			}
+			slot, ok := token.Slot()
+			if !ok {
+				return nil, fmt.Errorf("read the slot of waiting start for %s: claim %q has no slot", issue, token)
+			}
+			if slot != claim.Agent(start.Role) {
+				start.Slot = slot
+			}
 		}
 		waiting[issue] = append(waiting[issue], start)
 	}
@@ -6296,7 +6306,7 @@ func scanOutbox(row scanner, extra ...any) (OutboxRow, error) {
 	var stateSeq, stateTx *int64
 	var stateAt *time.Time
 	if err := row.Scan(append([]any{&out.ID, &kind, &out.Issue, &payload, &out.Attempts, &out.NextAt, &out.LastError,
-		&out.CreatedAt, &out.LeaseToken, &out.LeaseUntil, &out.HeldByPause, &stateSeq, &stateAt, &stateTx, &out.Returns}, extra...)...); err != nil {
+		&out.CreatedAt, &out.LeaseToken, &out.LeaseUntil, &out.HeldByPause, &out.AwaitsPodSince, &stateSeq, &stateAt, &stateTx, &out.Returns}, extra...)...); err != nil {
 		return OutboxRow{}, err
 	}
 	out.Kind = OutboxKind(kind)

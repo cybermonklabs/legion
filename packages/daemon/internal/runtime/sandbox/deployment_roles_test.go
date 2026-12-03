@@ -463,3 +463,36 @@ func TestAReplacementDeletesTheSecretOfARoleTheDeploymentDropped(t *testing.T) {
 		t.Errorf("the replacement deleted the Secret of the critic, a role the new pod runs")
 	}
 }
+
+// A launch whose role the deployment does not define builds the pod with the slots of the roles the
+// deployment does define, not a slot of its own role: a build that minted that slot would fail (its
+// role names no App), and the issue would keep no pod for its other roles. The rig's launcher
+// answers for the claim, so the spawn returns; in production the launch finds no launcher of its
+// own and waits for a launcher the pod lacks.
+func TestALaunchOfADroppedRoleBuildsThePodWithoutItsOwnSlot(t *testing.T) {
+	t.Parallel()
+	g := deploymentRig(t)
+	dropped := claim.Token("legion-legion-legion-208-auditor")
+	loc := g.spawn(testSpec(t, dropped, "auditor", testTree))
+	pod := g.pod(loc.Sandbox.Name)
+	if pod == nil {
+		t.Fatalf("the launch of a dropped role built no pod %s", loc.Sandbox.Name)
+	}
+	if got := builtRoles(pod.Spec); slices.Contains(got, "auditor") {
+		t.Errorf("the pod's slots = %v, want no auditor slot: its role names no App", got)
+	}
+}
+
+// A plan agent's slot that the launching claim runs in holds the App of the agent's first step, not
+// the claim's role, when that role names no App (a role the deployment does not define): builtSlotApp
+// returns the holder's role only where it names an App, so the build does not fail minting it.
+func TestABuiltSlotAppOfALaunchingPlanSlotWithNoAppRoleUsesTheAgentsFirstStep(t *testing.T) {
+	t.Parallel()
+	g := deploymentRig(t)
+	g.store.plan(testTree, map[claim.Agent]claim.Role{"implementer-2": claim.RoleImplementer})
+	loc := g.spawn(testSpec(t, claim.Token("legion-legion-legion-208-implementer-2"), "auditor", testTree))
+	name := loc.Sandbox.Name
+	if got, want := slotHostsToken(t, g, name, "implementer-2"), slotHostsToken(t, g, name, claim.RoleImplementer); got != want {
+		t.Errorf("the implementer-2 slot holds %q, want the implement App's %q, its agent's first step", got, want)
+	}
+}

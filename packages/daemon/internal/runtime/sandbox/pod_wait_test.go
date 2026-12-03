@@ -109,6 +109,29 @@ func TestALaunchOfARoleItsPodWasBuiltWithoutWritesNothingAndWaits(t *testing.T) 
 	}
 }
 
+// A built-in role being present does not let a different agent of that role use its slot.
+func TestALaunchWaitsForItsOwnSlotWhenItsRoleIsPresent(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil)
+	loc := g.spawn(testSpec(t, deploymentImplementer, claim.RoleImplementer, testTree))
+	g.clearActions()
+
+	_, err := g.r.Spawn(refusalContext(t, g), testSpec(t, secondImplementer, claim.RoleImplementer, testTree))
+	var refusal *runtime.AwaitingPodRound
+	if !errors.Is(err, runtime.ErrAwaitsPodUpdate) || !errors.As(err, &refusal) {
+		t.Fatalf("launch = %v, want a wait for the pod's round", err)
+	}
+	if refusal.Pod.Claim != secondImplementer || refusal.Pod.Sandbox == nil || refusal.Pod.Sandbox.PodUID != loc.Sandbox.PodUID {
+		t.Fatalf("wait names %+v, want %s in pod %s", refusal.Pod, secondImplementer, loc.Sandbox.PodUID)
+	}
+	if drift := driftReasonsOf(t, g, g.r, refusal.Pod); !slices.Equal(drift.Kinds(), []runtime.DriftKind{runtime.DriftRoles}) {
+		t.Errorf("pod drift = %+v, want one missing-slot reason", drift)
+	}
+	if writes := g.writes(); len(writes) != 0 {
+		t.Errorf("launch wrote %v while waiting, want no writes", writes)
+	}
+}
+
 // wantRefusalNamesPod holds err, the refusal of the checker's what, to a wait for the pod's round
 // that names the live pod of loc (runtime.AwaitingPodRound) by the checker's own locator in it, and
 // answers that refusal, nil where err is none.

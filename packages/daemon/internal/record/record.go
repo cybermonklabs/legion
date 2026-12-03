@@ -964,7 +964,7 @@ func (i Issue) WorkingPhase() phase.Phase {
 // acceptance), or the role itself where it runs as step, a role the deployment defines; the
 // implementer at a retro and the merger at a merge. Agent is the name of the agent that does the
 // work: at a step the step's agent as PlanStep.AgentName reads it, none for a step of the key
-// owner, whose claim is the tree's architect's and names no agent of the issue; at a retro the
+// owner, whose claim is the issue's own architect's (OwnerClaim) and names no agent of the issue; at a retro the
 // agent of the task's last step of the type implementation; and the role's own name where no
 // step's agent works the place (a merge, a retro with no such step, an issue with no plan rows),
 // as the role's own claim token names it (claim.Agent). Whether a step is held is its issue's
@@ -2923,6 +2923,10 @@ type OutboxRow struct {
 	// the issue stands at when the fact commits (Postgres.RefenceFactRows). A row read back from
 	// the store carries none.
 	refence fenceStamp
+	// AwaitsPodSince is the row's awaits_pod_since: where the row's last try ended in a wait for
+	// the issue's pod, the moment the first try of that wait ended, and nil otherwise
+	// (Postgres.RetryOutbox writes it, pods.StartWaitsForPodSQL reads it).
+	AwaitsPodSince *time.Time
 	// StateSeq, StateAt and StateTx are a state row's sequence, time and transaction (LaneState),
 	// which the row takes when the transaction that inserted it commits (the commit trigger of
 	// migration 20261126163320_state_events): the project's next sequence, the time every state
@@ -4326,12 +4330,21 @@ type Store interface {
 	QueuedLookStarts(ctx context.Context, tx pgx.Tx, issue string, role claim.Role) ([]SuperviseRequest, error)
 }
 
-// WaitingStart is a role whose start row waits because its issue's pod was built before the
-// deployment defined it, and when that wait began: the oldest awaits_pod_since of the role's start
-// rows that wait (Store.StartsWaitingForPodSince).
+// WaitingStart is a start whose issue's pod lacks its slot, and when that wait began
+// (Store.StartsWaitingForPodSince).
 type WaitingStart struct {
 	Role  claim.Role
 	Since time.Time
+	// Slot is set when the start names a claim in a slot other than its role's.
+	Slot claim.Agent
+}
+
+// PodSlot gives the launcher name to check for this start.
+func (s WaitingStart) PodSlot() claim.Role {
+	if s.Slot != "" {
+		return claim.Role(s.Slot)
+	}
+	return s.Role
 }
 
 // RoleRunKey identifies one role's run of an issue generation.

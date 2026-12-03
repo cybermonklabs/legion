@@ -328,7 +328,7 @@ type podHolds []store.PausePodHold
 
 // held is whether a hold that stands on the pod still keeps it now: the pod is not read as unused
 // (store.PausePodHold.UnusedSince zero; the store's unusedPausePod says what still needs a held pod,
-// and awaited reads more holds as unused). A round over such a pod waits, and no round opens over
+// and awaited and lacked read more holds as unused). A round over such a pod waits, and no round opens over
 // it. A hold that stands over an unused pod (unused) is not held.
 func (h podHolds) held() bool {
 	for _, hold := range h {
@@ -340,7 +340,7 @@ func (h podHolds) held() bool {
 }
 
 // unused is whether a hold stands on the pod while the pod is read as unused
-// (store.PausePodHold.UnusedSince, from the store's unusedPausePod or from awaited). Such a hold
+// (store.PausePodHold.UnusedSince, from the store's unusedPausePod, from awaited, or from lacked). Such a hold
 // keeps no round from opening or going on. The round's read before its replacement is then the
 // read of every head of the disk (readPodWorkspace's allHeads), which keeps the pod where it finds
 // work or fails (roundKeeps), and a last word replaces the pod only over that read's clean answer
@@ -375,6 +375,30 @@ func (h podHolds) awaited(group []supervise.Claim) podHolds {
 			len(hold.ClaimsOnly) > 0 && !slices.ContainsFunc(hold.ClaimsOnly, func(token claim.Token) bool { return !waits(token) }) {
 			read[i].UnusedSince = hold.ClaimsOnlySince
 		}
+	}
+	return read
+}
+
+// lacked is h as a reader of the issue's pod reads it where the pod was built without some roles
+// (runtime.IssuePodRoles): a standing hold that only roles without a recorded process still need
+// (store.PausePodHold.RolesOnly) reads as unused from the end of the hold's latest pause
+// (RolesOnlySince) where the issue's live pod lacks every one of those roles (podLacksAllRoles).
+func (h podHolds) lacked(issue string, rt any) podHolds {
+	if _, ok := rt.(runtime.IssuePodRoles); !ok {
+		return h
+	}
+	var read podHolds
+	for i, hold := range h {
+		if hold.EndedAt.IsZero() && hold.UnusedSince.IsZero() && !hold.RolesOnlySince.IsZero() &&
+			podLacksAllRoles(rt, issue, hold.RolesOnly) {
+			if read == nil {
+				read = slices.Clone(h)
+			}
+			read[i].UnusedSince = hold.RolesOnlySince
+		}
+	}
+	if read == nil {
+		return h
 	}
 	return read
 }
@@ -498,7 +522,8 @@ func (h podHolds) owedLaunch(role claim.Role) bool {
 // oldest round any of claims records opened, and every hold whose pause still owes a role of its
 // pod a launch, with each role it owes one. These are the holds a round's bound can move by
 // (podHolds.since) and the holds that can still keep a pod for a role (podHolds.owes). Each
-// issue's holds are read through its claims (podHolds.awaited). For a reviewer awaiting the
+// issue's holds are read through its claims (podHolds.awaited) and the pod's lacked roles
+// (podHolds.lacked). For a reviewer awaiting the
 // contract-floor round, only held merge-forward rows and role messages to its claim stop
 // counting as held work for that round.
 func (s *supervision) podPauseHolds(ctx context.Context, claims []supervise.Claim, now time.Time) (map[string]podHolds, error) {
@@ -526,7 +551,7 @@ func (s *supervision) podPauseHolds(ctx context.Context, claims []supervise.Clai
 		holds[hold.Issue] = append(holds[hold.Issue], hold)
 	}
 	for issue, of := range holds {
-		holds[issue] = of.awaited(groups[issue])
+		holds[issue] = of.awaited(groups[issue]).lacked(issue, s.supervisor.deps.Runtime)
 	}
 	return holds, nil
 }
@@ -2983,7 +3008,7 @@ func (s *supervision) bootReadingAtLaunch(ctx context.Context, issue string, gro
 // the issue left the pod's repository, so the reading decides nothing of the round
 // (errBootRecordUnread).
 func (s *supervision) bootIssuePodDrift(ctx context.Context, reader runtime.IssuePodDriftReader, issue string, group []supervise.Claim, round, pod string, waiting []record.WaitingStart) (runtime.DriftReasons, error) {
-	reasons, err := reader.IssuePodDrift(ctx, issue, pod, groupRoles(group))
+	reasons, err := reader.IssuePodDrift(ctx, issue, pod, groupSlots(group))
 	if err != nil {
 		return nil, err
 	}
@@ -3012,13 +3037,15 @@ func (s *supervision) sweepEnded(issue, round string) bool {
 	return s.podUpdateEnded[issue] == round
 }
 
-// groupRoles is the role of each claim of group, in its order.
-func groupRoles(group []supervise.Claim) []claim.Role {
-	roles := make([]claim.Role, 0, len(group))
+// groupSlots gives the launcher name of each claim in group, in order.
+func groupSlots(group []supervise.Claim) []claim.Role {
+	slots := make([]claim.Role, 0, len(group))
 	for _, c := range group {
-		roles = append(roles, c.Role)
+		if slot, ok := c.Token.Slot(); ok {
+			slots = append(slots, claim.Role(slot))
+		}
 	}
-	return roles
+	return slots
 }
 
 // launchRound is what the launches into one issue's pod decided of the update round open over that
@@ -4403,8 +4430,8 @@ func (s *supervision) startsWaitingForPod(ctx context.Context) (map[string][]rec
 func (s *supervision) waitingStartDrift(issue, pod string, waiting []record.WaitingStart) runtime.DriftReasons {
 	var reasons runtime.DriftReasons
 	for _, start := range waiting {
-		if waitsOnPod(s.runtime, issue, pod, start.Role) {
-			reasons = append(reasons, runtime.DriftReason{Kind: runtime.DriftRoles, Text: waitingStartReason(start.Role, pod)})
+		if slot := start.PodSlot(); waitsOnPod(s.runtime, issue, pod, slot) {
+			reasons = append(reasons, runtime.DriftReason{Kind: runtime.DriftRoles, Text: waitingStartReason(slot, pod)})
 		}
 	}
 	return reasons
@@ -4440,7 +4467,7 @@ func waitBegan(rt runtime.Runtime, issue, pod string, group []supervise.Claim, w
 		}
 	}
 	for _, start := range waiting {
-		if waitsOnPod(rt, issue, pod, start.Role) {
+		if waitsOnPod(rt, issue, pod, start.PodSlot()) {
 			older(start.Since)
 		}
 	}

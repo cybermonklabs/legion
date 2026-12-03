@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -96,5 +97,33 @@ func (s *Store) CheckLaunch(ctx context.Context, c supervise.Claim) error {
 			return fmt.Errorf("launch claim %s: %w", c.Token, err)
 		}
 		return nil
+	})
+}
+
+// PlanAgents reads the agents of the project's issue at its current generation. Each named
+// agent takes the role of its first step in task and position order; the owner's step has no name.
+func (s *Store) PlanAgents(ctx context.Context, project, issue string) (map[claim.Agent]claim.Role, error) {
+	what := fmt.Sprintf("read the agents of the plan of %s", issue)
+	return ReadOnly(ctx, s.pool, what, func(ctx context.Context, tx pgx.Tx) (map[claim.Agent]claim.Role, error) {
+		rows, err := tx.Query(ctx, `select s.role, s.agent_key, s.agent
+			from plan_steps s join issues i on i.key = s.issue and i.generation = s.generation
+			where i.key = $2 and lower(i.project) = $1
+			order by s.task, s.position`, project, issue)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		agents := map[claim.Agent]claim.Role{}
+		for rows.Next() {
+			var role, key, stored string
+			if err := rows.Scan(&role, &key, &stored); err != nil {
+				return nil, err
+			}
+			name := plan.StoredAgentName(key, claim.Agent(stored))
+			if _, named := agents[name]; name != "" && !named {
+				agents[name] = claim.Role(role)
+			}
+		}
+		return agents, rows.Err()
 	})
 }
