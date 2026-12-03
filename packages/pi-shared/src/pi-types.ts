@@ -36,8 +36,8 @@ export interface HostModel {
  * `session/turn-recovery.ts:2602-2611` at the pinned tag), and this registry does not expose that
  * closure: such an extension can pick a closed route. Before the next model call the host moves
  * the session off it to an open fallback where its chain has one, and holds the call otherwise
- * (`#leaveClosedRoute` and `installCyberPolicyGuard`, `session/agent-session.ts:4047-4053` and
- * `:4718-4721`).
+ * (`#leaveClosedRoute` and `installCyberPolicyGuard`, `session/agent-session.ts:4215-4216` and
+ * `:4881-4884`).
  * Each is a method of the live registry, which reads private state of its own, so a caller calls
  * it on the registry rather than handing it over detached. */
 export interface HostModelRegistry {
@@ -352,7 +352,7 @@ export interface AgentEndMessage {
    * provider failure, `length` a truncation. */
   readonly stopReason?: string;
   /** What the provider said about an `error` stop, when it said anything: Oh My Pi carries
-   * Anthropic's `stop_details` on its `AssistantMessage` (`packages/ai/src/types.ts:1520-1528`,
+   * Anthropic's `stop_details` on its `AssistantMessage` (`packages/ai/src/types.ts:1528`,
    * `StopDetails` at `packages/ai/src/providers/anthropic-wire.ts:481-487`, at the pinned tag). */
   readonly stopDetails?: {
     readonly type?: string | null;
@@ -850,7 +850,7 @@ export interface PiApi {
   readonly setActiveTools: (tools: string[]) => Promise<void>;
   /**
    * Switches the session's model, as `/model` does; false when no API key for that model is
-   * available (`ExtensionAPI`, `extensibility/extensions/types.ts:2274-2281` at the pinned tag).
+   * available (`ExtensionAPI`, `extensibility/extensions/types.ts:2277-2284` at the pinned tag).
    */
   readonly setModel?: (model: HostModel) => Promise<boolean>;
   /** The session's thinking level, and a setter for it (same `ExtensionAPI` block at the pinned
