@@ -40,8 +40,10 @@ runs:
         [ "${#images[@]}" -gt 0 ] || { echo "::error::no image to pull"; exit 1; }
         pull_stderr=$(mktemp)
         trap 'rm -f -- "$pull_stderr"' EXIT
-        # Match the failed GET even if Docker reports a token request inside an authorization error.
-        ghcr_disconnect='^Error response from daemon: (.*: )?Get "https://ghcr\.io/[^"]*": (EOF|(read tcp [^"]+: )?(read: )?connection reset by peer)$'
+        # Docker can print a bare Get "https://ghcr.io/v2/...": EOF.
+        # The "Error response from daemon:" form can include a nested token GET.
+        ghcr_disconnect='^Get "https://ghcr\.io/v2/[^"]*": EOF$'
+        ghcr_disconnect+='|^Error response from daemon: (.*: )?Get "https://ghcr\.io/[^"]*": (EOF|(read tcp [^"]+: )?(read: )?connection reset by peer)$'
         for image in "${images[@]}"; do
           for attempt in 1 2; do
             status=0
