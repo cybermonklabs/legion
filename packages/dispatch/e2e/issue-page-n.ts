@@ -158,12 +158,15 @@ const CHOSEN_COLOURS: readonly string[] = [];
 
 /** Each colour an element of the new page (`[data-issue-page]`) or of Details' drawer
  *  (`aside[data-details]`) draws that is none of B's `PAGE_COLORS` in `scheme`, not transparent,
- *  and on no element of `CHOSEN_COLOURS` (part N's R13), named with the element and the property
- *  it is drawn in (`offPalette`). A closed Details is hidden and draws nothing. */
+ *  on no element of `CHOSEN_COLOURS`, and under neither of R13's two exceptions (part N's R13),
+ *  named with the element and the property it is drawn in (`offPalette`). The exceptions are a
+ *  page colour drawn part transparent as a modal dialog's backdrop, and the focus indicator as a
+ *  border of the element that holds the focus. A closed Details is hidden and draws nothing. */
 export async function pageOffThePalette(page: Page, scheme: "dark" | "light"): Promise<string[]> {
   return offPalette(
     await drawnColours(page, [SELECTORS.issuePage, SELECTORS.detailsDrawer], CHOSEN_COLOURS),
-    scheme
+    scheme,
+    ["modal-backdrop", "focus-border"]
   );
 }
 

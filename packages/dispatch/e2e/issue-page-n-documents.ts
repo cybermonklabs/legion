@@ -22,7 +22,7 @@ import {
 } from "../web/src/features/issue-page/page-words";
 import { ROW_CONTROL_ATTRIBUTE } from "../web/src/features/issue-page/row-fit";
 import type { IssueRoute } from "../web/src/features/refs/page-routes";
-import { PAGE_COLORS } from "../web/src/theme/classes";
+import { FOCUS_ACCENT, PAGE_COLORS } from "../web/src/theme/classes";
 import { oklchToSrgb8 } from "../web/src/theme/contrast";
 import { createComment, getIssue, listComments, patchIssue, putStep } from "./api";
 import { nextFrames } from "./frames";
@@ -572,6 +572,11 @@ export function filterRowReading(page: Page): Promise<FilterRowReading | null> {
   }, SELECTORS);
 }
 
+/** Where a colour is drawn that one of part N's two exceptions to R13 may cover: the backdrop
+ *  of an open modal dialog - an `aria-hidden` layer fixed over the whole window while a dialog
+ *  with `aria-modal` is open - or a border of the element that holds the focus. */
+export type ColourException = "modal-backdrop" | "focus-border";
+
 /** One colour an element draws: where, and the value the browser computed for it. */
 interface DrawnColour {
   /** The element and the property, as a failure names them: `button "Keys" color`, and an element
@@ -580,6 +585,8 @@ interface DrawnColour {
   readonly drawn: string;
   /** The computed value, as `getComputedStyle` gives it. */
   readonly value: string;
+  /** The exception its place may fall under, where it stands in one of those two places. */
+  readonly exception?: ColourException;
 }
 
 /** Every colour the first element each of `roots` selects draws, as the browser computed it, over
@@ -595,7 +602,10 @@ export function drawnColours(
 ): Promise<DrawnColour[]> {
   return page.evaluate(
     (asked) => {
-      const found: { drawn: string; value: string }[] = [];
+      const found: { drawn: string; exception?: ColourException; value: string }[] = [];
+      const modalOpen = [...document.querySelectorAll('[role="dialog"][aria-modal="true"]')].some(
+        (dialog) => dialog.checkVisibility()
+      );
       for (const root of asked.roots.map((selector) => document.querySelector(selector))) {
         if (root === null) continue;
         for (const element of [root, ...root.querySelectorAll<Element>("*")]) {
@@ -630,7 +640,25 @@ export function drawnColours(
           const own = testId === null ? "" : `[data-testid="${testId}"]`;
           const near = testId !== null || around === null ? "" : ` in [data-testid="${around}"]`;
           const at = `${element.tagName.toLowerCase()}${own} "${name}"${near}`;
-          for (const [property, value] of drawn) found.push({ drawn: `${at} ${property}`, value });
+          const box = element.getBoundingClientRect();
+          const backdrop =
+            modalOpen &&
+            element.getAttribute("aria-hidden") === "true" &&
+            style.position === "fixed" &&
+            box.left <= 0 &&
+            box.top <= 0 &&
+            box.right >= window.innerWidth &&
+            box.bottom >= window.innerHeight;
+          const focused = element === document.activeElement;
+          for (const [property, value] of drawn) {
+            const exception =
+              backdrop && property === "background-color"
+                ? "modal-backdrop"
+                : focused && property.startsWith("border-")
+                  ? "focus-border"
+                  : undefined;
+            found.push({ drawn: `${at} ${property}`, value, ...(exception ? { exception } : {}) });
+          }
         }
       }
       return found;
@@ -647,6 +675,15 @@ function srgbOf(value: string): readonly [number, number, number, number] | unde
   if (rgb !== null) {
     return [Number(rgb[1]), Number(rgb[2]), Number(rgb[3]), Number(rgb[4] ?? 1)];
   }
+  // A swatch drawn part transparent, as a `bg-icon-rail/40` mixes it: `oklab(l a b / alpha)`.
+  const oklab =
+    /^oklab\(([\d.]+) (-?[\d.]+(?:e-?\d+)?) (-?[\d.]+(?:e-?\d+)?)(?: \/ ([\d.]+))?\)$/u.exec(value);
+  if (oklab !== null) {
+    const [a, b] = [Number(oklab[2]), Number(oklab[3])];
+    const h = ((Math.atan2(b, a) * 180) / Math.PI + 360) % 360;
+    const [r, g, bl] = oklchToSrgb8({ c: Math.hypot(a, b), h, l: Number(oklab[1]) });
+    return [r, g, bl, Number(oklab[4] ?? 1)];
+  }
   const oklch = /^oklch\(([\d.]+)(%?) ([\d.]+) ([\d.]+)(?: \/ ([\d.]+))?\)$/u.exec(value);
   if (oklch === null) return undefined;
   const l = Number(oklch[1]) / (oklch[2] === "%" ? 100 : 1);
@@ -657,15 +694,28 @@ function srgbOf(value: string): readonly [number, number, number, number] | unde
 /** Each of `colours` that is none of B's `PAGE_COLORS` in `scheme` and not transparent, named
  *  with where it is drawn. Each page colour is computed from its swatch as
  *  `e2e/theme.stub.e2e.ts` computes a swatch's 8-bit value (`oklchToSrgb8`); a colour drawn part
- *  transparent, or in a form `srgbOf` does not read, is none. */
-export function offPalette(colours: readonly DrawnColour[], scheme: "dark" | "light"): string[] {
+ *  transparent, or in a form `srgbOf` does not read, is none. Of the two exceptions `admitted`
+ *  names, `modal-backdrop` admits a page colour drawn part transparent as the background of a
+ *  modal dialog's backdrop, and `focus-border` the application's one focus indicator
+ *  (`FOCUS_ACCENT`, which `focusBorder` draws) as a border of the element that holds the focus;
+ *  each admits that colour in that place alone. */
+export function offPalette(
+  colours: readonly DrawnColour[],
+  scheme: "dark" | "light",
+  admitted: readonly ColourException[] = []
+): string[] {
   const palette = new Set(
     Object.values(PAGE_COLORS).map((pair) => oklchToSrgb8(pair[scheme].oklch).join(", "))
   );
-  return colours.flatMap(({ drawn, value }) => {
+  const focus = oklchToSrgb8(FOCUS_ACCENT[scheme].oklch).join(", ");
+  return colours.flatMap(({ drawn, exception, value }) => {
     const srgb = srgbOf(value);
     if (srgb?.[3] === 0) return [];
-    if (srgb?.[3] === 1 && palette.has(srgb.slice(0, 3).join(", "))) return [];
+    const rgb = srgb?.slice(0, 3).join(", ") ?? "";
+    if (srgb?.[3] === 1 && palette.has(rgb)) return [];
+    const admits = exception !== undefined && admitted.includes(exception);
+    if (admits && exception === "modal-backdrop" && palette.has(rgb)) return [];
+    if (admits && exception === "focus-border" && srgb?.[3] === 1 && rgb === focus) return [];
     return [`${drawn} is ${value}`];
   });
 }
