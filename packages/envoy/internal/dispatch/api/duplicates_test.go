@@ -184,13 +184,14 @@ func TestCreateIssueDuplicateRefusesANearCopyOfAnOpenIssue(t *testing.T) {
 	}
 }
 
-// A candidate's snippet is its title as written, with the words it shares with the new title
-// marked at their own places (candidateSnippet): a tag the title holds stands in it, one over
-// 2,047 bytes included, and a U+E000 the title holds is text, never a sentinel. Each of the
-// gate's statements is read: the score (duplicateScoreQuery) for a title and spec it can score,
-// and the equality (duplicateEqualLexemesQuery) for a title of two words with no spec. A title is
-// never cut, so a long title keeps its `*`, and a compound the parser also reads in parts writes
-// its text once.
+// A candidate's snippet is its title as written, with each word whose lexemes are among the terms
+// the check matched against the candidate marked at its own place (candidateSnippet): for a scored
+// candidate, the picked words of the new title and spec; for an equal candidate, every word of the
+// new title. A tag the title holds stands in it, one over 2,047 bytes included, and a U+E000 the
+// title holds is text, never a sentinel. Each of the gate's statements is read: the score
+// (duplicateScoreQuery) for a title and spec it can score, and the equality
+// (duplicateEqualLexemesQuery) for a title of two words with no spec. A title is never cut, so a
+// long title keeps its `*`, and a compound the parser also reads in parts writes its text once.
 func TestADuplicateCandidatesSnippetIsItsTitleAsWrittenWithTheSharedWordsMarked(t *testing.T) {
 	t.Parallel()
 	handler, _ := newDuplicateTestHandler(t)
@@ -256,10 +257,9 @@ func TestADuplicateCandidatesSnippetIsItsTitleAsWrittenWithTheSharedWordsMarked(
 }
 
 // A candidate's snippet marks each word the statement shares at its own place in the title. Each
-// row's headline marks the shared words as ts_headline under HighlightAll wrote them when the
-// snippet was walked from a headline (snippetOfHeadline): a tag over 2,047 bytes beside the
-// marked words, which ts_headline left out, search_text's space after the sixteenth
-// underscore-joined segment, and a U+E000 the title holds, a sentinel's character.
+// row's headline marks the shared words (snippetOfHeadline), and its title holds a tag over 2,047
+// bytes beside them, which ts_headline leaves out, a run of sixteen underscore-joined segments,
+// which search_text breaks with a space, or a U+E000, a sentinel's character.
 func TestATitlesSnippetMarksEachWordItsHeadlineMarksAtItsOwnPlace(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -291,9 +291,9 @@ func TestATitlesSnippetMarksEachWordItsHeadlineMarksAtItsOwnPlace(t *testing.T) 
 // A candidate's snippet marks a word at its own place after a word over 2,047 bytes that starts
 // with its letters. The default parser reads a run of CJK letters as one word, so a title of 700
 // such letters holds a word of 2,100 bytes, and a title of 1,000 characters can hold it. Each
-// row's headline is as ts_headline wrote "Notes " + 語×700 + " 語学 drift", searched for 語学:
-// "Notes  " + start + "語学" + stop + " drift", the long word left out (measured on the pod's
-// PostgreSQL 18). Walked from that headline, the mark opened at the long word and covered it.
+// row's headline is as ts_headline wrote the row's own title, searched for its marked word, the
+// long word left out: "Notes " + 語×700 + " 語学 drift", searched for 語学, as "Notes  " + start +
+// "語学" + stop + " drift" (measured on the pod's PostgreSQL 18).
 func TestATitlesSnippetMarksAWordAfterALeftOutWordThatStartsAsItDoes(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -319,9 +319,7 @@ func TestATitlesSnippetMarksAWordAfterALeftOutWordThatStartsAsItDoes(t *testing.
 // A candidate's snippet keeps every mark of a title where a tag over 2,047 bytes is followed by
 // another tag. Under HighlightAll ts_headline writes "Astrolabe drifts " + a tag over 2,047 bytes
 // + " <b>x</b> after reseat" with the long tag left out and the short one kept as written, so the
-// headline reads "drifts" then two spaces then "<b>" (measured on the pod's PostgreSQL 18, and
-// read on a server built from 7419c5a8 as a 409 POSSIBLE_DUPLICATE candidate). Walked from that
-// headline, the snippet was the title with no mark at all.
+// headline reads "drifts" then two spaces then "<b>" (measured on the pod's PostgreSQL 18).
 func TestATitlesSnippetKeepsItsMarksWhereALeftOutTagStandsBeforeAnotherTag(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)

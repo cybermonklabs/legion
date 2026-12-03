@@ -20,20 +20,27 @@ import (
 )
 
 // duplicateTitleWordsSQL is the lateral, words, that reads a candidate's title as the issues
-// trigger has the default parser read it, through search_text (0056): ts_debug's tokens of it in
-// order, and for each whether its lexemes share one with c.shared_lex, the statement's shared
-// lexemes (candidateSnippet).
+// trigger has the default parser read it, through search_text (0056): the parser's tokens of it,
+// numbered in the order ts_parse answers them, and for each whether its lexemes share one with
+// c.shared_lex, the statement's shared lexemes (candidateSnippet). A token's lexemes are the
+// english configuration's, as ts_debug takes them: the first dictionary of its token type that
+// knows it. ts_debug itself is not read, because it joins ts_parse to ts_token_type with no
+// order, so the order of its rows is the plan's.
 const duplicateTitleWordsSQL = `  cross join lateral (
-    select array_agg(d.token order by d.at) as tokens,
-           array_agg(coalesce(d.lexemes && c.shared_lex, false) order by d.at) as marked
-      from ts_debug('english', search_text(c.title))
-           with ordinality as d(alias, description, token, dictionaries, dictionary, lexemes, at)
+    select array_agg(p.token order by p.at) as tokens,
+           array_agg(coalesce((
+             select ts_lexize(m.mapdict::regdictionary, p.token)
+               from pg_ts_config_map m
+              where m.mapcfg = 'english'::regconfig and m.maptokentype = p.tokid
+              order by ts_lexize(m.mapdict::regdictionary, p.token) is null, m.mapseqno
+              limit 1) && c.shared_lex, false) order by p.at) as marked
+      from ts_parse('default', search_text(c.title)) with ordinality as p(tokid, token, at)
   ) words`
 
 // duplicateCandidatesSQL is the select both near-copy statements end with. candidates is the
 // statement's own select of key, title, status, shared, score, shared_lex and updated_at, ordered
 // by score and then by the newest update; its first duplicateCandidateLimit rows are answered in
-// that order, each with its title's words (duplicateTitleWordsSQL), so ts_debug reads those
+// that order, each with its title's words (duplicateTitleWordsSQL), so the parser reads those
 // titles alone.
 func duplicateCandidatesSQL(candidates string) string {
 	return `select c.key, c.title, c.status, c.shared, c.score, words.tokens, words.marked

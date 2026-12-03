@@ -25,16 +25,16 @@ func snippetOfHeadline(t *testing.T, database *store.Store, title, headline stri
 	for _, match := range headlineMark.FindAllStringSubmatch(headline, -1) {
 		words = append(words, match[1])
 	}
-	return snippetSharing(t, database, title, words...)
+	return snippetSharing(t, database.Pool, title, words...)
 }
 
-// snippetSharing is a candidate's snippet for title, read on database as the near-copy statements
-// read a title (duplicateTitleWordsSQL), with the shared lexemes those of words.
-func snippetSharing(t *testing.T, database *store.Store, title string, words ...string) string {
+// snippetSharing is a candidate's snippet for title, read on q as the near-copy statements read a
+// title (duplicateTitleWordsSQL), with the shared lexemes those of words.
+func snippetSharing(t *testing.T, q queryer, title string, words ...string) string {
 	t.Helper()
 	var tokens []string
 	var marked []bool
-	if err := database.Pool.QueryRow(context.Background(), `select words.tokens, words.marked
+	if err := q.QueryRow(context.Background(), `select words.tokens, words.marked
   from (select $1::text as title,
                array(select l.lexeme from unnest(to_tsvector('english', array_to_string($2::text[], ' '))) l) as shared_lex) c
 `+duplicateTitleWordsSQL, title, words).Scan(&tokens, &marked); err != nil {
@@ -45,7 +45,8 @@ func snippetSharing(t *testing.T, database *store.Store, title string, words ...
 
 // The default parser reads a compound, a hyphenated word or an address, and then its parts again,
 // so a candidate's snippet writes the compound once, marks it whole where a word inside it is
-// shared, and writes what follows it as the title does.
+// shared, and writes what follows it as the title does. Two equal tokens side by side are no
+// compound and its parts.
 func TestACandidatesSnippetMarksACompoundWhereAWordInsideItIsShared(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -60,12 +61,33 @@ func TestACandidatesSnippetMarksACompoundWhereAWordInsideItIsShared(t *testing.T
 			"Notes at https://<mark>x.example/a/b</mark> drift"},
 		{"a dash after a compound", "Gyroscope near-copy- drift", []string{"copy"}, "Gyroscope <mark>near-copy</mark>- drift"},
 		{"a compound no word of which is shared", "Fix the near-copy check", []string{"check"}, "Fix the near-copy <mark>check</mark>"},
+		{"two equal tags side by side", "<b><b>x drift", []string{"x", "drift"}, "&lt;b&gt;&lt;b&gt;<mark>x</mark> <mark>drift</mark>"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			if got := snippetSharing(t, database, row.title, row.shared...); got != row.want {
+			if got := snippetSharing(t, database.Pool, row.title, row.shared...); got != row.want {
 				t.Errorf("the snippet of %q, sharing %q, = %q, want %q", row.title, row.shared, got, row.want)
 			}
 		})
+	}
+}
+
+// A candidate's title is read in the parser's order whatever plan the database takes, a plan with
+// no hash join included.
+func TestACandidatesSnippetKeepsTheParsersOrderWithNoHashJoin(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, "set local enable_hashjoin = off"); err != nil {
+		t.Fatalf("turn hash joins off: %v", err)
+	}
+	const title = "Fix the near-copy check for sign-in"
+	if got, want := snippetSharing(t, tx, title, "copy", "sign"), "Fix the <mark>near-copy</mark> check for <mark>sign-in</mark>"; got != want {
+		t.Errorf("with no hash join, the snippet of %q = %q, want %q", title, got, want)
 	}
 }
 
@@ -91,8 +113,8 @@ func TestACandidatesSnippetIsItsTitleUnmarkedWhereItsTokensDoNotWriteIt(t *testi
 	}
 }
 
-// Every title the near-copy scan generates is written byte for byte by its tokens, and with each
-// of its lexemes shared, a mark holds a word: neither a space nor a byte of a tag.
+// Every generated near-copy title is written byte for byte by its tokens, and with each of its
+// lexemes shared, a mark holds a word: neither a space nor a byte of a tag.
 func TestEveryGeneratedNearCopyTitleIsWrittenByItsTokens(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -143,12 +165,12 @@ func TestEveryGeneratedNearCopyTitleIsWrittenByItsTokens(t *testing.T) {
 	}
 }
 
-// generatedNearCopyTitles are count titles built from seed as the tester's near-copy scan of
-// INFRA-6924 built them: its fixed titles first, then a few words with short tags, Markdown
-// punctuation, compounds the parser also reads in parts, stored private-use characters, a
-// character of every sentinel pair, and a tag or a word over 2,047 bytes, each put in at a random
-// place, and a title over 1,000 UTF-16 units cut to 900 characters. The compounds and the
-// punctuation include runs of more than sixteen underscore-joined segments.
+// generatedNearCopyTitles are count titles built from seed: fixed titles first, then a few words
+// with short tags, Markdown punctuation, compounds the parser also reads in parts, stored
+// private-use characters, a character of every sentinel pair, and a tag or a word over 2,047
+// bytes, each put in at a random place, and a title over 1,000 UTF-16 units cut to 900
+// characters. The compounds and the punctuation include runs of more than sixteen
+// underscore-joined segments.
 func generatedNearCopyTitles(seed uint64, count int) []string {
 	words := strings.Fields("astrolabe calibration drifts reseat mount gyroscope sensor reading chart night run " +
 		"planet orbit lens mirror focus 語学 語")
