@@ -1155,6 +1155,21 @@ describe("stdin read by two flags", () => {
         "--path-file - and --path-file - (which holds /dev/stdin) both read stdin; only one flag can",
       ],
     });
+    for (const path of stdinPaths.filter((stdinPath) => stdinPath !== "-")) {
+      const samePathOnStdin = {
+        readText: (read: string): string => {
+          if (read === path) return path;
+          throw new Error(`unexpected read ${read}`);
+        },
+      };
+      expect(parseCommand(upload("--path-file", path), samePathOnStdin), path).toStrictEqual({
+        kind: "refused",
+        tool: "dispatch_artifact",
+        problems: [
+          `--path-file ${path} and --path-file ${path} (which holds ${path}) both read stdin; only one flag can`,
+        ],
+      });
+    }
   });
 });
 

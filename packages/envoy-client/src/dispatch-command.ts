@@ -506,32 +506,28 @@ export function parseCommand(
   const bareDashes = new Set<string>();
   let help = false;
   let dryRun = false;
-  // The first flag that reads stdin, and the path it named stdin by.
-  let stdinReader: { readonly flag: string; readonly path: string } | undefined;
+  // The first stdin reader as the refusal names it (e.g. `--run-file -`).
+  let stdinReader: string | undefined;
   // The field and the bytes of the first file or stdin a flag read whose bytes are not UTF-8.
   let unstorable: { readonly field: string; readonly bytes: Uint8Array } | undefined;
 
   // A second read of stdin from a pipe gets nothing, since the first took all of it, so the
   // second flag is refused and not read.
-  const takesStdin = (flag: string, path: string): boolean => {
+  const takesStdin = (reader: string): boolean => {
     if (stdinReader !== undefined) {
-      problems.push(
-        `${stdinReader.flag} ${stdinReader.path} and ${flag} ${path} both read stdin; only one flag can`
-      );
+      problems.push(`${stdinReader} and ${reader} both read stdin; only one flag can`);
       return false;
     }
-    stdinReader = { flag, path };
+    stdinReader = reader;
     return true;
   };
   // The path the upload opens reads stdin when it names stdin, whichever flag gave it; `-` there
   // names the local file `-`.
-  const uploadReadsStdin = (flag: string, given: string, path: string): void => {
-    if (path !== STDIN && STDIN_PATHS.has(path)) {
-      takesStdin(flag, given === path ? path : `${given} (which holds ${path})`);
-    }
+  const uploadReadsStdin = (reader: string, path: string): void => {
+    if (path !== STDIN && STDIN_PATHS.has(path)) takesStdin(reader);
   };
   const read = (flag: string, field: string, path: string): string | undefined => {
-    if (STDIN_PATHS.has(path) && !takesStdin(flag, path)) return undefined;
+    if (STDIN_PATHS.has(path) && !takesStdin(`${flag} ${path}`)) return undefined;
     try {
       return io.readText(path);
     } catch (error) {
@@ -652,7 +648,7 @@ export function parseCommand(
         const claimed = claim(field, flag, false);
         const parsed = info.kind === "number" ? number(flag, value) : value;
         if (claimed && parsed !== undefined) args[field] = parsed;
-        if (claimed && isLocalFile) uploadReadsStdin(flag, value, value);
+        if (claimed && isLocalFile) uploadReadsStdin(`${flag} ${value}`, value);
         // A bare `-` meant as stdin would go out as the one character, so it is refused, naming
         // the `-file` twin that reads stdin. It is still claimed and stored above, so a later
         // bare issue key reads `--issue is already -`.
@@ -668,7 +664,7 @@ export function parseCommand(
         const text = read(flag, field, value);
         if (text !== undefined && claim(field, flag, false)) {
           args[field] = text;
-          if (isLocalFile) uploadReadsStdin(flag, value, text);
+          if (isLocalFile) uploadReadsStdin(`${flag} ${value} (which holds ${text})`, text);
         }
         break;
       }
