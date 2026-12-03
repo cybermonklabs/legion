@@ -16,14 +16,14 @@ import (
 
 func seedBurstIssues(t *testing.T, conn *pgx.Conn, n int) []windowEndBurstIssue {
 	t.Helper()
-	if _, err := conn.Exec(t.Context(), `create table public.issues (key text primary key, title text not null)`); err != nil {
+	if _, err := conn.Exec(t.Context(), `create table public.issues (key text primary key, title text not null, closed_at timestamptz)`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := conn.Exec(t.Context(), `insert into public.issues
+	if _, err := conn.Exec(t.Context(), `insert into public.issues (key, title)
 		select 'TEST-' || lpad(n::text, 3, '0'), 'Seed title ' || n from generate_series($1::int, 1, -1) n`, n+1); err != nil {
 		t.Fatal(err)
 	}
-	issues, err := readWindowEndBurstIssues(t.Context(), conn, n)
+	issues, err := readWindowEndBurstIssues(t.Context(), conn, n, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,17 +40,26 @@ func TestTheWindowEndBurstEditsTheSameIssuesWithTheSameTexts(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			conn, _ := openSamplerTestDB(t)
-			issues := seedBurstIssues(t, conn, n)
+			seedBurstIssues(t, conn, n+2)
+			if _, err := conn.Exec(t.Context(), `update public.issues set closed_at = now() where key = 'TEST-001'`); err != nil {
+				t.Fatal(err)
+			}
+			plan := replayPlan{IssueKeys: []string{"TEST-002"}}
+			issues, err := readWindowEndBurstIssues(t.Context(), conn, n, plan.IssueKeys)
+			if err != nil {
+				t.Fatal(err)
+			}
 			titles := make(map[string]string, n)
 			for i, issue := range issues {
-				key, title := fmt.Sprintf("TEST-%03d", i+1), fmt.Sprintf("Seed title %d", i+1)
+				key, title := fmt.Sprintf("TEST-%03d", i+3), fmt.Sprintf("Seed title %d", i+3)
 				if issue.key != key || issue.title != title {
 					t.Fatalf("seed issue %d = %+v, want %s with title %q", i, issue, key, title)
 				}
 				titles["/api/v1/issues/"+key] = title + " (window-end burst)"
 			}
-			if _, err := readWindowEndBurstIssues(t.Context(), conn, n+2); err == nil || !strings.Contains(err.Error(), "holds only 11") {
-				t.Fatalf("read %d seed issues: got %v, want refusal naming 11", n+2, err)
+			wantRefusal := fmt.Sprintf("holds only %d open issues the replay does not write", n+1)
+			if _, err := readWindowEndBurstIssues(t.Context(), conn, n+2, plan.IssueKeys); err == nil || !strings.Contains(err.Error(), wantRefusal) {
+				t.Fatalf("read %d seed issues: got %v, want refusal containing %q", n+2, err, wantRefusal)
 			}
 
 			start := time.Now().Add(50 * time.Millisecond)

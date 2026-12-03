@@ -1931,7 +1931,7 @@ The flags of `loadgen run -source replay`:
 | `-replay-from`, `-replay-to` | `0`, `39m` | The sub-window, from 22:55:00: events with from <= offset < to. |
 | `-replay-roster` | `762` | Sessions registered with the listener: the bundle's roster ids it accepts as a session key, then `ses-replay-<n>`. |
 | `-replay-keys-file` | (none) | Replay only the issues the file lists (as `replay-seed -keys-file`). |
-| `-replay-window-end-burst` | `0` | Read the first N issues of the copy by key before the window; refuse if it holds fewer. Starting 30 s before `window_end` (or at `window_start` if the window is shorter), patch each title to the seed title plus ` (window-end burst)`, with at most eight requests in flight. Zero sends none. |
+| `-replay-window-end-burst` | `0` | Before the window, read the first N open issues in key order that the replay does not write. Refuse if fewer than N qualify. Starting 30 s before `window_end` (or at `window_start` if the window is shorter), patch each title to the seed title plus ` (window-end burst)`, with at most eight requests in flight. Zero sends none. |
 | `-stub-latency` | unset | Record the configured stub delay, without changing the stub. |
 
 With `-source replay`, `-events 0 -requests 0` are required, `-sessions` is refused (the roster is
@@ -1939,9 +1939,10 @@ the sessions), `-duration` is ignored and set to to - from, the warm-up stays, a
 to 2. Every bad input is refused by name before any connection; a `-replay-*` flag without
 `-source replay` is refused too.
 
-The burst writes through the step's own Dispatch API client. They count as owed writes in
-`enqueue-lag.json`, but not as replay actions. A non-2xx answer, transport error or answer after
-`window_end` fails the step. The independent backlog reading starts at `window_end`.
+The burst takes the first N open issues in key order that the replay does not write. It edits them
+through the step's own Dispatch API client. These edits count as owed writes in `enqueue-lag.json`,
+but not as replay actions. A non-2xx answer, transport error or answer after `window_end` fails the
+step. The independent backlog reading starts at `window_end`.
 
 **Planning** is pure: one bundle, one set of flags, one `-rng-seed` and the document texts the
 build under test serves (The client's text is the build's, below) give one plan, which

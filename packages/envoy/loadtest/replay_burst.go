@@ -58,9 +58,13 @@ func (r *windowEndBurstRecord) failure() error {
 	return fmt.Errorf("replay window-end burst: %d of %d writes answered 2xx, %d failed, %d late", r.OK, r.Issues, r.Failed, r.Late)
 }
 
-// Take the same set of issues and titles from each build's copy, before the replay can change them.
-func readWindowEndBurstIssues(ctx context.Context, conn *pgx.Conn, n int) ([]windowEndBurstIssue, error) {
-	rows, err := conn.Query(ctx, `select key, title from public.issues order by key limit $1`, n)
+// Read the seed titles of open issues the replay cannot close or change.
+func readWindowEndBurstIssues(ctx context.Context, conn *pgx.Conn, n int, replayKeys []string) ([]windowEndBurstIssue, error) {
+	rows, err := conn.Query(ctx, `
+		select key, title from public.issues
+		where closed_at is null and key <> all(coalesce($2::text[], '{}'))
+		order by key
+		limit $1`, n, replayKeys)
 	if err != nil {
 		return nil, fmt.Errorf("replay: read seed issues for window-end burst: %w", err)
 	}
@@ -73,7 +77,7 @@ func readWindowEndBurstIssues(ctx context.Context, conn *pgx.Conn, n int) ([]win
 		return nil, fmt.Errorf("replay: read seed issues for window-end burst: %w", err)
 	}
 	if len(issues) < n {
-		return nil, fmt.Errorf("-replay-window-end-burst requests %d issues, but the replay copy holds only %d", n, len(issues))
+		return nil, fmt.Errorf("-replay-window-end-burst requests %d issues, but the replay copy holds only %d open issues the replay does not write", n, len(issues))
 	}
 	return issues, nil
 }

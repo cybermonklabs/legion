@@ -240,7 +240,7 @@ func (st *step) prepareReplay(ctx context.Context, a *api) error {
 	var burstErr error
 	if n := rs.opt.windowEndBurst; err == nil && n > 0 {
 		setup, cancel := context.WithTimeout(ctx, pgReadTimeout)
-		rr.burstIssues, burstErr = readWindowEndBurstIssues(setup, conn, n)
+		rr.burstIssues, burstErr = readWindowEndBurstIssues(setup, conn, n, rs.plan.IssueKeys)
 		cancel()
 	}
 	conn.Close(context.Background())
