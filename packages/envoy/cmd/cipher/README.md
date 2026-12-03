@@ -447,6 +447,55 @@ commit=$(gh api "repos/cybermonklabs/legion/commits/$tag" --jq .sha) &&
     --source-ref refs/heads/main --source-digest "$commit" --deny-self-hosted-runners
 ```
 
+## Sign in, and give the sign-in `approve`
+
+Run `agent-secrets login` to sign in as yourself on the box.
+To request Dispatch's `approve` scope for this sign-in, run `agent-secrets login --approve` instead.
+
+1. Complete Google's sign-in step.
+   The command records a sign-in that holds `person` alone.
+   It then prints Dispatch's `/credentials/machine` page, a confirmation code and a short box-key thumbprint.
+   `AGENT_SECRETS_APPROVE_URL`, if set, supplies the Dispatch origin instead of the broker's verification URL.
+
+2. Open the printed page in a browser signed in to Dispatch as yourself.
+   Enter the confirmation code.
+   Select **Approve as you** only if the page shows the same short box-key thumbprint as the terminal.
+   Select **Approve** to confirm the request.
+   A token cannot decide this request.
+
+3. Check the command's exit status:
+
+   - `0`: You confirmed the request, and the broker issued a `person approve` token for this sign-in.
+     Restart sessions that started before this sign-in so they use the new box key.
+
+   - `75`: The request expired undecided, the wait timed out, or you interrupted the wait.
+     The sign-in holds `person` alone unless you confirm a still-pending request before it expires.
+
+   - `77`: You denied the request. The sign-in stays live with `person` alone.
+
+   - `1`: The command failed, the sign-in was revoked while it waited, or the broker did not open a request.
+     If the broker did not open a request, the recorded sign-in stays live with `person` alone.
+
+In Dispatch's **Settings → Sign-ins**, the **Approve scope** column shows `approve` for a confirmed sign-in.
+Revoke a sign-in there to end its tokens.
+A new `agent-secrets login --approve` uses a new box key and leaves the earlier sign-in live until you revoke it.
+
+On a broker that serves no approve capability, a box sign-in approves only after its person confirms it as Dispatch's human caller.
+Only that caller decides whether to give a box sign-in `approve`.
+
+On a broker that serves the approve capability, every person's box sign-in can approve, whatever its `approve` column holds.
+A sign-in whose person confirmed `approve` sends its reviews and answers straight to Dispatch.
+Every other sign-in approves through Cipher's proxy (`grantApprove`), as before.
+A broker serves the capability when its profiles file holds a `dpop` block named `DISPATCH_APPROVE_TOKEN` (`approveCapabilityOf` in `cmd/cipherd/approve.go`).
+
+A process that copies a sign-in's file holds that sign-in's `approve` where the person granted it.
+With it, the process reviews documents, answers approval asks, settles decision blocks, and keeps blocks.
+It also revokes the person's credential grants, machine logins, sign-ins and personal tokens.
+On a broker that serves no approve capability, such a process creates or approves no credential, since such a credential would outlive the sign-in's revoke.
+
+The exception: on a broker that serves the approve capability, `grantApprove`'s approve-only token reaches the machine-login and `dispatch login` decision routes, as before.
+There, such a process can approve a machine login or a `dispatch login` sign-in.
+
 ## Give a new machine access
 
 A machine that runs agent sessions needs the helper and a machine login that its operator (the
@@ -530,15 +579,20 @@ granted at once reaches nobody and needs none.
 
 ```sh
 agent-secrets DEMO_API_KEY --reason "Deploy the example service" -- ./deploy.sh
+agent-secrets METADATA_READ=GCLOUD_READER_TOKEN --reason "Read project metadata" -- ./read.sh
 agent-secrets request DEMO_API_KEY --reason "Deploy" --ttl 1h
 agent-secrets status <request_id>
 agent-secrets self
 agent-secrets revoke <grant_id>
 ```
 
-In order: get a secret and run a command with it in its environment; ask without running
+In order: get a secret and run a command with it in its environment; put a value (or a placeholder
+of a kind that declares at most one variable) in another variable alone; ask without running
 anything; show a request's state; show this session's enrollment and live grants; end one of this
-session's grants.
+session's grants. For a secret behind the airlock, its placeholder goes in each variable its kind
+declares and in the variable of its own name where that name is a shell name. An AWS key pair
+fills `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and, with a session slot, `AWS_SESSION_TOKEN`
+from its slots and takes no `=VARIABLE`.
 
 From your own shell (outside every agent session), under this machine's login:
 

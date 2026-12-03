@@ -245,9 +245,6 @@ type testServerOptions struct {
 	// testTakeoverWindow. A test proving the window itself passes its own, listenerTakeoverWindow
 	// for the production twelve seconds.
 	takeoverWindow time.Duration
-	// testHookTimeout replaces the test hooks' acknowledgement timeout (Deps.TestHookTimeout);
-	// zero keeps the production ten seconds.
-	testHookTimeout time.Duration
 	// tracer is installed on every connection of the server's pool (storetest.Traced), so a test
 	// sees each statement the server runs; nil leaves the pool untraced. The xid window tests
 	// (xid_window_test.go) pass a storetest.XidTracer.
@@ -289,6 +286,10 @@ type testServerOptions struct {
 	// (server.inboxStatementBound); zero keeps production's inboxReadStatementTimeout. A case that
 	// holds a dismissal behind a lock of its own passes pastTheRun (seedHeldInboxRead).
 	inboxStatementBound time.Duration
+	// searchHedgeAfter is the server's Deps.SearchHedgeAfter (DISPATCH_SEARCH_HEDGE_AFTER): how
+	// long a search of the present lets its meaning statement run before it starts its keyword
+	// statement beside it. Zero is no hedge, the deployment that has not set it.
+	searchHedgeAfter time.Duration
 	// claimWalkStatement is the statement the claim's Legion-managed walk runs
 	// (server.claimWalkStatement); empty keeps production's legionManagedStatusSQL. A case that
 	// stands in for a walk Postgres refuses, or for one that hangs, passes its own.
@@ -300,9 +301,9 @@ type testServerOptions struct {
 	claimWalkBound time.Duration
 	// mentionLookupBound is the server's bound on each listener lookup a comment's creation
 	// makes, by the target looked up (server.mentionLookupBound); nil keeps production's
-	// mentionLookupTimeout. A case whose verdict needs a lookup the listener answers to count as
-	// answered gives that lookup a bound no run reaches, so a loaded machine cannot turn the
-	// answer into an unanswered lookup.
+	// mentionLookupTimeout. A case that counts the lookups that read the bound passes a function
+	// that notes each target and returns production's bound
+	// (TestAListenerThatAnswersNoLookupDelaysARoutedCommentByOneTimeoutAtMost).
 	mentionLookupBound func(target string) time.Duration
 	// processLiveWindow is the live window the CI reconcile passes routes judge a pass's process
 	// by (server.processLiveWindow); zero keeps production's processes.LiveWindow. A case that
@@ -507,7 +508,6 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 		// check no bearer.
 		EnvoyAccountTokenFile:  testEnvoyAccountTokenFile(t, options.envoyURL),
 		ListenerTakeoverWindow: cmp.Or(options.takeoverWindow, testTakeoverWindow),
-		TestHookTimeout:        options.testHookTimeout,
 		// The horizon warns of a stall at horizontest.StallWarning rather than at the production
 		// five and thirty seconds, as a cmd/dispatch test process's does, so a row's output names
 		// whoever holds the horizon while it waits; the wait itself reads no warning
@@ -528,6 +528,7 @@ func newRegisteredTestServer(t testing.TB, options testServerOptions) (http.Hand
 		OutboxPublishes:        options.outboxPublishes,
 		Metrics:                options.metrics,
 		LegionStatusScope:      options.legionStatusScope,
+		SearchHedgeAfter:       options.searchHedgeAfter,
 		ParentStatusRule:       ParentStatusRule{on: options.parentStatusRule},
 		ListenerRosterUncached: options.listenerRosterUncached,
 		Clock:                  options.clock,
@@ -621,14 +622,21 @@ func awaitArmedCountAt(t *testing.T, fake *clocktest.Fake, what string, at time.
 // serves as its live list, so one literal gives both answers and the two agree the way a real
 // listener's do. Dispatch resolves a session through this route rather than through the list,
 // so a stub that served only the list would answer every lookup "no live session"; an id no row
-// names is the listener's own 404, the one absence a caller may act on.
-//
-// A row that names no state or no last_seen is filled in here as a live session seen just now,
-// which is what a real listener answers for a session that is registered and heartbeating: the
-// stubs that predate session state say nothing about either, and a row read as unresponsive
-// (or as last seen at the epoch) would have Dispatch hold claims it should hand on. A row that
-// names them keeps what it names, which is how a test stands up a stalled session.
+// names is the listener's own 404, the one absence a caller may act on. It is
+// writeSessionRecordAt at the wall clock.
 func writeSessionRecord(t *testing.T, w http.ResponseWriter, sessionsJSON, sessionID string) {
+	t.Helper()
+	writeSessionRecordAt(t, w, sessionsJSON, sessionID, time.Now())
+}
+
+// writeSessionRecordAt is writeSessionRecord with a row that names no state or no last_seen
+// filled in as a live session seen at now, which is what a real listener answers for a session
+// that is registered and heartbeating: the stubs that predate session state say nothing about
+// either, and a row read as unresponsive (or as last seen at the epoch) would have Dispatch hold
+// claims it should hand on. A row that names them keeps what it names, which is how a test
+// stands up a stalled session. A stub listener of a server on a fake clock passes that clock's
+// moment as now.
+func writeSessionRecordAt(t *testing.T, w http.ResponseWriter, sessionsJSON, sessionID string, now time.Time) {
 	t.Helper()
 	var rows []map[string]any
 	if err := json.Unmarshal([]byte(sessionsJSON), &rows); err != nil {
@@ -644,7 +652,7 @@ func writeSessionRecord(t *testing.T, w http.ResponseWriter, sessionsJSON, sessi
 			row["state"] = envoy.StateLive
 		}
 		if _, named := row["last_seen"]; !named {
-			row["last_seen"] = time.Now().UnixMilli()
+			row["last_seen"] = now.UnixMilli()
 		}
 		_ = json.NewEncoder(w).Encode(row)
 		return

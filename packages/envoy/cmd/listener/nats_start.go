@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"log"
 	"log/slog"
 	"net/http"
 	"sync"
@@ -12,22 +13,22 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/config"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // listenerCredentialWait is how long the listener's start waits out a refusal of its NATS
 // credential (bus.WithCredentialWait), counted from its first try to connect, across its connects:
 // the main client's and the stream's reconcile on it, then the role lane's and the session
-// consumers' (natsStart.options). main passes it to runListener, which makes the start with it
-// (newNATSStart). A server refuses a new nkey until it reloads a configuration
-// that names it, and a hub's servers reload only once the kubelet has refreshed each one's mounted
-// configuration. On 2026-11-22 the last of a hub's servers reloaded a session listener's new nkey
-// 64 s after its configuration changed and 71.4 s after the listener's Deployment was created, and
-// the listener, which then exited at the first refusal, exited three times meanwhile. 180 s holds
-// that reading two and a half times over, and an estimate of a kubelet refresh of up to 90 s per
-// server, through one Service address, with about 70 s to spare. It is a chosen tolerance, not a
-// proved bound. While the start waits, /livez answers 204 and /healthz 503 (registerProbeRoutes),
-// so a Deployment's probes must not restart the listener inside it: one whose startup and liveness
-// probes read /livez restarts none.
+// consumers' (natsStart.options). main makes the start with it (newNATSStart). A server
+// refuses a new nkey until it reloads a configuration that names it, and a hub's servers reload
+// only once the kubelet has refreshed each one's mounted configuration. On 2026-11-22 the last of
+// a hub's servers reloaded a session listener's new nkey 64 s after its configuration changed and
+// 71.4 s after the listener's Deployment was created, and the listener, which then exited at the
+// first refusal, exited three times meanwhile. 180 s holds that reading two and a half times over,
+// and an estimate of a kubelet refresh of up to 90 s per server, through one Service address, with
+// about 70 s to spare. It is a chosen tolerance, not a proved bound. While the start waits, /livez
+// answers 204 and /healthz 503 (registerProbeRoutes), so a Deployment's probes must not restart the
+// listener inside it: one whose startup and liveness probes read /livez restarts none.
 const listenerCredentialWait = 180 * time.Second
 
 // natsStart is the listener's start on NATS as its probe routes report it: its connects, the main
@@ -37,11 +38,12 @@ const listenerCredentialWait = 180 * time.Second
 // wait is the credential wait of the whole start, counted from began, the first connect's first
 // try (options), and refusal the last refusal of the credential a connect is waiting out: nil
 // before the first refusal and from the moment that connect gets in (admitted), whatever the step
-// it belongs to does after. clock is the clock the start counts its bound by, and extra the
-// options each of its connects takes after its wait: clock.Real and none in main's start
-// (newNATSStart). A test of the start gives it a clocktest.Fake and the environment its nkey seed
-// is in (heldStart), and hands the same fake to each connect (bus.WithStartClock), so it reads and
-// moves past each wait the start asks for.
+// it belongs to does after. clock is the clock the start counts its bound by, and on which an edge
+// listener's read of the stream arms its deadline (edgeStreamPresent), and extra the options each
+// of its connects takes after its wait: clock.Real and none in main's start (newNATSStart). A test
+// of the start gives it a clocktest.Fake and the environment its nkey seed is in (heldStart), and
+// hands the same fake to each connect (bus.WithStartClock), so it reads and moves past each wait
+// the start asks for, and the read's deadline.
 type natsStart struct {
 	wait    time.Duration
 	once    sync.Once
@@ -117,6 +119,23 @@ func startFailureLine(err error, start *natsStart, environment func(string) (str
 	return line
 }
 
+// openListenerBus is main's Phase 5 step, the start's first connect (connectListenerBus, its main
+// client named after instance), with the whole of its failure path: a start that failed writes the
+// line that ends it (startFailureLine, naming environment's credential when the start met a refusal
+// of it) to lines, and calls exit with 1. main passes the log package's logger and os.Exit, so the
+// line is the process's last, as log.Fatal wrote it, and the process ends 1 at it. A failed connect
+// leaves no connection to close: each of its tries closed its own client before it returned. The
+// error returns only when exit does, as a test's exit does, so a test runs the step's whole failure
+// on the start's held clock (heldStart) without ending its process.
+func openListenerBus(cfg config.Service, edge *edgeGrant, instance string, start *natsStart, lines *log.Logger, environment func(string) (string, bool), exit func(int)) (*bus.Client, error) {
+	client, err := connectListenerBus(cfg, edge, instance, start)
+	if err != nil {
+		lines.Print(startFailureLine(err, start, environment))
+		exit(1)
+	}
+	return client, err
+}
+
 // startSessionDelivery opens the listener's session-consumer connection (connectSessionDelivery)
 // as a connect of the start: on cfg's servers, with inactiveThreshold and the listener's main
 // client, stream, and, on an edge listener, its inbox prefix (edgeGrant.connectOptions), waiting out
@@ -129,11 +148,11 @@ func startSessionDelivery(cfg config.Service, inactiveThreshold time.Duration, s
 
 // healthz is next, answering /healthz, behind the start's own answer while it waits out a refusal
 // of its credential: 503, "unhealthy", with an error naming the last refusal and, as every answer
-// does, the fields issuers adds (writeHealth). A readiness probe that runs curl -f against /healthz
+// does, the fields issuers sets (writeHealth). A readiness probe that runs curl -f against /healthz
 // so keeps a listener whose credential the hub refuses out of its Service, which a 200 "starting"
 // would not. Before the first refusal and once the connect that met it has got in (admitted), next
 // answers.
-func (s *natsStart) healthz(next http.Handler, issuers func() map[string]any) http.Handler {
+func (s *natsStart) healthz(next http.Handler, issuers func(*listenerwire.Health)) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		refusal := s.refusal.Load()
 		if refusal == nil {
@@ -141,7 +160,10 @@ func (s *natsStart) healthz(next http.Handler, issuers func() map[string]any) ht
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		writeHealth(w, http.StatusServiceUnavailable, map[string]any{"status": "unhealthy", "error": "nats credential refused: " + *refusal}, issuers)
+		writeHealth(w, healthAnswer{http.StatusServiceUnavailable, listenerwire.Health{
+			Status: listenerwire.HealthUnhealthy,
+			Error:  "nats credential refused: " + *refusal,
+		}}, issuers)
 	})
 }
 
@@ -151,7 +173,7 @@ func (s *natsStart) healthz(next http.Handler, issuers func() map[string]any) ht
 //
 // /healthz is always reachable, before NATS setup as well as after it: start's answer while the
 // start waits out a refusal of the credential (natsStart.healthz), and healthzHandler's otherwise,
-// over deps. Every answer carries what issuers adds, the identity token issuers' fields
+// over deps. Every answer carries what issuers sets, the identity token issuers' fields
 // (issuerHealthFields), which never decide its status.
 //
 // /livez answers 204 and touches nothing: no flush to NATS, no cache ping and no read of the
@@ -160,7 +182,7 @@ func (s *natsStart) healthz(next http.Handler, issuers func() map[string]any) ht
 // whose credential is refused waits for the hub to admit it, and a restart would only drop its
 // warm caches. /healthz stays the readiness route, the one that reads the bus, because its HTTP
 // status is what tells a starting pod from a serving one.
-func registerProbeRoutes(mux *http.ServeMux, deps *atomic.Pointer[listenerDeps], start *natsStart, issuers func() map[string]any) {
+func registerProbeRoutes(mux *http.ServeMux, deps *atomic.Pointer[listenerDeps], start *natsStart, issuers func(*listenerwire.Health)) {
 	mux.Handle("/healthz", start.healthz(healthzHandler(deps, issuers), issuers))
 	mux.HandleFunc("/livez", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 }

@@ -143,13 +143,12 @@ func (r *Runtime) evaluate(ctx context.Context, loc runtime.Locator) runtime.Obs
 		obs.Displaced = true
 		obs.Detail += fmt.Sprintf("; the daemon replaced pod %s to launch another role there", loc.Sandbox.PodUID)
 	}
-	// What ended the pod the process ran in, as the informer saw that end (captureEndReading), read
-	// here for every claim of the pod and for every kind of pod, since the reading is of the cause
-	// of the end and not of the kind of pod. The supervisor reads neither field; the reading reaches
-	// a claim only as the words added to its detail. An end of the pod's own memory or disk use
-	// carries its cause beside it (endReading.death), read there because the kubelet's message it
-	// comes from leaves with the pod; a cause the verdict read off the container itself
-	// (markOutOfMemory) is the nearer one and stands.
+	// What ended the pod the process ran in, as the informer saw that end (captureEndReading): the
+	// one value the supervisor decides the end on, read here for every claim of the pod and for
+	// every kind of pod, since the reading is of the cause of the end and not of the kind of pod.
+	// An end of the pod's own memory or disk use carries its cause beside it (endReading.death),
+	// read there because the kubelet's message it comes from leaves with the pod; a cause the
+	// verdict read off the container itself (markOutOfMemory) is the nearer one and stands.
 	if endsProcess(obs.Kind) {
 		if end, ok := r.endReadingOf(loc.Sandbox.PodUID); ok {
 			if end.reading != "" {
@@ -181,8 +180,8 @@ func (r *Runtime) readSandbox(ctx context.Context, name string) (*sandbox, error
 
 // observation is one verdict of the mapping: the runtime.Observation the caller receives, beside
 // the classifications only this package acts on. No runtime consumer reads them — the supervisor
-// reads Kind, Displaced, OutOfMemory and PodEnd beside the detail — so they stay here rather than
-// on the cross-runtime contract.
+// reads Kind, Displaced, OutOfMemory, EndReading, Cause and PodEnd beside the detail — so they
+// stay here rather than on the cross-runtime contract.
 type observation struct {
 	runtime.Observation
 	// initFailed is a Gone whose process never started because an init container of its pod ended
@@ -677,7 +676,7 @@ func (r *Runtime) roleLog(ctx context.Context, pod, container string, role claim
 	if quote == "" {
 		quote = fmt.Sprintf("(none of the container's last %d lines is %s's)", tail, role)
 	}
-	if own := containerLines(text, logTailLines); own != "" {
+	if own := containerLines(text, logTailLines, r.issueRoles); own != "" {
 		quote += "\n" + containerLinesHeader + "\n" + own
 	}
 	if bounded {
@@ -780,22 +779,23 @@ func roleLines(log string, role claim.Role, n int) string {
 	return strings.Join(own[max(0, len(own)-n):], "\n")
 }
 
-// containerLines is the last n lines of an issue pod's one container's log that no role wrote:
-// every role's output reaches the log behind its `<role>: ` prefix, so a line with none of them is
-// the launcher's own, PID 1's.
-func containerLines(log string, n int) string {
+// containerLines is the last n lines of an issue pod's one container's log that no role of roles
+// wrote (the runtime's issue roles, Legion's six and each role the deployment defines): every
+// role's output reaches the log behind its `<role>: ` prefix, so a line with none of them is the
+// launcher's own, PID 1's.
+func containerLines(log string, n int, roles []claim.Role) string {
 	var own []string
 	for line := range strings.Lines(log) {
-		if line = strings.TrimRight(line, "\n"); !rolePrefixed(line) {
+		if line = strings.TrimRight(line, "\n"); !rolePrefixed(line, roles) {
 			own = append(own, line)
 		}
 	}
 	return strings.Join(own[max(0, len(own)-n):], "\n")
 }
 
-// rolePrefixed is whether line begins with a workflow role's `<role>: ` prefix.
-func rolePrefixed(line string) bool {
-	return slices.ContainsFunc(claim.Roles, func(role claim.Role) bool { return strings.HasPrefix(line, string(role)+": ") })
+// rolePrefixed is whether line begins with the `<role>: ` prefix of a role of roles.
+func rolePrefixed(line string, roles []claim.Role) bool {
+	return slices.ContainsFunc(roles, func(role claim.Role) bool { return strings.HasPrefix(line, string(role)+": ") })
 }
 
 // events are the pod's events, "<type> <reason>: <message>" joined by " | ", or why they could

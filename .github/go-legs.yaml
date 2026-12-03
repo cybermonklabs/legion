@@ -1,7 +1,7 @@
 # The packages each leg of a Go job runs. A job that runs in legs runs one copy of itself per leg,
 # at the same time, each over the packages its leg lists here, with the same flags (-race, -skip,
-# -timeout) in every leg; a job of the job's old name then passes only when every leg passed, so
-# its check-run name and ci-ok's reading of it stay as they were.
+# -timeout) in every leg; ci-ok reads every leg through the result of the ci.yaml job that calls
+# the legs' file (.github/ci-notes/ci.md#a-job-split-into-legs-is-judged-through-its-caller).
 #
 # Each package of a module is in exactly one place here: one leg of one job, or `elsewhere`, a
 # job that runs it outside these legs. A package too long for one leg is in several legs of one
@@ -34,6 +34,9 @@
 # daemon-go-race jobs 139278625746, 139299288812, 139321421627, 139337574008); a package with none
 # ran under a second or has no test. internal/ghroute had run in no merge group when it was listed,
 # so its time is one pull-request run's, 45683245721 (daemon-go job 139449902589).
+# internal/testenvoy had run in no merge group when it was listed, so its time is one pull-request
+# run's, 46655994905 (daemon-go job 142675319216), which printed
+# `ok github.com/sjawhar/legion/daemon/internal/testenvoy 7.603s`.
 # Rebalance from the times the legs' own runs print, `ok <package> <seconds>s`.
 # why: .github/ci-notes/ci-job-daemon-go.md#why-the-daemons-tests-run-in-legs
 packages/daemon:
@@ -143,6 +146,7 @@ packages/daemon:
       - internal/testtypes
       - internal/tlsalert
       - internal/treelifecycle
+      - internal/signals
       - internal/yamlerr
       - internal/repocache/fakegcs
       - internal/repocache/fakegcs/cmd/fakegcs
@@ -165,6 +169,7 @@ packages/daemon:
       - internal/modeltoken                     # 11 s
       - internal/stream                         # 11 s
       - internal/capabilities                   # 10 s
+      - internal/testenvoy                      # 8 s
   # daemon-go-race (job daemon-go-race-legs): under the race detector, the five packages
   # .github/scripts/ci_job_reads.py's DAEMON_RACE_PACKAGES says why. internal/daemon runs in three
   # legs, a group of its tests each (.github/go-legs/packages/daemon/internal/daemon.yaml), since
@@ -336,6 +341,7 @@ packages/envoy:
       - internal/dispatch/graphcensus           # 24 s
       - internal/dispatch/redeliver             # 22 s
       - internal/dispatch/identity              # 14 s
+      - internal/dispatch/prclose              # 12 s (local Postgres run)
       - internal/dispatch/texttreefill          # 9 s
       - internal/dispatch/githubapi             # 1 s
       - internal/dispatch/agentstream
