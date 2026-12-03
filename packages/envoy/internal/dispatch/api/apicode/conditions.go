@@ -701,6 +701,11 @@ var (
 	// project's write: PATCH /api/v2/projects/{key}'s default_repository. A row whose whole write
 	// belongs to the deployment is refused the same code in front of its handler, from its class.
 	DeploymentMemberScoped = Condition{"deployment member written under a project scope"}
+	// CallerProvesNoService is a read only a service may make, from an authenticated caller whose
+	// credential proves no service, or a person beside one: GET /api/v2/covered-repositories,
+	// whose set holds the repositories of private projects. The handler decides it from the
+	// caller it resolves (model.Actor.Service set and Owner unset), before it reads anything.
+	CallerProvesNoService = Condition{"caller proves no service"}
 )
 
 // The conditions of who wrote what a request's path names.
