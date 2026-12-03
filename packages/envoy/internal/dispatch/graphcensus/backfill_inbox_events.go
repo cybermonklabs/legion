@@ -33,8 +33,9 @@ import (
 //     settlement restoring an ask it retracted - each appending the ask.opened that records it.
 //     This release's own writer moves the ask's delivered_to and participates_in as it writes
 //     (inboxwrite.QueueMoveWaiting); that build writes the issue's, the ask's or the project's
-//     row and nothing of the store, and the ask's marker (asks.tuples_stored_at) is the moment of
-//     the writes the store holds of its create and its answer, which none of these touches;
+//     row and nothing of the store, and the ask's marker (ask_tuples_stored.tuples_stored_at) is
+//     the moment of the writes the store holds of its create and its answer, which none of these
+//     touches;
 //   - an edit or a delete of a comment (comment.edited, comment.deleted) or of an issue message
 //     (message.edited, message.deleted), whose text can name an identity it did not name before,
 //     or no longer name one it did (R5): this release's edit states the mentions tuple to each
@@ -141,17 +142,17 @@ const queuedEventsRead = `
 //     (graphstore.ToPerson and graphstore.Write, through writeRelations);
 //  6. the delete of the queue rows it took.
 //
-// A move is held to the asks whose create the store holds the tuples of (tuples_stored_at set): an
-// ask that build created is the asks pass's, which states its create to the person it waits on
-// when that pass runs, so a move of it before then has nothing to move, and one after it finds
-// that pass's arm where it stands. And a move is held to the asks no later queued event moves
-// again (laterMoveOf): the move reads who each ask waits on now, after every move that build made,
-// so it is the last of them that states the ask's arm, under its own event and by its own actor,
-// as this release's writer would have stated that last move - a first move read now would state
-// the last one's person under the first one's event and actor, and could take that person for the
-// mover of an ask they did not move onto themselves (inboxwrite.OwnMove). Each move appends
-// nothing where the arm stands already to the person the ask waits on, so a queued event taken a
-// second time states nothing.
+// A move is held to the asks whose create the store holds the tuples of (a row in
+// ask_tuples_stored): an ask that build created is the asks pass's, which states its create to the
+// person it waits on when that pass runs, so a move of it before then has nothing to move, and one
+// after it finds that pass's arm where it stands. And a move is held to the asks no later queued
+// event moves again (laterMoveOf): the move reads who each ask waits on now, after every move that
+// build made, so it is the last of them that states the ask's arm, under its own event and by its
+// own actor, as this release's writer would have stated that last move - a first move read now
+// would state the last one's person under the first one's event and actor, and could take that
+// person for the mover of an ask they did not move onto themselves (inboxwrite.OwnMove). Each move
+// appends nothing where the arm stands already to the person the ask waits on, so a queued event
+// taken a second time states nothing.
 //
 // An edit or a delete is stated only for an item whose node the store holds and whose marker says
 // the store holds its pointers: a comment whose tuples_stored is set, and a message whose row
@@ -337,14 +338,14 @@ func movedBy(event queuedEvent) (inboxwrite.Move, bool) {
 }
 
 // laterMoveOf is the test a queued move of event holds each of its asks to (inboxwrite.Move
-// .Narrowed): the store holds the tuples of the ask's create (tuples_stored_at set), and no event
-// queued after event moves the ask again - a hand-on or a restore naming it, a change of its
+// .Narrowed): the store holds the tuples of the ask's create (a row in ask_tuples_stored), and no
+// event queued after event moves the ask again - a hand-on or a restore naming it, a change of its
 // issue's assignee where nobody has it handed on, or a move of the default of the project it
 // falls through to where nobody has it handed on, read as the asks, issues and documents stand,
 // as the move itself reads them.
 func laterMoveOf(event int64) string {
 	// kept for one release: events-inbox-owed
-	return `narrowed.tuples_stored_at is not null and not exists (
+	return `exists (select 1 from ask_tuples_stored ats where ats.ask_id = narrowed.id) and not exists (
 		select 1 from events_inbox_owed later
 		join events moved on moved.id = later.event_id
 		where later.event_id > ` + strconv.FormatInt(event, 10) + `

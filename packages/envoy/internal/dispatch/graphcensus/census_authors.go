@@ -136,7 +136,7 @@ func provedSessionOwner(actor string) string {
 // delivered_to); the login of each row of the five read-state tables whose mark the store holds
 // (tuples_stored_at set, graphstore.FromPerson, which states read_through, cleared, reply_read,
 // dismissed or snoozed from the person's node); and the person each open ask this release's
-// writer stated (tuples_stored_at set) waits on, read through the one rule for that person
+// writer stated (a row in ask_tuples_stored) waits on, read through the one rule for that person
 // (asks.AskedOfPersonExpression), to whom its create and each move of it state a participates_in,
 // and a delivered_to but where that person made the move themselves (inboxwrite.Record and
 // inboxwrite.QueueMoveWaiting, through graphstore.ToPerson, which makes the node either way),
@@ -151,10 +151,10 @@ func provedSessionOwner(actor string) string {
 // too, off the store's log (reachedHistory, through storedAuthors): the people ToPerson and
 // FromPerson make a node of, in the statement that states the tuple.
 //
-// The arms that read a messages row's node, a user_threads row's mark, a read-state row's or an
-// ask's tuples_stored_at name columns this release's migrations add, which every database the
-// census reads holds: the census reads no kind of a database not migrated to this build
-// (storeAbsence).
+// The arms that read a messages row's node, a user_threads row's mark, a read-state row's
+// tuples_stored_at or ask_tuples_stored name columns and a table this release's migrations add,
+// which every database the census reads holds: the census reads no kind of a database not migrated
+// to this build (storeAbsence).
 func commentPeople(authors string) string {
 	thisRelease := `
 		union all
@@ -182,9 +182,10 @@ func commentPeople(authors string) string {
 		select r.login from user_ask_snooze r where r.tuples_stored_at is not null
 		union all
 		select waiting.login
-		from asks a` + asks.AskedOfPersonJoins + `
+		from asks a
+		join ask_tuples_stored ats on ats.ask_id = a.id` + asks.AskedOfPersonJoins + `
 		cross join lateral (select ` + asks.AskedOfPersonExpression + ` as login) waiting
-		where a.tuples_stored_at is not null and a.state = '` + asks.StateOpen + `'
+		where a.state = '` + asks.StateOpen + `'
 		  and octet_length(user_threads_login(waiting.login)) <= ` + addressBound
 	return `
 	select distinct user_threads_login(author.login) as login

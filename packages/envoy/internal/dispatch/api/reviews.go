@@ -909,11 +909,19 @@ func (s *server) openApprovalAsk(
 		return nil, nil, err
 	}
 	nodeKind, nodeAddress := graphstore.AskRowNode(ask.ID, marked)
-	// The row says in its own insert that the store holds what this write states of the request
-	// (asks.tuples_stored_at, migration 20261116140001), at its created_at.
+	// The ask's row of ask_tuples_stored goes in right before the asks row (its foreign key is
+	// deferrable and initially deferred, migration 20261116140001), so user_threads_ask sees the
+	// marker when the insert below fires it: the store holds what this write states of the
+	// request, at its created_at.
 	if err := queueExec(ledger, `
-		insert into asks (id, issue_key, artifact_id, author, question, options, multiple, urgency, anchor, kind, approval, created_at, node_kind, node_address, tuples_stored_at)
-		values ($1, $2, $3, $4, $5, $6, false, 'high', null, 'approval', $7, $8, $9, $10, $8)
+		insert into ask_tuples_stored (ask_id, tuples_stored_at)
+		values ($1, $2)
+	`, ask.ID, ask.CreatedAt); err != nil {
+		return nil, nil, err
+	}
+	if err := queueExec(ledger, `
+		insert into asks (id, issue_key, artifact_id, author, question, options, multiple, urgency, anchor, kind, approval, created_at, node_kind, node_address)
+		values ($1, $2, $3, $4, $5, $6, false, 'high', null, 'approval', $7, $8, $9, $10)
 	`, ask.ID, owner.IssueKey, owner.ArtifactID, author, ask.Question, options, encodedApproval, ask.CreatedAt, nodeKind, nodeAddress); err != nil {
 		return nil, nil, err
 	}

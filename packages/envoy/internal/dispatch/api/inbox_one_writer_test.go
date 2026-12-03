@@ -478,7 +478,7 @@ func requireTuplesStoredAt(t *testing.T, database *store.Store, askID string, at
 	t.Helper()
 	var stored *time.Time
 	if err := database.Pool.QueryRow(context.Background(),
-		`select tuples_stored_at from asks where id = $1::uuid`, askID).Scan(&stored); err != nil {
+		`select ats.tuples_stored_at from asks a left join ask_tuples_stored ats on ats.ask_id = a.id where a.id = $1::uuid`, askID).Scan(&stored); err != nil {
 		t.Fatalf("read the marker of ask %s: %v", askID, err)
 	}
 	if stored == nil || !stored.Equal(at) {

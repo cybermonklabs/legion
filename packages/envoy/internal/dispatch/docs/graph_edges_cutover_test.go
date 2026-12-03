@@ -1743,10 +1743,10 @@ func writeCommentAsThisBuild(t *testing.T, database *store.Store, pointers graph
 
 // writeAskAsThisBuild writes an ask on CORE-1 as this build's ask create writes one: its node
 // first, in the issue's project, with what it states of who asked it (graphstore.AskFacts; an ask
-// on an issue with no anchor relates to no document), then its row, naming that node and holding
-// tuples_stored_at at its created_at, dated by the transaction's one time, and then its question's
-// citations and its parts, through one reader (planAskReferences, planAskPartsCounted), stated in
-// the store under the sentinel. It answers the ask's id.
+// on an issue with no anchor relates to no document), then its ask_tuples_stored row at its
+// created_at and its asks row naming that node, dated by the transaction's one time, and then its
+// question's citations and its parts, through one reader (planAskReferences, planAskPartsCounted),
+// stated in the store under the sentinel. It answers the ask's id.
 func writeAskAsThisBuild(t *testing.T, database *store.Store, question string) string {
 	t.Helper()
 	ctx := context.Background()
@@ -1772,8 +1772,14 @@ func writeAskAsThisBuild(t *testing.T, database *store.Store, question string) s
 	}
 	nodeKind, nodeAddress := graphstore.AskRowNode(id, marked)
 	if _, err := tx.Exec(ctx, `
-		insert into asks (id, issue_key, author, question, created_at, node_kind, node_address, tuples_stored_at)
-		values ($1::uuid, $2, '{"kind":"user","id":"alice"}', $3, $4, $5, $6, $4)
+		insert into ask_tuples_stored (ask_id, tuples_stored_at)
+		values ($1::uuid, $2)
+	`, id, at); err != nil {
+		t.Fatalf("mark the ask %q tuples stored: %v", question, err)
+	}
+	if _, err := tx.Exec(ctx, `
+		insert into asks (id, issue_key, author, question, created_at, node_kind, node_address)
+		values ($1::uuid, $2, '{"kind":"user","id":"alice"}', $3, $4, $5, $6)
 	`, id, issueKey, question, at, nodeKind, nodeAddress); err != nil {
 		t.Fatalf("write the ask %q: %v", question, err)
 	}

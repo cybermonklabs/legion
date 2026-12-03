@@ -201,8 +201,6 @@ var itemRowWriters = map[string]map[string]string{
 			"user_agent_thread_dismissed and user_ask_snooze, a person's read state " +
 			"(readStateTable.table), whose live writers - the read and dismiss routes - take no owner " +
 			"lock for them either",
-		"writeAsksOwed": "the owner lock of each ask of the batch, taken first in the transaction " +
-			"the pass opens, before the asks rows (lockOwnersOf, events.LockOwnerRows)",
 	},
 	"internal/dispatch/refs/comment_nodes.go": {
 		"Queue": "the owner lock of every comment it names, which each of its callers takes before it " +
@@ -476,8 +474,7 @@ var itemRowLockNoRow = map[string]map[string]string{
 		"writeMessages":        inboxPassLockSteps,
 	},
 	"internal/dispatch/graphcensus/backfill_inbox_threads.go": {
-		"writeAsksOwed": inboxPassLockSteps,
-		"writeMarks":    itemRowNoOwnerLock,
+		"writeMarks": itemRowNoOwnerLock,
 	},
 	"internal/dispatch/refs/comment_nodes.go": {"Queue": itemRowCallersTransaction},
 	"internal/dispatch/refs/item_blocks.go": {

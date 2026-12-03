@@ -140,12 +140,20 @@ func (r *seedRun) writeAsks(ctx context.Context) error {
 				}
 				answerJSON = string(encoded)
 			}
-			// The row says in its own insert that the store holds what the seed states of the
-			// ask, as the server's ask create does (asks.tuples_stored_at), at its created_at.
+			// The ask's row of ask_tuples_stored goes in right before the asks row (its foreign
+			// key is deferrable and initially deferred, migration 20261116140001), so
+			// user_threads_ask sees the marker when the insert below fires it: the store holds
+			// what the seed states of the ask, as the server's ask create does, at its created_at.
+			if _, err := tx.Exec(ctx, `
+				insert into ask_tuples_stored (ask_id, tuples_stored_at)
+				values ($1, $2)
+			`, ask.ID, ask.CreatedAt); err != nil {
+				return fmt.Errorf("ask %s: mark tuples stored: %w", ask.ID, err)
+			}
 			if _, err := tx.Exec(ctx, `
 				insert into asks (id, issue_key, artifact_id, author, question, options, multiple, urgency,
-				                  anchor, state, answer, resolution, created_at, kind, block_id, block_artifact_id, tuples_stored_at)
-				values ($1, $2, $3, $4::jsonb, $5, $6::jsonb, false, 'med', $7::jsonb, $8, $9::jsonb, $10::jsonb, $11, 'question', $12, $13, $11)
+				                  anchor, state, answer, resolution, created_at, kind, block_id, block_artifact_id)
+				values ($1, $2, $3, $4::jsonb, $5, $6::jsonb, false, 'med', $7::jsonb, $8, $9::jsonb, $10::jsonb, $11, 'question', $12, $13)
 			`, ask.ID, issueKey, artifactID, seedActor, question, string(optionsJSON), anchor, ask.State,
 				answerJSON, resolution, ask.CreatedAt, blockID, blockArtifact); err != nil {
 				return fmt.Errorf("ask %s: %w", ask.ID, err)

@@ -4235,7 +4235,7 @@ The passes, each with its `kind=` line:
 - `published_destinations`: each event about a comment or a message, recorded since the store existed, whose `published_destinations` name a session or a role no `delivered_to` from that comment or message states under the event takes that tuple, as this release's outbox states it when it records the event, at the moment the event was published; and its row of `events_published_owed`, if it holds one, goes.
   The outbox of the store's own release states no such tuple for a message's event, and a build before it states none.
 
-- `ask_tuples`: an ask whose `tuples_stored_at` is null takes its asker's `participates_in` and, while it is open, the `participates_in` and `delivered_to` of the person it waits on, under its `ask.opened` at its `created_at`; each answer an older build wrote, read from its `ask.answered` event and never from `asks.answer`, takes its answerer's `participates_in` and the deliveries it owed; then the marker moves to the moment of the answer the ask holds, or to its `created_at`.
+- `ask_tuples`: an ask with no `ask_tuples_stored` row takes its asker's `participates_in` and, while it is open, the `participates_in` and `delivered_to` of the person it waits on, under its `ask.opened` at its `created_at`; each answer an older build wrote, read from its `ask.answered` event and never from `asks.answer`, takes its answerer's `participates_in` and the deliveries it owed; then `ask_tuples_stored.tuples_stored_at` moves to the moment of the answer the ask holds, or to its `created_at`.
 
 - `ask_declines`: each `ask.resolved` decline with no `participates_in` under its event gives its decliner one.
 

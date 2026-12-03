@@ -15,15 +15,16 @@ import (
 
 // --- what an ask's create and its older answers owe -----------------------------------------------
 
-// asksOwed is the asks rows the ask pass owes, by the marker test of asks.tuples_stored_at
+// asksOwed is the asks rows the ask pass owes, by the marker test of ask_tuples_stored
 // (migration 20261116140001), the one the trigger user_threads_ask and the answer writers read:
-// an ask an older build created, whose marker is null, and an ask holding an answer an older build
-// wrote, whose moment the marker does not hold; each of an ask whose node the store holds
+// an ask an older build created, which holds no row there, and an ask holding an answer an older
+// build wrote, whose moment the marker does not hold; each of an ask whose node the store holds
 // (the ask passes, which run first).
 var asksOwed = `
 	from asks k
-	where (k.tuples_stored_at is null
-	       or (k.answer->>'user' is not null and k.tuples_stored_at is distinct from (k.answer->>'at')::timestamptz))
+	left join ask_tuples_stored ats on ats.ask_id = k.id
+	where (ats.tuples_stored_at is null
+	       or (k.answer->>'user' is not null and ats.tuples_stored_at is distinct from (k.answer->>'at')::timestamptz))
 	  and exists (select 1 from graph_nodes n where n.kind = '` + graphstore.KindAsk + `' and n.id = k.id::text)`
 
 // asksOwedPass states what each ask the marker test passes owes the store, as an answer's catch-up
@@ -79,7 +80,7 @@ func writeAsksOwed(ctx context.Context, tx pgx.Tx, ids []string) (inboxWrote, er
 		}
 	}
 	rows, err = tx.Query(ctx, `
-		select k.id::text, k.author, k.created_at, k.issue_key, k.artifact_id::text, k.tuples_stored_at,
+		select k.id::text, k.author, k.created_at, k.issue_key, k.artifact_id::text, ats.tuples_stored_at,
 		       `+askOpenedOf("k")+`
 		`+asksOwed+` and k.id = any($1::uuid[])
 		order by k.id
@@ -175,8 +176,12 @@ func writeAsksOwed(ctx context.Context, tx pgx.Tx, ids []string) (inboxWrote, er
 		marked = append(marked, held.id)
 	}
 	if _, err := tx.Exec(ctx, `
-		update asks set tuples_stored_at = coalesce((answer->>'at')::timestamptz, tuples_stored_at, created_at)
-		where id = any($1::uuid[])
+		insert into ask_tuples_stored (ask_id, tuples_stored_at)
+		select k.id, coalesce((k.answer->>'at')::timestamptz, ats.tuples_stored_at, k.created_at)
+		from asks k
+		left join ask_tuples_stored ats on ats.ask_id = k.id
+		where k.id = any($1::uuid[])
+		on conflict (ask_id) do update set tuples_stored_at = excluded.tuples_stored_at
 	`, marked); err != nil {
 		return inboxWrote{}, fmt.Errorf("mark a batch of asks' tuples stored: %w", err)
 	}

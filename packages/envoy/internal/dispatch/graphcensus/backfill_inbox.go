@@ -230,7 +230,7 @@ func inboxPasses() []inboxPass {
 // and an ask's waiting person is read under, and a document's block index the block identity pass
 // reads.
 func inboxTables() []string {
-	tables := []string{"messages", "comments", "comment_mentions", "asks", "refs", "user_threads", "graph_nodes", "graph_tuples",
+	tables := []string{"messages", "comments", "comment_mentions", "asks", "ask_tuples_stored", "refs", "user_threads", "graph_nodes", "graph_tuples",
 		"events", "events_published_owed", "events_inbox_owed", "issues", "artifacts", "projects",
 		"document_block_versions", "document_blocks", "document_block_texts"}
 	for _, kind := range inboxItemKinds {

@@ -160,6 +160,35 @@ func writeAsAnOlderBuild(t *testing.T, writes addressingWrites, eventType string
 	return written
 }
 
+// writeMarkedAsk writes an ask on CENS-1 by by with its ask_tuples_stored row at its created_at,
+// right before the asks row in the same transaction so user_threads_ask sees the marker, and
+// appends its ask.opened event.
+func writeMarkedAsk(t *testing.T, writes addressingWrites, by model.Actor, question string) olderWrite {
+	t.Helper()
+	var written olderWrite
+	event := writes.write(t, func(ctx context.Context, tx pgx.Tx) (model.Event, error) {
+		if err := tx.QueryRow(ctx, `select gen_random_uuid()::text, now()`).Scan(&written.id, &written.at); err != nil {
+			return model.Event{}, err
+		}
+		if _, err := tx.Exec(ctx, `
+			insert into ask_tuples_stored (ask_id, tuples_stored_at) values ($1::uuid, $2)
+		`, written.id, written.at); err != nil {
+			return model.Event{}, err
+		}
+		if _, err := tx.Exec(ctx, `
+			insert into asks (id, issue_key, author, question, created_at) values ($1::uuid, 'CENS-1', $2, $3, $4)
+		`, written.id, actorJSON(t, by), question, written.at); err != nil {
+			return model.Event{}, err
+		}
+		return model.Event{
+			IssueKey: new("CENS-1"), Type: "ask.opened", Actor: by,
+			Payload: model.AskEventPayload{Ask: model.Ask{ID: written.id, IssueKey: new("CENS-1"), Author: by, CreatedAt: written.at}},
+		}, nil
+	})
+	written.event = event.ID
+	return written
+}
+
 // threadRow is one user_threads row as the thread pass marks it.
 type threadRow struct {
 	version, markedVersion, markedSeq *int64
@@ -653,9 +682,7 @@ func TestTheBackfillStatesWhatAnOlderBuildsAsksAnswersAndDeclinesOwe(t *testing.
 				Answer: &model.AskAnswer{User: "bob", Selected: []string{}, Text: &text, At: answerAt}}},
 		}}, nil
 	})
-	declined := writeAsAnOlderBuild(t, writes, "ask.opened", alice, `
-		insert into asks (issue_key, author, question, tuples_stored_at) values ('CENS-1', $1, 'Which size?', now())
-		returning id::text, created_at`, actorJSON(t, alice))
+	declined := writeMarkedAsk(t, writes, alice, "Which size?")
 	var declinedAt time.Time
 	decline := writes.write(t, func(ctx context.Context, tx pgx.Tx) (model.Event, error) {
 		if err := tx.QueryRow(ctx, `select clock_timestamp()`).Scan(&declinedAt); err != nil {
@@ -695,7 +722,9 @@ func TestTheBackfillStatesWhatAnOlderBuildsAsksAnswersAndDeclinesOwe(t *testing.
 	)
 	for id, want := range map[string]time.Time{open.id: open.at, answered.id: answerAt} {
 		var marker *time.Time
-		if err := writes.database.Pool.QueryRow(ctx, `select tuples_stored_at from asks where id = $1::uuid`, id).Scan(&marker); err != nil {
+		if err := writes.database.Pool.QueryRow(ctx, `
+			select ats.tuples_stored_at from asks a left join ask_tuples_stored ats on ats.ask_id = a.id where a.id = $1::uuid
+		`, id).Scan(&marker); err != nil {
 			t.Fatalf("read the marker of ask %s: %v", id, err)
 		}
 		if marker == nil || !marker.Equal(want) {
@@ -754,7 +783,10 @@ func TestTheAnswerAndTheBackfillStateACreateWithNoEventAlike(t *testing.T) {
 	`, answered).Scan(&at); err != nil {
 		t.Fatalf("answer the ask: %v", err)
 	}
-	if _, err := tx.Exec(ctx, `update asks set tuples_stored_at = $2 where id = $1::uuid`, answered, at); err != nil {
+	if _, err := tx.Exec(ctx, `
+		insert into ask_tuples_stored (ask_id, tuples_stored_at) values ($1::uuid, $2)
+		on conflict (ask_id) do update set tuples_stored_at = excluded.tuples_stored_at
+	`, answered, at); err != nil {
 		t.Fatalf("mark the ask at its answer: %v", err)
 	}
 	text := "Blue."
@@ -822,9 +854,7 @@ func TestTheBackfillStatesAnOlderBuildsReadStateRows(t *testing.T) {
 	answer := writeAsAnOlderBuild(t, writes, "message.answered", model.Actor{Kind: "session", ID: "s1"}, `
 		insert into messages (author, body, in_reply_to, target) values ('{"kind":"session","id":"s1"}', 'Looking.', $1, 'session:s1')
 		returning id::text, created_at`, root.id)
-	asked := writeAsAnOlderBuild(t, writes, "ask.opened", bob, `
-		insert into asks (issue_key, author, question, tuples_stored_at) values ('CENS-1', $1, 'Ready?', now())
-		returning id::text, created_at`, actorJSON(t, bob))
+	asked := writeMarkedAsk(t, writes, bob, "Ready?")
 
 	var readThrough, dismissedAt, threadRead, cleared, agentDismissed, snoozedUntil time.Time
 	if err := writes.database.Pool.QueryRow(ctx, `

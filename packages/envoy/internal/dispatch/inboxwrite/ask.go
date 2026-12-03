@@ -14,9 +14,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// Ask is an ask as its answer writer reads it before the update that writes the answer: what the
+// Ask is an ask as its answer writer reads it before the settle that writes the answer: what the
 // answer's write is recorded under (Answered), and what the ask's marker still owes the store
-// (asks.tuples_stored_at, migration 20261116140001), which the answer's own update then covers.
+// (ask_tuples_stored, migration 20261116140001), which the answer's own settle then covers.
 type Ask struct {
 	id                   string
 	issueKey, artifactID *string
@@ -48,9 +48,9 @@ type Ask struct {
 // planner can prove the index's predicate and read it (0134's lookup takes it the same way).
 const AskEventTypes = `'ask.opened', 'ask.answered', 'ask.resolved', 'ask.edited'`
 
-// ReadAsk reads askID as an answer writer must before its answer's update moves the ask's marker:
-// the marker test of the ask's create and of the answer it holds, read off the ask's own row,
-// which passes the test while the marker is null; the person an open ask waits on, over the
+// ReadAsk reads askID as an answer writer must before its answer's settle moves the ask's marker:
+// the marker test of the ask's create and of the answer it holds, read off ask_tuples_stored,
+// which passes the test while the ask holds no row there; the person an open ask waits on, over the
 // issue, document and project rows that rule reads, which carry no marker of this release's; the
 // ask's node; and the event each owed write was recorded under. It is one statement, made in the
 // answer's read phase and taking no row lock, after the locks under which nothing it reads moves
@@ -83,16 +83,16 @@ func readAsk(ctx context.Context, tx pgx.Tx, askID string, withMembers bool) (As
 	if err := tx.QueryRow(ctx, `
 		select a.issue_key, a.artifact_id::text, coalesce(i.project_key, ar.project_key, ''),
 		       a.author, a.created_at, a.state, a.answer,
-		       a.tuples_stored_at is null,
-		       a.answer->>'user' is not null and a.tuples_stored_at is distinct from (a.answer->>'at')::timestamptz,
+		       ats.tuples_stored_at is null,
+		       a.answer->>'user' is not null and ats.tuples_stored_at is distinct from (a.answer->>'at')::timestamptz,
 		       coalesce(`+asks.AskedOfPersonExpression+`, ''),
 		       n.made_by,
-		       case when a.tuples_stored_at is null then (
+		       case when ats.tuples_stored_at is null then (
 		           select e.id from events e
 		           where e.type in (`+AskEventTypes+`) and e.type = 'ask.opened' and e.payload->>'id' = a.id::text
 		           order by e.id limit 1
 		       ) end,
-		       case when a.answer->>'user' is not null and a.tuples_stored_at is distinct from (a.answer->>'at')::timestamptz then (
+		       case when a.answer->>'user' is not null and ats.tuples_stored_at is distinct from (a.answer->>'at')::timestamptz then (
 		           select e.id from events e
 		           where e.type in (`+AskEventTypes+`) and e.type = 'ask.answered' and e.payload->>'id' = a.id::text
 		             and (e.payload->'answer'->>'at')::timestamptz = (a.answer->>'at')::timestamptz
@@ -101,6 +101,7 @@ func readAsk(ctx context.Context, tx pgx.Tx, askID string, withMembers bool) (As
 		       `+membersRead+`
 		from asks a`+asks.AskedOfPersonJoins+`
 		left join graph_nodes n on n.kind = $2 and n.id = a.id::text
+		left join ask_tuples_stored ats on ats.ask_id = a.id
 		where a.id = $1::uuid
 	`, askID, graphstore.KindAsk).Scan(&ask.issueKey, &ask.artifactID, &ask.project,
 		&author, &ask.createdAt, &ask.state, &answer, &ask.createOwed, &ask.answerOwed, &ask.waitingOn,

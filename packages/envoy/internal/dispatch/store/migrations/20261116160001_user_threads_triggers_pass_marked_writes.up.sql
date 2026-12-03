@@ -19,12 +19,13 @@
 --   user_threads_message   the message's node pair (20261116114515), which a row names exactly
 --                          where its writer stated it in the store; or messages.threads_recorded
 --                          (the same migration), as comments.threads_recorded is for a comment.
---   user_threads_ask       on an insert, asks.tuples_stored_at is not null (20261116140001), which
---                          every ask this release creates holds from its insert; on an answer, the
---                          answer passes only where asks.tuples_stored_at differs from the answer's
---                          own moment, (new.answer->>'at')::timestamptz, since each answer this
---                          release writes sets the marker to that moment in the update that writes
---                          it (asks.Settle): an older build's answer to an ask this release created,
+--   user_threads_ask       the ask's row of ask_tuples_stored (20261116140001): on an insert, the
+--                          row stands, which every ask this release creates writes right before
+--                          its insert into asks; on an answer, the answer passes only where the
+--                          row's tuples_stored_at differs from the answer's own moment,
+--                          (new.answer->>'at')::timestamptz, since each answer this release writes
+--                          sets the marker to that moment right before the update that writes it
+--                          (asks.Settle): an older build's answer to an ask this release created,
 --                          whose update leaves the marker at the ask's created_at, is still
 --                          projected here.
 --   user_agent_thread_dismissed_clear
@@ -39,8 +40,9 @@
 --
 -- Its own migration, as 20261105093501's replacement of user_threads_record is: `create or replace
 -- function` takes ACCESS EXCLUSIVE on each function's own catalogue row and no lock at all on
--- comments, messages, asks, user_threads or user_agent_thread_dismissed, so the window is four
--- catalogue writes, and the triggers that call them pick up the new bodies on their next statement.
+-- comments, messages, asks, ask_tuples_stored, user_threads or user_agent_thread_dismissed, so the
+-- window is four catalogue writes, and the triggers that call them pick up the new bodies on their
+-- next statement.
 -- No row is read or rewritten and the census answers 0.
 -- kept for one release: user-threads-triggers
 create or replace function user_threads_comment() returns trigger language plpgsql as $$
@@ -90,10 +92,15 @@ $$;
 
 -- kept for one release: user-threads-triggers
 create or replace function user_threads_ask() returns trigger language plpgsql as $$
+declare
+  v_tuples_stored_at timestamptz;
 begin
-  -- An ask this release created holds its marker from its insert, and inboxwrite.Record recorded
-  -- its asker in Go.
-  if tg_op = 'INSERT' and new.tuples_stored_at is not null then
+  -- The ask's marker, which this release's create and answer write right before the insert or the
+  -- update that fires this, named by its schema, so no writer's search_path reads another table.
+  select tuples_stored_at into v_tuples_stored_at from public.ask_tuples_stored where ask_id = new.id;
+  -- An ask this release created holds its marker from before its insert, and inboxwrite.Record
+  -- recorded its asker in Go.
+  if tg_op = 'INSERT' and v_tuples_stored_at is not null then
     return null;
   end if;
   if tg_op = 'INSERT' and new.author->>'kind' = 'user' then
@@ -102,10 +109,10 @@ begin
       new.issue_key, new.artifact_id
     );
   end if;
-  -- An answer this release wrote moved the marker to its own moment in this same update, and
-  -- inboxwrite.Record recorded it in Go; any other answer is an older build's.
+  -- An answer this release wrote moved the marker to its own moment right before this same
+  -- update, and inboxwrite.Record recorded it in Go; any other answer is an older build's.
   if new.answer->>'user' is not null and (tg_op = 'INSERT' or new.answer is distinct from old.answer)
-     and new.tuples_stored_at is distinct from (new.answer->>'at')::timestamptz then
+     and v_tuples_stored_at is distinct from (new.answer->>'at')::timestamptz then
     perform user_threads_record(
       new.id, 'ask', 'user', new.answer->>'user', (new.answer->>'at')::timestamptz, new.id, true,
       new.issue_key, new.artifact_id

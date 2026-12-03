@@ -320,7 +320,7 @@ func writeInboxKindsAsThePreviousRelease(t *testing.T, conn *pgx.Conn, seeded se
 		{name: "the message's attempt", owed: unmarked("message_deliveries", "message_id", message)},
 		sessionClass("the session the message's attempt reached", kindsMessageSession),
 		{name: "the message's thread row", owed: threadRow(message)},
-		{name: "the ask's tuples", owed: `select count(*) from asks where id = '` + ask + `' and tuples_stored_at is null`},
+		{name: "the ask's tuples", owed: `select count(*) from asks a where a.id = '` + ask + `' and not exists (select 1 from ask_tuples_stored ats where ats.ask_id = a.id)`},
 		{name: "the ask's block", owed: unmarked("ask_blocks", "ask_id", ask)},
 		{name: "the ask's link", owed: unmarked("ask_block_refs", "ask_id", ask)},
 		{name: "the ask's citation", owed: unstated("ask", ask)},

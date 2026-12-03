@@ -1893,13 +1893,19 @@ func createAskBlock(
 	}
 	node := graphstore.PlanUncaused(nodes, facts)
 	opening.node = &node
-	// The row says in its own insert that the store holds what the settlement states of the ask
-	// (asks.tuples_stored_at, migration 20261116140001), at its created_at.
+	// The ask's row of ask_tuples_stored goes in right before the asks row (its foreign key is
+	// deferrable and initially deferred, migration 20261116140001), so user_threads_ask sees the
+	// marker when the insert below fires it: the store holds what the settlement states of the
+	// ask, at its created_at.
 	if err := write(ctx, tx, func(b *store.WriteBatch) error {
 		graphstore.QueueNodes(b, node)
+		b.Queue("mark ask block tuples stored", `
+			insert into ask_tuples_stored (ask_id, tuples_stored_at)
+			values ($1, $2)
+		`, id, createdAt)
 		b.Queue("create ask block row", `
-			insert into asks (id, issue_key, artifact_id, block_id, block_artifact_id, author, question, options, multiple, urgency, kind, created_at, node_kind, node_address, tuples_stored_at)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'question', $11, $12, $13, $11)
+			insert into asks (id, issue_key, artifact_id, block_id, block_artifact_id, author, question, options, multiple, urgency, kind, created_at, node_kind, node_address)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'question', $11, $12, $13)
 		`, id, owner.IssueKey, ownerArtifactID, block.id, artifactID, authorJSON, block.question, options, block.multiple, block.urgency, createdAt, nodeKind, nodeAddress)
 		var err error
 		*opening.followed, err = follow.Queue(b, graphstore.NoEvent)

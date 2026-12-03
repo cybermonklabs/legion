@@ -273,7 +273,8 @@ func reachedBefore(ctx context.Context, tx pgx.Tx, thread thread, at time.Time, 
 			union all
 			select user_threads_login(a.author->>'id')
 			from asks a
-			where a.id = $1::uuid and a.tuples_stored_at is null and a.author->>'kind' = 'user' and a.created_at < $2
+			where a.id = $1::uuid and not exists (select 1 from ask_tuples_stored ats where ats.ask_id = a.id)
+			  and a.author->>'kind' = 'user' and a.created_at < $2
 			union all
 			select written.to_id
 			from graph_tuples reply

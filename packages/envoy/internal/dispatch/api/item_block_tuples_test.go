@@ -42,9 +42,9 @@ var (
 // the comment_block, message_block or ask_block kind is written, those staying address forms. The
 // block holding a citation reads its link as a tuple out of its node, and the item reads the
 // citation as a mentions tuple out of the item's node, its refs row holding tuples_stored. An ask's
-// insert carries tuples_stored_at at its created_at. A re-index of the unchanged text appends no
-// tuple. An edit that drops the citation appends the retraction of the item's mention and of the
-// block's link.
+// create writes its ask_tuples_stored row at its created_at. A re-index of the unchanged text
+// appends no tuple. An edit that drops the citation appends the retraction of the item's mention
+// and of the block's link.
 //
 // graph_edges answers each relation once: a marked row from the tuples, under the item's block
 // address form for a block's edge; an older build's comment, its blocks and its refs row named by
@@ -86,12 +86,15 @@ func TestItemBodyBlocksAreBlockNodesWithTheirLinksAndCitations(t *testing.T) {
 		t.Errorf("the store holds %d nodes of the comment_block, message_block or ask_block kind, want none: an item's block is a block node", none)
 	}
 	var stampedAtCreate bool
-	if err := database.Pool.QueryRow(ctx,
-		`select tuples_stored_at is not null and tuples_stored_at = created_at from asks where id = $1::uuid`, ask.ID).Scan(&stampedAtCreate); err != nil {
-		t.Fatalf("read the ask's tuples_stored_at: %v", err)
+	if err := database.Pool.QueryRow(ctx, `
+		select ats.tuples_stored_at is not null and ats.tuples_stored_at = a.created_at
+		from asks a left join ask_tuples_stored ats on ats.ask_id = a.id
+		where a.id = $1::uuid
+	`, ask.ID).Scan(&stampedAtCreate); err != nil {
+		t.Fatalf("read the ask's ask_tuples_stored row: %v", err)
 	}
 	if !stampedAtCreate {
-		t.Errorf("the ask's row holds no tuples_stored_at at its created_at, want the insert to set it")
+		t.Errorf("the ask holds no ask_tuples_stored row at its created_at, want the create to write it")
 	}
 
 	// A re-index of the unchanged text, as an owed pass or a rebuild reads it, appends nothing.

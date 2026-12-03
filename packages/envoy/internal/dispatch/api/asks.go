@@ -291,15 +291,23 @@ func (s *server) createAskFor(w http.ResponseWriter, r *http.Request, owner owne
 		return
 	}
 	nodeKind, nodeAddress := graphstore.AskRowNode(rowID, marked)
-	// The row says in its own insert since when the store holds the tuples this release states of
-	// the ask at its create - its citations and its parts, appended below under its ask.opened -
-	// and an answer writer sets it again at the answer's own moment (asks.tuples_stored_at,
-	// migration 20261116140001). graph_edges does not read it: the ask's citations are told apart
-	// row by row by refs.tuples_stored (migration 20261116135959). It is the ask's created_at: both
-	// are the transaction's now(), read above.
+	// The ask's row of ask_tuples_stored goes in right before the asks row (its foreign key is
+	// deferrable and initially deferred, migration 20261116140001), so user_threads_ask sees the
+	// marker when the insert below fires it: since when the store holds the tuples this release
+	// states of the ask at its create - its citations and its parts, appended below under its
+	// ask.opened - and an answer writer moves it to the answer's own moment. graph_edges does not
+	// read it: the ask's citations are told apart row by row by refs.tuples_stored (migration
+	// 20261116135959). It is the ask's created_at: both are the transaction's now(), read above.
 	if err := queueExec(ledger, `
-		insert into asks (id, issue_key, artifact_id, author, question, options, multiple, urgency, anchor, kind, created_at, node_kind, node_address, tuples_stored_at)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $11)
+		insert into ask_tuples_stored (ask_id, tuples_stored_at)
+		values ($1, $2)
+	`, rowID, ask.CreatedAt); err != nil {
+		s.writeHandlerError(w, err)
+		return
+	}
+	if err := queueExec(ledger, `
+		insert into asks (id, issue_key, artifact_id, author, question, options, multiple, urgency, anchor, kind, created_at, node_kind, node_address)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
 	`, rowID, owner.IssueKey, owner.ArtifactID, author, input.Question, options, multiple, urgency, anchorJSON, kind, ask.CreatedAt, nodeKind, nodeAddress); err != nil {
 		s.writeHandlerError(w, err)
 		return

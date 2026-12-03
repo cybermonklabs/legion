@@ -1001,8 +1001,8 @@ older_rows_section() {
             from comments c left join graph_nodes n on n.kind = c.node_kind and n.id = c.node_address
             where c.id in ('$older_comment', '$older_ask_comment'))
            || '|' || (select coalesce(node_kind, '(none)') from messages where id = '$older_message')
-           || '|' || (select coalesce(node_kind, '(none)') || ':' || coalesce(tuples_stored_at::text, '(none)')
-                      from asks where id = '$older_ask')")
+           || '|' || (select coalesce(a.node_kind, '(none)') || ':' || coalesce(ats.tuples_stored_at::text, '(none)')
+                      from asks a left join ask_tuples_stored ats on ats.ask_id = a.id where a.id = '$older_ask')")
 
   local -a arms=(
     "comment_blocks part_of|from_kind = 'comment_block' and from_id = 'comment/$older_comment#b1' and kind = 'part_of' and to_kind = 'comment' and to_id = '$older_comment'|from_kind = 'block' and from_id = 'comment/$older_comment#b1' and kind = 'part_of'|select coalesce(max(node_kind), 'unmarked') from comment_blocks where comment_id = '$older_comment'|unmarked"

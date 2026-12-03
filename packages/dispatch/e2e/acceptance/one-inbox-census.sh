@@ -729,8 +729,8 @@ fi
 # nothing. A write is an insert, an update, a delete or a merge of one of the nine, named bare,
 # with a schema or in quotes.
 projected_write="\\m(insert[[:space:]]+into|update|delete[[:space:]]+from|merge[[:space:]]+into)[[:space:]]+(only[[:space:]]+)?(\"?[[:alnum:]_]+\"?[[:space:]]*\\.[[:space:]]*)?\"?($(IFS='|' && printf '%s' "${capture_tables[*]}"))\"?([^[:alnum:]_\"]|\$)"
-# The marker test of R9: an `if` on the marker a write this release recorded in Go leaves on its
-# row - a comment's tuples_stored, a message's node pair, an ask's tuples_stored_at, or
+# The marker test of R9: an `if` on the marker a write this release recorded in Go leaves - a
+# comment's tuples_stored, a message's node pair, an ask's ask_tuples_stored.tuples_stored_at, or
 # threads_recorded - that returns before the function writes.
 marker_test='\mif\M[^;]*(tuples_stored|node_kind[[:space:]]+is[[:space:]]+not[[:space:]]+null|threads_recorded)[^;]*\mthen[[:space:]]+return\M'
 # one_writer_code: the functions of this schema as `parts`, each with its code, its first write of a
@@ -791,7 +791,7 @@ else
     names+=("$name")
     [[ "$does" == *"calls user_threads_record"* ]] && callers=$((callers + 1))
     if [[ "$marked" != t ]]; then
-      fail "$name $does with no marker test of R9 before it, an if on tuples_stored, the node pair, tuples_stored_at or threads_recorded that returns"
+      fail "$name $does with no marker test of R9 before it, an if on tuples_stored, the node pair, ask_tuples_stored's tuples_stored_at or threads_recorded that returns"
       unguarded=$((unguarded + 1))
     fi
     if [[ -z "$fired" ]]; then
@@ -810,16 +810,17 @@ fi
 ask_skip="$(psql_db -At -c "
   select count(*) from pg_proc p join pg_namespace n on n.oid = p.pronamespace
   where n.nspname = current_schema() and p.proname = 'user_threads_ask'
-    and p.prosrc ~ 'tuples_stored_at is distinct from \(new.answer->>''at''\)::timestamptz'")"
+    and p.prosrc ~ 'from public\.ask_tuples_stored where ask_id = new\.id'
+    and p.prosrc ~ 'v_tuples_stored_at is distinct from \(new.answer->>''at''\)::timestamptz'")"
 if [[ "$ask_skip" == "1" ]]; then
-  pass "user_threads_ask skips an answer only where new.tuples_stored_at = (new.answer->>'at')::timestamptz"
+  pass "user_threads_ask skips an answer only where ask_tuples_stored.tuples_stored_at = (new.answer->>'at')::timestamptz"
 else
   fail "user_threads_ask does not skip an answer by the marker R9 names"
 fi
 
 # A reconcile is a writer that reads a marked row. The backfill reads only the rows its marker
 # test passes, so it is none (C5).
-reconciles="$(grep -rn "marked_seq is not null\|tuples_stored_at is not null\|node_kind is not null" \
+reconciles="$(grep -rn "marked_seq is not null\|tuples_stored_at is not null\|node_kind is not null\|exists (select 1 from ask_tuples_stored" \
   "$workspace/packages/envoy/internal/dispatch" --include='*.go' |
   grep -v '_test.go' | grep -v '/graphcensus/census' | grep -v 'graph_edges' || true)"
 reconcile_writes="$(printf '%s\n' "$reconciles" | grep -i "update \|insert into \|delete from " || true)"
@@ -844,13 +845,13 @@ readonly injected_failure='failure injected between the store write and the proj
 
 # snapshot_sql: what a write that failed must leave as it found it, read in one statement: how many
 # tuples, nodes, events, comments and messages there are, and a digest of every row, whole, of the
-# asks and of the nine projected tables, one line each.
+# asks, ask_tuples_stored and the nine projected tables, one line each.
 snapshot_sql="select 'graph_tuples ' || count(*) from graph_tuples
   union all select 'graph_nodes ' || count(*) from graph_nodes
   union all select 'events ' || count(*) from events
   union all select 'comments ' || count(*) from comments
   union all select 'messages ' || count(*) from messages"
-for table in asks "${capture_tables[@]}"; do
+for table in asks ask_tuples_stored "${capture_tables[@]}"; do
   snapshot_sql+="
   union all select '$table ' || md5(coalesce(string_agg(t::text, ' ' order by t::text), '')) from $table t"
 done

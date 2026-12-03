@@ -59,11 +59,12 @@ type Change struct {
 	Held  *graphstore.Uncaused
 	// TuplesStored says the caller states the answer this change writes in the node and tuple
 	// store in the same transaction - who answered took part in the ask's thread, and the answer
-	// reached everyone else in it (inboxwrite.Record) - so the update that writes the answer sets
-	// asks.tuples_stored_at to the answer's own moment (migration 20261116140001). That is the
-	// marker the trigger user_threads_ask reads (20261116160001): an answer whose moment the marker
-	// holds is this release's and passes it by, and any other answer is an older build's, which
-	// that trigger projects and the backfill takes. Only a change that writes an answer moves it.
+	// reached everyone else in it (inboxwrite.Record) - so Settled.Queue sets the ask's row of
+	// ask_tuples_stored to the answer's own moment right before the update that writes the answer
+	// (migration 20261116140001). That is the marker the trigger user_threads_ask reads
+	// (20261116160001): an answer whose moment the marker holds is this release's and passes it
+	// by, and any other answer is an older build's, which that trigger projects and the backfill
+	// takes. Only a change that writes an answer moves it.
 	TuplesStored bool
 }
 
@@ -170,7 +171,8 @@ type Settled struct {
 }
 
 // storesAnswer is whether the change writes an answer this release's writer states in the store,
-// whose update sets asks.tuples_stored_at to the answer's own moment (Change.TuplesStored).
+// whose settle sets ask_tuples_stored.tuples_stored_at to the answer's own moment
+// (Change.TuplesStored).
 func (c Change) storesAnswer() bool {
 	return c.TuplesStored && !c.KeepAnswer && c.Answer != nil
 }
@@ -304,15 +306,20 @@ func (s Settled) Queue(b *store.WriteBatch) error {
 	// asks row (failpoint.AskAnswer), for an answer this release's writer writes: every such
 	// writer holds the answer's tuples for its later event (Change.Held), so they come after it.
 	failpoint.Queue(b, s.fails)
+	if s.change.storesAnswer() {
+		b.Queue("mark the answer of ask "+s.askID+" stored", `
+			insert into ask_tuples_stored (ask_id, tuples_stored_at)
+			values ($1::uuid, ($2::jsonb->>'at')::timestamptz)
+			on conflict (ask_id) do update set tuples_stored_at = excluded.tuples_stored_at
+		`, s.askID, s.answer)
+	}
 	b.Queue("write the answer state of ask "+s.askID, `
 		update asks
 		set state = $2,
 		    answer = case when $3 then answer else $4::jsonb end,
-		    resolution = case when $5 then resolution else $6::jsonb end,
-		    tuples_stored_at = case when $8 then ($4::jsonb->>'at')::timestamptz else tuples_stored_at end
+		    resolution = case when $5 then resolution else $6::jsonb end
 		where id = $1::uuid and ($7::text = '' or state = $7::text)
-	`, s.askID, s.change.State, s.change.KeepAnswer, s.answer, s.change.KeepResolution, s.resolution, s.change.From,
-		s.change.storesAnswer()).Exec(func(tag pgconn.CommandTag) error {
+	`, s.askID, s.change.State, s.change.KeepAnswer, s.answer, s.change.KeepResolution, s.resolution, s.change.From).Exec(func(tag pgconn.CommandTag) error {
 		if tag.RowsAffected() == 1 {
 			return nil
 		}

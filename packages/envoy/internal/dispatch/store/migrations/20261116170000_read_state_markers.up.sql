@@ -11,12 +11,12 @@
 --                      moment of the reading for a reply read by id, which stores no moment of its
 --                      own. Null for a row an older build wrote, and for one whose person or far
 --                      end lies past the store's address bound, which states no tuple.
--- A row is marked where tuples_stored_at is not null. The name and the type are asks' marker's
--- (20261116140001), the branch's other nullable marker: a moment rather than a flag, because the
--- moment is what tells which tuple the row projects, and for a reply read by id it is the one
--- record of when the reading was. user_threads' mark is two figures instead (marked_version and
--- marked_seq, 20261116160000), because its version is counted from the deliveries since the mark,
--- and none of these five holds a count.
+-- A row is marked where tuples_stored_at is not null. The name and the type are the ask's marker's
+-- (ask_tuples_stored.tuples_stored_at, 20261116140001), the branch's other moment marker: a moment
+-- rather than a flag, because the moment is what tells which tuple the row projects, and for a
+-- reply read by id it is the one record of when the reading was. user_threads' mark is two figures
+-- instead (marked_version and marked_seq, 20261116160000), because its version is counted from the
+-- deliveries since the mark, and none of these five holds a count.
 --
 -- A marker survives only this release's writer, as 20261116150000's and user_threads' do: every
 -- connection of this release's pool carries dispatch.store_marker_writer `on`
