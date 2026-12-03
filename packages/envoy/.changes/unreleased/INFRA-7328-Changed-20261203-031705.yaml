@@ -1,0 +1,17 @@
+kind: Changed
+body: |-
+  Dispatch holds every request to its route's caller rule in the router, before the route's
+  handler runs. Each route of `/api/v1` and `/api/v2`, each test hook and both sockets declare who
+  may call them (no credential, any signed-in caller, a bearer token, a person at a browser, a
+  credential that holds `person`, or `person` and `approve`, the caller's own session, the Legion
+  daemon, a CI job's results token, or a credential that names an author), and the server refuses
+  to start with a route that declares none. A caller the rule does not admit is refused before its
+  request's query, body or path ids are read, except the checks that judge a session or an actor
+  the body names, and the results and follower rules, which run after the project check. Every
+  answer to a valid request stays the one it was. Each route also names the owner operations its
+  handler may make, and an owner read or lookup its route does not name fails the request. The
+  kept answers of the issue event feeds and the comment lists, and their ETags, carry the reader's
+  sight, so no reader is served the bytes or a `304` of a list read under another reader's sight.
+time: 2026-12-03T03:17:05Z
+custom:
+    Issue: INFRA-7328

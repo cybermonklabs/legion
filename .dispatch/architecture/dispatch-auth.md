@@ -14,3 +14,5 @@ A personal token's list of projects applies to what the token reads and writes.
 `personalTokenActor` (`api/agent_tokens.go`) reads `agent_tokens.projects` with the token's row into `Credential.Projects`, and a read-only token's row reads as an empty list.
 So the token's viewer (`access.Resolve`) holds its list as it holds a broker token's: a list names which private projects the token reaches, a limited member's token as a full member's, and the token reaches no project its person does not see.
 That lookup and the record of the token's use run on the system store, before the request's viewer is resolved.
+
+Which of these credentials may call a route is the route's own declaration, which the API's router enforces before the route's handler runs (`callerRule`, `gateCallerRule`, `dispatch-api`): a browser sign-in or an Identity-Aware Proxy assertion is a person at a browser, and a personal token, a broker-issued token and the shared token are bearer tokens, each holding the OAuth scopes its row or its issuer gives it.
