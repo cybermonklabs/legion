@@ -340,7 +340,6 @@ var linksInQuery = sync.OnceValue(func() string {
 // (api's setStatementBudget), starts them with it too.
 const ClosureTag = "/* refs.Closure */\n"
 
-// taggedQueryer prefixes each statement with ClosureTag before forwarding it.
 type taggedQueryer struct{ store.Queryer }
 
 func (q taggedQueryer) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {

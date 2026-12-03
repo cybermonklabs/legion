@@ -8,10 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// BlockVersion is what the block index recorded of one block at one version of its document
-// (BlockIndexing.Queue writes document_block_texts and document_indexed_versions).
 type BlockVersion struct {
-	// Exists is whether the document has the version.
 	Exists bool
 	// Indexed is whether a block-aware build indexed the version, so its blocks' texts are on
 	// record; Earliest is the document's earliest indexed version, or 0 when none is.

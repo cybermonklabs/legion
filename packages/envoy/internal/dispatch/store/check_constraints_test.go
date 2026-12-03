@@ -206,6 +206,7 @@ var checkKinds = map[string]checkClass{
 	"legion_reads.legion_reads_bytes_check":                                           numericInvariant,
 	"legion_reads.legion_reads_check":                                                 rowInvariant,
 	"machine_login_revocations.machine_login_revocations_email_check":                 canonicalText,
+	"merge_window_verdicts.merge_window_verdicts_conclusion_check":                    onlySQL("mergewindow assigns the conclusion as the string literals success and failure inline; no Go set or constants hold them"),
 	"message_blocks.message_blocks_check":                                             rowInvariant,
 	"message_deliveries.message_deliveries_accepted_check":                            rowInvariant,
 	"messages.messages_issue_or_target":                                               rowInvariant,
