@@ -1834,20 +1834,23 @@ export function AgentsPage(): ReactNode {
               agents={agents}
               body={draft}
               chosenOpen={chosenOpen}
-              composed={composedBroadcast(
-                { ...composition, delivery },
-                { agents, current, refilling }
-              )}
-              defaulted={composition.delivery === null}
               delivery={delivery}
+              mode={{
+                composed: composedBroadcast(
+                  { ...composition, delivery },
+                  { agents, current, refilling }
+                ),
+                defaulted: composition.delivery === null,
+                kind: "broadcast",
+                onSend: (send) => {
+                  queue.enqueue(send);
+                  composition.sent();
+                },
+              }}
               onBody={composition.setDraft}
               onDelivery={composition.setDelivery}
               onChosenOpen={setChosenOpen}
               onDeselect={(sessionID) => select(sessionID, false)}
-              onSend={(send) => {
-                queue.enqueue(send);
-                composition.sent();
-              }}
               pageFoot
               selected={selected}
             />

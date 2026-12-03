@@ -182,12 +182,20 @@ const builder = {
   title: "Builder",
 } satisfies Agent;
 
+interface RenderedDialog {
+  readonly onClose: () => void;
+  readonly queryClient: QueryClient;
+  readonly restore: () => void;
+}
+
 /** The dialog over a registry of the Planner, the Reviewer and the Builder, with the app's keys
  *  bound to the window. */
-function renderDialog(agents = [planner, reviewer, builder]) {
-  const queryClient = new QueryClient({
+function renderDialog(
+  agents = [planner, reviewer, builder],
+  queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
-  });
+  })
+): RenderedDialog {
   const onClose = jest.fn();
   const listAgents = spyOn(api, "listAgents").mockResolvedValue(agents);
   const view = render(
@@ -473,6 +481,35 @@ test.each([
   }
 );
 
+test.each(["/btw", "/aside"])(
+  "a one-recipient issue comment refuses %s without text",
+  async (command) => {
+    const user = userEvent.setup();
+    const dialog = renderDialog();
+    const listIssues = mockIssueList();
+    const createComment = spyOn(api, "createComment");
+    try {
+      await pickRecipients(user, ["Planner"]);
+      await pickIssue(user);
+      const field = screen.getByRole("textbox", { name: "Comment" });
+      await user.clear(field);
+      await write(user, "Comment", `${command} `);
+      const send = screen.getByRole("button", { name: "Send" });
+      expect(send).toHaveAttribute("aria-disabled", "true");
+      expect(screen.getByText(`Type the message after ${command}.`)).toBeVisible();
+      await user.click(send);
+      await user.click(field);
+      await user.keyboard("{Control>}{Enter}{/Control}");
+      expect(field).toHaveValue(`${command} `);
+      expect(createComment).not.toHaveBeenCalled();
+    } finally {
+      listIssues.mockRestore();
+      createComment.mockRestore();
+      dialog.restore();
+    }
+  }
+);
+
 test("an unlisted recipient's warning distinguishes issue comments from broadcasts", async () => {
   const user = userEvent.setup();
   const dialog = renderDialog();
@@ -700,14 +737,61 @@ test.each([1, 2])("Cancel, Escape and the backdrop hold while sending to %i", as
   }
 });
 
-test.each(["broadcast", "issue comment"] as const)(
+test("Discard clears a refused comment before Compose opens again", async () => {
+  const user = userEvent.setup();
+  let dialog = renderDialog();
+  const listIssues = mockIssueList();
+  const refusal = "The comment was refused";
+  const createComment = spyOn(api, "createComment").mockRejectedValue(
+    new ApiError(400, { code: "COMMENT_REFUSED", error: refusal })
+  );
+  const createAgentMessage = spyOn(api, "createAgentMessage").mockImplementation(
+    async (session, input) => message(session, input.body, [attempt(session, "sent")])
+  );
+  const getMessageThread = spyOn(api, "getMessageThread").mockReturnValue(new Promise(() => {}));
+  try {
+    await pickRecipients(user, ["Planner"]);
+    await pickIssue(user);
+    await write(user, "Comment", "Status, please.");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await screen.findByText(`Couldn't send — ${refusal}`);
+    const cancel = screen.getByRole("button", { name: "Cancel" });
+    await waitFor(() => expect(cancel).not.toHaveAttribute("aria-disabled", "true"));
+    await user.click(cancel);
+    await user.click(screen.getByRole("button", { name: "Discard" }));
+    expect(dialog.onClose).toHaveBeenCalledTimes(1);
+
+    dialog.restore();
+    dialog = renderDialog(undefined, dialog.queryClient);
+    await pickRecipients(user, ["Planner"]);
+    expect(screen.getByRole("textbox", { name: "Comment" })).toHaveValue("");
+    expect(screen.queryByText(`Couldn't send — ${refusal}`)).not.toBeInTheDocument();
+    const body = "This draft is new.";
+    await write(user, "Comment", body);
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await screen.findByRole("region", { name: "Where your message went" });
+    expect(createAgentMessage).toHaveBeenCalledTimes(1);
+    expect(createAgentMessage.mock.calls[0]?.[1].body).toBe(body);
+  } finally {
+    dialog.restore();
+    listIssues.mockRestore();
+    createComment.mockRestore();
+    createAgentMessage.mockRestore();
+    getMessageThread.mockRestore();
+  }
+});
+
+test.each(["broadcast", "two-recipient issue comment", "one-recipient issue comment"] as const)(
   "a resumed %s refusal offers the original text and a keyed retry without the dialog",
   async (kind) => {
+    const single = kind === "one-recipient issue comment";
+    const boxName = single ? "Comment" : "Broadcast message";
     const user = userEvent.setup();
     const dialog = renderDialog();
     const listIssues = mockIssueList();
     const word = "Keep this original draft.";
     const out = Promise.withResolvers<never>();
+    const resumed = Promise.withResolvers<never>();
     const sent =
       kind === "broadcast"
         ? broadcast(word, [planner.session_id, reviewer.session_id], () => [])
@@ -717,23 +801,25 @@ test.each(["broadcast", "issue comment"] as const)(
         bounds.sent?.(request);
         return out.promise;
       })
-      .mockRejectedValueOnce(new ApiError(400, { code: "SEND_REFUSED", error: "Send refused" }))
+      .mockReturnValueOnce(resumed.promise)
       .mockResolvedValueOnce(sent);
     let reload: RenderResult | undefined;
+    let reopened: RenderedDialog | undefined;
     try {
       dialog.queryClient.setQueryData(["whoami"], {
         event_head: "0",
         kind: "user",
         login: "alice",
       });
-      await pickRecipients(user, ["Planner", "Reviewer"]);
-      if (kind === "issue comment") await pickIssue(user);
-      await write(user, "Broadcast message", word);
-      await user.click(screen.getByRole("button", { name: "Send to 2" }));
+      await pickRecipients(user, single ? ["Planner"] : ["Planner", "Reviewer"]);
+      if (kind !== "broadcast") await pickIssue(user);
+      if (single) await user.clear(screen.getByRole("textbox", { name: boxName }));
+      await write(user, boxName, word);
+      await user.click(screen.getByRole("button", { name: single ? "Send" : "Send to 2" }));
       await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
       const held = screen.getByRole("button", { name: "Sending…" });
       await user.click(held);
-      await user.click(screen.getByRole("textbox", { name: "Broadcast message" }));
+      await user.click(screen.getByRole("textbox", { name: boxName }));
       await user.keyboard("{Control>}{Enter}{/Control}");
       expect(send).toHaveBeenCalledTimes(1);
       const [request, bounds] = send.mock.calls[0] ?? [];
@@ -754,14 +840,37 @@ test.each(["broadcast", "issue comment"] as const)(
         </QueryClientProvider>
       );
       act(() => writesOf(client).resume("alice"));
+      await waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+      expect(screen.queryByRole("dialog")).toBeNull();
+      const freshDraft = "A new draft.";
+      if (single) {
+        // Reopen on the same address while the old send is still out.
+        reopened = renderDialog(undefined, client);
+        await pickRecipients(user, ["Planner"]);
+        await pickIssue(user);
+        await user.clear(screen.getByRole("textbox", { name: boxName }));
+        await write(user, boxName, freshDraft);
+        expect(screen.getByRole("button", { name: "Send" })).not.toHaveAttribute("aria-disabled");
+      }
+      resumed.reject(new ApiError(400, { code: "SEND_REFUSED", error: "Send refused" }));
       const indicator = await screen.findByRole("region", { name: "Pending changes" });
       await within(indicator).findByText(/Not saved:.*Send refused/);
       expect(within(indicator).getByText(word)).toBeVisible();
       expect(within(indicator).getByRole("button", { name: "Copy your text" })).toBeVisible();
-      expect(screen.queryByRole("dialog")).toBeNull();
-      expect(send).toHaveBeenCalledTimes(2);
       expect(JSON.stringify(send.mock.calls[1]?.[0]?.body)).toBe(JSON.stringify(request?.body));
       expect(send.mock.calls[1]?.[1]?.key).toBe(bounds?.key);
+
+      if (reopened !== undefined) {
+        const pane = within(screen.getByRole("dialog", { name: "New message" }));
+        expect(pane.getByRole("textbox", { name: boxName })).toHaveValue(freshDraft);
+        expect(pane.queryByText(/Send refused/)).not.toBeInTheDocument();
+        await user.click(pane.getByRole("button", { name: "Cancel" }));
+        await user.click(pane.getByRole("button", { name: "Discard" }));
+        expect(reopened.onClose).toHaveBeenCalledTimes(1);
+        reopened.restore();
+        reopened = undefined;
+        expect(within(indicator).getByText(word)).toBeVisible();
+      }
 
       await user.click(within(indicator).getByRole("button", { name: "Retry" }));
       await waitFor(() => expect(indicator).not.toBeInTheDocument());
@@ -769,6 +878,7 @@ test.each(["broadcast", "issue comment"] as const)(
       expect(send.mock.calls[2]?.[0]).toEqual(send.mock.calls[1]?.[0]);
       expect(send.mock.calls[2]?.[1]?.key).not.toBe(bounds?.key);
     } finally {
+      reopened?.restore();
       reload?.unmount();
       if (reload === undefined) dialog.restore();
       listIssues.mockRestore();
@@ -1009,44 +1119,53 @@ test("Send's hold ends at the write deadline", async () => {
   }
 });
 
-// The message stays across one recipient, two and back, even where a send to that one session is
-// held under the dialog's send key: refused here. The composer mounted again for that session
-// takes the dialog's message, not the refused send's draft, and Send sends what the field holds.
-test("the message stays over a refused send to one as the recipients change", async () => {
-  const user = userEvent.setup();
-  const refusedMessage = "the session refuses this message";
-  const createAgentMessage = spyOn(api, "createAgentMessage")
-    .mockRejectedValueOnce(new ApiError(400, { code: "MESSAGE_REFUSED", error: refusedMessage }))
-    .mockImplementation(async (session, input) =>
-      message(session, input.body, [attempt(session, "sent")])
+test.each(["a direct message", "an issue comment"] as const)(
+  "the draft stays usable when the recipients change after Dispatch refuses %s",
+  async (kind) => {
+    const user = userEvent.setup();
+    const onIssue = kind === "an issue comment";
+    const refusedMessage = "Dispatch refused this message";
+    const refusal = new ApiError(400, { code: "SEND_REFUSED", error: refusedMessage });
+    const createComment = spyOn(api, "createComment").mockRejectedValue(refusal);
+    const createAgentMessage = spyOn(api, "createAgentMessage").mockImplementation(
+      async (session, input) => message(session, input.body, [attempt(session, "sent")])
     );
-  const getMessageThread = spyOn(api, "getMessageThread").mockReturnValue(new Promise(() => {}));
-  const dialog = renderDialog();
-  try {
-    await pickRecipients(user, ["Planner"]);
-    await write(user, "Comment", "Status, please.");
-    await user.click(screen.getByRole("button", { name: "Send" }));
-    await screen.findByText(`Couldn't send — ${refusedMessage}`);
+    if (!onIssue) createAgentMessage.mockRejectedValueOnce(refusal);
+    const getMessageThread = spyOn(api, "getMessageThread").mockReturnValue(new Promise(() => {}));
+    const listIssues = mockIssueList();
+    const dialog = renderDialog();
+    try {
+      await pickRecipients(user, ["Planner"]);
+      await write(user, "Comment", "Status, please.");
+      if (onIssue) await pickIssue(user);
+      await user.click(screen.getByRole("button", { name: "Send" }));
+      await screen.findByText(`Couldn't send — ${refusedMessage}`);
 
-    await pickRecipients(user, ["Reviewer"]);
-    const broadcastBox = screen.getByRole("textbox", { name: "Broadcast message" });
-    expect(broadcastBox).toHaveValue("Status, please.");
-    await write(user, "Broadcast message", " Edited.");
-    const edited = (broadcastBox as HTMLTextAreaElement).value;
-    expect(edited).not.toBe("Status, please.");
-    await user.click(screen.getByTitle("Remove Reviewer from this broadcast"));
+      await pickRecipients(user, ["Reviewer"]);
+      const broadcastBox = screen.getByRole("textbox", { name: "Broadcast message" });
+      expect(broadcastBox).toHaveValue("Status, please.");
+      if (onIssue) await pickIssue(user, "No issue");
+      await write(user, "Broadcast message", " Edited.");
+      const edited = (broadcastBox as HTMLTextAreaElement).value;
+      expect(edited).not.toBe("Status, please.");
+      await user.click(screen.getByTitle("Remove Reviewer from this broadcast"));
 
-    expect(screen.getByRole("textbox", { name: "Comment" })).toHaveValue(edited);
-    await user.click(screen.getByRole("button", { name: "Send" }));
-    await screen.findByRole("region", { name: "Where your message went" });
-    expect(createAgentMessage).toHaveBeenCalledTimes(2);
-    expect(createAgentMessage.mock.calls[1]?.[1].body).toBe(edited);
-  } finally {
-    createAgentMessage.mockRestore();
-    getMessageThread.mockRestore();
-    dialog.restore();
+      expect(screen.getByRole("textbox", { name: "Comment" })).toHaveValue(edited);
+      const send = screen.getByRole("button", { name: "Send" });
+      expect(send).not.toHaveAttribute("aria-disabled");
+      await user.click(send);
+      await screen.findByRole("region", { name: "Where your message went" });
+      expect(createAgentMessage).toHaveBeenCalledTimes(onIssue ? 1 : 2);
+      expect(createAgentMessage.mock.calls.at(-1)?.[1].body).toBe(edited);
+    } finally {
+      createComment.mockRestore();
+      createAgentMessage.mockRestore();
+      getMessageThread.mockRestore();
+      listIssues.mockRestore();
+      dialog.restore();
+    }
   }
-});
+);
 
 // While a send to one is out, the recipients are held as a broadcast's are: a change of them
 // would take the composer whose Send is out off the page, and its outcome with it.

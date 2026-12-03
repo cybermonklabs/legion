@@ -418,18 +418,38 @@ export function restoredDraft({ body, mentions, replacement }: KeptDraft): SentD
   return { body: written, replacement };
 }
 
-/** The Inbox dialog has no mounted composer to own a multi-recipient comment after reload. */
+/** The Inbox dialog's multi-recipient issue comment. */
 export const INBOX_COMPOSE_COMMENT_KEY = ["inbox-compose-comment"] as const;
+
+const INBOX_COMPOSE_SEND_PREFIX = ["agent-composer", "inbox-compose"] as const;
+
+/** A one-recipient Inbox Compose send. Keep this name readable across reloads and separate from
+ *  the Agents row's send (`agentSendKey`) and the Inbox reading pane's reply (`threadSendKey`). */
+export function composeSendKey(sessionId: string): readonly string[] {
+  return [...INBOX_COMPOSE_SEND_PREFIX, sessionId];
+}
+
+/** With no dialog after a reload, Pending changes owns its issue comments. Direct messages
+ *  still belong to the recipient's session. */
+function isInboxComposeIssueComment({ mutationKey, request }: ComposerSend): boolean {
+  return (
+    request.owner.kind === "issue" &&
+    ((mutationKey.length === INBOX_COMPOSE_COMMENT_KEY.length &&
+      mutationKey[0] === INBOX_COMPOSE_COMMENT_KEY[0]) ||
+      (mutationKey.length === INBOX_COMPOSE_SEND_PREFIX.length + 1 &&
+        partialMatchKey(mutationKey, INBOX_COMPOSE_SEND_PREFIX)))
+  );
+}
 
 /**
  * A composer's send, one write of the store per press (`Writes`), kept across a reload with its
  * name, its request and its draft, and the request a stopped send went out as while its draft is
  * carried elsewhere (`stoppedSend`). A send to one session is ordered on that session
  * (`session:<id>`), so two presses reach it in press order, each once. A send that lands
- * refreshes what it wrote whether or not a composer is mounted (`refreshAfter`). Each send also
- * holds its name in TanStack's mutation cache - under `pastDeadlineKey` once past its deadline -
- * so a host's hold on the name (`useSending`) counts it; its `untilDeadline` hold lets go at the
- * deadline.
+ * refreshes what it wrote whether or not a composer is mounted (`refreshAfter`). A send a
+ * composer owns also holds its name in TanStack's mutation cache, under `pastDeadlineKey` once
+ * past its deadline, so a host's hold on the name (`useSending`) counts it. Its `untilDeadline`
+ * hold ends at the deadline.
  */
 export const composerSend = defineWriteKind<ComposerSend, KeptComposerSend>({
   draft: (write) => write.detail.draft.draft.body,
@@ -442,8 +462,7 @@ export const composerSend = defineWriteKind<ComposerSend, KeptComposerSend>({
   kept: keptComposerSend,
   landed: (client, write) => refreshAfter(client, write.detail.request),
   name: "composer",
-  recoverInIndicator: ({ mutationKey }) =>
-    mutationKey.length === 1 && mutationKey[0] === INBOX_COMPOSE_COMMENT_KEY[0],
+  recoverInIndicator: isInboxComposeIssueComment,
   restore: ({ draft, mutationKey, request, stoppedSend }) => ({
     draft: { ask: draft.ask, draft: restoredDraft(draft.draft) },
     mutationKey,
@@ -453,6 +472,7 @@ export const composerSend = defineWriteKind<ComposerSend, KeptComposerSend>({
   resume: ({ request }, wire) =>
     wire === null ? sendAttempt(request) : (bounds) => api.send(wire, bounds),
   started: (client, write, settled, late) => {
+    if (write.presentation === "indicator" && isInboxComposeIssueComment(write.detail)) return;
     const name = write.detail.mutationKey;
     if (late) {
       hold(client, pastDeadlineKey(name), () => settled);
@@ -478,6 +498,10 @@ const views = new WeakMap<Write, HeldSend>();
  *  stopped send whose draft the reader has carried to another address reads as stopped there in
  *  words of its own (`SendMovedError`): the first write may have been delivered where it went. */
 function heldSend(write: Write<ComposerSend>): HeldSend | undefined {
+  // A newly opened Inbox dialog cannot take or act on a recovered write.
+  if (write.presentation === "indicator" && isInboxComposeIssueComment(write.detail)) {
+    return undefined;
+  }
   let held = views.get(write);
   if (held !== undefined) return held;
   const base = {

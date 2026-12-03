@@ -1,5 +1,5 @@
 import { MAX_COMMENT_MENTIONS } from "@legion/contracts/dispatch-tools-constants";
-import { type MutationKey, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, type RefObject, useLayoutEffect, useRef, useState } from "react";
 
 import { api } from "../../api/client";
@@ -32,7 +32,11 @@ import { AgentIssuePicker, AgentMessageComposer } from "../agents/AgentMessageCo
 import { AgentRecipientList } from "../agents/AgentRecipientList";
 import { BroadcastComposer } from "../agents/BroadcastComposer";
 import { compositionDelivery, useBroadcastComposition } from "../agents/broadcast-composition";
-import { type BroadcastRequest, composedBroadcast } from "../agents/broadcast-plan";
+import {
+  type BroadcastPlan,
+  type BroadcastRequest,
+  composedBroadcast,
+} from "../agents/broadcast-plan";
 import {
   type BroadcastSend,
   broadcastWrite,
@@ -41,7 +45,12 @@ import {
 } from "../agents/broadcast-queue";
 import { COMPOSER_WORDS } from "../conversation/composer-words";
 import { deliveryOutcomeState, queuedWait } from "../conversation/delivery";
-import { composerSend, INBOX_COMPOSE_COMMENT_KEY } from "../conversation/held-sends";
+import {
+  composerSend,
+  composeSendKey,
+  INBOX_COMPOSE_COMMENT_KEY,
+  useHeldSends,
+} from "../conversation/held-sends";
 import { DiscardDraftPrompt, type HostDraft } from "../conversation/MentionComposer";
 import {
   deliveryPlan,
@@ -49,6 +58,7 @@ import {
   type SentRequest,
   sendAttempt,
 } from "../conversation/send-request";
+import { DELIVERY_COMMANDS } from "../conversation/send-words";
 import { useAgents } from "../conversation/useAgents";
 import { AgentName, AgentUnresponsiveNote, UNRESPONSIVE_KEEPS_MESSAGES } from "../refs/AgentName";
 import { partyMention } from "../refs/party-mention";
@@ -59,13 +69,6 @@ import { StopTrying } from "../writes/StopTrying";
 import { type Shape, shape } from "../writes/tab-storage";
 import { useWriteSelection, useWrites } from "../writes/write-store";
 import { KEYED_SEND_LATE_TEXT } from "../writes/write-words";
-
-/** The name of the dialog's send to one session: `agentSendKey`'s shape with the dialog named in
- *  it, so a send from here never takes or clears the Agents row's box (`agentSendKey`) or the
- *  Inbox reading pane's Agent reply box (`threadSendKey`), and no hold of theirs reads it. */
-function composeSendKey(sessionID: string): MutationKey {
-  return ["agent-composer", "inbox-compose", sessionID];
-}
 
 /** A broadcast the dialog sends, as the write store keeps it across a reload. */
 interface ComposedSend {
@@ -96,8 +99,14 @@ function issueCommentDraft(
   agents: ReadonlyMap<string, Agent>,
   mode: "picked" | "typed"
 ): { body: string; parties: DraftParties; refusal: string | null } {
-  const prose = mode === "typed" ? deliveryPlan(body, "steer").body : body;
+  const plan = mode === "typed" ? deliveryPlan(body, "steer") : undefined;
+  const prose = plan?.body ?? body;
   const written = draftParties(prose);
+  if (plan?.delivery !== undefined && plan.delivery !== "steer" && prose.trim() === "") {
+    const { after, before } = COMPOSER_WORDS.refusals.afterCommand;
+    const refusal = `${before}${DELIVERY_COMMANDS[plan.delivery]}${after}`;
+    return { body, parties: written, refusal };
+  }
   const missing: string[] = [];
   for (const sessionId of recipients) {
     const target = `session:${sessionId}`;
@@ -348,6 +357,7 @@ const STATE_WORDS: Record<RecipientState, string> = {
 export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
   const dialog = useDialog<HTMLDivElement>({ onClose: () => closeOrAsk(), open: true });
   const writes = useWrites();
+  const heldSends = useHeldSends();
   const { agents, current, refilling } = useAgents(true, true);
   // Every registry row a recipient was last listed with: a picked session the newest answer no
   // longer lists keeps its title and what it advertised.
@@ -382,8 +392,21 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
   const oneHold = useSending(oneSendKey);
   const sending = out !== null || oneHold.sending;
   const sendingNow = () => outNow.current || oneHold.sendingNow();
+  const discardOneRefusal = () => {
+    if (one === undefined) return;
+    const held = heldSends.get(oneSendKey);
+    if (held?.status === "refused") writes.discard(held.id);
+  };
   const closeIfIdle = () => {
-    if (!sendingNow()) onClose();
+    if (sendingNow()) return;
+    discardOneRefusal();
+    onClose();
+  };
+  const changeRecipients = (next: string[]) => {
+    if (sendingNow()) return;
+    // The dialog keeps the text. A refusal stays with its mounted composer, not a later address.
+    if (next.length !== 1 || next[0] !== one) discardOneRefusal();
+    composition.setSelected(() => new Set(next));
   };
   /** Escape, Cancel and a click on the backdrop do nothing while a send is out.
    *  Over a message not yet sent they ask `Discard draft?`, as the one-recipient composer does
@@ -392,7 +415,7 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
   const closeOrAsk = () => {
     if (sendingNow()) return;
     if (sent !== null || body.trim() === "" || confirmingDiscard) {
-      onClose();
+      closeIfIdle();
       return;
     }
     const active = document.activeElement;
@@ -430,7 +453,6 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
   const selected = composition.selected;
   // The mode the dialog shows and sends, by the Agents page's rule (`compositionDelivery`).
   const delivery = compositionDelivery(composition, agents);
-  const composed = composedBroadcast({ ...composition, delivery }, { agents, current, refilling });
   const commentOwner = issueKey === "" ? undefined : { issueKey, kind: "issue" as const };
   const preparedComment =
     commentOwner !== undefined && recipients.length > 1
@@ -458,12 +480,11 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
     setOut(key);
   };
 
-  const sendBroadcast = (send: BroadcastSend) => {
+  const sendBroadcast = (send: BroadcastSend, plan: BroadcastPlan) => {
     if (sendingNow()) return;
     beginSend(send.key);
     composition.pressed();
-    const planned = new Map(composed.plan.excluded.map((item) => [item.sessionID, item.reason]));
-    const order = recipients;
+    const planned = new Map(plan.excluded.map((item) => [item.sessionID, item.reason]));
     writes
       .run({
         ...broadcastWrite(send),
@@ -475,7 +496,7 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
         (answer) => {
           outNow.current = false;
           setOut(null);
-          setSent({ answer, kind: "broadcast", order, planned });
+          setSent({ answer, kind: "broadcast", order: send.selected, planned });
         },
         (error: unknown) => {
           const refused = error instanceof Error ? error : new Error(String(error));
@@ -598,19 +619,8 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
         <BroadcastComposer
           agents={agents}
           body={body}
-          composed={composed}
-          defaulted={composition.delivery === null}
           delivery={delivery}
           held={out !== null}
-          issueComment={
-            commentOwner === undefined || preparedComment === undefined
-              ? undefined
-              : {
-                  issueKey: commentOwner.issueKey,
-                  limitRefusal: preparedComment.refusal,
-                  onSend: sendIssueComment,
-                }
-          }
           issuePicker={
             <AgentIssuePicker
               box={broadcastBox}
@@ -619,6 +629,24 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
               sending={out !== null}
               sendingNow={sendingNow}
             />
+          }
+          mode={
+            commentOwner === undefined || preparedComment === undefined
+              ? {
+                  composed: composedBroadcast(
+                    { ...composition, delivery },
+                    { agents, current, refilling }
+                  ),
+                  defaulted: composition.delivery === null,
+                  kind: "broadcast",
+                  onSend: sendBroadcast,
+                }
+              : {
+                  issueKey: commentOwner.issueKey,
+                  kind: "comment",
+                  limitRefusal: preparedComment.refusal,
+                  onSend: sendIssueComment,
+                }
           }
           onBody={setBody}
           onDelivery={composition.setDelivery}
@@ -629,7 +657,6 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
               return next;
             })
           }
-          onSend={sendBroadcast}
           selected={selected}
         />
         {outWrite?.status === "late" ? (
@@ -679,7 +706,7 @@ export function ComposeDialog({ onClose }: { onClose: () => void }): ReactNode {
                 // would take the composer whose Send is out off the page, and its outcome with it.
                 disabled={sending}
                 label="Recipients"
-                onChange={(next) => composition.setSelected(() => new Set(next))}
+                onChange={changeRecipients}
                 selected={recipients}
                 triggerClassName={`min-h-11 w-full rounded-lg border px-3 py-2 text-left text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`}
               />

@@ -40,7 +40,9 @@ With no issue picked, Send makes one `POST /api/v1/agents/{session_id}/messages`
 With an issue picked, Send makes one `POST /api/v1/issues/{key}/comments` that mentions each recipient and refuses more than `MAX_COMMENT_MENTIONS` distinct deliverable parties before writing.
 The Go API enforces the same limit through the generated `contracts.MaxCommentMentions`.
 The dialog stays open until the send settles.
-After a reload, the shell's pending-write indicator shows a resumed multi-recipient send and offers its draft and Retry if it fails.
+After a reload, the shell's **Pending changes** shows resumed issue comments and broadcasts from the dialog.
+If a resumed send fails, **Pending changes** offers its draft and Retry.
+A resumed direct message stays in the recipient's session thread.
 The send's answer shows each recipient's outcome, which the dialog updates from the stored message, broadcast or comment when the delivery changes.
 
 `features/inbox/ApprovalRequestReview.tsx` approves the whole request at the revision the pane drew.

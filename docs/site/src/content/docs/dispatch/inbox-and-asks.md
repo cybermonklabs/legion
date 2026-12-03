@@ -356,8 +356,9 @@ its error, or left out with its reason. It updates as each delivery settles. **D
 dialog and puts the focus back where you were: the **New message** control, or the row you were
 on.
 
-If you reload while a message to several recipients is on its way and it fails, **Pending changes**
-shows the error and lets you copy your text or retry the send.
+After a reload, **Pending changes** shows the error if an issue comment or broadcast fails to send.
+You can copy your draft or retry there.
+For a direct message, check the recipient's session thread.
 
 ## Answering an ask
 
