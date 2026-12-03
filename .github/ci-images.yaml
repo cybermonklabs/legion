@@ -125,6 +125,14 @@ images:
     tag: seaweedfs-3.97-bb05d66d
     digest: sha256:bb05d66d2963b1cc48073190781c3dd29e2c4c88a2ae2986bf58e38c86d89c6e
 
+  # SeaweedFS 4.41, the first release whose filer's local metadata subscription has no lost
+  # wake-up (INFRA-7444, C-TESTS3-FILER-LOST-WAKEUP). It goes in alone, as this file's header
+  # says; a later push moves tests3.Image and the browser image's weed stage onto it and deletes
+  # the 3.97 row above.
+  - upstream: docker.io/chrislusf/seaweedfs:4.41
+    tag: seaweedfs-4.41-43b768cd
+    digest: sha256:43b768cd62b00d132439cda881b93fd1adebf1b315e996e794087743821d771d
+
   # The busybox of the kind proofs (scripts/e2e/lib/kind-sandbox.sh's kind_busybox): their gvisor
   # check pod, and the container shared-clone-kind.sh runs its launch driver in, on the kind
   # network. e2e.yaml runs shared-clone-kind.sh on a dispatch.
