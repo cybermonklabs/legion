@@ -529,7 +529,7 @@ async function heldFrameSession() {
     /** Queues a frame the notifier holds, then, behind it, the outage notice of a follow whose
      *  registration the listener refuses: the refusal tells the session as it is answered, so
      *  the notice is queued once the follow settles. Answers the frame's delivery. */
-    noticeBehindHeldFrame: async (): Promise<{ readonly delivered: Promise<boolean> }> => {
+    noticeBehindHeldFrame: async () => {
       const delivered = channel.delivery.enqueue(
         { subject: directSubject, raw: deliveryRaw },
         openDelivery,

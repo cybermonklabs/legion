@@ -335,6 +335,7 @@ async function paneSendHarness(
   options: {
     readonly host?: "Claude Code" | "Codex"
     readonly acceptGate?: { readonly messageId: string; readonly waiting: Promise<void> }
+    readonly acceptedBody?: string
     readonly replyGate?: Promise<void>
     readonly pictureGate?: Promise<void>
   } = {},
@@ -348,6 +349,7 @@ async function paneSendHarness(
   const sideTurns: string[] = []
   const pictureReads: string[] = []
   const writes: ChannelNotification[] = []
+  const modCalls: ModCallName[] = []
   const firstWrite = Promise.withResolvers<void>()
   const secondWrite = Promise.withResolvers<void>()
   const notifier: ChannelNotifier = {
@@ -389,9 +391,10 @@ async function paneSendHarness(
       return Response.json({
         message_id: messageId,
         body:
-          options.pictureGate === undefined
+          options.acceptedBody ??
+          (options.pictureGate === undefined
             ? `stored ${messageId}`
-            : `stored ${messageId} ![picture](dispatch://agent/ses_claude/artifact/picture@v1)`,
+            : `stored ${messageId} ![picture](dispatch://agent/ses_claude/artifact/picture@v1)`),
         delivery: "steer",
       })
     }),
@@ -407,6 +410,7 @@ async function paneSendHarness(
       link: {
         connected: () => true,
         request: (name) => {
+          modCalls.push(name)
           if (name === "model.fork") sideTurns.push(name)
           return Promise.reject(new Error(`unexpected mod request: ${name}`))
         },
@@ -467,9 +471,11 @@ async function paneSendHarness(
       accepts,
       channel,
       firstWrite,
+      modCalls,
       move,
       nats,
       pictureReads,
+      registrations,
       replies,
       secondWrite,
       sideTurns,
@@ -760,6 +766,70 @@ for (const host of ["Claude Code", "Codex"] as const) {
       await stop()
     }
   })
+
+  test(`a closed ${host} relay refuses an accepted slash command before settling it`, async () => {
+    const reply = Promise.withResolvers<void>()
+    const {
+      accepts,
+      firstWrite,
+      modCalls,
+      move,
+      nats,
+      replies,
+      secondWrite,
+      stateDirectory,
+      stop,
+      writes,
+    } = await paneSendHarness({ host, acceptedBody: "/compact", replyGate: reply.promise })
+    const recipient = "ses_claude"
+    // The frame says "Run the migration". Only Dispatch's accepted body is a command.
+    const command = listenerSend("command", { messageId: FIRST_SEND, recipient })
+    try {
+      relayed(nats, 1, deliveryRaw)
+      await waitFor(async () => writes.length === 1, "the old session's card to start writing")
+      relayed(nats, 2, command)
+      await waitFor(async () => accepts.length === 1, "Dispatch to take the slash command accept")
+      expect(accepts[0]?.request).toEqual({ actor: { kind: "session", id: recipient } })
+      expect(replies).toEqual([])
+      expect(modCalls).toEqual([])
+
+      await move("ses_new")
+      await waitFor(async () => replies.length === 1, "the slash command refusal to reach Dispatch")
+      const refusal = {
+        messageId: FIRST_SEND,
+        query: "",
+        request: {
+          actor: { kind: "session", id: recipient },
+          attempt: 1,
+          error: "The message was not sent: this session closed before the command ran.",
+        },
+      }
+      expect(replies).toEqual([refusal])
+      expect(nats.repliesOn("_INBOX.2")).toEqual(["received"])
+      expect(writes.map(({ eventId }) => eventId)).toEqual(["evt-42"])
+      reply.resolve()
+      expect(await nats.settled("_INBOX.2")).toBe("done")
+      expect(
+        (await readUserTurnState(userTurnStateFile(stateDirectory, recipient))).closed_commands,
+      ).toEqual([[handledAttemptKey(FIRST_SEND, 1), "answered"]])
+
+      await move(recipient)
+      firstWrite.resolve()
+      secondWrite.resolve()
+      // A rebuilt consumer can resend a frame it did not save the ACK for.
+      relayed(nats, 3, command, recipient, 2)
+      relayed(nats, 4, roleForwardRaw)
+      expect(await nats.settled("_INBOX.3")).toBe("done")
+      expect(await nats.settled("_INBOX.4")).toBe("done")
+      expect(writes.map(({ eventId }) => eventId)).toEqual(["evt-42", "evt-role-7"])
+      expect(modCalls).toEqual([])
+      expect(accepts.map(({ messageId }) => messageId)).toEqual([FIRST_SEND])
+      expect(replies).toEqual([refusal])
+    } finally {
+      reply.resolve()
+      await stop()
+    }
+  })
 }
 
 for (const stop of ["shutdown", "a return to the same session id"] as const) {
@@ -847,6 +917,53 @@ for (const stop of ["shutdown", "a return to the same session id"] as const) {
     }
   })
 }
+
+test("shutdown unregisters while Dispatch holds an accept and starts no queued work", async () => {
+  const accept = Promise.withResolvers<void>()
+  const { accepts, channel, firstWrite, nats, registrations, replies, stop, writes } =
+    await paneSendHarness({ acceptGate: { messageId: FIRST_SEND, waiting: accept.promise } })
+  const recipient = "ses_claude"
+  let shutdown: Promise<void> | undefined
+  try {
+    relayed(nats, 1, deliveryRaw)
+    await waitFor(async () => writes.length === 1, "the host to receive the first card")
+    relayed(nats, 2, listenerSend("accepting", { messageId: FIRST_SEND, recipient }))
+    relayed(nats, 3, listenerSend("waiting", { messageId: SECOND_SEND, recipient }))
+    await waitFor(
+      async () => accepts.length === 1 && nats.repliesOn("_INBOX.3").includes("received"),
+      "one accept on the wire and another queued",
+    )
+
+    let stopped = false
+    shutdown = channel.shutdown().then(() => {
+      stopped = true
+    })
+    await waitFor(
+      async () => registrations.includes(`unregister ${recipient}`),
+      "the registry DELETE while Dispatch still holds the accept",
+    )
+    await waitFor(async () => stopped, "shutdown to finish while Dispatch still holds the accept")
+    expect(nats.repliesOn("_INBOX.2")).toEqual(["received"])
+    expect(nats.repliesOn("_INBOX.3")).toEqual(["received", "nak"])
+    expect(replies).toEqual([])
+
+    accept.resolve()
+    firstWrite.resolve()
+    await channel.delivery.enqueue(
+      {
+        subject: "notifications.dispatch.issue.CORE-1.comment",
+        raw: commentEventRaw("comment.created", "quiet-barrier", { body: "not shown" }, true),
+      },
+      openDelivery,
+    )
+    expect(accepts.map(({ messageId }) => messageId)).toEqual([FIRST_SEND])
+    expect(writes.map(({ eventId }) => eventId)).toEqual(["evt-42"])
+  } finally {
+    accept.resolve()
+    await shutdown
+    await stop()
+  }
+})
 
 test("a Dispatch Retry the listener re-sends under the same dedupe key reaches Claude once", async () => {
   const nats = new FakeNats()

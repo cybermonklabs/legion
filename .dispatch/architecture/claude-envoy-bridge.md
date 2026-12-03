@@ -12,9 +12,14 @@ An ordered queue hands the accepted turns and cards to Claude Code.
 For a frame that writes to the conversation, the channel waits for confirmation and records the delivery before answering `done`.
 Typed commands and live BTW do not wait for a conversation write.
 Shutdown and `/clear` prevent the old relay from starting another accept or host handoff, even if the process resumes the same session id.
+Shutdown starts registry removal without waiting for Dispatch accepts or replies.
+The channel gives closed relay replies the same settling budget as pending registry writes, in parallel, before draining NATS.
 If the relay closes before handoff, the channel replies to each confirmed plain Send or Aside as the original recipient.
 The reply says the agent did not see the message and can receive it if the original session resumes.
 The listener keeps the frame so it can return as a card.
+The channel refuses an accepted slash command as the original recipient and settles its frame after Dispatch records the refusal.
+The channel keeps the refusal status by session and attempt, without storing command text.
+If the listener returns the frame, the channel can finish an unanswered refusal without running the command or showing a card.
 The channel refuses a queued BTW as the original recipient and settles its frame after Dispatch records the refusal.
 It does not start a side turn.
 

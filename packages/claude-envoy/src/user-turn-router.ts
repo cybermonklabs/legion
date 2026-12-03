@@ -240,16 +240,17 @@ export interface UserTurnRouterOptions {
 
 export interface PreparedUserTurn {
   readonly handoff: () => void | Promise<void>
-  /** A confirmed plain Send or Aside. Only its replay can show it after a close. */
-  readonly acceptedPlain?: DispatchDelivery
+  readonly acceptedKind?: "plain" | "command"
 }
 
 export interface UserTurnRouter {
   /**
    * Prepares the frame without handing anything to the host. Undefined keeps its card.
-   * The returned action runs in delivery order and throws if the host cannot take the frame.
-   * Check the recipient before an accept. Call `startHandoff` just before starting host work,
-   * after any reads that the action needs in order to write.
+   * `handoff` runs in delivery order and throws if the host cannot take the frame.
+   * `acceptedKind` identifies a Dispatch-confirmed Send or Aside as plain text or a slash command.
+   * If the relay closes before handoff, the channel uses it to reply and decide how to settle.
+   * Check the recipient before accepting. Call `startHandoff` after any reads that the handoff
+   * needs, just before starting host work.
    */
   prepare(
     rendered: RenderInboundResult,
@@ -569,6 +570,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       if (turn.body.startsWith("/")) {
         // The command starts in order but does not hold the queue until its reply.
         return {
+          acceptedKind: "command",
           handoff: () => {
             startHandoff()
             void runTyped(delivery, turn.body).catch((error: unknown) => {
@@ -579,7 +581,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       }
       // The Envoy event id makes the person's write and the card its resend becomes one write.
       return {
-        acceptedPlain: delivery,
+        acceptedKind: "plain",
         handoff: () => inject(delivery, turn, rendered.envelope?.event_id, startHandoff),
       }
     },

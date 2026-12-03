@@ -85,6 +85,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
       const { delivery, turn } = accepted
       if (turn.body.startsWith("/")) {
         return {
+          acceptedKind: "command",
           handoff: () => {
             startHandoff()
             const said = typedInputReply(turn.body, { error: CODEX_COMMAND_REFUSAL })
@@ -97,7 +98,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
         }
       }
       return {
-        acceptedPlain: delivery,
+        acceptedKind: "plain",
         handoff: () => {
           startHandoff()
           options.expect(turn.body, turn.messageId)

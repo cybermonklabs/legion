@@ -92,7 +92,11 @@ import {
   type SubscribeResult,
 } from "@legion/envoy-client/transport"
 import { isUserTurnCandidate } from "@legion/pi-shared/accept-user-turn"
-import { MOVED_ACCEPTED_SEND_REPLY, MOVED_BTW_REFUSAL } from "@legion/pi-shared/dispatch-user-turn"
+import {
+  handledAttemptKey,
+  MOVED_ACCEPTED_SEND_REPLY,
+  MOVED_BTW_REFUSAL,
+} from "@legion/pi-shared/dispatch-user-turn"
 import { findPushedBranchHead, paneHandoffReport } from "@legion/pi-shared/handoff-record"
 import { RoleClaimStoppingError } from "@legion/pi-shared/role-claim-stopping"
 import { Server } from "@modelcontextprotocol/sdk/server/index.js"
@@ -283,7 +287,15 @@ export interface ChannelInboxEntry {
   readonly summary: string
 }
 
-type ReplyOnClose = () => Promise<"done" | "nak">
+type RelaySettlement = "done" | "nak"
+type ReplyOnClose = () => Promise<RelaySettlement>
+type ChannelDeliveryResult = boolean | RelaySettlement
+type PreparedChannelHandoff = PreparedUserTurn | { readonly refusal: Promise<RelaySettlement> }
+
+interface UserTurnRouting {
+  readonly router: UserTurnRouter
+  readonly state: UserTurnState
+}
 
 interface ChannelDeliveryLifetime {
   readonly isOpen: () => boolean
@@ -304,6 +316,7 @@ export interface ChannelDelivery {
    * whether it went to Claude Code, once the notifier resolved its write: `false` for a frame
    * skipped, dropped, suppressed, or answered on Dispatch with an error instead (once that reply
    * is posted), and `true` without a write for an event whose card the session already has.
+   * A returned slash command instead gives the relay's settlement after its Dispatch refusal.
    * `late` is a relay frame delivered before or stored before the current epoch
    * (`ConsumerFrame.late`): a late BTW is suppressed.
    * A relay supplies its lifetime and tracks when each frame starts handoff.
@@ -311,7 +324,7 @@ export interface ChannelDelivery {
   enqueue(
     input: { readonly subject: string; readonly raw: string; readonly late?: boolean },
     lifetime: ChannelDeliveryLifetime,
-  ): Promise<boolean>
+  ): Promise<ChannelDeliveryResult>
   /** Latest inbound metadata, most recent first; no envelope body is retained. */
   inbox(): readonly ChannelInboxEntry[]
 }
@@ -600,6 +613,10 @@ export async function postDispatchReply(
  *  message follows it (`createChannelDelivery`). */
 export const DELIVERY_FAILED_LINE = "envoy-channel: a delivery failed — "
 
+/** The first reply to an accepted slash command whose relay closes before it can start. */
+const MOVED_COMMAND_REFUSAL =
+  "The message was not sent: this session closed before the command ran."
+
 class ClosedRelayError extends Error {
   constructor() {
     super("the delivery's relay is closed")
@@ -655,7 +672,7 @@ export function createChannelDelivery(input: {
   /** Answers a rejected or returned frame on Dispatch as its original recipient. */
   readonly reply: ChannelReply
   /** What a person's own message, command, pick or BTW becomes; omitted, every frame is a card. */
-  readonly router?: () => UserTurnRouter | undefined
+  readonly routing?: () => UserTurnRouting | undefined
   /** Writes one stderr line of the queue's own: the session's tell gate (`gatedStderr`), so
    *  a notice queued before the stop that fails after it says nothing. */
   readonly stderr: (line: string) => void
@@ -745,6 +762,25 @@ export function createChannelDelivery(input: {
     }
   }
 
+  const refuseCommand = async (
+    state: UserTurnState,
+    key: string,
+    target: DispatchDelivery,
+    recipient: string,
+  ): Promise<RelaySettlement> => {
+    try {
+      const posted = await state.refuseClosedCommand(key, () =>
+        movedReply(target, { error: MOVED_COMMAND_REFUSAL }, recipient),
+      )
+      return posted ? "done" : "nak"
+    } catch (error) {
+      input.stderr(
+        `envoy-channel: could not record the refusal of slash command ${target.id} — ${messageFor(error)}\n`,
+      )
+      return "nak"
+    }
+  }
+
   return {
     enqueue({ subject, raw, late }, lifetime) {
       const recipient = input.identity.id
@@ -797,29 +833,40 @@ export function createChannelDelivery(input: {
         checkRecipient()
         lifetime.started()
       }
-      const router = rendered.delivery === undefined ? undefined : input.router?.()
+      const routing = rendered.delivery === undefined ? undefined : input.routing?.()
       const btw =
-        router !== undefined && rendered.delivery?.mode === "btw" ? rendered.delivery : undefined
+        routing !== undefined && rendered.delivery?.mode === "btw" ? rendered.delivery : undefined
       if (btw !== undefined) {
         lifetime.replyOnClose(async () =>
           (await movedReply(btw, { error: MOVED_BTW_REFUSAL }, recipient)) ? "done" : "nak",
         )
       }
-      const prepared: Promise<PreparedUserTurn | undefined> | undefined =
-        router === undefined
+      const prepared: Promise<PreparedChannelHandoff | undefined> | undefined =
+        routing === undefined
           ? undefined
-          : preparing.then(() => {
+          : preparing.then<PreparedChannelHandoff | undefined>(() => {
               checkRecipient()
               if (isUserTurnCandidate(rendered)) {
+                const target = rendered.delivery
+                const key = handledAttemptKey(target.id, target.attempt)
+                if (routing.state.closedCommand(key)) {
+                  const refusal = refuseCommand(routing.state, key, target, recipient)
+                  lifetime.replyOnClose(() => refusal)
+                  return { refusal }
+                }
                 lifetime.replyOnClose(async () => {
-                  const accepted = (await prepared)?.acceptedPlain
-                  if (accepted !== undefined) {
-                    await movedReply(accepted, { body: MOVED_ACCEPTED_SEND_REPLY }, recipient)
+                  const write = await prepared
+                  if (write === undefined || "refusal" in write) return "nak"
+                  if (write.acceptedKind === "command") {
+                    return refuseCommand(routing.state, key, target, recipient)
+                  }
+                  if (write.acceptedKind === "plain") {
+                    await movedReply(target, { body: MOVED_ACCEPTED_SEND_REPLY }, recipient)
                   }
                   return "nak"
                 })
               }
-              return router.prepare(rendered, checkRecipient, startHandoff)
+              return routing.router.prepare(rendered, checkRecipient, startHandoff)
             })
       if (prepared !== undefined) {
         preparing = prepared.then(
@@ -829,6 +876,7 @@ export function createChannelDelivery(input: {
       }
       return queued(async () => {
         const write = prepared === undefined ? undefined : await prepared
+        if (write !== undefined && "refusal" in write) return write.refusal
         checkRecipient()
         // A failed write leaves the frame for replay under the same Envoy event id, which the
         // mod uses to write it only once (`../hooks/mod-writer.ts`, `writeOnce`).
@@ -1006,10 +1054,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
    * kept per session id (`./user-turn-state`), so a `/clear` builds another one. Undefined until
    * the record is loaded, and for a session the owner gave no router.
    */
-  let router: UserTurnRouter | undefined
-  /** The record the router above reads and writes, kept so a shutdown can wait for its writes
-   *  and so the live view can read which Dispatch message a row is (`messageOf`). */
-  let turns: UserTurnState | undefined
+  let routing: UserTurnRouting | undefined
   /** The program these replies name, and how the router answers a frame it handed off. */
   const userAgent = options.userAgent ?? CLAUDE_ENVOY_USER_AGENT
   const reply: UserTurnRouterOptions["reply"] = (target, result) =>
@@ -1046,7 +1091,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
         result,
         userAgent,
       ),
-    router: () => router,
+    routing: () => routing,
     stderr: sessionStderr,
     stopping: () => shuttingDown,
   })
@@ -1090,8 +1135,8 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
    *  record behind where one that races a slow registration only may. */
   const settleMs = options.registrationSettleMs ?? REGISTRATION_SETTLE_MS
 
-  /** The shutdown path's whole settling budget, over both its waits (`SHUTDOWN_SETTLE_MS`). A
-   *  test that shortens `settleMs` shortens this with it. */
+  /** The shutdown path's whole registry settling budget (`SHUTDOWN_SETTLE_MS`). Closed relay
+   *  replies get the same time, in parallel. A test that shortens `settleMs` shortens both. */
   const shutdownSettleMs = Math.min(settleMs, SHUTDOWN_SETTLE_MS)
 
   /** Resolves when `settling` settles, or when `ms` have passed. */
@@ -1206,9 +1251,15 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
    * attempt could be accepted twice.
    */
   const restoreTurns = async (): Promise<void> => {
-    router = undefined
-    turns = undefined
+    routing = undefined
     if (options.router === undefined) return
+    const closing = closingRelays.get(identity.id)?.turns
+    if (closing !== undefined) {
+      // A fast return can reopen this id before its original accept or refusal finishes.
+      // Share its record until then, rather than restoring an older snapshot of the file.
+      routing = { router: options.router(closing, reply), state: closing }
+      return
+    }
     const file = userTurnStateFile(options.stateDirectory, identity.id)
     const restored = await readUserTurnState(file).catch((error: unknown) => {
       sessionStderr(
@@ -1217,8 +1268,8 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       return undefined
     })
     if (restored === undefined) return
-    turns = userTurnState(file, restored)
-    router = options.router(turns, reply)
+    const state = userTurnState(file, restored)
+    routing = { router: options.router(state, reply), state }
   }
 
   interface RelayHandoff {
@@ -1256,7 +1307,10 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     stopped: { readonly error: unknown } | undefined
   }
   let relay: Relay | undefined
-  const closingRelays = new Map<string, Promise<void>>()
+  const closingRelays = new Map<
+    string,
+    { readonly closed: Promise<void>; readonly turns: UserTurnState | undefined }
+  >()
   const relayOpen = (owner: Relay): boolean =>
     !shuttingDown && relay === owner && owner.sessionID === identity.id
 
@@ -1276,17 +1330,14 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     })
   }
 
-  /** Returns a frame, or settles a BTW once Dispatch has its refusal. */
+  /** Returns a frame, or settles a command or BTW once Dispatch has its refusal. */
   const finishClosedHandoff = (handoff: RelayHandoff): Promise<void> | undefined => {
     if (!handoff.handed) handoff.claim.release()
     if (handoff.replyOnClose === undefined) {
       handoff.frame.nak()
       return undefined
     }
-    handoff.closing ??= handoff.replyOnClose().then((answer) => {
-      if (answer === "done") handoff.frame.done()
-      else handoff.frame.nak()
-    })
+    handoff.closing ??= handoff.replyOnClose().then((answer) => handoff.frame[answer]())
     return handoff.closing
   }
 
@@ -1320,7 +1371,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     }
     const handoff: RelayHandoff = { frame, claim, handed: false, replyOnClose: undefined }
     owner.handoffs.add(handoff)
-    let shown: boolean
+    let outcome: ChannelDeliveryResult
     try {
       const queued = delivery.enqueue(
         { subject: frame.subject, raw: frame.data, late: frame.late },
@@ -1336,7 +1387,7 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
         },
       )
       frame.release()
-      shown = await queued
+      outcome = await queued
     } catch (error) {
       if (error instanceof ClosedRelayError) {
         await finishClosedHandoff(handoff)
@@ -1347,9 +1398,10 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     } finally {
       owner.handoffs.delete(handoff)
     }
-    if (!shown) {
+    if (outcome !== true) {
       claim.release()
-      if (!handoff.handed && !relayOpen(owner)) frame.nak()
+      if (typeof outcome === "string") frame[outcome]()
+      else if (!handoff.handed && !relayOpen(owner)) frame.nak()
       else frame.done()
       return
     }
@@ -1534,11 +1586,11 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
     const previous = closingRelays.get(owner.sessionID)
     const closed = Promise.allSettled(settling).then(() => {
       owner.delivery.close()
-      return previous
+      return previous?.closed
     })
-    closingRelays.set(owner.sessionID, closed)
+    closingRelays.set(owner.sessionID, { closed, turns: routing?.state })
     void closed.then(() => {
-      if (closingRelays.get(owner.sessionID) !== closed) return
+      if (closingRelays.get(owner.sessionID)?.closed !== closed) return
       closingRelays.delete(owner.sessionID)
       if (identity.id !== owner.sessionID) forgetBrokerSession(owner.sessionID)
     })
@@ -2656,10 +2708,10 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       })
     },
     observe(event) {
-      router?.observe(event)
+      routing?.router.observe(event)
     },
     messageOf(row) {
-      return turns?.messageOf(row)
+      return routing?.state.messageOf(row)
     },
     async rememberRole(role) {
       await serialized(async () => {
@@ -2682,11 +2734,8 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       // and a timer still pending would hold this process open for the whole of its delay.
       clearRetry()
       if (handoffFile !== undefined) unwatchFile(handoffFile, handoffFileChanged)
-      // The relay returns unanswered frames, except for a BTW whose refusal settles it.
+      // Return unanswered frames, except those that must first answer on Dispatch.
       closeRelay()
-      // Keep the connection until the accepts and replies settle. Do not wait for host writes.
-      await Promise.all(closingRelays.values())
-      await followedTopics.close()
       // The heartbeat is stopped, `follow` refuses while shutting down, `register` does nothing
       // once it is, and a registration on the wire sends nothing again (`registerWithRelay`'s
       // `stopping`), so no registration starts from here: one the chain still holds does
@@ -2699,17 +2748,32 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       // behind outlives this process by the whole gone horizon, and the process is not given the
       // two full waits before it is killed.
       const settleBy = Date.now() + shutdownSettleMs
-      await settledOrGivenUp(registryWrites, shutdownSettleMs)
-      // The stop's own line: written with no tell gate, which drops every other line from here.
-      await deregister(identity.id, Math.max(0, settleBy - Date.now())).catch((error: unknown) => {
-        process.stderr.write(
-          `envoy-channel: session deregistration failed — ${messageFor(error)}\n`,
+      const deregistered = settledOrGivenUp(registryWrites, shutdownSettleMs)
+        .then(() => deregister(identity.id, Math.max(0, settleBy - Date.now())))
+        .then(
+          () => undefined,
+          (error: unknown) => ({ error }),
         )
-      })
+      // Give accepts and replies a chance to settle in parallel with the DELETE. Keep NATS
+      // open for their frame answers until the shared bound. Do not wait for host writes.
+      if (closingRelays.size > 0) {
+        await settledOrGivenUp(
+          Promise.all(Array.from(closingRelays.values(), ({ closed }) => closed)),
+          Math.max(0, settleBy - Date.now()),
+        )
+      }
+      await followedTopics.close()
+      const failure = await deregistered
+      if (failure !== undefined) {
+        // The stop's own line: written with no tell gate, after the drain and close lines.
+        process.stderr.write(
+          `envoy-channel: session deregistration failed — ${messageFor(failure.error)}\n`,
+        )
+      }
       // What was written meanwhile (a resume point, a ledger record, a message taken) lands
       // before the process goes.
       await stateWriter?.idle()
-      await turns?.idle()
+      await routing?.state.idle()
       // The handoff directory stays: Claude Code restarts this server inside the
       // same `claude` process (plugin reload, changed config), and the hook does
       // not rewrite the file until the next SessionStart. Startup pruning removes

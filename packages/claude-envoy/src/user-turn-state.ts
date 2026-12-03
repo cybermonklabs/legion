@@ -11,14 +11,16 @@
 //     naming a recorded attempt is a card with no accept call - a replay, or one forged inside the
 //     accept's minute. It has to outlive the process, because a restart must not accept an attempt
 //     the process before it already spent.
+//   - the confirmed slash commands a relay closed before running. Their returned frames must
+//     not become cards, even if the listener replaced the consumer before recording `done`.
 //   - the Dispatch message each delivered row of the conversation is, which is what tags the row
 //     on the live view's frames so a person's own message shows once rather than twice
 //     (`packages/dispatch/web/src/features/agent-view/conversation.ts`). A row is recorded only
 //     once it exists, which is the point of the write order the router keeps.
 //
-// Both are bounded, by the rule the package writes once (`rememberBounded`,
+// These records are bounded, by the rule the package writes once (`rememberBounded` and
 // `rememberBoundedEntry` in `./bounded-set`): a session that runs for weeks must not grow a file
-// without end, and neither record is worth keeping once it is thousands of messages old.
+// without end, and entries thousands of messages old no longer help.
 import { join } from "node:path"
 import { z } from "zod"
 import { rememberBounded, rememberBoundedEntry } from "./bounded-set"
@@ -39,13 +41,15 @@ const DELIVERED_ROWS_MAX = 1_000
 
 /** One row of the conversation this session delivered a person's message as. */
 const DeliveredRowSchema = z.object({ row: z.string(), message_id: z.string() })
+const ClosedCommandSchema = z.tuple([z.string(), z.enum(["pending", "answered"])])
 
 /**
- * A session's file. Both lists are oldest first, and a reader of a file written by another
+ * A session's file. The lists are oldest first, and a reader of a file written by another
  * release takes what it knows: an unknown key is left alone, and a missing one is empty.
  */
 export const UserTurnStateSchema = z.object({
   handled: z.array(z.string()).default([]),
+  closed_commands: z.array(ClosedCommandSchema).default([]),
   rows: z.array(DeliveredRowSchema).default([]),
 })
 
@@ -67,7 +71,7 @@ export async function readUserTurnState(file: string): Promise<UserTurnStateFile
   return await readStateFile(
     file,
     UserTurnStateSchema,
-    { handled: [], rows: [] },
+    { handled: [], closed_commands: [], rows: [] },
     "holds no record of this session's turns",
   )
 }
@@ -83,6 +87,11 @@ export interface UserTurnState {
    * the disk must not be spent.
    */
   handle(key: string): Promise<void>
+  /** Whether this confirmed slash command lost its relay before it could start. */
+  closedCommand(key: string): boolean
+  /** Records the refusal before posting it. Resolves true after Dispatch has the reply and the
+   *  file records that fact. A replay of an unanswered refusal can try the first reply again. */
+  refuseClosedCommand(key: string, reply: () => Promise<boolean>): Promise<boolean>
   /** The Dispatch message a delivered row is, or undefined for a row of the session's own. */
   messageOf(row: string): string | undefined
   /** Records that row `row` of the conversation is the Dispatch message `messageId`. */
@@ -95,12 +104,15 @@ export interface UserTurnState {
  *  file with the record as it stands when it runs, one write at a time. */
 export function userTurnState(file: string, restored: UserTurnStateFile): UserTurnState {
   const handled = new Set(restored.handled)
+  const commands = new Map(restored.closed_commands.slice(-HANDLED_ATTEMPTS_MAX))
+  const refusing = new Map<string, Promise<boolean>>()
   const rows = new Map(restored.rows.map(({ row, message_id }) => [row, message_id]))
   let writing: Promise<void> = Promise.resolve()
 
   const write = (): Promise<void> => {
     const state: UserTurnStateFile = {
       handled: [...handled].slice(-HANDLED_ATTEMPTS_MAX),
+      closed_commands: [...commands],
       rows: [...rows].slice(-DELIVERED_ROWS_MAX).map(([row, message_id]) => ({ row, message_id })),
     }
     const run = writing.then(() => writeAtomicStateFile(file, `${JSON.stringify(state)}\n`))
@@ -113,6 +125,28 @@ export function userTurnState(file: string, restored: UserTurnStateFile): UserTu
     handle(key) {
       rememberBounded(handled, key, HANDLED_ATTEMPTS_MAX)
       return write()
+    },
+    closedCommand: (key) => commands.has(key),
+    refuseClosedCommand(key, reply) {
+      const pending = refusing.get(key)
+      if (pending !== undefined) return pending
+      if (commands.get(key) === "answered") return Promise.resolve(true)
+      const refusal = (async () => {
+        rememberBoundedEntry(commands, key, "pending", HANDLED_ATTEMPTS_MAX)
+        // A previous write can have failed after recording the refusal in memory.
+        await write()
+        if (!(await reply())) return false
+        rememberBoundedEntry(commands, key, "answered", HANDLED_ATTEMPTS_MAX)
+        try {
+          await write()
+        } catch (error) {
+          if (commands.has(key)) commands.set(key, "pending")
+          throw error
+        }
+        return true
+      })().finally(() => refusing.delete(key))
+      refusing.set(key, refusal)
+      return refusal
     },
     messageOf: (row) => rows.get(row),
     delivered(row, messageId) {
