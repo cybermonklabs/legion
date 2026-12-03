@@ -330,32 +330,32 @@ function isBoundedStopText(value: unknown, limit: number): value is string {
 export function isAgentStreamTurnFrame(value: unknown): value is AgentStreamTurnFrame {
   if (
     !isWireObject(value) ||
-    value.v !== AGENT_STREAM_PROTOCOL ||
-    value.kind !== "turn" ||
-    typeof value.seq !== "number" ||
-    !Number.isSafeInteger(value.seq) ||
-    value.seq < 1 ||
-    typeof value.running !== "boolean" ||
-    typeof value.stoppable !== "boolean"
+    value["v"] !== AGENT_STREAM_PROTOCOL ||
+    value["kind"] !== "turn" ||
+    typeof value["seq"] !== "number" ||
+    !Number.isSafeInteger(value["seq"]) ||
+    value["seq"] < 1 ||
+    typeof value["running"] !== "boolean" ||
+    typeof value["stoppable"] !== "boolean"
   ) {
     return false;
   }
   return (
-    (value.running
-      ? isBoundedStopText(value.turnId, AGENT_STREAM_LIMITS.turnIdChars)
+    (value["running"]
+      ? isBoundedStopText(value["turnId"], AGENT_STREAM_LIMITS.turnIdChars)
       : !("turnId" in value)) &&
-    (value.stoppable
+    (value["stoppable"]
       ? !("reason" in value)
-      : isBoundedStopText(value.reason, AGENT_STREAM_LIMITS.stopReasonChars))
+      : isBoundedStopText(value["reason"], AGENT_STREAM_LIMITS.stopReasonChars))
   );
 }
 
 export function parseAgentStreamInterrupt(value: unknown): AgentStreamInterrupt | null {
   if (
     !isWireObject(value) ||
-    value.v !== AGENT_STREAM_PROTOCOL ||
-    value.type !== "interrupt" ||
-    !isBoundedStopText(value.turnId, AGENT_STREAM_LIMITS.turnIdChars)
+    value["v"] !== AGENT_STREAM_PROTOCOL ||
+    value["type"] !== "interrupt" ||
+    !isBoundedStopText(value["turnId"], AGENT_STREAM_LIMITS.turnIdChars)
   ) {
     return null;
   }
@@ -371,16 +371,16 @@ function isWithdrawnMessageList(value: unknown): value is string[] {
 }
 
 function isInterruptAnswer(value: unknown): value is AgentStreamInterruptAnswer {
-  if (!isWireObject(value) || value.v !== AGENT_STREAM_PROTOCOL) return false;
-  switch (value.outcome) {
+  if (!isWireObject(value) || value["v"] !== AGENT_STREAM_PROTOCOL) return false;
+  switch (value["outcome"]) {
     case "stopped":
-      return !("reason" in value) && isWithdrawnMessageList(value.withdrawn);
+      return !("reason" in value) && isWithdrawnMessageList(value["withdrawn"]);
     case "nothing_to_stop":
       return !("withdrawn" in value) && !("reason" in value);
     case "cannot_stop":
       return (
         !("withdrawn" in value) &&
-        isBoundedStopText(value.reason, AGENT_STREAM_LIMITS.stopReasonChars)
+        isBoundedStopText(value["reason"], AGENT_STREAM_LIMITS.stopReasonChars)
       );
     default:
       return false;
