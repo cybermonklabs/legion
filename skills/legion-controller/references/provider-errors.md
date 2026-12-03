@@ -9,36 +9,37 @@ Name the run and model in the day's report, and send no architect anything.
 
 Read the claim in `read_state` with `issue` before each step, and after each `compact` or `fresh_session`:
 
-- `providerErrorRun` below the notice's count (`<n> turns in a row` in `reason`): the run was reset after the notice was sent, so take nothing for this notice.
+- `providerErrorRun` below the notice's count (`<n> turns in a row` in `reason`), for a cause other than the cost cap: the run was reset after the notice was sent, or the daemon has not stored its count yet.
+  Take nothing for this notice: if the run goes on, its next notice comes.
 
-- `failed`, `retired` or `suspended`: take no `compact` and no `fresh_session` at any step of this rule; the finding ask for HTTP 401 or 403 and the ask for the cost cap below still apply.
+- `failed`, `retired` or `suspended`: take no `compact` and no `fresh_session` at any step of this rule; the finding asks and the cost-cap ask below still apply.
   A phase worker's or a child architect's failed or retired claim is its owning architect's.
   A tree root's architect's failed claim is yours, as `worker-died` and `architect-stalled` in `skill://legion-controller/references/wakes.md` say; that architect retires only at its tree's close.
   A suspended claim runs again when its suspension is lifted (the last section says who lifts each), and that resume starts its run of provider errors again.
 
 - Any other state: act on `reason`, and compact only as below.
 
-Then, by `reason`:
+Then, by the cause in `reason`, the words after `ended in` up to the first `;`:
 
 - `a provider error (HTTP 408)`, HTTP 429, or HTTP 500 or above: wait.
 
 - `a provider error (HTTP 401)` or HTTP 403: name a credential failure in the day's report, and open one finding ask for the operator, or add to the one already open.
 
 - `a provider error` with no HTTP status: `compact` the agent once.
-  A notice of this class whose count is above six takes `fresh_session` in place of the compaction: six or more turns went by after an earlier notice with no reset, so what you did then did not stop the run.
+  A notice of this class whose count is above six takes `fresh_session` in place of the compaction: the run went past its sixth turn with no reset, so what was done then did not stop it.
   `compacted: true` puts the run back at zero, so a second such notice takes `fresh_session`.
   `compacted: false`, `CLAIM_IN_A_TURN` and `CLAIM_UNSETTLED` compacted nothing and keep the run.
   `COMPACTION_FAILED` may or may not have compacted, and may or may not have put the run back at zero.
   After any of these, read `providerErrorRun` in the `read_state` right after the answer.
   Absent, it reads zero: the run was reset, as by a compaction that ran or a turn that ended with no provider error, so a second such notice takes `fresh_session`.
   Above zero: take nothing now.
-  The next notice comes at the run's next multiple of six, and its count is above six.
+  The next notice comes at a later multiple of six, with a count above six, unless something resets the run first.
   `CLAIM_NOT_RUNNING` whose sentence says the claim is `stored working over a process that is no longer running`, for a claim `read_state` still shows `working`: `fresh_session` it.
   Any other `CLAIM_NOT_RUNNING` takes nothing: the claim started again, or a state above holds it.
   `CLAIM_NOT_ON_OMP` is a Claude Code role, with no session to compact: `fresh_session` it in place of the compaction.
-  After your `fresh_session`, such a notice, whatever its count, takes one finding ask for the operator, as the provider key may be unreadable, and no more `compact` or `fresh_session`.
+  After a `fresh_session` of yours that ran (its answer was no refusal), such a notice, whatever its count, takes one finding ask for the operator, or adds to the one already open, as the provider key may be unreadable, and no more `compact` or `fresh_session`.
 
-- `the session's cost cap (Oh My Pi's session.maxCost, cost_cap)`: `dispatch ask` the operator to raise the cap, or add to that ask while it is open.
+- `the session's cost cap (Oh My Pi's session.maxCost, cost_cap)`: `dispatch ask` the operator to raise the cap, or add to that ask while it is open; do not compact.
 
 While the project is paused, `fresh_session`, and `compact` of a role on Oh My Pi, answer `PROJECT_PAUSED`: take nothing until the project resumes.
 A `compact` of a Claude Code role answers `CLAIM_NOT_ON_OMP` first, and the `fresh_session` after it answers `PROJECT_PAUSED`.
