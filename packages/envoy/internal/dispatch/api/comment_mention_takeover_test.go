@@ -453,15 +453,16 @@ func TestACommentDuringAListenerTakeOverReachesThePrimaryDocumentAuthorOnce(t *t
 }
 
 // A listener that holds the session in its registry and answers its sends "no live session" is a
-// listener being replaced mid-send (retryableDeliveryFailure), so the mention's sender tries
-// again inside the take-over window and settles with the last try's answer. That sender is this
-// branch's lane, which runs after the comment's 201 rather than inside the request, so the
-// attempt settles about one window after the response: the proof the repository runs over the
-// real binary (scripts/e2e/dispatch-claimant-delivery.sh, mention-failed-claimant and
-// mention-failed-follower) waits that long for the row, and the outbox publishes the session's
-// own copy once it is failed. The server runs the window every deployment runs on a fake clock,
-// which the test moves through each backoff between two tries (settledCommentDeliveriesOn); the
-// tries and the settle are read on it.
+// listener being replaced mid-send (retryableDeliveryFailure), so the relay tries the intent
+// again while its next try would still start inside the take-over window, counted from the
+// relay's first try of it (intentShouldRetry), and settles the attempt with the last try's
+// answer. Those tries are the relay's, made after the comment's 201 and paced by the intent's
+// own next_attempt_at on the database's clock, not by any timer of the server's: the proof the
+// repository runs over the real binary (scripts/e2e/dispatch-claimant-delivery.sh,
+// mention-failed-claimant and mention-failed-follower) waits for the row, and the outbox
+// publishes the session's own copy once it is failed. The server runs the window every
+// deployment runs, on a fake clock the wait for the attempt moves through the window of every
+// call the stand-in holds (settledCommentDeliveriesOn).
 func TestAMentionWhoseSendsTheListenerRefusesSettlesFailedAfterTheTakeOverWindow(t *testing.T) {
 	t.Parallel()
 	clock := clocktest.New(time.Now())
@@ -469,8 +470,6 @@ func TestAMentionWhoseSendsTheListenerRefusesSettlesFailedAfterTheTakeOverWindow
 	calls.on(clock)
 	var mu sync.Mutex
 	var sends []string
-	// sent is the server's clock as the listener took each send: the sender's tries.
-	var sent []time.Time
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer calls.took()()
 		switch {
@@ -484,7 +483,6 @@ func TestAMentionWhoseSendsTheListenerRefusesSettlesFailedAfterTheTakeOverWindow
 			_ = json.NewDecoder(r.Body).Decode(&request)
 			mu.Lock()
 			sends = append(sends, request.IdempotencyKey)
-			sent = append(sent, clock.Now())
 			mu.Unlock()
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = w.Write([]byte(`{"error":"no live session s1"}`))
@@ -498,9 +496,6 @@ func TestAMentionWhoseSendsTheListenerRefusesSettlesFailedAfterTheTakeOverWindow
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "Refused sends", "before")
 
-	// The comment's own lookup starts the mention's take-over window (resolveThroughTakeover) on
-	// the clock, which nothing moves while the request runs.
-	started := clock.Now()
 	created := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
 		"body": "@s1, the listener will refuse every send of this.", "mentions": []map[string]any{{"target": "session:s1"}},
 	}))
@@ -510,34 +505,25 @@ func TestAMentionWhoseSendsTheListenerRefusesSettlesFailedAfterTheTakeOverWindow
 		}
 	}
 	settled := settledCommentDeliveriesOn(t, database, created.ID, clock, &calls)
-	// The sender arms nothing once it settles, so the clock has stayed at its last try since.
-	settledAfter := clock.Now().Sub(started)
 	if len(settled) != 1 || settled[0].State != "failed" ||
 		settled[0].Error == nil || *settled[0].Error != "no live session s1" {
 		t.Fatalf("the refused mention settled %#v, want attempt 1 failed with the listener's own answer", settled)
 	}
 
 	mu.Lock()
-	tries, at := slices.Clone(sends), slices.Clone(sent)
+	tries := slices.Clone(sends)
 	mu.Unlock()
 	key := created.ID + ":session:s1:steer"
 	if len(tries) < 2 || slices.ContainsFunc(tries, func(k string) bool { return k != key }) {
 		t.Fatalf("the listener took sends %#v, want more than one, every one under the mention's key %q: a send "+
 			"the listener answers \"no live session\" is tried again inside the take-over window", tries, key)
 	}
-	// The sender stops once its next try would start past the window (takeoverRetry.again), and no
-	// backoff is longer than takeoverMaxBackoff, so it settles inside the window's last
-	// takeoverMaxBackoff: a sender that gave up early - after its second try, say - settles before
-	// that span, and one that tried on past the window settles after the window. Nor may it try
-	// again before its first backoff. The listener took each try, so the span between the first
-	// two is the sender's own wait.
-	if waited := at[1].Sub(at[0]); waited < takeoverFirstBackoff {
-		t.Fatalf("the listener took the sender's second try %v after its first, want at least the first backoff of "+
-			"%v: its sender tried again at once instead of waiting", waited, takeoverFirstBackoff)
-	}
-	if settledAfter <= listenerTakeoverWindow-takeoverMaxBackoff || settledAfter > listenerTakeoverWindow {
-		t.Fatalf("the attempt settled %v after the comment, want after the take-over window less its longest backoff "+
-			"(%v) and inside the window (%v): its sender gave up before the window's last try, or tried on past the window",
-			settledAfter, listenerTakeoverWindow-takeoverMaxBackoff, listenerTakeoverWindow)
+	// Each of those tries was the relay's own, counted on the intent it settled: every try but
+	// the last recorded a retry (recordIntentRetry), and the last one settled the attempt, so the
+	// count is one short of the sends the listener took.
+	if intents := intentsOf(t, database, created.ID); len(intents) != 1 ||
+		intents[0].State != model.IntentFailed || intents[0].AttemptCount != len(tries)-1 {
+		t.Fatalf("the mention's delivery intents = %#v, want the one that settled failed after the %d tries the "+
+			"listener took", intents, len(tries))
 	}
 }

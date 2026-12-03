@@ -427,17 +427,19 @@ func TestMentionSendsRunAfterTheCommentHasAnswered(t *testing.T) {
 }
 
 // One recipient gets the comments it is mentioned in in the order they were accepted, also when
-// one names it by role and the next by session: both resolve to the same session, and so to the
-// same lane. While the first comment's send is held, the second's attempt waits on that lane
-// under this process's claim, with its send not started: queued on s1's lane behind the first.
-// The server's clock is held (clocktest.Held), so the first comment's lookup of the role counts as
-// answered however late the listener's answer reaches it: a lookup its bound (mentionLookupTimeout)
-// cut short would key that send by the role's string, on a lane of its own.
+// one names it by role and the next by session: both resolve to the same session, so both copies
+// go under that session's key, and the relay makes one send of a key at a time, in the owner's
+// order (dispatch://INFRA-7343). While the first comment's send is held at the listener, the
+// second comment's attempt waits under the claim its write committed, and no send of it is made.
+//
+// The server's clock is held (clocktest.Held), so no window of the listener client's ends the
+// held send, or the role lookup the relay makes before it, before the test releases it: either
+// cut short would leave the first comment's copy keyed by the role rather than by s1.
 func TestMentionSendsReachOneRecipientInTheOrderItsCommentsWereAccepted(t *testing.T) {
 	t.Parallel()
 	clock := clocktest.Held()
 	listener, state := newMentionListenerOn(t, clock.Now)
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clock})
+	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clock})
 	release := state.hold("s1")
 	defer release()
 	issue := createInteractionIssue(t, handler, "TEST", "Mentions in order", "before")
@@ -457,15 +459,6 @@ func TestMentionSendsReachOneRecipientInTheOrderItsCommentsWereAccepted(t *testi
 	if sent := state.sent(); len(sent) != 1 {
 		t.Fatalf("sends while the first was still held = %#v, want the first alone", sent)
 	}
-	// The second comment's send was queued before its response (createCommentFor), and the
-	// goroutine serving s1's lane takes nothing more while the first send is held: so the send is
-	// on that lane, not started. A send queued on a lane of its own would have been taken by a
-	// goroutine of its own and started beside the first.
-	s1 := laneKey{recipient: "session:s1"}
-	lane, queued := queuedLane(served.mentions, second.ID)
-	if !queued || lane != s1 {
-		t.Fatalf("the second comment's send is queued %t, on lane %+v, want it queued on %+v behind the first", queued, lane, s1)
-	}
 
 	release()
 	settledCommentDeliveries(t, database, first.ID)
@@ -476,29 +469,22 @@ func TestMentionSendsReachOneRecipientInTheOrderItsCommentsWereAccepted(t *testi
 	}
 }
 
-// queuedLane is the lane sender holds the send of commentID on, not started, and whether it holds
-// one there.
-func queuedLane(sender *mentionSender, commentID string) (laneKey, bool) {
-	sender.mu.Lock()
-	defer sender.mu.Unlock()
-	for lane, sends := range sender.lanes {
-		for _, send := range sends {
-			if send.comment.ID == commentID {
-				return lane, true
-			}
-		}
-	}
-	return laneKey{}, false
-}
-
 // A recipient whose send is held - a slow or unanswering session - does not hold back the
-// sends to anyone else. The server's clock is held (clocktest.Held), so no window of the listener
-// client's ends the held send before the test releases it.
+// sends to anyone else: the relay makes the first send of every chain of a pass at once, so the
+// held one and the other go side by side (sendChains, dispatch://INFRA-7343). Both comments are
+// written before the relay beside the server starts, so one pass of it carries both: an event
+// written after a pass began waits for that pass, which is the order the outbox keeps and no
+// recipient's doing.
+//
+// The server's clock is held (clocktest.Held), so no window of the listener client's ends the
+// held send before the test releases it.
 func TestABlockedMentionRecipientDoesNotHoldBackAnother(t *testing.T) {
 	t.Parallel()
 	clock := clocktest.Held()
 	listener, state := newMentionListenerOn(t, clock.Now)
-	handler, database := newTargetedMessageHandlerOn(t, listener.URL, clock)
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
+		envoyURL: listener.URL, clock: clock, noRelay: true,
+	})
 	release := state.hold("s1")
 	defer release()
 	issue := createInteractionIssue(t, handler, "TEST", "A slow recipient", "before")
@@ -506,10 +492,11 @@ func TestABlockedMentionRecipientDoesNotHoldBackAnother(t *testing.T) {
 	blocked := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
 		"body": "For the slow one.", "mentions": []map[string]any{{"target": "session:s1"}},
 	}))
-	state.awaitSend(t)
 	other := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
 		"body": "For the other one.", "mentions": []map[string]any{{"target": "session:s2"}},
 	}))
+	runRelayBeside(t, served)
+	state.awaitSend(t)
 	if settled := waitForCommentDeliveries(t, database, other.ID, "the other recipient's attempt sent", allSent); settled[0].SessionID == nil ||
 		*settled[0].SessionID != "s2" {
 		t.Fatalf("the other recipient's attempt = %#v, want it sent to s2", settled)
@@ -737,16 +724,21 @@ func anOlderBuildsAttempts(
 	return owed
 }
 
-// A person's Retry of a mention whose first attempt is still waiting on a held lane opens the
-// attempt that is sent. When the lane reaches the first attempt it is no longer its mention's
-// latest, so the lane sends nothing, settles it failed as superseded and gives its claim back:
-// the recipient is handed one copy, the Retry's.
+// A person's Retry of a mention whose first attempt the relay has not sent opens the attempt that
+// is sent: of the pending intents of one mention that share a dedupe id the relay sends the
+// newest, the one the Retry added (D2's newest rule). The attempt the Retry overtook is settled
+// failed as superseded with its claim given back, and the recipient is handed one copy.
+//
+// The relay's send of the comment before it is stalled at the listener, so the retried comment's
+// intents wait behind it on the recipient's key. The listener client's window is pastTheRun, so
+// that stalled send misses no window however long the row takes, and the server runs on the real
+// clock: the Retry's own request waits for the relay's outcome of the attempt it opened, a wait
+// a held clock would never end (awaitRelayOutcome, dispatch://INFRA-7343).
 func TestARetryWhileTheFirstAttemptIsQueuedLeavesTheRecipientOneCopy(t *testing.T) {
 	t.Parallel()
-	clock := clocktest.Held()
-	listener, state := newMentionListenerOn(t, clock.Now)
+	listener, state := newMentionListener(t)
 	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{
-		envoyURL: listener.URL, clock: clock,
+		envoyURL: listener.URL, envoyTimeout: pastTheRun,
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "A retried mention", "before")
 	reached, release := state.stall("s1")
@@ -756,7 +748,7 @@ func TestARetryWhileTheFirstAttemptIsQueuedLeavesTheRecipientOneCopy(t *testing.
 	testwait.Receive(t, "the first comment's send to reach the listener, which stalls it", reached)
 	retried := postMentionOfS1(t, handler, issue.Key, "retried")
 	if !claimedPending(t, database, retried, "session:s1") {
-		t.Fatal("the attempt waiting on the held lane is not held by the sender")
+		t.Fatal("the attempt waiting behind the stalled send is not held by the claim its write committed")
 	}
 
 	retry := dispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+retried+"/deliveries",

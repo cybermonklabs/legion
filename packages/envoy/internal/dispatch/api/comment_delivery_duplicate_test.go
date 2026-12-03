@@ -133,7 +133,10 @@ func TestCommentMentionThatLandedThenMissedTheReceiptIsNotDeliveredTwiceOnRetry(
 // text must not tell a human the message may already have been delivered; only the send half
 // carries that promise. deliveryErrorText is shared between the two, which is why this is its
 // own test rather than a line in the one above. The lookup's window runs on the server's clock,
-// which the test moves to the window's end once the stand-in holds the lookup.
+// which the test moves to the window's end once the stand-in holds the lookup. The relay is what
+// makes that lookup, after the write, and tries it again until the day it gives a transport
+// failure runs out, so the attempt is read once the test has run those tries out
+// (relayOutOfItsRetriesOn, dispatch://INFRA-7343).
 func TestResolutionTimeoutDoesNotClaimTheMessageMayHaveLanded(t *testing.T) {
 	t.Parallel()
 	held := make(chan struct{})
@@ -159,7 +162,7 @@ func TestResolutionTimeoutDoesNotClaimTheMessageMayHaveLanded(t *testing.T) {
 	}()
 	clock := clocktest.New(time.Now())
 	calls.on(clock)
-	handler, _ := newTargetedMessageHandlerOn(t, listener.URL, clock)
+	handler, database := newTargetedMessageHandlerOn(t, listener.URL, clock)
 	issue := createInteractionIssue(t, handler, "TEST", "A resolution that timed out", "before")
 
 	sent := make(chan *httptest.ResponseRecorder, 1)
@@ -173,12 +176,14 @@ func TestResolutionTimeoutDoesNotClaimTheMessageMayHaveLanded(t *testing.T) {
 		t.Fatalf("create targeted message: status=%d body=%s", created.Code, created.Body.String())
 	}
 	message := decodeBody[model.Message](t, created)
-	if len(message.Deliveries) != 1 || message.Deliveries[0].State != "failed" {
-		t.Fatalf("attempt = %#v, want one attempt recorded failed", message.Deliveries)
+	relayOutOfItsRetriesOn(t, database, clock, &calls, message.ID)
+	settled := settledMessageDeliveryOn(t, database, message.ID, 1, clock, &calls)
+	if settled.State != "failed" {
+		t.Fatalf("attempt = %#v, want it recorded failed", settled)
 	}
 	failure := ""
-	if message.Deliveries[0].Error != nil {
-		failure = *message.Deliveries[0].Error
+	if settled.Error != nil {
+		failure = *settled.Error
 	}
 	if strings.Contains(failure, "may already have been delivered") {
 		t.Fatalf("resolution-timeout error = %q, but nothing was sent", failure)

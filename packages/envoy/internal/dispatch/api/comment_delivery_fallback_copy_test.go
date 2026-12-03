@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/session"
@@ -73,6 +74,11 @@ func TestALiveListenerLeavesTheMentionedSessionTheMentionsCopyAlone(t *testing.T
 // A mention whose send fails, to a session no copy of the comment reaches - a reply in a thread a
 // person started, on an issue with no route - adds no copy: the comment's comment.created payload
 // is unchanged, and once the outbox has looked at it again it still reached no topic of s2's.
+//
+// The mention's intent is a destination of that event (D4), so the event waits behind it: it is
+// unpublished while the send is held, and published once the relay has settled the mention
+// failed. The payload the write committed is read from the unpublished row, and the published row
+// is read after.
 func TestAFailedMentionOfASessionNothingSkippedLeavesTheCommentCreatedEventAlone(t *testing.T) {
 	t.Parallel()
 	listener, state := newMentionListener(t)
@@ -87,14 +93,10 @@ func TestAFailedMentionOfASessionNothingSkippedLeavesTheCommentCreatedEventAlone
 	if session := state.awaitSend(t); session != "s2" {
 		t.Fatalf("the mention's send went to %s, want s2", session)
 	}
-	// The send is still held, so its attempt is pending while comment.created is published.
-	published := eventDeliveries(t, database, "comment.created", created.ID)
-	if len(published) != 1 || slices.Contains(published[0].Destinations, contracts.LegacyAgentSubject("s2")) {
-		t.Fatalf("comment.created deliveries = %#v, want the one event's, none of it to s2", published)
-	}
+	// The send is still held, so its intent is pending and the event behind it unpublished.
 	before := commentCreatedRow(t, database, created.ID)
-	if before.publishedAt == nil {
-		t.Fatalf("comment.created of %s is unpublished after the outbox published it", created.ID)
+	if before.publishedAt != nil {
+		t.Fatalf("comment.created of %s is published while its mention's intent is still pending", created.ID)
 	}
 
 	// A send the stand-in never answers is a transport failure, which the relay tries again for a
@@ -105,12 +107,12 @@ func TestAFailedMentionOfASessionNothingSkippedLeavesTheCommentCreatedEventAlone
 	if len(settled) != 1 || settled[0].State != "failed" {
 		t.Fatalf("the mention whose send never answered = %#v, want its one attempt failed", settled)
 	}
-	again := eventDeliveries(t, database, "comment.created", created.ID)
-	if len(again) != 1 || slices.Contains(again[0].Destinations, contracts.LegacyAgentSubject("s2")) {
-		t.Fatalf("comment.created deliveries after the mention failed = %#v, want none of them to s2", again)
+	published := eventDeliveries(t, database, "comment.created", created.ID)
+	if len(published) != 1 || slices.Contains(published[0].Destinations, contracts.LegacyAgentSubject("s2")) {
+		t.Fatalf("comment.created deliveries after the mention failed = %#v, want the one event's, none of it to s2", published)
 	}
 	if after := commentCreatedRow(t, database, created.ID); after.payload != before.payload || after.publishedAt == nil {
-		t.Fatalf("comment.created after the mention failed = %+v, want its payload as before and published: %+v", after, before)
+		t.Fatalf("comment.created after the mention failed = %+v, want its payload as the write left it and published: %+v", after, before)
 	}
 }
 
@@ -324,8 +326,13 @@ func TestAFailedRetryOfAMentionSendsTheCommentToNoNewDestination(t *testing.T) {
 	if retry.Code != http.StatusCreated {
 		t.Fatalf("retry the mention: status=%d body=%s", retry.Code, retry.Body.String())
 	}
-	if attempt := decodeBody[commentDeliveryRead](t, retry); attempt.State != "failed" {
-		t.Fatalf("the retried mention = %#v, want it failed", attempt)
+	// The Retry's answer carries the attempt as it stood when the request's wait for the relay's
+	// outcome ended: the send to s2 is held, so the relay has not settled it by then. It tries it
+	// again for a day as it tried the first, which the test runs out again.
+	relayOutOfItsRetries(t, database, created.ID)
+	retried := settledCommentDeliveries(t, database, created.ID)
+	if len(retried) != 2 || retried[1].Attempt != 2 || retried[1].State != "failed" {
+		t.Fatalf("the retried mention = %#v, want its second attempt failed", retried)
 	}
 
 	publisher := &recordingOutboxPublisher{}
@@ -409,24 +416,52 @@ func awaitPublishedCommentCreated(t *testing.T, database *store.Store, commentID
 	})
 }
 
-// A copy the outbox holds back for a mention whose intent has not settled is the comment as
-// written, kept to publish should that mention fail. The author's delete of the comment before
-// the fallback pass decides the copy settles it with nothing published: the text it carries is
+// asAnOlderSendersQueuedAttempts makes every pending attempt of the comment one an older build's
+// sender still holds: the delivery intents its write committed are dropped, the claim that write
+// took is renewed, and the attempts are moved back past the lease the outbox waits a send out for
+// (model.DeliveryClaimLapse). That is the one state in which the outbox holds a session's copy as
+// a comment_fallback_copies row (model.MentionResumedSQL): an event whose comment has delivery
+// intents writes no such row at all, its copies waiting on the intent's chain instead (D4), and
+// an attempt no claim holds would be adopted by the intent pass and relayed (W6). The claim is
+// the one a sender writes again every mentionClaimRefresh while its lane is held
+// (dispatch://INFRA-7343).
+func asAnOlderSendersQueuedAttempts(t *testing.T, database *store.Store, commentID string) {
+	t.Helper()
+	ctx := context.Background()
+	if _, err := database.Pool.Exec(ctx, `
+		delete from delivery_intents where post_kind = 'comment' and post_id = $1
+	`, commentID); err != nil {
+		t.Fatalf("drop the delivery intents of comment %s: %v", commentID, err)
+	}
+	if _, err := database.Pool.Exec(ctx, `
+		update comment_deliveries
+		set claimed_at = now(), created_at = now() - make_interval(secs => $2)
+		where comment_id = $1 and state = 'pending'
+	`, commentID, (2 * model.DeliveryClaimLapse).Seconds()); err != nil {
+		t.Fatalf("queue comment %s's attempts on an older sender's lane: %v", commentID, err)
+	}
+}
+
+// A copy the outbox holds back for a mention whose send it waits for is the comment as written,
+// kept to publish should that mention fail. The author's delete of the comment before the
+// fallback pass decides the copy settles it with nothing published: the text it carries is
 // withdrawn, and the session is told of the comment.deleted event instead. The delete also fails
 // the mention it waited on (queueDeletedPostSettlement), which is the very state in which a pass
 // publishes a held copy, so a pass that runs after the delete with the copy due publishes nothing
 // of the comment to s1's own topic.
 //
-// The send the copy waits behind is the relay's, stalled at the listener: the issue is routed to
-// s1, so s1's copy is the one the outbox decides behind the mention's intent, and the relay's
-// pass runs beside the publish that holds it (dispatch://INFRA-7343, D4). The listener client's
-// send window is pastTheRun, so the stalled send misses no window however long the row takes.
+// The comment is one an older build's sender holds: this build's writes commit a delivery intent
+// with each attempt, and an event that has intents is held back by no fallback row at all (D4),
+// so the row this rule is about is written for an older build's comment alone
+// (asAnOlderSendersQueuedAttempts, dispatch://INFRA-7343). The server's own relay is out
+// (noRelay) until that seed is in place; the outbox the test then runs beside it publishes the
+// comment.created event and holds s1's copy, the issue being routed to s1.
 func TestADeleteSettlesAHeldCopyOfTheCommentWithNothingPublished(t *testing.T) {
 	t.Parallel()
-	listener, state := newMentionListener(t)
+	listener, _ := newMentionListener(t)
 	published := &recordingOutboxPublisher{}
-	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{
-		envoyURL: listener.URL, envoyTimeout: pastTheRun, outboxPublisher: published,
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
+		envoyURL: listener.URL, envoyTimeout: pastTheRun, noRelay: true,
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "A held copy", "before")
 	if patched := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{
@@ -434,10 +469,9 @@ func TestADeleteSettlesAHeldCopyOfTheCommentWithNothingPublished(t *testing.T) {
 	}, "alice"); patched.Code != http.StatusOK {
 		t.Fatalf("set the route: status=%d body=%s", patched.Code, patched.Body.String())
 	}
-	reached, release := state.stall("s1")
-	defer release()
 	comment := postMentionOfS1(t, handler, issue.Key, "the held one")
-	testwait.Receive(t, "the mention's send to reach the listener, which stalls it", reached)
+	asAnOlderSendersQueuedAttempts(t, database, comment)
+	runRelayBesideThrough(t, served, published)
 	ownTopic := contracts.LegacyAgentSubject("s1")
 	awaitPublishedCommentCreated(t, database, comment)
 	awaitFallbackCopies(t, database, comment, []string{ownTopic}, false)

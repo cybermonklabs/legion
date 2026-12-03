@@ -248,9 +248,15 @@ func TestStrandedAttemptRetriedDuringAListenerOutageKeepsThePinAndAcceptsTheRepl
 	if retry.Code != http.StatusCreated {
 		t.Fatalf("retry during a listener outage: status=%d body=%s", retry.Code, retry.Body.String())
 	}
-	attempt := decodeBody[commentDeliveryRead](t, retry)
-	if attempt.Attempt != 2 || attempt.State != "failed" || attempt.SessionID == nil || *attempt.SessionID != "s1" {
-		t.Fatalf("attempt settled during the outage = %#v, want the pin kept on a failed attempt", attempt)
+	// The Retry's answer carries the attempt as the relay left it inside the request's wait for
+	// the relay's outcome: the recheck of the pin is the relay's, made after the commit, and it
+	// is tried again through the take-over window before the attempt settles, so the settled row
+	// is what this reads (dispatch://INFRA-7343).
+	relayOutOfItsRetriesOn(t, database, clock, &calls, comment.ID)
+	settled := settledCommentDeliveriesOn(t, database, comment.ID, clock, &calls)
+	if len(settled) != 2 || settled[1].Attempt != 2 || settled[1].State != "failed" ||
+		settled[1].SessionID == nil || *settled[1].SessionID != "s1" {
+		t.Fatalf("attempt settled during the outage = %#v, want the pin kept on a failed attempt", settled)
 	}
 
 	// The receipt that settle appended says what its row says, the session holding the frame
@@ -318,6 +324,11 @@ func TestStrandedRoleAttemptRetriedDuringAnOutageKeepsThePinAndTheFirstReply(t *
 	`, comment.ID); err != nil {
 		t.Fatalf("strand attempt 1 pinned to s1: %v", err)
 	}
+	// An attempt a test moves back to pending moves its intent with it: an attempt whose intent
+	// reads settled is a state no writer of this build leaves, and nothing would send it. The
+	// intent goes an hour out and nothing is woken until the Retry has run, so no pass of the
+	// relay takes it meanwhile (strandIntentsForARetry, dispatch://INFRA-7343).
+	strandIntentsForARetry(t, database, comment.ID)
 
 	// The role moves to s2 and s1 goes briefly unreachable, so the retry's recheck of the
 	// pinned session fails without ever consulting the role.
@@ -332,9 +343,18 @@ func TestStrandedRoleAttemptRetriedDuringAnOutageKeepsThePinAndTheFirstReply(t *
 	if retry.Code != http.StatusCreated {
 		t.Fatalf("retry during the outage: status=%d body=%s", retry.Code, retry.Body.String())
 	}
-	attempt := decodeBody[commentDeliveryRead](t, retry)
-	if attempt.Attempt != 1 || attempt.State != "failed" || attempt.SessionID == nil || *attempt.SessionID != "s1" {
-		t.Fatalf("attempt settled during the outage = %#v, want the pin on s1 kept", attempt)
+	wakeTheRelay(t, database)
+	// The Retry's answer carries the attempt as the relay left it inside the request's wait for
+	// the relay's outcome; the relay rechecks the pin on every try before it settles the attempt,
+	// so the settled row is what this reads. A role's attempt is tried again while it is within
+	// the role holder wait of its own creation (intentShouldRetry, roleHolderWait), and a
+	// transport failure's tries run to the day the intent was created, so the test runs both out.
+	ageAttemptPastTheRoleHolderWait(t, database, "comment_deliveries", "comment_id", comment.ID)
+	relayOutOfItsRetriesOn(t, database, clock, &registry.calls, comment.ID)
+	settled := settledCommentDeliveriesOn(t, database, comment.ID, clock, &registry.calls)
+	if len(settled) != 1 || settled[0].Attempt != 1 || settled[0].State != "failed" ||
+		settled[0].SessionID == nil || *settled[0].SessionID != "s1" {
+		t.Fatalf("attempt settled during the outage = %#v, want the pin on s1 kept", settled)
 	}
 	// "no live session" is what a listener take-over answers too, so the retry rechecks the pin
 	// on every try of the take-over window before it settles; each read is of s1 itself.
@@ -370,8 +390,14 @@ func TestStrandedRoleAttemptRetriedDuringAnOutageKeepsThePinAndTheFirstReply(t *
 	}
 }
 
+// A Retry of an attempt still pending completes that attempt in the mode the attempt holds, not
+// in the mode the Retry asked for; a Retry of a settled one opens its own attempt in the asked
+// mode. The modes the stand-in took are written on its own goroutine - the sends are the
+// relay's, made after each write - so the test reads them under a lock
+// (dispatch://INFRA-7343).
 func TestPendingMentionRetryKeepsItsOriginalDeliveryMode(t *testing.T) {
 	t.Parallel()
+	var modes sync.Mutex
 	sentModes := []string{}
 	const sessions = `[{"session_id":"s1","title":"planner","capabilities":["btw","steer"]}]`
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -399,13 +425,22 @@ func TestPendingMentionRetryKeepsItsOriginalDeliveryMode(t *testing.T) {
 				w.WriteHeader(http.StatusBadRequest)
 				return
 			}
+			modes.Lock()
 			sentModes = append(sentModes, frame.Delivery.Mode)
+			modes.Unlock()
 			_, _ = w.Write([]byte(`{"event_id":"mention-envelope","recipient":"s1"}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
 	defer listener.Close()
+	// taken is the modes the stand-in has been sent, read under the lock its handler writes them
+	// under: the sends are the relay's, on a goroutine of its own.
+	taken := func() []string {
+		modes.Lock()
+		defer modes.Unlock()
+		return slices.Clone(sentModes)
+	}
 	handler, database := newTargetedMessageHandler(t, listener.URL)
 	issue := createInteractionIssue(t, handler, "TEST", "Pending mention mode", "before")
 	comment := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, map[string]any{
@@ -418,18 +453,27 @@ func TestPendingMentionRetryKeepsItsOriginalDeliveryMode(t *testing.T) {
 	`, comment.ID); err != nil {
 		t.Fatalf("restore pending BTW attempt: %v", err)
 	}
+	// An attempt a test moves back to pending moves its intent with it, and the Retry resumes it
+	// under that intent (Decision 1); nothing wakes the relay for a row a test wrote.
+	strandIntentsForARetry(t, database, comment.ID)
+	modes.Lock()
 	sentModes = nil
+	modes.Unlock()
 	completePending := dispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/deliveries", map[string]any{
 		"delivery": "steer",
 	}, "alice")
 	if completePending.Code != http.StatusCreated {
 		t.Fatalf("complete pending BTW attempt: status=%d body=%s", completePending.Code, completePending.Body.String())
 	}
-	if attempt := decodeBody[commentDeliveryRead](t, completePending); attempt.Attempt != 1 || attempt.Delivery != "btw" || attempt.State != "sent" {
-		t.Fatalf("completed pending attempt = %#v, want the stored BTW attempt", attempt)
+	wakeTheRelay(t, database)
+	// Each Retry's own answer carries the attempt as the relay left it inside the request's wait,
+	// so each outcome is read off the settled row.
+	if attempts := settledCommentDeliveries(t, database, comment.ID); len(attempts) != 1 ||
+		attempts[0].Attempt != 1 || attempts[0].Delivery != "btw" || attempts[0].State != "sent" {
+		t.Fatalf("completed pending attempt = %#v, want the stored BTW attempt", attempts)
 	}
-	if len(sentModes) != 1 || sentModes[0] != "btw" {
-		t.Fatalf("completed pending modes = %#v, want [btw]", sentModes)
+	if sent := taken(); len(sent) != 1 || sent[0] != "btw" {
+		t.Fatalf("completed pending modes = %#v, want [btw]", sent)
 	}
 	newRetry := dispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/deliveries", map[string]any{
 		"delivery": "steer",
@@ -437,11 +481,12 @@ func TestPendingMentionRetryKeepsItsOriginalDeliveryMode(t *testing.T) {
 	if newRetry.Code != http.StatusCreated {
 		t.Fatalf("create fresh steer retry: status=%d body=%s", newRetry.Code, newRetry.Body.String())
 	}
-	if attempt := decodeBody[commentDeliveryRead](t, newRetry); attempt.Attempt != 2 || attempt.Delivery != "steer" || attempt.State != "sent" {
-		t.Fatalf("fresh retry attempt = %#v, want a second steer attempt", attempt)
+	if attempts := settledCommentDeliveries(t, database, comment.ID); len(attempts) != 2 ||
+		attempts[1].Attempt != 2 || attempts[1].Delivery != "steer" || attempts[1].State != "sent" {
+		t.Fatalf("fresh retry attempt = %#v, want a second steer attempt", attempts)
 	}
-	if len(sentModes) != 2 || sentModes[1] != "steer" {
-		t.Fatalf("sent modes = %#v, want [btw steer]", sentModes)
+	if sent := taken(); len(sent) != 2 || sent[1] != "steer" {
+		t.Fatalf("sent modes = %#v, want [btw steer]", sent)
 	}
 }
 
@@ -649,10 +694,12 @@ func TestPendingUnresolvedMentionRetryKeepsTheOriginalError(t *testing.T) {
 // the text the dashboard prints, so wording an unanswered read that way would un-name a
 // recipient that never went anywhere and tell a person to stop waiting on it.
 //
-// A 503 is a listener outage's answer, which the mention's sender tries again through the
-// take-over window before it settles: the server runs on a fake clock that the wait for the
-// attempt moves through each backoff of that window (settledCommentDeliveriesOn), and the
-// stand-in counts every call it serves, so no move cuts one short.
+// A 503 is a listener outage's answer, a transport failure the relay tries again for a day
+// before it records the attempt failed (the outcome table of dispatch://INFRA-7343), so the test
+// runs those retries out and reads the settled attempt: the server is on a fake clock that each
+// wait moves through the window of every call the stand-in holds (relayOutOfItsRetriesOn,
+// settledCommentDeliveriesOn), and the stand-in counts every call it serves, so no move cuts one
+// short.
 func TestMentionDuringAnUnanswerableRegistryReadIsNotRecordedAsNoLiveSession(t *testing.T) {
 	t.Parallel()
 	const busSilent = "envoy: the message bus did not answer: no responders available for request"
@@ -683,6 +730,7 @@ func TestMentionDuringAnUnanswerableRegistryReadIsNotRecordedAsNoLiveSession(t *
 		"body": "Does this reach you?", "mentions": []map[string]any{{"target": "session:s1"}},
 		"delivery": "steer",
 	}))
+	relayOutOfItsRetriesOn(t, database, clock, &calls, comment.ID)
 	settled := settledCommentDeliveriesOn(t, database, comment.ID, clock, &calls)
 	if len(settled) != 1 || settled[0].Error == nil {
 		t.Fatalf("deliveries = %#v, want one failed delivery", settled)

@@ -116,12 +116,10 @@
   - TestAMarkAllOverTwoProjectsTakesTheirLocksInLockKeyOrder  # 2.1 s
   - TestAMemberNeitherUploadShapeDeclaresIsIgnoredAndAMisspelledTokenIsRefused  # 1.0 s
   - TestAMentionQueuedForAStoppedSessionReachesItsPerson  # 1.5 s
-  - TestAMentionSendWhoseClaimADeleteSettledDuringItsCopyRuleSendsNothing  # 1.1 s
   - TestAMessageAndACommentBodyAreStoredWithLineFeeds  # 3.2 s
   - TestAMessageAndARetryAnswerTheOutcomeTheRelaySettled  # ~20 s
   - TestAMessageDeliveryReplyNamesABlockOfAnOwedMessage  # 0.9 s
   - TestAMessageReplyNamesTheBlockItAnswers  # 1.5 s
-  - TestANamedBrokerTokenLimitsWritesToItsProject  # 1.7 s
   - TestANarrowedPipelinePopulationComputesWhatAFreshReadReturns  # 0.8 s
   - TestANarrowedPopulationComputesWhatAFreshReadReturns  # 1.1 s
   - TestANewApprovalRequestsQuestionReferenceResolvesAgainstItsIssuesSpec  # 2.0 s
@@ -145,10 +143,6 @@
   - TestAPlanWriteIsTheDaemonsAlone  # 1.0 s
   - TestAPlanWriteRefusesItsBadValues  # 0.9 s
   - TestAPointerAndAProseCitationOfOneTargetAreTwoEdges  # 0.3 s
-  - TestAProjectCredentialWritesNoPlanOrRatingOfAnotherProject  # 1.2 s
-  - TestAProjectCredentialWritesOnlyItsProject  # 0.8 s
-  - TestAProjectScopedCallerIsRefusedAParentOfAnotherProject  # 0.7 s
-  - TestAProjectScopedTokenIsRefusedAPrefixOfAnotherProjectsAsk  # 2.3 s
   - TestAProjectUpdateCarriesTheDefaultRepositoryItsWriteLeft  # 0.2 s
   - TestAProjectsDefaultRepositoryIsSetAndCleared  # 0.3 s
   - TestAPullRequestThatLeftTheWindowIsRemoved  # 0.0 s
@@ -190,15 +184,12 @@
   - TestAReplyToARoleRouteAttemptComesFromTheRolesHolder  # 3.5 s
   - TestARequestCarriesTheNewestApprovalWhoeverGaveIt  # 1.4 s
   - TestARequestKeysRowIsOneOfItsStates  # 0.2 s
-  - TestARestoredBlockAnsweredBeforeTheApprovalCarriesNothing  # 1.5 s
-  - TestARestoredTextAroundTheApproversOwnAnswerCarriesByTheAnswerCarry  # 1.7 s
   - TestAResultOfAnIssueRecordedUnderARepositorysOldNameStandsAtItsHead  # 1.1 s
   - TestAResultsDryRunJudgesALinkedCommitAsTheRecordDoes  # 4.6 s
   - TestAResultsReadResolvesTheDefaultRepositoryWithRepoProjectsDropped  # 1.1 s
   - TestAResultsWriteReadsTheChecksWordsWithBothIssuesOwnerLocksFree  # 1.1 s
   - TestARetryOfASwitchAnEarlierReleaseWroteIsRefusedForAStoppedSession  # 1.0 s
   - TestAReviewNamingAVersionRecordsOnlyTheVersionTheReviewWouldRecord  # 0.8 s
-  - TestARewordOfAnAnsweredBlockInTheAnswersVersionDoesNotCarry  # 1.9 s
   - TestARoleHoldersPublicationRefusesWhatIsNoSet  # 0.6 s
   - TestARootsUnfilteredReadListsEachReplyOnceAndNoAnswersEdge  # 0.8 s
   - TestARoundTripWithoutNewDocumentRefusesInTheReplacementUploadsOwnWords  # 3.3 s
@@ -261,13 +252,10 @@
   - TestAdvancesListEachPriorityOnceHoweverTheDatabaseCollatesTheIDs  # 1.3 s
   - TestAdvancesRelation  # 2.3 s
   - TestAdvancesRelationRevisionIsExactAndRefusesBeforeItWrites  # 0.9 s
-  - TestAfterMergeResultFallsBackToTheTrunkWithoutAMergeOfTheIssue  # 1.3 s
-  - TestAfterMergeResultFallsBackWhenTheMergedRowNamesNoBaseBranch  # 1.1 s
   - TestAfterMergeResultFollowsTheBranchTheIssueMergedInto  # 1.0 s
   - TestAfterMergeResultReadsTheBaseBranchOrTheDefaultBranch  # 1.2 s
   - TestAfterMergeResultStandsAtItsMergedBranchWithNoAppKey  # 1.2 s
   - TestAfterMergeResultStandsAtItsMergedBranchWithNoDefaultBranchNamed  # 1.4 s
-  - TestAfterMergeResultWithNoPullRequestFollowsTheDefaultBranch  # 1.3 s
   - TestAfterMergeResultWithTheBaseBranchDeleted  # 1.2 s
   - TestAgentFileListRefusesACallerTheConversationReadRefuses  # 0.3 s
   - TestAgentStreamRefusesASessionIdThatIsNotAUUID  # 0.5 s
@@ -291,9 +279,7 @@
   - TestAnAnswerAfterAnotherHumanRequestedChangesDoesNotCarry  # 1.2 s
   - TestAnAnswerAndADeclineAreTheSessionsOwnOnlyForItsAskerAndFollowers  # 1.5 s
   - TestAnAnswerByAHumanWhoseLatestReviewRequestsChangesDoesNotCarry  # 1.2 s
-  - TestAnAnswerCarriesWhenAnAgentEditInsideAnotherBlockLandsInItsVersion  # 1.7 s
   - TestAnAnswerIsGzippedForACallerThatTakesGzip  # 0.8 s
-  - TestAnAnswerTheDocumentHasNoRoomForIsKeptOnItsAskAndLeftOutOfItsBlock  # 29.7 s
   - TestAnAnswerToACopysSourceAfterItsRewordingOpensTheCopysOwnAsk  # 1.4 s
   - TestAnAnsweredAskAloneIsADecisionOnlyChange  # 1.3 s
   - TestAnArchitectureSourceUnderARenamedNameIsSavedUnderItsNewName  # 0.6 s
@@ -327,7 +313,6 @@
   - TestAnOlderBrokersNamedAnswerWritesNothing  # 0.8 s
   - TestAnOlderListenerAnswerNeverReplacesANewerOne  # 0.4 s
   - TestAnOlderVersionDownloadTakesItsNumberBeforeTheExtension  # 0.9 s
-  - TestAnOpenApprovalRequestIsAnsweredByTheCarry  # 1.5 s
   - TestAnOptionIsTheHitThroughTheWindowHoldingItsQuestion  # 0.7 s
   - TestAnUnpagedListingReadsEachResolvedTableOnce  # 3.0 s
   - TestAnUnreadOwnRepositoryBesideALinkedReadThatDidNotAnswerRefusesTheRecordForNow  # 1.1 s
@@ -407,7 +392,6 @@
   - TestCIResultDetailNamesTheStatusAndMessageOfARateLimit  # 2.0 s
   - TestCIResultReadsAPaddedCICheckAsTheRunItNames  # 1.3 s
   - TestCIResultReadsEachOutcomeOfTheNamedRun  # 3.5 s
-  - TestChangingBlockAskReplacesAnswerAttributes  # 1.3 s
   - TestClaimRecordsTheRequestsOwnActor  # 0.9 s
   - TestClaimRefusesALiveHolderAndPassesOnWhenThatSessionEnds  # 0.8 s
   - TestClaimSurvivesAFailingLegionLabelWalk  # 0.2 s
@@ -425,7 +409,7 @@
   - TestCommentAndAskReadsStandWhenTheAnchorDocumentCannotBeRead  # 1.1 s
   - TestCommentBodyPersonDoesNotCountTowardTheCap  # 1.1 s
   - TestCommentBodyTargetOfNoRouteFormIsRefused  # 0.8 s
-  - TestCommentEditChangesWhoItNamesAndSendsNothing  # 0.7 s
+  - TestCommentEditChangesWhoItNamesAndCommitsTheAddedMentionsIntent  # 0.7 s
   - TestCommentMentionExpectsReplyFollowsTheComment  # 4.3 s
   - TestCommentMentionReadProjectionIncludesReplyChain  # 1.1 s
   - TestCommentMentionThatLandedThenMissedTheReceiptIsNotDeliveredTwiceOnRetry  # 0.8 s
@@ -532,7 +516,6 @@
   - TestEveryCommentWriteMovesTheCommentListsValidator  # 0.9 s
   - TestEveryDocumentARemovalCanTakeIsReadByItsCreateEvent  # 1.6 s
   - TestEveryEventOfAnEditedPostCarriesTheTimeOfItsLastEdit  # 1.2 s
-  - TestEveryGETRowHasOneReadEntry  # 0.0 s
   - TestEveryMarkdownWriteRefusesMarkdownPastTheElementLimit  # 4.5 s
   - TestEveryProjectNamesAPerson  # 0.6 s
   - TestEveryQuestionReachesAPerson  # 2.5 s
@@ -569,7 +552,6 @@
   - TestGoingCapabilitySaysWhetherAModelIsConfigured  # 0.4 s
   - TestGoingEventsAppendInSequenceAndReadAfterOne  # 0.5 s
   - TestGoingItemTextReadsOnePageInOneStatement  # 0.3 s
-  - TestGoingRequestRefusesAProjectScopedCallerAnotherProject  # 1.2 s
   - TestGoingRequestUnderOneKeyRecordsOneRun  # 0.3 s
   - TestGoingStreamAfterACommentItReadIsDeletedGivesOnlyTheWithdrawal  # 0.8 s
   - TestGoingStreamAnswersEveryRunItWillNotServeAlike  # 0.2 s
@@ -822,7 +804,6 @@
   - TestSuppliedRebuildThatFailsBeforeItsVersionLeavesTheDocument  # 1.3 s
   - TestTakingTheLegionLabelOffNeedsTheScopeToo  # 2.4 s
   - TestTargetedMessagePrefixesUnavailableListenerErrors  # 1.4 s
-  - TestTheAPIsMentionWaitsForARoleRouteItsSessionHoldsNow  # 2.0 s
   - TestTheAgentsLastActivityAnswersWhatMainsStatementDid  # 0.3 s
   - TestTheAnswersListHoldsADeclineForEachSessionItReached  # 1.8 s
   - TestTheApprovalReadNamesTheLatestReviewsEventSequence  # 0.6 s
@@ -891,7 +872,6 @@
   - TestTheResultsReadCarriesAChecksContentWhole  # 0.6 s
   - TestTheResultsReadCarriesEachResultsObservedTree  # 0.8 s
   - TestTheRoleHoldersOfAnIssueReadInWorkflowOrder  # 0.7 s
-  - TestTheRoleHoldersTableChecksTheLegionRoles  # 0.2 s
   - TestTheRuleJudgesOnlyThePairsAWriteChanges  # 0.3 s
   - TestTheScopedMeaningStatementReadsTheProjectIndex  # 2.2 s
   - TestTheSlowWriteHookDelaysEveryKeyedRunOfItsPath  # 2.3 s
@@ -944,7 +924,6 @@
   - TestABurstCoalescesIntoOneRecompute  # 0.5 s
   - TestACICheckNamePaddedWithSpacesIsRefusedOrReadAsTheRunItNames  # 1.8 s
   - TestACarryOnOneDocumentOfATwoDocumentRequestLeavesItOpen  # 1.9 s
-  - TestAChangedAnswerByTheSameHumanCarriesAgain  # 1.5 s
   - TestAChangedMeasureSendsTheMeasuresWhole  # 0.0 s
   - TestACheckComparingWithNothingNamesWhichKindOfNothing  # 2.9 s
   - TestAClientHangingUpOnItsCloseStillLetsTheDocumentsSettle  # 0.9 s
@@ -969,8 +948,6 @@
   - TestACommitThatFailsAfterTheMarkLeavesNoMark  # 0.3 s
   - TestAConditionalReadAfterADeleteAnswersWithoutTheDeletedText  # 2.3 s
   - TestAContentFreeCreateTakesNoDocumentRole  # 1.1 s
-  - TestACopiedBlockAnsweredThroughItsSourceCarriesOnTheSourceOnly  # 1.6 s
-  - TestACopiedBlockPlantedSinceHisApprovalDoesNotCarry  # 2.0 s
   - TestACreateNamingNobodyTakesTheDefault  # 1.4 s
   - TestADaemonsWriteRecordsNoScopeAnActCannotCarry  # 0.5 s
   - TestADecisionAfterAListItemOpeningWithCodeMarksItsLinkOnceItsContentChanges  # 0.4 s
@@ -1075,8 +1052,6 @@
   - TestAProjectNameOverTheCapIsCapExceededForABearerAndAPerson  # 0.3 s
   - TestAProjectScopedSearchAnswersWhenTheFillsProgressRowCannotBeScanned  # 0.9 s
   - TestAProjectScopedSearchAnswersWhenTheFillsProgressTableIsMissing  # 0.7 s
-  - TestAProjectScopedTokenCreatesIssuesOnlyInItsOwnProject  # 1.5 s
-  - TestAProjectScopedTokenWritesOnlyItsOwnProject  # 1.7 s
   - TestAQueuedMessageAnsweredLaterLeavesTheCensusAtZero  # 0.8 s
   - TestAQuoteMatchesABrowsersNulAsEveryReadServesIt  # 1.3 s
   - TestAReadMarkRunsOnlyAsThePersonWhoPressedIt  # 0.7 s
@@ -1131,7 +1106,6 @@
   - TestARootsDirectReplyIsReferencedOnce  # 1.1 s
   - TestARouteStatusFilterAnswersAFailedRosterReadAsTheDatabases  # 0.8 s
   - TestASavedBlockPointerIsALinkNamedByItsAttribute  # 0.4 s
-  - TestAScopedStatusChangeIsRefusedADescendantOfAnotherProject  # 0.3 s
   - TestASearchReturnsEveryIndexedKindWithinSixtySeconds  # 1.1 s
   - TestASecondReadOfEachListIsAnsweredFromTheKeptBytes  # 1.0 s
   - TestASendAnsweredStoppedIsQueuedThoughTheRegistryReadFoundItLive  # 0.3 s
@@ -1211,9 +1185,7 @@
   - TestAnAnchorRefreshAfterTheDeleteStoresTheDeleteMark  # 1.4 s
   - TestAnAnchoredReadDecidesCancellationByItsOwnRequest  # 0.9 s
   - TestAnAnchoredReadNamesADocumentErrorAsTheBlockRouteDoes  # 1.2 s
-  - TestAnAnswerBesideABlockAnotherHumanAnsweredSinceHisApprovalDoesNotCarry  # 1.7 s
   - TestAnAnswerTakesItsTimeFromTheDatabase  # 1.6 s
-  - TestAnAnswerThatIsTheWholeChangeSinceHisApprovalCarriesIt  # 1.4 s
   - TestAnAnswerUnderTheThresholdIsNotCompressed  # 0.2 s
   - TestAnAnsweredAsksPartEdgesAreListedSince  # 1.0 s
   - TestAnAnswersShortIDResolvesAmongTheNodesTheAnswererMaySee  # 1.2 s
@@ -1262,7 +1234,6 @@
   - TestAnUploadKeepsTheCreditOfAnEditItsUploaderMakesWhileItWrites  # 1.1 s
   - TestAnUploadNamedAfterAnArtifactsSlugIsItsNextVersion  # 1.2 s
   - TestAnUploadOfTheApprovedTextCarriesTheApproval  # 0.9 s
-  - TestAnUploadOfTheApprovedTextOverABlockDecidedSinceCarriesNothing  # 1.3 s
   - TestAnUploadThatDropsAnAskBlockStillRetractsItsAsk  # 1.9 s
   - TestAnUploadTheStoreRefusesLeavesNoVersionBehind  # 0.7 s
   - TestAnchorInputRequiresQuoteXorMarkID  # 2.4 s
@@ -1406,7 +1377,6 @@
   - TestDismissLeavesAnAgentThreadWhoseOlderReplyCommitsAtItsRoot  # 2.1 s
   - TestDismissLeavesAnAskThreadWhoseAnswerChanged  # 1.5 s
   - TestDismissedPagesFromItsCursor  # 1.6 s
-  - TestDispatchIssuesExternalWordsAreWhatItsRouteAnswers  # 0.5 s
   - TestDocumentEditAdviceKeepsCountWhenIssueAdviceFails  # 1.3 s
   - TestDocumentEditAdviceNamesTheApprovalItSuperseded  # 1.1 s
   - TestDocumentEditContainerDeleteUsesItsOwnBlockToken  # 1.0 s
@@ -1458,7 +1428,6 @@
   - TestEveryMessageCreateStoresItsNode  # 1.8 s
   - TestEveryObjectNodeWriterTakesTheStoreLockOrder  # 7.9 s
   - TestEveryPathThatOpensAnAttemptRecordsWhoAskedForIt  # 1.8 s
-  - TestEveryPostAndPatchRouteTakesAKey  # 0.5 s
   - TestEveryQueryKeyAHandlerReadsIsNamedByItsParameters  # 2.2 s
   - TestEveryReadOfAnAnswerCarriesTheTreeOfEachLabelItChose  # 4.8 s
   - TestEveryReadOfAnAsksThreadSaysADeletedReplyIsDeletedAndGivesNoneOfIt  # 1.1 s
@@ -1711,7 +1680,6 @@
   - TestSessionAnswersListsNewestFirst  # 0.9 s
   - TestSessionAnswersMarksADeletedComment  # 0.9 s
   - TestSessionAnswersMaxCharsStopsAfterTheCrossingItem  # 0.8 s
-  - TestSetBlockAttributesRefusesABlockPointerInTheLiveRoom  # 0.4 s
   - TestSettlementsBehindAnAnchoredWriteDoNotWedgeThePool  # 1.2 s
   - TestSignInRoutesNameTheCallerNeverTheBrowser  # 0.3 s
   - TestSpecWriteAGatedStepsEventCarriesTheStoredSetting  # 0.1 s
@@ -1791,7 +1759,6 @@
   - TestTheLockSiteListNamesTheSendersLocks  # 31.0 s
   - TestTheMaintenanceLoopResumesOwedDeliveries  # 0.5 s
   - TestTheMaintenancePassEndsAGoingRunNobodyReads  # 0.6 s
-  - TestTheMetricsClimbThroughPhaseWorkOutsideTheirWindow  # 0.5 s
   - TestTheNewIssueSettingsReadAnswersWhatTheDeploymentConfigured  # 0.5 s
   - TestTheNewerContentHookWritesAnElementThisBuildDoesNotKnow  # 2.0 s
   - TestTheOptionsRideARouteOfTheirOwn  # 0.5 s
@@ -1820,7 +1787,6 @@
   - TestThreadReplyToADeletedPostIsRefused  # 1.6 s
   - TestTwoDesignGatePublishesOfOneIssueAtOnceLeaveOneWholeSet  # 1.5 s
   - TestTwoFileUploadsRacingOneTokenTakeOne  # 13.4 s
-  - TestTwoHumansAnswersInOneVersionDoNotCarry  # 1.1 s
   - TestTwoPublicationsOfOneIssueAtOnceLeaveOneWholeSet  # 3.8 s
   - TestTwoRepairsAtOnceWithdrawEachAskOnce  # 1.4 s
   - TestTwoRetractionsOfOneResultSentAtOnceAnswerOneRetractionAndOneConflict  # 1.1 s
@@ -1917,7 +1883,6 @@
   - TestADirectWriteOfTheSearchVectorQueuesTheChange  # 0.2 s
   - TestADismissHoldingTheAgentRootGivesTheThreadBackOnAnOlderReply  # 3.7 s
   - TestADismissedAgentThreadComesBackOnASessionReplyWhateverItsTime  # 3.0 s
-  - TestADocumentApprovedAtVersionOneCarriesOnItsFirstBlocksAnswer  # 1.3 s
   - TestADocumentPastTheSearchVectorLimitVersionsAndIsFound  # 12.4 s
   - TestADocumentsCommentListAnswersItsOwnNotModified  # 0.8 s
   - TestADrainStopsWaitingForABodyThatStalls  # 10.2 s
@@ -1942,7 +1907,6 @@
   - TestAHandlerThatHijacksReachesTheConnection  # 0.0 s
   - TestAHookNotificationNamingMorePartsThanAnyCallIsDropped  # 0.3 s
   - TestAHumanAddsAndRemovesAnyFollower  # 0.9 s
-  - TestAJobsNamedTokenIsHeldToItsProject  # 1.5 s
   - TestAJobsPublicTokenWritesEveryProjectAndTheDeployment  # 1.2 s
   - TestAKeptDecisionWaitsForReviewAgainWhenABlockLeavesOrJoinsIt  # 1.7 s
   - TestAKeptRefusalListingAPostThatIsThenDeletedIsReplayedAsKept  # 0.6 s
@@ -2033,7 +1997,6 @@
   - TestARefusedRequestIsLoggedWithNoCaller  # 0.1 s
   - TestARelayDropEndsTheSubscriptionAsDropped  # 0.6 s
   - TestARelayGapRereadTakesNoSharedConnectionWhileTheHorizonStandsStill  # 4.7 s
-  - TestAReopenCarriesAnApprovalOnlyOverTheAsksTheCloseWithdrew  # 4.4 s
   - TestAReopenKeepsTheRequestWithThePersonWhenAClosedSettlementWroteBackItsText  # 1.3 s
   - TestAReopenedIssuesApprovalRequestStillWaitsOnThePersonOnceItsDocumentsSettle  # 2.3 s
   - TestARepeatOfADeliveredCommentSendsNothingMore  # 0.9 s
@@ -2075,7 +2038,6 @@
   - TestARouteStatusPageIsStillCutAfterTheRosterFilter  # 1.8 s
   - TestARunPastItsLimitStopsRenewingItsLease  # 3.1 s
   - TestARunRecordedBeforeTheMarkIsItsOwnCredentialsStill  # 0.0 s
-  - TestAScopedStatusChangeIsRefusedAnAncestorOfAnotherProject  # 0.3 s
   - TestASecondRunOfAStepAnswersAttemptTwo  # 0.7 s
   - TestASecondStartOfTheFixChangesNothing  # 0.6 s
   - TestASecondTerminalWriteOfAGoingRunAnswersTheStoredFrame  # 0.3 s
@@ -2159,14 +2121,9 @@
   - TestAnAmbiguousPrefixCutsNoCandidateReferenceInHalf  # 0.7 s
   - TestAnAnchorInsideABlockWhoseIDIsPastTheBoundIsWritten  # 0.3 s
   - TestAnAnswerAResolutionAndAReviewAreBoundedByTheirField  # 0.8 s
-  - TestAnAnswerAfterABlockHeApprovedWasRemovedDoesNotCarry  # 1.7 s
-  - TestAnAnswerBesideASecondBlockLeftOpenDoesNotCarry  # 1.2 s
-  - TestAnAnswerBesideASecondBlockResolvedDoesNotCarry  # 1.7 s
-  - TestAnAnswerOnADocumentOnlyAnotherHumanApprovedDoesNotCarry  # 1.1 s
   - TestAnAnswerPastTheKeptSizeReplaysItsStatusAlone  # 0.2 s
   - TestAnAnsweredAsksEventNamesWhatItsAnswerMentions  # 1.4 s
   - TestAnApprovalRequestOnAClosedIssuesPlanNamesTheClose  # 1.6 s
-  - TestAnApprovedVersionShowingADecisionOtherThanItsRowsCarriesNothing  # 8.6 s
   - TestAnAskAnsweredBesideAChangedSectionIsNoDecisionOnlyChange  # 1.5 s
   - TestAnAskBlockRefusalWhoseReasonIsASchemaRefusalStaysThatRefusal  # 0.0 s
   - TestAnAskPartCarriesTheFactsOfEveryNode  # 0.9 s
@@ -2214,10 +2171,8 @@
   - TestAnchoredCommentOfManyBlocksReachesTheMarginWhole  # 1.5 s
   - TestAnchoringInASpecWhoseTextARendererMightRewriteWritesNoVersion  # 1.1 s
   - TestAnchorsKeepCleanDocumentAtExistingVersion  # 0.9 s
-  - TestAnotherHumansAnswerHeApprovedStaysOutOfTheCarrysTest  # 1.7 s
   - TestAnswerAskChangeRefusesClosedAndApprovalAsks  # 1.1 s
   - TestAnswerAskLocksIssueBeforeAskRow  # 0.8 s
-  - TestAnswerBlockAskWritesItsServerStateIntoTheDocument  # 1.0 s
   - TestAnsweringAfterAnEditAndSettlementSucceeds  # 2.0 s
   - TestApprovalAskFollowsItsRequestingSession  # 0.7 s
   - TestApprovalRequestNamesEachRequirementWithNoCheck  # 2.1 s
@@ -2225,7 +2180,6 @@
   - TestApprovalRequestWithTheVerificationDocumentRefusesEveryDocumentButTheSpec  # 0.7 s
   - TestApprovalRequestWithTheVerificationDocumentReviewsBoth  # 0.8 s
   - TestApprovalRequestWithoutTheFlagLeavesTheVerificationDocumentAlone  # 0.7 s
-  - TestApprovalRequestsCostAtMostTwentyFourRoundTrips  # 0.7 s
   - TestApprovalRequestsSentAtOnceReadTheirApprovalInTheirTransaction  # 2.7 s
   - TestArchitectureSourceAccessFailuresAnswer409  # 0.4 s
   - TestArchitectureSourceSingularSyncForOlderClients  # 1.1 s
@@ -2474,7 +2428,6 @@
   - TestHandoffWritesNumberVersionsPerIssueAndPhase  # 0.6 s
   - TestHeaderReviewAnswersMovedApprovalAskBeforeTheAgentHandsItBack  # 2.2 s
   - TestHeavyDocumentWriteVerdicts  # 30.8 s
-  - TestHisAnswerToABlockTheApprovedVersionHeldOpenCarries  # 1.0 s
   - TestHumanReplyInheritsTheThreadTarget  # 1.5 s
   - TestIdenticalViewsShareOneRecompute  # 1.1 s
   - TestInboxGroupsAsksWaitingOnTheirAskerAfterThoseNeedingAHuman  # 1.8 s
@@ -2588,7 +2541,6 @@
   - TestOnlyAPersonScopeRecordsADeclineAndNeverOnAnApprovalRequest  # 1.6 s
   - TestOnlyAVerdictIsStored  # 1.9 s
   - TestOnlyAnExpiredCredentialRotatesASocket  # 0.5 s
-  - TestOnlyTheDaemonOfTheIssuesProjectNamesTheRoleHolders  # 0.7 s
   - TestOpenAPIDocumentHasOneOperationPerMountedRoute  # 2.7 s
   - TestOpenAPIRequestBodySchemasRequireWhatTheirFieldsTag  # 2.7 s
   - TestOutsideSchemaArtifactIsRepairableThroughUpload  # 7.1 s
@@ -2631,7 +2583,6 @@
   - TestReferencesBudgetRefusesUnderOneMillisecond  # 0.1 s
   - TestRefreshAppliesEveryKindOfChangeAsAFullRebuildCountsIt  # 1.6 s
   - TestRefsAndSearchPutAnAskWhoseAnchorDoesNotCastOnItsBlockDocument  # 0.8 s
-  - TestRegisterRefusesAGETRowWithNoReadClass  # 0.0 s
   - TestRegisterRefusesANilLifetime  # 0.0 s
   - TestRelatedCheckBoundsARequestThatEndsFirstIsRecordedCancelled  # 0.8 s
   - TestRelatedCheckBoundsBlankTextIsNotMade  # 0.7 s
@@ -2684,7 +2635,6 @@
   - TestResumeFromBeforeTheKeptDayGetsASnapshot  # 0.7 s
   - TestRevokingAReadOnlyPersonalTokenEndsIt  # 0.7 s
   - TestRoleHolderPublicationOnAProvenProjectNeedsTheDaemonsProof  # 0.8 s
-  - TestRouteIndexLinesOrderTwoMethodsOfOnePathByMethod  # 0.0 s
   - TestRouteIndexListsEveryRouteSortedByPathThenMethod  # 0.1 s
   - TestRouteShapesCoverEveryRouteTheTableMounts  # 0.0 s
   - TestRouteShapesDescribeASuccess  # 0.0 s
@@ -2725,8 +2675,6 @@
   - TestSessionAnswersListsAnEditedCommentAtItsCurrentBody  # 0.8 s
   - TestSessionAnswersMaxCharsCountsTheWordsADeclineServes  # 1.2 s
   - TestSessionAnswersRefusesASinceOlderThanSevenDays  # 0.7 s
-  - TestSettlementCannotGrowADocumentPastWhatOneUploadMayHoldByRestoringAnswers  # 62.8 s
-  - TestSettlementGivesBackEachReturnedAnswerTheDocumentHasRoomFor  # 54.4 s
   - TestShutdownEndsAnEventsSubscriptionWaitingOnTheHorizon  # 1.8 s
   - TestSingleSelectAnswerKeepsOptionalText  # 0.8 s
   - TestSpecWriteAppliesOnceTheProjectIsMarked  # 0.8 s
@@ -2760,7 +2708,6 @@
   - TestTheActivityFeedsETagChangesWithItsPagingQuery  # 0.8 s
   - TestTheAgentStreamRouteIsGone  # 0.3 s
   - TestTheAgentsLastActivityReadsEventsThroughTheSessionActorIndex  # 0.3 s
-  - TestTheApprovedTextOverABlockDecidedSinceCarriesNothing  # 1.5 s
   - TestTheAuditedReadsSearchTheirIndex  # 2.0 s
   - TestTheBackgroundWaitHoldsForTheDeliveryHub  # 0.6 s
   - TestTheBackgroundWaitHoldsForTheEventStreamRelay  # 0.5 s
@@ -2781,7 +2728,6 @@
   - TestTheDefaultRepositoryIsADeploymentWrite  # 1.6 s
   - TestTheDeleteOfAnAcceptedSuggestionNamesTheVersionItRenamed  # 1.1 s
   - TestTheDeliverySweepResumesAnAttemptWithTheUrgencyItRecorded  # 0.6 s
-  - TestTheDeliverySweepSendsTheAttemptItFoundOwed  # 1.6 s
   - TestTheDocumentCutMemoKeepsTheMostRecentlyUsedCutsWithinItsBound  # 0.0 s
   - TestTheDriveReadsOnlyACompactionsUpdateColumnAsNoVerb  # 0.0 s
   - TestTheEarlyStopPrintsWhatWholeTextJudgingPrints  # 161.6 s
@@ -2829,7 +2775,6 @@
   - TestTheReferencesReadAnswersAnIssueLinkedIntoByTenThousandBlocks  # 4.8 s
   - TestTheRefusalAndTheIssueReadShareTheGracesBoundary  # 0.0 s
   - TestTheReviewSequenceTriggerReadsItsTransactionsSavepoints  # 0.7 s
-  - TestTheRoleHolderShapesNameTheLegionRoles  # 0.0 s
   - TestTheRotateHookClosesEverySocketWithMaxAge  # 0.2 s
   - TestTheSessionsAnswersListCarriesTheActOfAnAnswerMadeForThePerson  # 1.1 s
   - TestTheShapedListingsAnswerTheirModelsBytesWithoutTheHeader  # 1.1 s

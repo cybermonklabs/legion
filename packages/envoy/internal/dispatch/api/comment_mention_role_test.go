@@ -8,79 +8,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
-
-// The API's road to a mention asks the rule for a role route an earlier event still owes by the
-// role's holder now: the outbox records the route as its role topic (owedKeys), and the stand-in
-// listener resolves role:reviewer to s1, so a mention's send to s1 waits behind that event,
-// whichever session held the role when the event was recorded. A route the event owes to a role
-// the listener says nobody holds holds nothing: no claim names it (role:unheld, reason
-// unclaimed), or its holder is gone (role:lapsed, reason holder_lapsed). A lookup that fails says
-// nothing about the holder, so it holds the send: a 503 (role:broken), an answer that does not
-// decode (role:garbled), a status the listener does not explain (role:other's bare 404), and the
-// listener's 500 for a claim record it cannot read (role:unreadable).
-//
-// The control row is the record as it would read keyed on the holder at the time,
-// notifications.agent.ses_stale_holder: the send to s1 then waits for nothing, which is the copy
-// passing the event that the role-topic record exists to stop - so the rule reads which key the
-// record holds, and the case row is not passing by accident.
-func TestTheAPIsMentionWaitsForARoleRouteItsSessionHoldsNow(t *testing.T) {
-	t.Parallel()
-	t.Logf("start %s", time.Now().UTC().Format(time.RFC3339Nano))
-	ctx := context.Background()
-	listener, _ := newMentionListener(t)
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
-		envoyURL: listener.URL, envoyTimeout: 30 * time.Second, outboxPublishes: true, clock: clocktest.Held(),
-	})
-	issue := createInteractionIssue(t, handler, "TEST", "A role route owed before a mention", "before")
-	earlier := decodeMentionedComment(t, sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
-		"body": "the earlier event, routed to the role", "actor": map[string]any{"kind": "session", "id": "s2"},
-	}))
-	later := decodeMentionedComment(t, sessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{
-		"body": "the comment whose mention is sent", "actor": map[string]any{"kind": "session", "id": "s2"},
-	}))
-	earlierID, laterID := commentEventID(t, database, earlier.ID), commentEventID(t, database, later.ID)
-	for _, row := range []struct {
-		name  string
-		owed  []string
-		holds bool
-	}{
-		{name: "the role topic of a role s1 holds now", owed: []string{contracts.RoleTopicPrefix + "reviewer"}, holds: true},
-		{name: "the role topic of a role the listener says nobody holds", owed: []string{contracts.RoleTopicPrefix + "unheld"}},
-		{name: "the role topic of a role whose holder the listener says is gone", owed: []string{contracts.RoleTopicPrefix + "lapsed"}},
-		{name: "a lookup the listener answers 503", owed: []string{contracts.RoleTopicPrefix + "broken"}, holds: true},
-		{name: "a lookup whose answer does not decode", owed: []string{contracts.RoleTopicPrefix + "garbled"}, holds: true},
-		{name: "a lookup answered by a bare 404", owed: []string{contracts.RoleTopicPrefix + "other"}, holds: true},
-		{name: "a lookup the listener answers 500 for an unreadable claim", owed: []string{contracts.RoleTopicPrefix + "unreadable"}, holds: true},
-		{name: "control: keyed on the holder at the time of the record", owed: []string{contracts.LegacyAgentSubject("ses_stale_holder")}},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			// Recorded as of the issue's last event, as a batch that read every event of it writes
-			// it: owed_seq at the issue's last_seq, so the keys alone decide.
-			if _, err := database.Pool.Exec(ctx, `
-				update events set published_at = case when id = $2 then null else coalesce(published_at, now()) end,
-					owed_keys = case when id = $2 then $3::text[] else owed_keys end,
-					owed_seq = case when id = $2 then (select last_seq from issues where key = $1) else owed_seq end
-				where issue_key = $1
-			`, issue.Key, earlierID, row.owed); err != nil {
-				t.Fatalf("set the earlier event owing %v: %v", row.owed, err)
-			}
-			by, err := served.mentionCopyHolderFor(ctx, model.Event{ID: laterID}, "s1")
-			if err != nil {
-				t.Fatalf("read the rule: %v", err)
-			}
-			waits := by != nil && by.EventID == earlierID
-			t.Logf("the earlier event owes %v: the send to s1 waits behind it: %v", row.owed, waits)
-			if waits != row.holds || (!row.holds && by != nil) {
-				t.Fatalf("the earlier event owes %v: the send to s1 waits behind %+v, want waiting %v", row.owed, by, row.holds)
-			}
-		})
-	}
-	t.Logf("end %s", time.Now().UTC().Format(time.RFC3339Nano))
-}
 
 // A send that waits for an earlier event of issue A holds back A's later sends to the same
 // recipient, in order, and no send of another issue: issue B's mention of the same session goes

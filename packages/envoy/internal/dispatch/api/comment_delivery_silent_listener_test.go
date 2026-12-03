@@ -16,16 +16,16 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A listener that answers none of a session's lookups, its comment-time lookup or its send's
-// recheck, delivers no mention copy: the mention's attempt fails. A session the comment's route or
-// its author route reaches must then still hear the comment from that route's copy on its own
+// A listener that answers no lookup of a session delivers no mention copy: the relay cannot
+// resolve the session it sends to, and the mention's attempt fails. A session the comment's route
+// or its author route reaches must then still hear the comment from that route's copy on its own
 // topic, as it does when no mention names it, rather than from no copy at all.
 //
-// Nothing releases a lookup of s1, so what ends each one is a bound on the server's clock, a fake
-// the test moves: the comment's own lookup ends at its bound (mentionLookupTimeout), which the
-// test moves the fake to once the stand-in holds that lookup, and each lookup of the mention's
-// sender ends at the window the listener client gives it, which the wait for the attempt moves
-// the fake to, as it moves it through the take-over's backoffs (settledCommentDeliveriesOn).
+// The comment's own write makes no listener call at all: the relay resolves the mention when it
+// sends it (dispatch://INFRA-7343). Nothing releases a lookup of s1, so what ends each try is the
+// window the listener client gives its call on the server's clock, a fake the waits below move
+// (settledCommentDeliveriesOn, relayOutOfItsRetriesOn), and what ends the retries is the age the
+// relay stops trying a transport failure past (relayOutOfItsRetriesOn).
 func TestASilentListenerStillLeavesTheSessionOneCopyOfTheComment(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -59,19 +59,9 @@ func TestASilentListenerStillLeavesTheSessionOneCopyOfTheComment(t *testing.T) {
 				})
 				input["reply_to"] = decodeMentionedComment(t, root).ID
 			}
-			// The comment looks s1 up before its transaction, bounded by mentionLookupTimeout on the
-			// server's clock, which is armed before the lookup's request leaves. The clock moves to
-			// that bound once the stand-in holds the lookup: moved sooner, it would end a lookup the
-			// listener never saw, which is no silent listener's doing.
-			bound := clock.Now().Add(mentionLookupTimeout)
-			posted := postMentionedCommentInBackground(t, handler, issue.Key, input)
-			testwait.Until(t, "the stand-in to hold the comment's lookup of s1 (the calls it holds)", func() (int, bool) {
-				_, holding := calls.counts()
-				return holding, holding == 1
-			})
-			clock.AwaitArmedAt(t, "the bound of the comment's lookup of s1", bound)
-			clock.Set(bound)
-			created := decodeMentionedComment(t, testwait.Receive(t, "the comment to answer once its lookup's bound ran out", posted))
+			created := decodeMentionedComment(t, postMentionedComment(t, handler, issue.Key, input))
+
+			relayOutOfItsRetriesOn(t, database, clock, &calls, created.ID)
 
 			settled := settledCommentDeliveriesOn(t, database, created.ID, clock, &calls)
 			if len(settled) != 1 || settled[0].State != "failed" {

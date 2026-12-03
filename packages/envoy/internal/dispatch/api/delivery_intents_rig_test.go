@@ -355,6 +355,22 @@ func intentsOf(t *testing.T, database *store.Store, posts ...string) []model.Del
 	return intents
 }
 
+// intentShapes names each delivery intent of the posts as "<post kind> attempt <n> <state>", with
+// its last error where it has one: what a wait prints when it gives up on a relay that has not
+// sent what a test expected.
+func intentShapes(t *testing.T, database *store.Store, posts ...string) []string {
+	t.Helper()
+	var shapes []string
+	for _, intent := range intentsOf(t, database, posts...) {
+		shape := fmt.Sprintf("%s %s attempt %d %s", intent.PostKind, intent.Target, intent.Attempt, intent.State)
+		if intent.LastError != nil {
+			shape += ": " + *intent.LastError
+		}
+		shapes = append(shapes, shape)
+	}
+	return shapes
+}
+
 // awaitIntentsSettled waits until every post has a delivery intent and none of them is pending:
 // the relay running beside the test has settled them. It answers them, oldest first.
 func awaitIntentsSettled(t *testing.T, database *store.Store, posts ...string) []model.DeliveryIntent {

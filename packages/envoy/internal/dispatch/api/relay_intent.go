@@ -771,6 +771,37 @@ func (s *server) relayMessageIntent(
 	}
 	resolved := s.resolveMentionTarget(ctx, route, attempt.Delivery, 0)
 
+	// A newer attempt of this message, in another mode, stands: a human's mode change from the
+	// agent card opened it while this send was at the listener. The supersede that change makes
+	// takes a claim-free attempt alone (recordPendingMessageDelivery, model.DeliveryClaimFreeSQL),
+	// so an attempt this relay holds is left to it - and its frame would go under its own mode's
+	// key and hand the recipient a second copy of the message. It is settled instead, exactly as
+	// the base's broadcast worker left the attempt it skipped (api/broadcasts.go,
+	// deliverBroadcast): failed with supersededByModeChangeText, carrying the receipt its row
+	// owes, and nothing sent (dispatch://INFRA-7343). A newer attempt of this very mode is no
+	// such case: it carries this attempt's key, so this send follows it and is answered as the
+	// duplicate it is. A mention needs no such read at all: every attempt of one mention goes
+	// under that mention's one key (D2), so a second frame of it is the repeat its recipient's
+	// host drops.
+	stands, err := s.newerMessageAttemptInAnotherModeStands(ctx, intent, attempt.Delivery)
+	if err != nil {
+		return model.IntentOutcome{}, err
+	}
+	if stands {
+		failure := supersededByModeChangeText
+		return s.settleRelayIntent(ctx, relaySettleInput{
+			intent:          intent,
+			claim:           state.claim,
+			intentState:     model.IntentRefused,
+			attemptState:    model.DeliveryStateFailed,
+			failure:         &failure,
+			updateAttempt:   true,
+			receipt:         messageDeliveryReceipt(message, actor, attempt, ""),
+			answeredMessage: &message,
+			answeredActor:   actor,
+		}, fence)
+	}
+
 	// Re-check claim, pin session_id if unpinned, hydrate reply thread, and build the delivery
 	// frame, all in one short transaction without holding any listener call.
 	pending, held, err := s.prepareMessageIntentSend(ctx, intent, message, resolved, state.claim, urgency, connectedOnly)
@@ -953,6 +984,31 @@ func (s *server) prepareMessageIntentSend(
 		return pendingMessageDelivery{}, false, err
 	}
 	return pending, true, nil
+}
+
+// newerMessageAttemptInAnotherModeStands reports whether an attempt of the message later than
+// the intent's, in a mode other than this attempt's, stands in its place: the one a human's mode
+// change from the agent card opens. A failed later attempt leaves this one standing, as a
+// mention's later failed attempt leaves its own standing (model.MentionAttemptStandsSQL), and a
+// later attempt of this very mode leaves it standing too: that one carries this attempt's own
+// key, so the older send goes after it and is answered as the duplicate it is (the outcome
+// table's row for an older message intent beside a newer one of the same key). It is one read of
+// message_deliveries on the pool, taking no lock and opening no transaction, made with no
+// listener call in flight.
+func (s *server) newerMessageAttemptInAnotherModeStands(
+	ctx context.Context, intent model.DeliveryIntent, mode string,
+) (bool, error) {
+	var stands bool
+	if err := s.deps.Store.Pool.QueryRow(ctx, `
+		select exists (
+			select 1 from message_deliveries
+			where message_id = $1::uuid and attempt > $2 and state <> 'failed' and delivery <> $3
+		)
+	`, intent.PostID, intent.Attempt, mode).Scan(&stands); err != nil {
+		return false, fmt.Errorf("read whether a newer attempt of message %s stands in another mode: %w",
+			intent.PostID, err)
+	}
+	return stands, nil
 }
 
 // relayNow returns the current time for judging intent age bounds (24 h, take-over window, role

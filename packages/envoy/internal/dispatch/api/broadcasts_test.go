@@ -840,12 +840,14 @@ func TestBroadcastWorkerSkipsARecipientTakenOverFromTheAgentCard(t *testing.T) {
 		}
 	}))
 	t.Cleanup(listener.Close)
-	// The server's clock is held, so the listener client's window on the relay's held read never
-	// ends: the read answers only once the test releases it, after the takeover. The copies leave
-	// from the outbox's relay now, not from a worker behind the request (dispatch://INFRA-7343),
-	// so the relay is what parks on the recipient's record.
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
-		envoyURL: listener.URL, clock: clocktest.Held(),
+	// The listener client's window is pastTheRun, so the relay's held read of the recipient's
+	// record answers only once the test releases it, however long the row takes. The copies
+	// leave from the outbox's relay now, not from a worker behind the request
+	// (dispatch://INFRA-7343), so the relay is what parks on that record - and the server runs
+	// on the real clock, because the mode change below waits for the relay's outcome of the
+	// attempt it opens, a wait a held clock would never end (awaitRelayOutcome).
+	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{
+		envoyURL: listener.URL, envoyTimeout: pastTheRun,
 	})
 
 	created := decodeBody[broadcastResponse](t, postBroadcast(t, handler, map[string]any{
@@ -860,8 +862,8 @@ func TestBroadcastWorkerSkipsARecipientTakenOverFromTheAgentCard(t *testing.T) {
 	listenerState.holding = false
 	listenerState.Unlock()
 
-	// The human changes the mode from the agent card while the worker is held: this settles
-	// attempt 1 as superseded and sends its own frame under attempt 2.
+	// The human changes the mode from the agent card while the relay is held: this settles
+	// attempt 1 as superseded and commits attempt 2, whose frame the relay sends.
 	change := dispatchRequest(t, handler, http.MethodPost, "/api/v1/messages/"+message+"/deliveries", map[string]any{
 		"delivery": "steer",
 	}, "alice")
@@ -870,23 +872,18 @@ func TestBroadcastWorkerSkipsARecipientTakenOverFromTheAgentCard(t *testing.T) {
 	}
 	releaseRead()
 
-	// The broadcast's delivery runs as the server's detached work (broadcasts.go): once that has
-	// returned, the worker has done all it will, a send of an attempt it wrongly opened included.
-	idle := make(chan struct{})
-	go func() {
-		served.detached.wait()
-		close(idle)
-	}()
-	testwait.Receive(t, "the broadcast's worker to finish", idle)
-	var pending int
-	if err := database.Pool.QueryRow(context.Background(),
-		`select count(*) from message_deliveries where message_id = $1 and state = 'pending'`,
-		message).Scan(&pending); err != nil {
-		t.Fatalf("count pending attempts: %v", err)
-	}
-	if pending != 0 {
-		t.Fatalf("%d attempts are still pending once the worker finished", pending)
-	}
+	// Once the relay has settled every attempt of the message it has done all it will, a send of
+	// an attempt it wrongly opened included.
+	testwait.Until(t, "the relay to settle every attempt of the broadcast's copy (those still pending)",
+		func() (int, bool) {
+			var pending int
+			if err := database.Pool.QueryRow(context.Background(),
+				`select count(*) from message_deliveries where message_id = $1 and state = 'pending'`,
+				message).Scan(&pending); err != nil {
+				t.Fatalf("count pending attempts: %v", err)
+			}
+			return pending, pending == 0
+		})
 
 	listenerState.Lock()
 	sends := append([]string(nil), listenerState.sends...)

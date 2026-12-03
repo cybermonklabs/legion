@@ -688,7 +688,7 @@ func TestSessionAnswersAtACutRequiresPublicationByTheCut(t *testing.T) {
 
 	// Until the exact topic is recorded, an unsettled event is not a reason to omit the list.
 	expectItems(read(target, cut), confirmed)
-	f.publishOutbox(t)
+	f.publishOutboxItself(t)
 	_, published, topics = publication(late)
 	if published == nil || !published.After(cut.Time()) || !slices.Contains(topics, topic) {
 		t.Fatalf("late event publication = %v on %v, want publication to %s after %s", published, topics, topic, cut)
@@ -968,8 +968,17 @@ func TestSessionAnswersListsACommentBothTheRouteAndAMentionHoldOnce(t *testing.T
 		t.Fatal("the mention was not delivered to the session")
 	}
 	// At publish time the send is not known to have landed (a receipt timeout records it failed),
-	// so the outbox publishes the route copy to the session's topic.
+	// so the outbox publishes the route copy to the session's topic. The relay beside the server
+	// published the event already, with that copy skipped behind a mention that read sent (D4),
+	// so the event is put back as it stood before that publish and decided again against the
+	// failed mention (dispatch://INFRA-7343).
 	f.setCommentDelivery(t, comment, answersSession, "failed")
+	if _, err := f.database.Pool.Exec(context.Background(), `
+		update events set published_at = null, published_destinations = '{}', next_attempt_at = now()
+		where type = 'comment.created' and payload->>'id' = $1
+	`, comment); err != nil {
+		t.Fatalf("put the comment's event back as it stood before its publish: %v", err)
+	}
 	f.publishOutbox(t)
 	if !slices.Contains(f.destinations(t, "comment.created", comment), contracts.LegacyAgentSubject(answersSession)) {
 		t.Fatal("the route copy did not reach the session's topic")

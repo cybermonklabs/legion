@@ -793,10 +793,22 @@ func multipartRequest(t *testing.T, handler http.Handler, target string, fields 
 // (dispatch://INFRA-7343), and that renewal is no request's write. No route of this server takes
 // a duty hold - every lease is a background loop's (store.LeasePoolSize) - so the table carries
 // nothing a request could have written.
+//
+// The three delivery tables are left out for the same reason, and the delivery receipts of events
+// with them: the relay beside every test server settles the delivery intents of the writes a test
+// made before, each settle writing its attempt row, its intent row and the receipt its attempt
+// owes, on its own goroutine and its own back-off. None of that is the write of the request
+// between two fingerprints either, and a test that must read what a delivery wrote reads the
+// rows themselves (intentsOf, settledCommentDeliveries, the receipts helpers). Every other row of
+// events - every event a request appends - is still hashed here.
 func databaseFingerprint(t *testing.T, database *store.Store) map[string]string {
 	t.Helper()
 	ctx := context.Background()
-	rows, err := database.Pool.Query(ctx, `select tablename from pg_tables where schemaname = 'public' and tablename <> 'duty_holds'`)
+	rows, err := database.Pool.Query(ctx, `
+		select tablename from pg_tables
+		where schemaname = 'public'
+		  and tablename not in ('duty_holds', 'delivery_intents', 'comment_deliveries', 'message_deliveries')
+	`)
 	if err != nil {
 		t.Fatalf("list tables: %v", err)
 	}
@@ -809,10 +821,14 @@ func databaseFingerprint(t *testing.T, database *store.Store) map[string]string 
 	}
 	fingerprint := make(map[string]string, len(tables))
 	for _, table := range tables {
+		where := ""
+		if table == "events" {
+			where = ` where t.type not in ('comment.delivery', 'message.delivery')`
+		}
 		var digest string
 		if err := database.Pool.QueryRow(ctx, fmt.Sprintf(
-			`select count(*) || ':' || coalesce(md5(string_agg(t::text, ',' order by t::text)), '') from %s t`,
-			pgx.Identifier{table}.Sanitize(),
+			`select count(*) || ':' || coalesce(md5(string_agg(t::text, ',' order by t::text)), '') from %s t%s`,
+			pgx.Identifier{table}.Sanitize(), where,
 		)).Scan(&digest); err != nil {
 			t.Fatalf("fingerprint %s: %v", table, err)
 		}

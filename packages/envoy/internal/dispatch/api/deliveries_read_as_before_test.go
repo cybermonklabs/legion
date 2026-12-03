@@ -241,21 +241,32 @@ func TestTheDeliveriesOfACommentAndAMessageReadAsBefore(t *testing.T) {
 
 	// A receipt timeout: the listener holds the send unanswered until the listener client's
 	// window, on the server's fake clock, ends it.
-	silent := newReadAsBeforeListener(t, map[string]readAsBeforeSession{
+	//
+	// A rig of its own for each of the two rows, each with a stand-in of its own. The relay makes
+	// a lookup of its own before every send, and on a fake that stands still a lookup armed while
+	// another row's send is held carries the very deadline that held send was taken under: the
+	// step that ends the held send would end that lookup too, and the row would record the
+	// lookup's window rather than the send's (stepListenerWaits, dispatch://INFRA-7343). One row
+	// to a rig leaves no held send of another row's for a lookup to share a deadline with.
+	silentMessage := newReadAsBeforeListener(t, map[string]readAsBeforeSession{
 		"s-silent": {title: "silent", capabilities: steer, answer: readAsBeforeSilent},
 	}, nil)
-	timeouts := newReadAsBeforeRig(t, "SIL", silent, clocktest.New(time.Now()))
+	messageTimeouts := newReadAsBeforeRig(t, "SIL", silentMessage, clocktest.New(time.Now()))
 	{
 		const name = "a direct message whose send the listener never answered, past the take-over window"
-		answered := timeouts.inBackground(t, http.MethodPost, "/api/v1/agents/s-silent/messages",
+		answered := messageTimeouts.inBackground(t, http.MethodPost, "/api/v1/agents/s-silent/messages",
 			map[string]any{"body": name, "delivery": "steer"})
-		created := answerWhileCallsAreHeld(t, timeouts.clock, &silent.calls, answered)
-		rows = append(rows, readAsBeforeRow{name: name, rig: timeouts, message: timeouts.createdMessage(t, name, created)})
+		created := answerWhileCallsAreHeld(t, messageTimeouts.clock, &silentMessage.calls, answered)
+		rows = append(rows, readAsBeforeRow{name: name, rig: messageTimeouts, message: messageTimeouts.createdMessage(t, name, created)})
 	}
+	silentMention := newReadAsBeforeListener(t, map[string]readAsBeforeSession{
+		"s-silent": {title: "silent", capabilities: steer, answer: readAsBeforeSilent},
+	}, nil)
+	mentionTimeouts := newReadAsBeforeRig(t, "SILM", silentMention, clocktest.New(time.Now()))
 	{
 		const name = "a mention whose send the listener never answered, past the take-over window"
-		id, _ := timeouts.mention(t, name, "session:s-silent")
-		rows = append(rows, readAsBeforeRow{name: name, rig: timeouts, comment: id})
+		id, _ := mentionTimeouts.mention(t, name, "session:s-silent")
+		rows = append(rows, readAsBeforeRow{name: name, rig: mentionTimeouts, comment: id})
 	}
 
 	// A server with no listener configured.
@@ -270,7 +281,7 @@ func TestTheDeliveriesOfACommentAndAMessageReadAsBefore(t *testing.T) {
 		rows = append(rows, readAsBeforeRow{name: name, rig: unconfigured, message: unconfigured.issueMessage(t, name, "session:s-nowhere")})
 	}
 
-	for _, settled := range []*readAsBeforeRig{rig, timeouts, unconfigured} {
+	for _, settled := range []*readAsBeforeRig{rig, messageTimeouts, mentionTimeouts, unconfigured} {
 		awaitNoPendingAttempt(t, settled)
 	}
 	assertReadAsBeforeIntentStates(t, rows)

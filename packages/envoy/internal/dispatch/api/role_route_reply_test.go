@@ -208,7 +208,11 @@ func (rig *roleRouteReplies) direct(t *testing.T, session, body string) model.Me
 		t.Fatalf("a direct message to %s: status=%d body=%s", session, response.Code, response.Body.String())
 	}
 	message := decodeBody[model.Message](t, response)
-	if got := message.Deliveries; len(got) != 1 || got[0].SessionID != session || got[0].State != "sent" {
+	// The write commits the attempt and its intent and sends nothing itself, and answers the
+	// attempt as it stood inside its wait for the relay's outcome, which a loaded run can end
+	// before the relay has settled it: the attempt is read off the settled row
+	// (dispatch://INFRA-7343).
+	if got := settledMessageDelivery(t, rig.database, message.ID, 1); got.SessionID != session || got.State != "sent" {
 		t.Fatalf("the direct message to %s = %#v, want one attempt sent to it", session, got)
 	}
 	return message

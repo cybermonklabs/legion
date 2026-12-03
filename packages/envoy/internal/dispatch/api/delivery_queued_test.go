@@ -847,7 +847,12 @@ func (rig switchRuleRig) store(t *testing.T, author, body string) string {
 }
 
 // strand writes a message to s1 by author whose attempt 1 its sender left pending in delivery,
-// claimed ten minutes ago, which is what the delivery sweep takes.
+// claimed ten minutes ago, which is what the build before the delivery intents swept up and what
+// this build's relay adopts (outbox.adoptOldBuildAttempts). The row carries no delivery intent
+// and is written in SQL, so nothing notifies the relay of it: the wake is what sets the pass
+// going that adopts it, as strandIntentsOf wakes one. Without it the pass of a server nothing
+// else writes to waits on its wake channel with no timer armed - no pending intent is left to
+// arm one (outbox.nextIntentRetry) - and the attempt stays pending (dispatch://INFRA-7343).
 func (rig switchRuleRig) strand(t *testing.T, author, body, delivery string, connectedOnly bool) string {
 	t.Helper()
 	messageID := rig.store(t, author, body)
@@ -859,6 +864,7 @@ func (rig switchRuleRig) strand(t *testing.T, author, body, delivery string, con
 	`, messageID, delivery, author, model.ConnectedOnlyColumn(connectedOnly)); err != nil {
 		t.Fatalf("strand the message's attempt: %v", err)
 	}
+	wakeTheRelay(t, rig.database)
 	return messageID
 }
 
