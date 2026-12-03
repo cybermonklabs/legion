@@ -110,10 +110,6 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 	{file: "internal/workflow/review.go", fn: "Engine.tellChecks"}: {calls: 1, tests: []string{
 		"TestASettlementMovesNothingAndTellsTheThreeRoles", "TestASettlementTellsTheRoleOfTheStepAStopEnded",
 		"TestAFactOfThePullRequestOnTheIssuesBranchReachesTheTaskThatHoldsIt", "TestAReviewOfOneTasksPullRequestMovesThatTask"}},
-	// The hand-on of a freed agent, which starts no step of an agent that runs a step of the issue
-	// (StepOfAgent), a held step among them: a step that waits is no running step.
-	{file: "internal/workflow/run_end.go", fn: "Engine.handOn"}: {calls: 1, tests: []string{
-		"TestAFreedAgentTakesTheStepThatWaitedLongest", "TestAStepThatWaitsIsNoRunningStep"}},
 	// The readers that turn a fact into a task's scope: the step of a completion's agent
 	// (completionScope), the step of a worker's move back (backwardScope), the first running step
 	// of the role for a fact that names no agent (scopeOfRole), and the open step of the role a

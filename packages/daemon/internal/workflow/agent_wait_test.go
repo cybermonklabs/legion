@@ -629,3 +629,125 @@ func TestAStepOfThePlansOneTaskStartsForItsAgentAtOnce(t *testing.T) {
 		}
 	})
 }
+
+// An agent freed by a task is handed on while the issue stands in awaiting_children holding
+// another task's start (handOnAgents, handOn): tasks a, b and c run on LEGION-208, with b's step
+// and c's waiting step on one agent k, and an open Dispatch child holds a's next start so the
+// issue stands in awaiting_children while b works on at its own place (record.StandingOfTask).
+// (1) b's step passes and frees k: c's waiting step starts for k in that transaction.
+// (2) b's next step also uses k (on a merged pull request so the open child holds only a's start):
+// b's step passes, c starts for k, and b waits behind c with nothing of b's next step started.
+// (3) While b still holds k and the issue stands in awaiting_children, a settle of the issue leaves
+// c waiting: handOn reads the busy agent from the running steps of the task's copy
+// (record.Store.RunningSteps), not from the stored issue, whose record.RunningOf answers none in
+// awaiting_children.
+//
+// The fault it catches is handOnAgents skipping every issue in awaiting_children (its control:
+// `if issue == nil || issue.Phase == phase.AwaitingChildren {` in internal/workflow/run_end.go,
+// under which c stays waiting in (1) and (2)), and handOn reading the busy agent off the stored
+// issue (its control: `if _, busy := issue.StepOfAgent(agent); busy {`, under which handOn clears
+// the implementer's handoff and logs a hand-on while b still runs on k in (3)).
+func TestAFreedAgentIsHandedOnWhileAnotherTasksStartWaitsOnChildren(t *testing.T) {
+	t.Parallel()
+	t.Run("b finishes and frees k", func(t *testing.T) {
+		pool := migratedPool(t)
+		engine, _ := waitEngine()
+		root := stepRoot(t, pool, phase.Admitted)
+		seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
+		seedKeyed(t, pool, root.Key, root.Generation,
+			keyedTask{id: "a", steps: []string{"tester", "reviewer"}, state: record.TaskWaiting},
+			keyedTask{id: "b", steps: []string{"implementer:k"}, state: record.TaskWaiting},
+			keyedTask{id: "c", steps: []string{"implementer:k"}, state: record.TaskWaiting},
+			keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"a", "b", "c"}, state: record.TaskWaiting})
+		firstStep(t, pool, engine, root.Key)
+		assertWaits(t, tasksOf(t, pool, engine, root.Key), "c", stepPlace(1), record.StepWaitAgent)
+
+		mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
+		taskMoves(t, pool, engine, root.Key, "a", TriggerTesterPassed, "")
+		if waiting := issueOf(t, pool, engine, root.Key); waiting.Phase != phase.AwaitingChildren || waiting.ChildrenWait == nil {
+			t.Fatalf("%s after a's tester passed stands in %s holding %+v, want awaiting_children", root.Key, waiting.Phase, waiting.ChildrenWait)
+		}
+
+		taskMoves(t, pool, engine, root.Key, "b", TriggerImplementationReady, "")
+
+		tasks := tasksOf(t, pool, engine, root.Key)
+		assertTask(t, tasks, "b", record.TaskDone, stepPlace(1))
+		assertWaits(t, tasks, "c", stepPlace(1), record.StepWaitNone)
+		assertStartOf(t, newestStart(t, pool, root.Key, claim.RoleImplementer), "c")
+	})
+
+	t.Run("b's next step also uses k", func(t *testing.T) {
+		pool := migratedPool(t)
+		engine, _ := waitEngine()
+		root := stepRoot(t, pool, phase.Admitted)
+		seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
+		seedKeyed(t, pool, root.Key, root.Generation,
+			keyedTask{id: "a", steps: []string{"tester", "reviewer"}, state: record.TaskWaiting},
+			keyedTask{id: "b", steps: []string{"implementer:k", "reviewer:k"}, state: record.TaskWaiting},
+			keyedTask{id: "c", steps: []string{"implementer:k"}, state: record.TaskWaiting},
+			keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"a", "b", "c"}, state: record.TaskWaiting})
+		firstStep(t, pool, engine, root.Key)
+		assertWaits(t, tasksOf(t, pool, engine, root.Key), "c", stepPlace(1), record.StepWaitAgent)
+
+		// Put a merged pull request on LEGION-208's branch so b's move onto its reviewer's step
+		// is not held by the open child (childrenHoldingStart), while a's move still is on its
+		// own unmerged task branch.
+		seedPR(t, pool, record.PullRequest{Issue: root.Key, Repo: root.Repo, Branch: claim.IssueBranch(root.Key),
+			Base: root.DefaultBranch, Number: 11, State: record.PullRequestMerged, HeadSHA: "head-b"})
+		mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
+		onTask(t, pool, engine, root.Key, "a", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+			row, err := engine.phaseRow(ctx, tx, root.Key, claim.RoleTester)
+			if err != nil {
+				return err
+			}
+			return engine.transition(ctx, tx, s, TriggerTesterPassed, "", row, nil, "")
+		})
+		if waiting := issueOf(t, pool, engine, root.Key); waiting.Phase != phase.AwaitingChildren || waiting.ChildrenWait == nil {
+			t.Fatalf("%s after a's tester passed stands in %s holding %+v, want awaiting_children", root.Key, waiting.Phase, waiting.ChildrenWait)
+		}
+
+		taskMoves(t, pool, engine, root.Key, "b", TriggerImplementationReady, "")
+
+		tasks := tasksOf(t, pool, engine, root.Key)
+		assertWaits(t, tasks, "c", stepPlace(1), record.StepWaitNone)
+		assertStartOf(t, newestStart(t, pool, root.Key, claim.RoleImplementer), "c")
+		assertWaits(t, tasks, "b", stepPlace(2), record.StepWaitAgent)
+		assertNothingStarted(t, pool, root.Key, "b", stepPlace(2))
+	})
+
+	t.Run("k is still held by b", func(t *testing.T) {
+		pool := migratedPool(t)
+		engine, logged := waitEngine()
+		root := stepRoot(t, pool, phase.Admitted)
+		seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
+		seedKeyed(t, pool, root.Key, root.Generation,
+			keyedTask{id: "a", steps: []string{"tester", "reviewer"}, state: record.TaskWaiting},
+			keyedTask{id: "b", steps: []string{"implementer:k"}, state: record.TaskWaiting},
+			keyedTask{id: "c", steps: []string{"implementer:k"}, state: record.TaskWaiting},
+			keyedTask{id: "z", steps: []string{"reviewer"}, needs: []string{"a", "b", "c"}, state: record.TaskWaiting})
+		firstStep(t, pool, engine, root.Key)
+		assertWaits(t, tasksOf(t, pool, engine, root.Key), "c", stepPlace(1), record.StepWaitAgent)
+
+		mirrorChild(t, pool, cwChild, root.Key, "todo", 1)
+		taskMoves(t, pool, engine, root.Key, "a", TriggerTesterPassed, "")
+		if waiting := issueOf(t, pool, engine, root.Key); waiting.Phase != phase.AwaitingChildren || waiting.ChildrenWait == nil {
+			t.Fatalf("%s after a's tester passed stands in %s holding %+v, want awaiting_children", root.Key, waiting.Phase, waiting.ChildrenWait)
+		}
+
+		// Touch the issue in a settled transaction while b still holds k: handOn must see b's
+		// running step on s.issue and leave c waiting, without logging a hand-on or clearing the
+		// implementer's handoff.
+		logged.Reset()
+		applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+			return engine.store.DeleteHandover(ctx, tx, root.Key)
+		})
+
+		tasks := tasksOf(t, pool, engine, root.Key)
+		assertWaits(t, tasks, "b", stepPlace(1), record.StepWaitNone)
+		assertWaits(t, tasks, "c", stepPlace(1), record.StepWaitAgent)
+		assertNothingStarted(t, pool, root.Key, "c", stepPlace(1))
+		if line := logged.String(); strings.Contains(line, `msg="workflow: a freed agent starts the step that waited for it"`) {
+			t.Fatalf("the settle while b holds k logged %q, want no hand-on line", line)
+		}
+	})
+}
