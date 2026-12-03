@@ -316,22 +316,20 @@ func (r *settlementReconciliation) repairAskInStep(node *pmdoc.Node, blockID str
 	return true
 }
 
-// wroteAnswerWords reports whether node, an ask block a write left, holds an answer's words
-// (answerWords) that found, its attributes before the write, did not: a selection or words found
-// held none of, or held another value of.
+// wroteAnswerWords reports whether the block holds a selection or answer text that
+// was absent or different before the write.
 //
 // kept for one release: roll-window-attributes
 func wroteAnswerWords(found pmdoc.BlockValues, node *pmdoc.Node) bool {
-	for _, name := range answerWords {
-		value, held := node.Attrs.Block[name]
-		if !held {
-			continue
-		}
-		if was, had := found[name]; !had || !sameAskAttribute(was, value) {
+	before, after := pmdoc.AskOfValues(&found), pmdoc.AskOf(node)
+	if selected, held := after.Selected(); held {
+		if was, had := before.Selected(); !had || !slices.Equal(was, selected) {
 			return true
 		}
 	}
-	return false
+	answer, held := after.Answer()
+	was, had := before.Answer()
+	return held && (!had || answer != was)
 }
 
 // withholdAnswersWithoutRoom keeps out of the document each answer this settlement wrote into its
@@ -1222,8 +1220,9 @@ func parseAskBlock(node *pmdoc.Node) (askBlock, error) {
 // an ask edit carrying a question writes one into the block (SetAskBlockText).
 func parseAskBlockLeniently(node *pmdoc.Node) (askBlock, error) {
 	blockID := node.ID()
-	urgency, _ := node.Attrs.Block["urgency"].(string)
-	multiple, _ := node.Attrs.Block["multiple"].(bool)
+	view := pmdoc.AskOf(node)
+	urgency, _ := view.Urgency()
+	multiple, _ := view.Multiple()
 	if blockID == "" || urgency == "" {
 		return askBlock{}, fmt.Errorf("ask block is missing required attributes")
 	}
@@ -1252,7 +1251,7 @@ func parseAskBlockLeniently(node *pmdoc.Node) (askBlock, error) {
 		}
 	}
 	question := strings.TrimSpace(strings.Join(questionParts, "\n\n"))
-	return askBlock{node: node, id: blockID, question: question, options: options, multiple: multiple, urgency: urgency}, nil
+	return askBlock{node: node, id: blockID, question: question, options: options, multiple: multiple, urgency: string(urgency)}, nil
 }
 
 // loadAskBlocks reads every ask anchored to a block of this document, as the transaction's queued
@@ -1441,13 +1440,11 @@ func stateBeforeRetraction(ctx context.Context, tx pgx.Tx, askID string) (model.
 }
 
 func setAskInvalidAttribute(node *pmdoc.Node, reason string) bool {
-	if current, present := node.Attrs.Block["invalid"]; present && current == reason {
+	view := pmdoc.AskOf(node)
+	if current, present := view.Invalid(); present && current == reason {
 		return false
 	}
-	if node.Attrs.Block == nil {
-		node.Attrs.Block = make(pmdoc.BlockValues, 1)
-	}
-	node.Attrs.Block["invalid"] = reason
+	view.SetInvalid(reason)
 	return true
 }
 
@@ -1460,11 +1457,7 @@ func askInvalidAttribute(reason string) func(*pmdoc.Node) bool {
 // clearAskInvalidAttribute takes `invalid` off node, an ask block settlement reads again, and
 // reports whether it held one, so a repaired block shows no old reason.
 func clearAskInvalidAttribute(node *pmdoc.Node) bool {
-	if _, present := node.Attrs.Block["invalid"]; !present {
-		return false
-	}
-	delete(node.Attrs.Block, "invalid")
-	return true
+	return pmdoc.AskOf(node).ClearInvalid()
 }
 
 // unindexedAskWrite is settlement's write to a readable ask block of a closed issue's document

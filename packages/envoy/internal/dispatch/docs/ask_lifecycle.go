@@ -719,13 +719,11 @@ func answeredCopyWrite(ask model.Ask, copied string) func(*pmdoc.Node) bool {
 //
 // kept for one release: roll-window-attributes
 func resolveUnindexedAskBlock(node *pmdoc.Node) bool {
-	if node.Attrs.Block["state"] == "resolved" {
+	view := pmdoc.AskOf(node)
+	if state, _ := view.State(); state == pmdoc.AskStateResolved {
 		return false
 	}
-	if node.Attrs.Block == nil {
-		node.Attrs.Block = make(pmdoc.BlockValues, 1)
-	}
-	node.Attrs.Block["state"] = "resolved"
+	view.SetState(pmdoc.AskStateResolved)
 	return true
 }
 
@@ -768,7 +766,7 @@ func readableAskBlocks(tree *pmdoc.Node) ([]askBlock, []repeatedAskBlock) {
 		id := node.ID()
 		if _, repeated := seen[id]; repeated {
 			// kept for one release: roll-window-attributes
-			if id != "" && node.Attrs.Block["state"] != "resolved" {
+			if state, _ := pmdoc.AskOf(node).State(); id != "" && state != pmdoc.AskStateResolved {
 				if _, err := parseAskBlock(node); err == nil {
 					repeats = append(repeats, repeatedAskBlock{index: index, id: id})
 				}

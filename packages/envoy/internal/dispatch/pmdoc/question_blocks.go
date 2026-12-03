@@ -549,7 +549,7 @@ func (scan *blockScan) record(attrs BlockValues) {
 	block := QuestionBlock{ID: id}
 	// Only the one attribute carries an ask: every other value on the line - the state, the
 	// asker, the question's own wording - is left unread.
-	if copied, ok := attrs["copied_from"].(string); ok {
+	if copied, ok := AskOfValues(&attrs).CopiedFrom(); ok {
 		if parsed, err := uuid.Parse(copied); err == nil {
 			block.CopiedFrom = parsed.String()
 		}

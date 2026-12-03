@@ -118,14 +118,15 @@ func (s *Service) SetAskBlockText(
 			// leaves the block at most one list, and writes at most one itself.
 			SeveralOptionLists: len(askBlockLists(block.node)) > 1,
 		}
-		attributes := map[string]any{}
+		var attributes pmdoc.BlockValues
+		patch := pmdoc.AskOfValues(&attributes)
 		if edit.Multiple != nil {
 			want.Multiple = *edit.Multiple
-			attributes["multiple"] = *edit.Multiple
+			patch.SetMultiple(*edit.Multiple)
 		}
 		if edit.Urgency != nil {
 			want.Urgency = *edit.Urgency
-			attributes["urgency"] = *edit.Urgency
+			patch.SetUrgency(pmdoc.AskUrgency(*edit.Urgency))
 		}
 		if edit.Question != nil {
 			want.Question = normalizeAskQuestion(*edit.Question)
@@ -418,8 +419,9 @@ func writeDecidedWording(node *pmdoc.Node, ask model.Ask) (bool, error) {
 	}
 	written := &pmdoc.Node{Type: node.Type, Attrs: node.Attrs, Children: children}
 	written.Attrs.Block = maps.Clone(node.Attrs.Block)
-	written.Attrs.Block["multiple"] = decided.Multiple
-	written.Attrs.Block["urgency"] = decided.Urgency
+	view := pmdoc.AskOf(written)
+	view.SetMultiple(decided.Multiple)
+	view.SetUrgency(pmdoc.AskUrgency(decided.Urgency))
 	reads, err := parseAskBlock(written)
 	if err != nil {
 		return false, err

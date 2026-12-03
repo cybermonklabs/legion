@@ -2,7 +2,6 @@ package docs
 
 import (
 	"context"
-	"reflect"
 	"slices"
 
 	"github.com/jackc/pgx/v5"
@@ -109,7 +108,7 @@ func storedAskAttributes() []string {
 // that ask and its document. That is the block that release wrote where its document had no room
 // for the answer (rollWindowAskAttributesWithheld) but for an open ask's state, and the carry's
 // agreement reads either as in step with the ask (askAgreesWithItsNode, copyAgreesWithItsSource).
-// The answer's words and selection (answerWords) are left out. It reports whether it changed the
+// The answer's words and selection are left out. It reports whether it changed the
 // block. Every write of an ask's state makes it on a fleet of one build as it makes
 // rollWindowAskAttributes while two builds serve: the answer, resolve and decline routes
 // (KeepAskBlockInStep), an issue's close and reopen (WriteIssueAskStates; the reopen takes the
@@ -125,7 +124,7 @@ func keptAskState(ask model.Ask, copied string) func(*pmdoc.Node) bool {
 }
 
 // withoutUnkeptAskAttributes takes off node, an ask block, what no version written once the fleet
-// is one build holds - the answer's words and selection (answerWords), and an open state, which a
+// is one build holds - the answer's words and selection, and an open state, which a
 // version keeps of no ask (keptAskState) - and reports whether it held any. It is that write, for
 // a block that has an ask (askBlocksWithAnAsk), of a writer that reads no ask's state: a version
 // written without settling (storableVersionTree). The rest stays as the live tree holds it, which
@@ -133,16 +132,11 @@ func keptAskState(ask model.Ask, copied string) func(*pmdoc.Node) bool {
 //
 // kept for one release: stored-ask-state
 func withoutUnkeptAskAttributes(node *pmdoc.Node) bool {
-	changed := false
-	for _, name := range answerWords {
-		if _, held := node.Attrs.Block[name]; held {
-			delete(node.Attrs.Block, name)
-			changed = true
-		}
-	}
-	if node.Attrs.Block["state"] == asks.StateOpen {
-		delete(node.Attrs.Block, "state")
-		changed = true
+	view := pmdoc.AskOf(node)
+	changed := view.ClearSelected()
+	changed = view.ClearAnswer() || changed
+	if state, _ := view.State(); state == pmdoc.AskStateOpen {
+		changed = view.ClearState() || changed
 	}
 	return changed
 }
@@ -273,7 +267,7 @@ func rollWindowAskAttributes(twoBuilds bool, ask model.Ask, copied string) func(
 
 // rollWindowAskAttributesWithheld is rollWindowAskAttributes's write for a block whose answer the
 // document has no room for: the block says who answered it and when, and carries neither the
-// options chosen nor the words (answerWords), as the release before wrote such a block.
+// options chosen nor the words, as the release before wrote such a block.
 //
 // kept for one release: roll-window-attributes
 func rollWindowAskAttributesWithheld(ask model.Ask, copied string) func(*pmdoc.Node) bool {
@@ -288,71 +282,68 @@ func rollWindowAskAttributesWithheld(ask model.Ask, copied string) func(*pmdoc.N
 // kept for one release: roll-window-attributes
 // kept for one release: stored-ask-state
 func rollWindowAskWrite(ask model.Ask, copied string, words bool) func(*pmdoc.Node) bool {
+	var desired pmdoc.BlockValues
+	view := pmdoc.AskOfValues(&desired)
+	if ask.State != "" {
+		view.SetState(pmdoc.AskState(ask.State))
+	}
+	if copied != "" {
+		view.SetCopiedFrom(ask.ID)
+		view.SetCopiedFromDocument(copied)
+	}
+	if ask.State == asks.StateAnswered && ask.Answer != nil {
+		if ask.Answer.User != "" {
+			view.SetAnsweredBy(ask.Answer.User)
+		}
+		if !ask.Answer.At.IsZero() {
+			view.SetAnsweredAt(asks.AnsweredAtValue(ask.Answer.At))
+		}
+		if words {
+			view.SetSelected(ask.Answer.Selected)
+			if ask.Answer.Text != nil {
+				view.SetAnswer(*ask.Answer.Text)
+			}
+		}
+	}
 	return func(node *pmdoc.Node) bool {
-		desired := pmdoc.BlockValues{}
-		if ask.State != "" {
-			desired["state"] = ask.State
-		}
-		if copied != "" {
-			desired["copied_from"] = ask.ID
-			desired["copied_from_document"] = copied
-		}
-		if ask.State == asks.StateAnswered && ask.Answer != nil {
-			if ask.Answer.User != "" {
-				desired["answered_by"] = ask.Answer.User
-			}
-			if !ask.Answer.At.IsZero() {
-				desired["answered_at"] = asks.AnsweredAtValue(ask.Answer.At)
-			}
-			if words {
-				desired["selected"] = append([]string{}, ask.Answer.Selected...)
-				if ask.Answer.Text != nil {
-					desired["answer"] = *ask.Answer.Text
-				}
-			}
-		}
 		changed := false
-		for _, name := range storedAskAttributes() {
+		for _, name := range pmdoc.ServerAttributesInMarkdown(node.Type) {
 			want, wanted := desired[name]
 			got, held := node.Attrs.Block[name]
-			switch {
-			case wanted && held && sameAskAttribute(got, want):
-			case wanted:
-				if node.Attrs.Block == nil {
-					node.Attrs.Block = make(pmdoc.BlockValues, len(desired))
+			if !wanted {
+				if held {
+					delete(node.Attrs.Block, name)
+					changed = true
 				}
-				node.Attrs.Block[name] = want
-				changed = true
-			case held:
-				delete(node.Attrs.Block, name)
-				changed = true
+				continue
 			}
+			if items, list := want.([]string); list {
+				if previous, ok := got.([]string); ok && previous != nil && slices.Equal(previous, items) {
+					continue
+				}
+				// Stored selections are never null, and each block owns its slice.
+				want = append([]string{}, items...)
+			} else if held && got == want {
+				continue
+			}
+			if node.Attrs.Block == nil {
+				node.Attrs.Block = make(pmdoc.BlockValues, len(desired))
+			}
+			node.Attrs.Block[name] = want
+			changed = true
 		}
 		return changed
 	}
 }
 
-// answerWords are the attributes of an ask block that carry an answer's caller text: the options
-// it selects, whose labels are the asker's text, and its words. Who answered and when are the
-// server's, and stay on a block whose answer the document has no room for
-// (rollWindowAskAttributesWithheld). The roll window's writes and the form a version keeps once
-// the fleet is one build (withoutUnkeptAskAttributes, holdsKeptAskAttribute) read them, so they go
-// with the last of those.
-//
-// kept for one release: roll-window-attributes
-// kept for one release: stored-ask-state
-var answerWords = [...]string{"selected", "answer"}
-
-// holdsAnswerWords reports whether node, an ask block, carries an answer's words (answerWords).
+// holdsAnswerWords reports whether an ask block carries a selection or answer text.
 //
 // kept for one release: roll-window-attributes
 func holdsAnswerWords(node *pmdoc.Node) bool {
-	for _, name := range answerWords {
-		if _, held := node.Attrs.Block[name]; held {
-			return true
-		}
-	}
-	return false
+	view := pmdoc.AskOf(node)
+	_, selected := view.Selected()
+	_, answered := view.Answer()
+	return selected || answered
 }
 
 // grownBy is document, the rendering of a document holding the block from, grown by what to, the
@@ -410,46 +401,6 @@ func withoutIndexes[T any](items []T, dropped map[int]bool) []T {
 	return kept
 }
 
-// sameAskAttribute reports whether got, an attribute value an ask block holds, is want: a list
-// of strings equals another of the same items in the same order whichever of []string and []any
-// holds it, as a tree read from the room holds a list another tree holds as []string. It and
-// askStringItems serve the roll window's write and the form a version keeps (rollWindowAskWrite),
-// so they go with the last of those.
-//
-// kept for one release: roll-window-attributes
-// kept for one release: stored-ask-state
-func sameAskAttribute(got, want any) bool {
-	gotItems, gotIsItems := askStringItems(got)
-	wantItems, wantIsItems := askStringItems(want)
-	if gotIsItems || wantIsItems {
-		return gotIsItems && wantIsItems && reflect.DeepEqual(gotItems, wantItems)
-	}
-	return reflect.DeepEqual(got, want)
-}
-
-// askStringItems is value as a list of strings, and whether it is one (sameAskAttribute).
-//
-// kept for one release: roll-window-attributes
-// kept for one release: stored-ask-state
-func askStringItems(value any) ([]string, bool) {
-	switch items := value.(type) {
-	case []string:
-		return items, true
-	case []any:
-		out := make([]string, len(items))
-		for index, item := range items {
-			text, ok := item.(string)
-			if !ok {
-				return nil, false
-			}
-			out[index] = text
-		}
-		return out, true
-	default:
-		return nil, false
-	}
-}
-
 // withoutStoredAskAttributes takes the seven attributes a version can store
 // (storedAskAttributes) off node, an ask block, and reports whether it held any: the write once
 // the fleet is one build to a block whose ask no write knows - one settlement cannot read and no
@@ -457,7 +408,7 @@ func askStringItems(value any) ([]string, bool) {
 // whose state is no ask's, a forged state or answerer among them where a browser put them on it.
 func withoutStoredAskAttributes(node *pmdoc.Node) bool {
 	changed := false
-	for _, name := range storedAskAttributes() {
+	for _, name := range pmdoc.ServerAttributesInMarkdown(node.Type) {
 		if _, held := node.Attrs.Block[name]; held {
 			delete(node.Attrs.Block, name)
 			changed = true
@@ -473,13 +424,13 @@ func withoutStoredAskAttributes(node *pmdoc.Node) bool {
 //
 // kept for one release: stored-ask-state
 func holdsKeptAskAttribute(node *pmdoc.Node) bool {
-	for _, name := range storedAskAttributes() {
-		value, held := node.Attrs.Block[name]
-		if held && !slices.Contains(answerWords[:], name) && (name != "state" || value != asks.StateOpen) {
-			return true
-		}
-	}
-	return false
+	view := pmdoc.AskOf(node)
+	state, hasState := view.State()
+	_, hasAnswerer := view.AnsweredBy()
+	_, hasTime := view.AnsweredAt()
+	_, hasSource := view.CopiedFrom()
+	_, hasSourceDocument := view.CopiedFromDocument()
+	return (hasState && state != pmdoc.AskStateOpen) || hasAnswerer || hasTime || hasSource || hasSourceDocument
 }
 
 // askBlocksWithAnAsk is the id of each ask block of tree, the document as a write of it read it,

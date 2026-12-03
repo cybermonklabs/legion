@@ -2215,8 +2215,9 @@ func (s *Service) KeepAskBlockInStep(ctx context.Context, ask model.Ask, actor m
 				}
 			}
 		}
-		attributes := map[string]any{}
-		for _, name := range storedAskAttributes() {
+		names := pmdoc.ServerAttributesInMarkdown(kept.Type)
+		attributes := make(pmdoc.BlockValues, len(names))
+		for _, name := range names {
 			attributes[name] = kept.Attrs.Block[name]
 		}
 		next, err := pmdoc.SetBlockAttributes(tree, *ask.BlockID, attributes)
@@ -2534,7 +2535,7 @@ func storableVersionTree(ctx context.Context, tx pgx.Tx, artifactID string, tree
 func holdsStoredAskAttribute(tree *pmdoc.Node) bool {
 	held := false
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		held = node.Type == "ask" && slices.ContainsFunc(storedAskAttributes(), func(name string) bool {
+		held = node.Type == "ask" && slices.ContainsFunc(pmdoc.ServerAttributesInMarkdown(node.Type), func(name string) bool {
 			_, present := node.Attrs.Block[name]
 			return present
 		})

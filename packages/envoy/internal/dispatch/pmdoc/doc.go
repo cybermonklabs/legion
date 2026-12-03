@@ -20,6 +20,9 @@
 // missing value from an explicit null so a document can be sent back as read.
 // Unrecognized values from Yjs are retained for re-encoding. A typed block's
 // values follow the installed manifest instead of the fixed core schema.
+// Go callers read and write ask and check values through AskView and CheckView,
+// generated from schema/blocks.json. Regenerate them with
+// go generate ./internal/dispatch/pmdoc/ from packages/envoy.
 //
 // The three record marks a suggestion, comment or ask anchors to
 // (proofSuggestion, proofComment, dispatchAsk) do not exclude their own type,
@@ -89,3 +92,5 @@
 // compare Splice with those replaceRange results; Update output is decoded
 // by the browser's y-prosemirror through gen/decode.ts.
 package pmdoc
+
+//go:generate sh -c "cd ../../.. && go run ./internal/dispatch/pmdoc/genviews"

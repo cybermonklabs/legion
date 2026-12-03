@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -24,6 +25,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+var expectedAskServerAttributes = [...]string{
+	"state", "answered_by", "answered_at", "selected", "answer", "invalid", "copied_from", "copied_from_document",
+}
 
 // decisionBlockFixture reads one of the decision-block fixtures the browser's line-based cut uses
 // (packages/contracts/fixtures/decision-blocks), and checks it is written as pmdoc.Render writes
@@ -233,7 +238,7 @@ func TestWithoutAskServerAttributesTakesTheEightOffEveryAskBlock(t *testing.T) {
 	pmdoc.Walk(stripped, func(node *pmdoc.Node) bool {
 		if node.Type == "ask" {
 			asks++
-			for _, name := range askServerAttributeNames {
+			for _, name := range expectedAskServerAttributes {
 				if value, held := node.Attrs.Block[name]; held {
 					t.Errorf("ask block %v still holds %s=%v", node.ID(), name, value)
 				}
@@ -754,7 +759,7 @@ func TestOnOneBuildAVersionTakenBeforeSettlementKeepsOnlyTheAsksStateAndCarriesT
 			change := asks.Answered(model.AskAnswer{User: "bob", Selected: []string{"Yes"}, At: at})
 			change.Who, change.At = bob, at
 			settleAskAs(t, service, artifactID, "ask-1", blockAskOn(t, service, artifactID, "ask-1").ID, bob, change)
-			if selected := firstAsk(liveTree(t, service, artifactID)).Attrs.Block["selected"]; !sameAskAttribute(selected, []string{"Yes"}) {
+			if selected, held := pmdoc.AskOf(firstAsk(liveTree(t, service, artifactID))).Selected(); !held || !slices.Equal(selected, []string{"Yes"}) {
 				t.Fatalf("the live block after bob's answer holds selected %v, want the roll window's [Yes]", selected)
 			}
 			// The release before's last process leaves: the fleet is one build.

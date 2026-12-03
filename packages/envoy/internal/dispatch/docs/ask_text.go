@@ -40,7 +40,7 @@ type AskedText struct {
 // (contracts.DispatchAsksHeader; every other reader is served KeptText): its canonical markdown and
 // its whole-document token, with its blocks beside them
 // when withBlocks, rendered from its tree with the server-owned attributes of every ask block
-// (askServerAttributeNames) taken off first, whatever the tree holds: the roll window keeps them
+// taken off first, whatever the tree holds: the roll window keeps them
 // in step with the asks rows while another build serves (rollWindowAskAttributes), and a document
 // no write has touched since the release before holds them as that release wrote them. So the text
 // an agent reads uploads back unchanged, and a ?blocks=true read's byte ranges index the markdown
@@ -65,7 +65,7 @@ func (s *Service) TextWithAsks(ctx context.Context, artifactID string, withBlock
 // KeptText is TextWithAsks for a reader that reads no asks member, which is every reader of a
 // release before this one (R5): its markdown keeps on each ask block the state, the answerer, the
 // time and a copy's provenance as the document holds them, and takes off the answer's words, its
-// selection and invalid (keptTextTakesOff), so that reader still reads which asks are answered or
+// selection and invalid reason, so that reader still reads which asks are answered or
 // resolved, and by whom, and no answer's words, which R3 holds on the ask's node alone. Its token
 // is TextWithAsks's, since no token weighs a server-owned attribute, so a precondition holds
 // whichever of the two its reader read; and its asks are TextWithAsks's, since the asks member
@@ -77,20 +77,26 @@ func (s *Service) KeptText(ctx context.Context, artifactID string, withBlocks bo
 	return s.askedText(ctx, artifactID, withBlocks, true)
 }
 
-// keptTextTakesOff are the server-owned attributes of an ask block that KeptText takes off: the
-// answer's selection and words (answerWords), and invalid, which no version stores.
-//
-// kept for one release: stored-ask-state
-var keptTextTakesOff = []string{"selected", "answer", "invalid"}
-
 // servedAskTree is tree as the text routes serve it, and whether an ask block of it held an
 // attribute the read takes off: every server-owned attribute of each ask block taken off
 // (withoutAskServerAttributes) for TextWithAsks, and only those KeptText takes off
-// (keptTextTakesOff) where kept. The asks member is read off the tree it answers (textAsks).
+// where kept. The asks member is read off the tree it answers (textAsks).
 func servedAskTree(tree *pmdoc.Node, kept bool) (*pmdoc.Node, bool) {
 	// kept for one release: stored-ask-state
 	if kept {
-		return withoutAskAttributes(tree, keptTextTakesOff)
+		return withBlocksOfTypeChanged(tree, "ask", func(node *pmdoc.Node) (*pmdoc.Node, bool) {
+			_, invalid := pmdoc.AskOf(node).Invalid()
+			if !invalid && !holdsAnswerWords(node) {
+				return node, false
+			}
+			shown := *node
+			shown.Attrs = attributesOf(node).Attrs
+			view := pmdoc.AskOf(&shown)
+			view.ClearSelected()
+			view.ClearAnswer()
+			view.ClearInvalid()
+			return &shown, true
+		})
 	}
 	return withoutAskServerAttributes(tree)
 }
@@ -176,7 +182,7 @@ func (s *Service) askedText(ctx context.Context, artifactID string, withBlocks, 
 }
 
 // keptMarkdown is tree, a document's tree from which TextWithAsks took a server-owned attribute
-// off, in the kept form KeptText serves and a version stores (keptTextTakesOff): rendered, the
+// off, in the kept form KeptText serves and a version stores: rendered, the
 // read's own rendering of tree where no ask block of it holds an attribute KeptText takes off, and
 // else that form rendered. A reader that reads asks is served the markdown with the kept
 // attributes taken off too, which no version stores, so its read names its version by this.

@@ -19,6 +19,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 // replaySeedActorID is the session the seed's own synthetic writes act as: the project, the
@@ -456,12 +458,17 @@ func claimWanted(cur liveIssue, want *replayIssue) bool {
 
 // --- checks --------------------------------------------------------------------------------------
 
-var answeredAtAttr = regexp.MustCompile(`answered_at="[^"]*"`)
-
 // maskAnsweredAt blanks every typed ask block's answered_at attribute, which the seed cannot set
 // through the API (the answer's time is the seed's own).
 func maskAnsweredAt(markdown string) string {
-	return answeredAtAttr.ReplaceAllString(markdown, `answered_at=""`)
+	return rewriteAskDirectives(markdown, func(_, _ string, attrs *pmdoc.BlockValues) bool {
+		view := pmdoc.AskOfValues(attrs)
+		if at, held := view.AnsweredAt(); !held || at == "" {
+			return false
+		}
+		view.SetAnsweredAt("")
+		return true
+	})
 }
 
 // expectedOpenAnchored is, per logged document id, the open anchored items steps 3 and 4 leave on

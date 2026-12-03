@@ -244,10 +244,11 @@ func (e *extraction) blocks(nodes []*pmdoc.Node, container string) {
 			id := blockID(node)
 			body, held, notes := e.text(e.paragraphs(node)...)
 			e.add(id, KindClaim, body, held, notes)
-			if run, _ := node.Attrs.Block["run"].(string); run != "" {
+			check := pmdoc.CheckOf(node)
+			if run, _ := check.Run(); run != "" {
 				e.add(id, KindProcedure, run, Held{}, nil)
 			}
-			if example, _ := node.Attrs.Block["negative_control"].(string); example != "" {
+			if example, _ := check.NegativeControl(); example != "" {
 				e.add(id, KindFailingExample, example, Held{}, nil)
 			}
 		case "paragraph":

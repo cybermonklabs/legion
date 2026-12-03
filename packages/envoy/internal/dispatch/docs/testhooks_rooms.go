@@ -224,11 +224,9 @@ func (s *Service) AskBlockAttributes(ctx context.Context, artifactID string) (ma
 		if _, repeated := blocks[id]; node.Type != "ask" || repeated {
 			return true
 		}
-		attributes := make(map[string]any, len(node.Attrs.Block))
-		for name, value := range node.Attrs.Block {
-			if name != pmdoc.BlockIDAttr {
-				attributes[name] = value
-			}
+		attributes := maps.Clone(node.Attrs.Block)
+		if attributes == nil {
+			attributes = make(pmdoc.BlockValues)
 		}
 		blocks[id] = attributes
 		return true
