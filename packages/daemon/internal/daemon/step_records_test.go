@@ -394,7 +394,7 @@ func (r *stepRecordsRig) rollBackStepRecords() {
 
 // rollBackStepKey runs the way back of the key of a phases row by its step (phaseStepKeyMigration)
 // as an operator runs it with the daemon stopped, before the way back of any older release
-// (docs/rollbacks/20261202142038_phase_step_key.md, "Rolling back the release that keys a phases
+// (docs/rollbacks/20261203030342_phase_step_key.md, "Rolling back the release that keys a phases
 // row by its step"): it keeps the row of each role with the highest entry and writes the key
 // (issue, role) again. The step records' way back reads one row of each role (step_run_witness),
 // and the owner's plan's drops step_task and step_place, and the key by step with them: left
@@ -412,7 +412,7 @@ func (r *stepRecordsRig) rollBackStepKey() {
 // (docs/kubernetes.md, "Rolling back the release whose owner's plan picks the steps"), which drops
 // the plan's tables and columns, so the roll forward creates them again empty. The way back of the
 // key of a phases row by its step runs before it (rollBackStepKey,
-// docs/rollbacks/20261202142038_phase_step_key.md), since this one drops step_task and step_place,
+// docs/rollbacks/20261203030342_phase_step_key.md), since this one drops step_task and step_place,
 // and that key with them. The ways back of the later migrations of those tables run too, newest
 // first as their migrations' headers give them, before it: the task copies', in the header of the
 // migration whose name ends _task_copies.up.sql, which drops plan_tasks.branch,

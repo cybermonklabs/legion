@@ -49,11 +49,11 @@ func TestToldRowsTakeOneBaselineAndOnlyRise(t *testing.T) {
 		}
 		must(t, records.PutGate(ctx, tx, DesignGate{Issue: root.Key, Step: DesignStepSpec, ArtifactID: "doc-spec", LatestVersion: 3, ApprovedVersion: new(3)}))
 		must(t, records.PutGate(ctx, tx, DesignGate{Issue: root.Key, Step: DesignStepCriteria, ArtifactID: "doc-criteria", LatestVersion: 2}))
-		must(t, records.BaselineTold(ctx, tx, child.Key, AudienceHolder, root.Key, at))
+		must(t, records.BaselineAgentTold(ctx, tx, child.Key, ToldAgent{}, root.Key, at))
 		// The gate moves on, and a second baseline of the same holder is no baseline at all: the
 		// row read back below keeps the first one's version and moment.
 		must(t, records.PutGate(ctx, tx, DesignGate{Issue: root.Key, Step: DesignStepSpec, ArtifactID: "doc-spec", LatestVersion: 4, ApprovedVersion: new(4)}))
-		must(t, records.BaselineTold(ctx, tx, child.Key, AudienceHolder, root.Key, at.Add(time.Hour)))
+		must(t, records.BaselineAgentTold(ctx, tx, child.Key, ToldAgent{}, root.Key, at.Add(time.Hour)))
 	})
 	toldOf := func(issue string, audience DesignAudience) DesignTold {
 		t.Helper()
@@ -77,9 +77,9 @@ func TestToldRowsTakeOneBaselineAndOnlyRise(t *testing.T) {
 	}
 
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.RaiseTold(ctx, tx, child.Key, AudienceHolder, raisedTo(map[DesignStep]int{DesignStepCriteria: 2}), at.Add(2*time.Hour)))
-		must(t, records.RaiseTold(ctx, tx, child.Key, AudienceHolder, raisedTo(map[DesignStep]int{DesignStepSpec: 2, DesignStepCriteria: 1}), at.Add(3*time.Hour)))
-		must(t, records.RaiseTold(ctx, tx, root.Key, AudienceArchitect, raisedTo(map[DesignStep]int{DesignStepSpec: 4}), at.Add(3*time.Hour)))
+		must(t, records.RaiseTold(ctx, tx, child.Key, AudienceHolder, "", raisedTo(map[DesignStep]int{DesignStepCriteria: 2}), at.Add(2*time.Hour)))
+		must(t, records.RaiseTold(ctx, tx, child.Key, AudienceHolder, "", raisedTo(map[DesignStep]int{DesignStepSpec: 2, DesignStepCriteria: 1}), at.Add(3*time.Hour)))
+		must(t, records.RaiseTold(ctx, tx, root.Key, AudienceArchitect, "", raisedTo(map[DesignStep]int{DesignStepSpec: 4}), at.Add(3*time.Hour)))
 	})
 	if got := toldOf(child.Key, AudienceHolder).Versions; !reflect.DeepEqual(got, map[DesignStep]int{DesignStepSpec: 3, DesignStepCriteria: 2}) {
 		t.Fatalf("%s's versions after the raises = %v, want spec 3 kept against a lower raise and criteria filled at 2", child.Key, got)
@@ -89,8 +89,8 @@ func TestToldRowsTakeOneBaselineAndOnlyRise(t *testing.T) {
 	}
 
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.SettleOpening(ctx, tx, child.Key, AudienceHolder, true))
-		must(t, records.SettleOpening(ctx, tx, sibling.Key, AudienceHolder, true))
+		must(t, records.SettleOpening(ctx, tx, child.Key, AudienceHolder, "", true))
+		must(t, records.SettleOpening(ctx, tx, sibling.Key, AudienceHolder, "", true))
 	})
 	if got := toldOf(child.Key, AudienceHolder); !got.OpeningOwed || got.Versions[DesignStepSpec] != 3 {
 		t.Fatalf("%s's row once the opening is owed = %+v, want the opening owed and its versions kept", child.Key, got)
@@ -142,9 +142,9 @@ func TestEachSettlementOfTheOpeningMovesItsNumber(t *testing.T) {
 	}
 
 	inTx(t, st, func(tx pgx.Tx) {
-		must(t, records.SettleOpening(ctx, tx, child.Key, AudienceHolder, true))
-		must(t, records.SettleOpening(ctx, tx, root.Key, AudienceArchitect, false))
-		must(t, records.SettleOpening(ctx, tx, other.Key, AudienceHolder, true))
+		must(t, records.SettleOpening(ctx, tx, child.Key, AudienceHolder, "", true))
+		must(t, records.SettleOpening(ctx, tx, root.Key, AudienceArchitect, "", false))
+		must(t, records.SettleOpening(ctx, tx, other.Key, AudienceHolder, "", true))
 	})
 	want("at the first opening", child.Key+"/holder", true, 1)
 	want("at the first opening", other.Key+"/holder", true, 1)
@@ -156,37 +156,43 @@ func TestEachSettlementOfTheOpeningMovesItsNumber(t *testing.T) {
 	want("at the close", child.Key+"/holder", false, 2)
 	want("at the close of another tree", other.Key+"/holder", true, 1)
 
-	inTx(t, st, func(tx pgx.Tx) { must(t, records.SettleOpening(ctx, tx, child.Key, AudienceHolder, true)) })
+	inTx(t, st, func(tx pgx.Tx) { must(t, records.SettleOpening(ctx, tx, child.Key, AudienceHolder, "", true)) })
 	want("at the reopening", child.Key+"/holder", true, 3)
 
-	inTx(t, st, func(tx pgx.Tx) { must(t, records.SettleOpening(ctx, tx, child.Key, AudienceHolder, false)) })
+	inTx(t, st, func(tx pgx.Tx) { must(t, records.SettleOpening(ctx, tx, child.Key, AudienceHolder, "", false)) })
 	want("at an opened message", child.Key+"/holder", false, 4)
 }
 
 // A version the record does not know is resolved into the told row once, and a fill never moves a
 // version the row knows: it writes each step the row does not know, leaves each step it knows as
-// it stands whatever the fill names, and keeps the owed opening. A fill of an audience with no row
-// writes one.
+// it stands whatever the fill names, and keeps the owed opening and its mark. A fill of an audience
+// with no row writes one.
 func TestAFillWritesOnlyTheVersionsTheToldRowDoesNotKnow(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
 	records := NewStore()
 	root := issueFixture("LEGION-310")
 	at := time.Date(2026, 11, 13, 21, 0, 0, 0, time.UTC)
-	var rows []DesignTold
+	var settled, rows []DesignTold
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, records.PutIssue(ctx, tx, root))
-		must(t, records.RaiseTold(ctx, tx, root.Key, AudienceHolder, raisedTo(map[DesignStep]int{DesignStepSpec: 4}), at))
-		must(t, records.SettleOpening(ctx, tx, root.Key, AudienceHolder, true))
-		must(t, records.FillTold(ctx, tx, root.Key, AudienceHolder, map[DesignStep]int{DesignStepSpec: 2, DesignStepCriteria: 1}, at.Add(time.Hour)))
-		must(t, records.FillTold(ctx, tx, root.Key, AudienceArchitect, map[DesignStep]int{DesignStepSpec: 3}, at.Add(time.Hour)))
+		must(t, records.RaiseTold(ctx, tx, root.Key, AudienceHolder, "", raisedTo(map[DesignStep]int{DesignStepSpec: 4}), at))
+		must(t, records.SettleOpening(ctx, tx, root.Key, AudienceHolder, "", true))
 		var err error
+		settled, err = records.TreeTold(ctx, tx, root.Key)
+		must(t, err)
+		must(t, records.FillTold(ctx, tx, root.Key, AudienceHolder, "", map[DesignStep]int{DesignStepSpec: 2, DesignStepCriteria: 1}, at.Add(time.Hour)))
+		must(t, records.FillTold(ctx, tx, root.Key, AudienceArchitect, "", map[DesignStep]int{DesignStepSpec: 3}, at.Add(time.Hour)))
 		rows, err = records.TreeTold(ctx, tx, root.Key)
 		must(t, err)
 	})
+	if len(settled) != 1 || settled[0].OpeningMark == 0 {
+		t.Fatalf("the told rows after the settlement = %+v, want the holder's row with the mark of its opening", settled)
+	}
 	want := []DesignTold{
 		{Issue: root.Key, Audience: AudienceArchitect, Versions: map[DesignStep]int{DesignStepSpec: 3}, ToldAt: at.Add(time.Hour)},
-		{Issue: root.Key, Audience: AudienceHolder, Versions: map[DesignStep]int{DesignStepSpec: 4, DesignStepCriteria: 1}, OpeningOwed: true, Opening: 1, ToldAt: at},
+		{Issue: root.Key, Audience: AudienceHolder, Versions: map[DesignStep]int{DesignStepSpec: 4, DesignStepCriteria: 1}, OpeningOwed: true, Opening: 1,
+			OpeningMark: settled[0].OpeningMark, ToldAt: at},
 	}
 	if !reflect.DeepEqual(rows, want) {
 		t.Fatalf("the told rows after the fills = %+v, want %+v: the known spec kept at 4, the unknown criteria filled at 1, the opening still owed, and the architect's row written", rows, want)
@@ -431,10 +437,10 @@ func TestClearGenerationTakesTheToldRowsWithTheGate(t *testing.T) {
 		must(t, records.PutGate(ctx, tx, DesignGate{Issue: root.Key, Step: DesignStepSpec, ArtifactID: "doc-spec", LatestVersion: 3, ApprovedVersion: new(3)}))
 		must(t, records.PutGate(ctx, tx, DesignGate{Issue: other.Key, Step: DesignStepSpec, ArtifactID: "doc-other", LatestVersion: 1, ApprovedVersion: new(1)}))
 		for _, issue := range []string{root.Key, child.Key} {
-			must(t, records.RaiseTold(ctx, tx, issue, AudienceHolder, raisedTo(map[DesignStep]int{DesignStepSpec: 3}), at))
+			must(t, records.RaiseTold(ctx, tx, issue, AudienceHolder, "", raisedTo(map[DesignStep]int{DesignStepSpec: 3}), at))
 		}
-		must(t, records.RaiseTold(ctx, tx, root.Key, AudienceArchitect, raisedTo(map[DesignStep]int{DesignStepSpec: 3}), at))
-		must(t, records.RaiseTold(ctx, tx, other.Key, AudienceHolder, raisedTo(map[DesignStep]int{DesignStepSpec: 1}), at))
+		must(t, records.RaiseTold(ctx, tx, root.Key, AudienceArchitect, "", raisedTo(map[DesignStep]int{DesignStepSpec: 3}), at))
+		must(t, records.RaiseTold(ctx, tx, other.Key, AudienceHolder, "", raisedTo(map[DesignStep]int{DesignStepSpec: 1}), at))
 	})
 	count := func(tree string) int {
 		t.Helper()

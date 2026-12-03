@@ -52,8 +52,9 @@ var _ Store = (*Postgres)(nil)
 func NewStore() *Postgres { return &Postgres{} }
 
 // PublishState turns the state events on: from this call on, each write of an issue or a slot that
-// moves what Dispatch observes of it — the issue's phase, tree or waitingOn (PutIssue,
-// ObservationOf), its slot's index (PutSlot, ReleaseSlot, ReleaseSlotForWait, ReleaseTreeSlots) —
+// moves what Dispatch observes of it — the issue's phase, tree, waitingOn or step role (PutIssue,
+// IssueObservation, scanObservedIssue), its slot's index (PutSlot, ReleaseSlot,
+// ReleaseSlotForWait, ReleaseTreeSlots) —
 // queues one state_change row for each issue it moved, naming each field of it the write moved, in
 // the write's own transaction, so the change and its event commit together or not at all, and a
 // write of the admission block that moves it queues its state_admission row (QueueAdmissionBlock).
@@ -149,7 +150,8 @@ func (s *Postgres) Processed(ctx context.Context, tx pgx.Tx, source, eventID str
 // no document (PutIssue). It reads claim_left, the entry of the newest claim release that left the
 // issue's claim (RecordClaimLeft), as the JSON it stores, null for none, and
 // branch_started_generation, the newest generation whose start of the working copy at the issue's
-// branch has run (MarkBranchStarted), as it stands. The four issues.memory_*
+// branch has run (MarkBranchStarted), as it stands, and observed_step_role, the step role the
+// issue's last write recorded (Issue.ObservedStepRole), as it stands. The four issues.memory_*
 // columns are no part of it: what a unit was drawn is an assignment row of its own (AssignmentsOf,
 // AssignmentsFor), and nothing this release's daemon runs reads the columns but the back-fill of
 // 20261111045636_experiment_assignments. The merge snapshot reads as the empty Merge where none
@@ -160,7 +162,7 @@ func (s *Postgres) Processed(ctx context.Context, tx pgx.Tx, source, eventID str
 // below), never text built again at every call.
 var issueColumns = `key, tree, project, title, parent, phase, generation, status, rank, handed_over, taken_back, linger_until, held_from, last_dispatch_seq, coalesce(hold_reason, ''), dispatch_status, repo, default_branch, github_repo, repo_before, repo_corrected_at, repo_change_pending, repo_change_reason, awaiting_ask, awaiting_gate_version, coalesce(awaiting_artifact, ''), awaiting_answered_at, coalesce(awaiting_answered_by, ''), coalesce(awaiting_answered_detail, ''), coalesce(awaiting_answered_document_at = awaiting_answered_at, false), coalesce(awaiting_answered_version, 0), coalesce(awaiting_answered_artifact, ''), coalesce(awaiting_answered_step, ''), awaiting_since_seq, awaiting_since, handout_seq, coalesce(declared_seq, 0), declared_at, nullif(ancestry, '{}'), handed_over_from, coalesce(told_parent, ''), moved_at, tree_stalled_told_at, released_for_wait_at, coalesce(view_of, ''), children_wait_start, children_wait_task, children_wait_reason, children_wait_since, nullif(children_wait_children, '{}'), children_waited_at, members_owed, priority, resolved_known, resolved_priority, priority_from, ` +
 	`coalesce(merge_number, 0), coalesce(merge_head, ''), coalesce(merge_sha, ''), coalesce(merge_base, ''), coalesce(merge_repo, ''), merged_at, ` +
-	`close_wait_since, close_wait, closed_on_checks_at, coalesce(next_change, 0), coalesce(next_change_follows, 0), branch_started_generation, next_changes, merger_completion_owed, standing_told_at, claim_left, ` +
+	`close_wait_since, close_wait, closed_on_checks_at, coalesce(next_change, 0), coalesce(next_change_follows, 0), branch_started_generation, next_changes, merger_completion_owed, standing_told_at, coalesce(observed_step_role, ''), claim_left, ` +
 	pods.RunningColumn("issues.key", "issues.generation")
 
 var issueByKeySQL = "select " + issueColumns + " from issues where key = $1"
@@ -828,6 +830,7 @@ func scanIssue(row scanner) (*Issue, error) {
 	var childrenWaitChildren []string
 	var priority, resolvedPriority *int
 	var claimLeft, running []byte
+	var observedStepRole string
 	var mergedAt *time.Time
 	var closeWait []byte
 	var nextChange, branchStarted int64
@@ -842,7 +845,7 @@ func scanIssue(row scanner) (*Issue, error) {
 		&childrenWaitedAt, &issue.MembersOwed, &priority, &issue.Resolved.Known, &resolvedPriority, &issue.Resolved.From,
 		&issue.Merge.Number, &issue.Merge.Head, &issue.Merge.SHA, &issue.Merge.Base, &issue.Merge.Repo, &mergedAt,
 		&issue.CloseWaitSince, &closeWait, &issue.ClosedOnChecksAt, &nextChange, &issue.NextChangeFollows, &branchStarted, &issue.NextChanges, &issue.MergerCompletionOwed, &issue.StandingToldAt,
-		&claimLeft, &running); err != nil {
+		&observedStepRole, &claimLeft, &running); err != nil {
 		return nil, err
 	}
 	issue.Merge.MergedAt = utcOrZero(mergedAt)
@@ -924,6 +927,7 @@ func scanIssue(row scanner) (*Issue, error) {
 		issue.ClaimLeft = &left
 	}
 	issue.Generation = uint64(generation)
+	issue.ObservedStepRole = claim.Role(observedStepRole)
 	// An issue that stands at no step has no running steps whatever its plan rows hold (RunningOf),
 	// so its column is not decoded.
 	if standsAtStep(issue.WorkingPhase()) {
