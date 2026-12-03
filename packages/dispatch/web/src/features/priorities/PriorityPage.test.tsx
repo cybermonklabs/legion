@@ -880,7 +880,8 @@ test("a title another person's change refused goes once the page reads it, so le
 // the page draws itself afresh for each: the write it held for the priority before goes back to
 // the shell's line, which offers the reader's text to copy, as leaving the page does.
 test("going to another priority's page hands the title another person's change refused back to the line", async () => {
-  const { client, patch, priorities } = page();
+  const { client, editors, patch, priorities } = page();
+  await editors.named("Description");
   const { user } = await refusedTitle(priorities, patch);
   await user.click(screen.getByRole("link", { name: "The runbook's page" }));
   await waitFor(() => expect(titleHeading().textContent).toBe("The fleet has a runbook"));
@@ -890,6 +891,7 @@ test("going to another priority's page hands the title another person's change r
   );
   expect(writesOf(client).rows()).toMatchObject([{ claimed: false, status: "refused" }]);
   expect(screen.queryByRole("alert", { name: /changed by another person/ })).toBeNull();
+  await editors.named("Description");
 });
 
 // The title's field writes what the reader typed as it leaves with the page, which happens after
