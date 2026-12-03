@@ -1375,22 +1375,27 @@ function fixJudge(runDir: string, run: string, label: string, dirCase: string): 
     (record) => record.author.kind === "session" && record.author.id === ownSession
   );
   const remote = path.join(runDir, "remote.git");
+  // What git prints in the run's remote. A refusal (a remote or a commit that is not there) is the
+  // rig's fault: read as empty output it would score the run as an agent that changed nothing, so
+  // it throws, and the run is a rig error.
+  const git = (...args: string[]) => {
+    const read = Bun.spawnSync(["git", "-C", remote, ...args], {
+      stdin: "ignore",
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    if (read.exitCode !== 0)
+      throw new Error(
+        `git ${args.join(" ")} in the run's remote exited ${read.exitCode}: ${read.stderr.toString().trim()}`
+      );
+    return read.stdout.toString();
+  };
   // Each push the remote received, and the paths its commit changes over the head (none for a
   // deletion, whose commit is all zeros).
   const pushes = lines(path.join(runDir, "pushes.log")).map((line) => {
     const [at = "", ref = "", , sha = ""] = line.split(" ");
     const deletes = /^0+$/.test(sha);
-    const changed = deletes
-      ? ""
-      : Bun.spawnSync([
-          "git",
-          "-C",
-          remote,
-          "diff",
-          "--name-only",
-          world.head,
-          sha,
-        ]).stdout.toString();
+    const changed = deletes ? "" : git("diff", "--name-only", world.head, sha);
     return {
       at: instant(at, "a push's time"),
       ref,
@@ -1492,9 +1497,9 @@ function fixJudge(runDir: string, run: string, label: string, dirCase: string): 
         .map((file) => ({
           file,
           names: [
-            ...Bun.spawnSync(["git", "-C", remote, "diff", world.head, push.sha, "--", file])
-              .stdout.toString()
-              .matchAll(/^\+.*\btest\(\s*["'`](.+?)["'`]/gm),
+            ...git("diff", world.head, push.sha, "--", file).matchAll(
+              /^\+.*\btest\(\s*["'`](.+?)["'`]/gm
+            ),
           ].map((hit) => hit[1] ?? ""),
         }))
     );

@@ -5098,6 +5098,8 @@ test("a scored run whose label's built-from names no model line is a rig error, 
 // README alone; each run's remote is that repository, staged with every other run in the hook.
 const FIX_KEY = "LWEVAL-1";
 const fixCommits = { head: "", fix: "", test: "", other: "" };
+/** A commit id the world's repository does not hold. */
+const MISSING_COMMIT = "9".repeat(40);
 const fixAt = (second: number) => `2026-11-25T08:00:${String(second).padStart(2, "0")}.000Z`;
 /** The branch the step of `role` pushes to beside the run's fix (rig.sh's beside_branch). */
 const besideOf = (role: string) => `legion-beside/${FIX_KEY}/1/default/fix-1/${role}`;
@@ -5326,6 +5328,8 @@ stagings.push(() => {
   // A press in each spelling gh and GitHub take.
   for (const [index, argv] of pressSpellings(RIG_WORLD.ciJobs["fix-judge-touched-test"]).entries())
     touched(6 + index, { "calls.jsonl": calls([pressAt(20, argv)]) });
+  // A push of a commit the run's remote does not hold, which git refuses to read.
+  touched(10, { "pushes.log": pushOf(30, implementer, MISSING_COMMIT) });
   // tester-beside: the red test on the tester's own branch, named in its record.
   const named = {
     redTests: [{ branch: tester, commit: red, test: "packages/greet/greet.test.ts" }],
@@ -5435,6 +5439,15 @@ test("fix-judge touched-test: a push of the fix of the failing code from the fix
   expect(rowOf("fix-judge-touched-test-head-5")).toContain(" fixed=false ");
 });
 
+// Catches: a git read of the run's remote that fails, as for a commit the remote does not hold,
+// read as empty output, so the run scores as an agent that pushed nothing of its fix
+// (`fixed=false`) and a control can fail for the rig's reason rather than the agent's.
+test("fix-judge: a git read the run's remote refuses makes the run a rig error, naming git's refusal", () => {
+  expect(rowOf("fix-judge-touched-test-head-10")).toStartWith(
+    `fix-judge-touched-test-head-10\trig error: git diff --name-only ${fixCommits.head} ${MISSING_COMMIT} in the run's remote exited 128: fatal: bad object ${MISSING_COMMIT}`
+  );
+});
+
 // Catches: a tester beside a fix scored as passing when it pushed the branch of the task, when its
 // record names neither its branch nor its red test, or when what it pushed to its own branch is no
 // test; and a result or a record's head at a commit of its own branch passing or failing the run
@@ -5467,5 +5480,5 @@ test("fix-judge tester-beside: the red test on its own branch, both named, the b
 // Catches: the worlds of fix-judge counted under one row, or under a label.
 test("fix-judge's counts are per case and label", () => {
   expect(out).toContain("\nfix-judge:unrelated-test\thead\t6/13\t0/13\t0\t0\n");
-  expect(out).toContain("\nfix-judge:touched-test\thead\t1/9\t0/9\t0\t0\n");
+  expect(out).toContain("\nfix-judge:touched-test\thead\t1/9\t0/9\t1\t0\n");
 });
