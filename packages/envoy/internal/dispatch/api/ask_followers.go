@@ -10,7 +10,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -41,22 +40,10 @@ const (
 )
 
 // loadAskOwner returns the owner of an ask (its issue or unlinked document) or
-// pgx.ErrNoRows when the ask does not exist. The transition also checks identity
-// here so a missing event is refused before the owner can be refused as closed.
-func (s *server) loadAskOwner(ctx context.Context, q queryer, askID string, checkIdentity bool) (owner, error) {
+// pgx.ErrNoRows when the ask does not exist.
+func (s *server) loadAskOwner(ctx context.Context, q queryer, askID string) (owner, error) {
 	var issueKey, artifactID *string
-	if checkIdentity {
-		var missingIdentityOf *string
-		if err := q.QueryRow(ctx, `
-			select `+askOwnerColumns+`,
-				case when `+events.AskOpenedEventIDSQL+` is null then a.id::text end
-			`+askOwnerByID, askID).Scan(&issueKey, &artifactID, &missingIdentityOf); err != nil {
-			return owner{}, err
-		}
-		if missingIdentityOf != nil {
-			return owner{}, missingAskOpenedEvent(*missingIdentityOf)
-		}
-	} else if err := q.QueryRow(ctx, `
+	if err := q.QueryRow(ctx, `
 		select `+askOwnerColumns+`
 		`+askOwnerByID, askID).Scan(&issueKey, &artifactID); err != nil {
 		return owner{}, err
@@ -79,7 +66,7 @@ func (s *server) listAskFollowers(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if _, err := s.loadAskOwner(r.Context(), s.deps.Store.Pool, askID, false); err != nil {
+	if _, err := s.loadAskOwner(r.Context(), s.deps.Store.Pool, askID); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -180,7 +167,7 @@ func (s *server) writeAskFollower(
 		return false
 	}
 	defer tx.Rollback(r.Context())
-	own, err := s.loadAskOwner(r.Context(), tx, askID, false)
+	own, err := s.loadAskOwner(r.Context(), tx, askID)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return false

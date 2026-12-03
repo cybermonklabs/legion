@@ -48,10 +48,12 @@ func QueueOpenedEventIDs(b *pgx.Batch, askIDs []string, into map[string]int64) {
 }
 
 // Keep the type list aligned with the partial index events_ask_payload_id (migration 0030).
-const openedEventIDSelect = `min(e.id)
+const openedEventIDFrom = `
 		from events e
 		where e.type in ('ask.opened', 'ask.answered', 'ask.resolved', 'ask.edited')
 		  and e.payload->>'id'`
+
+const openedEventIDSelect = `min(e.id)` + openedEventIDFrom
 
 const openedEventIDGroup = `group by e.payload->>'id'`
 
@@ -60,6 +62,9 @@ const openedEventIDGroup = `group by e.payload->>'id'`
 // can aggregate the matching rows by ask id instead of walking the events primary key for min.
 const AskOpenedEventIDSQL = `(select ` + openedEventIDSelect + ` = a.id::text
 		` + openedEventIDGroup + `)`
+
+// AskOpenedEventExistsSQL checks the same events for the ask aliased a without selecting its id.
+const AskOpenedEventExistsSQL = `exists (select 1` + openedEventIDFrom + ` = a.id::text)`
 
 const openedEventIDsStatement = `
 		select e.payload->>'id', ` + openedEventIDSelect + ` = any($1)

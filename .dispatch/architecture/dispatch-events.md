@@ -20,6 +20,8 @@ The canonical identity of an ask is the lowest id among its opening, answer, res
 That is the opening event unless it no longer exists, as on legacy asks whose opening event was pruned.
 `OpenedEventIDs`, `QueueOpenedEventIDs` and `AskOpenedEventIDSQL` share that rule for list reads, anchor refresh and single-ask reads.
 The single-ask expression uses an unqualified `events` table so a read at a cut sees only events at that cut.
+An ask transition checks that a matching event exists before it locks the owner, so it reports a missing identity before a closed owner.
+After taking the lock, it reads the canonical event id.
 
 `internal/dispatch/envoy` is the small outbound client that calls the Envoy listener's API;
 it carries broker-produced events onward and is the client of the listener's control API (sessions, roles, interests, agents), which only `api` calls.

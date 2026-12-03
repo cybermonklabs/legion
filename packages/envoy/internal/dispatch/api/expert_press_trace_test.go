@@ -309,9 +309,10 @@ type expertPressTraceKey struct{}
 type expertPressSpanKind string
 
 const (
-	expertPressQuery   expertPressSpanKind = "db_query"
-	expertPressBatch   expertPressSpanKind = "db_batch"
-	expertPressAcquire expertPressSpanKind = "db_pool_acquire"
+	expertPressQuery             expertPressSpanKind = "db_query"
+	expertPressBatch             expertPressSpanKind = "db_batch"
+	expertPressAcquire           expertPressSpanKind = "db_pool_acquire"
+	expertPressListenerFirstByte expertPressSpanKind = "fake_listener_client_to_first_byte"
 )
 
 type expertPressEvent struct {
@@ -444,7 +445,7 @@ func (trace *expertPressRequestTrace) listenerFirstByte() {
 	defer trace.mu.Unlock()
 	if start := trace.listenerFrom; !start.IsZero() {
 		trace.events = append(trace.events, expertPressEvent{
-			kind: "fake_listener_client_to_first_byte", sql: trace.listenerName, start: start, elapsed: now.Sub(start),
+			kind: expertPressListenerFirstByte, sql: trace.listenerName, start: start, elapsed: now.Sub(start),
 		})
 		trace.listenerFrom = time.Time{}
 	}
@@ -473,7 +474,7 @@ func (trace *expertPressRequestTrace) log(t *testing.T, request *http.Request, r
 	for _, event := range trace.events {
 		offset := event.start.Sub(started)
 		switch {
-		case event.kind == "fake_listener_client_to_first_byte":
+		case event.kind == expertPressListenerFirstByte:
 			t.Logf("%s offset=%s elapsed=%s request=%q", event.kind, offset, event.elapsed, event.sql)
 		case event.sql != "":
 			t.Logf("%s offset=%s elapsed=%s failed=%t backend_pid=%d sql=%q", event.kind, offset, event.elapsed, event.failed,
@@ -500,7 +501,7 @@ func (trace *expertPressRequestTrace) logFirstAttempt(t *testing.T, started time
 		if event.failed {
 			continue
 		}
-		if event.kind == "fake_listener_client_to_first_byte" && event.sql == "POST /v1/messages/send" {
+		if event.kind == expertPressListenerFirstByte && event.sql == "POST /v1/messages/send" {
 			sawSend = true
 		}
 		if event.kind != expertPressQuery {

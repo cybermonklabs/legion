@@ -3,7 +3,7 @@ package main
 import (
 	"fmt"
 	"math/rand/v2"
-	"sort"
+	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -468,7 +468,8 @@ func (p *seedPlan) expertPressIssuePicker(asks bool) func() int {
 	}
 	return func() int {
 		draw := p.random.IntN(total)
-		return sort.Search(len(cumulative), func(i int) bool { return cumulative[i] > draw })
+		index, _ := slices.BinarySearch(cumulative, draw+1)
+		return index
 	}
 }
 

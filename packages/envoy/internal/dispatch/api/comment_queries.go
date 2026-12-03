@@ -613,13 +613,13 @@ func (s *server) rereadDeletedComment(w http.ResponseWriter, r *http.Request, id
 // Both tables can have rows without a match in the other. Keep them separate so an attempt
 // neither duplicates a mention nor needs one to be returned.
 const commentSideTablesQuery = `
-	select ` + commentDeliveryColumns + `, null::boolean as mention_row
+	select ` + commentDeliveryColumns + `
 	from comment_deliveries
 	where comment_id = any($1::uuid[])
 	union all
 	select comment_id::text, target, null::integer, delivery, resolved_session_id,
 	       null::text, null::boolean, null::text, null::text, null::text, null::text,
-	       null::timestamptz, true
+	       null::timestamptz
 	from comment_mentions
 	where comment_id = any($1::uuid[])
 	order by comment_id, target, attempt
@@ -631,16 +631,15 @@ type commentSideRows struct {
 }
 
 func scanCommentSideTables(rows pgx.Rows) (map[string]commentSideRows, error) {
+	// attempt is the third column in commentDeliveryColumns: NULL for mentions, never for deliveries.
+	const attemptColumn = 2
 	sides := make(map[string]commentSideRows)
 	for rows.Next() {
-		// The trailing mention_row is non-null only on mentions. Check nullness without
-		// decoding any columns so each row can use its own scan destinations.
-		columns := rows.RawValues()
-		if columns[len(columns)-1] != nil {
+		if rows.RawValues()[attemptColumn] == nil {
 			var commentID string
 			var mention model.Mention
 			if err := rows.Scan(&commentID, &mention.Target, nil, &mention.Delivery, &mention.SessionID,
-				nil, nil, nil, nil, nil, nil, nil, nil); err != nil {
+				nil, nil, nil, nil, nil, nil, nil); err != nil {
 				return nil, err
 			}
 			side := sides[commentID]
@@ -648,7 +647,7 @@ func scanCommentSideTables(rows pgx.Rows) (map[string]commentSideRows, error) {
 			sides[commentID] = side
 			continue
 		}
-		delivery, err := scanCommentDelivery(rows, nil)
+		delivery, err := scanCommentDelivery(rows)
 		if err != nil {
 			return nil, err
 		}
