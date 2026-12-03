@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
 // A file that names `hooks:` runs the hooks it names and no default beside them, read whole and
@@ -152,6 +153,46 @@ func TestAHookNamingAMoveNoLineMakesBackIsRefused(t *testing.T) {
 	}
 	if loaded != 36 {
 		t.Errorf("%d pairs were read as moves back, want 36", loaded)
+	}
+}
+
+// A task can name one role at two steps of one key, the steps of one agent, and its line then
+// makes a move back from implementing: `implementer:a reviewer implementer:a` goes back from the
+// second implementer step to the reviewer step, implementing-reviewing, and from that step to the
+// first, implementing-implementing, and the engine counts those moves (workflow's Walk.MovesBack),
+// so a hook that names one fires and the loader takes it. So do the tester and the owner's
+// acceptance between two implementer steps. Each row's steps are held to the plan's checks first
+// (plan.Refusals takes them, and plan.Line puts the move's to before its from), so the premise is
+// theirs and not this file's.
+func TestAHookNamingAMoveBackOfARoleAtTwoStepsLoads(t *testing.T) {
+	d := plan.Deployment{Roles: plan.BuiltinRoles()}
+	for _, tc := range []struct{ move, steps string }{
+		{"implementing-testing", "implementer:a tester implementer:a"},
+		{"implementing-reviewing", "implementer:a reviewer implementer:a"},
+		{"implementing-accepting", "implementer:a acceptance:owner implementer:a"},
+		{"implementing-implementing", "implementer:a reviewer implementer:a"},
+	} {
+		steps, err := plan.ParseSteps(tc.steps)
+		if err != nil {
+			t.Fatalf("ParseSteps(%q): %v", tc.steps, err)
+		}
+		p := plan.Plan{Tasks: []plan.Task{{ID: plan.DefaultTask, Steps: steps}}}
+		if refused := plan.Refusals(p, d); len(refused) != 0 {
+			t.Fatalf("the plan %q is refused %+v, want it taken: the row's premise", tc.steps, refused)
+		}
+		from, to, _ := phase.ParsePair(tc.move)
+		line := plan.Line(steps)
+		if at := slices.Index(line, to); at < 0 || !slices.Contains(line[at+1:], from) {
+			t.Fatalf("the line %v of %q makes no move back %s, want %s before a later %s: the row's premise", line, tc.steps, tc.move, to, from)
+		}
+		cfg, err := Load(writeConfigFile(t, aHook("{name: stuck, on: work_back, every: 1, moves: ["+tc.move+"], roles: [implementer], prompt: Words.}")), noEnv)
+		if err != nil {
+			t.Errorf("Load(moves: [%s]), the move back of %q: %v, want it loaded", tc.move, tc.steps, err)
+			continue
+		}
+		if len(cfg.Hooks) != 1 || !reflect.DeepEqual(cfg.Hooks[0].Moves, []string{tc.move}) {
+			t.Errorf("Hooks of moves: [%s] = %+v, want the one move", tc.move, cfg.Hooks)
+		}
 	}
 }
 
