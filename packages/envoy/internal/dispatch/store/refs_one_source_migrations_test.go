@@ -373,7 +373,7 @@ func TestTheOneSourceSeedHoldsASeededSourceForOneBatch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin the batch's transaction: %v", err)
 	}
-	defer batch.Rollback(ctx)
+	defer func() { _ = batch.Rollback(ctx) }()
 	var done bool
 	if err := batch.QueryRow(ctx, refsOneSourceSeedArms[0].statement, 1).Scan(&done); err != nil {
 		t.Fatalf("run a batch of one comment: %v", err)

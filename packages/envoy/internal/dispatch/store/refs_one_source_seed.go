@@ -318,7 +318,7 @@ func WalkRefsOneSourceSeed(ctx context.Context, pool *Pool, batch int) (bool, er
 	if err != nil {
 		return false, fmt.Errorf("begin a one-source seed batch: %w", err)
 	}
-	defer tx.Rollback(ctx)
+	defer func() { _ = tx.Rollback(ctx) }()
 	cursors, done, err := scanRefsOneSourceSeedCursor(tx.QueryRow(ctx, lockRefsOneSourceSeedCursorQuery))
 	if err != nil {
 		return false, err
