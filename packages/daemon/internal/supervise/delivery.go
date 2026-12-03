@@ -2581,23 +2581,26 @@ const (
 // prompt — send, the send in flight, and each prompt of the task still waiting on its result
 // (unmarkCarried) — as recordEnd's does for a record of its own, and only a prompt composed from
 // here on tells the record. The commits are named once, by this adoption, so the machine carries
-// them from the moment memory takes them, before any write (Machine.carriedEdits), until a claim
-// write holding them lands (settleOwedWrite), which on a write that lands at once is this
-// decision: whichever write fails, owed or refused, in this decision or a later one, the carry
-// still holds them. The claim and the task are written as memory holds them, and a write that
-// failed for a cause the rule owes is written again at the next decision (saved,
-// claimWriteFailed).
+// them, with every commit the record keeps before them, from the moment memory takes them, before
+// any write (Machine.carriedEdits), until a claim write holding them lands (settleOwedWrite),
+// which on a write that lands at once is this decision: whichever write fails, owed or refused,
+// in this decision or a later one, the carry still holds them. The claim and the task are written
+// as memory holds them, and a write that failed for a cause the rule owes is written again at the
+// next decision (saved, claimWriteFailed).
 //
 // A write the rule refuses, in either branch, ends the send (leftEditsEnded): unlock builds the
 // machine again over the claim's row (settleRefusal), and send prompts nothing and posts no
 // outcome at all. The row read again does not hold these commits, so settleRefusal writes the one
 // Error line that names them, and reread records them again from the carry and writes them once a
-// read lands. While a read of the claim's row is already owed (rereadWait), leftEdits touches
-// neither the claim nor the store: it carries the commits, logs one Error line naming them, and
-// ends the send (leftEditsEnded). Where the send ends, adoptionErr, the error of an adoption that
-// failed after naming the commits (adopt answers both), is counted on no task, since no outcome is
-// posted, so the Error line of that end names it (adoptionError): leftEdits' own, or the one
-// settleRefusal writes for the refusal (claimRefusal.adoptionErr).
+// read lands. The carry holds the record as this decision joined it, so a row that still reads
+// the earlier commits told, by a confirmation this decision untold, gives way to all of them
+// untold (LeftEdits.with), and no refusal drops those. While a read of the claim's row is already
+// owed (rereadWait), leftEdits touches neither the claim nor the store: it carries the commits,
+// logs one Error line naming them, and ends the send (leftEditsEnded). Where the send ends,
+// adoptionErr, the error of an adoption that failed after naming the commits (adopt answers
+// both), is counted on no task, since no outcome is posted, so the Error line of that end names it
+// (adoptionError): leftEdits' own, or the one settleRefusal writes for the refusal
+// (claimRefusal.adoptionErr).
 //
 // It is a decision of the send's goroutine, made under the machine's lock and ended by unlock as
 // every decision is. The record is the claim's whatever became of the send. The task moves to a
@@ -2621,13 +2624,26 @@ const (
 //   - With an earlier prompt of the task still outstanding, or a confirmation no longer in doubt,
 //     the confirmation stays and moveTelling moves any telling under the old id to the new one,
 //     so a later take-back still finds it. The earlier prompt's turn and its clean result tell
-//     nothing of the record this writes, since that prompt never carried its sentence.
+//     nothing of the record this writes, since that prompt never carried its sentence. Where that
+//     prompt carried the sentence of the record as it stood, its turn told the record, and while
+//     the confirmation is in doubt the prompt can still answer that it ran no turn: the rule of
+//     the join below puts that record back to untold, and the other records keep their telling
+//     under the new id.
 //
-// The commits join the record only after that, so a record the take-back untold keeps the commits
+// The rule of the join, in either branch, is that it never drops commits whose telling a
+// confirmation in doubt holds: told twice, never not at all (untellInFlight). So, before the
+// commits join the record, a record told by the pending task's id — the new one where the task
+// moves — goes back to untold while that confirmation is in doubt (confirmationInDoubt), and an
+// Info line names it. In the take-back the record is untold already (moveTelling to ""). The other
+// records keep their telling, since nothing joins them. A record told by any other id was told by
+// a confirmation nothing takes back any more, so its commits were read and these take their
+// place: an id the pending task leaves while its confirmation stands takes the telling with it
+// (takeBackPending, this decision), and a let-go that gives a confirmed task a new id untells
+// first whatever its doubt holds (untellInFlight, interrupted). A record untold keeps the commits
 // of the earlier adoption and takes these after them (LeftEdits.with), as recordEnd untells a
-// telling before it joins its record (untellInFlight, EndedWork.joined). Joined before the
-// take-back, the record would still read told, these commits would take the place of the earlier
-// ones, and no prompt would name those, which no turn has read.
+// telling before it joins its record (untellInFlight, EndedWork.joined). Joined while still told,
+// the record would take these commits in place of the earlier ones, and no prompt would name
+// those, which no turn may have read.
 //
 // The new id takes what the old one held of the task that is not the prompt's: the mark of a task
 // sent again to a process a read found running (EndedWork.SentAgain), as rewritePending and
@@ -2665,8 +2681,19 @@ func (m *Machine) leftEdits(ctx context.Context, send *sending, commits []string
 			m.moveTelling(was, id)
 		}
 	}
+	// The rule of the join, in either branch: a record told by the pending task's id, under the
+	// new id where the task moves, goes back to untold while that confirmation is in doubt.
+	told := pendingID(p)
+	if moves {
+		told = id
+	}
+	if l := &m.claim.LeftEdits; l.Told && l.ToldBy == told && m.confirmationInDoubt() {
+		l.Told, l.ToldBy = false, ""
+		m.log.Info("supervise: a confirmation still in doubt had told the agent where a stale working copy's update left its edits; the record goes back to untold, and the next prompt names those commits beside the new ones",
+			"delivery", told, "editsCommits", l.Commits)
+	}
 	m.claim.LeftEdits = m.claim.LeftEdits.with(commits, was, now)
-	m.carriedEdits = m.carriedEdits.with(commits, was, now)
+	m.carriedEdits = m.carriedEdits.with(m.claim.LeftEdits.Commits, was, now)
 	m.unmarkCarried(sentences{leftEdits: true})
 	send.carried.leftEdits = false
 	if !moves {
