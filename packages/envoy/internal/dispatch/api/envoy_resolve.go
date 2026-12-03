@@ -277,13 +277,13 @@ func (s *server) registeredTarget(ctx context.Context, sessionID string, answer 
 // holds for it, read once (roleAgents):
 //
 //   - a token of no Legion role's shape keeps the listener's own answer, exactly as with no
-//     registry, and so does a project controller's token of a project Dispatch does not hold
-//     (projectOfRole);
+//     registry, and so does a project controller's token of no project Dispatch holds whose daemon
+//     reports the token's project part (projectOfRole);
 //   - a role of a project that writer may not reach (writerSeesProject: its author sees the project,
 //     or the post is in it) keeps the listener's own answer too, before the registry, the claim or
 //     the hold is read, so nothing is published and nothing wakes, and the attempt tells the writer
 //     nothing of the project's issues and agents that a token of no Legion shape would not. A role's
-//     project is its issue's, or for a controller the project whose daemon its token names;
+//     project is its issue's, or for a controller the project whose daemon reports its token;
 //   - a workflow role token whose newest entry's project answers (answersForAgent): that entry's
 //     session, whether its issue has left the workflow or not and whether or not the daemon
 //     released its idle issue pod. The listener hands the send to the agent's daemon, which
@@ -345,9 +345,10 @@ func cutLegionRole(token string) (legionRole, bool) {
 
 // projectOfRole is the Dispatch project role works for, and whether Dispatch knows one: a workflow
 // role's issue's project (contracts.IssueProject), which reads nothing, or the project whose daemon
-// a controller's token names (legion.ControllerProject). A controller's token of a project
-// Dispatch does not hold, and a read of it that fails, which is logged, name none, so the route
-// keeps the listener's own answer and nothing is published.
+// reports the project token a controller's token names (legion.ControllerProject). A controller's
+// token of no such project - one Dispatch does not hold, one that names no daemon, or one whose
+// daemon reports another token or none - and a read of it that fails, which is logged, name none,
+// so the route keeps the listener's own answer and nothing is published.
 func (s *server) projectOfRole(ctx context.Context, role legionRole) (string, bool) {
 	if role.issue != "" {
 		return contracts.IssueProject(role.issue)
@@ -416,9 +417,11 @@ func (s *server) postProject(ctx context.Context, writer postWriter) (string, er
 // Dispatch holds of the role (roleClaimHold), and then:
 //
 //   - a token that is no role of Legion's that Dispatch holds keeps answer, the listener's own
-//     no-holder failure, and nothing is published. That is a token whose project part is not the
-//     project token of its issue's daemon, one that names an issue Dispatch does not hold, or a
-//     role that is neither one of Legion's six nor one the daemon recorded a claim of on the issue;
+//     no-holder failure, and nothing is published. That is, in every project, a token that names
+//     an issue Dispatch does not hold or a role that is neither one of Legion's six nor one the
+//     daemon recorded a claim of on the issue, and, where the issue's project names a Legion
+//     daemon, a token whose project part is not the project token that daemon reports, which is
+//     every project part while it has reported none;
 //   - a role whose agent the daemon suspended at a person's or at the controller's request fails
 //     with the reason, and nothing is published: only that request's holder resumes the agent, so
 //     a kept copy would wake nothing and end unread with its hour. Each reason ends in
@@ -447,17 +450,18 @@ func (s *server) keptForRole(ctx context.Context, role legionRole, answer delive
 // who holds the suspension of its claim (hold): legion.HoldOperator, legion.HoldController, or ""
 // for nobody.
 //
-// A project controller's role is held, with no hold: its project is one Dispatch holds
-// (projectOfRole), and the daemon writes no claim of it on the state lane. A workflow role is held
-// only where Dispatch holds its issue, its token's project part is the Legion project token of the
-// issue's project (legion.ClaimRecord.DaemonToken: the token the project's daemon reports, else its
-// key lower-cased, the one rule legion.ControllerProject reads a controller's token by) wherever
-// the project names a Legion daemon, and its role is one of Legion's six (legionclaim.Roles) or one
-// the daemon's state lane recorded a claim of on the issue. That daemon spells each of its claims'
-// role tokens with its own token, so a token whose project part is another - a misspelt one - names
-// no claim Dispatch holds. The issue, the claim, the hold and the project's token come from one
-// read (legion.ReadClaimRecord), which reads all but the issue only where the issue's project names
-// a Legion daemon: Dispatch reads no Legion state of a project that names none.
+// A project controller's role is held, with no hold: its project is one Dispatch holds whose
+// daemon reports the token's project part (projectOfRole), and the daemon writes no claim of it on
+// the state lane. A workflow role is held only where Dispatch holds its issue, its role is one of
+// Legion's six (legionclaim.Roles) or one the daemon's state lane recorded a claim of on the issue,
+// and, where the issue's project names a Legion daemon, its token's project part is the Legion
+// project token that daemon reports (legion.ClaimRecord.DaemonToken), the one rule
+// legion.ControllerProject reads a controller's token by. That daemon spells each of its claims'
+// role tokens with its own token, so a token whose project part is another - a misspelt one, or
+// any one while the daemon has reported no token - names no claim Dispatch holds. A project that
+// names no daemon gets no project-part check, as Dispatch reads no Legion state of it: the issue
+// and the role are checked in every project. The issue, the daemon, the claim, the hold and the
+// project's token come from one read (legion.ReadClaimRecord).
 //
 // A read that fails is logged and reads as held with no hold, so the send is kept: its worst case
 // is the keep's own end, the failure the listener's notice settles when no session took the copy
@@ -474,7 +478,7 @@ func (s *server) roleClaimHold(ctx context.Context, role legionRole) (hold strin
 		slog.Warn("dispatch: read the claim of a role with no live holder", "role", role.token, "error", err)
 		return "", true
 	}
-	if !record.IssueHeld || (record.DaemonToken != "" && record.DaemonToken != role.project) ||
+	if !record.IssueHeld || (record.DaemonNamed && record.DaemonToken != role.project) ||
 		(!record.Claimed && !slices.Contains(legionclaim.Roles, role.role)) {
 		return "", false
 	}
