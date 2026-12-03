@@ -1,0 +1,210 @@
+import { TIMING_MARK } from "../../web/src/lib/timing-contract";
+import { collectDisplay, collectFirstScreens } from "./expert-path-browser";
+import {
+  collectDeliveryLogs,
+  collectJournalDelivery,
+  collectSend,
+  matchDeliveryRequests,
+} from "./expert-path-delivery";
+import { DAY, inWindow, TimingError } from "./expert-path-inputs";
+import {
+  collectNamedPresses,
+  collectRequestParts,
+  ensurePressServerParts,
+} from "./expert-path-presses";
+import { formatReviewedCause, validateRows } from "./expert-path-record";
+import {
+  CLOCK_UNKNOWN,
+  COHORTS,
+  type Cohort,
+  type Collect,
+  type HasPart,
+  type Inputs,
+  MINIMUM,
+  PRIMARY,
+  type ReportRow,
+  rowKey,
+  type Sample,
+  STEP_IDS,
+  STEPS,
+  type Step,
+  type Summary,
+} from "./expert-path-schema";
+
+interface Series {
+  step: Step;
+  part: string;
+  build: string;
+  samples: Sample[];
+  window: Inputs["window"];
+  source: string;
+}
+
+function missingStep(step: Step, withRum: boolean): string {
+  if (step === "delivery")
+    return withRum
+      ? "No Send-to-turn session-and-time estimate with matching browser, request and event IDs"
+      : "No historical Send press or verified browser-to-request ID link. See the database and transcript parts";
+  if (step === "display")
+    return withRum
+      ? "No valid publish, relay, round-trip and element draw in a RUM action"
+      : `No historical publish, relay or draw stamp. The ${TIMING_MARK.display} RUM action adds these parts`;
+  if (step.endsWith("first"))
+    return withRum
+      ? `No exact element draw in a ${TIMING_MARK.firstScreen} action`
+      : `No historical navigation-to-draw mark. The ${TIMING_MARK.firstScreen} RUM action adds it`;
+  return withRum
+    ? "No exact request join with an observed draw in the named RUM actions"
+    : "No historical browser clock for the press, request or visible result. Named RUM actions add these measurements";
+}
+
+function summaryRow(
+  series: Series,
+  cohort: Cohort,
+  input: Inputs
+): { row: ReportRow; p90Sample?: Sample } {
+  const samples = series.samples.filter(
+    (sample) =>
+      inWindow(sample.at, series.window) && (cohort === "all" || sample.login === input.login)
+  );
+  const { from, to } = series.window;
+  let end = to;
+  if (input.build !== undefined) {
+    for (let day = from + DAY; day < to; day += DAY) {
+      if (samples.filter((sample) => sample.at < day).length >= MINIMUM) {
+        end = day;
+        break;
+      }
+    }
+  }
+  const sorted = samples
+    .filter((sample) => sample.at < end)
+    .sort(
+      (a, b) =>
+        a.ms - b.ms ||
+        a.at - b.at ||
+        (a.evidence[0]?.id ?? "").localeCompare(b.evidence[0]?.id ?? "")
+    );
+  const count = sorted.length;
+  const row: ReportRow = {
+    step: series.step,
+    part: series.part,
+    cohort,
+    build: series.build,
+    window: { from, to: end },
+    count,
+    source: series.source,
+  };
+  if (sorted[0]?.request !== undefined) {
+    let database = 0;
+    let pool = 0;
+    for (const { request } of sorted) {
+      if (request?.db !== undefined) ++database;
+      if (request?.dbWait !== undefined) ++pool;
+    }
+    row.requestCoverage = { database, pool };
+  }
+  if (count < MINIMUM) return { row };
+  const lo = sorted[Math.floor((count - 1) / 2)];
+  const hi = sorted[Math.floor(count / 2)];
+  const max = sorted[count - 1];
+  const ranked = sorted[Math.ceil(0.9 * count) - 1];
+  if (lo === undefined || hi === undefined || max === undefined || ranked === undefined) {
+    throw new TimingError("Cannot rank timing samples.");
+  }
+  return {
+    row: { ...row, median: lo.ms + (hi.ms - lo.ms) / 2, p90: ranked.ms, max: max.ms },
+    p90Sample: ranked,
+  };
+}
+
+function summarize(groups: ReadonlyMap<string, Series>, input: Inputs): ReportRow[] {
+  const reviewed = new Map(input.reviewed?.map((cause) => [cause.row, cause]));
+  const missingCauses: string[] = [];
+  const rows: ReportRow[] = [];
+  for (const step of STEP_IDS) {
+    for (const group of groups.values()) {
+      if (group.step !== step) continue;
+      for (const cohort of COHORTS) {
+        const { row, p90Sample } = summaryRow(group, cohort, input);
+        rows.push(row);
+        if (p90Sample === undefined) continue;
+        const ranked = p90Sample.evidence.map(({ id, url }) => ({ id, url: url?.() }));
+        row.rankedSample = ranked;
+        if (row.p90 === undefined || row.p90 <= STEPS[step].target) continue;
+        const cause = reviewed.get(rowKey(row));
+        const sample = ranked.map((ref) => ref.id).join(",");
+        const linkedCause = cause?.sample === sample ? formatReviewedCause(cause) : undefined;
+        if (linkedCause !== undefined) {
+          row.cause = linkedCause;
+        } else {
+          missingCauses.push(
+            `${STEPS[step].title}: p90 exceeds ${STEPS[step].target} ms without a reviewed cause for ${rowKey(row)}. Ranked sample: ${sample}. ${ranked.flatMap((ref) => ref.url ?? []).join(" ")}`.trim()
+          );
+        }
+      }
+    }
+  }
+  if (missingCauses.length > 0) throw new TimingError(missingCauses.join("\n"));
+  validateRows(rows);
+  return rows;
+}
+
+export function makeReport(
+  input: Inputs,
+  requestDeliveries = matchDeliveryRequests(
+    input.requests,
+    input.requestWindow ?? input.window,
+    input.build
+  )
+): Summary {
+  const series = new Map<string, Series>();
+  const collect: Collect = (step, part, build, source, sample, window = input.window) => {
+    const key = `${step}\n${part}\n${build}`;
+    let group = series.get(key);
+    if (!group) {
+      group = { step, part, build, source, samples: [], window };
+      series.set(key, group);
+    } else if (sample && group.samples.length === 0) group.source = source;
+    if (sample) group.samples.push(sample);
+  };
+  const hasPart: HasPart = (step, part) => {
+    for (const row of series.values()) {
+      if (row.step === step && row.part === part) return true;
+    }
+    return false;
+  };
+
+  const primaryBuild = input.build ?? CLOCK_UNKNOWN;
+  for (const step of STEP_IDS)
+    collect(step, PRIMARY, primaryBuild, missingStep(step, input.build !== undefined));
+
+  const historicalAskAnswers = collectRequestParts(input, collect, hasPart);
+  const deliveryLogs = collectDeliveryLogs(input, requestDeliveries, collect);
+  const { deliveries, journal, transcript, transcriptHosts } = collectJournalDelivery(
+    input,
+    collect
+  );
+  const marks = input.marks.filter(
+    (mark) => mark.build === input.build && inWindow(mark.at, input.window)
+  );
+  const namedPresses = collectNamedPresses(input, marks, collect);
+  ensurePressServerParts(input, collect, hasPart);
+  const send = collectSend(input, marks, deliveries, collect);
+  collectFirstScreens(input, marks, collect);
+  const display = collectDisplay(input, marks, collect);
+
+  return {
+    rows: summarize(series, input),
+    coverage: {
+      historicalAskAnswers,
+      deliveryLogs,
+      journal,
+      transcript,
+      transcriptHosts,
+      namedPresses,
+      send,
+      display,
+    },
+  };
+}

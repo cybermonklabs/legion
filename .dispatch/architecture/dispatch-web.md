@@ -60,11 +60,11 @@ The Inbox includes the `/credentials/*` alias.
 The expert-path report measures a named press only when one mark matches one successful request.
 The timing ID, route, method, login and browser asset must agree. The reader checks the original
 route against the named press, not the SDK view at emission when `press_view` is present.
-The reader subtracts `press_to_mark_ms` from the action timestamp to reconstruct the press time.
+The reader requires `press_to_mark_ms`. It subtracts this span from the action timestamp to
+reconstruct the press time.
 The draw and browser request must each fit before emission. The handler must fit inside the
 browser request duration. With up to five seconds of clock skew, the handler must start between
 the press and draw and finish by emission. Its exit can follow the draw.
-For older exact builds with no emission span, the reader uses the draw as the end of the press interval.
 Each selected issue has its own answer and comment rows. An ask answer uses the issue in the mark.
 The comment request must name that same issue.
 It counts missing or ambiguous evidence without assigning a time to that press.
@@ -74,8 +74,8 @@ It reads the issue from a comment request's path. For an ask answer, it matches 
 path to `id` and `issue_key` from `GET /api/v1/issues/<KEY>/asks?state=all` for each selected
 issue. It counts answers it cannot join and assigns them to neither issue. A file-only read
 produces no issue-attributed answer figures.
-Both modes use the existing Markdown table with timing report format 4. The archived format 3
-record keeps its pooled issue rows and needs explicit legacy validation.
+Historical and post-roll reports use timing report format 4. Pass a local Markdown file to
+`expert-path-timing.ts --check-record` to validate the table without any timing sources or token.
 
 The separate `dispatch.send` mark carries the saved message ID and the route of the press.
 It measures press to request, even if the answer arrives on another route.
@@ -87,7 +87,6 @@ It reads listener Send completions separately by exact envelope and session, wit
 The accept line supplies the stream store stamp and the plugin's monotonic receipt-to-accept duration.
 The report estimates plugin receipt from the accept handler's entry and the plugin duration. The estimate includes unknown clock skew and can include transport.
 Listener completion follows stream storage but can come after plugin receipt. It is not another part of the Send-to-accept total.
-The first full production day starts after the first Dispatch pod starts with RUM settings. The server rollout and merge do not wait for the RUM seed.
 A display mark starts at the first live frame with reply output and combines the publication-to-relay interval, half the socket round trip and the time from frame arrival to draw.
 A reply without a publication stamp counts as missing publication, not as a display time.
 A reply with publication but no relay stamp counts separately.

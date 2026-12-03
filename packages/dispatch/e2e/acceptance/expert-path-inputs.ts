@@ -57,6 +57,10 @@ export function namedPressLogWindow({ from, to }: Window): Window {
 /** Only these errors may reach the terminal. They never include raw source responses. */
 export class TimingError extends Error {}
 
+export function fail(message: string): never {
+  throw new TimingError(message);
+}
+
 export function stamp(ms: number): string {
   return new Date(ms).toISOString();
 }
@@ -442,7 +446,12 @@ function listenerLog({ fields, entry }: LogFields): ListenerRow | undefined {
   };
 }
 
-export function projectFleet(raw: unknown): { commit: string; at: number } | undefined {
+export interface FleetAnnouncement {
+  commit: string;
+  at: number;
+}
+
+export function projectFleet(raw: unknown): FleetAnnouncement | undefined {
   const { entry, fields } = unwrapLog(raw);
   if (fields?.msg !== FLEET) return;
   const commit = text(fields.commit, commitPattern);
@@ -591,8 +600,7 @@ export interface Mark {
   requestId: string | undefined;
   requestRoute: string | undefined;
   requestMs: number | undefined;
-  // Missing on older builds. Null means the new evidence was present but unusable.
-  pressToMark: number | null | undefined;
+  pressToMark: number | undefined;
   render: RenderSource | undefined;
   renderBound: number | undefined;
   elapsed: number | undefined;
@@ -607,7 +615,7 @@ export interface Mark {
   relayed: number | undefined;
   roundTrip: number | undefined;
   arrivalToDraw: number | undefined;
-  missing: DisplayMissingReason | "missing_stamp" | undefined;
+  missing: DisplayMissingReason | undefined;
 }
 
 export function projectMark(raw: unknown, scope: RumScope): Mark | undefined {
@@ -652,7 +660,6 @@ export function projectMark(raw: unknown, scope: RumScope): Mark | undefined {
   const render = context.render_source;
   const reason = context.reason;
   const requestRoute = context.request_route;
-  const emissionSpan = context.press_to_mark_ms;
   const namedRequest =
     name === TIMING_MARK.inboxOpen
       ? isInboxRumView(view) && isInboxPressRoute(requestRoute)
@@ -674,10 +681,7 @@ export function projectMark(raw: unknown, scope: RumScope): Mark | undefined {
     requestId: namedRequest ? text(context.request_id, timingIdPattern) : undefined,
     requestRoute: namedRequest && typeof requestRoute === "string" ? requestRoute : undefined,
     requestMs: namedRequest ? number(context.request_ms) : undefined,
-    pressToMark:
-      emissionSpan === undefined && pressView === undefined
-        ? undefined
-        : (number(emissionSpan) ?? null),
+    pressToMark: namedRequest ? number(context.press_to_mark_ms) : undefined,
     render:
       render === RENDER_SOURCE.element || render === RENDER_SOURCE.frameBound ? render : undefined,
     renderBound: render === RENDER_SOURCE.frameBound ? number(context.render_bound_ms) : undefined,
@@ -694,10 +698,7 @@ export function projectMark(raw: unknown, scope: RumScope): Mark | undefined {
     relayed: typeof context.relayed_at_ms === "number" ? integer(context.relayed_at_ms) : undefined,
     roundTrip: number(context.round_trip_ms),
     arrivalToDraw: number(context.arrival_to_draw_ms),
-    missing:
-      context.count === 1 && (reason === "missing_stamp" || isDisplayMissingReason(reason))
-        ? reason
-        : undefined,
+    missing: context.count === 1 && isDisplayMissingReason(reason) ? reason : undefined,
   };
 }
 

@@ -1184,9 +1184,9 @@ dispatch doc-read --issue "$RECORD_ISSUE" --artifact "$RECORD_SLUG" |
   bun packages/dispatch/e2e/acceptance/expert-path-timing.ts --check-record -
 ```
 
-Use `--check-record - --legacy-v1` for the original formatless historical record.
-Use `--check-record - --legacy-v3` for the archived format 3 record, whose ask answers and
-comments have no separate Issue A and Issue B rows. Validate new reports without either flag.
+`--check-record` validates timing report format 4 for both historical and post-roll reports.
+With a local file or stdin, it checks the table without reading any timing source or
+requiring a token. The `dispatch doc-read` example authenticates only to fetch the record.
 
 To reproduce two source links, use the Logging query and event ID from the report. The first
 command uses the exact Logging filter from the ranked request's link and projects only IDs.
