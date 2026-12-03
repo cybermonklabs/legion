@@ -414,9 +414,10 @@ func queueKeepRow(b *store.WriteBatch, thread thread, w Write, login string, eve
 // whichever takes it first: the retraction of the dismissed tuple of each person whose
 // user_agent_thread_dismissed row names the root, read by the statement that retracts it
 // (graphstore.MarkedIn); then the failure a test arms there (fail, failpoint.AgentDismissalClear);
-// then the delete of every one of those rows, whose trigger clears the root's agent_dismissed_at
-// (migration 20261125053125) under the lock the root already holds; then the settle of the root
-// (user_agent_thread_dismissed_settle, the same migration). The retraction and the delete read the
+// then the delete of every one of those rows, whose trigger clears message_direct_roots.agent_dismissed_at
+// (migration 20261125053125) under the lock the root message already holds; then the settle of the
+// root (user_agent_thread_dismissed_settle, the same migration). The retraction and the delete read
+// the
 // rows as they stand once the root is held, nothing read in the write's read phase, so a dismissal
 // the route committed before the reply's write phase - while the reply waited for the root among
 // them - ends with the reply, as the trigger ends it; and no dismissal of the root can commit
@@ -440,10 +441,10 @@ func queueAgentDismissalsClear(b *store.WriteBatch, root string, fail bool, w Wr
 }
 
 // queueRootLock queues the lock of root, the message a session's reply climbed to, `for no key
-// update`: the level the trigger of migration 20261125053125 updates the root's row at when the
+// update`: the level the trigger of migration 20261125053125 takes on the root message when the
 // reply's clear deletes a mark of it, taken before any mark so every writer of a root's
-// agent_dismissed_at takes the root first (the lock order written on api/inbox_read.go's
-// markInboxReadThreads).
+// message_direct_roots.agent_dismissed_at takes the root first (the lock order written on
+// api/inbox_read.go's markInboxReadThreads).
 func queueRootLock(b *store.WriteBatch, root string) {
 	b.Queue(fmt.Sprintf("take the root message %s", root), RootLockStatement, root)
 }

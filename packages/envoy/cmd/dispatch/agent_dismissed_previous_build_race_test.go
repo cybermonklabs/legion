@@ -20,7 +20,8 @@ import (
 
 // While this head rolls, the release before serves beside it over the database this head migrated,
 // where the trigger of 20261125053125 mirrors each delete of a mark of user_agent_thread_dismissed
-// onto the mark's root (messages.agent_dismissed_at). That release's restore (POST
+// onto the mark's root side-table row (message_direct_roots.agent_dismissed_at). That release's
+// restore (POST
 // /api/v1/me/inbox/dismiss with restore) takes the caller's marks and deletes them and takes no
 // root, so under the mirror it holds the mark when it reaches the root. A session's reply into the
 // thread takes the root before the marks it clears: the clear trigger 20261125053125 rewrote takes

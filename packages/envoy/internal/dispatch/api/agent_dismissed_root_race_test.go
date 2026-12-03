@@ -1,10 +1,11 @@
 package api
 
-// The Agent thread's root carries its author's dismissal (messages.agent_dismissed_at, migration
-// 20261125052902), which the trigger of 20261125053125 moves in the statement that writes each
-// mark, so every writer of a mark - a dismissal, a restore and a session's reply that clears its
-// root's marks - updates the root's row. One lock order holds them: the root first, `for no key
-// update` or stronger, then the mark (the order written on api/inbox_read.go's
+// The Agent thread's root carries its author's dismissal in its side table
+// (message_direct_roots.agent_dismissed_at, migration 20261125052902), which the trigger of
+// 20261125053125 moves in the statement that writes each mark, so every writer of a mark - a
+// dismissal, a restore and a session's reply that clears its root's marks - updates the root's
+// side-table row. One lock order holds them: the root message first, `for no key update` or
+// stronger, then the mark (the order written on api/inbox_read.go's
 // markInboxReadThreads). The windows below are made as api/inbox_dismiss_race_test.go makes its
 // own: a transaction of the test's holds a row a request's order takes, the request queues behind
 // it holding everything before that step, and the test sends the other writer into the window and
@@ -36,7 +37,7 @@ import (
 func agentRootDismissedAt(t *testing.T, database *store.Store, root string) *time.Time {
 	t.Helper()
 	var at *time.Time
-	if err := database.Pool.QueryRow(context.Background(), `select agent_dismissed_at from messages where id = $1`, root).Scan(&at); err != nil {
+	if err := database.Pool.QueryRow(context.Background(), `select agent_dismissed_at from message_direct_roots where message_id = $1`, root).Scan(&at); err != nil {
 		t.Fatalf("read the agent_dismissed_at of %s: %v", root, err)
 	}
 	return at

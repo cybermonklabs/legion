@@ -40,9 +40,10 @@ import (
 //
 // Each read is one pass over its own roots with index probes per root: the walk of one root's
 // thread (messages_in_reply_to), the session's marks and the replies read by id. A dismissal is the
-// root's own column for the Inbox's two states (messages.agent_dismissed_at, whose index of the
-// live roots, messages_direct_roots_live, holds no dismissed root), and the marks themselves,
-// through user_agent_thread_dismissed's login/dismissed_at index, for the Dismissed view. The shape
+// root's own side-table column for the Inbox's two states (message_direct_roots.agent_dismissed_at,
+// whose partial index of the live roots, message_direct_roots_live, holds no dismissed root), and
+// the marks themselves, through user_agent_thread_dismissed's login/dismissed_at index, for the
+// Dismissed view. The shape
 // this replaces built one recursive CTE over every one-off message the person had ever sent and
 // then scanned that whole CTE once per root, which cost the Dismissed view's page read 433 ms and
 // its count 7.4 s at 10,000 dismissed Agent threads (INFRA-450's a14).
@@ -130,9 +131,8 @@ func myAgentUnreadReplyTest(row, mark string) string {
 
 // myAgentRootFilter is what makes a message one of the person's one-off messages to a session: an
 // issue-less message of theirs targeted at a session, which no session took as a turn of its live
-// conversation. row names the relation it reads the message from, since the Dismissed view reads
-// that message by its primary key (myAgentRootIsOneOff) and the Inbox's own states read it off
-// messages_direct_roots_live (myAgentLiveRoot).
+// conversation. row names the relation it reads the message from, used by the Dismissed view when
+// checking a dismissal mark's root by its primary key (myAgentRootIsOneOff).
 //
 // The acceptance test reads accepted_at alone, the predicate of migration 0054's partial unique
 // index message_deliveries_one_acceptance, so it is one probe of that index a root, answered from
@@ -155,6 +155,20 @@ func myAgentRootFilter(row string) string {
 		  )`
 }
 
+// myAgentDirectRootFilter is the same filter over message_direct_roots (20261125052902), whose rows
+// already satisfy the one-off root predicate (issue_key is null, in_reply_to is null, target like
+// 'session:%', author->>'kind' = 'user') with author_login lowered: the Inbox's own two states read
+// their live roots off message_direct_roots_live (myAgentLiveRoot) and their owed roots off
+// myAgentOwedRoots (myAgentOwedRoot).
+func myAgentDirectRootFilter(row string) string {
+	return row + `.author_login = $1
+		  and ($3::text is null or ` + row + `.target = 'session:' || $3::text)
+		  and not exists (
+			select 1 from message_deliveries delivered
+			where delivered.message_id = ` + row + `.message_id and delivered.accepted_at is not null
+		  )`
+}
+
 // myAgentRootIsOneOff asks that of the root a dismissal mark names, read by the message's primary
 // key. Two fences, both load-bearing. The outer `offset 0` stops the planner pulling the test up
 // into a join, which would drive the read from messages_direct_roots - every one-off message the
@@ -174,15 +188,16 @@ var myAgentRootIsOneOff = `
 		)`
 
 // myAgentLiveRoot is what leaves a dismissed root out of the Inbox's own two states: the root's own
-// mark of its author's dismissal (messages.agent_dismissed_at, migration 20261125052902), which the
-// trigger of 20261125053125 keeps from user_agent_thread_dismissed in the statement that writes a
-// mark, whichever build writes it. What "dismissed" means on the Agent half is a mark existing,
-// with no comparison of two times: a session's reply deletes its root's marks in the transaction
-// it is written in (inboxwrite's queueAgentDismissalsClear, and for an older build's reply the
-// trigger of migration 20261105093507), as user_threads_record clears a Reply thread's
-// (20261105093501), so a thread that came back carries no mark and its root no column to find.
+// mark of its author's dismissal (message_direct_roots.agent_dismissed_at, migration
+// 20261125052902), which the trigger of 20261125053125 keeps from user_agent_thread_dismissed in
+// the statement that writes a mark, whichever build writes it. What "dismissed" means on the Agent
+// half is a mark existing, with no comparison of two times: a session's reply deletes its root's
+// marks in the transaction it is written in (inboxwrite's queueAgentDismissalsClear, and for an
+// older build's reply the trigger of migration 20261105093507), as user_threads_record clears a
+// Reply thread's (20261105093501), so a thread that came back carries no mark and its root no
+// column to find.
 //
-// The test is the predicate of the partial index messages_direct_roots_live (20261125053341), so a
+// The test is the predicate of the partial index message_direct_roots_live (20261125052902), so a
 // read takes the person's live roots off that index and reads no dismissed root and no mark. It
 // replaced the marks read as one set the roots were hashed against: one index-only scan of every
 // mark the person ever wrote, beside an index entry of messages_direct_roots for every root they
@@ -203,10 +218,10 @@ func myAgentLiveRoot(root string) string {
 // (migration 20261125053125's header) until the writer holding the root, or the maintenance sweep
 // (sweepAgentDismissalsOwed), settles it. Each of the Inbox's two states reads such roots in a
 // branch of their own, over the owed roots alone, rather than as an `or` beside myAgentLiveRoot:
-// the live branch keeps its plan off messages_direct_roots_live, and this one reads nothing while
+// the live branch keeps its plan off message_direct_roots_live, and this one reads nothing while
 // the table is empty, which it is but for those moments: it reads the roots off the owed rows
-// (myAgentOwedRoots), never the person's roots off messages, which a filter on their column would
-// read whole - 5,120 Agent-arm rows at 5,000 dismissed threads where 620 read at 250
+// (myAgentOwedRoots), never the person's roots off message_direct_roots, which a filter on their
+// column would read whole - 5,120 Agent-arm rows at 5,000 dismissed threads where 620 read at 250
 // (TestTheOneReadsInboxStatesDoNotGrowWithTheDismissedHistory). A root its author's mark still
 // names is dismissed, whatever the table owes of it.
 // kept for one release: agent-dismissed-owed
@@ -214,17 +229,17 @@ func myAgentOwedRoot(root string) string {
 	return root + `.agent_dismissed_at is not null
 		  and not exists (
 			select 1 from user_agent_thread_dismissed d
-			where d.message_id = ` + root + `.id and d.login = $1
+			where d.message_id = ` + root + `.message_id and d.login = $1
 		  )`
 }
 
 // myAgentOwedRoots is the owed branch's source of roots: each root the owed table names, once,
-// and its message read by its key. The lateral's `offset 0` keeps the planner from pulling the
-// message read up into a join it could start from the person's roots, so the branch reads as many
-// messages as the table names roots.
+// and its row in message_direct_roots read by its key. The lateral's `offset 0` keeps the planner
+// from pulling the lookup up into a join it could start from the person's roots, so the branch
+// reads as many rows as the table names roots.
 // kept for one release: agent-dismissed-owed
 const myAgentOwedRoots = `(select distinct owed.root_id from user_agent_thread_dismissed_owed owed) owed
-		cross join lateral (select * from messages m where m.id = owed.root_id offset 0) m`
+		cross join lateral (select * from message_direct_roots m where m.message_id = owed.root_id offset 0) m`
 
 // myAgentRowFacts is what one root's own thread says about its row, read in one walk of it: the
 // session it is in and the root's text as the subject, the newest reply the session wrote there -
@@ -271,16 +286,16 @@ var myAgentRootsWithFacts = `
 // myAgentUnreadRootsOf is one branch of state=unread's roots: the person's one-off roots that pass
 // live, each holding a session reply the person has not read. myAgentInboxRootsOf is one branch of
 // state=inbox's: the person's one-off roots that pass live, read or not. Each reads its roots from
-// from, `messages m` for the live branch and myAgentOwedRoots for the owed one
+// from, `message_direct_roots m` for the live branch and myAgentOwedRoots for the owed one
 // (myAgentLiveAndOwedRoots).
 func myAgentUnreadRootsOf(from, live string) string {
 	return `
-		select m.id as root_id, null::timestamptz as dismissed_at
+		select m.message_id as root_id, null::timestamptz as dismissed_at
 		from ` + from + `
 		cross join lateral (select ` + agentMarkOf(agentSessionOf("m.target")) + ` as at) mark
-		where ` + myAgentRootFilter("m") + `
+		where ` + myAgentDirectRootFilter("m") + `
 		  and ` + live + `
-		  and exists (` + agentThreadCTE("m.id") + `
+		  and exists (` + agentThreadCTE("m.message_id") + `
 			select 1 from thread t
 			where t.author->>'kind' = 'session'
 			  and ` + myAgentUnreadReplyTest("t", "mark.at") + `
@@ -289,18 +304,18 @@ func myAgentUnreadRootsOf(from, live string) string {
 
 func myAgentInboxRootsOf(from, live string) string {
 	return `
-		select m.id as root_id, null::timestamptz as dismissed_at
+		select m.message_id as root_id, null::timestamptz as dismissed_at
 		from ` + from + `
-		where ` + myAgentRootFilter("m") + `
+		where ` + myAgentDirectRootFilter("m") + `
 		  and ` + live
 }
 
 // myAgentLiveAndOwedRoots is a state's roots with each branch built by branch: the live branch
-// over messages (myAgentLiveRoot), then, in one union, the owed branch over myAgentOwedRoots
-// (myAgentOwedRoot).
+// over message_direct_roots (myAgentLiveRoot), then, in one union, the owed branch over
+// myAgentOwedRoots (myAgentOwedRoot).
 // kept for one release: agent-dismissed-owed
 func myAgentLiveAndOwedRoots(branch func(from, live string) string) string {
-	return branch(`messages m`, myAgentLiveRoot("m")) + `
+	return branch(`message_direct_roots m`, myAgentLiveRoot("m")) + `
 		union all` + branch(myAgentOwedRoots, myAgentOwedRoot("m"))
 }
 

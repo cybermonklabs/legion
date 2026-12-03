@@ -23,7 +23,7 @@ import (
 // state=unread - cost as a person's dismissed history grows: the read walks only the tuples
 // between the person's nodes and the nodes of the state's rows, one keyed probe a relation kind
 // from each (meInboxBuild), and its Agent arm reads the person's live roots off their own index,
-// which holds no dismissed one (myAgentLiveRoot, messages_direct_roots_live), so the walk, the
+// which holds no dismissed one (myAgentLiveRoot, message_direct_roots_live), so the walk, the
 // counts and the Agent arm read the live rows and none of the pile.
 //
 // Two databases hold one store each, seeded by a14's own helpers (seedDismissedScale) and by the
@@ -39,7 +39,7 @@ import (
 // Each read is held, at 5,000 against 250, to five figures of its own (walkScaleFigures): the
 // median of 201 timed runs, alternating which database is read first; the rows its plan reads
 // from graph_tuples and the buffers those reads access; and the rows and buffers of its Agent arm
-// - the reads of messages through messages_direct_roots or messages_direct_roots_live, and of
+// - the reads of message_direct_roots (or messages through messages_direct_roots) and of
 // user_agent_thread_dismissed. The counts are Postgres's own, taken under EXPLAIN (ANALYZE, BUFFERS)
 // of the statement the handler builds (meInboxStatement), under the generic plan the read runs
 // (meInboxSettings), the least of three counts after a warm-up; so they do not move with the box.
@@ -517,18 +517,19 @@ func walkScaleScan(node analyzedNode) bool {
 }
 
 // walkScaleAgentArm is whether node is a read of the Agent arm's roots or of their dismissals: a
-// scan of user_agent_thread_dismissed, or a read of messages through messages_direct_roots or
-// messages_direct_roots_live - an index scan of either, or a bitmap heap scan over one - or a scan
-// of the whole table that applies the arm's own test of a root's author (myAgentRootFilter). The
-// page's own reads of messages are no part of it: the conversations of the page's roots
-// (agent_chain, meInboxPageReads) walk their replies, which at 250 dismissed the generic plan reads
-// by a scan of the whole table at each step and at 5,000 by messages_in_reply_to.
+// scan of user_agent_thread_dismissed or message_direct_roots (through message_direct_roots_live or
+// otherwise), or a read of messages through messages_direct_roots - an index scan or a bitmap heap
+// scan over it - or a scan of messages that applies the arm's own test of a root's author
+// (myAgentRootFilter). The page's own reads of messages are no part of it: the conversations of the
+// page's roots (agent_chain, meInboxPageReads) walk their replies, which at 250 dismissed the
+// generic plan reads by a scan of the whole table at each step and at 5,000 by
+// messages_in_reply_to.
 func walkScaleAgentArm(node analyzedNode) bool {
 	if !walkScaleScan(node) {
 		return false
 	}
 	switch node.RelationName {
-	case "user_agent_thread_dismissed":
+	case "user_agent_thread_dismissed", "message_direct_roots":
 		return true
 	case "messages":
 		if strings.HasPrefix(node.IndexName, "messages_direct_roots") ||

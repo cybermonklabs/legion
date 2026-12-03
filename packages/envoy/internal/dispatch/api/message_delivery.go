@@ -1254,8 +1254,8 @@ func (s *server) replyMessage(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// The thread's root before every other row this reply takes, `for no key update`: the
-		// reply's clear of its root's Agent dismissals moves the root's agent_dismissed_at, so the
-		// root is the first row of the thread a writer of it holds (inboxwrite.Recording.QueueRootLock,
+		// reply's clear of its root's Agent dismissals moves message_direct_roots.agent_dismissed_at,
+		// so the root is the first row of the thread a writer of it holds (inboxwrite.Recording.QueueRootLock,
 		// the lock order written on api/inbox_read.go's markInboxReadThreads). A reply on no issue
 		// took the root already, as its plan walked to it, and this queues nothing. A follow-up is
 		// planned again under the first reply, in the same thread, so its root is this one.

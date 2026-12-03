@@ -48,7 +48,7 @@ type dismissedScaleExplained struct {
 	// relation is the table the plan may not scan, empty for a read whose cheapest way to take a
 	// whole set at this seed is a scan of it, and onceOver a table the plan may read at most once
 	// rather than once per row: Mark all read's Agent read leaves the dismissed roots out by their
-	// own column, off messages_direct_roots_live, and reads the person's dismissal marks not at all,
+	// own column, off message_direct_roots_live, and reads the person's dismissal marks not at all,
 	// while taking them one root at a time is what made such a read grow with the pile.
 	relation string
 	noSortOn string
@@ -687,7 +687,7 @@ func dismissedScaleStatements() []dismissedScaleExplained {
 		{"120-thread dismiss", "reply rows", inboxDismissNamedThreads,
 			"user_threads_pkey", "user_threads", "replied_at", ""},
 		{"mark all read", "reply rows", inboxReadReplyThreads, "user_threads_unread", "user_threads", "replied_at", ""},
-		{"mark all read", "agent rows", inboxReadAgentThreads, "messages_direct_roots_live", "", "dismissed_at", "user_agent_thread_dismissed"},
+		{"mark all read", "agent rows", inboxReadAgentThreads, "message_direct_roots_live", "", "dismissed_at", "user_agent_thread_dismissed"},
 	}
 }
 

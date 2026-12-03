@@ -413,7 +413,7 @@ func dismissedScaleOver(ratio, bound float64) bool {
 //     time ratio was recorded and not bounded, at 1.96x to 2.57x, because its Agent half read an
 //     index entry for each of the person's 10,060 one-off roots at the pile against 60 at the
 //     baseline: by count that pass was about 460 more buffer accesses over 935. It reads the 60
-//     live roots alone since messages_direct_roots_live (migration 20261125053341, myAgentLiveRoot)
+//     live roots alone since message_direct_roots_live (migration 20261125052902, myAgentLiveRoot)
 //     left the dismissed ones out. Under the generic plan the Reply count reads
 //     user_threads_unread and each row it matches, 500 accesses at the pile against 52. The shape
 //     this change replaced, which asked each dismissed thread its own question, is the negative

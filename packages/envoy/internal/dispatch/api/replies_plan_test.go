@@ -19,8 +19,8 @@ import (
 //
 // The Agent half of each state is here too. Its rows come from the messages themselves, read one
 // root at a time (api/replies_agent.go). The Inbox's own two states read the person's live roots
-// off messages_direct_roots_live (20261125053341), which holds no root its author's dismissal
-// marks (myAgentLiveRoot), so they read no mark at all; the Dismissed view reads the marks, rows
+// off message_direct_roots_live (20261125052902), which holds no root its author's dismissal marks
+// (myAgentLiveRoot), so they read no mark at all; the Dismissed view reads the marks, rows
 // of user_agent_thread_dismissed (20261105093505), in the order it answers in, through that
 // table's login index. Neither may scan the table it reads its roots from, and neither may sort
 // it: the sorts those plans do carry are the list's own - the order the Inbox's two states answer
@@ -90,11 +90,11 @@ func TestMyRepliesQueriesReadTheirStatesIndex(t *testing.T) {
 		// delete's sake, which is the case below.
 		{
 			"the agent rows under state=inbox", myAgentInboxRowsQuery, agentArgs(everyRow),
-			"messages_direct_roots_live", "messages", "dismissed_at",
+			"message_direct_roots_live", "message_direct_roots", "dismissed_at",
 		},
 		{
 			"the agent rows and total under state=inbox", myAgentCountedInboxRowsQuery, agentArgs(everyRow),
-			"messages_direct_roots_live", "messages", "dismissed_at",
+			"message_direct_roots_live", "message_direct_roots", "dismissed_at",
 		},
 		{
 			"the agent rows under state=dismissed", myAgentDismissedRowsQuery, agentArgs(&dismissedPage),

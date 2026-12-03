@@ -443,7 +443,7 @@ func (s *server) markInboxRead(w http.ResponseWriter, r *http.Request) {
 //     check that follows reads each thread under (inboxDismissCheckAgentRoots) before the insert
 //     writes any mark; for a restore, the root of every Agent thread it deletes a mark of, `for no
 //     key update`, in ascending id order (inboxRestoreLockAgentRoots), since that delete moves the
-//     root's agent_dismissed_at (migration 20261125053125's trigger updates the root's row);
+//     root's agent_dismissed_at in message_direct_roots (migration 20261125053125's trigger);
 //  3. the caller's user_threads rows, `for no key update`, in ascending thread_id order
 //     (inboxReadLockThreads), which the update that follows re-locks;
 //  4. the caller's own user_agent_thread_dismissed rows, `for no key update`, in ascending
@@ -457,8 +457,9 @@ func (s *server) markInboxRead(w http.ResponseWriter, r *http.Request) {
 //
 // Step 2 comes before the caller's rows because that is the order a session's reply takes those
 // two in, and before the caller's marks because every writer of a mark writes its root's
-// agent_dismissed_at through the trigger of migration 20261125053125, which updates the root's
-// row: the root is the first row of a thread any of them takes. A reply of this release takes the
+// agent_dismissed_at in message_direct_roots through the trigger of migration 20261125053125,
+// which preserves the lock order on messages: the root is the first row of a thread any of them
+// takes. A reply of this release takes the
 // thread's root `for no key update` before its insert (inboxwrite.Recording.QueueRootLock, which
 // api's replyMessage and createStoredMessage run before they take the message's attempt or write
 // the row), and its writer, inboxwrite.Record, clears the root's Agent dismissals under it before

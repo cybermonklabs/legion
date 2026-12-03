@@ -138,9 +138,10 @@ const inboxDismissLockAgentRoots = `
 // inboxRestoreLockAgentRoots takes the root message of every Agent thread a restore is about to
 // delete a mark of, step 2 of the lock order (markInboxReadThreads, api/inbox_read.go), `for no
 // key update` and in ascending id order, before the caller's marks it deletes (step 4). A mark's
-// delete moves its root's agent_dismissed_at (the trigger of migration 20261125053125 updates the
-// root's row), so a restore that took the mark first would reach the root second: the opposite of
-// a dismissal, which takes the root before it writes a mark (inboxDismissLockAgentRoots), and of a
+// delete moves its root's agent_dismissed_at in message_direct_roots (the trigger of migration
+// 20261125053125 locks the root message and updates message_direct_roots), so a restore that took
+// the mark first would reach the root second: the opposite of a dismissal, which takes the root
+// before it writes a mark (inboxDismissLockAgentRoots), and of a
 // session's reply, which takes it before the marks it clears. Taken first, it makes a restore and
 // either of them queue at the root and meet at nothing else. `for no key update` is the level the
 // trigger's update takes anyway, so it stops no reply the clear would not, and it lets a reply of

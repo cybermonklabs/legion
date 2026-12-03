@@ -20,10 +20,11 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 )
 
-// The Agent thread's root carries its author's dismissal (messages.agent_dismissed_at, migration
-// 20261125052902), which this head's Inbox reads its live roots by, and which the trigger of
-// 20261125053125 keeps from user_agent_thread_dismissed whichever build writes a mark. The release
-// before this head knows nothing of the column, and serves beside it while it rolls.
+// The Agent thread's root carries its author's dismissal in its side table
+// (message_direct_roots.agent_dismissed_at, migration 20261125052902), which this head's Inbox
+// reads its live roots by, and which the trigger of 20261125053125 keeps from
+// user_agent_thread_dismissed whichever build writes a mark. The release before this head knows
+// nothing of the side table, and serves beside it while it rolls.
 //
 // The base release serves a database of the run's own alone, as the fleet stands before a roll,
 // and dismisses one of two Agent threads of alice's through its own route, before this head has
@@ -140,9 +141,9 @@ func requireRootColumnIsAlicesMark(t *testing.T, ctx context.Context, database *
 	t.Helper()
 	var column, mark *time.Time
 	if err := database.QueryRow(ctx, `
-		select m.agent_dismissed_at,
-		       (select d.dismissed_at from user_agent_thread_dismissed d where d.login = 'alice' and d.message_id = m.id)
-		from messages m where m.id = $1
+		select r.agent_dismissed_at,
+		       (select d.dismissed_at from user_agent_thread_dismissed d where d.login = 'alice' and d.message_id = r.message_id)
+		from message_direct_roots r where r.message_id = $1
 	`, root).Scan(&column, &mark); err != nil {
 		t.Fatalf("%s: read the root %s and alice's mark of it: %v", what, root, err)
 	}
