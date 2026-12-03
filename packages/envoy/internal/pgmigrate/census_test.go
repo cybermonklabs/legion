@@ -956,3 +956,52 @@ create sequence things_seq;`)
 		})
 	}
 }
+
+// The later DROP DEFAULT needs no catalog reads of its own. Only a table rename
+// the census can resolve leaves that exemption in place.
+func TestCensusKeepsLaterExemptionsOnlyAfterAConfirmedTableRename(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := renameCensusDatabase(t, ctx, `
+create table big (flag boolean default false);
+insert into big values (true);
+create table things (id integer);
+create table partitioned (id integer) partition by range (id);
+create view things_view as select id from things;
+create index things_index on things (id);
+create sequence things_seq;`)
+	const dropDefault = "alter table big alter column flag drop default;"
+	for _, row := range []struct {
+		name       string
+		before     []string
+		disablesAt string
+	}{
+		{name: "alone"},
+		{name: "ordinary table", before: []string{"alter table things rename to moved;"}},
+		{name: "partitioned table", before: []string{"alter table partitioned rename to moved;"}},
+		{name: "view", before: []string{"alter table things_view rename to moved;"}, disablesAt: "0002_row.up.sql"},
+		{name: "index", before: []string{"alter table things_index rename to moved;"}, disablesAt: "0002_row.up.sql"},
+		{name: "sequence", before: []string{"alter table things_seq rename to moved;"}, disablesAt: "0002_row.up.sql"},
+		{name: "missing source", before: []string{"alter table if exists missing rename to moved;"}, disablesAt: "0002_row.up.sql"},
+		{name: "after a local setting", before: []string{"set local search_path = public; alter table things rename to moved;"}, disablesAt: "0002_row.up.sql"},
+		{name: "after a session setting in an earlier migration", before: []string{"set search_path = public;", "alter table things rename to moved;"}, disablesAt: "0003_row.up.sql"},
+		{name: "after a rename in the same migration", before: []string{"alter table things rename to moved; alter table partitioned rename to moved2;"}, disablesAt: "0002_row.up.sql"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			pending := censusOf(t, ctx, conn, append(row.before, dropDefault))
+			entry := pending[len(pending)-1]
+			if row.disablesAt == "" {
+				if entry.TableSizeExemption != "alter table" || len(entry.Refusals) != 0 {
+					t.Errorf("exemption %q, refusals %q; want exempt as alter table and no refusal", entry.TableSizeExemption, entry.Refusals)
+				}
+				return
+			}
+			reason := "the earlier pending migration " + row.disablesAt +
+				" holds a statement that is off the list of statements that keep the catalog reads on" +
+				", so the census cannot see whether it creates or alters an event trigger, which can run code of its own on them"
+			if entry.TableSizeExemption != "" || !refusalSays(entry, aboveTheLimit, reason) {
+				t.Errorf("exemption %q, refusals %q; want a size refusal saying %q", entry.TableSizeExemption, entry.Refusals, reason)
+			}
+		})
+	}
+}

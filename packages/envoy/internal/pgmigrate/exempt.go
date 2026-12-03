@@ -112,6 +112,8 @@ type classifier struct {
 	// created names each table that a CREATE TABLE of the migration, written without IF NOT
 	// EXISTS, has created so far, as the statement writes it (catalogOnlyIndex).
 	created []rangeVar
+	// rename is the first pass's confirmed table rename, used by the second pass and Census.
+	rename *tableRename
 }
 
 // always admits every statement of a node as kind.
@@ -575,8 +577,10 @@ func (*classifier) catalogOnlyRename(node json.RawMessage) (string, error) {
 	return "", nil
 }
 
-// resolveTableRename reads the one candidate supplied by catalogReadsOff. An ALTER TABLE can
-// name a view, an index or a sequence with the same parse node; the catalog must find a table.
+// resolveTableRename identifies the source of an ALTER TABLE … RENAME TO for listedKind.
+// An ALTER TABLE can name a view, an index or a sequence with the same parse node; the catalog
+// must find an ordinary or partitioned table. The first pass keeps the result for both admission
+// and the later size and lock checks, so the source resolves only once.
 //
 // The census now admits a table rename, which it refused before for one reason: it reads every
 // pending migration against the database as it stands before any of them applies, and finds a
@@ -598,11 +602,7 @@ func (*classifier) catalogOnlyRename(node json.RawMessage) (string, error) {
 // finds an index by its name and records no pending index rename; a constraint rename counts,
 // because Postgres renames a primary key's, a unique constraint's or an exclusion constraint's
 // index with it.
-func (c *classifier) resolveTableRename(s statement, end int) (*tableRename, error) {
-	var rename renameStmt
-	if json.Unmarshal(s.body, &rename) != nil || rename.RenameType != "OBJECT_TABLE" {
-		return nil, nil
-	}
+func (c *classifier) resolveTableRename(rename renameStmt, end int) (*tableRename, error) {
 	table := tableRename{name: rename.NewName, end: end}
 	found, err := c.read(c.catalog, renameTableQuery, []string{rename.Relation.sanitized(), rename.NewName}, &table.source, &table.database, &table.schema, &table.visible)
 	if err != nil || !found {
@@ -719,19 +719,18 @@ func (c *classifier) catalogOnlyIndex(node json.RawMessage) (string, error) {
 //     meets it. The pass still turns off the reads of the later migrations, which only refuses
 //     more. Of the seven settings that the runner gives each migration (resetSettings and
 //     pinSettings), the pass tells only lock_timeout from the rest;
-//   - a table rename changes the table's name and its row type's name, so it turns off the reads
-//     of the statements after it, in this migration and in every later one;
+//   - a catalog-confirmed table rename changes the table's name and its row type's name, so it
+//     turns off the reads of the statements after it, in this migration and in every later one;
 //   - every other statement keeps them on only where it takes no exemption and keepsReadsOn
 //     names it, and turns them off for its own migration and every later one where it does not,
 //     except where a table rename has already turned them off for the remaining statements. A
 //     pending migration could drop an enum and create a domain with a constraint under its name,
-//     and Postgres would then rewrite a table for a column the census admitted. Each read that
-//     keepsReadsOn and takesLaterExemptions make resolves no name: it compares the last part of a
-//     name with the names that the catalog holds (catalogRelation, catalogTypeName,
-//     catalogOrCastFunction). So its answer does not depend on what the name resolves to, and it
-//     holds after a SET LOCAL of the same migration too. takesLaterExemptions also reads the
-//     relation names of the statements after one that turns the reads off, in the census's own
-//     transaction.
+//     and Postgres would then rewrite a table for a column the census admitted. The catalog
+//     checks for CREATE TABLE, CREATE VIEW, CREATE FUNCTION and for the relations a statement
+//     names compare the last part of a name with the names the catalog holds (catalogRelation,
+//     catalogTypeName, catalogOrCastFunction). These checks do not depend on what the name
+//     resolves to. takesLaterExemptions still checks relation names after the reads that resolve
+//     names are off, but it no longer tries to resolve a table rename.
 //
 // The pass holds a list of the statements that leave the names as they are, not a list of the
 // statements that change them. A statement that a list of the second kind misses admits a column
@@ -782,7 +781,7 @@ func (c *classifier) catalogReadsOff(statements []statement) (readsThrough int, 
 			later = later || !set.IsLocal
 			continue
 		}
-		reason, setConfig, err := c.takesLaterExemptions(s)
+		reason, setConfig, err := c.takesLaterExemptions(s, !later && readsThrough != 0)
 		if err != nil {
 			return 0, false, exemptionsOff{}, err
 		}
@@ -795,18 +794,16 @@ func (c *classifier) catalogReadsOff(statements []statement) (readsThrough int, 
 		if later {
 			continue
 		}
+		if c.rename != nil {
+			readsThrough, later = i+1, true
+			continue
+		}
 		keeps, err := c.keepsReadsOn(s, setConfig)
 		if err != nil {
 			return 0, false, exemptionsOff{}, err
 		}
 		if !keeps {
-			switch {
-			case s.node != "RenameStmt" || setConfig:
-				readsThrough = 0
-			case readsThrough != 0:
-				readsThrough = i + 1
-			}
-			later = true
+			readsThrough, later = 0, true
 		}
 	}
 	return readsThrough, later, exemptionsOff{}, nil
@@ -831,8 +828,9 @@ func timeoutSetting(name string) bool {
 // keeps the reads on after one only when it names lock_timeout or statement_timeout. The keep-on
 // list names the statements this repository's migrations write that change none of these, and a
 // statement of any other kind, or a node that cannot be read, is off it. listedKind reads the
-// kinds below from the parse node alone, and keepsReadsOn reads the catalog for the name that a
-// CREATE TABLE, a CREATE VIEW or a CREATE FUNCTION gives:
+// kinds below from the parse node and checks a table rename separately, since it stops the reads
+// after itself. keepsReadsOn reads the catalog for the name that a CREATE TABLE, a CREATE VIEW or
+// a CREATE FUNCTION gives:
 //
 //   - INSERT, UPDATE, DELETE and SELECT, a WITH included, since a WITH is a field of each. A
 //     SELECT … INTO is not on the list (selectInto): it creates a table and fills it with the rows
@@ -935,22 +933,20 @@ func (c *classifier) keepsReadsOn(s statement, setConfig bool) (bool, error) {
 		if shared, err := c.catalogOrCastFunction(create.Funcname); err != nil || shared {
 			return false, err
 		}
-	case "RenameStmt":
-		var rename renameStmt
-		return json.Unmarshal(s.body, &rename) == nil && rename.RenameType == "OBJECT_COLUMN" && !setConfig, nil
 	}
 	return !setConfig, nil
 }
 
-// listedKind says whether the parse node of s is of a kind that cannot create or enable an event
-// trigger (takesLaterExemptions), including a table rename, which still turns off catalog reads
-// (keepsReadsOn). A node it cannot read is off the list.
-func (c *classifier) listedKind(s statement) bool {
+// listedKind says whether s is on the list of kinds that leave later exemptions on
+// (takesLaterExemptions). An ALTER TABLE … RENAME TO is on the list only when the census can
+// resolve its source and finds an ordinary or partitioned table. That rename still stops
+// catalog reads after itself (catalogReadsOff). A node it cannot read is off the list.
+func (c *classifier) listedKind(s statement, canResolve bool) (bool, error) {
 	switch s.node {
 	case "InsertStmt", "UpdateStmt", "DeleteStmt", "LockStmt", "CreateTrigStmt", "IndexStmt", "CreateStmt", "ViewStmt":
-		return true
+		return true, nil
 	case "SelectStmt":
-		return !selectInto(s.body)
+		return !selectInto(s.body), nil
 	case "AlterTableStmt":
 		var alter struct {
 			Objtype string `json:"objtype"`
@@ -961,27 +957,34 @@ func (c *classifier) listedKind(s statement) bool {
 			} `json:"cmds"`
 		}
 		if json.Unmarshal(s.body, &alter) != nil || alter.Objtype != "OBJECT_TABLE" && alter.Objtype != "OBJECT_INDEX" {
-			return false
+			return false, nil
 		}
 		for _, item := range alter.Cmds {
 			if item.Command.Behavior == "DROP_CASCADE" {
-				return false
+				return false, nil
 			}
 		}
-		return true
+		return true, nil
 	case "RenameStmt":
 		var rename renameStmt
-		return json.Unmarshal(s.body, &rename) == nil &&
-			(rename.RenameType == "OBJECT_TABLE" || rename.RenameType == "OBJECT_COLUMN" && rename.RelationType == "OBJECT_TABLE")
+		if json.Unmarshal(s.body, &rename) != nil {
+			return false, nil
+		}
+		if rename.RenameType == "OBJECT_TABLE" && canResolve && c.catalog != nil {
+			var err error
+			c.rename, err = c.resolveTableRename(rename, s.end)
+			return c.rename != nil, err
+		}
+		return rename.RenameType == "OBJECT_COLUMN" && rename.RelationType == "OBJECT_TABLE", nil
 	case "DropStmt":
 		var drop dropStmt
 		return json.Unmarshal(s.body, &drop) == nil && drop.Behavior == "DROP_RESTRICT" &&
-			slices.Contains([]string{"OBJECT_INDEX", "OBJECT_TRIGGER", "OBJECT_FUNCTION", "OBJECT_TABLE", "OBJECT_VIEW"}, drop.RemoveType)
+			slices.Contains([]string{"OBJECT_INDEX", "OBJECT_TRIGGER", "OBJECT_FUNCTION", "OBJECT_TABLE", "OBJECT_VIEW"}, drop.RemoveType), nil
 	case "CreateFunctionStmt":
 		kind, err := c.catalogOnlyFunction(s.body)
-		return err == nil && kind != ""
+		return err == nil && kind != "", nil
 	}
-	return false
+	return false, nil
 }
 
 // cannotSeeAnEventTrigger ends the words of an exemptionsOff that leaves the census unable to see
@@ -1047,7 +1050,9 @@ func (e exemptionsOff) String() string {
 // query of a view or a rule of a relation it names (catalogRelation), and catalogReadsOff gives
 // that answer to keepsReadsOn. So the census reads the catalog once for each relation name of a
 // statement.
-func (c *classifier) takesLaterExemptions(s statement) (reason exemptionsOff, setConfig bool, err error) {
+// A table rename is off the list where these reads are off, even when a set_config call of the
+// rename itself is what turns them off.
+func (c *classifier) takesLaterExemptions(s statement, canResolve bool) (reason exemptionsOff, setConfig bool, err error) {
 	switch s.node {
 	case "CreateEventTrigStmt", "AlterEventTrigStmt":
 		return exemptionsOff{does: "creates or alters an event trigger"}, false, nil
@@ -1071,10 +1076,17 @@ func (c *classifier) takesLaterExemptions(s statement) (reason exemptionsOff, se
 		return exemptionsOff{does: "calls a procedure", unseen: true}, false, nil
 	case s.node == "CreateExtensionStmt" || s.node == "AlterExtensionStmt" || s.node == "AlterExtensionContentsStmt":
 		return exemptionsOff{does: "creates or alters an extension", unseen: true}, false, nil
-	case !ok || !c.listedKind(s):
-		return exemptionsOff{does: "holds a statement that is off the list of statements that keep the catalog reads on", unseen: true}, false, nil
 	}
-	return exemptionsOff{}, setConfig, nil
+	if ok {
+		listed, err := c.listedKind(s, canResolve && !setConfig)
+		if err != nil {
+			return exemptionsOff{}, false, err
+		}
+		if listed {
+			return exemptionsOff{}, setConfig, nil
+		}
+	}
+	return exemptionsOff{does: "holds a statement that is off the list of statements that keep the catalog reads on", unseen: true}, false, nil
 }
 
 // selectInto says whether a SelectStmt holds an INTO, which Postgres takes from the leftmost
@@ -1457,12 +1469,12 @@ type classification struct {
 // (keepsReadsOn), which decides laterReadsOff. With a nil census, both answers are yes. catalog
 // is the same transaction where Census gives the migration a catalog, and nil where it does not.
 // The classifier reads it where a form needs it: an added column's type, its default's cast and
-// function, whether the table a created index is built on is new, and whether a table rename
-// names a table. The first pass also reads whether a function, table or view that a statement
-// creates has the name of a function or type of pg_catalog, or of a cast's function
-// (keepsReadsOn), since the answer decides laterReadsOff. With a nil catalog, or where the
-// migration's own statements forbid the reads (catalogReadsOff), it reads nothing to admit a form,
-// and every added column, every created index and every table rename is judged on size.
+// function, whether the table a created index is built on is new, and, in the first pass, whether
+// a table rename names a table (listedKind). The first pass also reads whether a function, table
+// or view that a statement creates has the name of a function or type of pg_catalog, or of a
+// cast's function (keepsReadsOn), since the answer decides laterReadsOff. With a nil catalog, or
+// where the migration's own statements forbid the reads (catalogReadsOff), it reads nothing to
+// admit a form, and every added column, every created index and every table rename is judged on size.
 // An error Postgres raises for a read refuses the form it is for, and any other error is
 // returned. The census's transaction is repeatable-read and read-only, so every read sees the
 // catalog as it stands before any pending migration applies.
@@ -1491,20 +1503,13 @@ func tableSizeExemption(ctx context.Context, census, catalog pgx.Tx, sql string)
 	answer := classification{
 		laterReadsOff: laterReadsOff, laterExemptionsOff: laterExemptionsOff,
 		statements: statements, readsOff: readsThrough < len(statements) || laterReadsOff,
+		rename: c.rename,
 	}
-	// A table rename can affect later migrations even if another statement has already cost
-	// this one its exemption. The first pass leaves the catalog on through the rename alone.
+	// The first pass leaves the catalog on through a confirmed rename, even when another
+	// statement costs this migration its exemption.
 	renameAt := readsThrough - 1
-	if catalog != nil && laterReadsOff && renameAt >= 0 && statements[renameAt].node == "RenameStmt" {
-		candidate := statements[renameAt]
-		end := candidate.end
-		if readsThrough == len(statements) {
-			end = len(sql)
-		}
-		answer.rename, err = c.resolveTableRename(candidate, end)
-		if err != nil {
-			return classification{}, err
-		}
+	if answer.rename != nil && readsThrough == len(statements) {
+		answer.rename.end = len(sql)
 	}
 	var kinds []string
 	for i, s := range statements {

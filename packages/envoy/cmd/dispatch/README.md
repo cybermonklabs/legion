@@ -4536,7 +4536,7 @@ It refuses:
     It tells none of the other six settings that the runner sets from the rest, which only refuses more.
     A `set local` ends with its migration's transaction, so the later migrations still read the catalog.
 
-  - a migration that holds a statement that is not on the list below, and every migration after it, except that a table rename leaves the reads on through the rename itself where they were still on.
+  - a migration that holds a statement that is not on the list below, and every migration after it, except that a catalog-confirmed table rename leaves the reads on through the rename itself.
     The census reads the catalog as it stands before any pending migration applies.
     So the catalog that a later migration meets is the catalog the census reads only while each earlier statement leaves type and function names as they are.
     The list holds the statements that this repository's migrations write and that are known to leave these names as they are:
@@ -4579,12 +4579,13 @@ It refuses:
     A `select` of a view runs the view's query, and an `insert`, `update` or `delete` runs the rules of its table.
     The census counts every rule of such a relation, whatever the statement does, which only refuses more.
 
-    Every other statement stops the reads for its own migration and for every later one, except that a table rename stops them only after itself and does not take away the later migrations' other exemptions (below).
+    Only a rename that the catalog confirms names an ordinary or partitioned table leaves reads on through itself and keeps the later migrations' other exemptions (below).
+    An unconfirmed `alter table … rename to` is off the list and takes those exemptions away.
     A `do` block, a `call`, an `alter function`, an `alter role … set` and an `alter database … set` stop them.
     So do `create table … as`, `select … into`, `create materialized view`, a drop with `cascade` and a function in another language.
     So do `create event trigger` and `alter event trigger`.
     So does every statement that creates, alters, renames or drops a type, a domain, a cast, a schema, an extension or a role.
-    A rename of a table, a view, a materialized view or a foreign table stops the reads, a table's from the statement after it, as its row type keeps the casts that target it under its new name.
+    A rename of a table, a view, a materialized view or a foreign table stops the reads, as its row type keeps the casts that target it under its new name.
     After such a rename, a later migration's type name can resolve to that row type in an earlier schema of the `search_path`, through a cast that the census did not read.
     `create table`, `create view`, `drop table` and `drop view` do not stop the reads, because they are on the list.
     Missing a statement from the keep-on list only refuses more; missing one from a list of statements that stop the reads could admit a table rewrite.
