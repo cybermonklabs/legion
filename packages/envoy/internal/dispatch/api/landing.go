@@ -73,30 +73,32 @@ var landingPageList = strings.Join([]string{landingPageIssue, landingPageBoard, 
 // silent service costs every cold page, and the roster's bound is paid once however many parts
 // show a route (startLandingRoster). A part left null costs far less: the page reads it from the
 // route it stands in for once it has drawn, and that read waits on the service under the client's
-// own window (envoy.defaultTimeout and cipher.defaultTimeout, five seconds each) while it
-// holds the one chip that part draws and nothing else. A route read unknown is what the route's
-// own read answers for a listener silent past routeRosterTimeout, two seconds. A listener that
-// answers between one and two seconds is the case the bound trades away: the landing seeds the
-// route chips as unknown where the route's own read would have shown the route, and the page
-// shows them unknown until those keys go stale (the client's 30,000 ms staleTime) and a later
-// read of them answers. So the bound trades a late page against a late or an unknown chip, and it
-// is short. Read in line with the database parts, a listener and a broker that accept a
-// connection and never answer held the landing for the broker's window, then the roster fetch's
-// (routeRosterTimeout, two seconds), then the listener's window again for the subscribers. One
-// second is below routeRosterTimeout, so the landing's roster read never waits a roster fetch
-// out. It is no shorter because the bound must be one a healthy service does not meet: a part a
-// healthy service misses is null on every landing, which buys back the read the landing exists
-// to save and writes a warning about a service that was answering.
+// own window - envoy.CallWindow for the listener and cipher.CallTimeout for the broker, five
+// seconds each, and githubapp.RequestTimeout, twenty seconds, for each call the results read
+// sends GitHub - while it holds what that part draws and nothing else. A route read unknown is
+// what the route's own read answers for a listener silent past routeRosterTimeout, two seconds.
+// A listener that answers between one and two seconds is the case the bound trades away: the
+// landing seeds the route chips as unknown where the route's own read would have shown the
+// route, and the page shows them unknown until those keys go stale (the client's 30,000 ms
+// staleTime) and a later read of them answers. So the bound trades a late page against a late
+// or an unknown chip, and it is short. Read in line with the database parts, a listener and a
+// broker that accept a connection and never answer held the landing for the broker's window,
+// then the roster fetch's (routeRosterTimeout, two seconds), then the listener's window again
+// for the subscribers, and a GitHub that never answers held it for its window on each call of
+// the results read. One second is below routeRosterTimeout, so the landing's roster read never
+// waits a roster fetch out. It is no shorter because the bound must be one a healthy service
+// does not meet: a part a healthy service misses is null on every landing, which buys back the
+// read the landing exists to save and writes a warning about a service that was answering.
 const landingServiceBound = time.Second
 
 // landingResponse is the body GET /api/v1/landing answers: the viewer, the shell every page
 // draws, and the page the caller opened.
 //
 // Every part but the viewer is answered null when it could not be read - an issue key that is
-// no issue, a slug that is no document, a listener or a broker that did not answer within
-// landingServiceBound, a read that failed - rather than refusing the whole landing. No GET route
-// of this server is project-scoped (project_scope.go), so no null here says anything about what
-// the caller may see. The dashboard reads anything the landing left
+// no issue, a slug that is no document, a listener, a broker or GitHub that did not answer
+// within landingServiceBound, a read that failed - rather than refusing the whole landing. No
+// GET route of this server is project-scoped (project_scope.go), so no null here says anything
+// about what the caller may see. The dashboard reads anything the landing left
 // null from the per-resource route it stands in for, so a null costs the page one wave and never
 // draws a wrong page. The viewer is the one part that is not optional: a caller with no identity
 // is answered the 401 the `me` routes answer, which the dashboard already reads as signed out,
