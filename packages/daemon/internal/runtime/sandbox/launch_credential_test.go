@@ -141,6 +141,13 @@ func TestALaunchOfAReroledClaimWritesItsSlotsCredentialAtOnce(t *testing.T) {
 	if lines := waits(); len(lines) != 1 || !strings.Contains(lines[0], "slot=implementer") || !strings.Contains(lines[0], "app=review") {
 		t.Fatalf("wait lines = %q, want one naming the implementer slot and review App", lines)
 	}
+	writes := func() []string {
+		return linesHolding(logs.String(), "sandbox runtime: a launch wrote its slot's github credential")
+	}
+	writesAfterLaunch := writes()
+	if len(writesAfterLaunch) == 0 || !strings.Contains(writesAfterLaunch[len(writesAfterLaunch)-1], "slot=implementer role=tester app=review") {
+		t.Fatalf("credential writes = %q, want the last write for the implementer slot running as tester", writesAfterLaunch)
+	}
 
 	g.clearActions()
 	spec.Generation++
@@ -168,6 +175,9 @@ func TestALaunchOfAReroledClaimWritesItsSlotsCredentialAtOnce(t *testing.T) {
 	checkCredentialStart(t, g, name, refreshed.Claim, refreshed.Generation, token)
 	if lines := waits(); len(lines) != 1 {
 		t.Fatalf("wait lines after the refresher's write = %q, want no additional wait log", lines)
+	}
+	if lines := writes(); !slices.Equal(lines, writesAfterLaunch) {
+		t.Fatalf("launches with a current credential logged %q, want only %q", lines, writesAfterLaunch)
 	}
 }
 

@@ -8361,6 +8361,7 @@ The `legion` in the helper resolves on the PATH of whichever process runs git.
 No container is told `LEGION_GIT_PATH` or `LEGION_JJ_PATH` (for the credential helper and the grant file, see the table above), and nothing is installed under the issue's volume for a pod to run:
 a pod's `git` and `jj` are the image's, resolved on its PATH.
 The daemon renders the gh keys when it writes each slot's Secret at the pod's start and logs `sandbox runtime: github credential written` with the sandbox, role, App, `expiresAt` and directories.
+A launch into a kept pod logs `sandbox runtime: a launch wrote its slot's github credential` when it changes the slot's `hosts.yml` or the repository renames.
 Each minute the refresher renders each live slot's bundle for the pod's repository, or for the controller's recorded `github-default` owner.
 It uses a valid launch record unless the stored claim is newer.
 Otherwise it uses the claim's stored role, or the slot's own name if no stored claim holds it.

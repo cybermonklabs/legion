@@ -419,9 +419,8 @@ var roleReplacedPaths = []string{"/dev/mqueue", "/dev/ptmx", "/dev/pts", "/proc"
 
 // launch is one relaunch's inputs, checked and resolved before anything touches the cluster.
 type launch struct {
-	spec         runtime.SpawnSpec
-	name         string
-	preparedSlot claim.Agent
+	spec runtime.SpawnSpec
+	name string
 
 	// kind is the pod's kind, decided once from the claim (prepare): every facet of the pod that an
 	// issue pod and the project controller's build differently is the kind's.
@@ -933,9 +932,6 @@ func (l launch) runsClaude() bool { return runtime.Of(l.spec.Backend) == runtime
 
 // slot is the agent's slot. Spawn validation admits only claims that have a slot.
 func (l launch) slot() claim.Agent {
-	if l.preparedSlot != "" {
-		return l.preparedSlot
-	}
 	slot, _ := l.spec.Claim.Slot()
 	return slot
 }
@@ -973,7 +969,7 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 		return launch{}, refuse("secret %s is a key the runtime writes itself", provisionTokenKey)
 	}
 	slot, _ := spec.Claim.Slot()
-	l := launch{spec: spec, name: SandboxName(spec.Claim), preparedSlot: slot, kind: podKindFor(spec.Role), gh: r.tools.GH}
+	l := launch{spec: spec, name: SandboxName(spec.Claim), kind: podKindFor(spec.Role), gh: r.tools.GH}
 	if spec.Role != claim.RoleController {
 		l.cacheURL = r.cacheURL(CacheSandboxName(r.project, spec.Repository))
 	}
@@ -988,7 +984,6 @@ func (r *Runtime) prepare(spec runtime.SpawnSpec) (launch, error) {
 		if spec.ResumeSession != "" {
 			return launch{}, refuse("a Claude Code claim resumes its session from its recorded transcript, never by the session id %s alone", spec.ResumeSession)
 		}
-		slot := l.slot()
 		mcp, err := claudelaunch.MCPConfig(claudeBun, claudePluginDir, claudeConfigDir(slot))
 		if err != nil {
 			return launch{}, refuse("its Claude Code MCP configuration: %v", err)
@@ -1918,7 +1913,7 @@ func roleStateHome(slot claim.Agent) string {
 // the slot's own directory of the issue's scratch (roleStateHome), so it is writable by the pod's
 // uid and gid 1000 and is no other agent's, and a generation of the agent on another role resumes
 // the transcripts its earlier ones left; like the rest of the pod's disk it lives and dies with
-// the pod (INFRA-80). Nothing in the image makes it: the generation's start script does, before the
+// the pod. Nothing in the image makes it: the generation's start script does, before the
 // agent execs (startScript).
 func claudeConfigDir(slot claim.Agent) string {
 	return roleStateHome(slot) + "/claude"

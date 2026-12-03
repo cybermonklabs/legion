@@ -457,12 +457,12 @@ func readLaunched(record string) (uint64, claim.Role, bool) {
 // bundle carried one, and its wrappers route by owner alone, so it is served the layout it was
 // launched with: each configured pair's `from` owner's directory holding the `to` owner's lease.
 // Its Secret records the repository's own owner, whose directory that layout holds, so it is
-// refreshed rather than refused, and neither loses nor gains what it reaches. A
-// pod projecting a `<owner>/<repo>` directory, which a daemon before INFRA-2543 cut one of for
-// each repository of an owner, has each of those keys filled at every refresh with the lease that
-// repository routes to (ghconfig.RouteDir): no bundle of this daemon holds such a directory, yet
-// that pod's wrappers still read it, and a key left as its launch wrote it would expire within
-// the hour while the pod lives.
+// refreshed rather than refused, and neither loses nor gains what it reaches. An older daemon
+// created a `<owner>/<repo>` directory for each repository of an owner. A pod projecting one
+// of those directories has its keys filled at every refresh with the lease that the repository
+// routes to (ghconfig.RouteDir). No bundle of this daemon holds such a directory, yet that pod's
+// wrappers still read it, and a key left as its launch wrote it would expire within the hour
+// while the pod lives.
 //
 // Beside the leases it rewrites the bundle's configured renames where they differ
 // (GitHubPairsKey, ghconfig.PairsFile): a pod the launch keeps projects the file of its
@@ -558,11 +558,11 @@ func (r *Runtime) writeSlotCredential(ctx context.Context, pod *corev1.Pod, uid 
 			return err
 		})
 		if err == nil {
-			message := "sandbox runtime: github credential refreshed"
-			if write.launched != nil {
-				message = "sandbox runtime: launch wrote its slot's github credential"
-			}
-			if len(changed) > 0 || stalePairs || record {
+			if len(changed) > 0 || stalePairs {
+				message := "sandbox runtime: github credential refreshed"
+				if write.launched != nil {
+					message = "sandbox runtime: a launch wrote its slot's github credential"
+				}
 				r.log.Info(message, "sandbox", pod.Name, "slot", slot, "role", role, "app", written.App,
 					"expiresAt", written.ExpiresAt, "dirs", changed, "renames", stalePairs)
 			}
