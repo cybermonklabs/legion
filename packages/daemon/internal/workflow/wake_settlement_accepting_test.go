@@ -160,8 +160,9 @@ func TestAnAcceptingIssuesSettlementWakesTheReleasedArchitectThatOwnsIt(t *testi
 
 // An architect that owns an acceptance and is live, its pod never released, is not woken by a
 // settlement of the issue's pull request: a settlement wakes only a released claim
-// (Pods.ReleasedClaimOfRole), and a live architect reads the CI message, which tellChecks sends it
-// once, beside the implementer's. The rows are the root's own acceptance and a child's acceptance
+// (Pods.ClaimByToken and supervise.Claim.Released), and a live architect reads the CI message
+// that tellChecks sends once, beside the implementer's. The rows are the root's own acceptance
+// and a child's acceptance
 // owned by its own architect.
 //
 // Negative control: with wakeOnSettlement queueing the owner's start whatever its claim's state,

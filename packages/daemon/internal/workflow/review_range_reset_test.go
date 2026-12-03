@@ -347,7 +347,7 @@ func TestOnlyAReviewOfTheEntryThatStandsMovesTheCommit(t *testing.T) {
 			var logs bytes.Buffer
 			engine := testEngine(config.DesignGateRootIssues, slog.New(slog.NewTextHandler(&logs, nil)))
 			apply := applyFacts(t, pool, engine)
-			apply("round-one-tester", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim",
+			apply("round-one-tester", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: wakeTokenOf(t, "LEGION-208", claim.RoleTester),
 				Summary: "tested", Verdict: "pass", HandoffRecord: "test-1", HandoffVersion: 1})
 			first := reviewerRow(t, pool).Entry
 			apply("request-changes-1", reviewAt(t, pool, 1, "changes_requested", headOne, reviewTestedAt))

@@ -504,13 +504,13 @@ func wakes(t *testing.T, pool *pgxpool.Pool, engine *Engine, role claim.Role, se
 		return WakeTask(kind, topic, StoppedByRelease)
 	case pods.WakeBackstop:
 		id := armBackstop(t, pool, role, reviewTestedAt)
-		apply("wake-backstop", intake.PodBackstopDue{ID: id, Issue: "LEGION-208", Role: role})
+		apply("wake-backstop", intake.PodBackstopDue{ID: id, Issue: "LEGION-208", Claim: wakeToken(t, role), Role: role})
 		return WakeTask(kind, fmt.Sprintf("the backstop armed for LEGION-208's %s came due", role), StoppedByRelease)
 	}
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-		released, found, err := engine.cfg.Pods.ReleasedClaimOfRole(ctx, tx, "LEGION-208", role)
-		if err != nil || !found {
-			return fmt.Errorf("read the released %s claim: found %t, %v", role, found, err)
+		released, found, err := engine.cfg.Pods.ClaimByToken(ctx, tx, token)
+		if err != nil || !found || !released.Released() {
+			return fmt.Errorf("read the released %s claim: found %t, released %t, %v", role, found, released.Released(), err)
 		}
 		issue, err := engine.store.Issue(ctx, tx, released.Issue)
 		if err != nil || issue == nil {

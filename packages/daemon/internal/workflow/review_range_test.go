@@ -58,9 +58,9 @@ func reviewAt(t *testing.T, pool *pgxpool.Pool, id int64, state, head string, at
 func backToReviewing(t *testing.T, apply func(string, intake.Fact) intake.Result, round int) {
 	t.Helper()
 	n := strconv.Itoa(round)
-	apply("implementer-"+n, intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim",
+	apply("implementer-"+n, intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: seededClaim(t, claim.RoleImplementer),
 		Summary: "fixed", Commit: "round-" + n, HandoffRecord: "implement-" + n, HandoffVersion: round})
-	apply("tester-"+n, intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim",
+	apply("tester-"+n, intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: seededClaim(t, claim.RoleTester),
 		Summary: "tested", Verdict: "pass", HandoffRecord: "test-" + n, HandoffVersion: round})
 }
 
@@ -359,7 +359,7 @@ func entersRoundOne(t *testing.T, pool *pgxpool.Pool) (*Engine, func(string, int
 	t.Helper()
 	engine := testEngine(config.DesignGateRootIssues, nil)
 	apply := applyFacts(t, pool, engine)
-	apply("round-one-tester", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim",
+	apply("round-one-tester", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: seededClaim(t, claim.RoleTester),
 		Summary: "tested", Verdict: "pass", HandoffRecord: "test-1", HandoffVersion: 1})
 	if got := issuePhase(t, pool); got != phase.Reviewing {
 		t.Fatalf("after the tester passed round 1 the issue is in %s, want reviewing", got)
@@ -674,7 +674,7 @@ func testsIntoReviewing(t *testing.T, pool *pgxpool.Pool, apply func(string, int
 	}
 	issue.Phase, issue.Status = phase.Testing, "testing"
 	seedIssue(t, pool, *issue)
-	apply("generation-2-tester", intake.HandoffComplete{Generation: 2, Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim",
+	apply("generation-2-tester", intake.HandoffComplete{Generation: 2, Issue: "LEGION-208", Role: claim.RoleTester, Claim: seededClaim(t, claim.RoleTester),
 		Summary: "tested", Verdict: "pass", HandoffRecord: "test-9", HandoffVersion: 9})
 	if got := issuePhase(t, pool); got != phase.Reviewing {
 		t.Fatalf("after the tester passed generation 2 the issue is in %s, want reviewing", got)

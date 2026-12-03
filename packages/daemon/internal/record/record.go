@@ -4469,12 +4469,23 @@ func rowAbove(row, than *PhaseRow) bool {
 // refuses only a name claim.IsRole refuses (the controller's, the sub-owner's or a name outside the
 // role grammar), and WorkerClaim yields that refusal.
 func WorkerClaim(project, issue string, role claim.Role, rows []PhaseRow) (claim.Token, error) {
-	if row := PhaseRowOf(rows, role); row.StepTask != "" && row.Claim != "" {
-		if of, ok := row.Claim.Project(); ok && of == project {
-			return row.Claim, nil
-		}
+	if token, named, err := RowWorkerClaim(project, issue, role, PhaseRowOf(rows, role)); named {
+		return token, err
 	}
 	return claim.NewToken(project, issue, role)
+}
+
+// RowWorkerClaim resolves the worker a phase row names if it records a step and a claim.
+// A row that names a claim outside project resolves to the role's own token (WorkerClaim).
+func RowWorkerClaim(project, issue string, role claim.Role, row PhaseRow) (claim.Token, bool, error) {
+	if row.StepTask == "" || row.Claim == "" {
+		return "", false, nil
+	}
+	if of, ok := row.Claim.Project(); ok && of == project {
+		return row.Claim, true, nil
+	}
+	token, err := claim.NewToken(project, issue, role)
+	return token, true, err
 }
 
 // WorkerClaimOf is WorkerClaim over entries, a batched read of many issues' phases rows
@@ -4576,6 +4587,11 @@ func FillIdleClaims(ctx context.Context, store Store, tx pgx.Tx, issue string, a
 	if err != nil {
 		return err
 	}
+	return FillIdleClaimsFrom(ctx, store, tx, issue, at, rows, claims)
+}
+
+// FillIdleClaimsFrom fills the facts for claims using phase rows already read in tx.
+func FillIdleClaimsFrom(ctx context.Context, store Store, tx pgx.Tx, issue string, at phase.Phase, rows []PhaseRow, claims []pods.IdleClaim) error {
 	pr, err := store.MergePullRequestRow(ctx, tx, issue)
 	if err != nil {
 		return err

@@ -251,6 +251,26 @@ func (s PlanStep) AgentName() claim.Agent {
 	return s.Agent
 }
 
+// RunsInAgentClaim reports whether the step uses its named agent's claim
+// rather than the role's own claim (StepToken).
+func (s PlanStep) RunsInAgentClaim() bool {
+	name := s.AgentName()
+	return name != "" && name == claim.Agent(s.Role)
+}
+
+// StepToken is the claim of the agent that runs step. The owner's step names the issue's own
+// architect. For any other step, use the agent's claim only if its name matches the step's role
+// (RunsInAgentClaim). Otherwise the step runs in the role's own claim.
+func StepToken(project, issue string, step PlanStep) (claim.Token, error) {
+	if step.PlanAgent().Owner() {
+		return claim.NewToken(project, issue, claim.RoleArchitect)
+	}
+	if step.RunsInAgentClaim() {
+		return claim.AgentToken(project, issue, step.AgentName())
+	}
+	return claim.NewToken(project, issue, claim.Role(step.Role))
+}
+
 // StoredPlan is the plan of an issue at one generation: the version in force, every task ordered by
 // its id, and the steps of each task by its id, ordered by place. Steps is never nil.
 type StoredPlan struct {

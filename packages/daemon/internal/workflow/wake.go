@@ -51,14 +51,12 @@ import (
 //
 // A wake is taken whole by TakePodWake: the resume recorded against the release the wake ends,
 // or against the pause that holds it, which the role's one open resume refuses a second of, and
-// the woken role's backstop cancelled. The store owns that order, and this package never writes a
+// the woken claim's backstop cancelled. The store owns that order, and this package never writes a
 // part of it.
 type Pods interface {
 	// RecordListenerReady stamps when the Envoy listener last said it is alive and reporting,
 	// which is the whole of R7's gate.
 	RecordListenerReady(ctx context.Context, tx pgx.Tx, at time.Time) error
-	// ReleasedClaimOfRole is the released claim of issue's role, and whether there is one.
-	ReleasedClaimOfRole(ctx context.Context, tx pgx.Tx, issue string, role claim.Role) (supervise.Claim, bool, error)
 	// ClaimByToken and ClaimBySession are the claim a listener's report names, by the role token a
 	// message was published to and by the session one was sent to, or that follows the topic one
 	// was published on, in whatever state it is. Every daemon reads the report and only the one
@@ -83,12 +81,12 @@ type Pods interface {
 	// written where none stood can be one the role has taken a turn since, which stands not at all
 	// (the store's MarkClaimMessageTx).
 	MarkMessage(ctx context.Context, tx pgx.Tx, token claim.Token, at time.Time) (time.Time, error)
-	// TakePodWake takes one wake of issue's role and answers whether this call took it; false is
-	// a wake another pass already took, which is already bringing the pod back. at is the time of
-	// the take, which the resume records as the wake's time (wakeReleased). pause is the project
-	// pause that holds the wake, 0 for none: a held wake records its pause and pairs with no
-	// release (decision 15 of dispatch://INFRA-3759).
-	TakePodWake(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, kind string, at time.Time, pause int64) (bool, error)
+	// TakePodWake takes a wake of token and reports whether this call took it. An open
+	// resume of role refuses a second wake. A successful take cancels only token's backstop.
+	// at is the time of the take, which the resume records as the wake's time (wakeReleased).
+	// pause is the project pause that holds the wake, 0 for none. A held wake records its
+	// pause and pairs with no release (decision 15 of dispatch://INFRA-3759).
+	TakePodWake(ctx context.Context, tx pgx.Tx, issue string, token claim.Token, role claim.Role, kind string, at time.Time, pause int64) (bool, error)
 	// PauseOfWake is which pause holds a wake of the claim token, issue's role, by the store's one
 	// rule of it (store's PodRecords.PauseOfWake), and which pause stopped the claim. mark is the
 	// pause that held the outbox row the wake is taken for, which a wake of this package, taken
@@ -117,11 +115,11 @@ type Pods interface {
 	// outbox row, so a notice held for an absent architect has still spent its count.
 	VolumeNoticeCounts(ctx context.Context, tx pgx.Tx, issue, podUID, trimmer string, episode int) (store.VolumeNoticeCounts, error)
 	RecordVolumeNotice(ctx context.Context, tx pgx.Tx, issue, podUID, trimmer string, episode int, at time.Time) (int, error)
-	// OpenPodBackstop is whether issue's role has a backstop armed and not yet fired: a release
-	// that left the role with its phase open armed it, so the backstop brings the pod back. The
-	// cutover's repair reads it to pass over a merger something will still wake
+	// OpenPodBackstop reports whether token has an armed backstop that has not fired.
+	// A release can arm one for a claim whose phase stays open, to bring its pod back.
+	// The cutover repair uses this read to pass over a merger its backstop can still wake
 	// (cutoverMergerRepair).
-	OpenPodBackstop(ctx context.Context, tx pgx.Tx, issue string, role claim.Role) (bool, error)
+	OpenPodBackstop(ctx context.Context, tx pgx.Tx, issue string, token claim.Token) (bool, error)
 	// WaitsForItsSlot is whether issue owes a worker a start of its current phase and generation
 	// that waits for its admission slot while no slot of the issue stands
 	// (record.SuperviseRequest.NeedsSlot, which the outbox holds back until the slot comes): such
@@ -132,11 +130,10 @@ type Pods interface {
 	// CancelPodBackstops drops every open backstop of issue: a parent that moves into
 	// awaiting_children has no phase for one to wake a role of it into (awaitChildren).
 	CancelPodBackstops(ctx context.Context, tx pgx.Tx, issue string) error
-	// ArmPodBackstop arms the backstop of issue's role to come due at due, armed at armed, in tx:
-	// the fire of an owner's backstop that told nothing, because the owner was not silent yet,
-	// arms it again where that silence would begin (ownerBackstopFired). A role with an open
-	// backstop keeps the one it has.
-	ArmPodBackstop(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, armed, due time.Time) error
+	// ArmPodBackstop arms token's backstop at armed, due at due, in tx. If the owner's
+	// backstop fires before the owner has been silent long enough, it re-arms for when the
+	// silence bound will be reached (ownerBackstopFired). A claim with an open backstop keeps it.
+	ArmPodBackstop(ctx context.Context, tx pgx.Tx, issue string, token claim.Token, role claim.Role, armed, due time.Time) error
 }
 
 // wakeRow is the outbox row a wake writes: a `start` of the woken role at the issue's current
@@ -846,8 +843,8 @@ func (e *Engine) podBackstopDue(ctx context.Context, tx pgx.Tx, fact intake.PodB
 	if err != nil || !fired {
 		return intake.Result{}, err
 	}
-	released, found, err := e.cfg.Pods.ReleasedClaimOfRole(ctx, tx, fact.Issue, fact.Role)
-	if err != nil || !found {
+	released, found, err := e.cfg.Pods.ClaimByToken(ctx, tx, string(fact.Claim))
+	if err != nil || !found || !released.Released() || released.Issue != fact.Issue {
 		return intake.Result{}, err
 	}
 	waits, err = e.cfg.Pods.WaitsForItsSlot(ctx, tx, fact.Issue)
@@ -931,7 +928,7 @@ func (e *Engine) backstopWaits(ctx context.Context, tx pgx.Tx, fact intake.PodBa
 //
 // A wake of a role whose resume is already open wakes nothing a second time: that pod is coming
 // back, and the start row of the wake that took it carries the task. A wake that takes it records
-// itself against the release it ends and cancels the woken role's backstop (Pods.TakePodWake), and
+// itself against the release it ends and cancels the woken claim's backstop (Pods.TakePodWake), and
 // writes the one outbox row that resumes the role and gives it the task naming the wake. Both are
 // this transaction's, so a wake this daemon took is a wake whose start row is queued: a take that
 // committed without one is what wedges a role, which is why the outbox's own delivery wake, which
@@ -1001,7 +998,7 @@ func (e *Engine) wakeReleased(ctx context.Context, tx pgx.Tx, issue *record.Issu
 		e.warnOnCommit(ctx, "wake: a pod went away under an open resume of a released role; this wake closes that resume and takes its own",
 			"issue", issue.Key, "role", released.Role, "newest_release", newest, "kind", kind, "detail", detail)
 	}
-	taken, err := e.cfg.Pods.TakePodWake(ctx, tx, issue.Key, released.Role, kind, e.now(), pause)
+	taken, err := e.cfg.Pods.TakePodWake(ctx, tx, issue.Key, released.Token, released.Role, kind, e.now(), pause)
 	if err != nil || !taken {
 		return false, err
 	}

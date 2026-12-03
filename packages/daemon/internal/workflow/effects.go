@@ -849,6 +849,17 @@ func (e *Engine) StartPromotedWorker(ctx context.Context, tx pgx.Tx, issue recor
 	return false, e.started(ctx, tx, issue, role, sent, entry, startMarks{resumeTask: true, roundNamed: true})
 }
 
+// PromotedWorkerClaim reads the standing step from the member's walk. Admission must look up
+// this claim before it starts the worker, but re-admission cleared the phase row's step.
+func (e *Engine) PromotedWorkerClaim(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role) (claim.Token, error) {
+	w, err := e.walk(ctx, tx, issue)
+	if err != nil {
+		return "", err
+	}
+	place, _ := w.PlaceOf(record.StandsAt(issue))
+	return stepToken(issue, w, place, role)
+}
+
 // startMarks are the marks a start's request carries beside its entry, which tell the outbox and
 // the claim's machine how to read that entry and that task, and how to start the claim
 // (record.SuperviseRequest), and the one mark the record reads instead, whether the start is news
@@ -1248,9 +1259,19 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, issue record.Issue, w *Wa
 	raised := row
 	raised.EntryTask = sent
 	row.EntryTask = namingTheReviewRound(sent, role, issue.Phase, raised)
+	// A record key that is not an issue key names no claim for the step's agent (recordsSteps).
+	var token claim.Token
 	if worker {
 		if place, _, _, ok := placeOnWalk(*w, record.StandsAt(issue)); w.Stored && ok {
 			row.StepTask, row.StepPlace = w.Task, place.Place
+		}
+		if recordsSteps(issue) {
+			if token, err = stepClaim(issue, issue.Key, role); err != nil {
+				return 0, "", err
+			}
+			// Record the claim with the entry, before the worker reports anything, so readers
+			// reach the agent that the start names.
+			row.Claim = token
 		}
 	}
 	if err := e.store.PutPhase(ctx, tx, row); err != nil {
@@ -1258,13 +1279,6 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, issue record.Issue, w *Wa
 	}
 	if !worker {
 		return row.Entry, row.EntryTask, nil
-	}
-	// The claim of the step's agent, which a record key that is no issue key names none of.
-	var token claim.Token
-	if recordsSteps(issue) {
-		if token, err = stepClaim(issue, issue.Key, role); err != nil {
-			return 0, "", err
-		}
 	}
 	agent := claim.Agent(role)
 	if place, placed := w.PlaceOf(record.StandsAt(issue)); placed {

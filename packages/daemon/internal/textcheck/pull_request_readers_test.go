@@ -86,7 +86,7 @@ var pullRequestReaders = map[readerSite]pullRequestReader{
 		test: "TestARepositoryCorrectionMovesEachTasksPullRequest"},
 	{file: "internal/daemon/specs.go", fn: "workflowRuntime.reviewHead"}: {reads: []string{"PullRequest"}, class: theIssues, part: "P7",
 		test: "TestAStartReadsItsTasksPullRequestOnce"},
-	{file: "internal/record/record.go", fn: "FillIdleClaims"}: {reads: []string{"MergePullRequestRow"}, class: theMerge, part: "P2",
+	{file: "internal/record/record.go", fn: "FillIdleClaimsFrom"}: {reads: []string{"MergePullRequestRow"}, class: theMerge, part: "P2",
 		test: "TestTheIdleViewReadsTheMergingTasksPullRequest"},
 	{file: "internal/workflow/awaiting_children.go", fn: "Engine.childrenHoldingSamePhaseStart"}: {reads: []string{"PullRequestRow"}, class: theIssues, part: "P4",
 		test: "TestParentWaitsHoldsEveryPhaseStart"},

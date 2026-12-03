@@ -32,7 +32,12 @@ func seedStackedArchitects(t *testing.T, pool *pgxpool.Pool, root, child string)
 
 func stackedArchitect(t *testing.T, issue string) claim.Token {
 	t.Helper()
-	token, err := claim.NewToken("acme", issue, claim.RoleArchitect)
+	return stackedClaim(t, issue, claim.RoleArchitect)
+}
+
+func stackedClaim(t *testing.T, issue string, role claim.Role) claim.Token {
+	t.Helper()
+	token, err := claim.NewToken("acme", issue, role)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,10 +98,11 @@ func TestAMergeIntoAnotherBaseClosesTheIssue(t *testing.T) {
 				DefaultBranch: "main", Title: "child", Phase: phase.Retro, Status: "retro", Generation: 1, Rank: "B"})
 			seedPR(t, pool, record.PullRequest{Issue: child, Repo: repo, Number: 43, Branch: "legion/ACME-1", Base: tc.base,
 				HeadSHA: "head", State: record.PullRequestOpen})
-			seedPhase(t, pool, record.PhaseRow{Issue: child, Role: claim.RoleImplementer, Claim: "implementer-claim"})
+			implementer := stackedClaim(t, child, claim.RoleImplementer)
+			seedPhase(t, pool, record.PhaseRow{Issue: child, Role: claim.RoleImplementer, Claim: implementer})
 
 			retro := intake.HandoffComplete{Issue: child, Generation: 1, Role: claim.RoleImplementer,
-				Claim: "implementer-claim", Summary: "retro done", Commit: "head"}
+				Claim: implementer, Summary: "retro done", Commit: "head"}
 			if result, err := intake.ApplyFact(t.Context(), pool, "api", "retro", retro, engine, admissionStub{}); err != nil || result.Refusal != nil {
 				t.Fatalf("ApplyFact retro = %+v, %v", result.Refusal, err)
 			}
@@ -183,9 +189,9 @@ func TestAMergeIntoAStackedBaseClosesNothing(t *testing.T) {
 			}
 			seedPR(t, pool, pr)
 			if name == "before_merging" {
-				seedPhase(t, pool, record.PhaseRow{Issue: child, Role: claim.RoleReviewer, Claim: "review-claim",
+				seedPhase(t, pool, record.PhaseRow{Issue: child, Role: claim.RoleReviewer, Claim: stackedClaim(t, child, claim.RoleReviewer),
 					Decision: &record.ReviewDecision{State: "approved", Head: merge.HeadSHA, Person: true}})
-				seedPhase(t, pool, record.PhaseRow{Issue: child, Role: claim.RoleImplementer, Claim: "implementer-claim"})
+				seedPhase(t, pool, record.PhaseRow{Issue: child, Role: claim.RoleImplementer, Claim: stackedClaim(t, child, claim.RoleImplementer)})
 			}
 
 			closeBase := func() {
@@ -235,7 +241,7 @@ func TestAMergeIntoAStackedBaseClosesNothing(t *testing.T) {
 				}
 			case "before_merging":
 				apply("api", "review", intake.HandoffComplete{Issue: child, Generation: 1, Role: claim.RoleReviewer,
-					Claim: "review-claim", Summary: "reviewed", Commit: merge.HeadSHA, HandoffRecord: "review-1", HandoffVersion: 1})
+					Claim: stackedClaim(t, child, claim.RoleReviewer), Summary: "reviewed", Commit: merge.HeadSHA, HandoffRecord: "review-1", HandoffVersion: 1})
 				architect := stackedArchitect(t, root)
 				var entry record.StepEntry
 				seedRecord(t, pool, func(tx pgx.Tx) error {
@@ -245,7 +251,7 @@ func TestAMergeIntoAStackedBaseClosesNothing(t *testing.T) {
 				})
 				apply("api", "sign-off", intake.SignOff{Issue: child, By: architect, Generation: 1, Entry: entry})
 				apply("api", "retro", intake.HandoffComplete{Issue: child, Generation: 1, Role: claim.RoleImplementer,
-					Claim: "implementer-claim", Summary: "retro done", Commit: merge.HeadSHA})
+					Claim: stackedClaim(t, child, claim.RoleImplementer), Summary: "retro done", Commit: merge.HeadSHA})
 				assertStanding(phase.Merging, "retro")
 			}
 

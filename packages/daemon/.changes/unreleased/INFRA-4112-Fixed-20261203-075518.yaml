@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+    A lost-session notice tells the issue and its architect which keyed agent lost its session.
+    Pod backstops and workspace decline notices track the claim, not just its role.
+    Idle release, pod close, task stop, and production check retirement target the claims they affect.
+
+    The upgrade fills existing backstops with the role's own claim token and adds an empty recipient to existing workspace declines.
+    Stop every daemon that uses the database before running either migration's rollback block.
+    The backstop rollback keeps only the newest open backstop per role.
+    The decline rollback retains workspace work and removes the recorded recipient.
+time: 2026-12-03T07:55:18Z
+custom:
+    Issue: INFRA-4112

@@ -129,8 +129,8 @@ func seedTestedMember(t *testing.T, pool *pgxpool.Pool, approved int) (*Engine, 
 	seedGate(t, pool, record.DesignGate{Issue: root, ArtifactID: gateDoc, LatestVersion: approved, ApprovedVersion: new(approved), EverOpened: true})
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: member, Repo: "sjawhar/legion", Number: 42,
 		Branch: "legion/" + member, HeadSHA: "head", CheckedHead: "head", Failing: []string{}})
-	seedPhase(t, pool, record.PhaseRow{Issue: member, Role: claim.RoleImplementer, Claim: "implement-claim"})
-	seedPhase(t, pool, record.PhaseRow{Issue: member, Role: claim.RoleTester, Claim: "test-claim"})
+	seedPhase(t, pool, record.PhaseRow{Issue: member, Role: claim.RoleImplementer, Claim: wakeTokenOf(t, member, claim.RoleImplementer)})
+	seedPhase(t, pool, record.PhaseRow{Issue: member, Role: claim.RoleTester, Claim: wakeTokenOf(t, member, claim.RoleTester)})
 	engine := testEngine(config.DesignGateRootIssues, nil)
 	return engine, func(eventID string, fact intake.Fact) {
 		t.Helper()
@@ -146,7 +146,7 @@ func seedTestedMember(t *testing.T, pool *pgxpool.Pool, approved int) (*Engine, 
 
 // laterEntryTesterFails is the tester's failed verdict on laterEntryMember, which starts the
 // implementer.
-var laterEntryTesterFails = intake.HandoffComplete{Generation: 1, Issue: laterEntryMember, Role: claim.RoleTester, Claim: "test-claim", Verdict: "fail",
+var laterEntryTesterFails = intake.HandoffComplete{Generation: 1, Issue: laterEntryMember, Role: claim.RoleTester, Claim: "legion-legion-legion-208-tester", Verdict: "fail",
 	HandoffRecord: "test-0", HandoffVersion: 1}
 
 // owedNewsOf is what record.OwedNews owes tree as the record holds it now, over the facts every
@@ -191,7 +191,7 @@ func TestALaterEntryKeepsTheHolderRowItsFirstEntryWrote(t *testing.T) {
 	// The spec is approved again at 4, and the implementer's completion starts the tester: an entry
 	// of an issue whose holder row stands already, which it leaves at 3.
 	seedGate(t, pool, record.DesignGate{Issue: root, ArtifactID: gateDoc, LatestVersion: 4, ApprovedVersion: new(4), EverOpened: true})
-	apply("implement-1", intake.HandoffComplete{Generation: 1, Issue: member, Role: claim.RoleImplementer, Claim: "implement-claim", Commit: "fix-1",
+	apply("implement-1", intake.HandoffComplete{Generation: 1, Issue: member, Role: claim.RoleImplementer, Claim: wakeTokenOf(t, member, claim.RoleImplementer), Commit: "fix-1",
 		HandoffRecord: "implement-1", HandoffVersion: 1})
 	if got := phaseOf(t, pool, member); got != phase.Testing {
 		t.Fatalf("%s = %s after the implementer's completion, want testing", member, got)

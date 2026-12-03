@@ -249,8 +249,7 @@ func TestAPauseStopRecordedAgainKeepsItsOneRow(t *testing.T) {
 	}
 }
 
-// A pause's stop arms the backstop of its own claim's issue and role alone: a record that hands it
-// another role's backstop is refused, and its transaction writes nothing.
+// A pause's stop refuses a backstop for another role or claim and writes nothing.
 func TestAPauseStopRecordRefusesTheBackstopOfAnotherRole(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -259,14 +258,25 @@ func TestAPauseStopRecordRefusesTheBackstopOfAnotherRole(t *testing.T) {
 	pause, stops := pauseLegion(t, st, pausedAt)
 	implementer := stops[0]
 
-	err := Transact(ctx, st.pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := RecordPauseStopTx(ctx, tx, PauseStopRecord{Pause: pause, Stop: implementer, At: pausedAt.Add(time.Minute),
-			HoldPod: true, Backstop: &PodWakeBackstop{Project: "legion", Issue: implementer.Issue, Role: claim.RoleTester,
-				ArmedAt: pausedAt.Add(time.Minute), DueAt: pausedAt.Add(time.Hour)}})
-		return err
-	})
-	if err == nil {
-		t.Fatal("a stop of the implementer armed the tester's backstop, want it refused")
+	for _, tc := range []struct {
+		name  string
+		role  claim.Role
+		token claim.Token
+	}{
+		{"another role", claim.RoleTester, implementer.Claim},
+		{"another claim of the same role", implementer.Role, "legion-legion-legion-208-implementer-2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := Transact(ctx, st.pool, func(ctx context.Context, tx pgx.Tx) error {
+				_, err := RecordPauseStopTx(ctx, tx, PauseStopRecord{Pause: pause, Stop: implementer, At: pausedAt.Add(time.Minute),
+					HoldPod: true, Backstop: &PodWakeBackstop{Project: "legion", Issue: implementer.Issue, Claim: tc.token, Role: tc.role,
+						ArmedAt: pausedAt.Add(time.Minute), DueAt: pausedAt.Add(time.Hour)}})
+				return err
+			})
+			if err == nil || !strings.Contains(err.Error(), "not of its own claim") {
+				t.Fatalf("record the stop with %s's backstop = %v, want refusal for another claim", tc.name, err)
+			}
+		})
 	}
 	if got := pauseCount(t, st, `select count(*) from project_pause_stops where claim = $1 and ended_at is not null`,
 		string(implementer.Claim)); got != 0 {

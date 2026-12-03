@@ -50,8 +50,10 @@ func TestEveryPhaseStartRaisesTheRolesEntryAndWritesItsTask(t *testing.T) {
 		Project: "LEGION", Title: "root", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U"})
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: entryIssue, Repo: "sjawhar/legion", Number: 42,
 		Branch: "legion/" + entryIssue, HeadSHA: "head", CheckedHead: "head", Failing: []string{}})
-	seedPhase(t, pool, record.PhaseRow{Issue: entryIssue, Role: claim.RoleImplementer, Claim: "implement-claim"})
-	seedPhase(t, pool, record.PhaseRow{Issue: entryIssue, Role: claim.RoleTester, Claim: "test-claim"})
+	implementer := wakeTokenOf(t, entryIssue, claim.RoleImplementer)
+	tester := wakeTokenOf(t, entryIssue, claim.RoleTester)
+	seedPhase(t, pool, record.PhaseRow{Issue: entryIssue, Role: claim.RoleImplementer, Claim: implementer})
+	seedPhase(t, pool, record.PhaseRow{Issue: entryIssue, Role: claim.RoleTester, Claim: tester})
 	engine := testEngine(config.DesignGateRootIssues, nil)
 	apply := func(eventID string, fact intake.Fact) {
 		t.Helper()
@@ -66,7 +68,7 @@ func TestEveryPhaseStartRaisesTheRolesEntryAndWritesItsTask(t *testing.T) {
 
 	// The tester's failed verdict ends testing and starts the implementer, which is the first
 	// start of this test and the first entry of that role's record.
-	apply("test-0", intake.HandoffComplete{Generation: 1, Issue: entryIssue, Role: claim.RoleTester, Claim: "test-claim", Verdict: "fail",
+	apply("test-0", intake.HandoffComplete{Generation: 1, Issue: entryIssue, Role: claim.RoleTester, Claim: tester, Verdict: "fail",
 		HandoffRecord: "test-0", HandoffVersion: 1})
 	assertPhase(t, pool, phase.Implementing)
 	if got := entryOfStart(t, pool, claim.RoleImplementer, engine.now()); got != 1 {
@@ -76,7 +78,7 @@ func TestEveryPhaseStartRaisesTheRolesEntryAndWritesItsTask(t *testing.T) {
 
 	// The implementer's completion sends the issue to testing and starts the tester, whose own
 	// record counts from its own first entry.
-	apply("implement-1", intake.HandoffComplete{Generation: 1, Issue: entryIssue, Role: claim.RoleImplementer, Claim: "implement-claim", Commit: "fix-1",
+	apply("implement-1", intake.HandoffComplete{Generation: 1, Issue: entryIssue, Role: claim.RoleImplementer, Claim: implementer, Commit: "fix-1",
 		HandoffRecord: "implement-1", HandoffVersion: 1})
 	assertPhase(t, pool, phase.Testing)
 	if got := entryOfStart(t, pool, claim.RoleTester, engine.now()); got != 1 {
@@ -93,7 +95,7 @@ func TestEveryPhaseStartRaisesTheRolesEntryAndWritesItsTask(t *testing.T) {
 	// that role: the number is raised again and the row carries the work of this entry, not of
 	// the one before it. The verdict is the tester's second record, so the two tasks differ in
 	// the handoff they name as well as in the entry they are of.
-	apply("test-1", intake.HandoffComplete{Generation: 1, Issue: entryIssue, Role: claim.RoleTester, Claim: "test-claim", Verdict: "fail",
+	apply("test-1", intake.HandoffComplete{Generation: 1, Issue: entryIssue, Role: claim.RoleTester, Claim: tester, Verdict: "fail",
 		HandoffRecord: "test-1", HandoffVersion: 2})
 	assertPhase(t, pool, phase.Implementing)
 	if got := entryOfStart(t, pool, claim.RoleImplementer, engine.now()); got != 2 {
@@ -103,7 +105,7 @@ func TestEveryPhaseStartRaisesTheRolesEntryAndWritesItsTask(t *testing.T) {
 	if secondTask == firstTask {
 		t.Fatalf("the implementer's row carries %q after its second start, want the second entry's own task: the first was %q", secondTask, firstTask)
 	}
-	apply("implement-2", intake.HandoffComplete{Generation: 1, Issue: entryIssue, Role: claim.RoleImplementer, Claim: "implement-claim", Commit: "fix-2",
+	apply("implement-2", intake.HandoffComplete{Generation: 1, Issue: entryIssue, Role: claim.RoleImplementer, Claim: implementer, Commit: "fix-2",
 		HandoffRecord: "implement-2", HandoffVersion: 2})
 	assertPhase(t, pool, phase.Testing)
 	if got := entryOfStart(t, pool, claim.RoleTester, engine.now()); got != 2 {
@@ -271,16 +273,18 @@ func TestTheEntryCarriesWhetherTheMoveThatRaisedItMovedBack(t *testing.T) {
 		Project: "LEGION", Title: "root", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U"})
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: entryIssue, Repo: "sjawhar/legion", Number: 42,
 		Branch: "legion/" + entryIssue, Base: "main", HeadSHA: "head", CheckedHead: "head", Failing: []string{}})
-	seedPhase(t, pool, record.PhaseRow{Issue: entryIssue, Role: claim.RoleImplementer, Claim: "implement-claim"})
+	implementer := wakeTokenOf(t, entryIssue, claim.RoleImplementer)
+	tester := wakeTokenOf(t, entryIssue, claim.RoleTester)
+	seedPhase(t, pool, record.PhaseRow{Issue: entryIssue, Role: claim.RoleImplementer, Claim: implementer})
 	// The tester's row as a move back left it: an entry standing at the reading this change
 	// writes, which the forward move below must write over rather than leave where it is.
-	seedEntryRow(t, pool, claim.RoleTester, "test-claim")
+	seedEntryRow(t, pool, claim.RoleTester, tester)
 	engine := testEngine(config.DesignGateRootIssues, nil)
 
 	// The tester's failed verdict sends testing back to implementing, which is a move back, and
 	// the implementer's first entry is raised by it.
 	applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Generation: 1, Issue: entryIssue, Role: claim.RoleTester,
-		Claim: "test-claim", Verdict: "fail", HandoffRecord: "test-1", HandoffVersion: 1})
+		Claim: tester, Verdict: "fail", HandoffRecord: "test-1", HandoffVersion: 1})
 
 	assertPhase(t, pool, phase.Implementing)
 	if row := entryRow(t, pool, claim.RoleImplementer); row.Entry != 1 || !row.EntryMovedBack {
@@ -291,7 +295,7 @@ func TestTheEntryCarriesWhetherTheMoveThatRaisedItMovedBack(t *testing.T) {
 	// The implementer's completion moves the issue forward into testing. The entry that start
 	// raises is of no move back, and says so over the reading the tester's row stood at.
 	applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Generation: 1, Issue: entryIssue, Role: claim.RoleImplementer,
-		Claim: "implement-claim", Commit: "fix-1", HandoffRecord: "implement-1", HandoffVersion: 1})
+		Claim: implementer, Commit: "fix-1", HandoffRecord: "implement-1", HandoffVersion: 1})
 
 	assertPhase(t, pool, phase.Testing)
 	if row := entryRow(t, pool, claim.RoleTester); row.Entry != seededEntry+1 || row.EntryMovedBack {

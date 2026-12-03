@@ -171,34 +171,30 @@ func CloseOpenResumes(ctx context.Context, tx pgx.Tx, project, issue string) err
 	return nil
 }
 
-// CancelPodBackstops drops the open backstops of issue that role armed, and every open backstop
-// of the issue when role is empty. A wake resumes one role, and it is that role's backstop alone
-// that has nothing left to do: another role of the same pod may be waiting on a deploy run with
-// nothing but its own backstop to bring it back, and a pod woken for one role may be held again
-// before it ever reaches that other role's work. A path that takes the whole released pod over
-// (CancelPodBackstopsOf) names no role, because no backstop of it is left to act on.
-func CancelPodBackstops(ctx context.Context, tx pgx.Tx, project, issue string, role claim.Role) error {
+// CancelPodBackstops drops the open backstop of token. A wake resumes one claim, so only that
+// claim's backstop has nothing left to do. Another claim in the same pod may be waiting on a
+// deploy run with nothing but its backstop to bring it back. The pod may be held again before
+// it reaches that claim's work. A path that takes over the whole released pod names no claim
+// and drops every open backstop of the issue (CancelPodBackstopsOf).
+func CancelPodBackstops(ctx context.Context, tx pgx.Tx, project, issue string, token claim.Token) error {
 	_, err := tx.Exec(ctx, `delete from pod_wake_backstops
-		where project = $1 and issue = $2 and not fired and ($3 = '' or role = $3)`,
-		project, issue, string(role))
+		where project = $1 and issue = $2 and not fired and ($3 = '' or claim = $3)`,
+		project, issue, string(token))
 	if err != nil {
 		return fmt.Errorf("cancel the backstops of %s: %w", issue, err)
 	}
 	return nil
 }
 
-// CancelPodBackstopsOf cancels, in a transaction of its own, the open backstops of issue that role
-// armed, and every open backstop of the issue when role is empty (CancelPodBackstops), for a
-// caller outside one. The outbox's `suspend` row takes one role of a released pod over and drops
-// that role's backstop alone (decision 17 of dispatch://INFRA-3759), so a stop of another role of
-// the issue — a pause's, a park's of the architect — never cancels a worker's backstop. The close
-// of an issue or of its tree takes the whole released pod over, and the arming of a release's
-// backstops drops what the release before it armed; both name no role. Dropping the backstops is
-// the whole of what taking a released pod over leaves to do, since a wake's own record is the
-// resume the index holds (TakePodWake).
-func (s *Store) CancelPodBackstopsOf(ctx context.Context, project, issue string, role claim.Role) error {
+// CancelPodBackstopsOf cancels open backstops in its own transaction (CancelPodBackstops).
+// An outbox suspend drops only the backstop of the claim it stops (decision 17 of
+// dispatch://INFRA-3759). A pause's stop of another claim or a park of the architect does
+// not cancel the worker's backstop. An issue close, a tree close, and the release that replaces
+// an earlier release's backstops name no claim. Taking over a release clears its backstops here,
+// not the wake's own resume record (TakePodWake).
+func (s *Store) CancelPodBackstopsOf(ctx context.Context, project, issue string, token claim.Token) error {
 	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return CancelPodBackstops(ctx, tx, project, issue, role)
+		return CancelPodBackstops(ctx, tx, project, issue, token)
 	})
 }
 
@@ -277,24 +273,25 @@ func (s *Store) ClaimStatesIn(ctx context.Context, project, issue string) (Claim
 	return states, nil
 }
 
-// PodWakeBackstop is one armed backstop: the phase worker it wakes, when it was armed and when it
-// comes due. ArmedAt is the instant the release that armed it computed DueAt from
-// (internal/daemon's armBackstops). The backstop of an issue the daemon records as waiting on
-// another issue is measured from it in place of DueAt (workflow.WaitSilenceBound).
+// PodWakeBackstop is one armed backstop: the claim it wakes, the claim's role when armed,
+// and its arm and due times. ArmedAt is the instant the release used to compute DueAt
+// (internal/daemon's armBackstops). For an issue the daemon records as waiting on another issue,
+// the bound is measured from ArmedAt instead of using DueAt (workflow.WaitSilenceBound).
 type PodWakeBackstop struct {
 	ID      int64
 	Project string
 	Issue   string
+	Claim   claim.Token
 	Role    claim.Role
 	Release int64
 	ArmedAt time.Time
 	DueAt   time.Time
 }
 
-// ArmPodBackstop arms the backstop of issue's role at due, over the release release names. A role
-// that already has an open backstop keeps the one it has, so a release retried after a failure
-// arms one backstop and not two. A backstop with no arm time is refused as one with no due time
-// is, so no caller writes the year 1 by leaving it out.
+// ArmPodBackstop arms the claim's backstop at DueAt, with the release that Release names, if
+// any. A claim with an open backstop keeps it, so retrying a release after a failure does not
+// arm a second backstop. A missing arm or due time is refused, so neither time can be written
+// as year 1 by omission.
 func (s *Store) ArmPodBackstop(ctx context.Context, b PodWakeBackstop) error {
 	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		return armPodBackstop(ctx, tx, b)
@@ -312,12 +309,12 @@ func ArmPodBackstopTx(ctx context.Context, tx pgx.Tx, b PodWakeBackstop) error {
 func armPodBackstop(ctx context.Context, tx pgx.Tx, b PodWakeBackstop) error {
 	// The store's own refusal, of the type the claim write of a pause's stop reads as refused
 	// (supervise.RulePauseStop): that stop arms its backstop here (RecordPauseStopTx).
-	if b.Project == "" || b.Issue == "" || b.Role == "" || b.ArmedAt.IsZero() || b.DueAt.IsZero() {
-		return refusedRow(supervise.RulePauseStop, "a pod wake backstop needs its project, issue, role, arm time and due time")
+	if b.Project == "" || b.Issue == "" || b.Claim == "" || b.Role == "" || b.ArmedAt.IsZero() || b.DueAt.IsZero() {
+		return refusedRow(supervise.RulePauseStop, "a pod wake backstop needs its project, issue, claim, role, arm time and due time")
 	}
-	_, err := tx.Exec(ctx, `insert into pod_wake_backstops (project, issue, role, release_id, armed_at, due_at)
-		values ($1, $2, $3, $4, $5, $6) on conflict do nothing`,
-		b.Project, b.Issue, string(b.Role), b.Release, b.ArmedAt, b.DueAt)
+	_, err := tx.Exec(ctx, `insert into pod_wake_backstops (project, issue, claim, role, release_id, armed_at, due_at)
+		values ($1, $2, $3, $4, $5, $6, $7) on conflict do nothing`,
+		b.Project, b.Issue, string(b.Claim), string(b.Role), b.Release, b.ArmedAt, b.DueAt)
 	if err != nil {
 		return fmt.Errorf("arm the backstop of %s's %s: %w", b.Issue, b.Role, err)
 	}
@@ -336,7 +333,7 @@ func (s *Store) DuePodBackstops(ctx context.Context, project string, now time.Ti
 }
 
 func duePodBackstops(ctx context.Context, tx pgx.Tx, project string, now time.Time) ([]PodWakeBackstop, error) {
-	rows, err := tx.Query(ctx, `select id, project, issue, role, release_id, armed_at, due_at
+	rows, err := tx.Query(ctx, `select id, project, issue, claim, role, release_id, armed_at, due_at
 		from pod_wake_backstops where project = $1 and not fired and due_at <= $2 order by due_at, id`,
 		project, now)
 	if err != nil {
@@ -347,7 +344,7 @@ func duePodBackstops(ctx context.Context, tx pgx.Tx, project string, now time.Ti
 	for rows.Next() {
 		var b PodWakeBackstop
 		var role string
-		if err := rows.Scan(&b.ID, &b.Project, &b.Issue, &role, &b.Release, &b.ArmedAt, &b.DueAt); err != nil {
+		if err := rows.Scan(&b.ID, &b.Project, &b.Issue, &b.Claim, &role, &b.Release, &b.ArmedAt, &b.DueAt); err != nil {
 			return nil, fmt.Errorf("read the due backstops of %s: %w", project, err)
 		}
 		b.Role = claim.Role(role)
@@ -356,32 +353,39 @@ func duePodBackstops(ctx context.Context, tx pgx.Tx, project string, now time.Ti
 	return out, rows.Err()
 }
 
-// ReleasedOwnersWithNoBackstop is each issue of project that stands in accepting whose own
-// architect's claim, the owner of its acceptance, an idle release released and that holds no
-// open backstop of that architect, in key order: an owner the release before this one released
+// ReleasedOwner identifies the claim of an issue's own architect while its pod is released.
+type ReleasedOwner struct {
+	Issue string
+	Token claim.Token
+}
+
+// ReleasedOwnersWithNoBackstop gives the issue and token of each owner in project that stands
+// in accepting, is suspended by an idle release, and has no open backstop, in issue key order.
+// This includes an owner the release before this one released
 // with no backstop, since that release armed none for an architect. The first wake tick after the
 // boot arms one for each (internal/daemon's armMissedOwnerBackstops), so its fire tells the owner
 // its acceptance where it is silent (workflow's ownerBackstopFired).
-func (s *Store) ReleasedOwnersWithNoBackstop(ctx context.Context, project string) ([]string, error) {
-	return ReadOnly(ctx, s.pool, "read the released owners with no backstop of "+project, func(ctx context.Context, tx pgx.Tx) ([]string, error) {
-		rows, err := tx.Query(ctx, `select c.issue from claims c join issues i on i.key = c.issue
+func (s *Store) ReleasedOwnersWithNoBackstop(ctx context.Context, project string) ([]ReleasedOwner, error) {
+	return ReadOnly(ctx, s.pool, "read the released owners with no backstop of "+project, func(ctx context.Context, tx pgx.Tx) ([]ReleasedOwner, error) {
+		rows, err := tx.Query(ctx, `select c.issue, c.token from claims c join issues i on i.key = c.issue
 			where c.project = $1 and c.role = $2 and c.state = $3 and c.suspended_by = $4 and i.phase = $5
-			and not exists (select 1 from pod_wake_backstops b where b.project = $1 and b.issue = c.issue and b.role = $2 and not b.fired)
+			and c.token = 'legion-' || c.project || '-' || lower(c.issue) || '-' || c.role
+			and not exists (select 1 from pod_wake_backstops b where b.project = $1 and b.issue = c.issue and b.claim = c.token and not b.fired)
 			order by c.issue`, project, string(claim.RoleArchitect), string(supervise.StateSuspended), string(supervise.SuspendedByReleased),
 			string(phase.Accepting))
 		if err != nil {
 			return nil, fmt.Errorf("read the released owners with no backstop of %s: %w", project, err)
 		}
 		defer rows.Close()
-		var issues []string
+		var owners []ReleasedOwner
 		for rows.Next() {
-			var issue string
-			if err := rows.Scan(&issue); err != nil {
+			var owner ReleasedOwner
+			if err := rows.Scan(&owner.Issue, &owner.Token); err != nil {
 				return nil, fmt.Errorf("read the released owners with no backstop of %s: %w", project, err)
 			}
-			issues = append(issues, issue)
+			owners = append(owners, owner)
 		}
-		return issues, rows.Err()
+		return owners, rows.Err()
 	})
 }
 
@@ -730,20 +734,6 @@ func (p *PodRecords) RecordListenerReady(ctx context.Context, tx pgx.Tx, at time
 	return nil
 }
 
-// ReleasedClaimOfRole is the released claim of issue's role, and whether there is one.
-func (p *PodRecords) ReleasedClaimOfRole(ctx context.Context, tx pgx.Tx, issue string, role claim.Role) (supervise.Claim, bool, error) {
-	claims, err := ReleasedClaimsOf(ctx, tx, p.project, issue)
-	if err != nil {
-		return supervise.Claim{}, false, err
-	}
-	for _, c := range claims {
-		if c.Role == role {
-			return c, true, nil
-		}
-	}
-	return supervise.Claim{}, false, nil
-}
-
 // ClaimInReleaseBySession is the live claim that holds session while a release of its issue's pod
 // has not ended, when that release was marked, and whether this daemon's project holds one. A
 // release stops a role's process before it records the claim as released, so a wake report that
@@ -822,23 +812,23 @@ func (p *PodRecords) CancelPodBackstops(ctx context.Context, tx pgx.Tx, issue st
 	return CancelPodBackstops(ctx, tx, p.project, issue, "")
 }
 
-// ArmPodBackstop arms the backstop of issue's role inside the caller's transaction, to come due
-// at due, armed at armed (armPodBackstop): the fire of an owner's backstop that told nothing,
-// because the owner was not silent yet, arms it again where that silence would begin (workflow's
-// ownerBackstopFired). A role with an open backstop keeps the one it has.
-func (p *PodRecords) ArmPodBackstop(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, armed, due time.Time) error {
-	return armPodBackstop(ctx, tx, PodWakeBackstop{Project: p.project, Issue: issue, Role: role, ArmedAt: armed, DueAt: due})
+// ArmPodBackstop arms token's backstop in the caller's transaction, at armed and due at due
+// (armPodBackstop). If the owner's backstop fires before the owner has been silent long
+// enough, it arms another for when the silence bound will be reached (ownerBackstopFired).
+// A claim with an open backstop keeps it.
+func (p *PodRecords) ArmPodBackstop(ctx context.Context, tx pgx.Tx, issue string, token claim.Token, role claim.Role, armed, due time.Time) error {
+	return armPodBackstop(ctx, tx, PodWakeBackstop{Project: p.project, Issue: issue, Claim: token, Role: role, ArmedAt: armed, DueAt: due})
 }
 
-// OpenPodBackstop is whether issue's role has a backstop armed and not yet fired
-// (pod_wake_backstops, `not fired`): the release that suspended the role with its phase open
-// armed it, and it wakes the role when it comes due unless a wake takes it first (TakePodWake
-// cancels it) or a path that takes the pod over drops it (CancelPodBackstops).
-func (p *PodRecords) OpenPodBackstop(ctx context.Context, tx pgx.Tx, issue string, role claim.Role) (bool, error) {
+// OpenPodBackstop reports whether token's backstop is armed and has not fired
+// (pod_wake_backstops, not fired). A release that suspends a worker with its phase open can arm
+// its backstop to wake the claim when it comes due. A wake that takes the claim first cancels
+// it (TakePodWake). A path that takes over the pod drops it (CancelPodBackstops).
+func (p *PodRecords) OpenPodBackstop(ctx context.Context, tx pgx.Tx, issue string, token claim.Token) (bool, error) {
 	var open bool
 	if err := tx.QueryRow(ctx, `select exists (select 1 from pod_wake_backstops
-		where project = $1 and issue = $2 and role = $3 and not fired)`, p.project, issue, string(role)).Scan(&open); err != nil {
-		return false, fmt.Errorf("read the open backstop of %s's %s: %w", issue, role, err)
+		where project = $1 and issue = $2 and claim = $3 and not fired)`, p.project, issue, string(token)).Scan(&open); err != nil {
+		return false, fmt.Errorf("read the open backstop of %s's claim %s: %w", issue, token, err)
 	}
 	return open, nil
 }

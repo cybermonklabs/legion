@@ -105,7 +105,7 @@ func TestDroppingAMergeRequestTellsTheImplementerOfTheConflict(t *testing.T) {
 	rules := &record.BaseRules{Required: []string{"ci"}}
 	applyRefusingNothing(t, pool, readsAfter(0), conflictingRead(rules))
 	applyRefusingNothing(t, pool, readsAfter(30*time.Second), intake.HandoffComplete{
-		Generation: 1, Issue: key, Role: claim.RoleReviewer, Claim: "reviewer-claim",
+		Generation: 1, Issue: key, Role: claim.RoleReviewer, Claim: wakeTokenOf(t, key, claim.RoleReviewer),
 		Commit: conflictHead, Summary: "technical review finished", HandoffRecord: "review-1", HandoffVersion: 1,
 	})
 	applyRefusingNothing(t, pool, readsAfter(time.Minute), conflictingRead(rules))

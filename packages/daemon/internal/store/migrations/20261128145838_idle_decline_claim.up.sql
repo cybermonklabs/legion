@@ -1,0 +1,12 @@
+-- 20261128145838_idle_decline_claim.up.sql — record the claim told about unpushed work.
+-- Existing declines record no recipient. A failed read preserves the last successful recipient.
+--
+-- Stop every daemon using the database before applying the way back.
+-- The way back drops the recipient and version. It keeps the work and the hold.
+-- The next successful read after rolling forward can repeat the notice.
+--
+-- begin;
+-- alter table idle_release_declines drop column if exists claim;
+-- delete from schema_version where version = 20261128145838;
+-- commit;
+alter table idle_release_declines add column claim text not null default '';

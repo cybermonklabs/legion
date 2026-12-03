@@ -981,9 +981,9 @@ func TestAWakeStartOfARoleTheDaemonTookOverFinishesWithoutActing(t *testing.T) {
 	}
 }
 
-// A `suspend` row takes one role of a released pod over and drops that role's backstop alone
-// (decision 17): another role's backstop is all that brings that role back. An issue's close
-// still drops every backstop of the issue, since the issue's work is over.
+// A suspend takes over one claim in a released pod and drops that claim's backstop alone
+// (decision 17 of dispatch://INFRA-3759). Another claim may have no other wake. An issue's
+// close still drops every backstop of the issue, since its work is over.
 func TestASuspendRowDropsOnlyTheBackstopOfTheRoleItStops(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -991,8 +991,8 @@ func TestASuspendRowDropsOnlyTheBackstopOfTheRoleItStops(t *testing.T) {
 	releasedClaim(t, sup, claim.RoleImplementer)
 	releasedClaim(t, sup, claim.RoleArchitect)
 	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleArchitect} {
-		if _, err := pool.Exec(ctx, `insert into pod_wake_backstops (project, issue, role, due_at)
-			values ('legion', $1, $2, now() + interval '1 hour')`, pauseIssue, string(role)); err != nil {
+		if _, err := pool.Exec(ctx, `insert into pod_wake_backstops (project, issue, role, claim, due_at)
+			values ('legion', $1, $2, $3, now() + interval '1 hour')`, pauseIssue, string(role), mustClaimToken(t, pauseIssue, role)); err != nil {
 			t.Fatalf("arm the %s's backstop: %v", role, err)
 		}
 	}

@@ -231,7 +231,8 @@ func (r *acceptanceRig) fire(at time.Time) time.Time {
 	}
 	for id, due := range open {
 		if _, err := intake.ApplyFact(r.ctx, r.pool, "wake", fmt.Sprintf("pod-backstop:%d", id),
-			intake.PodBackstopDue{ID: id, Issue: r.issue.Key, Role: claim.RoleArchitect}, ownerEngine(r.t, r.st, r.records, at)); err != nil {
+			intake.PodBackstopDue{ID: id, Issue: r.issue.Key, Claim: mustClaimToken(r.t, r.issue.Key, claim.RoleArchitect), Role: claim.RoleArchitect},
+			ownerEngine(r.t, r.st, r.records, at)); err != nil {
 			r.t.Fatalf("fire the owner's backstop: %v", err)
 		}
 		return due

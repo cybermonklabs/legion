@@ -394,6 +394,19 @@ func stepOf(w Walk, place record.TaskPlace) (record.PlanStep, bool) {
 	return record.PlanStep{}, false
 }
 
+// stepToken resolves the claim of the plan step that works place, or the role's own claim
+// when the walk has no step for that place (including a merge or an unstored walk).
+func stepToken(issue record.Issue, w Walk, place record.TaskPlace, role claim.Role) (claim.Token, error) {
+	if step, ok := stepOf(w, place); ok {
+		project, err := claim.ProjectToken(issue.Project)
+		if err != nil {
+			return "", err
+		}
+		return record.StepToken(project, issue.Key, step)
+	}
+	return stepClaim(issue, issue.Key, role)
+}
+
 // baselineTold writes, at the start of a step of w, the walk of issue's run, the record of what
 // agent, that step's agent, took of the approved design by the fresh agent's rule
 // (record.Store.BaselineAgentTold): a phase worker's entry (enter) and the start of an accepting

@@ -45,7 +45,7 @@ func TestAWakeTakenWhileItsReleaseIsRecordedNamesThatRelease(t *testing.T) {
 		t.Fatalf("begin the wake's transaction: %v", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if taken, err := records.TakePodWake(ctx, tx, rootIssue, claim.RoleImplementer, pods.WakeAgentMessage, at.Add(-time.Second), 0); err != nil || !taken {
+	if taken, err := records.TakePodWake(ctx, tx, rootIssue, releasedToken, claim.RoleImplementer, pods.WakeAgentMessage, at.Add(-time.Second), 0); err != nil || !taken {
 		t.Fatalf("take the implementer's wake = %t, %v; want it taken", taken, err)
 	}
 	var take int32
@@ -128,7 +128,7 @@ func TestAWakeTakenWhileItsReleaseIsCancelledLeavesNoResume(t *testing.T) {
 		t.Fatalf("begin the wake's transaction: %v", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if taken, err := records.TakePodWake(ctx, tx, rootIssue, claim.RoleImplementer, pods.WakeAgentMessage, at, 0); err != nil || !taken {
+	if taken, err := records.TakePodWake(ctx, tx, rootIssue, releasedToken, claim.RoleImplementer, pods.WakeAgentMessage, at, 0); err != nil || !taken {
 		t.Fatalf("take the implementer's wake = %t, %v; want it taken", taken, err)
 	}
 	var take int32
@@ -267,7 +267,7 @@ func TestAWakeWhileANewerReleaseIsRecordedClosesTheOldResumeAndTakesItsOwn(t *te
 			if w.newest, w.closed, err = records.ClosePodGoneResume(wakeCtx, tx, rootIssue, claim.RoleImplementer); err != nil {
 				return err
 			}
-			w.taken, err = records.TakePodWake(wakeCtx, tx, rootIssue, claim.RoleImplementer, pods.WakeBackstop, at, 0)
+			w.taken, err = records.TakePodWake(wakeCtx, tx, rootIssue, releasedToken, claim.RoleImplementer, pods.WakeBackstop, at, 0)
 			return err
 		})
 		done <- w
@@ -414,7 +414,7 @@ func TestARecordedReleaseKeepsAHeldWakeTakenUnderItsMarkPairedWithNoRelease(t *t
 			t.Fatalf("the pause of the implementer's wake = held %d, stopping %d, %v; want held by pause %d and stopped by none",
 				held, stopping, err, pause.ID)
 		}
-		if taken, err := records.TakePodWake(ctx, tx, rootIssue, claim.RoleImplementer, pods.WakeChecks, at.Add(-30*time.Second), held); err != nil || !taken {
+		if taken, err := records.TakePodWake(ctx, tx, rootIssue, releasedToken, claim.RoleImplementer, pods.WakeChecks, at.Add(-30*time.Second), held); err != nil || !taken {
 			t.Fatalf("take the held wake = %t, %v; want it taken", taken, err)
 		}
 		return nil
@@ -481,7 +481,7 @@ func TestARecordedReleaseRetellsTheStartOfAHeldWakeTakenUnderItsMark(t *testing.
 		if err != nil || held != pause.ID {
 			t.Fatalf("the pause of the implementer's wake = %d, %v; want pause %d", held, err, pause.ID)
 		}
-		if taken, err := records.TakePodWake(ctx, tx, rootIssue, claim.RoleImplementer, pods.WakeChecks, at.Add(-30*time.Second), held); err != nil || !taken {
+		if taken, err := records.TakePodWake(ctx, tx, rootIssue, releasedToken, claim.RoleImplementer, pods.WakeChecks, at.Add(-30*time.Second), held); err != nil || !taken {
 			t.Fatalf("take the held wake = %t, %v; want it taken", taken, err)
 		}
 		return nil
@@ -579,7 +579,7 @@ func TestARecordedReleaseAndAResumeOfThePauseAtOnceBothCommit(t *testing.T) {
 		if err != nil || held != pause.ID {
 			t.Fatalf("the pause of the implementer's wake = %d, %v; want pause %d", held, err, pause.ID)
 		}
-		if taken, err := records.TakePodWake(ctx, tx, rootIssue, claim.RoleImplementer, pods.WakeChecks, at.Add(-30*time.Second), held); err != nil || !taken {
+		if taken, err := records.TakePodWake(ctx, tx, rootIssue, releasedToken, claim.RoleImplementer, pods.WakeChecks, at.Add(-30*time.Second), held); err != nil || !taken {
 			t.Fatalf("take the held wake = %t, %v; want it taken", taken, err)
 		}
 		return nil

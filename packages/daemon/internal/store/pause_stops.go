@@ -188,16 +188,16 @@ type PauseStopRecord struct {
 // RecordPauseStopTx writes the records of a pause's stop of one claim (decision 6 of
 // dispatch://INFRA-3759): the stop row (RecordPauseStoppedTx) and, on that stop's first record,
 // the pod's hold where rec.HoldPod asks for one (OpenPausePodHoldTx) and rec.Backstop where the
-// stop owes no launch (ArmPodBackstopTx) — a role owed a launch comes back by that launch, whose
-// held wake cancels the role's backstop (PodRecords.TakePodWake). It answers whether this was
+// stop owes no launch (ArmPodBackstopTx) — a claim owed a launch comes back by that launch, whose
+// held wake cancels that claim's backstop (PodRecords.TakePodWake). It answers whether this was
 // the stop's first record, as RecordPauseStoppedTx does: a stop recorded again writes no second
 // hold and no second backstop. The stop transaction (internal/daemon's projectPause.stopTx) and a
 // cancel of a release made while the project is paused (stopReleasedForPause) record their stops
 // through it, so the two write one set of records.
 func RecordPauseStopTx(ctx context.Context, tx pgx.Tx, rec PauseStopRecord) (bool, error) {
-	if b := rec.Backstop; b != nil && (b.Issue != rec.Stop.Issue || b.Role != rec.Stop.Role) {
-		return false, refusedRow(supervise.RulePauseStop, "pause %d's stop of %s arms the backstop of %s's %s, not of its own issue and role",
-			rec.Pause.ID, rec.Stop.Claim, b.Issue, b.Role)
+	if b := rec.Backstop; b != nil && (b.Issue != rec.Stop.Issue || b.Role != rec.Stop.Role || b.Claim != rec.Stop.Claim) {
+		return false, refusedRow(supervise.RulePauseStop, "pause %d's stop of %s arms the backstop of %s's %s (%s), not of its own claim",
+			rec.Pause.ID, rec.Stop.Claim, b.Issue, b.Role, b.Claim)
 	}
 	first, err := RecordPauseStoppedTx(ctx, tx, rec.Pause, rec.Stop, rec.At, rec.LaunchOwed)
 	if err != nil || !first {

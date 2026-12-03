@@ -3791,14 +3791,21 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 			if claim.IsTreeArchitect(role, member.Key, member.Tree) {
 				continue
 			}
-			token, err := claim.NewToken(project, member.Key, role)
+			var token claim.Token
+			var err error
+			owner := slices.Contains(owners, role)
+			if owner {
+				token, err = a.engine.PromotedWorkerClaim(ctx, tx, member, role)
+			} else {
+				token, err = claim.NewToken(project, member.Key, role)
+			}
 			if err != nil {
 				// An issue whose key yields no claim token holds no claim row at all, so no role
 				// of it has ever run and none of the roles this brings back is started, as the
 				// slot repair passes over such an issue rather than failing the whole fact
 				// (resumeSlottedWorkers). The phase's own role is the member's work rather than
 				// a session brought back, and its token's refusal stays the fact's, as it was.
-				if !slices.Contains(owners, role) {
+				if !owner {
 					continue
 				}
 				return err

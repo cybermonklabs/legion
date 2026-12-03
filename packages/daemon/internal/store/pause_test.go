@@ -542,10 +542,10 @@ func TestAHeldWakeRecordsItsPauseAndPairsWithNoRelease(t *testing.T) {
 	}
 	records := podRecords(t, st)
 	inTx(t, st, func(tx pgx.Tx) error {
-		if taken, err := records.TakePodWake(ctx, tx, "LEGION-208", claim.RoleImplementer, pods.WakePause, pausedAt, pause.ID); err != nil || !taken {
+		if taken, err := records.TakePodWake(ctx, tx, "LEGION-208", releasedToken, claim.RoleImplementer, pods.WakePause, pausedAt, pause.ID); err != nil || !taken {
 			t.Fatalf("take the held wake = %t, %v; want it taken", taken, err)
 		}
-		if taken, err := records.TakePodWake(ctx, tx, "LEGION-208", claim.RoleTester, pods.WakeChecks, pausedAt, 0); err != nil || !taken {
+		if taken, err := records.TakePodWake(ctx, tx, "LEGION-208", "legion-legion-legion-208-tester", claim.RoleTester, pods.WakeChecks, pausedAt, 0); err != nil || !taken {
 			t.Fatalf("take the tester's wake = %t, %v; want it taken", taken, err)
 		}
 		return nil

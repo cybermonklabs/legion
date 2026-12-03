@@ -98,7 +98,7 @@ func rootCheckRig(t *testing.T) checkRig {
 func TestACheckReportWhileTheRootLingersIsRecorded(t *testing.T) {
 	t.Parallel()
 	rig := rootCheckRig(t)
-	if result := rig.apply("pass", intake.CheckReport{Issue: "LEGION-208", Claim: "tester", Look: 1, Verdict: "pass", Summary: "driven in production"}); result.Refusal != nil {
+	if result := rig.apply("pass", intake.CheckReport{Issue: "LEGION-208", Claim: wakeTokenOf(t, "LEGION-208", claim.RoleTester), Look: 1, Verdict: "pass", Summary: "driven in production"}); result.Refusal != nil {
 		t.Fatalf("the report = %+v, want it recorded", result.Refusal)
 	}
 	if check := productionCheck(t, rig.pool, "LEGION-208"); check == nil || check.Open() || check.Outcome != record.CheckRecorded || check.LookOpen {
@@ -310,7 +310,7 @@ func TestAReportOfAReplacedCheckIsNotRecordedOnItsSuccessor(t *testing.T) {
 	}
 	closesBefore := superviseRequests(t, rig.pool, "issue_close")["LEGION-209/tester"]
 
-	result := rig.apply("stale-report", intake.CheckReport{Issue: "LEGION-209", Claim: "tester", Look: 1, OpenedAt: firstOpened,
+	result := rig.apply("stale-report", intake.CheckReport{Issue: "LEGION-209", Claim: wakeTokenOf(t, "LEGION-209", claim.RoleTester), Look: 1, OpenedAt: firstOpened,
 		Verdict: "pass", Summary: "driven in production"})
 	if got := refusalCode(result); got != "CHECK_NOT_OPEN" {
 		t.Fatalf("the report of the replaced check = %q, want CHECK_NOT_OPEN", got)
@@ -335,7 +335,7 @@ func TestAReportOfAReplacedCheckIsNotRecordedOnItsSuccessor(t *testing.T) {
 		t.Fatalf("suspend rows after the first check's report = %v, want none", got)
 	}
 
-	if result := rig.apply("report", intake.CheckReport{Issue: "LEGION-209", Claim: "tester", Look: 1, OpenedAt: checkOpened,
+	if result := rig.apply("report", intake.CheckReport{Issue: "LEGION-209", Claim: wakeTokenOf(t, "LEGION-209", claim.RoleTester), Look: 1, OpenedAt: checkOpened,
 		Verdict: "pass", Summary: "driven in production"}); result.Refusal != nil {
 		t.Fatalf("the second check's own report = %+v, want it recorded", result.Refusal)
 	}

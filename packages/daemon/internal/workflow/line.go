@@ -7,6 +7,8 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
@@ -127,6 +129,14 @@ func oneStepOfStep(line []phase.Phase, steps []record.PlanStep) error {
 // (record.PlaceOn).
 func (w Walk) PlaceOf(p phase.Phase) (record.TaskPlace, bool) {
 	return record.PlaceOn(w.Line, p)
+}
+
+// keyedAgent reports whether a key in the stored plan runs a step in the named agent's claim.
+// Only steps that use the named agent's claim count (record.PlanStep.RunsInAgentClaim).
+func (w Walk) keyedAgent(agent claim.Agent) bool {
+	return w.Stored && slices.ContainsFunc(w.Steps, func(step record.PlanStep) bool {
+		return step.AgentKey != "" && step.RunsInAgentClaim() && step.AgentName() == agent
+	})
 }
 
 // steps is the part of the line each step runs: all of it but the retro and the merge

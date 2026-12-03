@@ -30,11 +30,13 @@ func seedTestingIssue(t *testing.T, pool *pgxpool.Pool, key string) {
 // that id, is told as forgotten, with that reason, and nothing says it was lost
 // (dispatch://INFRA-4108 R3): the notice's kind is part of what the architect hears, since the
 // outbox publishes each notice as `<kind> on <issue>`.
+// The report names the keyed agent when the tester's role token runs its keyed step.
 func TestALostSessionIsToldOnTheIssueAndToItsArchitectAlone(t *testing.T) {
 	t.Parallel()
 	const session = "01a1f5de-4835-7667-b005-e99e3e17edd3"
 	for _, row := range []struct {
 		name   string
+		steps  []string
 		fact   intake.SessionLost
 		kind   string
 		says   []string
@@ -61,12 +63,30 @@ func TestALostSessionIsToldOnTheIssueAndToItsArchitectAlone(t *testing.T) {
 				"The daemon deleted nothing of that session",
 				"The tester is running a fresh agent",
 			},
-			denies: []string{"lost", "no session store"},
+			denies: []string{"lost", "no session store", "The agent ", "Each later step"},
+		},
+		{
+			name:  "not-resumed-by-id of a keyed tester",
+			steps: []string{"implementer", "reviewer", "tester:a"},
+			fact: intake.SessionLost{Issue: "LEGION-209", Role: claim.RoleTester, Cause: "not-resumed-by-id", Session: session,
+				Detail: "the pod's launcher could not look the session up by its id"},
+			kind: "session-forgotten",
+			says: []string{
+				session,
+				"The agent tester of LEGION-209, on its tester step, forgot the session it recorded",
+				"The daemon deleted nothing of that session",
+				"The agent tester is running a fresh agent",
+				laterStepsRunFresh,
+			},
+			denies: []string{"lost", "The tester of"},
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			seedTestingIssue(t, pool, "LEGION-209")
+			if len(row.steps) > 0 {
+				seedSessionPlan(t, pool, row.fact.Issue, row.steps...)
+			}
 
 			if _, err := intake.ApplyFact(t.Context(), pool, "supervise", "session-lost:legion-legion-209-tester:3", row.fact,
 				testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
@@ -88,8 +108,8 @@ func TestALostSessionIsToldOnTheIssueAndToItsArchitectAlone(t *testing.T) {
 				}
 			}
 			notices := noticeKindReasons(t, pool, "LEGION-209")
-			if reason, told := notices[row.kind]; len(notices) != 1 || !told || !strings.Contains(reason, "fresh agent") {
-				t.Errorf("the architect was told %v, want one %s notice saying a fresh agent runs", notices, row.kind)
+			if reason := notices[row.kind]; len(notices) != 1 || reason != posted[0] {
+				t.Errorf("the architect was told %v, want one %s notice with the issue's message %q", notices, row.kind, posted[0])
 			}
 			if got := controllerNoticesOn(t, pool, "LEGION-209"); len(got) != 0 {
 				t.Errorf("the controller was told %v, want nothing: a %s notice is its architect's", got, row.kind)

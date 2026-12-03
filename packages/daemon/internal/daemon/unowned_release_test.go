@@ -101,8 +101,8 @@ func (r *idleRig) storedClaim(t *testing.T, token claim.Token) supervise.Claim {
 func (r *idleRig) awaitedWake(t *testing.T) {
 	t.Helper()
 	ctx := context.Background()
-	if _, err := r.pool.Exec(ctx, `insert into pod_wake_backstops (project, issue, role, due_at)
-		values ('legion', $1, 'implementer', now() + interval '55 minutes')`, r.issue.Key); err != nil {
+	if _, err := r.pool.Exec(ctx, `insert into pod_wake_backstops (project, issue, role, claim, due_at)
+		values ('legion', $1, 'implementer', $2, now() + interval '55 minutes')`, r.issue.Key, mustClaimToken(t, r.issue.Key, claim.RoleImplementer)); err != nil {
 		t.Fatalf("arm the earlier release's backstop: %v", err)
 	}
 	if _, err := r.pool.Exec(ctx, `insert into pod_resumes (release_id, project, issue, role, kind, at)

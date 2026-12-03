@@ -65,11 +65,11 @@ func TestAWorkspaceCheckFallsBackOnlyWhenItsWorkerIsNotLive(t *testing.T) {
 				if test.role != "" {
 					view.Claims = append(view.Claims, pods.IdleClaim{Token: keyed, Role: test.role, State: supervise.StateIdle})
 				}
-				var live []claim.Role
+				var live []record.IssueClaim
 				for _, c := range view.Claims {
-					live = append(live, c.Role)
+					live = append(live, record.IssueClaim{Token: c.Token, Role: c.Role})
 				}
-				mark, err := writer.write(view, workflow.IdleDecision{Roles: live}, time.Now().UTC())
+				mark, err := writer.write(view, workflow.IdleDecision{Claims: live}, time.Now().UTC())
 				if err != nil || len(mark.Rows) == 0 {
 					t.Fatalf("workspace rows = %+v, %v", mark, err)
 				}
@@ -121,8 +121,10 @@ func TestAStepWorkspaceDeclineReachesItsWorkerBesideAnOlderRoleClaim(t *testing.
 	rig.rt.ScriptWorkspaceWork(rig.issue.Key, idleRigUnpushed)
 	marked, err := rig.st.ReleaseIdleIssue(ctx, "legion", rig.issue.Key, func(view pods.IdleView) (store.IdleReleaseMark, error) {
 		view.Phases = map[claim.Role]pods.IdlePhase{claim.RoleImplementer: {Claim: worker, StepTask: "keyed-task"}}
-		return idleReleaseRows(view, workflow.IdleDecision{Release: true, Roles: []claim.Role{claim.RoleImplementer, claim.RoleImplementer}},
-			time.Now().UTC())
+		return idleReleaseRows(view, workflow.IdleDecision{Release: true, Claims: []record.IssueClaim{
+			{Token: rig.token, Role: claim.RoleImplementer},
+			{Token: worker, Role: claim.RoleImplementer},
+		}}, time.Now().UTC())
 	})
 	if err != nil || !marked {
 		t.Fatalf("mark the two-claim release = %t, %v", marked, err)

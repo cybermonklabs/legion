@@ -644,7 +644,7 @@ func releaseMarked(t *testing.T, st *Store) bool {
 // resumeRow is the row a cancel queues to bring one claim back, as the daemon's own builder
 // writes it (outbox.releaseResume) for a role whose wake the cancel did not drop: the `start` of
 // that role at the generation the cancel read, with no task.
-func resumeRow(role claim.Role, generation uint64, _ DroppedWake) (IdleReleaseRow, error) {
+func resumeRow(_ claim.Token, role claim.Role, generation uint64, _ DroppedWake) (IdleReleaseRow, error) {
 	return IdleReleaseRow{Kind: "supervise", Payload: []byte(fmt.Sprintf(
 		`{"op":"start","tree":%q,"role":%q,"generation":%d}`, rootIssue, role, generation))}, nil
 }
@@ -718,7 +718,7 @@ func TestADeclineWritesItsRowAndItsMessageOnceWithTheCancel(t *testing.T) {
 	}
 
 	refused := errors.New("the resume could not be encoded")
-	if _, err := st.DeclineIssueRelease(ctx, "legion", rootIssue, decline, func(claim.Role, uint64, DroppedWake) (IdleReleaseRow, error) {
+	if _, err := st.DeclineIssueRelease(ctx, "legion", rootIssue, decline, func(claim.Token, claim.Role, uint64, DroppedWake) (IdleReleaseRow, error) {
 		return IdleReleaseRow{}, refused
 	}, record.OutOfWorkflow, ReleaseCancelPause{At: at}); !errors.Is(err, refused) {
 		t.Fatalf("a decline whose resume could not be built = %v, want %v", err, refused)

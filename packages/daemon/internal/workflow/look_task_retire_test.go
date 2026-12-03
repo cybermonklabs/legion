@@ -53,7 +53,7 @@ func TestEveryEndOfALooksTaskQueuesItsRetirement(t *testing.T) {
 				rig := childCheckRig(t)
 				before := len(superviseRowsOf(t, rig.pool, "LEGION-209", "retire_look"))
 				if res := rig.apply("pass", intake.CheckReport{
-					Issue: "LEGION-209", Claim: "tester", Look: 1, OpenedAt: checkOpened,
+					Issue: "LEGION-209", Claim: wakeTokenOf(t, "LEGION-209", claim.RoleTester), Look: 1, OpenedAt: checkOpened,
 					Verdict: "pass", Summary: "observed in production",
 				}); res.Refusal != nil {
 					t.Fatalf("report of pass refused: %+v", res.Refusal)
@@ -73,7 +73,7 @@ func TestEveryEndOfALooksTaskQueuesItsRetirement(t *testing.T) {
 				before := len(superviseRowsOf(t, rig.pool, "LEGION-209", "retire_look"))
 				wake := checkOpened.Add(2 * time.Hour)
 				if res := rig.apply("pending", intake.CheckReport{
-					Issue: "LEGION-209", Claim: "tester", Look: 1, OpenedAt: checkOpened,
+					Issue: "LEGION-209", Claim: wakeTokenOf(t, "LEGION-209", claim.RoleTester), Look: 1, OpenedAt: checkOpened,
 					Verdict: "pending", Summary: "not deployed yet", WakeAt: &wake,
 				}); res.Refusal != nil {
 					t.Fatalf("report of pending refused: %+v", res.Refusal)
@@ -92,7 +92,7 @@ func TestEveryEndOfALooksTaskQueuesItsRetirement(t *testing.T) {
 				rig := childCheckRig(t)
 				before := len(superviseRowsOf(t, rig.pool, "LEGION-209", "retire_look"))
 				if res := rig.apply("fail", intake.CheckReport{
-					Issue: "LEGION-209", Claim: "tester", Look: 1, OpenedAt: checkOpened,
+					Issue: "LEGION-209", Claim: wakeTokenOf(t, "LEGION-209", claim.RoleTester), Look: 1, OpenedAt: checkOpened,
 					Verdict: "fail", Summary: "defect observed in production",
 				}); res.Refusal != nil {
 					t.Fatalf("report of fail refused: %+v", res.Refusal)
@@ -290,6 +290,9 @@ func TestEveryEndOfALooksTaskQueuesItsRetirement(t *testing.T) {
 			for i, row := range got {
 				if row.Role != tc.wantRole {
 					t.Errorf("%s: retire_look[%d].Role = %q, want %q", tc.name, i, row.Role, tc.wantRole)
+				}
+				if token, err := row.ClaimOf("legion", tc.issue); err != nil || token != wakeTokenOf(t, tc.issue, tc.wantRole) || row.Claim != "" {
+					t.Errorf("%s: retire_look[%d] names %q and resolves to %q (%v), want an unnamed row for the %s's own claim", tc.name, i, row.Claim, token, err, tc.wantRole)
 				}
 				if row.CheckLook != tc.wantLook {
 					t.Errorf("%s: retire_look[%d].CheckLook = %d, want %d", tc.name, i, row.CheckLook, tc.wantLook)

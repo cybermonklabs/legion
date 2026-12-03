@@ -70,8 +70,8 @@ func TestEveryBackstopRowTheUpgradeFindsReadsArmedAtItsDueTimeAndALaterInsertRea
 	}
 
 	// An insert that names no such column, as the release before writes its own rows.
-	if _, err := store.Pool().Exec(ctx, `insert into pod_wake_backstops (project, issue, role, release_id, due_at)
-		values ('legion', 'LEGION-208', 'reviewer', 0, now() + interval '1 hour')`); err != nil {
+	if _, err := store.Pool().Exec(ctx, `insert into pod_wake_backstops (project, issue, role, claim, release_id, due_at)
+		values ('legion', 'LEGION-208', 'reviewer', 'legion-legion-legion-208-reviewer', 0, now() + interval '1 hour')`); err != nil {
 		t.Fatalf("insert a backstop row that does not name armed_at: %v", err)
 	}
 	var armed, now time.Time

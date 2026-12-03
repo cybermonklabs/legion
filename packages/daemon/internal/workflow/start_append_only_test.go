@@ -65,12 +65,13 @@ func seedAppendOnlyRoot(t *testing.T, pool *pgxpool.Pool, key string, number int
 	seedTreeLifecycle(t, pool, key)
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "sjawhar/legion", Number: number,
 		Branch: "legion/" + key, HeadSHA: "head", CheckedHead: "head", Failing: []string{}})
-	seedPhase(t, pool, record.PhaseRow{Issue: key, Role: claim.RolePlanner, Claim: claim.Token("plan-claim-" + key)})
+	seedPhase(t, pool, record.PhaseRow{Issue: key, Role: claim.RolePlanner, Claim: wakeTokenOf(t, key, claim.RolePlanner)})
 }
 
 // plannerDone is the planner's completion of key, which starts the implementer.
-func plannerDone(key string) intake.HandoffComplete {
-	return intake.HandoffComplete{Generation: 1, Issue: key, Role: claim.RolePlanner, Claim: claim.Token("plan-claim-" + key),
+func plannerDone(t *testing.T, key string) intake.HandoffComplete {
+	t.Helper()
+	return intake.HandoffComplete{Generation: 1, Issue: key, Role: claim.RolePlanner, Claim: wakeTokenOf(t, key, claim.RolePlanner),
 		HandoffRecord: "plan-" + key, HandoffVersion: 1}
 }
 
@@ -89,7 +90,7 @@ func TestTwoTransitionsBeforeTheSlotLeaveTheLaterStartAppendOnly(t *testing.T) {
 	seedAppendOnlyRoot(t, pool, appendOnlyIssue, 42)
 	engine := testEngine(config.DesignGateRootIssues, nil)
 
-	applyRefusingNothing(t, pool, engine, plannerDone(appendOnlyIssue))
+	applyRefusingNothing(t, pool, engine, plannerDone(t, appendOnlyIssue))
 	first := owedStartsOf(t, pool, appendOnlyIssue)
 	if len(first) != 1 || first[0].role != claim.RoleImplementer {
 		t.Fatalf("the start rows after the planner's completion = %+v, want the one the implementer is owed", first)
@@ -98,7 +99,7 @@ func TestTwoTransitionsBeforeTheSlotLeaveTheLaterStartAppendOnly(t *testing.T) {
 	// The implementer completes before the slot comes, which sends the issue to testing and
 	// writes the tester's start over the one the issue owes.
 	applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Generation: 1, Issue: appendOnlyIssue, Role: claim.RoleImplementer,
-		Claim: "implement-claim", Commit: "fix-1", HandoffRecord: "implement-1", HandoffVersion: 1})
+		Claim: wakeTokenOf(t, appendOnlyIssue, claim.RoleImplementer), Commit: "fix-1", HandoffRecord: "implement-1", HandoffVersion: 1})
 
 	second := owedStartsOf(t, pool, appendOnlyIssue)
 	if len(second) != 1 {
@@ -141,9 +142,9 @@ func TestASecondTransitionBeforeTheSlotKeepsTheIssuesPlaceInTheWaitingLine(t *te
 
 	// Each issue comes to wait in its own transaction, so the three creation times run in the
 	// order their work came back.
-	applyRefusingNothing(t, pool, engine, plannerDone(ahead))
-	applyRefusingNothing(t, pool, engine, plannerDone(appendOnlyIssue))
-	applyRefusingNothing(t, pool, engine, plannerDone(behind))
+	applyRefusingNothing(t, pool, engine, plannerDone(t, ahead))
+	applyRefusingNothing(t, pool, engine, plannerDone(t, appendOnlyIssue))
+	applyRefusingNothing(t, pool, engine, plannerDone(t, behind))
 
 	want := []string{ahead, appendOnlyIssue, behind}
 	if got := waitingLine(t, pool, engine); !slices.Equal(got, want) {
@@ -151,7 +152,7 @@ func TestASecondTransitionBeforeTheSlotKeepsTheIssuesPlaceInTheWaitingLine(t *te
 	}
 
 	applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Generation: 1, Issue: appendOnlyIssue, Role: claim.RoleImplementer,
-		Claim: "implement-claim", Commit: "fix-1", HandoffRecord: "implement-1", HandoffVersion: 1})
+		Claim: wakeTokenOf(t, appendOnlyIssue, claim.RoleImplementer), Commit: "fix-1", HandoffRecord: "implement-1", HandoffVersion: 1})
 
 	if got := waitingLine(t, pool, engine); !slices.Equal(got, want) {
 		t.Fatalf("the waiting line after the second transition is %q, want the %q it was: a second transition is the same wait carrying a newer task",
