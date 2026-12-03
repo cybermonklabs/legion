@@ -168,16 +168,29 @@ var goldenMainFacts = []goldenFactsOf{
 		keys: []string{"gate", "gate_step", "gate_artifact", "gate_version", "merge"}, links: []string{"gate_document"}},
 	{kind: texts.RelaunchNote, from: "supervise/relaunch.go:relaunchSentence (the cause)",
 		keys: []string{"cause"}},
+	{kind: texts.RelaunchNote, variants: []string{"plain-death"}, from: "supervise/endedwork.go:endDied, plain_cause.go:diskNote " +
+		"(the kind of a death told in plain words, which chose its note; the pod's test database counted)",
+		keys: []string{"death"}},
 	// main's note is one sentence, which R8 keeps word for word with the cause inside it (goldenKept).
 	{kind: texts.CutTurnNote, from: "supervise/delivery.go:interruptedTask (no fact of its own: the cause is a part of the note's sentence)"},
+	{kind: texts.CutTurnNote, variants: []string{"cut-turn-plain-death"}, from: "supervise/endedwork.go:endDied, plain_cause.go:diskNote " +
+		"(the kind of a death told in plain words, which chose its note, in the cause the sentence names)",
+		keys: []string{"death"}},
 	{kind: texts.AbandonedSessionNote, from: "supervise/delivery.go:abandonedTask (the session, why)",
 		keys: []string{"session", "why"}},
 	{kind: texts.AbandonedSessionNote, variants: []string{"worker"}, from: "supervise/delivery.go:abandonedTask (the branch)",
 		keys: []string{"branch"}},
-	{kind: texts.OutOfMemoryNote, from: "supervise/delivery.go:outOfMemoryTask (OOMKilled)",
+	{kind: texts.OutOfMemoryNote, variants: []string{"out-of-memory"}, from: "supervise/delivery.go:outOfMemoryTask (OOMKilled)",
 		keys: []string{"reason"}},
+	// main's note behind a death whose cause names the memory limit is its guidance alone
+	// (supervise/delivery.go:outOfMemoryNote, outOfMemoryGuidance), which R8 keeps (goldenKept).
+	{kind: texts.OutOfMemoryNote, variants: []string{"out-of-memory-limit"}, from: "supervise/delivery.go:outOfMemoryNote (no fact of its own: the guidance alone)"},
 	{kind: texts.ProviderErrorNote, variants: []string{"status"}, from: "supervise/providererror.go:providerErrorCause (the HTTP status)",
 		keys: []string{"http_status"}},
+	// main's sentence of a task sent again names no value: it says the daemon read the process as
+	// ended, and that the process did not end.
+	{kind: texts.SentAgainNote, from: "supervise/delivery.go:sentAgainTask (read wrongly as ended; the process did not end)",
+		keys: []string{"read_as", "process"}},
 
 	// Notices to the architect that owns an issue.
 	{kind: texts.PhaseFinished, from: "workflow/engine.go:noticeFor (the phase)",
@@ -198,6 +211,8 @@ var goldenMainFacts = []goldenFactsOf{
 		keys: []string{"failure.cause", "failure.launchFailures.count"}},
 	{kind: texts.WorkerDied, variants: []string{"working"}, from: "workflow/engine.go:claimFailed (the phase the role does not work)",
 		keys: []string{"working"}},
+	{kind: texts.WorkerDied, variants: []string{"merge-forward-own"}, from: "workflow/merge_forward.go:owedAskOf (the merge forward owed to the dead role whose worker's step the same agent works)",
+		keys: []string{"phase", "working", "owed_merge_base", "owed_merge_head", "merge_forward_own"}},
 	{kind: texts.WorkerDied, variants: []string{"look"}, from: "workflow/engine.go:claimFailed (a check's look)",
 		keys: []string{"look"}},
 	{kind: texts.WorkerDied, variants: []string{"tree-architect"}, from: "workflow/engine.go:claimFailed, diedOf (the sentence and the pod end)",
@@ -257,8 +272,8 @@ var goldenMainFacts = []goldenFactsOf{
 		from: "workflow/pullrequest.go:stackedDefaultBranchClause (how the change reaches the default branch)",
 		keys: []string{"reaches"}},
 	{kind: texts.PRMergedIntoBase, variants: []string{"reached"},
-		from: "workflow/pullrequest.go:stackedDefaultBranchClause, stackedCheckClause (the pull request whose merge carried the change to the default branch)",
-		keys: []string{"through"}},
+		from: "workflow/pullrequest.go:stackedDefaultBranchClause, stackedCheckClause (the pull request whose merge carried the change, and the branch it merged into)",
+		keys: []string{"through", "through_base"}},
 	{kind: texts.PRMergedIntoBase, variants: []string{"later", "later-checked", "older", "unordered"},
 		from: "workflow/pullrequest.go:stackedDefaultBranchClause, stackedCheckClause (the branch that has to merge)",
 		keys: []string{"waits_for"}},
@@ -269,8 +284,8 @@ var goldenMainFacts = []goldenFactsOf{
 		keys: []string{"root_issue"}},
 	{kind: texts.PRClosedUnmerged, from: "workflow/pullrequest.go:closed (the pull request, the phase)",
 		keys: []string{"issue", "pull_request", "phase"}},
-	{kind: texts.PullRequestMissing, from: "workflow/pullrequest.go:pullRequestMissing (the commit, the repository, the branch)",
-		keys: []string{"issue", "handoff_commit", "repo", "branch"}},
+	{kind: texts.PullRequestMissing, from: "workflow/pullrequest.go:pullRequestMissing (the commit, the repository, the branch, the implementer's topic)",
+		keys: []string{"issue", "handoff_commit", "repo", "branch", "topic"}},
 	{kind: texts.MessageRefused, from: "daemon/outbox.go:messagePostRefused, statusWriteRefused",
 		keys: []string{"issue", "refused"}},
 	{kind: texts.MessageRefused, variants: []string{"message", "message-own"}, from: "daemon/outbox.go:messagePostRefused (its length)",
@@ -454,8 +469,10 @@ var goldenMainFacts = []goldenFactsOf{
 	{kind: texts.Triage, from: "admit/admit.go:applyFact (the issue, on the summary)", keys: []string{"issue"}},
 	{kind: texts.SlotFree, from: "admit/admit.go:wakeForFreeSlot (the issue, on the summary)", keys: []string{"issue"}},
 	{kind: texts.Todo, from: "admit/admit.go:applyFact (the issue, on the summary)", keys: []string{"issue"}},
-	{kind: texts.Tick, from: "admit/admit.go:applyFact, Admission.ReportCapabilities (held, blocked, silent whole)",
-		keys: []string{"issue", "held#", "blocked#", "silent#", "held[0].issue", "blocked[0].issue", "silent[0].issue"}},
+	{kind: texts.Tick, from: "admit/admit.go:applyFact, Admission.ReportCapabilities (held, blocked, silent whole, and the slots reading)",
+		keys: []string{"issue", "held#", "blocked#", "silent#", "held[0].issue", "blocked[0].issue", "silent[0].issue",
+			"slots.inUse", "slots.cap", "slots.p0", "slots.working.count", "slots.working.oldest",
+			"slots.belowFirstWaiting.count", "slots.belowFirstWaiting.first"}},
 	{kind: texts.KeptDecisionNotice, from: "record/parked_decision.go:RelayParkedDecision (decision, root, ref, actor)",
 		keys: []string{"issue", "decision", "root"}, links: []string{"ref"}},
 	{kind: texts.KeptDecisionNotice, variants: []string{"changes"}, from: "record/parked_decision.go:RelayParkedDecision (version, reason)",
@@ -910,7 +927,7 @@ var goldenKept = []goldenKeptOf{
 		values: func(map[string]string) map[string]string {
 			return map[string]string{"review_asked": texts.MergeForwardReviewAsked}
 		}},
-	{kind: texts.WorkerDied, variants: []string{"working"}, what: "that the failure of a role that does not work the issue's phase holds nothing, as main's notice said (; nothing is held)",
+	{kind: texts.WorkerDied, variants: []string{"working", "merge-forward-own"}, what: "that the failure of a role that does not work the issue's phase holds nothing, as main's notice said (; nothing is held)",
 		keptBy: "dispatch://INFRA-3686's R8 (a fact that it has the text give stays as a field) and dispatch://INFRA-2009's R5",
 		keys:   []string{"nothing_held"},
 		values: func(map[string]string) map[string]string { return map[string]string{"nothing_held": "true"} }},

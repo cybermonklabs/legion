@@ -2377,6 +2377,26 @@
       "text": "kind: relaunch-note\nissue: BRAVO-2063\ncause: \"the process died: miceqoxus gzpg epex appdtbhc lcxxx rkpnz\"\nin_turn: true\nin_flight_tool_calls: never_answered\nturn_background_work: gone\nprocess_background_work: gone"
     },
     {
+      "kind": "relaunch-note",
+      "variant": "plain-death",
+      "sample": 1,
+      "reader": "implementer",
+      "form": "task",
+      "urgency": "",
+      "issue": "ALPHA-1060",
+      "text": "kind: relaunch-note\nissue: ALPHA-1060\ncause: the kubelet evicted the pod tfebhzexx bppci oobehwtyb cdtp\ndeath: disk_limit\ntest_database_counted: true\nin_turn: true\ntask_turn: true\nin_flight_tool_calls: never_answered\nturn_background_work: gone\nprocess_background_work: gone\ntask: true"
+    },
+    {
+      "kind": "relaunch-note",
+      "variant": "plain-death",
+      "sample": 2,
+      "reader": "architect",
+      "form": "task",
+      "urgency": "",
+      "issue": "BRAVO-2060",
+      "text": "kind: relaunch-note\nissue: BRAVO-2060\ncause: the kubelet evicted the pod viowcvqo zjanqbb wspco ctnvp y\ndeath: disk_request\nin_turn: true\ntask_turn: true\nin_flight_tool_calls: never_answered\nturn_background_work: gone\nprocess_background_work: gone\ntask: true"
+    },
+    {
       "kind": "cut-turn-note",
       "variant": "cut-turn",
       "sample": 1,
@@ -2449,6 +2469,42 @@
       ]
     },
     {
+      "kind": "cut-turn-note",
+      "variant": "cut-turn-plain-death",
+      "sample": 1,
+      "reader": "tester",
+      "form": "task",
+      "urgency": "",
+      "issue": "ALPHA-1060",
+      "text": "kind: cut-turn-note\nissue: ALPHA-1060\ndeath: disk_limit\ntest_database_counted: true\nYour previous turn on this task was interrupted. Your process ended because the kubelet evicted the pod tfebhzexx bppci oobehwtyb cdtp. Your tool calls in flight were never answered. The daemon has no report of the background work of that turn. So the subagents and background jobs of that turn are gone. Every other subagent and background job that you started in that process is gone too. No result of that work will come to you. Your transcript does not say so. Before you do any of that work again, check what it already did. Then continue the task.",
+      "spans": [
+        {
+          "part": "kept",
+          "kept_by": "dispatch://INFRA-3353's R2",
+          "start": 84,
+          "end": 637
+        }
+      ]
+    },
+    {
+      "kind": "cut-turn-note",
+      "variant": "cut-turn-plain-death",
+      "sample": 2,
+      "reader": "architect",
+      "form": "task",
+      "urgency": "",
+      "issue": "BRAVO-2060",
+      "text": "kind: cut-turn-note\nissue: BRAVO-2060\ndeath: disk_request\nYour previous turn on this task was interrupted. Your process ended because the kubelet evicted the pod viowcvqo zjanqbb wspco ctnvp y. Your tool calls in flight were never answered. The daemon has no report of the background work of that turn. So the subagents and background jobs of that turn are gone. Every other subagent and background job that you started in that process is gone too. No result of that work will come to you. Your transcript does not say so. Before you do any of that work again, check what it already did. Then continue the task.",
+      "spans": [
+        {
+          "part": "kept",
+          "kept_by": "dispatch://INFRA-3353's R2",
+          "start": 58,
+          "end": 611
+        }
+      ]
+    },
+    {
       "kind": "abandoned-session-note",
       "variant": "controller",
       "sample": 1,
@@ -2509,6 +2565,26 @@
       "text": "kind: out-of-memory-note\nissue: BRAVO-2060\nreason: OOMKilled\nread_before_heavy_work: \"skill://legion-worker/references/tools.md\""
     },
     {
+      "kind": "out-of-memory-note",
+      "variant": "out-of-memory-limit",
+      "sample": 1,
+      "reader": "implementer",
+      "form": "task",
+      "urgency": "",
+      "issue": "ALPHA-1060",
+      "text": "kind: out-of-memory-note\nissue: ALPHA-1060\nread_before_heavy_work: \"skill://legion-worker/references/tools.md\""
+    },
+    {
+      "kind": "out-of-memory-note",
+      "variant": "out-of-memory-limit",
+      "sample": 2,
+      "reader": "architect",
+      "form": "task",
+      "urgency": "",
+      "issue": "BRAVO-2060",
+      "text": "kind: out-of-memory-note\nissue: BRAVO-2060\nread_before_heavy_work: \"skill://legion-worker/references/tools.md\""
+    },
+    {
       "kind": "provider-error-note",
       "variant": "no-status",
       "sample": 1,
@@ -2547,6 +2623,26 @@
       "urgency": "",
       "issue": "BRAVO-2060",
       "text": "kind: provider-error-note\nissue: BRAVO-2060\nhttp_status: 503"
+    },
+    {
+      "kind": "sent-again-note",
+      "variant": "sent-again",
+      "sample": 1,
+      "reader": "reviewer",
+      "form": "task",
+      "urgency": "",
+      "issue": "ALPHA-1060",
+      "text": "kind: sent-again-note\nissue: ALPHA-1060\nread_as: ended\nprocess: running"
+    },
+    {
+      "kind": "sent-again-note",
+      "variant": "sent-again",
+      "sample": 2,
+      "reader": "controller",
+      "form": "task",
+      "urgency": "",
+      "issue": "BRAVO-2060",
+      "text": "kind: sent-again-note\nissue: BRAVO-2060\nread_as: ended\nprocess: running"
     },
     {
       "kind": "phase-finished",
@@ -3002,6 +3098,92 @@
           "startFailure": "kdrmsnl bgkkgudr hieaeli kukjj"
         },
         "look": 5
+      }
+    },
+    {
+      "kind": "worker-died",
+      "variant": "merge-forward-own",
+      "sample": 1,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "ALPHA-1100",
+      "summary": "worker-died on ALPHA-1100",
+      "payload": {
+        "kind": "worker-died",
+        "role": "implementer",
+        "phase": "planning",
+        "issue": "ALPHA-1100",
+        "failure": {
+          "cause": "launch_failures",
+          "detail": "tbaofc wxevwpxnm sag vad hrwpcagn mxksncxp sct mgvfhyd shfbcwzas bzdt gder qvrmqmbej oviag",
+          "launchFailures": {
+            "count": 3,
+            "limit": 4
+          },
+          "deaths": {
+            "count": 1,
+            "limit": 5
+          },
+          "promptFailures": {
+            "count": 0,
+            "limit": 3
+          },
+          "promptRetires": {
+            "count": 1,
+            "limit": 2
+          },
+          "death": "xcgax ulfpcyfbo egqjqvsvy bsvfoclm kejby",
+          "startFailure": "filutejox sie aimb jaxjulucu l"
+        },
+        "working": "planning",
+        "nothing_held": true,
+        "owed_merge_base": "main-bbsn",
+        "owed_merge_head": "468b2a8251a9c423a2e60c800e7097cb46ceca8d",
+        "merge_forward_own": "planner"
+      }
+    },
+    {
+      "kind": "worker-died",
+      "variant": "merge-forward-own",
+      "sample": 2,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "BRAVO-2100",
+      "summary": "worker-died on BRAVO-2100",
+      "payload": {
+        "kind": "worker-died",
+        "role": "implementer",
+        "phase": "testing",
+        "issue": "BRAVO-2100",
+        "failure": {
+          "cause": "launch_failures",
+          "detail": "onamjxykr yhgqhp pyekqrb zlsm ngvtmomwl iqmqj ijfree zrmsqtwhl keo fiiypsjzr efs xsdotk wy",
+          "launchFailures": {
+            "count": 4,
+            "limit": 5
+          },
+          "deaths": {
+            "count": 2,
+            "limit": 5
+          },
+          "promptFailures": {
+            "count": 0,
+            "limit": 3
+          },
+          "promptRetires": {
+            "count": 1,
+            "limit": 2
+          },
+          "death": "kgntl nisu gouifpik wphxgso euoystl iiez",
+          "startFailure": "kdrmsnl bgkkgudr hieaeli kukjj"
+        },
+        "working": "testing",
+        "nothing_held": true,
+        "owed_merge_base": "main-syub",
+        "owed_merge_head": "2ea96ed3a7a3fbc2ace937894207276cc94a6aa3",
+        "merge_forward_own": "tester"
       }
     },
     {
@@ -4166,6 +4348,7 @@
         "default_branch": "main-nuktl",
         "reaches": "reached",
         "through": "alpha-works/alpha-tower#911",
+        "through_base": "release-heln ",
         "production_check": true
       }
     },
@@ -4188,6 +4371,7 @@
         "default_branch": "main-mqwwt",
         "reaches": "reached",
         "through": "bravo-labs/bravo-yard#912",
+        "through_base": "release-yfwqy",
         "production_check": true
       }
     },
@@ -4357,6 +4541,7 @@
       "payload": {
         "kind": "pull-request-missing",
         "issue": "ALPHA-1100",
+        "topic": "notifications.role.legion-alpha-alpha-1100-implementer",
         "handoff_commit": "1c9b55605200c30c59c9c007466e631766ce6894",
         "repo": "alpha-works/alpha-tower",
         "branch": "legion/ALPHA-1100"
@@ -4374,6 +4559,7 @@
       "payload": {
         "kind": "pull-request-missing",
         "issue": "BRAVO-2100",
+        "topic": "notifications.role.legion-bravo-bravo-2100-implementer",
         "handoff_commit": "9254a9bfa3f1ef758be3b616982ff4fa54d76570",
         "repo": "bravo-labs/bravo-yard",
         "branch": "legion/BRAVO-2100"
@@ -11373,7 +11559,43 @@
             "lastStep": "2026-11-18T08:31:00Z",
             "silent": "59m0s"
           }
-        ]
+        ],
+        "slots": {
+          "inUse": 5,
+          "cap": 4,
+          "p0": 1,
+          "working": {
+            "count": 1,
+            "oldest": "2026-11-18T10:41:00Z"
+          },
+          "stopped": {
+            "count": 1
+          },
+          "person": {
+            "count": 1,
+            "oldest": "2026-11-18T10:42:00Z"
+          },
+          "issue": {
+            "count": 1,
+            "oldest": "2026-11-18T10:43:00Z"
+          },
+          "idle": {
+            "count": 1,
+            "oldest": "2026-11-18T10:44:00Z"
+          },
+          "waitOnlyForSlot": {
+            "count": 1,
+            "oldest": "2026-11-18T10:45:00Z"
+          },
+          "startedWithoutSlot": {
+            "count": 2,
+            "oldest": "2026-11-18T10:46:00Z"
+          },
+          "belowFirstWaiting": {
+            "count": 3,
+            "first": "ALPHA-1205"
+          }
+        }
       }
     },
     {
@@ -12695,7 +12917,43 @@
             "lastStep": "2027-04-07T15:46:00Z",
             "silent": "59m0s"
           }
-        ]
+        ],
+        "slots": {
+          "inUse": 6,
+          "cap": 5,
+          "p0": 2,
+          "working": {
+            "count": 2,
+            "oldest": "2027-04-07T17:56:00Z"
+          },
+          "stopped": {
+            "count": 1
+          },
+          "person": {
+            "count": 1,
+            "oldest": "2027-04-07T17:57:00Z"
+          },
+          "issue": {
+            "count": 1,
+            "oldest": "2027-04-07T17:58:00Z"
+          },
+          "idle": {
+            "count": 1,
+            "oldest": "2027-04-07T17:59:00Z"
+          },
+          "waitOnlyForSlot": {
+            "count": 2,
+            "oldest": "2027-04-07T18:00:00Z"
+          },
+          "startedWithoutSlot": {
+            "count": 3,
+            "oldest": "2027-04-07T18:01:00Z"
+          },
+          "belowFirstWaiting": {
+            "count": 4,
+            "first": "BRAVO-2205"
+          }
+        }
       }
     },
     {

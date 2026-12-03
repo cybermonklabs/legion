@@ -17,7 +17,7 @@ import (
 // the operator wrote it.
 func TestAnOperatorsTaskBehindACutTurnNoteGoesAsTheOperatorWroteIt(t *testing.T) {
 	const issue, cause = "LEGION-208", "the pod was replaced"
-	note := partText(CutTurnNote(issue, cause))
+	note := partText(CutTurnNote(issue, EndedWork{Cause: cause}))
 	for _, task := range []string{
 		"Compare the two runs:\n<details>\nfirst run\n</details>\n<details>\nsecond run\n</details>",
 		"Read this first.\n<summary>\nthe tests pass\n</summary>\nThe <summary> above is my own.",

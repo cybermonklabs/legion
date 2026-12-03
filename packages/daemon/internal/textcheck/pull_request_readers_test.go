@@ -122,7 +122,7 @@ var pullRequestReaders = map[readerSite]pullRequestReader{
 		test: "TestAConflictOfATaskThatDoesNotMergeIsAskedForItsOwnPullRequest"},
 	{file: "internal/workflow/merge_forward.go", fn: "Engine.holdSentWorker"}: {reads: []string{"PullRequestRow"}, class: theIssues, part: "P4",
 		test: "TestAConflictOfATaskThatDoesNotMergeIsAskedForItsOwnPullRequest"},
-	{file: "internal/workflow/merge_forward.go", fn: "askAgain"}: {reads: []string{"PullRequest"}, class: theIssues, part: "P4",
+	{file: "internal/workflow/merge_forward.go", fn: "askAgain"}: {reads: []string{"PullRequestRow"}, class: theIssues, part: "P4",
 		test: "TestAConflictOfATaskThatDoesNotMergeIsAskedForItsOwnPullRequest"},
 	{file: "internal/workflow/merge_forward.go", fn: "recordAskEnd"}: {reads: []string{"TaskPullRequests"}, class: itsNumber, part: "P2",
 		test: "TestAnAskEndAndAConflictConfirmWriteOnlyTheirOwnTasksRow"},

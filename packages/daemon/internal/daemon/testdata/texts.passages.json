@@ -2728,7 +2728,7 @@
       "sentence": "Pull request #%d merged into `%s`. This merge closes nothing and moves no phase.",
       "reader": "architect",
       "file": "go/architect-common.md",
-      "quote": "A `pr-merged-into-base` notice is an issue's pull request merged into a branch that is not the repository's default branch: the merge closes nothing and moves no phase"
+      "quote": "A `pr-merged-into-base` notice is an issue's pull request merged into a non-default branch that the daemon records as the head of another Legion issue's pull request in the same project and repository: the merge closes nothing and moves no phase"
     },
     {
       "kind": "pr-merged-into-base",
@@ -2746,10 +2746,10 @@
     },
     {
       "kind": "pr-merged-into-base",
-      "sentence": " The change reached the default branch `%s` through pull request #%d's merge.",
+      "sentence": " The change reached `%s` through pull request #%d's merge.",
       "reader": "architect",
       "file": "go/architect-common.md",
-      "quote": "`reached`: the merge of the pull request that `through` names carried it there."
+      "quote": "`reached`: the merge of the pull request that `through` names carried it to the branch that `through_base` names, the default branch or a branch not recorded for another issue's pull request."
     },
     {
       "kind": "pr-merged-into-base",
@@ -2767,10 +2767,10 @@
     },
     {
       "kind": "pr-merged-into-base",
-      "sentence": " The change reaches the default branch `%s` through a later merge of `%s`, directly or through later base merges.",
+      "sentence": " A later merge of `%s` can carry the change to the default branch `%s`, directly or through later base merges.",
       "reader": "architect",
       "file": "go/architect-common.md",
-      "quote": "`later`: it reaches it through a later merge of the branch that `waits_for` names, directly or through later base merges."
+      "quote": "`later`: a later merge of the branch that `waits_for` names can carry it to the default branch, directly or through later base merges."
     },
     {
       "kind": "pr-merged-into-base",
@@ -2781,24 +2781,24 @@
     },
     {
       "kind": "pr-merged-into-base",
-      "sentence": " The production check uses pull request #%d's merge into the default branch `%s`.",
+      "sentence": " The production check uses pull request #%d's merge into `%s`.",
       "reader": "architect",
       "file": "go/architect-common.md",
-      "quote": "with `reached` it uses the merge of the pull request that `through` names into the default branch"
+      "quote": "with `reached` it uses the merge of the pull request that `through` names into `through_base`"
     },
     {
       "kind": "pr-merged-into-base",
-      "sentence": " The production check waits for a later merge of `%s` into the default branch, directly or through later base merges.",
+      "sentence": " The production check waits for a later merge of `%s` that reaches `%s` or a branch not recorded for another issue's pull request, directly or through later base merges.",
       "reader": "architect",
       "file": "go/architect-common.md",
-      "quote": "and with `later`, `older` or `unordered` it waits for `waits_for` to merge into the default branch, directly or through later base merges, and with `older` or `unordered` for a merge of it later than the recorded one."
+      "quote": "and with `later`, `older` or `unordered` it waits for `waits_for` to merge into the default branch or a branch not recorded for another issue's pull request, directly or through later base merges, and with `older` or `unordered` for a merge of it later than the recorded one."
     },
     {
       "kind": "pr-merged-into-base",
-      "sentence": " The production check waits for `%s` to merge into the default branch `%s`, directly or through later base merges.",
+      "sentence": " The production check waits for `%s` to merge into `%s` or a branch not recorded for another issue's pull request, directly or through later base merges.",
       "reader": "architect",
       "file": "go/architect-common.md",
-      "quote": "and with `later`, `older` or `unordered` it waits for `waits_for` to merge into the default branch, directly or through later base merges"
+      "quote": "and with `later`, `older` or `unordered` it waits for `waits_for` to merge into the default branch or a branch not recorded for another issue's pull request, directly or through later base merges"
     },
     {
       "kind": "pr-merged-into-base",
@@ -2809,14 +2809,14 @@
     },
     {
       "kind": "pull-request-missing",
-      "sentence": "Tell its implementer (envoy_publish to its role topic) to open the pull request from %s; the daemon records it and moves %s to the next step of its task once it is open. ",
+      "sentence": "Tell its implementer (envoy_publish to `%s%s`) to open the pull request from %s; the daemon records it and moves %s to the next step of its task once it is open. ",
       "reader": "architect",
       "file": "go/architect-common.md",
-      "quote": "Tell the implementer with `envoy_publish` to its role topic to open the pull request from that branch."
+      "quote": "Tell the implementer with `envoy_publish` to the topic the notice names (`topic`), the role topic of the claim that works the implementer's step, to open the pull request from that branch."
     },
     {
       "kind": "pull-request-missing",
-      "sentence": "Tell its implementer (envoy_publish to its role topic) to open the pull request from %s; the daemon records it and moves %s to the next step of its task once it is open. ",
+      "sentence": "Tell its implementer (envoy_publish to `%s%s`) to open the pull request from %s; the daemon records it and moves %s to the next step of its task once it is open. ",
       "reader": "architect",
       "file": "go/architect-common.md",
       "quote": "Once it is open, the daemon records it and moves the issue to the task's next step."
@@ -10030,6 +10030,307 @@
       "reader": "controller",
       "file": "roles/controller-root.md",
       "quote": "What comes due then may be nothing at all, or not that launch, since a suspension waiting for the claim, the lifecycle recheck every launch makes, the tree's close, a take-back the store refuses, a launch whose own write or start the daemon cannot make, and an operator's task that runs the launch before it is due can each change it."
+    },
+    {
+      "kind": "relaunch-note",
+      "sentence": "That limit counts each role's home, /tmp and /var/tmp, the container's logs and what is written in the container's own layer.",
+      "reader": "planner",
+      "file": "go/worker-common.md",
+      "quote": "With `death: disk_limit`, that limit counts each role's home, /tmp and /var/tmp, the container's logs and what is written in the container's own layer."
+    },
+    {
+      "kind": "relaunch-note",
+      "sentence": "That limit counts each role's home, /tmp and /var/tmp, the container's logs and what is written in the container's own layer.",
+      "reader": "implementer",
+      "file": "go/worker-common.md",
+      "quote": "With `death: disk_limit`, that limit counts each role's home, /tmp and /var/tmp, the container's logs and what is written in the container's own layer."
+    },
+    {
+      "kind": "relaunch-note",
+      "sentence": "That limit counts each role's home, /tmp and /var/tmp, the container's logs and what is written in the container's own layer.",
+      "reader": "tester",
+      "file": "go/worker-common.md",
+      "quote": "With `death: disk_limit`, that limit counts each role's home, /tmp and /var/tmp, the container's logs and what is written in the container's own layer."
+    },
+    {
+      "kind": "relaunch-note",
+      "sentence": "That limit counts each role's home, /tmp and /var/tmp, the container's logs and what is written in the container's own layer.",
+      "reader": "reviewer",
+      "file": "go/worker-common.md",
+      "quote": "With `death: disk_limit`, that limit counts each role's home, /tmp and /var/tmp, the container's logs and what is written in the container's own layer."
+    },
+    {
+      "kind": "relaunch-note",
+      "sentence": "That limit counts each role's home, /tmp and /var/tmp, the container's logs and what is written in the container's own layer.",
+      "reader": "merger",
+      "file": "go/worker-common.md",
+      "quote": "With `death: disk_limit`, that limit counts each role's home, /tmp and /var/tmp, the container's logs and what is written in the container's own layer."
+    },
+    {
+      "kind": "relaunch-note",
+      "sentence": "That limit counts each role's home, /tmp and /var/tmp, the container's logs and what is written in the container's own layer.",
+      "reader": "architect",
+      "file": "go/architect-common.md",
+      "quote": "With `death: disk_limit`, that limit counts each role's home, /tmp and /var/tmp, the container's logs and what is written in the container's own layer."
+    },
+    {
+      "kind": "relaunch-note",
+      "sentence": "It also counts the pod's test database, which fills up with the databases test runs make and never drop. Drop each database a test run makes when the run ends.",
+      "reader": "planner",
+      "file": "go/worker-common.md",
+      "quote": "With `test_database_counted: true` it also counts the pod's test database, which fills up with the databases test runs make and never drop: drop each database a test run makes when the run ends."
+    },
+    {
+      "kind": "relaunch-note",
+      "sentence": "It also counts the pod's test database, which fills up with the databases test runs make and never drop. Drop each database a test run makes when the run ends.",
+      "reader": "implementer",
+      "file": "go/worker-common.md",
+      "quote": "With `test_database_counted: true` it also counts the pod's test database, which fills up with the databases test runs make and never drop: drop each database a test run makes when the run ends."
+    },
+    {
+      "kind": "relaunch-note",
+      "sentence": "It also counts the pod's test database, which fills up with the databases test runs make and never drop. Drop each database a test run makes when the run ends.",
+      "reader": "tester",
+      "file": "go/worker-common.md",
+      "quote": "With `test_database_counted: true` it also counts the pod's test database, which fills up with the databases test runs make and never drop: drop each database a test run makes when the run ends."
+    },
+    {
+      "kind": "relaunch-note",
+      "sentence": "It also counts the pod's test database, which fills up with the databases test runs make and never drop. Drop each database a test run makes when the run ends.",
+      "reader": "reviewer",
+      "file": "go/worker-common.md",
+      "quote": "With `test_database_counted: true` it also counts the pod's test database, which fills up with the databases test runs make and never drop: drop each database a test run makes when the run ends."
+    },
+    {
+      "kind": "relaunch-note",
+      "sentence": "It also counts the pod's test database, which fills up with the databases test runs make and never drop. Drop each database a test run makes when the run ends.",
+      "reader": "merger",
+      "file": "go/worker-common.md",
+      "quote": "With `test_database_counted: true` it also counts the pod's test database, which fills up with the databases test runs make and never drop: drop each database a test run makes when the run ends."
+    },
+    {
+      "kind": "relaunch-note",
+      "sentence": "It also counts the pod's test database, which fills up with the databases test runs make and never drop. Drop each database a test run makes when the run ends.",
+      "reader": "architect",
+      "file": "go/architect-common.md",
+      "quote": "With `test_database_counted: true` it also counts the pod's test database, which fills up with the databases test runs make and never drop: drop each database a test run makes when the run ends."
+    },
+    {
+      "kind": "relaunch-note",
+      "sentence": "Keep large files under $TMPDIR, on the issue's volume.",
+      "reader": "planner",
+      "file": "go/worker-common.md",
+      "quote": "With `death: disk_limit` or `death: disk_request`, keep large files under $TMPDIR, on the issue's volume."
+    },
+    {
+      "kind": "relaunch-note",
+      "sentence": "Keep large files under $TMPDIR, on the issue's volume.",
+      "reader": "implementer",
+      "file": "go/worker-common.md",
+      "quote": "With `death: disk_limit` or `death: disk_request`, keep large files under $TMPDIR, on the issue's volume."
+    },
+    {
+      "kind": "relaunch-note",
+      "sentence": "Keep large files under $TMPDIR, on the issue's volume.",
+      "reader": "tester",
+      "file": "go/worker-common.md",
+      "quote": "With `death: disk_limit` or `death: disk_request`, keep large files under $TMPDIR, on the issue's volume."
+    },
+    {
+      "kind": "relaunch-note",
+      "sentence": "Keep large files under $TMPDIR, on the issue's volume.",
+      "reader": "reviewer",
+      "file": "go/worker-common.md",
+      "quote": "With `death: disk_limit` or `death: disk_request`, keep large files under $TMPDIR, on the issue's volume."
+    },
+    {
+      "kind": "relaunch-note",
+      "sentence": "Keep large files under $TMPDIR, on the issue's volume.",
+      "reader": "merger",
+      "file": "go/worker-common.md",
+      "quote": "With `death: disk_limit` or `death: disk_request`, keep large files under $TMPDIR, on the issue's volume."
+    },
+    {
+      "kind": "relaunch-note",
+      "sentence": "Keep large files under $TMPDIR, on the issue's volume.",
+      "reader": "architect",
+      "file": "go/architect-common.md",
+      "quote": "With `death: disk_limit` or `death: disk_request`, keep large files under $TMPDIR, on the issue's volume."
+    },
+    {
+      "kind": "cut-turn-note",
+      "sentence": "That limit counts each role's home, /tmp and /var/tmp, the container's logs and what is written in the container's own layer.",
+      "reader": "planner",
+      "file": "go/worker-common.md",
+      "quote": "With `death: disk_limit`, that limit counts each role's home, /tmp and /var/tmp, the container's logs and what is written in the container's own layer."
+    },
+    {
+      "kind": "cut-turn-note",
+      "sentence": "That limit counts each role's home, /tmp and /var/tmp, the container's logs and what is written in the container's own layer.",
+      "reader": "implementer",
+      "file": "go/worker-common.md",
+      "quote": "With `death: disk_limit`, that limit counts each role's home, /tmp and /var/tmp, the container's logs and what is written in the container's own layer."
+    },
+    {
+      "kind": "cut-turn-note",
+      "sentence": "That limit counts each role's home, /tmp and /var/tmp, the container's logs and what is written in the container's own layer.",
+      "reader": "tester",
+      "file": "go/worker-common.md",
+      "quote": "With `death: disk_limit`, that limit counts each role's home, /tmp and /var/tmp, the container's logs and what is written in the container's own layer."
+    },
+    {
+      "kind": "cut-turn-note",
+      "sentence": "That limit counts each role's home, /tmp and /var/tmp, the container's logs and what is written in the container's own layer.",
+      "reader": "reviewer",
+      "file": "go/worker-common.md",
+      "quote": "With `death: disk_limit`, that limit counts each role's home, /tmp and /var/tmp, the container's logs and what is written in the container's own layer."
+    },
+    {
+      "kind": "cut-turn-note",
+      "sentence": "That limit counts each role's home, /tmp and /var/tmp, the container's logs and what is written in the container's own layer.",
+      "reader": "merger",
+      "file": "go/worker-common.md",
+      "quote": "With `death: disk_limit`, that limit counts each role's home, /tmp and /var/tmp, the container's logs and what is written in the container's own layer."
+    },
+    {
+      "kind": "cut-turn-note",
+      "sentence": "That limit counts each role's home, /tmp and /var/tmp, the container's logs and what is written in the container's own layer.",
+      "reader": "architect",
+      "file": "go/architect-common.md",
+      "quote": "With `death: disk_limit`, that limit counts each role's home, /tmp and /var/tmp, the container's logs and what is written in the container's own layer."
+    },
+    {
+      "kind": "cut-turn-note",
+      "sentence": "It also counts the pod's test database, which fills up with the databases test runs make and never drop. Drop each database a test run makes when the run ends.",
+      "reader": "planner",
+      "file": "go/worker-common.md",
+      "quote": "With `test_database_counted: true` it also counts the pod's test database, which fills up with the databases test runs make and never drop: drop each database a test run makes when the run ends."
+    },
+    {
+      "kind": "cut-turn-note",
+      "sentence": "It also counts the pod's test database, which fills up with the databases test runs make and never drop. Drop each database a test run makes when the run ends.",
+      "reader": "implementer",
+      "file": "go/worker-common.md",
+      "quote": "With `test_database_counted: true` it also counts the pod's test database, which fills up with the databases test runs make and never drop: drop each database a test run makes when the run ends."
+    },
+    {
+      "kind": "cut-turn-note",
+      "sentence": "It also counts the pod's test database, which fills up with the databases test runs make and never drop. Drop each database a test run makes when the run ends.",
+      "reader": "tester",
+      "file": "go/worker-common.md",
+      "quote": "With `test_database_counted: true` it also counts the pod's test database, which fills up with the databases test runs make and never drop: drop each database a test run makes when the run ends."
+    },
+    {
+      "kind": "cut-turn-note",
+      "sentence": "It also counts the pod's test database, which fills up with the databases test runs make and never drop. Drop each database a test run makes when the run ends.",
+      "reader": "reviewer",
+      "file": "go/worker-common.md",
+      "quote": "With `test_database_counted: true` it also counts the pod's test database, which fills up with the databases test runs make and never drop: drop each database a test run makes when the run ends."
+    },
+    {
+      "kind": "cut-turn-note",
+      "sentence": "It also counts the pod's test database, which fills up with the databases test runs make and never drop. Drop each database a test run makes when the run ends.",
+      "reader": "merger",
+      "file": "go/worker-common.md",
+      "quote": "With `test_database_counted: true` it also counts the pod's test database, which fills up with the databases test runs make and never drop: drop each database a test run makes when the run ends."
+    },
+    {
+      "kind": "cut-turn-note",
+      "sentence": "It also counts the pod's test database, which fills up with the databases test runs make and never drop. Drop each database a test run makes when the run ends.",
+      "reader": "architect",
+      "file": "go/architect-common.md",
+      "quote": "With `test_database_counted: true` it also counts the pod's test database, which fills up with the databases test runs make and never drop: drop each database a test run makes when the run ends."
+    },
+    {
+      "kind": "cut-turn-note",
+      "sentence": "Keep large files under $TMPDIR, on the issue's volume.",
+      "reader": "planner",
+      "file": "go/worker-common.md",
+      "quote": "With `death: disk_limit` or `death: disk_request`, keep large files under $TMPDIR, on the issue's volume."
+    },
+    {
+      "kind": "cut-turn-note",
+      "sentence": "Keep large files under $TMPDIR, on the issue's volume.",
+      "reader": "implementer",
+      "file": "go/worker-common.md",
+      "quote": "With `death: disk_limit` or `death: disk_request`, keep large files under $TMPDIR, on the issue's volume."
+    },
+    {
+      "kind": "cut-turn-note",
+      "sentence": "Keep large files under $TMPDIR, on the issue's volume.",
+      "reader": "tester",
+      "file": "go/worker-common.md",
+      "quote": "With `death: disk_limit` or `death: disk_request`, keep large files under $TMPDIR, on the issue's volume."
+    },
+    {
+      "kind": "cut-turn-note",
+      "sentence": "Keep large files under $TMPDIR, on the issue's volume.",
+      "reader": "reviewer",
+      "file": "go/worker-common.md",
+      "quote": "With `death: disk_limit` or `death: disk_request`, keep large files under $TMPDIR, on the issue's volume."
+    },
+    {
+      "kind": "cut-turn-note",
+      "sentence": "Keep large files under $TMPDIR, on the issue's volume.",
+      "reader": "merger",
+      "file": "go/worker-common.md",
+      "quote": "With `death: disk_limit` or `death: disk_request`, keep large files under $TMPDIR, on the issue's volume."
+    },
+    {
+      "kind": "cut-turn-note",
+      "sentence": "Keep large files under $TMPDIR, on the issue's volume.",
+      "reader": "architect",
+      "file": "go/architect-common.md",
+      "quote": "With `death: disk_limit` or `death: disk_request`, keep large files under $TMPDIR, on the issue's volume."
+    },
+    {
+      "kind": "sent-again-note",
+      "sentence": "This task is sent to you again because the daemon wrongly read your process as ended; your process did not end, so carry on from where your conversation stands.",
+      "reader": "planner",
+      "file": "go/worker-common.md",
+      "quote": "A `sent-again-note` says that the daemon read your process as ended (`read_as: ended`) while it ran on (`process: running`), and sends you the task again: your process did not end, so carry on from where your conversation stands."
+    },
+    {
+      "kind": "sent-again-note",
+      "sentence": "This task is sent to you again because the daemon wrongly read your process as ended; your process did not end, so carry on from where your conversation stands.",
+      "reader": "implementer",
+      "file": "go/worker-common.md",
+      "quote": "A `sent-again-note` says that the daemon read your process as ended (`read_as: ended`) while it ran on (`process: running`), and sends you the task again: your process did not end, so carry on from where your conversation stands."
+    },
+    {
+      "kind": "sent-again-note",
+      "sentence": "This task is sent to you again because the daemon wrongly read your process as ended; your process did not end, so carry on from where your conversation stands.",
+      "reader": "tester",
+      "file": "go/worker-common.md",
+      "quote": "A `sent-again-note` says that the daemon read your process as ended (`read_as: ended`) while it ran on (`process: running`), and sends you the task again: your process did not end, so carry on from where your conversation stands."
+    },
+    {
+      "kind": "sent-again-note",
+      "sentence": "This task is sent to you again because the daemon wrongly read your process as ended; your process did not end, so carry on from where your conversation stands.",
+      "reader": "reviewer",
+      "file": "go/worker-common.md",
+      "quote": "A `sent-again-note` says that the daemon read your process as ended (`read_as: ended`) while it ran on (`process: running`), and sends you the task again: your process did not end, so carry on from where your conversation stands."
+    },
+    {
+      "kind": "sent-again-note",
+      "sentence": "This task is sent to you again because the daemon wrongly read your process as ended; your process did not end, so carry on from where your conversation stands.",
+      "reader": "merger",
+      "file": "go/worker-common.md",
+      "quote": "A `sent-again-note` says that the daemon read your process as ended (`read_as: ended`) while it ran on (`process: running`), and sends you the task again: your process did not end, so carry on from where your conversation stands."
+    },
+    {
+      "kind": "sent-again-note",
+      "sentence": "This task is sent to you again because the daemon wrongly read your process as ended; your process did not end, so carry on from where your conversation stands.",
+      "reader": "architect",
+      "file": "go/architect-common.md",
+      "quote": "A `sent-again-note` says that the daemon read your process as ended (`read_as: ended`) while it ran on (`process: running`), and sends you the task again: your process did not end, so carry on from where your conversation stands."
+    },
+    {
+      "kind": "sent-again-note",
+      "sentence": "This task is sent to you again because the daemon wrongly read your process as ended; your process did not end, so carry on from where your conversation stands.",
+      "reader": "controller",
+      "file": "roles/controller-root.md",
+      "quote": "A `sent-again-note` says that the daemon read your process as ended (`read_as: ended`) while it ran on (`process: running`), and sends you the task again: your process did not end, so carry on from where your conversation stands."
     }
   ]
 }

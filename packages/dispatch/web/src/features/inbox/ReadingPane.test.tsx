@@ -5,8 +5,10 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { Node as ProseMirrorNode } from "prosemirror-model";
+import { type ReactNode, useEffect } from "react";
 import { MemoryRouter } from "react-router-dom";
 
+import { quietConsoleError } from "../../__tests__/act-warnings";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { realClock, tick } from "../../__tests__/fake-clock";
@@ -38,10 +40,12 @@ import { DocumentRuntime } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
 import { loadedEngine, warmMarkdownRenderer } from "../refs/markdown-engine";
 import { agentRow, plannerAgentRow } from "../threads/replies-fixture";
+import { SendStoppedError } from "../writes/keyed-write";
 import { AskHandOnLiveContext } from "./hand-on-live";
 import { installInboxApiMocks, issueAsk, mockAskReads } from "./inbox-fixture";
 import { DOCUMENT_SETTLE_MS } from "./PaneDocument";
 import { ReadingPane } from "./ReadingPane";
+import { ReadingViewSlotsContext } from "./reading-view-slots";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -286,14 +290,39 @@ function runtimeWith(
   };
 }
 
+/** Portal targets for the phone's strip and More, kept outside the pane as in the reading view. */
+function PhoneSlots({
+  children,
+  slots,
+}: {
+  children: ReactNode;
+  slots: { mark: HTMLElement; menu: HTMLElement };
+}) {
+  const { mark, menu } = slots;
+  useEffect(() => {
+    globalThis.document.body.append(mark, menu);
+    return () => {
+      mark.remove();
+      menu.remove();
+    };
+  }, [mark, menu]);
+  return (
+    <ReadingViewSlotsContext.Provider value={{ closeMenu: () => {}, mark, menu }}>
+      {children}
+    </ReadingViewSlotsContext.Provider>
+  );
+}
+
 function renderPane({
   ask,
   createEditor,
   seed = () => {},
+  slots = false,
 }: {
   ask: InboxRow;
   createEditor?: (inner: CreateEditor) => CreateEditor;
   seed?: (client: QueryClient) => void;
+  slots?: boolean;
 }) {
   const fake = fakeDocumentRuntime({ text: "The live document" });
   /** Each document the column opened a room for, in the order it opened them. */
@@ -316,25 +345,36 @@ function renderPane({
   const snoozeLiveness: (readonly [string, boolean])[] = [];
   /** Every registration a card's hand-on made, in order: `[askId, live]`. */
   const handOnLiveness: (readonly [string, boolean])[] = [];
-  const tree = (row: InboxRow) => (
-    <MemoryRouter>
-      <QueryClientProvider client={client}>
-        <DocumentRuntime.Provider value={runtime}>
-          <MarginProvider>
-            <AskHandOnLiveContext value={(askId, live) => handOnLiveness.push([askId, live])}>
-              <ReadingPane
-                onAnswered={(id) => answered.push(id)}
-                onAssignWrite={() => {}}
-                onSnoozeLive={(askId, live) => snoozeLiveness.push([askId, live])}
-                row={{ ask: row, kind: "ask" }}
-                viewer="alice"
-              />
-            </AskHandOnLiveContext>
-          </MarginProvider>
-        </DocumentRuntime.Provider>
-      </QueryClientProvider>
-    </MemoryRouter>
-  );
+  const targets = slots
+    ? {
+        mark: globalThis.document.createElement("span"),
+        menu: globalThis.document.createElement("div"),
+      }
+    : undefined;
+  const tree = (row: InboxRow) => {
+    const pane = (
+      <ReadingPane
+        onAnswered={(id) => answered.push(id)}
+        onAssignWrite={() => {}}
+        onSnoozeLive={(askId, live) => snoozeLiveness.push([askId, live])}
+        row={{ ask: row, kind: "ask" }}
+        viewer="alice"
+      />
+    );
+    return (
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <DocumentRuntime.Provider value={runtime}>
+            <MarginProvider>
+              <AskHandOnLiveContext value={(askId, live) => handOnLiveness.push([askId, live])}>
+                {targets === undefined ? pane : <PhoneSlots slots={targets}>{pane}</PhoneSlots>}
+              </AskHandOnLiveContext>
+            </MarginProvider>
+          </DocumentRuntime.Provider>
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+  };
   const view = render(tree(ask));
   return {
     answered,
@@ -344,6 +384,7 @@ function renderPane({
     rerender: (row: InboxRow) => view.rerender(tree(row)),
     runtime: fake,
     snoozeLiveness,
+    targets,
     view,
   };
 }
@@ -632,6 +673,609 @@ test("an approved document shows the approval it follows in place of the actions
     expect(screen.getByText(/Approved at version 3 on/)).toBeDefined();
   } finally {
     view.unmount();
+  }
+});
+
+/** The issue's Verification document, beside its spec (`document()`). */
+function verificationDocument(overrides: Partial<Artifact> = {}): Artifact {
+  return document({
+    id: "artifact-v",
+    name: "verification.md",
+    primary: false,
+    ref_key: "CORE-1/verification-md",
+    role: "verification",
+    slug: "verification-md",
+    ...overrides,
+  });
+}
+
+/** The Verification document's new version moves the request from version 1 to version 2
+ *  and stamps its revision. */
+function twoDocumentApproval(
+  approved?: NonNullable<InboxRow["approval"]>["approved"],
+  specVersion = 4
+): InboxRow {
+  return approvalAsk(undefined, {
+    approval: {
+      approved,
+      artifact_id: "artifact-1",
+      documents: [
+        {
+          artifact_id: "artifact-1",
+          name: "spec.md",
+          requested_version: specVersion,
+          version: specVersion,
+        },
+        { artifact_id: "artifact-v", name: "verification.md", requested_version: 1, version: 2 },
+      ],
+      name: "spec.md",
+      requested_version: specVersion,
+      version: specVersion,
+    },
+    edited_at: "2026-10-02T09:00:00Z",
+    question: `Approve spec.md (version ${specVersion}) and verification.md (version 1)?`,
+  });
+}
+
+/** The spec is approved and the Verification document is waiting at version 2. */
+function seedTwoDocuments(client: QueryClient, specVersion = 4): void {
+  seedDocument(
+    client,
+    document({
+      approval: { latest_version: specVersion, state: "approved", version: specVersion },
+      versions: [version(specVersion)],
+    }),
+    { [specVersion]: "# Spec\n\nThe spec.\n" }
+  );
+  seedDocument(
+    client,
+    verificationDocument({
+      approval: { ask_id: "ask-1", latest_version: 2, state: "awaiting" },
+      versions: [version(1), version(2)],
+    })
+  );
+}
+
+function renderPhonePane(options: Omit<Parameters<typeof renderPane>[0], "slots">) {
+  const pane = renderPane({ ...options, slots: true });
+  if (pane.targets === undefined) throw new Error("the phone slots were not created");
+  return { ...pane, ...pane.targets };
+}
+
+function phoneSpec(state: "approved" | "awaiting"): Artifact {
+  return document({
+    approval:
+      state === "approved"
+        ? { latest_version: 4, state, version: 4 }
+        : { latest_version: 4, state },
+    versions: [version(4)],
+  });
+}
+
+function seedPhoneSpec(client: QueryClient, state: "approved" | "awaiting"): void {
+  seedDocument(client, phoneSpec(state), { 3: "# Earlier spec\n", 4: "# Spec\n" });
+}
+
+function expectMore(
+  menu: HTMLElement,
+  { approve, earlier }: { approve: boolean; earlier: boolean }
+) {
+  expect(within(menu).queryAllByRole("button", { name: "Approve" })).toHaveLength(approve ? 1 : 0);
+  expect(within(menu).queryAllByText(/^Approved at version 3 on/)).toHaveLength(earlier ? 1 : 0);
+}
+
+function expectApprovedSpecChip(container: HTMLElement, version = 4): void {
+  const chip = within(container).getByRole("button", { name: `Approved v${version}` });
+  expect(chip).toHaveAttribute("aria-haspopup", "dialog");
+}
+
+/** The box under the request's question and its replies that holds the request's state and the
+ *  document (`FloorHeld`, `[data-approval-held]`). */
+function approvalItem(): HTMLElement {
+  const item = screen.getByTestId("inbox-pane").querySelector<HTMLElement>("[data-approval-held]");
+  if (item === null) throw new Error("the question has no box under it");
+  return item;
+}
+
+function expectNoApprovalState(container: HTMLElement): void {
+  expect(container.querySelector("[data-request-awaits]")).toBeNull();
+  expect(container.querySelector('button[aria-haspopup="dialog"]')).toBeNull();
+}
+
+function expectWaitingState(item: HTMLElement, label: string, readOut = label): HTMLElement {
+  const pill = within(item).getByText(label);
+  expect(pill).toHaveAttribute("data-request-awaits");
+  expect(pill).toHaveAttribute("title", readOut);
+  expect(pill.textContent).toBe(readOut);
+  expect(item.querySelector('button[aria-haspopup="dialog"]')).toBeNull();
+  return pill;
+}
+
+function expectUnknownSecondDocument(menu: HTMLElement): void {
+  const list = within(menu).getByRole("list", { name: "Documents of this request" });
+  expect(
+    within(list)
+      .getAllByRole("listitem")
+      .map((item) => item.textContent)
+  ).toEqual(["spec.md v4 · Approved", "verification.md v2"]);
+}
+
+test("on a phone the item shows no approval state until its document is read", async () => {
+  const read = Promise.withResolvers<Artifact>();
+  getArtifact.mockReturnValue(read.promise);
+  const { mark, menu, view } = renderPhonePane({
+    ask: approvalAsk(EARLIER_APPROVAL),
+    seed: (client) => {
+      client.setQueryData(["artifact", "artifact-1", "version", 3], versionText(3, "# Earlier"));
+      client.setQueryData(["artifact", "artifact-1", "version", 4], versionText(4, "# Spec"));
+    },
+  });
+  try {
+    await waitFor(() => expect(getArtifact).toHaveBeenCalledWith("artifact-1"));
+    const item = approvalItem();
+    expectNoApprovalState(item);
+    expectNoApprovalState(mark);
+    expectMore(menu, { approve: false, earlier: false });
+    expect(within(menu).queryByRole("list", { name: "Documents of this request" })).toBeNull();
+    expect(menu.querySelector('button[aria-haspopup="dialog"]')).toBeNull();
+    await act(async () => read.resolve(phoneSpec("approved")));
+    await within(item).findByRole("button", { name: "Approved v4" });
+    expectNoApprovalState(mark);
+  } finally {
+    view.unmount();
+    read.resolve(phoneSpec("approved"));
+  }
+});
+
+test("on a phone the item of a one-document request shows a chip that opens the document's reviews", async () => {
+  const { mark, menu, view } = renderPhonePane({
+    ask: approvalAsk(EARLIER_APPROVAL),
+    seed: (client) => {
+      seedPhoneSpec(client, "awaiting");
+      client.setQueryData(["artifact-reviews", "artifact-1"], []);
+    },
+  });
+  try {
+    expectMore(menu, { approve: true, earlier: false });
+    const headerChip = within(menu).getByRole("button", { name: "Awaiting approval" });
+    expect(headerChip).toHaveAttribute("aria-haspopup", "dialog");
+    expect(headerChip).not.toHaveAttribute("title");
+    const item = approvalItem();
+    const chip = await within(item).findByRole("button", { name: "Awaiting approval" });
+    expect(chip).toHaveAttribute("aria-haspopup", "dialog");
+    expect(chip).not.toHaveAttribute("title");
+    expect(item.querySelector("[data-request-awaits]")).toBeNull();
+    expectNoApprovalState(mark);
+    await userEvent.setup().click(chip);
+    expect(screen.getByRole("dialog", { name: "Reviews" })).toHaveTextContent("No reviews yet.");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("on a phone the item of an approved one-document request shows its chip", async () => {
+  const { mark, menu, view } = renderPhonePane({
+    ask: approvalAsk(EARLIER_APPROVAL),
+    seed: (client) => seedPhoneSpec(client, "approved"),
+  });
+  try {
+    const item = approvalItem();
+    await within(item).findByRole("button", { name: "Approved v4" });
+    expectApprovedSpecChip(item);
+    expectNoApprovalState(mark);
+    expectMore(menu, { approve: false, earlier: true });
+  } finally {
+    view.unmount();
+  }
+});
+
+test("on a phone the item shows no approval state while the second document is still being read", async () => {
+  const read = Promise.withResolvers<Artifact>();
+  const verification = verificationDocument({
+    approval: { latest_version: 2, state: "awaiting" },
+    versions: [version(2)],
+  });
+  getArtifact.mockReturnValue(read.promise);
+  const { mark, menu, view } = renderPhonePane({
+    ask: twoDocumentApproval(EARLIER_APPROVAL),
+    seed: (client) => seedPhoneSpec(client, "approved"),
+  });
+  try {
+    await waitFor(() => expect(getArtifact).toHaveBeenCalledWith("artifact-v"));
+    const item = approvalItem();
+    await within(item).findByLabelText("Document version 4");
+    expectUnknownSecondDocument(menu);
+    expectNoApprovalState(item);
+    expectNoApprovalState(mark);
+    expectMore(menu, { approve: false, earlier: false });
+
+    await act(async () => read.resolve(verification));
+    await within(item).findByText("Verification v2");
+    expectWaitingState(item, "Verification v2", "Verification v2 awaits you");
+    expectNoApprovalState(mark);
+    expectMore(menu, { approve: true, earlier: false });
+    expectApprovedSpecChip(menu);
+  } finally {
+    view.unmount();
+    read.resolve(verification);
+  }
+});
+
+test("on a phone the item names the waiting lead document while the second is still being read", async () => {
+  const read = Promise.withResolvers<Artifact>();
+  getArtifact.mockReturnValue(read.promise);
+  const { mark, menu, view } = renderPhonePane({
+    ask: twoDocumentApproval(EARLIER_APPROVAL),
+    seed: (client) => seedPhoneSpec(client, "awaiting"),
+  });
+  try {
+    await waitFor(() => expect(getArtifact).toHaveBeenCalledWith("artifact-v"));
+    const item = approvalItem();
+    await within(item).findByText("Spec v4");
+    expectWaitingState(item, "Spec v4", "Spec v4 awaits you");
+    expectNoApprovalState(mark);
+    expectMore(menu, { approve: true, earlier: false });
+  } finally {
+    view.unmount();
+    read.resolve(verificationDocument());
+  }
+});
+
+test("on a phone the item shows Verification v2, not Approved, when the spec is approved at v1", async () => {
+  const { mark, menu, view } = renderPhonePane({
+    ask: twoDocumentApproval(undefined, 1),
+    seed: (client) => seedTwoDocuments(client, 1),
+  });
+  try {
+    const item = approvalItem();
+    expect(screen.getByTestId("pane-approval-question")).toHaveTextContent(
+      "Approve spec.md (version 1) and verification.md (version 1)?"
+    );
+    const drawn = await within(item).findByLabelText("Document version 1");
+    const pill = expectWaitingState(item, "Verification v2", "Verification v2 awaits you");
+    expect(pill.compareDocumentPosition(drawn) & Node.DOCUMENT_POSITION_FOLLOWING).toBeGreaterThan(
+      0
+    );
+    expect(item).not.toHaveTextContent("Approved");
+    expectNoApprovalState(mark);
+    expectMore(menu, { approve: true, earlier: false });
+    expectApprovedSpecChip(menu, 1);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("on a phone the item counts the documents that wait", async () => {
+  const { mark, menu, view } = renderPhonePane({
+    ask: twoDocumentApproval(EARLIER_APPROVAL),
+    seed: (client) => {
+      seedTwoDocuments(client);
+      seedPhoneSpec(client, "awaiting");
+    },
+  });
+  try {
+    const item = approvalItem();
+    await within(item).findByText("2 await you");
+    expectWaitingState(item, "2 await you");
+    expectNoApprovalState(mark);
+    expectMore(menu, { approve: true, earlier: false });
+  } finally {
+    view.unmount();
+  }
+});
+
+test("on a phone the item shows the lead chip when all documents are approved", async () => {
+  const { mark, menu, view } = renderPhonePane({
+    ask: twoDocumentApproval(EARLIER_APPROVAL),
+    seed: (client) => {
+      seedPhoneSpec(client, "approved");
+      seedDocument(
+        client,
+        verificationDocument({ approval: { latest_version: 2, state: "approved", version: 2 } })
+      );
+    },
+  });
+  try {
+    const item = approvalItem();
+    await within(item).findByRole("button", { name: "Approved v4" });
+    expectApprovedSpecChip(item);
+    expect(item.querySelector("[data-request-awaits]")).toBeNull();
+    expectNoApprovalState(mark);
+    expectMore(menu, { approve: false, earlier: true });
+  } finally {
+    view.unmount();
+  }
+});
+
+test("on a phone the item shows no approval state when the second read fails, but More offers Approve", async () => {
+  const quiet = quietConsoleError();
+  getArtifact.mockRejectedValue(new Error("Verification could not be read"));
+  const { client, mark, menu, view } = renderPhonePane({
+    ask: twoDocumentApproval(EARLIER_APPROVAL),
+    seed: (client) => seedPhoneSpec(client, "approved"),
+  });
+  try {
+    await waitFor(() =>
+      expect(client.getQueryState(["artifact", "artifact-v"])?.status).toBe("error")
+    );
+    expectUnknownSecondDocument(menu);
+    const item = approvalItem();
+    await within(item).findByLabelText("Document version 4");
+    expectNoApprovalState(item);
+    expect(item).not.toHaveTextContent("Approved");
+    expectNoApprovalState(mark);
+    await within(menu).findByRole("button", { name: "Approve" });
+    expectMore(menu, { approve: true, earlier: false });
+  } finally {
+    view.unmount();
+    quiet.mockRestore();
+  }
+});
+
+test("on a phone the item keeps its waiting state while an edited approval is read again", async () => {
+  const refusal = Promise.withResolvers<Ask>();
+  const answerAsk = spyOn(api, "answerAsk").mockReturnValue(refusal.promise);
+  const spec = Promise.withResolvers<Artifact>();
+  const verification = Promise.withResolvers<Artifact>();
+  getArtifact.mockImplementation((id) =>
+    id === "artifact-1" ? spec.promise : verification.promise
+  );
+  const getArtifactVersion = spyOn(api, "getArtifactVersion").mockResolvedValue(
+    versionText(4, "# Spec")
+  );
+  const { client, mark, menu, view } = renderPhonePane({
+    ask: twoDocumentApproval(),
+    seed: seedTwoDocuments,
+  });
+  try {
+    const item = approvalItem();
+    await within(item).findByText("Verification v2");
+    expectWaitingState(item, "Verification v2", "Verification v2 awaits you");
+    expectNoApprovalState(mark);
+    expectMore(menu, { approve: true, earlier: false });
+    await userEvent.setup().click(within(menu).getByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+    await act(async () => {
+      refusal.reject(new ApiError(409, { code: "ASK_EDITED", error: "Approval request edited" }));
+    });
+    const alert = await within(menu).findByRole("alert");
+    expect(alert).toHaveTextContent(
+      "Nothing was approved: a document of this request changed after it was drawn here. Read the versions it names now, then approve again."
+    );
+    for (const id of ["artifact-1", "artifact-v"]) {
+      expect(getArtifact).toHaveBeenCalledWith(id);
+      expect(client.getQueryState(["artifact", id])?.fetchStatus).toBe("fetching");
+    }
+    expectWaitingState(item, "Verification v2", "Verification v2 awaits you");
+    expectNoApprovalState(mark);
+    expectMore(menu, { approve: true, earlier: false });
+  } finally {
+    view.unmount();
+    spec.resolve(phoneSpec("approved"));
+    verification.resolve(verificationDocument());
+    answerAsk.mockRestore();
+    getArtifactVersion.mockRestore();
+  }
+});
+
+// The spec, the request's first document, stays approved while its Verification document waits.
+test("an approval of two documents whose spec stays approved draws Approve", async () => {
+  await warmMarkdownRenderer();
+  const { view } = renderPane({ ask: twoDocumentApproval(), seed: seedTwoDocuments });
+
+  try {
+    // Approve first: a head that read the spec alone drew none for this request.
+    expect(await screen.findByRole("button", { name: "Approve" })).toBeDefined();
+    expect(screen.getAllByRole("button", { name: "Approve" })).toHaveLength(1);
+    const documents = screen.getByRole("list", { name: "Documents of this request" });
+    await waitFor(() =>
+      expect(
+        within(documents)
+          .getAllByRole("listitem")
+          .map((item) => item.textContent)
+      ).toEqual(["spec.md v4 · Approved", "verification.md v2 · Awaiting approval"])
+    );
+  } finally {
+    view.unmount();
+  }
+});
+
+test("an approval of two documents answers the ask at the revision shown", async () => {
+  await warmMarkdownRenderer();
+  const answerAsk = spyOn(api, "answerAsk").mockResolvedValue({} as Ask);
+  // The approval's refresh reads the open document's version again: it answers the seeded text.
+  const getArtifactVersion = spyOn(api, "getArtifactVersion").mockImplementation(
+    async (_artifactId: string, number: number) => versionText(number, "# Spec\n\nThe spec.\n")
+  );
+  const ask = twoDocumentApproval();
+  const { answered, client, view } = renderPane({ ask, seed: seedTwoDocuments });
+  const invalidateQueries = spyOn(client, "invalidateQueries");
+
+  try {
+    const approve = await screen.findByRole("button", { name: "Approve" });
+    await userEvent.setup().click(approve);
+    await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
+    // The request's own answer, as Dashboard sends it: one write for both documents, at the
+    // revision the column drew, which a new version of either document would have moved.
+    expect(answerAsk.mock.calls[0]?.[0]).toBe(ask.id);
+    expect(answerAsk.mock.calls[0]?.[1]).toEqual({
+      expected_edited_at: "2026-10-02T09:00:00Z",
+      selected: ["Approve"],
+    });
+    await waitFor(() => expect(answered).toEqual([ask.id]));
+    // The refresh's reads land before the stubs go, so none reaches the network.
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    const keys = invalidateQueries.mock.calls.map(([filters]) => filters?.queryKey);
+    const expected = [
+      ["inbox"],
+      ["asks", "CORE-1"],
+      ["issue", "CORE-1"],
+      ["issues"],
+      ["artifacts", "CORE-1"],
+      ["artifact", "artifact-1"],
+      ["artifact", "artifact-v"],
+      ["artifact-reviews", "artifact-1"],
+      ["artifact-reviews", "artifact-v"],
+    ];
+    expect(keys).toHaveLength(expected.length);
+    expect(keys).toEqual(expect.arrayContaining(expected));
+  } finally {
+    answerAsk.mockRestore();
+    getArtifactVersion.mockRestore();
+    invalidateQueries.mockRestore();
+    view.unmount();
+  }
+});
+
+test("an Inbox approval refreshes the project document list and reference card", async () => {
+  const answerAsk = spyOn(api, "answerAsk").mockResolvedValue({} as Ask);
+  // The approval's refresh reads the open document's version again: it answers the seeded text.
+  const getArtifactVersion = spyOn(api, "getArtifactVersion").mockImplementation(
+    async (_artifactId: string, number: number) => versionText(number, "# Spec\n\nThe spec.\n")
+  );
+  const spec = document({
+    approval: { latest_version: 4, state: "approved", version: 4 },
+    issue_key: null,
+    ref_key: "CORE/spec",
+    versions: [version(4)],
+  });
+  const verification = verificationDocument({
+    approval: { ask_id: "ask-1", latest_version: 2, state: "awaiting" },
+    issue_key: null,
+    ref_key: "CORE/verification-md",
+    versions: [version(1), version(2)],
+  });
+  const ask = {
+    ...twoDocumentApproval(),
+    artifact_id: spec.id,
+    document: { name: spec.name, project: spec.project, slug: spec.slug },
+    issue: undefined,
+    issue_key: null,
+  };
+  const projectList = ["project", spec.project, "artifacts"];
+  const referenceCard = ["artifact-ref", spec.ref_key];
+  const { answered, client, view } = renderPane({
+    ask,
+    seed: (client) => {
+      seedDocument(client, spec, { 4: "# Spec\n\nThe spec.\n" });
+      seedDocument(client, verification);
+      client.setQueryData(projectList, [spec, verification]);
+      client.setQueryData(referenceCard, spec);
+    },
+  });
+  const invalidateQueries = spyOn(client, "invalidateQueries");
+
+  try {
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(answered).toEqual([ask.id]));
+    // The refresh's reads land before the stubs go, so none reaches the network.
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    expect({
+      projectList: client.getQueryState(projectList)?.isInvalidated,
+      referenceCard: client.getQueryState(referenceCard)?.isInvalidated,
+    }).toEqual({ projectList: true, referenceCard: true });
+    const keys = invalidateQueries.mock.calls.map(([filters]) => filters?.queryKey);
+    const expected = [
+      ["inbox"],
+      ["projects"],
+      projectList,
+      referenceCard,
+      ["artifact-ref", verification.ref_key],
+      ["artifact", spec.id],
+      ["artifact", verification.id],
+      ["artifact-reviews", spec.id],
+      ["artifact-reviews", verification.id],
+    ];
+    expect(keys).toHaveLength(expected.length);
+    expect(keys).toEqual(expect.arrayContaining(expected));
+  } finally {
+    view.unmount();
+    answerAsk.mockRestore();
+    getArtifactVersion.mockRestore();
+    invalidateQueries.mockRestore();
+  }
+});
+
+test("a form refusal is shown once when the lead document has an older copy of the request", async () => {
+  const words = "Verification is missing a check for the approval rule.";
+  const answerAsk = spyOn(api, "answerAsk").mockRejectedValue(
+    new ApiError(409, { code: "SPEC_FORM", error: words })
+  );
+  const ask = twoDocumentApproval();
+  const { view } = renderPane({
+    ask,
+    seed: (client) => {
+      seedTwoDocuments(client);
+      seedDocument(
+        client,
+        document({
+          approval: {
+            ask_id: ask.id,
+            documents: [
+              { artifact_id: "artifact-1", name: "spec.md", requested_version: 4, version: 4 },
+              {
+                artifact_id: "artifact-v",
+                name: "verification.md",
+                requested_version: 1,
+                version: 1,
+              },
+            ],
+            latest_version: 4,
+            state: "awaiting",
+          },
+          versions: [version(4)],
+        }),
+        { 4: "# Spec\n\nThe spec.\n" }
+      );
+    },
+  });
+
+  try {
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Approve" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(words);
+    expect(screen.getAllByRole("alert")).toHaveLength(1);
+  } finally {
+    view.unmount();
+    answerAsk.mockRestore();
+  }
+});
+
+test("a stopped approval says it may have been recorded", async () => {
+  const answerAsk = spyOn(api, "answerAsk").mockRejectedValue(new SendStoppedError());
+  const { view } = renderPane({ ask: twoDocumentApproval(), seed: seedTwoDocuments });
+
+  try {
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Approve" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(
+      "Dispatch has not confirmed your approval: it may have been recorded. Pressing Approve again sends a new approval."
+    );
+    expect(screen.queryByText("Could not send your approval.")).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+    answerAsk.mockRestore();
+  }
+});
+
+test("a same-tick double click on Approve sends only one answer", async () => {
+  const answer = Promise.withResolvers<Ask>();
+  const answerAsk = spyOn(api, "answerAsk").mockReturnValue(answer.promise);
+  const ask = twoDocumentApproval();
+  const { answered, view } = renderPane({ ask, seed: seedTwoDocuments });
+
+  try {
+    const approve = await screen.findByRole("button", { name: "Approve" });
+    await act(async () => {
+      approve.click();
+      approve.click();
+    });
+    await act(async () => answer.resolve({} as Ask));
+    await waitFor(() => expect(answered).toContain(ask.id));
+    expect(answerAsk).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+    answer.resolve({} as Ask);
+    answerAsk.mockRestore();
   }
 });
 

@@ -68,6 +68,7 @@ A `relaunch-note` names why your process ended (`cause`).
 With `in_turn: true`, `in_flight_tool_calls: never_answered` says that your tool calls in flight were never answered, and `turn_background_work: gone` says that the subagents and background jobs of that turn are gone, whether or not the daemon holds that report.
 `process_background_work: gone` says that every subagent and background job that you started in that process is gone: the daemon holds no report of your process's last turn (no `reported`), and you were in no turn, or the note names no work that stopped (no `stopped` and no `background`).
 A `cut-turn-note` says that a turn on this task was cut short.
+A `sent-again-note` says that the daemon read your process as ended (`read_as: ended`) while it ran on (`process: running`), and sends you the task again: your process did not end, so carry on from where your conversation stands.
 A `provider-error-note` says that a provider error stopped your turn, and your work did not cause it.
 It names the HTTP status that the provider answered (`http_status`), where it answered one.
 The task that follows it is the one that turn was on, which the daemon sends you again.

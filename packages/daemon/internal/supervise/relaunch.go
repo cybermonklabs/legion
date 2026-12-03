@@ -27,6 +27,10 @@ func RelaunchNote(issue string, ended EndedWork, task bool) texts.RelaunchNoteRe
 //
 //   - cause: why the process ended, in the record's own words (EndedWork.Cause), which quote
 //     whatever of them is not the daemon's (endDied, endFailed);
+//   - death and test_database_counted: the kind of a death the daemon tells in plain words, whose
+//     cause opens with that sentence, and that a disk limit it passed counted the pod's test
+//     database (EndedWork.Death, TestDatabaseCounted), which the role's prompt reads for what a disk
+//     eviction asks of it;
 //   - in_turn: a turn was cut off. A record of the task's turn with no turn running is one whose
 //     let-go's own decision took the task back while the claim was in no turn, as from a turn
 //     that ended before its prompt's result came (recordEnd): the task's turn is the one cut off,
@@ -63,13 +67,15 @@ func RelaunchNote(issue string, ended EndedWork, task bool) texts.RelaunchNoteRe
 func (e EndedWork) Facts(task bool) texts.RelaunchFacts {
 	stopped := claim.BackgroundWork{Kinds: e.Kinds}.KnownKinds()
 	facts := texts.RelaunchFacts{
-		Cause:      validText(e.Cause),
-		InTurn:     e.Turn || e.TaskTurn,
-		TaskTurn:   task && e.TaskTurn,
-		Stopped:    stopped,
-		Background: e.Background && len(stopped) == 0,
-		Reported:   e.Reported,
-		Task:       task,
+		Cause:               validText(e.Cause),
+		Death:               string(e.Death),
+		TestDatabaseCounted: e.TestDatabaseCounted,
+		InTurn:              e.Turn || e.TaskTurn,
+		TaskTurn:            task && e.TaskTurn,
+		Stopped:             stopped,
+		Background:          e.Background && len(stopped) == 0,
+		Reported:            e.Reported,
+		Task:                task,
 	}
 	if facts.InTurn {
 		facts.InFlightToolCalls, facts.TurnBackgroundWork = texts.ToolCallsNeverAnswered, texts.TurnBackgroundWorkGone

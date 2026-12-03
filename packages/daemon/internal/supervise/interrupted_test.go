@@ -18,6 +18,25 @@ func (h *harness) outOfMemoryNote() string {
 	return partText(texts.NewOutOfMemoryNote(h.claim().Issue))
 }
 
+// The notes main's tests of a judged death compare whole, as the harness's claim (queuedClaim)
+// is sent them: each the record of its kind, rendered (partText), and the blank line that joins
+// it to what follows it in a prompt (Delivery.message). outOfMemoryGuidance is the out-of-memory
+// note behind a record that names the memory limit, which names no reason (OutOfMemoryNote), and
+// outOfMemoryStatement the field by which the whole note says the pod ran out of memory.
+var (
+	sentAgainTask        = partText(SentAgainNote(queuedClaim().Issue)) + "\n\n"
+	outOfMemoryTask      = partText(texts.NewOutOfMemoryNote(queuedClaim().Issue)) + "\n\n"
+	outOfMemoryGuidance  = partText(OutOfMemoryNote(queuedClaim().Issue, EndedWork{Death: runtime.DeathMemoryLimit})) + "\n\n"
+	outOfMemoryStatement = "\nreason: " + texts.OutOfMemoryReason
+)
+
+// interruptedTask is main's note of a task's turn cut off under cause (main's interruptedTask),
+// in the record form a prompt carries it: the cut-turn note under that cause (CutTurnNote), and
+// the blank line that joins it to the task.
+func interruptedTask(cause string) string {
+	return partText(CutTurnNote(queuedClaim().Issue, EndedWork{Cause: cause})) + "\n\n"
+}
+
 // A worker whose process dies mid-turn is relaunched as the same session, and Oh My Pi does not
 // continue an interrupted turn on resume. So the task goes back to waiting: unconfirmed, under a
 // new id the new process's shim has no record of, and re-sent when the relaunched agent is ready,
