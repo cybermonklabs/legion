@@ -539,18 +539,23 @@ func taskLocation(issue Workspace, branch string) (Workspace, error) {
 // the clone's lock while it waits, and each role's commands in the issue's working copy. So a second
 // provision waits on the working copy's own lock, holding no other lock and running no command.
 //
-// Under that lock, a working copy that is there is brought up to date (update-stale) before the
-// clone's lock is taken: update-stale still waits for jj's lock of the working copy while a jj
-// command of the task's own role holds it, and a provision that waited so with the clone's lock
-// held would keep every other provision and removal of the clone waiting as long. Then, under the
-// clone's lock across processes (CloneLock), which the daemon's store lock takes too, it runs what
-// belongs to the shared clone: for a new working copy the fetch and the workspace's registration
-// with no files (createWorkspace); for one that is there the restore of its git worktree entry where
-// a prune deleted it (restoreGitWorktree) and CheckedOut, which reads with --ignore-working-copy;
-// and for both the lock of its git worktree entry. As in Provision, the restore runs after
-// update-stale and restores git's HEAD where jj left it, so the next jj command does not interpret
-// it as a checkout made in git. The clone's lock is let go before the checkout, which writes the
-// working copy alone.
+// Under that lock, any stale removal-in-progress directory left by an earlier interrupted reset is
+// cleared (clearStaleAside), and a working copy that is there is brought up to date (update-stale)
+// before the clone's lock is taken: update-stale still waits for jj's lock of the working copy
+// while a jj command of the task's own role holds it, and a provision that waited so with the
+// clone's lock held would keep every other provision and removal of the clone waiting as long.
+// Then, under the clone's lock across processes (CloneLock), which the daemon's store lock takes
+// too, it runs what belongs to the shared clone: prepareCheckoutMarker first checks an existing
+// working copy with CheckedOut (--ignore-working-copy), removing any leftover checkout marker on a
+// whole copy and resetting a marked unfinished copy (resetUnfinishedWorkspace, renaming it aside)
+// so it is provisioned again from nothing; then for an existing copy that was not reset,
+// restoreGitWorktree restores its git worktree entry where a prune deleted it, and for a new or
+// reset copy, the fetch and createWorkspace register it with no files and write the checkout
+// marker; and for both, lockGitWorktree locks its git worktree entry. As in Provision, the restore
+// runs after update-stale and restores git's HEAD where jj left it, so the next jj command does not
+// interpret it as a checkout made in git. Once the clone's lock is let go, any directory renamed
+// aside by a reset is deleted (deleteResetAside), and when a checkout is needed finishCheckout runs
+// `jj sparse reset` and removes the checkout marker.
 //
 // ctx bounds the wait for the working copy's lock and the wait for the clone's lock
 // (CloneLocker.LockContext), each of which ends with ctx and is then refused with ctx's reason, and
