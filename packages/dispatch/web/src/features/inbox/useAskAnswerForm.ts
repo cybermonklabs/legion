@@ -306,8 +306,9 @@ export function useAskAnswerForm({
 }: UseAskAnswerFormOptions): AskAnswerForm {
   const queryClient = useQueryClient();
   const { host: inboxHost, inInbox, onAttach: onFormAttached } = useInboxAskForm();
-  const [unsettled, , readHeld] = useReadBound(askSendReadKey("answer", ask.id));
+  const [unsettled] = useReadBound(askSendReadKey("answer", ask.id));
   const landedAnswer = useRef<AnswerPress | undefined>(undefined);
+  const [landedAnswerPress, setLandedAnswerPress] = useState<AnswerPress>();
   const viewer = useQuery(whoAmIQuery()).data?.login;
   const [selected, setSelected] = useState<string[]>([]);
   const [otherSelected, setOtherSelected] = useState(false);
@@ -447,7 +448,10 @@ export function useAskAnswerForm({
       setFormRefusal(requestRefusalKey(press.ask.id), undefined);
       const changed = changesAnswer(press);
       if (drawnFor(press)) {
-        if (press.inboxSend) landedAnswer.current = press;
+        if (press.inboxSend) {
+          landedAnswer.current = press;
+          setLandedAnswerPress(press);
+        }
         replacing.current = undefined;
         setChanging(false);
         // Answered either way; with no answer to give, the card reads the ask afresh instead of
@@ -595,7 +599,7 @@ export function useAskAnswerForm({
   const inboxAnswerHeld = inInbox && mutation.variables?.ask.id === ask.id && mutation.isPending;
   useHeldThroughAnswer(inboxAnswerHeld, mutation.context?.focus ?? null);
   const answerPending = inInbox ? inboxAnswerHeld : mutation.isPending;
-  const answerWriting = answerPending && (!inInbox || !readHeld);
+  const answerWriting = answerPending && (!inInbox || mutation.variables !== landedAnswerPress);
   const isSubmitting = answerPending || clarification.isPending;
   const trimmedAnswer = answerText.trim();
   // The server rejects Request changes without text; the form says so instead of leaving the

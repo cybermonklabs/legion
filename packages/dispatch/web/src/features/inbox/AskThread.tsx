@@ -274,8 +274,9 @@ export function AskReplyComposer({
 }): ReactNode {
   const queryClient = useQueryClient();
   const { host: inboxHost, inInbox, onAttach } = useInboxAskForm();
-  const [unsettled, , readHeld] = useReadBound(askSendReadKey("reply", ask.id));
+  const [unsettled] = useReadBound(askSendReadKey("reply", ask.id));
   const landedReply = useRef<ReplyPress | undefined>(undefined);
+  const [landedReplyPress, setLandedReplyPress] = useState<ReplyPress>();
   const [, trackForm] = useSendFormRef({
     landed: () => inInbox && landedReply.current?.ask.id === ask.id,
     onAttach,
@@ -331,7 +332,10 @@ export function AskReplyComposer({
       const threadKey = ["ask-thread", press.ask.id];
       void queryClient.invalidateQueries({ queryKey: threadKey });
       if (!press.inboxSend) return;
-      if (press.ask.id === ask.id) landedReply.current = press;
+      if (press.ask.id === ask.id) {
+        landedReply.current = press;
+        setLandedReplyPress(press);
+      }
       const readBack = holdReadThrough(
         queryClient,
         askSendReadKey("reply", press.ask.id),
@@ -342,10 +346,12 @@ export function AskReplyComposer({
       return readBack;
     },
   });
-  const ownReply = submit.variables?.ask.id === ask.id;
-  const held = sending || (ownReply && submit.isPending);
-  const replying = sending && (!inInbox || !readHeld);
-  useHeldThroughAnswer(inInbox && ownReply && submit.isPending, submit.context ?? null);
+  const ownReplyPending = submit.variables?.ask.id === ask.id && submit.isPending;
+  // A composer mounted during another composer's send shares the hold, not its press.
+  const held = sending || ownReplyPending;
+  const replying =
+    sending && (!inInbox || (ownReplyPending && submit.variables !== landedReplyPress));
+  useHeldThroughAnswer(inInbox && ownReplyPending, submit.context ?? null);
   /** Why Reply refuses the draft as it stands: it posts what the box holds. */
   const refusal = emptyDraftRefusal(draft.text);
 

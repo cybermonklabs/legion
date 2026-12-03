@@ -9,11 +9,18 @@ import {
 import { act, render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
+import { flushSync } from "react-dom";
 import { MemoryRouter } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import {
+  type Commits,
+  type HeldNotifications,
+  holdNotifications,
+  recordCommits,
+} from "../../__tests__/commits";
 import { correction, correctionFeed, DELETION, EDITED_AT } from "../../__tests__/correction-feed";
-import { jump, realClock, tick } from "../../__tests__/fake-clock";
+import { jump, onFakeClock, realClock, tick } from "../../__tests__/fake-clock";
 import { heldNotDisabled } from "../../__tests__/held-press";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, REQUEST_DEADLINE_MS, requestTimeoutMessage } from "../../api/client";
@@ -371,7 +378,7 @@ const emptyReplies: MyRepliesResponse = {
   total: 0,
 };
 
-function renderInboxReply(createReply: CreateReply) {
+function renderInboxReply(createReply: CreateReply, Recorded?: Commits<null>["Recorded"]) {
   const askRead = Promise.withResolvers<InboxRow[]>();
   const followUp = Promise.withResolvers<InboxRow[]>();
   const threadRead = Promise.withResolvers<MyRepliesResponse>();
@@ -413,6 +420,9 @@ function renderInboxReply(createReply: CreateReply) {
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
   const thread = { data: { ...read, replies: [] } } as unknown as AskThreadQuery;
+  const composer = (
+    <AskThread ask={answeredAsk} createReply={createReply} order="oldest" thread={thread} />
+  );
   const view = render(
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
@@ -427,7 +437,7 @@ function renderInboxReply(createReply: CreateReply) {
         >
           <div data-testid="inbox-pane">
             <InboxReads />
-            <AskThread ask={answeredAsk} createReply={createReply} order="oldest" thread={thread} />
+            {Recorded === undefined ? composer : <Recorded host={null}>{composer}</Recorded>}
           </div>
         </InboxOwnSendContext>
       </QueryClientProvider>
@@ -531,6 +541,74 @@ test("an answered ask's Reply in an Inbox is held no longer at the write deadlin
     realClock();
   }
 });
+
+test.each(["read completes", "read deadline expires"] as const)(
+  "Inbox Reply keeps its normal label after success (%s)",
+  (mode) =>
+    onFakeClock(async () => {
+      const post = Promise.withResolvers<Comment>();
+      const user = userOnFakeClock();
+      let send: HTMLButtonElement | undefined;
+      let notifications: HeldNotifications | undefined;
+      const commits = recordCommits<null>(() =>
+        send?.isConnected ? (send.textContent ?? "") : ""
+      );
+      const { askRead, queryClient, reads, threadRead, view } = renderInboxReply(
+        () => post.promise,
+        commits.Recorded
+      );
+      try {
+        await tick(20);
+        expect(reads()).toEqual([1, 1]);
+        const field = view.getByRole("textbox", { name: "Reply" }) as HTMLTextAreaElement;
+        await user.click(field);
+        await user.paste("Shipping it today.");
+        send = view.getByRole("button", { name: "Reply" }) as HTMLButtonElement;
+        await user.click(send);
+        await tick(20);
+        expect(view.getByRole("button", { name: "Replying…" })).toBe(send);
+
+        await act(async () => post.resolve(reply));
+        await tick(20);
+        expect(reads()).toEqual([2, 2]);
+        expect(view.getByRole("button", { name: "Reply" })).toBe(send);
+        expect(field.readOnly).toBe(true);
+
+        const sinceLanded = commits.markAt(send, "end-read-hold");
+        send.dispatchEvent(new Event("end-read-hold"));
+        notifications = holdNotifications();
+        let commitsBeforeSettlement = 0;
+        // Flush the read hold's synchronous update before TanStack changes its pending snapshot.
+        queryClient.getMutationCache().config.onSettled = () => {
+          flushSync(() => {});
+          commitsBeforeSettlement = sinceLanded().length;
+        };
+        if (mode === "read completes") {
+          await act(async () => {
+            askRead.resolve([]);
+            threadRead.resolve(emptyReplies);
+          });
+        } else {
+          await jump(REQUEST_DEADLINE_MS);
+        }
+        expect(commitsBeforeSettlement).toBeGreaterThan(0);
+        expect(notifications.held()).toBeGreaterThan(0);
+        notifications.tell();
+
+        const labels = sinceLanded().map(({ drawn }) => drawn);
+        expect(labels).toEqual(labels.map(() => "Reply"));
+        expect(field.readOnly).toBe(false);
+      } finally {
+        notifications?.tell();
+        view.unmount();
+        await act(async () => {
+          post.resolve(reply);
+          askRead.resolve([]);
+          threadRead.resolve(emptyReplies);
+        });
+      }
+    })
+);
 
 test("the Inbox Reply waits for an offline read and its queued follow-up", async () => {
   const user = userEvent.setup();

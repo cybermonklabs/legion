@@ -41,6 +41,7 @@ Which writes hold, by the exact keys they hold, and until when. A write holds on
 - The Inbox's threads (`["me", "replies", "inbox", "inbox"]`), the Dismissed pages (`["me", "replies", "inbox", "dismissed"]`, a dismiss or a restore only) and the unread count (`["me", "replies", "count"]`): Mark all read, a dismiss and a restore, until the viewer's `user_thread_state.updated` naming no thread. The threads gain other people's replies.
 - A pending Inbox answer or reply keeps its own form and selected pane if a live read removes its row before the write responds.
   When the write succeeds, it starts the shared hold through the existing Inbox and Dismissed thread reads, and the control observes the hold (`useReadBound`).
+  An Inbox Answer or Ask Reply button returns to its normal label on success and keeps it when the read hold ends.
   A direct Agent reply cannot change open asks. Other sends wait for the open-ask read too.
   The 30-second bound starts when those reads start, even if the browser is offline or a read is queued.
   At the bound the control stops waiting and shows why its read is still out. The reason clears when that read settles.
