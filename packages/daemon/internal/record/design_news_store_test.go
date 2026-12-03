@@ -100,11 +100,12 @@ func TestToldRowsTakeOneBaselineAndOnlyRise(t *testing.T) {
 	}
 }
 
-// A `decisions` row an earlier release wrote stays in design_gates, whose column still admits the
-// step (DesignStep.Valid), and neither baseline takes a version of it, the architect's
-// (BaselineTold) nor a fresh holder agent's from the gate (BaselineAgentTold with no record to start
-// from): each told row holds the steps of this release alone, as every read of the gate rows does
-// (Postgres.GatesOf), so no news, credit or raise of the row names that step.
+// A `decisions` row an earlier release wrote stays in design_gates, whose step column's check still
+// admits the step (`check (step in ('decisions', 'criteria', 'spec'))`,
+// migrations/20261105201323_design_gate_step.up.sql), and neither baseline takes a version of it,
+// the architect's (BaselineTold) nor a fresh holder agent's from the gate (BaselineAgentTold with
+// no record to start from): each told row holds the steps of this release alone, as every read of
+// the gate rows does (Postgres.GatesOf), so no news, credit or raise of the row names that step.
 func TestABaselineTakesNoVersionOfAnEarlierReleasesDecisionsRow(t *testing.T) {
 	ctx := context.Background()
 	st := migratedStore(t)
