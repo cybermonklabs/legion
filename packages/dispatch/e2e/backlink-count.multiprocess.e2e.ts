@@ -532,8 +532,15 @@ for (const issue of LAG_ISSUES) {
         if (run > 1) {
           await corpus.verify();
         }
+        // The script waits for both processes by their ports, which a pooled run keeps in
+        // DISPATCH_E2E_STACKS (e2e/harness-ports.ts), so it is handed this worker's own.
+        const ports = harnessPorts();
         const { stdout, stderr } = await execFileAsync("bash", [coldScript as string], {
-          env: process.env,
+          env: {
+            ...process.env,
+            DISPATCH_E2E_PORT_A: String(ports.dispatchA.port),
+            DISPATCH_E2E_PORT_B: String(ports.dispatchB.port),
+          },
         });
         console.log(
           JSON.stringify({
