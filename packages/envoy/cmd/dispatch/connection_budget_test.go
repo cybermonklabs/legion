@@ -224,7 +224,7 @@ func TestEveryProcessOnTheSmallestServerASuiteRunsOnStaysWithinItsBudget(t *test
 		}
 	}
 	t.Logf("the standby bound both durables %v after it took both holds at once", time.Since(released).Round(time.Millisecond))
-	waitForEveryEventPublished(t, database, 60*time.Second)
+	waitForEveryEventPublished(t, database)
 
 	byProcess, total, samples := peaks()
 	failures.Range(func(request, failure any) bool {
