@@ -11,6 +11,7 @@ package workflow
 import (
 	"context"
 	"encoding/json"
+	"reflect"
 	"testing"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
@@ -111,6 +113,34 @@ func assertMergingTaskAsSeeded(t *testing.T, pool *pgxpool.Pool, ask record.Merg
 	}
 	if encoded, err := json.Marshal(*got); err != nil || string(encoded) != string(want) {
 		t.Fatalf("a's #42 holds the ask %s (%v), want %s as seeded", encoded, err, want)
+	}
+}
+
+// The hold of a merge forward reaches the agent of the held step of the task it holds, whatever
+// claim the role's phases row names: LEGION-208's task b stands at its tester's step, whose agent
+// is test-c, and b's #45 holds the implementer's ask of b's head, made in testing, which holds the
+// tester (ownTaskIssue); the tester's phases row runs b's step and names no claim, as the entry of
+// a step no completion of it followed leaves it. The failure of test-c holds b, and the owner's
+// retry starts test-c again and holds it for the merge: one hold, to test-c, naming #45.
+//
+// The fault it catches is a hold addressed by the role's phases row (its control: holdOf reading
+// the worker on the tester's step with no plan, stepWorker(…, nil, …), under which the hold goes to
+// the tester's own claim, which works no step of b).
+func TestTheHoldOfATaskThatDoesNotMergeReachesTheAgentOfItsOwnStep(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := ownTaskIssue(t, pool, phase.Testing, ownTaskAsk(phase.Testing))
+	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, StepTask: "b", StepPlace: 2, Entry: 1})
+	apply := applyFacts(t, pool, engine)
+
+	mustTake(t, "the failure of b's tester", apply("tester-failed", failedClaimOf(t, "LEGION-208", claim.RoleTester, "test-c")))
+	assertHeld(t, tasksOf(t, pool, engine, "LEGION-208"), "b", stepPlace(2), "")
+	mustTake(t, "the owner's retry of b", apply("retry-b", intake.RetryOrEscalate{Issue: "LEGION-208", Decision: intake.RetryDecision}))
+
+	want := []record.MergeForwardMessage{{Role: claim.RoleTester, Claim: agentClaim(t, "LEGION-208", "test-c"), Step: record.MergeForwardHold,
+		Head: ownTaskHeadB, Base: "main", Phase: phase.Testing, PullRequest: 45, Why: record.ConflictCheckNotGreen}}
+	if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, want) {
+		t.Fatalf("after the retry of b the merge-forward messages are %+v, want %+v: the hold of b's tester test-c", got, want)
 	}
 }
 
