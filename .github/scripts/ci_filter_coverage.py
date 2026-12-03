@@ -5593,9 +5593,10 @@ def package_attribution(session: Session, data, files: list, expander: Expander,
 #   F <ppid> <cpid>      a fork: the process tree (kept for the stream's shape; comm names reads).
 # access, readlink, unlink, rename, link and symlink reach hooks that bear a dentry but no struct
 # path the kernel's path() allowlist covers, so the tracer walks the dentry's d_parent chain toward
-# the checkout root and prints its components (leaf first), keyed by the thread id, then a
-# terminator line. This reader groups a thread's components, reverses them and joins them into the
-# absolute path for a walk that met the root:
+# the checkout root, breaking at the root, so its components are the names below the root (leaf
+# first), keyed by the thread id, then a terminator line. This reader groups a thread's components,
+# reverses them and joins them onto the checkout root into the absolute path for a walk that met the
+# root:
 #   C <tid> <name>       one path component, from the leaf up; a thread's run of them ends at a
 #                        terminator below, which names the call that walked the chain.
 #   A <tid> <pid> <comm> <s>  access: a read of the walked path. s is 1 where the walk met the
@@ -5667,8 +5668,9 @@ class Trace:
     executed, and that no process of the cgroup wrote: an open whose flags write, a truncate,
     truncate and exec lines carry the absolute path the kernel resolved; access, readlink, unlink,
     rename, link and symlink carry no struct path, so the tracer walks the dentry's d_parent chain
-    toward the checkout root and prints its components (C lines) which this reader reverses and
-    joins into the absolute path for a walk that met the root; a walk that met the filesystem root
+    toward the checkout root, breaking at it, and prints the names below the root (C lines) which
+    this reader reverses and joins onto the root into the absolute path for a walk that met the
+    root; a walk that met the filesystem root
     first (a path outside the checkout) or passed the depth bound emits nothing and is counted
     (walk_outside, walk_deep). No name is read against a working directory. A read event carries
     comm, the program a process ran when it made the read, which names it; comm is cut to 15 bytes,
@@ -5796,13 +5798,15 @@ class Trace:
 
     def walked(self, tid: int, pid: int, comm: str, outcome: int, write: bool) -> None:
         """A dentry walk's terminator: for a walk that met the checkout root (outcome 1), its C
-        lines joined into the absolute path, noted as a read or a write of `pid` by `comm`. A walk
-        that met the filesystem root first (outcome 2, a path outside the checkout) or passed the
-        depth bound (outcome 0) emits nothing and is counted."""
+        lines are the path's names below the checkout root (the tracer breaks at the root and prints
+        only what is under it), so this joins them onto the root into the absolute path, noted as a
+        read or a write of `pid` by `comm`. A walk that met the filesystem root first (outcome 2, a
+        path outside the checkout) or passed the depth bound (outcome 0) emits nothing and is
+        counted."""
         names = self.walks.pop(tid, [])
         if outcome == 1:
             if names:
-                self.note(pid, comm, "/" + "/".join(reversed(names)), write)
+                self.note(pid, comm, self.roots[0] + "/" + "/".join(reversed(names)), write)
         elif outcome == 2:
             self.walk_outside += 1
         else:

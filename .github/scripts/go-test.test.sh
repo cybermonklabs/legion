@@ -495,12 +495,19 @@ check "its record names the test binary, which the wrapper ran itself" \
 check "and go-cpu-exec.py wrote no row" "$(is "$(cpu_rows goflags-alone 'length')" 0)"
 
 echo "case: a traced test that passes its -timeout still panics, and is not run again"
+before=$FAIL
 run_case timeout-trace merge_group env GO_TEST_TRACE=on "$go_test" go test -count=1 -timeout 5s ./timeout/
 check "fails its step" "$([ "$status" -ne 0 ] && echo true || echo false)"
 check "ran the test once" "$(is "$(attempts timeout-trace timeout)" 1)"
 check "prints the timeout's panic" "$(contains "$out" 'panic: test timed out after 5s')"
 check "says the panic aborted the rerun" "$(contains "$out" 'rerun aborted because previous run had a suspected panic')"
 check "the record names the binary's exit 2" "$(is "$(record timeout-trace timeout 1 | jq -r .end)" "exited 2")"
+if [ "$FAIL" -gt "$before" ]; then
+  # On a failure, print what the run produced so a CI round shows the cause: gotestsum's and
+  # go-test.sh's output (the stream counts among it) and the record the trace wrote.
+  echo "  diag: gotestsum and go-test.sh output:"; sed 's/^/    /' <<<"$out"
+  echo "  diag: the record of attempt 1:"; { record timeout-trace timeout 1 | sed 's/^/    /'; } 2>/dev/null
+fi
 else
   echo "skip: the traced cases need the real tracer (sudo, cgroup v2, the pinned bpftrace and BTF); this machine has none, so CI runs them"
 fi

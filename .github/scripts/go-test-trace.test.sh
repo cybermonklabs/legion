@@ -252,15 +252,17 @@ check "a line's ! glob leaves its path out of what it declares" \
   "$(contains "$out" 'its tests read data/undeclared.txt (through cat)')"
 
 # walk <tid> <kind> <s> <abspath>: the lines the tracer prints for one dentry walk, with the cgroup
-# stripped as the wrapper hands them to the reader: a `C` component line per path element, leaf first,
-# then the terminator <kind> for the call (A access, L readlink, U unlink, R rename, H link/symlink),
+# stripped as the wrapper hands them to the reader: a `C` component line per path element below the
+# checkout root (the tracer breaks at the root and prints only what is under it), leaf first, then
+# the terminator <kind> for the call (A access, L readlink, U unlink, R rename, H link/symlink),
 # with the tid, the pid (the tid here), comm a.test, and the outcome s (1 the walk met the checkout
 # root, 2 it met the filesystem root first, 0 it passed the depth bound).
 walk() {
   local tid=$1 kind=$2 s=$3 p=$4
-  while [ -n "$p" ] && [ "$p" != "/" ]; do
+  p=${p#"$root"/}
+  while [ -n "$p" ]; do
     printf 'C\t%s\t%s\n' "$tid" "${p##*/}"
-    p=${p%/*}
+    case "$p" in */*) p=${p%/*} ;; *) p="" ;; esac
   done
   printf '%s\t%s\t%s\t%s\t%s\n' "$kind" "$tid" "$tid" a.test "$s"
 }
@@ -568,6 +570,20 @@ wrap() {
   out=$(cd "$repo/pkg/a" && env BINARY_END="$end" GO_TEST_READS_DIR="$work/events/$name/reads" "$wrapper" "$@" 2>&1) || status=$?
 }
 
+# diag <case> <FAIL before the case>: where a check of the case failed, print the case's record and
+# the tail of the tracer's stream, so a CI run shows what the tracer emitted when the record is
+# wrong. It reads nothing a passing run needs; it only reports.
+diag() {
+  local name=$1 before=$2
+  [ "$FAIL" -gt "$before" ] || return 0
+  echo "  diag: the wrapper's output was:"
+  sed 's/^/    /' <<<"$out"
+  echo "  diag: the record $work/events/$name/reads/pkg/a/1.json:"
+  { sed 's/^/    /' "$work/events/$name/reads/pkg/a/1.json" 2>/dev/null || echo "    (no record)"; }
+  echo "  diag: the tracer's stream, last 200 line(s):"
+  tail -n 200 "$tstream" 2>/dev/null | sed 's/^/    /'
+}
+
 echo "case: the real tracer records the binary's reads and its subprocess's, and keeps its status"
 wrap run 'exit 3'
 check "the wrapper exits with the binary's status 3" "$(is "$status" 3)"
@@ -619,6 +635,7 @@ eval "${BINARY_END:-exit 0}"
 WALKBIN
 } >"$work/walk.test"
 chmod +x "$work/walk.test"
+before=$FAIL
 wrap walkcalls 'exit 0' "$work/walk.test" -test.v=test2json
 check "the wrapper exits with the binary's status 0" "$(is "$status" 0)"
 check "the record is finished" "$(is "$(record walkcalls .complete)" true)"
@@ -627,6 +644,7 @@ check "the readlink is a read, named by readlink" "$(is "$(record walkcalls '.re
 check "the rename's new side is written" "$(is "$(record walkcalls '.written | index("data/closure.txt") != null')" true)"
 check "the rename's old side is written" "$(is "$(record walkcalls '.written | index("data/aftergit.txt") != null')" true)"
 check "the unlinked file is written" "$(is "$(record walkcalls '.written | index("data/gitonly.txt") != null')" true)"
+diag walkcalls "$before"
 git_ checkout -q -- data/aftergit.txt data/closure.txt data/gitonly.txt
 
 echo "case: a tracked file at the measured depth is recorded, and a tree deeper than the bound under a temporary directory emits nothing"
@@ -644,6 +662,7 @@ tmptree="$work/tmptree"; t="$tmptree"; for n in $(seq 1 45); do t="$t/x$n"; done
   printf 'eval "${BINARY_END:-exit 0}"\n'
 } >"$work/depth.test"
 chmod +x "$work/depth.test"
+before=$FAIL
 wrap depth 'exit 0' "$work/depth.test" -test.v=test2json
 check "the wrapper exits 0" "$(is "$status" 0)"
 check "the record is complete" "$(is "$(record depth .complete)" true)"
@@ -652,6 +671,7 @@ check "the tracked file at the measured depth is recorded, named by the binary" 
 check "control: the temp tree deeper than the bound is no read" \
   "$(is "$(record depth '[.reads | keys[] | select(contains("tmptree"))] | length')" 0)"
 check "and a walk past the bound emitted nothing, counted" "$(is "$(record depth '.walk_deep >= 1')" true)"
+diag depth "$before"
 git_ rm -q -f "$deepdir/deep.txt"; rm -rf "$repo/pkg/a/w1" "$tmptree"
 else
   echo "skip: the wrapper's run cases need the real tracer (sudo, cgroup v2, the pinned bpftrace and BTF); this machine has none, so CI runs them"

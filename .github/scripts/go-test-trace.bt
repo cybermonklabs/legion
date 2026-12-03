@@ -32,6 +32,17 @@
  * flood. @dropped counts the opens and stats dropped so, and the END probe prints the count, which
  * go-test.sh puts in the job's log beside the count of lines the stream held.
  *
+ * THE REPEATED-READ FILTER. A read event an earlier one of the same cgroup, program (comm) and file
+ * (inode), of the same kind, already reported is no new information for the record, so it is dropped
+ * here too, before the ring buffer: a whole Go job reads the same file over and over, and only the
+ * first read of a file by a program needs to reach the record. @seen is a bounded map keyed on the
+ * cgroup, comm, the kind (0 a read open, 1 a stat) and the inode; a read whose key is already set is
+ * dropped and counted in @deduped, and the first read of each key is kept and printed. The config
+ * block bounds @seen (max_map_keys), and a key that no longer fits is simply not deduped, never a
+ * read dropped: every first read, every write, every exec and every fork is kept. The END probe
+ * prints @deduped, which go-test.sh puts in the job's log beside @dropped. Writes (an open whose
+ * flags write, a truncate, an unlink, a rename, a link) are never deduped.
+ *
  * THE EVENTS, and the reads each covers. The open, stat, truncate and
  * exec hooks bear a struct path, so the kernel resolves it with path() and the line holds the
  * absolute path; the reader (ci_filter_coverage.py's Trace) reads it whole. A read event carries
@@ -96,6 +107,7 @@
 
 config = {
 	perf_rb_pages = 4096;
+	max_map_keys = 200000;
 }
 
 BEGIN
@@ -129,6 +141,11 @@ fentry:security_file_open
 	}
 	$flags = args.file->f_flags;
 	$w = (($flags & 3) || ($flags & 0x40) || ($flags & 0x200)) ? 1 : 0;
+	if ($w == 0) {
+		$ino = args.file->f_inode->i_ino;
+		if (@seen[cgroup, comm, 0, $ino]) { @deduped = count(); return; }
+		@seen[cgroup, comm, 0, $ino] = 1;
+	}
 	printf("%lu\tO\t%d\t%s\t%d\t%s\n", cgroup, pid, comm, $w, $p);
 }
 
@@ -140,6 +157,9 @@ fentry:security_inode_getattr
 		@dropped = count();
 		return;
 	}
+	$ino = args.path->dentry->d_inode->i_ino;
+	if (@seen[cgroup, comm, 1, $ino]) { @deduped = count(); return; }
+	@seen[cgroup, comm, 1, $ino] = 1;
 	printf("%lu\tS\t%d\t%s\t%s\n", cgroup, pid, comm, $p);
 }
 
@@ -287,7 +307,10 @@ fentry:security_inode_symlink
 END
 {
 	print(@dropped);
+	print(@deduped);
 	clear(@dropped);
+	clear(@deduped);
+	clear(@seen);
 	clear(@traced);
 	clear(@root);
 	clear(@rl);

@@ -338,7 +338,11 @@ An open or a stat whose path does not begin with the checkout root is no read of
 they are dropped in the kernel, before the ring buffer, which the config block sizes to its maximum so the rest fit without loss.
 git's opens and stats are dropped in the kernel too, the first of the left-out rules,
 so git's flood of a tree-wide stat keeps no other event off the ring buffer.
-At the tracer's stop go-test.sh prints how many lines the stream held and how many events the kernel dropped outside the checkout root;
+A read (a read open or a stat) of a file a process of the same cgroup and program already read, of
+the same kind, is no new information for the record, so it too is dropped in the kernel, before the
+ring buffer, keyed on the cgroup, the program, the kind and the file's inode in a bounded map; the
+first read of each is kept, and every write, exec and fork is kept.
+At the tracer's stop go-test.sh prints how many lines the stream held, how many events the kernel dropped outside the checkout root and how many repeated reads it dropped;
 a lost-event count from bpftrace fails the run closed.
 The tracer's events are read into the record and nothing else is kept.
 go test caches no result of a run with `-exec`, so every package's tests run.

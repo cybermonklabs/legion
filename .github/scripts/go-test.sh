@@ -125,8 +125,9 @@ events=${GO_TEST_EVENTS_DIR:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}/go-test-events}
 as_go="" tracer="" trace_parent="" tracer_scratch="" trace_stderr="" trace_fail=""
 
 # stop_tracer: ends the run's bpftrace, reads its stderr for a lost-event count (which fails the run
-# closed), prints how many lines the stream held and how many events the kernel filter dropped
-# outside the checkout root, kills and removes the run's cgroups and the tracer's scratch. Idempotent.
+# closed), prints how many lines the stream held, how many events the kernel filter dropped outside
+# the checkout root and how many repeated reads it dropped, kills and removes the run's cgroups and
+# the tracer's scratch. Idempotent.
 stop_tracer() {
   if [ -n "$tracer" ]; then
     if kill -0 "$tracer" 2>/dev/null; then
@@ -142,7 +143,8 @@ stop_tracer() {
   if [ -n "${trace_stream:-}" ] && [ -f "$trace_stream" ]; then
     held=$(wc -l <"$trace_stream" 2>/dev/null || echo 0)
     dropped=$(sed -n 's/^@dropped: \([0-9]*\).*/\1/p' "$trace_stream" | tail -n1)
-    echo "go-test.sh: the tracer's stream held $held line(s); the kernel filter dropped ${dropped:-0} event(s) outside the checkout root (go-test-trace.bt)" >&2
+    deduped=$(sed -n 's/^@deduped: \([0-9]*\).*/\1/p' "$trace_stream" | tail -n1)
+    echo "go-test.sh: the tracer's stream held $held line(s); the kernel filter dropped ${dropped:-0} event(s) outside the checkout root and ${deduped:-0} repeated read(s) (go-test-trace.bt)" >&2
   fi
   if [ -n "$trace_parent" ] && [ -d "$trace_parent" ]; then
     for leaf in "$trace_parent"/*/; do
