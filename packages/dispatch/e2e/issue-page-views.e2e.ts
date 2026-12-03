@@ -1085,25 +1085,48 @@ test("A9 the heading line under the view row names the group at the column's top
             at.shown,
             `the heading line's press is hidden under the view row in ${where}`
           ).toBeGreaterThan(0);
-          // The press opens the sheet or shows the pane, and moves no page (part 5.1): the named
-          // group's row stands where it stood on the screen. A scroll the browser's anchoring
-          // makes up for moves nothing the reader sees, so the page's scroll and height are read
-          // beside it only to say what moved.
-          const pageScroll = () =>
-            settledValue("the page's scroll", () =>
+          // The press opens the sheet or shows the pane, and moves no page the reader sees (part
+          // 5.1): the row at the column's top before it (`headingReading`'s rule) stands where it
+          // stood on the screen after it. A change off the screen moves nothing the reader sees:
+          // a check whose facts opened with the focus shuts them as the focus goes into the sheet,
+          // and at the end of the page's scroll the browser takes that height off the scroll.
+          // The page's scroll and height are read beside it only to say what moved.
+          const pageScroll = (row?: string) =>
+            settledValue("the row at the column's top", () =>
               page.evaluate((id) => {
-                const row = document.querySelector(
-                  `[data-issue-page] [data-node-row][data-node-id="${CSS.escape(id)}"]`
-                );
+                const band =
+                  document
+                    .querySelector("[data-issue-page] [data-filter-row]")
+                    ?.getBoundingClientRect().bottom ?? 0;
+                const seen =
+                  id === undefined
+                    ? [
+                        ...document.querySelectorAll<HTMLElement>(
+                          "[data-issue-page] [data-node-row]"
+                        ),
+                      ]
+                        .filter(
+                          (one) =>
+                            one.closest('[data-testid="issue-contents"], [data-heading-line]') ===
+                            null
+                        )
+                        .find((one) => one.getBoundingClientRect().bottom > band + 1)
+                    : document.querySelector<HTMLElement>(
+                        `[data-issue-page] [data-node-row][data-node-id="${CSS.escape(id)}"]`
+                      );
                 return {
                   height: document.documentElement.scrollHeight,
-                  row: row === null ? null : Math.round(row.getBoundingClientRect().top),
-                  top: Math.round(window.scrollY),
+                  row: seen?.getAttribute("data-node-id") ?? null,
+                  scroll: Math.round(window.scrollY),
+                  top:
+                    seen === null || seen === undefined
+                      ? null
+                      : Math.round(seen.getBoundingClientRect().top),
                 };
-              }, named)
+              }, row)
             );
           const before = await pageScroll();
-          expect(before.row, `the page draws no row of ${named} in ${where}`).not.toBeNull();
+          expect(before.row, `no row stands at the column's top in ${where}`).not.toBeNull();
           await settleAfter(page, () =>
             size.touch ? page.touchscreen.tap(at.x, at.y) : page.mouse.click(at.x, at.y)
           );
@@ -1112,11 +1135,11 @@ test("A9 the heading line under the view row names the group at the column's top
             scope,
             `the heading line's press shows no pane or sheet in ${where}`
           ).toBeVisible();
-          const after = await pageScroll();
+          const after = await pageScroll(before.row ?? "");
           expect(
-            after.row,
+            after.top,
             `the heading line's press moved the page in ${where}: ${JSON.stringify({ after, before })}`
-          ).toBe(before.row);
+          ).toBe(before.top);
           const entry =
             view === "conversation"
               ? await settledValue("the nearest Contents entry", () =>
