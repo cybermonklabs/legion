@@ -215,14 +215,11 @@ func (e *Engine) enqueueAt(ctx context.Context, tx pgx.Tx, issue string, payload
 	return e.store.Enqueue(ctx, tx, row)
 }
 
-// queuedRow is the one place this package builds an outbox row (record.NewOutboxRow), so it is the
-// one place every task the daemon queues for a worker passes, whichever path composed it: the rows
-// enqueue and enqueueAt write (a wake's start among them, wakeRow, and a ready worker's catch-up,
-// readyWorkerTask), the start of a phase worker (startOrOwe, which every start Engine.started
-// builds comes through) and a root architect's start that claims the decisions it names
-// (EnqueueNaming). It is where a task takes what every task of its worker must name: the
-// daemon's two sentences of the reviewer's review round (namingTheReviewRound), always the last
-// two of each task of the reviewer, in each phase, so a kind of task added later cannot be queued
+// queuedRow builds an outbox row. A worker start passes through startRowOnPlan here or through
+// startOrOwe, which already has the started task's plan. Both paths give the worker its branch and,
+// for the reviewer, name the review round in its task when the text does not already name it.
+// The reviewer's task ends with the daemon's two sentences of the review round
+// (namingTheReviewRound) in each phase, so a kind of task added later cannot be queued
 // without them.
 //
 // Only a start of the reviewer that carries a task and does not hold the sentences already is
@@ -240,14 +237,34 @@ func (e *Engine) enqueueAt(ctx context.Context, tx pgx.Tx, issue string, payload
 // reason among it.
 func queuedRow(ctx context.Context, tx pgx.Tx, store record.Store, issue string, payload record.OutboxPayload, at time.Time) (record.OutboxRow, error) {
 	start, ok := payload.(record.SuperviseRequest)
-	if !ok || start.Op != "start" || start.Task == "" || start.Role != claim.RoleReviewer || start.RoundNamed {
+	if !ok {
 		return record.NewOutboxRow(issue, payload, at)
 	}
-	named, err := ReviewerTask(ctx, tx, store, issue, start.Task)
-	if err != nil {
-		return record.OutboxRow{}, err
+	return StartRow(ctx, tx, store, issue, start, at)
+}
+
+// StartRow builds a worker's start, including a start queued for news alone.
+func StartRow(ctx context.Context, tx pgx.Tx, store record.Store, issue string, start record.SuperviseRequest, at time.Time) (record.OutboxRow, error) {
+	return startRowOnPlan(ctx, tx, store, issue, start, at, nil)
+}
+
+// startRowOnPlan uses the caller's plan when it already read the scope of this start.
+func startRowOnPlan(ctx context.Context, tx pgx.Tx, store record.Store, issue string, start record.SuperviseRequest, at time.Time, stored *record.StoredPlan) (record.OutboxRow, error) {
+	if start.Op != "start" || (start.Task == "" && !start.News) {
+		return record.NewOutboxRow(issue, start, at)
 	}
-	start.Task, start.RoundNamed = named, true
+	if start.Phase != "" && start.Role != claim.RoleArchitect && start.RetroRun == 0 {
+		if err := nameStartBranch(ctx, tx, store, issue, &start, stored); err != nil {
+			return record.OutboxRow{}, err
+		}
+	}
+	if start.Task != "" && start.Role == claim.RoleReviewer && !start.RoundNamed {
+		named, err := ReviewerTask(ctx, tx, store, issue, start.Task)
+		if err != nil {
+			return record.OutboxRow{}, err
+		}
+		start.Task, start.RoundNamed = named, true
+	}
 	return record.NewOutboxRow(issue, start, at)
 }
 
@@ -946,7 +963,7 @@ func (e *Engine) started(ctx context.Context, tx pgx.Tx, s TaskScope, role claim
 	if marks.reasserts {
 		move = reassertion
 	}
-	return startOrOwe(ctx, tx, e.store, s.issue.Key, startRequest(s, role, task, entry, marks), e.now(), move)
+	return startOrOwe(ctx, tx, e.store, s.issue.Key, startRequest(s, role, task, entry, marks), e.now(), move, s.plan)
 }
 
 // startRequest is the start of role's worker on s's step, at entry, with task and the marks of its
@@ -1077,7 +1094,7 @@ const (
 // for in any case. The work of an entry that same ready worker stands below is sent through
 // SendOwedEntry, and that start comes through here with the rest.
 func StartOrOwe(ctx context.Context, tx pgx.Tx, store record.Store, issue string, payload record.SuperviseRequest, at time.Time) error {
-	return startOrOwe(ctx, tx, store, issue, payload, at, newsOfTheIssue)
+	return startOrOwe(ctx, tx, store, issue, payload, at, newsOfTheIssue, nil)
 }
 
 // startOrOwe is StartOrOwe told whether the start is news of its issue (movement). The starts
@@ -1086,13 +1103,13 @@ func StartOrOwe(ctx context.Context, tx pgx.Tx, store record.Store, issue string
 // implementation rather than from a second start path that would have to keep in step with this
 // one.
 func startOrOwe(ctx context.Context, tx pgx.Tx, store record.Store, issue string, payload record.SuperviseRequest, at time.Time,
-	move movement,
+	move movement, stored *record.StoredPlan,
 ) error {
 	if payload.Task == "" || payload.Phase == "" {
 		return fmt.Errorf("the start of a phase worker on %s requires a task and a phase", issue)
 	}
 	payload.NeedsSlot = record.PhaseKeepsSlot(payload.Phase)
-	row, err := queuedRow(ctx, tx, store, issue, payload, at)
+	row, err := startRowOnPlan(ctx, tx, store, issue, payload, at, stored)
 	if err != nil {
 		return err
 	}
