@@ -63,6 +63,14 @@ test("a carry destination map refuses distinct canonical pointers for one anchor
   ).toThrow("canonical destinations");
 });
 
+test("the layout refuses a procedure stored in an unsupported subsection", () => {
+  const title = "Rolling back idle release";
+  const anchor = "rolling-back-idle-release";
+  const archived = "docs/rollbacks/sections/archive/idle.md";
+
+  expect(() => splitGuide(guide(title, pointer(archived, anchor)))).toThrow(archived);
+});
+
 test("two read-only pointers may name one canonical page", () => {
   const first = "Rolling back idle release";
   const second = "Rolling back the release that records each step";

@@ -1,6 +1,6 @@
 // Exercises the Kubernetes guide command's split and carry behavior in the tooling-checks job.
 import { afterEach, expect, test } from "bun:test";
-import { mkdtemp, readFile, rm, symlink } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, stat, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { GIT_DEADLINE, git, OLD } from "./kubernetes-guide-test-fixtures.ts";
@@ -107,6 +107,20 @@ test(
   },
   GIT_DEADLINE
 );
+
+test("the command leaves a directory at a rollback page path untouched", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "kubernetes-guide-entries-page-type-"));
+  scratchDirectories.push(directory);
+  const page = "docs/rollbacks/sections/rolling-back-idle-release.md";
+  await Bun.write(join(directory, GUIDE), OLD);
+  await mkdir(join(directory, page), { recursive: true });
+
+  const run = Bun.spawnSync(["bun", SCRIPT, "--root", directory]);
+
+  expect(run.exitCode).toBe(1);
+  expect(await readFile(join(directory, GUIDE), "utf8")).toBe(OLD);
+  expect((await stat(join(directory, page))).isDirectory()).toBe(true);
+});
 
 /** A scratch repository at `before`, holding the old guide, with the branch `split`, where the
  * command split it and a later edit changed one moved file, and the branch `pr`, where `edit`
