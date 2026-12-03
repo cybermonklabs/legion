@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"fmt"
-	"log/slog"
 	"sync"
 	"time"
 
@@ -19,7 +18,6 @@ type answerGate struct {
 	supervise.Store
 	view    func(claim.Token) (supervise.ClaimView, bool)
 	machine func(claim.Token) (*supervise.Machine, bool)
-	log     *slog.Logger
 
 	mu     sync.Mutex
 	engine answerEnder // attached before supervision starts
@@ -27,10 +25,11 @@ type answerGate struct {
 }
 
 type answerGateState struct {
-	write   *answerWrite
-	checks  int
-	started bool
-	gen     uint64
+	write     *answerWrite
+	checks    int
+	started   bool
+	gen       uint64
+	decisions uint64
 }
 
 type answerWrite struct {
@@ -38,8 +37,8 @@ type answerWrite struct {
 	done    chan struct{}
 }
 
-func newAnswerGate(store supervise.Store, view func(claim.Token) (supervise.ClaimView, bool), log *slog.Logger) *answerGate {
-	return &answerGate{Store: store, view: view, log: log, tokens: map[claim.Token]*answerGateState{}}
+func newAnswerGate(store supervise.Store, view func(claim.Token) (supervise.ClaimView, bool)) *answerGate {
+	return &answerGate{Store: store, view: view, tokens: map[claim.Token]*answerGateState{}}
 }
 
 func (g *answerGate) state(token claim.Token) *answerGateState {
@@ -52,7 +51,8 @@ func (g *answerGate) state(token claim.Token) *answerGateState {
 }
 
 // CheckLaunch blocks new writes before ending the active one. The store only sees the
-// check once the writer has left the gate. A refused check records no start.
+// check once the writer has left the gate. A passed check holds the gate until the view
+// shows a later generation or publishes the end of the decision that made the check.
 func (g *answerGate) CheckLaunch(ctx context.Context, c supervise.Claim) (err error) {
 	g.mu.Lock()
 	st := g.state(c.Token)
@@ -63,7 +63,8 @@ func (g *answerGate) CheckLaunch(ctx context.Context, c supervise.Claim) (err er
 		g.mu.Lock()
 		st.checks--
 		if err == nil {
-			st.started, st.gen = true, c.Generation
+			view, ok := g.view(c.Token)
+			st.started, st.gen, st.decisions = ok, c.Generation, view.Decisions
 		}
 		g.mu.Unlock()
 	}()
@@ -147,7 +148,7 @@ func (g *answerGate) runsLocked(token claim.Token, view supervise.ClaimView) boo
 			return true
 		}
 		if st.started {
-			if view.Generation <= st.gen || !view.RunsNothing() {
+			if view.Generation <= st.gen && view.Decisions == st.decisions {
 				return true
 			}
 			st.started = false

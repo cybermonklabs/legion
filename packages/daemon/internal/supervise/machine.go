@@ -1072,6 +1072,10 @@ func (c Claim) RuleHoldError() error {
 // in flight knows.
 type ClaimView struct {
 	Claim
+	// Decisions counts decisions this machine has ended. A view published during a decision
+	// carries the count of the decisions before it. The daemon's answer gate uses it to tell
+	// when the decision that checked a launch has published its outcome.
+	Decisions uint64
 	// Stopping is whether the decision in flight is stopping the claim's process for good. A
 	// suspension of a live process and a stop or a close stop it before their record (suspendNow,
 	// release), while the claim still shows the state it is leaving; a failure, an exit and a
@@ -2365,7 +2369,10 @@ type Machine struct {
 	// from the pacer when it reads rather than as the publish found it. stopping is whether that
 	// decision is stopping the claim's process for good (ClaimView.Stopping); the send in flight
 	// is read from send itself, which only a locked section changes (ClaimView.SendInFlight).
-	view     atomic.Pointer[publishedView]
+	view struct {
+		atomic.Pointer[publishedView]
+		decisions uint64 // advanced under mu, even when unlock cannot publish
+	}
 	stopping bool
 	// deciding is the event the decision in flight handles, nil between decisions (Deciding). It
 	// has a lock of its own, held only to set, clear or read it, so a reader never waits on mu.
@@ -3533,7 +3540,9 @@ func StoredClaim(c Claim) Claim {
 // (dispatch://INFRA-5297's decision; the start and load-end lines are its record). The caller
 // holds mu.
 func (m *Machine) publish() {
-	view := &publishedView{ClaimView: ClaimView{Claim: m.current(), Stopping: m.stopping, SendInFlight: m.send != nil}}
+	view := &publishedView{ClaimView: ClaimView{
+		Claim: m.current(), Decisions: m.view.decisions, Stopping: m.stopping, SendInFlight: m.send != nil,
+	}}
 	if w := m.pacedWake(); w != nil {
 		view.place, view.WakeWaiting = w.place, &WakeWaiting{Kind: w.kind}
 	}
@@ -3616,6 +3625,7 @@ func (m *Machine) unlock() {
 	m.endPodPark()
 	m.endPodLoad()
 	m.tellWakeQueue()
+	m.view.decisions++
 	if m.rereadOwed == "" {
 		m.publish()
 	}

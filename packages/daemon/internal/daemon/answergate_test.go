@@ -3,15 +3,18 @@ package daemon
 import (
 	"context"
 	"errors"
-	"io"
-	"log/slog"
+	"slices"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
 
 const gateToken = claim.Token("legion-legion-legion-9-tester")
@@ -53,7 +56,7 @@ func newTestGate(t *testing.T) (*answerGate, *launchChecks, *claimViews) {
 	t.Helper()
 	inner := &launchChecks{}
 	views := &claimViews{view: supervise.ClaimView{Claim: supervise.Claim{Token: gateToken, Session: "ses_tester", State: supervise.StateSuspended, Generation: 3}}}
-	gate := newAnswerGate(inner, views.get, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	gate := newAnswerGate(inner, views.get)
 	return gate, inner, views
 }
 
@@ -207,7 +210,7 @@ func TestTheGateHoldsAReleasedClaimsConversationAndNoOtherStoppedOne(t *testing.
 			gate := newAnswerGate(&launchChecks{}, func(token claim.Token) (supervise.ClaimView, bool) {
 				view, ok := views.get(token)
 				return view, ok && !tc.closed
-			}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+			})
 			if gate.Running(gateToken, "ses_tester") || gate.Released(gateToken, "ses_tester") != tc.released || gate.Released(gateToken, "ses_older") {
 				t.Fatalf("for the claim %s %s by %q: Running %t, Released %t, Released of an older session %t; want it not running and released %t, and no older session released",
 					gateToken, tc.state, tc.by, gate.Running(gateToken, "ses_tester"), gate.Released(gateToken, "ses_tester"),
@@ -265,7 +268,7 @@ func TestTheGateReadsACyberPolicyHoldOffTheClaimsView(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			views := &claimViews{view: supervise.ClaimView{Claim: supervise.Claim{Token: gateToken, Session: tc.session, State: tc.state,
 				FailureCause: tc.cause, SuspendedBy: tc.by, CyberPolicySessions: tc.refused, Generation: 3}}}
-			gate := newAnswerGate(&launchChecks{}, views.get, slog.New(slog.NewTextHandler(io.Discard, nil)))
+			gate := newAnswerGate(&launchChecks{}, views.get)
 			for _, session := range []string{"ses_tester", "ses_new"} {
 				if got := gate.HeldForCyberPolicy(gateToken, session); got != tc.held[session] {
 					t.Errorf("HeldForCyberPolicy of %s's conversation, of the claim %s (%q) on %s that OpenAI refused %q = %t, want %t",
@@ -274,4 +277,129 @@ func TestTheGateReadsACyberPolicyHoldOffTheClaimsView(t *testing.T) {
 			}
 		})
 	}
+}
+
+func newGateMachine(t *testing.T, c supervise.Claim, tune func(*supervise.Deps)) (*supervise.Machine, *answerGate, *launchChecks, *fake.Runtime) {
+	t.Helper()
+	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
+	inner := &launchChecks{Store: sup.deps.Store}
+	gate := newAnswerGate(inner, func(token claim.Token) (supervise.ClaimView, bool) {
+		if m, ok := sup.supervisedMachine(token); ok {
+			return m.View(), true
+		}
+		return supervise.ClaimView{}, false
+	})
+	sup.deps.Store = gate
+	if tune != nil {
+		tune(&sup.deps)
+	}
+	if err := gate.PutClaim(t.Context(), c); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sup.restore(t.Context(), []supervise.Claim{c}); err != nil {
+		t.Fatal(err)
+	}
+	m, ok := sup.Machine(c.Token)
+	if !ok {
+		t.Fatalf("the supervisor has no machine for %s", c.Token)
+	}
+	return m, gate, inner, rt
+}
+
+func gateMachineClaim(state supervise.ClaimState) supervise.Claim {
+	return supervise.Claim{
+		Token: gateToken, Project: "legion", Tree: "LEGION-9", Issue: "LEGION-9", Role: claim.RoleTester,
+		State: state, Generation: 3, Session: "ses_tester", SessionFile: "tester.jsonl", PluginContract: 24,
+	}
+}
+
+func wantGateStopped(t *testing.T, view supervise.ClaimView, c supervise.Claim, gate *answerGate, inner *launchChecks, rt *fake.Runtime) {
+	t.Helper()
+	if view.Generation != c.Generation || view.Session != c.Session || !view.RunsNothing() {
+		t.Fatalf("published state = %s, generation = %d, session = %q; want a stopped claim at generation %d with session %q",
+			view.State, view.Generation, view.Session, c.Generation, c.Session)
+	}
+	if !slices.Equal(inner.checked, []uint64{c.Generation}) {
+		t.Fatalf("store checked launches at generations %v, want one check at %d", inner.checked, c.Generation)
+	}
+	if got := len(rt.CallsOf("Spawn")) + len(rt.CallsOf("Resume")); got != 0 {
+		t.Fatalf("the runtime started %d processes, want none", got)
+	}
+	if gate.Running(c.Token, c.Session) {
+		t.Errorf("Running = true after the decision published %s at the checked generation, want false", view.State)
+	}
+	if got := gate.Released(c.Token, c.Session); got != view.Released() {
+		t.Errorf("Released = %t after the decision published %s by %q, want %t", got, view.State, view.SuspendedBy, view.Released())
+	}
+}
+
+func TestTheGateReadsAFailedClaimWhenTheRelaunchSpendsItsBudget(t *testing.T) {
+	t.Parallel()
+	c := gateMachineClaim(supervise.StateReady)
+	c.Locator = &runtime.Locator{Claim: c.Token, Incarnation: "dead-process"}
+	c.DeathCharged = true
+	c.Budgets.LaunchFailures = 1
+	m, gate, inner, rt := newGateMachine(t, c, nil)
+
+	if err := m.Handle(t.Context(), supervise.RecordedDeath{Claim: c.Token, Generation: c.Generation}); err != nil {
+		t.Fatalf("relaunch the recorded death: %v", err)
+	}
+	view := m.View()
+	if view.State != supervise.StateFailed || view.FailureCause != supervise.CauseDied || view.Budgets.LaunchFailures != 2 {
+		t.Fatalf("relaunch left state %s, cause %q, and %d launch failures; want failed for a death with two launch failures",
+			view.State, view.FailureCause, view.Budgets.LaunchFailures)
+	}
+	wantGateStopped(t, view, c, gate, inner, rt)
+}
+
+func TestTheGateReadsASuspendedClaimWhenItsParkedStartIsLeft(t *testing.T) {
+	t.Parallel()
+	c := gateMachineClaim(supervise.StateLaunching)
+	c.Start = supervise.StartWork{Phase: phase.Testing, Generation: 1}
+	m, gate, inner, rt := newGateMachine(t, c, func(d *supervise.Deps) {
+		d.PhaseHolds = func(context.Context, supervise.Claim, supervise.Delivery) (bool, error) {
+			return false, nil
+		}
+	})
+	if released, err := m.ReleaseUncertainLaunch(t.Context()); err != nil || !released {
+		t.Fatalf("release the launch left unfinished at boot = %t, %v; want released", released, err)
+	}
+
+	err := m.Handle(t.Context(), supervise.RequestSpawn{Claim: c.Token, Unfinished: true})
+	if !supervise.StartLeftAlone(err) {
+		t.Fatalf("relaunch the unfinished start = %v, want only ErrStartLeft", err)
+	}
+	view := m.View()
+	if view.State != supervise.StateSuspended || view.SuspendedBy != supervise.SuspendedByDaemon {
+		t.Fatalf("the unfinished launch left state %s by %q, want suspended by the daemon", view.State, view.SuspendedBy)
+	}
+	wantGateStopped(t, view, c, gate, inner, rt)
+}
+
+func TestTheGateReadsAReleasedClaimWhenItsPacedWakeIsSuspended(t *testing.T) {
+	t.Parallel()
+	c := gateMachineClaim(supervise.StateSuspended)
+	c.SuspendedBy = supervise.SuspendedByReleased
+	m, gate, inner, rt := newGateMachine(t, c, func(d *supervise.Deps) {
+		d.Clock = newWaveClock()
+		d.WakePace = wakePaceOf(wakepace.New(testWakeRate, testWakeBurst, nil), d.Clock)
+		if _, out := d.WakePace.Pacer.Join(wakepace.Second).Let(); !out {
+			t.Fatal("the fresh pacer did not let its burst out")
+		}
+	})
+
+	if err := m.Handle(t.Context(), supervise.RequestRuleResume{Claim: c.Token}); err != nil {
+		t.Fatalf("resume the released claim: %v", err)
+	}
+	if view := m.View(); view.WakeWaiting == nil || view.WakeWaiting.Kind != supervise.WakeLaunch || view.Locator != nil {
+		t.Fatalf("resume left wake %+v and process %+v, want a parked launch with no process", view.WakeWaiting, view.Locator)
+	}
+	if err := m.Handle(t.Context(), supervise.RequestSuspend{Claim: c.Token, By: supervise.SuspendedByReleased}); err != nil {
+		t.Fatalf("suspend the claim with a parked wake: %v", err)
+	}
+	view := m.View()
+	if !view.Released() || view.WakeWaiting != nil {
+		t.Fatalf("suspension left state %s by %q and wake %+v, want released with no wake", view.State, view.SuspendedBy, view.WakeWaiting)
+	}
+	wantGateStopped(t, view, c, gate, inner, rt)
 }

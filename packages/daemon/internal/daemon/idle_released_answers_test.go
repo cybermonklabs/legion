@@ -205,7 +205,7 @@ func newReleasedRig(t *testing.T, stop stopBy) *releasedRig {
 			return supervise.ClaimView{}, false
 		}
 		return held.View(), true
-	}, quietLogger())
+	})
 	w := &workflowRuntime{pool: pool, records: records, outbox: runner, pauses: &projectPause{service: pauses}, log: quietLogger()}
 	cfg := config.Config{EnvoyURL: listener.URL, Answers: &config.Answers{Bounds: config.AnswerBounds{
 		Answer: time.Minute, ModelCalls: 1, OutputTokens: 100, Concurrent: 1, DailyUSD: 50,

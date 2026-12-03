@@ -2610,12 +2610,13 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	var gate *answerGate
 	if cfg.Answers != nil {
 		gate = newAnswerGate(launches, func(token claim.Token) (supervise.ClaimView, bool) {
-			m, ok := sup.Machine(token)
+			// CheckLaunch reads the view while holding the machine's decision lock.
+			m, ok := sup.supervisedMachine(token)
 			if !ok {
 				return supervise.ClaimView{}, false
 			}
 			return m.View(), true
-		}, log)
+		})
 		gate.machine = sup.Machine
 		launches = gate
 	}
