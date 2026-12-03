@@ -97,7 +97,9 @@ func TestMigrationTaskCopiesKeepsEachTaskAndEveryOutboxKind(t *testing.T) {
 		t.Fatalf("queueing a task_branch row before the migration = %v, want the kind constraint to refuse it (23514): it is the row the migration exists for", err)
 	}
 	// Every kind the check admits before the migration, asked of the schema by queueing each kind
-	// the lanes run and each kind of the close wait, which no lane runs.
+	// the lanes run (except task_branch, added here, and queue_timeline_read, inserted later into
+	// outbox_kinds by 20261203151000_outbox_kind_queue_timeline_read) and each kind of the close
+	// wait, which no lane runs.
 	var kinds []record.OutboxKind
 	for _, lane := range record.OutboxLanes() {
 		kinds = append(kinds, record.LaneKinds(lane)...)
@@ -110,7 +112,7 @@ func TestMigrationTaskCopiesKeepsEachTaskAndEveryOutboxKind(t *testing.T) {
 		}
 	}
 	for _, kind := range kinds {
-		if kind != record.OutboxKindTaskBranch && !slices.Contains(before, string(kind)) {
+		if kind != record.OutboxKindTaskBranch && kind != record.OutboxKindQueueTimelineRead && !slices.Contains(before, string(kind)) {
 			t.Fatalf("the check before the migration refuses a %s row, want every kind of the release before admitted: the fixture is not that release's database (admitted: %v)", kind, before)
 		}
 	}
@@ -251,14 +253,15 @@ func TestTheTaskCopiesWayBackLeavesTheReleaseBeforesSchemaAndTheMigrationApplies
 	if err := queue(string(record.OutboxKindTaskBranch)); !refusedBy(err, "23514", "outbox_kind_check") {
 		t.Fatalf("queueing a task_branch row after the way back = %v, want the kind constraint to refuse it (23514), as the release before's does", err)
 	}
-	// Every kind of 20261201223438's list: each kind the lanes run but task_branch, and the three
-	// of the close wait.
+	// Every kind of 20261201223438's list: each kind the lanes run but task_branch and
+	// queue_timeline_read (inserted later by 20261203151000_outbox_kind_queue_timeline_read), and
+	// the three of the close wait.
 	kinds := slices.Clone(verifyingOutboxKinds)
 	for _, lane := range record.OutboxLanes() {
 		kinds = append(kinds, record.LaneKinds(lane)...)
 	}
 	for _, kind := range kinds {
-		if kind == record.OutboxKindTaskBranch {
+		if kind == record.OutboxKindTaskBranch || kind == record.OutboxKindQueueTimelineRead {
 			continue
 		}
 		if err := queue(string(kind)); err != nil {

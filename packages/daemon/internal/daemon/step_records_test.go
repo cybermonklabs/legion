@@ -394,12 +394,12 @@ func (r *stepRecordsRig) rollBackStepRecords() {
 // (docs/kubernetes.md, "Rolling back the release whose owner's plan picks the steps"), which drops
 // the plan's tables and columns, so the roll forward creates them again empty. The ways back of
 // the later migrations of those tables run too, newest first as their migrations' headers give
-// them, before it, and before them all runs the way back of the outbox kinds, in the header of the
-// migration whose name ends _outbox_kinds.up.sql, which drops the outbox's foreign key to
-// outbox_kinds, writes outbox_kind_check again from the table's rows, and drops the table and
-// deletes its version row: that migration stands above the task copies', whose way back writes the
-// check again, and run while the outbox kinds' version stayed recorded, that way back would leave
-// the check and the foreign key together. Then the task copies', in the header of the one whose
+// them, before it, and before them all run the way back of _outbox_kind_queue_timeline_read.up.sql
+// (docs/kubernetes.md, "Rolling back the release that admits by signals", step 1) and then that of
+// _outbox_kinds.up.sql: the outbox kinds' migration stands above the task copies', whose way back
+// writes the check again, and its roll forward inserts its own forty-one kinds alone, so the later
+// kind's way back runs first to delete its version row too. Then the task copies', in the header of
+// the one whose
 // name ends _task_copies.up.sql, which drops plan_tasks.branch, plan_tasks.join_conflicts and
 // plan_branches and deletes its version row; then the name of each step's agent, in the header of
 // the one whose name ends _plan_step_agent.up.sql, which drops plan_steps.agent and deletes its
@@ -414,7 +414,7 @@ func (r *stepRecordsRig) rollBackOwnersPlans() {
 	if err != nil {
 		r.t.Fatalf("read the embedded migrations: %v", err)
 	}
-	for _, suffix := range []string{"_outbox_kinds.up.sql", "_task_copies.up.sql", "_plan_step_agent.up.sql", "_plan_earlier_givers.up.sql", inFlightPlanMigration} {
+	for _, suffix := range []string{"_outbox_kind_queue_timeline_read.up.sql", "_outbox_kinds.up.sql", "_task_copies.up.sql", "_plan_step_agent.up.sql", "_plan_earlier_givers.up.sql", inFlightPlanMigration} {
 		at := slices.IndexFunc(all, func(migration migrations.Migration) bool { return strings.HasSuffix(migration.Name, suffix) })
 		if at < 0 {
 			r.t.Fatalf("no embedded migration ends %s", suffix)
