@@ -1,10 +1,8 @@
--- The corpus of production's shape that the priorities read is measured and compared over
--- (dispatch://INFRA-5791, R1 to R3). seedPrioritiesReadCorpus (priority_read_corpus_test.go) runs
--- it on one connection, after it has written the projects and the first issue of each, and holds
--- what it wrote to its counts.
+-- The corpus of production's shape that the priorities read is measured and compared over.
+-- seedPrioritiesReadCorpus (priority_read_corpus_test.go) runs it on one connection, after it has
+-- written the projects and the first issue of each, and holds what it wrote to its counts.
 --
 -- Its counts are production's as two reads of it answered them: the counts the read's plans showed
--- on 2026-12-03 (build e778a6d640, dispatch://INFRA-5791/comment/0b7d32c4-333e-4209-9176-7d8ee2d4c1da)
 -- where those plans show them, and an earlier read's shares, scaled to those counts, where they
 -- do not; each count below says which. This shape is held exactly; what this file could not reach
 -- is named at the end of this comment. Each
@@ -25,18 +23,18 @@
 --
 -- The issues take production's shape:
 --
---   * 17,646 issues (2026-12-03) over 23 projects that hold one, in the earlier read's spread
+--   * 17,646 issues over 23 projects that hold one, in the earlier read's spread
 --     scaled to that count: 7,621 in the largest, then 2,954, 2,335, 2,141, 1,170, 1,105, 96, 49,
 --     38, 22, 22, 21, 16, 12, 11, 8, 7, 6, 4, 4, 2, 1 and 1. The largest holds 43% of them, as
 --     production's does, which is what the generic plan's estimate for member_issue runs through
 --     (`project_key = any($2)`).
 --   * 14 live priorities and 6 gone ones. 899 issues state an `advances` relation of their own,
---     one live priority each, 899 relations as on 2026-12-03: those are the walk's seeds. The walk
+--     one live priority each, 899 relations: those are the walk's seeds. The walk
 --     down the parent links from them is 10 levels deep (11 steps) and holds 899, 4,943, 4,557,
 --     2,380, 586, 159, 53, 30, 30, 18 and 2 rows by depth, 13,657 in all, which are 12,273
---     (issue, priority) pairs over 11,225 issues: the walk, the pairs and the member issues of
---     2026-12-03.
---   * The priorities are uneven, as production's are, the largest 2,977 members as on 2026-12-03.
+--     (issue, priority) pairs over 11,225 issues: the walk, the pairs and the member issues the
+--     read's plans show.
+--   * The priorities are uneven, as production's are, the largest 2,977 members.
 --     Members (distinct issues, seeds included), seeds and deepest level: 2,977 (115, 10),
 --     2,650 (348, 5), 1,860 (77, 6), 1,290 (103, 3), 790 (36, 3), 662 (17, 5), 560 (24, 4),
 --     480 (98, 2), 380 (40, 2), 280 (20, 4), 240 (10, 4), 60 (4, 3), 40 (6, 2), 4 (1, 1).
@@ -48,12 +46,12 @@
 --     where it is the host's, they advance one and the seed restates what the issues above it
 --     carry. Each level's rows hang under the first ceil(rows / 5) issues of the level above, so
 --     an issue that has children has about five, as production's have about six.
---   * Of the 17,646 issues, 13,585 have a parent (77.0%, as on 2026-12-03). The 10,845 member
+--   * Of the 17,646 issues, 13,585 have a parent (77.0%). The 10,845 member
 --     issues below a seed are 2,528 parents' children; the other 2,740 hang under 6 issues that
 --     advance no priority, 1,397 under the widest of them, which was production's widest parent
 --     at the earlier read.
 --   * Issues by status are the earlier read's shares scaled to 17,646, with the open issues in
---     flight 2026-12-03's 1,756: done 12,897, in_progress 1,287, backlog 1,167, todo 989,
+--     flight at production's 1,756: done 12,897, in_progress 1,287, backlog 1,167, todo 989,
 --     triage 491, icebox 346, needs_review 265, testing 155, retro 49.
 --   * Each issue's row is written twice: once as it stands but for its search vector and its
 --     newest-event pair, and once with both, as this release's append writes the pair
@@ -75,19 +73,19 @@
 --   * The open pairs of an issue and a priority by status are the earlier read's answer scaled
 --     to these counts: in_progress 1,388, todo 952, backlog 811, triage 297, icebox 282,
 --     needs_review 278, testing 152 and retro 57 (4,217). 590 of them are claimed by a session,
---     77 open asks stand on them, one each, as 77 stood on member issues on 2026-12-03, and 2,040
+--     77 open asks stand on them, one each, as 77 stood on member issues in production, and 2,040
 --     pairs closed in the last 7 days. 214 open issues in flight advance no priority (the first
 --     fault), 255 of the relations' own issues stand open in backlog or icebox, and 225 of those
---     state a priority no issue above them carries (the second fault): all three as on
---     2026-12-03.
+--     state a priority no issue above them carries (the second fault): all three as the read's
+--     plans show them.
 --   * Each issue has its events, seq 1 to its count, created_at rising with seq, and its row's
 --     last_seq at the newest. The counts are drawn from production's events per issue at the
 --     median, 15; the rest of that spread is cut to what a build can write in the time it has
 --     (production's p90 194, p99 1,356, most 17,360, mean 94; here 120, 300, 499 and 44, which is
 --     783,292 events).
---   * The relations: 1,558 priority_tuples rows. 1,279 are `advances`, as on 2026-12-03 (1,094
+--   * The relations: 1,558 priority_tuples rows. 1,279 are `advances` (1,094
 --     asserted, 185 retracted): 899 asserted on the seeds, 31 seeds that also assert and retract
---     a second live priority (961 tuples of the live priorities over 930 pairs, as on 2026-12-03),
+--     a second live priority (961 tuples of the live priorities over 930 pairs),
 --     and 164 relations on gone priorities, 154 of them retracted. The other 279 are the
 --     priorities' own attributes, written as prioritystore's Create and the writes after it store
 --     them: description 109, owner 45, rank 42, title 37, state 26 and visibility 20. Those values

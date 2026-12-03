@@ -82,8 +82,7 @@ func TestTwoBuildsKeepThePriorityMembersEqualToTheWalk(t *testing.T) {
 	walking.waitHealthy(t)
 	// The fill's record reads not done behind the open transaction. No request reached the second
 	// process before the read below, so that read is its first read of the record; the record still
-	// reads not done after it, so it answered not done and the process walks, as the pair below
-	// shows.
+	// reads not done after it, so it answered not done and the process walks.
 	getJSON(t, walking, "/api/v1/priorities", nil)
 	if priorityMembersFillDone(t, builds) {
 		t.Fatalf("the fill's record reads done after the walking process's first priorities read, while transaction %s holds the fill back, so that process may read the stored membership rather than walk", olderID)

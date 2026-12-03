@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -18,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -403,24 +406,56 @@ func seedProductionCountsCorpus(t *testing.T, database *store.Store) {
 	}
 }
 
-// beforePriorityMembers is the migration just before the stored priority membership's three,
+// firstPriorityMembersMigration is the first of the stored priority membership's three migrations,
 // 20261203101732 to 20261203101734.
-const beforePriorityMembers = 20261201131239
+const firstPriorityMembersMigration = 20261203101732
 
-// openBeforePriorityMembers is a store this tree's runner migrated through beforePriorityMembers
-// and no further, so a test can write rows the priority_members triggers never saw, as a
-// deployment holds them before this release, and then apply the migrations with
-// database.Migrate.
+// priorityMembersFillWaitingLine is the line FillPriorityMembers logs once, when it begins to wait
+// for the transactions older than the migration: the text of the store package's constant of the
+// same name.
+const priorityMembersFillWaitingLine = "dispatch: the priority_members fill is waiting for transactions older than the migration"
+
+// versionBeforePriorityMembers is the version of the migration that sorts right before the
+// membership's three, read from the store package's migration files as the store package's
+// migrationBefore reads them: the schema of a release that does not carry the three.
+func versionBeforePriorityMembers(t *testing.T) int {
+	t.Helper()
+	entries, err := os.ReadDir("../store/migrations")
+	if err != nil {
+		t.Fatalf("read the migrations directory: %v", err)
+	}
+	before := 0
+	for _, entry := range entries {
+		digits, _, _ := strings.Cut(entry.Name(), "_")
+		number, err := strconv.Atoi(digits)
+		if err != nil {
+			t.Fatalf("%s: %v", entry.Name(), err)
+		}
+		if number < firstPriorityMembersMigration && number > before {
+			before = number
+		}
+	}
+	if before == 0 {
+		t.Fatalf("no migration sorts before %d", firstPriorityMembersMigration)
+	}
+	return before
+}
+
+// openBeforePriorityMembers is a store this tree's runner migrated through the version before the
+// stored priority membership's three migrations (versionBeforePriorityMembers) and no further, so
+// a test can write rows the priority_members triggers never saw, as a deployment holds them before
+// this release, and then apply the migrations with database.Migrate.
 func openBeforePriorityMembers(t *testing.T) *store.Store {
 	t.Helper()
-	return storetest.OpenFrom(t, fmt.Sprintf("this tree's runner through %d (openBeforePriorityMembers)", beforePriorityMembers), func(databaseURL string) error {
+	before := versionBeforePriorityMembers(t)
+	return storetest.OpenFrom(t, fmt.Sprintf("this tree's runner through %d (openBeforePriorityMembers)", before), func(databaseURL string) error {
 		ctx := context.Background()
 		database, err := store.Open(ctx, databaseURL)
 		if err != nil {
 			return fmt.Errorf("open the database: %w", err)
 		}
 		defer database.Pool.Close()
-		return database.MigrateThrough(ctx, beforePriorityMembers)
+		return database.MigrateThrough(ctx, before)
 	})
 }
 
@@ -539,10 +574,18 @@ func TestConcurrentReparentAndAncestorAssertLeavePriorityMembersEqualToTheWalk(t
 // TestPriorityMembersFillBackfillsPreMigrationRowsWhileWritesContinue seeds a database before
 // migrations 20261203101732, 20261203101733 and 20261203101734 exist, holds an older transaction
 // open across the migrations, confirms priority_members_fill.done reads false before the fill runs,
-// runs concurrent live writes (asserts, retracts, reparents, new children) on another connection
-// while the batched fill runs, and proves done reads true and zero census differences at the end.
+// starts the fill and requires that it waits for the older transaction (it has not returned, and
+// done still reads false), ends that transaction, runs concurrent live writes (asserts, retracts,
+// reparents, new children) on another connection while the batched fill runs, and proves done
+// reads true and zero census differences at the end.
+//
+// It stays serial: it reads the fill's log through the default logger, which a fill in another
+// test of this package would write to as well.
+//
+// Negative control: a FillPriorityMembers that skips its wait for the transactions older than the
+// migration records itself done while oldTx is still open, and the test fails with
+// `PriorityMembersFillDone = true while pre-migration tx was still open, want false`.
 func TestPriorityMembersFillBackfillsPreMigrationRowsWhileWritesContinue(t *testing.T) {
-	t.Parallel()
 	ctx := context.Background()
 	database := openBeforePriorityMembers(t)
 
@@ -611,16 +654,53 @@ func TestPriorityMembersFillBackfillsPreMigrationRowsWhileWritesContinue(t *test
 		t.Fatal("PriorityMembersFillDone = true before fill ran, want false")
 	}
 
-	// Start the fill, which waits for oldTx before its first batch: the store's
-	// TestPriorityMembersFillWaitsForTransactionsOlderThanTheMigration holds that wait by the line
-	// the fill logs while it waits.
+	// Start the fill and wait until it has reached its wait for oldTx, which it says by the line
+	// it logs once it begins to wait (the store's
+	// TestPriorityMembersFillWaitsForTransactionsOlderThanTheMigration reads it the same way), or
+	// has returned. oldTx is still open, so the fill's record must still read not done and the fill
+	// must not have returned: a fill that does not wait for the transactions older than the
+	// migration batches through at once and records itself done.
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
 	fillResult := make(chan error, 1)
 	go func() {
 		_, err := database.FillPriorityMembers(ctx)
 		fillResult <- err
 	}()
+	var returned bool
+	var returnedErr error
+	testwait.Eventually(t, "the fill to reach its wait for oldTx, or to return", func() bool {
+		for _, record := range records.Records() {
+			if record.Message == priorityMembersFillWaitingLine {
+				return true
+			}
+		}
+		select {
+		case returnedErr = <-fillResult:
+			returned = true
+			return true
+		default:
+			return false
+		}
+	})
+	done, err = database.PriorityMembersFillDone(ctx)
+	if err != nil {
+		t.Fatalf("read done while waiting for oldTx: %v", err)
+	}
+	if done {
+		t.Fatal("PriorityMembersFillDone = true while pre-migration tx was still open, want false")
+	}
+	if returned {
+		t.Fatalf("FillPriorityMembers returned (%v) while pre-migration tx was still open", returnedErr)
+	}
+	select {
+	case err := <-fillResult:
+		t.Fatalf("FillPriorityMembers returned (%v) while pre-migration tx was still open", err)
+	default:
+	}
 
-	// Release oldTx and concurrently drive live writes on another connection while the fill runs.
+	// End oldTx, which the fill waits for, and concurrently drive live writes on another
+	// connection while the fill runs.
 	if err := oldTx.Commit(ctx); err != nil {
 		t.Fatalf("commit pre-migration tx: %v", err)
 	}

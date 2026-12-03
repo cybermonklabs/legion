@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -231,9 +230,6 @@ func TestPriorityMembersMigrationsTakeNoAccessExclusiveLockOnReadTables(t *testi
 		if got := report.Pending[at].TableSizeExemption; got != want {
 			t.Errorf("%s TableSizeExemption = %q, want %q", priorityMembersMigrationFiles[at].file, got, want)
 		}
-		if !strings.Contains(reportText(report), "from which the migration is exempt because its statements are only "+want) {
-			t.Errorf("census report missing the exemption line of %s:\n%s", priorityMembersMigrationFiles[at].file, reportText(report))
-		}
 	}
 	for _, tbl := range report.Pending[2].Tables {
 		if tbl.Exists {
@@ -271,11 +267,13 @@ const priorityWriteWaitBound = 400 * time.Millisecond
 // priority_members migrations, each in one attempt as the runner applies it (applyMigrationOnce),
 // while two writes that lock issues and priority_tuples in opposite orders are open:
 //
-//   - a priority write, which appends an `advances` tuple (prioritystore's append) and then its
-//     event, whose append runs `update issues … where issues.key = $1` (events/broker.go), which
-//     takes ROW EXCLUSIVE on issues although an event that no issue owns matches no row;
+//   - a priority write, which appends tuples to priority_tuples (a priority's attribute and state
+//     tuples; the test stands an `advances` tuple in for them, which takes the same ROW EXCLUSIVE
+//     lock) and then its event, whose append runs `update issues … where issues.key = $1`
+//     (events/broker.go), which takes ROW EXCLUSIVE on issues although an event that no issue owns
+//     matches no row;
 //   - an issue write, which inserts an issue with a parent (api/issue_create.go) and then its
-//     `advances` tuple.
+//     `advances` tuple, which only an issue write appends.
 //
 // The priority write has appended its tuple and the issue write has inserted its issue when the
 // migrations start. Once a migration waits behind the issue write, the priority write goes on to

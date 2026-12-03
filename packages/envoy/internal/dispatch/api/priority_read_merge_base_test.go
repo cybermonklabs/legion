@@ -41,9 +41,9 @@ import (
 //
 // The copy is read once, by TestThePrioritiesReadAnswersAsTheMergeBaseAnswers.
 
-// prioritiesReadMergeBase is the commit the copy below is frozen at: ab9c434a, main, on which
-// this branch is built.
-const prioritiesReadMergeBase = "ab9c434a19de6d9bbae0a01fe60678d23fe9adab"
+// prioritiesReadMergeBase is the commit the copy below is frozen at: main, on which this branch is
+// built.
+const prioritiesReadMergeBase = "3fdec8380aaa7dc613dc93a52e6b3e4be01b1ae5"
 
 var (
 	mergeBasePriorityInFlightStatuses = []string{"in_progress", "testing", "needs_review", "retro"}
@@ -270,8 +270,9 @@ func mergeBaseBacklogMoveLateral(issue, gate string) string {
 
 const mergeBaseIssueAdvancesColumns = `coalesce(advances.ids, '{}'), coalesce(advances.revision, 0), coalesce(advances.inherited, '{}')`
 
-// mergeBaseIssueAdvancesTerms is issueAdvancesTerms at the merge base, with KindPriority and
-// StateLive written out.
+// mergeBaseIssueAdvancesTerms is issueAdvancesTerms at the merge base, which
+// prioritystore.AdvancesTermsJoining writes over issueAdvancesWalk and AdvancesLiveJoin, with the
+// walk, the join, KindPriority and StateLive written out.
 var mergeBaseIssueAdvancesTerms = `advances_chain as (
 		select s.key as start, s.key as issue_key, 0 as depth
 		from subjects s

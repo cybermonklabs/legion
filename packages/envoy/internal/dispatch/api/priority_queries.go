@@ -2,9 +2,9 @@
 // live priority with the work that advances it, and the two faults. It is the query half of
 // priorities.go, as issue_queries.go is of the issue routes. It writes neither `priority_nodes` nor
 // `priority_tuples`, which prioritystore alone writes, nor `priority_members`, which
-// `priority_members_recompute` alone writes, for those tables' triggers and the boot fill
-// (migrations 20261203101732 to 20261203101734); it reads them through prioritystore.List and
-// through the SQL below, which reads the stored membership or splices
+// `priority_members_recompute` alone writes, for the triggers on `issues` and `priority_tuples`
+// and the boot fill (migrations 20261203101732 to 20261203101734); it reads them through
+// prioritystore.List and through the SQL below, which reads the stored membership or splices
 // prioritystore.AdvancesTupleRead, the one reading of the `advances` relation, and joins either
 // to the issues it counts. The rows of the second fault carry their `advances` entries through
 // issueAdvancesTerms, the inheritance walk every issue read climbs.

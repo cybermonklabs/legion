@@ -176,12 +176,10 @@ func TestPriorityMembersFillWaitsForTransactionsOlderThanTheMigration(t *testing
 		fillDone <- err
 	}()
 
-	// Wait until FillPriorityMembers logs that it is waiting for older transactions.
 	testwait.Eventually(t, "FillPriorityMembers to wait for pre-migration xid", func() bool {
 		return len(loggedLines(records, priorityMembersFillWaitingLine)) > 0
 	})
 
-	// While oldTx is open, done must stay false and the fill must not have returned.
 	done, err := database.PriorityMembersFillDone(ctx)
 	if err != nil {
 		t.Fatalf("read done while waiting: %v", err)
@@ -195,7 +193,6 @@ func TestPriorityMembersFillWaitsForTransactionsOlderThanTheMigration(t *testing
 	default:
 	}
 
-	// End oldTx; FillPriorityMembers must now complete and set done = true.
 	if err := oldTx.Commit(ctx); err != nil {
 		t.Fatalf("commit pre-migration tx: %v", err)
 	}
