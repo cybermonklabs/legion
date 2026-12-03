@@ -20,8 +20,8 @@
 -- '' for each where the task holds no start. A task and a reason stand only beside a start, and a
 -- start holds both (plan_tasks_children_wait_task_check, plan_tasks_children_wait_reason_check).
 -- The issue keeps its one wait (issues.children_wait_start and the columns beside it), which the
--- move into awaiting_children writes from its tasks' starts in the same transaction, and which
--- alone holds the start of a plan of one task and of a run with no plan rows.
+-- move into awaiting_children writes directly, whatever the plan's count of tasks, and no write of
+-- this release fills the three columns yet.
 --
 -- pending_task_deliveries.plan_task is the plan task whose step a claim's pending task starts
 -- (supervise.Delivery.PlanTask), as the start that queued it named it (record.SuperviseRequest's
