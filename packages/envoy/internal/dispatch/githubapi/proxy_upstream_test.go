@@ -96,6 +96,58 @@ func TestAGitHub5xxIsServedFromTheKeptAnswerWithItsAge(t *testing.T) {
 	wantKeptPull(t, read(), "115") // The first 5xx neither removed nor revalidated the answer.
 }
 
+func TestAWorkflowRunsAnswerStaledByChangedChecksIsNotServedOnGitHub5xx(t *testing.T) {
+	client, fake := newProxyRig(t)
+	now := time.Now()
+	cache := clockedCache(&now)
+	checks := "repos/acme/web/commits/" + headSHA + "/check-runs"
+	runs := "repos/acme/web/actions/runs?head_sha=" + headSHA
+	const oldRuns = `{"total_count":1,"workflow_runs":[{"check_suite_id":1,"event":"push","name":"CI"}]}`
+	const runsETag = `"runs"`
+	var checksReads, runsReads atomic.Int32
+	fake.read = func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/" + checks:
+			id := checksReads.Add(1)
+			answering(fmt.Sprintf(`{"check_runs":[{"id":%d,"name":"build","status":"in_progress","check_suite":{"id":%d}}]}`, id, id))(w, r)
+		case "/repos/acme/web/actions/runs":
+			switch runsReads.Add(1) {
+			case 1:
+				w.Header().Set("ETag", runsETag)
+				answering(oldRuns)(w, r)
+			case 2:
+				w.WriteHeader(http.StatusServiceUnavailable)
+			default:
+				if got := r.Header.Get("If-None-Match"); got != runsETag {
+					t.Errorf("If-None-Match = %q, want %q", got, runsETag)
+				}
+				w.WriteHeader(http.StatusNotModified)
+			}
+		default:
+			githubtest.Unexpected(t, w, r)
+		}
+	}
+	readChecks := func() {
+		t.Helper()
+		if got := cacheRequest(client, cache, checks); got.Code != http.StatusOK {
+			t.Fatalf("check runs: status %d body %s, want 200", got.Code, got.Body.String())
+		}
+	}
+	wantRuns := func() {
+		t.Helper()
+		if got := cacheRequest(client, cache, runs); got.Code != http.StatusOK || strings.TrimSpace(got.Body.String()) != oldRuns || got.Header().Get("Age") != "" {
+			t.Fatalf("workflow runs: status %d body %s Age %q, want validated runs", got.Code, got.Body.String(), got.Header().Get("Age"))
+		}
+	}
+	readChecks()
+	now = now.Add(10 * time.Second)
+	wantRuns()
+	now = now.Add(5 * time.Second)
+	readChecks()
+	wantProxyError(t, cacheRequest(client, cache, runs), http.StatusBadGateway, "GITHUB_UPSTREAM")
+	wantRuns() // The 503 does not remove the validator. GitHub can still confirm the runs with a 304.
+}
+
 func TestARateLimitIsServedFromTheKeptAnswer(t *testing.T) {
 	read, now := proxyReadSequence(t, http.StatusOK, http.StatusForbidden, http.StatusNotModified)
 	wantKeptPull(t, read(), "")

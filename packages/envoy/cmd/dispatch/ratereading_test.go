@@ -149,6 +149,26 @@ func TestTheRateReadingSkipsASuspendedInstallationAndLogsItOnce(t *testing.T) {
 	}
 }
 
+func TestTheRateReadingLogsAnErrorLineOnEachAllSuspendedPass(t *testing.T) {
+	start := time.Now()
+	_, base := newRateReadingGitHub(t, start.Add(time.Hour), start.Add(time.Hour),
+		rateInstallation{id: 101, owner: "acme", suspended: true},
+		rateInstallation{id: 102, owner: "example", suspended: true})
+	var written logtest.Buffer
+	lines := readPasses(t, rateReadingClient(t, base), &written, &steppedClock{at: start, passes: 2})
+	if len(lines) != 2 {
+		t.Fatalf("two passes logged %d rate readings, want one per pass:\n%s", len(lines), written.String())
+	}
+	for i, line := range lines {
+		if line["error"] != "GET /app/installations listed only suspended installations (2 total)" || line["installations"] != float64(2) || line["installation_id"] != "" {
+			t.Errorf("pass %d logged %v, want an error naming both listed installations as suspended", i+1, line)
+		}
+		if _, present := line["core_used"]; present {
+			t.Errorf("pass %d logged a core counter without reading an installation: %v", i+1, line)
+		}
+	}
+}
+
 // change changes the installations GitHub lists and answers for, under the fake's lock, for a
 // test that changes GitHub between two passes.
 func (g *rateReadingGitHub) change(change func([]rateInstallation) []rateInstallation) {

@@ -164,7 +164,8 @@ func (c *responseCache) read(ctx context.Context, key responseKey, stales func(p
 // for key when it starts: its ETag goes as If-None-Match, and a 304 renews its answer. A 200 whose
 // body is not that entry's makes stale every entry, and every fetch in flight, that stales names,
 // so the next read of each asks GitHub with its ETag rather than answering from before the change.
-// A GitHub 5xx, rate limit or read with no answer can serve the entry without renewing its age.
+// A GitHub 5xx, rate limit or read with no answer can serve a non-stale entry without renewing
+// its age. A stale entry stays in the cache for conditional validation, not as a fallback.
 func (c *responseCache) fetchResponse(ctx context.Context, key responseKey, pending *pendingResponse, stales func(path string) bool, fetch func(context.Context, string) (proxyResponse, error)) {
 	ctx, cancel := context.WithTimeout(ctx, c.readTimeout)
 	defer cancel()
@@ -233,7 +234,7 @@ func (c *responseCache) fetchResponse(ctx context.Context, key responseKey, pend
 			c.remove(element)
 		} else {
 			entry := element.Value.(*cachedResponse)
-			if age := now.Sub(entry.validated); age <= proxyStaleIfError {
+			if age := now.Sub(entry.validated); !entry.stale && age <= proxyStaleIfError {
 				result = proxyRead{proxyResponse: entry.answer, keptAge: age, failedStatus: answer.status, failedErr: failedErr, limited: limited}
 				err = nil
 			}

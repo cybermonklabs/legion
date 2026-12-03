@@ -46,6 +46,8 @@ A larger listing returns `ErrInstallationListingTooLarge`.
 `Installation.SuspendedAt` records GitHub's suspension timestamp.
 `Installation` and `Installed` return `ErrInstallationSuspended` for a suspended installation.
 The rate reading, linked pull request search and CI reconcile skip suspended installations.
+The rate reading emits an error line with the count on each pass that lists only suspended installations.
+CI reconcile warns about project defaults on suspended accounts and notes the suspension as a GitHub health cause.
 The check readers decode go-github's `CheckRun`, `CheckSuite` and `RepoStatus` types with `int64` IDs and reject missing required fields.
 
 The proxy checks the repository name with `refs.ParseGitHubRepo` before looking up its token.
@@ -59,6 +61,8 @@ A GitHub `404` for a missing pull request or issue still passes through.
 
 The proxy can serve a cached answer when GitHub returns a `5xx`, the read fails with no answer, or a rate limit holds the read.
 The answer must have been validated at most ten minutes ago.
+The proxy does not use a workflow-runs entry marked stale by changed check runs as a fallback.
+It keeps that entry for conditional validation.
 It sends `Age` in whole seconds without renewing the validation time.
 Without such an answer, an upstream `5xx` becomes `502 GITHUB_UPSTREAM` with `GitHub answered <status>`, and a rate limit remains `503 GITHUB_RATE_LIMITED` with `Retry-After`.
 A read with no answer, such as a timeout or dropped connection, stays `502 GITHUB_UPSTREAM` with `GitHub read failed` when there is no kept answer.

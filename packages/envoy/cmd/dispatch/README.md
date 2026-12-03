@@ -975,6 +975,8 @@ A pull request whose `opened`, `synchronize` or `reopened` delivery was lost, or
   A repository only an issue names is left out: it is any `owner/name` a person or an agent wrote, and one the App is not on refuses that issue no work.
   A check that cannot read the installations says so at WARN and is made again at the next pass.
   The check skips suspended installations.
+  It logs `ci reconcile skipped a repository whose App installation is suspended` at WARN with `account` and `defaults_unchecked` for each affected account.
+  The pass notes the suspension in its GitHub health cause instead of listing those defaults as missing the App.
   If it cannot read a live installation's repositories, it logs `ci reconcile did not read the repositories of an App installation` at WARN with `installation`, `account` and `defaults_unchecked`.
   It continues with the other installations.
 
@@ -2360,6 +2362,7 @@ A process that finds it held tries again
     A reading that fails carries `error` in place of the counters: a refused token mint (which `github_rate_limits` still holds under the App's scope), a secondary limit that holds the installation, a read GitHub did not answer or answered with no counter, `GET /rate_limit` refused, or a counter that reset before the own-call snapshot.
     The `error` holds at most 1,024 bytes (`githubrate.ErrorLimit`): a longer one is cut at a whole character and ends with the length it was cut from.
     An empty list logs one error without an installation or permissions.
+    A list with only suspended installations logs one error with the total listed and no installation or permissions.
     A failed list logs an error for each installation still known from the last reading, or one error without an installation if none are known.
 
   - `core_own` and `graphql_own` are this process's own calls on that counter since its last reset, by caller kind: the process's two GitHub clients that call with an installation token count on one `githubrate.Counter` (`githubapp.WithRateCounter`), the API's, which the architecture importer and the delivery intakes and reconcile share, and the CI reconcile's; it learns each token a client mints with its installation, and each call counts under the kind its context carries.
@@ -6291,6 +6294,8 @@ Each item below names a path with its method and identity, then its purpose.
 
   - The proxy serves a cached answer when GitHub returns a `5xx`, the read fails with no answer, or a rate limit holds the read.
     The answer must have been validated at most ten minutes ago.
+    An entry marked stale by changed check runs cannot be served as a fallback.
+    The cache retains the entry for its ETag so GitHub can still validate it later.
     The proxy sends `Age` in whole seconds and does not renew the validation time.
     It logs `dispatch: GitHub proxy served a kept answer` at WARN with `path`, `age_seconds` and the GitHub `status`, the `limit` or the read's `error`.
     Without a kept answer, an upstream `5xx` becomes `502 GITHUB_UPSTREAM` with the text `GitHub answered <status>`.

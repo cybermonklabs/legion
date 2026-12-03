@@ -26,12 +26,11 @@ import (
 const rateReadingCaller = "rate_reading"
 
 // runRateReading is Dispatch's GitHub rate reading (githubrate): each pass lists the App's
-// installations and logs one github_rate_reading line for each of them through log, with the
-// installation's permissions as the list named them, the used count, the limit and the reset of
-// its REST core counter and its GraphQL counter, and this process's own calls on each since its
-// last reset by caller kind (client.OwnCalls). The first pass runs at once and each next one at
-// the time githubrate.NextWithin selects using the beforeReset lead (githubrate.BeforeReset in a
-// deployment) and the known resets of listed installations not yet tried in their last minute.
+// installations and logs one github_rate_reading line for each live installation. The line
+// reports its permissions, the limit, usage and reset for each counter, and this process's
+// own calls since each reset by caller kind (client.OwnCalls). The first pass runs at once.
+// githubrate.NextWithin schedules each later pass from the beforeReset lead (githubrate.BeforeReset
+// in a deployment) and the known resets of installations not yet tried in their last minute.
 // If a pass ends in a counter's last minute but read the installation before that minute, the next
 // pass runs at once. A reset the reading tried in its last minute asks for nothing more, whatever
 // its header drifts to. A pass that fails to read a counter keeps the reset read before it.
@@ -157,8 +156,8 @@ type repositoryName struct {
 // first. It skips suspended installations and logs each suspension once per process.
 // A failed counter read logs an error and preserves the previous reset. A failed list
 // (refusedList) logs one line for each known installation and marks resets tried in their last
-// minute. If no installations are known, the error names none. An empty list logs one line
-// and forgets all resets. A pass cut short by the end of ctx logs nothing further.
+// minute. If no installations are known, the error names none. A list with no live installation
+// logs one error and forgets all resets. No pass is silent unless ctx ends before it can log.
 func (r *rateReading) pass(ctx context.Context) []time.Time {
 	installations, err := r.client.ReadInstallations(ctx)
 	if ctx.Err() != nil {
@@ -166,15 +165,8 @@ func (r *rateReading) pass(ctx context.Context) []time.Time {
 	}
 	r.app(ctx, installations)
 	line := githubrate.Reading{Program: "dispatch", Process: r.process, AppID: r.appID, AppSlug: r.appSlug}
-	switch {
-	case err != nil:
+	if err != nil {
 		r.refusedList(line, "list the App's installations: "+err.Error())
-		return r.untriedResets()
-	case len(installations) == 0:
-		line.Error = "GET /app/installations listed no installation of the App"
-		clear(r.repositories)
-		clear(r.installations)
-		githubrate.Write(r.log, line)
 		return r.untriedResets()
 	}
 	line.Installations = len(installations)
@@ -182,8 +174,8 @@ func (r *rateReading) pass(ctx context.Context) []time.Time {
 	slices.SortStableFunc(installations, func(a, b githubapp.Installation) int {
 		return lastMinuteFirst(r.inLastMinute(start, a.ID), r.inLastMinute(start, b.ID))
 	})
-	listed := make(map[int64]repositoryName, len(installations))
-	known := make(map[int64]readingHeld, len(installations))
+	var listed map[int64]repositoryName
+	var known map[int64]readingHeld
 	for _, installation := range installations {
 		if !installation.Live() {
 			if _, logged := r.suspended[installation.ID]; !logged {
@@ -192,6 +184,10 @@ func (r *rateReading) pass(ctx context.Context) []time.Time {
 					"installation_id", strconv.FormatInt(installation.ID, 10), "owner", installation.AccountLogin)
 			}
 			continue
+		}
+		if known == nil {
+			listed = make(map[int64]repositoryName, len(installations))
+			known = make(map[int64]readingHeld, len(installations))
 		}
 		reading := line
 		reading.Owner = installation.AccountLogin
@@ -226,6 +222,17 @@ func (r *rateReading) pass(ctx context.Context) []time.Time {
 		if repository, ok := r.repositories[installation.ID]; ok {
 			listed[installation.ID] = repository
 		}
+	}
+	if len(known) == 0 {
+		if line.Installations == 0 {
+			line.Error = "GET /app/installations listed no installation of the App"
+		} else {
+			line.Error = fmt.Sprintf("GET /app/installations listed only suspended installations (%d total)", line.Installations)
+		}
+		clear(r.repositories)
+		clear(r.installations)
+		githubrate.Write(r.log, line)
+		return nil
 	}
 	// Installations no longer live or listed leave the reading and its reset schedule.
 	r.repositories = listed

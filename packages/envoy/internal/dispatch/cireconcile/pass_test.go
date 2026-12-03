@@ -872,6 +872,8 @@ func TestAnInstallationWhoseRepositoriesCannotBeReadLeavesTheOthersChecked(t *te
 	h := newHarness(t, verdictAppID)
 	advance := h.clockAt(time.Now())
 	h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
+	reads := &readRecorder{}
+	h.reconciler.GitHubReads = reads.record
 	h.github.refuseInstallationMint(2, "Frozen", true)
 	h.github.refuseInstallationMint(3, "Broken", false)
 	h.projectDefault("acme/widgets")
@@ -880,13 +882,29 @@ func TestAnInstallationWhoseRepositoriesCannotBeReadLeavesTheOthersChecked(t *te
 	h.projectDefault("broken/tools")
 	const (
 		missing    = "ci reconcile skipped a repository it holds no token for"
+		suspended  = "ci reconcile skipped a repository whose App installation is suspended"
 		unreadable = "ci reconcile did not read the repositories of an App installation"
 	)
 
 	h.pass()
 
-	if lines := h.lines(missing); len(lines) != 1 || lines[0]["repositories_without_app"] != "acme/gone,frozen/tools" || number(t, lines[0], "count") != 2 {
-		t.Fatalf("the pass logged %v, want one line naming acme/gone and frozen/tools", lines)
+	got := reads.take()
+	if len(got) != 1 || got[0].read != githubreads.CIReconcile || got[0].succeeded {
+		t.Fatalf("the pass recorded %+v, want one failed CI reconcile attempt", got)
+	}
+	cause := got[0].cause
+	if !strings.Contains(cause, "the App installation on Frozen is suspended") || !strings.Contains(cause, "frozen/tools") {
+		t.Errorf("the cause was %q, want a suspended installation cause for Frozen and frozen/tools", cause)
+	}
+	_, missingCause, _ := strings.Cut(cause, "installed on no repository")
+	if !strings.Contains(missingCause, "acme/gone") || strings.Contains(strings.ToLower(missingCause), "frozen") {
+		t.Errorf("the cause was %q, want only acme/gone named in the missing installation cause", cause)
+	}
+	if lines := h.lines(missing); len(lines) != 1 || lines[0]["repositories_without_app"] != "acme/gone" || number(t, lines[0], "count") != 1 {
+		t.Errorf("the pass logged %v, want one missing line naming acme/gone alone", lines)
+	}
+	if lines := h.lines(suspended); len(lines) != 1 || lines[0]["level"] != "WARN" || lines[0]["account"] != "Frozen" || lines[0]["defaults_unchecked"] != "frozen/tools" {
+		t.Errorf("the pass logged %v, want one suspended warning naming Frozen and frozen/tools", lines)
 	}
 	lines := h.lines(unreadable)
 	if len(lines) != 1 || number(t, lines[0], "installation") != 3 || lines[0]["account"] != "Broken" || lines[0]["defaults_unchecked"] != "broken/tools" {
@@ -897,8 +915,8 @@ func TestAnInstallationWhoseRepositoriesCannotBeReadLeavesTheOthersChecked(t *te
 	}
 	advance(AppCheckInterval - time.Second)
 	h.pass()
-	if lines, unread := h.lines(missing), h.lines(unreadable); len(lines) != 1 || len(unread) != 1 {
-		t.Fatalf("a pass inside the hour logged %d missing and %d unreadable lines in all, want one each", len(lines), len(unread))
+	if absent, frozen, unread := h.lines(missing), h.lines(suspended), h.lines(unreadable); len(absent) != 1 || len(frozen) != 1 || len(unread) != 1 {
+		t.Fatalf("a pass inside the hour logged %d missing, %d suspended and %d unreadable lines in all, want one each", len(absent), len(frozen), len(unread))
 	}
 }
 

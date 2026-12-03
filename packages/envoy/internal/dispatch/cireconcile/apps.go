@@ -2,7 +2,9 @@ package cireconcile
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -26,6 +28,8 @@ const AppCheckInterval = time.Hour
 // use the client's cache when fresh. A repository that only an issue names is left out: it is any
 // owner/name a person or an agent wrote, and one the App is not on refuses that issue no work.
 // A check that cannot list the installations says so at WARN and is made again at the next pass.
+// For a suspended installation it warns about the defaults on that account and notes the
+// suspension as a GitHub read failure.
 // An installation whose repositories it cannot read is named at WARN with its account and the
 // repositories projects default to on that account, which the check
 // cannot see, and the check goes on with the other installations: an installation is on one
@@ -52,13 +56,15 @@ func (r *Reconciler) checkApp(ctx context.Context) {
 	}
 	installed := map[string]struct{}{}
 	unread := map[string]struct{}{}
+	suspended := map[string]string{}
 	for _, installation := range installations {
+		account := strings.ToLower(installation.AccountLogin)
 		if !installation.Live() {
+			suspended[account] = installation.AccountLogin
 			continue
 		}
 		repositories, err := r.GitHub.ListInstallationRepositoriesByID(ctx, installation.ID)
 		if err != nil {
-			account := strings.ToLower(installation.AccountLogin)
 			unread[account] = struct{}{}
 			r.Logger.Warn("ci reconcile did not read the repositories of an App installation",
 				"installation", installation.ID, "account", installation.AccountLogin,
@@ -71,20 +77,34 @@ func (r *Reconciler) checkApp(ctx context.Context) {
 	}
 	r.appCheckedAt = now
 	var missing []string
+	suspendedDefaults := map[string][]string{}
 	for _, repository := range defaults {
 		owner, _, _ := strings.Cut(repository, "/")
-		_, found := installed[repository]
-		_, unchecked := unread[owner]
-		if !found && !unchecked {
+		if _, found := installed[repository]; found {
+			continue
+		}
+		if _, isSuspended := suspended[owner]; isSuspended {
+			suspendedDefaults[owner] = append(suspendedDefaults[owner], repository)
+		} else if _, unchecked := unread[owner]; !unchecked {
 			missing = append(missing, repository)
 		}
 	}
-	if len(missing) == 0 {
-		return
+	var causes []error
+	for _, owner := range slices.Sorted(maps.Keys(suspendedDefaults)) {
+		repositories := suspendedDefaults[owner]
+		account := suspended[owner]
+		r.Logger.Warn("ci reconcile skipped a repository whose App installation is suspended",
+			"account", account, "defaults_unchecked", strings.Join(repositories, ","))
+		causes = append(causes, fmt.Errorf("the App installation on %s is suspended, so the check skipped %s",
+			account, strings.Join(repositories, ", ")))
 	}
-	r.Logger.Warn("ci reconcile skipped a repository it holds no token for",
-		"repositories_without_app", strings.Join(missing, ","), "count", len(missing))
-	githubreads.NoteFailure(ctx, fmt.Errorf("the App is installed on no repository of %s, which a project defaults to", strings.Join(missing, ", ")))
+	if len(missing) != 0 {
+		r.Logger.Warn("ci reconcile skipped a repository it holds no token for",
+			"repositories_without_app", strings.Join(missing, ","), "count", len(missing))
+		causes = append(causes, fmt.Errorf("the App is installed on no repository of %s, which a project defaults to", strings.Join(missing, ", ")))
+	}
+	// The health record keeps one cause per pass. Include both kinds of failure in one note.
+	githubreads.NoteFailure(ctx, errors.Join(causes...))
 }
 
 // onAccount is each of defaults, lower-cased `owner/name` names, whose owner is account.
