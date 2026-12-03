@@ -33,8 +33,6 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 	{file: "internal/admit/stalled.go", fn: "stalledTreeReason"}:      {calls: 1, tests: []string{"TestAWaitByDesignIsNeverToldAsAStall"}},
 	{file: "internal/api/claimstart.go", fn: "server.worksPhase"}: {calls: 1, tests: []string{
 		"TestAnOperatorRetryOfAStoppedArchitectRelaunchesItThroughItsMachine"}},
-	{file: "internal/api/handoff.go", fn: "server.answerCompletion"}: {calls: 1, tests: []string{
-		"TestTheRouteRefusesATurnOfARolesOtherStep", "TestALateCompletionOfARolesLaterStepIsHeldToThatStep"}},
 	{file: "internal/api/owed.go", fn: "owedBy"}: {calls: 1, tests: []string{
 		"TestClaimOwedIsThePhaseOnceTheCheckHasLeftTheLookItsTesterServed"}},
 	{file: "internal/daemon/design_news_holders.go", fn: "phaseHolder"}: {calls: 1, tests: []string{"TestOnlyAPhaseWorkerHoldsAMembersPhase"}},

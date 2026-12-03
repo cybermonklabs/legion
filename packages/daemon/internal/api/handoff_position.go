@@ -23,8 +23,9 @@ import (
 // pull request is what finishes the phase (record.MergedInMerging), and for the merge forward that
 // holds the asking role (record.MergeForwardHolds) — its production check, nil while none was ever
 // opened, and the record of its newest run that holds a retro Legion opened after the issue's
-// close (record.RunRetro.AfterClose), open or ended, nil while no close opened one. Each route
-// reads a role's row where the task stands from these (roleRow).
+// close (record.RunRetro.AfterClose), open or ended, nil while no close opened one. The owed route
+// reads a role's row where the task stands from these (roleRow), the completion route the run of a
+// completion (run).
 type completionPosition struct {
 	issue          *record.Issue
 	treeGeneration uint64
@@ -40,13 +41,10 @@ type completionPosition struct {
 }
 
 // roleRow is role's row where the task stands (record.PhaseRowAt, on the task's place, its steps
-// and the phase the issue stands in, by the rule of record.RoleRowAt). The routes read from it the
-// phase entry the role's current phase is on (record.PhaseRow.Entry, 0 on a row no start has
-// stamped) and whether the start that raised it moved the issue back
-// (record.PhaseRow.EntryMovedBack), whether the row records its completion of that phase
-// (record.PhaseRow.Completed, which the owed route reads and the completion route does not), and,
-// of the implementer's row, the handoff record it last named for a file-backed phase
-// (record.PhaseRow.LastHandoff). p holds an issue.
+// and the phase the issue stands in, by the rule of record.RoleRowAt). The owed route reads from it
+// the phase entry the role's current phase is on (record.PhaseRow.Entry, 0 on a row no start has
+// stamped) and whether the row records its completion of that phase (record.PhaseRow.Completed). p
+// holds an issue.
 func (p completionPosition) roleRow(role claim.Role) record.PhaseRow {
 	return record.PhaseRowAt(p.rows, role, p.task, p.at, p.steps, record.StandsAt(*p.issue))
 }

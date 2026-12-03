@@ -371,29 +371,6 @@ func (w Walk) table() []Row {
 	return StoredTableOf(w.Line)
 }
 
-// placeOfRole is the place of the step of w's task whose role is role, ok false where none is: a
-// role runs at most one step of a task.
-func (w Walk) placeOfRole(role claim.Role) (record.TaskPlace, bool) {
-	for i, step := range w.Steps {
-		if claim.Role(step.Role) == role {
-			return record.TaskPlace{Kind: record.PlaceStep, Position: i + 1}, true
-		}
-	}
-	return record.TaskPlace{}, false
-}
-
-// completionRow is the row of the run a completion of role serving entry reports, among rows, the
-// issue's phases rows (record.CompletionRow): where role works the place the task stands at
-// (works), its row there, and otherwise the row of the entry it serves, so a role that stands at
-// two steps reports the step whose run it was. standsIn is the phase the issue stands in.
-func (w Walk) completionRow(rows []record.PhaseRow, role claim.Role, entry int64, works bool, standsIn phase.Phase) record.PhaseRow {
-	var task string
-	if w.Stored {
-		task = w.Task
-	}
-	return record.CompletionRow(rows, role, entry, works, task, w.Place, w.Steps, standsIn)
-}
-
 // runPlace is the place of the step of w's task whose run row holds (record.RunPlace), standing as
 // reported, and whether one does: a walk with no plan rows holds each phase once, so there it is
 // the place of reported (Walk.PlaceOf). ok is false where row is of another task, or where the
@@ -418,8 +395,8 @@ func (w Walk) runPlace(row record.PhaseRow, reported phase.Phase) (record.TaskPl
 }
 
 // backwardPlace is the place a move back of w's task, whose issue stands in from, to the phase to
-// reaches, ok false where none serves it: the one place of w's line that runs as to and ranks
-// below where the task stands in from (Walk.placeIn, record.TaskPlace.Rank). A walk with no plan
+// reaches, ok false where none serves it: the place of w's line nearest where the task stands in
+// from that runs as to and ranks below it (Walk.placeIn, record.TaskPlace.Rank). A walk with no plan
 // rows walks today's line, where each phase stands once, so that is the place of to where to
 // stands before from. A stored walk counts the places before the one its task stands at, or,
 // for a task at no act whose issue already stands in a step, before the first place of from.

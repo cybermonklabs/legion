@@ -1116,46 +1116,19 @@ func (e *Engine) review(ctx context.Context, tx pgx.Tx, fact intake.PullRequestR
 	// commit the person did; while the reviewer's claim records no session, no review-App review
 	// gets here, since it waits (RefusedWhileNoSession). And the review must be of the entry that
 	// stands (reviewedCommitStays).
-	moved := false
 	if e.byReviewer(fact, reviewerSession) {
 		if why := reviewedCommitStays(fact, reviewer); why != "" {
 			e.logOnCommit(ctx, "workflow: the reviewer's own review moves no reviewed commit: "+why,
 				"issue", issue.Key, "pull_request", pr.Number, "head", reviewer.Decision.Head, "footer_entry", fact.LegionEntry(), "entry", reviewer.Entry)
 		} else {
-			reviewer.ReviewedHead, moved = reviewer.Decision.Head, true
+			reviewer.ReviewedHead = reviewer.Decision.Head
 		}
 	}
 	if err := e.store.PutPhase(ctx, tx, reviewer); err != nil {
 		return intake.Result{}, err
 	}
-	if moved {
-		if err := e.shareReviewedHead(ctx, tx, reviewer); err != nil {
-			return intake.Result{}, err
-		}
-	}
 	_, err = e.settleReview(ctx, tx, *issue, reviewer, pr, before, by, reviewerAnswered)
 	return intake.Result{}, err
-}
-
-// shareReviewedHead writes the commit row holds (record.PhaseRow.ReviewedHead) onto every other
-// step row of row's role on its task (record.AgentsOtherRow). The agent of a role reviews across
-// all its review steps, so each of their rows holds its newest reviewed commit, and a step row a
-// later entry raises from the role's latest row (stepRunRow, phaseHandoff.onto) reads that commit.
-func (e *Engine) shareReviewedHead(ctx context.Context, tx pgx.Tx, row record.PhaseRow) error {
-	rows, err := e.store.Phases(ctx, tx, row.Issue)
-	if err != nil {
-		return err
-	}
-	for _, other := range rows {
-		if !record.AgentsOtherRow(row, other) || other.ReviewedHead == row.ReviewedHead {
-			continue
-		}
-		other.ReviewedHead = row.ReviewedHead
-		if err := e.store.PutPhase(ctx, tx, other); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 // reviewedCommitStays is why review, a deciding review of the reviewer's own session (byReviewer)

@@ -95,7 +95,6 @@ var roleForReaders = map[readerSite]roleForReader{
 	{file: "cmd/legion/main.go", fn: "entriesBehind"}:                                  {calls: 1, test: "TestStatePlainNamesTheRolesBehindTheirEntryAndTheRootsTheStateNamesAnArmFor"},
 	{file: "internal/admit/stalled.go", fn: "stalledTreeReason"}:                       {calls: 1, test: "TestAWaitByDesignIsNeverToldAsAStall"},
 	{file: "internal/api/claimstart.go", fn: "server.worksPhase"}:                      {calls: 1, test: "TestAnOperatorRetryOfAStoppedArchitectRelaunchesItThroughItsMachine"},
-	{file: "internal/api/handoff.go", fn: "server.answerCompletion"}:                   {calls: 1, test: "TestArchitectUnchangedByItsCompletionAtAdmitted"},
 	{file: "internal/api/owed.go", fn: "owedBy"}:                                       {calls: 1, test: "TestClaimOwedIsThePhaseOnceTheCheckHasLeftTheLookItsTesterServed"},
 	{file: "internal/daemon/outbox.go", fn: "outbox.heldStartRefused"}:                 {calls: 1, test: "TestAStartRowLaunchesTheAgentOfAHeldClaimAgainOnlyWhenSomeoneDecidedIt"},
 	{file: "internal/intake/facts.go", fn: "EntryFence"}:                               {calls: 1, test: "TestArchitectUnchangedByItsCompletionAtAdmitted"},

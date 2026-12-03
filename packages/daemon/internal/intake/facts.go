@@ -2694,7 +2694,14 @@ func EntryFence(issue record.Issue, role claim.Role, entry int64, row record.Pha
 	}
 	// The role works p, so the record p ends with, if any, is this role's (phase.Handoff).
 	_, _, recordBacked := phase.Handoff(p)
-	if clause := BehindEntryClause(recordBacked, commit, pr, row.EntryMovedBack, entry <= otherSteps); clause != "" {
+	var reasons []behindReason
+	if row.EntryMovedBack {
+		reasons = append(reasons, behindMovedBack)
+	}
+	if entry <= otherSteps {
+		reasons = append(reasons, behindOtherStep)
+	}
+	if clause := BehindEntryClause(recordBacked, commit, pr, reasons...); clause != "" {
 		return StaleEntry(issue.Key, role, p, current, entry, pending, clause)
 	}
 	return nil
@@ -2755,7 +2762,7 @@ const StaleEntryInstruction = "End this turn without completing. The task of the
 // other commit is a verdict on a head the record has left — the head the entry before this one was
 // for among them.
 //
-// Unless the move that entered the phase again moved it back (movedBack). The architect's move
+// Unless the move that entered the phase again moved it back (behindMovedBack). The architect's move
 // back and the reviewer's request for changes send the work back at the head that is already
 // there, so the two heads read alike and the heads alone would take this completion — over an
 // entry that exists to have the work done again, which the verdict of the entry before it is
@@ -2764,12 +2771,9 @@ const StaleEntryInstruction = "End this turn without completing. The task of the
 // (record.PhaseRow.EntryMovedBack, which says why no count can tell it either).
 //
 // Otherwise the clause is the commit the completion gave, or that it gave none, against the head
-// the record holds for the issue, or that it holds no pull request at all; and, where movedBack,
-// that the entry the phase stands on was raised by a move back, which is what refuses this
-// completion whatever those two heads read, and, where otherStep, that the entry this completion
-// serves is of another of the role's steps or its retro, or of a run of this step that the task
-// left for one of them, which refuses it whatever those heads read too.
-func BehindEntryClause(recordBacked bool, commit string, pr *record.PullRequest, movedBack, otherStep bool) string {
+// the record holds for the issue, or that it holds no pull request at all, and then the clause of
+// each reason the completion carries that refuses it whatever those heads read (behindReason).
+func BehindEntryClause(recordBacked bool, commit string, pr *record.PullRequest, reasons ...behindReason) string {
 	if !recordBacked {
 		return "this phase ends with no handoff record this role writes, so nothing this completion names says which entry's work it is"
 	}
@@ -2777,7 +2781,7 @@ func BehindEntryClause(recordBacked bool, commit string, pr *record.PullRequest,
 	if pr != nil {
 		head = pr.HeadSHA
 	}
-	if !movedBack && !otherStep && commit != "" && commit == head {
+	if len(reasons) == 0 && commit != "" && commit == head {
 		return ""
 	}
 	gave := "this completion names no commit"
@@ -2789,13 +2793,27 @@ func BehindEntryClause(recordBacked bool, commit string, pr *record.PullRequest,
 		holds = "the pull request the record holds is at head " + head
 	}
 	clause := gave + " while " + holds
-	if movedBack {
-		clause += ", and the move that handed the phase out again moved the issue back, which asks for this phase's work to be done again, so no verdict on either head answers for it"
-	}
-	if otherStep {
-		clause += ", and the entry this completion serves is of another of this role's steps or its retro, or of a run of this step that the task left for one of them, whose work is not the work the task stands at now, so no verdict on either head answers for it"
+	for _, reason := range reasons {
+		clause += behindClause[reason]
 	}
 	return clause
+}
+
+// behindReason is why a completion behind its row's entry is refused whatever the heads read: the
+// entry that stands was raised to have the work done again by a move back (behindMovedBack), or the
+// entry served is of another of the role's steps or its retro, or of a run of this step the task
+// left for one of them (behindOtherStep). A completion carries the reasons that hold of it, and
+// BehindEntryClause adds the clause of each.
+type behindReason int
+
+const (
+	behindMovedBack behindReason = iota
+	behindOtherStep
+)
+
+var behindClause = map[behindReason]string{
+	behindMovedBack: ", and the move that handed the phase out again moved the issue back, which asks for this phase's work to be done again, so no verdict on either head answers for it",
+	behindOtherStep: ", and the entry this completion serves is of another of this role's steps or its retro, or of a run of this step that the task left for one of them, whose work is not the work the task stands at now, so no verdict on either head answers for it",
 }
 
 // StaleEntry is the 409 HANDOFF_STALE_ENTRY refusal of a completion of a phase entry the issue's

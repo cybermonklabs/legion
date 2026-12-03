@@ -280,11 +280,12 @@ func TestAReviewerReadsTheLatestImplementersRowBeforeIt(t *testing.T) {
 	}
 }
 
-// Two steps of one role keep a row of it each, and the entry a step's start raises is above every
-// row of its role: in `implementer:a tester:b implementer:b reviewer`, the failed review returns
-// the task to step 1, whose row rises above step 3's, so a completion at the entry step 3 was
-// handed is behind step 1's and is refused HANDOFF_STALE_ENTRY, unspent; step 1's row keeps its
-// claim and no report, above step 3's entry.
+// Two steps of one role keep a row of it each, and a step's start raises its entry above every row
+// of its role: in `implementer:a tester:b implementer:b reviewer`, the failed review returns the
+// task to step 1, whose row rises above step 3's. A completion at the entry step 3 was handed is
+// then behind step 1's and refused HANDOFF_STALE_ENTRY, unspent, step 1's row keeping its claim and
+// no report. The move back marks step 1's row (EntryMovedBack), so that refusal names the move
+// back, not the other step alone; what this holds is step 1's entry above step 3's.
 func TestAStepsEntryRisesAboveEveryRowOfItsRole(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)

@@ -288,12 +288,11 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// The entry fence holds the completion to the phase entry its claim serves (intake.EntryFence),
 	// on this route's read, before the fact's lock: the refusal here is the early one, and the
 	// workflow judges the same rule again on the row its own transaction reads.
-	completing := position.roleRow(grant.Role)
 	// The row the fence judges is the run this completion is of (completingRun.row): where the role
 	// works the issue's phase, its row where the task stands, and otherwise the row of the entry it
 	// serves, so a turn of a role's other step is told apart and a late report of its later step is
 	// held to that step's run.
-	works := issue.RunsAt(issue.Phase, grant.Role)
+	works := issue.Works(grant.Role)
 	run := position.run(grant.Role, entry, works)
 	if refusal := intake.EntryFence(*issue, grant.Role, entry, run.row, run.otherStepsEntry, req.Commit, position.pullRequest, c.Pending); refusal != nil {
 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
@@ -384,7 +383,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	eventID := fmt.Sprintf("handoff:%s:%d:%d:%d:%s:%s:%s:%s:%s", grant.Issue, treeGeneration, issue.Generation, serving, grant.Role, issue.Phase, counted, reported, req.Verdict)
 	// Where the task names the role at two places, the key ends with the place of the step the
 	// completion is of (:p<place>, completingRun.place), so the role's two completions in one pass
-	// are two facts the workflow judges apart. A role at one place keeps the key it had.
+	// are two facts the workflow judges apart. A role at one place keys its completion with no place.
 	if run.place > 0 {
 		eventID += fmt.Sprintf(":p%d", run.place)
 	}
@@ -394,9 +393,9 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		eventID += fmt.Sprintf(":%d", returnTo)
 	}
 	// The phase's last handoff is stored text, so what this completion reports is compared as the
-	// store would keep it (storetext.Text). The implementer's row is completing, read above.
+	// store would keep it (storetext.Text).
 	if grant.Role == claim.RoleImplementer && issue.Phase == phase.Implementing && !position.lingers &&
-		storetext.Text(reported) != completing.LastHandoff {
+		storetext.Text(reported) != run.row.LastHandoff {
 		if !s.implementationPullRequest(w, r, issue, position.pullRequest, eventID) {
 			return
 		}

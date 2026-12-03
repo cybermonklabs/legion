@@ -29,8 +29,8 @@ func CompletionRow(rows []PhaseRow, role claim.Role, entry int64, works bool, ta
 }
 
 // rowOnEntry is role's row among rows that stands on entry, and whether one does: none for entry 0,
-// and at most one otherwise, since no two rows of a role stand on one entry (workflow's enter). The
-// run a completion serving entry reports is read through it (CompletionRow).
+// and at most one otherwise, since no two rows of a role stand on one entry (workflow's enter): the
+// run a completion serving that entry reports.
 func rowOnEntry(rows []PhaseRow, role claim.Role, entry int64) (PhaseRow, bool) {
 	if entry > 0 {
 		for _, row := range rows {
@@ -47,9 +47,8 @@ func rowOnEntry(rows []PhaseRow, role claim.Role, entry int64) (PhaseRow, bool) 
 // entered; and 0 where the role has no other row, as for a role at one step with no retro row and
 // every role of an issue with no plan rows. A step's start raises its entry above every row of its
 // role (workflow's enter), so an entry at or below this one is of another step's run or the
-// retro's, or of an earlier run of row's own step that the task has since left for one of them. The
-// entry fence of a completion reads it (intake.EntryFence), so the same head is never taken as the
-// same work across two runs that ask for different work.
+// retro's, or of an earlier run of row's own step that the task has since left for one of them,
+// whose work a completion behind this entry does not answer.
 func OtherStepsEntry(rows []PhaseRow, row PhaseRow) int64 {
 	var entry int64
 	for _, other := range rows {
@@ -62,9 +61,8 @@ func OtherStepsEntry(rows []PhaseRow, row PhaseRow) int64 {
 
 // RunPlace is the place of the step whose run row holds, on a task whose steps are steps standing
 // at at: the step row ran (PhaseRow.StepPlace), and for a row of no step, one a new generation
-// cleared or the release before wrote, its role's place nearest at (rolePlace). The completion
-// route keys a completion of a role at two steps by it (StandsTwice), and the workflow reads the
-// run a report is of by it (Walk.runPlace).
+// cleared or the release before wrote, its role's place nearest at (rolePlace): the place a
+// completion's key names for a role at two steps, and the place a report's run stands at.
 func RunPlace(row PhaseRow, at TaskPlace, steps []PlanStep) int {
 	if row.StepTask == "" {
 		place, _ := rolePlace(row.Role, at, steps)
@@ -83,12 +81,4 @@ func StandsTwice(role claim.Role, steps []PlanStep) bool {
 		}
 	}
 	return places >= 2
-}
-
-// AgentsOtherRow says whether other is another step row of row's role on the same task, at another
-// place. A role keeps a row for each step it runs, and while each role of an issue runs one agent,
-// those rows are that agent's: a step row records its agent's claim only on a completion, so the
-// rows are told apart by role, task and place alone.
-func AgentsOtherRow(row, other PhaseRow) bool {
-	return row.StepTask != "" && other.Role == row.Role && other.StepTask == row.StepTask && other.StepPlace != row.StepPlace
 }
