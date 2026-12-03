@@ -281,7 +281,7 @@ func (s *supervision) podUpdateGroups(claims []supervise.Claim) ([]string, map[s
 		// (workOnRoundPod).
 		if m, ok := s.supervisor.Machine(c.Token); ok {
 			if c.Locator == nil {
-				c.AwaitsPod = m.AwaitsPod()
+				c.AwaitsPod, c.AwaitsPodSince = m.AwaitsPod()
 			}
 			c.RegisteredPods = m.RegisteredPods()
 		}

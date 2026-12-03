@@ -1117,8 +1117,9 @@ test("the reader's own Ask back keeps the row under Waiting on you, unscrolled, 
     await user.click(askBack);
 
     // The reply lands in the card's thread and the card says whose turn it is; Ask back, its
-    // text sent, disables itself and hands focus to the row. The row does not leave from under
-    // the reader's hand, and the view is not dragged after it.
+    // text sent, refuses its emptied box and keeps the reader's focus, as a refused button does
+    // (`RefusableButton`), so the focus stays inside the row. The row
+    // does not leave from under the reader's hand, and the view is not dragged after it.
     await within(card).findByText("Ship what, exactly?");
     await waitFor(() =>
       expect(screen.getByTestId("turn-ask-b").textContent).toBe("Waiting on session:session-…")
@@ -1131,7 +1132,8 @@ test("the reader's own Ask back keeps the row under Waiting on you, unscrolled, 
       },
       keyedAttempt
     );
-    expect(row).toHaveFocus();
+    expect(askBack).toHaveFocus();
+    expect(row).toContainElement(askBack);
     expect(row).toHaveAttribute("data-inbox-section", "human");
     expect(rowIds()).toEqual(["ask-a", "ask-b", "ask-c"]);
     expect(headings()).toEqual(["Waiting on you (3)"]);

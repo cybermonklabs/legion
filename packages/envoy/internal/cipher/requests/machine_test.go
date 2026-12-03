@@ -95,11 +95,10 @@ func replayer(st *store.Store) func(context.Context, string, time.Time) (bool, e
 
 // newEnrollment inserts a live enrollment directly, rather than through enroll.Service.Create:
 // that service still writes the enrollments.approver_kind/approver_issue columns migration 0005
-// already dropped (Task 7's own fix, tracked in this task's report, not this file's job), so it
-// cannot be used to build fixtures on this schema yet. Its launcher credential is a person's
-// (operator) or no one's, and names no service. Returns the enrollment id and the requester's own
-// signing key, whose RFC 7638 thumbprint the row carries (and Create checks a request object's iss
-// against).
+// already dropped, so it cannot be used to build fixtures on this schema yet. Its launcher
+// credential is a person's (operator) or no one's, and names no service. Returns the enrollment id
+// and the requester's own signing key, whose RFC 7638 thumbprint the row carries (and Create
+// checks a request object's iss against).
 func newEnrollment(t testing.TB, st *store.Store, kind, runtimeID string, operator, subject *string) (string, *ecdsa.PrivateKey) {
 	t.Helper()
 	return insertEnrollment(t, st, kind, runtimeID, operator, nil, subject)
@@ -286,14 +285,14 @@ func TestValuesRefusesAGrantWhoseRowWasForged(t *testing.T) {
 }
 
 // TestValuesRefusesAChainTheBrokerDidNotWrite pins what "every release re-verifies the whole
-// chain" means now that no approval signature exists: a grant releases only while its record is
-// an agent_secret record, reproduces its own content-addressed id, embeds a request object its
-// requester really signed, and carries exactly one terminal decision, an approval by the record's
-// approver. Each subtest writes the kind of row only a writer other than the broker could — past
-// the append-only trigger and the one-decision unique index where it must — and the grant that
-// released before the write releases nothing after it. Nor does reuse hand it back: a new request
-// for the same name opens a fresh pending request rather than returning the grant whose chain no
-// longer verifies.
+// chain" means for a chain that holds no approval signature: a grant releases only while its
+// record is an agent_secret record, reproduces its own content-addressed id, embeds a request
+// object its requester really signed, and carries exactly one terminal decision, an approval by
+// the record's approver. Each subtest writes the kind of row only a writer other than the broker
+// could — past the append-only trigger and the one-decision unique index where it must — and the
+// grant that released before the write releases nothing after it. Nor does reuse hand it back: a
+// new request for the same name opens a fresh pending request rather than returning the grant
+// whose chain no longer verifies.
 func TestValuesRefusesAChainTheBrokerDidNotWrite(t *testing.T) {
 	t.Parallel()
 	for name, tamper := range map[string]func(t testing.TB, st *store.Store, recordID string){
@@ -379,9 +378,8 @@ func TestCreateRefusesLoginHintAndForeignThumbprint(t *testing.T) {
 	}
 }
 
-// TestCreateRefusesAnInvalidSessionID pins the bound on the request's own session_id override
-// (LEGION-587's hardening): an unsigned claim any enrolled process may send, capped and
-// shape-checked before it is ever stored.
+// TestCreateRefusesAnInvalidSessionID pins the bound on the request's own session_id override: an
+// unsigned claim any enrolled process may send, capped and shape-checked before it is ever stored.
 func TestCreateRefusesAnInvalidSessionID(t *testing.T) {
 	t.Parallel()
 	m, enr, key, _ := newFixture(t)
@@ -629,7 +627,7 @@ func TestANameNoSecretCanCarrySpendsNoMissReread(t *testing.T) {
 // LoadFailedMessage, the line that reports a failed reread of the store, and answers the request
 // with its context's error, writing no request and so no grant.
 func TestARereadItsCallerAbandonedLogsNoLoadFailure(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
+	t.Parallel()
 	m, enr, key, _ := newFixture(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -640,13 +638,13 @@ func TestARereadItsCallerAbandonedLogsNoLoadFailure(t *testing.T) {
 	}
 	m.Policy = cur
 	fixtureStore(m).Put(policytest.Secret("BRAND_NEW_KEY", fixtureOperator, policy.TierAgent, "v1"))
-	logged := policytest.CaptureLog(t)
+	capture := captureRecords(m)
 	req, err := m.Create(ctx, enr, signRequest(t, m, key, "need it", "BRAND_NEW_KEY"), "")
 	if !errors.Is(err, context.Canceled) || req.GrantID != nil {
 		t.Fatalf("Create whose request ended during the reread = %+v, %v; want context.Canceled and no grant", req, err)
 	}
-	if strings.Contains(logged.String(), policy.LoadFailedMessage) {
-		t.Fatalf("an abandoned reread logged LoadFailedMessage:\n%s", logged.String())
+	if failures := loggedLines(t, capture, policy.LoadFailedMessage); len(failures) != 0 {
+		t.Fatalf("an abandoned reread logged LoadFailedMessage:\n%s", loggedText(capture))
 	}
 	var written int
 	if err := m.Store.Pool.QueryRow(context.Background(), `select count(*) from requests where enrollment_id=$1`, enr).Scan(&written); err != nil || written != 0 {
@@ -670,7 +668,7 @@ func (d abandoningDescriber) Describe(ctx context.Context, id string, _ secretst
 // Secrets Manager itself fails, while the request is still live, logs LoadFailedMessage once,
 // naming the requested secret, and the name stays unknown with no request written.
 func TestAnOrdinaryRereadFailureLogsOneLoadFailure(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
+	t.Parallel()
 	m, enr, key, _ := newFixture(t)
 	loader := policytest.Loader(secretstoretest.Failing{Store: fixtureStore(m), DescribeErr: errors.New("throttled")}, fixtureService)
 	cur, err := policy.NewCurrent(t.Context(), loader, time.Hour)
@@ -679,18 +677,12 @@ func TestAnOrdinaryRereadFailureLogsOneLoadFailure(t *testing.T) {
 	}
 	m.Policy = cur
 	fixtureStore(m).Put(policytest.Secret("BRAND_NEW_KEY", fixtureOperator, policy.TierAgent, "v1"))
-	logged := policytest.CaptureLog(t)
+	capture := captureRecords(m)
 	if _, err := m.Create(context.Background(), enr, signRequest(t, m, key, "need it", "BRAND_NEW_KEY"), ""); !errors.Is(err, policy.ErrUnknownSecret) {
 		t.Fatalf("Create whose reread Secrets Manager failed = %v; want policy.ErrUnknownSecret", err)
 	}
-	var failures []string
-	for _, line := range strings.Split(logged.String(), "\n") {
-		if strings.Contains(line, policy.LoadFailedMessage) {
-			failures = append(failures, line)
-		}
-	}
-	if len(failures) != 1 || !strings.Contains(failures[0], "name=BRAND_NEW_KEY") {
-		t.Fatalf("LoadFailedMessage lines = %q; want exactly one naming BRAND_NEW_KEY\n%s", failures, logged.String())
+	if failures := loggedLines(t, capture, policy.LoadFailedMessage); len(failures) != 1 || failures[0].attrs["name"] != "BRAND_NEW_KEY" {
+		t.Fatalf("LoadFailedMessage lines = %v; want exactly one naming BRAND_NEW_KEY\n%s", failures, loggedText(capture))
 	}
 	var written int
 	if err := m.Store.Pool.QueryRow(context.Background(), `select count(*) from requests where enrollment_id=$1`, enr).Scan(&written); err != nil || written != 0 {
@@ -1449,9 +1441,9 @@ const leftOutLine = "broker: a profile's permission was left out, since the inst
 // what the installation holds left out (Release.GitHubLeftOut), and writes one WARN line for each
 // entry (leftOutLine) with the profile's name, the account and the entry.
 func TestTheReleaseNamesEachPermissionTheCutLeftOut(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
-	logged := policytest.CaptureLog(t)
+	t.Parallel()
 	machine, enrollmentID, key, _ := newAppFixture(t, "APP_KEY")
+	capture := captureRecords(machine)
 	retag(t, machine, requestTypeSecret("APP_KEY", policy.TypeGitHubApp, policy.TierAgent, ""))
 	var scopes []secrets.GitHubScope
 	machine.Minters = map[string]Minter{
@@ -1478,18 +1470,13 @@ func TestTheReleaseNamesEachPermissionTheCutLeftOut(t *testing.T) {
 	if !reflect.DeepEqual(scopes, want) {
 		t.Fatalf("the minter's scopes = %+v, want the profile's own, %+v", scopes, want)
 	}
-	var lines []string
-	for _, line := range strings.Split(logged.String(), "\n") {
-		if strings.Contains(line, "permission was left out") {
-			lines = append(lines, line)
-		}
-	}
+	lines := linesOf(capture, leftOutLine)
 	if len(lines) != 2 {
-		t.Fatalf("logged %d %q lines, want one for each entry: %s", len(lines), leftOutLine, logged.String())
+		t.Fatalf("logged %d %q lines, want one for each entry: %s", len(lines), leftOutLine, loggedText(capture))
 	}
 	for i, entry := range []string{"contents:write", "members"} {
-		if line := lines[i]; !strings.Contains(line, "WARN "+leftOutLine) || !strings.Contains(line, "name=APP_KEY") || !strings.Contains(line, "account=ada") || !strings.Contains(line, "permission="+entry) {
-			t.Fatalf("line %d = %q; want a WARN %q naming APP_KEY, ada and %s", i, line, leftOutLine, entry)
+		if line := lines[i]; line["level"] != "WARN" || line["name"] != "APP_KEY" || line["account"] != "ada" || line["permission"] != entry {
+			t.Fatalf("line %d = %v; want a WARN %q naming APP_KEY, ada and %s", i, line, leftOutLine, entry)
 		}
 	}
 }

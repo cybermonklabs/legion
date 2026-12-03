@@ -10,15 +10,16 @@ import (
 
 var allWorkflowTriggers = []TriggerKind{
 	TriggerGateOpened, TriggerPlannerCompleted, TriggerImplementationReady, TriggerTesterPassed,
-	TriggerTesterFailed, TriggerReviewApproved, TriggerReviewRejected, TriggerRetroCompleted,
-	TriggerPullRequestMerged, TriggerSignOff, TriggerBackward,
+	TriggerTesterFailed, TriggerReviewApproved, TriggerReviewRejected, TriggerStepPassed, TriggerStepFailed,
+	TriggerRetroCompleted, TriggerPullRequestMerged, TriggerSignOff, TriggerBackward,
 }
 
 // testLines are the lines the table tests hold TableOf to: today's, which an issue with no plan
-// rows walks, and six that a plan of this release walks (plan.Line): a task of an implementer and
-// a reviewer, one of a planner, an implementer and the owner's acceptance, one of an implementer
-// alone, and three in another order than today's: a review before the test, the owner's
-// acceptance before the review, and a planner after the implementer.
+// rows walks, and seven that a plan of this release walks (plan.Line): a task of an implementer
+// and a reviewer, one of a planner, an implementer and the owner's acceptance, one of an
+// implementer alone, three in another order than today's: a review before the test, the owner's
+// acceptance before the review, and a planner after the implementer, and one of an implementer
+// and a role of the deployment, which runs as step.
 var testLines = [][]phase.Phase{
 	phase.Order,
 	{phase.Implementing, phase.Reviewing, phase.Retro, phase.Merging},
@@ -27,6 +28,7 @@ var testLines = [][]phase.Phase{
 	{phase.Implementing, phase.Reviewing, phase.Testing, phase.Retro, phase.Merging},
 	{phase.Implementing, phase.Accepting, phase.Reviewing, phase.Retro, phase.Merging},
 	{phase.Implementing, phase.Planning, phase.Retro, phase.Merging},
+	{phase.Implementing, phase.Step, phase.Retro, phase.Merging},
 }
 
 // todaysTable is the table the workflow walked before an issue's plan picked its line, written
@@ -266,8 +268,9 @@ func hasBackwardRow(rows []Row, from, to phase.Phase) bool {
 
 // workflowTransitionRequired says whether line declares a row of from on trigger: the gate's
 // opening out of admitted, each step phase of the line on its role's trigger, the returns of a
-// tester and a reviewer the line holds, and a move back from each phase of the line with a phase
-// before it. A head that conflicts with its base asks for no row: it moves no phase.
+// tester, a reviewer and a step that runs as step the line holds, and a move back from each phase
+// of the line with a phase before it. A head that conflicts with its base asks for no row: it
+// moves no phase.
 func workflowTransitionRequired(line []phase.Phase, from phase.Phase, trigger TriggerKind) bool {
 	in := func(p phase.Phase) bool { return from == p && slices.Contains(line, p) }
 	switch trigger {
@@ -281,6 +284,8 @@ func workflowTransitionRequired(line []phase.Phase, from phase.Phase, trigger Tr
 		return in(phase.Testing)
 	case TriggerReviewApproved, TriggerReviewRejected:
 		return in(phase.Reviewing)
+	case TriggerStepPassed, TriggerStepFailed:
+		return in(phase.Step)
 	case TriggerRetroCompleted:
 		return in(phase.Retro)
 	case TriggerPullRequestMerged:
@@ -301,7 +306,7 @@ func wantTarget(line []phase.Phase, from phase.Phase, trigger TriggerKind) (phas
 	switch trigger {
 	case TriggerGateOpened:
 		return line[0], true
-	case TriggerTesterFailed, TriggerReviewRejected:
+	case TriggerTesterFailed, TriggerReviewRejected, TriggerStepFailed:
 		return phase.Implementing, true
 	case TriggerPullRequestMerged:
 		return phase.Done, true
@@ -351,6 +356,8 @@ var awaitingChildrenIgnores = map[TriggerKind]string{
 	TriggerTesterFailed:        "the tester's completion of a phase the wait stopped is refused, HANDOFF_NOT_CURRENT_PHASE",
 	TriggerReviewApproved:      "a review GitHub records during the wait is recorded and starts no phase",
 	TriggerReviewRejected:      "a review GitHub records during the wait is recorded and starts no phase",
+	TriggerStepPassed:          "the completion of a step of a role the deployment defines, of a phase the wait stopped, is refused, HANDOFF_NOT_CURRENT_PHASE",
+	TriggerStepFailed:          "the completion of a step of a role the deployment defines, of a phase the wait stopped, is refused, HANDOFF_NOT_CURRENT_PHASE",
 	TriggerRetroCompleted:      "no retro runs before the parent is accepted, after its children",
 	TriggerPullRequestMerged:   "a merge during the wait is recorded on the pull request and read at the return",
 	TriggerSignOff:             "sign_off on a parent in awaiting_children is refused, WAITING_ON_CHILDREN",

@@ -256,6 +256,13 @@ jobs:
       - name: Check every NATS server a script starts or installs is one the floor takes
         run: .github/scripts/bun_test_run.py scripts-e2e-lib-nats-image bun test scripts/e2e/lib/nats-image.test.ts
 
+      # The test checks every tracked tar call against tar-options.sh's cases and checks the
+      # worker image's tar sources under packages/daemon/docker/tar, which the test job's filter
+      # does not select. It runs here, on every change, and only here: the test job's bun test of
+      # scripts/e2e/lib leaves this file out.
+      - name: Check the worker image's tar sources and that every tar option called has a tar-options.sh case
+        run: .github/scripts/bun_test_run.py scripts-e2e-lib-worker-tar bun test scripts/e2e/lib/worker-tar.test.ts
+
       # After the install, which is what gives it node_modules: it lists each Bun gate's tsc
       # program with `bunx tsc --listFilesOnly`, and the modules each entry a gate's job runs
       # loads with `bun build --metafile`, and holds every such file to that gate's filter in the

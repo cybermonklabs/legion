@@ -3,17 +3,22 @@ package textcheck
 import (
 	"errors"
 	"fmt"
+	"maps"
+	"path"
+	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"unicode"
 )
 
 // The guide's list of the migrations recorded above the phase entry sends an operator from a
-// migration to its release's own way back by a link in the migration's entry. These two checks
-// hold that link where a reader follows it, in both readings of the page: the entry links the
-// section's anchor (entryLinkIn), and the page has the one heading that anchor names
-// (sectionHeadingIn).
+// migration to its release's own way back by a link in the migration's entry. These checks hold
+// that link where a reader follows it, in both readings of each page: the one page of the pages
+// the list and its sections stand on, the guide and the rollback files, holds the section's one
+// heading (sectionPage, sectionHeadingIn), and the entry links that heading's anchor on that page
+// (entryLinkIn).
 
 var (
 	// errNoEntry is why linkOfTheEntry refuses a reading: no line of it opens on the migration's
@@ -23,11 +28,13 @@ var (
 	// migration's name, where the list gives a migration one entry.
 	errEntries = errors.New("more than one entry opens on it, where the list gives a migration one")
 	// errNoLink is why linkOfTheEntry refuses a reading: the migration's entry links no section by
-	// the section's anchor.
+	// the section's page and anchor.
 	errNoLink = errors.New("its entry links no section")
 	// errNotOneSection is why headingOf refuses a reading: no heading of the section's text stands
 	// outside a fenced block, or more than one does, so the anchor names no one section.
 	errNotOneSection = errors.New("no one heading of it stands outside a fenced block, so its anchor names no one section")
+	// errSectionPages is why sectionPage refuses a heading: more than one page holds it.
+	errSectionPages = errors.New("more than one page holds it, so its words name no one section")
 )
 
 // The entry check holds an entry's link in both readings of a page: an entry that links its section
@@ -36,7 +43,7 @@ var (
 // comment holds, and a comment that splits the link, make the two readings disagree, and are
 // refused for the comment. A "<!--" inside a fenced block hides nothing, and nor does one inside a
 // line that its paragraph never closes, which the page shows as text. Each case is a list as the
-// guide writes one, the entry among others.
+// guide writes one, the entry among others, on a guide that holds the section after it.
 func TestTheEntryCheckReadsTheLinkOfTheEntryAReaderSees(t *testing.T) {
 	const (
 		migration = "20990101000001_recorded"
@@ -50,6 +57,8 @@ func TestTheEntryCheckReadsTheLinkOfTheEntryAReaderSees(t *testing.T) {
 		// entry of the list links.
 		redirected = entry + "[Rolling back the release that publishes each issue's role sessions to Dispatch]" +
 			"(#rolling-back-the-release-that-publishes-each-issues-role-sessions-to-dispatch).\n"
+		// section is the section the entry links, after the list.
+		section = "\n#### " + heading + "\n\nThis release adds one outbox kind.\n"
 	)
 	for _, list := range []struct {
 		shape, text string
@@ -70,10 +79,61 @@ func TestTheEntryCheckReadsTheLinkOfTheEntryAReaderSees(t *testing.T) {
 		{"a comment opened inside a fenced block before the list", "```html\n<!--\n```\n" + other + linked, nil},
 		{"a \"<!--\" never closed inside a line before the list", "The entries follow. <!-- a note\n\n" + other + linked, nil},
 	} {
-		err := entryLinkIn(list.text, migration, heading)
+		err := entryLinkIn(map[string]string{wayBackGuide: list.text + section}, migration, heading)
 		if !errors.Is(err, list.err) {
 			t.Errorf("%s: holding the entry's link answers the error %v, want %v: %q", list.shape, err, list.err,
 				list.text)
+		}
+	}
+}
+
+// The entry check follows the link from the page the entry stands on to the page the section
+// stands on. An entry in its own rollback file links a section of that file by its anchor alone,
+// and a section of another rollback file by that file's name and the anchor; an entry of the guide
+// links a section of a rollback file by the file's path from the guide's directory. A link written
+// for the same page where the section stands in another, a link to a file that does not exist, a
+// link to the anchor of another heading, and a heading two pages hold are refused.
+func TestTheEntryCheckFollowsTheLinkToThePageOfItsSection(t *testing.T) {
+	const (
+		first   = "20990101000001_first"
+		second  = "20990101000002_second"
+		heading = "Rolling back the release that records each step"
+		anchor  = "#rolling-back-the-release-that-records-each-step"
+		says    = " touches none of the six, so the block holds over it; a rollback past it runs the block of "
+		section = "\n#### " + heading + "\n\nRun this block first.\n"
+	)
+	firstFile, secondFile := rollbackFile(first), rollbackFile(second)
+	linking := func(migration, target string) string {
+		return migration + says + "[" + heading + "](" + target + ").\n"
+	}
+	for _, list := range []struct {
+		shape, migration string
+		pages            map[string]string
+		err              error
+	}{
+		{"an entry linking the section of its own file", first, map[string]string{
+			wayBackGuide: "", firstFile: linking(first, anchor) + section}, nil},
+		{"an entry linking the section of another file", second, map[string]string{
+			wayBackGuide: "", firstFile: linking(first, anchor) + section,
+			secondFile: linking(second, first+".md"+anchor)}, nil},
+		{"a guide entry linking the section of a file", "20990101000000_listed", map[string]string{
+			wayBackGuide: linking("20990101000000_listed", "rollbacks/"+first+".md"+anchor),
+			firstFile:    linking(first, anchor) + section}, nil},
+		{"an entry linking the section of another file as its own", second, map[string]string{
+			wayBackGuide: "", firstFile: linking(first, anchor) + section, secondFile: linking(second, anchor)},
+			errNoLink},
+		{"an entry linking a file that does not exist", second, map[string]string{
+			wayBackGuide: "", firstFile: linking(first, anchor) + section,
+			secondFile: linking(second, "20990101000003_gone.md"+anchor)}, errNoLink},
+		{"an entry linking the anchor of another heading", second, map[string]string{
+			wayBackGuide: "", firstFile: linking(first, anchor) + section,
+			secondFile: linking(second, first+".md#rolling-back-the-release-that-rates-each-plan")}, errNoLink},
+		{"an entry linking a heading two pages hold", first, map[string]string{
+			wayBackGuide: section, firstFile: linking(first, anchor) + section}, errSectionPages},
+	} {
+		err := entryLinkIn(list.pages, list.migration, heading)
+		if !errors.Is(err, list.err) {
+			t.Errorf("%s: holding the entry's link answers the error %v, want %v", list.shape, err, list.err)
 		}
 	}
 }
@@ -108,28 +168,90 @@ func TestTheSectionHeadingCheckReadsTheHeadingAReaderSees(t *testing.T) {
 	}
 }
 
-// entryLinkIn holds the entry of migration in text, a Markdown page carrying the guide's list of
-// migrations, to its link to the section heading opens, in both readings of the page
-// (bothReadings): as written, and as it renders (visibleMarkdown). So an entry or a link that only
-// an HTML comment holds, which the rendered page does not show, fails, and so does a second entry
-// only the text as written carries or a link a comment splits.
-func entryLinkIn(text, migration, heading string) error {
-	return bothReadings(linkOfTheEntry(text, migration, heading),
-		linkOfTheEntry(visibleMarkdown(text), migration, heading))
+// The page finder answers the one page that holds a heading, the guide or a rollback file. A
+// heading no page holds, one that two pages hold, one that a page holds twice and one that a page
+// holds only inside an HTML comment are refused, and the refusal names each page that holds it.
+func TestThePageFinderFindsTheOnePageOfASection(t *testing.T) {
+	const (
+		heading = "Rolling back the release that records each step"
+		section = "#### " + heading + "\n\nRun this block first.\n"
+		other   = "#### Rolling back the release that rates each plan\n\nRun this one too.\n"
+	)
+	file := rollbackFile("20990101000001_recorded")
+	for _, pages := range []struct {
+		shape  string
+		pages  map[string]string
+		page   string
+		err    error
+		places []string
+	}{
+		{"the heading in the guide", map[string]string{wayBackGuide: section, file: other}, wayBackGuide, nil, nil},
+		{"the heading in a rollback file", map[string]string{wayBackGuide: other, file: section}, file, nil, nil},
+		{"the heading in no page", map[string]string{wayBackGuide: other, file: other}, "", errNotOneSection, nil},
+		{"the heading in the guide and a rollback file", map[string]string{wayBackGuide: section, file: section}, "",
+			errSectionPages, []string{wayBackGuide, file}},
+		{"the heading twice in a rollback file", map[string]string{wayBackGuide: other, file: section + section}, "",
+			errNotOneSection, []string{file}},
+		{"the heading only inside an HTML comment of a rollback file",
+			map[string]string{wayBackGuide: other, file: "<!--\n" + section + "-->\n"}, "", errCommented, []string{file}},
+	} {
+		page, err := sectionPage(pages.pages, heading)
+		if page != pages.page || !errors.Is(err, pages.err) {
+			t.Errorf("%s: the finder answers %q and the error %v, want %q and %v", pages.shape, page, err, pages.page,
+				pages.err)
+			continue
+		}
+		for _, place := range pages.places {
+			if !strings.Contains(err.Error(), place) {
+				t.Errorf("%s: the refusal %q names no %s, which holds the heading", pages.shape, err, place)
+			}
+		}
+	}
+}
+
+// entryLinkIn holds the entry of migration among pages, a map of page name to text, to its link to
+// the section heading opens: it finds the one page that holds the section (sectionPage) and holds
+// the entry's link to it (entryLinkTo).
+func entryLinkIn(pages map[string]string, migration, heading string) error {
+	section, err := sectionPage(pages, heading)
+	if err != nil {
+		return err
+	}
+	return entryLinkTo(pages, section, migration, heading)
+}
+
+// entryLinkTo holds the entry of migration among pages, a map of page name to text, to its link to
+// the section heading opens on the page section, in both readings of the entry's page
+// (bothReadings): as written, and as it renders (visibleMarkdown). The entry stands in the
+// migration's own rollback file (rollbackFile) where pages hold one, and in the guide's list where
+// they do not. The link names the section as a reader follows it from the entry's page (pageLink):
+// by its anchor alone on that same page, and by the path from the entry's directory to the
+// section's page and the anchor on another. So an entry or a link that only an HTML comment holds,
+// which the rendered page does not show, fails, and so does a second entry only the text as
+// written carries, a link a comment splits, and a link to another page than the section's or to an
+// anchor that page does not have.
+func entryLinkTo(pages map[string]string, section, migration, heading string) error {
+	page := rollbackFile(migration)
+	if _, ok := pages[page]; !ok {
+		page = wayBackGuide
+	}
+	link := pageLink(page, section) + "#" + sectionAnchor(heading)
+	return bothReadings(linkOfTheEntry(pages[page], migration, heading, link),
+		linkOfTheEntry(visibleMarkdown(pages[page]), migration, heading, link))
 }
 
 // linkOfTheEntry holds one reading of a page: the one line opening on migration's name, its entry in
-// the list, links the section heading opens by that heading's anchor (sectionAnchor). A reading with
-// no such line (errNoEntry) or with two (errEntries), and one whose line carries no such link
-// (errNoLink), is refused.
-func linkOfTheEntry(text, migration, heading string) error {
+// the list, links the section heading opens by link, that section's page as the entry's page names
+// it and the heading's anchor (sectionAnchor). A reading with no such line (errNoEntry) or with two
+// (errEntries), and one whose line carries no such link (errNoLink), is refused.
+func linkOfTheEntry(text, migration, heading, link string) error {
 	opens := regexp.MustCompile(`^` + regexp.QuoteMeta(migration) + `\b`)
 	entries := 0
 	linked := false
 	for _, line := range strings.Split(text, "\n") {
 		if opens.MatchString(line) {
 			entries++
-			linked = strings.Contains(line, "](#"+sectionAnchor(heading)+")")
+			linked = strings.Contains(line, "]("+link+")")
 		}
 	}
 	switch {
@@ -138,9 +260,35 @@ func linkOfTheEntry(text, migration, heading string) error {
 	case entries > 1:
 		return fmt.Errorf("%s: %d lines open on it: %w", migration, entries, errEntries)
 	case !linked:
-		return fmt.Errorf("%s: %w %q, whose anchor is #%s", migration, errNoLink, heading, sectionAnchor(heading))
+		return fmt.Errorf("%s: %w %q by (%s), its page and its anchor", migration, errNoLink, heading, link)
 	}
 	return nil
+}
+
+// sectionPage is the one page of pages, a map of page name to text, that holds the section heading
+// opens: the guide or a rollback file. That page holds one heading of its words in both readings
+// (sectionHeadingIn). A heading no page holds, one that two pages hold (errSectionPages), and one
+// that a page holds twice or only inside an HTML comment are refused, and the refusal names each
+// page that holds it and the lines it stands at there.
+func sectionPage(pages map[string]string, heading string) (string, error) {
+	names := slices.Sorted(maps.Keys(pages))
+	var holding, places []string
+	for _, name := range names {
+		if lines := headingLines(pages[name], heading); len(lines) > 0 {
+			holding = append(holding, name)
+			places = append(places, fmt.Sprintf("%s at lines %v", name, lines))
+		}
+	}
+	switch len(holding) {
+	case 0:
+		return "", fmt.Errorf("%q: none of %s holds it: %w", heading, strings.Join(names, ", "), errNotOneSection)
+	case 1:
+		if err := sectionHeadingIn(pages[holding[0]], heading); err != nil {
+			return "", fmt.Errorf("%s: %w", places[0], err)
+		}
+		return holding[0], nil
+	}
+	return "", fmt.Errorf("%q: %s: %w", heading, strings.Join(places, " and "), errSectionPages)
 }
 
 // sectionHeadingIn holds text, a Markdown page, to the one heading of heading's text that a link to
@@ -150,26 +298,57 @@ func sectionHeadingIn(text, heading string) error {
 	return bothReadings(headingOf(text, heading), headingOf(visibleMarkdown(text), heading))
 }
 
-// headingOf holds one reading of a page: it has one heading line (markdownHeading) whose words are
-// heading, outside a fenced block, from a line opening "```" to the next, where a `#` line is a
-// shell comment and no heading. A reading with none or with more than one is refused
-// (errNotOneSection).
+// headingOf holds one reading of a page: it has one heading line of heading's words (headingLines).
+// A reading with none or with more than one is refused (errNotOneSection).
 func headingOf(text, heading string) error {
+	if headings := len(headingLines(text, heading)); headings != 1 {
+		return fmt.Errorf("%q: %d headings of it: %w", heading, headings, errNotOneSection)
+	}
+	return nil
+}
+
+// headingLines is the number of each heading line (markdownHeading) of one reading of a page whose
+// words are heading, outside a fenced block, from a line opening "```" to the next, where a `#` line
+// is a shell comment and no heading.
+func headingLines(text, heading string) []int {
 	fenced := false
-	headings := 0
-	for _, line := range strings.Split(text, "\n") {
+	var lines []int
+	for i, line := range strings.Split(text, "\n") {
 		if strings.HasPrefix(line, "```") {
 			fenced = !fenced
 			continue
 		}
 		if match := markdownHeading.FindStringSubmatch(line); !fenced && match != nil && match[2] == heading {
-			headings++
+			lines = append(lines, i+1)
 		}
 	}
-	if headings != 1 {
-		return fmt.Errorf("%q: %d headings of it: %w", heading, headings, errNotOneSection)
+	return lines
+}
+
+// pageLink is how a link on the page from names the page to, both by their paths from the
+// repository root: by nothing on the same page, and else by the path from from's directory, such
+// as rollbacks/<migration>.md from the guide and <migration>.md from another rollback file.
+// linkedPage resolves that path back to the page.
+func pageLink(from, to string) string {
+	if from == to {
+		return ""
 	}
-	return nil
+	link, err := filepath.Rel(filepath.FromSlash(path.Dir(from)), filepath.FromSlash(to))
+	if err != nil {
+		// Both paths are relative to the repository root, and Rel finds a path between any two such.
+		panic(err)
+	}
+	return filepath.ToSlash(link)
+}
+
+// linkedPage is the page a link's path, as a link on the page from writes it, names, by its path
+// from the repository root: from itself where the path is empty, and else the path from from's
+// directory.
+func linkedPage(from, link string) string {
+	if link == "" {
+		return from
+	}
+	return path.Join(path.Dir(from), link)
 }
 
 // sectionAnchor is the anchor a link of the guide names a section by: the heading in lower case,
