@@ -212,6 +212,9 @@ linters:
       - path: ^internal/dispatch/delivery/intake_delivery\.go$ # bus: dispatch://INFRA-7349
         linters: [depguard]
         text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
+      - path: ^internal/dispatch/delivery/intake_delivery\.go$ # bus.Client's Connection(): dispatch://INFRA-7349
+        linters: [forbidigo]
+        text: ^use of `[^`]*\.(Connection)`
       - path: ^internal/dispatch/delivery/intake_tuning\.go$ # bus: dispatch://INFRA-7349
         linters: [depguard]
         text: ^import 'github\.com/sjawhar/envoy/internal/(bus)'
