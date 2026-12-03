@@ -46,3 +46,35 @@ Each task of a plan has one writer, who alone changes it (`plan.Plan.WriterOf`):
 `internal/leakguard`'s `TokenChildKeeps(environ, source, token)` is which variables a program that carries a GitHub token keeps: gh run with `cmd/legion`'s `ghChildEnviron` (`legion gh`, and the guard's in-process read, `ghGuardRead`), the guard's curl read and the git credential's fork read. For a gh directory's token under an `HTTPS_PROXY` that names the secrets broker's airlock it drops the airlock and keeps no trust store, so no proxy and CA a caller names together get a real token. A token that starts with `agent-secrets-placeholder-` (`cipheraddr.PlaceholderPrefix`, which the broker's own `placeholder.Prefix` is) is the exception: only the airlock swaps it for a token, so the program keeps the airlock proxy and `SSL_CERT_FILE` and `GIT_SSL_CAINFO`, its CA bundle, which gh and curl, and the git gh starts, verify the airlock with.
 
 `scripts/e2e/claude-backend-tmux.sh`, the Claude Code test deployment, runs on a devbox from the operator's own session and in a Legion issue pod, where no Docker and no `claude` are on `PATH`: Postgres is a private `legion-testpg` cluster and NATS a `go run` of the pinned nats-server, and Claude Code is installed from `/opt/legion/claude-code`'s lockfile with `npm ci`. Where no command for the review App's key is given, every GitHub call of a role's credential goes through the secrets broker's airlock proxy: the driver's proof of the Apps and `legion start` each run inside an `agent-secrets GITHUB_WRITE --target <smoke repository>` run, both roles act as the implement App under `github_apps.one_app_for_both_roles`, each role's `token_command` prints a release whose token is a nested run's placeholder (`GITHUB_WRITE`, or `GITHUB_READ` for a read-only request), and the panes' `git` trusts the airlock's bundle through `GIT_SSL_CAINFO` in `runtime.tmux.pane_env`. No process of the run holds a GitHub token or an App key. Before its teardown the script reads its own Claude Code step's record with `scripts/e2e/step-models-check.sh`, with and without `--lower-one`: the check `c-real`.
+
+## Claude Code bridge inbox
+
+`legion claude-bridge` serves newline-delimited JSON on the private Unix socket in `LEGION_CLAUDE_INBOX`.
+It sets `LEGION_CLAUDE_INBOX_STOP` to the same path in Claude Code's environment; a client must check that the values match before it sends `stop` or `turns`.
+
+- A line without `kind` is a delivery with `id`, `content`, and optional `blocks` and `message`.
+  The optional `message` is the Dispatch id of a person's message.
+  The bridge acknowledges a delivery once Claude Code echoes it.
+  A withdrawn delivery gets `ok:false`, `code:"withdrawn"` and `error:"withdrawn by a stop of turn <id>"`.
+
+- `{"id":"<request-id>","kind":"turns"}` opens a watch on its own connection.
+  The bridge sends the request `id` and `running:false` or `running:true` with `turn` at subscribe and at each turn's start and end.
+  Each turn gets a new opaque ID of 32 lowercase hex digits, published before the bridge sends the turn's first user line.
+  A watch that falls behind and fills its update queue is disconnected; it does not delay a turn or shutdown.
+
+- `{"id":"<request-id>","kind":"stop","turn":"<turn-id>"}` requests a stop on its own connection.
+  A successful reply carries `ok:true` and an `outcome`.
+  `stopped` means Claude Code ended the named turn with an interruption result, or the bridge ended it instead of starting another queued step.
+  `nothing` means there was no matching turn, or its step ended normally with nothing queued.
+  `not_taken` means no step result arrived within three seconds.
+  Only `stopped` carries `withdrawn`, the list (possibly empty) of the withdrawn Dispatch message ids, never inbox ids.
+  The bridge only withdraws the person's untaken deliveries it already held for that turn when it received the stop.
+  Queued agent deliveries, phase notices and later arrivals remain eligible to run.
+  Claude Code's acknowledgement of the interrupt is not proof of a stop; the bridge may send it again on the step's own `init` if it sent the first one early.
+  If Claude Code exits before the stop can settle, the reply carries `ok:false` and `error:"Claude Code has exited"`.
+
+An unknown `kind` is refused as `the bridge reads no inbox line of kind <kind>`.
+
+A resumed worker sends `initialize` before any user line and holds prompts and deliveries until the response or a 30-second timeout.
+It advertises no running turn during that hold or during a fresh worker's `/rename` seed, and an idle stop does not write an interrupt.
+The shim's `abort` command is still refused.

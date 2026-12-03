@@ -32,6 +32,10 @@
 // as user turns over the inbox socket the bridge opens and names to Claude Code, and so to its MCP
 // servers, as LEGION_CLAUDE_INBOX (inbox.go), since Claude Code's print mode delivers no channel
 // notification.
+// A resumed session starts with a transcript-neutral `initialize`; both starts hold prompts and
+// deliveries until ready. The inbox also serves turn watches (`kind: "turns"`) and a turn-specific
+// stop (`kind: "stop"`). The stop can withdraw the person's untaken deliveries; the shim's `abort`
+// is still refused. LEGION_CLAUDE_INBOX_STOP advertises these inbox lines by naming the same socket.
 package claudebridge
 
 import (
@@ -48,7 +52,7 @@ type Config struct {
 	// Argv is the `claude` invocation, which names its session with exactly one of --session-id
 	// (a fresh session) and --resume.
 	Argv []string
-	// Env is the environment Claude Code runs under (the bridge's own); Run adds InboxVariable.
+	// Env is the environment Claude Code runs under; Run adds InboxVariable and InboxStopVariable.
 	Env []string
 	// SessionID is the session Argv names; Seed is whether it is fresh and so seeded with Title.
 	SessionID string
@@ -66,10 +70,9 @@ type Config struct {
 	Stdin  io.Reader
 	Stdout io.Writer
 	Log    io.Writer
-	// Clock is what every timer of the bridge runs on: its stop's Grace, drainTimeout,
-	// inboxFlushTimeout and flushTimeout, and a turn report's reportTimeout. Nil is the wall
-	// clock, which is what a pane's bridge runs on; a test gives a clock of its own, so a row reads
-	// the stop against those bounds by moving the clock, not by how long a loaded machine took.
+	// Clock is what every timer of the bridge runs on: start and turn stop, process shutdown,
+	// and the turn report. Nil is the wall clock. A test gives a clock of its own so it can
+	// read a bound by moving the clock, not by how long a loaded machine took.
 	// No other wall-clock wait is in the bridge (TestTheBridgeWaitsOnlyOnItsClock).
 	Clock Clock
 }
