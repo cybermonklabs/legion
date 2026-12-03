@@ -31,6 +31,34 @@ const KeptKeepForHeader = "Envoy-Keep-For"
 // when a takeover gives the stored copy a different key.
 const KeptKeepKeyHeader = "Envoy-Keep-Key"
 
+// Keep is the requested keep time and the send's original dedupe key. Its zero value
+// selects the default keep window and writes neither keep header.
+type Keep struct {
+	For time.Duration
+	Key string
+}
+
+// KeepOf reads the keep time and original dedupe key from a stored message's headers.
+// With no usable keep time, it returns the default keep and ignores the key.
+func KeepOf(header nats.Header) Keep {
+	keepFor, ok := ParseKeepFor(header.Get(KeptKeepForHeader))
+	if !ok {
+		return Keep{}
+	}
+	return Keep{For: keepFor, Key: header.Get(KeptKeepKeyHeader)}
+}
+
+// header encodes the keep time and the send's original key, or no headers for a default keep.
+func (k Keep) header() nats.Header {
+	if k.For <= 0 {
+		return nil
+	}
+	return nats.Header{
+		KeptKeepForHeader: {k.For.String()},
+		KeptKeepKeyHeader: {k.Key},
+	}
+}
+
 // ParseKeepFor reads a Go duration in whole minutes from one minute through KeptRoleWindowMax,
 // from either a request or a stored message's header. It returns zero and false when the duration
 // cannot be used.
@@ -98,7 +126,7 @@ const (
 	// KeptCopyDispatchKept is a copy the listener kept for a time Dispatch's principal chose.
 	// The walk ends it with an expiry notice naming the send's dedupe key. The notice carries
 	// KeepFor so its reader can identify this kind of copy without matching an outbox event
-	// or a Dispatch post. A Dispatch of today ignores the added field.
+	// or a Dispatch post.
 	KeptCopyDispatchKept
 )
 

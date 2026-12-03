@@ -651,7 +651,7 @@ func keptLaneWakesItsRole(ctx context.Context, client *bus.Client, lane keptLane
 		if err != nil {
 			continue
 		}
-		if item := frame.envelope(); bus.ClassifyKeptCopyFor(item, stored.KeepFor) != bus.KeptCopyOutbox && !isWithdrawnFrame(item.DedupeKey, stored.MsgID, lane.role) {
+		if item := frame.envelope(); bus.ClassifyKeptCopyFor(item, stored.Keep.For) != bus.KeptCopyOutbox && !isWithdrawnFrame(item.DedupeKey, stored.MsgID, lane.role) {
 			return true, nil
 		}
 	}

@@ -143,7 +143,7 @@ func TestStartRequestStoredToReportsAForwardNATSDenies(t *testing.T) {
 	// Not parallel: it calls t.Setenv (NATS_NKEY_SEED, in grantedClient).
 	client, _ := grantedClient(t)
 	started := time.Now()
-	_, err := client.StartRequestStoredTo(deniedRole, roleEnvelope(deniedRole), bus.ForwardMsgID("denied-forward", deniedRole), 2*time.Second, 0, "")
+	_, err := client.StartRequestStoredTo(deniedRole, roleEnvelope(deniedRole), bus.ForwardMsgID("denied-forward", deniedRole), 2*time.Second, bus.Keep{})
 	if !errors.Is(err, bus.ErrPublishDenied) {
 		t.Fatalf("denied forward returned %v, want ErrPublishDenied", err)
 	}

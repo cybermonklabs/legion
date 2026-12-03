@@ -99,11 +99,11 @@ func newCrashRigAs(t *testing.T, listenerURL, sessionsURL string) *crashRig {
 	cfg := &rig.harness.config
 	cfg.now = rig.clock.Now
 	forward := cfg.forwardRole
-	cfg.forwardRole = func(subject string, item contracts.Envelope, msgID string, timeout, keepFor time.Duration, keepKey string) (func() (bus.StoredAck, error), error) {
+	cfg.forwardRole = func(subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
 		if hold := rig.hold.Load(); hold != nil {
 			(*hold)(item)
 		}
-		wait, err := forward(subject, item, msgID, timeout, keepFor, keepKey)
+		wait, err := forward(subject, item, msgID, timeout, keep)
 		if err != nil {
 			return nil, err
 		}

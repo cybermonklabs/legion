@@ -7,6 +7,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -61,7 +62,7 @@ func TestAHandoverWhoseHolderLookupFailedSaysSoWhereItsWalkDrainedTheLane(t *tes
 			)
 			item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, role+"-00")
 			item.SourceSession = sender
-			held, err := keepRoleMessage(harness.config, role, item, 0)
+			held, err := keepRoleMessage(harness.config, role, item, bus.Keep{})
 			if err != nil {
 				t.Fatalf("keep the copy: %v; the listener log says why:\n%s", err, harness.logs.String())
 			}

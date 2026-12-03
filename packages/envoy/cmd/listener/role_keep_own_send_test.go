@@ -45,7 +45,7 @@ func TestAKeepWhoseOwnSendWentUnansweredSaysMaybeStoredHoweverItEnds(t *testing.
 			clk := clocktest.New(time.Now())
 			cfg := listenerDeliveryHandlerConfig{now: time.Now, clock: clk}
 			var calls atomic.Int64
-			publish := func(ctx context.Context, subject string, item contracts.Envelope, msgID string, _ time.Duration, _ string) (bus.StoredAck, error) {
+			publish := func(ctx context.Context, subject string, item contracts.Envelope, msgID string, _ bus.Keep) (bus.StoredAck, error) {
 				if calls.Add(1) == 1 {
 					return bus.StoredAck{}, unanswered
 				}
@@ -56,7 +56,7 @@ func TestAKeepWhoseOwnSendWentUnansweredSaysMaybeStoredHoweverItEnds(t *testing.
 			item := listenerTestEnvelope(contracts.RoleTopicPrefix+"own-send", "own-send-00")
 			ended := make(chan error, 1)
 			go func() {
-				_, err := storeKeptRoleCopy(ctx, cfg, "own-send", item, publish, 0)
+				_, err := storeKeptRoleCopy(ctx, cfg, "own-send", item, publish, bus.Keep{})
 				ended <- err
 			}()
 			// The keep answers each send before it pauses, and no pause ends until the row moves the

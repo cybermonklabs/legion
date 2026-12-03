@@ -355,10 +355,10 @@ func (rig *senderLimitRig) interceptForwards(intercept func(n int, forward func(
 	forwards := 0
 	delivery := *rig.deps.delivery
 	forwardRole := delivery.forwardRole
-	delivery.forwardRole = func(subject string, item contracts.Envelope, msgID string, timeout, keepFor time.Duration, keepKey string) (func() (bus.StoredAck, error), error) {
+	delivery.forwardRole = func(subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
 		forwards++
 		return intercept(forwards, func() (func() (bus.StoredAck, error), error) {
-			return forwardRole(subject, item, msgID, timeout, keepFor, keepKey)
+			return forwardRole(subject, item, msgID, timeout, keep)
 		})
 	}
 	rig.deps.delivery = &delivery
@@ -932,9 +932,9 @@ func TestSenderLimitCost(t *testing.T) {
 		t.Cleanup(func() { rig.deps.delivery = original })
 		delivery := *original
 		sends := 0
-		delivery.keepPublish = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, keepFor time.Duration, keepKey string) (bus.StoredAck, error) {
+		delivery.keepPublish = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, keep bus.Keep) (bus.StoredAck, error) {
 			sends++
-			ack, err := original.keepPublish(ctx, subject, item, msgID, keepFor, keepKey)
+			ack, err := original.keepPublish(ctx, subject, item, msgID, keep)
 			if sends == 1 && err == nil {
 				return bus.StoredAck{}, fmt.Errorf("%w: %w", bus.ErrUnacknowledged,
 					fmt.Errorf("%w: nats: duplicate message id is in process", bus.ErrDuplicateInProcess))
@@ -1151,7 +1151,7 @@ func TestSenderLimitCost(t *testing.T) {
 		idempotencyKey := uuid.NewString()
 		earlier := listenerTestEnvelope(contracts.RoleTopicPrefix+role, bus.PublishDedupePrefix+idempotencyKey)
 		earlier.SourceSession = sender
-		if _, err := keepRoleMessage(*released.deps.delivery, role, earlier, 0); err != nil {
+		if _, err := keepRoleMessage(*released.deps.delivery, role, earlier, bus.Keep{}); err != nil {
 			t.Fatalf("keep the earlier attempt; the listener log says why:\n%s", released.harness.logs.String())
 		}
 		claimRoleFor(t, released.deps.registry, released.deps.sessions, holder, role, nil)

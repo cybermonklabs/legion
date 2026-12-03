@@ -255,7 +255,7 @@ func TestARetryForwardsPastEachWithdrawnFrameOfItsChain(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
-	if withdrawn, err := withdrawLateForward(ctx, rig.cfg(), role, a, past, got[0].seq, 0, ""); err != nil || !withdrawn {
+	if withdrawn, err := withdrawLateForward(ctx, rig.cfg(), role, a, past, got[0].seq, bus.Keep{}); err != nil || !withdrawn {
 		t.Fatalf("the forward past the first withdrawn frame was withdrawn %v (%v), want its mark stored", withdrawn, err)
 	}
 	rig.claim(rig.mux, a, role)
@@ -736,7 +736,7 @@ func TestAnEdgeListenerMeetingALateFrameAnswersItUnsettled(t *testing.T) {
 
 	edge := rig.cfg()
 	edge.edge = &edgeGrant{}
-	withdrawn, err := withdrawLateForward(t.Context(), edge, role, a, frame.item, frame.seq, 0, "")
+	withdrawn, err := withdrawLateForward(t.Context(), edge, role, a, frame.item, frame.seq, bus.Keep{})
 	if withdrawn || err == nil {
 		t.Fatalf("edge withdrawal returned (%t, %v), want a refusal", withdrawn, err)
 	}

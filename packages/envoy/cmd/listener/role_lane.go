@@ -147,7 +147,7 @@ func (f *roleForwarder) publish(sessionID string) {
 			forward = refreshed
 		}
 		subject := contracts.LegacyAgentSubject(forward.sessionID)
-		wait, err := f.cfg.forwardRole(subject, forward.forwarded(), forward.msgID(subject), roleForwardTimeout, 0, "")
+		wait, err := f.cfg.forwardRole(subject, forward.forwarded(), forward.msgID(subject), roleForwardTimeout, bus.Keep{})
 		if err != nil {
 			f.finish(forward, err)
 			continue
@@ -236,9 +236,9 @@ func (f *roleForwarder) wait(ctx context.Context) bool {
 // is waited on the real clock (clock.Real), whatever clk is, so a forward whose window a test
 // holds on a fake clock is still sent again between the stream's refusals until the test ends it.
 func startRoleForward(client *bus.Client, clk clock.Clock) roleForwardStart {
-	return func(subject string, item contracts.Envelope, msgID string, timeout, keepFor time.Duration, keepKey string) (func() (bus.StoredAck, error), error) {
+	return func(subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error) {
 		deadline := clk.Now().Add(timeout)
-		forward, err := client.StartRequestStoredTo(subject, item, msgID, timeout, keepFor, keepKey)
+		forward, err := client.StartRequestStoredTo(subject, item, msgID, timeout, keep)
 		if err != nil {
 			return nil, err
 		}
@@ -250,7 +250,7 @@ func startRoleForward(client *bus.Client, clk clock.Clock) roleForwardStart {
 			return publishPastInProcess(ctx, clock.Real(), func() (bus.StoredAck, error) {
 				if forward == nil {
 					var err error
-					if forward, err = client.StartRequestStoredTo(subject, item, msgID, deadline.Sub(clk.Now()), keepFor, keepKey); err != nil {
+					if forward, err = client.StartRequestStoredTo(subject, item, msgID, deadline.Sub(clk.Now()), keep); err != nil {
 						return bus.StoredAck{}, err
 					}
 				}
@@ -265,7 +265,7 @@ func startRoleForward(client *bus.Client, clk clock.Clock) roleForwardStart {
 }
 
 // roleForwardStart publishes a frame and returns its acknowledgement wait.
-type roleForwardStart func(subject string, item contracts.Envelope, msgID string, timeout, keepFor time.Duration, keepKey string) (func() (bus.StoredAck, error), error)
+type roleForwardStart func(subject string, item contracts.Envelope, msgID string, timeout time.Duration, keep bus.Keep) (func() (bus.StoredAck, error), error)
 
 // roleLane is the listener's role lane at shutdown: its own client (bus.ConnectRoleLane), the
 // forwards its handler hands over, and stopWatch, which ends watchRoleLaneSlowConsumers. An edge

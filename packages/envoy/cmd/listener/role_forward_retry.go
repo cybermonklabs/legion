@@ -68,7 +68,7 @@ func (s *roleSend) answeredLateForward(ctx context.Context, resolvedAt time.Time
 	}
 	late := fmt.Errorf("role %s: event %s was stored for its holder %s %s after that holder was resolved: %w",
 		s.role, s.item.EventID, cmp.Or(s.shown.Holder, "(none)"), storedAt.Sub(resolvedAt).Round(time.Second), roles.ErrForwardStoredTooLate)
-	withdrawn, err := withdrawLateForward(ctx, *s.d.delivery, frameRole(frame, s.role), s.holder, frame, seq, stored.KeepFor, stored.KeepKey)
+	withdrawn, err := withdrawLateForward(ctx, *s.d.delivery, frameRole(frame, s.role), s.holder, frame, seq, stored.Keep)
 	switch {
 	case err != nil:
 		s.maybeStored(fmt.Errorf("%w: %v, and it could not be withdrawn: %v", errLateFrameUnsettled, late, err))
@@ -92,11 +92,10 @@ func (s *roleSend) answeredLateForward(ctx context.Context, resolvedAt time.Time
 // are handed one event twice, which a host shows once (packages/envoy-client delivery.ts,
 // createDeliveryDedupe), as it shows a takeover's copy of a frame it read.
 type pastWithdrawn struct {
-	frame   contracts.Envelope
-	holder  string
-	msgID   string
-	keepFor time.Duration
-	keepKey string
+	frame  contracts.Envelope
+	holder string
+	msgID  string
+	keep   bus.Keep
 }
 
 func (p pastWithdrawn) forward(forwarded contracts.Envelope, holder, subject string) (contracts.Envelope, string) {
@@ -250,7 +249,7 @@ func lateFrameWithdrawn(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 		err = faults.lateCopyPublish(role, seq)
 	}
 	if err == nil {
-		ack, err = keepTakenRoleFrame(copyCtx, cfg, role, frame, seq, stored.KeepFor, stored.KeepKey)
+		ack, err = keepTakenRoleFrame(copyCtx, cfg, role, frame, seq, stored.Keep)
 	}
 	if err != nil {
 		return false, fmt.Errorf("%w: %v", errLateFrameUnsettled, err)

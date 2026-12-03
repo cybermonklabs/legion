@@ -108,8 +108,8 @@ func pauseBeforeRetry(ctx context.Context) bool {
 // role lane hands the wait over and reports it later. The outcome is the stream's acknowledgement
 // that it stored the forward, nothing more: the holder answers no receipt and reads the stored
 // copy from its session consumer (startRoleForward).
-func (cfg listenerDeliveryHandlerConfig) forwardAndWait(subject string, item contracts.Envelope, msgID string, window, keepFor time.Duration, keepKey string) (bus.StoredAck, error) {
-	wait, err := cfg.forwardRole(subject, item, msgID, window, keepFor, keepKey)
+func (cfg listenerDeliveryHandlerConfig) forwardAndWait(subject string, item contracts.Envelope, msgID string, window time.Duration, keep bus.Keep) (bus.StoredAck, error) {
+	wait, err := cfg.forwardRole(subject, item, msgID, window, keep)
 	if err != nil {
 		return bus.StoredAck{}, err
 	}
@@ -186,8 +186,8 @@ type roleSend struct {
 	// send's own rather than the envelope's, so no copy the listener forwards and no answer it
 	// writes carries it.
 	keep bool
-	// keepFor is Dispatch's requested keep window, or zero for the default.
-	keepFor time.Duration
+	// retention is Dispatch's requested keep time and the send's key, or zero for the default.
+	retention bus.Keep
 	// connectedOnly refuses a role without a live holder instead of handing off or keeping.
 	connectedOnly bool
 	// optedOut is the request's handoff field read as "handoff": false: the message is then never
@@ -367,7 +367,7 @@ const (
 // whose loss it is never told of. Dispatch's delivery of a post and a send that asks for a keep
 // time can be kept without a source session, since Dispatch hears of the copy's end.
 func (s *roleSend) keepTellsNobody() bool {
-	return s.keep && bus.ClassifyKeptCopyFor(s.item, s.keepFor) == bus.KeptCopyUnanswered
+	return s.keep && bus.ClassifyKeptCopyFor(s.item, s.retention.For) == bus.KeptCopyUnanswered
 }
 
 // resolve resolves the role's holder within ctx (roles.ResolveHolder). Only a send whose keep
@@ -509,7 +509,7 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 	keepable := s.keep && roleKeepable(result)
 	tellsNobody := keepable && s.keepTellsNobody()
 	if keepable && !tellsNobody {
-		if refusal := keptLaneRefusal(*s.d.delivery, s.role, s.keepFor); refusal != nil {
+		if refusal := keptLaneRefusal(*s.d.delivery, s.role, s.retention.For); refusal != nil {
 			s.keepNotSent(refusal)
 			return
 		}
@@ -522,7 +522,7 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 	if keepable {
 		if tellsNobody {
 			refuse = s.record.refuseRoleNoSourceSession
-		} else if kept, err := keepForNextHolder(*s.d.delivery, s.role, s.item, s.keepFor); err == nil {
+		} else if kept, err := keepForNextHolder(*s.d.delivery, s.role, s.item, s.retention); err == nil {
 			s.kept(result, kept)
 			return
 		} else if notSent(err) {
@@ -817,10 +817,11 @@ func (s *roleSend) settledBeforeForward(ctx context.Context, entry session.Sessi
 // sendToRole delivers a role message through the publish route, answering through record. request
 // is the body the route read, and its keep, connected_only, handoff and expects_reply fields,
 // which are this send's own and travel on no copy the listener forwards or keeps, are read
-// here. keepFor is the request's verified keep time, which only the kept copy carries, in a
-// stream header. The first resolution reads the holder as an HTTP lookup does (roles.ResolveHolder), within
-// sendRequestBudget of arrived as GET /v1/roles/<role> reads it, and gives that route's answers: a
-// role with no live holder - no claim, or a claim whose holder is not live - is kept for the
+// here. retention is the request's verified keep time and original key, which the kept copy and
+// stored forwards carry in headers. The first resolution reads the holder as an HTTP lookup does
+// (roles.ResolveHolder), within sendRequestBudget of arrived as GET /v1/roles/<role> reads it,
+// and gives that route's answers: a role with no live holder - no claim, or a claim whose holder
+// is not live - is kept for the
 // role's next live holder and answered 202 while the request's keep field asks for it, true when
 // it set none (roleKeepable), else 404 unclaimed or holder_lapsed (noHolder), which a send that
 // names no source session, delivers no Dispatch post and asks for no keep time (keepTellsNobody)
@@ -860,10 +861,10 @@ func (s *roleSend) settledBeforeForward(ctx context.Context, entry session.Sessi
 // who the request speaks for (senderOf), which decides how much of a copy the stream or the kept
 // lane already held an answer carries. warnings is what its 200 and 202 name of the topic's old
 // form.
-func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, record *requestRecord, d *listenerDeps, item contracts.Envelope, sender requestSender, request listenerwire.PublishRequest, role string, arrived time.Time, warnings []string, keepFor time.Duration) {
+func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, record *requestRecord, d *listenerDeps, item contracts.Envelope, sender requestSender, request listenerwire.PublishRequest, role string, arrived time.Time, warnings []string, retention bus.Keep) {
 	send := &roleSend{w: w, record: record, d: d, ctx: ctx, scope: scope, item: item, sender: sender,
 		expectsReply: request.ExpectsReply, role: role, keep: request.Keep == nil || *request.Keep,
-		keepFor: keepFor, connectedOnly: request.ConnectedOnly,
+		retention: retention, connectedOnly: request.ConnectedOnly,
 		optedOut: optedOutOfHandoff(request.MessageBody), arrived: arrived, warnings: warnings}
 	// The sender is stamped before the holder is resolved, so the copy a keep stores carries the
 	// sender's title, roles and directory exactly as the forward of a live delivery does: the
@@ -894,7 +895,7 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, re
 	// inProcess is the error of the send's last forward when that forward ended while an earlier
 	// forward under its Nats-Msg-Id was still in process, and nil otherwise (windowEnded).
 	var inProcess error
-	past := pastWithdrawn{keepFor: keepFor, keepKey: item.DedupeKey}
+	past := pastWithdrawn{keep: retention}
 	for pass := 0; ; pass++ {
 		if pass > 0 || !sessionIsLive(first.HolderState) || roles.ResolutionTooOld(resolvedAt, d.delivery.now()) {
 			resolvedAt = d.delivery.now()
@@ -931,7 +932,7 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, re
 			// captures agent subjects, keeps one copy of it per message and recipient however
 			// many attempts this send makes.
 			attempt, msgID := past.forward(forwarded, send.holder, subject)
-			ack, err := d.delivery.forwardAndWait(subject, attempt, msgID, window, past.keepFor, past.keepKey)
+			ack, err := d.delivery.forwardAndWait(subject, attempt, msgID, window, past.keep)
 			if err == nil {
 				send.record.charge.stored()
 				if send.answeredLateForward(ctx, resolvedAt, attempt, ack) {
@@ -945,8 +946,7 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, re
 						return
 					}
 					if withdrawn {
-						past = pastWithdrawn{frame: held, holder: send.holder, msgID: withdrawnForwardMsgID(msgID, ack.Sequence),
-							keepFor: stored.KeepFor, keepKey: stored.KeepKey}
+						past = pastWithdrawn{frame: held, holder: send.holder, msgID: withdrawnForwardMsgID(msgID, ack.Sequence), keep: stored.Keep}
 						continue
 					}
 				}

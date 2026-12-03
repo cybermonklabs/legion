@@ -30,7 +30,7 @@ func TestADrainedKeepTimeLaneLeavesTodaysLaneItsBusyClaimRetry(t *testing.T) {
 
 	// A copy Dispatch kept for 3 hours, which a walk has already finished.
 	finished := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "kept-claim-beside-drained-lane-3h")
-	if _, err := keepRoleMessage(harness.config, role, finished, 3*time.Hour); err != nil {
+	if _, err := keepRoleMessage(harness.config, role, finished, bus.Keep{For: 3 * time.Hour, Key: finished.DedupeKey}); err != nil {
 		t.Fatalf("keep the 3-hour copy; the listener log says why:\n%s", harness.logs.String())
 	}
 	long, err := harness.client.LastStoredMessage(ctx, bus.KeptRoleForSubject(3*time.Hour, role))
@@ -43,7 +43,7 @@ func TestADrainedKeepTimeLaneLeavesTodaysLaneItsBusyClaimRetry(t *testing.T) {
 
 	// Today's lane: one copy, claimed by a walk that was killed before its forward.
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "kept-claim-beside-drained-lane-00")
-	if _, err := keepRoleMessage(harness.config, role, item, 0); err != nil {
+	if _, err := keepRoleMessage(harness.config, role, item, bus.Keep{}); err != nil {
 		t.Fatalf("keep the copy; the listener log says why:\n%s", harness.logs.String())
 	}
 	stored, err := harness.client.LastStoredMessage(ctx, bus.KeptRoleSubject(role))

@@ -125,8 +125,8 @@ func TestARoleSendKeepsForTheTimeItAsks(t *testing.T) {
 					if got := raw.Header.Get(bus.KeptKeepForHeader); got != "3h0m0s" {
 						t.Fatalf("Envoy-Keep-For = %q, want 3h0m0s", got)
 					}
-					if got := raw.Header.Get("Envoy-Keep-Key"); got != wantKey || copy.KeepKey != wantKey {
-						t.Fatalf("Envoy-Keep-Key = %q, decoded %q, want %q", got, copy.KeepKey, wantKey)
+					if got := raw.Header.Get("Envoy-Keep-Key"); got != wantKey || copy.Keep.Key != wantKey {
+						t.Fatalf("Envoy-Keep-Key = %q, decoded %q, want %q", got, copy.Keep.Key, wantKey)
 					}
 					rig.settle(role)
 					rig.holdClock(copy.Time.Add(2*time.Hour + 30*time.Minute))
@@ -184,8 +184,8 @@ func TestARoleSendKeepsForTheTimeItAsks(t *testing.T) {
 					if tc.post {
 						wantKind = bus.KeptCopyDispatchDelivery
 					}
-					if n := notice.notice; n.KeepFor != "3h0m0s" || n.CopyKind() != wantKind || n.DedupeKey != copy.KeepKey || n.Sequence != copy.Sequence || notice.stored.MsgID != bus.KeptExpiryMsgID(role, copy.Sequence) {
-						t.Fatalf("expiry notice = %s, id %q; want key %s from the header at %d, kind %v, kept for 3h0m0s", notice.stored.Data, notice.stored.MsgID, copy.KeepKey, copy.Sequence, wantKind)
+					if n := notice.notice; n.KeepFor != "3h0m0s" || n.CopyKind() != wantKind || n.DedupeKey != copy.Keep.Key || n.Sequence != copy.Sequence || notice.stored.MsgID != bus.KeptExpiryMsgID(role, copy.Sequence) {
+						t.Fatalf("expiry notice = %s, id %q; want key %s from the header at %d, kind %v, kept for 3h0m0s", notice.stored.Data, notice.stored.MsgID, copy.Keep.Key, copy.Sequence, wantKind)
 					}
 				})
 			}
@@ -199,11 +199,11 @@ func TestARoleSendKeepsForTheTimeItAsks(t *testing.T) {
 		publish := listener.cfg.keepPublish
 		t.Cleanup(func() { listener.cfg.keepPublish = publish })
 		var keepForSeen time.Duration
-		listener.cfg.keepPublish = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, keepFor time.Duration, keepKey string) (bus.StoredAck, error) {
+		listener.cfg.keepPublish = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, keep bus.Keep) (bus.StoredAck, error) {
 			if subject == laneSubject {
-				keepForSeen = keepFor
+				keepForSeen = keep.For
 			}
-			return publish(ctx, subject, item, msgID, keepFor, keepKey)
+			return publish(ctx, subject, item, msgID, keep)
 		}
 		answer := postMessage(mux, "publish", token, mustJSON(t, map[string]any{
 			"topic": contracts.RoleTopicPrefix + role, "source": "dispatch", "message": "For the next holder", "keep_for": "3h",
@@ -261,8 +261,8 @@ func TestARoleSendKeepsForTheTimeItAsks(t *testing.T) {
 		if want := copy.Time.Add(time.Hour).UnixMilli(); kept.KeptUntil != want {
 			t.Fatalf("default kept_until = %d, want %d (store time plus one hour)", kept.KeptUntil, want)
 		}
-		if copy.KeepFor != 0 || copy.KeepKey != "" {
-			t.Fatalf("default keep headers = %s, %q, want none", copy.KeepFor, copy.KeepKey)
+		if copy.Keep.For != 0 || copy.Keep.Key != "" {
+			t.Fatalf("default keep headers = %s, %q, want none", copy.Keep.For, copy.Keep.Key)
 		}
 	})
 }

@@ -1007,6 +1007,10 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 		}
 		defer charge.settle()
 		sender := senderOf(r, item)
+		var keep bus.Keep
+		if keepFor > 0 {
+			keep = bus.Keep{For: keepFor, Key: item.DedupeKey}
+		}
 		var holder string
 		if item.Role != "" {
 			var err error
@@ -1016,7 +1020,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 				return
 			}
 			if holder != targetSession {
-				answerRoleSend(ctx, w, d, record, charge, &item, sender, request, targetSession, holder, keepFor)
+				answerRoleSend(ctx, w, d, record, charge, &item, sender, request, targetSession, holder, keep)
 				return
 			}
 		}
@@ -1043,8 +1047,8 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			record.refuseWith(w, http.StatusNotFound, outcomeNoLiveSession, unknownSession(targetSession))
 			return
 		}
-		if keepFor > 0 && !sessionIsLive(recipientState) && (err == nil || errors.Is(err, nats.ErrKeyNotFound)) {
-			answerRoleSend(ctx, w, d, record, charge, &item, sender, request, targetSession, holder, keepFor)
+		if keep.For > 0 && !sessionIsLive(recipientState) && (err == nil || errors.Is(err, nats.ErrKeyNotFound)) {
+			answerRoleSend(ctx, w, d, record, charge, &item, sender, request, targetSession, holder, keep)
 			return
 		}
 		hasEntry := err == nil
@@ -1148,11 +1152,8 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			record.refuse(w, http.StatusConflict, outcomeSessionStopped, "the session is stopped")
 			return
 		}
-		publish := d.client.PublishAckWithin
-		if keepFor > 0 {
-			publish = func(ctx context.Context, item contracts.Envelope) (bus.StoredAck, error) {
-				return d.client.PublishAckWithinKeptFor(ctx, item, keepFor)
-			}
+		publish := func(ctx context.Context, item contracts.Envelope) (bus.StoredAck, error) {
+			return d.client.PublishAckWithinKeptFor(ctx, item, keep)
 		}
 		duplicate, err := publishHeld(ctx, d.client, publish, record, sender, &item)
 		if err != nil {
@@ -1652,7 +1653,11 @@ func publishHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			// the holder and back in this route's own answer. No flag at all means keep, so every
 			// publisher that sets none is unchanged. The keep time travels on the frames and the
 			// kept copy the send stores, in headers, never on the envelope.
-			sendToRole(ctx, w, edgeScopeOf(r, nil), record, d, item, senderOf(r, item), request, role, budgetArrived, warnings, keepFor)
+			var keep bus.Keep
+			if keepFor > 0 {
+				keep = bus.Keep{For: keepFor, Key: item.DedupeKey}
+			}
+			sendToRole(ctx, w, edgeScopeOf(r, nil), record, d, item, senderOf(r, item), request, role, budgetArrived, warnings, keep)
 			return
 		}
 		// The counts are of the moment the message is published, and are read from memory alone

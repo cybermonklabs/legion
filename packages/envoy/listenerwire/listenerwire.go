@@ -40,8 +40,7 @@ import (
 	"github.com/sjawhar/envoy/httpoutage"
 )
 
-// MaxSessionQueryIDs bounds the distinct ids in a GET /v1/sessions query. Dispatch's client
-// batches its ids by this bound.
+// MaxSessionQueryIDs bounds the distinct ids in a GET /v1/sessions query.
 const MaxSessionQueryIDs = 200
 
 // FaultStatus is the one outage status the listener answers its API routes with for its own
