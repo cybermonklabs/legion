@@ -373,11 +373,13 @@ func WithLimits(limits Limits) Option {
 // passed. Every installation token the client mints is registered with its installation, so each
 // call made with that token is counted under that installation and the caller kind its context
 // carries (githubrate.WithCaller). A transport alone could not do the second half, since only the
-// mint knows whose token it is. Every client of one process that calls with installation tokens
-// takes the one Counter, as Dispatch's two do (the API's, which the architecture importer and the
-// delivery intakes and reconcile share, and the CI reconcile's), because GitHub budgets the
-// installation and the reading reports what the process spent of it, whichever client spent it. A
-// nil counter counts nothing, which is a client built without the option.
+// mint knows whose token it is. Every call the App's JWT signs is marked as the App's
+// (githubrate.WithApp), so it is counted under the App and among the App's calls. Every client of
+// one process that calls GitHub takes the one Counter, as Dispatch's three do (the API's, which
+// the architecture importer and the delivery intakes and reconcile share, the CI reconcile's and
+// the webhook redelivery sweep's), because GitHub budgets the installation and the App, and the
+// reading reports what the process spent of each, whichever client spent it. A nil counter counts
+// nothing, which is a client built without the option.
 func WithRateCounter(counter *githubrate.Counter) Option {
 	return func(c *Client) { c.rate = counter }
 }
@@ -436,6 +438,10 @@ type Client struct {
 	// rate counts this client's calls to GitHub for the rate reading (WithRateCounter); nil
 	// counts none.
 	rate *githubrate.Counter
+	// rateApp is the App's id each call the App's JWT signs is marked with for the counter
+	// (appJWT, githubrate.WithApp): the numeric id where the configuration names one, else the
+	// client ID, the one id the JWT itself names (an end-to-end App has no numeric id).
+	rateApp string
 	// limitClock is the clock a rate-limited answer's wait is read against (limitNow), and the
 	// clock the write of that limit to the shared ledger is bounded on (limitRecordContext):
 	// clock.Real() unless WithRateLimitClock replaces it. It is apart from now, which signs the
@@ -568,9 +574,13 @@ func New(app *auth.AppConfig, base string, options ...Option) (*Client, error) {
 		// so a caller that needs a shorter one sets it on the context it passes.
 		http:           &http.Client{},
 		now:            time.Now,
+		rateApp:        app.ClientID,
 		limitClock:     clock.Real(),
 		tokens:         map[int64]cachedToken{},
 		installationOf: map[string]mintedToken{},
+	}
+	if app.ID > 0 {
+		c.rateApp = strconv.FormatInt(app.ID, 10)
 	}
 	for _, option := range options {
 		option(c)
@@ -598,9 +608,15 @@ func New(app *auth.AppConfig, base string, options ...Option) (*Client, error) {
 
 // appJWT signs the App-authentication JWT. GitHub accepts the App's client ID
 // as iss (it is the one identifier LoadAppFromEnv requires; the numeric App ID
-// is optional and zero in e2e).
-func (c *Client) appJWT() (string, error) {
-	return githubappjwt.Sign(c.app.ClientID, c.key, c.now())
+// is optional and zero in e2e). It answers ctx marked as the context of the calls the JWT signs
+// (githubrate.WithApp), which the caller sends them within, so the rate counter counts each under
+// the App (rateApp), whose budget GitHub charges it to, and not under installation none.
+func (c *Client) appJWT(ctx context.Context) (context.Context, string, error) {
+	jwt, err := githubappjwt.Sign(c.app.ClientID, c.key, c.now())
+	if err != nil {
+		return ctx, "", err
+	}
+	return githubrate.WithApp(ctx, c.rateApp), jwt, nil
 }
 
 // Installation resolves the App installation covering owner/repo and checks
@@ -662,7 +678,7 @@ func (c *Client) installation(ctx context.Context, owner, repo string) (Installa
 	if c == nil {
 		return Installation{}, ErrNoAppKey
 	}
-	jwt, err := c.appJWT()
+	ctx, jwt, err := c.appJWT(ctx)
 	if err != nil {
 		return Installation{}, err
 	}
@@ -782,7 +798,7 @@ func (c *Client) ReadInstallations(ctx context.Context) ([]Installation, error) 
 
 // listInstallations reads every page of GET /app/installations under the App's JWT.
 func (c *Client) listInstallations(ctx context.Context) ([]Installation, error) {
-	jwt, err := c.appJWT()
+	ctx, jwt, err := c.appJWT(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -830,7 +846,7 @@ func (c *Client) AppIdentity(ctx context.Context) (id int64, slug string, err er
 	if c == nil {
 		return 0, "", ErrNoAppKey
 	}
-	jwt, err := c.appJWT()
+	ctx, jwt, err := c.appJWT(ctx)
 	if err != nil {
 		return 0, "", err
 	}
@@ -1142,7 +1158,7 @@ func (c *Client) token(ctx context.Context, installationID int64) (cachedToken, 
 	if ok && c.now().Before(cached.expires.Add(-tokenExpirySlack)) {
 		return cached, nil
 	}
-	jwt, err := c.appJWT()
+	ctx, jwt, err := c.appJWT(ctx)
 	if err != nil {
 		return cachedToken{}, err
 	}
@@ -1307,6 +1323,26 @@ func (c *Client) OwnCalls(installationID int64) (core, graphql map[string]int) {
 		return map[string]int{}, map[string]int{}
 	}
 	return c.rate.Own(strconv.FormatInt(installationID, 10))
+}
+
+// OwnGraphQLPoints is the GraphQL points installation id's own calls cost since its GraphQL
+// counter's last reset, by caller kind (githubrate.Counter.GraphQLPoints), over the same calls as
+// OwnCalls. It is empty, never nil, for a client built without a Counter.
+func (c *Client) OwnGraphQLPoints(installationID int64) map[string]int {
+	if c == nil || c.rate == nil {
+		return map[string]int{}
+	}
+	return c.rate.GraphQLPoints(strconv.FormatInt(installationID, 10))
+}
+
+// AppJWTCalls is the answered calls the App's JWT signed since the client's Counter was made, by
+// caller kind (githubrate.Counter.AppJWT): every client's that counts on it, which in Dispatch is
+// the whole process's. It is empty, never nil, for a client built without a Counter.
+func (c *Client) AppJWTCalls() map[string]int {
+	if c == nil || c.rate == nil {
+		return map[string]int{}
+	}
+	return c.rate.AppJWT()
 }
 
 // SecondaryUntil is the end of the latest secondary limit GitHub answered one of installation

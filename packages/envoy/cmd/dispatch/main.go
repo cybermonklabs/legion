@@ -52,6 +52,7 @@ import (
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
@@ -776,11 +777,11 @@ func main() {
 		os.Exit(1)
 	}
 	// The process's one count of its own calls to GitHub, by installation, counter and caller
-	// kind, which the two GitHub clients of the process that call with an installation token
-	// count on, and the rate reading reports (runRateReading): the API's, which the architecture
-	// importer and the delivery intakes and reconcile share, and the CI reconcile's. The webhook
-	// redelivery sweep's client calls with the App's JWT alone, which GitHub charges to no
-	// installation, so it counts on nothing.
+	// kind, which every GitHub client of the process counts on, the rate reading reports
+	// (runRateReading) and the API's GitHub series on /metrics record: the API's, which the
+	// architecture importer and the delivery intakes and reconcile share, the CI reconcile's, and
+	// the webhook redelivery sweep's, whose calls the App's JWT signs and the counter counts under
+	// the App, since GitHub charges them to no installation.
 	gitHubCalls := githubrate.NewCounter()
 
 	// The answers reads this process serves, each timed from the moment it enters the route's
@@ -831,7 +832,8 @@ func main() {
 	// The registry /metrics serves (dispatchHandler), built whether or not NATS is configured:
 	// the probe answers from the moment the server does, and a process with no bus simply leaves
 	// the outbox's counter at zero. The API adds the gauges of the mention sends it holds behind
-	// an earlier event to it (api.Deps.Metrics), and the outbox those of its fallback copies.
+	// an earlier event to it (api.Deps.Metrics) and the series of the calls gitHubCalls counts,
+	// and the outbox those of its fallback copies.
 	met := metrics.New()
 	built.Metrics = met
 	if brokerTokens != nil {
@@ -1384,7 +1386,7 @@ func main() {
 		go gitHubReadCopy.Run(ctx, attempts.All, gitHubReadsWake, slog.Default())
 	}
 
-	sweeper, err := webhookSweeper(natsClient, database, appCfg, boot.GitHubAPIBase, boot.NATSReplicas)
+	sweeper, err := webhookSweeper(natsClient, database, appCfg, boot.GitHubAPIBase, boot.NATSReplicas, githubapp.WithRateCounter(gitHubCalls))
 	if err != nil {
 		slog.Error("dispatch: open webhook redelivery", "error", err)
 		os.Exit(1)

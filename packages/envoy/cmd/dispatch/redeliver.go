@@ -31,15 +31,17 @@ const redeliveryPace = time.Second
 // the first sweep that finds the client connected, not here: the client connects in the background
 // (serverBus), and a bus that is down at boot must not stop the boot. A sweep before then is
 // skipped and logged as failed. Its App client and its own backoff obey the GitHub rate limits
-// every process shares, in the database's github_rate_limits. The client counts no call for the
-// rate reading: every call the sweep makes is the App's JWT's, which GitHub charges to no
-// installation.
-func webhookSweeper(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase string, replicas int) (*redeliver.Sweeper, error) {
+// every process shares, in the database's github_rate_limits. options are the App client's
+// beyond those limits: the server passes the process's one rate counter
+// (githubapp.WithRateCounter), which counts every call of the sweep under the App, since each is
+// the App's JWT's, and under the caller kind webhook_redelivery its pass tags it with
+// (githubreads.Begin); the operator command passes none.
+func webhookSweeper(natsClient *bus.Client, database *store.Store, app *auth.AppConfig, apiBase string, replicas int, options ...githubapp.Option) (*redeliver.Sweeper, error) {
 	if natsClient == nil {
 		return nil, nil
 	}
 	limits := ratelimit.New(database.Pool)
-	github, err := githubapp.New(app, apiBase, githubapp.WithLimits(limits))
+	github, err := githubapp.New(app, apiBase, append([]githubapp.Option{githubapp.WithLimits(limits)}, options...)...)
 	if err != nil || github == nil {
 		return nil, err
 	}

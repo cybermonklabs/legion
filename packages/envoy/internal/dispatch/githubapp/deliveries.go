@@ -52,11 +52,11 @@ func (c *Client) Deliveries(ctx context.Context, since time.Time, before func() 
 				return nil, err
 			}
 		}
-		jwt, err := c.appJWT()
+		marked, jwt, err := c.appJWT(ctx)
 		if err != nil {
 			return nil, err
 		}
-		body, status, header, err := c.request(ctx, AppScope, http.MethodGet, target, "Bearer "+jwt, mediaTypeJSON, "", nil, responseLimit)
+		body, status, header, err := c.request(marked, AppScope, http.MethodGet, target, "Bearer "+jwt, mediaTypeJSON, "", nil, responseLimit)
 		if err != nil {
 			return nil, err
 		}
@@ -97,7 +97,7 @@ func (c *Client) Redeliver(ctx context.Context, deliveryID int64) error {
 	if c == nil {
 		return ErrNoAppKey
 	}
-	jwt, err := c.appJWT()
+	ctx, jwt, err := c.appJWT(ctx)
 	if err != nil {
 		return err
 	}
