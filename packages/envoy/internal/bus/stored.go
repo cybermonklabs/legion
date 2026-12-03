@@ -20,8 +20,7 @@ import (
 const storedMessageAPI = "$JS.API.STREAM.MSG.GET." + Stream
 
 // storedMessageWait bounds a requestConfirmed whose ctx has no deadline, on a client that set no
-// WithRequestWait (confirmedWait): every consumer request of SessionConsumers, each stored-message
-// read and Client.StreamID. It also bounds a RequestCore whose ctx has none.
+// WithRequestWait (confirmedWait). It also bounds a RequestCore whose ctx has none.
 const storedMessageWait = 10 * time.Second
 
 // StoredMessage is one message the notification stream holds: its stream sequence, the concrete

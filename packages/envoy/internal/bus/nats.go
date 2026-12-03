@@ -484,10 +484,9 @@ func WithReconnectWait(d time.Duration) DialOption {
 // (ensureConnWithContext), and the MaxWait RequestTimeout gives the stream message reads of a KV
 // handle on the client's connection (WithStreamMessageReads, newStreamMessageReads), all of which
 // take it through jetStreamWait. It also bounds two waits of the bus's own code, in place of their
-// constants: a requestConfirmed whose ctx has no deadline (every consumer request of
-// SessionConsumers, each stored-message read and Client.StreamID; confirmedWait, storedMessageWait
+// constants: a requestConfirmed whose ctx has no deadline (confirmedWait, storedMessageWait
 // otherwise), and each stream read SessionConsumers shares, which the bus bounds whatever its
-// callers' ctx (readStreamStates; streamReadWait, sessionStreamReadWait otherwise). RequestCore
+// callers' ctx (sendStreamRead; streamReadWait, sessionStreamReadWait otherwise). RequestCore
 // keeps storedMessageWait. 0, the default, keeps the bus's waits. A deadline the bus arms itself
 // from RequestTimeout is no such wait: it runs on the client's clock (WithClock). A request
 // the test expects to go unanswered may take the short value, and the test waits for its give-up
@@ -1545,10 +1544,9 @@ func (c *Client) jetStreamWait() time.Duration {
 }
 
 // confirmedWait bounds a request of the client's requestConfirmed whose caller set no deadline of
-// its own (every consumer request of SessionConsumers, each stored-message read and
-// Client.StreamID): WithRequestWait's, or storedMessageWait for a client that set none, a
-// zero-value Client, and a nil one. A test's client built through its connect helper so ends such
-// a request at the test's give-up, not at the bus's ten seconds, which a loaded runner can pass.
+// its own: WithRequestWait's, or storedMessageWait for a client that set none, a zero-value
+// Client, and a nil one. A test's client built through its connect helper so ends such a request
+// at the test's give-up, not at the bus's ten seconds, which a loaded runner can pass.
 func (c *Client) confirmedWait() time.Duration {
 	if c == nil {
 		return storedMessageWait
@@ -1557,7 +1555,7 @@ func (c *Client) confirmedWait() time.Duration {
 }
 
 // streamReadWait bounds one read of the stream's state that SessionConsumers shares among its
-// callers (readStreamStates): WithRequestWait's, or sessionStreamReadWait for a client that set
+// callers (sendStreamRead): WithRequestWait's, or sessionStreamReadWait for a client that set
 // none, a zero-value Client, and a nil one.
 func (c *Client) streamReadWait() time.Duration {
 	if c == nil {

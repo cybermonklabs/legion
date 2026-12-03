@@ -858,6 +858,9 @@ func TestAMessageWhoseAckWaitPassedStillAwaitsAnAck(t *testing.T) {
 	// connection ends with the server's PONG, which the server sends only once it has taken
 	// everything the connection sent before the PING, the unsubscribe among it (requireSubscribed
 	// says the same of a subscribe). From then on no pull request of p's has interest.
+	// SessionPull.Stop flushes with sessionPullStopFlush (2 s) and discards its error, so this
+	// helper flushes again under forgedWait(t) and fails the row if the server still has not
+	// answered.
 	stop := func(p *SessionPull) {
 		t.Helper()
 		p.Stop()
@@ -1214,9 +1217,14 @@ func TestAPullRequestsAgainAfterABatchAndAnExpiry(t *testing.T) {
 // connection it was sent on and delivers nothing for it, so a pull that waited for it would hand
 // its caller nothing until twice the idle heartbeat of silence ended it (ErrSessionPullStalled),
 // which is a 30 s stall of the relay of that session's consumer after an outage of 2 s.
+//
+// The pull's stall runs on a fake clock nothing moves (pullClock), so silence can never end it:
+// only the reconnect (watch.lost) can end Next with ErrSessionPullReconnected, and a pull that
+// misses the reconnect waits to testwait's give-up.
 func TestAPullEndsAtOnceWhenItsConnectionReconnects(t *testing.T) {
 	t.Parallel()
 	owner, consumers := sessionConsumersOnStream(t)
+	consumers.pullClock = clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC))
 	ctx := context.Background()
 	const session = "ses_pull_reconnect"
 	agent := contracts.LegacyAgentSubject(session)
@@ -1236,14 +1244,8 @@ func TestAPullEndsAtOnceWhenItsConnectionReconnects(t *testing.T) {
 	if err := consumers.client.Conn.ForceReconnect(); err != nil {
 		t.Fatalf("reconnect in place: %v", err)
 	}
-	began := time.Now()
-	waited, cancel := context.WithTimeout(ctx, 2*sessionPullHeartbeat)
-	defer cancel()
-	if _, err := pull.Next(waited); !errors.Is(err, ErrSessionPullReconnected) {
+	if _, err := pull.Next(testwait.Context(t)); !errors.Is(err, ErrSessionPullReconnected) {
 		t.Fatalf("Next after a reconnect = %v, want %v", err, ErrSessionPullReconnected)
-	}
-	if took := time.Since(began); took > 5*time.Second {
-		t.Fatalf("Next after a reconnect ended %s in, want it at the reconnect rather than at the %s of silence", took.Round(time.Millisecond), 2*sessionPullHeartbeat)
 	}
 	pull.Stop()
 
