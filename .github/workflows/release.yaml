@@ -48,6 +48,15 @@ on:
       - ".bun-version"
       - ".dockerignore"
       - ".github/workflows/worker-image.yaml"
+      # The daemon boot's recipe files outside the paths above, so that a change to it alone boots
+      # the newest release's image again (daemon_boot below).
+      - ".github/daemon-boot-recipe.json"
+      - ".github/scripts/daemon-boot.sh"
+      - ".github/workflows/daemon-boot.yaml"
+      - "scripts/e2e/test-daemon-image-boot.sh"
+      - "scripts/e2e/lib/image-boot-agent.py"
+      - "scripts/e2e/lib/image-boot-verdict.jq"
+      - "scripts/e2e/lib/nats-image.sh"
   workflow_dispatch:
 
 # why: .github/ci-notes/release.md#why-the-workflow-level-permissions-block-is-empty-and-the-four-stages-a-release-waits-for
@@ -144,8 +153,6 @@ jobs:
 
   # why: .github/ci-notes/release.md#what-legion_build-releases-and-why-it-holds-no-credential
   legion_build:
-    # Only main releases, as .github/ci-notes/release.md#what-legion_build-releases-and-why-it-holds-no-credential
-    # says; a workflow_dispatch on main runs it as a push does.
     needs: ref
     if: needs.ref.outputs.main == 'true'
     runs-on: ubuntu-24.04
@@ -474,9 +481,7 @@ jobs:
         if: steps.version.outputs.skip != 'true'
         run: bun install --frozen-lockfile
 
-      # The committed manifest declares no contract number: the pack writes the one of this tree
-      # (scripts/daemon-contract.sh), which the prepack's bundle inlines with the rest of the
-      # manifest, as it writes the version.
+      # why: .github/ci-notes/release.md#what-pi_legion_builds-version-step-writes
       - name: Set release version
         if: steps.version.outputs.skip != 'true'
         env:
@@ -1307,3 +1312,11 @@ jobs:
           # shellcheck disable=SC2016 # literal Markdown backticks, no expansion wanted
           printf '`%s`\n' "$REF" |
             "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" release-section "$RELEASE_TAG" '## Worker image' -
+
+  # why: .github/ci-notes/release.md#what-daemon_boot-qualifies-and-when-it-runs
+  daemon_boot:
+    needs: [ref, worker_image_release]
+    if: always() && needs.ref.result == 'success' && needs.ref.outputs.main == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/daemon-boot.yaml

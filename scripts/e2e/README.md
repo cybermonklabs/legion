@@ -9771,3 +9771,19 @@ a composed `bash` call whose intent names `gh api graphql` beside a `gh pr view`
 a composed `read` of `.omp/skills/fixture-omp-skill/SKILL.md` whose intent names `skill://fixture-omp-skill` is refused for the `skill://`, where a read whose `path` is the `skill://` is accepted;
 a composed `lsp` hover called by name on `greet.ts` whose intent names `greet.go` is refused for `greet.go` and accepted for `greet.ts`, and a `codegraph` call whose intent alone names `NoSuchSymbol` is not the control (`codegraph_control`'s selector) where one whose `query` names it is;
 and a `bash` call dispatched through `eval`, which has no `command`, is counted by `tool_result_said` and not by a bound `tool_result_answered`.
+
+## test-daemon-image-boot.sh
+
+This fixture boots a published worker image's own daemon by digest on isolated non-empty state.
+The `daemon_boot` job in `release.yaml` runs the recipe's cases.
+The job publishes a result from their evidence.
+
+`LEGION_BOOT_IMAGE=<repository>@sha256:<digest> bash scripts/e2e/test-daemon-image-boot.sh <case>` runs one case and exits 0 when the case's expectation held.
+
+The cases are `released-image-serves-and-retires-task`, `held-read-unblocked` and `admission-delayed-serves`, which expect a pass; `held-read-blocked`, which expects the first process to fail at `read held catch-ups`; `old-admission-blocked`, which expects it to fail at `list Dispatch issues for admission`; `withheld-confirmation`, which expects the task stage to fail; and `empty-store`, which expects the restoration stage to fail.
+
+The script's header says what each case seeds, how the network is closed, and why the driver is built from the image's own revision.
+
+`lib/image-boot-verdict.jq` judges the run's `observations.json` stage by stage, and `lib/image-boot-verdict.test.ts` (`bun test scripts/e2e/lib`) holds it to every stage's failure and to each case's expectation.
+
+`lib/image-boot-agent.py` is the scripted agent the image's tmux runtime runs as Oh My Pi: it answers the plugin gate from the image's own manifests, so the gate does not prove that the image's Oh My Pi loads them.

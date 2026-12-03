@@ -586,6 +586,10 @@
       "needs": "a deployed Dispatch and the operator's own credential: the dispatch command on PATH, run in the operator's own shell with its session (DISPATCH_HOST and DISPATCH_SESSION_ID) and the deployed Dispatch and token its envoy.json or DISPATCH_URL and DISPATCH_TOKEN name, and the key of one issue a deployed Legion ran to done after the release that records each step; it reads that issue's step records and its project's plans, and starts nothing"
     },
     {
+      "script": "test-daemon-image-boot.sh",
+      "needs": "a published Legion worker image by digest (LEGION_BOOT_IMAGE) whose source revision is a commit of the checkout (a shallow CI checkout carries none), docker on a host that can pull ghcr.io/cybermonklabs/legion/ci copies and create an internal network, go, git, jq and tar, and a case argument"
+    },
+    {
       "script": "verifiers-staging-token.sh",
       "needs": "a projected service-account token the staging EKS cluster minted, and its own Postgres and NATS containers"
     },

@@ -1,0 +1,113 @@
+name: Daemon Boot
+
+# The boot qualification of the newest Legion release's worker image: its own daemon, started by
+# digest on isolated non-empty state, and the boot result a pin mover reads before it moves a daemon
+# pin to that image. release.yaml's daemon_boot job calls it on main, after worker_image_release;
+# .github/ci-notes/daemon-boot.md says what select chooses, what boot proves and does not, and what
+# the result binds. Every step's command is .github/scripts/daemon-boot.sh, whose header says what
+# each one does.
+on:
+  workflow_call:
+
+# why: .github/ci-notes/daemon-boot.md#why-each-job-holds-contents-read-alone
+permissions: {}
+
+env:
+  GOPROXY: https://proxy.golang.org|direct
+
+jobs:
+  # why: .github/ci-notes/daemon-boot.md#what-select-chooses
+  select:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env:
+      JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, which gh-read.sh's wait for a spent API budget stays within
+    outputs:
+      qualify: ${{ steps.select.outputs.qualify }}
+      ref: ${{ steps.select.outputs.ref }}
+      source: ${{ steps.select.outputs.source }}
+      release: ${{ steps.select.outputs.release }}
+      recipe: ${{ steps.select.outputs.recipe }}
+      name: ${{ steps.select.outputs.name }}
+    steps:
+      # The tags and the history the release's commit is read in.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Select the release image to boot
+        id: select
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/daemon-boot.sh select >> "$GITHUB_OUTPUT"
+
+      - name: Check this job holds no credential (tripwire)
+        run: .github/scripts/release-push.sh no-credential
+
+  # why: .github/ci-notes/daemon-boot.md#what-boot-runs-and-when-it-writes-a-result
+  boot:
+    needs: select
+    if: needs.select.outputs.qualify == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      REF: ${{ needs.select.outputs.ref }}
+      SOURCE: ${{ needs.select.outputs.source }}
+      RELEASE: ${{ needs.select.outputs.release }}
+      RECIPE: ${{ needs.select.outputs.recipe }}
+      NAME: ${{ needs.select.outputs.name }}
+    steps:
+      # The history holds the release's commit, which the boot driver is built from.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - id: setup-go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/daemon/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
+
+      # ci.yaml's go-daemon, restored and never saved: .github/workflows/ci-caches.yaml fills that
+      # family on a push to main.
+      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+          key: go-daemon-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
+          restore-keys: go-daemon-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Fetch the modules the boot driver builds with
+        run: .github/scripts/daemon-boot.sh modules
+
+      - name: Boot the image
+        run: .github/scripts/daemon-boot.sh boot "$RUNNER_TEMP/daemon-boot"
+
+      - name: Write the boot result
+        id: result
+        run: .github/scripts/daemon-boot.sh result "$RUNNER_TEMP/daemon-boot" "$RUNNER_TEMP/daemon-boot-result" >> "$GITHUB_OUTPUT"
+
+      - name: Name what failed
+        if: failure()
+        run: .github/scripts/daemon-boot.sh failed "$RUNNER_TEMP/daemon-boot" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Check this job holds no credential (tripwire)
+        run: .github/scripts/release-push.sh no-credential
+
+      # why: .github/ci-notes/daemon-boot.md#where-the-result-is-and-how-a-reader-checks-it
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ steps.result.outputs.name }}
+          path: ${{ runner.temp }}/daemon-boot-result/
+          if-no-files-found: error
+          retention-days: 90

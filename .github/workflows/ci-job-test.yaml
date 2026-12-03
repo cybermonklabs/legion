@@ -170,6 +170,10 @@ jobs:
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"release_bump_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/release-bump.test.sh .github/scripts/release-bump.test.sh
 
+      - name: Test the daemon boot selection and result
+        if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"daemon_boot_test"')
+        run: .github/scripts/harness-pool.sh start .github/scripts/daemon-boot.test.sh .github/scripts/daemon-boot.test.sh
+
       # The reader of the record the pool keeps of when each harness line was written
       # (.github/actions/harness-times-upload uploads it): its cases build fixture records of
       # their own and read no artifact and no network.

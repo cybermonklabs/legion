@@ -1,0 +1,15 @@
+{
+  "schema": "legion-daemon-boot-recipe/v1",
+  "cases": ["released-image-serves-and-retires-task"],
+  "files": [
+    ".github/daemon-boot-recipe.json",
+    ".github/scripts/daemon-boot.sh",
+    ".github/workflows/daemon-boot.yaml",
+    "packages/daemon/internal/daemon/image_boot_fixture_live_test.go",
+    "packages/envoy/internal/testnats/nats.go",
+    "scripts/e2e/lib/image-boot-agent.py",
+    "scripts/e2e/lib/image-boot-verdict.jq",
+    "scripts/e2e/lib/nats-image.sh",
+    "scripts/e2e/test-daemon-image-boot.sh"
+  ]
+}
