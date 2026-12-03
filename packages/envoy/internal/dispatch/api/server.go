@@ -2878,6 +2878,11 @@ func (s *server) publish(ctx context.Context, events ...model.Event) {
 // an agent-state cutoff read their now from (Deps.Clock names each): Deps.Clock, clock.Real()
 // where that is nil, for a server Register builds and for one built directly alike, so no server
 // literal sets a clock.
+// It is also the clock the server stamps the moments it dates itself with, rather than the
+// database: a priority's acts (its create, its writes and its removal) and an issue's advances
+// relation. A test that judges such a stamp sets Deps.Clock, through clocktest.WithNow where the
+// server's timers must keep running on another clock, so its stamps and its timers read one clock,
+// as they do in production.
 func (s *server) clock() clock.Clock {
 	if s.deps.Clock != nil {
 		return s.deps.Clock
