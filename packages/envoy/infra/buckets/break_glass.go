@@ -15,8 +15,9 @@ import (
 // breakGlassCreate is `create --break-glass`: on a hub that runs no hold (the VM hub, one machine
 // with no auth service or broker, and the clustered hub until the auth service's cutover), it
 // connects as the user the environment names (NATS_NKEY_SEED_FILE or NATS_NKEY_SEED, a listener's
-// NATS user on a hub) and takes its replies on nats.go's default _INBOX. prefix, which a
-// listener's grant may receive on. An environment that names a platform token it refuses before
+// NATS user on a hub), or as the user the --nats URL's user info names, and takes its replies on
+// nats.go's default _INBOX. prefix, which a listener's grant may receive on. A run that would
+// present a service's credential, by its environment or by its URL's user info, it refuses before
 // it connects.
 //
 // It reads each of the buckets' streams (STREAM.INFO KV_<bucket>). With every one there it changes
@@ -36,25 +37,31 @@ import (
 // updating nothing, for a bucket another client made after the read: found by its own lookup, or
 // in the answer to its create. The run then stops there, refused, and creates no bucket after it.
 func breakGlassCreate(ctx context.Context, stdout, stderr io.Writer, o options) int {
-	// A platform token in the environment (bus.ServiceTokenFileEnvVar or
-	// bus.ServiceGoogleAudienceEnvVar, the two bus.WithEnvironment presents one from) refuses the
-	// run before it connects: under a hold the auth service answers the operator's token with the
-	// held grant, which holds the copied buckets' create, so a run with it would make a bucket
-	// outside the hold's journal and postcheck. Without a token a run connects by a static user's
-	// seed, and a held hub has no static user but the auth service's own (hold set's render check
-	// refuses any other, and CheckReload stops the hold at the proof or report that reads a later
-	// reload), so the hub refuses that connect itself.
-	var tokens []string
-	for _, name := range []string{bus.ServiceTokenFileEnvVar, bus.ServiceGoogleAudienceEnvVar} {
-		if _, set := operatorEnvironment(name); set {
-			tokens = append(tokens, name)
-		}
+	// A service's credential refuses the run before it connects: a platform token in the
+	// environment (the service variables bus.WithEnvironment presents one from), or a --nats URL
+	// whose user info names a service's user with a password, which nats.go sends in its CONNECT in
+	// place of the environment's credential (bus.ServiceCredentialSources). Under a hold the auth
+	// service answers the operator's token with the held grant, which holds the copied buckets'
+	// create, so a run with it would make a bucket outside the hold's journal and postcheck.
+	// Without one a run connects by a static user's seed, or by the URL's user info when that names
+	// no service's user. A held hub has no static user but the auth service's own (hold set's render
+	// check refuses any other, and CheckReload stops the hold at the proof or report that reads a
+	// later reload), so the hub refuses a seed's connect itself; and a URL user it lists no static
+	// user for goes to the auth service, which admits no user that is not a service's
+	// (natscallout.Decide refuses it as no credential), so the hub refuses that connect too.
+	natsURL := o.NATS[0]
+	variables, positions := bus.ServiceCredentialSources(operatorEnvironment, o.NATS)
+	var presents []string
+	if len(variables) > 0 {
+		presents = append(presents, "the environment sets "+strings.Join(variables, " and "))
 	}
-	if len(tokens) > 0 {
-		fmt.Fprintf(stderr, "envoy-infra buckets create --break-glass: refused: the environment sets %s, through which the run would present a platform token: a break-glass create is for a hub that runs no hold and connects by a static user's seed (NATS_NKEY_SEED_FILE or NATS_NKEY_SEED), and under a hold the auth service answers the operator's token with the held grant, which holds the copied buckets' create, so the run would make a bucket outside the hold's journal and postcheck; unset it, or create the bucket inside a buckets-create hold (envoy-infra buckets create --reason R)\n", strings.Join(tokens, " and "))
+	if len(positions) > 0 {
+		presents = append(presents, "the user info of --nats "+bus.NATSURLWithoutUserinfo(natsURL)+" names a service user")
+	}
+	if len(presents) > 0 {
+		fmt.Fprintf(stderr, "envoy-infra buckets create --break-glass: refused: %s, through which the run would present a platform token: a break-glass create is for a hub that runs no hold and connects by a static user's seed (NATS_NKEY_SEED_FILE or NATS_NKEY_SEED) or by a --nats user that is no service's, and under a hold the auth service answers the operator's token with the held grant, which holds the copied buckets' create, so the run would make a bucket outside the hold's journal and postcheck; remove it, or create the bucket inside a buckets-create hold (envoy-infra buckets create --reason R)\n", strings.Join(presents, ", and "))
 		return 1
 	}
-	natsURL := o.NATS[0]
 	nc, err := bus.Connect([]string{natsURL}, bus.WithName("envoy-infra-buckets-break-glass"), bus.WithEnvironment(operatorEnvironment))
 	if err != nil {
 		fmt.Fprintf(stderr, "envoy-infra buckets: connect to %s: %v\n", bus.NATSURLWithoutUserinfo(natsURL), err)

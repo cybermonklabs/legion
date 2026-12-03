@@ -164,12 +164,13 @@ const (
 )
 
 // credentialKind is which credential req presents: a session's token beside a proof and no user,
-// a service's user, natscred.ServiceUser or natscred.StepDownUser, and password, or neither.
+// a service's user (natscred.IsServiceUser: natscred.ServiceUser or natscred.StepDownUser) and
+// password, or neither.
 func credentialKind(req Request) string {
 	switch {
 	case req.Token != "" && req.Sig != "" && req.User == "":
 		return credentialSession
-	case (req.User == natscred.ServiceUser || req.User == natscred.StepDownUser) && req.Password != "":
+	case natscred.IsServiceUser(req.User) && req.Password != "":
 		return credentialService
 	}
 	return credentialNone

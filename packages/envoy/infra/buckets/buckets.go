@@ -33,9 +33,12 @@
 //
 // On a hub that runs no hold (the VM hub, one machine with no auth service or broker, and the
 // clustered hub until the auth service's cutover), a missing copied bucket is made with
-// `create --break-glass`: as a listener's NATS user (the environment's user, or none on loopback),
-// taking no writer proof and stopping no listener, creating only the buckets the server reports
-// missing and changing nothing when every named bucket exists (breakGlassCreate).
+// `create --break-glass`: as a listener's NATS user (the environment's seed, the URL's user info
+// when that names no service user, or none on loopback), taking no writer proof and stopping no
+// listener, creating only the buckets the server reports missing and changing nothing when every
+// named bucket exists (breakGlassCreate). It refuses, before it connects, a platform token in the
+// environment or a service user in the URL's user info, which a held hub would answer with the
+// held grant.
 //
 // On either path a --nats URL with white space at either end, or one nats.go would not read as
 // written, is refused before anything connects, with a fixed line that prints no part of the URL
@@ -122,7 +125,8 @@ a listener's credential instead:
   --break-glass        create each --bucket the server reports missing, as a listener's NATS user
                        (NATS_NKEY_SEED_FILE or NATS_NKEY_SEED), with no writer proof; leaves each
                        --bucket that exists as it is, exits 0 when every one exists, and updates
-                       and deletes nothing
+                       and deletes nothing; refused with a platform token in the environment or
+                       a service user in the --nats URL's user info
   --operator NAME      who runs it, named in the line the run logs; required with --break-glass
 `
 

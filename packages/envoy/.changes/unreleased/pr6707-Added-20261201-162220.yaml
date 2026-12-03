@@ -22,10 +22,11 @@ body: |-
   its environment names (a listener's, on a hub), and leaves each bucket that is there as it is.
   It is the repair on a hub that runs no hold: the VM hub, one machine, and the clustered hub
   until the auth service's cutover. It refuses, before it connects, an environment that names a
-  platform token (`NATS_SERVICE_TOKEN_FILE` or `NATS_SERVICE_GOOGLE_AUDIENCE`), which the auth
-  service would answer under a hold with the held grant. Every word refuses a `--nats` URL it
-  cannot read before any dial. The Legion daemons' task bucket `legion_tasks` is a declared
-  stream: `streams update` makes it when it is missing, and the census keeps it. With
+  platform token (`NATS_SERVICE_TOKEN_FILE` or `NATS_SERVICE_GOOGLE_AUDIENCE`), and a `--nats` URL
+  whose user info names a service's user (`service` or `stepdown`) beside a password, either of
+  which the auth service would answer under a hold with the held grant. Every word refuses a
+  `--nats` URL it cannot read before any dial. The Legion daemons' task bucket `legion_tasks` is a
+  declared stream: `streams update` makes it when it is missing, and the census keeps it. With
   `BROKER_NATS_HOLD_READ` false, the broker reads no hold row and answers `released`, and with
   `BROKER_NATS_STREAMS_OPERATOR_MADE` false it answers every client its kind's grant whole, stream
   calls included, so with both off a release changes no decision.

@@ -4134,12 +4134,18 @@ on a clustered hub), and does nothing else:
   (`--operator`, required), the hub, the bucket and `break-glass`;
 - it is refused with `recreate`, `restore` or `backup`, beside a hold flag, without `--operator`
   or a `--bucket`, and without exactly one `--nats`;
-- it is refused, before it connects, when its environment names a platform token
-  (`NATS_SERVICE_TOKEN_FILE` or `NATS_SERVICE_GOOGLE_AUDIENCE`): under a hold the auth service
-  answers the operator's token with the held grant, which holds the copied buckets' create, so a
-  run with it would make a bucket outside the hold's journal and postcheck. A run with a seed
-  finds no user on a held hub: `hold set` refuses a hub with any static user but the auth
-  service's, and the hold's next proof or report stops it on a reload that adds one.
+- it is refused, before it connects, when it would present a service's credential: when its
+  environment names a platform token (`NATS_SERVICE_TOKEN_FILE` or `NATS_SERVICE_GOOGLE_AUDIENCE`),
+  or when the `--nats` URL's user info names a service's user, `service` or `stepdown`
+  (`natscred.IsServiceUser`), beside a password, which nats.go sends in its CONNECT in place of the
+  environment's credential (`bus.ServiceCredentialSources` reads both). The refusal names the
+  variable, or says the URL's user info names a service user and prints the URL without its user
+  info. Under a hold the auth service answers the operator's token with the held grant, which
+  holds the copied buckets' create, so a run with it would make a bucket outside the hold's
+  journal and postcheck. A run with a seed finds no user on a held hub: `hold set` refuses a hub
+  with any static user but the auth service's, and the hold's next proof or report stops it on a
+  reload that adds one; and a URL user that is no service's goes to the auth service, which
+  refuses it as no credential.
 
 ## `envoy-infra streams`
 
