@@ -5,13 +5,18 @@ import (
 )
 
 var _ = declareRoute(routeDecl{
-	Method:      http.MethodPost,
-	Pattern:     "/api/v1/issues/{key}/asks",
-	Auth:        authAny,
-	Description: "Open a question ask on an issue (options optional). After the write commits, a related-item check searches the project for the question and waits at most 5 seconds; the response's advice.suggestions says whether it found related items (outcome, with the reason in missing when not made), how it searched, and the three items most like it with each ask item's answer state.",
-	Handler:     (*server).createAsk,
-	Successor:   successorIs(http.MethodPost, "/issues/{key}/asks"),
-	WriteClass:  scopeProject,
+	Method:  http.MethodPost,
+	Pattern: "/api/v1/issues/{key}/asks",
+	Auth:    authAny,
+	Description: "Open a question ask on an issue (options optional). After the write commits, a related-item check searches the project for the question and waits at most 5 seconds; the response's advice.suggestions says whether it found related items (outcome, with the reason in missing when not made), how it searched, and the three items most like it with each ask item's answer state." +
+		" A new ask can carry an anchor. Use {artifact, quote, occurrence?} for a new quote mark or " +
+		"{artifact, mark_id} for an existing browser mark. The server writes the ask ID and author on a quote " +
+		"mark. The marks are part of the live document, not its rendered Markdown. A quote mark that " +
+		"increases the total size of comment, suggestion and ask mark IDs and authors past 1 MiB returns 413 " +
+		"CAP_EXCEEDED with the limit and both sizes.",
+	Handler:    (*server).createAsk,
+	Successor:  successorIs(http.MethodPost, "/issues/{key}/asks"),
+	WriteClass: scopeProject,
 	Shape: routeShape{
 		Status: http.StatusCreated, Response: shapedAsk{}, Request: createAskInput{}, Advice: writeAdvice{},
 	},

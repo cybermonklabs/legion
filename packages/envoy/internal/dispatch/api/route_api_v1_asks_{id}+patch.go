@@ -7,13 +7,31 @@ import (
 )
 
 var _ = declareRoute(routeDecl{
-	Method:      http.MethodPatch,
-	Pattern:     "/api/v1/asks/{id}",
-	Auth:        authAny,
-	Description: "Reword an open ask (its author, or a credential holding the person scope); a block ask's `:::ask` block is rewritten with it. On an issue Legion runs, a reword of a block ask in its spec or Verification document by a session that is no person and no architect of the issue or of an issue above it is 403 DOCUMENT_WRITER_NOT_ARCHITECT.",
-	Handler:     (*server).editAsk,
-	Successor:   successorIs(http.MethodPatch, "/asks/{id}"),
-	WriteClass:  scopeProject,
-	ID:          &idRoute{Kind: "ask", NotFound: apicode.NotFound},
-	Shape:       routeShape{Status: http.StatusOK, Response: shapedAsk{}, Request: editAskInput{}},
+	Method:  http.MethodPatch,
+	Pattern: "/api/v1/asks/{id}",
+	Auth:    authAny,
+	Description: "Reword an open ask (its author, or a credential holding the person scope); a block ask's `:::ask` block is rewritten with it. On an issue Legion runs, a reword of a block ask in its spec or Verification document by a session that is no person and no architect of the issue or of an issue above it is 403 DOCUMENT_WRITER_NOT_ARCHITECT." +
+		" Edit question, options, multiple or urgency on an open ask. A credential with the person scope can " +
+		"edit another author’s open question, but not an approval ask. Dispatch records the person and any " +
+		"acting agent. An asking session can edit its own question. Dispatch records that edit under the " +
+		"session. The response contains edited_at. The ask.edited event contains the current ask, the prior " +
+		"mutable fields and edited_by. This route cannot change the anchor selected at creation. For a block " +
+		"ask, the block and ask row update in one transaction. The row uses the block’s parsed values if the " +
+		"block is valid. Settlement does not restore the old wording. An urgency or multiple edit updates " +
+		"attributes only. The body, formatting, links, marks and inner block IDs remain unchanged. A changed " +
+		"question or option uses the Markdown parser. Only changed text is replaced. The normal document edit " +
+		"rules apply to anchors inside that text. Resending unchanged values returns 200 and preserves " +
+		"document text, block IDs and anchors. The ask row still records the edit. Text that the block would " +
+		"not preserve returns 400 ASK_BLOCK_TEXT naming the field. For example, an option label cannot " +
+		"contain a colon followed by a space. No edit is saved. Dispatch checks the submitted Markdown before " +
+		"and after parsing. The pre-parse check counts each backslash, asterisk, underscore, tilde, backtick, " +
+		"square bracket and less-than sign once. It counts each line feed twice. Text above the weighted " +
+		"element limit returns 413 CAP_EXCEEDED. A block edit returns 413 CAP_EXCEEDED if it makes the stored " +
+		"Markdown larger than before and larger than 1 MiB, or heavier than before and heavier than 65,536 " +
+		"weighted elements. The ask text stays unchanged.",
+	Handler:    (*server).editAsk,
+	Successor:  successorIs(http.MethodPatch, "/asks/{id}"),
+	WriteClass: scopeProject,
+	ID:         &idRoute{Kind: "ask", NotFound: apicode.NotFound},
+	Shape:      routeShape{Status: http.StatusOK, Response: shapedAsk{}, Request: editAskInput{}},
 })

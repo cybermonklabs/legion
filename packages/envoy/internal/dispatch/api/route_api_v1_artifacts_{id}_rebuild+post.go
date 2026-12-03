@@ -9,10 +9,25 @@ import (
 )
 
 var _ = declareRoute(routeDecl{
-	Method:      http.MethodPost,
-	Pattern:     "/api/v1/artifacts/{id}/rebuild",
-	Auth:        authAny,
-	Description: "Rebuild a document history ygo cannot load from its latest saved markdown; a live document is 409 DOCUMENT_LIVE and one that loads is 409 DOCUMENT_LOADS.",
+	Method:  http.MethodPost,
+	Pattern: "/api/v1/artifacts/{id}/rebuild",
+	Auth:    authAny,
+	Description: "Rebuild a document history ygo cannot load from its latest saved markdown; a live document is 409 DOCUMENT_LIVE and one that loads is 409 DOCUMENT_LOADS." +
+		"\n\n" +
+		"Rebuild only a document whose durable history cannot load. Reads of that document give 409 " +
+		"DOCUMENT_UNLOADABLE.\n\n" +
+		"Dispatch deletes the document's updates, checkpoints and snapshots and writes one new update. The " +
+		"optional request is {markdown}. Without it, Dispatch uses the latest saved version. Supplied " +
+		"Markdown that changes the document creates its next immutable version and an artifact.version event. " +
+		"It also moves any open approval request to that version, where the request waits on its agent. " +
+		"Dispatch commits these changes in one transaction.\n\n" +
+		"Supplied Markdown for a closed issue gives 409 ISSUE_CLOSED. Supplied Markdown is subject to a new " +
+		"document's Markdown byte and weighted element limits. If it exceeds them, Dispatch gives 413 " +
+		"CAP_EXCEEDED. An invalid ci_check gives 400 INVALID_CI_CHECK. The latest saved version is not " +
+		"subject to new-document size or element limits. From either source, more than 1,048,576 items in one " +
+		"update gives 413 CAP_EXCEEDED with the item count.\n\n" +
+		"A refusal or failed rebuild leaves the document unchanged. The report's source_version identifies " +
+		"the latest saved version or the new version created from the supplied Markdown.",
 	Handler:     (*server).rebuildArtifact,
 	Successor:   successorIs(http.MethodPost, "/artifacts/{id}/rebuilds"),
 	WriteClass:  scopeProject,

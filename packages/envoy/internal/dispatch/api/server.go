@@ -1,4 +1,3 @@
-// Package api serves Dispatch's native workspace HTTP API.
 package api
 
 import (

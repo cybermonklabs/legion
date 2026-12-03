@@ -5,13 +5,33 @@ import (
 )
 
 var _ = declareRoute(routeDecl{
-	Method:      http.MethodPost,
-	Pattern:     "/api/v1/deploys",
-	Auth:        authAny,
-	Description: "Record a program's deployed build {repo, program, commit, deployed_at?, url?}; 201 carries the new deploy and its credential-resolved writer, 200 the unchanged current build, 400 DEPLOY_INPUT or DEPLOY_COMMIT_UNKNOWN, 409 DEPLOY_NOT_NEWEST. A project-scoped credential cannot write a deployment-wide fact.",
-	Handler:     (*server).createDeploy,
-	Successor:   successorIs(http.MethodPost, "/deploys"),
-	WriteClass:  scopeDeployment,
+	Method:  http.MethodPost,
+	Pattern: "/api/v1/deploys",
+	Auth:    authAny,
+	Description: "Record a program's deployed build {repo, program, commit, deployed_at?, url?}; 201 carries the new deploy and its credential-resolved writer, 200 the unchanged current build, 400 DEPLOY_INPUT or DEPLOY_COMMIT_UNKNOWN, 409 DEPLOY_NOT_NEWEST. A project-scoped credential cannot write a deployment-wide fact." +
+		"\n\n" +
+		"Use dispatch deploy or send {repo, program, commit, deployed_at?, url?} directly to this route.\n\n" +
+		"Use owner/repo for repo. Dispatch converts it to lowercase and applies known repository renames.\n\n" +
+		"program must match ^[a-z0-9-]{1,64}$. commit must have 40 lowercase hexadecimal characters.\n\n" +
+		"If deployed_at is absent, Dispatch uses the server clock. A time more than five minutes ahead gives " +
+		"400 DEPLOY_INPUT.\n\n" +
+		"Dispatch gives 400 DEPLOY_COMMIT_UNKNOWN only when GitHub proves the repository lacks the commit. A " +
+		"failed GitHub read does not prove absence.\n\n" +
+		"recorded_by comes from the credential, not the request body. An unbound personal token records its " +
+		"proved account and the token ID, name and scopes in act. A credential that proves a nonempty session " +
+		"keeps that session as the writer. This field records audit attribution and does not grant person " +
+		"scope.\n\n" +
+		"A new deploy gives 201 {deploy}. A repeat of the current commit gives 200 {deploy} with the " +
+		"unchanged row. A different build older than the current deploy gives 409 DEPLOY_NOT_NEWEST.\n\n" +
+		"The delivery timeline records program delivery after the configured production job succeeds. The " +
+		"workflow run's conclusion alone does not establish job success.\n\n" +
+		"A new API record publishes one deploy.recorded event per affected open issue. Recipients include the " +
+		"recording issue and check owner of each unretracted stored live result in that repository for this " +
+		"program or no named program. The payload is {repo, program, commit, deployed_at, source}. It does " +
+		"not give a check verdict.",
+	Handler:    (*server).createDeploy,
+	Successor:  successorIs(http.MethodPost, "/deploys"),
+	WriteClass: scopeDeployment,
 	Shape: routeShape{
 		Status: http.StatusCreated, Response: deployResponse{}, Request: deployInput{},
 		Also: []routeAnswer{{Status: http.StatusOK, Body: deployResponse{}}},

@@ -58,7 +58,10 @@ var _ = declareRow(func(s *server) routeRow {
 			"the exact count of the records the window and the filters keep, whatever the position. searched_at " +
 			"is when the search began, and its record is stored once it has answered, up to " +
 			searchRecordStoreTimeout.String() + " after that answer, so a read that pages to the end of a window " +
-			"should end that window at least the search's own time plus that long before now.",
+			"should end that window at least the search's own time plus that long before now." +
+			" The response is {items, total, limit, offset}. limit is 1 to 500 and defaults to 100. total counts " +
+			"every visible record that matches the window and filters, regardless of paging position. A read-only " +
+			"token with a cut gets 403 AS_OF_TOKEN_NOT_SERVED.",
 		Handler:  s.listSearchRecords,
 		Resource: "search-records", Kind: kindLog, Key: "{id}", Position: searchedAtPosition,
 		TimeFields: []string{"searched_at"},
