@@ -73,18 +73,22 @@ A test that fails fails the round: add a `failures` entry whose `check` names th
 
 1. Get the pull request's base branch with `gh pr view <n> --repo <owner>/<repo> --json baseRefName --jq .baseRefName`.
 
-2. Use `git diff --name-only origin/<base>...<head>` to list the changed paths and read the diff to see what each change does.
+2. Fetch the base branch with `git -C "$LEGION_WORKSPACE" fetch --no-tags github '+refs/heads/<base>:refs/remotes/origin/<base>'`.
+   In your clone, `origin` is the issue's shared clone, which holds only what it last fetched and no base branch other than the default, so fetch from `github` (the repository on GitHub) to write `origin/<base>` for the steps that follow.
+   If the fetch fails, you have read no rules, so do not approve and tell the architect what the fetch printed.
+
+3. Use `git diff --name-only origin/<base>...<head>` to list the changed paths and read the diff to see what each change does.
    Match the guides to the diff itself, even if the plan has `Skills:` and `Docs:` lines.
 
-3. Read the root agent file, the list of guides, each matched guide, each `AGENTS.md` or `CLAUDE.md` of a directory the diff touches or above one, and the review checks with `git show origin/<base>:<path>`.
+4. Read the root agent file, the list of guides, each matched guide, each `AGENTS.md` or `CLAUDE.md` of a directory the diff touches or above one, and the review checks with `git show origin/<base>:<path>`.
    Use `git ls-tree -r --name-only origin/<base>` to see what files the base holds.
    Do not read these from the working tree, a `skill://` read or the system prompt: those are the head's copies, and a change must not set the rules it is reviewed by.
 
-4. Treat a guide, agent file or review check that the change adds or edits as a proposed rule and review it as part of the change.
+5. Treat a guide, agent file or review check that the change adds or edits as a proposed rule and review it as part of the change.
    Judge the rest of the change by the base's rules and say in the review if the change edits a rule you applied.
 
-5. Request changes for each concrete fault: a guide's practice the change breaks, a test the guide asks for with no evidence, or a failed review check.
+6. Request changes for each concrete fault: a guide's practice the change breaks, a test the guide asks for with no evidence, or a failed review check.
    Cite the file and its rule, step or check in each finding.
 
-6. List the paths of the guides, agent files and review checks you applied on one line in the review body: `Applied from origin/<base>: <path>, <path>, …`.
+7. List the paths of the guides, agent files and review checks you applied on one line in the review body: `Applied from origin/<base>: <path>, <path>, …`.
    Do not give a verdict for each file.
