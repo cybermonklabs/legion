@@ -2342,6 +2342,30 @@ check "so the check fails once the line is taken out" "$(is "$status" 1)"
 check "naming the test file and the path it reads" \
   "$(contains "$out" '::error file=mod/lib/assets_test.go::mod/lib/assets_test.go reads mod/assets/data.json')"
 
+# The changes job's generate mode, which computes the filters, does not run rule 29's read check
+# (ci_filter_coverage.check_declared_reads): it judges only the //ci: lines and changes no filter,
+# and the ci-filters job runs it in check mode, its filter selecting every Go file. So a test that
+# reads a path outside its module with no //ci: line fails the check mode and lets the generate
+# mode write its filters all the same; an engine that runs the check in the generate mode too
+# falls back to failing the case.
+echo "case: the generate mode skips rule 29's read check that the ci-filters job runs in check mode"
+root=$(fixture declared-read-generate-skips)
+replace "$root/mod/lib/lib_test.go" $'//ci:reads fixtures/data.json TestData reads ../../fixtures/data.json\n' ""
+run_check "$root"
+check "the check mode fails on the read no //ci: line names" "$(is "$status" 1)"
+check "naming the test file and the path" \
+  "$(contains "$out" '::error file=mod/lib/lib_test.go::mod/lib/lib_test.go reads fixtures/data.json through "../../fixtures/data.json", outside its module mod, and no //ci:reads')"
+run_generate "$root"
+check "the generate mode writes its filters all the same" "$(is "$status" 0)"
+check "and the filter holds the job's read set" "$(contains "$(filter_of app)" '^mod/lib/\*\*$')"
+# Control: an engine that runs the read check in the generate mode too fails the case.
+rm "$root/.github/scripts/ci_filter_coverage.py"
+cp "$script_dir/ci_filter_coverage.py" "$root/.github/scripts/ci_filter_coverage.py"
+replace "$root/.github/scripts/ci_filter_coverage.py" 'if mode != "generate":' 'if mode != "generate-off":'
+run_generate "$root"
+check "with the skip reverted the generate mode falls open on the read" \
+  "$(contains "$(head -1 <<<"$generated")" '^# FAIL-OPEN: ')"
+
 # Rule 22: a gate that reads a harness under .github/scripts reads every script that harness links
 # into its fixtures (through every `for linked in ...` loop of the harness, not the last one only),
 # runs or sources, every module it imports in any form, and what each script it reaches sources or
