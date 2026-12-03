@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const coverageRecountedLine = `msg="dispatch embedqueue: coverage counts recounted"`
@@ -265,15 +266,13 @@ func statementDifference(t *testing.T, tx pgx.Tx, side, statement, identity stri
 	return differences
 }
 
-// requireCoverageIsMains fails the test unless the route answers 200 with the kept counts, and
-// those equal both of main's statements' (coverageDifference) within 30 s: an embedder beside the
-// counts keeps writing until its queue is drained, and the route's read and main's statements'
-// are each a moment of its own, so a difference is read again every 200 ms until none is left.
+// requireCoverageIsMains requires a 200 response with the kept counts and waits for them to
+// match both of main's statements (coverageDifference). The dev embedder can write between the
+// route's read and the statements' snapshot while its queue drains.
 func requireCoverageIsMains(t *testing.T, server coverageServer, database *store.Store) {
 	t.Helper()
 	oracles := readCoverageOracles(t)
-	deadline := time.Now().Add(30 * time.Second)
-	for {
+	testwait.Until(t, "the route's kept counts to match both of main's statements", func() (string, bool) {
 		answer := server.coverage(t)
 		if answer.status != http.StatusOK {
 			t.Fatalf("the coverage route answers %s, want 200 with the kept counts", answer)
@@ -283,14 +282,8 @@ func requireCoverageIsMains(t *testing.T, server coverageServer, database *store
 			t.Fatalf("read the coverage route's answer: %v\n%s", err, answer.body)
 		}
 		difference := coverageDifference(t, database, oracles, report)
-		if difference == "" {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the route's kept counts differ from main's statements':\n%s", difference)
-		}
-		time.Sleep(200 * time.Millisecond)
-	}
+		return difference, difference == ""
+	})
 }
 
 // devEmbedderOptions is a process that embeds meaning search's text with the dev embedder
@@ -313,6 +306,7 @@ func TestTheServerReadsCoverageCountsBeforeItsFirstRecountEnds(t *testing.T) {
 		options    dispatchOptions
 	}{{"no embedder", "", dispatchOptions{}}, {"the dev embedder", "127.0.0.1", devEmbedderOptions}} {
 		t.Run(run.name, func(t *testing.T) {
+			t.Parallel()
 			database := coverageDatabase(t)
 			hold := coverageHold(t, database, "components")
 			process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), run.options)
@@ -345,6 +339,7 @@ func TestTheServerReadsCoverageCountsBeforeItsFirstRecountEnds(t *testing.T) {
 // (pg_advisory_lock, which the fold's transaction lock waits on) and 100,001 delta rows unfolded,
 // the route answers 503 SEARCH_COVERAGE_FOLD_BEHIND naming the bound of 100,000.
 func TestTheCoverageRouteAnswersFoldBehindPastTheBound(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	database := coverageDatabase(t)
 	process := startDispatchProcess(t, database.Pool.Config().ConnString())
@@ -373,6 +368,7 @@ func TestTheCoverageRouteAnswersFoldBehindPastTheBound(t *testing.T) {
 // search_coverage_counts held in access exclusive mode by the test after the first recount,
 // answers the route 503 SEARCH_COVERAGE_TIMEOUT naming 200ms.
 func TestTheCoverageRouteAnswersItsTimeoutAt503(t *testing.T) {
+	t.Parallel()
 	database := coverageDatabase(t)
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{Env: map[string]string{
 		"DISPATCH_TEST_COVERAGE_STATEMENT_TIMEOUT": "200ms",
