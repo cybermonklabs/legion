@@ -79,6 +79,7 @@ An `abandoned-session-note` says that this session replaced the session that thi
 This session is new: the turns, tool calls, subagents and background jobs of that session are gone, and only what it pushed and committed survives.
 Envoy messages sent to that session may be lost.
 Before you act on any of that session's work, read the daemon's state with `read_state` and the Dispatch records your start procedure reads.
+Then continue the task that follows the note.
 Your own plugin can show you notices of its own, each opening with `legion:` and `notice: <kind>`.
 `notice: turn ended` means that your turn was ended because a tool call (`call_tool`, `call_id`) ran for the time `open_seconds` names with no result, past its own deadline and grace (`rule: deadline`) or past your role's bound (`rule: bound`).
 Nothing else was touched. Decide whether that call is still worth making, and go on with your work.

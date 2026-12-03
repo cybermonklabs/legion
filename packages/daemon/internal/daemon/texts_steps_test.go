@@ -2,14 +2,19 @@ package daemon
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
 	"unicode/utf16"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/texts"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // goldenStep is one step this change took out of a daemon text, for one set of its readers: the
@@ -33,7 +38,17 @@ const goldenTurnEnded texts.Kind = "turn ended"
 // said too (packages/pi-shared/src/workspace-recreated.ts).
 const goldenWorkspaceAfterRelease = "The idle release does not take a pod whose workspace holds a commit on a working copy or a bookmark that no remote branch or tag holds, or a working-copy change: such work stays in the pod. When the pod's disk goes with it, the next pod's workspace is made again from what was pushed to this issue's branch (the repository's default branch if nothing was). A commit that no working copy and no bookmark reaches, such as one left on a side head with jj new, is not kept."
 
-// goldenSteps is the table of every step taken out of a daemon text, for each of its readers.
+// goldenUnpushedCommits is the command that lists every commit on a working copy or a bookmark
+// that origin does not hold, of which idle-release-declined and pod-kept name the first by id and
+// count the others (more_commit_ids). The command is the same in every text of the two kinds, so
+// it is a step that their readers' prompts give (go/architect-common.md, go/worker-common.md), as
+// the architect decided (dispatch://INFRA-3686/comment/40f9e77a-5761-4d12-ae06-c1a7a8886b65). It is
+// built from workspace.WorkRevset, the work that the read counts, so a change of the revset fails
+// TestEveryStepTakenOutOfATextIsInItsReadersPrompt until the prompts follow it.
+const goldenUnpushedCommits = "jj log -r '" + workspace.WorkRevset + "' --no-graph"
+
+// goldenSteps is the table of every step taken out of a daemon text, for each of its readers, and
+// TestEveryStepTakenOutOfATextIsInItsReadersPrompt finds each in the prompt of each of its readers.
 var goldenSteps = []goldenStep{
 	{texts.PhaseAssignment, " Handoff: %s version %d (dispatch handoff-read --issue %s --phase %s --version %d).", "planner, implementer, tester, reviewer, merger"},
 	{texts.PhaseAssignment, "Continue %s. Issue: %s. Phase: %s.", "planner, implementer, tester, reviewer, merger"},
@@ -134,6 +149,9 @@ var goldenSteps = []goldenStep{
 	{texts.IdleReleaseDeclined, "Push the work that you keep to legion/%s, and abandon the work that you do not keep. ", "architect"},
 	{texts.IdleReleaseDeclined, "You are told this once: the daemon reads the workspace again after a turn of a role of this issue, and tells you again only if it finds other work.", "planner, implementer, tester, reviewer, merger"},
 	{texts.IdleReleaseDeclined, "You are told this once: the daemon reads the workspace again after a turn of a role of this issue, and tells you again only if it finds other work.", "architect"},
+	// The command that lists every unpushed commit, which the message leaves to its readers' prompts.
+	{texts.IdleReleaseDeclined, goldenUnpushedCommits, "planner, implementer, tester, reviewer, merger"},
+	{texts.IdleReleaseDeclined, goldenUnpushedCommits, "architect"},
 	{texts.PodWake, ") while your session was stopped. A message that Envoy or Dispatch stored for your session reaches you in this session. ", "planner, implementer, tester, reviewer, merger"},
 	{texts.PodWake, ") while your session was stopped. A message that Envoy or Dispatch stored for your session reaches you in this session. ", "architect"},
 	{texts.PodWake, "The wake is a message published on a topic your session follows (", "planner, implementer, tester, reviewer, merger"},
@@ -338,13 +356,9 @@ var goldenSteps = []goldenStep{
 	{texts.WorkerBackgroundStalled, "which is past the bound this deployment sets for it (worker_background_hours)", "architect"},
 	{texts.WorkerBackgroundStalled, "Phase task %s for %s cannot adopt. %s reported %s running %s ago. End the job in that session, or ask the controller to stop or retry the claim.", "architect"},
 	{texts.SessionLost, "It is running a fresh agent, which has read none of its own earlier turns; only what it pushed and committed survives.", "architect"},
-	{texts.SessionLost, "It is running a fresh agent, which has read none of its own earlier turns; only what it pushed and committed survives.", "controller"},
 	{texts.SessionForgotten, "its pod's launcher is older than this release and could not look the session up by its id, and Oh My Pi did not resume it by that id.", "architect"},
-	{texts.SessionForgotten, "its pod's launcher is older than this release and could not look the session up by its id, and Oh My Pi did not resume it by that id.", "controller"},
 	{texts.SessionForgotten, "The daemon deleted nothing of that session.", "architect"},
-	{texts.SessionForgotten, "The daemon deleted nothing of that session.", "controller"},
 	{texts.SessionForgotten, "The %s is running a fresh agent, which has read none of its own earlier turns; only what it pushed and committed survives.", "architect"},
-	{texts.SessionForgotten, "The %s is running a fresh agent, which has read none of its own earlier turns; only what it pushed and committed survives.", "controller"},
 	{texts.SessionStoreFault, " Nothing is lost and nothing is charged; the daemon tries again every minute, and no worker of this issue runs until the store answers.", "controller"},
 	{texts.KeptDecisionNotice, "; any child waiting on it starts", "controller"},
 	{texts.KeptDecisionNotice, "a human approved %s's spec document at version %d, which opens the gate %s carried", "controller"},
@@ -667,14 +681,14 @@ var goldenSteps = []goldenStep{
 	{texts.AwaitingChildren, " It holds no admission slot while it waits, and request_backward_move, sign_off and stop_task on it are refused (%s).", "architect"},
 	{texts.AwaitingChildren, "%s left awaiting_children: no Dispatch child of it is open now, and %s, so it is back in %s with no forward merge. It waits on your sign_off, as an issue in %s does.", "architect"},
 	{texts.AwaitingChildren, "its walk holds no step between the implementer's and %s", "architect"},
-	{texts.ChildrenMerged, "These Dispatch children of %s merged during the wait: %s", "planner, implementer, tester, reviewer, merger"},
+	{texts.ChildrenMerged, "These Dispatch children of %s merged during the wait: %s", "planner, implementer, tester, reviewer"},
 	{texts.PhaseAssignment, "%s goes back from awaiting_children now that no Dispatch child of it is open, and starts %s, since no round before the wait %s on a base that carries its children's merges. The held start of %s was for this: %s", "tester, reviewer"},
-	{texts.PhaseEnded, "the daemon ended your %s phase, and the issue is in %s now: it waits on its open Dispatch children, and no task of yours follows.", "planner, implementer, tester, reviewer, merger"},
-	{texts.PhaseEnded, " A completion of %s is refused (HANDOFF_NOT_CURRENT_PHASE).", "planner, implementer, tester, reviewer, merger"},
-	{texts.PhaseEnded, "Commit and push what you have to the issue's branch, and do no more work on %s.", "planner, implementer, tester, reviewer, merger"},
-	{texts.PhaseEnded, "Write and push nothing more, because the %s may be merging in the workspace you share: put what you found on the Dispatch issue, and do no more work on %s.", "planner, implementer, tester, reviewer, merger"},
-	{texts.PhaseEnded, " Nothing of yours is stopped: your turn, your jobs, your process and your session run on.", "planner, implementer, tester, reviewer, merger"},
-	{texts.PhaseEnded, "The daemon gives the issue its next task once its children are finished.", "planner, implementer, tester, reviewer, merger"},
+	{texts.PhaseEnded, "the daemon ended your %s phase, and the issue is in %s now: it waits on its open Dispatch children, and no task of yours follows.", "planner, implementer, tester, reviewer"},
+	{texts.PhaseEnded, " A completion of %s is refused (HANDOFF_NOT_CURRENT_PHASE).", "planner, implementer, tester, reviewer"},
+	{texts.PhaseEnded, "Commit and push what you have to the issue's branch, and do no more work on %s.", "planner, implementer, tester, reviewer"},
+	{texts.PhaseEnded, "Write and push nothing more, because the %s may be merging in the workspace you share: put what you found on the Dispatch issue, and do no more work on %s.", "planner, implementer, tester, reviewer"},
+	{texts.PhaseEnded, " Nothing of yours is stopped: your turn, your jobs, your process and your session run on.", "planner, implementer, tester, reviewer"},
+	{texts.PhaseEnded, "The daemon gives the issue its next task once its children are finished.", "planner, implementer, tester, reviewer"},
 	{texts.MergeForwardDropped, "The daemon dropped the merge forward of %s onto head %s that it asked of you for %s: if you have begun that merge, finish it, push it and do nothing more; if you have not begun it, begin none.", "implementer, merger"},
 	{texts.MergeForwardDropped, " The daemon does not ask for that merge forward again: in a later task of the issue, merge %s forward only once GitHub reads its pull request CONFLICTING.", "implementer, merger"},
 	{texts.MergeForwardWithdrawn, "the merge of %s forward onto head %s of %s is no longer your work.", "implementer"},
@@ -755,6 +769,8 @@ var goldenSteps = []goldenStep{
 	{texts.PodKept, "The round ended with no replacement. ", "planner, implementer, tester, reviewer, merger"},
 	{texts.PodKept, "The working copy holds a change (commit %s).", "planner, implementer, tester, reviewer, merger"},
 	{texts.PodKept, "The workspace holds %d commits on a working copy or a bookmark that origin does not hold: %s.", "planner, implementer, tester, reviewer, merger"},
+	// The command that lists every unpushed commit, which the message leaves to its readers' prompts.
+	{texts.PodKept, goldenUnpushedCommits, "planner, implementer, tester, reviewer, merger"},
 	{texts.WorkspaceTaken, "The daemon replaced the pod of %s (pod %s) for the update round %s. ", "architect"},
 	{texts.WorkspaceTaken, "The round was over a drift that breaks the pod, so no role could keep working in the pod.", "architect"},
 	{texts.WorkspaceTaken, "The round was over a drift that the roles can keep working under. The read that the round made found nothing that is not on a branch %s, so the round replaced the pod. The read that this notice tells of was made for another act on the same pod.", "architect"},
@@ -942,4 +958,288 @@ func goldenSentence(sentence string) *regexp.Regexp {
 		parts[i] = regexp.QuoteMeta(part)
 	}
 	return regexp.MustCompile(strings.Join(parts, `(?s:.*?)`))
+}
+
+// goldenPassagesPath is the table of the passages that give each step of goldenSteps to each of
+// its readers, one entry for each passage, which names its row by the row's kind and sentence. A
+// row added to goldenSteps takes its passages here, and a prompt that drops a passage fails
+// TestEveryStepTakenOutOfATextIsInItsReadersPrompt until the prompt or the table follows.
+const goldenPassagesPath = "testdata/texts.passages.json"
+
+// goldenPassageFile is the file at goldenPassagesPath.
+type goldenPassageFile struct {
+	Passages []goldenPassage `json:"passages"`
+}
+
+// goldenPassage is a passage of a reader's prompt, or of a skill that prompt names, that gives
+// that reader its own rule for a step of goldenSteps: the step itself where the step is that
+// reader's, or the rule that it is not. File is a prompt part, by its path below internal/prompts
+// (roles/… or go/…), or a skill's SKILL.md, by its path in the repository (skills/<name>/SKILL.md),
+// and Quote is the passage word for word. Reader is one reader of the row, spelled as goldenSteps
+// spells it: "architect" stands for the root's architect and a child's alike, so its file is one
+// that both their prompts read.
+type goldenPassage struct {
+	Kind     texts.Kind `json:"kind"`
+	Sentence string     `json:"sentence"`
+	Reader   string     `json:"reader"`
+	File     string     `json:"file"`
+	Quote    string     `json:"quote"`
+}
+
+// goldenCommandPassages are the passages of goldenUnpushedCommits, which the test builds from
+// workspace.WorkRevset rather than reading them from goldenPassagesPath: the architect's prompt
+// and each phase worker's give the command in their passage on idle-release-declined, and each
+// phase worker's in its passage on pod-kept.
+func goldenCommandPassages() []goldenPassage {
+	passages := []goldenPassage{{texts.IdleReleaseDeclined, goldenUnpushedCommits, "architect", "go/architect-common.md", goldenUnpushedCommits}}
+	for _, kind := range []texts.Kind{texts.IdleReleaseDeclined, texts.PodKept} {
+		for _, reader := range []string{"planner", "implementer", "tester", "reviewer", "merger"} {
+			passages = append(passages, goldenPassage{kind, goldenUnpushedCommits, reader, "go/worker-common.md", goldenUnpushedCommits})
+		}
+	}
+	return passages
+}
+
+// goldenDeploymentFact is what no quote of a passage may hold, since a prompt serves every
+// deployment: a digit (a number, a date or a time), a dispatch:// link, a github.com address, or a
+// project key such as INFRA-.
+var goldenDeploymentFact = regexp.MustCompile(`[0-9]|dispatch://|github\.com|\b[A-Z]{2,}-`)
+
+// goldenArchitects are the two architects that a reader "architect" of goldenSteps stands for:
+// the root's, whose prompt Compose builds with isRoot, and a child's.
+var goldenArchitects = []string{"architect (root)", "architect (child)"}
+
+// goldenReaders is each reader that readers names, spelled as goldenSteps spells them, with
+// "architect" standing for both goldenArchitects.
+func goldenReaders(readers string) []string {
+	var named []string
+	for _, reader := range strings.Split(readers, ",") {
+		reader = strings.TrimSpace(reader)
+		if reader == "architect" {
+			named = append(named, goldenArchitects...)
+		} else {
+			named = append(named, reader)
+		}
+	}
+	return named
+}
+
+// goldenReaderRole is the role of a reader that goldenReaders names: either architect is the
+// architect's role.
+func goldenReaderRole(reader string) claim.Role {
+	if slices.Contains(goldenArchitects, reader) {
+		return claim.RoleArchitect
+	}
+	return claim.Role(reader)
+}
+
+// goldenPrompt is a prompt a reader is launched with: each part, by its path as a goldenPassage
+// names a file, and the text of every part.
+type goldenPrompt struct {
+	files []string
+	text  string
+}
+
+// reads says whether the prompt reads file: one of its parts, or the SKILL.md of a skill that one
+// of its parts names (skill://<name>).
+func (p goldenPrompt) reads(file string) bool {
+	if name, ok := goldenSkill(file); ok {
+		return regexp.MustCompile(`skill://` + regexp.QuoteMeta(name) + `(?:[^A-Za-z0-9_-]|$)`).MatchString(p.text)
+	}
+	return slices.Contains(p.files, file)
+}
+
+// goldenSkill is the name of the skill whose SKILL.md file is, and false where file is no skill's
+// SKILL.md.
+func goldenSkill(file string) (string, bool) {
+	rest, ok := strings.CutPrefix(file, "skills/")
+	if !ok {
+		return "", false
+	}
+	name, ok := strings.CutSuffix(rest, "/SKILL.md")
+	return name, ok && name != "" && !strings.Contains(name, "/")
+}
+
+// goldenPassageText is the text of the file of a passage: a prompt part, read from internal/prompts,
+// or a skill's SKILL.md, read from the repository.
+func goldenPassageText(file string) (string, error) {
+	var path string
+	if _, ok := goldenSkill(file); ok {
+		path = filepath.Join("..", "..", "..", "..", filepath.FromSlash(file))
+	} else if strings.HasPrefix(file, "roles/") || strings.HasPrefix(file, "go/") {
+		path = filepath.Join("..", "prompts", filepath.FromSlash(file))
+	} else {
+		return "", fmt.Errorf("%s is no prompt part (roles/… or go/…) and no skill's SKILL.md (skills/<name>/SKILL.md)", file)
+	}
+	body, err := os.ReadFile(path)
+	return string(body), err
+}
+
+// goldenPrompts are the prompts that each reader the list names (texts.Entries) is launched with,
+// composed as the daemon composes them (prompts.Composer): a phase worker's by Compose, the root's
+// architect's and a child's by Compose with and without isRoot, and the controller's by
+// ControllerPromptPaths, for a headless launch and for one in the operator's terminal.
+func goldenPrompts(t *testing.T) map[string][]goldenPrompt {
+	t.Helper()
+	stateDir := t.TempDir()
+	composer, err := prompts.New(stateDir)
+	if err != nil {
+		t.Fatalf("snapshot the role prompts: %v", err)
+	}
+	// prompts.New writes the shared role parts (roles/ of internal/prompts) below prompts/shared of
+	// the state directory, and the daemon's own parts (go/) below prompts/go.
+	snapshot := filepath.Join(stateDir, "prompts")
+	prompt := func(paths []string) goldenPrompt {
+		var composed goldenPrompt
+		var text strings.Builder
+		for _, path := range paths {
+			rel, err := filepath.Rel(snapshot, path)
+			if err != nil {
+				t.Fatalf("name the prompt part %s: %v", path, err)
+			}
+			file := filepath.ToSlash(rel)
+			if part, ok := strings.CutPrefix(file, "shared/"); ok {
+				file = "roles/" + part
+			}
+			body, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatalf("read the prompt part %s: %v", path, err)
+			}
+			composed.files = append(composed.files, file)
+			text.Write(body)
+		}
+		composed.text = text.String()
+		return composed
+	}
+	compose := func(role claim.Role, isRoot bool) []goldenPrompt {
+		parts, err := composer.Compose(role, isRoot)
+		if err != nil {
+			t.Fatalf("compose the %s's prompt: %v", role, err)
+		}
+		return []goldenPrompt{prompt(parts.RolePromptPaths)}
+	}
+	roles := map[claim.Role]bool{}
+	for _, entry := range texts.Entries() {
+		for _, role := range entry.Readers {
+			roles[role] = true
+		}
+	}
+	launched := map[string][]goldenPrompt{}
+	for role := range roles {
+		switch role {
+		case claim.RoleArchitect:
+			launched[goldenArchitects[0]] = compose(role, true)
+			launched[goldenArchitects[1]] = compose(role, false)
+		case claim.RoleController:
+			for _, headless := range []bool{true, false} {
+				paths, err := composer.ControllerPromptPaths(headless)
+				if err != nil {
+					t.Fatalf("compose the controller's prompt (headless %t): %v", headless, err)
+				}
+				launched[string(role)] = append(launched[string(role)], prompt(paths))
+			}
+		default:
+			launched[string(role)] = compose(role, false)
+		}
+	}
+	return launched
+}
+
+// The check c-daemon-texts-are-facts, fourth test, by the name the Verification gives it: each
+// step that this change took out of a daemon text (goldenSteps) is in the prompt of each of its
+// readers, in a passage of goldenPassagesPath (and goldenCommandPassages) that gives that reader
+// its own rule for the step. It fails where a row's reader has no passage, where a passage names
+// no row, where its file does not hold its quote word for word or is not read by the reader's
+// prompt, composed as the daemon composes it, where its quote names a number, a date, a time or a
+// project of one deployment, and where the list (texts.Entries) does not give a row's kind to the
+// row's reader, whose row is then stale. TestNoGoldenSampleHoldsASentenceTakenOutOfAText is the
+// test's other half: no golden sample holds a step of the table.
+func TestEveryStepTakenOutOfATextIsInItsReadersPrompt(t *testing.T) {
+	t.Parallel()
+	held, err := os.ReadFile(goldenPassagesPath)
+	if err != nil {
+		t.Fatalf("read the table of passages: %v", err)
+	}
+	var table goldenPassageFile
+	if err := json.Unmarshal(held, &table); err != nil {
+		t.Fatalf("decode the table of passages: %v", err)
+	}
+	if len(table.Passages) == 0 {
+		t.Fatal("the table of passages holds no passage")
+	}
+	passages := append(table.Passages, goldenCommandPassages()...)
+	launched := goldenPrompts(t)
+
+	type row struct {
+		kind     texts.Kind
+		sentence string
+	}
+	readers := map[row][]string{}
+	for _, step := range goldenSteps {
+		key := row{step.kind, step.sentence}
+		readers[key] = append(readers[key], goldenReaders(step.readers)...)
+		entry, listed := texts.Lookup(step.kind)
+		if !listed {
+			// The plugin's turn ended notice is no kind of the list, so the list names no reader
+			// of it.
+			if step.kind != goldenTurnEnded {
+				t.Errorf("%s step %q: the kind is not on the list (texts.Entries)", step.kind, step.sentence)
+			}
+			continue
+		}
+		for _, reader := range goldenReaders(step.readers) {
+			if !slices.Contains(entry.Readers, goldenReaderRole(reader)) {
+				t.Errorf("%s step %q is the %s's, which the list does not give %s: the reader does not get the text, so the row is stale", step.kind, step.sentence, reader, step.kind)
+			}
+		}
+	}
+
+	served := map[row]map[string]bool{}
+	bodies := map[string]string{}
+	for _, passage := range passages {
+		key := row{passage.Kind, passage.Sentence}
+		name := fmt.Sprintf("the %s's passage of %s step %q in %s", passage.Reader, passage.Kind, passage.Sentence, passage.File)
+		if readers[key] == nil {
+			t.Errorf("%s: no row of goldenSteps is that step", name)
+		}
+		body, read := bodies[passage.File]
+		if !read {
+			if body, err = goldenPassageText(passage.File); err != nil {
+				t.Errorf("%s: read the file: %v", name, err)
+			}
+			bodies[passage.File] = body
+		}
+		if !strings.Contains(body, passage.Quote) {
+			t.Errorf("%s: %s does not hold the quote %q", name, passage.File, passage.Quote)
+		}
+		if fact := goldenDeploymentFact.FindString(passage.Quote); fact != "" {
+			t.Errorf("%s: the quote %q names %q, a number, a date, a time or a project of one deployment", name, passage.Quote, fact)
+		}
+		if served[key] == nil {
+			served[key] = map[string]bool{}
+		}
+		for _, reader := range goldenReaders(passage.Reader) {
+			if readers[key] != nil && !slices.Contains(readers[key], reader) {
+				t.Errorf("%s: no row of goldenSteps is that step for the %s", name, reader)
+			}
+			launches, ok := launched[reader]
+			if !ok {
+				t.Errorf("%s: the %s gets no kind of the list, so it has no prompt here", name, reader)
+				continue
+			}
+			for _, prompt := range launches {
+				if !prompt.reads(passage.File) {
+					t.Errorf("%s: the %s's prompt (%s) does not read %s", name, reader, strings.Join(prompt.files, ", "), passage.File)
+				}
+			}
+			served[key][reader] = true
+		}
+	}
+	for _, step := range goldenSteps {
+		for _, reader := range goldenReaders(step.readers) {
+			if !served[row{step.kind, step.sentence}][reader] {
+				t.Errorf("%s step %q has no passage of the %s's prompt in %s", step.kind, step.sentence, reader, goldenPassagesPath)
+			}
+		}
+	}
 }
