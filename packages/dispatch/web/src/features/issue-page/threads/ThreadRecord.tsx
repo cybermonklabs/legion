@@ -114,8 +114,7 @@ type OpenBox = { readonly kind: "reply" | "edit"; readonly id: string };
  *
  * Escape with the caret in a box takes the caret out of it, and the record and the box's words
  * stay (R12): the page's Escape that closes the record waits for the next press, with no caret in
- * a box (`ThreadsView`). A box that goes on Escape, one under an entry, goes as it does. The
- * Escape that ends an input method's composition takes the caret from no box and closes nothing.
+ * a box (`ThreadsView`). A box that goes on Escape, one under an entry, goes as it does.
  *
  * `thread` is every record the view holds of the record's thread on the server, which a record a
  * reply with a quote begins reads its thread's target from. `focus` is the entry the address the
