@@ -12,6 +12,13 @@
 //	fold     --record <file> --answers <file>... --out <file>
 //	replay   --record <file> --database <url> [--report <file>] [--window <from>/<to>]
 //
+// A record's questions are found in rounds. A collect over a record that holds no answers answers
+// each question clean, so it lists only the questions the evaluator and the judge reach on clean
+// answers; once the real answers are folded in, they reach further questions. Repeat collect,
+// answer and fold until collect lists no conflict question and no forward-merge pair, then
+// replay. Measured on cybermonklabs/legion's day 2026-11-28: round 1 listed 437,184 conflict
+// questions, round 2 listed 20,640.
+//
 // The answer subcommand records the 40-hex cybermonklabs/legion commit of its own build
 // (buildversion.ConnectionBuild with its "legion@" prefix removed) in the answers file, and
 // refuses to run when the build names no commit; no flag overrides it. The fold subcommand merges

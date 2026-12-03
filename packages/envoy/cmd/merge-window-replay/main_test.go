@@ -292,7 +292,7 @@ func TestTheCommandReplaysARecord(t *testing.T) {
 		"Posts:",
 		"Verdict lines by kind:",
 		"Rule checks the record decided:",
-		"Questions the record held no answer for: 0",
+		"Questions the record held no answer for: 0 distinct, asked 0 times\n",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("replay(complete) stdout missing %q:\n%s", want, out)
@@ -342,8 +342,8 @@ func TestTheCommandReplaysARecord(t *testing.T) {
 	if !strings.Contains(out, "NOT OK") {
 		t.Errorf("replay(missing answer) stdout missing NOT OK:\n%s", out)
 	}
-	if strings.Contains(out, "Questions the record held no answer for: 0") {
-		t.Errorf("replay(missing answer) reported 0 unanswered questions:\n%s", out)
+	if strings.Contains(out, "Questions the record held no answer for: 0 distinct") {
+		t.Errorf("replay(missing answer) reported 0 distinct unanswered questions:\n%s", out)
 	}
 	wantNamed := fmt.Sprintf("at %s: landing %s against %s",
 		removedBase[:7], removedHead[:7], removedProtected[:7])

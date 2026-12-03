@@ -12,9 +12,10 @@ import (
 // Report is what one replay found, as its command prints it: the record's answer sets (naming
 // each folded set's build commit, conflict method, shard and base count), how many posts the
 // replay made and how many matched no structured verdict, the verdict lines of the matched posts
-// by kind, the judge's Judgement, how many questions the record held no answer for, every request
-// a client tried to send to a host but the fakes and every request the fake GitHub did not know,
-// each unread fact of the record with the number of posts that named it, and the merges R4 lists.
+// by kind, the judge's Judgement, how many distinct questions the record held no answer for and
+// how many times they were asked, every request a client tried to send to a host but the fakes
+// and every request the fake GitHub did not know, each unread fact of the record with the number
+// of posts that named it, and the merges R4 lists.
 type Report struct {
 	Repo                string
 	From, To            time.Time
@@ -155,7 +156,7 @@ func (r Report) String() string {
 	}
 	line("Verdict lines by kind: %s", strings.Join(counts, ", "))
 	line("Rule checks the record decided: %d; breaks: %d; unchecked items: %d", r.Judgement.Checked, len(r.Judgement.Breaks), r.Unchecked())
-	line("Questions the record held no answer for: %d", r.Unanswered)
+	line("Questions the record held no answer for: %d distinct, asked %d times", len(r.UnansweredQuestions), r.Unanswered)
 	line("Requests to a host but the fakes: %d; requests the fake GitHub did not know: %d", len(r.Foreign), len(r.Unexpected))
 
 	line("\nBreaks (%d):", len(r.Judgement.Breaks))
