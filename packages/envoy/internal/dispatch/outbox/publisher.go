@@ -1943,8 +1943,8 @@ func addAuthorRoutes(event model.Event, routing routing, look lookup, d *destina
 		}
 	}
 
-	switch eventType := event.Type; {
-	case slices.Contains(commentPostTypes, eventType):
+	switch {
+	case slices.Contains(commentPostTypes, event.Type):
 		switch replyTo := payloadString(event.Payload, "reply_to"); {
 		case payloadString(event.Payload, "ask_id") != "":
 			// An ask's thread reaches the ask's followers (addFollowerRoutes).
@@ -1998,48 +1998,49 @@ func addAuthorRoutes(event model.Event, routing routing, look lookup, d *destina
 				})
 			}
 		}
-	case eventType == "comment.resolved", eventType == "comment.reopened":
-		// New threads persist a reply's reply_to as the thread root. Walking from the comment
-		// still finds the root for legacy nested rows. A root author that left the thread hears
-		// neither (threadLeave).
-		if commentID := payloadString(event.Payload, "id"); commentID != "" {
-			leave, err := readThreadLeave(event, look, d)
-			if err != nil {
-				return err
-			}
-			author, found, err := look.rootCommentAuthor(commentID)
-			if err != nil {
-				return err
-			}
-			if found && author.Kind == "session" && leave.keeps(author.ID) {
-				consider(author.ID)
-			}
-		}
-	case eventType == "message.created", eventType == "message.answered",
-		eventType == "message.edited", eventType == "message.deleted":
-		if inReplyTo := payloadString(event.Payload, "in_reply_to"); inReplyTo != "" {
-			if err := considerLoaded(look.messageAuthor(inReplyTo)); err != nil {
-				return err
-			}
-		}
-	case eventType == "subscription.removed",
-		eventType == "ask.follower_added", eventType == "ask.follower_removed",
-		eventType == "thread.follower_added", eventType == "thread.follower_removed":
-		// The target is the unsubscribed, added, or removed session itself, carried directly
-		// in the payload — there is no thread or ask to walk to find it.
-		if sessionID := payloadString(event.Payload, "session_id"); sessionID != "" {
-			consider(sessionID)
-		}
-	case eventType == "artifact.human_edited":
-		if document := payloadString(event.Payload, "artifact_id"); document != "" {
-			authors, err := look.documentAuthors(document)
-			if err != nil {
-				return err
-			}
-			addEach(authors, consider)
-		}
 	default:
-		return nil
+		switch event.Type {
+		case "comment.resolved", "comment.reopened":
+			// New threads persist a reply's reply_to as the thread root. Walking from the comment
+			// still finds the root for legacy nested rows. A root author that left the thread hears
+			// neither (threadLeave).
+			if commentID := payloadString(event.Payload, "id"); commentID != "" {
+				leave, err := readThreadLeave(event, look, d)
+				if err != nil {
+					return err
+				}
+				author, found, err := look.rootCommentAuthor(commentID)
+				if err != nil {
+					return err
+				}
+				if found && author.Kind == "session" && leave.keeps(author.ID) {
+					consider(author.ID)
+				}
+			}
+		case "message.created", "message.answered", "message.edited", "message.deleted":
+			if inReplyTo := payloadString(event.Payload, "in_reply_to"); inReplyTo != "" {
+				if err := considerLoaded(look.messageAuthor(inReplyTo)); err != nil {
+					return err
+				}
+			}
+		case "subscription.removed", "ask.follower_added", "ask.follower_removed",
+			"thread.follower_added", "thread.follower_removed":
+			// The target is the unsubscribed, added, or removed session itself, carried directly
+			// in the payload — there is no thread or ask to walk to find it.
+			if sessionID := payloadString(event.Payload, "session_id"); sessionID != "" {
+				consider(sessionID)
+			}
+		case "artifact.human_edited":
+			if document := payloadString(event.Payload, "artifact_id"); document != "" {
+				authors, err := look.documentAuthors(document)
+				if err != nil {
+					return err
+				}
+				addEach(authors, consider)
+			}
+		default:
+			return nil
+		}
 	}
 
 	d.addSessions(targets, "publish author route to")
