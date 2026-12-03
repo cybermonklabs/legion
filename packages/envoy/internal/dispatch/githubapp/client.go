@@ -151,9 +151,9 @@ const defaultBase = "https://api.github.com"
 // GitHub's expiry so a token handed to a caller never dies mid-request.
 const tokenExpirySlack = 5 * time.Minute
 
-// readPermissions bounds every installation token to the reads Dispatch uses. A mint asks for
-// only those reads the installation grants at read or write. Installation-token calls are GETs
-// and GraphQL queries; token mints and webhook redelivery use the App JWT.
+// readPermissions bounds the ordinary installation token to the reads Dispatch uses. A mint asks
+// for only those reads the installation grants at read or write. Closing stale pull requests
+// uses a separate scoped write token. Token mints and webhook redelivery use the App JWT.
 var readPermissions = map[string]string{
 	"actions": "read", "checks": "read", "contents": "read", "issues": "read",
 	"metadata": "read", "pull_requests": "read", "statuses": "read",
@@ -1199,21 +1199,26 @@ func (c *Client) token(ctx context.Context, installationID int64) (cachedToken, 
 		return cachedToken{}, fmt.Errorf("POST %s: GitHub answered a token wider than the reads asked for: it holds %s", ShownBody(target), past)
 	}
 	fresh := cachedToken{token: payload.Token, expires: payload.ExpiresAt, permissions: permissions}
-	// Registered before any caller holds the token, so its first call is counted too.
-	if c.rate != nil {
-		c.rate.Register(payload.Token, strconv.FormatInt(installationID, 10))
-	}
 	c.mu.Lock()
-	now := c.now()
-	for token, minted := range c.installationOf {
-		if !now.Before(minted.expires) {
-			delete(c.installationOf, token)
-		}
-	}
+	c.rememberTokenLocked(payload.Token, installationID, payload.ExpiresAt)
 	c.tokens[installationID] = fresh
-	c.installationOf[payload.Token] = mintedToken{installation: installationID, expires: payload.ExpiresAt}
 	c.mu.Unlock()
 	return fresh, nil
+}
+
+// rememberTokenLocked registers a token before its first use so observers and the rate
+// counter can attribute that call. The caller holds c.mu.
+func (c *Client) rememberTokenLocked(token string, installationID int64, expires time.Time) {
+	if c.rate != nil {
+		c.rate.Register(token, strconv.FormatInt(installationID, 10))
+	}
+	now := c.now()
+	for remembered, minted := range c.installationOf {
+		if !now.Before(minted.expires) {
+			delete(c.installationOf, remembered)
+		}
+	}
+	c.installationOf[token] = mintedToken{installation: installationID, expires: expires}
 }
 
 // githubPermissionName bounds the permission names that can appear in a refusal.
@@ -1330,8 +1335,8 @@ func (c *Client) doLimited(ctx context.Context, scope, method, target, authoriza
 }
 
 // request performs one API call under scope asking for the accept media type and returns its
-// complete body when it fits within limit, status and headers. body is nil except for a token
-// mint's permissions body; GraphQL sends its query through send directly. A non-empty
+// complete body when it fits within limit, status and headers. Token mints and repository writes
+// can carry a body. GraphQL sends its query through send directly. A non-empty
 // ifNoneMatch sends that ETag as If-None-Match, so GitHub answers 304 Not Modified when its
 // answer has not changed and charges no rate limit; an empty one sends no such header.
 //

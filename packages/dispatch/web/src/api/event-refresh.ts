@@ -1103,6 +1103,7 @@ export const QUESTION_MAP_RULES: Record<EventType, "none" | "version" | "ask" | 
   "issue.created": "none",
   "issue.deployed": "none",
   "issue.pull_request_attribution_changed": "none",
+  "issue.pull_request_closed": "none",
   "issue.released": "none",
   "issue.role_holders_changed": "none",
   "issue.updated": "none",
@@ -1542,6 +1543,10 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     // envoy's internal/dispatch/events/broker.go). So a role change lights the issue's unread dot
     // (`issueIsUnread`, UnreadDot.tsx), and counts as activity of the priorities the issue
     // advances, as the quiet `comment.delivery`, `comment.anchor_refreshed` and `ask.edited` do.
+    return targets;
+  }
+  if (event.type === "issue.pull_request_closed") {
+    // The close event adds a log entry; only the pull_request webhook changes the stored head.
     return targets;
   }
   if (event.type === "artifact.human_edited") {
