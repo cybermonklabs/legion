@@ -8,21 +8,23 @@ import (
 	"testing"
 	"time"
 
-	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 // readLine is the summary loop's line for a read request it wrote.
 const readLine = "checks asked Dispatch to read a held head from GitHub"
 
-// readRequestOf is the read request the bucket holds for h, and false where it holds none.
-func readRequestOf(t *testing.T, s *Store, h head) (natsgo.KeyValueEntry, bool) {
+// readRequestOf is the read request the bucket holds for h, and false where it holds none. It reads
+// through the bucket's jetstream handle, whose Get takes the test's deadline (testnats.Context).
+func readRequestOf(t *testing.T, s *Store, h head) (jetstream.KeyValueEntry, bool) {
 	t.Helper()
-	entry, err := s.watcher.KV().Get(readKey(h.owner, h.repo, h.number, h.sha))
-	if errors.Is(err, natsgo.ErrKeyNotFound) {
+	entry, err := s.watcher.KV().WatchHandle().Get(testnats.Context(t), readKey(h.owner, h.repo, h.number, h.sha))
+	if errors.Is(err, jetstream.ErrKeyNotFound) {
 		return nil, false
 	}
 	if err != nil {
@@ -135,8 +137,8 @@ func TestARecordOnlyDispatchsReadWroteCarriesNothingAndAsksNoRead(t *testing.T) 
 	if st.Webhook {
 		t.Fatalf("the record Dispatch's read made is %+v, want it without the webhook mark", st)
 	}
-	if carried, err := writer.CarriesHead(h.owner, h.repo, h.number, h.sha); err != nil || carried {
-		t.Fatalf("a record no webhook wrote carries its head (%t, %v), want it carrying nothing", carried, err)
+	if carriage, err := writer.CarriesHead(h.owner, h.repo, h.number, h.sha); err != nil || carriage.Carried {
+		t.Fatalf("a record no webhook wrote answers %+v (%v), want it carrying nothing", carriage, err)
 	}
 	bound := st.LastEventAt + heldBound.Milliseconds()
 	r.pass(bound)
@@ -156,17 +158,10 @@ func (r *heldRig) wantMarkedAndAsked(h head, now int64) {
 	if webhooked := getState(r.t, r.store, h.owner, h.repo, h.number, h.sha); !webhooked.Webhook {
 		r.t.Fatal("the listener's webhook record of the head left the record without the webhook mark")
 	}
-	if carried, err := writer.CarriesHead(h.owner, h.repo, h.number, h.sha); err != nil || !carried {
-		r.t.Fatalf("a record a webhook wrote, holding a run, carries its head %t (%v), want true", carried, err)
+	if carriage, err := writer.CarriesHead(h.owner, h.repo, h.number, h.sha); err != nil || !carriage.Carried {
+		r.t.Fatalf("a record a webhook wrote, holding a run, answers %+v (%v), want it carrying its head", carriage, err)
 	}
-	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-		if cached, ok := r.store.cachedState(h.key()); ok && cached.Webhook {
-			break
-		}
-		if time.Now().After(deadline) {
-			r.t.Fatal("the store's copy never held the record the webhook wrote")
-		}
-	}
+	waitCached(r.t, r.store, h.key(), func(st State) bool { return st.Webhook })
 	r.pass(now)
 	if _, held := readRequestOf(r.t, r.store, h); !held {
 		r.t.Fatalf("a held record a webhook wrote asked no read:\n%s", r.logs.String())
@@ -182,19 +177,21 @@ func (r *heldRig) wantMarkedAndAsked(h head, now int64) {
 // rule that a record carries its head unless a read made it, under which the record asks at the
 // bound and carries its head before any webhook.
 func TestARecordWrittenWithoutTheWebhookMarkAsksNoReadUntilAWebhookMarksIt(t *testing.T) {
-	r := newHeldRig(t)
+	r, fake := newHeldRigOnFake(t)
 	h := head{"example-org", "example-repo", "60", "5e1d000000000000000000000000000000000060"}
-	lastEventAt := time.Now().Add(-time.Minute).UnixMilli()
+	// The record's last event is a minute before the store's clock, which stands until the row
+	// moves it, so a write that stamped the record would stamp another moment than this one.
+	lastEventAt := fake.Now().Add(-time.Minute).UnixMilli()
 	raw := `{"owner":"` + h.owner + `","repo":"` + h.repo + `","number":"` + h.number + `","sha":"` + h.sha + `",` +
 		`"checks":{"deploy":{"name":"deploy","check_run_id":9602,"url":"https://example-host/runs/9602","status":"in_progress","conclusion":"","observed_at":"2026-11-30T01:01:00Z"}},` +
 		`"suites":{},"last_event_at":` + strconv.FormatInt(lastEventAt, 10) + `,"generation":1,"emitted_count":0,"settled_emitted":false,"schema":1}`
-	if _, err := r.store.watcher.KV().Put(h.key(), []byte(raw)); err != nil {
+	if _, err := r.store.watcher.KV().WatchHandle().Put(testnats.Context(t), h.key(), []byte(raw)); err != nil {
 		t.Fatalf("store the record written without the mark: %v", err)
 	}
 	waitCached(t, r.store, h.key(), func(st State) bool { return st.LastEventAt == lastEventAt })
 	writer := &Writer{store: r.store}
-	if carried, err := writer.CarriesHead(h.owner, h.repo, h.number, h.sha); err != nil || carried {
-		t.Fatalf("a record written without the webhook mark carries its head (%t, %v), want it carrying nothing", carried, err)
+	if carriage, err := writer.CarriesHead(h.owner, h.repo, h.number, h.sha); err != nil || carriage.Carried {
+		t.Fatalf("a record written without the webhook mark answers %+v (%v), want it carrying nothing", carriage, err)
 	}
 	bound := lastEventAt + heldBound.Milliseconds()
 	r.pass(bound)
@@ -222,11 +219,13 @@ func forkSuiteWaiting(h head, id string) contracts.CIObservation {
 // Actions' suite completed with the conclusion action_required, no run and no pull request listed,
 // as GitHub answers a fork's pull request from a first-time contributor, beside a workflow that ran
 // at once and passed -- is held, not settled green: it publishes nothing at any pass, its held line
-// names the suite with its conclusion, and at the bound it asks Dispatch to read the head, so the
-// read after the approval writes the runs GitHub then runs. A fork head's own record carries no
-// mark, since its webhooks name no pull request, and is held the same way while Dispatch's pass
-// reads it on its own wait. The control is a hold rule that holds no completed suite, under which
-// the record settles green before the approval.
+// names the suite as it is written, with the status waiting and its conclusion, and at the bound it
+// asks Dispatch to read the head, so the read after the approval writes the runs GitHub then runs.
+// A fork head's own record carries no mark, since its webhooks name no pull request, and is held
+// the same way while Dispatch's pass reads it on its own wait. The controls are a write of the
+// suite completed, as GitHub reports it, under a hold rule that holds no completed suite, under
+// which the record settles green before the approval, and a held line that names the conclusion of
+// a completed suite alone, under which the line reads status=waiting with no conclusion.
 func TestAForkHeadWaitingForApprovalOfAWorkflowRunIsHeldAndAsksForARead(t *testing.T) {
 	r := newHeldRig(t)
 	h := head{"example-org", "example-repo", "56", "5e1d000000000000000000000000000000000056"}
@@ -245,9 +244,92 @@ func TestAForkHeadWaitingForApprovalOfAWorkflowRunIsHeldAndAsksForARead(t *testi
 		t.Fatalf("a head waiting for approval asked no read at the bound:\n%s", r.logs.String())
 	}
 	line := r.wantHeldLines(1, "at the bound")[0]
-	if suites, _ := line["suites"].([]any); len(suites) != 1 || suites[0] != "125398687191 app="+githubActionsAppID+" status=completed conclusion=action_required" {
+	if suites, _ := line["suites"].([]any); len(suites) != 1 || suites[0] != "125398687191 app="+githubActionsAppID+" status=waiting conclusion=action_required" {
 		t.Fatalf("the held line names the suites %v, want the suite waiting for approval with its conclusion", line["suites"])
 	}
+}
+
+// A fork head's record as a writer that knows no waiting status left it -- a finished run, and
+// GitHub Actions' suite completed with the conclusion action_required, with no no_pull_request and
+// no webhook field, since that writer's Suite and State have neither -- is ready to settle: the
+// older rule holds no completed suite, so it settles the head green on CI GitHub has not run.
+// Dispatch's read of the same suite at the same updated_at, listing no pull request, writes it in
+// the form of a workflow run waiting for approval -- the status waiting, its conclusion
+// action_required and NoPullRequest kept -- and reports a change, which moves the record's last
+// event. The record so written, with the webhook field and every no_pull_request taken out, as the
+// listener of the release before reads it, is not ready: that listener keeps the status and holds
+// GitHub Actions' suite that has not completed. The same observation again changes nothing, and
+// neither does GitHub's report of the suite in progress at the same updated_at, which ranks below
+// the completed suite the form stands for. GitHub's approved suite, completed with the conclusion
+// failure at a newer updated_at, replaces the form with the status completed. The controls are the
+// earlier rule, which writes the hold only as no_pull_request, under which the record the older
+// listener reads is ready; an ordering by the status a suite is written with rather than the one
+// GitHub reported, under which the waiting write ranks below the stored completed suite and is
+// refused at the same updated_at, and the report in progress replaces the form.
+func TestASuiteWaitingForApprovalIsWrittenInAFormTheListenerOfTheReleaseBeforeHolds(t *testing.T) {
+	conn, cleanup := connectNATS(t)
+	defer cleanup()
+	s := openStore(t, conn)
+	ctx := context.Background()
+	h := head{"example-org", "example-repo", "61", "5e1d000000000000000000000000000000000061"}
+	const suiteID, lastEventAt = "900", int64(1764480780000)
+	raw := `{"owner":"` + h.owner + `","repo":"` + h.repo + `","number":"` + h.number + `","sha":"` + h.sha + `",` +
+		`"checks":{"lint":{"name":"lint","check_run_id":9611,"url":"https://example-host/runs/9611","status":"completed","conclusion":"success","observed_at":"2026-11-30T05:33:00Z"}},` +
+		`"suites":{"` + suiteID + `":{"id":"` + suiteID + `","app_id":"` + githubActionsAppID + `","status":"completed","conclusion":"action_required","observed_at":"2026-11-30T05:32:05Z"}},` +
+		`"last_event_at":` + strconv.FormatInt(lastEventAt, 10) + `,"generation":1,"emitted_count":0,"settled_emitted":false,"schema":1}`
+	if _, err := s.watcher.KV().WatchHandle().Put(testnats.Context(t), h.key(), []byte(raw)); err != nil {
+		t.Fatalf("store the record a writer of the release before left: %v", err)
+	}
+	if st := getState(t, s, h.owner, h.repo, h.number, h.sha); !settlementReady(st) {
+		t.Fatalf("the record a writer of the release before left is not ready, want it ready as the older rule reads it: %+v", st)
+	}
+
+	waiting := forkSuiteWaiting(h, suiteID)
+	if changed, err := s.recordSuite(ctx, waiting, byRead); err != nil || !changed {
+		t.Fatalf("Dispatch's read of the suite waiting for approval changed the record %t (%v), want a change", changed, err)
+	}
+	st := getState(t, s, h.owner, h.repo, h.number, h.sha)
+	if suite := st.Suites[suiteID]; suite.Status != approvalWaitStatus || suite.Conclusion != "action_required" || !suite.NoPullRequest {
+		t.Fatalf("the suite waiting for approval is written %+v, want status %s, conclusion action_required, no pull request listed", suite, approvalWaitStatus)
+	}
+	if st.LastEventAt == lastEventAt {
+		t.Fatalf("the write of the suite waiting for approval left the record's last event at %d, want it moved", lastEventAt)
+	}
+	if older := asTheOlderListenerReads(t, s, h); settlementReady(older) {
+		t.Fatalf("the record as the listener of the release before reads it is ready, want it held: %+v", older.Suites)
+	}
+
+	if changed, err := s.recordSuite(ctx, waiting, byRead); err != nil || changed {
+		t.Fatalf("the same observation again changed the record %t (%v), want no change", changed, err)
+	}
+	running := suiteObservation(h, suiteID, githubActionsAppID, "in_progress", "", waiting.ObservedAt)
+	running.SuiteListsNoPullRequest = true
+	if changed, err := s.recordSuite(ctx, running, byRead); err != nil || changed {
+		t.Fatalf("GitHub's report of the suite in progress at the same updated_at changed the record %t (%v), want no change", changed, err)
+	}
+
+	approved := suiteObservation(h, suiteID, githubActionsAppID, "completed", "failure", "2026-11-30T06:10:00Z")
+	approved.SuiteListsNoPullRequest = true
+	if changed, err := s.recordSuite(ctx, approved, byRead); err != nil || !changed {
+		t.Fatalf("GitHub's approved suite changed the record %t (%v), want a change", changed, err)
+	}
+	if suite := getState(t, s, h.owner, h.repo, h.number, h.sha).Suites[suiteID]; suite.Status != "completed" || suite.Conclusion != "failure" {
+		t.Fatalf("the approved suite is written %+v, want status completed, conclusion failure", suite)
+	}
+}
+
+// asTheOlderListenerReads is h's record in the bucket as a listener that writes no mark
+// reads it: with no webhook mark and no no_pull_request on any suite, since that listener's State
+// and Suite have neither field, and neither decode of this release reads them for another field.
+func asTheOlderListenerReads(t *testing.T, s *Store, h head) State {
+	t.Helper()
+	st := getState(t, s, h.owner, h.repo, h.number, h.sha)
+	st.Webhook = false
+	for id, suite := range st.Suites {
+		suite.NoPullRequest = false
+		st.Suites[id] = suite
+	}
+	return st
 }
 
 // Two shapes of an action_required suite that hold nothing, and settle. GitHub Actions' suite
@@ -315,14 +397,7 @@ func TestASuiteWrittenAgainWithOnlyItsPullRequestListingChangedSettlesNothingAga
 		t.Fatalf("a write of the listing alone moved the record from generation %d, last event %d to %d, %d (settled %t)",
 			settled.Generation, settled.LastEventAt, again.Generation, again.LastEventAt, again.SettledEmitted)
 	}
-	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-		if st, ok := s.cachedState(h.key()); ok && st.Suites[suiteID].NoPullRequest {
-			break
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the store's copy never held the suite written again")
-		}
-	}
+	waitCached(t, s, h.key(), func(st State) bool { return st.Suites[suiteID].NoPullRequest })
 	runSummaryTick(s, pub, 0, logger)
 	if published := pub.count(); published != 1 {
 		t.Fatalf("a write of the listing alone published %d settlements in all, want the one before it", published)
@@ -382,13 +457,8 @@ func TestAReadRequestIsListedByDispatchAloneAndIsNoRecord(t *testing.T) {
 		t.Fatalf("a second request while the first is pending wrote %t (%v), want nothing written", written, err)
 	}
 	// The writer lists the verify requests from one watch of them, as every writer of a Dispatch
-	// process does (VerifyWatch), ended at the test's end.
-	requests := NewVerifyWatch(logging.New("test"))
-	t.Cleanup(func() {
-		end, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		requests.End(end)
-	})
+	// process does (VerifyWatch), ended at the test's end (newVerifyWatch).
+	requests := newVerifyWatch(t)
 	writer := &Writer{store: s, requests: requests}
 	verify, err := writer.VerifyRequests(ctx)
 	if err != nil || len(verify) != 0 {

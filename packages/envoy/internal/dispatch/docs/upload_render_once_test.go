@@ -19,12 +19,17 @@ import (
 // Service, and the record is taken away in a cleanup (testcleanup.Add).
 func countRenders(t *testing.T) func() []string {
 	t.Helper()
+	return recordRenders(t).rendered
+}
+
+func recordRenders(t *testing.T) *renderRecord {
+	t.Helper()
 	record := &renderRecord{}
 	if !documentRenders.CompareAndSwap(nil, record) {
 		t.Fatal("another test is recording the document's renders already")
 	}
 	testcleanup.Add(t, func() { documentRenders.Store(nil) })
-	return record.rendered
+	return record
 }
 
 // rendersOf is how many of the recorded renderings produced markdown.

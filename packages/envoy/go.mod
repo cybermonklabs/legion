@@ -173,22 +173,24 @@ require (
 // v1.55.1-legion.6's, which bring ApplyBudget and ApplyReport.StateBytes, Doc.SetApplyCheck with
 // its ApplyView, Doc.SetParkedOutOfState, Server.OnStateAnswer, Server.AnswerOnceStored,
 // PersistenceAdapterLoadContext and Server.SweepIdleRooms; the member
-// fix/persist-observer-never-waits-sami.11: a commit never waits on the room's persistence
-// worker, an update it cannot hand over at once queuing for a feeder (persistUpdate), and a wait
-// on that queue covers only what was queued before it (awaitPersistence, awaitOverflow); and the
-// member rel/v1.55.1-gorilla-websocket-mask-key, which requires github.com/gorilla/websocket
-// v1.5.4-0.20240701034025-d67f41855da4, GO-2026-6278's own fix, so this module requires it too;
-// a later gorilla makes ygo's closing handshake end on a reset (the fork's RELEASE_NOTES.md).
+// fix/persist-observer-never-waits-sami.11, at sjawhar/ygo v1.55.1-sami.14 whole: a commit never
+// waits on the room's persistence worker, an update it cannot hand over at once queuing for a
+// feeder (persistUpdate), and a wait on that queue covers only what was queued before it
+// (awaitPersistence, awaitOverflow); and the member rel/v1.55.1-gorilla-websocket-mask-key, which
+// requires github.com/gorilla/websocket v1.5.4-0.20240701034025-d67f41855da4, GO-2026-6278's own
+// fix, so this module requires it too; a later gorilla makes ygo's closing handshake end on a
+// reset (the fork's RELEASE_NOTES.md).
 // The two more: rel/v1.55.1-xml-child-markers, with which an XML type's index calls start from
 // its search markers, so pmdoc's Update replaces blocks that stand apart in work in proportion to
 // the blocks, and YXmlFragment.EachChild; and rel/v1.55.1-live-document, on
 // rel/v1.55.1-apply-check, which gives Doc.View (a read under the document's read lock, a Clone
 // and an encoded state taken inside it), WithCommitNote and SetCommitNote (a note of each commit
 // under the write lock, on LoggedUpdate.Note), with which a resident room keys its read entry on
-// its fragment's generation (internal/dispatch/docs/read_cache.go), and Doc.Speculate.
+// its fragment's generation (internal/dispatch/docs/resident_read.go), and Doc.Speculate.
 // A room answers a SyncStep1 in Update frames of about 64 KiB and then a SyncStep2
 // (stateFrameBytes), which the document sockets' bounds weigh
-// (internal/dispatch/docs/write_queue.go) and the test peer merges back into one answer
-// (internal/dispatch/docs/docstest). A close frame ygo sends for a cancel cause waits out the
-// WebSocket closing handshake, up to 5 s, before the connection closes (closeHandshakeTimeout).
+// (internal/dispatch/docs/write_queue.go) and the test peer hands on frame by frame (docstest's
+// Peer.Answers, from which AnswerDoc builds the state). A close frame ygo sends for a cancel cause
+// waits out the WebSocket closing handshake, up to 5 s, before the connection closes
+// (closeHandshakeTimeout).
 replace github.com/reearth/ygo => github.com/cybermonklabs/ygo v1.55.1-legion.8

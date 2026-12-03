@@ -1,6 +1,7 @@
 package docs
 
 import (
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -22,11 +23,9 @@ import (
 // commit's rendering at the newer generation.
 func TestAResidentReadAfterTwoUndrainedCommitsAnswersTheSecond(t *testing.T) {
 	t.Parallel()
-	const lead = "# Café\n\nDelete this prefix from the target.\n\n"
-	const target = "Delete this prefix from the target."
 	const inserted = "The first commit inserted this paragraph."
 	const second = "The second commit changed the target."
-	prose := lead + proseFixture100KiB(t)
+	prose := residentLead + proseFixture100KiB(t)
 	service, id := newResidentReadService(t, prose)
 	peer := newRoomPeer(t, service, id, 1, reuseAlice, nil)
 	blockID := residentTargetBlockID(t, peer)
@@ -72,18 +71,18 @@ func TestAResidentReadAfterTwoUndrainedCommitsAnswersTheSecond(t *testing.T) {
 		pmdoc.EnsureBlockIDs(tree)
 		return tree
 	})
-	wantFirst := residentReadOracle(t, strings.Replace(prose, target, target+"\n\n"+inserted, 1), blockID)
+	wantFirst := residentReadOracle(t, strings.Replace(prose, residentTarget, residentTarget+"\n\n"+inserted, 1), blockID)
 	wantFirst.check(t, service, id)
 
-	secondDone := apply("second", replaceRun(target, second))
-	wantSecond := residentReadOracle(t, strings.Replace(prose, target, second+"\n\n"+inserted, 1), blockID)
+	secondDone := apply("second", replaceRun(residentTarget, second))
+	wantSecond := residentReadOracle(t, strings.Replace(prose, residentTarget, second+"\n\n"+inserted, 1), blockID)
 	wantSecond.check(t, service, id)
 
 	release()
 	for i, done := range []<-chan error{firstDone, secondDone} {
-		err, ok := testwait.Received(t, done)
-		if !ok || err != nil {
-			t.Fatalf("update %d did not finish applying successfully: answered=%t, error=%v", i+1, ok, err)
+		err := testwait.Receive(t, fmt.Sprintf("update %d to finish applying", i+1), done)
+		if err != nil {
+			t.Fatalf("update %d did not finish applying successfully: %v", i+1, err)
 		}
 	}
 	wantSecond.check(t, service, id)
@@ -94,20 +93,18 @@ func TestAResidentReadAfterTwoUndrainedCommitsAnswersTheSecond(t *testing.T) {
 // All must answer the edited version, from one build and at most one whole render.
 func TestConcurrentFirstReadsOfOneVersionShareOneBuild(t *testing.T) {
 	// Not parallel: countRenders installs documentRenders.
-	const lead = "# Café\n\nDelete this prefix from the target.\n\n"
-	const target = "Delete this prefix from the target."
 	const changed = "The edit that all eight readers see."
-	prose := lead + proseFixture100KiB(t)
+	prose := residentLead + proseFixture100KiB(t)
 	service, id := newResidentReadService(t, prose)
 	builds := requireResidentReadCounter(t, service, "ResidentReadBuildsForTest")
 	joins := requireResidentReadCounter(t, service, "ResidentReadJoinsForTest")
 	peer := newRoomPeer(t, service, id, 1, reuseAlice, nil)
 	blockID := residentTargetBlockID(t, peer)
-	peer.editTree(replaceRun(target, changed))
+	peer.editTree(replaceRun(residentTarget, changed))
 	// Wait for the room's cursor to catch up before starting any reads. A read that sees a
 	// newer stored head while the append is landing bypasses the resident build.
 	waitForLandedAppends(t, service, id)
-	want := residentReadOracle(t, strings.Replace(prose, target, changed, 1), blockID)
+	want := residentReadOracle(t, strings.Replace(prose, residentTarget, changed, 1), blockID)
 
 	renders := countRenders(t)
 	buildsBefore, joinsBefore, rendersBefore := builds(), joins(), len(renders())
@@ -161,32 +158,23 @@ func TestConcurrentFirstReadsOfOneVersionShareOneBuild(t *testing.T) {
 	unhold()
 
 	for range readers {
-		got, ok := testwait.Received(t, answers)
-		if !ok {
-			t.Fatal("a concurrent resident read did not answer")
-		}
-		if got.err != nil {
-			t.Errorf("%s: %v", got.method, got.err)
-			continue
-		}
+		got := testwait.Receive(t, "a concurrent resident read to answer", answers)
 		if got.method == "BlockPath" {
+			if got.err != nil {
+				t.Errorf("%s: %v", got.method, got.err)
+				continue
+			}
 			if !reflect.DeepEqual(got.path, want.path) {
 				t.Errorf("BlockPath: got %+v, want %+v", got.path, want.path)
 			}
 			continue
 		}
-		index := slices.IndexFunc(got.blocks, func(block model.ArtifactBlock) bool { return block.ID == blockID })
-		if index < 0 {
-			t.Errorf("%s: target block %q missing from %d blocks", got.method, blockID, len(got.blocks))
-		} else if block := got.blocks[index]; block.From != want.offset.From || block.To != want.offset.To || block.Token != want.blockToken {
-			t.Errorf("%s: target range [%d:%d] and token %q, want [%d:%d] and %q", got.method,
-				block.From, block.To, block.Token, want.offset.From, want.offset.To, want.blockToken)
+		want.checkBlock(t, got.method, got.blocks, got.err)
+		if got.method != "Blocks" {
+			want.checkText(t, got.method, got.text, got.err)
 		}
-		if got.method != "Blocks" && got.text != want.markdown {
-			t.Errorf("%s: got %d bytes, want the expected %d-byte text", got.method, len(got.text), len(want.markdown))
-		}
-		if got.method == "TextWithTokenAndBlocks" && got.token != want.documentToken {
-			t.Errorf("%s: document token %q, want %q", got.method, got.token, want.documentToken)
+		if got.method == "TextWithTokenAndBlocks" {
+			want.checkDocumentToken(t, got.token, got.err)
 		}
 	}
 	if built, rendered := builds()-buildsBefore, len(renders())-rendersBefore; built != 1 || rendered > 1 {
@@ -197,13 +185,9 @@ func TestConcurrentFirstReadsOfOneVersionShareOneBuild(t *testing.T) {
 // A base without the resident cache must compile this test but cannot run its counter wait.
 func requireResidentReadCounter(t *testing.T, service *Service, name string) func() int64 {
 	t.Helper()
-	method := reflect.ValueOf(service).MethodByName(name)
-	if !method.IsValid() {
-		t.Fatalf("missing %s counter on *Service", name)
-	}
-	read, ok := method.Interface().(func() int64)
+	read, ok := residentReadCounter(t, service, name)
 	if !ok {
-		t.Fatalf("%s has type %v, want func() int64", name, method.Type())
+		t.Fatalf("missing %s counter on *Service", name)
 	}
 	return read
 }

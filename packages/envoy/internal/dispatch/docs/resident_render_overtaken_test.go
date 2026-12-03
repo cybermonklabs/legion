@@ -19,17 +19,15 @@ import (
 // entry, until the commit's note has run, so the build ends after the commit in every run.
 func TestAResidentBuildACommitOvertakesLeavesTheRoomNoEntry(t *testing.T) {
 	t.Parallel()
-	const lead = "# Café\n\nDelete this prefix from the target.\n\n"
-	const target = "Delete this prefix from the target."
 	const read = "The overtaken build reads this target."
 	const overtaking = "The commit that overtakes the build wrote this target."
-	prose := lead + proseFixture100KiB(t)
+	prose := residentLead + proseFixture100KiB(t)
 	service, id := newResidentReadService(t, prose)
 	peer := newRoomPeer(t, service, id, 1, reuseAlice, nil)
 	blockID := residentTargetBlockID(t, peer)
-	peer.editTree(replaceRun(target, read))
-	readVersion := residentReadOracle(t, strings.Replace(prose, target, read, 1), blockID)
-	overtakingVersion := residentReadOracle(t, strings.Replace(prose, target, overtaking, 1), blockID)
+	peer.editTree(replaceRun(residentTarget, read))
+	readVersion := residentReadOracle(t, strings.Replace(prose, residentTarget, read, 1), blockID)
+	overtakingVersion := residentReadOracle(t, strings.Replace(prose, residentTarget, overtaking, 1), blockID)
 
 	entered := make(chan struct{}, 1)
 	proceed := make(chan struct{})
@@ -101,32 +99,34 @@ func TestAResidentBuildACommitOvertakesLeavesTheRoomNoEntry(t *testing.T) {
 // drained answers the edit, not the agent edit before it whose rendering the room had kept.
 func TestAResidentReadAfterACommitTakesNoRenderingOfTheVersionBefore(t *testing.T) {
 	// Not parallel: countRenders installs documentRenders.
-	const lead = "# Café\n\nDelete this prefix from the target.\n\n"
-	const target = "Delete this prefix from the target."
 	const agent = "The agent changed the target."
 	const browser = "The browser then changed the agent's target."
-	prose := lead + proseFixture100KiB(t)
+	prose := residentLead + proseFixture100KiB(t)
 	service, id := newResidentReadService(t, prose)
 	peer := newRoomPeer(t, service, id, 1, reuseAlice, nil)
 	blockID := residentTargetBlockID(t, peer)
 	// The agent's write hands the room a whole rendering with its block offsets, which the
 	// room keeps for the version it wrote.
 	if err := joinedWrite(service, applyOps(service, id, reuseAgent,
-		model.EditOp{Op: "replace", Find: target, With: agent})); err != nil {
+		model.EditOp{Op: "replace", Find: residentTarget, With: agent})); err != nil {
 		t.Fatal(err)
 	}
 	renders := countRenders(t)
-	residentReadOracle(t, strings.Replace(prose, target, agent, 1), blockID).check(t, service, id)
+	residentReadOracle(t, strings.Replace(prose, residentTarget, agent, 1), blockID).check(t, service, id)
 	if rendered := len(renders()); rendered != 0 {
 		t.Fatalf("the reads of the agent's version rendered %d times, want 0: the room kept no rendering of that version, so nothing here could take a stale one", rendered)
 	}
 	release := holdPeerEdit(t, service, id, &service.beforeObserveUpdate, replaceRun(agent, browser))
 	defer release()
-	residentReadOracle(t, strings.Replace(prose, target, browser, 1), blockID).check(t, service, id)
+	residentReadOracle(t, strings.Replace(prose, residentTarget, browser, 1), blockID).check(t, service, id)
 }
 
-// residentTargetBlockID is the block ID of the paragraph the resident read tests edit, the
-// document's second top-level block.
+const (
+	residentLead   = "# Café\n\n" + residentTarget + "\n\n"
+	residentTarget = "Delete this prefix from the target."
+)
+
+// residentTargetBlockID returns the ID of the paragraph that residentLead puts second.
 func residentTargetBlockID(t *testing.T, peer *roomPeer) string {
 	t.Helper()
 	tree, err := treeOf(peer.doc)

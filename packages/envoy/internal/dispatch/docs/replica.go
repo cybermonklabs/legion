@@ -114,10 +114,6 @@ type roomRendering struct {
 	logger *slog.Logger
 }
 
-// schemaVerdict is what a rendering of a document said of it against the Proof schema: inside it,
-// outside it (ErrDocOutsideSchema), or unknown - a rendering that failed for another reason, or a
-// note that panicked - which a socket's admission answers by reading and rendering the document
-// itself.
 type schemaVerdict int32
 
 const (
@@ -126,7 +122,6 @@ const (
 	verdictOutsideSchema
 )
 
-// verdictOf is the schemaVerdict a rendering that ended with err gives.
 func verdictOf(err error) schemaVerdict {
 	switch {
 	case err == nil:
@@ -194,8 +189,8 @@ type renderPathCounts struct {
 	noteIncremental atomic.Uint64
 	// noteUntouched counts the commits whose note found them unchanged without rendering,
 	// since they changed nothing under the document's fragment.
-	noteUntouched     atomic.Uint64
-	beforeFromReplica atomic.Uint64
+	noteUntouched  atomic.Uint64
+	beforeFromRoom atomic.Uint64
 	// beforeFromWrite counts the operations whose rendering of the fork before them was the one the
 	// write's previous operation made of the fork it left.
 	beforeFromWrite atomic.Uint64
@@ -824,7 +819,9 @@ func (r *roomRendering) publishedOn(txn *crdt.Transaction, view *crdt.ApplyView)
 // equals the one before keeps that string, so the room holds one.
 func (r *roomRendering) take(note *commitNote, before, rendering *replicaRendering) {
 	if before != nil && before != rendering && before.markdown == rendering.markdown {
-		rendering = &replicaRendering{markdown: before.markdown, layout: rendering.layout, offsets: rendering.offsets}
+		kept := *rendering
+		kept.markdown = before.markdown
+		rendering = &kept
 	}
 	note.contentChanged = before == nil || before.markdown != rendering.markdown
 	note.asks, note.verdict = r.asks, verdictInsideSchema

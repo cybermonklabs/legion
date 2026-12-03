@@ -60,33 +60,33 @@ func renderReuseDocument() string {
 
 // renderPaths is a reading of the service's renderPathCounts.
 type renderPaths struct {
-	noteReused, noteRendered                           uint64
-	noteIncremental, noteUntouched                     uint64
-	beforeFromReplica, beforeFromWrite, beforeRendered uint64
+	noteReused, noteRendered                        uint64
+	noteIncremental, noteUntouched                  uint64
+	beforeFromRoom, beforeFromWrite, beforeRendered uint64
 }
 
 func readRenderPaths(service *Service) renderPaths {
 	counts := &service.renderPaths
 	return renderPaths{
-		noteReused:        counts.noteReused.Load(),
-		noteRendered:      counts.noteRendered.Load(),
-		noteIncremental:   counts.noteIncremental.Load(),
-		noteUntouched:     counts.noteUntouched.Load(),
-		beforeFromReplica: counts.beforeFromReplica.Load(),
-		beforeFromWrite:   counts.beforeFromWrite.Load(),
-		beforeRendered:    counts.beforeRendered.Load(),
+		noteReused:      counts.noteReused.Load(),
+		noteRendered:    counts.noteRendered.Load(),
+		noteIncremental: counts.noteIncremental.Load(),
+		noteUntouched:   counts.noteUntouched.Load(),
+		beforeFromRoom:  counts.beforeFromRoom.Load(),
+		beforeFromWrite: counts.beforeFromWrite.Load(),
+		beforeRendered:  counts.beforeRendered.Load(),
 	}
 }
 
 func (p renderPaths) minus(base renderPaths) renderPaths {
 	return renderPaths{
-		noteReused:        p.noteReused - base.noteReused,
-		noteRendered:      p.noteRendered - base.noteRendered,
-		noteIncremental:   p.noteIncremental - base.noteIncremental,
-		noteUntouched:     p.noteUntouched - base.noteUntouched,
-		beforeFromReplica: p.beforeFromReplica - base.beforeFromReplica,
-		beforeFromWrite:   p.beforeFromWrite - base.beforeFromWrite,
-		beforeRendered:    p.beforeRendered - base.beforeRendered,
+		noteReused:      p.noteReused - base.noteReused,
+		noteRendered:    p.noteRendered - base.noteRendered,
+		noteIncremental: p.noteIncremental - base.noteIncremental,
+		noteUntouched:   p.noteUntouched - base.noteUntouched,
+		beforeFromRoom:  p.beforeFromRoom - base.beforeFromRoom,
+		beforeFromWrite: p.beforeFromWrite - base.beforeFromWrite,
+		beforeRendered:  p.beforeRendered - base.beforeRendered,
 	}
 }
 
@@ -783,7 +783,7 @@ func TestRenderReuseAWarmReplaceRendersOnlyItsResult(t *testing.T) {
 	m := sh.measure()
 	write := sh.write(t, applyOps(service, artifactID, reuseAgent, model.EditOp{Op: "replace", Find: "Paragraph 7 opens", With: "Paragraph 7 now opens"}))
 	sh.check(t)
-	m.expect(t, renderPaths{beforeFromReplica: 1, noteReused: 1})
+	m.expect(t, renderPaths{beforeFromRoom: 1, noteReused: 1})
 	if stored := sh.versions(t, write); len(stored) != 1 || !stored[0] {
 		t.Errorf("content_changed = %v, want [true]", stored)
 	}
@@ -814,7 +814,7 @@ func TestRenderReuseAnAnchoredCommentRendersNothingTwice(t *testing.T) {
 		},
 	)
 	sh.check(t)
-	m.expect(t, renderPaths{beforeFromReplica: 1, noteReused: 1, noteUntouched: 1})
+	m.expect(t, renderPaths{beforeFromRoom: 1, noteReused: 1, noteUntouched: 1})
 	if stored := sh.versions(t, write); len(stored) != 2 || stored[0] || stored[1] {
 		t.Errorf("content_changed = %v, want [false false]", stored)
 	}
@@ -831,7 +831,7 @@ func TestRenderReuseAWarmAskKeepsItsAuthor(t *testing.T) {
 		Op: "insert", After: "end", Markdown: ":::ask{#reuse-ask urgency=\"high\" multiple=\"false\"}\nWhich store backs the cache?\n:::",
 	}))
 	sh.check(t)
-	m.expect(t, renderPaths{beforeFromReplica: 1, noteReused: 1})
+	m.expect(t, renderPaths{beforeFromRoom: 1, noteReused: 1})
 	if stored := sh.versions(t, write); len(stored) != 1 || !stored[0] {
 		t.Errorf("content_changed = %v, want [true]", stored)
 	}
@@ -896,7 +896,7 @@ func TestRenderReuseABrowserEditAfterTheForkReadIsRendered(t *testing.T) {
 			}
 			waitForLandedAppends(t, service, artifactID)
 			sh.check(t)
-			m.expect(t, renderPaths{beforeFromReplica: 1, noteIncremental: 2})
+			m.expect(t, renderPaths{beforeFromRoom: 1, noteIncremental: 2})
 			sh.versions(t, write)
 		})
 	}
@@ -946,7 +946,7 @@ func TestRenderReuseAServiceCommitAfterTheForkReadIsRendered(t *testing.T) {
 			t.Fatal("the write never read its fork")
 		}
 		sh.check(t)
-		m.expect(t, renderPaths{beforeFromReplica: 1, noteIncremental: 2})
+		m.expect(t, renderPaths{beforeFromRoom: 1, noteIncremental: 2})
 		sh.versions(t, write)
 	})
 	t.Run("identity repair", func(t *testing.T) {
@@ -989,7 +989,7 @@ func TestRenderReuseAServiceCommitAfterTheForkReadIsRendered(t *testing.T) {
 		}
 		waitForLandedAppends(t, service, artifactID)
 		sh.check(t)
-		m.expect(t, renderPaths{beforeFromReplica: 1, noteIncremental: 3})
+		m.expect(t, renderPaths{beforeFromRoom: 1, noteIncremental: 3})
 		sh.versions(t, write)
 	})
 }
@@ -1061,7 +1061,7 @@ func TestRenderReuseAReloadedRoomNeverTakesTheWritesRendering(t *testing.T) {
 			}
 			ledger.publish()
 			sh.check(t)
-			m.expect(t, renderPaths{beforeFromReplica: 1, noteIncremental: 1})
+			m.expect(t, renderPaths{beforeFromRoom: 1, noteIncremental: 1})
 			sh.versions(t, write)
 		})
 	}
@@ -1118,7 +1118,7 @@ func TestRenderReuseAForeignCommitBetweenOperations(t *testing.T) {
 			// classified from the room's state, since F committed after the one fork read. When
 			// the room delivers F makes no difference to either. Each update changed one
 			// paragraph, so each is spliced into the room's markdown.
-			m.expect(t, renderPaths{beforeFromReplica: 1, beforeFromWrite: 1, noteIncremental: 3})
+			m.expect(t, renderPaths{beforeFromRoom: 1, beforeFromWrite: 1, noteIncremental: 3})
 			sh.versions(t, write)
 		})
 	}
@@ -1277,7 +1277,7 @@ func TestRenderReuseADocumentOutsideTheSchema(t *testing.T) {
 			t.Fatal("the write never read its fork")
 		}
 		sh.check(t)
-		m.expect(t, renderPaths{beforeFromReplica: 1, noteRendered: 2})
+		m.expect(t, renderPaths{beforeFromRoom: 1, noteRendered: 2})
 		sh.versions(t, write)
 		if warned := strings.Count(logs.String()[mark:], updatedOutside); warned != 2 {
 			t.Errorf("%d %q WARNs, want 2:\n%s", warned, updatedOutside, logs.String()[mark:])
@@ -1317,7 +1317,7 @@ func TestRenderReuseACommittedWriteKeepsNoRendering(t *testing.T) {
 			write.fork != nil, write.tree != nil, len(write.updates), len(write.renderings), write.forkMarkdown != nil)
 	}
 	sh.check(t)
-	m.expect(t, renderPaths{beforeFromReplica: 1, beforeFromWrite: 1, noteReused: 2})
+	m.expect(t, renderPaths{beforeFromRoom: 1, beforeFromWrite: 1, noteReused: 2})
 	sh.versions(t, write)
 }
 
@@ -1720,10 +1720,10 @@ func TestRenderReuseABrowserTypingScript(t *testing.T) {
 	waitForLandedAppends(t, service, artifactID)
 	sh.check(t)
 	m.expect(t, renderPaths{
-		noteIncremental:   uint64(spliced + enters + blockEdits),
-		noteUntouched:     uint64(untouched),
-		noteReused:        uint64(agentWrites),
-		beforeFromReplica: uint64(agentWrites),
+		noteIncremental: uint64(spliced + enters + blockEdits),
+		noteUntouched:   uint64(untouched),
+		noteReused:      uint64(agentWrites),
+		beforeFromRoom:  uint64(agentWrites),
 	})
 	state := service.room(artifactID)
 	state.mu.Lock()
