@@ -10,16 +10,19 @@
 #                 template that this Dispatch serves, it sends one request of each form of
 #                 routes-INFRA-7548.txt, one at a time, with the form's identity, encoding and trees
 #                 header, and reads the statements each sent from the stack Postgres's own log: for
-#                 that phase alone log_min_duration_statement = 0 and log_destination adds jsonlog,
-#                 and each "execute" line of database dispatch between the request's start and 2 s
-#                 after its answer whose statement names issues is kept with its parameters (a
-#                 statement of Dispatch's own loops in that window is kept too, and said by its
-#                 text). Each kept statement (a stream's declared cursor standing for its fetches) is
-#                 prepared and run under EXPLAIN (ANALYZE, BUFFERS) with those parameters, once under
-#                 plan_cache_mode force_custom_plan and once under force_generic_plan, in a
-#                 transaction it rolls back, and its time and shared buffers are recorded; a form the
-#                 build refuses is recorded with its status, its error code and the count of listing
-#                 statements it sent. Then run-step.sh issue-lists --probe with the mix at the sum of
+#                 that phase alone log_min_duration_statement = 0 and log_destination adds jsonlog.
+#                 A form's statements are the "execute" lines of database dispatch from the request's
+#                 start to 2 s after its answer that are reads (after leading whitespace and comments
+#                 the text starts with select, with and no insert, update or delete in it, declare,
+#                 or fetch) and name issues or fetch; less each whose text, without its parameters,
+#                 the same filter read in a request-free window of 10 s before the forms (Dispatch's
+#                 own loops); each text with its parameters kept once. Each kept statement (a
+#                 stream's declared cursor standing for its fetches) is prepared and run under
+#                 EXPLAIN (ANALYZE, BUFFERS) with those parameters, once under plan_cache_mode
+#                 force_custom_plan and once under force_generic_plan, in a transaction it rolls
+#                 back, and its time and shared buffers are recorded; a form the build refuses is
+#                 recorded with its status, its error code and the count of listing statements it
+#                 sent. Then run-step.sh issue-lists --probe with the mix at the sum of
 #                 its rates (10.98 requests a second, which the mix's header names), 1,000 sessions,
 #                 writes at 20.6 a second (ten times production's ~177,700 a day), a 5-minute warm-up
 #                 and a 30-minute window, and loadgen accesslog -judge over the window with the
@@ -848,6 +851,50 @@ jsonlog_lines() {
   if [ -z "$files" ]; then echo 0; else xargs -d '\n' cat -- <<<"$files" | wc -l; fi
 }
 
+# statement_filter: the jq program that turns the stack Postgres's jsonlog lines into the
+# statements that may be a listing's, one {ms, sql, args} a line: each "execute" line of database
+# dispatch that psql did not send, whose statement is a read (after leading whitespace and
+# comments its text starts with select; with, and no insert, update or delete in it, so no
+# data-modifying CTE; declare; or fetch) and names issues or is a fetch. Dispatch's own loops'
+# writes (update issues set tasks_done ...) are not reads, and its loops' reads are dropped by
+# keep_form_statements.
+# shellcheck disable=SC2016 # jq's program, whose $-words are its own
+statement_filter='fromjson? // empty
+  | select((.dbname // "") == "dispatch" and (.application_name // "") != "psql")
+  | select(.message | test("^duration: [0-9.]+ ms  execute "))
+  | {ms: (.message | capture("^duration: (?<ms>[0-9.]+) ms").ms | tonumber),
+     sql: (.message | sub("^duration: [0-9.]+ ms  execute [^:]*: "; "")),
+     args: ((.detail // "") | if startswith("Parameters: ") then sub("^Parameters: "; "") | gsub("(?<sep>^|, )\\$[0-9]+ = "; .sep) else "" end)}
+  | (.sql | sub("^(\\s+|/\\*([^*]|\\*+[^*/])*\\*+/|--[^\\n]*)*"; "") | ascii_downcase) as $text
+  | select(($text | test("^(select|declare|fetch)\\b"))
+      or (($text | test("^with\\b")) and ($text | test("\\b(insert|update|delete)\\b") | not)))
+  | select(($text | test("^fetch\\b")) or (.sql | test("\\bissues\\b"; "i")))'
+
+# window_statements FROM TO: statement_filter over the stack Postgres's jsonlog lines after line
+# FROM up to line TO (jsonlog_lines before and after the window).
+window_statements() {
+  xargs -d '\n' cat -- <<<"$(jsonlog_files)" | awk -v a="$1" -v b="$2" 'NR > a && NR <= b' | jq -R -c "$statement_filter"
+}
+
+# keep_form_statements WINDOW BACKGROUND: of the statements of a form's window (the file WINDOW,
+# window_statements' lines), those whose text is none of the request-free window's (the file
+# BACKGROUND), each text with its parameters once, in the order they were sent; printed as one
+# object: the statements kept, the fetches among the window's statements before the text and its
+# parameters were kept once (a stream's fetches share one text), and how many statements each
+# step dropped.
+keep_form_statements() {
+  jq -s -c --slurpfile background "$2" '
+    (reduce $background[] as $b ({}; .[$b.sql] = true)) as $loops
+    | length as $read
+    | map(select($loops[.sql] != true)) as $own
+    | ($own | reduce .[] as $s ({seen: {}, out: []};
+        ([$s.sql, $s.args] | tojson) as $key
+        | if .seen[$key] then . else .seen[$key] = true | .out += [$s] end) | .out) as $kept
+    | {statements: $kept,
+       fetches: ($own | map(select(.sql | test("^\\s*fetch\\s"; "i"))) | length),
+       window_reads: $read, dropped_as_loops: ($read - ($own | length)), dropped_as_repeats: (($own | length) - ($kept | length))}' "$1"
+}
+
 # mix_forms MIX: each form line of the route mix MIX: rate, form, identity, method, template,
 # encoding and trees (- for none).
 mix_forms() { awk '$1 !~ /^#/ && NF >= 6 && $1 ~ /^[0-9]+(\.[0-9]+)?$/ { print $1, $2, $3, $4, $5, $6, (NF >= 7 ? $7 : "-") }' "$1"; }
@@ -890,6 +937,15 @@ explain_forms() {
   done
   [ -n "$(jsonlog_files)" ] || fail "the stack's Postgres wrote no jsonlog file in $LOADTEST_ROOT/pg/log"
 
+  # The request-free window: what Dispatch's own loops read with no request, whose texts no form's
+  # statements are taken from.
+  before=$(jsonlog_lines)
+  sleep 10
+  after=$(jsonlog_lines)
+  window_statements "$before" "$after" >"$dir/background.statements.jsonl" ||
+    fail "could not read the request-free window's statements from the stack Postgres's jsonlog"
+  note "explain: the request-free window of 10 s read $(grep -c . "$dir/background.statements.jsonl" || true) statements of the filter"
+
   : >"$dir/forms.jsonl"
   while read -r rate form who method template encoding trees; do
     path=$template
@@ -918,22 +974,18 @@ explain_forms() {
       "http://127.0.0.1:$dispatch_port$path" </dev/null 2>"$dir/$form.curl.err" || true)
     sleep 2
     after=$(jsonlog_lines)
-    xargs -d '\n' cat -- <<<"$(jsonlog_files)" | awk -v a="$before" -v b="$after" 'NR > a && NR <= b' |
-      jq -R -c 'fromjson? // empty
-        | select((.dbname // "") == "dispatch" and (.application_name // "") != "psql")
-        | select(.message | test("^duration: [0-9.]+ ms  execute "))
-        | {ms: (.message | capture("^duration: (?<ms>[0-9.]+) ms").ms | tonumber),
-           sql: (.message | sub("^duration: [0-9.]+ ms  execute [^:]*: "; "")),
-           args: ((.detail // "") | if startswith("Parameters: ") then sub("^Parameters: "; "") | gsub("(?<sep>^|, )\\$[0-9]+ = "; .sep) else "" end)}
-        | select((.sql | test("\\bissues\\b"; "i")) or (.sql | test("^\\s*fetch\\s"; "i")))' >"$dir/$form.statements.jsonl" ||
+    window_statements "$before" "$after" >"$dir/$form.window.jsonl" ||
       fail "could not read the statements of the form $form from the stack Postgres's jsonlog"
+    keep_form_statements "$dir/$form.window.jsonl" "$dir/background.statements.jsonl" >"$dir/$form.statements.json" ||
+      fail "could not keep the form $form's own statements (explain/$form.window.jsonl)"
     code=$({ gzip -dc <"$dir/$form.body" 2>/dev/null || cat -- "$dir/$form.body"; } | jq -r '.error.code // .code // empty' 2>/dev/null || true)
-    jq -n -c --arg form "$form" --arg rate "$rate" --arg path "$path" --arg who "$who" --arg encoding "$encoding" --arg trees "$trees" \
+    jq -c --arg form "$form" --arg rate "$rate" --arg path "$path" --arg who "$who" --arg encoding "$encoding" --arg trees "$trees" \
       --arg status "${status:-000}" --arg bytes "${bytes:-0}" --arg ttfb "${ttfb:-0}" --arg total "${total:-0}" --arg code "$code" \
       '{form: $form, rate: ($rate | tonumber), path: $path, identity: $who, encoding: $encoding, trees: ($trees == "trees"),
         status: ($status | tonumber), bytes: ($bytes | tonumber), first_byte_s: ($ttfb | tonumber), total_s: ($total | tonumber),
-        error_code: $code, statements: [inputs]}' "$dir/$form.statements.jsonl" >>"$dir/forms.jsonl"
-    note "explain: $form answered $status, $bytes bytes, and sent $(grep -c . "$dir/$form.statements.jsonl" || true) statements that read issues or fetch"
+        error_code: $code} + .' "$dir/$form.statements.json" >>"$dir/forms.jsonl" ||
+      fail "could not record the form $form (explain/$form.statements.json)"
+    note "explain: $form answered $status, $bytes bytes: $(jq -r '"\(.statements | map(select(.sql | test("^\\s*fetch\\s"; "i") | not)) | length) statements and \(.fetches) fetches of its own, of the window'"'"'s \(.window_reads) reads (\(.dropped_as_loops) dropped as the loops'"'"', \(.dropped_as_repeats) as repeats)"' "$dir/$form.statements.json")"
   done < <(mix_forms "$mix")
   stack_psql postgres -c 'alter system reset log_min_duration_statement' -c 'alter system reset log_destination' \
     -c 'select pg_reload_conf()' >/dev/null || fail "could not turn the stack Postgres's statement log off"
@@ -980,7 +1032,7 @@ explain_forms() {
       "| --- | --- | --- | --- | --- | --- | --- | --- |",
       ($forms[] as $f
         | ($f.statements | to_entries | map(select(.value.sql | test("^\\s*fetch\\s"; "i") | not))) as $st
-        | ($f.statements | map(select(.sql | test("^\\s*fetch\\s"; "i"))) | length) as $fetches
+        | $f.fetches as $fetches
         | "\($f.status)\(if $f.error_code != "" then " " + $f.error_code else "" end)" as $status
         | if ($st | length) == 0 then "| \($f.form) | \($status) | \($f.bytes) | 0 | \($fetches) | - | - | - |"
           else $st[] | "| \($f.form) | \($status) | \($f.bytes) | \($st | length) | \($fetches) | \(.value.sql | gsub("\\s+"; " ") | .[0:100] | gsub("\\|"; "/")) | \(cell($f.form; .key; "custom")) | \(cell($f.form; .key; "generic")) |"
@@ -988,7 +1040,7 @@ explain_forms() {
   {
     printf '# The forms'"'"' statements before the load, run %s\n\n' "$run"
     printf 'Dispatch %s (the %s), on a clone of the seeded template; %s.\n\n' "$dispatch_commit" "$side" "$version"
-    printf 'How: one request of each form of routes-INFRA-7548.txt, one at a time, with the form'"'"'s identity, encoding and trees header; the statements are every "execute" line of database dispatch in the stack Postgres'"'"'s jsonlog (log_min_duration_statement = 0 for this phase alone) from the request'"'"'s start to 2 s after its answer whose statement names issues (a statement of Dispatch'"'"'s own loops in that window is listed too). Each but a cursor'"'"'s fetch (the declared cursor'"'"'s query stands for them) is prepared and run under EXPLAIN (ANALYZE, BUFFERS) with the logged parameters, under plan_cache_mode force_custom_plan and force_generic_plan, in a transaction rolled back. Shared buffers are the plan'"'"'s hit + read. A refused form sent no listing statement where its count is 0.\n\n'
+    printf 'How: one request of each form of routes-INFRA-7548.txt, one at a time, with the form'"'"'s identity, encoding and trees header. A form'"'"'s statements are the "execute" lines of database dispatch in the stack Postgres'"'"'s jsonlog (log_min_duration_statement = 0 for this phase alone) from the request'"'"'s start to 2 s after its answer that are reads (after leading whitespace and comments the text starts with select, with and no insert, update or delete in it, declare, or fetch) and name issues or fetch; less each whose text, without its parameters, the same filter read in a request-free window of 10 s before the forms (Dispatch'"'"'s own loops); each text with its parameters kept once (Fetches counts a stream'"'"'s fetches before that). Each but a cursor'"'"'s fetch (the declared cursor'"'"'s query stands for them) is prepared and run under EXPLAIN (ANALYZE, BUFFERS) with the logged parameters, under plan_cache_mode force_custom_plan and force_generic_plan, in a transaction rolled back. Shared buffers are the plan'"'"'s hit + read. A refused form sent no listing statement where its count is 0. A loop'"'"'s read that the request-free window missed and that ran in a form'"'"'s window is listed with that form.\n\n'
     cat -- "$dir/table.md"
     printf '\n%s statement plans did not EXPLAIN.\n' "$explain_errors"
   } >"$out/explain.md"
