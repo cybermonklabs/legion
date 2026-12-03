@@ -217,7 +217,7 @@ func (e *Engine) repairSilence(ctx context.Context, tx pgx.Tx, issue, root recor
 		if err != nil {
 			return err
 		}
-		if err := e.started(ctx, tx, issue, fact.Role, stepAgent(w, issue), resume, 0, startMarks{resumeTask: true, reasserts: true}); err != nil {
+		if err := e.started(ctx, tx, issue, w, fact.Role, resume, 0, startMarks{resumeTask: true, reasserts: true}); err != nil {
 			return err
 		}
 	}

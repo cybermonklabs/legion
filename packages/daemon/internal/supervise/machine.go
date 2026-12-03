@@ -2613,13 +2613,6 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 	// returns ev itself when nothing in it changes, and leaves its bytes as they are.
 	ev = storetext.Strings(ev)
 	if request, suspending := ev.(RequestSuspend); suspending && !m.pauseStopEnded(request) && m.View().HeldAgainst(request.By) == nil {
-		// A suspension cancels the start in flight before it takes the lock, so a request made on
-		// a reading of the record judges it first (Standing): a start is never cancelled for a
-		// suspension the record no longer asks for. The judgment that decides is the one under the
-		// lock below.
-		if err := judgeStanding(ctx, claimOf(ev), false); err != nil {
-			return err
-		}
 		m.stopStart("a suspension of the claim is waiting for its start")
 	}
 	m.mu.Lock()
@@ -2662,14 +2655,9 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 		return fmt.Errorf("supervise: %T for claim %s reached the machine of %s", ev, token, m.claim.Token)
 	}
 	// While the read of the claim's row after a refused claim write is owed, nothing is decided over
-	// the memory that decision left: not the repair, not the settle, no row. A request is answered
-	// a wait there with nothing of it done, so its standing is judged only once the read has landed,
-	// below, where an act of it can pass.
+	// the memory that decision left: not the repair, not the settle, no row.
 	if m.rereadOwed != "" {
 		return m.awaitRead(ctx, ev)
-	}
-	if err := judgeStanding(ctx, m.claim.Token, true); err != nil {
-		return err
 	}
 	// The write a decision owes is made before anything reads or writes the claim again: settle
 	// can retire a delivery, and the repair must write what the failed decision left.
@@ -3026,8 +3014,8 @@ func (c Claim) ReleasedLaunch() bool {
 func (c Claim) Launched() bool { return c.Generation > 0 }
 
 // Unstarted is whether no start has run against the claim since it was stored: queued, never
-// launched (Launched), and no start recorded against it (LastStartRow). The outbox's start stores
-// a claim so and records itself against it (StartedBy) before it brings the claim back, so a claim
+// launched (Launched), and no start recorded against it (LastStartRow, StartedBy). A claim is
+// stored so and the start records itself against it before it brings the claim back, so a claim
 // still unstarted once the try that stored it has ended is one that try failed to bring back.
 func (c Claim) Unstarted() bool {
 	return c.State == StateQueued && !c.Launched() && c.LastStartRow == 0

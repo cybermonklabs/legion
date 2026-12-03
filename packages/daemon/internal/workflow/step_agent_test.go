@@ -16,18 +16,22 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// agentIDAt gives the identity of the agent at each place of a walk (plan.Agent.ID), the agent a
-// start of that place's work names (record.SuperviseRequest.Agent): the step at a step place, and
-// for the retro the task's last step of the type implementation, which runs it, not the first. In
-// `implementer reviewer implementer` that is step 3's agent, step:3:a, and in
+// stepOfWalk gives the identity of the agent at each place of a walk (plan.Agent.ID, stepAgentOf),
+// the agent a start of that place's work names (record.SuperviseRequest.Agent): the step at a step
+// place, and for the retro the task's last step of the type implementation, which runs it, not the
+// first. In `implementer reviewer implementer` that is step 3's agent, step:3:a, and in
 // `implementer:a reviewer implementer:b` key b's; the merge and a walk with no plan rows name none.
 // The fault: a start that names no agent, or one that reads a rule of its own for the retro, so the
 // retro runs in an agent its claim does not record.
-func TestAgentIDAtNamesTheStepsAgentAndTheRetrosLastImplementer(t *testing.T) {
+func TestStepOfWalkNamesTheStepsAgentAndTheRetrosLastImplementer(t *testing.T) {
 	t.Parallel()
+	agentAt := func(w Walk, place record.TaskPlace) plan.AgentID {
+		agent, _, _, _ := stepOfWalk(w, place)
+		return agent
+	}
 	for _, tc := range []struct {
 		words string
-		// at is the identity agentIDAt gives at each step place from 1.
+		// at is the identity stepOfWalk gives at each step place from 1.
 		at []plan.AgentID
 		// retro is the identity of the retro's agent: the task's last step of the type implementation.
 		retro plan.AgentID
@@ -43,23 +47,23 @@ func TestAgentIDAtNamesTheStepsAgentAndTheRetrosLastImplementer(t *testing.T) {
 			rows := record.NameAgents(nil, planSteps("LEGION-208", 1, "a", steps), nil)
 			w := Walk{Stored: true, Task: "a", Steps: rows}
 			for i, want := range tc.at {
-				if got := w.agentIDAt(stepPlace(i + 1)); got != want {
-					t.Errorf("agentIDAt at step %d = %q, want %q", i+1, got, want)
+				if got := agentAt(w, stepPlace(i+1)); got != want {
+					t.Errorf("the agent at step %d = %q, want %q", i+1, got, want)
 				}
 			}
-			if got := w.agentIDAt(record.TaskPlace{Kind: record.PlaceRetro}); got != tc.retro {
+			if got := agentAt(w, record.TaskPlace{Kind: record.PlaceRetro}); got != tc.retro {
 				t.Errorf("the retro's agent = %q, want %q", got, tc.retro)
 			}
-			if got := w.agentIDAt(record.TaskPlace{Kind: record.PlaceMerge}); got != "" {
+			if got := agentAt(w, record.TaskPlace{Kind: record.PlaceMerge}); got != "" {
 				t.Errorf("the merge's agent = %q, want none", got)
 			}
-			if got := w.agentIDAt(stepPlace(len(rows) + 1)); got != "" {
-				t.Errorf("a place the task does not hold has the agent %q, want none", got)
+			if _, _, _, ok := stepOfWalk(w, stepPlace(len(rows)+1)); ok {
+				t.Errorf("a place the task does not hold runs a step, want none")
 			}
 			// A walk with no plan rows names no agent at any place, so an issue with no plan rows
 			// starts as before.
 			unstored := Walk{Task: "a", Steps: rows}
-			if got := unstored.agentIDAt(stepPlace(1)); got != "" {
+			if got := agentAt(unstored, stepPlace(1)); got != "" {
 				t.Errorf("a walk with no plan rows names the agent %q at step 1, want none", got)
 			}
 		})

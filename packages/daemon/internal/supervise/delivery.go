@@ -709,12 +709,32 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 		Resume: request.Resume, News: request.News, NewsOnly: request.NewsOnly, Entry: request.Entry,
 		CheckLook: request.CheckLook, LookID: request.LookID, RetroRun: request.RetroRun, QueuedAt: m.deps.Clock.Now(),
 		RoundNamed: request.RoundNamed}
-	if request.Row > 0 || request.Entry > 0 {
+	// A running claim whose agent has registered in its session (HoldsCapability) but that records
+	// no agent of it (SessionAgent "") takes the start's agent as that session's here, where the
+	// task the start hands the session is queued: the session is that agent's from here, so a later
+	// start of another agent finds it so and starts its own agent in a new session. A claim still
+	// coming up records it at its admission (revive), and one that records an agent, or a start that
+	// names none, keeps it. It is recorded only where the task still holds the phase and run it was
+	// queued for (phaseHolds), so a start whose work the issue has left since the fences read it —
+	// which sendPending drops rather than sends (pendingDrop) — records no agent for a session its
+	// task never reaches.
+	recordAgent := request.Agent != "" && m.claim.SessionAgent == "" && HoldsCapability(m.claim.State)
+	if recordAgent {
+		holds, err := m.phaseHolds(ctx, d)
+		if err != nil {
+			return err
+		}
+		recordAgent = holds
+	}
+	if request.Row > 0 || request.Entry > 0 || recordAgent {
 		// The claim records the row, the entry and its handshake only once the store has them
 		// with the delivery: a write that failed leaves the row undelivered and the entry ungiven,
 		// so its retry queues the task. Memory changes only once the store has taken the write,
 		// so a failure the rule owes leaves nothing to make again (writeFailed).
 		stored := m.stored()
+		if recordAgent {
+			stored.SessionAgent = request.Agent
+		}
 		if request.Row > 0 {
 			stored.DeliveredRows = append(slices.Clone(m.claim.DeliveredRows), request.Row)
 		}
@@ -728,6 +748,7 @@ func (m *Machine) queue(ctx context.Context, request RequestDeliver) error {
 			return err
 		}
 		m.claim.DeliveredRows, m.claim.GivenEntry, m.claim.Handshake = stored.DeliveredRows, stored.GivenEntry, stored.Handshake
+		m.claim.SessionAgent = stored.SessionAgent
 	} else if err := m.writeFailed("PutDelivery", m.putDelivery(ctx, d)); err != nil {
 		return err
 	}

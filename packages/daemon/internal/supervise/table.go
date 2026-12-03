@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
@@ -728,7 +729,13 @@ type RequestStop struct {
 // the root's included. It is the workflow's own decision and is not put to TreeClosable — the
 // workflow still holds the issue record of the tree it is closing, which is the very record
 // TreeClosable refuses on, so asking would refuse exactly the closes it is entitled to make.
-type RequestTreeClose struct{ Claim claim.Token }
+type RequestTreeClose struct {
+	Claim claim.Token
+	// IfUnstarted holds the close to a claim no start has run against (Claim.Unstarted), judged
+	// under the machine's lock, so a claim that a start or a spawn launched after the closer read
+	// it is left alone. With it false the close retires the claim whatever its state.
+	IfUnstarted bool
+}
 
 // RequestIssueClose is the workflow closing a child issue as done (workflow's leave): the claim
 // ends as a tree close ends it, keeping its whole session - the id, which the volume reaping reads
@@ -918,6 +925,13 @@ type RequestDeliver struct {
 	// an operator made while the controller was launching, held until that ready and ended there
 	// (holdSuspendUntilReady), after which the ready route still hands the keeper its turn.
 	ResumesNothing bool
+	// Agent is the agent of the step the start is a run of (record.SuperviseRequest.Agent,
+	// plan.AgentID), "" for a start of no step's agent. A running claim whose agent has registered
+	// in its session but that records no agent of it (Claim.SessionAgent) takes this agent as that
+	// session's when the task is queued (queue): the task goes to that process, so the session is
+	// that agent's from here. A claim still coming up records it at its admission (revive), and one
+	// that records an agent, or a start that names none, keeps it.
+	Agent plan.AgentID
 }
 
 // RequestExit is the agent reporting its own end.
@@ -3602,7 +3616,14 @@ func stop(m *Machine, ctx context.Context, ev Event) error {
 // treeClose is the workflow's close of the tree, which ends the root claim too. It is the
 // workflow's own decision: it stops every claim of a tree whose linger expired, and the issue
 // record it still holds for that tree is exactly what TreeClosable refuses on, so it is not asked.
-func treeClose(m *Machine, ctx context.Context, _ Event) error { return m.end(ctx, noEnd) }
+func treeClose(m *Machine, ctx context.Context, ev Event) error {
+	if req, ok := ev.(RequestTreeClose); ok && req.IfUnstarted && !m.claim.Unstarted() {
+		m.log.Info("supervise: the close of a claim no start had run against is left: a start has run against it since",
+			"claim", m.claim.Token, "state", m.claim.State)
+		return nil
+	}
+	return m.end(ctx, noEnd)
+}
 
 // issueClose is the workflow's close of a child issue as done: it releases the claim through the
 // runtime, which ends at most this role's process and forgets the claim, and retires it (end). It

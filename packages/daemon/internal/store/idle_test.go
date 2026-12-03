@@ -1286,3 +1286,61 @@ func waitingOnTheSerializer(t *testing.T, st *Store) bool {
 	}
 	return waiting
 }
+
+// StandsForUnstartedClaim is whether an issue still asks a claim no start has run against to stand,
+// so the outbox's start retires it where it no longer does (internal/daemon's
+// retireUnstartedOfLeftIssue). An issue in the workflow stands, and its own root's; one that left
+// it, and a member of a tree that lingers, do not. An open production check keeps its issue
+// standing, so a look's unstarted tester claim is not retired by another start. A retro after the
+// close is not counted: a workflow claim of a closed issue a retro holds is retired, since the
+// retro's own start, not a workflow start, runs after the close.
+func TestStandsForUnstartedClaim(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx := context.Background()
+	if _, err := st.Pool().Exec(ctx, `insert into issues
+		(key, tree, project, title, phase, generation, status, rank, linger_until, last_dispatch_seq) values
+		('LEGION-301', 'LEGION-301', 'LEGION', 'an issue in the workflow', 'implementing', 1, 'in_progress', 'A', null, 1),
+		('LEGION-302', 'LEGION-302', 'LEGION', 'an issue that left the workflow', 'done', 1, 'done', 'B', null, 1),
+		('LEGION-300', 'LEGION-300', 'LEGION', 'a root lingering after its close', 'done', 1, 'done', 'C', now() + interval '1 hour', 1),
+		('LEGION-303', 'LEGION-300', 'LEGION', 'a member of the lingering tree', 'implementing', 1, 'in_progress', 'D', null, 1),
+		('LEGION-304', 'LEGION-304', 'LEGION', 'a closed issue whose production check is open', 'done', 1, 'done', 'E', null, 1),
+		('LEGION-305', 'LEGION-305', 'LEGION', 'a closed issue whose retro after its close is open', 'done', 1, 'done', 'F', null, 1)`); err != nil {
+		t.Fatalf("seed the issues: %v", err)
+	}
+	if _, err := st.Pool().Exec(ctx, `insert into production_checks (issue, project, tree, repo, pr_number, merge_sha, opened_at, bound_at)
+		values ('LEGION-304', 'LEGION', 'LEGION-304', 'acme/widgets', 304, 'abc', now(), now() + interval '336 hours')`); err != nil {
+		t.Fatalf("seed the open production check: %v", err)
+	}
+	if _, err := st.Pool().Exec(ctx, `insert into run_retros
+		(issue, generation, tree, started_at, retro_started_at, opened_at, bound_at, agent, ended_at, outcome, ended_by) values
+		('LEGION-305', 1, 'LEGION-305', now() - interval '2 hours', now() - interval '1 hour', now() - interval '1 hour', now() + interval '23 hours',
+			'legion-legion-legion-305-implementer', null, '', '')`); err != nil {
+		t.Fatalf("seed the open retro: %v", err)
+	}
+	for _, tc := range []struct {
+		name   string
+		issue  string
+		stands bool
+	}{
+		{name: "an issue in the workflow stands", issue: "LEGION-301", stands: true},
+		{name: "an issue that left the workflow does not stand", issue: "LEGION-302", stands: false},
+		{name: "a member of a lingering tree does not stand", issue: "LEGION-303", stands: false},
+		{name: "a closed issue whose production check is open stands", issue: "LEGION-304", stands: true},
+		{name: "a closed issue whose retro after its close is open does not stand", issue: "LEGION-305", stands: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var stands bool
+			if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				var e error
+				stands, e = StandsForUnstartedClaim(ctx, tx, tc.issue, record.OutOfWorkflow)
+				return e
+			}); err != nil {
+				t.Fatalf("read whether %s stands: %v", tc.issue, err)
+			}
+			if stands != tc.stands {
+				t.Fatalf("StandsForUnstartedClaim(%s) = %t, want %t", tc.issue, stands, tc.stands)
+			}
+		})
+	}
+}

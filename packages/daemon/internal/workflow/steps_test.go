@@ -33,7 +33,7 @@ func TestStepOfIsTodaysSequence(t *testing.T) {
 	today := todaysWalk()
 	steps := 0
 	for _, p := range phase.Order {
-		place, role, typ, ok := placeOnWalk(today, p)
+		place, role, typ, _, ok := placeOnWalk(today, p)
 		w, stepPhase := want[p]
 		if ok != stepPhase {
 			t.Fatalf("the step of %s on today's walk: ok = %v, want %v", p, ok, stepPhase)
@@ -52,7 +52,7 @@ func TestStepOfIsTodaysSequence(t *testing.T) {
 		}
 	}
 	for _, p := range []phase.Phase{phase.Admitted, phase.Held, phase.Done, phase.AwaitingPerson} {
-		if _, _, _, ok := placeOnWalk(today, p); ok {
+		if _, _, _, _, ok := placeOnWalk(today, p); ok {
 			t.Errorf("%s is a step of today's walk; that phase runs none", p)
 		}
 	}

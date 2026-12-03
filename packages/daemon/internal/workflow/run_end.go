@@ -459,7 +459,7 @@ func (e *Engine) mergeCanLand(ctx context.Context, tx pgx.Tx, runs *factRuns, me
 // phase.Order for a run with no plan rows), the phase whose step (placeOnWalk) is at place.
 func phaseAt(w Walk, place record.StepPlace) (phase.Phase, bool) {
 	for _, p := range w.Line {
-		if at, _, _, ok := placeOnWalk(w, p); ok && at == place {
+		if at, _, _, _, ok := placeOnWalk(w, p); ok && at == place {
 			return p, true
 		}
 	}

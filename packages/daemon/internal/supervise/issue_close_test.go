@@ -194,3 +194,29 @@ func TestAReopenedClaimWhoseSessionTheStoreLostStartsFreshAndReportsIt(t *testin
 	}
 	h.wantBudgets(Budgets{})
 }
+
+// A tree close held to a claim no start has run against (RequestTreeClose.IfUnstarted) retires it
+// only while it is still unstarted, judged under the machine's lock. The outbox's start uses it to
+// retire a claim stored after its issue left the workflow, so a claim an operator's spawn launched
+// between the lock-free read of the claims and this decision is left alone. The fault, the control:
+// without the guard the close retires the claim a start has run against, ending a running process no
+// stop asked to end.
+func TestAnUnstartedTreeCloseLeavesAClaimAStartHasRunAgainst(t *testing.T) {
+	t.Run("unstarted: retired", func(t *testing.T) {
+		h := newHarness(t)
+		if !h.claim().Unstarted() {
+			t.Fatalf("the queued claim is not unstarted: %+v", h.claim())
+		}
+		h.must(RequestTreeClose{Claim: testToken, IfUnstarted: true})
+		h.wantState(StateRetired)
+	})
+	t.Run("a start has run against it since: left alone", func(t *testing.T) {
+		h := newHarness(t)
+		h.reach(StateReady)
+		if h.claim().Unstarted() {
+			t.Fatal("a ready claim reads as unstarted")
+		}
+		h.must(RequestTreeClose{Claim: testToken, IfUnstarted: true})
+		h.wantState(StateReady)
+	})
+}
