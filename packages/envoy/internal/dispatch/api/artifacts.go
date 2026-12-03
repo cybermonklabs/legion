@@ -558,7 +558,7 @@ func (s *server) multipartArtifactUpload(w http.ResponseWriter, r *http.Request)
 		summary:      strings.TrimSpace(r.FormValue("summary")),
 		supplied:     supplied,
 		file:         true,
-		filePicker:   len(sources) == 1 && sources[0] == accesslog.FilePickerUploadSource,
+		filePicker:   slices.Equal(sources, []string{accesslog.FilePickerUploadSource}),
 	}, true
 }
 
@@ -1138,6 +1138,9 @@ func (s *server) storeArtifact(
 	}
 	if input.filePicker && target.Session != "" {
 		accesslog.NoteFilePickerUpload(r.Context(), artifact.ID, version.Number)
+		if keyed, ok := w.(*keyedAnswer); ok {
+			keyed.filePickerUpload = filePickerUpload{artifactID: artifact.ID, version: version.Number}
+		}
 	}
 	// A conversion seeds a live tree instead of replacing either kind of content unchecked.
 	if !created && !converted && input.precondition == nil {

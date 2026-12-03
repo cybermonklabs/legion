@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -41,7 +42,7 @@ type createMessageInput struct {
 	Delivery       *string      `json:"delivery"`
 	Urgency        *string      `json:"urgency"`
 	Actor          *model.Actor `json:"actor"`
-	liveView       bool         `json:"-"`
+	liveView       bool
 }
 
 // messageRead is one conversation as a route answers it: its root message and every message
@@ -140,8 +141,7 @@ func (s *server) createAgentMessage(w http.ResponseWriter, r *http.Request) {
 const messageSourceHeader = "Dispatch-Message-Source"
 
 func hasLiveViewMessageSource(r *http.Request) bool {
-	sources := r.Header.Values(messageSourceHeader)
-	return len(sources) == 1 && sources[0] == accesslog.LiveViewMessageSource
+	return slices.Equal(r.Header.Values(messageSourceHeader), []string{accesslog.LiveViewMessageSource})
 }
 
 // sendAgentMessage sends the message input asks to the session the path's {session_id} names, as

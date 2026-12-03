@@ -1,6 +1,10 @@
 kind: Added
 body: |-
-  Dispatch's request log identifies a signed-in person's successful file chooser upload to an agent conversation by its artifact ID and version. A successful direct message logs its Dispatch message ID and marks live composer sends. These fields do not include the filename or message text.
+  Dispatch logs the artifact ID and version for a signed-in person's successful v1 conversation upload marked `file-picker`.
+  A successful same-key replay logs the original identifiers if Dispatch kept the upload's log metadata.
+  A successful direct message response logs its Dispatch message ID and can report the `live-view` marker.
+  The markers come from the client and do not prove a person used the controls.
+  The action fields do not include filenames or message text.
 time: 2026-12-03T05:17:35Z
 custom:
     Issue: agent-action-telemetry

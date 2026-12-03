@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -23,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
@@ -65,10 +67,7 @@ func TestAPersonsRequestWritesOneAccessLogLineNamingThem(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET /api/v1/issues = %d: %s", response.Code, response.Body.String())
 	}
-	lines := accessLines(t, logged)
-	if len(lines) != 1 {
-		t.Fatalf("one request wrote %d access-log lines:\n%s", len(lines), strings.Join(lines, "\n"))
-	}
+	line := oneAccessLogLine(t, logged)
 	for _, want := range []string{
 		`level=INFO`,
 		`method=GET`,
@@ -81,8 +80,8 @@ func TestAPersonsRequestWritesOneAccessLogLineNamingThem(t *testing.T) {
 		`elapsed_ms=`,
 		`bytes=`,
 	} {
-		if !strings.Contains(lines[0], want) {
-			t.Errorf("access-log line %q does not carry %q", lines[0], want)
+		if !strings.Contains(line, want) {
+			t.Errorf("access-log line %q does not carry %q", line, want)
 		}
 	}
 }
@@ -111,11 +110,7 @@ func TestABearersRequestIsNamedByItsSessionAndCarriesNoToken(t *testing.T) {
 	if response.Code != http.StatusCreated {
 		t.Fatalf("POST /api/v1/issues = %d: %s", response.Code, response.Body.String())
 	}
-	lines := accessLines(t, logged)
-	if len(lines) != 1 {
-		t.Fatalf("one request wrote %d access-log lines:\n%s", len(lines), strings.Join(lines, "\n"))
-	}
-	line := lines[0]
+	line := oneAccessLogLine(t, logged)
 	for _, want := range []string{`method=POST`, `route=/api/v1/issues`, `caller_kind=session`, `caller=session-0123456789abcdef`, `credential=shared-token`, `status=201`} {
 		if !strings.Contains(line, want) {
 			t.Errorf("access-log line %q does not carry %q", line, want)
@@ -142,21 +137,18 @@ func TestARefusedRequestIsLoggedWithNoCaller(t *testing.T) {
 	if response.Code != http.StatusUnauthorized {
 		t.Fatalf("GET /api/v1/issues with an unknown bearer = %d, want 401", response.Code)
 	}
-	lines := accessLines(t, logged)
-	if len(lines) != 1 {
-		t.Fatalf("one request wrote %d access-log lines:\n%s", len(lines), strings.Join(lines, "\n"))
-	}
+	line := oneAccessLogLine(t, logged)
 	for _, want := range []string{`caller_kind=anonymous`, `host=old.example.test `, `status=401`} {
-		if !strings.Contains(lines[0], want) {
-			t.Errorf("access-log line %q does not carry %q", lines[0], want)
+		if !strings.Contains(line, want) {
+			t.Errorf("access-log line %q does not carry %q", line, want)
 		}
 	}
-	if strings.Contains(lines[0], "not-a-token") {
-		t.Fatalf("access-log line %q carries the refused bearer", lines[0])
+	if strings.Contains(line, "not-a-token") {
+		t.Fatalf("access-log line %q carries the refused bearer", line)
 	}
 }
 
-func oneConversationActionLine(t *testing.T, logged *logBuffer) string {
+func oneAccessLogLine(t *testing.T, logged *logBuffer) string {
 	t.Helper()
 	lines := accessLines(t, logged)
 	if len(lines) != 1 {
@@ -173,15 +165,39 @@ func TestConversationUploadLogsOnlyACommittedFilePickerUpload(t *testing.T) {
 	const unknownSource = "private unrecognized upload source"
 	base := "/api/v1/agents/" + agentSession + "/artifacts"
 
+	checkLine := func(t *testing.T, line string, want []string) {
+		t.Helper()
+		for _, forbidden := range []string{filename, fileText, unknownSource, "agent-token", "File-Picker"} {
+			if strings.Contains(line, forbidden) {
+				t.Errorf("access-log line %q carries %q", line, forbidden)
+			}
+		}
+		if len(want) == 0 {
+			for _, field := range []string{"upload_source=", "artifact_id=", "artifact_version="} {
+				if strings.Contains(line, field) {
+					t.Errorf("access-log line %q unexpectedly carries %s", line, field)
+				}
+			}
+			return
+		}
+		got := strings.Fields(line)
+		for _, field := range want {
+			if !slices.Contains(got, field) {
+				t.Errorf("access-log line %q does not carry %q", line, field)
+			}
+		}
+	}
+
 	for at, row := range []struct {
 		name, field, source string
 		queryAndHeader      bool
 		bearer              bool
 		refused             bool
 		picked              bool
+		replay              bool
 	}{
-		{name: "paste or drop"},
-		{name: "picker replaces the file", field: "upload_source", source: "file-picker", picked: true},
+		{name: "paste or drop", replay: true},
+		{name: "picker replaces the file", field: "upload_source", source: "file-picker", picked: true, replay: true},
 		{name: "unrecognized source", field: "upload_source", source: unknownSource},
 		{name: "wrong case", field: "upload_source", source: "File-Picker"},
 		{name: "misspelled field", field: "upload-source", source: "file-picker"},
@@ -190,7 +206,6 @@ func TestConversationUploadLogsOnlyACommittedFilePickerUpload(t *testing.T) {
 		{name: "refused markdown", field: "upload_source", source: "file-picker", refused: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			logged := captureLog(t)
 			fields := map[string]string{"name": filename}
 			if row.field != "" {
 				fields[row.field] = row.source
@@ -205,7 +220,20 @@ func TestConversationUploadLogsOnlyACommittedFilePickerUpload(t *testing.T) {
 			if row.refused {
 				mime, wantStatus = "text/markdown", http.StatusBadRequest
 			}
-			web := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			encode := func(t *testing.T) (*bytes.Buffer, string) {
+				t.Helper()
+				body, contentType, err := apitest.MultipartUpload(fields, filename, mime, []byte(fileText))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return body, contentType
+			}
+			send := func(t *testing.T, body *bytes.Buffer, contentType string) (*httptest.ResponseRecorder, string) {
+				t.Helper()
+				logged := captureLog(t)
+				r := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(body.Bytes()))
+				r.Header.Set("Content-Type", contentType)
+				r.Header.Set("X-Dispatch-User", "alice")
 				r.Header.Set("User-Agent", "Mozilla/5.0")
 				r.Header.Set(contracts.DispatchWebBuildHeader, "/assets/index-chooser.js")
 				if row.queryAndHeader {
@@ -216,49 +244,70 @@ func TestConversationUploadLogsOnlyACommittedFilePickerUpload(t *testing.T) {
 				} else {
 					r.Header.Set(contracts.IdempotencyKeyHeader, fmt.Sprintf("upload-%d", at))
 				}
-				handler.ServeHTTP(w, r)
-			})
-			response := multipartRequest(t, web, path, fields, filename, mime, []byte(fileText), "alice")
+				response := httptest.NewRecorder()
+				handler.ServeHTTP(response, r)
+				if _, found := response.Result().Header[storedFilePickerUpload]; found {
+					t.Error("response carries private upload metadata")
+				}
+				return response, oneAccessLogLine(t, logged)
+			}
+			body, contentType := encode(t)
+			response, line := send(t, body, contentType)
 			if response.Code != wantStatus {
 				t.Fatalf("upload: status=%d, want %d: %s", response.Code, wantStatus, response.Body)
 			}
-			line := oneConversationActionLine(t, logged)
-			for _, forbidden := range []string{filename, fileText, unknownSource, "agent-token", "File-Picker"} {
-				if strings.Contains(line, forbidden) {
-					t.Errorf("access-log line %q carries %q", line, forbidden)
+			var created artifactUploadResponse
+			var want []string
+			if row.picked {
+				created = decodeBody[artifactUploadResponse](t, response)
+				want = []string{
+					"method=POST", "route=/api/v1/agents/{session_id}/artifacts", "path=" + base,
+					"caller_kind=user", "user_agent=Mozilla/5.0", "web_build=/assets/index-chooser.js", "status=201",
+					"upload_source=file-picker", "artifact_id=" + created.Artifact.ID, fmt.Sprintf("artifact_version=%d", created.Version.Number),
 				}
 			}
-			if !row.picked {
-				for _, field := range []string{"upload_source=", "artifact_id=", "artifact_version="} {
-					if strings.Contains(line, field) {
-						t.Errorf("unmarked upload logged %s: %s", field, line)
+			checkLine(t, line, want)
+			if row.replay {
+				t.Run("same-key replay", func(t *testing.T) {
+					// Reuse the encoded form. MultipartUpload does not fix the order of its fields.
+					again, line := send(t, body, contentType)
+					if again.Code != http.StatusCreated || !replayed(again) || !bytes.Equal(again.Body.Bytes(), response.Body.Bytes()) {
+						t.Fatalf("same-key upload did not replay the original 201: %d %s", again.Code, again.Body)
 					}
-				}
+					headers := again.Result().Header.Clone()
+					headers.Del(contracts.IdempotencyReplayedHeader)
+					if first := response.Result().Header; !maps.EqualFunc(headers, first, slices.Equal[[]string]) {
+						t.Errorf("replay headers = %v, want the original headers %v plus the replay header", again.Result().Header, first)
+					}
+					checkLine(t, line, want)
+				})
+			}
+			if !row.picked {
 				return
 			}
 
-			created := decodeBody[artifactUploadResponse](t, response)
+			t.Run("same key without the marker", func(t *testing.T) {
+				delete(fields, row.field)
+				changed, changedType := encode(t)
+				refusal, line := send(t, changed, changedType)
+				if refusal.Code != http.StatusUnprocessableEntity || responseCode(t, refusal) != "KEY_REUSED" || replayed(refusal) {
+					t.Fatalf("same-key upload without the marker = %d %s, want 422 KEY_REUSED without replay", refusal.Code, refusal.Body)
+				}
+				checkLine(t, line, nil)
+			})
+
 			var id, content string
-			var version int
+			var version, versions int
 			if err := database.Pool.QueryRow(t.Context(), `
-				select a.id::text, v.number, convert_from(v.content, 'UTF8')
+				select a.id::text, v.number, convert_from(v.content, 'UTF8'), count(*) over ()
 				from artifacts a join artifact_versions v on v.artifact_id = a.id
 				where a.session_id = $1 and a.name = $2 order by v.number desc limit 1
-			`, agentSession, filename).Scan(&id, &version, &content); err != nil {
+			`, agentSession, filename).Scan(&id, &version, &content, &versions); err != nil {
 				t.Fatalf("read stored upload: %v", err)
 			}
-			if id != created.Artifact.ID || version != 2 || version != created.Version.Number || content != fileText {
-				t.Fatalf("stored upload is %s version %d with content %q, response is %s version %d",
-					id, version, content, created.Artifact.ID, created.Version.Number)
-			}
-			for _, want := range []string{
-				"method=POST", "route=/api/v1/agents/{session_id}/artifacts", "path=" + base,
-				"caller_kind=user", "user_agent=Mozilla/5.0", "web_build=/assets/index-chooser.js", "status=201",
-				"upload_source=file-picker", "artifact_id=" + id, fmt.Sprintf("artifact_version=%d", version),
-			} {
-				if !slices.Contains(strings.Fields(line), want) {
-					t.Errorf("access-log line %q does not carry %q", line, want)
-				}
+			if id != created.Artifact.ID || version != 2 || version != created.Version.Number || content != fileText || versions != 2 {
+				t.Fatalf("after the retries, stored upload is %s version %d of %d with content %q, want %s version %d of 2 with content %q",
+					id, version, versions, content, created.Artifact.ID, created.Version.Number, fileText)
 			}
 		})
 	}
@@ -309,7 +358,7 @@ func TestDirectPersonSendLogsStoredMessageAndLiveViewSource(t *testing.T) {
 			if response.Code != row.wantStatus {
 				t.Fatalf("send: status=%d, want %d: %s", response.Code, row.wantStatus, response.Body)
 			}
-			line := oneConversationActionLine(t, logged)
+			line := oneAccessLogLine(t, logged)
 			if strings.Contains(line, body) || strings.Contains(line, unknownSource) {
 				t.Errorf("access-log line carries request text: %s", line)
 			}
