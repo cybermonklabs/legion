@@ -411,9 +411,10 @@ func TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed(t *testing.T) {
 
 	// The architect's condition on plan departure 16
 	// (dispatch://INFRA-6168/comment/13cf7988-37c2-4a4b-8e81-b56aaf9f6284): dispatch_app holds no
-	// privilege on main's three search coverage tables: a read and a write of each, and a use of the
-	// delta table's identity sequence, under a viewer that sees every project are refused (42501),
-	// so no request reads a total of every project.
+	// privilege on main's three search coverage tables, nor on the other tables of class X, which
+	// hold rows of every project: a read and a write of each, and a use of the delta table's
+	// identity sequence, under a viewer that sees every project are refused (42501), so no request
+	// reads a total or a row of every project.
 	t.Run("the_deployment_wide_coverage_tables_refuse_the_request_role", func(t *testing.T) {
 		request := f.requestPool(t)
 		for _, table := range deploymentWideCoverageTables {
@@ -426,7 +427,7 @@ func TestRequestPoolRunsAsNoBypassRLSRoleAndFailsClosed(t *testing.T) {
 				t.Fatalf("read %s's privileges on %s: %v", requestRole, table, err)
 			}
 			if granted {
-				t.Errorf("%s holds a privilege on %s, want none: it counts the items of every project", requestRole, table)
+				t.Errorf("%s holds a privilege on %s, want none: it holds rows of every project", requestRole, table)
 			}
 			refused := func(what string, err error) {
 				t.Helper()

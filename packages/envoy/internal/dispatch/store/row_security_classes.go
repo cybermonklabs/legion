@@ -81,7 +81,8 @@ const (
 	// RowSecurityThroughSearchRecord (SH): through the search record the row names.
 	RowSecurityThroughSearchRecord RowSecurityClass = "SH"
 	// RowSecurityNoPrivilege (X): no policy, row security off, and no privilege for dispatch_app,
-	// which the role migration revokes: the old build's deployment-wide coverage counters.
+	// which the role migration revokes: the old build's deployment-wide coverage counters, and the
+	// tables of every project's rows that only the system pool touches in this release.
 	RowSecurityNoPrivilege RowSecurityClass = "X"
 	// RowSecurityNone (N): no policy; row security stays off.
 	RowSecurityNone RowSecurityClass = "N"
@@ -148,6 +149,7 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"search_term_totals":             {RowSecurityProject, reasonOwnProject},
 	"near_copy_checks":               {RowSecurityProject, reasonOwnProject},
 	"spec_check_results":             {RowSecurityProject, reasonOwnProject},
+	"spec_check_run_reads":           {RowSecurityProject, reasonOwnProject},
 	"project_access":                 {RowSecurityProject, reasonOwnProject},
 	"project_role_holder_marks":      {RowSecurityProject, reasonOwnProject},
 	"legion_settings":                {RowSecurityProject, reasonOwnProject},

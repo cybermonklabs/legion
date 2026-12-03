@@ -13,20 +13,17 @@
 -- the projects its filters named and the results it was shown, under its caller as the access log
 -- names it (caller_kind, caller_id). A row is visible only to the viewer who made it, and only
 -- within the projects that viewer still sees:
--- - dispatch_search_record_made_by_viewer is the viewer who made it, as workflow_nodes' rule
---   tells the viewer that made a node (dispatch_workflow_node_visible): a session's search by the
---   viewer's session, a person's (accesslog.KindUser), a personal token's (KindToken, by its
---   owner) and a broker token's that names a person (KindBrokerToken) by the viewer's person,
---   each login compared in its canonical form (dispatch_canonical_login). A caller that names no
---   person and no session - a broker token of a service (service:) or of a results run
---   (ci-results:), a service token, the shared token, an anonymous request - names no viewer, so
---   its record is held to its projects alone, as the read route's rule (api's
---   searchRecordSeenSQL) adds no caller rule for it. It reads the viewer's settings alone, so it
---   runs as its invoker.
--- - dispatch_search_record_maker_is_viewer is the strict form of that match: the viewer's session
---   for a session's search, and the viewer's person for a person's, a personal token's and a
---   broker token's that names a person, and false for a caller that names no viewer. It reads the
---   viewer's settings alone, so it runs as its invoker.
+-- - dispatch_search_record_maker_is_viewer, the strict match, is the viewer who made it, as
+--   workflow_nodes' rule tells the viewer that made a node (dispatch_workflow_node_visible): a
+--   session's search by the viewer's session, and a person's (accesslog.KindUser), a personal
+--   token's (KindToken, by its owner) and a broker token's that names a person (KindBrokerToken)
+--   by the viewer's person, each login compared in its canonical form (dispatch_canonical_login).
+--   dispatch_search_record_made_by_viewer, the wide match, is the strict match or a caller that
+--   names no person and no session - a broker token of a service (service:) or of a results run
+--   (ci-results:), a service token, the shared token, an anonymous request - which names no
+--   viewer, so its record is held to its projects alone, as the read route's rule (api's
+--   searchRecordSeenSQL) adds no caller rule for it. Both read the viewer's settings alone, so
+--   both run as their invoker.
 -- - dispatch_search_record_visible adds the projects, as searchRecordSeenSQL holds a reader to
 --   them: each key the filters name (the kept projects and number_project) is one the viewer
 --   sees, or, for an open viewer, a key that names no private project; a record whose search
@@ -72,17 +69,6 @@
 -- rewritten or refused, and the census answers 0. Rollback is an image rollback: the release
 -- before this one runs as the owner and meets no policy, and calls none of the functions.
 
-create function public.dispatch_search_record_made_by_viewer(caller_kind text, caller_id text) returns boolean
-language sql stable parallel safe
-as $$
-	select coalesce(case
-		when $1 = 'session' then $2 = public.dispatch_viewer_session()
-		when $1 in ('user', 'token') then public.dispatch_canonical_login($2) = public.dispatch_viewer_person()
-		when $1 = 'broker-token' then starts_with($2, 'service:') or starts_with($2, 'ci-results:')
-			or public.dispatch_canonical_login($2) = public.dispatch_viewer_person()
-		else true end, false)
-$$;
-
 create function public.dispatch_search_record_maker_is_viewer(caller_kind text, caller_id text) returns boolean
 language sql stable parallel safe
 as $$
@@ -92,6 +78,15 @@ as $$
 		when $1 = 'broker-token' then not (starts_with($2, 'service:') or starts_with($2, 'ci-results:'))
 			and public.dispatch_canonical_login($2) = public.dispatch_viewer_person()
 		else false end, false)
+$$;
+
+create function public.dispatch_search_record_made_by_viewer(caller_kind text, caller_id text) returns boolean
+language sql stable parallel safe
+as $$
+	select public.dispatch_search_record_maker_is_viewer($1, $2) or coalesce(case
+		when $1 in ('session', 'user', 'token') then false
+		when $1 = 'broker-token' then starts_with($2, 'service:') or starts_with($2, 'ci-results:')
+		else true end, false)
 $$;
 
 create function public.dispatch_search_record_visible(filters jsonb, caller_kind text, caller_id text) returns boolean
