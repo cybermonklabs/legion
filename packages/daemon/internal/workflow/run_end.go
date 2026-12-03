@@ -128,16 +128,17 @@ func (e *Engine) SettleFact(ctx context.Context, tx pgx.Tx) error {
 // the step a move made ready in the same act waits behind the steps that waited longer. The issues
 // of keys, each issue the fact wrote, that hold a step that waits for its agent are read first, in
 // one query for them all (record.Store.IssuesWithAgentWaiters), so a fact that leaves no step
-// waiting reads nothing more. For each of them, in the order the fact wrote them, the step of a
-// running task that waited longest for each agent (record.Store.AgentWaiters) is started where no
-// running step of the issue holds its agent (handOn). An issue the record does not hold has no step
-// to start, and the hand-on goes on to the next. An issue of a tree that lingers starts nothing, as
-// no move does there. An issue in awaiting_children hands agents on to the tasks that hold no start
-// of the wait: where the plan's tasks hold starts of their own (record.StoredPlan.HoldsStarts), a
-// running task that holds none works on at its own place while the issue waits on another task's
-// start (record.StandingOfTask). Only a waiting step whose own start the wait holds is skipped
-// (handOn): the return out of awaiting_children starts it then (ReturnFromChildren, Engine.start),
-// and the settle of that return hands any freed agent on.
+// waiting reads nothing more. For each of them, in the order the fact wrote them, each step of a
+// running task that waits for its agent, the one that waited longest first
+// (record.Store.AgentWaiters), is started where no running step of the issue holds its agent
+// (handOn). An issue the record does not hold has no step to start, and the hand-on goes on to the
+// next. An issue of a tree that lingers starts nothing, as no move does there. An issue in
+// awaiting_children hands agents on to the tasks that hold no start of the wait: where the plan's
+// tasks hold starts of their own (record.StoredPlan.HoldsStarts), a running task that holds none
+// works on at its own place while the issue waits on another task's start (record.StandingOfTask).
+// Only a waiting step whose own start the wait holds is skipped (handOn): the return out of
+// awaiting_children starts it then (ReturnFromChildren, Engine.start), and the settle of that
+// return hands any freed agent on.
 func (e *Engine) handOnAgents(ctx context.Context, tx pgx.Tx, keys []string) error {
 	if len(keys) == 0 {
 		return nil
@@ -171,15 +172,7 @@ func (e *Engine) handOnAgents(ctx context.Context, tx pgx.Tx, keys []string) err
 		if lingers {
 			continue
 		}
-		tried := make(map[claim.Agent]struct{}, len(waiting))
 		for _, step := range waiting {
-			if step.Agent == "" {
-				continue
-			}
-			if _, seen := tried[step.Agent]; seen {
-				continue
-			}
-			tried[step.Agent] = struct{}{}
 			if err := e.handOn(ctx, tx, key, step.Task); err != nil {
 				return err
 			}
