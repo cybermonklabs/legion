@@ -11,9 +11,10 @@ In [the timed-out daemon job](https://github.com/cybermonklabs/legion/actions/ru
 75-minute limit before any Go test ran. A [later run of the same job](https://github.com/cybermonklabs/legion/actions/runs/47030830316/job/143995405758)
 reported that tmux was already installed, spent 5 s in the old installer, and passed.
 
-The daemon and Pi Envoy jobs skip apt when `tmux -V` succeeds. Otherwise they update, install,
-and run `tmux -V` again. The five-minute limit covers the whole step so a stalled mirror fails
-setup early instead of holding the job until its own timeout.
+The tmux setup steps skip apt when `tmux -V` succeeds. Otherwise they update, install, and run
+`tmux -V` again. The five-minute limit covers the whole step so a stalled mirror fails setup
+early instead of holding the job until its own timeout. Race leg 4 still runs its separately
+bounded PostgreSQL setup.
 
 ## Why the race step is a job of its own
 

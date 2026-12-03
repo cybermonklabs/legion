@@ -60,6 +60,7 @@ jobs:
       # extensions/tmux-place-omp.test.ts runs that binary in a pane of a tmux server of its own,
       # the only way the place a session registers can be read from the session itself, and refuses
       # on GitHub Actions without a tmux.
+      # why: .github/ci-notes/ci-job-daemon-go.md#why-tmux-setup-checks-the-runner-first
       - name: Install tmux
         timeout-minutes: 5
         run: |
