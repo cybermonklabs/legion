@@ -22,7 +22,7 @@ type Model struct {
 	Faults        []Fault
 	Inputs        []Input
 	Depths        map[string]Depth
-	root          string // The repository root with its symlinks resolved, for the link targets.
+	root          string
 }
 
 // LinkTargets returns every repository path the resolution of each of paths passes through, where
@@ -145,13 +145,14 @@ type Fault struct{ Name, Patch, Violates, Stage, Timeout string }
 type Input struct {
 	Path, Depth, Use, Family, Timeout string
 	Generate                          []string
-	GeneratorFiles                    []string // Repository files named in generate.
+	GeneratorFiles                    []string
 	Shards                            int
 }
 
 type Depth struct {
 	Simulate, Exhaustive *Search
-	Seeds                []string // Go test seeds in decimal.
+	Faults               *FaultModule
+	Seeds                []string
 	Cases                json.Number
 	Fuzz, Limit          string
 	Legs                 []Leg // The depth's stages in CI legs that run side by side, or none.
@@ -180,11 +181,18 @@ type Search struct {
 	Timeouts map[string]string
 }
 
+// FaultModule is a depth's Quint fault module (decision 25): one simulator call over Main's Module
+// decides each planted fault by its FaultWitness, with the depth's simulate seed.
+type FaultModule struct {
+	Main, Module   string
+	Samples, Steps json.Number // The depth's simulate bounds where the manifest omits them.
+}
+
 // Models returns the validated settings used by the runner, in manifest order.
 func (m Manifest) Models() []Model {
 	root, err := filepath.EvalSymlinks(m.root)
 	if err != nil {
-		root = "" // LinkTargets then finds none.
+		root = ""
 	}
 	return objects(m.models, func(o object) Model {
 		q, l, depths := o.obj("quint"), o.obj("lean"), o.obj("depths")
@@ -244,11 +252,16 @@ func runnerDepth(o object) Depth {
 		n, _ := ParseSeed(seed) // Load already checked the syntax and range.
 		seeds[i] = strconv.FormatUint(n, 10)
 	}
+	var faults *FaultModule
+	if o.has("faults") {
+		f := effectiveFaults(o)
+		faults = &FaultModule{Main: f.text("main"), Module: f.text("module"), Samples: number(f, "samples"), Steps: number(f, "steps")}
+	}
 	var legs []Leg
 	if o.has("legs") {
 		legs = array(o, "legs", func(l object) Leg { return Leg{Name: l.text("name"), Stages: texts(l, "stages")} })
 	}
-	return Depth{Simulate: search("simulate"), Exhaustive: search("exhaustive"), Seeds: seeds, Cases: number(o, "cases"), Fuzz: o.text("fuzz"), Limit: o.text("limit"), Legs: legs}
+	return Depth{Simulate: search("simulate"), Exhaustive: search("exhaustive"), Faults: faults, Seeds: seeds, Cases: number(o, "cases"), Fuzz: o.text("fuzz"), Limit: o.text("limit"), Legs: legs}
 }
 
 func objects[T any](values []any, convert func(object) T) []T {

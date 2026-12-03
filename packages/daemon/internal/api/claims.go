@@ -54,7 +54,10 @@ type Supervisor interface {
 // launch minted may be the controller capability `legion controller start` fetched, which
 // registers the project's controller (registerController), and only under `controller:
 // operator`: a daemon that launches its own controller registers no other, so such a token is the
-// unknown one it is.
+// unknown one it is. A claim of a role the deployment defines that registers from a plugin below
+// deploymentRolesContract's entry, where no relaunch can move it onto a plugin that reads the
+// claim's role in the answer, is refused before its machine records anything
+// (refusedDeploymentRole).
 func (s *server) register(w http.ResponseWriter, r *http.Request) {
 	var req claim.RegisterRequest
 	if !s.readRegisterBody(w, r, &req) || !s.requireFields(w, r,
@@ -93,6 +96,13 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 		s.registerLaunchedController(w, r, req, launch, m)
 		return
 	}
+	// The answer's `role` is the claim's own role, and the role cannot be left out of it, as the
+	// state's band leaves out a stranded claim of a role the deployment defines. So a plugin that
+	// cannot read such a role is refused here, before the machine is asked, so that a refused
+	// registration stores no capability and enrolls nothing (refusedDeploymentRole).
+	if s.refusedDeploymentRole(w, r, m.Claim(), launch, req.PluginContract) {
+		return
+	}
 	secret := rand.Text()
 	// The decision is the machine's and runs to its end, or to the daemon's stop: a caller that hangs
 	// up mid-request does not get to leave a registration half-recorded.
@@ -123,6 +133,44 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 		PromptAgents: s.promptAgentsList(),
 		Replaces:     replacedSession(c, req.SessionID),
 	})
+}
+
+// refusedDeploymentRole answers the registration of c, the claim of launch, from a plugin of
+// contract pluginContract with a 409 that plugin reads, and reports true, where the plugin cannot
+// read c's role in the answer and no relaunch can move the process onto a plugin that can. A
+// plugin below deploymentRolesContract's entry reads a registration's `role` with an enumeration
+// of Legion's six (floorRole), so it refuses the whole answer for a role the deployment defines.
+// Such a registration is stale, and its machine refuses it itself and relaunches the process onto
+// the current plugin, which reads the role, unless no relaunch can move the process's plugin: a
+// claim whose launch installs no plugin, whose plugin is its pod image's own, and every claim of a
+// daemon that can relaunch onto no plugin (supervise's staleRegistration, which lets the
+// registration stand there). Those two are refused here, and the Warn line and the sentence name
+// the remedy: a newer pod image, or a plugin source in `runtime.kubernetes.plugins`. The plugin's
+// own declaration is read, not its header: a plugin states the same number in the header from
+// shapedAnswersContract on, and one below that states none.
+func (s *server) refusedDeploymentRole(w http.ResponseWriter, r *http.Request, c supervise.Claim, launch BootToken,
+	pluginContract int) bool {
+	first := entryNumber(deploymentRolesContract)
+	if floorRole(c.Role) || pluginContract >= first {
+		return false
+	}
+	var remedy string
+	switch {
+	case s.noPluginInstall != nil && s.noPluginInstall(c):
+		remedy = "this claim's launch installs no plugin, so a newer pod image brings one"
+	case !s.pluginRelaunchable:
+		remedy = "this daemon relaunches onto no plugin until runtime.kubernetes.plugins names one"
+	default:
+		return false
+	}
+	s.log.Warn("api: refused the registration of a role of the deployment from a plugin below "+
+		"the contract that reads such a role", "claim", c.Token, "role", c.Role,
+		"generation", launch.Generation, "pluginContract", pluginContract, "contract", first,
+		"remedy", remedy)
+	s.refuse(w, r, http.StatusConflict, fmt.Sprintf("the role %s is one this deployment defines, "+
+		"and the plugin speaks daemon API contract %d, which reads a claim's role as one of Legion's "+
+		"six; a plugin of contract %d or later registers it, and %s", c.Role, pluginContract, first, remedy))
+	return true
 }
 
 // replacedSession is the session a registration of session on claim c replaces, which the answer
