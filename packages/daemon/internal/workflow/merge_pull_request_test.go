@@ -319,7 +319,7 @@ func openCheckOfMerge(ctx context.Context, tx pgx.Tx, e *Engine, child record.Is
 	if err != nil {
 		return err
 	}
-	path, err := e.checkPathAtClose(ctx, tx, child, pr)
+	path, err := e.checkPathAtClose(ctx, tx, pr)
 	if err != nil {
 		return err
 	}

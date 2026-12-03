@@ -3340,10 +3340,10 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 	// session, and the start waits for none of them.
 	//
 	// If GitHub already merged the pull request when the issue reaches merging, no merger starts and
-	// the merge can close the issue, unless it went into a known non-default branch (closeMerged,
-	// mergedIntoNonDefaultBase), in which case the issue stays in merging until a person or the
-	// architect writes done and ends the standing step. The close is closeMergedTelling's rather
-	// than a second transition's because a merged issue's close waits for the issues beneath it
+	// the merge can close the issue, unless it was recorded as a merge into another issue's
+	// branch. Then the issue stays in merging until a person or the architect writes done
+	// and ends the standing step. closeMergedTelling does
+	// the close rather than a second transition because it waits for the issues beneath it
 	// still in the workflow (for a root, the rest of its tree). An issue that arrives there and
 	// waits must be told why: the notice its architect got at the merge could not say it, since the
 	// issue was elsewhere then. The move reads merging's rule (record.MergedInMerging) at the phase it enters.
@@ -3377,6 +3377,9 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, s TaskScope, trigger
 		return err
 	}
 	if mergedAlready {
+		if pr.MergedIntoIssueBase {
+			return nil
+		}
 		return e.closeMergedTelling(ctx, tx, s, pr)
 	}
 	// The issue leaves the workflow where its tasks put it in done (putScope): the move of the
