@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -38,7 +39,7 @@ const Past = 20 * time.Second
 // delay short spans of their own, since every end of a helper spends both after the bound, so a
 // row reads an end in a second or two rather than in the product's. All three are variables of
 // the whole test binary, so t may not be parallel: t.Setenv, which refuses a parallel test, holds
-// it to that.
+// it to that. Subtests of t may run beside each other under the bounds t gave.
 func Bound(t *testing.T, op string, span time.Duration) {
 	t.Helper()
 	t.Setenv("LEGION_PANEUSERTEST_BOUND", op)
@@ -95,9 +96,9 @@ func StandIn(t *testing.T, account paneuser.Account, body string) *Helper {
 	script := "#!/bin/sh\n" +
 		"if [ \"$3\" = " + paneuser.OpEnd + " ]; then\n" +
 		"export " + endEnv + "=1 " + graceEnv + "=" + procgroup.StopGraceNow().String() + " " + delayEnv + "=" + procgroup.WaitDelayNow().String() + "\n" +
-		"exec " + quoted(self) + "\n" +
+		"exec " + shellprefix.Literal(self) + "\n" +
 		"fi\n" +
-		"echo $$ >" + quoted(h.pids) + "\n" + body
+		"echo $$ >" + shellprefix.Literal(h.pids) + "\n" + body
 	if err := execfile.Write(legion, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -175,13 +176,10 @@ func WritesAnEndlessLine(lines ...string) string {
 func written(lines []string) string {
 	var script strings.Builder
 	for _, line := range lines {
-		script.WriteString("printf '%s\\n' " + quoted(line) + "\n")
+		script.WriteString("printf '%s\\n' " + shellprefix.Literal(line) + "\n")
 	}
 	return script.String()
 }
-
-// quoted is value as one single-quoted shell word.
-func quoted(value string) string { return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'" }
 
 // Ended runs act, which sends op through a stand-in, and answers its error, failing t unless act
 // answered within op's bound and Past.

@@ -1109,11 +1109,11 @@ func TestVisibilityRefusesRateLimitBeyondTheWaitBound(t *testing.T) {
 }
 
 // A guard whose environment names no XDG_STATE_HOME keeps its answers under the home's own state
-// directory, `$HOME/.local/state` (StateHome), rather than keeping none: a tmux pane inherits the
-// operator's environment, which need name no state home, and a guard that kept nothing there
-// would read every destination's visibility from GitHub again on every write. A relative
-// XDG_STATE_HOME is read as unset, as the XDG base directory specification has it, so it keeps
-// them there too rather than beside the directory the guard was started in.
+// directory, `$HOME/.local/state` (xdgstate.StateHome), rather than keeping none: a tmux pane
+// inherits the operator's environment, which need name no state home, and a guard that kept
+// nothing there would read every destination's visibility from GitHub again on every write. A
+// relative XDG_STATE_HOME is read as unset, as the XDG base directory specification has it, so it
+// keeps them there too rather than beside the directory the guard was started in.
 func TestTheVisibilityCacheFallsBackToHomeLocalState(t *testing.T) {
 	const slug = "invented-org/invented-repo"
 	for _, tc := range []struct {

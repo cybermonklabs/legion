@@ -16,6 +16,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"github.com/sjawhar/legion/daemon/internal/backoff"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 )
 
@@ -103,13 +104,8 @@ func sessionGone(ctx context.Context, session, uid int, span time.Duration) bool
 		if err == nil && left == 0 {
 			return true
 		}
-		if time.Now().After(deadline) || ctx.Err() != nil {
+		if time.Now().After(deadline) || backoff.Sleep(ctx, endPoll) != nil {
 			return false
-		}
-		select {
-		case <-ctx.Done():
-			return false
-		case <-time.After(endPoll):
 		}
 	}
 }
@@ -117,14 +113,23 @@ func sessionGone(ctx context.Context, session, uid int, span time.Duration) bool
 // signalSession sends each of signals, in order, to every process of uid's in session, and
 // answers how many it found; with no signals it only counts them.
 func signalSession(session, uid int, signals ...syscall.Signal) (int, error) {
-	entries, err := os.ReadDir("/proc")
+	dir, err := os.Open("/proc")
+	if err != nil {
+		return 0, fmt.Errorf("list the processes of /proc: %w", err)
+	}
+	names, err := dir.Readdirnames(-1)
+	_ = dir.Close()
 	if err != nil {
 		return 0, fmt.Errorf("list the processes of /proc: %w", err)
 	}
 	found := 0
-	for _, entry := range entries {
-		pid, err := strconv.Atoi(entry.Name())
-		if err != nil || pid <= 1 {
+	for _, name := range names {
+		pid, err := strconv.Atoi(name)
+		if err != nil || pid <= 1 || !inSessionOf(pid, session, uid) {
+			continue
+		}
+		if len(signals) == 0 {
+			found++
 			continue
 		}
 		if signalled, err := signalMember(pid, session, uid, signals); err != nil {
@@ -136,11 +141,11 @@ func signalSession(session, uid int, signals ...syscall.Signal) (int, error) {
 	return found, nil
 }
 
-// signalMember sends signals to pid where it is a process of uid's in session, and answers
-// whether it is. The pidfd is opened before /proc is read, so where pid has since gone and its
-// number been taken by another process, the read is of that process and the signal reaches
-// neither: a pidfd names the process it was opened on. A kernel with no pidfd (ENOSYS) is
-// signalled by pid, read first.
+// signalMember sends signals to pid, which a read of /proc just found to be a process of uid's
+// in session, where it still is one, and answers whether it is. The pidfd is opened before
+// /proc is read again, so where pid has since gone and its number been taken by another
+// process, that read is of that process and the signal reaches neither: a pidfd names the
+// process it was opened on. A kernel with no pidfd (ENOSYS) is signalled by pid, read first.
 func signalMember(pid, session, uid int, signals []syscall.Signal) (bool, error) {
 	fd, err := unix.PidfdOpen(pid, 0)
 	switch {

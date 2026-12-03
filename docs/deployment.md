@@ -1554,8 +1554,10 @@ These are the steps of the boot that read such a directory, and none of them sto
 - The read for a clone an earlier daemon made, in `repos/github.com`, `workspaces` and `reviews` (`refuseWhatThePaneUserDoesNotOwn`), refuses only what no pane can make, as the paragraph above says, and passes everything else.
 
 - The boot gate runs Oh My Pi as the pane user over the Oh My Pi profile under that user's `HOME`, the profile every pane loads and can write: the check of each role's overlays, then the plugin verification.
-  Where it refuses, the boot logs one warning that gives the gate's reason, and goes on.
-  Each launch then runs the whole gate again as the pane user before its pane starts, with one attempt of the load probe and no wait for a transient failure to pass, under a bound of its own that the list of acts below gives.
+  It makes one attempt of the load probe, with no wait for a transient failure to pass, under the bound that the list of acts below gives, so a pane whose probe hangs, or that stops the gate's helper, holds the boot no longer than that bound.
+  Where it refuses or reaches that bound, the boot logs one warning that gives the gate's reason, and goes on.
+  Each launch then runs the whole gate again as the pane user before its pane starts, the same way and under the same bound.
+  Launches that ask while a run of the gate is in flight wait together for the one run that starts once it ends, so launches that ask at once, as every claim does on a boot that relaunches them all, start two runs between them at most, and each takes the answer of a run that began after it asked.
   A launch it refuses starts nothing and fails with the gate's reason, as a launch the runtime refuses fails, so the claim keeps that reason as its last start failure.
   Once the profile loads Legion's plugins again, the next launch passes, with no restart.
 
@@ -1720,10 +1722,9 @@ The acts, the op each sends and its bound:
 
 - The boot's fix-up of every shared clone's credential helper (`configure-credential`): ten minutes.
 
-- The boot gate's whole plugin verification (`gate`): one hour, which holds the gate's own retries of a transient failure at the default `slow_command_timeout_seconds` for 45 minutes; a gate still failing transiently at the bound has refused, which the boot logs and goes on past.
-
-- A launch's own run of the boot gate (`gate`): `slow_command_timeout_seconds` and one minute, six minutes at the default, a deadline the daemon sets that comes before the op's hour.
-  It holds the one load probe that run makes under the probe budget, sudo's start, the manifest reads and the stop of the probe's process group, and a launch it ends there fails, naming that bound.
+- Each run of the boot gate's whole plugin verification, the boot's and each launch's (`gate`): `slow_command_timeout_seconds` and one minute, six minutes at the default, a deadline the daemon sets for the one attempt of the load probe that each run makes.
+  It holds that load probe under the probe budget, sudo's start, the manifest reads and the stop of the probe's process group; the boot logs a run it ends there and goes on, and a launch it ends there fails, naming that bound.
+  The op's own bound, one hour, comes first only where `slow_command_timeout_seconds` is 59 minutes or more.
 
 - The boot's proof of the sudo rule and its question of which of the daemon's files the pane user reads (`self-test` and `can-read`): one minute each, or `slow_command_timeout_seconds` where that is less.
 

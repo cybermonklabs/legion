@@ -22,8 +22,8 @@ import (
 // takes only a directory that holds a `.git` directory and is named for a repository, passes
 // every other entry with one line naming it, and fills the record from the clone beside it. It
 // reads nothing inside a clone, so an empty `.git` and a broken `.git/config` are clones to it,
-// which no line names. With no pane user it reads the clones as it does at main, and stops the
-// boot where that read stops it.
+// which no line names. With no pane user every entry there is the daemon's own, and the backfill
+// stops the boot where its read of them stops.
 func TestTheBackfillUnderAPaneUserPassesWhatAPaneLeftBelowTheClones(t *testing.T) {
 	t.Parallel()
 	if _, err := os.Stat(realGit); err != nil {
@@ -56,16 +56,18 @@ func TestTheBackfillUnderAPaneUserPassesWhatAPaneLeftBelowTheClones(t *testing.T
 				client := &listingDispatch{summaries: []dispatch.IssueSummary{{Key: "LEGION-301", ResolvedRepo: "acme/widgets"}}}
 				var logs syncBuffer
 
-				left, err := backfillRepositories(ctx, pool, record.NewStore(), client, "LEGION", state, paneUser,
-					newDefaultBranches(roleTokens{}, nil, github.url, defaultBranchTTL, time.Now), ghrepo.Renames{}, productionRepositoryReads(),
-					slog.New(slog.NewTextHandler(&logs, nil)))
+				left, err := backfillRepositories(ctx, repositoryBackfill{
+					pool: pool, records: record.NewStore(), client: client, project: "LEGION", stateDir: state, paneUser: paneUser,
+					named: newDefaultBranches(roleTokens{}, nil, github.url, defaultBranchTTL, time.Now), reads: productionRepositoryReads(),
+					log: slog.New(slog.NewTextHandler(&logs, nil)),
+				})
 
 				if !paneUser {
 					switch {
-					case entry.backfillMainRefuses && err == nil:
-						t.Errorf("the backfill with no pane user went on over %s, want the boot stopped, as at main", entered)
-					case !entry.backfillMainRefuses && err != nil:
-						t.Errorf("the backfill with no pane user stopped the boot over %s: %v; want it to go on, as at main", entered, err)
+					case entry.backfillRefusesWithNoPaneUser && err == nil:
+						t.Errorf("the backfill with no pane user went on over %s, want the boot stopped: with no pane user every entry there is the daemon's own", entered)
+					case !entry.backfillRefusesWithNoPaneUser && err != nil:
+						t.Errorf("the backfill with no pane user stopped the boot over %s: %v; want it to go on, as a backfill with no pane user goes on past such an entry", entered, err)
 					}
 					return
 				}

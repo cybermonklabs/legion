@@ -495,7 +495,8 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 				return err
 			}
 			// Under a pane user the gate reads that user's Oh My Pi profile, which every pane
-			// loads and can write, and a pane cannot stop a boot: the refusal is one line, and
+			// loads and can write, and a pane cannot stop a boot: the gate made one attempt under
+			// a deadline of its own (verifyBeforeLaunch), its refusal or its end is one line, and
 			// each launch runs the gate again before its pane starts, failing with the same reason
 			// until the profile is put right (prepareTmux's launchGate).
 			log.Warn("legion daemon: the boot gate as the pane user refused, and the boot goes on; each launch runs the gate again as that user before its pane starts, and fails with this reason until the pane user's Oh My Pi profile is put right (docs/deployment.md, \"Running panes as their own user\")",
@@ -1579,12 +1580,14 @@ type plan struct {
 	newRuntime runtimeFactory
 	// gate is the plugin gate run before anything is opened (pluginGate); nil under a runtime with
 	// no host Oh My Pi, and for a replaced runtime without one. Its refusal stops the boot, but
-	// under a pane user, whose Oh My Pi profile a pane writes, the boot logs it and goes on (run).
+	// under a pane user, whose Oh My Pi profile a pane writes, it makes one attempt of the load
+	// probe under a deadline of its own (verifyBeforeLaunch), and the boot logs its refusal and
+	// goes on (run).
 	gate func(ctx context.Context) error
 	// launchGate is the gate as each launch under a pane user runs it again before its pane starts
-	// (prepareTmux), first of every launch of the tmux runtime (tmux.Options.LaunchGate); nil with
-	// no pane user, whose boot the gate's refusal stops instead, for a replaced runtime, and under
-	// kubernetes.
+	// (prepareTmux), launches that ask at once sharing a run (sharedGate), first of every launch of
+	// the tmux runtime (tmux.Options.LaunchGate); nil with no pane user, whose boot the gate's
+	// refusal stops instead, for a replaced runtime, and under kubernetes.
 	launchGate func(ctx context.Context) error
 	// probe proves the runtime's worker image once the runtime is built and before the daemon is
 	// ready, so before a daemon without the workflow records its boot and after one with it did
@@ -1977,27 +1980,35 @@ func prepareTmux(cfg config.Config, log *slog.Logger, o overrides, dispatchToken
 		}
 		image := capabilities.Image{Launch: omplaunch.WithPrefix(cfg.OmpLaunchPrefix, invocation), Shown: omplaunch.WithPrefixShown(cfg.OmpLaunchPrefix, invocation),
 			Prefix: cfg.OmpLaunchPrefix, Env: environPairs(env), WorkDir: probesIn, PaneUser: reads.pane}
+		// Under a pane user every run of the gate, the boot's as each launch's, makes one attempt
+		// of the load probe under a deadline of its own (verifyBeforeLaunch): the profile it
+		// reads is one a pane writes, so the boot logs a refusal and goes on (run), and a pane
+		// whose probe hangs, or that stops the gate's helper, holds the boot no longer than that
+		// one attempt. With no pane user the boot's gate waits a transient failure out
+		// (bootprobe.Daemon) and its refusal stops the boot.
+		verify := gate.verify
+		if reads.pane != nil {
+			verify = gate.verifyBeforeLaunch
+		}
 		// The role overlays first: a cheap read whose refusal names the operator's file, before the
 		// plugin gate's slower load probes.
 		p.gate = func(ctx context.Context) error {
 			if err := checkPaneRoleOverlays(ctx, cfg, image, log); err != nil {
 				return err
 			}
-			return gate.verify(ctx)
+			return verify(ctx)
 		}
 		if reads.pane != nil {
 			// Under a pane user the boot goes on past a gate that refuses (run), so each launch
 			// runs the whole gate again as that user before its pane starts: the overlays' check,
-			// each of its runs under the run op's own bound, then one attempt of the load probe
-			// under a deadline of its own (verifyBeforeLaunch). A launch whose pane would not
-			// load Legion's plugins fails with the gate's reason, and one after the profile is put
-			// right starts, with no restart.
+			// each of its runs under the run op's own bound, then the one attempt of the load
+			// probe. Launches that ask while a run is in flight share the next run (sharedGate),
+			// so the boot that relaunches every claim does not run the gate once per claim at once.
+			// A launch whose pane would not load Legion's plugins fails with the gate's reason,
+			// and one after the profile is put right starts, with no restart.
+			launches := &sharedGate{gate: p.gate}
 			p.launchGate = func(ctx context.Context) error {
-				err := checkPaneRoleOverlays(ctx, cfg, image, log)
-				if err == nil {
-					err = gate.verifyBeforeLaunch(ctx)
-				}
-				if err != nil {
+				if err := launches.run(ctx); err != nil {
 					return fmt.Errorf("the boot gate, run again as the pane user before this launch, refused it: %w", err)
 				}
 				return nil
@@ -2011,8 +2022,7 @@ func prepareTmux(cfg config.Config, log *slog.Logger, o overrides, dispatchToken
 			}
 			return state
 		}
-		p.newRuntime = tmuxRuntime(cfg, p.project, launchers, providerEnvDir, dispatchTokenFile, reads, p.repositories.servesRepository, p.installed, p.left,
-			p.deploymentApps, p.launchGate, log)
+		p.newRuntime = tmuxRuntime(cfg, p, launchers, providerEnvDir, dispatchTokenFile, reads, log)
 	}
 	return nil
 }
@@ -2112,22 +2122,24 @@ func launchVariants(st *store.Store, declared []config.Experiment, stateDir stri
 // the bundle reads at every build (appauth.Manager.InstalledOwners: from GitHub each time under
 // the App's JWT; in token mode the App's token_command's release of every installation, which may
 // be that of a run that finished up to appauth's finishedRunKeep before) and no repository list
-// bounds, and over served, the rename rule's answer of whether a repository is served
-// (repositories.servesRepository), with gh, the real gh boot resolved
+// bounds, and over the rename rule's answer of whether a repository is served
+// (p.repositories.servesRepository), with gh, the real gh boot resolved
 // (daemonTools, reads.tools), the one each pane's `legion gh` runs, and the repository each
 // claim's issue works (claimRepository over the workflow's repository), which an adopted pane's
 // gh bundle is built for, whose directory (ghconfig.RouteDir) is the bundle's default; a daemon
-// with no GitHub Apps hands the runtime none, and its panes hold no gh files. deployed is
-// plan.deploymentApps. launchGate, nil for none, is what the runtime runs first of every launch
-// (plan.launchGate, tmux.Options.LaunchGate). The private server's environment is scrubbed before
-// anything is launched on it.
+// with no GitHub Apps hands the runtime none, and its panes hold no gh files. The records the
+// credentials write and the deployment's Apps are p's (plan.installed, plan.left,
+// plan.deploymentApps). p.launchGate, nil for none, is what the runtime runs first of every
+// launch (tmux.Options.LaunchGate). Each of p's fields is read when tmuxRuntime is called, not
+// when the factory runs. The private server's environment is scrubbed before anything is
+// launched on it.
 //
 // reads is what boot read of this host for the runtime (readTmux): the daemon's own
 // environment, the tmux every command of the runtime runs and every pane's marker command names
 // (resolveTmux), and the pane user whole, nil for a deployment that names none. tmuxOptions
 // hands all of them over in one place.
-func tmuxRuntime(cfg config.Config, project string, launchers map[runtime.Backend]tmux.Launcher, providerEnvDir, dispatchTokenFile string, reads tmuxReads, served func(ghrepo.Repository) bool, installed *appauth.Installed, left *appauth.LeftOut,
-	deployed appauth.DeploymentApps, launchGate func(context.Context) error, log *slog.Logger) runtimeFactory {
+func tmuxRuntime(cfg config.Config, p *plan, launchers map[runtime.Backend]tmux.Launcher, providerEnvDir, dispatchTokenFile string, reads tmuxReads, log *slog.Logger) runtimeFactory {
+	project, served, installed, left, deployed, launchGate := p.project, p.repositories.servesRepository, p.installed, p.left, p.deploymentApps, p.launchGate
 	return func(ctx context.Context, listener *stream.Listener, streamAddress string, tokens appauth.Source,
 		repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository) (runtime.Runtime, error) {
 		opts := tmuxOptions(cfg, project, launchers, providerEnvDir, dispatchTokenFile, reads, log)

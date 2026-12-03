@@ -64,10 +64,9 @@ func TestTheRealSwitchEndsAHelperThatWillNotStop(t *testing.T) {
 			where := paneDir(t, under, "row-"+strconv.Itoa(i), 0o777)
 			pids := filepath.Join(where, "pids")
 			argv := []string{"sh", "-c", `echo "$PPID" >"$1"; echo "$$" >>"$1"; ` + row.child, "sh", pids}
-			var got [][]byte
 			done := make(chan error, 1)
 			go func() {
-				done <- host.Host(context.Background(), paneuser.OpRun, paneuser.RunRequest{Argv: argv, Dir: where}, collected(&got))
+				done <- host.Host(context.Background(), paneuser.OpRun, paneuser.RunRequest{Argv: argv, Dir: where}, func([]byte) error { return nil })
 			}()
 			testwait.WithinPolling(t, testwait.Bounded(t, 30*time.Second, time.Minute), testwait.Poll,
 				"the run's child to write the helper's pid and its own", func() bool { return len(pidsIn(t, pids)) >= 2 })
@@ -98,13 +97,5 @@ func TestTheRealSwitchEndsAHelperThatWillNotStop(t *testing.T) {
 			})
 			waitForTheGroupToGo(t, left)
 		})
-	}
-}
-
-// collected is every answer line of one op, read as the switch hands them over.
-func collected(got *[][]byte) func([]byte) error {
-	return func(line []byte) error {
-		*got = append(*got, append([]byte(nil), line...))
-		return nil
 	}
 }

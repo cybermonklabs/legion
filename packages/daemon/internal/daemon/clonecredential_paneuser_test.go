@@ -117,14 +117,14 @@ func logLinesNaming(logs, key, path string) []string {
 var cloneEntries = []struct {
 	name  string
 	leave func(t *testing.T, root string) (left, kept string)
-	// mainRefuses is whether the fix-up of a deployment with no pane user stops the boot over the
-	// entry, as the fix-up at main does: every entry there is then the daemon's own.
-	mainRefuses bool
+	// refusesWithNoPaneUser is whether the fix-up of a deployment with no pane user stops the boot
+	// over the entry: every entry there is then the daemon's own.
+	refusesWithNoPaneUser bool
 	// aCloneToTheBackfill is whether the boot's backfill of the records' repositories, which reads
-	// the clones' names and nothing in them, takes the entry for a clone, and backfillMainRefuses
-	// whether its read with no pane user stops the boot over it, as the read at main does.
-	aCloneToTheBackfill bool
-	backfillMainRefuses bool
+	// the clones' names and nothing in them, takes the entry for a clone, and
+	// backfillRefusesWithNoPaneUser whether its read with no pane user stops the boot over it.
+	aCloneToTheBackfill           bool
+	backfillRefusesWithNoPaneUser bool
 }{
 	{name: "a symlink at a clone's name", leave: func(t *testing.T, root string) (string, string) {
 		t.Helper()
@@ -135,7 +135,7 @@ var cloneEntries = []struct {
 		}
 		return left, kept
 	}},
-	{name: "a file at a clone's name", mainRefuses: true, backfillMainRefuses: true, leave: func(t *testing.T, root string) (string, string) {
+	{name: "a file at a clone's name", refusesWithNoPaneUser: true, backfillRefusesWithNoPaneUser: true, leave: func(t *testing.T, root string) (string, string) {
 		t.Helper()
 		left := filepath.Join(root, "acme", "notes")
 		if err := os.WriteFile(left, []byte("what the pane wrote"), 0o600); err != nil {
@@ -151,7 +151,7 @@ var cloneEntries = []struct {
 		}
 		return left, ""
 	}},
-	{name: "an empty .git", mainRefuses: true, aCloneToTheBackfill: true, leave: func(t *testing.T, root string) (string, string) {
+	{name: "an empty .git", refusesWithNoPaneUser: true, aCloneToTheBackfill: true, leave: func(t *testing.T, root string) (string, string) {
 		t.Helper()
 		left := filepath.Join(root, "acme", "junk")
 		if err := os.MkdirAll(filepath.Join(left, ".git"), 0o750); err != nil {
@@ -159,12 +159,12 @@ var cloneEntries = []struct {
 		}
 		return left, ""
 	}},
-	{name: "a name that is no repository's", mainRefuses: true, backfillMainRefuses: true, leave: func(t *testing.T, root string) (string, string) {
+	{name: "a name that is no repository's", refusesWithNoPaneUser: true, backfillRefusesWithNoPaneUser: true, leave: func(t *testing.T, root string) (string, string) {
 		t.Helper()
 		left := olderClone(t, filepath.Join(root, "acme", "x.git"))
 		return left, left
 	}},
-	{name: "a broken .git/config", mainRefuses: true, aCloneToTheBackfill: true, leave: func(t *testing.T, root string) (string, string) {
+	{name: "a broken .git/config", refusesWithNoPaneUser: true, aCloneToTheBackfill: true, leave: func(t *testing.T, root string) (string, string) {
 		t.Helper()
 		left := olderClone(t, filepath.Join(root, "acme", "broken"))
 		if err := os.WriteFile(filepath.Join(left, ".git", "config"), []byte("[credential\n\thelper = what the pane wrote\n"), 0o600); err != nil {
@@ -256,10 +256,10 @@ func TestTheBootsCredentialFixUpPassesWhatAPaneLeftBelowTheClones(t *testing.T) 
 	}
 }
 
-// With no pane user the boot's credential fix-up answers what it answers at main, entry for
-// entry: every entry below the shared clones is the daemon's own there, so the first it cannot
-// read or configure stops the boot, naming it, and one it can — a symlink it follows, a directory
-// with no `.git`, an entry beside the owners' directories — does not.
+// With no pane user every entry below the shared clones is the daemon's own, so the boot's
+// credential fix-up stops the boot at the first it cannot read or configure, naming it, and goes
+// on past one it can — a symlink it follows, a directory with no `.git`, an entry beside the
+// owners' directories.
 func TestTheBootsCredentialFixUpWithNoPaneUserStopsAtWhatItStoppedAt(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process, as TestTheBootsCredentialFixUpPassesWhatAPaneLeftBelowTheClones does.
 	if _, err := os.Stat(realGit); err != nil {
@@ -277,12 +277,39 @@ func TestTheBootsCredentialFixUpWithNoPaneUserStopsAtWhatItStoppedAt(t *testing.
 			err := reconfigureCloneCredential(context.Background(), cfg, tools, newPaneActs(nil, tools, ""), quietLogger())
 
 			switch {
-			case entry.mainRefuses && err == nil:
-				t.Errorf("the fix-up with no pane user went on over %s, want the boot stopped, as at main", left)
-			case !entry.mainRefuses && err != nil:
-				t.Errorf("the fix-up with no pane user stopped the boot over %s: %v; want it to go on, as at main", left, err)
+			case entry.refusesWithNoPaneUser && err == nil:
+				t.Errorf("the fix-up with no pane user went on over %s, want the boot stopped: with no pane user every entry there is the daemon's own", left)
+			case !entry.refusesWithNoPaneUser && err != nil:
+				t.Errorf("the fix-up with no pane user stopped the boot over %s: %v; want it to go on, as a fix-up with no pane user goes on past such an entry", left, err)
 			}
 		})
+	}
+}
+
+// A helper that cannot read the shared clones' root itself passes that root over, as
+// paneuser.SharedClones passes it where the read of its names fails: the act takes the one line
+// naming the root, which is no path of a pane's choosing, and finishes, and the boot logs that
+// line and no failure of the fix-up.
+func TestTheBootsCredentialFixUpLogsTheCloneRootItsHelperPassedOver(t *testing.T) {
+	t.Parallel()
+	stateDir := t.TempDir()
+	root := workspace.CloneRoot(stateDir)
+	cfg := config.Config{StateDir: stateDir, Runtime: config.Runtime{Name: "tmux", Tmux: &config.Tmux{PaneUser: rigPaneUser.Name}}}
+	acts := newPaneActs(paneUserOf(t, rigPaneUser, sayingSwitch{lines: []string{
+		helperLine(t, paneuser.ActLine{Kind: paneuser.LinePassed, Text: root, Error: "readdirent " + root + ": input/output error"}),
+		helperLine(t, paneuser.ActLine{Kind: paneuser.LineDone}),
+	}}), nil, "")
+	var logs syncBuffer
+
+	if err := reconfigureCloneCredential(context.Background(), cfg, map[string]string{"git": realGit}, acts, slog.New(slog.NewTextHandler(&logs, nil))); err != nil {
+		t.Fatalf("the boot's credential fix-up whose helper passed over the clone root: %v", err)
+	}
+
+	if named := logLinesNaming(logs.String(), "path", root); len(named) != 1 {
+		t.Errorf("the boot named the clone root %s in %d lines, want the one line that says the fix-up passed it over; the log reads:\n%s", root, len(named), logs.String())
+	}
+	if warned := strings.Count(logs.String(), "level=WARN"); warned != 1 {
+		t.Errorf("the boot logged %d warnings, want the one line of the root passed over and no failure of the fix-up; the log reads:\n%s", warned, logs.String())
 	}
 }
 
@@ -325,10 +352,13 @@ func TestABootGoesOnWhenItsCredentialFixUpAsThePaneUserFails(t *testing.T) {
 		},
 		{
 			name: "the helper named an entry outside the clones",
-			host: func(*testing.T) paneuser.Switch {
-				return sayingSwitch{lines: []string{`{"kind":"passed","text":"/etc","error":"what the pane wrote"}`, `{"kind":"done"}`}}
+			host: func(t *testing.T) paneuser.Switch {
+				return sayingSwitch{lines: []string{
+					helperLine(t, paneuser.ActLine{Kind: paneuser.LinePassed, Text: "/etc", Error: "what the pane wrote"}),
+					helperLine(t, paneuser.ActLine{Kind: paneuser.LineDone}),
+				}}
 			},
-			says: []string{"configure-credential", "passed"},
+			says: []string{paneuser.OpConfigureCredential, paneuser.LinePassed},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

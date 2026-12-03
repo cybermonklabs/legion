@@ -387,7 +387,9 @@ type PaneAnswers struct {
 	Step func(name string)
 	// Wrote takes each shared clone the credential fix-up rewrote, Passed each entry below the
 	// shared clones it passed over, with why, and CloneRoot is where every clone and entry it may
-	// name stands (workspace.CloneRoot of the state directory the request named).
+	// name stands (workspace.CloneRoot of the state directory the request named): each clone
+	// below it, and each entry passed below it or at it, since a root whose names the helper could
+	// not read is passed over too.
 	Wrote     func(clone string)
 	Passed    func(path, why string)
 	CloneRoot string
@@ -479,10 +481,8 @@ func (a *paneActRun) took(ctx context.Context, raw []byte) error {
 		if a.locked {
 			return a.outOfOrder(line.Kind, "it already holds it")
 		}
-		if a.answers.Store != nil {
-			if err := lockWithin(ctx, a.answers.Store); err != nil {
-				return fmt.Errorf("the %s act waited for the repository's store lock: %w", a.op, err)
-			}
+		if err := lockWithin(ctx, a.answers.Store); err != nil {
+			return fmt.Errorf("the %s act waited for the repository's store lock: %w", a.op, err)
 		}
 		a.locked = true
 		return a.replies.Send(paneuser.ActReply{Kind: line.Kind})
@@ -543,20 +543,26 @@ func (a *paneActRun) took(ctx context.Context, raw []byte) error {
 // user, which owns it and may write on its output, so every field of every line is untrusted
 // input: a step name that is no step name panics the step clock, and a workspace, a clone or a
 // path taken from a line would be a path of that user's choosing that the daemon then acts on.
-// So a line is held to what this act asked for — the workspace the daemon located and the
-// clones under its own clone root — and anything else ends the act, as a line out of its order
-// does. What is left is the text of a log line, which the daemon's own log prints, within the
-// bound of the relay the act's caller handed it (paneuser.Relay), and nothing acts on, and the
-// reason and the error of a done line, which the act answers its caller with.
+// So a line is held to what this act asked for — the workspace the daemon located, the clones
+// under its own clone root and, for an entry the fix-up passed over, that root itself, which the
+// helper names where it could not read the root's names (paneuser.SharedClones) — and anything
+// else ends the act, as a line out of its order does. What is left is the text of a log line,
+// which the daemon's own log prints, within the bound of the relay the act's caller handed it
+// (paneuser.Relay), and nothing acts on, and the reason and the error of a done line, which the
+// act answers its caller with.
 func (a *paneActRun) readable(line paneuser.ActLine) error {
 	switch line.Kind {
 	case paneuser.LineStep:
 		if !workspace.IsStepName(line.Text) {
 			return a.outOfOrder(line.Kind, "its text is no step name, which is lower-case words joined by hyphens")
 		}
-	case paneuser.LineClone, paneuser.LinePassed:
+	case paneuser.LineClone:
 		if !underDir(a.answers.CloneRoot, line.Text) {
 			return a.outOfOrder(line.Kind, "it names no shared clone of this daemon's")
+		}
+	case paneuser.LinePassed:
+		if !atOrUnderDir(a.answers.CloneRoot, line.Text) {
+			return a.outOfOrder(line.Kind, "it names nothing at or below this daemon's shared clones")
 		}
 	case paneuser.LineDone:
 		if line.Workspace != (paneuser.WorkspaceAt{}) && line.Workspace != a.answers.Located {
@@ -576,6 +582,14 @@ func underDir(dir, path string) bool {
 		return false
 	}
 	return strings.HasPrefix(path, dir+string(filepath.Separator))
+}
+
+// atOrUnderDir is whether path is dir itself or stands below it, read as underDir reads it.
+func atOrUnderDir(dir, path string) bool {
+	if dir != "" && path == dir {
+		return filepath.IsAbs(path) && filepath.Clean(path) == path
+	}
+	return underDir(dir, path)
 }
 
 // tookOfTheCredentialFixUp takes one line of the configure-credential act, which asks the daemon
@@ -649,8 +663,12 @@ func (a *paneActRun) letGo() {
 // lockWithin takes store, or answers ctx's cause once ctx ends first: the store lock of a
 // repository another act holds, whose helper the pane user may have stopped, is waited for no
 // longer than the act that asks for it may run. A lock that comes after that end is let go of
-// again at once, by the goroutine that took it, so a wait given up holds nothing.
+// again at once, by the goroutine that took it, so a wait given up holds nothing. A nil store is
+// a lock that holds nothing back (PaneAnswers), which is taken at once.
 func lockWithin(ctx context.Context, store sync.Locker) error {
+	if store == nil {
+		return nil
+	}
 	taken := make(chan struct{})
 	go func() {
 		store.Lock()

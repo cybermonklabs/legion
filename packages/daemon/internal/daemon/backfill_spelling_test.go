@@ -65,7 +65,9 @@ func TestTheBackfillKeepsTheSpellingOfAnExistingClone(t *testing.T) {
 			github := newNamedGitHub(t, map[string]string{"acme/widgets": "Acme/Widgets@release/v7.1"})
 			w := &workflowRuntime{pool: pool, records: records, defaultBranches: newDefaultBranches(roleTokens{}, nil, github.url, defaultBranchTTL, time.Now)}
 			client := &listingDispatch{summaries: []dispatch.IssueSummary{{Key: "LEGION-301", ResolvedRepo: "acme/widgets"}}}
-			if _, err := backfillRepositories(ctx, pool, records, client, "LEGION", state, false, w.defaultBranches, ghrepo.Renames{}, productionRepositoryReads(), quietLogger()); err != nil {
+			if _, err := backfillRepositories(ctx, repositoryBackfill{
+				pool: pool, records: records, client: client, project: "LEGION", stateDir: state, named: w.defaultBranches, reads: productionRepositoryReads(), log: quietLogger(),
+			}); err != nil {
 				t.Fatal(err)
 			}
 			repo, branch, err := w.issueRepository(ctx, "LEGION-301")
@@ -101,7 +103,10 @@ func leftAs(key, repo, cause string) string {
 func backfillLogged(t *testing.T, pool *store.Pool, records record.Store, client dispatch.Client, state string, named *defaultBranches, renames ghrepo.Renames) (bool, string) {
 	t.Helper()
 	var logs bytes.Buffer
-	left, err := backfillRepositories(context.Background(), pool, records, client, "LEGION", state, false, named, renames, productionRepositoryReads(), slog.New(slog.NewTextHandler(&logs, nil)))
+	left, err := backfillRepositories(context.Background(), repositoryBackfill{
+		pool: pool, records: records, client: client, project: "LEGION", stateDir: state, named: named, renames: renames, reads: productionRepositoryReads(),
+		log: slog.New(slog.NewTextHandler(&logs, nil)),
+	})
 	if err != nil {
 		t.Fatalf("backfill = %v, want no error: one record's repository never stops the boot", err)
 	}
@@ -367,7 +372,10 @@ func TestTheBackfillOfAConfiguredRenameFillsTheRecordsOwnName(t *testing.T) {
 			defaultBranches: newDefaultBranches(servedOwnerTokens{owner: "cybermonklabs"}, repos, github.url, defaultBranchTTL, time.Now)}, t.TempDir()
 	}
 	backfill := func(w *workflowRuntime, state string) error {
-		_, err := backfillRepositories(ctx, w.pool, w.records, client, "LEGION", state, false, w.defaultBranches, transferredLegion, productionRepositoryReads(), quietLogger())
+		_, err := backfillRepositories(ctx, repositoryBackfill{
+			pool: w.pool, records: w.records, client: client, project: "LEGION", stateDir: state, named: w.defaultBranches, renames: transferredLegion,
+			reads: productionRepositoryReads(), log: quietLogger(),
+		})
 		return err
 	}
 

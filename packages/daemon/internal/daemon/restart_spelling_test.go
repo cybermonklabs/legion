@@ -53,8 +53,10 @@ func TestARestartStillHearsARecordsRepositoryInGitHubsSpelling(t *testing.T) {
 
 	// The upgrade's boot fills the record from Dispatch and GitHub.
 	client := &listingDispatch{summaries: []dispatch.IssueSummary{{Key: "LEGION-301", ResolvedRepo: "acme/widgets"}}}
-	if _, err := backfillRepositories(ctx, pool, records, client, "LEGION", state, false,
-		newDefaultBranches(roleTokens{}, nil, github.url, defaultBranchTTL, time.Now), ghrepo.Renames{}, productionRepositoryReads(), quietLogger()); err != nil {
+	if _, err := backfillRepositories(ctx, repositoryBackfill{
+		pool: pool, records: records, client: client, project: "LEGION", stateDir: state,
+		named: newDefaultBranches(roleTokens{}, nil, github.url, defaultBranchTTL, time.Now), reads: productionRepositoryReads(), log: quietLogger(),
+	}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -129,7 +131,9 @@ func TestTheBootNamesARecordWithNoGitHubSpellingBeforeSubscribing(t *testing.T) 
 		w, records := seed(t)
 		github := newNamedGitHub(t, map[string]string{"acme/widgets": "Acme/Widgets@main"})
 		w.defaultBranches = newDefaultBranches(roleTokens{}, w.repositories, github.url, defaultBranchTTL, time.Now)
-		if _, err := backfillRepositories(ctx, w.pool, records, &listingDispatch{}, "LEGION", t.TempDir(), false, w.defaultBranches, ghrepo.Renames{}, productionRepositoryReads(), quietLogger()); err != nil {
+		if _, err := backfillRepositories(ctx, repositoryBackfill{
+			pool: w.pool, records: records, client: &listingDispatch{}, project: "LEGION", stateDir: t.TempDir(), named: w.defaultBranches, reads: productionRepositoryReads(), log: quietLogger(),
+		}); err != nil {
 			t.Fatal(err)
 		}
 		got := recordedIssue(t, w, "LEGION-301")
@@ -150,7 +154,10 @@ func TestTheBootNamesARecordWithNoGitHubSpellingBeforeSubscribing(t *testing.T) 
 		github := newNamedGitHub(t, map[string]string{})
 		w.defaultBranches = newDefaultBranches(roleTokens{}, w.repositories, github.url, defaultBranchTTL, time.Now)
 		var logs strings.Builder
-		left, err := backfillRepositories(ctx, w.pool, records, &listingDispatch{}, "LEGION", t.TempDir(), false, w.defaultBranches, ghrepo.Renames{}, productionRepositoryReads(), slog.New(slog.NewTextHandler(&logs, nil)))
+		left, err := backfillRepositories(ctx, repositoryBackfill{
+			pool: w.pool, records: records, client: &listingDispatch{}, project: "LEGION", stateDir: t.TempDir(), named: w.defaultBranches, reads: productionRepositoryReads(),
+			log: slog.New(slog.NewTextHandler(&logs, nil)),
+		})
 		if err != nil || !left || !strings.Contains(logs.String(), "issue=LEGION-301 repo=acme/widgets cause=\"the read of acme/widgets from GitHub failed: ") {
 			t.Fatalf("backfill = left %t, %v, logging:\n%s\nwant LEGION-301 left, logged with the failed read, and no error", left, err, logs.String())
 		}

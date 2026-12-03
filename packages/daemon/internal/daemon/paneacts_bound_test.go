@@ -37,7 +37,7 @@ func boundRowState(t *testing.T) string {
 
 // Every act the daemon makes as the pane user waits on that user's helper, and each ends at its
 // op's bound whatever its caller's context: the outbox's provision, review clone, removals and
-// state read, the codegraph warm-up, the boot's clone credential fix-up, the boot gate and the
+// state read, the codegraph warm-up, the boot's clone credential fix-up, the gate op and the
 // boot's probe of the switch. Each row holds one act to a helper the pane user stopped with
 // SIGSTOP and to one that writes a line with no end: the act answers within the bound, its error
 // names the op and the bound, and the helper is gone. The callers' contexts are the background
@@ -45,10 +45,11 @@ func boundRowState(t *testing.T) string {
 //
 // The launch's session search and carry are the tmux runtime's rows
 // (TestTheSessionSearchAndCarryEndAtTheirBound), the capability reads' run the capabilities
-// package's (TestARunAsThePaneUserEndsAtItsBound), and a launch's own run of the gate, which ends
-// at a tighter bound of its own, TestALaunchsRunOfTheGateEndsAtItsOwnBound.
+// package's (TestARunAsThePaneUserEndsAtItsBound), and the gate as the boot and each launch run
+// it, which ends at a tighter bound of its own, TestALaunchsRunOfTheGateEndsAtItsOwnBound and
+// TestABootUnderAPaneUserEndsItsGateAtTheOneAttemptsBound.
 func TestEveryActAsThePaneUserEndsAtItsBound(t *testing.T) {
-	// Not parallel: each row gives its op a bound of its own (paneusertest.Bound).
+	// Not parallel: it gives each op a bound of its own (paneusertest.Bound), which its rows, run beside each other, share.
 	ctx := context.Background()
 	acts := []struct {
 		name string
@@ -127,13 +128,20 @@ func TestEveryActAsThePaneUserEndsAtItsBound(t *testing.T) {
 			return probe.keys(ctx)
 		}},
 	}
+	bounded := map[string]bool{}
+	for _, act := range acts {
+		if !bounded[act.op] {
+			bounded[act.op] = true
+			paneusertest.Bound(t, act.op, paneusertest.RowBound)
+		}
+	}
 	for _, act := range acts {
 		for _, helper := range []struct{ name, body string }{
 			{"a helper that stopped itself", paneusertest.Stops()},
 			{"a helper that writes an endless line", paneusertest.WritesAnEndlessLine()},
 		} {
 			t.Run(act.name+"/"+helper.name, func(t *testing.T) {
-				paneusertest.Bound(t, act.op, paneusertest.RowBound)
+				t.Parallel()
 				stood := paneusertest.StandIn(t, boundRowAccount(t), helper.body)
 				pane, err := paneuser.NewDeployment(boundRowAccount(t), stood.Switch, "")
 				if err != nil {

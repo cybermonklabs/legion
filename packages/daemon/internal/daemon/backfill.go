@@ -18,8 +18,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
-// backfillRepositories brings each record of project to carry its repository, its default branch
-// and GitHub's spelling of the repository, reading GitHub and Dispatch outside every fact
+// backfillRepositories brings each record of b.project to carry its repository, its default
+// branch and GitHub's spelling of the repository, reading GitHub and Dispatch outside every fact
 // transaction: fillRepositories fills the records written before the record carried its
 // repository, and nameRepositories the records written before it carried GitHub's spelling. The
 // boot runs it (openWorkflow) before it opens the consumers (connect), and the refresher runs it
@@ -33,24 +33,46 @@ import (
 // A record whose repository the backfill cannot settle — Dispatch resolving none for it, a read of
 // GitHub that fails, a shared clone or a pull request that names another repository — is left as
 // it is, and the issue, the repository and the cause are logged: one record's repository never
-// stops the boot, and the record is tried again by the refresher on its retry (reads.retry) and at the
-// next boot. Until it is filled, nothing hears or caches its repository (heardRepositories,
-// refreshCacheRepositories, which pass a record with no GitHub spelling by), and each launch of its
-// issue refuses, naming the cause (record.Issue.Repository). It answers whether a record is left
-// (left), and an error only where a read or a write of the store, or Dispatch's listing, failed.
-// What it wrote, each write says at its commit: its log line, and whatever records hooks (the
-// refresher's backfillRecords). Each read of GitHub is bounded by reads.attempt (backfillRead), and a
-// record left is logged with the refresher's first wait, reads.retry.Initial.
+// stops the boot, and the record is tried again by the refresher on its retry (b.reads.retry)
+// and at the next boot. Until it is filled, nothing hears or caches its repository
+// (heardRepositories, refreshCacheRepositories, which pass a record with no GitHub spelling by),
+// and each launch of its issue refuses, naming the cause (record.Issue.Repository). It answers
+// whether a record is left (left), and an error only where a read or a write of the store, or
+// Dispatch's listing, failed. What it wrote, each write says at its commit: its log line, and
+// whatever records hooks (the refresher's backfillRecords). Each read of GitHub is bounded by
+// b.reads.attempt (backfillRead), and a record left is logged with the refresher's first wait,
+// b.reads.retry.Initial.
 //
-// It reads the shared clones under stateDir (backfillClones), which under a pane user (paneUser)
-// that user writes at every level: there nothing a pane left among them stops the boot.
-func backfillRepositories(ctx context.Context, pool *store.Pool, records record.Store, client dispatch.Client, project, stateDir string, paneUser bool, named *defaultBranches, renames ghrepo.Renames, reads repositoryReadBounds, log *slog.Logger) (left bool, err error) {
-	left, err = fillRepositories(ctx, pool, records, client, project, stateDir, paneUser, named, renames, reads, log)
+// It reads the shared clones under b.stateDir (backfillClones), which under a pane user
+// (b.paneUser) that user writes at every level: there nothing a pane left among them stops the
+// boot.
+func backfillRepositories(ctx context.Context, b repositoryBackfill) (left bool, err error) {
+	left, err = fillRepositories(ctx, b)
 	if err != nil {
 		return left, err
 	}
-	unnamed, err := nameRepositories(ctx, pool, records, project, named, renames, reads, log)
+	unnamed, err := nameRepositories(ctx, b.pool, b.records, b.project, b.named, b.renames, b.reads, b.log)
 	return left || unnamed, err
+}
+
+// repositoryBackfill is what a backfill of one project's records works from
+// (backfillRepositories, fillRepositories), each part named by its caller: the store and the
+// records it reads and writes through, the Dispatch client whose listing resolves each issue's
+// repository, the project, the state directory whose shared clones and workspaces it reads, and
+// whether a pane user writes them (backfillClones), the reads of each repository's default
+// branch and GitHub spelling (named), the renames the deployment configures, the bounds of each
+// read of GitHub and the log.
+type repositoryBackfill struct {
+	pool     *store.Pool
+	records  record.Store
+	client   dispatch.Client
+	project  string
+	stateDir string
+	paneUser bool
+	named    *defaultBranches
+	renames  ghrepo.Renames
+	reads    repositoryReadBounds
+	log      *slog.Logger
 }
 
 // leaveUnfilled says that key's record is left without its repository columns, naming the
@@ -69,7 +91,7 @@ func leaveUnnamed(log *slog.Logger, retryIn time.Duration, key, repo, why string
 		"issue", key, "repo", repo, "cause", why, "retryIn", retryIn.String())
 }
 
-// fillRepositories fills each record of project written before the record carried its
+// fillRepositories fills each record of b.project written before the record carried its
 // repository (record.Store.UnfilledIssues) with the repository Dispatch resolves the issue to now
 // (its own, an ancestor's, or the project's default), that repository's default branch and GitHub's
 // spelling of it, both from one read of GitHub per repository (backfillRead). One read of
@@ -80,7 +102,7 @@ func leaveUnnamed(log *slog.Logger, retryIn time.Duration, key, repo, why string
 // branch there, disarm a stranger's pull request, and strand the workspace's unpushed work; the
 // log says to set the issue's repository in Dispatch to that one.
 //
-// The record keeps the spelling of the shared clone under stateDir that spells the repository
+// The record keeps the spelling of the shared clone under b.stateDir that spells the repository
 // case-insensitively, since the issue's workspace and its sessions were made under that spelling
 // (a tmux daemon's; Kubernetes pods provision their own and leave none), and otherwise takes
 // GitHub's. Two clones that spell one repository leave no spelling to keep, and the record is
@@ -88,24 +110,24 @@ func leaveUnnamed(log *slog.Logger, retryIn time.Duration, key, repo, why string
 // renamed, which Dispatch still resolves under its old name, takes GitHub's new name, unless a
 // shared clone keeps the old one: the record is left, naming the clone, since the record's
 // spelling and GitHub's would name two repositories; the log says to set the issue's repository in
-// Dispatch to the new name or remove the clone. A rename the deployment configures (renames) names
-// one repository, so a transfer the pair already covers leaves nothing. The read of GitHub is made
-// of the repository the rename rule serves Dispatch's resolution as (named, which maps every read
-// through repositories.serving): after the transfer only the new owner's installation covers the
-// repository, so a read minted for the resolved name's owner would be refused. What that read
-// answers is the name GitHub holds, the pair's other side, and the record is filled with the name
-// its clone keeps and with the pair's spelling of that same name as GitHub's spelling, never with
-// the name the repository moved to, since a record's two repository columns must name one
-// repository (record.Store.FillIssueRepository). The record keeps the name it was recorded under
-// until this release's one-time rename pass writes the pair's `to` over it (renamePass), and
-// heardRepositories hears the pair's other name too, so the events GitHub now publishes under the
-// name it moved to reach it before that pass as after it.
-func fillRepositories(ctx context.Context, pool *store.Pool, records record.Store, client dispatch.Client, project, stateDir string, paneUser bool, named *defaultBranches, renames ghrepo.Renames, reads repositoryReadBounds, log *slog.Logger) (left bool, err error) {
+// Dispatch to the new name or remove the clone. A rename the deployment configures (b.renames)
+// names one repository, so a transfer the pair already covers leaves nothing. The read of GitHub
+// is made of the repository the rename rule serves Dispatch's resolution as (b.named, which maps
+// every read through repositories.serving): after the transfer only the new owner's installation
+// covers the repository, so a read minted for the resolved name's owner would be refused. What
+// that read answers is the name GitHub holds, the pair's other side, and the record is filled
+// with the name its clone keeps and with the pair's spelling of that same name as GitHub's
+// spelling, never with the name the repository moved to, since a record's two repository columns
+// must name one repository (record.Store.FillIssueRepository). The record keeps the name it was
+// recorded under until this release's one-time rename pass writes the pair's `to` over it
+// (renamePass), and heardRepositories hears the pair's other name too, so the events GitHub now
+// publishes under the name it moved to reach it before that pass as after it.
+func fillRepositories(ctx context.Context, b repositoryBackfill) (left bool, err error) {
 	var unfilled []record.Issue
 	var pulls map[string]record.PullRequest
-	if err := store.TransactWith(ctx, pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactWith(ctx, b.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		if unfilled, err = records.UnfilledIssues(ctx, tx, project); err != nil {
+		if unfilled, err = b.records.UnfilledIssues(ctx, tx, b.project); err != nil {
 			return err
 		}
 		// Only each pull request's repository and number are read, so the rows alone, in one read.
@@ -113,7 +135,7 @@ func fillRepositories(ctx context.Context, pool *store.Pool, records record.Stor
 		for i, issue := range unfilled {
 			keys[i] = issue.Key
 		}
-		pulls, err = records.PullRequestsOf(ctx, tx, keys)
+		pulls, err = b.records.PullRequestsOf(ctx, tx, keys)
 		return err
 	}); err != nil {
 		return false, fmt.Errorf("read the records with no repository: %w", err)
@@ -121,7 +143,7 @@ func fillRepositories(ctx context.Context, pool *store.Pool, records record.Stor
 	if len(unfilled) == 0 {
 		return false, nil
 	}
-	listed, err := client.ListIssues(ctx, project, nil)
+	listed, err := b.client.ListIssues(ctx, b.project, nil)
 	if err != nil {
 		return true, fmt.Errorf("list Dispatch issues to fill the records with no repository: %w", err)
 	}
@@ -129,7 +151,7 @@ func fillRepositories(ctx context.Context, pool *store.Pool, records record.Stor
 	for _, summary := range listed {
 		resolved[summary.Key] = summary.ResolvedRepo
 	}
-	clones, err := backfillClones(stateDir, paneUser, log)
+	clones, err := backfillClones(b.stateDir, b.paneUser, b.log)
 	if err != nil {
 		return true, err
 	}
@@ -140,19 +162,19 @@ func fillRepositories(ctx context.Context, pool *store.Pool, records record.Stor
 	fills := make([]fill, 0, len(unfilled))
 	for _, issue := range unfilled {
 		if resolved[issue.Key] == "" {
-			leaveUnfilled(log, reads.retry.Initial, issue.Key, "", "Dispatch resolves no repository for it: set its repository in Dispatch")
+			leaveUnfilled(b.log, b.reads.retry.Initial, issue.Key, "", "Dispatch resolves no repository for it: set its repository in Dispatch")
 			left = true
 			continue
 		}
 		repo, err := ghrepo.Parse("the repository Dispatch resolves "+issue.Key+" to", resolved[issue.Key])
 		if err != nil {
-			leaveUnfilled(log, reads.retry.Initial, issue.Key, resolved[issue.Key], err.Error())
+			leaveUnfilled(b.log, b.reads.retry.Initial, issue.Key, resolved[issue.Key], err.Error())
 			left = true
 			continue
 		}
-		values, err := fillOf(ctx, issue, repo, pulls, clones, stateDir, named, renames, reads.attempt)
+		values, err := fillOf(ctx, issue, repo, pulls, clones, b.stateDir, b.named, b.renames, b.reads.attempt)
 		if err != nil {
-			leaveUnfilled(log, reads.retry.Initial, issue.Key, repo.String(), err.Error())
+			leaveUnfilled(b.log, b.reads.retry.Initial, issue.Key, repo.String(), err.Error())
 			left = true
 			continue
 		}
@@ -164,13 +186,13 @@ func fillRepositories(ctx context.Context, pool *store.Pool, records record.Stor
 	// Each fill's line is a hook of the write's commit: a write whose reply is lost and that the
 	// store says committed still logs what it filled, and its retry, which selects no filled
 	// record, logs nothing twice.
-	if err := serializedTx(ctx, pool, "serialize the backfill with every fact", func(ctx context.Context, tx pgx.Tx) error {
+	if err := serializedTx(ctx, b.pool, "serialize the backfill with every fact", func(ctx context.Context, tx pgx.Tx) error {
 		for _, fill := range fills {
-			if err := records.FillIssueRepository(ctx, tx, fill.key, fill.repo, fill.branch, fill.github.String()); err != nil {
+			if err := b.records.FillIssueRepository(ctx, tx, fill.key, fill.repo, fill.branch, fill.github.String()); err != nil {
 				return err
 			}
 			store.OnCommit(ctx, func() {
-				log.Info("legion workflow backfill filled "+fill.key+" with "+fill.repo+"@"+fill.branch, "issue", fill.key, "repo", fill.repo,
+				b.log.Info("legion workflow backfill filled "+fill.key+" with "+fill.repo+"@"+fill.branch, "issue", fill.key, "repo", fill.repo,
 					"defaultBranch", fill.branch, "githubRepo", fill.github.String())
 			})
 		}
@@ -271,7 +293,10 @@ func fillOf(ctx context.Context, issue record.Issue, repo ghrepo.Repository, pul
 // failure of the store or of Dispatch's listing is logged and tried again on the job's backoff; a
 // record written before the failure is heard all the same.
 func (w *workflowRuntime) backfillLater(ctx context.Context) {
-	left, err := backfillRepositories(ctx, w.pool, backfillRecords{Store: w.records, w: w}, w.dispatch, w.dispatchProject, w.stateDir, w.paneUser, w.defaultBranches, w.repositories.renames, w.reads(), w.log)
+	left, err := backfillRepositories(ctx, repositoryBackfill{
+		pool: w.pool, records: backfillRecords{Store: w.records, w: w}, client: w.dispatch, project: w.dispatchProject, stateDir: w.stateDir,
+		paneUser: w.paneUser, named: w.defaultBranches, renames: w.repositories.renames, reads: w.reads(), log: w.log,
+	})
 	if err != nil {
 		if ctx.Err() == nil {
 			w.log.Warn("workflow backfill: the records without their repository columns were not read, listed or written, so the backfill tries them again",

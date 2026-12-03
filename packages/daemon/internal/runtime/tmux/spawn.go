@@ -133,7 +133,9 @@ var ownedNames = func() map[string]bool {
 // with one is refused here rather than launch a pane without its key. operatorEnv is the
 // operator's pane variables (Options.PaneEnv): a spec variable or secret pointer of the same name
 // would have one of the two silently win, so it is refused too. PATH is the one name both may
-// hold: it rides no pair, and the launch takes the spec's over the operator's by rule (launch).
+// hold, since neither collides: neither rides a pair, and a spec's own PATH reaches no pane at
+// all, the launch composing the pane's PATH from the launcher directory, the spec's PathDirs and
+// the operator's PATH (launch, launchPath).
 func validateSpawnSpec(spec runtime.SpawnSpec, providerKeys []string, operatorEnv map[string]string) error {
 	if err := runtime.ValidateSpawnSpec(spec, ownedNames); err != nil {
 		return err
@@ -343,9 +345,9 @@ func (r *Runtime) paneStateDir() string {
 // and role written after them (runtime.SpendResourceAttributes), so a pane's attributes name the
 // issue it serves, then the
 // spec's own variables sorted, then a `<NAME>_FILE` pointer per secret file. PATH is never among
-// them, wherever it was written — tmux would replace it (LEGION-91) — so a pane's PATH reaches it
-// through the export in the pane's own command instead (shimShellCommand); and neither is any
-// secret's value. No XDG base
+// them, wherever it was written — tmux would replace it (LEGION-91) — so the PATH the launch
+// composes (launchPath), in which a spec's own PATH has no part, reaches a pane through the export
+// in the pane's own command instead (shimShellCommand); and neither is any secret's value. No XDG base
 // directory is among them either: a pane reads the operator's own, as it reads the rest of the
 // daemon's environment, and under a pane user it reads none of them (PaneUserEnvironment). No other tool path
 // is told: a pane's jj and its git are the launcher directory's jj and git wrappers where

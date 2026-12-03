@@ -512,7 +512,9 @@ func TestABootsBackfillLeavesARecordGitHubDoesNotAnswerForAndTheRefresherFillsIt
 					published = append(published, repos)
 					return nil
 				}}
-			left, err := backfillRepositories(ctx, w.pool, w.records, w.dispatch, "LEGION", w.stateDir, false, w.defaultBranches, ghrepo.Renames{}, productionRepositoryReads(), w.log)
+			left, err := backfillRepositories(ctx, repositoryBackfill{
+				pool: w.pool, records: w.records, client: w.dispatch, project: "LEGION", stateDir: w.stateDir, named: w.defaultBranches, reads: productionRepositoryReads(), log: w.log,
+			})
 			if err != nil || !left {
 				t.Fatalf("backfill = left %v, %v; want LEGION-7 left and the boot going on", left, err)
 			}

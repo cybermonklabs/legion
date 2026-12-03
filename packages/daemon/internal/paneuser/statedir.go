@@ -189,16 +189,10 @@ func makeDir(path string, mode fs.FileMode) error {
 // It writes nothing and renames nothing aside, so `legion config check` can run it as the boot
 // does.
 func EarlierClone(root string, depth int, account Account, log *slog.Logger) (string, int) {
-	parent, name, err := rolefile.OpenParent(root, ancestorOpenFlag)
-	if err != nil {
+	dir, fd := openRoot(root)
+	if dir == nil {
 		return "", 0
 	}
-	fd, err := rolefile.OpenDirectory(parent, name, root)
-	rolefile.CloseWalked(parent)
-	if err != nil {
-		return "", 0
-	}
-	dir := os.NewFile(uintptr(fd), root)
 	defer dir.Close()
 	var stat unix.Stat_t
 	if err := unix.Fstat(fd, &stat); err != nil || int(stat.Uid) != daemonUID {
@@ -317,16 +311,10 @@ func logPassed(passes *StepLog, path, stood string) {
 // It judges neither a name nor an owner: its caller holds each `<owner>/<repo>` to a
 // repository's name, and under a pane user every clone is that user's own.
 func SharedClones(root string, passed func(path, why string)) []string {
-	parent, name, err := rolefile.OpenParent(root, ancestorOpenFlag)
-	if err != nil {
+	dir, fd := openRoot(root)
+	if dir == nil {
 		return nil
 	}
-	fd, err := rolefile.OpenDirectory(parent, name, root)
-	rolefile.CloseWalked(parent)
-	if err != nil {
-		return nil
-	}
-	dir := os.NewFile(uintptr(fd), root)
 	defer dir.Close()
 	var clones []string
 	eachName(dir, root, passed, func(owner string) {
@@ -344,6 +332,23 @@ func SharedClones(root string, passed func(path, why string)) []string {
 	})
 	slices.Sort(clones)
 	return clones
+}
+
+// openRoot opens root as a directory with no symlink followed at any step, answering it with its
+// descriptor: the directories above it one at a time from the filesystem root
+// (rolefile.OpenParent), and root itself under the descriptor of the one above it
+// (rolefile.OpenDirectory). A root that any step cannot open is answered as nil.
+func openRoot(root string) (*os.File, int) {
+	parent, name, err := rolefile.OpenParent(root, ancestorOpenFlag)
+	if err != nil {
+		return nil, -1
+	}
+	fd, err := rolefile.OpenDirectory(parent, name, root)
+	rolefile.CloseWalked(parent)
+	if err != nil {
+		return nil, -1
+	}
+	return os.NewFile(uintptr(fd), root), fd
 }
 
 // eachName hands each every name of dir, a directory opened as path, reading walkBatch names at a

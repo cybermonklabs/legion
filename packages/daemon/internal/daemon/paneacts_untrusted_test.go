@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -77,6 +78,23 @@ func TestAHelperLineIsReadAsUntrustedInput(t *testing.T) {
 		err := acts.ConfigureCloneCredential(ctx, rig.stateDir, func(clone string) { wrote = append(wrote, clone) }, func(string, string) {})
 		if err == nil || !strings.Contains(err.Error(), "clone") {
 			t.Errorf("the credential fix-up answered %v, want a refusal of the clone line", err)
+		}
+		if len(wrote) != 0 {
+			t.Errorf("the daemon took the clones %q from the helper's lines, want none", wrote)
+		}
+	})
+
+	t.Run("a clone line naming the clone root itself", func(t *testing.T) {
+		t.Parallel()
+		rig := newPaneUserRig(t)
+		acts := newPaneActs(paneUserOf(t, rigPaneUser, sayingSwitch{lines: []string{
+			helperLine(t, paneuser.ActLine{Kind: paneuser.LineClone, Text: workspace.CloneRoot(rig.stateDir)}),
+			helperLine(t, paneuser.ActLine{Kind: paneuser.LineDone}),
+		}}), rig.tools, "")
+		var wrote []string
+		err := acts.ConfigureCloneCredential(ctx, rig.stateDir, func(clone string) { wrote = append(wrote, clone) }, func(string, string) {})
+		if err == nil || !strings.Contains(err.Error(), "clone") {
+			t.Errorf("the credential fix-up answered %v, want a refusal of the clone line: the root holds the clones and is none", err)
 		}
 		if len(wrote) != 0 {
 			t.Errorf("the daemon took the clones %q from the helper's lines, want none", wrote)

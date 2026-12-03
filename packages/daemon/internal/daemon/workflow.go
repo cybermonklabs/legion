@@ -950,7 +950,10 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	}()
 	// The boot writes through the bare records, so it asks for no follow of a record it fills:
 	// backfillRepositories says why.
-	left, err := backfillRepositories(ctx, w.pool, w.records, w.dispatch, cfg.Project, cfg.StateDir, w.paneUser, w.defaultBranches, cfg.RepositoryRenames, w.reads(), log)
+	left, err := backfillRepositories(ctx, repositoryBackfill{
+		pool: w.pool, records: w.records, client: w.dispatch, project: cfg.Project, stateDir: cfg.StateDir,
+		paneUser: w.paneUser, named: w.defaultBranches, renames: cfg.RepositoryRenames, reads: w.reads(), log: log,
+	})
 	if err != nil {
 		return nil, err
 	}

@@ -85,10 +85,10 @@ const (
 )
 
 // Visibility is what GitHub reports the repository slug ("owner/name") as. Public answers stay
-// for the role's pod life under its state home (StateHome). Private and internal answers stay for
-// privateVisibilityBound in the role's own state volume (RoleStateBase), where only that role can
-// write, and are read again once the bound passes; outside a pod with no writable role volume
-// they are not kept. A failed read is never kept.
+// for the role's pod life under its state home (xdgstate.StateHome). Private and internal
+// answers stay for privateVisibilityBound in the role's own state volume (RoleStateBase), where
+// only that role can write, and are read again once the bound passes; outside a pod with no
+// writable role volume they are not kept. A failed read is never kept.
 //
 // The REST read comes first (readVisibility). A read GitHub refuses for a rate limit, read with
 // internal/githubrest's model (rateLimitFrom), is read once more after the wait GitHub asks for,

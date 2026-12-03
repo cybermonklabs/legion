@@ -111,14 +111,12 @@ var Bounds = map[string]*time.Duration{
 	// Ten minutes: the fix-up of two clones took 1.34 s, and each clone costs it three git
 	// configuration reads and, where one is stale, six writes. The boot waits on it.
 	OpConfigureCredential: new(10 * time.Minute),
-	// An hour: the boot's gate retries a transient failure (bootprobe.Daemon) after 10 s, doubling
-	// to its longest wait of 5 minutes after six failures, 610 s of waits in all, and seven
-	// attempts at the default probe budget (slow_command_timeout_seconds, 300 s) are 2,100 s more:
-	// 45 minutes. A gate still failing transiently at the bound has refused, and the boot logs
-	// that and goes on, as it does past any refusal of the gate under a pane user. A launch's own
-	// run of the gate makes one attempt and gives it a tighter deadline of its own
-	// (internal/daemon's launchProbeSpare). The round-trip's gate, over a stand-in Oh My Pi, passed
-	// in 0.51 s.
+	// An hour, a cap on the helper of one run of the gate: every run the daemon sends, the boot's
+	// and each launch's, makes one attempt of the load probe under a deadline of its own sized
+	// from that attempt (internal/daemon's launchProbeBound: slow_command_timeout_seconds and a
+	// minute, six minutes at the default), which comes first wherever that budget is under 59
+	// minutes; a longer budget's run is ended here. The round-trip's gate, over a stand-in Oh My
+	// Pi, passed in 0.51 s.
 	OpGate: new(time.Hour),
 	// A minute: the warm-up answers once the detached build has started, which took 0.84 s. The
 	// build runs in a session of its own and is bound by nothing here.
@@ -356,11 +354,11 @@ type ConfigureCredentialRequest struct {
 // user writes. Invocation is the Oh My Pi launch as a shell fragment and Prefix the operator's
 // `omp_launch_prefix` before it; Timeout is each probe attempt's budget
 // (`slow_command_timeout_seconds`), Attempts the attempts the load probe makes before a transient
-// failure fails it — zero for the boot's own run, whose retry waits such a failure out
-// (bootprobe.Daemon), and one for a launch's run, which waits nothing out (internal/daemon's
-// verifyBeforeLaunch) — Contract the daemon API version the plugin must declare, and
-// RoleReferences the task agents and skills the role prompts name, as promptrefs.Names encodes
-// them.
+// failure fails it — one in every run the daemon sends, the boot's and each launch's, which waits
+// nothing out (internal/daemon's verifyBeforeLaunch), and zero for no limit, which waits every
+// such failure out (bootprobe.Daemon) — Contract the daemon API version the plugin must
+// declare, and RoleReferences the task agents and skills the role prompts name, as
+// promptrefs.Names encodes them.
 //
 // Every probe the helper runs reads /dev/null: a launch prefix that would ask for something at
 // a terminal is answered by nobody — the helper's own input carries this request and the
@@ -471,7 +469,8 @@ const (
 	// LineClone is one shared clone the configure-credential act rewrote, and LinePassed one
 	// entry below the shared clones that act passed over without configuring it, with why
 	// (ActLine.Error): a symlink, a file, a directory that is no clone, a name that is no
-	// repository's, or a clone git could not configure.
+	// repository's, or a clone git could not configure; or the shared clones' root itself, where
+	// the act could not read its names (SharedClones).
 	LineClone  = "clone"
 	LinePassed = "passed"
 	// LineDone is the act's own answer, and the last line of every act that ran at all: the
@@ -769,19 +768,7 @@ func (s *commandSwitch) Host(ctx context.Context, op string, request any, answer
 	endedHere := !ended
 	var unended error
 	if endedHere {
-		if unended = s.end(op, cmd.Process.Pid); unended == nil {
-			// A sudo that runs its command with no terminal stops itself whenever that command
-			// stops, as job control would, and waits for its command again only once it is
-			// continued: so a helper the end killed stays sudo's unreaped child, and sudo stays
-			// there, until sudo is sent SIGCONT. That sudo is this call's own child, which the
-			// daemon's user started and may signal, unlike the pane user's processes under it;
-			// without sudo the child is the helper, already ended, which the signal leaves as it is.
-			_ = cmd.Process.Signal(syscall.SIGCONT)
-			ended = within(exited, procgroup.StopGraceNow()+procgroup.WaitDelayNow())
-			if !ended {
-				unended = errors.New("every process of its session was ended, and it is still there")
-			}
-		}
+		ended, unended = s.endChild(op, cmd, exited)
 	}
 	var waitErr error
 	if ended {
@@ -835,6 +822,26 @@ func within(done <-chan struct{}, span time.Duration) bool {
 			return false
 		}
 	}
+}
+
+// endChild ends the helper of op that Host started as cmd, which did not exit when it was told
+// to stop, with every process of its session (end), and waits for cmd's process to exit, which
+// exited says: it answers whether that process exited, and, where it did not, why.
+func (s *commandSwitch) endChild(op string, cmd *exec.Cmd, exited <-chan struct{}) (bool, error) {
+	if err := s.end(op, cmd.Process.Pid); err != nil {
+		return false, err
+	}
+	// A sudo that runs its command with no terminal stops itself whenever that command stops, as
+	// job control would, and waits for its command again only once it is continued: so a helper
+	// the end killed stays sudo's unreaped child, and sudo stays there, until sudo is sent
+	// SIGCONT. That sudo is Host's own child, which the daemon's user started and may signal,
+	// unlike the pane user's processes under it; without sudo the child is the helper, already
+	// ended, which the signal leaves as it is.
+	_ = cmd.Process.Signal(syscall.SIGCONT)
+	if !within(exited, procgroup.StopGraceNow()+procgroup.WaitDelayNow()) {
+		return false, errors.New("every process of its session was ended, and it is still there")
+	}
+	return true, nil
 }
 
 // end ends the helper of op that this switch started as session, which did not stop when it was

@@ -2,13 +2,17 @@ package daemon
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -132,9 +136,9 @@ func TestALaunchUnderAPaneUserRunsTheBootGateAgainBeforeItsPaneStarts(t *testing
 
 // A launch's own run of the gate waits on the pane user's helper only to a bound of its own, sized
 // from the one attempt it makes (launchProbeBound: the probe's budget and launchProbeSpare), and
-// not to the gate op's hour, which is sized for the boot's retries: a launch whose helper the pane
-// user stopped, or whose helper writes a line with no end, fails at that bound, naming the gate op
-// and the bound, and its helper is gone.
+// not to the gate op's hour, which only a probe budget of 59 minutes or more reaches: a launch
+// whose helper the pane user stopped, or whose helper writes a line with no end, fails at that
+// bound, naming the gate op and the bound, and its helper is gone.
 func TestALaunchsRunOfTheGateEndsAtItsOwnBound(t *testing.T) {
 	// Not parallel: each row shortens the stop a helper is given and the launch's spare
 	// (paneusertest.Bound, launchProbeSpare), which are variables of the whole test binary.
@@ -174,4 +178,229 @@ func TestALaunchsRunOfTheGateEndsAtItsOwnBound(t *testing.T) {
 			stood.Gone(t)
 		})
 	}
+}
+
+// Under a pane user the boot's own run of the gate waits on that user's helper no longer than a
+// launch's run does: it makes the one attempt of the load probe a launch makes, under the same
+// bound (launchProbeBound), and not the boot's retries of a transient failure under the gate op's
+// hour. So a boot whose gate helper the pane user stopped has its gate end at that bound, naming
+// the gate op and the bound, logs that end as the gate's one warning, and serves.
+func TestABootUnderAPaneUserEndsItsGateAtTheOneAttemptsBound(t *testing.T) {
+	// Not parallel: it shortens the stop a helper is given and the launch's spare (paneusertest.Bound, launchProbeSpare), which are variables of the whole test binary.
+	// The gate op keeps its own hour, which the row does not reach: the one attempt's bound ends the act.
+	paneusertest.Bound(t, paneuser.OpGate, time.Hour)
+	spare := launchProbeSpare
+	launchProbeSpare = paneusertest.RowBound / 2
+	t.Cleanup(func() { launchProbeSpare = spare })
+	f := newFakeOmp(t, "yes")
+	getenv := func(name string) string {
+		if name == "LEGION_OMP_PATH" {
+			return f.path
+		}
+		return os.Getenv(name)
+	}
+	account := boundRowAccount(t)
+	stood := paneusertest.StandIn(t, account, paneusertest.Stops())
+	cfg := testConfig(t)
+	cfg.SlowCommandTimeout = paneusertest.RowBound / 2
+	cfg, panes := standInPaneUser(cfg, account, stood.Switch)
+	o := bootEnviron(cfg, overrides{getenv: getenv})
+	o.paneUser = panes
+	p, err := prepare(cfg, quietLogger(), o)
+	if err != nil {
+		t.Fatalf("prepare: %v", err)
+	}
+	bound := pluginGate{timeout: cfg.SlowCommandTimeout}.launchProbeBound()
+
+	ran := make(chan error, 1)
+	go func() { ran <- p.gate(context.Background()) }()
+	err = testwait.ReceiveWithin(t, bound+paneusertest.Past, "the boot's gate", "it waits on a helper of the pane user's past the bound of the one attempt it makes", ran)
+
+	var ended *paneuser.BoundError
+	if !errors.As(err, &ended) || ended.Op != paneuser.OpGate || ended.Bound != bound {
+		t.Fatalf("the boot's gate answered %v, want the end of the one attempt's bound of %s", err, bound)
+	}
+	stood.Gone(t)
+
+	booted := fakeRuntime(fake.NewRuntime(), &built{})
+	booted.gate = p.gate
+	_, booted.paneUser = standInPaneUser(cfg, account, &paneUserSwitch{})
+	var logged syncBuffer
+	startDaemonLogging(t, cfg, booted, slog.New(slog.NewJSONHandler(&logged, nil)))
+
+	lines := loggedLines(t, logged.String(), "the boot gate as the pane user refused")
+	if len(lines) != 1 {
+		t.Fatalf("the boot logged the end of its gate in %d lines, want one; the log reads:\n%s", len(lines), logged.String())
+	}
+	if why, _ := lines[0]["error"].(string); lines[0]["level"] != slog.LevelWarn.String() || !strings.Contains(why, paneuser.OpGate) || !strings.Contains(why, bound.String()) {
+		t.Errorf("the boot's line of its gate's end is %v, want a warning whose error names the gate op and the bound of %s", lines[0], bound)
+	}
+}
+
+// heldGates is the pane user's helper as a switch whose every gate op waits until the row
+// answers it (answer), so a row reads which runs of the gate the daemon started, and when.
+type heldGates struct {
+	mu sync.Mutex
+	// runs is each gate op the daemon sent, in order, by the refusal it answers ("" for none),
+	// and ended how many of them ended unanswered, their context done.
+	runs  []chan string
+	ended int
+}
+
+func (h *heldGates) Host(ctx context.Context, op string, _ any, answer func(line []byte) error) error {
+	if op != paneuser.OpGate {
+		return fmt.Errorf("this stand-in helper makes the %s op alone, and was sent %s", paneuser.OpGate, op)
+	}
+	answered := make(chan string, 1)
+	h.mu.Lock()
+	h.runs = append(h.runs, answered)
+	h.mu.Unlock()
+	select {
+	case refusal := <-answered:
+		raw, err := json.Marshal(paneuser.ActLine{Kind: paneuser.LineDone, Error: refusal})
+		if err != nil {
+			return err
+		}
+		return answer(raw)
+	case <-ctx.Done():
+		h.mu.Lock()
+		h.ended++
+		h.mu.Unlock()
+		return context.Cause(ctx)
+	}
+}
+
+// started is how many gate ops the daemon has sent, and unanswered how many of them ended with
+// no answer.
+func (h *heldGates) started() (started, unanswered int) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return len(h.runs), h.ended
+}
+
+// answer has the run'th gate op the daemon sent answer refusal.
+func (h *heldGates) answer(run int, refusal string) {
+	h.mu.Lock()
+	answered := h.runs[run]
+	h.mu.Unlock()
+	answered <- refusal
+}
+
+// launchGateOver is the gate each launch of a boot under a pane user runs, as prepare builds it,
+// over helper.
+func launchGateOver(t *testing.T, helper paneuser.Switch) func(context.Context) error {
+	t.Helper()
+	f := newFakeOmp(t, "yes")
+	getenv := func(name string) string {
+		if name == "LEGION_OMP_PATH" {
+			return f.path
+		}
+		return os.Getenv(name)
+	}
+	account := paneuser.Account{Name: "legion-pane", UID: os.Getuid() + 1, GID: os.Getgid(), Home: t.TempDir()}
+	cfg, panes := standInPaneUser(testConfig(t), account, helper)
+	o := bootEnviron(cfg, overrides{getenv: getenv})
+	o.paneUser = panes
+	p, err := prepare(cfg, quietLogger(), o)
+	if err != nil {
+		t.Fatalf("prepare: %v", err)
+	}
+	if p.launchGate == nil {
+		t.Fatal("a boot under a pane user built no gate for its launches")
+	}
+	return p.launchGate
+}
+
+// Under a pane user every launch runs the whole gate as that user before its pane starts, and
+// takes its answer from a run that began after it asked, since the profile the gate reads is one a
+// pane writes. Launches that ask while a run is in flight share the one run that starts once it
+// ends, rather than each start its own: several that ask at once start one more run between
+// them, and each gets that run's answer; none takes the answer of the run that was in flight when
+// it asked, and one that asks while that next run is in flight waits for a run of its own. A
+// launch that gives up ends no run another waits on, and a run every launch gave up on ends.
+func TestLaunchesThatAskWhileTheGateRunsShareTheNextRun(t *testing.T) {
+	t.Parallel()
+
+	t.Run("launches share the run after the one in flight", func(t *testing.T) {
+		t.Parallel()
+		helper := &heldGates{}
+		launchGate := launchGateOver(t, helper)
+		synctest.Test(t, func(t *testing.T) {
+			// Every launch asks on the test's own context, which ends as the test does, so a row
+			// that fails leaves no launch waiting in the bubble.
+			ctx := t.Context()
+			first := make(chan error, 1)
+			go func() { first <- launchGate(ctx) }()
+			synctest.Wait()
+			if started, _ := helper.started(); started != 1 {
+				t.Fatalf("one launch started %d runs of the gate, want one", started)
+			}
+			const asking = 4
+			answers := make(chan error, asking)
+			for range asking - 1 {
+				go func() { answers <- launchGate(ctx) }()
+			}
+			gaveUp, giveUp := context.WithCancel(ctx)
+			quitter := make(chan error, 1)
+			go func() { quitter <- launchGate(gaveUp) }()
+			synctest.Wait()
+			if started, _ := helper.started(); started != 1 {
+				t.Fatalf("%d launches asked while the gate ran, and the daemon started %d more runs of it, want none until the run in flight ends", asking, started-1)
+			}
+
+			helper.answer(0, "the first run's refusal")
+			if err := <-first; err == nil || !strings.Contains(err.Error(), "the first run's refusal") {
+				t.Fatalf("the launch that started the first run answered %v, want that run's refusal", err)
+			}
+			synctest.Wait()
+			if started, _ := helper.started(); started != 2 {
+				t.Fatalf("the daemon started %d runs of the gate once the first ended, want one more, which the %d launches that asked during the first share", started-1, asking)
+			}
+			giveUp()
+			if err := <-quitter; !errors.Is(err, context.Canceled) {
+				t.Errorf("the launch that gave up answered %v, want its own end", err)
+			}
+			late := make(chan error, 1)
+			go func() { late <- launchGate(ctx) }()
+			synctest.Wait()
+			if started, unanswered := helper.started(); started != 2 || unanswered != 0 {
+				t.Fatalf("with the second run in flight, a launch that gave up and one that asked late, the daemon has started %d runs and %d ended unanswered, want two and none: a launch that gives up ends no run others wait on, and one that asks late waits for the run after", started, unanswered)
+			}
+
+			helper.answer(1, "the second run's refusal")
+			for range asking - 1 {
+				if err := <-answers; err == nil || !strings.Contains(err.Error(), "the second run's refusal") {
+					t.Errorf("a launch that asked while the first run was in flight answered %v, want the second run's refusal", err)
+				}
+			}
+			synctest.Wait()
+			if started, _ := helper.started(); started != 3 {
+				t.Fatalf("the daemon started %d runs of the gate, want three: the launch that asked while the second ran takes no answer of it", started)
+			}
+			helper.answer(2, "")
+			if err := <-late; err != nil {
+				t.Errorf("the launch that asked while the second run was in flight answered %v, want the third run's pass", err)
+			}
+		})
+	})
+
+	t.Run("a run every launch gave up on ends", func(t *testing.T) {
+		t.Parallel()
+		helper := &heldGates{}
+		launchGate := launchGateOver(t, helper)
+		synctest.Test(t, func(t *testing.T) {
+			ctx, giveUp := context.WithCancel(t.Context())
+			gave := make(chan error, 1)
+			go func() { gave <- launchGate(ctx) }()
+			synctest.Wait()
+			giveUp()
+			if err := <-gave; !errors.Is(err, context.Canceled) {
+				t.Errorf("the launch that gave up answered %v, want its own end", err)
+			}
+			synctest.Wait()
+			if started, unanswered := helper.started(); started != 1 || unanswered != 1 {
+				t.Errorf("the daemon started %d runs of the gate and %d ended unanswered, want the one run, ended once no launch waits on it", started, unanswered)
+			}
+		})
+	})
 }

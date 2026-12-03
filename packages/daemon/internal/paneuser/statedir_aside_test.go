@@ -160,28 +160,26 @@ func bootLogger(logs *bytes.Buffer) *slog.Logger {
 // where the boot renamed nothing aside or left two such names.
 func asideBeside(t *testing.T, path string) string {
 	t.Helper()
-	entries, err := os.ReadDir(filepath.Dir(path))
-	if err != nil {
-		t.Fatalf("read %s: %v", filepath.Dir(path), err)
-	}
-	found, names := "", []string{}
-	for _, entry := range entries {
-		names = append(names, entry.Name())
-		if !strings.HasPrefix(entry.Name(), filepath.Base(path)+".pane-") {
-			continue
+	asides := asidesBeside(t, path)
+	switch len(asides) {
+	case 0:
+		entries, err := os.ReadDir(filepath.Dir(path))
+		if err != nil {
+			t.Fatalf("read %s: %v", filepath.Dir(path), err)
 		}
-		if found != "" {
-			t.Fatalf("%s holds both %s and %s: a boot renames one entry aside under one name", filepath.Dir(path), found, entry.Name())
+		names := make([]string, len(entries))
+		for i, entry := range entries {
+			names[i] = entry.Name()
 		}
-		found = entry.Name()
-	}
-	if found == "" {
 		t.Fatalf("nothing beside %s is named %s.pane-<UTC time>; %s holds %s", path, filepath.Base(path), filepath.Dir(path), strings.Join(names, ", "))
+	case 1:
+	default:
+		t.Fatalf("%s holds both %s and %s: a boot renames one entry aside under one name", filepath.Dir(path), filepath.Base(asides[0]), filepath.Base(asides[1]))
 	}
-	if !asideName.MatchString(found) {
+	if found := filepath.Base(asides[0]); !asideName.MatchString(found) {
 		t.Errorf("the boot renamed the pane's entry to %s, want the shape %s.pane-<UTC time>, as 20261201T150300Z", found, filepath.Base(path))
 	}
-	return filepath.Join(filepath.Dir(path), found)
+	return asides[0]
 }
 
 // standsAsTheDaemons is what the boot made at path: a directory of the daemon's own, no symlink,

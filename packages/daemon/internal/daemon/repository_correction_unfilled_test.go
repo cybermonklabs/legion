@@ -18,7 +18,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -127,7 +126,9 @@ func TestNoPassCorrectsARecordWithNoRepositoryAndTheBackfillFillsIt(t *testing.T
 				t.Fatalf("notes on %s = %q, want none", unfilledKey, notes)
 			}
 
-			if left, err := backfillRepositories(ctx, w.pool, w.records, client, "LEGION", t.TempDir(), false, w.defaultBranches, ghrepo.Renames{}, w.reads(), quietLogger()); err != nil || left {
+			if left, err := backfillRepositories(ctx, repositoryBackfill{
+				pool: w.pool, records: w.records, client: client, project: "LEGION", stateDir: t.TempDir(), named: w.defaultBranches, reads: w.reads(), log: quietLogger(),
+			}); err != nil || left {
 				t.Fatalf("the backfill left a record = %t (%v), want every record filled", left, err)
 			}
 			got = recordedIssue(t, w, unfilledKey)
