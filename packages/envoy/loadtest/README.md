@@ -2152,7 +2152,10 @@ The replay Job does this for you. The base template keeps its triggers; the head
 applies `kepttriggers/drop.sql` after migrating and preparing its seed. That lets the head measure
 the work after commit without running the old triggers in each measured write as well.
 
-The Job at `jobs/compare-replay.yaml` runs all six steps in one pod. Supply `BUILD_NAMESPACE`,
+The Job at `jobs/compare-replay.yaml` runs all six steps in one pod, under gVisor so that the quiet
+box gate's `/proc/stat` is the pod's own and not the node's, with 48 GiB of memory for the sandbox's
+page cache, a 100 GiB scratch volume for the seed, both templates and a step's copy, and a 2 GiB
+`/dev/shm` for Postgres's parallel work. Supply `BUILD_NAMESPACE`,
 `BUILD_WORKER`, `BUILD_BUCKET`, `LABEL_DOMAIN`, `COMPARE_SESSION`, `COMPARE_RUN`, `COMPARE_IMAGE`,
 `BASE_COMMIT`, `HEAD_COMMIT`, `REPLAY_RATE`, `REPLAY_RNG_SEED` and `REPLAY_GOMAXPROCS`. Use a digest-pinned image
 with the tools in [Requirements](#requirements) and a non-root user at UID/GID 1000. The two

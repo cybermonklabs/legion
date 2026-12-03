@@ -39,6 +39,11 @@ spec:
       terminationGracePeriodSeconds: 30
       nodeSelector:
         cloud.google.com/compute-class: default
+      # Under gVisor /proc/stat is the sandbox's own, the box README's Requirements name, so the quiet
+      # box gate reads this pod alone. With no runtime class it read the node: other pods held two
+      # of its CPUs (box-busy 0.25 to 0.26 for 15 minutes) and refused base-1 on one pod and head-1
+      # on the other (run infra7301-60118a55, 2026-12-03).
+      runtimeClassName: gvisor
       securityContext:
         runAsNonRoot: true
         runAsUser: 1000
@@ -95,8 +100,10 @@ spec:
           exec bash "$COMPARE_SCRATCH/src/packages/envoy/loadtest/jobs/compare-replay.sh"
         resources:
           # Same CPU limit and request: admission must not reduce the request for a timing run.
-          requests: {cpu: "8", memory: 16Gi, ephemeral-storage: 2Gi}
-          limits: {cpu: "8", memory: 16Gi, ephemeral-storage: 2Gi}
+          # gVisor counts the sandbox's own page cache against the memory limit, and a template
+          # with its step copy is tens of GiB.
+          requests: {cpu: "8", memory: 48Gi, ephemeral-storage: 2Gi}
+          limits: {cpu: "8", memory: 48Gi, ephemeral-storage: 2Gi}
         volumeMounts:
         - name: scratch
           mountPath: /scratch
