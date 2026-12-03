@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"encoding/json"
 	"math"
 	"net/http"
 	"net/url"
@@ -211,8 +210,15 @@ func explainDismissedNarrowing(t *testing.T, shape *dismissedScaleShape, name st
 					t.Errorf("%s must read user_threads_dismissed and not scan user_threads:\n%s", label, explained)
 				}
 			}
-			scanned := scanRowsOf(t, explained)
-			t.Logf("%s: %.0f rows from scan nodes", label, scanned)
+			nodes := explaintest.Nodes(t, explained)
+			scanned := scanRowsOf(nodes)
+			t.Logf("%s: %.0f rows visited by scan nodes", label, scanned)
+			for _, node := range nodes {
+				if strings.HasSuffix(node.Type, " Scan") && (node.RowsRemovedByFilter != 0 || node.RowsRemovedByIndexRecheck != 0) {
+					t.Logf("%s: %s rejected %.0f by filter and %.0f by recheck per loop, in %.0f loops",
+						label, node, node.RowsRemovedByFilter, node.RowsRemovedByIndexRecheck, node.Loops)
+				}
+			}
 			if plan.generic {
 				rows += scanned
 			}
@@ -221,18 +227,20 @@ func explainDismissedNarrowing(t *testing.T, shape *dismissedScaleShape, name st
 	return rows
 }
 
-// scanRowsOf is how many rows the scan nodes of an analysed plan read: the actual rows of every
-// node whose type is a scan - of a table, an index, a bitmap, a CTE, a subquery, a function - over
-// every loop of each, at any depth, an InitPlan's and a SubPlan's included.
-func scanRowsOf(t testing.TB, plan json.RawMessage) float64 {
-	t.Helper()
+// scanRowsOf counts the rows each scan node of an analyzed plan visited, including the rows
+// it rejected, over every loop and at any depth. PostgreSQL reports each count per loop.
+func scanRowsOf(nodes []explaintest.Node) float64 {
 	rows := 0.0
-	for _, node := range explaintest.Nodes(t, plan) {
+	for _, node := range nodes {
 		if strings.HasSuffix(node.Type, " Scan") {
-			rows += node.Rows * node.Loops
+			rows += rowsVisitedByScan(node)
 		}
 	}
 	return math.Round(rows)
+}
+
+func rowsVisitedByScan(node explaintest.Node) float64 {
+	return (node.Rows + node.RowsRemovedByFilter + node.RowsRemovedByIndexRecheck) * node.Loops
 }
 
 // F1: scanRowsOf over a plan PostgreSQL 18 wrote (the command at the top of this file). The plan
@@ -247,18 +255,22 @@ func scanRowsOf(t testing.TB, plan json.RawMessage) float64 {
 //	Index Only Scan using comments_reply_to (SubPlan)   1 row  x 28 loops  28
 //
 // The two Aggregate nodes read no rows of their own, so they are not counted.
+// The explaintest captures also hold real rejected rows: a CTE scan filters out 3,532 rows
+// in verbose_buffers.json, and the lossy heap scan rechecks and rejects 934,983 in bitmap_recheck.json.
 func TestScanRowsReadsEveryScanNodeOfAPlan(t *testing.T) {
 	for _, fixture := range []struct {
 		file string
 		rows float64
 	}{
-		{"explain-scan-kinds.json", 140},
+		{filepath.Join("testdata", "explain-scan-kinds.json"), 140},
+		{filepath.Join("..", "..", "explaintest", "testdata", "verbose_buffers.json"), 11841},
+		{filepath.Join("..", "..", "explaintest", "testdata", "bitmap_recheck.json"), 2933781},
 	} {
-		raw, err := os.ReadFile(filepath.Join("testdata", fixture.file))
+		raw, err := os.ReadFile(fixture.file)
 		if err != nil {
 			t.Fatalf("read %s: %v", fixture.file, err)
 		}
-		if rows := scanRowsOf(t, explaintest.OnePlan(t, raw)); rows != fixture.rows {
+		if rows := scanRowsOf(explaintest.Nodes(t, explaintest.OnePlan(t, raw))); rows != fixture.rows {
 			t.Errorf("%s: scanRowsOf = %.0f, want %.0f", fixture.file, rows, fixture.rows)
 		}
 	}

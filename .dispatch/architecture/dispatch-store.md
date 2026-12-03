@@ -40,6 +40,7 @@ From the first `legion-envoy` release that carries pull request #4274, which fir
 
 It holds each session's newest stamped title in `session_titles`, one row a session keyed by `session_id` (`20261117100008_session_titles`).
 `delivery.ResolveSessionTitles` reads that table by its primary key, one `session_id = any($1)` read for every id it is given, and reads no row of `events`.
+`delivery.QueueSessionTitles` uses the same statement and scanner to read those titles in a caller's batch.
 The constraint trigger `events_session_title` on `events` (`20261117100015_events_session_titles`), deferred to the commit, writes the row in the transaction that inserts an event of a session actor whose origin stamps a non-empty `session_title`.
 It replaces a stored title only with the title of a later `created_at`, so an event that stamps no title takes no title away.
 Every event of one transaction has the transaction's start as its `created_at`, and of two titled events of one session in one transaction the one inserted first keeps the title.

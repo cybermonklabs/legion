@@ -11,7 +11,9 @@ The largest package in the server and the one every Dispatch feature touches. It
 An Inbox thread leaves the writer's Inbox when a person sends their own eligible answer or reply (`own_dismiss.go`).
 The ask transition, comment writer and message writer set the dismissal mark at the write's timestamp in the same transaction.
 A Reply dismissal updates only the writer's `user_threads` row and only if another actor has already replied on it.
-An Agent dismissal locks the root message before it checks for a session reply, then marks that thread and its unread replies without moving the session's read mark.
+An Agent dismissal takes the shared person marks lock, then locks a distinct block parent `FOR NO KEY UPDATE` before locking the root `FOR UPDATE`, in the same parent-before-root order as a session's reply.
+When the block parent is the root, the root lock covers both.
+After it inserts the reply, the writer checks for a session reply on a fresh snapshot and marks the thread and its unread replies without moving the session's read mark.
 A later reply from another actor clears the writer's dismissal in the existing storage triggers and returns the thread unread.
 
 The v1 issue detail, Inbox asks and issue threads in the Inbox and Dismissed views answer `approval_gate` (`approval_gate.go`).
@@ -20,8 +22,9 @@ An issue with no applicable steps answers for its primary document alone.
 `applyApprovals` uses the same latest version, latest review and open request to compute state on an issue's documents and the Inbox rows.
 The issue read gets the steps in its first batch and uses the documents' approvals from its second batch.
 The Inbox ask read adds the gate to its existing ask-details batch.
-The Reply read adds one batch after it cuts the page, inside the same repeatable-read transaction, and does not read the gate for the unread count.
-Each Inbox read uses three gate statements for all issue keys, and probes only the latest version number for each document.
+The Reply read cuts the page before it queues gate lookups and stored session titles together in one batch in the same repeatable-read transaction.
+An Inbox ask read or an Inbox or Dismissed Reply read with issue rows on its page uses three gate statements for all those issues; other reads use none, including the unread count.
+For each selected gate document, the Inbox reads its latest version number and at most one review in `docs.ReviewOrder` from the review index.
 
 The related-item check of a write that asks a person a question offers more than one project's items. An ask create, a new decision block, the POST form of `/api/v1/projects/{key}/related`, which `dispatch related` calls, and `POST /api/v2/projects/{key}/related-searches` with `include=other_projects` also carry up to two answered questions of other projects (`other_projects`, read by `related_other_projects.go`). That leg searches by meaning alone, because the keyword leg weighs each word against the term statistics of one project. It starts as soon as the check holds its embedding, on a second connection mark the check takes before it opens the one-project read, and it reuses that embedding. Once the meaning stage answers, the check waits at most 300 ms for the leg (`crossProjectGrace`, `awaitCrossProject`), and the wait also ends at the meaning stage's deadline. A leg that fails, that overruns that wait, or that got no connection leaves the one-project answer whole, records no reason and offers no item. A check that fell back to keywords offers none either. An issue create and the GET form of that route ask for none, so the dashboard's new-issue dialog draws the asking project's items alone. Each offer of an ask create is one `write_suggestions` row of role `other_project`, beside that check's `related` rows, and the outcome sweep resolves it like any other row. A new decision block's offers reach no row, because such a row is keyed by the ask the offer was made on and a block has none. `GET /api/v1/related-checks` answers `other_project_offers` beside the counts it reads from `related_checks`: the ask creates of the window that made such an offer, counted once each. The check answers no `decision` any more, and `persistSuggestions` writes no row of that role.
 

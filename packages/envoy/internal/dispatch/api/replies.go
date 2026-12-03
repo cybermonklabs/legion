@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -39,10 +40,9 @@ import (
 // state=inbox answers what is in it, state=dismissed what has been taken out of it, and
 // state=unread, the default, answers the unread rows the Inbox's count reads.
 //
-// The Agent half - the statements each state reads those rows through, the row read and the
-// session names the page shows - is api/replies_agent.go's. This file holds the /api/v1 route's
-// handler, listMyReplies (v2_logs.go holds the /api/v2 one's, listMyThreadsV2), the Reply half and
-// what the two share.
+// The Agent half's statements and row scan are in replies_agent.go. This file holds the
+// /api/v1 route's handler, listMyReplies (v2_logs.go holds /api/v2's listMyThreadsV2), the Reply
+// half and what the two share.
 
 // myRepliesOwner is the filter every Reply read shares: the caller's rows ($1, their canonical
 // login), narrowed to one issue ($2, empty for any) or one project document ($3, null for any),
@@ -743,28 +743,34 @@ func (s *server) readMyReplies(ctx context.Context, caller model.Actor, read myR
 	if state == myRepliesStateDismissed && !forward && limit != nil && len(rows) == *limit {
 		response.NextCursor = myRepliesCursorOf(rows[len(rows)-1])
 	}
-	if state == myRepliesStateInbox || state == myRepliesStateDismissed {
-		var issueKeys []string
-		for index := range rows {
-			if issue := rows[index].Issue; issue != nil {
-				issueKeys = append(issueKeys, issue.Key)
-			}
+	// Enrich only the rows on the cut page, in the same snapshot as the reads that picked it.
+	showGates := state == myRepliesStateInbox || state == myRepliesStateDismissed
+	var issueKeys, sessions []string
+	for index := range rows {
+		row := &rows[index]
+		if showGates && row.Issue != nil {
+			issueKeys = append(issueKeys, row.Issue.Key)
 		}
-		if len(issueKeys) != 0 {
-			batch := &pgx.Batch{}
-			gates := queueApprovalGates(ctx, batch, issueKeys)
-			if err := tx.SendBatch(ctx, batch).Close(); err != nil {
-				return model.MyRepliesResponse{}, fmt.Errorf("read my replies' approval gates: %w", err)
-			}
-			for index := range rows {
-				if issue := rows[index].Issue; issue != nil {
-					rows[index].ApprovalGate = gates[issue.Key]
-				}
-			}
+		if row.Session != nil {
+			sessions = append(sessions, row.Session.ID)
 		}
 	}
-	if err := nameAgentSessions(ctx, tx, rows); err != nil {
-		return model.MyRepliesResponse{}, err
+	if len(issueKeys) != 0 || len(sessions) != 0 {
+		var batch pgx.Batch
+		gates := queueApprovalGates(ctx, &batch, issueKeys)
+		titles := delivery.QueueSessionTitles(&batch, sessions)
+		if err := tx.SendBatch(ctx, &batch).Close(); err != nil {
+			return model.MyRepliesResponse{}, fmt.Errorf("read my replies' page details: %w", err)
+		}
+		for index := range rows {
+			row := &rows[index]
+			if issue := row.Issue; issue != nil && gates != nil {
+				row.ApprovalGate = gates[issue.Key]
+			}
+			if session := row.Session; session != nil {
+				session.Name = delivery.SessionTitle(titles, session.ID)
+			}
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return model.MyRepliesResponse{}, fmt.Errorf("read my replies: %w", err)

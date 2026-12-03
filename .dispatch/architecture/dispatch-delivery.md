@@ -8,6 +8,9 @@ The Delivery page's record of pull requests, workflow runs and deploys, kept fro
 
 The views in `model.go` are what the Delivery page's reads answer: `GET /api/v1/delivery/timeline` and `GET /api/v2/delivery/timeline`, one row of the INFRA-979 tree that keeps its v1 shape in both versions (`OfINFRA979`, `api/routes_versions.go`), and one run with its jobs at `GET /api/v1/delivery/runs/{id}` and `GET /api/v2/deploy-runs/{id}` (`api/route_api_v2_deploy-runs_{id}+get.go`). The first `legion-envoy` release that carries pull request #4274 serves the `/api/v2` paths; the `/api/v1` paths are deprecated from that release and answer the same until a deployment ends `/api/v1`.
 
+`ResolveSessionTitles` reads a set of stored session titles for Delivery and other views (`agents.go`).
+`QueueSessionTitles` puts the same read in the Inbox page's batch. The Inbox uses `SessionTitle` to fall back to the session ID when it has no stored title.
+
 `Intake` records merge window facts for the repositories `DISPATCH_MERGE_WINDOW_REPOS` names (`window_facts.go`, `RecordWindowEnvelope`): reviews, check settlements, queue moves, draft flags, stack membership and merge groups.
 It stores them in `pull_request_reviews`, `pull_request_window_facts`, `pull_request_window_checks`, `merge_window_repositories` and `merge_window_merge_groups`.
 Each table notifies `dispatch_merge_window` only when a statement changes a row.

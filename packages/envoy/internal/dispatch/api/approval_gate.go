@@ -6,6 +6,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -93,10 +94,22 @@ var gateArtifactsTerms = `
 	)
 `
 
-const gateDocumentIDs = `array(select id from gate_artifacts where kind = 'doc')`
 const gateDocumentTextIDs = `array(select id::text from gate_artifacts where kind = 'doc')`
 
-var gateReviewsStatement = gateArtifactsTerms + latestReviewsSelect + gateDocumentIDs + latestReviewsOrder
+// The lateral stops at the first entry in each document's range of the ReviewOrder index.
+var gateReviewsStatement = gateArtifactsTerms + `
+	select latest.*
+	from gate_artifacts d
+	cross join lateral (
+		select ` + docs.ReviewColumns + `
+		from artifact_reviews
+		where artifact_id = d.id
+		order by ` + docs.ReviewOrder + `
+		limit 1
+	) latest
+	where d.kind = 'doc'
+`
+
 var gateOpenAsksStatement = gateArtifactsTerms + openApprovalAsksFor(gateDocumentTextIDs)
 var gateOpenAsksAtCutStatement = gateArtifactsTerms + openApprovalAsksAtCutFor(gateDocumentTextIDs)
 

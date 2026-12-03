@@ -531,8 +531,10 @@ func (s *server) createStoredMessage(
 			return model.Message{}, nil, err
 		}
 	}
-	// For an Agent dismissal, take the root before the reply's parent or insert. The
-	// dismissal statement after the insert then sees session replies that held the root first.
+	// For an Agent dismissal that names a block, take a distinct parent before the root,
+	// as a session's reply takes its parent before the insert trigger locks the root.
+	// When the parent is the root, FOR UPDATE already covers the parent's lock. The
+	// dismissal statement after the insert sees session replies that held the root first.
 	// The parent's lock, the index its blocks owe, the message's node, the insert, the recovery
 	// point, this message's own index, the event, its stamp, what the node write stated and a
 	// targeted message's first delivery attempt go in one batch (store.WriteBatch): the message is
@@ -542,11 +544,14 @@ func (s *server) createStoredMessage(
 	quote, occurrence := replyQuote(message.ReplyBlock)
 	var event model.Event
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		if issueKey == nil && dismissing != "" {
+		dismissAgent := issueKey == nil && dismissing != ""
+		if block != nil && (!dismissAgent || parent.ID != root) {
+			queueReplyParentMessageLock(b, parent.ID)
+		}
+		if dismissAgent {
 			b.Queue("lock the Agent thread root", ownAgentDismissalLockRoot, root)
 		}
 		if block != nil {
-			queueReplyParentMessageLock(b, parent.ID)
 			parentRepair.Queue(b)
 		}
 		graphstore.QueueNodes(b, messageNode)

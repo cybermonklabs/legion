@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
 type gateSeed struct {
@@ -329,6 +330,130 @@ func TestTheInboxReadsCarryTheGateInAFixedNumberOfStatements(t *testing.T) {
 			}
 		}
 		t.Logf("GET %s: 3 and 12 rows each took %d statements in %d round trips", target, len(small.statements), len(small.trips))
+	}
+}
+
+func TestTheInboxGateReadsOneReviewPerDocumentWithHistory(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{})
+	createGateProjects(t, handler)
+	seeded := seedGateIssue(t, handler, gateSeed{
+		project: "GATE", gated: true, spec: "draft", verification: "draft", decisions: "draft",
+	}, "Three gate documents with review histories")
+	documents := make([]string, 0, len(seeded.lines))
+	for _, line := range seeded.lines {
+		documents = append(documents, line.document)
+	}
+	const history = 1000
+	seedExec(t, database, "a long review history per gate document", `
+		insert into artifact_reviews (artifact_id, version, state, actor, event_seq)
+		select d.id::uuid, 1, 'approved', '{"kind":"user","id":"alice"}', n
+		from unnest($1::text[]) as d(id) cross join generate_series(1, $2::int) as series(n)
+	`, documents, history)
+	seedExec(t, database, "review statistics", `analyze artifact_reviews`)
+
+	ctx := t.Context()
+	connection, err := database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire the connection for the gate plans: %v", err)
+	}
+	defer connection.Release()
+	generic := func(name, statement string) json.RawMessage {
+		return explaintest.AnalyzedGenericPlan(t, ctx, connection, name, statement,
+			[]string{"text[]"}, []string{"array['" + seeded.issue.Key + "']::text[]"})
+	}
+	const reviewIndex = "artifact_reviews_by_artifact_event_seq"
+	want := float64(len(documents))
+	check := func(t testing.TB, name string, plan json.RawMessage) {
+		t.Helper()
+		nodes := explaintest.Nodes(t, plan)
+		var visits, rows float64
+		keyed := true
+		for _, node := range nodes {
+			if node.Relation == "artifact_reviews" && strings.HasSuffix(node.Type, " Scan") {
+				visits += node.Loops
+				rows += rowsVisitedByScan(node)
+				keyed = keyed && node.Index == reviewIndex && strings.Contains(node.IndexCond, "artifact_id")
+			}
+		}
+		t.Logf("%s: %.0f review rows read in %.0f visits with %d reviews per document", name, rows, visits, history)
+		if visits != want || rows != want || !keyed {
+			t.Errorf("%s: want one keyed %s probe reading one review per document; read %.0f in %.0f visits, keyed=%t:\n%s",
+				name, reviewIndex, rows, visits, keyed, plan)
+		}
+		if top := nodes[0]; top.Rows*top.Loops != want {
+			t.Errorf("%s: answered %.0f reviews, want %.0f", name, top.Rows*top.Loops, want)
+		}
+	}
+	custom := explaintest.AnalyzedPlanUnder(t, ctx, connection, gateReviewsStatement, nil, []string{seeded.issue.Key})
+	check(t, "custom plan", custom)
+	check(t, "generic plan", generic("gate_reviews", gateReviewsStatement))
+
+	// The old query also returned one review per document, but it read the histories first.
+	control := generic("gate_reviews_control", gateArtifactsTerms+latestReviewsSelect+
+		`array(select id from gate_artifacts where kind = 'doc')`+latestReviewsOrder)
+	top := explaintest.Nodes(t, control)[0]
+	if top.Rows*top.Loops != want {
+		t.Fatalf("the DISTINCT ON control answered %.0f reviews, want %.0f like the gate", top.Rows*top.Loops, want)
+	}
+	explaintest.RequireControlFails(t, "gate reviews", "DISTINCT ON", "reading the history from reading only the newest review",
+		control, func(t testing.TB) { check(t, "DISTINCT ON control", control) })
+}
+
+func TestTheRepliesPageBatchesGateAndStoredSessionTitlesTogether(t *testing.T) {
+	t.Parallel()
+	counter := &roundTrips{}
+	options, database := tracedIssueReadOptions(t, counter)
+	seed := seedInboxReadOn(t, options)
+	const target = "/api/v1/me/replies?kind=reply,agent&state=inbox&limit=10"
+	const titleQuery = "from session_titles "
+	read := func(target string) (model.MyRepliesResponse, []string, []string) {
+		t.Helper()
+		response := countedGet(t, seed.handler, target)
+		requireGateStatus(t, response, http.StatusOK)
+		trips, batched := counter.takeBatched()
+		return decodeBody[model.MyRepliesResponse](t, response), trips, batched
+	}
+	mixed := func(name string) []string {
+		t.Helper()
+		page, trips, batched := read(target)
+		agent := slices.IndexFunc(page.Rows, func(row model.MyReplyRow) bool { return row.ThreadID == seed.agent })
+		issue := slices.IndexFunc(page.Rows, func(row model.MyReplyRow) bool { return row.ThreadID == seed.first })
+		if agent < 0 || page.Rows[agent].Session == nil || page.Rows[agent].Session.Name != name ||
+			issue < 0 || len(page.Rows[issue].ApprovalGate) == 0 {
+			t.Fatalf("want the titled Agent row %q and an issue row with its gate: %+v", name, page.Rows)
+		}
+		if len(batched) != 4 || !slices.Equal(batched[:3], []string{gateReviewsStatement, gateOpenAsksStatement, gateVersionsStatement}) ||
+			!strings.Contains(batched[3], titleQuery) {
+			t.Fatalf("want one batch with the three gate statements followed by the title statement; got %q", batched)
+		}
+		batches := 0
+		for _, trip := range trips {
+			if strings.Contains(trip, titleQuery) {
+				t.Fatalf("the title lookup ran on its own: %q", trips)
+			}
+			if strings.HasPrefix(trip, "batch of ") {
+				batches++
+				if trip != "batch of 4 statements" {
+					t.Fatalf("want one batch of four statements: %q", trips)
+				}
+			}
+		}
+		if batches != 1 {
+			t.Fatalf("want one enrichment round trip, got %d: %q", batches, trips)
+		}
+		return slices.DeleteFunc(trips, func(sql string) bool { return strings.HasPrefix(sql, "batch of ") })
+	}
+	mixed("s1") // A session that never stamped a title is shown by its ID.
+	const title = "The canary checker"
+	seedExec(t, database, "the Agent session's stored title",
+		`insert into session_titles (session_id, title, titled_at) values ('s1', $1, now())`, title)
+	withoutBatch := mixed(title)
+
+	empty, trips, batched := read(target + "&offset=10")
+	if len(empty.Rows) != 0 || empty.Total == 0 || len(batched) != 0 || !slices.Equal(trips, withoutBatch) {
+		t.Fatalf("the empty cut of a mixed list must skip all four enrichment statements: rows=%d total=%d trips=%q batched=%q; want trips=%q",
+			len(empty.Rows), empty.Total, trips, batched, withoutBatch)
 	}
 }
 
