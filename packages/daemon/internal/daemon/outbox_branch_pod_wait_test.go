@@ -17,12 +17,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
+// branchPodRuntime is the fake runtime whose issue pod old runs an earlier image than the
+// configured one, whose shim may not adopt a task's branch (runtime.IssuePodTaskBranches).
 type branchPodRuntime struct {
 	*fake.Runtime
 	old string
 }
 
-func (r *branchPodRuntime) TaskBranchPod(issue string) (string, bool) {
+func (r *branchPodRuntime) PodLacksTaskBranch(issue string) (string, bool) {
 	pod, _ := r.IssuePod(issue)
 	return pod, pod != "" && pod == r.old
 }
@@ -63,8 +65,13 @@ func startTaskBranchWithImage(t *testing.T, older bool) {
 	}
 	if older {
 		err := runner.execute(ctx, start)
-		if !errors.Is(err, wait.ErrWaiting) || !errors.Is(err, runtime.ErrAwaitingPodRound) || !strings.HasPrefix(err.Error(), taskBranchPodWaitPrefix) || !strings.Contains(err.Error(), "pod-1") {
-			t.Fatalf("start in old pod = %v, want a wait naming pod-1", err)
+		// The words the start row's last error begins with, as the wait of a role the pod lacks
+		// writes them (TestAStartOfARoleThePodLacksWaitsAndMakesNoClaim), written out rather than
+		// built from the constant that writes them.
+		const begins = "the start waits for its issue's pod: "
+		if !errors.Is(err, wait.ErrWaiting) || !errors.Is(err, runtime.ErrAwaitsPodUpdate) || !strings.HasPrefix(err.Error(), begins) ||
+			!strings.Contains(err.Error(), "pod-1") || !strings.Contains(err.Error(), branch) {
+			t.Fatalf("start in old pod = %v, want a wait that is runtime.ErrAwaitsPodUpdate, begins %q and names pod-1 and %s", err, begins, branch)
 		}
 		if _, found := sup.Machine(token); found {
 			t.Error("the start created a claim before the pod was replaced")

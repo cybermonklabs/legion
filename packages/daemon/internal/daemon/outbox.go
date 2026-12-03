@@ -3534,8 +3534,8 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			return err
 		}
 		// So does a step of a task on a branch of its own where the live pod runs another image
-		// than the configured one, whose shim may not adopt a task's branch (waitForTaskBranchPod).
-		if err := r.waitForTaskBranchPod(issue.Key, payload); err != nil {
+		// than the configured one, whose shim may not adopt a task's branch (taskBranchWaitsForItsPod).
+		if err := r.taskBranchWaitsForItsPod(issue, payload); err != nil {
 			return err
 		}
 		// A child carried into a tree of its own — a finished root's hand-over, or a person's label
@@ -5807,6 +5807,32 @@ func (r *outbox) roleWaitsForItsPod(ctx context.Context, row record.OutboxRow, i
 		return nil
 	}
 	return wait.Errorf("%s%s of %s, in the pod %s: %w", pods.StartWaitsForPodPrefix, role, issue.Key, pod, runtime.ErrAwaitsPodUpdate)
+}
+
+// taskBranchWaitsForItsPod is roleWaitsForItsPod's fence for a start of a step on a task's own
+// branch (record.SuperviseRequest.Branch) where the issue's live pod runs another image than the
+// configured one (runtime.IssuePodTaskBranches): that image's shim may refuse to adopt the working
+// copy of a task's branch, which the delivery of this start would ask of it. It answers the same
+// wait in the same words, naming the branch too, which is runtime.ErrAwaitsPodUpdate. The row
+// tries again on its own backoff; once the pod is gone, the start creates or reaches its claim,
+// whose launch builds the new pod on the configured image. The pod's roles keep working in it: its
+// image is drift of the kind runtime.DriftImage, which drains, and this wait opens no update round
+// of its own, as the wait of a role the pod lacks opens none (the sweep opens a round over drift
+// that breaks, reconcileIssuePodUpdate). A start on the issue's own branch names no branch and
+// never waits here, and a runtime with no pods answers nothing.
+func (r *outbox) taskBranchWaitsForItsPod(issue record.Issue, start record.SuperviseRequest) error {
+	if start.Branch == "" {
+		return nil
+	}
+	branches, ok := r.supervisor.deps.Runtime.(runtime.IssuePodTaskBranches)
+	if !ok {
+		return nil
+	}
+	pod, lacks := branches.PodLacksTaskBranch(issue.Key)
+	if !lacks {
+		return nil
+	}
+	return wait.Errorf("%s%s of %s on %s, in the pod %s: %w", pods.StartWaitsForPodPrefix, start.Role, issue.Key, start.Branch, pod, runtime.ErrAwaitsPodUpdate)
 }
 
 // checkLookHolds is the production check a check start row still has a look to start in, nil for

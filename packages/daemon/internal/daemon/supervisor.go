@@ -58,8 +58,6 @@ type supervisor struct {
 	// supervisedMachine reads it without mu. A key written once and read many times is the use
 	// sync.Map is made for.
 	members sync.Map
-	// branchWaits holds the pod UID that a task-branch start is waiting to replace, by issue.
-	branchWaits sync.Map
 	// all is every machine, in the order they were added, and nothing removes one. add, its one
 	// writer, under mu, appends the new machine with append's own growth and stores the longer
 	// list, so a boot that restores n claims copies O(n) pointers. An append into the list's spare

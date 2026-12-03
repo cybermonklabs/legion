@@ -220,7 +220,8 @@ type IdlePhase struct {
 
 // StartWaitsForPodPrefix begins the last error the outbox writes to a start row that waits
 // because the issue's pod was built before the deployment defined its role (the outbox's
-// roleWaitsForItsPod), and operators read it there.
+// roleWaitsForItsPod), or because it is a start on a task's own branch and the pod runs an image
+// whose shim may not adopt that branch (taskBranchWaitsForItsPod), and operators read it there.
 const StartWaitsForPodPrefix = "the start waits for its issue's pod: "
 
 // StepRoleSQL is the role of the step an issue's task stands at, over key and generation, SQL

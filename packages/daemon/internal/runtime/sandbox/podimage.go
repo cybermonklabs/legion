@@ -53,9 +53,13 @@ func (r *Runtime) IssuePodImage(issue string) runtime.PodImage {
 	return runtime.PodImageConfigured
 }
 
-// TaskBranchPod returns the identity of a live pod that cannot take a start
-// on a task branch because it runs a different worker image.
-func (r *Runtime) TaskBranchPod(issue string) (string, bool) {
+// PodLacksTaskBranch satisfies runtime.IssuePodTaskBranches: the uid of the issue's live pod
+// (Runtime.livePod) that runs another image than the configured one (imageDrift, the reading
+// IssuePodImage gives), and true, since that image's shim may not adopt the working copy of a
+// task's own branch; "" and false where the issue has no Sandbox, no live pod, or a pod on the
+// configured image. It reads the informers' stores and the runtime's clock alone, and makes no API
+// call, as PodLacksRole does.
+func (r *Runtime) PodLacksTaskBranch(issue string) (string, bool) {
 	name, err := issueSandboxName(r.project, issue)
 	if err != nil {
 		return "", false
@@ -65,15 +69,16 @@ func (r *Runtime) TaskBranchPod(issue string) (string, bool) {
 		return "", false
 	}
 	pod := r.storedPod(name)
-	live := r.podLiveness(pod, s.UID, s.mode() == modeSuspended, ownsKeptVolume(s))
-	if !live.live || live.stuck {
+	if !r.livePod(s, pod) {
 		return "", false
 	}
-	if _, drifted := imageDrift(pod, r.image); drifted {
-		return string(pod.UID), true
+	if _, drifted := imageDrift(pod, r.image); !drifted {
+		return "", false
 	}
-	return "", false
+	return string(pod.UID), true
 }
+
+var _ runtime.IssuePodTaskBranches = (*Runtime)(nil)
 
 // IssuePodContract is the contract the live pod of issue's Sandbox records its maker at
 // (contractAnnotation, read from the stored Sandbox's pod template), with that pod's uid, and
