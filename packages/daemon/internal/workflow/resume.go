@@ -281,11 +281,7 @@ func (e *Engine) sweepMerged(ctx context.Context, tx pgx.Tx) error {
 			}
 			continue
 		}
-		stacked, err := e.mergedIntoOtherIssueBranch(ctx, tx, *issue, pr)
-		if err != nil {
-			return err
-		}
-		if stacked {
+		if pr.MergedIntoIssueBase {
 			continue
 		}
 		waiting, err := e.closeMerged(ctx, tx, *issue, pr)

@@ -3240,9 +3240,9 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	// session, and the start waits for none of them.
 	//
 	// If GitHub already merged the pull request when the issue reaches merging, no merger starts and
-	// the merge can close the issue, unless it went into the branch of another issue's pull
-	// request (closeMerged, mergedIntoOtherIssueBranch). Then the issue stays in merging until a
-	// person or the architect writes done and ends the standing step. closeMergedTelling does
+	// the merge can close the issue, unless it was recorded as a merge into another issue's
+	// branch. Then the issue stays in merging until a person or the architect writes done
+	// and ends the standing step. closeMergedTelling does
 	// the close rather than a second transition because it waits for the issues beneath it
 	// still in the workflow (for a root, the rest of its tree). An issue that arrives there and
 	// waits must be told why: the notice its architect got at the merge could not say it, since the
@@ -3277,6 +3277,10 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 		return err
 	}
 	if mergedAlready {
+		// A merge into the branch of another issue's pull request never closes the issue.
+		if pr.MergedIntoIssueBase {
+			return nil
+		}
 		return e.closeMergedTelling(ctx, tx, issue, pr)
 	}
 	if row.To == phase.Done {
