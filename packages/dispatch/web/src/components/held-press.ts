@@ -3,7 +3,8 @@
  * is out, while its step has no page to go to, or while it has nothing to do, as Rename with no
  * new name (`SessionGroupsEditor`) and Move with no epic staged (`IssueTableSelection`). It holds
  * by `aria-disabled` and a press that does nothing (`heldPress`), by a read-only text field
- * (`heldField`), and through the commit after the write's answer (`useHeldThroughAnswer`).
+ * (`heldField`), through the commit after the write's answer (`useHeldThroughAnswer`), and
+ * through the read started by a successful Send (`useHeldUntilRead`).
  * `StepButton`, `PanelTrigger`, `QueryError`'s Retry and the pages' own pressed controls use it,
  * and `RefusableButton`'s `busy` holds by the same rule. The hold through a write's answer keeps
  * the armed hand-off of the press that started the write live while it is on (`holdHandOff`). A
@@ -12,6 +13,7 @@
  */
 import { useEffect, useState } from "react";
 
+import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
 import { holdHandOff } from "./focus-place";
 
 /**
@@ -71,4 +73,38 @@ export function useHeldThroughAnswer(pending: boolean): boolean {
   const held = pending || answering;
   useEffect(() => (held ? holdHandOff() : undefined), [held]);
   return held;
+}
+
+/** Holds a Send from its press through the write and its read-back, but never past the write
+ * deadline. Pass no press on refusal; a write still out has no read-back yet. */
+export function useHeldUntilRead(
+  pressedAt: number | undefined,
+  readBack: PromiseLike<unknown> | undefined
+): boolean {
+  const [pastDeadline, setPastDeadline] = useState<number>();
+  const [finishedRead, setFinishedRead] = useState<PromiseLike<unknown>>();
+  useEffect(() => {
+    if (pressedAt === undefined) return;
+    const timer = window.setTimeout(
+      () => setPastDeadline(pressedAt),
+      Math.max(0, pressedAt + SEND_DEADLINE_MS - Date.now())
+    );
+    return () => window.clearTimeout(timer);
+  }, [pressedAt]);
+  useEffect(() => {
+    if (readBack === undefined) return;
+    let current = true;
+    const finish = () => {
+      if (current) setFinishedRead(readBack);
+    };
+    void readBack.then(finish, finish);
+    return () => {
+      current = false;
+    };
+  }, [readBack]);
+  return (
+    pressedAt !== undefined &&
+    pressedAt !== pastDeadline &&
+    (readBack === undefined || finishedRead !== readBack)
+  );
 }

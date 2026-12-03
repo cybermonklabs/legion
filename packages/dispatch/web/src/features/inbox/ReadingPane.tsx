@@ -16,7 +16,7 @@ import type { AskApproval, InboxRow } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { borderDefault } from "../../theme/shell-classes";
 import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
-import { getAskThread } from "../ask-body/ask-writes";
+import { type AskAnswered, getAskThread } from "../ask-body/ask-writes";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { CHANGED_BLOCK_CLASS } from "../doc/change-marks";
 import { liveTextQueryOptions, ownerAsksQueryOptions } from "../doc/ProofDocument";
@@ -64,7 +64,7 @@ function subjectOf(ask: InboxRow): PaneSubject {
 
 export interface ReadingPaneProps {
   /** The reader's own answer landed; the list selects the next row. */
-  onAnswered: (askId: string) => void;
+  onAnswered: AskAnswered;
   /** The reader's own Assign to me from the head started, or has stopped being in flight or
    *  refused (`ReadingPaneHead`). */
   onAssignWrite: (askId: string, live: boolean) => void;
@@ -80,7 +80,7 @@ export interface ReadingPaneProps {
 /** What every flow's head is given; each adds the controls that are its own. */
 interface PaneFlowProps {
   ask: InboxRow;
-  onAnswered: (askId: string) => void;
+  onAnswered: AskAnswered;
   onAssignWrite: (askId: string, live: boolean) => void;
   onSnoozeLive: (askId: string, live: boolean) => void;
   viewer: string | undefined;
@@ -610,7 +610,7 @@ export function ReadingPane({
   viewer,
 }: ReadingPaneProps): ReactNode {
   if (row.kind === "thread") {
-    return <ThreadPane thread={row.thread} />;
+    return <ThreadPane onAnswered={onAnswered} thread={row.thread} />;
   }
   const ask = row.ask;
   const subject = subjectOf(ask);

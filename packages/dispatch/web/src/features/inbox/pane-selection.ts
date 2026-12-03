@@ -54,6 +54,8 @@ export interface PaneSelectionOptions {
   /** Below the column's width, the row with this id, which the reading view showed, left the list
    *  without the reader's own write, and the list is back at that place. */
   onOpenRowLeft: (id: string) => void;
+  /** An own Send landed; don't keep its departed ask for a draft or an outstanding answer. */
+  ownSendLanded: (id: string) => boolean;
   /** Opens the folded band, for an `?item=` naming a row the reader deferred. */
   openFoldedBand: () => void;
   /** Whether this list selects at all: the Inbox page does at every width, the drawer never
@@ -131,6 +133,7 @@ export function usePaneSelection({
   listRef,
   onOpenRowLeft,
   openFoldedBand,
+  ownSendLanded,
   pane,
   presented,
   rowsReady,
@@ -287,14 +290,10 @@ export function usePaneSelection({
    * until they select another row, so an answer they are in the middle of writing is never taken
    * off the screen under their hands.
    *
-   * Their sent answer, until the server decides it (`outstanding-answers.ts`). `useAskAnswerForm`
-   * drops the row the moment the answer goes out, and the column hands the selection on when the
-   * server records it (`recordAnswered`), not when the page guesses it will: an answer the server
-   * refuses leaves the question here with the card's own refusal and its Retry under what they
-   * answered - the one surface that refusal is shown on - exactly as it does in the drawer's
-   * cards, where the reader's hand on the row holds it (`heldRow`). This is `snoozing`'s rule for
-   * a deferred row, for the one write whose own optimistic update takes the row out of the Inbox
-   * read rather than merely out of this view.
+   * Their sent answer, until the server decides it (`outstanding-answers.ts`). An Inbox Send
+   * leaves the row to the server read; a decline can drop it optimistically. Either way a
+   * pending or refused answer keeps its card, so it can show the refusal and its Retry. Once
+   * an own Send succeeds, a row the read drops is no longer kept.
    *
    * A kept row is drawn as its row among `candidates` where it is one, else as last seen.
    *
@@ -316,7 +315,9 @@ export function usePaneSelection({
       paneSubject.current = undefined;
       return undefined;
     }
-    const kept = subject.kept || answerOutstanding(openId) || answerDraft(openId) !== "";
+    const kept =
+      !ownSendLanded(openId) &&
+      (subject.kept || answerOutstanding(openId) || answerDraft(openId) !== "");
     const row = candidates.find((candidate) => rowId(candidate) === openId) ?? subject.row;
     paneSubject.current = kept ? { kept: true, row } : undefined;
     return kept ? row : undefined;

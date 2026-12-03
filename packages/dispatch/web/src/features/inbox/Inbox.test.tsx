@@ -17,6 +17,7 @@ import {
 import { type FakeEditor, fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
+import { heldNotDisabled } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { watchMoves } from "../../__tests__/laid-out-rows";
 import { endWindowScroll } from "../../__tests__/scroll-box";
@@ -41,15 +42,16 @@ import type {
   MyReplyRow,
   Project,
 } from "../../api/types";
-import { idlePriorityWrite } from "../issue-page/shared-controls-fixture";
+import { focusableIn } from "../../components/focus-place";
 import { IssueHeader } from "../issue/IssueHeader";
 import { stateForIssue } from "../issue/pins";
+import { idlePriorityWrite } from "../issue-page/shared-controls-fixture";
 import { MarginProvider } from "../margin/margin-context";
 import { issue as issueFixture, specArtifact } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import type { InboxRoute } from "../refs/page-routes";
 import { KeymapProvider } from "../shell/KeymapProvider";
-import { appKeymap, DIALOG_SCOPE } from "../shell/keymap";
+import { appKeymap, DIALOG_SCOPE, takesText } from "../shell/keymap";
 import { replyRow } from "../threads/replies-fixture";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { Inbox } from "./Inbox";
@@ -1251,7 +1253,7 @@ test("an ask answered elsewhere stays in place with its recorded answer while th
   }
 });
 
-test("the reader's own answer leaves the Inbox at once, even though their focus and pointer were on the row", async () => {
+test("the reader's own answer leaves the Inbox on the next read, even though their focus and pointer were on the row", async () => {
   const user = userEvent.setup();
   const askA = issueAsk({ id: "ask-a" });
   const askB = issueAsk({
@@ -1296,22 +1298,176 @@ test("the reader's own answer leaves the Inbox at once, even though their focus 
     const card = await screen.findByTestId("ask-ask-b");
     const row = card.closest<HTMLElement>("[data-inbox-row]");
     if (row === null) throw new Error("ask-b row missing");
+    const preceding = document.querySelector<HTMLElement>('[data-inbox-row="ask-a"]');
+    if (preceding === null) throw new Error("The preceding row was not drawn");
+    const precedingControl = focusableIn(preceding)
+      .filter((control) => !takesText(control))
+      .at(-1);
+    expect(precedingControl).toBeDefined();
     // user-event's hover sends a fixed mouse sequence; the row's hold reads this pointerover alone.
     fireEvent.pointerOver(row);
     await user.click(await within(card).findByRole("radio", { name: "Ship" }));
     const answer = within(card).getByRole("button", { name: "Answer" });
     answer.focus();
     await user.click(answer);
-    answer.focus();
 
     await waitFor(() => expect(screen.queryByTestId("ask-ask-b")).not.toBeInTheDocument());
     expect(screen.getByTestId("ask-ask-a")).toBeTruthy();
+    await waitFor(() => expect(precedingControl).toHaveFocus());
     expect(answerAsk).toHaveBeenCalledTimes(1);
   } finally {
     view.unmount();
     answerAsk.mockRestore();
     getAsk.mockRestore();
     getInbox.mockRestore();
+  }
+});
+
+test("in the list, the reader's own answer hands the focus to the first control of the row now in the answered row's place", async () => {
+  const user = userEvent.setup();
+  const first = inboxIssue("ask-a", "CORE-1", "Which approach?", {
+    options: [{ label: "Ship" }],
+  });
+  const next = inboxIssue("ask-b", "CORE-2", "Which format?");
+  const read = Promise.withResolvers<InboxRow[]>();
+  const getInbox = spyOn(api, "getInbox")
+    .mockResolvedValueOnce([first, next])
+    .mockReturnValue(read.promise);
+  const getAsk = mockAskReads([first, next]);
+  const answerAsk = spyOn(api, "answerAsk").mockResolvedValue({
+    ...first,
+    answer: { at: "2026-09-11T03:00:00Z", selected: ["Ship"], text: "", user: "alice" },
+    state: "answered",
+  });
+  const { unmount } = renderInbox("/", { pane: false });
+  try {
+    await waitFor(() => expect(rowIds()).toEqual([first.id, next.id]));
+    const card = within(screen.getByTestId("ask-ask-a"));
+    await user.click(await card.findByRole("radio", { name: "Ship" }));
+    const send = card.getByRole<HTMLButtonElement>("button", { name: "Answer" });
+    act(() => send.focus());
+    await user.keyboard("{Enter}");
+
+    await waitFor(() => expect(getInbox).toHaveBeenCalledTimes(2));
+    expect(rowIds()).toEqual([first.id, next.id]);
+    expect(heldNotDisabled(send, "Answer")).toBe(true);
+    expect(send).toHaveFocus();
+
+    const replacement = document.querySelector<HTMLElement>('[data-inbox-row="ask-b"]');
+    if (replacement === null) throw new Error("The replacement row was not drawn");
+    const firstControl = within(replacement).getByRole("checkbox");
+    await act(async () => read.resolve([next]));
+    await waitFor(() => expect(firstControl).toHaveFocus());
+    expect(rowIds()).toEqual([next.id]);
+    expect(getInbox).toHaveBeenCalledTimes(2);
+    expect(answerAsk).toHaveBeenCalledTimes(1);
+  } finally {
+    unmount();
+    answerAsk.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+test("a row whose answer the server refused is held under the reader's focus when the server drops it, though an earlier answer of theirs to it landed", async () => {
+  const user = userEvent.setup();
+  const first = inboxIssue("ask-a", "CORE-1", "Which approach?");
+  const second = inboxIssue("ask-b", "CORE-2", "Which format?");
+  let served = [first, second];
+  const getInbox = spyOn(api, "getInbox").mockImplementation(async () => served);
+  const getAsk = mockAskReads([first, second]);
+  const answerAsk = spyOn(api, "answerAsk")
+    .mockImplementationOnce(async () => {
+      served = [first];
+      return {
+        ...second,
+        answer: { at: "2026-09-11T03:00:00Z", selected: [], text: "JSON", user: "alice" },
+        state: "answered",
+      };
+    })
+    .mockRejectedValueOnce(new ApiError(409, { code: "ISSUE_CLOSED", error: "CORE-2 is closed" }));
+  const { queryClient, unmount } = renderInbox("/", { pane: false });
+  const answer = async () => {
+    const card = within(await screen.findByTestId("ask-ask-b"));
+    const field = card.getByLabelText("Your answer");
+    await user.click(field);
+    await user.paste("JSON");
+    await user.click(card.getByRole("button", { name: "Answer" }));
+    return { card, field };
+  };
+  try {
+    await answer();
+    await waitFor(() => expect(rowIds()).toEqual([first.id]));
+
+    served = [first, second];
+    await act(async () => queryClient.invalidateQueries({ queryKey: ["inbox"] }));
+    const { card, field } = await answer();
+    expect(await card.findByRole("alert")).toBeInTheDocument();
+    expect(answerAsk).toHaveBeenCalledTimes(2);
+    const row = field.closest("[data-inbox-row]");
+    act(() => field.focus());
+
+    served = [first];
+    await act(async () => queryClient.invalidateQueries({ queryKey: ["inbox"] }));
+    await afterFrameAndTasks();
+    expect(rowIds()).toEqual([first.id, second.id]);
+    expect(screen.getByTestId("ask-ask-b").closest("[data-inbox-row]")).toBe(row);
+    expect(field).toHaveFocus();
+  } finally {
+    unmount();
+    answerAsk.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+  }
+});
+
+test("in the reading column an own Send focuses the next pane scroller without scrolling it", async () => {
+  const width = movableReadingPaneWidth(1440);
+  const user = userEvent.setup();
+  const first = inboxIssue("ask-a", "CORE-1", "Which approach?", {
+    options: [{ label: "Ship" }, { label: "Hold" }],
+  });
+  const next = inboxIssue("ask-b", "CORE-2", "Which format?");
+  const read = Promise.withResolvers<InboxRow[]>();
+  const getInbox = spyOn(api, "getInbox")
+    .mockResolvedValueOnce([first, next])
+    .mockReturnValue(read.promise);
+  const getAsk = mockAskReads([first, next]);
+  const getIssue = mockIssueReads();
+  const answerAsk = spyOn(api, "answerAsk").mockResolvedValue({
+    ...first,
+    answer: { at: "2026-09-11T03:00:00Z", selected: ["Ship"], text: "", user: "alice" },
+    state: "answered",
+  });
+  const { unmount } = renderInbox("/?item=ask-a");
+  const moves = watchMoves();
+  try {
+    const card = within(await screen.findByTestId("ask-ask-a"));
+    await user.click(await card.findByRole("radio", { name: "Ship" }));
+    const send = card.getByRole("button", { name: "Answer" });
+    act(() => send.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(getInbox).toHaveBeenCalledTimes(2));
+    expect(address()).toBe("/?item=ask-a");
+    expect(send).toHaveFocus();
+
+    await act(async () => read.resolve([next]));
+    await screen.findByTestId("ask-ask-b");
+    const scroller = screen.getByTestId("inbox-pane-scroller");
+    await waitFor(() => expect(scroller).toHaveFocus());
+    expect(address()).toBe("/?item=ask-b");
+    expect(moves.focused.filter(({ target }) => target === scroller)).toEqual([
+      { options: { preventScroll: true }, target: scroller },
+    ]);
+    expect(moves.scrolled).not.toContain(scroller);
+  } finally {
+    unmount();
+    moves.restore();
+    answerAsk.mockRestore();
+    getIssue.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
+    width.restore();
   }
 });
 
@@ -3285,7 +3441,7 @@ test("the reader's own answer takes its row off the list and selects the next on
     await user.click(within(pane).getByRole("button", { name: "Answer" }));
 
     await waitFor(() => expect(rowIds()).toEqual(["ask-b"]));
-    expect(selectedIds()).toEqual(["ask-b"]);
+    await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
     expect(address()).toBe("/?item=ask-b");
     expect(within(screen.getByTestId("inbox-pane")).getByTestId("ask-ask-b")).toBeTruthy();
     expect(answerAsk).toHaveBeenCalledTimes(1);
@@ -3299,10 +3455,8 @@ test("the reader's own answer takes its row off the list and selects the next on
   }
 });
 
-// The reader picks an option and presses Answer, and nothing of theirs is typed into the box:
-// the draft that would otherwise keep the question in the column is empty, so this reads the
-// hold the answer itself takes. Reverted, the optimistic removal hands the selection on at once
-// and unmounts the card, which is the only surface the refusal is shown on.
+// The answer has no typed draft, so the write and its refusal must stay with the selected card.
+// Its row leaves only when the read after a successful answer comes back.
 test("an answer the server refuses keeps its question in the column, and a retry that lands moves on", async () => {
   const user = userEvent.setup();
   const narrow = widenToReadingPane();
@@ -3324,9 +3478,9 @@ test("an answer the server refuses keeps its question in the column, and a retry
     await user.click(await within(pane).findByRole("radio", { name: "Ship" }));
     await user.click(within(pane).getByRole("button", { name: "Answer" }));
 
-    // The optimistic removal takes the row at once; the column keeps the question, because the
-    // answer is still the reader's to finish, and the selection stays on it.
-    await waitFor(() => expect(rowIds()).toEqual(["ask-b"]));
+    // While the write is out, the reader still sees its row and the selected card.
+    await within(pane).findByText("Answering…");
+    expect(rowIds()).toEqual(["ask-a", "ask-b"]);
     expect(address()).toBe("/?item=ask-a");
     expect(within(screen.getByTestId("inbox-pane")).getByTestId("ask-ask-a")).toBeTruthy();
     expect(within(screen.getByTestId("inbox-pane")).getByText("Answering…")).toBeTruthy();
@@ -3341,8 +3495,7 @@ test("an answer the server refuses keeps its question in the column, and a retry
       await Promise.resolve();
     });
 
-    // The reason and its Retry are in the card that wrote, under what the reader answered, and
-    // the rolled-back row is listed again with the selection still on it.
+    // The reason and Retry are in the card that wrote; the row and selection are still there.
     const refused = await waitFor(() =>
       within(screen.getByTestId("inbox-pane")).getByRole("alert")
     );
@@ -5700,7 +5853,12 @@ function DismissedDrawer() {
   const box = useRef<HTMLElement>(null);
   return (
     <aside aria-label="Inbox" aria-modal="true" data-testid="inbox-drawer" ref={box} role="dialog">
-      <Inbox filter={{ show: "dismissed" }} keymapScope={DIALOG_SCOPE} pane={false} scroller={box} />
+      <Inbox
+        filter={{ show: "dismissed" }}
+        keymapScope={DIALOG_SCOPE}
+        pane={false}
+        scroller={box}
+      />
     </aside>
   );
 }
@@ -5845,7 +6003,9 @@ describe("the Dismissed window", () => {
       }
       expect(document.activeElement).toBe(next);
       await waitFor(() => expect(rowIds()).not.toContain(id));
-      expect(rowIds()).toEqual(held.slice(0, rowIds().length).map((row) => `reply:${row.thread_id}`));
+      expect(rowIds()).toEqual(
+        held.slice(0, rowIds().length).map((row) => `reply:${row.thread_id}`)
+      );
     } finally {
       view.close();
     }

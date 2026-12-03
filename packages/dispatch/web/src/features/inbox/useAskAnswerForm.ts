@@ -17,7 +17,8 @@ import {
   type WriteBounds,
   type WriteMethod,
 } from "../../api/client";
-import { whoAmIQuery } from "../../api/queries";
+import { inboxReadsBack } from "../../api/inbox-read-back";
+import { myRepliesKey, whoAmIQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import type {
   AnswerAskInput,
@@ -30,10 +31,12 @@ import type {
   Comment,
   CreateCommentInput,
 } from "../../api/types";
+import { useHeldThroughAnswer, useHeldUntilRead } from "../../components/held-press";
 import { useTooltips } from "../../components/tooltips";
 import { type SubmitGuard, useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { appendToDraft, type DraftUpload, useDraftUpload } from "../artifacts/ArtifactUpload";
 import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
+import type { AskAnswered } from "../ask-body/ask-writes";
 import {
   type FormRefusalPress,
   pressOn,
@@ -52,6 +55,7 @@ import { setAnswerDraft, useAnswerDraft } from "./answer-drafts";
 import { postAskComment } from "./ask-comment";
 import { emptyDraftRefusal } from "./draft-store";
 import { type AskPress, useOutstandingAnswerWrite } from "./outstanding-answers";
+import { isInboxSendForm } from "./own-send-landing";
 import { invalidateOwnerReads } from "./owner-reads";
 import { useQuestionLabel } from "./question-label";
 import { isQuestionShapedAnswer } from "./question-shaped-answer";
@@ -71,7 +75,7 @@ interface UseAskAnswerFormOptions {
   /** Timestamp of the Inbox snapshot that supplied initialThread. */
   initialThreadUpdatedAt?: number;
   /** Called once the server has recorded the reader's answer from this card. */
-  onAnswered?: (id: string) => void;
+  onAnswered?: AskAnswered;
   /** Opens the form for an answer the viewer may change, instead of its completion record. */
   initiallyChanging?: boolean;
   /** Whether the press that opened this card still gives its focus to the initial change. */
@@ -109,6 +113,7 @@ function withRefusalReason(reason: string, note: string): string {
  *  label names it (`questionWords`), and where and for which version it was pressed, which a
  *  refusal of the form gives its focus back to (`pressOn`). */
 interface AnswerPress extends AskPress {
+  readonly inboxSend: boolean;
   readonly input: AnswerAskInput;
   readonly at: FormRefusalPress;
   readonly questionWords: string;
@@ -174,6 +179,9 @@ export interface AskAnswerForm {
   readonly edits: AskEditWithTrees[];
   /** Dispatch's refusal of this form's Approve for the form of The Spec, kept for the ask. */
   readonly formRefusal: ApiError | null;
+  readonly inInbox: boolean;
+  readonly onFormAttached: (form: HTMLFormElement) => void;
+  readonly ownSendLanded: () => boolean;
   readonly isApproval: boolean;
   readonly mutation: KeyedWriteResult<Ask, AnswerPress, unknown>;
   readonly otherSelected: boolean;
@@ -293,6 +301,11 @@ export function useAskAnswerForm({
   takeInitialChangeFocus,
 }: UseAskAnswerFormOptions): AskAnswerForm {
   const queryClient = useQueryClient();
+  const [inInbox, setInInbox] = useState(false);
+  const onFormAttached = (form: HTMLFormElement) =>
+    setInInbox(onAnswered !== undefined && isInboxSendForm(form));
+  const landedAnswer = useRef<{ id: string; readBack: Promise<void> } | undefined>(undefined);
+  const [answerReadBack, setAnswerReadBack] = useState<typeof landedAnswer.current>();
   const viewer = useQuery(whoAmIQuery()).data?.login;
   const [selected, setSelected] = useState<string[]>([]);
   const [otherSelected, setOtherSelected] = useState(false);
@@ -382,7 +395,9 @@ export function useAskAnswerForm({
     // A change to an answer the server has already recorded leaves the Inbox alone: the ask has
     // no open row there to take out.
     removesRow: (press) => !changesAnswer(press),
+    removeOnRead: (press) => press.inboxSend,
     onError: (error, press) => {
+      if (landedAnswer.current?.id === press.ask.id) landedAnswer.current = undefined;
       if (error instanceof ApiError && error.code === "ASK_EDITED") {
         if (drawnFor(press)) {
           setAskChanged(true);
@@ -448,11 +463,28 @@ export function useAskAnswerForm({
                 }
           );
         }
-        void queryClient.invalidateQueries({ queryKey: ["ask-thread", press.ask.id] });
-        void queryClient.invalidateQueries({ queryKey: ["me", "answers"] });
+        if (!press.inboxSend || updatedAsk !== null) {
+          void queryClient.invalidateQueries({ queryKey: ["ask-thread", press.ask.id] });
+          void queryClient.invalidateQueries({ queryKey: ["me", "answers"] });
+        }
       }
-      if (!changed) onAnswered?.(press.ask.id);
-      invalidateOwnerReads(queryClient, press.ask);
+      const readBack = press.inboxSend ? inboxReadsBack(queryClient) : undefined;
+      if (readBack !== undefined) {
+        const landing = { id: press.ask.id, readBack };
+        if (drawnFor(press)) {
+          landedAnswer.current = landing;
+          setAnswerReadBack(landing);
+        }
+      }
+      if (!changed) {
+        if (readBack === undefined) onAnswered?.(press.ask.id);
+        else onAnswered?.(press.ask.id, readBack);
+      }
+      // A write taken without a response body already refreshed all active reads in the store.
+      if (!press.inboxSend || updatedAsk !== null) invalidateOwnerReads(queryClient, press.ask);
+      if (press.inboxSend && updatedAsk !== null) {
+        void queryClient.invalidateQueries({ queryKey: myRepliesKey });
+      }
     },
   });
   // A question back carries its ask as an answer does, for the same reason.
@@ -542,7 +574,19 @@ export function useAskAnswerForm({
   });
   const hasOptions = (displayedAsk.options ?? []).length > 0;
   const isApproval = displayedAsk.kind === "approval";
-  const isSubmitting = mutation.isPending || clarification.isPending;
+  const ownAnswer = inInbox && mutation.variables?.ask.id === ask.id;
+  const inboxAnswerHeld = useHeldUntilRead(
+    ownAnswer && (mutation.isPending || mutation.isSuccess) ? mutation.submittedAt : undefined,
+    ownAnswer && mutation.isSuccess && answerReadBack?.id === ask.id
+      ? answerReadBack.readBack
+      : undefined
+  );
+  useHeldThroughAnswer(inboxAnswerHeld);
+  useEffect(() => {
+    if (!inboxAnswerHeld) landedAnswer.current = undefined;
+  }, [inboxAnswerHeld]);
+  const answerPending = inInbox ? inboxAnswerHeld : mutation.isPending;
+  const isSubmitting = answerPending || clarification.isPending;
   const trimmedAnswer = answerText.trim();
   // The server rejects Request changes without text; the form says so instead of leaving the
   // submit button silently dead.
@@ -583,12 +627,15 @@ export function useAskAnswerForm({
   const sendAnswer = (text: string) => {
     if (answerRefusal !== null) return;
     submitGuard.guard(() => {
+      landedAnswer.current = undefined;
+      setAnswerReadBack(undefined);
       // Each press is answered on its own: the refusal of the last one goes with it.
       setFormRefusal(formRefusalKey, undefined);
       const answerSelection = isApproval || hasOptions ? selected : [];
       mutation.mutate({
         ask,
         at: pressOn(refusalSurface, formRefusalVersionsOf(displayedAsk)),
+        inboxSend: inInbox,
         input: answerAskInput(displayedAsk, answerSelection, text, replacing.current),
         questionWords: question.line(),
       });
@@ -646,7 +693,7 @@ export function useAskAnswerForm({
     const text = answerText.trim();
     submitGuard.guard(() => clarification.mutate({ ask, questionWords: question.line(), text }));
   };
-  const completed = changing ? null : recordedAsk;
+  const completed = changing || inboxAnswerHeld ? null : recordedAsk;
   // What the reader typed and no form will ever send: the question closed under them - withdrawn,
   // resolved, or answered by somebody else - while their answer was still a draft. The card keeps
   // it where they can read and copy it, since the box it was in has gone. Their own answer is not
@@ -684,10 +731,10 @@ export function useAskAnswerForm({
   // sides, and a refusal of the draft (`answerRefusal`, `clarificationRefusal`) refuses it on both
   // sides with its reason. Outside `NoTooltips` each is `disabled` while the write is out and no
   // longer, as on `main`.
-  const holdsFocus = !tooltips;
+  const holdsFocus = inInbox || !tooltips;
   // The newest write of the form that has landed, by when it was sent: 0 while none has.
   const landedWrite = Math.max(
-    mutation.isSuccess ? mutation.submittedAt : 0,
+    !inInbox && mutation.isSuccess ? mutation.submittedAt : 0,
     clarification.isSuccess ? clarification.submittedAt : 0
   );
   // The landing is recorded while rendering, React's pattern for state derived from a change: an
@@ -702,12 +749,12 @@ export function useAskAnswerForm({
   const landedNow = landedWrite > landing.write;
   let readAfter = landedNow ? threadQuery.dataUpdatedAt : landing.readAfter;
   const awaitingRead =
-    holdsFocus &&
+    !tooltips &&
     readAfter !== null &&
     threadQuery.isFetching &&
     threadQuery.dataUpdatedAt <= readAfter;
   if (!awaitingRead) readAfter = null;
-  if (holdsFocus && (landedNow || readAfter !== landing.readAfter)) {
+  if (!tooltips && (landedNow || readAfter !== landing.readAfter)) {
     setLanding({ readAfter, write: Math.max(landedWrite, landing.write) });
   }
   // The one flag every refusal of the form reads: outside `NoTooltips` it is `isSubmitting`.
@@ -750,9 +797,12 @@ export function useAskAnswerForm({
     displayedAsk,
     edits,
     formRefusal: formRefusal ?? null,
+    inInbox,
     isApproval,
     mutation,
+    onFormAttached,
     otherSelected,
+    ownSendLanded: () => inInbox && landedAnswer.current?.id === ask.id,
     questionReads: question.reads,
     reasonFieldShownBefore,
     reasonRequired,

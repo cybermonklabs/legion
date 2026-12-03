@@ -1,18 +1,32 @@
-import { beforeAll, expect, spyOn, test } from "bun:test";
+import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
-import { render, waitFor } from "@testing-library/react";
+import { act, render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { correction, correctionFeed, DELETION, EDITED_AT } from "../../__tests__/correction-feed";
+import { jump, realClock, tick } from "../../__tests__/fake-clock";
+import { heldNotDisabled } from "../../__tests__/held-press";
+import { userOnFakeClock } from "../../__tests__/user";
 import { api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
-import { askThreadQuery, whoAmIQuery } from "../../api/queries";
-import type { Ask, AskRead, Comment, CreateCommentInput, IssueAskRow } from "../../api/types";
+import { askThreadQuery, inboxQuery, inboxThreadsQuery, whoAmIQuery } from "../../api/queries";
+import { DispatchQueryClient } from "../../api/query-client";
+import type {
+  Ask,
+  AskRead,
+  Comment,
+  CreateCommentInput,
+  InboxRow,
+  IssueAskRow,
+  MyRepliesResponse,
+} from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { AskThread, type AskThreadQuery, type CreateReply } from "./AskThread";
+import { InboxOwnSendContext } from "./own-send-landing";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -334,5 +348,118 @@ test("a resolved ask's thread takes a reply on that ask, whichever way it was re
     } finally {
       view.unmount();
     }
+  }
+});
+
+const emptyReplies: MyRepliesResponse = {
+  as_of: "2026-10-12T00:00:00Z",
+  limit: 0,
+  offset: 0,
+  rows: [],
+  total: 0,
+};
+
+function renderInboxReply(createReply: CreateReply) {
+  const askRead = Promise.withResolvers<InboxRow[]>();
+  const threadRead = Promise.withResolvers<MyRepliesResponse>();
+  let askReads = 0;
+  let threadReads = 0;
+  const replied: string[] = [];
+  function InboxReads() {
+    useQuery({
+      ...inboxQuery(),
+      queryFn: () => (askReads++ === 0 ? Promise.resolve([]) : askRead.promise),
+    });
+    useQuery({
+      ...inboxThreadsQuery(),
+      queryFn: () => (threadReads++ === 0 ? Promise.resolve(emptyReplies) : threadRead.promise),
+    });
+    return null;
+  }
+  const queryClient = new DispatchQueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  const thread = { data: { ...read, replies: [] } } as unknown as AskThreadQuery;
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>
+        <InboxOwnSendContext value={{ onReplied: (id) => replied.push(id) }}>
+          <div data-testid="inbox-pane">
+            <InboxReads />
+            <AskThread ask={answeredAsk} createReply={createReply} order="oldest" thread={thread} />
+          </div>
+        </InboxOwnSendContext>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  return { askRead, reads: () => [askReads, threadReads], replied, threadRead, view };
+}
+
+test("an answered ask's Reply in an Inbox stays held until the Inbox is read again", async () => {
+  const user = userEvent.setup();
+  const sent: CreateCommentInput[] = [];
+  const { askRead, reads, replied, threadRead, view } = renderInboxReply(async (_issue, input) => {
+    sent.push(input);
+    return { ...reply, body: input.body ?? "", id: "reply-own" };
+  });
+  try {
+    await waitFor(() => expect(reads()).toEqual([1, 1]));
+    const field = view.getByRole("textbox", { name: "Reply" }) as HTMLTextAreaElement;
+    await user.click(field);
+    await user.paste("Shipping it today.");
+    const send = view.getByRole("button", { name: "Reply" }) as HTMLButtonElement;
+    await user.click(send);
+    await waitFor(() => expect(reads()).toEqual([2, 2]));
+    await waitFor(() => expect(send.textContent).toBe("Reply"));
+    expect(sent).toEqual([{ ask_id: answeredAsk.id, body: "Shipping it today." }]);
+    expect(replied).toEqual([answeredAsk.id]);
+    expect(heldNotDisabled(send, "Reply")).toBe(true);
+    expect(send).toHaveFocus();
+    expect(field.readOnly).toBe(true);
+    await act(async () => askRead.resolve([]));
+    await user.type(field, "More");
+    expect(field).toHaveValue("");
+    expect(field.readOnly).toBe(true);
+
+    await act(async () => threadRead.resolve(emptyReplies));
+    await waitFor(() => expect(field.readOnly).toBe(false));
+    await user.type(field, "More");
+    expect(field).toHaveValue("More");
+    expect(heldNotDisabled(send, "Reply")).toBe(false);
+    expect(sent).toHaveLength(1);
+    expect(reads()).toEqual([2, 2]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("an answered ask's Reply in an Inbox is held no longer at the write deadline", async () => {
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const landing = Promise.withResolvers<Comment>();
+  const { reads, view } = renderInboxReply(() => landing.promise);
+  try {
+    await tick(20);
+    expect(reads()).toEqual([1, 1]);
+    const field = view.getByRole("textbox", { name: "Reply" }) as HTMLTextAreaElement;
+    await user.click(field);
+    await user.paste("Shipping it today.");
+    const send = view.getByRole("button", { name: "Reply" }) as HTMLButtonElement;
+    await user.click(send);
+    await tick(20);
+    expect(heldNotDisabled(send, "Reply")).toBe(true);
+    await act(async () => landing.resolve(reply));
+    await tick(500);
+    expect(reads()).toEqual([2, 2]);
+    expect(field.readOnly).toBe(true);
+    expect(send).toHaveFocus();
+
+    await jump(SEND_DEADLINE_MS - 1_000);
+    expect(field.readOnly).toBe(true);
+    await jump(1_000);
+    expect(field.readOnly).toBe(false);
+  } finally {
+    view.unmount();
+    realClock();
   }
 });

@@ -45,6 +45,7 @@ import {
   CLOSED_ISSUE_UPLOAD_REFUSAL,
   useArtifactUpload,
 } from "../artifacts/ArtifactUpload";
+import type { AskAnswered } from "../ask-body/ask-writes";
 import { useMargin } from "../margin/margin-context";
 import type { MarginOwner } from "../margin/useMarginItems";
 import { blockFragment } from "../refs/block-reference";
@@ -227,7 +228,7 @@ export interface ProofDocumentProps {
   showDiff: boolean;
   /** Called beside the document's own refresh once the server has recorded an answer written in
    *  one of its decision blocks, so a host that selected the question learns it was answered. */
-  onAskAnswered?(askId: string): void;
+  onAskAnswered?: AskAnswered;
   /** Called with the editor's view as the document constructs it, before its build draws a
    *  block: a host that acts on the view itself - a row of an issue's outline holds every edit
    *  of it to the row's own block (`issue-page/node-caret.ts`) - takes it here, so its hold
@@ -571,10 +572,11 @@ export function ProofDocument({
   // attributes when the answer is that version's whole change (the server's
   // changesAskAttributesAlone: text a person was editing in the browser can settle into the same
   // version), and a host that selected the question hears of its answer too.
-  const blockAnswered = useCallback(
-    (askId: string) => {
+  const blockAnswered = useCallback<AskAnswered>(
+    (askId, readBack) => {
       void queryClient.invalidateQueries({ queryKey: ["artifact", artifact.id] });
-      onAskAnswered?.(askId);
+      if (readBack === undefined) onAskAnswered?.(askId);
+      else onAskAnswered?.(askId, readBack);
     },
     [queryClient, artifact.id, onAskAnswered]
   );

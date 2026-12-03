@@ -92,8 +92,8 @@ A band draws 50 rows. Where it holds more, **Show more** under it draws the next
 - **Group by**: the same five fields, plus **Waiting on** and **None**. **None** is one list with
   no headings. A band is drawn only when it holds a row, and a snoozed ask is in **Later**
   whatever you group by.
-- **Show**: **Inbox**, the default, or **Dismissed**, the threads you have taken out of the
-  Inbox. A thread stays in the Inbox, read or not, until you dismiss it.
+- **Show**: **Inbox**, the default, or **Dismissed**, the threads you took out of the Inbox by
+  answering, replying, or choosing **Dismiss**.
 - **Thread order**: whether a thread's replies read **Oldest first**, the default, or **Newest
   first**. This choice is yours everywhere: it sets the order of every thread in Dispatch, not
   only the ones in the Inbox.
@@ -255,24 +255,26 @@ with a dot while it holds something you have not read. Open the row and the thre
 whole: every message, each one you have not read marked **New**, and the box to reply at the end.
 A reply you write here goes exactly where one written on the thread's own page goes.
 
-Reading a thread marks it read. The row stays where it is, drawn as read: a thread stays in your
-Inbox, read or not, until you dismiss it, the way an email stays in its inbox until it is
-archived. Where you would rather not read them one at a time, **Mark all read**, in the bar
-between **Filter** and **View**, marks every thread the list is showing. It asks nothing first:
-every row is redrawn as read and every count drops at once, and if the server refuses the press
-the marks come back and the bar says `Nothing was marked read.` A filtered list marks only what
-it is showing, and a thread somebody wrote in after the list was read stays unread.
+Reading a thread marks it read and leaves its row in place.
+**Mark all read**, in the bar between **Filter** and **View**, marks every thread the filtered
+list shows.
+The marks change at once.
+If the server refuses the request, the marks come back and the bar says `Nothing was marked read.`
+A reply that arrived after the list loaded stays unread.
 
-**Dismiss** is what takes a thread out of the Inbox. It is on the row itself — while your pointer
-is on the row, and always on the row you are reading — in the right column's head, and on the
-card where there is no second column. The key `e` dismisses the row you are on, and with rows
-selected the bar above them dismisses all of them at once. A question has no **Dismiss**: you
-answer or snooze an ask instead.
+Replying to a thread in your Inbox dismisses it for you, not for its other participants.
+An answer dismisses an ask's thread if somebody else had replied after you took part.
 
-What you dismissed is behind **View → Show → Dismissed**, newest dismissal first, where the same
-control reads **Move to Inbox** and one press puts the thread back. Somebody else writing in a
-thread you dismissed brings it back to the Inbox, unread, on its own; a reply you send from the
-**Dismissed** view leaves the thread where it is.
+To remove a thread without replying, choose **Dismiss** on its row, in the reading column's
+header, or on the card.
+Press `e` to dismiss the current row.
+If you select several rows, the bar dismisses them together.
+An open question has no **Dismiss** control: answer or snooze it instead.
+
+**View → Show → Dismissed** lists dismissed threads, newest dismissal first.
+Choose **Move to Inbox** to put a thread back.
+A new reply from somebody else brings the thread back unread.
+Your reply from the **Dismissed** view leaves the thread there.
 
 The **Type** filter has a value for each kind, so **Reply** narrows the list to those threads
 alone, which is also what the address `/replies` opens.

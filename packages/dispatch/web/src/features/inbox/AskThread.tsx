@@ -1,9 +1,11 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import type { UseQueryResult } from "@tanstack/react-query";
 import { useQueryClient } from "@tanstack/react-query";
-import { type ReactNode, useState } from "react";
+import { type ReactNode, useContext, useEffect, useRef, useState } from "react";
 
 import { type ArtifactOwner, api, type WriteBounds } from "../../api/client";
+import { inboxReadsBack } from "../../api/inbox-read-back";
+import { inboxQuery, myRepliesKey } from "../../api/queries";
 import type {
   Ask,
   AskRead,
@@ -12,6 +14,8 @@ import type {
   CreateCommentInput,
   OpenAskOwner,
 } from "../../api/types";
+import { ARM_ON_PRESS } from "../../components/focus-place";
+import { useHeldThroughAnswer, useHeldUntilRead } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { useTooltips } from "../../components/tooltips";
@@ -45,6 +49,7 @@ import { AskAnswerArea } from "./AskAnswerArea";
 import { postAskComment } from "./ask-comment";
 import { emptyDraftRefusal } from "./draft-store";
 import type { AskPress } from "./outstanding-answers";
+import { InboxOwnSendContext, isInboxSendForm, useSendFormRef } from "./own-send-landing";
 import { useQuestionLabel } from "./question-label";
 import { clearReplyDraft, setReplyDraft, useReplyDraft } from "./reply-drafts";
 import { ThreadOn } from "./ThreadOn";
@@ -113,6 +118,7 @@ function AskReply({
  *  the label names it (`questionWords`). The text is frozen with the press, a mention the reader
  *  picked in it included. */
 interface ReplyPress extends AskPress {
+  readonly inboxSend: boolean;
   readonly questionWords: string;
   readonly text: string;
 }
@@ -267,6 +273,14 @@ export function AskReplyComposer({
   uploadOwner?: ArtifactOwner;
 }): ReactNode {
   const queryClient = useQueryClient();
+  const inboxHost = useContext(InboxOwnSendContext);
+  const [inInbox, setInInbox] = useState(false);
+  const [readBack, setReadBack] = useState<{ id: string; read: Promise<void> }>();
+  const landedReply = useRef<string | undefined>(undefined);
+  const [, trackForm] = useSendFormRef({
+    landed: () => inInbox && landedReply.current === ask.id,
+    onAttach: (form) => setInInbox(inboxHost !== null && isInboxSendForm(form)),
+  });
   const tooltips = useTooltips();
   const settled = takesReply(ask);
   const [draft, setDraft] = useReplyDraft(ask.id, settled);
@@ -287,7 +301,7 @@ export function AskReplyComposer({
   // Keyed by the ask, so the send outlives the composer that started it and any composer for the
   // ask sees it in flight.
   const mutationKey = ["ask-reply", ask.id];
-  const { sending } = useSending(mutationKey);
+  const { sending, sendingNow } = useSending(mutationKey);
   // The form shows a refused reply itself, with Retry, under the draft it kept. Each press
   // carries the ask it replies to, as an answer's does (`useAskAnswerForm`): where it posts, and
   // the draft and the thread its landing clears and reads again, are that ask's, whichever ask a
@@ -302,11 +316,34 @@ export function AskReplyComposer({
     // has drawn the composer for the next one names the question it answers.
     label: (press: ReplyPress) => `Reply on “${press.questionWords}”`,
     mutationKey,
-    onSuccess: (_comment, press) => {
+    onSuccess: (comment, press) => {
       clearReplyDraft(press.ask.id, press.text);
-      void queryClient.invalidateQueries({ queryKey: ["ask-thread", press.ask.id] });
+      if (!press.inboxSend || comment !== null) {
+        void queryClient.invalidateQueries({ queryKey: ["ask-thread", press.ask.id] });
+      }
+      if (!press.inboxSend) return;
+      const read = inboxReadsBack(queryClient);
+      if (press.ask.id === ask.id) {
+        landedReply.current = press.ask.id;
+        setReadBack({ id: press.ask.id, read });
+      }
+      inboxHost?.onReplied(press.ask.id, read);
+      if (comment !== null) {
+        void queryClient.invalidateQueries({ queryKey: inboxQuery().queryKey });
+        void queryClient.invalidateQueries({ queryKey: myRepliesKey });
+      }
     },
   });
+  const ownReply = inInbox && submit.variables?.ask.id === ask.id;
+  const replyHeld = useHeldUntilRead(
+    ownReply && (submit.isPending || submit.isSuccess) ? submit.submittedAt : undefined,
+    ownReply && submit.isSuccess && readBack?.id === ask.id ? readBack.read : undefined
+  );
+  const held = inInbox ? (sending && !ownReply) || replyHeld : sending;
+  useHeldThroughAnswer(replyHeld);
+  useEffect(() => {
+    if (!replyHeld) landedReply.current = undefined;
+  }, [replyHeld]);
   /** Why Reply refuses the draft as it stands: it posts what the box holds. */
   const refusal = emptyDraftRefusal(draft.text);
 
@@ -314,12 +351,20 @@ export function AskReplyComposer({
   // (`AskAnswerArea`), and Reply says the upload is what holds it, so neither way in sends a
   // reply the picture would miss.
   const sendReply = () => {
-    if (refusal !== null || sending || uploading) return;
-    submit.mutate({ ask, questionWords: question.line(), text: draft.text.trim() });
+    if (refusal !== null || held || uploading || (inInbox && sendingNow())) return;
+    landedReply.current = undefined;
+    setReadBack(undefined);
+    submit.mutate({
+      ask,
+      inboxSend: inInbox,
+      questionWords: question.line(),
+      text: draft.text.trim(),
+    });
   };
 
   return (
     <form
+      {...(inInbox ? ARM_ON_PRESS : undefined)}
       className="flex flex-col gap-2"
       // Ctrl/Cmd+Enter submits the form without passing through the button that would have
       // swallowed a refused press, so the form owes the same refusal (`RefusableButton`).
@@ -327,13 +372,15 @@ export function AskReplyComposer({
         event.preventDefault();
         sendReply();
       }}
+      ref={trackForm}
     >
       {question.reads}
       <AskAnswerArea
         actions={({ reasonId, refusedPress }) => (
           <RefusableButton
-            busy={sending ? "Replying…" : uploading ? "Reply" : undefined}
+            busy={sending && held ? "Replying…" : uploading ? "Reply" : undefined}
             className="self-start"
+            held={held}
             look="secondary-compact"
             onRefusedPress={refusedPress.reply}
             refusal={refusal}
@@ -347,7 +394,8 @@ export function AskReplyComposer({
         field={(props) => (
           <MentionField
             {...props}
-            disabled={sending}
+            disabled={!inInbox && sending}
+            held={inInbox && held}
             issueKey={ask.issue_key ?? undefined}
             label="Reply"
             labelClassName={
@@ -358,6 +406,7 @@ export function AskReplyComposer({
         )}
         keySends="reply"
         onDraftChange={setDraft}
+        readOnly={inInbox && held}
         refusals={{ reply: refusal }}
         upload={upload}
         uploadDraft={{ askId: ask.id, settled }}

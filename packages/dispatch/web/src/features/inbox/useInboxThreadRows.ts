@@ -10,6 +10,8 @@ import { useMotionHold } from "./motion-hold";
 /** The thread side of the Inbox: the rows it lists, the mark a write over that list carries, and
  *  the page behind **Show more** where the list is paged. */
 export interface InboxThreadRows {
+  /** Whether pointer motion is still holding back the latest list response. */
+  readonly adopting: boolean;
   /** The read mark of the list read these rows came from, which **Mark all read** and a
    *  **Select all** dismiss both carry. */
   readonly asOf: string | undefined;
@@ -31,8 +33,8 @@ export interface InboxThreadRows {
  * The reader's own threads as Inbox rows: the unpaged read of their Inbox, the paged read of what
  * they have dismissed out of it, and the pointer hold over whichever is showing.
  *
- * A thread stays in the Inbox, read or not, until it is dismissed, so the Inbox read answers for
- * every row the list draws and reading one takes nothing away. The Dismissed read answers newest
+ * A thread stays in the Inbox, read or not, until it is dismissed explicitly or by an own
+ * answer or reply. Reading a thread alone takes nothing away. The Dismissed read answers newest
  * dismissal first, `INBOX_DISMISSED_PAGE` rows at a time, and **Show more** follows its cursor.
  */
 export function useInboxThreadRows({
@@ -73,6 +75,7 @@ export function useInboxThreadRows({
   const reads = human && !asksOnly;
   const shownRead = show === "dismissed" ? dismissed : threads;
   return {
+    adopting: read !== adopted,
     // The mark of the read these rows came from: the Dismissed view's is its first page's, the
     // one snapshot its cursor walks on from.
     asOf: show === "dismissed" ? pages?.[0]?.as_of : threads.data?.as_of,

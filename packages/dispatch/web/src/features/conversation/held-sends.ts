@@ -10,10 +10,11 @@ import {
 import { type Dispatch, type SetStateAction, useEffect, useRef, useState } from "react";
 
 import { api } from "../../api/client";
-import { agentMessagesQuery } from "../../api/queries";
+import { agentMessagesQuery, inboxQuery, myRepliesKey } from "../../api/queries";
 import type { Actor } from "../../api/types";
 import { pastDeadlineKey } from "../../hooks/useSending";
 import { newSendKey } from "../../lib/send-key";
+import { inboxThreadSentBy } from "../inbox/inbox-row";
 import { partyMention } from "../refs/party-mention";
 import { SEND_DEADLINE_MS, SendStoppedError } from "../writes/keyed-write";
 import { type Shape, shape } from "../writes/tab-storage";
@@ -133,13 +134,17 @@ export interface HeldSendOutcome {
 
 /** What a send that landed wrote, refreshed whether or not its composer is still on screen: the
  *  caches it is named by its own request. */
-function refreshAfter(client: QueryClient, { anchor, owner }: SentRequest): void {
+function refreshAfter(client: QueryClient, { mutationKey, request }: ComposerSend): void {
+  const { anchor, owner } = request;
+  const inboxReply = inboxThreadSentBy(mutationKey) !== undefined;
+  if (inboxReply) void client.invalidateQueries({ queryKey: myRepliesKey });
   if (owner.kind === "session") {
     void client.invalidateQueries({ queryKey: agentMessagesQuery(owner.sessionId).queryKey });
+    if (inboxReply) void client.invalidateQueries({ queryKey: inboxQuery().queryKey });
     return;
   }
   void client.invalidateQueries({ queryKey: commentListKey(owner) });
-  void client.invalidateQueries({ queryKey: ["inbox"] });
+  void client.invalidateQueries({ queryKey: inboxQuery().queryKey });
   if (anchor !== undefined) {
     void client.invalidateQueries({ queryKey: ["artifact", anchor.artifact, "blocks"] });
   }
@@ -437,7 +442,7 @@ export const composerSend = defineWriteKind<ComposerSend, KeptComposerSend>({
     stoppedSend: stoppedSend === undefined ? undefined : keptRequestOf(stoppedSend),
   }),
   kept: keptComposerSend,
-  landed: (client, write) => refreshAfter(client, write.detail.request),
+  landed: (client, write) => refreshAfter(client, write.detail),
   name: "composer",
   restore: ({ draft, mutationKey, request, stoppedSend }) => ({
     draft: { ask: draft.ask, draft: restoredDraft(draft.draft) },

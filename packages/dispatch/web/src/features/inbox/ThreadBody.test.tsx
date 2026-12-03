@@ -22,6 +22,7 @@ import { OrderPicker } from "../threads/order-picker-fixture";
 import { agentRow, plannerAgentRow } from "../threads/replies-fixture";
 import { AskCard } from "./AskCard";
 import { answeredAsk, thread as askRead } from "./ask-card-fixture";
+import { renderInbox, rowIds, shortRow } from "./inbox-page-fixture";
 import { ThreadBody } from "./ThreadBody";
 import { ThreadRowCard } from "./ThreadRowCard";
 
@@ -776,6 +777,70 @@ test("an Agent card shows nothing of a reply refused in another card of its sess
     ["planner", "reply-1"],
     ["planner", "reply-1"],
   ]);
+});
+
+test("an Agent reply refreshes both legacy Inbox reads once and keeps the phone reading view open", async () => {
+  const phone = window as unknown as {
+    happyDOM: { setViewport(size: { width: number }): void };
+    innerWidth: number;
+  };
+  const oldWidth = phone.innerWidth;
+  phone.happyDOM.setViewport({ width: 390 });
+  const first = plannerAgentRow({ unread: false, unread_count: 0, unread_reply_ids: [] });
+  const next = agentRow("message-2", {
+    ...first,
+    reply: { ...first.reply, created_at: "2026-10-12T00:30:00Z", id: "reply-2" },
+    thread_id: "message-2",
+  });
+  let served = [first, next];
+  spy("whoAmI", { event_head: "0", kind: "user", login: "alice" });
+  spy("getCredentialPending", { pending: [] });
+  spy("listAgents", [session]);
+  spy("listAgentMessages", [
+    { message: message("message-1", "Question one"), replies: [] },
+    { message: message("message-2", "Question two"), replies: [] },
+  ]);
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
+  const listMyReplies = spyOn(api, "listMyReplies").mockImplementation(async (input) => ({
+    as_of: "2026-10-12T01:00:00Z",
+    limit: 200,
+    offset: 0,
+    rows: input?.state === "inbox" ? served : [],
+    total: input?.state === "inbox" ? served.length : 0,
+  }));
+  const createAgentMessage = spyOn(api, "createAgentMessage").mockImplementation(async () => {
+    served = [next];
+    return message("own-reply", "Another thought", { in_reply_to: "message-1" });
+  });
+  restores.push(getInbox, listMyReplies, createAgentMessage);
+  const { unmount } = renderInbox();
+  const user = userEvent.setup();
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["agent:message-1", "agent:message-2"]));
+    const inboxThreadReads = () =>
+      listMyReplies.mock.calls.filter(([input]) => input?.state === "inbox").length;
+    expect(inboxThreadReads()).toBe(1);
+    await user.click(shortRow("agent:message-1"));
+    const view = within(await screen.findByTestId("inbox-reading-view"));
+    await user.click(await view.findByRole("textbox", { name: "Comment" }));
+    await user.paste("Another thought");
+    await user.click(view.getByRole("button", { name: "Send" }));
+
+    await waitFor(() =>
+      expect(screen.getByTestId("inbox-reading-view")).toHaveAttribute(
+        "data-inbox-reading-row",
+        "agent:message-2"
+      )
+    );
+    expect(screen.queryByText("This item left your Inbox.")).not.toBeInTheDocument();
+    expect(rowIds()).toEqual(["agent:message-2"]);
+    expect(getInbox).toHaveBeenCalledTimes(2);
+    expect(inboxThreadReads()).toBe(2);
+    expect(createAgentMessage).toHaveBeenCalledTimes(1);
+  } finally {
+    unmount();
+    phone.happyDOM.setViewport({ width: oldWidth });
+  }
 });
 
 // An Agent card's box replies under its thread's newest message, which no press of the reader's

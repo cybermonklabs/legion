@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 
 import type { ApiError } from "../../api/client";
 import { focusIsFreeFor } from "../doc/form-refusals";
+import { useSendFormRef } from "./own-send-landing";
 
 /** Moves focus from inside the form to the nearest focusable ancestor (in the Inbox, the row, so
  *  j/k/Escape still start from the same place) instead of letting it fall to the document body. */
@@ -10,35 +11,11 @@ export function handOffFocus(form: HTMLElement): void {
   form.parentElement?.closest<HTMLElement>("[tabindex]")?.focus({ preventScroll: true });
 }
 
-/** The answer form as the ask body (`ask-body/AskBody.tsx`) holds it: the form while it is in the
- *  page, and the callback ref that the body puts on its `<form>`. */
-export type AnswerForm = [
-  formRef: { current: HTMLFormElement | null },
-  trackForm: (form: HTMLFormElement | null) => (() => void) | undefined,
-];
-
-/** The form's callback ref. When the form leaves while a control inside it has focus - the ask
- *  was answered or resolved elsewhere and the body swaps to its record - focus is handed off
- *  without any event; React detaches a ref before removing its node, so the form is still in the
- *  document when this cleanup runs. The form is also kept in `formRef` for the disabled-control
- *  hand-off below. The callback must be stable across renders: React re-runs a changed callback
- *  ref's cleanup on every commit, and that cleanup moves focus. */
-function useFormRef(): AnswerForm {
-  const formRef = useRef<HTMLFormElement | null>(null);
-  const track = useCallback((form: HTMLFormElement | null) => {
-    formRef.current = form;
-    if (form === null) return undefined;
-    return () => {
-      formRef.current = null;
-      handOffFocus(form);
-    };
-  }, []);
-  return [formRef, track];
-}
-
 interface AnswerFormFocusOptions {
   /** Dispatch's refusal of this card's Approve for the form of The Spec, kept for the ask. */
   formRefusal: ApiError | null;
+  ownSendLanded: () => boolean;
+  onFormAttached: (form: HTMLFormElement) => void;
   /** Whether the card's answer is out. */
   pending: boolean;
   /** Whether this card takes the focus that the kept refusal owes (`useAskAnswerForm`). */
@@ -47,15 +24,16 @@ interface AnswerFormFocusOptions {
 
 /**
  * Where the focus goes as the answer form of the ask body changes under it: the form, and the
- * form's callback ref, which the body puts on its `<form>`. The focus leaves a vanishing form for
- * the nearest focusable ancestor (`useFormRef`), leaves a control that disables itself under it
- * the same way, and comes back to the pressed control after a refusal of the form.
+ * form's callback ref. An own Inbox Send places its own focus; other removals and controls
+ * that disable themselves hand off to the nearest focusable ancestor.
  */
 export function useAnswerFormFocus({
   formRefusal,
+  onFormAttached,
+  ownSendLanded,
   pending,
   takeFormRefusalFocus,
-}: AnswerFormFocusOptions): AnswerForm {
+}: AnswerFormFocusOptions) {
   // A control that disables itself under the reader's focus - Ask back while sending and once
   // its text is sent - would have the browser drop focus to the document body (in the Inbox, out
   // of the row, which then lets the row go) with nothing the body could act on afterwards; the
@@ -63,7 +41,11 @@ export function useAnswerFormFocus({
   // While the form refuses a press inside `NoTooltips` (`refusing`, `useAskAnswerForm`), its
   // controls are `aria-disabled`, not `disabled`, so this moves no focus then. The control it
   // took the focus from is kept for a refusal of the form, below.
-  const [formRef, trackForm] = useFormRef();
+  const [formRef, trackForm] = useSendFormRef({
+    landed: ownSendLanded,
+    onAttach: onFormAttached,
+    onOtherRemoval: handOffFocus,
+  });
   const handedOffFrom = useRef<HTMLElement | null>(null);
   useLayoutEffect(() => {
     const form = formRef.current;
@@ -97,5 +79,5 @@ export function useAnswerFormFocus({
           );
     if (control?.matches(":disabled") === false) control.focus();
   }, [formRef, formRefusal, pending, takeFormRefusalFocus]);
-  return [formRef, trackForm];
+  return [formRef, trackForm] as const;
 }

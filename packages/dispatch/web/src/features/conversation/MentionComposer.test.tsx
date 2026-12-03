@@ -140,6 +140,7 @@ interface ComposerOptions {
   box?: DispatchWritingBox;
   closed?: boolean;
   edit?: { body: string; id: string };
+  heldSend?: boolean;
   kind?: "ask" | "comment" | "suggestion";
   seedMentions?: readonly { target: string; title: string }[];
   /** The send's name, under which the composer keeps a draft for the address it was written at
@@ -147,7 +148,7 @@ interface ComposerOptions {
   mutationKey?: MutationKey;
   onCancelReply?: () => void;
   onKindChange?: (kind: "ask" | "comment" | "suggestion") => string | undefined;
-  onSent?: () => void;
+  onSent?: (() => void) | (() => PromiseLike<unknown>);
   /** Draws the composer as the issue page's box, in that host's words (`OutlineLook`). */
   outline?: OutlineLook;
   owner?: ComposerOwner;
@@ -183,6 +184,7 @@ function renderComposer(options: ComposerOptions = {}) {
           box={props.box ?? boxFor(props)}
           closed={props.closed}
           edit={props.edit}
+          heldSend={props.heldSend}
           kind={props.kind}
           seedMentions={props.seedMentions}
           mutationKey={props.mutationKey}
@@ -4763,5 +4765,77 @@ test("a new composer's draft that comes to name a #id does not ask a failed spec
   } finally {
     realClock();
     view.unmount();
+  }
+});
+
+test("a held Send comes back enabled with its error", async () => {
+  const refused = Promise.withResolvers<Comment>();
+  const createComment = spyOn(api, "createComment").mockReturnValueOnce(refused.promise);
+  const user = userEvent.setup();
+  const { view } = renderComposer({ heldSend: true });
+
+  try {
+    const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
+    await user.click(field);
+    await user.paste("Keep me");
+    const send = screen.getByRole<HTMLButtonElement>("button", { name: "Send" });
+    act(() => send.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
+    expect(heldNotDisabled(send, "Send")).toBe(true);
+    expect(send).toHaveFocus();
+    expect(field.readOnly).toBe(true);
+    expect(composerHeld()).toBe(true);
+
+    refused.reject(commentRefused);
+    await screen.findByText(`Couldn't send — ${COMMENT_REFUSED}`);
+    expect(heldNotDisabled(send, "Send")).toBe(false);
+    expect(send).toHaveTextContent("Send");
+    expect(send).toHaveFocus();
+    expect(field).toHaveValue("Keep me");
+    expect(field.readOnly).toBe(false);
+    expect(createComment).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+    createComment.mockRestore();
+  }
+});
+
+test("the hold ends at the write deadline", async () => {
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
+  const read = Promise.withResolvers<void>();
+  const { view } = renderComposer({ heldSend: true, onSent: () => read.promise });
+
+  try {
+    const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
+    await user.click(field);
+    await user.paste("Sent once");
+    const send = screen.getByRole<HTMLButtonElement>("button", { name: "Send" });
+    await user.click(send);
+    await tick(20);
+    expect(createComment).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("Your message is sent.")).toBeInTheDocument();
+    expect(field).toHaveValue("");
+    expect(field.readOnly).toBe(true);
+    expect(heldNotDisabled(send, "Send")).toBe(true);
+    expect(send).toHaveFocus();
+    await user.keyboard("{Enter}");
+    await user.click(send);
+    expect(createComment).toHaveBeenCalledTimes(1);
+
+    await jump(SEND_DEADLINE_MS - 1_000);
+    expect(field.readOnly).toBe(true);
+    await jump(1_000);
+    expect(field.readOnly).toBe(false);
+    await user.click(field);
+    await user.paste("A second message");
+    expect(heldNotDisabled(send, "Send")).toBe(false);
+    expect(screen.queryByText("Your message is sent.")).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+    realClock();
+    createComment.mockRestore();
   }
 });

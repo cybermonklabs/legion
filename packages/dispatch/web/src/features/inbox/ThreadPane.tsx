@@ -18,6 +18,7 @@ import { askThreadQuery } from "../../api/queries";
 import type { MyReplyRow, MyReplyThreadRow } from "../../api/types";
 import { inlineWarningText } from "../../theme/classes";
 import { textPrimaryOnCanvas } from "../../theme/shell-classes";
+import type { AskAnswered } from "../ask-body/ask-writes";
 import { CHANGED_TEXT_SENTENCE } from "../doc/changed-text";
 import type { ProofDocumentProps } from "../doc/ProofDocument";
 import { PostPreview } from "../refs/PostBody";
@@ -63,6 +64,7 @@ interface ThreadBodyProps {
   body: ThreadPaneBody;
   /** Whether this is the document body falling back to the thread alone. */
   fallback?: boolean;
+  onAnswered?: AskAnswered;
   quote: boolean;
   /** Whether the text the thread is anchored to is gone from its document, which the fall-back
    *  says above the quote in the document page's words. */
@@ -75,6 +77,7 @@ interface ThreadBodyProps {
 function ThreadBodyContent({
   body,
   fallback = false,
+  onAnswered,
   quote,
   textChanged = false,
   thread,
@@ -85,7 +88,7 @@ function ThreadBodyContent({
       {textChanged ? (
         <p className={`mt-2 text-xs font-medium ${inlineWarningText}`}>{CHANGED_TEXT_SENTENCE}</p>
       ) : null}
-      <ThreadBody openAtFirstUnread quote={quote} thread={thread} />
+      <ThreadBody onAnswered={onAnswered} openAtFirstUnread quote={quote} thread={thread} />
     </div>
   );
 }
@@ -121,6 +124,7 @@ function ThreadDocumentBody({
   body,
   issueKey,
   loadingName,
+  onAnswered,
   questionDocument,
   thread,
 }: {
@@ -131,6 +135,7 @@ function ThreadDocumentBody({
   issueKey: string | null;
   /** The document the skeleton says it is opening. */
   loadingName: string;
+  onAnswered?: AskAnswered;
   /** The issue document of a decision block's ask, which the head's **Open page** opens once
    *  the column shows it; undefined for every other thread. */
   questionDocument: QuestionDocument | undefined;
@@ -141,7 +146,9 @@ function ThreadDocumentBody({
       anchoredThread={anchoredThread}
       artifactId={artifactId}
       blockId={blockId}
-      fallback={<ThreadBodyContent body={body} fallback quote thread={thread} />}
+      fallback={
+        <ThreadBodyContent body={body} fallback onAnswered={onAnswered} quote thread={thread} />
+      }
       // The open-page link lands at the section only where the row's own page is the document's:
       // an issue comment's page is the comment's, whose `#b-` would name a block of its body.
       head={(document) => (
@@ -159,7 +166,7 @@ function ThreadDocumentBody({
       item={thread.thread_id}
       label="Selected thread"
       loadingName={loadingName}
-      onAskAnswered={noAnswer}
+      onAskAnswered={onAnswered}
       paneBody={body}
     />
   );
@@ -168,7 +175,13 @@ function ThreadDocumentBody({
 /** The thread of an ask. A decision block's ask opens its document at its section, where the
  *  block hosts its own answer form and exchange, as an open question's does; every other ask
  *  shows its card, with its answer and its thread. */
-function AskThreadPane({ thread }: { thread: MyReplyThreadRow }): ReactNode {
+function AskThreadPane({
+  onAnswered,
+  thread,
+}: {
+  onAnswered?: AskAnswered;
+  thread: MyReplyThreadRow;
+}): ReactNode {
   // The card's own key, so the card below reads no second copy of the same thread.
   const read = useQuery(askThreadQuery(thread.thread_id));
   const ask = read.data?.ask;
@@ -181,6 +194,7 @@ function AskThreadPane({ thread }: { thread: MyReplyThreadRow }): ReactNode {
         body="ask"
         issueKey={ask.issue_key}
         loadingName={thread.document?.name ?? "the document"}
+        onAnswered={onAnswered}
         questionDocument={
           ask.issue_key === null
             ? undefined
@@ -190,17 +204,23 @@ function AskThreadPane({ thread }: { thread: MyReplyThreadRow }): ReactNode {
       />
     );
   }
-  return <ThreadBodyPane body="ask" quote={false} thread={thread} />;
+  return <ThreadBodyPane body="ask" onAnswered={onAnswered} quote={false} thread={thread} />;
 }
 
 /** The reading column for a Reply or an Agent row: one body per shape the thread comes in. */
-export function ThreadPane({ thread }: { thread: MyReplyRow }): ReactNode {
+export function ThreadPane({
+  onAnswered,
+  thread,
+}: {
+  onAnswered?: AskAnswered;
+  thread: MyReplyRow;
+}): ReactNode {
   const row = inboxThreadRow(thread);
   if (row.kind === "agent") {
     return <ThreadBodyPane body="agent" quote={false} thread={row} />;
   }
   if (row.kind === "ask") {
-    return <AskThreadPane thread={row} />;
+    return <AskThreadPane onAnswered={onAnswered} thread={row} />;
   }
   const anchor = row.anchor;
   const blockId = anchor?.block_id;
@@ -233,6 +253,7 @@ export function ThreadPane({ thread }: { thread: MyReplyRow }): ReactNode {
           row.document?.name ??
           (row.issue === undefined ? "the document" : `${row.issue.key}'s document`)
         }
+        onAnswered={onAnswered}
         questionDocument={undefined}
         thread={row}
       />
@@ -256,7 +277,3 @@ export function ThreadPane({ thread }: { thread: MyReplyRow }): ReactNode {
     />
   );
 }
-
-/** A thread's document answers nothing of the column's: an ask answered in one of its blocks is
- *  the block's own business, and the list reads its rows again on the event. */
-function noAnswer(): void {}

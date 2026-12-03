@@ -3,19 +3,22 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, type RenderResult, render, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { precedes } from "../../__tests__/document-order";
+import { jump, realClock, tick } from "../../__tests__/fake-clock";
+import { heldNotDisabled } from "../../__tests__/held-press";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { expectSameElements } from "../../__tests__/same-elements";
 import { architectureTree, issueCollaborators, plannerAgent } from "../../__tests__/search-fixture";
 import { answerThreadReads } from "../../__tests__/send-answers";
+import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
-import { askThreadQuery, myRepliesOwnerQuery } from "../../api/queries";
+import { askThreadQuery, inboxQuery, myRepliesOwnerQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import type {
   AnswerAskInput,
@@ -24,11 +27,13 @@ import type {
   AskRead,
   Comment,
   CreateCommentInput,
+  InboxRow,
 } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { userPreferenceStorageKey } from "../shell/userPreference";
 import { OrderPicker } from "../threads/order-picker-fixture";
 import { replyRow, seedUnread } from "../threads/replies-fixture";
+import { SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { AskCard } from "./AskCard";
 import { answerDraft } from "./answer-drafts";
 import {
@@ -1459,5 +1464,159 @@ test("the answer box lists the session a pick names, and Answer sends the refere
     listUsers.mockRestore();
     getArchitecture.mockRestore();
     getIssueCollaborators.mockRestore();
+  }
+});
+
+function InboxAnswerRead({ read }: { read: () => Promise<InboxRow[]> }) {
+  useQuery({ ...inboxQuery(), queryFn: read });
+  return null;
+}
+
+async function answerWithEnter(
+  answerAsk: (id: string, input: AnswerAskInput) => Promise<Ask>,
+  user: UserEvent,
+  read?: () => Promise<InboxRow[]>
+) {
+  const open = answeredAsk({ answer: null, state: "open" });
+  const rendered = renderCard(
+    <div data-testid="inbox-pane">
+      {read === undefined ? null : <InboxAnswerRead read={read} />}
+      <AskCard
+        answerAsk={answerAsk}
+        ask={open}
+        getAskThread={async () => thread(open)}
+        initialThread={thread(open)}
+        onAnswered={() => {}}
+      />
+    </div>,
+    new DispatchQueryClient({
+      defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+    })
+  );
+  const { view } = rendered;
+  await user.click(await view.findByRole("radio", { name: "Ship" }));
+  const send = view.getByRole("button", { name: "Answer" }) as HTMLButtonElement;
+  act(() => send.focus());
+  await user.keyboard("{Enter}");
+  return { ...rendered, send };
+}
+
+test("the answer's Send comes back enabled with its error", async () => {
+  const refused = Promise.withResolvers<Ask>();
+  const { send, view } = await answerWithEnter(() => refused.promise, userEvent.setup());
+  try {
+    await waitFor(() => expect(heldNotDisabled(send, "Answer")).toBe(true));
+    expect(send).toHaveFocus();
+
+    refused.reject(new ApiError(400, { code: "ANSWER_INPUT", error: "The answer was refused" }));
+    expect(await view.findByRole("alert")).toHaveTextContent("Could not save your answer.");
+    expect(heldNotDisabled(send, "Answer")).toBe(false);
+    expect(send).toHaveTextContent("Answer");
+    expect(send).toHaveFocus();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a press on the held Send sends nothing", async () => {
+  const user = userEvent.setup();
+  const out = Promise.withResolvers<Ask>();
+  const sent: AnswerAskInput[] = [];
+  const { send, view } = await answerWithEnter((_id, input) => {
+    sent.push(input);
+    return out.promise;
+  }, user);
+  try {
+    await waitFor(() => expect(heldNotDisabled(send, "Answer")).toBe(true));
+    await user.keyboard("{Enter}");
+    await user.click(send);
+    expect(heldNotDisabled(send, "Answer")).toBe(true);
+    expect(send).toHaveFocus();
+    expect(sent).toHaveLength(1);
+  } finally {
+    out.resolve(answeredAsk());
+    view.unmount();
+  }
+});
+
+test("a press on the held Send sends nothing once its answer has landed", async () => {
+  const user = userEvent.setup();
+  const out = Promise.withResolvers<Ask>();
+  const nextRead = Promise.withResolvers<InboxRow[]>();
+  const sent: AnswerAskInput[] = [];
+  let reads = 0;
+  const { send, view } = await answerWithEnter(
+    (_id, input) => {
+      sent.push(input);
+      return out.promise;
+    },
+    user,
+    () => (reads++ === 0 ? Promise.resolve([]) : nextRead.promise)
+  );
+  try {
+    await waitFor(() => expect(heldNotDisabled(send, "Answer")).toBe(true));
+    expect(reads).toBe(1);
+    // A recorded answer without a response body leaves the form available to inspect.
+    await act(async () => out.resolve(null as unknown as Ask));
+    await waitFor(() => expect(reads).toBe(2));
+    await waitFor(() => expect(send.textContent).toBe("Answer"));
+    expect(heldNotDisabled(send, "Answer")).toBe(true);
+    expect(send).toHaveFocus();
+    await user.keyboard("{Enter}");
+    await user.click(send);
+    expect(sent).toHaveLength(1);
+
+    await act(async () => nextRead.resolve([]));
+    await waitFor(() => expect(heldNotDisabled(send, "Answer")).toBe(false));
+    expect(reads).toBe(2);
+    expect(sent).toHaveLength(1);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("the answer's hold ends at the write deadline", async () => {
+  jest.useFakeTimers();
+  const out = Promise.withResolvers<Ask>();
+  const { send, view } = await answerWithEnter(() => out.promise, userOnFakeClock());
+  try {
+    await tick(20);
+    expect(heldNotDisabled(send, "Answer")).toBe(true);
+    await jump(SEND_DEADLINE_MS - 1_000);
+    expect(heldNotDisabled(send, "Answer")).toBe(true);
+    await jump(1_000);
+    expect(heldNotDisabled(send, "Answer")).toBe(false);
+    expect(send).toHaveFocus();
+  } finally {
+    view.unmount();
+    realClock();
+  }
+});
+
+test("an answer to an ask block outside an Inbox hands the focus to the form's nearest focusable ancestor, as before", async () => {
+  const user = userEvent.setup();
+  const out = Promise.withResolvers<Ask>();
+  const open = answeredAsk({ answer: null, state: "open" });
+  const { view } = renderCard(
+    <div data-testid="document-ask-block" tabIndex={-1}>
+      <AskCard
+        answerAsk={() => out.promise}
+        ask={open}
+        frame="block"
+        getAskThread={async () => thread(open)}
+        initialThread={thread(open)}
+        onAnswered={() => {}}
+      />
+    </div>
+  );
+  try {
+    await user.click(await view.findByRole("radio", { name: "Ship" }));
+    const send = view.getByRole("button", { name: "Answer" });
+    await user.click(send);
+    await act(async () => out.resolve(answeredAsk()));
+    await waitFor(() => expect(send).not.toBeInTheDocument());
+    expect(view.getByTestId("document-ask-block")).toHaveFocus();
+  } finally {
+    view.unmount();
   }
 });

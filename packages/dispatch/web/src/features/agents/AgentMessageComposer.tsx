@@ -2,6 +2,7 @@ import { hashKey, type MutationKey, useQuery, useQueryClient } from "@tanstack/r
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { api } from "../../api/client";
+import { inboxReadsBack } from "../../api/inbox-read-back";
 import { agentMessagesQuery } from "../../api/queries";
 import type { Agent } from "../../api/types";
 import { MultiSelect } from "../../components/MultiSelect";
@@ -53,6 +54,7 @@ export function agentSendKey(sessionID: string): MutationKey {
 export function AgentMessageComposer({
   agent,
   hold,
+  inboxReply = false,
   listed,
   onCancelReply,
   onClose,
@@ -67,6 +69,8 @@ export function AgentMessageComposer({
    *  addressed, so the picker holds until it lands, from Send's own task on. The send's request is
    *  frozen at Send either way. */
   hold: Sending;
+  /** The Inbox thread's Send stays held until its legacy Inbox reads are back. */
+  inboxReply?: boolean;
   /** The messages of the session's conversation the row lists (`MentionComposer`'s `listed`),
    *  or none where its host has not read them, or where the box answers only its own thread's
    *  newest message (`standing`), which leaves the page with the box. */
@@ -278,6 +282,7 @@ export function AgentMessageComposer({
         // The channel decides which mention the message needs - an issue comment reaches this
         // agent by mentioning it, a direct message does not. The composer takes a changed seed
         // into its live draft in place, so one instance holds the draft across every pick.
+        heldSend={inboxReply}
         seedMentions={
           useDirectChannel
             ? undefined
@@ -296,6 +301,16 @@ export function AgentMessageComposer({
         onSent={() => {
           sentJustNow.current = true;
           onCancelReply();
+          if (inboxReply) {
+            // The held-send store refreshes both legacy Inbox reads and owns the direct
+            // session read. An issue-addressed reply still needs this session read here.
+            if (!useDirectChannel) {
+              void queryClient.invalidateQueries({
+                queryKey: agentMessagesQuery(agent.session_id).queryKey,
+              });
+            }
+            return inboxReadsBack(queryClient);
+          }
           void queryClient.invalidateQueries({
             queryKey: agentMessagesQuery(agent.session_id).queryKey,
           });

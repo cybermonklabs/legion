@@ -3,9 +3,9 @@
  * sends, what it takes off the page before the server answers, and what the page says when the
  * server refuses it.
  *
- * A thread stays in the Inbox, read or not, until it is dismissed, as an email stays until it is
- * archived: reading it, and **Mark all read**, leave it where it is. **Dismiss** is the one thing
- * that takes it out, and in the Dismissed view the same write with `restore` puts it back.
+ * Reading a thread, including **Mark all read**, leaves it where it is. **Dismiss** takes it out
+ * explicitly; an own answer or reply can dismiss it as part of that write. In the Dismissed view
+ * the same **Dismiss** write with `restore` puts it back.
  *
  * One press is one `POST /api/v1/me/inbox/dismiss` (`inboxDismissRequest`), naming either the row
  * ids it changes with what the page drew in each of them - which is every press made over a

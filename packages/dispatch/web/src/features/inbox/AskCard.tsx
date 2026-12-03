@@ -26,7 +26,13 @@ import { AskEditHistory, type AskFrame } from "../ask-body/AskCompletionCard";
 import { AskUrgencyNotch, useNotchRoom } from "../ask-body/AskHeader";
 import { ASK_CARD_WORDS, ASK_SHARED_WORDS } from "../ask-body/ask-body-words";
 import { markdownText } from "../ask-body/ask-text";
-import { answerAsk, createReply, declineAsk, getAskThread } from "../ask-body/ask-writes";
+import {
+  type AskAnswered,
+  answerAsk,
+  createReply,
+  declineAsk,
+  getAskThread,
+} from "../ask-body/ask-writes";
 import { ReferencedBy, ReferencedByToggle } from "../refs/ReferencedBy";
 import { buildDispatchReference, type DocumentOwner, itemRoute } from "../refs/routes";
 import { composerFirst } from "../threads/thread-layout";
@@ -76,7 +82,7 @@ export interface AskCardProps {
    *  already on that document, so the link would point at the page under it. */
   documentLink?: boolean;
   /** Called once the server has recorded the reader's answer from this card. */
-  onAnswered?: (id: string) => void;
+  onAnswered?: AskAnswered;
   /** `change` opens the seeded form when the viewer may replace the current answer. */
   mode?: "answer" | "change";
   /** The pressed row's one chance to give its focus to the form opened in `change` mode. */

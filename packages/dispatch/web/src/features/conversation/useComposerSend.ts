@@ -43,7 +43,7 @@ export function useComposerSend(
     landed,
     refused,
   }: {
-    readonly landed: (sent: SentRequest) => void;
+    readonly landed: (sent: HeldSend) => void;
     /** A refusal hands back exactly the draft the request turned down, not a later edit. */
     readonly refused: (held: HeldSend) => void;
   }
@@ -59,7 +59,7 @@ export function useComposerSend(
     () =>
       store.onOutcome(({ kind, send }) => {
         if (hashKey(send.mutationKey) !== id) return;
-        if (kind === "landed") outcomes.current.landed(send.request);
+        if (kind === "landed") outcomes.current.landed(send);
         if (kind === "refused") outcomes.current.refused(send);
       }),
     [id, store]

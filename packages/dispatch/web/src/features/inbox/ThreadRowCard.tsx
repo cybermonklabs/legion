@@ -10,6 +10,7 @@ import { QueryError } from "../../components/QueryError";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { borderDefault, card, linkHoverText, linkText } from "../../theme/shell-classes";
 import { storeAgentState } from "../agents/unread";
+import type { AskAnswered } from "../ask-body/ask-writes";
 import { Timestamp } from "../refs/Timestamp";
 import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { ThreadOwnerLine } from "./AskOwnerLink";
@@ -31,7 +32,13 @@ import { ThreadTitle } from "./ThreadTitle";
  * thread anchored in a document shows the text it is anchored to rather than the document: a card
  * is no place to open one.
  */
-export function ThreadRowCard({ thread }: { thread: MyReplyRow }): ReactNode {
+export function ThreadRowCard({
+  onAnswered,
+  thread,
+}: {
+  onAnswered?: AskAnswered;
+  thread: MyReplyRow;
+}): ReactNode {
   const queryClient = useQueryClient();
   // The press carries the row as it stood when Mark read was pressed: its newest reply and its
   // unread ids move as replies arrive, and the Retry of a press the reader stopped marks what
@@ -73,7 +80,7 @@ export function ThreadRowCard({ thread }: { thread: MyReplyRow }): ReactNode {
         <RowPriorityTag priority={rowPriority(row)} />
         <ThreadOwnerLine className={`truncate text-sm ${textMutedOnCanvas}`} thread={thread} />
       </div>
-      <ThreadBody quote thread={thread} />
+      <ThreadBody onAnswered={onAnswered} quote thread={thread} />
       <div className="mt-2 flex flex-wrap items-center gap-4 text-sm">
         {/* The server's `ref` names the thread's root, never the reply: an anchored root
             redirects to its document, and a comment's thread opens as it lands. */}
