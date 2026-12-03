@@ -1,0 +1,1185 @@
+#!/usr/bin/env bash
+# issue-list-run.sh: every heavy check of dispatch://INFRA-7548 (the issue list) in a Kubernetes Job
+# (issue-list-job.yaml), which clones the public repository at ISSUE_LIST_COMMIT and runs this
+# script from that tree in one mode; and the render of that Job, which its submitter runs.
+#
+# Modes (the first argument):
+#   load          c-limits. stack.sh setup with LOADTEST_DISPATCH_COMMIT at the side's commit
+#                 (ISSUE_LIST_SIDE: base or head) and LOADTEST_PG_BINDIR at the image's PostgreSQL
+#                 18, start, and seed --corpus issue-lists. Before the load, on a clone of the seeded
+#                 template that this Dispatch serves, it sends one request of each form of
+#                 routes-INFRA-7548.txt, one at a time, with the form's identity, encoding and trees
+#                 header, and reads the statements each sent from the stack Postgres's own log: for
+#                 that phase alone log_min_duration_statement = 0 and log_destination adds jsonlog,
+#                 and each "execute" line of database dispatch between the request's start and 2 s
+#                 after its answer whose statement names issues is kept with its parameters (a
+#                 statement of Dispatch's own loops in that window is kept too, and said by its
+#                 text). Each kept statement (a stream's declared cursor standing for its fetches) is
+#                 prepared and run under EXPLAIN (ANALYZE, BUFFERS) with those parameters, once under
+#                 plan_cache_mode force_custom_plan and once under force_generic_plan, in a
+#                 transaction it rolls back, and its time and shared buffers are recorded; a form the
+#                 build refuses is recorded with its status, its error code and the count of listing
+#                 statements it sent. Then run-step.sh issue-lists --probe with the mix at the sum of
+#                 its rates (10.98 requests a second, which the mix's header names), 1,000 sessions,
+#                 writes at 20.6 a second (ten times production's ~177,700 a day), a 5-minute warm-up
+#                 and a 30-minute window, and loadgen accesslog -judge over the window with the
+#                 step's summary.json and samples.json (-expect-head on the head side). It records
+#                 select version() and the extensions of the running database, the container's CPU
+#                 and memory (its cgroup, at the start and at the end of the step) and both commits.
+#   check-stream  c-stream. Builds the D/api test binary at ISSUE_LIST_COMMIT and runs it against
+#                 the Job's own PostgreSQL 18 (an initdb of its own, with pgvector, at CI's settings)
+#                 with DISPATCH_ISSUE_LIST_SCALE_TESTS=1, without which the four scale tests skip:
+#                 the eight stream tests in one run, the heap test in a run of its own, and the four
+#                 priority-list harness tests in a third. Then the block B at 250, 500 and 1,000 on
+#                 the 7,558-issue listing: the stream has no named measurement and no variable for
+#                 B, and the test-only field (setIssueStreamBlockSize) is set by no test these
+#                 readings come from, so for each B but the tree's own default the Job rewrites
+#                 defaultIssueStreamBlockSize in its own clone (never committed), builds a binary of
+#                 it, puts the file back, and runs the first-row test and the heap test, each in a
+#                 run of its own; the heap run's streamed 7,558-issue listing gives the first byte
+#                 (first_byte_ms) and the summed db_ms of its request line and the heap it adds (the
+#                 test's "streamed heap delta"), and the report names the B that the plan's rule
+#                 takes (the smallest whose db_ms is within 5% of the largest B's). With
+#                 ISSUE_LIST_BASE_COMMIT set it also runs the same three runs in a base tree (git
+#                 archive of the base's packages/envoy) into which each named test's file that the
+#                 base lacks is copied, with issuelistseed/ and, for the stream tests' seams, a shim
+#                 of issue_list_stream_seams_test.go whose functions set nothing and answer false; it
+#                 records each verdict beside the one the test's doc comment names ("Base verdict:"),
+#                 or passes where it names none (the priority-list harness tests).
+#   v1-same       c-v1-same. Builds the base server from a git archive of the base's packages/envoy,
+#                 records both commits and the server's sha256, and runs TestEveryChanged
+#                 V1IssueListFormAnswersTheBaseBytes and TestTheV1CompareMatrixCoversEveryIssueList
+#                 QueryKey in cmd/dispatch at the head with DISPATCH_BASE_SERVER at that server,
+#                 DISPATCH_TEST_DATABASE_URL at the Job's own Postgres and ISSUE_LIST_V1_SCALE=1,
+#                 which turns on the Scale(7558) and Scale(75580) part.
+#   lint-counts   c-quality's counts. golangci-lint at the quality adapter's pin
+#                 (tools/quality/internal/tools/golangci.go, GolangciVersion), installed as the
+#                 adapter installs it, with the base's .golangci.yml, over ./internal/dispatch/... and
+#                 ./cmd/dispatch/... of packages/envoy at the base (a worktree) and at the head, under
+#                 the GOWORK the adapter gives the module; each count, by linter, and each head
+#                 finding that the base has fewer of (by linter, file and text) are printed and
+#                 written to the bucket. With ISSUE_LIST_QUALITY_REPORT=1 it also builds
+#                 tools/quality/cmd/quality and runs its report --tools golangci-lint on the two
+#                 commits, and reads its golangci-lint row.
+#   render MODE   the submitter's, in its own pod: prints the Job of MODE (below). Touches no cluster.
+#   help          prints this header.
+#
+# Every mode prints its last line as `issue-list-run: <mode> pass` and exits 0, or as
+# `issue-list-run: <mode> fail: <why>` and exits 3 when the check ran and failed (a route over the
+# read limits, which the base load run's GET /api/v1/issues line must be: c-limits' negative
+# control; a test that failed; a base verdict other than the test's doc names; a new lint finding)
+# or 4 when the harness could not run it, which it reads from the text its tools print as well as
+# from their status (a build that failed, a seed or a step that did not say it was done, a probe
+# that did not pass, a step set aside, a named test that reported SKIP or no verdict, a report that
+# gave no verdict, a statement that did not EXPLAIN). The manifest's podFailurePolicy ends the Job
+# on 3 and 4; a reclaimed pod (any other status, a signal's among them) runs again from the start.
+# It writes each result to ISSUE_LIST_BUCKET/ISSUE_LIST_RUN/ as it is made, with the pod's own
+# Google identity (gcloud storage cp), and every log it wrote as logs.tgz at its end.
+#
+# The Job's environment (the manifest sets each):
+#   ISSUE_LIST_COMMIT       the 40-hex pushed head whose tree runs: this script, the harness, the tests
+#   ISSUE_LIST_BASE_COMMIT  the 40-hex base. Required by load, v1-same and lint-counts; check-stream
+#                           runs the base tree only when it is set
+#   ISSUE_LIST_SIDE         load alone: base or head, the commit Dispatch is built at
+#   ISSUE_LIST_RUN          the run's name, the bucket prefix's last part: letters, digits, '.', '_', '-'
+#   ISSUE_LIST_BUCKET       the build bucket's output prefix for this issue, gs://<build bucket>/out/infra-7548
+#   ISSUE_LIST_QUALITY_REPORT  lint-counts alone: 1 runs the quality report too
+#   ISSUE_LIST_CPUS         the container's CPU limit: Dispatch's GOMAXPROCS (LOADTEST_GOMAXPROCS)
+#   ISSUE_LIST_CPU_REQUESTED, ISSUE_LIST_MEMORY_BYTES  the CPU request and the memory limit, recorded
+#   ISSUE_LIST_WORK         default /scratch, the build scratch claim
+#   ISSUE_LIST_TEST_TIMEOUT default 2h, each test run's -test.timeout (v1-same's go test: 3h)
+#   ISSUE_LIST_EVENTS, ISSUE_LIST_SESSIONS, ISSUE_LIST_WARMUP, ISSUE_LIST_DURATION
+#                           load's writes a second, sessions, warm-up and window: 20.6, 1000, 5m, 30m
+#   LOADTEST_MAX_BUSY_BEFORE  default 1: the Job's node is shared, so the quiet-box gate would read
+#                           the node's other pods (loadtest/README.md, "A quiet box before each step");
+#                           the step still records box_busy_before in meta.json
+#
+# The submitter renders the Job with yq (render reads the environment below and the mode's row of
+# render_mode, fills each ${NAME} string of issue-list-job.yaml with yq's envsubst, and prints the
+# Job), dry-runs it on the MultiKueue manager and creates it there, one Job a run. The session is
+# ${OMP_SESSION_ID:-${DISPATCH_SESSION_ID:-$PI_SESSION_ID}}, 36 characters, and OMP_SESSION_TITLE
+# its title (default "INFRA-7548 issue list <mode> <run>"); the image and the bucket are the
+# deployment's, named at render and never in this public repository:
+#
+#   cd packages/envoy/loadtest/job
+#   export ISSUE_LIST_IMAGE=<the worker image the issue pod runs, by digest>
+#   export ISSUE_LIST_BUCKET=gs://<build bucket>/out/infra-7548
+#   export ISSUE_LIST_COMMIT=<the pushed head, 40 hex> ISSUE_LIST_BASE_COMMIT=<the base, 40 hex>
+#   ISSUE_LIST_SIDE=base ISSUE_LIST_RUN=load-base-1 bash issue-list-run.sh render load >"$TMPDIR/infra-7548-load-base-1.yaml"
+#   ISSUE_LIST_SIDE=head ISSUE_LIST_RUN=load-head-1 bash issue-list-run.sh render load >"$TMPDIR/infra-7548-load-head-1.yaml"
+#   ISSUE_LIST_RUN=check-stream-1 bash issue-list-run.sh render check-stream >"$TMPDIR/infra-7548-check-stream-1.yaml"
+#   ISSUE_LIST_RUN=v1-same-1 bash issue-list-run.sh render v1-same >"$TMPDIR/infra-7548-v1-same-1.yaml"
+#   ISSUE_LIST_QUALITY_REPORT=1 ISSUE_LIST_RUN=lint-counts-1 bash issue-list-run.sh render lint-counts >"$TMPDIR/infra-7548-lint-counts-1.yaml"
+#   KUBECONFIG=$TMPDIR/multikueue-kubeconfig kubectl -n builds create --dry-run=server -f "$TMPDIR/infra-7548-<run>.yaml" -o jsonpath='{.spec.managedBy}'
+#   KUBECONFIG=$TMPDIR/multikueue-kubeconfig kubectl -n builds create -f "$TMPDIR/infra-7548-<run>.yaml"
+#
+# Create only after the dry run prints kueue.x-k8s.io/multikueue, and follow the Job as the
+# deployment's heavy-work page says: the worker deletes the pod and its log seconds after the Job
+# ends, so the bucket and Cloud Logging keep what it said.
+set -Eeuo pipefail
+
+job_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+hex40='^[0-9a-f]{40}$'
+pg_bin=/usr/lib/postgresql/18/bin
+
+# The named tests of check-stream, in their three runs, and the two of v1-same.
+stream_tests=(
+  TestTheUnpagedListingWritesItsFirstRowsBeforeItReadsItsLast
+  TestAStreamedListingReadsTheListOnce
+  TestABrokenStreamEndsItsBodyAndItsLineCountsAsAFault
+  TestAStreamAnswersTheSnapshotItStarted
+  TestTwoStreamsHoldOneConnectionEachAndGiveItBack
+  TestAStalledReaderEndsAtTheStreamsBound
+  TestEveryUnpagedListingFormStreams
+  TestEveryStreamedListingAnswersTheUnpagedStatementsBytes
+)
+heap_test=TestTheUnpagedListingsHeapDoesNotGrowWithTheProject
+first_row_test=TestTheUnpagedListingWritesItsFirstRowsBeforeItReadsItsLast
+harness_tests=(
+  TestAPriorityListAnswersWithinItsBoundOnEveryPlan
+  TestAPriorityListAnswersAsTheMergeBaseAnswers
+  TestNoListingRequestReadsMoreOnTheGenericPlan
+  TestNoListingShapeReadsMoreThanMainsText
+)
+v1_tests=(TestEveryChangedV1IssueListFormAnswersTheBaseBytes TestTheV1CompareMatrixCoversEveryIssueListQueryKey)
+blocks=(250 500 1000)
+api_rel=packages/envoy/internal/dispatch/api
+
+usage() { awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "${BASH_SOURCE[0]}"; }
+note() { printf 'issue-list-run: %s\n' "$*" >&2; }
+
+# ---- render: the submitter's side ---------------------------------------------------------------
+
+# render_mode MODE: the mode's compute class, deadline and size, which render fills the manifest
+# with. No run of these kinds has been measured, so every number is [placeholder], each with the
+# figures it was estimated from; a measured run replaces it (references/sizing.md).
+render_mode() {
+  case $1 in
+    load)
+      # class: the on-demand class: the run cannot resume, and one rerun from scratch would cost
+      # its whole run (references/sizing.md, "Which class").
+      # deadline: [placeholder] about 1 h estimated: the builds (envoy-dispatch, the listener,
+      # loadgen, nats-server), the stack's own seed (37 to 50 min on 2 vCPU, loadtest/README.md "The
+      # seed"; less on 8) with the issue list's corpus by SQL, the EXPLAIN of each form, the step's
+      # 5-minute warm-up, 30-minute window, grace and tables, and the judge. 4 h is twice that with
+      # room for one rerun, under the class's 43,200 s.
+      # cpu: [placeholder] 8 requested and 16 at most: Postgres, NATS, the listener, Dispatch and
+      # loadgen share the pod (loadtest/README.md, "Requirements"). INFRA-7293's 8-CPU-quota Job
+      # peaked at 3.3 to 3.4 cores of the server side and 1.4 to 1.5 of loadgen at 60 requests a
+      # second; this run sends 10.98 requests a second, among them unpaged listings of 5 MB and more
+      # at about 1,250 bytes an issue, and 20.6 writes a second.
+      # memory: [placeholder] Postgres's 1 GB of shared buffers and up to 800 connections (stack.sh
+      # initdb), Dispatch holding the largest listings (the base buffers each whole), the Go builds,
+      # and gVisor's page cache of the corpus, which counts against the limit.
+      class=default deadline=14400 cpu_request=8 cpu_limit=16 memory=32Gi
+      ;;
+    check-stream)
+      # class: Spot: the run is cheap to rerun and ends well inside the time the Spot class's use
+      # rule gives a pod that cannot resume.
+      # deadline: [placeholder] about 1.5 h estimated with the base: four D/api test binaries at the
+      # head (the default B and two other B) and one at the base, each a few minutes, and the
+      # Scale(7558) and Scale(75580) corpora seeded by each scale test of each run (about ten of
+      # 75,580 issues); 4 h is more than twice that.
+      # cpu: [placeholder] 4 requested and 8 at most: the compile of the D/api package and its
+      # dependencies, then one test at a time (the scale tests run alone) and the Job's Postgres.
+      # memory: [placeholder] the D/api test binary's compile (about 2.5 GiB at -N -l in the issue
+      # pod, more optimized and with parallel packages), the heap test's process with the 75,580
+      # listing buffered by its control, and Postgres with gVisor's page cache of the corpora.
+      class=spot deadline=14400 cpu_request=4 cpu_limit=8 memory=16Gi
+      ;;
+    v1-same)
+      # class: Spot, as check-stream.
+      # deadline: [placeholder] about 1 h estimated: the base server's build, the cmd/dispatch test
+      # binary, the head build the test boots, and the Production, Scale(7558) and Scale(75580)
+      # corpora read from both servers; 3 h is three times that.
+      # cpu: [placeholder] 4 requested and 8 at most: the builds, then two servers and Postgres.
+      # memory: [placeholder] the builds, two servers each answering the 75,580-issue listing (the
+      # base buffers it whole), and Postgres with gVisor's page cache.
+      class=spot deadline=10800 cpu_request=4 cpu_limit=8 memory=16Gi
+      ;;
+    lint-counts)
+      # class: Spot, as check-stream.
+      # deadline: [placeholder] about 40 min estimated: golangci-lint's install, and two runs over
+      # internal/dispatch/... and cmd/dispatch/... with a cold cache, then the quality report's two;
+      # 2 h is three times that.
+      # cpu: [placeholder] 4 requested and 8 at most: golangci-lint's type-checking and linters
+      # run in parallel.
+      # memory: [placeholder] golangci-lint loads every package of the two prefixes with its
+      # dependencies' types at once, the largest Go program of the run.
+      class=spot deadline=7200 cpu_request=4 cpu_limit=8 memory=24Gi
+      ;;
+    *) return 1 ;;
+  esac
+}
+
+# render MODE: prints the Job of MODE: issue-list-job.yaml with each string that holds a ${NAME}
+# filled by yq's envsubst from the environment (an unset name is refused) and the mode's row of
+# render_mode, and its two deadlines made integers. The container's own script names its variables
+# without braces, so the render leaves it alone; a ${NAME} left in the printed Job is refused.
+render() {
+  local mode=${1:-} class deadline cpu_request cpu_limit memory session title rendered
+  render_mode "$mode" || {
+    printf 'issue-list-run: render: the mode %q is none of load, check-stream, v1-same and lint-counts\n' "$mode" >&2
+    return 2
+  }
+  session=${OMP_SESSION_ID:-${DISPATCH_SESSION_ID:-${PI_SESSION_ID:-}}}
+  title=${OMP_SESSION_TITLE:-INFRA-7548 issue list $mode ${ISSUE_LIST_RUN:-}}
+  local -a refused=()
+  [[ $session =~ ^[0-9a-f-]{36}$ ]] || refused+=("the session '$session' (OMP_SESSION_ID, DISPATCH_SESSION_ID or PI_SESSION_ID) is not a 36-character id")
+  [[ ${ISSUE_LIST_IMAGE:-} =~ ^[a-z0-9.-]+(/[A-Za-z0-9._-]+)+@sha256:[0-9a-f]{64}$ ]] || refused+=("ISSUE_LIST_IMAGE='${ISSUE_LIST_IMAGE:-}' is not an image by digest")
+  [[ ${ISSUE_LIST_BUCKET:-} =~ ^gs://[a-z0-9][a-z0-9._-]*[a-z0-9](/[A-Za-z0-9._-]+)*$ ]] || refused+=("ISSUE_LIST_BUCKET='${ISSUE_LIST_BUCKET:-}' is not a gs://<bucket>/<prefix>")
+  [[ ${ISSUE_LIST_COMMIT:-} =~ $hex40 ]] || refused+=("ISSUE_LIST_COMMIT='${ISSUE_LIST_COMMIT:-}' is not a 40-hex commit")
+  [[ ${ISSUE_LIST_RUN:-} =~ ^[A-Za-z0-9._-]+$ ]] || refused+=("ISSUE_LIST_RUN='${ISSUE_LIST_RUN:-}' may hold only letters, digits, '.', '_' and '-'")
+  case $mode in
+    check-stream) [[ -z ${ISSUE_LIST_BASE_COMMIT:-} || ${ISSUE_LIST_BASE_COMMIT:-} =~ $hex40 ]] ;;
+    *) [[ ${ISSUE_LIST_BASE_COMMIT:-} =~ $hex40 ]] ;;
+  esac || refused+=("ISSUE_LIST_BASE_COMMIT='${ISSUE_LIST_BASE_COMMIT:-}' is not a 40-hex commit, which $mode needs")
+  if [ "$mode" = load ]; then
+    [[ ${ISSUE_LIST_SIDE:-} =~ ^(base|head)$ ]] || refused+=("ISSUE_LIST_SIDE='${ISSUE_LIST_SIDE:-}' is neither base nor head, which load needs")
+  elif [ -n "${ISSUE_LIST_SIDE:-}" ]; then
+    refused+=("ISSUE_LIST_SIDE is load's alone, and $mode was given '${ISSUE_LIST_SIDE}'")
+  fi
+  if [ "$mode" = lint-counts ]; then
+    [[ ${ISSUE_LIST_QUALITY_REPORT:-} =~ ^1?$ ]] || refused+=("ISSUE_LIST_QUALITY_REPORT='${ISSUE_LIST_QUALITY_REPORT}' is neither 1 nor empty")
+  elif [ -n "${ISSUE_LIST_QUALITY_REPORT:-}" ]; then
+    refused+=("ISSUE_LIST_QUALITY_REPORT is lint-counts' alone, and $mode was given '${ISSUE_LIST_QUALITY_REPORT}'")
+  fi
+  if ((${#refused[@]} > 0)); then
+    printf 'issue-list-run: render: %s\n' "${refused[@]}" >&2
+    return 2
+  fi
+  command -v yq >/dev/null || {
+    printf 'issue-list-run: render: no yq on PATH (mikefarah/yq v4, whose envsubst fills the manifest)\n' >&2
+    return 2
+  }
+  # shellcheck disable=SC2016 # the ${NAME} words are yq's, which its envsubst fills
+  rendered=$(
+    OMP_SESSION_ID=$session OMP_SESSION_TITLE=$title ISSUE_LIST_MODE=$mode ISSUE_LIST_CLASS=$class \
+      ISSUE_LIST_DEADLINE=$deadline ISSUE_LIST_CPU_REQUEST=$cpu_request ISSUE_LIST_CPU_LIMIT=$cpu_limit \
+      ISSUE_LIST_MEMORY=$memory ISSUE_LIST_BASE_COMMIT=${ISSUE_LIST_BASE_COMMIT:-} \
+      ISSUE_LIST_SIDE=${ISSUE_LIST_SIDE:-} ISSUE_LIST_QUALITY_REPORT=${ISSUE_LIST_QUALITY_REPORT:-} \
+      yq '(.. | select(tag == "!!str" and test("\$\{[A-Z_]+\}"))) |= envsubst(nu) |
+        (.spec.activeDeadlineSeconds, .spec.template.spec.activeDeadlineSeconds) tag = "!!int"' \
+      "$job_dir/issue-list-job.yaml"
+  ) || return 2
+  # shellcheck disable=SC2016 # yq's regular expression
+  if ! yq -e '[.. | select(tag == "!!str" and test("\$\{[A-Z_]+\}"))] | length == 0' >/dev/null <<<"$rendered"; then
+    printf 'issue-list-run: render: the rendered Job still holds a ${NAME}\n' >&2
+    return 2
+  fi
+  printf '%s\n' "$rendered"
+}
+
+# ---- the Job's side: its end, its logs, its bucket ---------------------------------------------
+
+finished=false
+err_line="" err_cmd=""
+
+# copy_logs: every log the run has written so far (this script's, the stack's and the Job's
+# Postgres's) to the run's prefix as logs.tgz, so the run's own words outlive the pod, whose disk
+# goes with it. A copy that fails is said and changes nothing else.
+copy_logs() {
+  [ -n "${bucket:-}" ] && [ -d "${work:-}" ] || return 0
+  local dirs=() d
+  for d in out root/logs root/pg/log testpg; do [ ! -d "$work/$d" ] || dirs+=("$d"); done
+  ((${#dirs[@]} > 0)) || return 0
+  # The results already in the bucket (the archives, the gzipped access log) and the data
+  # directories stay out.
+  if tar -C "$work" --exclude='testpg/data' --exclude='*.tgz' --exclude='*.gz' -czf "$work/logs.tgz" "${dirs[@]}" 2>/dev/null &&
+    gcloud storage cp --quiet "$work/logs.tgz" "$bucket/logs.tgz" >/dev/null 2>&1; then
+    note "the logs are at $bucket/logs.tgz"
+  else
+    note "the logs could not be copied to $bucket/logs.tgz"
+  fi
+}
+
+# stop_test_pg: stops the Job's own Postgres, where the mode started one.
+stop_test_pg() {
+  [ -n "${test_pgdata:-}" ] || return 0
+  "$pg_bin/pg_ctl" -D "$test_pgdata" -m fast -w stop >/dev/null 2>&1 || true
+  test_pgdata=""
+}
+
+# finish STATUS [WHY]: the run's end: stops the Job's Postgres, copies the logs, and prints the last
+# line, `pass` with STATUS 0, or `fail: WHY` with STATUS 3 (the check ran and failed) or 4 (the
+# harness could not run it), and exits STATUS.
+finish() {
+  local status=$1 why=${2:-}
+  finished=true
+  stop_test_pg
+  copy_logs
+  if ((status == 0)); then
+    printf 'issue-list-run: %s pass\n' "$mode"
+  else
+    printf 'issue-list-run: %s fail: %s\n' "$mode" "$why"
+  fi
+  exit "$status"
+}
+
+# fail WHY: the harness could not run the check.
+fail() {
+  note "FAILED: $*"
+  finish 4 "$*"
+}
+
+# on_exit: a run that stopped before its finish: a command that failed outside a test of its
+# status, or a signal. It says where, and keeps a signal's status, so a reclaimed pod still counts
+# against backoffLimit rather than ending the Job.
+on_exit() {
+  local rc=$?
+  [ "$finished" = false ] || return 0
+  finished=true
+  stop_test_pg
+  copy_logs
+  printf 'issue-list-run: %s fail: the run stopped at line %s (%s) with status %s\n' "$mode" "${err_line:-?}" "${err_cmd:-?}" "$rc"
+  ((rc >= 128)) || rc=4
+  exit "$rc"
+}
+
+# upload FILE...: each file to the run's prefix as it is made. A copy that fails ends the run: a run
+# whose results cannot leave the pod has failed (the bucket is where they outlive it).
+upload() {
+  local f
+  for f in "$@"; do
+    gcloud storage cp --quiet "$f" "$bucket/$(basename -- "$f")" >/dev/null || fail "could not copy $f to $bucket"
+  done
+}
+
+# logged NAME CMD...: CMD with its output on this log and in $out/NAME.log; its status is the
+# caller's to read.
+logged() {
+  local name=$1
+  shift
+  "$@" 2>&1 | tee "$out/$name.log"
+  return "${PIPESTATUS[0]}"
+}
+
+# fetch_commit COMMIT: COMMIT in the clone, whole and alone (--depth 1), unless the clone holds it.
+fetch_commit() {
+  git -C "$src" cat-file -e "$1^{commit}" 2>/dev/null && return 0
+  local try
+  for try in 1 2 3 4 5; do
+    git -C "$src" fetch -q --depth 1 origin "$1" && return 0
+    sleep $((try * 10))
+  done
+  fail "could not fetch $1 from $(git -C "$src" remote get-url origin)"
+}
+
+# cgroup_reading: one line of the container's CPU quota and memory limit and peak as its cgroup
+# gives them (v2, else v1, which gVisor serves), beside what the manifest asked for.
+cgroup_reading() {
+  local cpu mem peak c=/sys/fs/cgroup
+  if [ -r "$c/cpu.max" ]; then
+    cpu=$(cat "$c/cpu.max")
+    mem=$(cat "$c/memory.max" 2>/dev/null || echo -)
+    peak=$(cat "$c/memory.peak" 2>/dev/null || echo -)
+  else
+    cpu="$(cat "$c/cpu/cpu.cfs_quota_us" 2>/dev/null || echo -) $(cat "$c/cpu/cpu.cfs_period_us" 2>/dev/null || echo -)"
+    mem=$(cat "$c/memory/memory.limit_in_bytes" 2>/dev/null || echo -)
+    peak=$(cat "$c/memory/memory.max_usage_in_bytes" 2>/dev/null || echo -)
+  fi
+  printf 'at=%s cpu_requested=%s cpu_limit=%s memory_limit_bytes=%s cgroup_cpu="%s" cgroup_memory_limit=%s cgroup_memory_peak=%s nproc=%s mem_total="%s"\n' \
+    "$(date -u +%FT%TZ)" "${ISSUE_LIST_CPU_REQUESTED:-?}" "$cpus" "${ISSUE_LIST_MEMORY_BYTES:-?}" "$cpu" "$mem" "$peak" \
+    "$(nproc)" "$(awk '/^MemTotal:/ { print $2, $3 }' /proc/meminfo)"
+}
+
+# ---- tests: the Job's own Postgres, the D/api test binary, verdicts ----------------------------
+
+test_pg_port=5432
+
+# start_test_pg: the Job's own PostgreSQL 18, an initdb of its own at the settings CI gives the
+# Go tests' server (the services' `postgres -c ...` of .github/workflows), on 127.0.0.1 alone;
+# sets test_db, the DISPATCH_TEST_DATABASE_URL of every test run, and records its version and its
+# extensions. Dispatch's migrations create vector, so a server without pgvector is refused.
+start_test_pg() {
+  local version extensions
+  test_pgdata=$work/testpg/data
+  mkdir -p -- "$work/testpg"
+  "$pg_bin/initdb" -D "$test_pgdata" -U postgres --auth=trust -E UTF8 --locale=C >"$work/testpg/initdb.log" 2>&1 ||
+    fail "initdb of the Job's Postgres failed (testpg/initdb.log)"
+  cat >>"$test_pgdata/postgresql.conf" <<EOF
+
+# issue-list-run.sh: CI's settings for the Go tests' server, on 127.0.0.1 alone, no socket path.
+listen_addresses = '127.0.0.1'
+port = $test_pg_port
+unix_socket_directories = ''
+fsync = off
+full_page_writes = off
+synchronous_commit = off
+max_connections = 1010
+max_prepared_transactions = 10
+EOF
+  "$pg_bin/pg_ctl" -D "$test_pgdata" -l "$work/testpg/postgres.log" -w -t 120 start >/dev/null ||
+    fail "the Job's Postgres did not start (testpg/postgres.log)"
+  test_db="postgres://postgres@127.0.0.1:$test_pg_port/postgres?sslmode=disable"
+  version=$("$pg_bin/psql" -X -At -d "$test_db" -c 'select version()') || fail "the Job's Postgres answers no select version()"
+  [[ $version == "PostgreSQL 18"* ]] || fail "the Job's Postgres is '$version', not PostgreSQL 18"
+  extensions=$("$pg_bin/psql" -X -At -d "$test_db" -c "select name || ' ' || default_version from pg_available_extensions where name in ('vector', 'btree_gin', 'pg_stat_statements') order by name") ||
+    fail "the Job's Postgres lists no extensions"
+  grep -q '^vector ' <<<"$extensions" || fail "the Job's Postgres has no pgvector (vector), which Dispatch's migrations create"
+  printf 'version: %s\navailable extensions:\n%s\nsettings: fsync off, full_page_writes off, synchronous_commit off, max_connections 1010, max_prepared_transactions 10\n' \
+    "$version" "  ${extensions//$'\n'/$'\n  '}" >"$out/testpg.txt"
+  upload "$out/testpg.txt"
+}
+
+# build_api_test TREE BIN NAME: the D/api test binary of TREE's packages/envoy into BIN, its output
+# in $out/NAME.build.log; its status is the caller's to read.
+build_api_test() {
+  (cd -- "$1/packages/envoy" && GOWORK=off go test -c -o "$2" ./internal/dispatch/api/) >"$out/$3.build.log" 2>&1
+}
+
+# run_tests BIN DIR NAME TEST...: TEST... in one run of the test binary BIN, from the package
+# directory DIR, against the Job's Postgres with the scale tests on; its -test.v output to
+# $out/NAME.test.log and the bucket as the run ends, and each test's verdict to $verdicts as
+# "NAME<TAB>TEST<TAB>VERDICT".
+run_tests() {
+  local bin=$1 dir=$2 name=$3 re t rc=0
+  shift 3
+  re="^($(
+    IFS='|'
+    echo "$*"
+  ))\$"
+  note "$name: $*"
+  (cd -- "$dir" && DISPATCH_TEST_DATABASE_URL=$test_db DISPATCH_ISSUE_LIST_SCALE_TESTS=1 \
+    "$bin" -test.count=1 -test.v -test.timeout="$test_timeout" -test.run "$re") >"$out/$name.test.log" 2>&1 || rc=$?
+  upload "$out/$name.test.log"
+  for t in "$@"; do
+    printf '%s\t%s\t%s\n' "$name" "$t" "$(test_verdict "$out/$name.test.log" "$t")" >>"$verdicts"
+  done
+  note "$name: the test binary exited $rc; $(awk -F '\t' -v n="$name" '$1 == n { printf "%s %s; ", $2, $3 }' "$verdicts")"
+}
+
+# test_verdict LOG TEST: TEST's verdict from its own top-level line of the -test.v output LOG: PASS,
+# FAIL or SKIP; SKIP too for a pass when a subtest of it skipped; none when the run printed no
+# verdict of it (a panic, a timeout, or no such test).
+test_verdict() {
+  awk -v t="$2" '
+    $1 == "---" && $2 == "SKIP:" && index($3, t "/") == 1 { sub_skip = 1 }
+    $1 == "---" && $3 == t { v = $2; sub(/:$/, "", v) }
+    END { if (v == "") v = "none"; else if (sub_skip && v == "PASS") v = "SKIP"; print v }' "$1"
+}
+
+# verdict_of NAME TEST: the verdict run_tests recorded for TEST in the run NAME.
+verdict_of() { awk -F '\t' -v n="$1" -v t="$2" '$1 == n && $2 == t { v = $3 } END { print (v == "" ? "none" : v) }' "$verdicts"; }
+
+# locate_test_files: into test_files, the file of $api_rel at the head that declares each named test
+# of check-stream, from the repository's root.
+declare -A test_files=()
+locate_test_files() {
+  local t f
+  for t in "${stream_tests[@]}" "$heap_test" "${harness_tests[@]}"; do
+    f=$(grep -l "^func $t(" "$src/$api_rel"/*_test.go || true)
+    [ -n "$f" ] || fail "no _test.go file of $api_rel declares $t at $head_commit"
+    [ "$(grep -c . <<<"$f")" = 1 ] || fail "more than one file of $api_rel declares $t: $(tr '\n' ' ' <<<"$f")"
+    test_files[$t]=${f#"$src/"}
+  done
+}
+
+# run_of TEST: the run of check-stream that holds TEST: stream, heap or harness.
+run_of() {
+  if [ "$1" = "$heap_test" ]; then
+    echo heap
+  elif [[ " ${harness_tests[*]} " == *" $1 "* ]]; then
+    echo harness
+  else
+    echo stream
+  fi
+}
+
+# doc_base_verdict FILE TEST: what TEST's doc comment in FILE names as its verdict at the base
+# ("// Base verdict: fails" or "passes"), or nothing.
+doc_base_verdict() {
+  awk -v t="$2" '
+    /^\/\// { if (sub(/^\/\/ Base verdict: /, "")) { split($0, w, " "); v = w[1] }; next }
+    $0 ~ ("^func " t "\\(") { print v; exit }
+    { v = "" }' "$1"
+}
+
+# field LINE KEY: the value of KEY=value in the request line LINE, or "-".
+field() { awk -v k="$2" '{ for (i = 1; i <= NF; i++) if (index($i, k "=") == 1) { print substr($i, length(k) + 2); found = 1; exit } } END { if (!found) print "-" }' <<<"$1"; }
+
+# ---- check-stream ------------------------------------------------------------------------------
+
+# measure_block: the block B at each of $blocks on the 7,558-issue listing (the header says how),
+# into $out/block.tsv, a row each: B, the first-row test's verdict at that B, the heap test's,
+# first_byte_ms, db_ms, elapsed_ms, bytes and stream_fetches of the streamed 7,558-issue listing,
+# and the heap the 7,558 and the 75,580 listings added.
+measure_block() {
+  local stream_go=$src/$api_rel/issue_list_stream.go default b bin first heap heap_log lines line small large ok h_small h_large
+  default=$(sed -nE 's/^[[:space:]]*defaultIssueStreamBlockSize = ([0-9]+)[[:space:]]*$/\1/p' "$stream_go")
+  [[ $default =~ ^[0-9]+$ ]] || fail "$api_rel/issue_list_stream.go names no single defaultIssueStreamBlockSize at $head_commit"
+  printf 'B\tfirst-row test\theap test\tfirst_byte_ms\tdb_ms\telapsed_ms\tbytes\tstream_fetches\theap 7558\theap 75580\n' >"$out/block.tsv"
+  for b in "${blocks[@]}"; do
+    if [ "$b" = "$default" ]; then
+      first=$(verdict_of head-stream "$first_row_test")
+      heap=$(verdict_of head-heap "$heap_test")
+      heap_log=$out/head-heap.test.log
+    else
+      bin=$work/bin/api-b$b.test
+      sed -E -i "s/^([[:space:]]*defaultIssueStreamBlockSize = )[0-9]+([[:space:]]*)$/\1$b\2/" "$stream_go"
+      grep -qE "^[[:space:]]*defaultIssueStreamBlockSize = ${b}[[:space:]]*$" "$stream_go" || fail "could not set defaultIssueStreamBlockSize to $b"
+      ok=true
+      build_api_test "$src" "$bin" "head-b$b-api" || ok=false
+      git -C "$src" checkout -q -- "$api_rel/issue_list_stream.go"
+      git -C "$src" diff --quiet || fail "the clone still differs from $head_commit after the build at B=$b"
+      [ "$ok" = true ] || fail "the D/api test binary did not build at B=$b (head-b$b-api.build.log)"
+      run_tests "$bin" "$src/$api_rel" "head-b$b-first-row" "$first_row_test"
+      run_tests "$bin" "$src/$api_rel" "head-b$b-heap" "$heap_test"
+      first=$(verdict_of "head-b$b-first-row" "$first_row_test")
+      heap=$(verdict_of "head-b$b-heap" "$heap_test")
+      heap_log=$out/head-b$b-heap.test.log
+    fi
+    # The heap test reads the streamed 7,558-issue listing first and the 75,580 one second; its
+    # buffered control's two follow.
+    lines=$(awk '/ dispatch: request / && / method=GET / && / route=\/api\/v1\/issues / { print; if (++n == 2) exit }' "$heap_log")
+    [ "$(grep -c . <<<"$lines")" = 2 ] || fail "the heap run at B=$b logged no two GET /api/v1/issues request lines ($(basename -- "$heap_log"))"
+    line=$(sed -n 1p <<<"$lines")
+    small=$(field "$line" bytes) large=$(field "$(sed -n 2p <<<"$lines")" bytes)
+    if ! [[ $small =~ ^[0-9]+$ && $large =~ ^[0-9]+$ ]] || ((small >= large)); then
+      fail "the heap run at B=$b logged its listings' bytes as $small and $large, not the 7,558-issue listing before the 75,580 one"
+    fi
+    read -r h_small h_large < <(sed -nE 's/.*streamed heap delta: Scale\(7558\)=([0-9]+) bytes, Scale\(75580\)=([0-9]+) bytes.*/\1 \2/p' "$heap_log" | awk 'END { print ($1 == "" ? "- -" : $0) }')
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$b" "$first" "$heap" "$(field "$line" first_byte_ms)" "$(field "$line" db_ms)" \
+      "$(field "$line" elapsed_ms)" "$small" "$(field "$line" stream_fetches)" "$h_small" "$h_large" >>"$out/block.tsv"
+  done
+  upload "$out/block.tsv"
+}
+
+# block_rule: the B the plan's rule takes from $out/block.tsv: the smallest B whose db_ms is within
+# 5% of the largest B's; "none" when a reading is missing.
+block_rule() {
+  awk -F '\t' 'NR > 1 { b[NR] = $1; d[NR] = $5; if ($5 !~ /^[0-9]+$/) missing = 1; if ($1 + 0 > maxb) { maxb = $1 + 0; maxd = $5 } ; n = NR }
+    END {
+      if (missing || n < 2) { print "none"; exit }
+      best = ""
+      for (i = 2; i <= n; i++) if (d[i] <= 1.05 * maxd && (best == "" || b[i] + 0 < best + 0)) best = b[i]
+      print best
+    }' "$out/block.tsv"
+}
+
+# base_tree_for_tests: the base tree of check-stream (the header says what it holds) under
+# $work/base-tree, and the copies it took in $out/base-tree.txt.
+base_tree_for_tests() {
+  local tree=$work/base-tree t f seams=$api_rel/issue_list_stream_seams_test.go seed=packages/envoy/internal/dispatch/store/storetest/issuelistseed
+  fetch_commit "$base_commit"
+  rm -rf -- "$tree"
+  mkdir -p -- "$tree"
+  git -C "$src" archive "$base_commit" packages/envoy | tar -x -C "$tree" || fail "could not export packages/envoy at $base_commit"
+  : >"$out/base-tree.txt"
+  for t in "${!test_files[@]}"; do
+    f=${test_files[$t]}
+    if [ ! -e "$tree/$f" ] && ! git -C "$src" cat-file -e "$base_commit:$f" 2>/dev/null; then
+      cp -- "$src/$f" "$tree/$f"
+      printf 'copied %s from the head\n' "$f" >>"$out/base-tree.txt"
+    fi
+  done
+  if [ -e "$tree/$api_rel/issue_list_stream_test.go" ] && ! git -C "$src" cat-file -e "$base_commit:$seams" 2>/dev/null; then
+    {
+      printf '// The base tree'"'"'s shim of issue_list_stream_seams_test.go, written by issue-list-run.sh: each\n'
+      printf '// seam sets nothing and answers false, since the base has no stream.\n\n'
+      awk '/^func [A-Za-z0-9_]+\(.*\) bool \{$/ { print; print "\treturn false"; skip = 1; next }
+        skip && /^}$/ { print; skip = 0; next }
+        skip { next }
+        { print }' "$src/$seams"
+    } >"$tree/$seams"
+    printf 'wrote %s as a shim of the head'"'"'s whose functions set nothing and answer false\n' "$seams" >>"$out/base-tree.txt"
+  fi
+  if ! git -C "$src" cat-file -e "$base_commit:$seed" 2>/dev/null; then
+    cp -R -- "$src/$seed" "$tree/$seed"
+    printf 'copied %s/ from the head\n' "$seed" >>"$out/base-tree.txt"
+  fi
+  upload "$out/base-tree.txt"
+}
+
+run_check_stream() {
+  local t name got want at_base why="" rule default rows=() failed=() skipped=() mismatched=()
+  verdicts=$out/verdicts.tsv
+  : >"$verdicts"
+  locate_test_files
+  [ -z "$base_commit" ] || fetch_commit "$base_commit"
+  start_test_pg
+  mkdir -p -- "$work/bin"
+  build_api_test "$src" "$work/bin/api-head.test" head-api || fail "the D/api test binary did not build at $head_commit (head-api.build.log)"
+  run_tests "$work/bin/api-head.test" "$src/$api_rel" head-stream "${stream_tests[@]}"
+  run_tests "$work/bin/api-head.test" "$src/$api_rel" head-heap "$heap_test"
+  run_tests "$work/bin/api-head.test" "$src/$api_rel" head-harness "${harness_tests[@]}"
+  measure_block
+  if [ -n "$base_commit" ]; then
+    base_tree_for_tests
+    build_api_test "$work/base-tree" "$work/bin/api-base.test" base-api ||
+      fail "the base tree's D/api test binary did not build at $base_commit with the head's test files (base-api.build.log)"
+    run_tests "$work/bin/api-base.test" "$work/base-tree/$api_rel" base-stream "${stream_tests[@]}"
+    run_tests "$work/bin/api-base.test" "$work/base-tree/$api_rel" base-heap "$heap_test"
+    run_tests "$work/bin/api-base.test" "$work/base-tree/$api_rel" base-harness "${harness_tests[@]}"
+  fi
+  rule=$(block_rule)
+  default=$(sed -nE 's/^[[:space:]]*defaultIssueStreamBlockSize = ([0-9]+)[[:space:]]*$/\1/p' "$src/$api_rel/issue_list_stream.go")
+  for t in "${stream_tests[@]}" "$heap_test" "${harness_tests[@]}"; do
+    name=$(run_of "$t")
+    got=$(verdict_of "head-$name" "$t")
+    case $got in
+      PASS) ;;
+      FAIL) failed+=("$t") ;;
+      *) skipped+=("$t $got") ;;
+    esac
+    if [ -n "$base_commit" ]; then
+      want=$(doc_base_verdict "$src/${test_files[$t]}" "$t")
+      want=${want:-passes}
+      at_base=$(verdict_of "base-$name" "$t")
+      case $want:$at_base in
+        fails:FAIL | passes:PASS) ;;
+        *) mismatched+=("$t ($at_base at the base, whose doc says it $want)") ;;
+      esac
+      rows+=("| $t | $got | $want | $at_base |")
+    else
+      rows+=("| $t | $got | - | - |")
+    fi
+  done
+
+  {
+    printf '# c-stream run %s\n\n' "$run"
+    printf 'Head %s%s; the Job'"'"'s Postgres: %s; %s.\n\n' "$head_commit" "${base_commit:+, base $base_commit}" "$(sed -n 1p "$out/testpg.txt")" "$(cgroup_reading)"
+    printf '| Test | Head | Base (its doc'"'"'s verdict there) | Base |\n| --- | --- | --- | --- |\n'
+    printf '%s\n' "${rows[@]}"
+    printf '\n## The block B on the 7,558-issue listing\n\n'
+    printf 'The tree'"'"'s default is B = %s. Each other B is a build of the head with defaultIssueStreamBlockSize rewritten in the Job'"'"'s own clone; each reading is one listing of the heap test, streamed: its request line'"'"'s first_byte_ms, db_ms (summed over the stream'"'"'s statements), elapsed_ms, bytes and stream_fetches, and the heap delta the test logs.\n\n' "$default"
+    awk -F '\t' 'NR == 1 { h = "|"; s = "|"; for (i = 1; i <= NF; i++) { h = h " " $i " |"; s = s " --- |" } print h; print s; next }
+      { r = "|"; for (i = 1; i <= NF; i++) r = r " " $i " |"; print r }' "$out/block.tsv"
+    printf '\nThe plan'"'"'s rule (the smallest B whose db_ms is within 5%% of the largest B'"'"'s) takes B = %s.\n' "$rule"
+  } >"$out/check-stream.md"
+  upload "$out/check-stream.md"
+  printf '\n========== check-stream ==========\n' >&2
+  cat -- "$out/check-stream.md" >&2
+
+  [ "$rule" != none ] || fail "a reading of the block B is missing (block.tsv)"
+  ((${#failed[@]} == 0)) || why="at the head, ${failed[*]} failed"
+  if ((${#skipped[@]} > 0)); then
+    [ -z "$why" ] || why="$why; "
+    why="${why}at the head, these gave no pass and no failure: ${skipped[*]}"
+  fi
+  if ((${#mismatched[@]} > 0)); then
+    [ -z "$why" ] || why="$why; "
+    why="${why}at the base, ${mismatched[*]}"
+  fi
+  if [ -n "$why" ]; then
+    ((${#failed[@]} + ${#mismatched[@]} == 0)) || finish 3 "$why (check-stream.md)"
+    finish 4 "$why (check-stream.md)"
+  fi
+  finish 0
+}
+
+# ---- v1-same -----------------------------------------------------------------------------------
+
+run_v1_same() {
+  local b=$work/v1base t v rc=0 why="" failed=() skipped=() lines=() compare=packages/envoy/cmd/dispatch/issue_list_v1_compare_test.go
+  verdicts=$out/verdicts.tsv
+  : >"$verdicts"
+  fetch_commit "$base_commit"
+  [ -f "$src/$compare" ] || fail "the head $head_commit holds no $compare"
+  start_test_pg
+  rm -rf -- "$b"
+  mkdir -p -- "$b"
+  git -C "$src" archive "$base_commit" packages/envoy | tar -x -C "$b" || fail "could not export packages/envoy at $base_commit"
+  logged v1-base-build env GOWORK=off go -C "$b/packages/envoy" build -o "$b/envoy-dispatch" ./cmd/dispatch ||
+    fail "the base server did not build at $base_commit (v1-base-build.log)"
+  printf 'head=%s\nbase=%s\nbase_server_sha256=%s\n' "$head_commit" "$base_commit" "$(sha256sum "$b/envoy-dispatch" | awk '{ print $1 }')" >"$out/v1-same.txt"
+  upload "$out/v1-same.txt" "$out/v1-base-build.log"
+  (cd -- "$src/packages/envoy" && DISPATCH_BASE_SERVER=$b/envoy-dispatch DISPATCH_TEST_DATABASE_URL=$test_db ISSUE_LIST_V1_SCALE=1 \
+    GOWORK=off go test -count=1 -v -timeout "${ISSUE_LIST_TEST_TIMEOUT:-3h}" -run "^($(
+      IFS='|'
+      echo "${v1_tests[*]}"
+    ))\$" ./cmd/dispatch/) >"$out/v1-same.test.log" 2>&1 || rc=$?
+  upload "$out/v1-same.test.log"
+  for t in "${v1_tests[@]}"; do
+    v=$(test_verdict "$out/v1-same.test.log" "$t")
+    case $v in
+      PASS) ;;
+      FAIL) failed+=("$t") ;;
+      *) skipped+=("$t $v") ;;
+    esac
+    lines+=("- $t: $v")
+  done
+  {
+    printf '# c-v1-same run %s\n\nHead %s, base %s (its server %s); the Job'"'"'s Postgres: %s; go test exited %s.\n\n' \
+      "$run" "$head_commit" "$base_commit" "$(sed -n 3p "$out/v1-same.txt")" "$(sed -n 1p "$out/testpg.txt")" "$rc"
+    printf '%s\n' "${lines[@]}"
+    printf '\nWhat the compare test logged:\n\n```\n'
+    grep -E '^[[:space:]]+issue_list_v1_compare_test\.go:[0-9]+:' "$out/v1-same.test.log" || true
+    printf '```\n'
+  } >"$out/v1-same.md"
+  upload "$out/v1-same.md"
+  printf '\n========== v1-same ==========\n' >&2
+  cat -- "$out/v1-same.md" >&2
+  ((${#failed[@]} == 0)) || why="${failed[*]} failed"
+  if ((${#skipped[@]} > 0)); then
+    [ -z "$why" ] || why="$why; "
+    why="${why}these gave no pass and no failure: ${skipped[*]}"
+  fi
+  if [ -n "$why" ]; then
+    ((${#failed[@]} == 0)) || finish 3 "$why (v1-same.md)"
+    finish 4 "$why (v1-same.md)"
+  fi
+  finish 0
+}
+
+# ---- lint-counts -------------------------------------------------------------------------------
+
+# lint_gowork TREE: the GOWORK the quality adapter gives packages/envoy in TREE (golangciGoWork):
+# the nearest go.work at or above it, when its use lines list it, else off.
+lint_gowork() {
+  local tree=$1 dir work use module
+  module=$(cd -- "$tree/packages/envoy" && pwd -P)
+  for dir in packages/envoy/ packages/ ""; do
+    work=$tree/${dir}go.work
+    [ -f "$work" ] || continue
+    while IFS= read -r use; do
+      [[ $use == /* ]] || use=$tree/$dir$use
+      if [ "$(cd -- "$use" 2>/dev/null && pwd -P)" = "$module" ]; then
+        printf '%s\n' "$work"
+        return 0
+      fi
+    done < <(go work edit -json "$work" | jq -r '.Use[]?.DiskPath')
+    echo off
+    return 0
+  done
+  echo off
+}
+
+# lint_side SIDE TREE: golangci-lint over the two prefixes of TREE's packages/envoy into
+# $out/lint-SIDE.json, its text in $out/lint-SIDE.log; refuses a run that could not read its input
+# (an exit other than 0 or 1, no Issues list, a typecheck finding), as the adapter does.
+lint_side() {
+  local side=$1 tree=$2 gowork rc=0 typecheck
+  gowork=$(lint_gowork "$tree")
+  note "golangci-lint at the $side, GOWORK=$gowork"
+  (cd -- "$tree/packages/envoy" && GOWORK=$gowork "$lint_bin" run --config "$lint_config" \
+    --output.json.path "$out/lint-$side.json" --output.text.path stderr ./internal/dispatch/... ./cmd/dispatch/...) >"$out/lint-$side.log" 2>&1 || rc=$?
+  upload "$out/lint-$side.log"
+  ((rc == 0 || rc == 1)) || fail "golangci-lint exited $rc at the $side (lint-$side.log)"
+  jq -e '.Issues | type == "array"' "$out/lint-$side.json" >/dev/null 2>&1 || fail "golangci-lint's JSON report at the $side holds no Issues list (lint-$side.json)"
+  upload "$out/lint-$side.json"
+  typecheck=$(jq -r '.Issues[] | select(.FromLinter == "typecheck") | "\(.Pos.Filename):\(.Pos.Line): \(.Text)"' "$out/lint-$side.json")
+  [ -z "$typecheck" ] || fail "golangci-lint could not type-check the $side: $(tr '\n' ';' <<<"$typecheck")"
+}
+
+run_lint_counts() {
+  local pin base_tree=$work/base-tree version new count_base count_head linters_base linters_head row qrc=0 why=""
+  fetch_commit "$base_commit"
+  pin=$(sed -nE 's/^const GolangciVersion = "(v[0-9]+\.[0-9]+\.[0-9]+)"$/\1/p' "$src/tools/quality/internal/tools/golangci.go")
+  [ -n "$pin" ] || fail "tools/quality/internal/tools/golangci.go names no GolangciVersion at $head_commit"
+  lint_dir=$work/golangci-lint-$pin lint_bin=$lint_dir/golangci-lint lint_config=$work/golangci.base.yml
+  mkdir -p -- "$lint_dir"
+  # As the adapter installs it (golangciInstall): go install outside any workspace, with no GOFLAGS.
+  (cd -- "$lint_dir" && logged lint-install env GOBIN="$lint_dir" GOWORK=off GOFLAGS= go install "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$pin") ||
+    fail "go install golangci-lint@$pin failed (lint-install.log)"
+  version=$("$lint_bin" version --short) || fail "golangci-lint version --short failed"
+  [ "${version#v}" = "${pin#v}" ] || fail "golangci-lint says it is $version, not $pin"
+  git -C "$src" show "$base_commit:.golangci.yml" >"$lint_config" || fail "the base $base_commit holds no .golangci.yml"
+  git -C "$src" worktree add -q --detach "$base_tree" "$base_commit" || fail "could not check out the base $base_commit as a worktree"
+  lint_side base "$base_tree"
+  lint_side head "$src"
+  count_base=$(jq '[.Issues[] | select(.FromLinter != "typecheck")] | length' "$out/lint-base.json") || fail "could not count the base's findings"
+  count_head=$(jq '[.Issues[] | select(.FromLinter != "typecheck")] | length' "$out/lint-head.json") || fail "could not count the head's findings"
+  linters_base=$(jq -c '[.Issues[].FromLinter] | group_by(.) | map({(.[0]): length}) | add // {}' "$out/lint-base.json") || fail "could not count the base's findings by linter"
+  linters_head=$(jq -c '[.Issues[].FromLinter] | group_by(.) | map({(.[0]): length}) | add // {}' "$out/lint-head.json") || fail "could not count the head's findings by linter"
+  new=$(jq -n -r --slurpfile b "$out/lint-base.json" --slurpfile h "$out/lint-head.json" '
+    def counted(r): [r.Issues[] | "\(.FromLinter)\t\(.Pos.Filename)\t\(.Text)"] | group_by(.) | map({key: .[0], value: length}) | from_entries;
+    counted($b[0]) as $base | counted($h[0]) | to_entries[] | select(.value > ($base[.key] // 0)) | "\(.value - ($base[.key] // 0))\t\(.key)"') ||
+    fail "could not compare the head's findings with the base's"
+  {
+    printf '# golangci-lint counts, run %s\n\n' "$run"
+    printf 'golangci-lint %s with the base'"'"'s .golangci.yml over ./internal/dispatch/... and ./cmd/dispatch/... of packages/envoy.\n\n' "$version"
+    printf '| Side | Commit | Findings | By linter |\n| --- | --- | --- | --- |\n'
+    printf '| base | %s | %s | %s |\n' "$base_commit" "$count_base" "$linters_base"
+    printf '| head | %s | %s | %s |\n' "$head_commit" "$count_head" "$linters_head"
+    # shellcheck disable=SC2016 # Markdown's code fence, not a command substitution
+    printf '\nThe head'"'"'s findings that the base has fewer of, by linter, file and text (count, linter, file, text):\n\n```\n%s\n```\n' "${new:-none}"
+  } >"$out/lint-counts.md"
+  upload "$out/lint-counts.md"
+  printf 'lint-counts: base %s: %s findings; head %s: %s findings\n' "$base_commit" "$count_base" "$head_commit" "$count_head"
+
+  if [ "$quality" = 1 ]; then
+    (cd -- "$src" && logged quality-build go -C tools/quality/cmd/quality build .) || fail "the quality report did not build (quality-build.log)"
+    (cd -- "$src" && logged quality tools/quality/cmd/quality/quality report --base "$base_commit" --head "$head_commit" --tools golangci-lint --out "$out/quality") || qrc=$?
+    upload "$out/quality.log"
+    [ -f "$out/quality/report.json" ] || fail "the quality report exited $qrc and wrote no report.json (quality.log)"
+    cp -- "$out/quality/report.json" "$out/quality-report.json"
+    upload "$out/quality-report.json"
+    [ ! -f "$out/quality/summary.md" ] || { cp -- "$out/quality/summary.md" "$out/quality-summary.md" && upload "$out/quality-summary.md"; }
+    row=$(jq -c '[.Rows[] | select(.Tool == "golangci-lint")] | .[0] // null' "$out/quality/report.json")
+    printf '\nThe quality report (exit %s): Base %s, Head %s, its golangci-lint row: %s\n' "$qrc" \
+      "$(jq -r .Base "$out/quality/report.json")" "$(jq -r .Head "$out/quality/report.json")" "$row" | tee -a "$out/lint-counts.md"
+    upload "$out/lint-counts.md"
+    jq -e --arg b "$base_commit" --arg h "$head_commit" '.Base == $b and .Head == $h' "$out/quality/report.json" >/dev/null ||
+      fail "the quality report names other commits than $base_commit and $head_commit (quality-report.json)"
+    [ "$(jq -r '.Status // ""' <<<"$row")" = ran ] || fail "the quality report's golangci-lint row is not ran: $row"
+  fi
+  printf '\n========== lint-counts ==========\n' >&2
+  cat "$out/lint-counts.md" >&2
+  [ -z "$new" ] || why="the head has findings the base has fewer of: $(wc -l <<<"$new") (lint-counts.md)"
+  [ -z "$why" ] || finish 3 "$why"
+  finish 0
+}
+
+# ---- load --------------------------------------------------------------------------------------
+
+# stack_psql DB ARG...: psql on the stack's Postgres as postgres, unaligned and quiet, stopping at
+# the first error.
+stack_psql() {
+  local db=$1
+  shift
+  "$pg_bin/psql" -X -q -At -v ON_ERROR_STOP=1 -h 127.0.0.1 -p "$pg_port" -U postgres -d "$db" "$@"
+}
+
+# jsonlog_files: the stack Postgres's jsonlog files in the order they were written (their names
+# hold the time they were opened).
+jsonlog_files() {
+  local files=()
+  shopt -s nullglob
+  files=("$LOADTEST_ROOT/pg/log"/*.json)
+  shopt -u nullglob
+  ((${#files[@]} == 0)) || printf '%s\n' "${files[@]}"
+}
+
+# jsonlog_lines: how many lines the stack Postgres's jsonlog has written so far.
+jsonlog_lines() {
+  local files
+  files=$(jsonlog_files)
+  if [ -z "$files" ]; then echo 0; else xargs -d '\n' cat -- <<<"$files" | wc -l; fi
+}
+
+# mix_forms MIX: each form line of the route mix MIX: rate, form, identity, method, template,
+# encoding and trees (- for none).
+mix_forms() { awk '$1 !~ /^#/ && NF >= 6 && $1 ~ /^[0-9]+(\.[0-9]+)?$/ { print $1, $2, $3, $4, $5, $6, (NF >= 7 ? $7 : "-") }' "$1"; }
+
+# explain_forms: the statements of one request of each form, and EXPLAIN (ANALYZE, BUFFERS) of
+# each, custom and generic (the header says how), into $out/explain/ and explain.md.
+explain_forms() {
+  local dir=$out/explain corpus=$LOADTEST_ROOT/issue-list-corpus.json tokens=$LOADTEST_ROOT/tokens.json
+  local values rate form who method template encoding trees path key value before after status bytes ttfb total code ident
+  local item sql args plan i n=0 version extensions
+  mkdir -p -- "$dir"
+  # The values the mix's placeholders take, as loadgen's issueListValues gives them (issuelist.go).
+  values=$(jq -c '
+    def q: tostring | @uri;
+    {
+      il_big_project: (.largest_project // "" | q), il_project_2243: (.project_of_2243 // "" | q),
+      il_project_108: (.project_of_108 // "" | q), il_project_12_to_49: (.project_of_12_to_49 // "" | q),
+      il_one_issue_project: (.one_issue_project // "" | q), il_subtree_869: (.subtree_869 // "" | q),
+      il_subtree_869_project: (.subtree_869 // "" | sub("-[^-]*$"; "") | q),
+      il_parent_20: (.parent_of_20 // "" | q), il_leaf: (.leaf // "" | q),
+      il_largest_priority: (.priorities[0].id // "" | q), il_open_priority: (.open_list_priority // "" | q),
+      il_after_every_update: (.after_every_update // "" | sub("\\.[0-9]+"; "") | q),
+      il_changed_after: (.changed_after // 0 | tostring),
+      il_keys_100: (if (.keys // [] | length) == 100 then [.keys[] | "key=" + @uri] | join("&") else "" end)
+    }' "$corpus") || fail "could not read the issue list's corpus $corpus"
+  logged explain-reset "$lt/stack.sh" reset "$out/explain-dispatch.log" || fail "stack.sh reset before the forms' EXPLAIN failed (explain-reset.log)"
+
+  # The running database: the step's reset clones the same template.
+  version=$(stack_psql dispatch -c 'select version()') || fail "the stack's database answers no select version()"
+  extensions=$(stack_psql dispatch -c "select extname || ' ' || extversion from pg_extension order by extname") || fail "the stack's database lists no extensions"
+  printf 'version: %s\nextensions:\n  %s\n' "$version" "${extensions//$'\n'/$'\n  '}" >"$out/database.txt"
+  upload "$out/database.txt"
+
+  stack_psql postgres -c "alter system set log_destination = 'stderr,jsonlog'" -c 'alter system set log_min_duration_statement = 0' \
+    -c 'select pg_reload_conf()' >/dev/null || fail "could not turn on the stack Postgres's statement log"
+  for _ in $(seq 1 40); do
+    stack_psql postgres -c 'select 1' >/dev/null
+    [ -z "$(jsonlog_files)" ] || break
+    sleep 0.25
+  done
+  [ -n "$(jsonlog_files)" ] || fail "the stack's Postgres wrote no jsonlog file in $LOADTEST_ROOT/pg/log"
+
+  : >"$dir/forms.jsonl"
+  while read -r rate form who method template encoding trees; do
+    path=$template
+    while IFS=$'\t' read -r key value; do
+      [[ $path == *"{$key}"* ]] || continue
+      [ -n "$value" ] || fail "the form $form uses {$key}, and the issue list's corpus holds no value of it"
+      path=${path//"{$key}"/"$value"}
+    done < <(jq -r 'to_entries[] | "\(.key)\t\(.value)"' <<<"$values")
+    [[ $path != *"{"* ]] || fail "the form $form's template $template holds a placeholder that this script gives no value of: $path"
+    [ "$method" = GET ] || fail "the form $form is a $method, and the issue list's forms are GETs"
+    case $who in
+      token) ident="Authorization: Bearer $(jq -er '."person-0"' "$tokens")" || fail "the people's tokens $tokens hold none of person-0" ;;
+      agent) ident="Authorization: Bearer $(jq -er .dispatch_token "$stack_json")" || fail "$stack_json holds no dispatch_token" ;;
+      person) ident="X-Dispatch-User: person-0" ;;
+      person:*) ident="X-Dispatch-User: ${who#person:}" ;;
+      *) fail "the form $form names the identity $who, which this script does not send" ;;
+    esac
+    {
+      printf 'Accept: application/json\n%s\n' "$ident"
+      [ "$encoding" != gzip ] || printf 'Accept-Encoding: gzip\n'
+      [ "$trees" != trees ] || printf 'Dispatch-Trees: 1\n'
+    } >"$work/tmp/explain-headers"
+    before=$(jsonlog_lines)
+    read -r status bytes ttfb total < <(curl -sS --max-time 300 -H @"$work/tmp/explain-headers" -A "loadgen-issue-list/$form" \
+      -o "$dir/$form.body" -w '%{http_code} %{size_download} %{time_starttransfer} %{time_total}\n' \
+      "http://127.0.0.1:$dispatch_port$path" </dev/null 2>"$dir/$form.curl.err" || true)
+    sleep 2
+    after=$(jsonlog_lines)
+    xargs -d '\n' cat -- <<<"$(jsonlog_files)" | awk -v a="$before" -v b="$after" 'NR > a && NR <= b' |
+      jq -R -c 'fromjson? // empty
+        | select((.dbname // "") == "dispatch" and (.application_name // "") != "psql")
+        | select(.message | test("^duration: [0-9.]+ ms  execute "))
+        | {ms: (.message | capture("^duration: (?<ms>[0-9.]+) ms").ms | tonumber),
+           sql: (.message | sub("^duration: [0-9.]+ ms  execute [^:]*: "; "")),
+           args: ((.detail // "") | if startswith("Parameters: ") then sub("^Parameters: "; "") | gsub("(?<sep>^|, )\\$[0-9]+ = "; .sep) else "" end)}
+        | select((.sql | test("\\bissues\\b"; "i")) or (.sql | test("^\\s*fetch\\s"; "i")))' >"$dir/$form.statements.jsonl" ||
+      fail "could not read the statements of the form $form from the stack Postgres's jsonlog"
+    code=$({ gzip -dc <"$dir/$form.body" 2>/dev/null || cat -- "$dir/$form.body"; } | jq -r '.error.code // .code // empty' 2>/dev/null || true)
+    jq -n -c --arg form "$form" --arg rate "$rate" --arg path "$path" --arg who "$who" --arg encoding "$encoding" --arg trees "$trees" \
+      --arg status "${status:-000}" --arg bytes "${bytes:-0}" --arg ttfb "${ttfb:-0}" --arg total "${total:-0}" --arg code "$code" \
+      '{form: $form, rate: ($rate | tonumber), path: $path, identity: $who, encoding: $encoding, trees: ($trees == "trees"),
+        status: ($status | tonumber), bytes: ($bytes | tonumber), first_byte_s: ($ttfb | tonumber), total_s: ($total | tonumber),
+        error_code: $code, statements: [inputs]}' "$dir/$form.statements.jsonl" >>"$dir/forms.jsonl"
+    note "explain: $form answered $status, $bytes bytes, and sent $(grep -c . "$dir/$form.statements.jsonl" || true) statements that read issues or fetch"
+  done < <(mix_forms "$mix")
+  stack_psql postgres -c 'alter system reset log_min_duration_statement' -c 'alter system reset log_destination' \
+    -c 'select pg_reload_conf()' >/dev/null || fail "could not turn the stack Postgres's statement log off"
+
+  # Each statement but a cursor's fetches, the declared cursor as its own query.
+  jq -c '.form as $f | .statements | to_entries[] | select(.value.sql | test("^\\s*fetch\\s"; "i") | not)
+    | {form: $f, i: .key, args: .value.args,
+       sql: (.value.sql | sub("^\\s*declare\\s+\\S+\\s+no\\s+scroll\\s+cursor\\s+for\\s+"; ""; "i"))}' "$dir/forms.jsonl" >"$dir/todo.jsonl" ||
+    fail "could not list the forms' statements (explain/forms.jsonl)"
+  : >"$dir/plans.jsonl"
+  while IFS= read -r item; do
+    form=$(jq -r .form <<<"$item") i=$(jq -r .i <<<"$item") args=$(jq -r .args <<<"$item") sql=$(jq -r .sql <<<"$item")
+    for plan in custom generic; do
+      {
+        printf 'set plan_cache_mode = force_%s_plan;\n' "$plan"
+        printf 'prepare issue_list_form as %s;\n' "$sql"
+        printf 'begin;\n'
+        if [ -n "$args" ]; then
+          printf 'explain (analyze, buffers, format json) execute issue_list_form(%s);\n' "$args"
+        else
+          printf 'explain (analyze, buffers, format json) execute issue_list_form;\n'
+        fi
+        printf 'rollback;\n'
+      } >"$dir/$form.$i.$plan.sql"
+      if stack_psql dispatch -f "$dir/$form.$i.$plan.sql" >"$dir/$form.$i.$plan.json" 2>"$dir/$form.$i.$plan.err"; then
+        jq -c --arg form "$form" --argjson i "$i" --arg plan "$plan" '.[0] | {form: $form, statement: $i, plan: $plan,
+          execution_ms: ."Execution Time", planning_ms: ."Planning Time",
+          shared_hit: .Plan."Shared Hit Blocks", shared_read: .Plan."Shared Read Blocks",
+          planning_shared_hit: (.Planning."Shared Hit Blocks" // 0), planning_shared_read: (.Planning."Shared Read Blocks" // 0)}' \
+          "$dir/$form.$i.$plan.json" >>"$dir/plans.jsonl" || fail "the EXPLAIN of $form's statement $i ($plan) printed no plan"
+      else
+        n=$((n + 1))
+        jq -n -c --arg form "$form" --argjson i "$i" --arg plan "$plan" --arg error "$(sed -n 1p "$dir/$form.$i.$plan.err")" \
+          '{form: $form, statement: $i, plan: $plan, error: $error}' >>"$dir/plans.jsonl"
+      fi
+    done
+  done <"$dir/todo.jsonl"
+  explain_errors=$n
+
+  jq -r -n --slurpfile forms "$dir/forms.jsonl" --slurpfile plans "$dir/plans.jsonl" '
+      def cell($f; $i; $p): ([$plans[] | select(.form == $f and .statement == $i and .plan == $p)] | .[0]) as $r
+        | if $r == null then "-" elif $r.error then "error: " + ($r.error | gsub("\\|"; "/")) else "\($r.execution_ms) ms, \($r.shared_hit + $r.shared_read) (\($r.shared_hit) + \($r.shared_read))" end;
+      "| Form | Status | Bytes | Statements | Fetches | Statement | Custom plan | Generic plan |",
+      "| --- | --- | --- | --- | --- | --- | --- | --- |",
+      ($forms[] as $f
+        | ($f.statements | to_entries | map(select(.value.sql | test("^\\s*fetch\\s"; "i") | not))) as $st
+        | ($f.statements | map(select(.sql | test("^\\s*fetch\\s"; "i"))) | length) as $fetches
+        | "\($f.status)\(if $f.error_code != "" then " " + $f.error_code else "" end)" as $status
+        | if ($st | length) == 0 then "| \($f.form) | \($status) | \($f.bytes) | 0 | \($fetches) | - | - | - |"
+          else $st[] | "| \($f.form) | \($status) | \($f.bytes) | \($st | length) | \($fetches) | \(.value.sql | gsub("\\s+"; " ") | .[0:100] | gsub("\\|"; "/")) | \(cell($f.form; .key; "custom")) | \(cell($f.form; .key; "generic")) |"
+          end)' >"$dir/table.md" || fail "could not write the forms' table (explain/forms.jsonl, explain/plans.jsonl)"
+  {
+    printf '# The forms'"'"' statements before the load, run %s\n\n' "$run"
+    printf 'Dispatch %s (the %s), on a clone of the seeded template; %s.\n\n' "$dispatch_commit" "$side" "$version"
+    printf 'How: one request of each form of routes-INFRA-7548.txt, one at a time, with the form'"'"'s identity, encoding and trees header; the statements are every "execute" line of database dispatch in the stack Postgres'"'"'s jsonlog (log_min_duration_statement = 0 for this phase alone) from the request'"'"'s start to 2 s after its answer whose statement names issues (a statement of Dispatch'"'"'s own loops in that window is listed too). Each but a cursor'"'"'s fetch (the declared cursor'"'"'s query stands for them) is prepared and run under EXPLAIN (ANALYZE, BUFFERS) with the logged parameters, under plan_cache_mode force_custom_plan and force_generic_plan, in a transaction rolled back. Shared buffers are the plan'"'"'s hit + read. A refused form sent no listing statement where its count is 0.\n\n'
+    cat -- "$dir/table.md"
+    printf '\n%s statement plans did not EXPLAIN.\n' "$explain_errors"
+  } >"$out/explain.md"
+  cp -- "$dir/forms.jsonl" "$out/explain-forms.jsonl"
+  cp -- "$dir/plans.jsonl" "$out/explain-plans.jsonl"
+  tar -C "$out" -czf "$out/explain.tgz" explain
+  upload "$out/explain.md" "$out/explain-forms.jsonl" "$out/explain-plans.jsonl" "$out/explain.tgz" "$out/explain-dispatch.log"
+}
+
+run_load() {
+  local requests named pg built from to verdict=0 f
+  local -a judge
+  fetch_commit "$base_commit"
+  case $side in
+    base) dispatch_commit=$base_commit ;;
+    head) dispatch_commit=$head_commit ;;
+  esac
+  lt=$src/packages/envoy/loadtest
+  mix=$lt/routes-INFRA-7548.txt
+  if [ ! -x "$lt/stack.sh" ] || [ ! -x "$lt/run-step.sh" ] || [ ! -f "$mix" ]; then
+    fail "the tree at $head_commit holds no loadtest/stack.sh, run-step.sh or routes-INFRA-7548.txt"
+  fi
+  # The step's request rate is the mix's rates summed (each line's weight is its rate a second),
+  # which its header names as --requests.
+  requests=$(awk '$1 !~ /^#/ && NF >= 6 && $1 ~ /^[0-9]+(\.[0-9]+)?$/ { s += $1 } END { printf "%.2f", s }' "$mix")
+  named=$(grep -oE -- '--requests [0-9.]+' "$mix" | awk '{ print $2; exit }')
+  [ "$requests" = "$named" ] || fail "the mix's rates sum to $requests a second, and its header names --requests $named"
+
+  export LOADTEST_ROOT=$work/root LOADTEST_SRC=$src LOADTEST_DISPATCH_COMMIT=$dispatch_commit
+  export LOADTEST_PG_BINDIR=$pg_bin LOADTEST_GOMAXPROCS=$cpus
+  export LOADTEST_MAX_BUSY_BEFORE=${LOADTEST_MAX_BUSY_BEFORE:-1}
+  unset LOADTEST_SERVER_CPUS LOADTEST_GENERATOR_CPUS LOADTEST_DISPATCH_ENV LOADTEST_ENVOY_RTT LOADTEST_DISPATCH_SRC
+  stack_json=$LOADTEST_ROOT/stack.json
+
+  logged setup "$lt/stack.sh" setup || fail "stack.sh setup failed (setup.log)"
+  pg=$(jq -r '.postgres_version // ""' "$stack_json")
+  [[ $pg == *"(PostgreSQL) 18"* ]] || fail "the stack runs '$pg', not PostgreSQL 18"
+  built=$(jq -r '.dispatch_commit // ""' "$LOADTEST_ROOT/bin/envoy-dispatch.json")
+  [ "$built" = "$dispatch_commit" ] || fail "stack.sh built Dispatch at '$built', not $dispatch_commit (bin/envoy-dispatch.json)"
+  cp -- "$LOADTEST_ROOT/bin/envoy-dispatch.json" "$out/envoy-dispatch.json"
+  upload "$out/setup.log" "$out/envoy-dispatch.json"
+  logged start "$lt/stack.sh" start || fail "stack.sh start failed (start.log)"
+  pg_port=$(jq -er .ports.postgres "$stack_json") || fail "stack.json records no Postgres port"
+  dispatch_port=$(jq -er .ports.dispatch "$stack_json") || fail "stack.json records no Dispatch port"
+
+  logged seed "$lt/stack.sh" seed --corpus issue-lists || fail "stack.sh seed --corpus issue-lists failed (seed.log)"
+  grep -q 'seed done in' "$out/seed.log" || fail "stack.sh seed --corpus issue-lists did not say the seed was done (seed.log)"
+  grep -q '^seed-issue-lists: the corpus in ' "$LOADTEST_ROOT/logs/seed-issue-lists.log" ||
+    fail "loadgen seed-issue-lists did not say it wrote the corpus (root/logs/seed-issue-lists.log)"
+  grep -q '^seed-tokens: 7 personal agent tokens in ' "$LOADTEST_ROOT/logs/seed-tokens.log" ||
+    fail "loadgen seed-tokens did not say it minted the seven people's tokens (root/logs/seed-tokens.log)"
+  cp -- "$LOADTEST_ROOT/seed.meta.json" "$out/seed.meta.json"
+  cp -- "$LOADTEST_ROOT/issue-list-corpus.json" "$out/issue-list-corpus.json"
+  cp -- "$LOADTEST_ROOT/logs/seed-issue-lists.log" "$out/seed-issue-lists.log"
+  upload "$out/seed.log" "$out/seed.meta.json" "$out/issue-list-corpus.json" "$out/seed-issue-lists.log"
+
+  explain_forms
+
+  # The step: every form of the mix at its rate, the writes at ten times production's, behind the
+  # probe, after its own reset of the database from the template.
+  step=$LOADTEST_ROOT/runs/issue-lists
+  cgroup_reading >"$out/cgroup-start.txt"
+  logged step "$lt/run-step.sh" issue-lists --events "$events" --sessions "$sessions" --requests "$requests" \
+    --warmup "$warmup" --duration "$duration" --route-mix "$mix" --probe --out "$step" ||
+    {
+      [ ! -f "$step.not-run.json" ] || upload "$step.not-run.json"
+      upload "$out/step.log"
+      fail "run-step.sh failed (step.log)"
+    }
+  cgroup_reading >"$out/cgroup-end.txt"
+  upload "$out/step.log" "$out/cgroup-start.txt" "$out/cgroup-end.txt"
+  grep -q '^probe: PASS' "$out/step.log" || fail "the step's probe did not pass (step.log)"
+  ! grep -q 'IS SET ASIDE' "$out/step.log" || fail "the step was set aside: its generator did not keep its schedule (step.log)"
+  grep -q 'step issue-lists done in' "$out/step.log" || fail "run-step.sh did not say the step was done (step.log)"
+  gzip -1 -c "$step/dispatch.log" >"$out/dispatch.log.gz"
+  tar -C "$LOADTEST_ROOT/runs" -czf "$out/step.tgz" issue-lists
+  for f in TABLES.md summary.json meta.json run.log; do
+    [ ! -f "$step/$f" ] || cp -- "$step/$f" "$out/$f"
+  done
+  upload "$out/TABLES.md" "$out/summary.json" "$out/meta.json" "$out/run.log" "$out/dispatch.log.gz" "$out/step.tgz"
+
+  # The report: each route, filter, form and size class judged on the read limits, the run's shares
+  # of the sizes, and the streams' cost beside the stack's Postgres cores.
+  from=$(jq -er .window_start "$step/meta.json") || fail "the step's meta.json names no window_start"
+  to=$(jq -er .window_end "$step/meta.json") || fail "the step's meta.json names no window_end"
+  judge=(-log "$step/dispatch.log" -from "$from" -to "$to" -mix "$mix" -summary "$step/summary.json" -samples "$step/samples.json" -judge)
+  [ "$side" != head ] || judge+=(-expect-head)
+  logged report "$lt/stack.sh" loadgen accesslog "${judge[@]}" || verdict=$?
+  {
+    printf '# c-limits run %s, the %s\n\n' "$run" "$side"
+    printf 'Harness %s; base %s, head %s; Dispatch built at %s (the %s); %s; %s sessions, %s writes/s and %s requests/s, %s warm-up and %s window (%s to %s).\n\n' \
+      "$head_commit" "$base_commit" "$head_commit" "$dispatch_commit" "$side" "$pg" "$sessions" "$events" "$requests" "$warmup" "$duration" "$from" "$to"
+    printf 'The running database: %s\n\n' "$(tr '\n' ' ' <"$out/database.txt")"
+    printf 'The container at the start of the step: %s\nat its end: %s\n\n' "$(cat "$out/cgroup-start.txt")" "$(cat "$out/cgroup-end.txt")"
+    printf 'The forms'"'"' statements before the load: explain.md (%s plans did not EXPLAIN).\n\n' "$explain_errors"
+    # shellcheck disable=SC2016 # Markdown's code span, not a command substitution
+    printf '`loadgen accesslog %s`\n\n' "${judge[*]}"
+    cat -- "$out/report.log"
+  } >"$out/report.md"
+  upload "$out/report.md"
+  printf '\n========== the report ==========\n' >&2
+  cat -- "$out/report.md" >&2
+
+  local why_explain=""
+  ((explain_errors == 0)) || why_explain="; $explain_errors statement plans did not EXPLAIN (explain.md)"
+  if grep -qE '^PASS: every one of [0-9]+ rows of the issue list meets the read limits' "$out/report.log" && ((verdict == 0)); then
+    ((explain_errors == 0)) || finish 4 "every row met the read limits$why_explain"
+    finish 0
+  fi
+  if grep -q 'rows of the issue list fail the read limits' "$out/report.log"; then
+    finish 3 "$(grep -oE '[0-9]+ of [0-9]+ rows of the issue list fail the read limits' "$out/report.log" | sed -n 1p) (report.md)$why_explain"
+  fi
+  if grep -q "size classes are outside production's" "$out/report.log"; then
+    fail "the run's shares of GET /api/v1/issues's size classes are outside production's, so no latency was judged: set the forms' weights and run again (report.md)$why_explain"
+  fi
+  fail "loadgen accesslog -judge gave no verdict (report.log)$why_explain"
+}
+
+# ---- main --------------------------------------------------------------------------------------
+
+mode=${1:-}
+case $mode in
+  help | -h | --help)
+    usage
+    exit 0
+    ;;
+  render)
+    shift
+    render "$@"
+    exit
+    ;;
+  load | check-stream | v1-same | lint-counts) ;;
+  *)
+    printf 'issue-list-run: the mode %q is none of load, check-stream, v1-same, lint-counts, render and help\n\n' "$mode" >&2
+    usage >&2
+    exit 2
+    ;;
+esac
+
+trap 'err_line=$LINENO err_cmd=$BASH_COMMAND' ERR
+trap on_exit EXIT
+
+head_commit=${ISSUE_LIST_COMMIT:-}
+base_commit=${ISSUE_LIST_BASE_COMMIT:-}
+side=${ISSUE_LIST_SIDE:-}
+run=${ISSUE_LIST_RUN:-}
+quality=${ISSUE_LIST_QUALITY_REPORT:-}
+cpus=${ISSUE_LIST_CPUS:-}
+work=${ISSUE_LIST_WORK:-/scratch}
+test_timeout=${ISSUE_LIST_TEST_TIMEOUT:-2h}
+events=${ISSUE_LIST_EVENTS:-20.6}
+sessions=${ISSUE_LIST_SESSIONS:-1000}
+warmup=${ISSUE_LIST_WARMUP:-5m}
+duration=${ISSUE_LIST_DURATION:-30m}
+explain_errors=0
+
+# Everything the run writes is on the claim: Go's caches, the stack's root, the trees, the Job's
+# Postgres and gcloud's configuration, so nothing fills the node's disk or the container's own.
+export HOME=$work/home TMPDIR=$work/tmp GOCACHE=$work/go-build GOMODCACHE=$work/go-mod CLOUDSDK_CONFIG=$work/gcloud
+export GOLANGCI_LINT_CACHE=$work/golangci-cache GOTOOLCHAIN=local
+mkdir -p -- "$HOME" "$TMPDIR" "$GOCACHE" "$GOMODCACHE" "$CLOUDSDK_CONFIG" "$GOLANGCI_LINT_CACHE" "$work/out"
+out=$work/out
+umask 077
+
+[[ $run =~ ^[A-Za-z0-9._-]+$ ]] || fail "ISSUE_LIST_RUN='$run' may hold only letters, digits, '.', '_' and '-'"
+[[ ${ISSUE_LIST_BUCKET:-} =~ ^gs://[a-z0-9][a-z0-9._-]*[a-z0-9](/[A-Za-z0-9._-]+)*$ ]] ||
+  fail "ISSUE_LIST_BUCKET='${ISSUE_LIST_BUCKET:-}' is not a gs://<bucket>/<prefix> to write the results under"
+bucket=$ISSUE_LIST_BUCKET/$run
+[[ $head_commit =~ $hex40 ]] || fail "ISSUE_LIST_COMMIT='$head_commit' is not a 40-hex commit"
+[[ $cpus =~ ^[1-9][0-9]*$ ]] || fail "ISSUE_LIST_CPUS='$cpus' is not a whole number of CPUs"
+case $mode in
+  check-stream) [[ -z $base_commit || $base_commit =~ $hex40 ]] || fail "ISSUE_LIST_BASE_COMMIT='$base_commit' is not a 40-hex commit" ;;
+  *) [[ $base_commit =~ $hex40 ]] || fail "ISSUE_LIST_BASE_COMMIT='$base_commit' is not a 40-hex commit, which $mode needs" ;;
+esac
+if [ "$mode" = load ]; then
+  [[ $side =~ ^(base|head)$ ]] || fail "ISSUE_LIST_SIDE='$side' is neither base nor head, which load needs"
+fi
+[[ $quality =~ ^1?$ ]] || fail "ISSUE_LIST_QUALITY_REPORT='$quality' is neither 1 nor empty"
+src=$(git -C "$job_dir" rev-parse --show-toplevel) || fail "this script's directory $job_dir is in no git tree"
+[ "$(git -C "$src" rev-parse HEAD)" = "$head_commit" ] || fail "the tree $src is at $(git -C "$src" rev-parse HEAD), not $head_commit"
+if [ ! -x "$pg_bin/postgres" ] || [ ! -x "$pg_bin/psql" ]; then fail "the image has no PostgreSQL 18 in $pg_bin"; fi
+command -v gcloud >/dev/null || fail "the image has no gcloud, which copies the results to $bucket"
+
+note "run $run: $mode at $head_commit${base_commit:+, base $base_commit}${side:+, the $side}, $cpus CPUs, results to $bucket"
+printf 'run=%s\nmode=%s\nhead_commit=%s\nbase_commit=%s\nside=%s\nquality_report=%s\nstarted=%s\n%s\n' \
+  "$run" "$mode" "$head_commit" "$base_commit" "$side" "$quality" "$(date -u +%FT%TZ)" "$(cgroup_reading)" >"$out/run.txt"
+upload "$out/run.txt"
+
+case $mode in
+  load) run_load ;;
+  check-stream) run_check_stream ;;
+  v1-same) run_v1_same ;;
+  lint-counts) run_lint_counts ;;
+esac

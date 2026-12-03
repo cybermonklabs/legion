@@ -1,0 +1,186 @@
+# issue-list-job.yaml: every heavy check of dispatch://INFRA-7548 as one Kubernetes Job template:
+# the container clones the public repository at ISSUE_LIST_COMMIT, checks it out and runs that
+# tree's own job/issue-list-run.sh in one mode (load for c-limits, check-stream for c-stream, v1-same
+# for c-v1-same, lint-counts for c-quality's counts), at the base and at the head. The script's
+# header says what each mode does. It is agent-infra's catalog template build-warm with every EDIT
+# line edited.
+#
+# Never create this file as it stands: `issue-list-run.sh render <mode>` fills each ${NAME} below
+# with yq's envsubst (only the string values that hold one, so the container's own $NAME words are
+# left to its shell) and prints the Job to create; the script's header gives the exact lines. Each
+# ${NAME} is one of these, and the repository is public, so the deployment's image and bucket are
+# named at render, never here:
+#   ${ISSUE_LIST_MODE}         load, check-stream, v1-same or lint-counts
+#   ${ISSUE_LIST_COMMIT}       the 40-hex pushed head whose tree runs: the script, the harness, the tests
+#   ${ISSUE_LIST_BASE_COMMIT}  the 40-hex base; empty only for a check-stream run of the head alone
+#   ${ISSUE_LIST_SIDE}         load alone: base or head, the commit Dispatch is built at; else empty
+#   ${ISSUE_LIST_RUN}          the run's name, the last part of the bucket prefix the results go to
+#   ${ISSUE_LIST_QUALITY_REPORT}  lint-counts alone: 1 also runs tools/quality's report; else empty
+#   ${ISSUE_LIST_IMAGE}        the worker image the issue pod runs, by digest: Go, git, curl, jq,
+#                              gcloud, and PostgreSQL 18 with pgvector in /usr/lib/postgresql/18/bin
+#   ${ISSUE_LIST_BUCKET}       the build bucket's output prefix for this issue,
+#                              gs://<build bucket>/out/infra-7548, which ISSUE_LIST_RUN is appended to
+#   ${OMP_SESSION_ID}          the submitting session's 36-character id, so a failed or OOM-killed pod
+#                              reports to it (SKILL.md, "Name your session")
+#   ${OMP_SESSION_TITLE}       that session's title
+#   ${ISSUE_LIST_CLASS} ${ISSUE_LIST_DEADLINE} ${ISSUE_LIST_CPU_REQUEST} ${ISSUE_LIST_CPU_LIMIT}
+#   ${ISSUE_LIST_MEMORY}       the mode's compute class, deadline and size: the render's table of
+#                              modes (issue-list-run.sh, render_mode), each number with its reason
+# Create on the manager only after a server dry run prints kueue.x-k8s.io/multikueue in
+# spec.managedBy (SKILL.md §2). Never use apply. No token, Secret or credential is in this file:
+# the clone is of the public repository, the run needs no input staged from a pod (its code is the
+# clone), and the bucket is reached with the namespace's own Google account through the metadata
+# server.
+#
+# Sizing (references/sizing.md): no run of these kinds (theorem.dev/kind
+# infra-7548-issue-list-<mode>) has been measured, so every number is [placeholder], each with the
+# figures it was estimated from, here and in the render's table of modes. Every mode runs under
+# gVisor, as the issue pod runs Postgres and the same tests; the load mode compares the base and
+# the head on the same manifest and machine shape, so the sandbox's cost is on both sides.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  generateName: infra-7548-${ISSUE_LIST_MODE}-
+  namespace: builds
+  labels:
+    owner: &owner sjawhar
+    project: &project infra
+    # The pod template repeats owner, project, the session and its title through the YAML aliases.
+    theorem.dev/omp-session: &omp-session "${OMP_SESSION_ID}"
+  annotations:
+    theorem.dev/omp-session-title: &omp-session-title '${OMP_SESSION_TITLE}'
+spec:
+  # A lost node starts the run again from nothing (nothing is checkpointed: each mode is one pass);
+  # two more tries bound the cost, and the deadline counts every try.
+  backoffLimit: 2
+  podReplacementPolicy: Failed   # the next pod starts only once this one has ended
+  ttlSecondsAfterFinished: 86400 # [measured] the admission maximum; the Job object then deletes itself
+  activeDeadlineSeconds: ${ISSUE_LIST_DEADLINE}   # the mode's, from the render's table of modes
+  # A verdict (3: the check ran and failed, which the base load run's GET /api/v1/issues line must)
+  # and a harness failure issue-list-run.sh read from its tools' text (4) end the Job: neither
+  # changes on a rerun. A reclaim, and any other exit, counts against backoffLimit
+  # (references/sizing.md, "Eviction").
+  podFailurePolicy:
+    rules:
+      - action: FailJob
+        onExitCodes:
+          containerName: issue-list
+          operator: In
+          values: [3, 4]
+      - action: Count
+        onPodConditions:
+          - type: DisruptionTarget
+  template:
+    # No cluster-autoscaler.kubernetes.io/safe-to-evict annotation (references/sizing.md, "Eviction").
+    metadata:
+      labels:
+        theorem.dev/kind: infra-7548-issue-list-${ISSUE_LIST_MODE}
+        theorem.dev/omp-session: *omp-session
+        owner: *owner
+        project: *project
+      annotations:
+        theorem.dev/omp-session-title: *omp-session-title
+        size.theorem.dev/source: placeholder
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      runtimeClassName: gvisor
+      # The image's own user: Postgres refuses to run as root. fsGroup lets it write the fresh
+      # build-scratch volume, whose root is root:root 0755.
+      securityContext:
+        runAsUser: 1000
+        runAsGroup: 1000
+        runAsNonRoot: true
+        fsGroup: 1000
+      activeDeadlineSeconds: ${ISSUE_LIST_DEADLINE}   # equal to the Job's
+      terminationGracePeriodSeconds: 30
+      nodeSelector:
+        # The mode's (the render's table): the on-demand class default for load, which cannot
+        # resume and whose one rerun from scratch would cost its whole run; the Spot class spot for
+        # the shorter modes (references/sizing.md, "Which class").
+        cloud.google.com/compute-class: ${ISSUE_LIST_CLASS}
+      volumes:
+        - name: scratch
+          ephemeral:
+            volumeClaimTemplate:
+              spec:
+                accessModes: [ReadWriteOnce]
+                storageClassName: build-scratch
+                resources:
+                  requests:
+                    # [placeholder] the largest mode, load: the issue list's corpus (17,502 issues)
+                    # under the stack's own seed (about 520 MB, loadtest/README.md "Requirements"),
+                    # held twice (the template dispatch_seed and the step's clone), Go's build and
+                    # module caches (about 6 GB for envoy-dispatch, the listener, loadgen and
+                    # nats-server), a source snapshot of each commit, the step directory and the
+                    # logs: about 15 GB, with a margin of about 2.5. The test modes hold less: the
+                    # D/api test binaries, two trees and the Job's own Postgres with the
+                    # Scale(75580) corpora.
+                    storage: 40Gi
+      containers:
+        - name: issue-list
+          # The worker image the issue pod runs, by digest (${ISSUE_LIST_IMAGE}, above).
+          image: "${ISSUE_LIST_IMAGE}"
+          env:
+            - name: ISSUE_LIST_MODE
+              value: "${ISSUE_LIST_MODE}"
+            - name: ISSUE_LIST_COMMIT
+              value: "${ISSUE_LIST_COMMIT}"
+            - name: ISSUE_LIST_BASE_COMMIT
+              value: "${ISSUE_LIST_BASE_COMMIT}"
+            - name: ISSUE_LIST_SIDE
+              value: "${ISSUE_LIST_SIDE}"
+            - name: ISSUE_LIST_RUN
+              value: "${ISSUE_LIST_RUN}"
+            - name: ISSUE_LIST_QUALITY_REPORT
+              value: "${ISSUE_LIST_QUALITY_REPORT}"
+            - name: ISSUE_LIST_BUCKET
+              value: "${ISSUE_LIST_BUCKET}"
+            - name: ISSUE_LIST_REPO
+              value: https://github.com/cybermonklabs/legion.git
+            - name: ISSUE_LIST_WORK
+              value: /scratch
+            - name: ISSUE_LIST_CPUS             # the CPU limit: Dispatch's and the tests' GOMAXPROCS
+              valueFrom:
+                resourceFieldRef: {resource: limits.cpu}
+            - name: ISSUE_LIST_CPU_REQUESTED    # the CPU request, which the run records beside its cgroup
+              valueFrom:
+                resourceFieldRef: {resource: requests.cpu}
+            - name: ISSUE_LIST_MEMORY_BYTES     # the memory limit in bytes, recorded likewise
+              valueFrom:
+                resourceFieldRef: {resource: limits.memory}
+          command: ["/bin/bash", "-c"]
+          # The clone: the head commit alone, whole (--depth 1, no history); the script fetches the
+          # base commit beside it when its mode needs one. This script names its variables as
+          # $NAME, never with braces, so the render leaves it as it is.
+          args:
+            - |
+              set -euo pipefail
+              src=/scratch/src
+              git init -q "$src"
+              git -C "$src" remote add origin "$ISSUE_LIST_REPO"
+              fetched=false
+              for try in 1 2 3 4 5; do
+                if git -C "$src" fetch -q --depth 1 origin "$ISSUE_LIST_COMMIT"; then fetched=true; break; fi
+                sleep $((try * 10))
+              done
+              if [ "$fetched" != true ] || ! git -C "$src" -c advice.detachedHead=false checkout -q "$ISSUE_LIST_COMMIT"; then
+                echo "issue-list-run: $ISSUE_LIST_MODE fail: could not fetch and check out $ISSUE_LIST_COMMIT from $ISSUE_LIST_REPO"
+                exit 4
+              fi
+              exec bash "$src/packages/envoy/loadtest/job/issue-list-run.sh" "$ISSUE_LIST_MODE"
+          volumeMounts:
+            - name: scratch
+              mountPath: /scratch
+          # Nothing of the run needs privilege: the restricted Pod Security profile's container fields.
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+            seccompProfile: {type: RuntimeDefault}
+          resources:
+            # cpu and memory: the mode's (the render's table of modes, each number with its
+            # reason); memory request = limit, since memory cannot be taken back, and the CPU limit
+            # at least the request + 1, so the CPU-burst policy leaves the request alone.
+            # ephemeral-storage: [placeholder] the container's own layer; the work is on the claim.
+            requests: {cpu: "${ISSUE_LIST_CPU_REQUEST}", memory: "${ISSUE_LIST_MEMORY}", ephemeral-storage: 10Gi}
+            limits: {cpu: "${ISSUE_LIST_CPU_LIMIT}", memory: "${ISSUE_LIST_MEMORY}", ephemeral-storage: 10Gi}
