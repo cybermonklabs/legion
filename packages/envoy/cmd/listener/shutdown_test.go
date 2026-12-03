@@ -8,13 +8,14 @@ import (
 	"os"
 	"os/exec"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -27,16 +28,56 @@ import (
 var errorLine = regexp.MustCompile(`"level":"ERROR"|level=ERROR|^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} ERROR `)
 
 // A SIGTERM is an ordered shutdown, not a failure: the listener stops HTTP, drains NATS and exits,
-// and nothing on that path is an error or a reconnect. The listener is stopped with role-lane
-// traffic in flight, as a production listener is: a holder on its own connection takes each
-// forward and a role message arrives every 10 ms, so at the signal one forward is in its handler
-// and more are queued behind it. Each must reach the stream: the forward opens a reply
-// subscription for the stream's acknowledgement, which a connection that is already draining
-// refuses. The drain also closes the session registry's KV watcher, which logs at ERROR if the
-// registry still expects it, and looks like a lost connection to the bus client, whose recovery
-// would re-dial NATS. Whether a goroutine logs before the exit is a race, so the test stops the
-// real binary ten times, each run a subtest of its own beside the others, with its own machine id,
-// role and holder.
+// and nothing on that path is an error or a reconnect. The drain closes the session registry's KV
+// watcher, which logs at ERROR if the registry still expects it, and looks like a lost connection
+// to the bus client, whose recovery would re-dial NATS. Whether a goroutine logs before the exit is
+// a race, so the test stops the real binary ten times, each run a subtest of its own beside the
+// others, with its own machine id, roles and sessions.
+//
+// Each run starts a NATS server of its own, which its listener reaches through a proxy
+// (testnats.Proxy) and the test's own clients reach directly. Every listener subscribes its role
+// lane in the queue group all listeners share (bus.RoleLaneQueue), and NATS hands each role
+// message to one member of the group: on a server the ten runs shared, any of ten listeners could
+// take a run's role message, so whether one stood in this listener's hands at its signal was
+// chance. Alone on its server, the listener takes every role message of its run.
+//
+// The listener is stopped with two role messages in flight, and the test's own events, not a
+// span of time, put them there. Session A holds role sigterm-test-<run> and session B role
+// sigterm-held-<run>, each a consumer-mode session, and a holder of A's on its own connection takes
+// what the listener forwards to A's agent subject. Three role messages to A, which the holder
+// takes, show the lane forwarding. Then:
+//
+//   - M2, a role message to B's role: the lane forwards it to B's agent subject, B's session relay
+//     pulls it from B's consumer, and the relay's read of the role's claim from the role bucket's
+//     stream leader (takeOverFrame, relayClaimHolder, readRoleClaimHolder) is held at the proxy,
+//     which Held says. That read is the only one of B's role's claim from the leader here: the
+//     lane reads claims by direct get (Registry.RoleClaim), and a handover reads one only for a
+//     kept lane that holds copies, which B's does not. It is never released.
+//   - M1, a role message to A's role: the lane takes it, and its forward's publish leaves the
+//     listener and is held at the proxy, which Held says, so the stream has neither stored nor
+//     acknowledged it.
+//
+// The signal comes then. M1's forward is released once the run's server lists the listener's role
+// lane connection closed, which the lane's drain does before the shutdown waits for the forwards
+// the lane handed over, M1's among them, and only then drains the main client (roleLane.drain).
+// That wait is the drain this test exists to hold: it keeps a forward's reply subscription and its
+// connection open until the stream's acknowledgement comes. Released at the signal, the forward is
+// acknowledged while the session relays stop, before the shutdown reaches the lane, and a shutdown
+// that closed the main client without that wait would pass. The forward's own window
+// (roleForwardTimeout, 2 s on the listener's clock from its publish) must therefore cover the
+// shutdown up to the lane's drain: the relays' stop, the HTTP server's and the session consumers'
+// connection's drain. M2 is held first, so that window does not also cover M2's way to its relay.
+// Each verdict names its message:
+//
+//   - M1 reached the holder, and the listener logged its forward after its signal: the shutdown
+//     kept the forward's reply subscription and its connection open until the stream's
+//     acknowledgement came, which a connection that is already draining refuses.
+//   - B's consumer has not acknowledged M2, and the consumer's next owner is handed M2 first: the
+//     shutdown ended the relay's claim read and gave M2 back to the server rather than
+//     acknowledge it with neither a delivery nor a give-back.
+//
+// Each verdict is read before the listener's errors, so a lost message fails by its name, with the
+// listener's output after its signal, which holds any error it logged.
 //
 // One failure is not counted: a role forward whose window (roleForwardTimeout) ended before it was
 // published, which its line marks "window_ended_before_publish":true (finishRoleForward). The
@@ -56,76 +97,148 @@ var errorLine = regexp.MustCompile(`"level":"ERROR"|level=ERROR|^\d{4}/\d{2}/\d{
 // test for that case.
 func TestListenerSIGTERMIsAnOrderedShutdown(t *testing.T) {
 	t.Parallel()
-	_, uri := testnats.Start(t)
-	testnats.Connect(t, uri).Close()
-
 	binary := cmdtest.Build(t, "envoy-listener")
-	publisher := testnats.Connect(t, uri)
-	t.Cleanup(publisher.Close)
 
 	for run := 1; run <= 10; run++ {
 		t.Run("run "+strconv.Itoa(run), func(t *testing.T) {
 			t.Parallel()
-			listener := startListenerProcess(t, binary, uri, "sigterm-test-"+strconv.Itoa(run))
+			server, uri := testnats.Start(t)
+			proxy := testnats.StartProxy(t, uri)
+			publisher := testnats.Connect(t, uri)
+			t.Cleanup(publisher.Close)
+			listener := startListenerProcess(t, binary, proxy.URL(), "sigterm-test-"+strconv.Itoa(run))
 			listener.waitHealthy(t)
 
-			role := "sigterm-test-" + strconv.Itoa(run)
-			sessionID := "ses_sigterm_holder_" + strconv.Itoa(run)
-			postListener(t, listener.port, "/v1/interests/subscribe", consumerRegistration(sessionID, "epoch-1"))
-			postListener(t, listener.port, "/v1/roles/set", `{"session_id":"`+sessionID+`","role":"`+role+`"}`)
+			holderRole, holderSession := "sigterm-test-"+strconv.Itoa(run), "ses_sigterm_holder_"+strconv.Itoa(run)
+			heldRole, heldSession := "sigterm-held-"+strconv.Itoa(run), "ses_sigterm_held_"+strconv.Itoa(run)
+			for _, claim := range [][2]string{{holderSession, holderRole}, {heldSession, heldRole}} {
+				postListener(t, listener.port, "/v1/interests/subscribe", consumerRegistration(claim[0], "epoch-1"))
+				postListener(t, listener.port, "/v1/roles/set", `{"session_id":"`+claim[0]+`","role":"`+claim[1]+`"}`)
+			}
 			holder := testnats.Connect(t, uri)
-			var forwarded atomic.Uint64
-			if _, err := holder.Subscribe(contracts.LegacyAgentSubject(sessionID), func(*natsgo.Msg) { forwarded.Add(1) }); err != nil {
+			t.Cleanup(holder.Close)
+			// The holder's subscription delivers on its connection's read loop, so once a flush of
+			// that connection is answered, every forward the server sent the holder before it is
+			// on taken.
+			taken := make(chan *natsgo.Msg, 16)
+			if _, err := holder.ChanSubscribe(contracts.LegacyAgentSubject(holderSession), taken); err != nil {
 				t.Fatalf("run %d: holder subscribe: %v", run, err)
 			}
-			if err := holder.Flush(); err != nil {
+			if err := holder.FlushWithContext(testwait.Context(t)); err != nil {
 				t.Fatalf("run %d: holder flush: %v", run, err)
 			}
-			stopTraffic := make(chan struct{})
-			trafficDone := make(chan struct{})
-			go func() {
-				defer close(trafficDone)
-				for index := 0; ; index++ {
-					// The cadence of a client's steady role traffic, which this stand-in sender
-					// copies: it keeps a forward in flight and more queued behind it at every
-					// moment of the shutdown, and bounds nothing.
-					select {
-					case <-stopTraffic:
-						return
-					case <-time.After(10 * time.Millisecond):
-					}
-					item := contracts.Envelope{
-						EventID:        "evt-sigterm-" + strconv.Itoa(run) + "-" + strconv.Itoa(index),
-						Source:         "agent",
-						SourceEventID:  "source-sigterm",
-						Topic:          contracts.RoleTopicPrefix + role,
-						DedupeKey:      "sigterm." + strconv.Itoa(run) + "." + strconv.Itoa(index),
-						IssuedAt:       contracts.NowMillis(),
-						PayloadSummary: "sigterm role traffic",
-						TraceID:        "trace-sigterm",
-					}
-					data, _ := json.Marshal(item)
-					_ = publisher.Publish(item.Topic, data)
+			var holderTook []string
+			roleMessage := func(role, name string) contracts.Envelope {
+				return contracts.Envelope{
+					EventID:        "evt-sigterm-" + strconv.Itoa(run) + "-" + name,
+					Source:         "agent",
+					SourceEventID:  "source-sigterm",
+					Topic:          contracts.RoleTopicPrefix + role,
+					DedupeKey:      "sigterm." + strconv.Itoa(run) + "." + name,
+					IssuedAt:       contracts.NowMillis(),
+					PayloadSummary: "sigterm role traffic",
+					TraceID:        "trace-sigterm",
 				}
-			}()
-			// The signal arrives while traffic is flowing through the listener, which the holder's
-			// own count of the forwards it took says, rather than after a span of the machine's
-			// clock.
-			testwait.Until(t, "the role holder to take forwards through the listener before the signal", func() (uint64, bool) {
-				taken := forwarded.Load()
-				return taken, taken >= 3
-			})
+			}
+			send := func(item contracts.Envelope) {
+				if err := publisher.Publish(item.Topic, marshalListenerEnvelope(t, item)); err != nil {
+					t.Fatalf("run %d: publish %s: %v", run, item.EventID, err)
+				}
+			}
+			for index := range 3 {
+				send(roleMessage(holderRole, "warm-"+strconv.Itoa(index)))
+			}
+			for range 3 {
+				holderTook = append(holderTook, eventIDOf(testwait.Receive(t, "the role holder to take a forward through the listener before the signal", taken).Data))
+			}
+
+			// M2's claim read held at the proxy, the request exactly as the relay's leader read
+			// names the role's key (bus.KeyValue.NewestFromLeader).
+			claim := proxy.Withhold("$JS.API.STREAM.MSG.GET.KV_"+bus.RoleClaimBucket, `"last_by_subj":"$KV.`+bus.RoleClaimBucket+"."+heldRole+`"`)
+			m2 := roleMessage(heldRole, "m2")
+			send(m2)
+			testwait.Receive(t, "B's session relay to read the claim of M2's role from the role bucket's leader", claim.Held())
+			js, err := publisher.JetStream()
+			if err != nil {
+				t.Fatalf("run %d: open JetStream: %v", run, err)
+			}
+			stored, err := js.GetLastMsg(bus.Stream, contracts.LegacyAgentSubject(heldSession), natsgo.Context(testwait.Context(t)))
+			if err != nil || eventIDOf(stored.Data) != m2.EventID {
+				t.Fatalf("run %d: B's agent subject does not hold M2 (%s) while B's relay reads its claim: %v", run, m2.EventID, err)
+			}
+			m2Seq := stored.Sequence
+			// M1's forward held at the proxy, once it has left the listener.
+			m1 := roleMessage(holderRole, "m1")
+			forward := proxy.Withhold(contracts.LegacyAgentSubject(holderSession), m1.EventID)
+			send(m1)
+			testwait.Receive(t, "the listener's forward of M1 to its holder to leave the listener", forward.Held())
+			var lane uint64
+			for _, connection := range server.Connections(t) {
+				if connection.Name == roleLaneConnection && connection.Stop == nil {
+					lane = connection.Cid
+				}
+			}
+			if lane == 0 {
+				t.Fatalf("run %d: the server lists no open %s connection of the listener", run, roleLaneConnection)
+			}
 
 			listener.Terminate(t)
+			listener.WaitForOutput(t, shutdownSignalLine)
+			// A listener that exits closes the lane's connection too, and the verdicts then name
+			// the message it lost.
+			testwait.Until(t, "the run's server to list the listener's role lane connection closed", func() (string, bool) {
+				for _, connection := range server.Connections(t) {
+					if connection.Cid == lane {
+						return "open", connection.Stop != nil
+					}
+				}
+				return "not listed", false
+			})
+			forward.Release()
 			listener.WaitExit(t, "SIGTERM")
-			close(stopTraffic)
-			<-trafficDone
-			holder.Close()
 			output := listener.Output.String()
 			if !strings.Contains(output, "envoy-listener shutdown complete") {
 				t.Fatalf("run %d: the listener did not finish its ordered shutdown:\n%s", run, output)
 			}
 			signal := strings.Index(output, shutdownSignalLine)
+			_, afterSignal, _ := strings.Cut(output, shutdownSignalLine)
+
+			if err := holder.FlushWithContext(testwait.Context(t)); err != nil {
+				t.Fatalf("run %d: holder flush after the exit: %v", run, err)
+			}
+			for drained := false; !drained; {
+				select {
+				case msg := <-taken:
+					holderTook = append(holderTook, eventIDOf(msg.Data))
+				default:
+					drained = true
+				}
+			}
+			forwarded := logRecords(afterSignal, "listener role forwarded", func(record map[string]any) bool { return record["event_id"] == m1.EventID })
+			if !slices.Contains(holderTook, m1.EventID) || forwarded == 0 {
+				t.Fatalf("run %d: M1 (%s), a role forward in flight at the signal, did not reach its holder through the shutdown: the holder took %v, and the listener logged %d forwards of M1 after its signal:\n%s",
+					run, m1.EventID, holderTook, forwarded, afterSignal)
+			}
+			consumers := observeConsumers(t, uri)
+			info, err := consumers.Info(testwait.Context(t), heldSession)
+			if err != nil {
+				t.Fatalf("run %d: read B's consumer after the exit: %v", run, err)
+			}
+			if info.AckFloor.Stream >= m2Seq {
+				t.Fatalf("run %d: the shutdown acknowledged M2 (%s, stream sequence %d), which B's session relay held at the signal, with neither a delivery nor a give-back: B's consumer's ack floor is %d:\n%s",
+					run, m2.EventID, m2Seq, info.AckFloor.Stream, afterSignal)
+			}
+			pull, err := consumers.Pull(testwait.Context(t), heldSession)
+			if err != nil {
+				t.Fatalf("run %d: pull B's consumer as its next owner: %v", run, err)
+			}
+			defer pull.Stop()
+			next, err := pull.Next(testwait.Context(t))
+			if err != nil || eventIDOf(next.Data) != m2.EventID {
+				t.Fatalf("run %d: B's consumer handed its next owner %q (stream sequence %d, %v), want M2 (%s, stream sequence %d), which the shutdown gave back:\n%s",
+					run, eventIDOf(next.Data), next.StreamSeq, err, m2.EventID, m2Seq, afterSignal)
+			}
+
 			var counted []string
 			start := 0
 			for line := range strings.SplitSeq(output, "\n") {
@@ -148,12 +261,8 @@ func TestListenerSIGTERMIsAnOrderedShutdown(t *testing.T) {
 				t.Fatalf("run %d: a SIGTERM shutdown logged an error:\n%s\nthe listener's output from 2s before its signal on:\n%s",
 					run, strings.Join(counted, "\n"), outputAroundSignal(output, signal))
 			}
-			_, afterSignal, _ := strings.Cut(output, shutdownSignalLine)
 			if strings.Contains(afterSignal, "envoy nats recovery attempt") {
 				t.Fatalf("run %d: the listener reconnected to NATS during its shutdown:\n%s", run, afterSignal)
-			}
-			if !strings.Contains(afterSignal, "listener role forwarded") {
-				t.Fatalf("run %d: no role message in flight at the signal reached the holder:\n%s", run, afterSignal)
 			}
 		})
 	}
@@ -161,6 +270,10 @@ func TestListenerSIGTERMIsAnOrderedShutdown(t *testing.T) {
 
 // shutdownSignalLine is the message the listener logs when a signal begins its shutdown.
 const shutdownSignalLine = "received signal, shutting down"
+
+// roleLaneConnection is the name of the listener's role lane connection (bus.ConnectRoleLane),
+// which the role lane's drain closes (roleLane.drain).
+const roleLaneConnection = "envoy-role-lane"
 
 // forwardWindowEndedBeforePublish reports whether line is the listener's JSON record of a role
 // forward that failed because its window ended before it was published (finishRoleForward).
