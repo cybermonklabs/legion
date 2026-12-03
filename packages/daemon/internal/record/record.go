@@ -2859,6 +2859,10 @@ type OutboxRow struct {
 	// a row that runs after the resume carries it, so the wake the row takes of a released role
 	// is that pause's held wake (internal/daemon's wakeForDelivery, store.Store.TakePodWake).
 	HeldByPause int64
+	// AwaitsPodSince is the row's awaits_pod_since: where the row's last try ended in a wait for
+	// the issue's pod, the moment the first try of that wait ended, and nil otherwise
+	// (Postgres.RetryOutbox writes it, pods.StartWaitsForPodSQL reads it).
+	AwaitsPodSince *time.Time
 	// StateSeq, StateAt and StateTx are a state row's sequence, time and transaction (LaneState),
 	// which the row takes when the transaction that inserted it commits (the commit trigger of
 	// migration 20261126163320_state_events): the project's next sequence, the time every state
