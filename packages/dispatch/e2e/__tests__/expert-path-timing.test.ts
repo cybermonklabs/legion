@@ -320,6 +320,50 @@ test("20 events per person per step give the hand-counted median, nearest-rank p
   }
 });
 
+// Spec v11 R1 (dispatch://LINUX-2409/spec#b-r-steps): the named presses are the presses whose
+// result waits for a read or a write — opening a row in the Inbox, answering an ask and posting a
+// comment on the issue page, and Send in the live view — each joined to the line of the request its
+// result waited for. A press whose result waits for no request (a filter, a disclosure, a help
+// panel) is RUM's own Interaction to Next Paint, not a named press with a 200 ms target.
+test("the record times each named press that waits for a request, with that request's server part", () => {
+  const markdown = renderReport(makeReport(allSteps()), [], []);
+  const rows = markdown
+    .split("\n")
+    .filter(
+      (line) => line.startsWith("| ") && !line.startsWith("| Step |") && !line.startsWith("| ---")
+    )
+    .map((line) => line.replace(/^\| /, "").replace(/ \|$/, "").split(" | "));
+  const steps = [...new Set(rows.map(([step]) => step ?? ""))];
+  const named = [
+    ["opening an Inbox row", /\binbox\b.*\b(open|row)\b|\b(open|row)\b.*\binbox\b/i],
+    ["answering an ask", /\banswer/i],
+    ["posting a comment", /\bcomment/i],
+    ["Send in the live view", /\blive\b.*\bsend\b|\bsend\b.*\blive\b/i],
+  ] as const;
+  for (const [press, pattern] of named) {
+    const titles = steps.filter((step) => pattern.test(step));
+    expect({ press, stepped: titles.length > 0 }).toEqual({ press, stepped: true });
+    for (const title of titles) {
+      for (const cohort of ["Configured login", "All people"]) {
+        expect({
+          title,
+          cohort,
+          whole: rows.some(
+            ([step, part, who]) => step === title && part === "Whole step" && who === cohort
+          ),
+        }).toEqual({ title, cohort, whole: true });
+      }
+      expect({
+        title,
+        serverPart: rows.some(
+          ([step, part]) => step === title && /\b(GET|POST|PUT|PATCH|DELETE)\b/.test(part ?? "")
+        ),
+      }).toEqual({ title, serverPart: true });
+    }
+  }
+  expect(steps.filter((step) => /\b(Filter|Details|Help)\b/.test(step))).toEqual([]);
+});
+
 test("Send joins by message and session; an eligible Send without accept stays a 60 s bound", () => {
   const input = allSteps();
   const at = window.from + 400_000;
