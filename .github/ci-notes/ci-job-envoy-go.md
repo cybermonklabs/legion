@@ -77,7 +77,7 @@ the tests it is about.
 ## What the natslive step runs
 
 internal/testnats runs its server in the test process, so its untagged tests, which a unit leg of envoy-go-legs runs, start no container.
-“Test the container-backed NATS matrix (natslive)” runs `internal/testnats`'s tagged tests, including the rendered authorization on testnats.HubImage (nats-server 2.15.3, the clustered hub's) that an in-process server cannot reproduce.
+“Test the container-backed NATS matrix (natslive)” runs `internal/testnats`'s tagged tests, including the two-image matrix that proves a rendered authorization on nats:2.15.1 (testnats.Image) and on testnats.HubImage (nats-server 2.15.3, the clustered hub's), which an in-process server cannot reproduce.
 internal/bus has tests of its own there.
 One is the consumer cap: the module links nats-server v2.15.1, the VM hub's, in process, which
 caps a stream that sets no cap at a default of its own and takes a change of MaxConsumers
@@ -86,7 +86,7 @@ consumer cap this binary compiles and the keeper's restore of a cap an operator 
 or unset are proved in process.
 What is left for a real image is the pair of 2.10 cases -
 the stream with no cap the binary must leave alone, and the refusal of the raise of a
-lower cap, naming the field, the cap and the first server taking the change - and the
+lower cap, naming the field, the cap and the first server taking the change, each on the copy of nats:2.10 (testnats.LegacyImage) - and the
 hub's own reconcile on the nats:2.15.3-alpine image the clustered hub runs.
 The others are a session consumer's own messages behind other sessions' traffic on testnats.HubImage,
 the listener's refusal of nats:2.10 (natsversion), and that refusal's control: on 2.10,
