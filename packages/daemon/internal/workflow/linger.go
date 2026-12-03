@@ -42,6 +42,11 @@ import (
 // board's, and Dispatch releases one at a close alone, so every departure short of a close queues
 // the row that releases it (record.ClaimRelease).
 //
+// The merged pull request of each rule here is the issue's merge, the pull request of its task that
+// merges (record.Store.MergePullRequestRow), which this function reads, as openCheckIfMerged and
+// closeCheckOfARunThatLeft do: a merged pull request of another task of its plan is the work of a
+// task that does not merge, and a done beside it is a done with no merged pull request.
+//
 // A done is also where the retro of the issue's run is owed (retroAtClose): a run that started and
 // had no retro row gets its retro after the close, as a merged issue gets its check. The close
 // spares the retro's agent beside any checking role, so no IssueSuspend is written while either is
@@ -166,7 +171,7 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 		if err := e.openRetroAfterClose(ctx, tx, issue, plan, pr); err != nil {
 			return err
 		}
-		mergedPR, err := e.store.PullRequestRow(ctx, tx, issue.Key)
+		mergedPR, err := e.store.MergePullRequestRow(ctx, tx, issue.Key)
 		if err != nil {
 			return err
 		}
@@ -187,7 +192,7 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 			return err
 		}
 	}
-	pr, err := e.store.PullRequestRow(ctx, tx, issue.Key)
+	pr, err := e.store.MergePullRequestRow(ctx, tx, issue.Key)
 	if err != nil {
 		return err
 	}
@@ -349,14 +354,15 @@ func (e *Engine) releaseParkedClaim(ctx context.Context, tx pgx.Tx, issue record
 // leftNotice is the reason of the child-closed or child-status notice that tells the architect
 // above child that it left the workflow at status (leave). It starts with "<KEY> is <status>",
 // and it names after that what the move leaves for that architect to act on
-// (dispatch://INFRA-3178/spec R4). The first is the child's pull request while it is open: the
-// daemon closes no pull request, and a merge of it later closes nothing (merged). The second is
-// each recorded issue under the child that is not done, with its status, in key order: the move
-// ends the child alone, so an issue under it in the workflow runs on, and one out of the workflow
-// stays out (record.Beneath, over members, the tree's records). A child with nothing to name gets
-// the first sentence alone, so every reader of that bare reason stays valid. The record holds no
-// state that says a pull request is in the merge queue (the daemon hears only GitHub's removal
-// from it, intake.PullRequestDequeued), so the notice cannot say so.
+// (dispatch://INFRA-3178/spec R4). The first is the child's pull request, the one of its merge
+// (leave's read, record.Store.MergePullRequestRow), while it is open: the daemon closes no pull
+// request, and a merge of it later closes nothing (merged). The second is each recorded issue
+// under the child that is not done, with its status, in key order: the move ends the child alone,
+// so an issue under it in the workflow runs on, and one out of the workflow stays out
+// (record.Beneath, over members, the tree's records). A child with nothing to name gets the first
+// sentence alone, so every reader of that bare reason stays valid. The record holds no state that
+// says a pull request is in the merge queue (the daemon hears only GitHub's removal from it,
+// intake.PullRequestDequeued), so the notice cannot say so.
 func leftNotice(child record.Issue, status string, pr *record.PullRequest, members []record.Issue) string {
 	reason := fmt.Sprintf("%s is %s", child.Key, status)
 	if pr != nil && pr.State == record.PullRequestOpen {
@@ -424,7 +430,9 @@ func (e *Engine) checkPathAtClose(ctx context.Context, tx pgx.Tx, issue record.I
 
 // openCheckIfMerged opens the production check on the merge that reached the default branch.
 // If that merge is still owed, it records the branch the check waits for instead, on pr, the
-// merged pull request the caller read.
+// merged pull request the caller read: the pull request of issue's task that merges
+// (record.Store.MergePullRequestRow), so a merged pull request of another task of its plan opens
+// no check.
 func (e *Engine) openCheckIfMerged(ctx context.Context, tx pgx.Tx, issue record.Issue, pr *record.PullRequest, path stackedCheckPath, wake bool) error {
 	if path.waitFor != "" && e.checkRole() != "" {
 		e.logOnCommit(ctx, "workflow: production check waits for the pull request's base to merge into the default branch",
@@ -442,8 +450,9 @@ func (e *Engine) openCheckIfMerged(ctx context.Context, tx pgx.Tx, issue record.
 }
 
 // closeCheckOfARunThatLeft closes an earlier run's open production check as not run.
-// On done, it keeps the check open for replacement if the pull request is merged and both
-// its merge and the check path's merge differ from the earlier check's merge.
+// On done, it keeps the check open for replacement if the pull request of the issue's task that
+// merges (record.Store.MergePullRequestRow, the merge the same leave's openCheckIfMerged reads) is
+// merged and both its merge and the check path's merge differ from the earlier check's merge.
 // The check path can use a direct merge to the default branch or a later merge of the base
 // that reaches the default branch. A wait for a base or a missing path cannot replace the check.
 // A root whose tree an operator holds leaves through leaveUnderOperator, which skips
@@ -459,7 +468,7 @@ func (e *Engine) closeCheckOfARunThatLeft(ctx context.Context, tx pgx.Tx, issue 
 	}
 	message := "workflow: production check of a run that left with no merge closes as not run"
 	if status == record.DoneStatus {
-		pr, err := e.store.PullRequestRow(ctx, tx, issue.Key)
+		pr, err := e.store.MergePullRequestRow(ctx, tx, issue.Key)
 		if err != nil {
 			return err
 		}
@@ -480,17 +489,19 @@ func (e *Engine) closeCheckOfARunThatLeft(ctx context.Context, tx pgx.Tx, issue 
 }
 
 // closeAwaitingMerge closes merged when its own merge was waiting on the issues beneath it: an
-// issue whose pull request merged stands in merging (or held from it) while any issue
-// beneath it is in the workflow (closeMerged), and closes, as its merge would have, once the
-// last of them leaves. Which issues still hold it is closeMerged's to judge, so this runs on
-// every merged ancestor of an issue that leaves the workflow and changes nothing for any other.
-// It tells nobody: the architect heard the wait when the close entered it (merged), and this
-// path is walked at every departure.
+// issue whose merge, the pull request of its task that merges (record.Store.MergePullRequestRow),
+// merged stands in merging (or held from it) while any issue beneath it is in the workflow
+// (closeMerged), and closes, as its merge would have, once the last of them leaves. The close is
+// that task's, on the scope of the pull request (pullRequestScope), as the merge's own close is
+// (merged). Which issues still hold it is closeMerged's to judge, so this runs on every merged
+// ancestor of an issue that leaves the workflow and changes nothing for any other. It tells
+// nobody: the architect heard the wait when the close entered it (merged), and this path is walked
+// at every departure.
 func (e *Engine) closeAwaitingMerge(ctx context.Context, tx pgx.Tx, merged record.Issue) error {
 	if !awaitsMerge(merged) {
 		return nil
 	}
-	pr, err := e.store.PullRequestRow(ctx, tx, merged.Key)
+	pr, err := e.store.MergePullRequestRow(ctx, tx, merged.Key)
 	if err != nil || pr == nil || pr.State != record.PullRequestMerged || mergedIntoNonDefaultBase(merged, pr) {
 		return err
 	}
@@ -625,14 +636,15 @@ func (e *Engine) beginLinger(ctx context.Context, tx pgx.Tx, root record.Issue, 
 // phase where it stood (admit's startMidPhaseMembers), so nothing of it is stranded by waiting.
 // The one thing a re-admission cannot do is make the merge the park stopped: the merge is the
 // merger's own call, made in its own turn, and that turn ended with the park. So the member this
-// guard would otherwise strand is exactly the one holding an open pull request with no live tree
-// left to merge it — green and approved, with nothing in the workflow that would ever merge it.
-// Whether that pull request is open is the one fact here that record.Issue does not carry, so it
-// is read from the pull_requests row alone (record.Store.PullRequestRow): its state is all this
-// reads, so the read loads none of what the pull request remembers of its settled heads. It is
-// read only for a member of a non-done root's tree that this clause could take — one at
-// phase.Merging that is in the workflow — so a tree of many members costs a handful of reads at
-// most.
+// guard would otherwise strand is exactly the one holding an open pull request of its merge with no
+// live tree left to merge it — green and approved, with nothing in the workflow that would ever
+// merge it. Whether that pull request is open is the one fact here that record.Issue does not
+// carry, so it is read from the pull_requests row of the member's task that merges alone
+// (record.Store.MergePullRequestRow): an open pull request of another task of its plan is no merge
+// the park stopped, and its state is all this reads, so the read loads none of what the pull
+// request remembers of its settled heads. It is read only for a member of a non-done root's tree
+// that this clause could take — one at phase.Merging that is in the workflow — so a tree of many
+// members costs a handful of reads at most.
 //
 // What the close does around the hand-over, for a member handed over under either rule: the same
 // expiry still queues a tree_close for every role of every member and a workspace removal for
@@ -663,7 +675,7 @@ func (e *Engine) unfinishedHandOvers(ctx context.Context, tx pgx.Tx, root record
 			if member.Phase != phase.Merging {
 				continue
 			}
-			pr, err := e.store.PullRequestRow(ctx, tx, member.Key)
+			pr, err := e.store.MergePullRequestRow(ctx, tx, member.Key)
 			if err != nil {
 				return nil, err
 			}
