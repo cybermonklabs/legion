@@ -12,7 +12,8 @@ func proseFixture1MiB(t *testing.T) string { return proseMarkdown(t, 1<<20) }
 
 func proseFixture100KiB(t *testing.T) string { return proseMarkdown(t, 100<<10) }
 
-// proseMarkdown takes whole sections from the browser memory test's fixture (9819785f), up to size bytes.
+// proseMarkdown fills up to size bytes with whole sections, each a heading, a paragraph with inline
+// marks, a list, a table and a code block (writeProseSection).
 func proseMarkdown(t *testing.T, size int) string {
 	t.Helper()
 	markdown, _ := proseMarkdownMeasured(t, size)

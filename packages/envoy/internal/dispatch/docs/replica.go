@@ -148,12 +148,6 @@ type renderedReplica struct {
 	// hands over and each line of the replica resolves (logTo). Nil writes where the default
 	// points, as a replica no service made does.
 	logger *slog.Logger
-	// loaded is the load's rendering of the room (replicaRendering), held weakly, which
-	// keepReplica hands over and the replica's first run takes (start). It is the load's own
-	// render of the room, or, for a load that took a cold socket's preload, the rendering that
-	// socket's admission made of the very state the load took (takePreload). start and recover
-	// clear it while holding both mu and resident.mu, so no run but the first takes it.
-	loaded weak.Pointer[replicaRendering]
 	// verdict is what the room's latest rendering said of its document against the Proof schema
 	// (schemaVerdict): the load's (onLoadDocument), then each rendering the update observer takes
 	// (start, keep, a whole render in updateChangesMarkdown, or a published write's rendering
@@ -208,23 +202,19 @@ func (s *Service) residentVerdict(room string) schemaVerdict {
 	return schemaVerdict(replica.verdict.Load())
 }
 
-// replicaRendering is the markdown and layout of one immutable replica rendering, with its
-// block offsets when a whole render recorded them. Splices have nil offsets: they can
-// classify edits but cannot supply offsets to a resident read. The load, the update observer
-// and a published live write can all supply a whole rendering.
+// replicaRendering is the markdown and layout of one immutable replica rendering.
+// A whole rendering carries block offsets a resident read can reuse, even when it found no
+// blocks. The load, the update observer and a published live write can supply one.
 type replicaRendering struct {
 	markdown string
 	layout   *pmdoc.Layout
 	offsets  []pmdoc.BlockOffset
+	whole    bool
 }
 
-// wholeReplicaRendering packages one whole render. A non-nil empty slice distinguishes a
-// whole render that identified no blocks from a splice, which recorded no block offsets.
+// wholeReplicaRendering packages a whole render and its block offsets for reuse.
 func wholeReplicaRendering(markdown string, offsets []pmdoc.BlockOffset, layout *pmdoc.Layout) *replicaRendering {
-	if offsets == nil {
-		offsets = []pmdoc.BlockOffset{}
-	}
-	return &replicaRendering{markdown: markdown, offsets: offsets, layout: layout}
+	return &replicaRendering{markdown: markdown, offsets: offsets, layout: layout, whole: true}
 }
 
 // replicaEpochs is where every renderedReplica.epoch is drawn from, so no two replicas in the
@@ -261,11 +251,13 @@ type renderPathCounts struct {
 	beforeFromWrite atomic.Uint64
 	// beforeRendered counts the operations that rendered their fork before applying.
 	beforeRendered atomic.Uint64
-	// catchUpFromLoad counts the replica runs that took the load's rendering of their base
-	// (replicaRendering) in place of rendering it (renderedReplica.start).
+	// catchUpFromLoad counts the replica runs that took the load's rendering of their base.
 	catchUpFromLoad atomic.Uint64
-	// catchUpRendered counts the replica runs that rendered the base they started from: a first
-	// run whose load's rendering was collected or never made, and every run after a recover.
+	// catchUpFromRead counts the replica runs that took a generation-zero resident read's
+	// rendering of their base when no load rendering was available.
+	catchUpFromRead atomic.Uint64
+	// catchUpRendered counts the replica runs that rendered their base because neither
+	// the load nor a generation-zero resident read supplied a rendering.
 	catchUpRendered atomic.Uint64
 	// residentReadBuilds counts builds started by resident reads, one per cache miss shared
 	// by all readers of that generation while the build is in progress.
@@ -631,23 +623,18 @@ func (r *renderedReplica) startFromRead(doc *crdt.Doc, epoch uint64) *crdt.Doc {
 // offers an initial whole rendering with offsets only to generation-zero reads. The caller
 // holds mu.
 func (r *renderedReplica) startAt(doc *crdt.Doc) {
-	cache := &r.resident
-	cache.mu.Lock()
-	initial := !cache.baseTaken
-	base := cache.base
-	cache.base, cache.baseTaken = nil, true
-	if loaded := r.loaded.Value(); loaded != nil {
-		base = loaded
-		r.paths.catchUpFromLoad.Add(1)
-	}
-	r.loaded = weak.Pointer[replicaRendering]{}
-	cache.mu.Unlock()
+	base, fromLoad, initial := r.resident.takeBase()
 
 	fragment := doc.GetXmlFragment(fragmentName)
 	r.doc, r.fragment = doc, fragment
 	doc.OnAfterTransaction(func(txn *crdt.Transaction) { noteChangedTypes(txn, fragment, &r.touched) })
 	var err error
-	if base == nil {
+	switch {
+	case fromLoad:
+		r.paths.catchUpFromLoad.Add(1)
+	case base != nil:
+		r.paths.catchUpFromRead.Add(1)
+	default:
 		r.paths.catchUpRendered.Add(1)
 		_, base, err = renderDocumentForUpdate(fragment)
 	}
@@ -792,8 +779,11 @@ func (r *renderedReplica) drainedSeq(room string) (seq uint64, settles bool) {
 // only weakly until a replica run takes it. A read that uses it keeps only the parts it
 // needs, so it does not prolong the life of that weakly held value.
 func (s *Service) keepReplica(live *crdt.Doc, log *crdt.UpdateLog, loaded *replicaRendering) *renderedReplica {
-	replica := &renderedReplica{log: log, paths: &s.renderPaths, logger: s.logger, loaded: weak.Make(loaded)}
-	replica.resident.fragment = live.GetXmlFragment(fragmentName)
+	// The replica is not shared yet, so these fields do not need a lock.
+	replica := &renderedReplica{
+		log: log, paths: &s.renderPaths, logger: s.logger,
+		resident: residentRendering{fragment: live.GetXmlFragment(fragmentName), loaded: weak.Make(loaded)},
+	}
 	live.SetCommitNote(replica.noteFragmentCommit)
 	replica.epoch.Store(replicaEpochs.Add(1))
 	listResident(&s.replicas, live, weak.Make(replica))
@@ -1022,7 +1012,7 @@ func (r *renderedReplica) spliceTouched(room string) (changed bool, asks func() 
 func (r *renderedReplica) keep(rendered *replicaRendering) bool {
 	r.recordVerdict(nil)
 	if held := r.rendering; held != nil && held.markdown == rendered.markdown {
-		r.rendering = &replicaRendering{markdown: held.markdown, layout: rendered.layout, offsets: rendered.offsets}
+		r.rendering = &replicaRendering{markdown: held.markdown, layout: rendered.layout, offsets: rendered.offsets, whole: rendered.whole}
 		return false
 	}
 	r.rendering = rendered

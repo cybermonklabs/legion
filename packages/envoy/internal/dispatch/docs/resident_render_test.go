@@ -79,7 +79,7 @@ func TestAResidentRoomRendersOncePerVersion(t *testing.T) {
 		change            func(t *testing.T, peer *roomPeer, replacement string) (afterReads func())
 		// loads says the change is the room's new load, whose own render is counted apart, as
 		// the first load of any room's is: the load holds that rendering weakly
-		// (renderedReplica.loaded), and the reads after it build and render at most once each.
+		// (residentRendering.loaded), and the reads after it build and render at most once each.
 		loads bool
 	}{
 		{"browser edit", "The browser changed the target.", func(t *testing.T, peer *roomPeer, replacement string) func() {

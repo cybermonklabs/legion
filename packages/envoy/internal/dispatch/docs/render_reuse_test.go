@@ -1975,9 +1975,9 @@ func loadRoomForCatchUp(t *testing.T, service *Service, artifactID string) *rend
 
 // heldLoadRendering is the load's rendering replica still holds, or nil.
 func heldLoadRendering(replica *renderedReplica) *replicaRendering {
-	replica.mu.Lock()
-	defer replica.mu.Unlock()
-	return replica.loaded.Value()
+	replica.resident.mu.Lock()
+	defer replica.resident.mu.Unlock()
+	return replica.resident.loaded.Value()
 }
 
 // firstCatchUpCommit makes the loaded room's first commit, a browser's edit of one paragraph,
