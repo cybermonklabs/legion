@@ -1,10 +1,10 @@
 import type { ReactNode } from "react";
 
+import { StatusGlyph } from "../../components/StatusGlyph";
+import { statusGlyph, statusTone } from "../../components/status-glyph";
 import { bgTransparent } from "../../theme/classes";
 import { focusVisibleRing } from "../../theme/shell-classes";
 import { type IssueStatus, statusLabel } from "../project/board-model";
-import { statusGlyph, statusTone } from "./issue-status";
-import { StatusGlyph } from "./StatusGlyph";
 
 /**
  * The issue page's status menu (the prototype's `.pill`): the status's shape and word inside a

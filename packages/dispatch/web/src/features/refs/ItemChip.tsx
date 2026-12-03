@@ -1,9 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
+import { statusTone } from "../../components/status-glyph";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import { borderDefault, surfaceMutedBg, textSecondaryOnSurface } from "../../theme/shell-classes";
-import { statusTone } from "../issue-page/issue-status";
 import { statusText } from "../project/board-model";
 import { issueSummaryQuery } from "./reference-target";
 

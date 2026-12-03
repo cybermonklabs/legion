@@ -350,7 +350,7 @@ func (e *Engine) restartTask(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	e.logOnCommit(ctx, "workflow: a stopped task starts again at its first step", "issue", issue.Key, "tree", issue.Tree, "task", w.Task,
 		"act", "task_restarted", "from", from, "to", first, "reason", reason)
 	role := phase.RoleFor(first)
-	if err := e.clearHandoff(ctx, tx, issue.Key, role); err != nil {
+	if _, err := e.clearHandoff(ctx, tx, issue, w, role); err != nil {
 		return err
 	}
 	if err := e.start(ctx, tx, issue, w, role, told, phase.Held, true); err != nil {
