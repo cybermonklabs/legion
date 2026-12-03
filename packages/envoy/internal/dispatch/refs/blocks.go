@@ -1463,7 +1463,7 @@ func BlockTargets(
 
 // blockFirstVersion is a left join lateral, aliased alias, over the first version that held block
 // block of document artifact (SQL expressions of the outer row): F, the lowest version
-// document_block_texts records a text of the block in, as alias.version, and F's authors and
+// document_block_history records a text of the block in, as alias.version, and F's authors and
 // time as alias.authors and alias.created_at. alias.known is whether Dispatch knows the block was
 // made in F: F is 1, or a block-aware build indexed version F-1, which did not hold it. A block
 // first seen when its document was first indexed, or after a version no block-aware build
@@ -1475,9 +1475,9 @@ func blockFirstVersion(alias, artifact, block string) string {
 		         select 1 from document_indexed_versions i where i.artifact_id = t.artifact_id and i.version = t.version - 1
 		       ) as known,
 		       v.authors, v.created_at
-		from document_block_texts t
+		from document_block_history t
 		left join artifact_versions v on v.artifact_id = t.artifact_id and v.number = t.version
-		where t.artifact_id = ` + artifact + ` and t.block_id = ` + block + ` and t.text is not null
+		where t.artifact_id = ` + artifact + ` and t.block_id = ` + block + ` and t.present
 		order by t.version limit 1
 	) ` + alias + ` on true`
 }

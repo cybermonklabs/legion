@@ -5648,7 +5648,7 @@ The reasons, which `asof.AbsentFields` gives for each member:
   An event log's ask events keep their wording, which is each event's own record.
   `GET /api/v1/asks/open` leaves out no wording: the restore writes only an ask decided before the edit that it undoes, so the record gives the wording of each ask open at the cut.
 
-- A check's version and digest, and whether a check's words moved after a result, come from the block index, which can be written after the version is saved: a write leaves it to the block-index reconciliation for a version of more than 2,000 blocks or whose tree does not render as its markdown, and the reconciliation re-indexes a version in place.
+- A check's version and digest, and whether a check's words moved after a result, come from the block index, which can be written after the version is saved: a write leaves it to the block-index reconciliation for a version of more than 1,600 blocks or whose tree does not render as its markdown, and the reconciliation re-indexes a version in place.
   No record gives the time of that write, so an answer at any cut leaves out each check's `version` and `sha256` and each result's `check_words_moved`, whatever the block index holds.
 
 - An ask's part ids and revision: no writer stores them in an ask's events, so no record gives them at a cut.

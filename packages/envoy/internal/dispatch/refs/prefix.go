@@ -450,7 +450,7 @@ func artifactCandidate(document documentParent, name string, origins text.Origin
 // blockPrefixCandidates is the blocks of one version of the document scope names whose id starts
 // with prefix, in block id order. The version is the document's latest indexed one (Version 0),
 // whose blocks document_blocks holds with the excerpt a mention of each shows, or the one the
-// reference pins, whose blocks are the ids document_block_texts records a text of at or before
+// reference pins, whose blocks are the ids document_block_history records a text of at or before
 // it, the latest of those texts each, and none at all unless a block-aware build indexed that
 // version (BlockTextAt reads one block the same way). A block id is text, not a uuid, so the
 // prefix is matched on it, which is a read of the one document's blocks and not a scan. A block
@@ -474,7 +474,7 @@ func blockPrefixCandidates(ctx context.Context, q Queryer, who *model.Actor, sco
 			from artifacts a
 			cross join lateral (
 				select distinct on (b.block_id) b.block_id, b.text
-				from document_block_texts b
+				from document_block_history b
 				where b.artifact_id = a.id and b.version <= ` + version + ` and starts_with(lower(b.block_id), ` + written + `)
 				order by b.block_id, b.version desc
 			) t

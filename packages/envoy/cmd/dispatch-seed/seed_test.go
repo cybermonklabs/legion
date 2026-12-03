@@ -499,7 +499,7 @@ var checksums = []struct {
 	{"artifacts", `id::text, issue_key, project_key, slug, name, kind, is_primary, created_at, ref_key, last_seq`},
 	{"artifact_versions", `artifact_id::text, number, md5(markdown), named, created_at, md5(search::text)`},
 	{"document_blocks", `artifact_id::text, block_id, node_id, type, text_sha256, md5(excerpt), changed_version, changed_at`},
-	{"document_block_texts", `artifact_id::text, block_id, version, md5(text)`},
+	{"document_block_history", `artifact_id::text, block_id, version, md5(text)`},
 	{"document_block_versions", `artifact_id::text, version`},
 	{"document_indexed_versions", `artifact_id::text, version`},
 	{"asks", `id::text, issue_key, artifact_id::text, md5(question), options::text, state, answer::text,

@@ -258,7 +258,7 @@ func artifactShortIDCandidates(ctx context.Context, q Queryer, who *model.Actor,
 // its prefix names, in block id order, as blockPrefixCandidates reads them for one id. Without
 // pinned, every id is of the latest indexed version of its document, whose blocks
 // document_blocks holds. With pinned, every id is of the version that its reference pins, whose
-// blocks are the ids that document_block_texts records a text of at or before that version, the
+// blocks are the ids that document_block_history records a text of at or before that version, the
 // latest of those texts each, and none at all unless a block-aware build indexed that version.
 // A block who may not see is none of them, at its node's id, the document's ref_key, '#' and the
 // block id, whichever version names it.
@@ -297,7 +297,7 @@ func blockShortIDCandidates(ctx context.Context, q Queryer, who *model.Actor, id
 				select t.block_id, t.text
 				from (
 					select distinct on (b.block_id) b.block_id, b.text
-					from document_block_texts b
+					from document_block_history b
 					where b.artifact_id = a.id and b.version <= p.pin and starts_with(lower(b.block_id), p.prefix)
 					order by b.block_id, b.version desc
 				) t

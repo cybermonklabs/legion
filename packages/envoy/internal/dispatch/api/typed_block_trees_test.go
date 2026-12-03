@@ -88,7 +88,7 @@ func treeAt(t *testing.T, handler http.Handler, target, path string) json.RawMes
 	return tree
 }
 
-// storedBlockText is the latest text document_block_texts records for block id of a document
+// storedBlockText is the latest text document_block_history records for block id of a document
 // (refs.CurrentBlockText): the block's slice of the document's rendering, which is the text GET
 // /api/v1/reference-targets reads the block's tree from (refs.BlockTexts).
 func storedBlockText(t *testing.T, database *store.Store, artifactID, id string) string {
@@ -929,7 +929,7 @@ func referenceTargetsOf(references ...string) string {
 //
 // The texts cost one statement however many blocks of a document the set names: a set of 20
 // blocks of one document makes as many statements as a set of 2, and one of them reads the
-// blocks' texts out of document_block_texts. The same blocks named by ids written short cost one
+// blocks' texts out of document_block_history. The same blocks named by ids written short cost one
 // statement more, which resolves every prefix among the document's blocks, so a set of 20 of them
 // again makes as many statements as a set of 2.
 func TestTheReferenceTargetsReadCarriesATypedBlocksContentWhole(t *testing.T) {
@@ -1171,18 +1171,18 @@ func TestTheReferenceTargetsReadCarriesATypedBlocksContentWhole(t *testing.T) {
 		t.Errorf("a set of 2 blocks of one document made %d statements and a set of 20 made %d, want as many:\n%s\n\n%s",
 			len(counts[2]), len(counts[20]), strings.Join(roundTripLines(counts[2]), "\n"), strings.Join(roundTripLines(counts[20]), "\n"))
 	}
-	// The names' statement reads document_block_texts as well, for the version that first held
+	// The names' statement reads document_block_history as well, for the version that first held
 	// each block (refs.TargetNames); the texts' own statement is the one selecting each block's
 	// text from it (refs.BlockTexts).
 	for size, counted := range counts {
 		texts := 0
 		for _, statement := range counted {
-			if strings.Contains(statement, "document_block_texts") && strings.Contains(statement, "held.text") {
+			if strings.Contains(statement, "document_block_history") && strings.Contains(statement, "held.text") {
 				texts++
 			}
 		}
 		if texts != 1 {
-			t.Errorf("a set of %d blocks of one document read their texts from document_block_texts in %d statements, want 1:\n%s",
+			t.Errorf("a set of %d blocks of one document read their texts from document_block_history in %d statements, want 1:\n%s",
 				size, texts, strings.Join(roundTripLines(counted), "\n"))
 		}
 	}

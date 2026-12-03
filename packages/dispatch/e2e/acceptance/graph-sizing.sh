@@ -42,14 +42,14 @@
 # again, and no gate.
 #
 # The drain rate is not held to what the window wrote, and the run says so on a line of its own.
-# A write past the bound defers the block index precisely so it does not pay for it: on this pod
-# a document of 2,101 blocks whose index the write defers takes 0.309, 0.333 and 0.345 s, one of
-# 1,999 blocks which that same write indexes itself takes 1.640, 1.467 and 1.557 s, and the loop
-# settling a deferred document takes 1.41 s, so the deferring write spends 0.40 s a document
-# where the loop spends 1.41. The loop therefore spends on each document what that write did not,
-# and a window of deferring writes back to back always produces documents faster than any loop
-# settles them, whatever the corpus. A gate on that comparison could not pass for the reason it
-# exists, which is why the gate above is the arrival rate.
+# A write past the bound defers the block index precisely so it does not pay for it: on this pod,
+# while the bound was 2,000 blocks, a document of 2,101 blocks whose index the write deferred took
+# 0.309, 0.333 and 0.345 s, one of 1,999 blocks which that same write indexed itself took 1.640,
+# 1.467 and 1.557 s, and the loop settling a deferred document took 1.41 s, so the deferring write
+# spent 0.40 s a document where the loop spent 1.41. The loop therefore spends on each document
+# what that write did not, and a window of deferring writes back to back always produces documents
+# faster than any loop settles them, whatever the corpus. A gate on that comparison could not pass
+# for the reason it exists, which is why the gate above is the arrival rate.
 #
 # While the corpus is owed it reads the report's two `census: sizing backlog` lines, the owed count
 # and the age of the oldest owed document, and fails where either is absent, since a backlog

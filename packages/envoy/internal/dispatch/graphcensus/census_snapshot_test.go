@@ -195,7 +195,7 @@ func TestTheStoreCensusRefusesAKindThatCheckedNoRow(t *testing.T) {
 // its reads after the first.
 //
 // The write is placed between two of its reads rather than raced against them. The census's
-// own hook (storeCensus's afterKind) runs once the comment kind has been read, which is after
+// own hook (censusHooks' afterKind) runs once the comment kind has been read, which is after
 // the census's first statement, the one its snapshot is taken at, and there the test commits, on
 // a connection of its own, a live block node no document_blocks row projects. The block kind is
 // read next, and a read under a fresh snapshot would count that node as a live node no row
@@ -208,7 +208,7 @@ func TestTheStoreCensusReadsOneSnapshot(t *testing.T) {
 	seeded := seedAgreeingStore(t, database)
 	ghost := seeded.document.refKey + "#ghost"
 	committedAfter := ""
-	report, err := storeCensus(ctx, database.Pool.Config().ConnString(), false, func(ctx context.Context, kind string) error {
+	report, err := storeCensus(ctx, database.Pool.Config().ConnString(), false, censusHooks{afterKind: func(ctx context.Context, kind string) error {
 		if committedAfter != "" {
 			return nil
 		}
@@ -226,7 +226,7 @@ func TestTheStoreCensusReadsOneSnapshot(t *testing.T) {
 			return err
 		}
 		return tx.Commit(ctx)
-	})
+	}})
 	if err != nil {
 		t.Fatalf("take the store census with a write committed between its reads: %v", err)
 	}
@@ -274,7 +274,7 @@ func TestTheStoreCensusRecordsTheReadSequenceOfItsSnapshot(t *testing.T) {
 	}
 	ghost := seeded.document.refKey + "#ghost"
 	committedAfter := ""
-	report, err := storeCensus(ctx, database.Pool.Config().ConnString(), false, func(ctx context.Context, kind string) error {
+	report, err := storeCensus(ctx, database.Pool.Config().ConnString(), false, censusHooks{afterKind: func(ctx context.Context, kind string) error {
 		if committedAfter != "" {
 			return nil
 		}
@@ -297,7 +297,7 @@ func TestTheStoreCensusRecordsTheReadSequenceOfItsSnapshot(t *testing.T) {
 			return err
 		}
 		return tx.Commit(ctx)
-	})
+	}})
 	if err != nil {
 		t.Fatalf("take the store census with a tuple appended between its reads: %v", err)
 	}

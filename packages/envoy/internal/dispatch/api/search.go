@@ -513,7 +513,7 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
       from unnest(r.covers) with ordinality as covered(block_id, ord)
       cross join lateral (
         select case r.kind
-          when 'document' then (select x.text from document_block_texts x
+          when 'document' then (select x.text from document_block_history x
                                  where x.artifact_id = r.artifact_id and x.block_id = covered.block_id
                                  order by x.version desc limit 1)
           when 'comment' then (select x.text from comment_block_texts x

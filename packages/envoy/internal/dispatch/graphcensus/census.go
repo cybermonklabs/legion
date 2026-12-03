@@ -2,12 +2,14 @@ package graphcensus
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"strconv"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -630,8 +632,8 @@ func readNames(ctx context.Context, tx pgx.Tx, kind, names string) ([]string, er
 // StoreCensus reads the node and tuple store against the tables that project it, in one
 // read-only repeatable-read transaction on a connection of its own. It writes nothing: the
 // transaction is read only, and every statement it runs is a select, but for the `set local jit =
-// off` it opens with and the savepoint the growth pass reads the store's type nodes in
-// (installStoreBlockSchema).
+// off` it opens with, the lock of the block history that follows it (openCensusSnapshot) and the
+// savepoint the growth pass reads the store's type nodes in (installStoreBlockSchema).
 //
 // A difference is reported by its cause and by the row it was found at, in both directions: a
 // projection row naming no node, naming a node the store does not hold or naming one it holds
@@ -649,35 +651,52 @@ func readNames(ctx context.Context, tx pgx.Tx, kind, names string) ([]string, er
 // it runs on a database this branch's migrations have not reached, where the census reads no kind
 // and says the store is absent.
 func StoreCensus(ctx context.Context, databaseURL string, sizing bool) (*StoreReport, error) {
-	return storeCensus(ctx, databaseURL, sizing, nil)
+	return storeCensus(ctx, databaseURL, sizing, censusHooks{})
 }
 
-// storeCensus is StoreCensus with afterKind, which runs once each kind has been read and before
-// anything after it is, on the census's own context, and whose error ends the census. Only a
-// test passes one: it is how a test commits a write between two of the census's reads and asks
-// whether the reads after it still answer the snapshot the first one took. Nil runs nothing.
-func storeCensus(ctx context.Context, databaseURL string, sizing bool, afterKind func(ctx context.Context, kind string) error) (*StoreReport, error) {
+// censusHooks are where a test steps into a census (storeCensus). StoreCensus passes none, a nil
+// hook runs nothing, and each runs on the census's own context, where its error ends the census.
+type censusHooks struct {
+	// afterHistoryLookup runs once the census has looked up which relation holds the block
+	// history and before it opens its transaction (openCensusSnapshot): where a test drops that
+	// relation, as the migration that drops document_block_texts would between the two.
+	afterHistoryLookup func(ctx context.Context) error
+	// afterCensusSnapshot runs once the census's first select has taken its snapshot, before any
+	// other read: where a test commits a write, or starts a migration, that the census's later
+	// reads must not see.
+	afterCensusSnapshot func(ctx context.Context) error
+	// afterKind runs once each kind has been read and before anything after it is: how a test
+	// commits a write between two of the census's reads and asks whether the reads after it
+	// still answer the snapshot the first one took.
+	afterKind func(ctx context.Context, kind string) error
+	// lockOff leaves the block history unlocked, the control of the test that holds a census
+	// and the drop of document_block_texts to one order.
+	lockOff bool
+}
+
+// storeCensus is StoreCensus with hooks, which only a test passes.
+func storeCensus(ctx context.Context, databaseURL string, sizing bool, hooks censusHooks) (*StoreReport, error) {
 	conn, err := store.Connect(ctx, databaseURL, applicationName)
 	if err != nil {
 		return nil, err
 	}
 	defer conn.Close(ctx)
-	tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, history, err := openCensusSnapshot(ctx, conn, hooks)
 	if err != nil {
-		return nil, fmt.Errorf("open the census snapshot: %w", err)
+		return nil, err
 	}
 	defer tx.Rollback(ctx)
-	// No statement of the census is JIT-compiled: each kind is one statement of a few dozen
-	// subplans that runs once, and a Postgres built with JIT spends seconds compiling it as soon
-	// as a table's statistics count its rows.
-	if _, err := tx.Exec(ctx, `set local jit = off`); err != nil {
-		return nil, fmt.Errorf("turn JIT off for the census snapshot: %w", err)
-	}
 	report := &StoreReport{}
 	// The store is looked up before any kind is read, so a database the store does not exist in
-	// answers that rather than failing at the first statement that names graph_nodes.
+	// answers that rather than failing at the first statement that names graph_nodes. It is the
+	// transaction's first select, so the snapshot every later read answers is taken here.
 	if err := tx.QueryRow(ctx, `select to_regclass('graph_nodes') is null`).Scan(&report.Absent); err != nil {
 		return nil, fmt.Errorf("look up the store: %w", err)
+	}
+	if hooks.afterCensusSnapshot != nil {
+		if err := hooks.afterCensusSnapshot(ctx); err != nil {
+			return nil, err
+		}
 	}
 	if !report.Absent {
 		// The highest seq is one probe of graph_tuples' primary key from its end, and reading it
@@ -686,7 +705,7 @@ func storeCensus(ctx context.Context, databaseURL string, sizing bool, afterKind
 		if err := tx.QueryRow(ctx, `select coalesce(max(seq), 0) from graph_tuples`).Scan(&report.ReadSeq); err != nil {
 			return nil, fmt.Errorf("read the census's read sequence: %w", err)
 		}
-		if report.Kinds, err = censusOfKinds(ctx, tx, afterKind); err != nil {
+		if report.Kinds, err = censusOfKinds(ctx, tx, hooks.afterKind); err != nil {
 			return nil, err
 		}
 		if report.Projects, err = ProjectCensus(ctx, tx); err != nil {
@@ -700,13 +719,101 @@ func storeCensus(ctx context.Context, databaseURL string, sizing bool, afterKind
 		}
 	}
 	if sizing {
-		sized, err := readSizing(ctx, tx)
+		sized, err := readSizing(ctx, tx, blockHistoryRows(history))
 		if err != nil {
 			return nil, err
 		}
 		report.Sizing = sized
 	}
 	return report, nil
+}
+
+// The block texts of a document's versions are read from one of two relations:
+// document_block_history, the view migration 20261202155452 makes, and document_block_texts, the
+// table that alone held them before it, on a database that migration has not reached.
+const (
+	blockHistoryView = "document_block_history"
+	blockTextsTable  = "document_block_texts"
+)
+
+// lookUpBlockHistory reads on conn, outside any transaction, which relation holds the block
+// history: the view where the database has it and the table where it has not, and whether the
+// database holds that relation at all, which one from before migration 0121 does not.
+func lookUpBlockHistory(ctx context.Context, conn *pgx.Conn) (relation string, held bool, err error) {
+	var view, table bool
+	if err := conn.QueryRow(ctx, `
+		select to_regclass('public.document_block_history') is not null,
+		       to_regclass('public.document_block_texts') is not null
+	`).Scan(&view, &table); err != nil {
+		return "", false, fmt.Errorf("look up the block history: %w", err)
+	}
+	if view {
+		return blockHistoryView, true, nil
+	}
+	return blockTextsTable, table, nil
+}
+
+// blockHistoryRows is the block history of relation as a statement reads it, with the view's
+// columns (artifact_id, block_id, version, present, text): the view itself, or the table read as
+// migration 20261202155452's view reads it.
+func blockHistoryRows(relation string) string {
+	if relation == blockHistoryView {
+		return blockHistoryView
+	}
+	return `(select artifact_id, block_id, version, text is not null as present, text from ` + blockTextsTable + `)`
+}
+
+// openCensusSnapshot opens the census's transaction on conn, read only at repeatable read, with
+// the relation that holds the block history locked before the snapshot is taken, and answers the
+// transaction and that relation (lookUpBlockHistory, read before the transaction opens).
+//
+// The lock, in access share mode, is the transaction's first statement after `set local jit =
+// off`. A repeatable-read transaction takes its snapshot at its first select, and the migration
+// that re-states the view over document_block_spans and drops document_block_texts
+// (block_texts_contract_2_drop.sql) takes access exclusive locks on both. So that migration waits
+// for a census that holds the lock, and a census that starts while it runs waits for its commit
+// and takes its snapshot after it: no census reads the view as the migration left it over a
+// snapshot from before the last rows were copied into document_block_spans, which would miss
+// them. A lock of a view locks each relation its query reads.
+//
+// Where the lock finds no relation of that name, the migration having committed between the
+// look-up and the lock, the census begins again from the look-up, once, and a second such failure
+// is its error. A database that holds neither relation has nothing to lock.
+func openCensusSnapshot(ctx context.Context, conn *pgx.Conn, hooks censusHooks) (pgx.Tx, string, error) {
+	for attempt := 0; ; attempt++ {
+		history, held, err := lookUpBlockHistory(ctx, conn)
+		if err != nil {
+			return nil, "", err
+		}
+		if hooks.afterHistoryLookup != nil {
+			if err := hooks.afterHistoryLookup(ctx); err != nil {
+				return nil, "", err
+			}
+		}
+		tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+		if err != nil {
+			return nil, "", fmt.Errorf("open the census snapshot: %w", err)
+		}
+		// No statement of the census is JIT-compiled: each kind is one statement of a few dozen
+		// subplans that runs once, and a Postgres built with JIT spends seconds compiling it as
+		// soon as a table's statistics count its rows.
+		if _, err := tx.Exec(ctx, `set local jit = off`); err != nil {
+			_ = tx.Rollback(ctx)
+			return nil, "", fmt.Errorf("turn JIT off for the census snapshot: %w", err)
+		}
+		if !held || hooks.lockOff {
+			return tx, history, nil
+		}
+		_, err = tx.Exec(ctx, `lock table `+history+` in access share mode`)
+		if err == nil {
+			return tx, history, nil
+		}
+		_ = tx.Rollback(ctx)
+		var refused *pgconn.PgError
+		if attempt > 0 || !errors.As(err, &refused) || refused.Code != "42P01" {
+			return nil, "", fmt.Errorf("lock %s for the census snapshot: %w", history, err)
+		}
+	}
 }
 
 // censusOfKinds reads every kind of projections in order, running afterKind after each.

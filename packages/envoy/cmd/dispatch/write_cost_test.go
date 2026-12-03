@@ -35,19 +35,20 @@ const (
 	// create is measured on it.
 	writeCostEarlierComments = 2_000
 	// The two document shapes: one block under the count a write indexes in its own request
-	// (docs' deferBlockIndexBlocks, 2,000) and one far past it.
-	writeCostUnderBlocks = 1_999
+	// (docs' deferBlockIndexBlocks, 1,600, an unexported constant this package cannot read, so
+	// a change of that bound changes this number with it) and one far past it.
+	writeCostUnderBlocks = 1_599
 	writeCostOverBlocks  = 8_001
 	// writeCostNesting is how deep each document nests, and writeCostPointersPerThousand how
 	// many pointers at blocks of another document it holds for each 1,000 blocks of its own.
 	writeCostNesting             = 8
 	writeCostPointersPerThousand = 40
 	// writeCostTickDocuments is the batch one measured reconciliation tick indexes, and
-	// writeCostTickBlocks the blocks of each: one block past the bound, so each document's own
-	// write defers its blocks and the tick is the pass that writes them, their nodes, their
-	// tuples and their projection rows.
+	// writeCostTickBlocks the blocks of each: one block past the bound (deferBlockIndexBlocks
+	// plus one), so each document's own write defers its blocks and the tick is the pass that
+	// writes them, their nodes, their tuples and their projection rows.
 	writeCostTickDocuments = 8
-	writeCostTickBlocks    = 2_001
+	writeCostTickBlocks    = 1_601
 	// writeCostSession is the session every measured delivery record is addressed to; the stub
 	// Envoy listener answers for it (costEnvoy).
 	writeCostSession = "session:s1"
@@ -78,10 +79,11 @@ const (
 
 // The readings already in the source tree, which the run prints beside its own. They were taken
 // on another machine and are no arm of this comparison: what a reader takes from them is the
-// shape of the cost, never a figure to hold this pod's to.
+// shape of the cost, never a figure to hold this pod's to. The first two were taken when the
+// bound was 2,000 blocks, before the block-text rule lowered it to 1,600.
 var writeCostRecorded = []string{
-	"1,999 blocks, indexed in its own write: 234, 239 and 252 ms (docs/reference_excerpts.go, deferBlockIndexBlocks)",
-	"2,001 blocks, whose index the write defers: 144, 145 and 157 ms (docs/reference_excerpts.go, deferBlockIndexBlocks)",
+	"1,999 blocks, indexed in its own write under the bound's earlier 2,000: 234, 239 and 252 ms (docs/reference_excerpts.go, deferBlockIndexBlocks)",
+	"2,001 blocks, whose index the write deferred past that 2,000: 144, 145 and 157 ms (docs/reference_excerpts.go, deferBlockIndexBlocks)",
 	"8,001 blocks: 347 ms inside IndexDocumentReferences, of a request total of 939-1,130 ms (sjawhar/legion#2519, docs/reference_excerpts.go)",
 }
 
@@ -148,7 +150,7 @@ func seedWriteCost(t *testing.T, arm *costArm) *writeCostCorpus {
 
 func writeCostTickName(index int) string { return fmt.Sprintf("tick%d.md", index) }
 
-// requireWriteCostShapes holds each arm's corpus to the shape c-write-cost states: 1,999 blocks
+// requireWriteCostShapes holds each arm's corpus to the shape the measurement states: 1,599 blocks
 // and 8,001 blocks, each nesting eight deep with 40 pointers for each 1,000 blocks, in an issue
 // of 2,000 earlier comments. A corpus that is not that shape is not the measurement the check
 // asks for, so this ends the run rather than reporting figures taken over something else.
@@ -290,7 +292,7 @@ func writeCostTick(t *testing.T, corpus *writeCostCorpus, run int) time.Duration
 // ───── the run ────────────────────────────────────────────────────────────
 
 // The ratios the request paths are held to: each path's deciding statistic at this child over
-// the same statistic at the commit before this child. The rewrite of all 1,999 blocks is held to
+// the same statistic at the commit before this child. The rewrite of all 1,599 blocks is held to
 // what each store row it writes may cost instead (writeCostRewriteRowBudget), and the tick to no
 // verdict at all. A ratio rather than a rise in milliseconds, because a rise cannot catch a path
 // that gets 1.8 times slower while it stays under its budget, which is how the stated negative
@@ -300,7 +302,8 @@ func writeCostTick(t *testing.T, corpus *writeCostCorpus, run int) time.Duration
 // Each bound is the worst ratio of three clean runs of 2026-11-22 times 1.1, rounded up to the
 // next 0.25. The runs are the Jobs infra-1149-i16-wc-clean1-r7zl6, infra-1149-i16-wc-clean2-75fxf
 // and infra-1149-i16-wc-clean3-r5wbd, each of 772fb8e06f40 against 7a56b1c7eeeb in a builds Job
-// of 8 CPUs:
+// of 8 CPUs. They measured the document one block under the bound as it then stood, 1,999 blocks
+// under 2,000; no run has measured the 1,599 blocks the bound of 1,600 leaves it:
 //
 //	path                                          statistic  clean 1  clean 2  clean 3  worst  bound
 //	comment create                                p99        1.38     1.29     1.25     1.38   1.75
@@ -355,16 +358,16 @@ func writeCostPaths() []writeCostPath {
 	return []writeCostPath{
 		{name: "comment create", ratio: writeCostCommentCreateRatio, readings: costReadReadings, take: writeCostCommentCreate},
 		{name: "comment delivery record", ratio: writeCostDeliveryRecordRatio, readings: costReadReadings, take: writeCostDeliveryRecord},
-		// The edit a person makes: one block of a 1,999-block document moved, the rest carried
+		// The edit a person makes: one block of a 1,599-block document moved, the rest carried
 		// across the version by their own ids. This is the shape Dispatch serves all day.
-		{name: "document version, one changed block of 1,999", ratio: writeCostEditRatio, readings: costWriteRuns, take: func(t *testing.T, corpus *writeCostCorpus, run int) time.Duration {
+		{name: "document version, one changed block of 1,599", ratio: writeCostEditRatio, readings: costWriteRuns, take: func(t *testing.T, corpus *writeCostCorpus, run int) time.Duration {
 			return writeCostVersion(t, corpus, "under.md", writeCostUnderBlocks, run, writeCostUnderBlocks/2)
 		}},
 		// The whole document rewritten, every block new to the index: a bulk action, rare and
 		// started by a person who asked for it, measured apart from the edit above because a
-		// path that writes four thousand node rows cannot be held to a ratio of one that writes
+		// path that writes thousands of node rows cannot be held to a ratio of one that writes
 		// none.
-		{name: "document version, 1,999 blocks rewritten", perStoreRow: writeCostRewriteRowBudget, readings: costWriteRuns, take: func(t *testing.T, corpus *writeCostCorpus, run int) time.Duration {
+		{name: "document version, 1,599 blocks rewritten", perStoreRow: writeCostRewriteRowBudget, readings: costWriteRuns, take: func(t *testing.T, corpus *writeCostCorpus, run int) time.Duration {
 			return writeCostVersion(t, corpus, "under.md", writeCostUnderBlocks, run, -1)
 		}},
 		// The 8,001-block version is held to two allowances at once, its ratio and the 100 ms
@@ -378,7 +381,7 @@ func writeCostPaths() []writeCostPath {
 	}
 }
 
-// writeCostWhereTheTimeWent prints what one version of the 1,999-block document did on each arm:
+// writeCostWhereTheTimeWent prints what one version of the 1,599-block document did on each arm:
 // the rows it wrote, table by table, and - on this child's arm - what writing that many nodes and
 // tuples costs through the store's own writer in one transaction, against what the whole request
 // costs. A p99 says a path got slower; these two numbers say whether what it pays is the volume
@@ -396,13 +399,18 @@ func writeCostWhereTheTimeWent(t *testing.T, arms []*costArm, corpora map[*costA
 	t.Helper()
 	for _, arm := range arms {
 		corpus := corpora[arm]
+		// The block texts are counted through the relation the arm's own schema reads them
+		// from (costBlockHistory), and the rows this child's build stores of them in
+		// document_block_spans beside it.
+		history := costBlockHistory(t, arm)
 		counts := []struct {
 			name      string
 			statement string
 			head      bool
 		}{
 			{"document_blocks", `select count(*) from document_blocks`, false},
-			{"document_block_texts", `select count(*) from document_block_texts`, false},
+			{history, `select count(*) from ` + history, false},
+			{"document_block_spans", `select count(*) from document_block_spans`, true},
 			{"block_refs", `select count(*) from block_refs`, false},
 			{"artifact_versions", `select count(*) from artifact_versions`, false},
 			{"graph_nodes", `select count(*) from graph_nodes`, true},
@@ -433,7 +441,7 @@ func writeCostWhereTheTimeWent(t *testing.T, arms []*costArm, corpora map[*costA
 				tuples = delta
 			}
 		}
-		t.Logf("%s: one more version of the 1,999-block document took %.1f ms and wrote %s",
+		t.Logf("%s: one more version of the 1,599-block document took %.1f ms and wrote %s",
 			arm.name, costMilliseconds(taken), strings.Join(written, ", "))
 		if !arm.head {
 			continue
@@ -449,8 +457,8 @@ func writeCostWhereTheTimeWent(t *testing.T, arms []*costArm, corpora map[*costA
 }
 
 // writeCostWhatTheEditWrote prints, on each arm, the projection rows one edit of one block of the
-// 1,999-block document wrote, each row as it stood before the edit and as it stands after: the
-// document's rows of document_blocks and block_refs, the document_block_texts rows it appended,
+// 1,599-block document wrote, each row as it stood before the edit and as it stands after: the
+// document's rows of document_blocks and block_refs, the block texts it appended (costBlockHistory),
 // and on this child's arm the nodes of those blocks and the tuples it appended out of them. The
 // edit is the measured path's own (writeCostVersion with one item changed), written here and not
 // timed against anything. On this child's arm the tuples it appended must be the tuples of the
@@ -490,7 +498,7 @@ func writeCostWhatTheEditWrote(t *testing.T, arms []*costArm, corpora map[*costA
 				fmt.Fprintf(&printed, "\n    %s", row)
 			}
 		}
-		t.Logf("%s: one edit of one block of the 1,999-block document took %.1f ms and wrote these rows, each before and after:%s",
+		t.Logf("%s: one edit of one block of the 1,599-block document took %.1f ms and wrote these rows, each before and after:%s",
 			arm.name, costMilliseconds(taken), printed.String())
 		// The commit before this child has no graph_tuples, so only this child's arm is held
 		// to the count.
@@ -498,7 +506,7 @@ func writeCostWhatTheEditWrote(t *testing.T, arms []*costArm, corpora map[*costA
 			continue
 		}
 		if appended := len(after.appended["graph_tuples"]); appended != writeCostEditTuples {
-			t.Errorf("one edit of one block of the 1,999-block document appended %d graph_tuples row(s), want %d: the tuples of the changed block alone%s",
+			t.Errorf("one edit of one block of the 1,599-block document appended %d graph_tuples row(s), want %d: the tuples of the changed block alone%s",
 				appended, writeCostEditTuples, printed.String())
 		}
 	}
@@ -509,14 +517,15 @@ func writeCostWhatTheEditWrote(t *testing.T, arms []*costArm, corpora map[*costA
 // beside it says so without the run printing two thousand rows.
 const writeCostPrintedRows = 20
 
-// writeCostEditTuples is how many graph_tuples rows one edit of one block of the 1,999-block
+// writeCostEditTuples is how many graph_tuples rows one edit of one block of the 1,599-block
 // document appends on this child's arm: the tuples of the changed block alone. They are the
 // changed item's new block's in_document, part_of, visibility and state = live, and the dropped
 // block's state = gone. It was measured on 2026-11-22 in Job infra-1149-i16-rows-clean-v5zz4 at
-// 772fb8e06f40, where the stated control, a part_of tuple for every block of the document (refs'
-// planBlockParents), appended 2,003 in Job infra-1149-i16-rows-control-qphjc. The count is what
-// decides that control, which a ratio of time may still pass: a part_of stated again for every
-// block appends thousands of rows where the changed block alone appends 5.
+// 772fb8e06f40, on the document as it then was, 1,999 blocks, where the stated control, a part_of
+// tuple for every block of the document (refs' planBlockParents), appended 2,003 in Job
+// infra-1149-i16-rows-control-qphjc. The count is what decides that control, which a ratio of time
+// may still pass: a part_of stated again for every block appends thousands of rows where the
+// changed block alone appends 5.
 const writeCostEditTuples = 5
 
 // writeCostEditRows is what one document's version is read to have written. rows holds, by
@@ -529,6 +538,22 @@ type writeCostEditRows struct {
 	appended               map[string][]string
 	nodeIDs                []string
 	textVersion, tupleSeq  int64
+}
+
+// costBlockHistory is the relation arm's schema reads the block texts of a document's versions
+// from: document_block_history, the view of migration 20261202155452, where arm's build made it,
+// and document_block_texts, the one table that held them, on a commit before that migration.
+func costBlockHistory(t *testing.T, arm *costArm) string {
+	t.Helper()
+	var view bool
+	if err := arm.pool.QueryRow(context.Background(),
+		`select to_regclass('public.document_block_history') is not null`).Scan(&view); err != nil {
+		t.Fatalf("%s: look up document_block_history: %v", arm.name, err)
+	}
+	if view {
+		return "document_block_history"
+	}
+	return "document_block_texts"
 }
 
 // readWriteCostEditRows reads the rows of document a version writes on arm, each whole as
@@ -585,11 +610,15 @@ func readWriteCostEditRows(t *testing.T, arm *costArm, document string, before *
 	keyed("block_refs", `
 		select r.block_id || ' ' || r.kind || ' -> ' || r.to_kind || ':' || r.to_id, to_jsonb(r)::text
 		from block_refs r where r.artifact_id = $1::uuid`, document)
+	// The block texts a version appended are read through the relation the arm's own schema
+	// reads them from, each row as the table that held them alone rendered it: the view's
+	// present is left out, so both arms print one shape.
+	history := costBlockHistory(t, arm)
 	read.textVersion = arm.count(t, `
-		select coalesce(max(version), 0) from document_block_texts where artifact_id = $1::uuid`, document)
+		select coalesce(max(version), 0) from `+history+` where artifact_id = $1::uuid`, document)
 	if before != nil {
-		appended("document_block_texts", `
-			select to_jsonb(b)::text from document_block_texts b
+		appended(history, `
+			select (to_jsonb(b) - 'present')::text from `+history+` b
 			where b.artifact_id = $1::uuid and b.version > $2 order by b.version, b.block_id`, document, before.textVersion)
 	}
 	if !arm.head {
