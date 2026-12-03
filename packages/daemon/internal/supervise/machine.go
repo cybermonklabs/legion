@@ -599,15 +599,16 @@ type Claim struct {
 	// message an hour and then drops it, and a wake that waited behind a restart's backlog woke
 	// its role to nothing (dispatch://INFRA-5682 R1).
 	MessageMarkAt time.Time
-	// SilentReportedAt is when the daemon last reported a silent child issue's own architect
-	// claim, and the zero time when no report stands. The store holds it
-	// (claims.silent_reported_at) and no write of this package's reaches it there: the silence
-	// handler writes it beside the report notice (store.MarkClaimSilentReportedTx), and the
+	// SilentReportedAt is the store's claims.silent_reported_at as this claim was last read from
+	// the store, and the zero time where none was recorded then: when the daemon last reported a
+	// silent child issue's own architect claim. No write of this package's reaches the column: the
+	// silence handler writes it beside the report notice (store.MarkClaimSilentReportedTx), and the
 	// store's write of the claim clears it once the claim has started a turn at or after it, or
-	// retires (store.PutClaim). So the copy here is the store's as the claim was last read from it,
-	// and a turn start leaves it as it stands. The report stands while no turn has started at or
-	// after it (SilenceReportStands, Claim.ReportedSilent), and while it stands notice routing
-	// passes over the claim as one that holds no role.
+	// retires (store.PutClaim). So a turn start leaves this copy as it stands, and the copy stays
+	// zero while a report made since the machine last read the claim stands. Only ReportedSilent
+	// (SilenceReportStands) says whether a report stands: one stands while no turn has started at
+	// or after it, and while it stands notice routing passes over the claim as one that holds no
+	// role.
 	SilentReportedAt time.Time
 	// AwaitsPod is the live pod this claim's launch waits on, and nil for none: the claim's last
 	// launch try was refused because that pod waits for its update round

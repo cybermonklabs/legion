@@ -2,7 +2,7 @@
 -- child issue's own architect claim.
 --
 -- claims.silent_reported_at is when the daemon last reported a silent child architect claim, and
--- null when no report stands. The silence handler writes it in the same transaction as the report
+-- null where none is recorded. The silence handler writes it in the same transaction as the report
 -- notice (store.MarkClaimSilentReportedTx). No machine write sets it (store.PutClaim), which clears
 -- it when the claim starts a turn at or after the report or when the claim retires. A report stands
 -- while silent_reported_at is later than both last_turn_start and turn_started_at, the step

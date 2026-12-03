@@ -122,10 +122,12 @@ func (s *Store) PutClaimTx(ctx context.Context, tx pgx.Tx, c supervise.Claim) er
 // MarkClaimSilentReportedTx records that a silence report stands on token's claim at at
 // (claims.silent_reported_at). It writes nothing to a retired claim, nor to one that has started a
 // turn at or after at: one whose last turn start, or its step record's turn start, is at or after
-// it, by the rule of supervise.SilenceReportStands, so the store holds no report the rule reads as
-// ended. PutClaim clears it by the same rule. It is the only write of the column beside that clear,
-// so a machine's write of the claim it holds in memory never erases a report made since it last
-// read.
+// it, by the rule of supervise.SilenceReportStands, so this write makes no report the rule reads
+// as ended. PutClaim clears it by the same rule, but PutClaimStep moves turn_started_at and leaves
+// the column as it is, so until the next PutClaim the row can hold a report the rule reads as
+// ended: a reader of the column applies the rule (record.RoleClaim.ReportedSilent), never the
+// column alone. This is the only write of the column beside that clear, so a machine's write of
+// the claim it holds in memory never erases a report made since it last read.
 func MarkClaimSilentReportedTx(ctx context.Context, tx pgx.Tx, token claim.Token, at time.Time) error {
 	if _, err := tx.Exec(ctx, `update claims set silent_reported_at = $2
 		where token = $1 and state <> $3
