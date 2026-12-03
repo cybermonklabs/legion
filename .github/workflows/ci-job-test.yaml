@@ -19,7 +19,7 @@ name: CI job test
 # on a pull request whatever their time. test runs the tests: the `*.test.sh` harness of each
 # script under .github/scripts (and of scripts/daemon-contract-order.sh and scripts/red-at-base.sh),
 # the Bun suites of scripts/ and the live proofs' libraries. Its `test` output is held back on a
-# pull request without the label full-ci or lane:test, so it runs in the merge queue
+# pull request without the label lane:test, so it runs in the merge queue
 # (.github/ci-notes/ci.md#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue).
 #
 # The daemon's Go tests, which the test job used to carry, are
@@ -648,8 +648,8 @@ jobs:
           git fetch --filter=blob:none --unshallow origin "$(git rev-parse HEAD)"
           .github/scripts/harness-pool.sh start scripts/daemon-contract-convert.test.sh scripts/daemon-contract-convert.test.sh 7b36efde245ed7125aee3dd37da1624b05574b49
 
-      # The label terms of ci.yaml's changes outputs, evaluated from ci.yaml itself: full-ci, the
-      # lane labels and a label that names nothing. After the fetch above: the filter names are the
+      # The label terms of ci.yaml's changes outputs, evaluated from ci.yaml itself: the lane
+      # labels and a label that names nothing, full-ci among them. After the fetch above: the filter names are the
       # computed filters'.
       - name: Test the router outputs' label terms
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"ci_router_outputs_test"')

@@ -124,8 +124,15 @@ proc_unreadable() {
 # children and stop_tree would leave them running. A Linux /proc that cannot be read
 # (proc_unreadable), and pgrep's own failure, any status above 1, make it print why and fail with 2,
 # so no caller reads either as no children.
+#
+# A children file can name a child's threads beside the child itself: gVisor's does (measured in a
+# Legion issue pod, where the children file of a pane's `legion worker-shim` named its Oh My Pi's
+# pid and then each of that Oh My Pi's threads), where Linux's names child
+# processes alone. A caller that counts the children running one program (child_running, child_of)
+# would then count one process once per thread and refuse it, so only an id that is its own
+# thread group's leader (proc_thread_group_leader) is printed.
 proc_children() {
-  local list status=0
+  local list status=0 child
   local -a more
   ! proc_unreadable proc_children "the children of $1 were not read" || return 2
   if [ ! -d /proc/self ] || { [ -d "/proc/$1" ] && [ ! -e "/proc/$1/task/$1/children" ]; }; then
@@ -139,8 +146,26 @@ proc_children() {
   for list in /proc/"$1"/task/*/children; do
     more=()
     { read -r -a more <"$list"; } 2>/dev/null || :
-    [ "${#more[@]}" = 0 ] || printf '%s\n' "${more[@]}"
+    for child in ${more[@]+"${more[@]}"}; do
+      ! proc_thread_group_leader "$child" || printf '%s\n' "$child"
+    done
   done
+}
+
+# proc_thread_group_leader ID is whether ID is a process rather than another thread of one: the
+# Tgid of /proc/ID/status is ID. An ID whose status cannot be read has ended, and is neither.
+proc_thread_group_leader() {
+  local line tgid=
+  while IFS= read -r line; do
+    case $line in
+      Tgid:*)
+        tgid=${line#Tgid:}
+        tgid=${tgid//[[:space:]]/}
+        break
+        ;;
+    esac
+  done 2>/dev/null <"/proc/$1/status" || :
+  [ -n "$tgid" ] && [ "$tgid" = "$1" ]
 }
 
 # signalable PID is whether PID can name one process the run started: a number without a leading
@@ -534,13 +559,13 @@ procs_naming() {
 # scratch directory. A person's shell working in that directory, or a `tail -f` of a file there,
 # carries neither, whatever its working directory or command line, so no sweep ends it. Nor does a
 # fork of the driver that execs nothing, a background subshell, group or function (`( … ) &`,
-# `pod_shape_watcher &`): its /proc/<pid>/environ is the driver's environment at the driver's own
-# exec, which an `export` does not rewrite, so no sweep sees it, and each is stopped by the pid it
-# had when it started, and ends of itself once the driver has gone where its loop reads
-# `kill -0 "$$"`. They are: stage4b-sandbox-tree.sh's watch_raw pod and event watches (watch_pid,
-# events_pid), its node-memory and interests samplers (sampler_pid, interests_pid) and its
-# pod_shape_watcher (shape_pid), lib/github-apps.sh's token refresher (app_token_refresher) and
-# lib/bridge-tunnel.sh's watchdog (bridge_watchdog_pid).
+# `pane_watcher &`): its /proc/<pid>/environ is the driver's environment at the driver's own exec,
+# which an `export` does not rewrite, so no sweep sees it, and each is stopped by the pid it had
+# when it started, and ends of itself once the driver has gone where its loop reads `kill -0 "$$"`.
+# They are: claude-backend-tmux.sh's pane_watcher (watcher_pid), stage4b-sandbox-tree.sh's
+# watch_raw pod and event watches (watch_pid, events_pid), its node-memory and interests samplers
+# (sampler_pid, interests_pid) and its pod_shape_watcher (shape_pid), lib/github-apps.sh's token
+# refresher (app_token_refresher) and lib/bridge-tunnel.sh's watchdog (bridge_watchdog_pid).
 run_marks=(LEGION_E2E_RUN XDG_CONFIG_HOME)
 
 # marked_processes DIR prints `PID START` for every process still alive that carries the mark of the
@@ -715,4 +740,80 @@ native_program() {
     return 1
   fi
   printf '%s\n' "$path"
+}
+
+# first_native NAME prints the real path of the first NAME on PATH that is the program itself
+# (native_program), past every wrapper script and mise shim, as a devbox's dotfiles wrappers find
+# the binary they hand a call to; each entry of `type -ap` is one path, spaces and all. It fails,
+# naming each candidate it passed, when no NAME on PATH is one.
+first_native() {
+  local native_candidate native_found
+  local -a native_candidates=() native_refusals=()
+  mapfile -t native_candidates < <(type -ap -- "$1")
+  for native_candidate in ${native_candidates[@]+"${native_candidates[@]}"}; do
+    if native_found=$(native_program "$native_candidate"); then
+      printf '%s\n' "$native_found"
+      return 0
+    fi
+    native_refusals+=("$native_found")
+  done
+  printf 'no %s on PATH is the program itself' "$1"
+  [ "${#native_refusals[@]}" = 0 ] || printf ': %s' "$(IFS=';'; printf '%s' "${native_refusals[*]}")"
+  printf '\n'
+  return 1
+}
+
+# child_of PID prints PID's one child (proc_children), and fails naming what it found when PID has
+# none or more than one.
+child_of() {
+  local -a children
+  mapfile -t children < <(proc_children "$1")
+  case ${#children[@]} in
+    1) printf '%s\n' "${children[0]}" ;;
+    0)
+      printf 'process %s has no child\n' "$1"
+      return 1
+      ;;
+    *)
+      printf 'process %s has %s children: %s\n' "$1" "${#children[@]}" "${children[*]}"
+      return 1
+      ;;
+  esac
+}
+
+# child_running PID EXE prints the one child of PID itself, not a process further down, that runs
+# EXE by the kernel's record (native_program), and fails naming PID's children and what each runs
+# when none or more than one does: a pane's `legion worker-shim` is its process's child that runs
+# the run's legion, and a Claude Code pane's `legion claude-bridge` is that shim's.
+child_running() {
+  local want child seen
+  local -a hits=() walked=()
+  want=$(native_program "$2") || {
+    printf '%s\n' "$want"
+    return 1
+  }
+  for child in $(proc_children "$1"); do
+    seen=$(readlink "/proc/$child/exe" 2>/dev/null || :)
+    walked+=("$child ${seen:-(unreadable)}")
+    [ "$seen" != "$want" ] || hits+=("$child")
+  done
+  if [ "${#hits[@]}" = 1 ]; then
+    printf '%s\n' "${hits[0]}"
+    return 0
+  fi
+  printf '%s children of %s run %s; its children: %s\n' "${#hits[@]}" "$1" "$want" "$(IFS=,; printf '%s' "${walked[*]:-none}")"
+  return 1
+}
+
+# omp_program PIN prints the program a Legion process started from this shell's environment runs
+# for `omp_invocation: mise x PIN -- omp`: LEGION_OMP_PATH's real path when the environment sets
+# it, since it outranks the invocation (ResolveInvocation, packages/daemon/internal/omplaunch), and
+# PIN's own bin/omp otherwise, refused when it is a script (native_program). A rig whose daemon runs
+# with LEGION_OMP_PATH unset names PIN's bin/omp itself.
+omp_program() {
+  if [ -n "${LEGION_OMP_PATH:-}" ]; then
+    native_program "$LEGION_OMP_PATH"
+  else
+    native_program "$(mise where "$1")/bin/omp"
+  fi
 }
