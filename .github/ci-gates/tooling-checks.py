@@ -10,6 +10,16 @@ GATE = gate("tooling_checks", TOOLING_JOB, reads=CLAUDE_ENVOY_BUILD + reads(
                         f"{at(TOOLING_JOB, 'Typecheck the e2e scripts and their tests')} compile tests that import "
                         "@legion/test-fixtures"),
     ("scripts/dispatch/**", f"{at(TOOLING_JOB, 'Lint the Dispatch census script')} and typecheck"),
+    # The census builds the browser's schema through the proof editor's headless entry, with the
+    # typed blocks of the engine's manifest, and rebuilds each tree with the editor's own builder,
+    # so its typecheck compiles them, and the upstream declarations in place of the upstream sources.
+    ("packages/proof-editor/src/**", "`scripts/dispatch/display-read-census.ts#createHeadlessProof` and `scripts/dispatch/display-read-census.ts#documentFromJSON` "
+                                     "import packages/proof-editor/src/lib-headless.ts and packages/proof-editor/src/document-json.ts by path, and "
+                                     f"{at(TOOLING_JOB, 'Typecheck the Dispatch census script')} compiles them with the modules of that directory the first imports"),
+    ("packages/proof-editor/upstream/**", f"{at(TOOLING_JOB, 'Typecheck the Dispatch census script')} compiles these declarations in place of the upstream "
+                                          "modules packages/proof-editor/src/lib-headless.ts imports, which scripts/dispatch/tsconfig.json paths map here"),
+    (f"{ENVOY}/internal/dispatch/pmdoc/schema/blocks.json", "`scripts/dispatch/display-read-census.ts#blockManifest` imports it, and "
+                                                             f"{at(TOOLING_JOB, 'Typecheck the Dispatch census script')} compiles it (resolveJsonModule)"),
     ("scripts/github-apps/**", f"{at(TOOLING_JOB, 'Lint the GitHub App registration script')} and typecheck"),
     ("scripts/sessions/**", f"{at(TOOLING_JOB, 'Lint the session message-wait script')} and typecheck; the suite "
                             f"itself is {SESSIONS_JOB}'s"),

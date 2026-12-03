@@ -8,7 +8,17 @@
     "allowImportingTsExtensions": true,
     "resolveJsonModule": true,
     "types": ["bun"],
-    "skipLibCheck": true
+    "skipLibCheck": true,
+    // The proof editor's headless entry, which the census draws the browser's schema from, reads
+    // its pinned upstream sources, which tsc cannot check, through the declarations the editor's
+    // own typecheck reads (packages/proof-editor/tsconfig.check.json). The DOM it draws in and
+    // the serializer it draws with are the editor's own dependencies, which no package of this
+    // directory declares, so both resolve where the editor's do, at runtime as in the typecheck.
+    "paths": {
+      "proof-sdk-upstream/src/*": ["../../packages/proof-editor/upstream/*"],
+      "happy-dom": ["../../packages/proof-editor/node_modules/happy-dom"],
+      "prosemirror-model": ["../../packages/proof-editor/node_modules/prosemirror-model"]
+    }
   },
   "include": ["**/*.ts"]
 }

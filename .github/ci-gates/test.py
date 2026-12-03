@@ -46,6 +46,17 @@ GATE = gate("test", "test", runs=[
                                                          "`scripts/dispatch/__tests__/display-read-census.test.ts#OPENAPI` reads it, "
                                                          f"which {at('test', 'Test the Dispatch census script')} runs"),
     ("scripts/dispatch/**", at("test", "Test the Dispatch census script")),
+    # The census classes each tree as the browser draws it: it builds the proof editor's schema
+    # through the editor's headless entry, with the typed blocks of the engine's manifest, and
+    # rebuilds each tree with the editor's own builder, so what that entry loads is read here too.
+    ("packages/proof-editor/src/**", "`scripts/dispatch/display-read-census.ts#createHeadlessProof` and `scripts/dispatch/display-read-census.ts#documentFromJSON` "
+                                     "import packages/proof-editor/src/lib-headless.ts and packages/proof-editor/src/document-json.ts by path, and the first "
+                                     f"imports the modules of that directory beside it, which {at('test', 'Test the Dispatch census script')} loads"),
+    ("packages/proof-editor/tsconfig.json", "Bun resolves the upstream modules packages/proof-editor/src/lib-headless.ts imports through its paths, "
+                                            "into the sources the job's bun install unpacks from the editor's tarball, when "
+                                            f"{at('test', 'Test the Dispatch census script')} loads `scripts/dispatch/display-read-census.ts#createHeadlessProof`"),
+    (f"{ENVOY}/internal/dispatch/pmdoc/schema/blocks.json", "`scripts/dispatch/display-read-census.ts#blockManifest` imports the typed blocks the browser's "
+                                                             f"engine is built with, which {at('test', 'Test the Dispatch census script')} loads"),
     ("scripts/approval-eval/**", at("test", "Test the approval-eval statistics")),
     ("scripts/search-measure/**", f"{at('test', 'Test the search-measure helpers')}: pg_test.py imports pg.py; stream_test.py imports harvest.py, load_fixture.py, corpus.py, dispatch_read.py and pg.py; measure_test.py runs run_search.py and analyze.py against a stand-in Dispatch; quality_set_test.py checks score_set.py and the frozen-set reader; quality_run_test.py checks saved runs against a stand-in Dispatch; quality_score_test.py checks measures, comparisons and item exclusions; quality_judge_test.py checks judge prompts, gateway calls and judgments versions; quality_outcome_test.py checks the production command, baseline comparisons and date exclusions; quality_gate_test.py checks both modes, verdict thresholds, rank losses and record history"),
     (f"{ENVOY}/scripts/fixtures/pg-url.json", f"{at('test', 'Test the search-measure helpers')}: `scripts/search-measure/pg_test.py#CORPUS` reads it"),

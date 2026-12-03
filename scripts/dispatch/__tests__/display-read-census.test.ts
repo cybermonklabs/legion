@@ -16,6 +16,7 @@ import {
   canonicalTree,
   censusReport,
   classify,
+  classifyBatch,
   type Group,
   get,
   isSubsequence,
@@ -70,10 +71,17 @@ describe("the display read census classes a text", () => {
     expect([...new Set(cases.map((one) => one.class))].sort()).toEqual([...CLASSES].sort());
   });
 
-  test("the readers themselves made every case but the two the fixture says are written", () => {
+  test("the readers themselves made every case but the nine the fixture says are written", () => {
     expect(cases.filter((one) => one.from === "written").map((one) => one.class)).toEqual([
       "format differs",
       "Go cannot read it",
+      "Go loses text",
+      "Go loses text",
+      "Go loses text",
+      "a target differs",
+      "a target differs",
+      "a target differs",
+      "a target differs",
     ]);
   });
 
@@ -157,7 +165,7 @@ describe("the comparison the classes rest on", () => {
     expect(canonicalTree(table([]))).not.toBe(canonicalTree(table([cell("left"), cell("right")])));
   });
 
-  test("the visible text is every text node's text, run together", () => {
+  test("the visible text is the text content of the DOM the browser's schema draws, where a hard break adds nothing", () => {
     expect(
       visibleText({
         type: "doc",
@@ -229,11 +237,16 @@ describe("the report", () => {
   });
 
   test("a class that must be empty is reported text by text", () => {
-    expect(report.defects.map((row) => row.class).sort()).toEqual([
+    const mustBeEmpty: TextClass[] = [
       "Go cannot read it",
       "Go loses text",
+      "a target differs",
       "the text differs both ways",
-    ]);
+    ];
+    expect([...new Set(report.defects.map((row) => row.class))].sort()).toEqual(mustBeEmpty);
+    expect(report.defects.map((row) => row.id)).toEqual(
+      cases.filter((one) => mustBeEmpty.includes(one.class)).map((one) => one.id)
+    );
   });
 
   test("the requests, the reading time and the refused units come from the units read", () => {
@@ -663,5 +676,91 @@ describe("each unit kind the fix adds reads the text of its own field", () => {
       ["handoff/handoff-1/proof/0", "bun test scripts/dispatch passed"],
     ]);
     expect(new Set(record.texts.map((stored) => stored.group))).toEqual(new Set(["handoff-field"]));
+  });
+});
+
+describe("the scan's hits, each classed in the mode it was found in", () => {
+  test("a markdown that loses text in its version reading alone is Go loses text for its versions and in no class for its comment", () => {
+    const hash = "hash-of-the-markdown";
+    const markdown = "Shipped in two steps.";
+    const holders: readonly { hash: string; id: string; group: Group }[] = [
+      { hash, id: "version/doc-1/1", group: "document-version" },
+      { hash, id: "comment/comment-1", group: "comment" },
+      { hash, id: "version/doc-2/3", group: "document-version" },
+    ];
+    const shown: PmNode = {
+      type: "doc",
+      content: [{ type: "paragraph", content: [{ type: "text", text: markdown }] }],
+    };
+    // Go's dumps of that markdown at the base and at the head: the head's version reading is
+    // emptied, as the scan's control plants a loss in one mode.
+    type Dump = Record<"display" | "display_version", PmNode>;
+    const base: Dump = { display: shown, display_version: shown };
+    const head: Dump = { display: shown, display_version: { type: "doc", content: [] } };
+    const field = (group: Group) =>
+      readingMode(group) === "version" ? "display_version" : "display";
+    const hits = holders.filter(
+      (holder) =>
+        canonicalTree(base[field(holder.group)]) !== canonicalTree(head[field(holder.group)])
+    );
+    // hits-corpus.jsonl holds, in the corpus's own form, one holder for each (hash, mode) that is
+    // a hit, since classifyBatch picks each text's trees from its group.
+    const picked = new Map<string, (typeof holders)[number]>();
+    for (const hit of hits) {
+      const key = `${hit.hash} ${readingMode(hit.group)}`;
+      if (!picked.has(key)) picked.set(key, hit);
+    }
+    const hitsCorpus = corpusOf("hits-corpus", [
+      {
+        unit: "hits-0",
+        texts: [...picked.values()].map(({ id, group }) => ({ id, group, markdown })),
+        requests: 0,
+        at: 0,
+        ms: 0,
+      },
+    ]);
+    // The batch the census's readers write for that corpus: the browser's reading and Go's head
+    // dump, a line for each text it holds.
+    const places = [...storedTexts(hitsCorpus)].map(({ id, group }) => ({ id, group }));
+    const browser: PmNode = {
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          attrs: { blockId: "b-000001" },
+          content: [{ type: "text", text: markdown }],
+        },
+      ],
+    };
+    const batch = mkdtempSync(join(scratch, "hits-batch-"));
+    const lines = (line: (id: string) => object) =>
+      places.map(({ id }) => `${JSON.stringify(line(id))}\n`).join("");
+    writeFileSync(
+      join(batch, "engine.jsonl"),
+      lines((id) => ({ id, md: { pm: browser } }))
+    );
+    writeFileSync(
+      join(batch, "engine-readonly.jsonl"),
+      lines((id) => ({ id, md_readonly: { pm: browser } }))
+    );
+    writeFileSync(
+      join(batch, "go-dump.jsonl"),
+      lines((id) => ({ id, ...head }))
+    );
+    // The record maps each class back to every holder of that hash in that mode.
+    const keyOf = new Map([...picked].map(([key, holder]) => [holder.id, key]));
+    const classOf = new Map(
+      classifyBatch(places, batch).map((one) => [keyOf.get(one.id), one.class])
+    );
+    const classes = Object.fromEntries(
+      holders.flatMap((holder) => {
+        const found = classOf.get(`${holder.hash} ${readingMode(holder.group)}`);
+        return found === undefined ? [] : [[holder.id, found]];
+      })
+    );
+    expect(classes).toEqual({
+      "version/doc-1/1": "Go loses text",
+      "version/doc-2/3": "Go loses text",
+    });
   });
 });

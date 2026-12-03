@@ -77,29 +77,43 @@ bun scripts/dispatch/display-read-census.ts --no-fetch      # minutes: class wha
 bun scripts/dispatch/display-read-census.ts --no-fetch --json
 ```
 
-It reads comments, the messages on issues, each ask's question, option labels and descriptions,
-answer text and resolution reason, each document's approval reason, each architecture component's
-prose, and every version of every document. Dispatch is resolved as for the ask census, with
-`sessionDispatchSettings`, so it reads with the session's own agent token.
+It reads comments and the messages on issues, and every body an edit replaced of each; each ask's
+question, option labels and descriptions, answer text and resolution reason, and each earlier
+wording and earlier answer of each ask; the comments and asks of each project document that
+belongs to no issue; each document's approval reason and every review's reason; each
+architecture component's prose and each issue's reason for touching no component; each priority's
+description; each check result's observed text; each string of each handoff's body; and every
+version of every document, the newest one also as the document's head. `DISPLAY_TREE_FIELDS` in
+the script maps every display tree of the server's OpenAPI document to the group that reads its
+stored text, or names why the census reads none (a broadcast's body, which only the person scope
+lists; a tree drawn from no stored text; a copy of a text the census reads at its source; a field
+that holds no tree), and the census test fails on a tree it does not map. Dispatch is resolved as
+for the ask census, with `sessionDispatchSettings`, so it reads with the session's own agent
+token.
 
 Three rules of the recipe are in the script and not negotiable: a version is read with
 `GET /api/v1/artifacts/{id}/versions/{n}`, never `/text`, which renders the live tree again; each
 project's issues come from one unpaged `GET /api/v1/issues?project=`, because offset paging
 repeats and skips issues while others write; and a network failure or a 5xx is retried. It sends
-**at most five requests a second**, eight in flight, so a pass over a deployment of some three
-thousand issues takes between one and a half and two hours.
+**at most five requests a second**, eight in flight, so a pass costs about a fifth of a second for
+each unit: a deployment of some three thousand issues took between one and a half and two hours,
+and one whose lists name a hundred thousand issue and document units and two hundred thousand
+versions takes more than a day.
 
 The corpus is written under `$TMPDIR` (`--work`, `--corpus`) and **is never committed**: it is
-production's prose. It doubles as the resume file. Each unit of work - one list, one version - is
-appended as one JSONL line as it lands, and a pass started again skips every unit already in it,
-so an outage an hour in costs the hour and not the pass. INFRA-172's first pass lost 689 requests
-to an outage and was discarded.
+production's prose. It doubles as the resume file. Each unit of work - one list, one item, one
+version - is appended as one JSONL line as it lands, and a pass started again reads only the units
+with no line yet and the units whose newest line failed, so an outage an hour in costs the hour and
+not the pass. `--fetch-only` exits 1 and prints `census: <n> units failed` while a unit's newest
+line failed, and 0 once none has. INFRA-172's first pass lost 689 requests to an outage and was
+discarded.
 
 Both readings come from the readers themselves, through the pmdoc differential's harnesses
 (`packages/envoy/internal/dispatch/pmdoc/gen/differential.ts` and that package's
-`TestDifferentialDump`): a document version is held to the editing engine in `DisplayVersion`, and
-every other stored text to the read-only engine in `DisplayLatest`, which is the pairing the
-differential's own cross-reader gates use. Trees are compared with their block ids ignored.
+`TestDifferentialDump`): a past document version is held to the editing engine in
+`DisplayVersion`, and every other stored text, a document's head among them, to the read-only
+engine in `DisplayLatest`, which is the pairing the differential's own cross-reader gates use.
+Trees are compared with their block ids ignored.
 
 Classing is the long half of a run - hours over a hundred thousand texts on two cores, where
 reading them takes one - so it is done once. Every text classed is appended to `verdicts.jsonl`
@@ -110,11 +124,16 @@ again, which is what a change to either reader, or to the classes, calls for; th
 directories hold the readings and can be deleted whenever the disk is wanted back.
 
 Each text falls in one class, defined in the script's opening comment: **the two agree**, **format
-differs** (one visible text, two trees), **the browser lost text** (the browser's visible text is
-Go's with characters deleted), **Go loses text** (the other way round, which must never happen),
-**the text differs both ways**, **the browser cannot read it** (the engine threw) and **Go cannot
-read it**. A *group* is where the text is stored. The report gives every class, its split by
-group, every group's total, the requests the pass made and how long it took.
+differs** (one visible text and the same targets, two trees), **a target differs** (one visible
+text, and a link or a picture whose destination, text or place differs, which must never happen),
+**the browser lost text** (the browser's visible text is Go's with characters deleted), **Go loses
+text** (the other way round, which must never happen), **the text differs both ways** (which must
+never happen either), **the browser cannot read it** (the engine threw) and **Go cannot read it**.
+The visible text is the text content of the DOM the browser's schema draws from the tree, as the
+browser reads a document (`packages/proof-editor/src/document-reading.ts`), with each picture's
+alt text in its place, so an `html` node's value and a footnote reference's label count. A
+*group* is where the text is stored. The report gives every class, its split by group, every
+group's total, the requests the pass made and how long it took.
 
 `--check-no-stored-text FILE...` is the guard that keeps production's words out of the repository.
 It refuses a file that holds, run together with its whitespace collapsed, the first 64 characters
@@ -122,15 +141,16 @@ of any paragraph of any text the census read, and names the text it came from; i
 and 0 on none. It reads the corpus and nothing else, so it needs a pass to have been run.
 
 `__tests__/display-read-census.test.ts` holds the classing to
-`__fixtures__/display-read-census.json`: ten texts written for the purpose, eight of them with the
-trees this repository's own two readers made of them, and the two pairs no text produced written
-by hand, plus the stored texts and files the guard is tested on.
+`__fixtures__/display-read-census.json`: seventeen texts written for the purpose, eight of them
+with the trees this repository's own two readers made of them, and nine pairs no text produced
+written by hand (`from: "written"`, each with its `why`), plus the stored texts and files the guard
+is tested on. It also holds each unit kind's read to an answer of its route, under
+`__fixtures__/census-*.json`, each captured from production with every id, key, login and text
+replaced by a neutral one.
 
-The fixture is generated, not written by hand: `/legion/scratch/tmp/drc-probe/fixture.ts` on the
-pod that ran the census holds the texts and calls `classifyCorpus` and `classifyBatch`, then
-writes the JSON; `bun fixture.ts` followed by `bunx biome check --write scripts/dispatch` gives
-back the committed file byte for byte. It stays scratch and out of the tree; its whole input is
-the fixture's own `markdown` and `why` fields, so it can be written again from them.
+The eight readers' cases were generated by a scratch script that held their texts and called
+`classifyCorpus` and `classifyBatch`; its whole input is those cases' own `markdown` and `why`
+fields, so they can be generated again from them. The nine written cases are written by hand.
 
 ## Comment delivery
 

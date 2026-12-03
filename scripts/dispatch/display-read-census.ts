@@ -37,11 +37,22 @@
 // an attribute whose value is null counting as absent) and its marks (ordered by type and
 // attributes, as pmdoc.FromJSON sorts them); a table's short body rows are first padded to the
 // header's width, the canonicalisation Parse does and the engine does not. A reading's *visible
-// text* is every `text` node's text, in document order, run together.
+// text* is what a reader is shown of it: the text content of the DOM the browser's schema draws of
+// the tree in a happy-dom document, as the proof editor's `readDocument` draws a document
+// (packages/proof-editor/src/document-reading.ts), each image drawn as its alt in its place, since
+// Dispatch shows a picture's alt as its caption beside it. A walk over the `text` nodes would miss
+// what the schema draws from an attribute: an `html` node's value, a footnote reference's label.
+// A reading's *targets* are, in document order, each link mark's `href` with the visible text of
+// the run it covers and where that run starts in the visible text, and each image's `src` with its
+// alt and where that alt starts.
 //
 //   - **the two agree** - the two trees are the same tree.
-//   - **format differs** - the trees differ and the visible text is the same character for
-//     character: the same words, drawn as other blocks or marks.
+//   - **format differs** - the trees differ, the visible text is the same character for character
+//     and so are the targets: the same words with the same links and pictures, drawn as other
+//     blocks or marks.
+//   - **a target differs** - the visible text is the same and the targets are not: the reader is
+//     sent elsewhere, or by other characters, or shown another picture, though every character is
+//     the same. This class must be empty too.
 //   - **the browser lost text** - the browser's visible text is Go's with characters deleted (a
 //     proper subsequence of it): Go shows everything the browser showed and more. A directive the
 //     browser's tokenizer swallows and the display read draws as its literal fence lines lands
@@ -52,10 +63,12 @@
 //   - **the text differs both ways** - neither visible text is a subsequence of the other, so each
 //     reader holds text the other does not. A Go loss hides here too, which is why it is reported
 //     beside "Go loses text" and must be empty as well.
-//   - **the browser cannot read it** - the engine threw on the text. There is nothing to hold Go
-//     to; the throw is the browser's own.
-//   - **Go cannot read it** - the display read gave no tree Go's own schema holds. ReadForDisplay
-//     never refuses, so this stands for a tree `Node.JSON` would not write, and is a defect too.
+//   - **the browser cannot read it** - the engine threw on the text, or gave a tree its own schema
+//     cannot hold. There is nothing to hold Go to; the throw is the browser's own.
+//   - **Go cannot read it** - the display read gave no tree Go's own schema holds, or one the
+//     browser's schema cannot hold, so no reader is shown it. ReadForDisplay never refuses, so this
+//     stands for a tree `Node.JSON` would not write, or one the browser has no node for, and is a
+//     defect too.
 //
 // A *group* is where the text is stored: a comment's body and an issue message's body, each now or
 // before an edit; an ask's question and an option's label or description, each now or before an
@@ -126,17 +139,27 @@ import {
 import { dirname, join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { parseArgs } from "node:util";
+import { Window } from "happy-dom";
+import { DOMSerializer, type Node as ProseMirrorNode } from "prosemirror-model";
 import {
   HANDOFF_BODIES_MAX_IDS,
   POST_HISTORY_PAGE_LIMIT,
 } from "../../packages/contracts/src/dispatch-api-constants";
 import { outage } from "../../packages/contracts/src/http-status";
+import blockManifest from "../../packages/envoy/internal/dispatch/pmdoc/schema/blocks.json" with {
+  type: "json",
+};
 import type { ActiveDispatchConfig } from "../../packages/envoy-client/src/dispatch-config";
 import { DISPATCH_TOOL_DEADLINE_MS } from "../../packages/envoy-client/src/dispatch-http";
 import {
   sessionConfigFile,
   sessionDispatchSettings,
 } from "../../packages/envoy-client/src/session-settings";
+import { documentFromJSON } from "../../packages/proof-editor/src/document-json";
+import {
+  type BlockSchema,
+  createHeadlessProof,
+} from "../../packages/proof-editor/src/lib-headless";
 
 /** The repository this script stands in, whose pmdoc harnesses it runs. */
 const REPO = join(import.meta.dir, "..", "..");
@@ -178,6 +201,7 @@ export type Group = (typeof GROUPS)[number];
 export const CLASSES = [
   "the two agree",
   "format differs",
+  "a target differs",
   "the browser lost text",
   "Go loses text",
   "the text differs both ways",
@@ -1501,16 +1525,131 @@ export function canonicalTree(node: PmNode): string {
   return JSON.stringify(canonicalNode(padShortRows(node)));
 }
 
-/** Every `text` node's text, in document order, run together: what a reader is shown, without the
- * blocks and marks it is shown in. */
-export function visibleText(node: PmNode): string {
+/** The typed blocks of the manifest the browser's engine is built with (gen/differential.ts):
+ * JSON widens each attribute's kind to a string where BlockSchema names the kinds it takes. */
+const BLOCK_SCHEMA = blockManifest as unknown as BlockSchema;
+/** The browser's schema: the proof editor's, with those typed blocks. The editing engine and the
+ * read-only engine share it. */
+const BROWSER_SCHEMA = (await createHeadlessProof({ blockSchema: BLOCK_SCHEMA })).schema;
+
+/** The attribute that names the target a drawn link or image stands for. */
+const TARGET = "data-census-target";
+const ELEMENT_NODE = 1;
+const TEXT_NODE = 3;
+const CDATA_SECTION_NODE = 4;
+
+/** A link a reader follows, or a picture a reader is shown, with the visible text it stands on and
+ * where that text starts in the visible text. */
+type Target =
+  | { readonly href: string; readonly start: number; readonly text: string }
+  | { readonly src: string; readonly start: number; readonly alt: string };
+
+/** What a reader is shown of one tree: its visible text, and its targets in document order. */
+interface Shown {
+  readonly text: string;
+  readonly targets: readonly Target[];
+}
+
+/** The window the trees are drawn in, made on the first drawing, so a run that only reads
+ * production draws nothing. */
+let drawingWindow: Window | undefined;
+
+/**
+ * What a reader is shown of `tree`, null where the browser's schema cannot hold it: the text
+ * content of the DOM that `DOMSerializer.fromSchema` draws of it, as the proof editor's
+ * `readDocument` draws a document (packages/proof-editor/src/document-reading.ts), and the targets
+ * in that text. The tree is rebuilt as the browser rebuilds a tree the server sent, through the
+ * proof editor's `documentFromJSON`, which refuses a node or a mark type the schema does not
+ * carry. `Schema.nodeFromJSON` would refuse every picture with no title, whose `title` both
+ * readers write null where the schema declares a string
+ * (packages/proof-editor/src/document-json.ts). The schema's drawing is kept but for two changes,
+ * which add no character the schema does not draw but the caption: an image is drawn as a span of
+ * its alt, since Dispatch shows that alt as the picture's caption beside it while an `<img>` holds
+ * no text, and a link mark's element is drawn inside a span, so that the walk knows where each
+ * target's text starts and ends.
+ */
+function shown(tree: PmNode): Shown | null {
+  let doc: ProseMirrorNode;
+  try {
+    doc = documentFromJSON(BROWSER_SCHEMA, tree);
+  } catch {
+    return null;
+  }
+  drawingWindow ??= new Window();
+  // happy-dom's document is a DOM document under happy-dom's own types.
+  const document = drawingWindow.document as unknown as Document;
+  const drawn: ({ readonly href: string } | { readonly src: string; readonly alt: string })[] = [];
+  const schemaDrawing = DOMSerializer.fromSchema(BROWSER_SCHEMA);
+  const serializer = new DOMSerializer(
+    {
+      ...schemaDrawing.nodes,
+      image: (node) => {
+        const alt = typeof node.attrs.alt === "string" ? node.attrs.alt : "";
+        const index = drawn.push({ src: String(node.attrs.src), alt }) - 1;
+        return ["span", { [TARGET]: String(index) }, alt];
+      },
+    },
+    {
+      ...schemaDrawing.marks,
+      link: (mark, inline) => {
+        const index = drawn.push({ href: String(mark.attrs.href) }) - 1;
+        return ["span", { [TARGET]: String(index) }, schemaDrawing.marks.link(mark, inline)];
+      },
+    }
+  );
+  const root = document.createElement("div");
+  // The commonmark preset's inline `html` node draws its element from `globalThis.document`
+  // rather than from the document the serializer hands its `toDOM`, so the drawing's document is
+  // the global one while it draws, and what was there before is put back.
+  const held = Object.getOwnPropertyDescriptor(globalThis, "document");
+  Object.defineProperty(globalThis, "document", {
+    configurable: true,
+    writable: true,
+    value: document,
+  });
+  try {
+    root.appendChild(serializer.serializeFragment(doc.content, { document }));
+  } finally {
+    if (held === undefined) Reflect.deleteProperty(globalThis, "document");
+    else Object.defineProperty(globalThis, "document", held);
+  }
+  // The root's text content, walked node by node so that each target's place in it is known.
   const parts: string[] = [];
-  const walk = (current: PmNode): void => {
-    if (typeof current.text === "string") parts.push(current.text);
-    for (const child of current.content ?? []) walk(child);
+  let length = 0;
+  const places: { index: number; start: number; end: number }[] = [];
+  const walk = (element: Element): void => {
+    const tag = element.getAttribute(TARGET);
+    const place = tag === null ? undefined : { index: Number(tag), start: length, end: length };
+    if (place !== undefined) places.push(place);
+    for (const child of element.childNodes) {
+      if (child.nodeType === TEXT_NODE || child.nodeType === CDATA_SECTION_NODE) {
+        const data = child.textContent ?? "";
+        parts.push(data);
+        length += data.length;
+      } else if (child.nodeType === ELEMENT_NODE) {
+        // A node of the element type is an element.
+        walk(child as Element);
+      }
+    }
+    if (place !== undefined) place.end = length;
   };
-  walk(node);
-  return parts.join("");
+  walk(root);
+  const text = parts.join("");
+  return {
+    text,
+    targets: places.map(({ index, start, end }): Target => {
+      const target = drawn[index];
+      return "href" in target
+        ? { href: target.href, start, text: text.slice(start, end) }
+        : { src: target.src, start, alt: target.alt };
+    }),
+  };
+}
+
+/** What a reader is shown of `tree`, without the blocks, marks and targets it is shown in; null
+ * where the browser's schema cannot hold it. */
+export function visibleText(tree: PmNode): string | null {
+  return shown(tree)?.text ?? null;
 }
 
 /** Whether `part` is `whole` with characters deleted, equality included: one pass over each, and
@@ -1526,14 +1665,23 @@ export function isSubsequence(part: string, whole: string): boolean {
 }
 
 export function classify(reading: TextReading): TextClass {
+  // The browser's tree is judged first, and a tree the browser's schema cannot hold is no reading.
   if (reading.browser === null) return "the browser cannot read it";
+  const browser = shown(reading.browser);
+  if (browser === null) return "the browser cannot read it";
   if (reading.go === null) return "Go cannot read it";
+  const go = shown(reading.go);
+  if (go === null) return "Go cannot read it";
   if (canonicalTree(reading.go) === canonicalTree(reading.browser)) return "the two agree";
-  const go = visibleText(reading.go);
-  const browser = visibleText(reading.browser);
-  if (go === browser) return "format differs";
-  if (isSubsequence(browser, go)) return "the browser lost text";
-  if (isSubsequence(go, browser)) return "Go loses text";
+  if (go.text === browser.text) {
+    // Over the same visible text, the same entries mean the same characters carry the same
+    // targets.
+    return JSON.stringify(go.targets) === JSON.stringify(browser.targets)
+      ? "format differs"
+      : "a target differs";
+  }
+  if (isSubsequence(browser.text, go.text)) return "the browser lost text";
+  if (isSubsequence(go.text, browser.text)) return "Go loses text";
   return "the text differs both ways";
 }
 
@@ -1792,6 +1940,7 @@ export function censusReport(
   const empty: readonly TextClass[] = [
     "Go loses text",
     "the text differs both ways",
+    "a target differs",
     "Go cannot read it",
   ];
   const ends = spent.map((unit) => unit.at);
