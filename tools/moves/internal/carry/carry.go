@@ -95,7 +95,7 @@ func Run(ctx context.Context, o Options, stdout io.Writer) (Result, error) {
 	baseSide, headSide := base, head
 	if len(moves) > 0 {
 		if baseSide, err = transform.Compose(ctx, r, base+"^{tree}", moves); err != nil {
-			return result, baseTransformRefusal(ctx, r, base, upstream, o, err)
+			return result, baseTransformRefusal(ctx, r, base, upstream, target, co.Root(), o, err)
 		}
 		if headSide, err = transform.Compose(ctx, r, head+"^{tree}", moves); err != nil {
 			return result, fmt.Errorf("T(H), the branch head %s with the moves applied: %w", gitx.Short(head), err)
@@ -140,7 +140,9 @@ func Run(ctx context.Context, o Options, stdout io.Writer) (Result, error) {
 // baseTransformRefusal identifies a refusal while transforming B as a merge-base problem and
 // gives the branch author the carry to the move's parent, P, that clears it: B cannot take a map
 // that main took at P, so carrying to P first moves the merge base to a tree the map applies to.
-func baseTransformRefusal(ctx context.Context, r *gitx.Repo, base, upstream string, o Options, err error) error {
+// When P cannot take the map either, no tree the map applies to exists, and only a merge by hand
+// carries the branch.
+func baseTransformRefusal(ctx context.Context, r *gitx.Repo, base, upstream, target, root string, o Options, err error) error {
 	var original *refuse.Refusal
 	m, mapped := transform.FailedMap(err)
 	if !mapped || !errors.As(err, &original) {
@@ -155,19 +157,21 @@ func baseTransformRefusal(ctx context.Context, r *gitx.Repo, base, upstream stri
 	}
 	refusal := *original
 	refusal.Reason = fmt.Sprintf("the merge base %s cannot take map %s: %s", gitx.Short(base), m.ID, original.Reason)
+	quotedRoot := vcs.ShellQuoted(root)
 	if _, applyErr := transform.Apply(ctx, r, parent+"^{tree}", m); applyErr != nil {
-		refusal.Next = fmt.Sprintf("merge %s, the parent of the commit that added map %s, into your branch by hand (git merge %s), then run legion-carry again", gitx.Short(parent), m.ID, gitx.Short(parent))
+		refusal.Next = fmt.Sprintf("legion-carry cannot carry this branch across map %s, which %s itself does not take: merge %s by hand (git -C %s merge %s) and resolve the conflicts", m.ID, gitx.Short(parent), target, quotedRoot, vcs.ShellQuoted(target))
 		return &refusal
 	}
-	first := "legion-carry " + gitx.Short(parent)
+	carry := "legion-carry -C " + quotedRoot
+	first := carry
 	if o.Base != "" {
-		first = "legion-carry --base " + o.Base + " " + gitx.Short(parent)
+		first += " --base " + vcs.ShellQuoted(o.Base)
 	}
-	second := "legion-carry"
+	second := carry
 	if o.Target != "" {
-		second += " " + o.Target
+		second += " " + vcs.ShellQuoted(o.Target)
 	}
-	refusal.Next = first + " && " + second
+	refusal.Next = first + " " + gitx.Short(parent) + " && " + second
 	return &refusal
 }
 

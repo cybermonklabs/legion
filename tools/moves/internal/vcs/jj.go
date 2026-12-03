@@ -46,7 +46,7 @@ func (j *jjCheckout) one(ctx context.Context, revset, template string) (string, 
 	return lines[0], nil
 }
 
-func (j *jjCheckout) quotedRoot() string { return shellQuoted(j.root) }
+func (j *jjCheckout) quotedRoot() string { return ShellQuoted(j.root) }
 
 func nulPaths(listed string) []string {
 	var paths []string

@@ -192,7 +192,8 @@ Each refusal prints `legion-carry: REFUSED [<kind>]: <subject>: <reason>`, then 
 A `--base` run also prints the base's commits the target does not hold, which it treats as already in the target.
 Checkout discovery and Git-store command errors quote paths, arguments and command output with ASCII escapes, for example `caf\u00e9`.
 The commands in `Next:` keep the original path characters so that you can paste them into your shell.
-A refusal while transforming B says it is about the merge base and gives `legion-carry [--base <B>] <P> && legion-carry [<target>]` with the run's own `--base` and target, where P is the parent of the commit that added the map; carrying to P first moves the merge base past it.
+A refusal while transforming B says it is about the merge base and gives `legion-carry -C <root> [--base <B>] <P> && legion-carry -C <root> [<target>]` with the run's own checkout, `--base` and target, where P is the parent of the commit that added the map; carrying to P first moves the merge base past it.
+When P itself cannot take the map, no tree the map applies to exists, and the refusal says to merge the target by hand.
 A `go_decl_extract` parses the tree, discovers moved declarations, analyzes the move, then generates edits.
 Each stage lists every offending line it finds before the next stage; the carry transforms B before it transforms H.
 It refuses the breakages it models; a rarer one, such as an anonymous struct type with unexported fields inside a moved declaration, shows as a `go build` or `go vet` error in the carried tree, so build and vet after carrying across a Go move.

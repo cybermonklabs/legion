@@ -28,7 +28,7 @@ func (g *gitCheckout) git(ctx context.Context, args ...string) (string, error) {
 	return run(ctx, g.root, "git", append([]string{"-C", g.root}, args...)...)
 }
 
-func (g *gitCheckout) quotedRoot() string { return shellQuoted(g.root) }
+func (g *gitCheckout) quotedRoot() string { return ShellQuoted(g.root) }
 
 // undo is how to return the tree after a failure once the carry began writing: it began from a
 // tree with no change at all (Refuse), so a hard reset drops only what it wrote, the merge state

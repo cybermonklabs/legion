@@ -2,6 +2,7 @@ package carry_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"slices"
@@ -423,12 +424,41 @@ func TestCarryExplainsMoveBaseRefusal(t *testing.T) {
 
 	o := runCarry(t, carry.Options{Dir: dir, Target: "main"})
 	refused(t, o, "unkeyed-literal", dir, head, "")
+	carryHere := "legion-carry -C '" + dir + "'"
 	testrepo.Contains(t, "the base refusal", o.printed,
 		"merge base "+gitx.Short(base),
-		"Next: legion-carry "+gitx.Short(fixed)+" && legion-carry main")
+		"Next: "+carryHere+" "+gitx.Short(fixed)+" && "+carryHere+" 'main'")
 
 	withBase := runCarry(t, carry.Options{Dir: dir, Target: "main", Base: base})
 	refused(t, withBase, "unkeyed-literal", dir, head, "")
 	testrepo.Contains(t, "the base refusal of a --base run", withBase.printed,
-		"Next: legion-carry --base "+base+" "+gitx.Short(fixed)+" && legion-carry main")
+		"Next: "+carryHere+" --base '"+base+"' "+gitx.Short(fixed)+" && "+carryHere+" 'main'")
+}
+
+func TestCarryMergeBaseRefusalWithoutACarryableParent(t *testing.T) {
+	testrepo.Isolate(t)
+	broken := extractBase()
+	broken[modelDir+"/caller.go"] = "package model\n\nfunc newAnchor() Anchor { return Anchor{\"x\", 3, \"y\"} }\n"
+	dir := testrepo.Init(t, broken)
+	base := testrepo.Git(t, dir, "rev-parse", "HEAD")
+	data, err := json.MarshalIndent(anchorsMap(), "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	upstream := testrepo.Commit(t, dir, map[string]string{
+		manifest.RegistryDir + "/" + anchorsID + "/manifest.json": string(data) + "\n",
+	}, nil, "add a map its own tree does not take")
+	testrepo.Git(t, dir, "update-ref", "refs/heads/main", upstream)
+	testrepo.Git(t, dir, "checkout", "-q", "-b", "branch", base)
+	head := testrepo.Commit(t, dir, map[string]string{"notes.txt": "branch work\n"}, nil, "branch work")
+
+	o := runCarry(t, carry.Options{Dir: dir, Target: "main"})
+	refused(t, o, "unkeyed-literal", dir, head, "")
+	testrepo.Contains(t, "the base refusal", o.printed,
+		"merge base "+gitx.Short(base),
+		"Next: legion-carry cannot carry this branch across map ",
+		"merge main by hand (git -C '"+dir+"' merge 'main')")
+	if strings.Contains(o.printed, "&& legion-carry") {
+		t.Fatalf("the refusal names a carry to a parent the map does not apply to:\n%s", o.printed)
+	}
 }

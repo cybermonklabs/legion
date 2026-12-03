@@ -138,8 +138,8 @@ func run(ctx context.Context, dir string, program string, args ...string) (strin
 	return stdout.String(), nil
 }
 
-// shellQuoted is s as one word of a POSIX shell, so a printed command pastes whatever the path
+// ShellQuoted is s as one word of a POSIX shell, so a printed command pastes whatever the path
 // holds.
-func shellQuoted(s string) string {
+func ShellQuoted(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
