@@ -3,11 +3,13 @@ package gitx_test
 import (
 	"context"
 	"errors"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/sjawhar/legion/tools/moves/internal/gitx"
@@ -281,6 +283,35 @@ func TestOpenQuotesUnicodeDiagnostics(t *testing.T) {
 	})
 }
 
+func TestRunReportsTerminatingSignal(t *testing.T) {
+	testrepo.Isolate(t)
+	r := open(t, testrepo.Init(t, nil))
+	bin := fakeProgram(t, "git", "#!/bin/sh\nkill -TERM \"$$\"\n")
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	_, err := r.Run(context.Background(), nil, "status")
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) {
+		t.Fatalf("Run error = %v, want a terminated process error", err)
+	}
+	status := exit.Sys().(syscall.WaitStatus)
+	if !status.Signaled() || status.Signal() != syscall.SIGTERM || !strings.Contains(err.Error(), exit.ProcessState.String()) {
+		t.Fatalf("Run error = %v, want the reported termination signal", err)
+	}
+}
+
+func TestLsTreeEscapesMalformedOutput(t *testing.T) {
+	testrepo.Isolate(t)
+	r := open(t, testrepo.Init(t, nil))
+	bin := fakeProgram(t, "git", "#!/bin/sh\nprintf 'not an entry: café\\000'\n")
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	_, err := r.LsTree(context.Background(), "HEAD")
+	if err == nil || strings.Contains(err.Error(), "café") || !strings.Contains(err.Error(), `caf\u00e9`) {
+		t.Fatalf("LsTree error = %v, want malformed output with an escaped path", err)
+	}
+}
+
 func fakeProgram(t *testing.T, name, body string) string {
 	t.Helper()
 	dir := t.TempDir()
@@ -297,6 +328,9 @@ func TestHistoryRecoveryInNonColocatedJJ(t *testing.T) {
 	dir := t.TempDir()
 	testrepo.JJ(t, dir, "git", "init", "--no-colocate", ".")
 	r := open(t, dir)
+	if next := r.HistoryRecovery(ctx); strings.Contains(next, "`") {
+		t.Fatalf("the checkout without a remote cannot recover by running %q", next)
+	}
 
 	remote := testrepo.Init(t, map[string]string{"remote.txt": "remote history\n"})
 	remoteHead := testrepo.Git(t, remote, "rev-parse", "HEAD")
@@ -314,6 +348,26 @@ func TestHistoryRecoveryInNonColocatedJJ(t *testing.T) {
 	if got, err := r.Commit(ctx, remoteHead); err != nil || got != remoteHead {
 		t.Fatalf("workspace resolves remote commit to %q, %v; want %s after recovery", got, err, remoteHead)
 	}
+
+	t.Run("a shallow non-colocated store needs a complete checkout", func(t *testing.T) {
+		src := testrepo.Init(t, map[string]string{"f.txt": "first\n"})
+		old := testrepo.Git(t, src, "rev-parse", "HEAD")
+		testrepo.Git(t, src, "commit", "--allow-empty", "-m", "second")
+		clone := filepath.Join(t.TempDir(), "shallow")
+		u := url.URL{Scheme: "file", Path: src}
+		testrepo.JJ(t, filepath.Dir(clone), "git", "clone", "--no-colocate", "--depth", "1", u.String(), clone)
+		shallow := open(t, clone)
+		if next := shallow.HistoryRecovery(ctx); strings.Contains(next, "`") {
+			t.Fatalf("the shallow store cannot recover by running %q", next)
+		}
+		testrepo.JJ(t, clone, "git", "fetch", "--all-remotes")
+		if got, err := shallow.Line(ctx, "rev-parse", "--is-shallow-repository"); err != nil || got != "true" {
+			t.Fatalf("shallow state after fetch = %q, %v; want true", got, err)
+		}
+		if _, err := shallow.Commit(ctx, old); err == nil {
+			t.Fatalf("fetch unexpectedly recovered shallow history at %s", old)
+		}
+	})
 }
 
 func TestSingleMergeBaseClassifiesHistory(t *testing.T) {

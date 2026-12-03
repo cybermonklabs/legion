@@ -132,7 +132,7 @@ type exitError struct {
 }
 
 func (e *exitError) Error() string {
-	return fmt.Sprintf("%s %s: exit status %d: %s", e.program, refuse.Paths(e.args), e.exit.ExitCode(), refuse.Path(e.stderr))
+	return fmt.Sprintf("%s %s: %s: %s", e.program, refuse.Paths(e.args), e.exit, refuse.Path(e.stderr))
 }
 
 func (e *exitError) Unwrap() error { return e.exit }
@@ -327,7 +327,7 @@ func (r *Repo) LsTree(ctx context.Context, tree string) ([]Entry, error) {
 		meta, path, ok := strings.Cut(record, "\t")
 		fields := strings.Fields(meta)
 		if !ok || len(fields) != 3 {
-			return nil, fmt.Errorf("git ls-tree %s printed %q, which is no entry", tree, record)
+			return nil, fmt.Errorf("git ls-tree %s printed %+q, which is no entry", tree, record)
 		}
 		entries = append(entries, Entry{Mode: fields[0], Type: fields[1], OID: fields[2], Path: path})
 	}
@@ -362,11 +362,11 @@ func (r *Repo) Blobs(ctx context.Context, oids []string) (map[string][]byte, err
 		}
 		fields := strings.Fields(header)
 		if len(fields) != 3 || fields[1] != "blob" {
-			return nil, fmt.Errorf("git cat-file --batch answered %q for %s, which is no blob", strings.TrimSpace(header), oid)
+			return nil, fmt.Errorf("git cat-file --batch answered %+q for %s, which is no blob", strings.TrimSpace(header), oid)
 		}
 		size, err := strconv.Atoi(fields[2])
 		if err != nil {
-			return nil, fmt.Errorf("git cat-file --batch answered %q for %s: %w", strings.TrimSpace(header), oid, err)
+			return nil, fmt.Errorf("git cat-file --batch answered %+q for %s: %w", strings.TrimSpace(header), oid, quotedCause{err})
 		}
 		content := make([]byte, size)
 		if _, err := io.ReadFull(reader, content); err != nil {
@@ -551,7 +551,7 @@ func (r *Repo) MergeTree(ctx context.Context, base, ours, theirs string) (MergeR
 	records := strings.Split(string(out), "\x00")
 	result := MergeResult{Tree: records[0], Clean: clean}
 	if result.Tree == "" {
-		return MergeResult{}, fmt.Errorf("git merge-tree printed no tree: %q", out)
+		return MergeResult{}, fmt.Errorf("git merge-tree printed no tree: %+q", out)
 	}
 	for _, record := range records[1:] {
 		if record == "" {
@@ -560,11 +560,11 @@ func (r *Repo) MergeTree(ctx context.Context, base, ours, theirs string) (MergeR
 		meta, path, ok := strings.Cut(record, "\t")
 		fields := strings.Fields(meta)
 		if !ok || len(fields) != 3 {
-			return MergeResult{}, fmt.Errorf("git merge-tree printed %q, which is no unmerged entry", record)
+			return MergeResult{}, fmt.Errorf("git merge-tree printed %+q, which is no unmerged entry", record)
 		}
 		number, err := strconv.Atoi(fields[2])
 		if err != nil || number < 1 || number > 3 {
-			return MergeResult{}, fmt.Errorf("git merge-tree printed %q, whose stage is not 1, 2 or 3", record)
+			return MergeResult{}, fmt.Errorf("git merge-tree printed %+q, whose stage is not 1, 2 or 3", record)
 		}
 		result.Stages = append(result.Stages, Stage{Mode: fields[0], OID: fields[1], Number: number, Path: path})
 		if !slices.Contains(result.Conflicted, path) {
@@ -606,7 +606,7 @@ func (r *Repo) Grep(ctx context.Context, tree string, fixed []string, pathspecs 
 		}
 		_, path, ok := strings.Cut(record, ":")
 		if !ok {
-			return nil, fmt.Errorf("git grep printed %q, which names no path of %s", record, tree)
+			return nil, fmt.Errorf("git grep printed %+q, which names no path of %s", record, tree)
 		}
 		paths = append(paths, path)
 	}
