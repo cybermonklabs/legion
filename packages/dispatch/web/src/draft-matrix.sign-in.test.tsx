@@ -51,9 +51,10 @@
  * (`signedOut`), which reason 3 answers.
  *
  * The numbered reasons - the first row's two clients, the cell another file makes, the page
- * signed out, and the forms of the layout the composer census found that the rows above do not
- * make - are `REASONS` in `draft-matrix.sign-in.coverage.ts`, which holds each census item this
- * file answers for to a test above or to one of them.
+ * signed out, the forms of the layout the composer census found that the rows above do not
+ * make, and the margin the shell holds back until the page's chunks are in - are `REASONS` in
+ * `draft-matrix.sign-in.coverage.ts`, which holds each census item this file answers for to a
+ * test above or to one of them.
  */
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import { type MutationKey, QueryClient } from "@tanstack/react-query";

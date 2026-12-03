@@ -226,21 +226,16 @@ export function readProgram(root: string): Program {
   return program;
 }
 
-/** A `lazy(() => import("./x").then((module) => ({ default: module.Name })))` constant, or a
- *  `lazy(loadX)` constant whose argument names a constant of the same module holding that import
- *  (`app.tsx` names each route chunk's loader once, for the router and for the entry's
- *  `preloadRouteChunk`). */
+/** The calls that load a component lazily from an `import()` written inside them. */
+const LAZY_CALLS = new Set(["heldLazy", "lazy"]);
+
+/** A `lazy(() => import("./x").then((module) => ({ default: module.Name })))` constant, or the
+ *  same import handed to `heldLazy` (`lib/held-lazy.tsx`), which `app.tsx` loads its route pages
+ *  and `MarginColumn.tsx` the margin by. */
 function lazyTarget(program: Program, mod: Mod, decl: ts.Node): string | undefined {
   if (!ts.isVariableDeclaration(decl) || decl.initializer === undefined) return undefined;
   const init = decl.initializer;
-  if (!ts.isCallExpression(init) || init.expression.getText() !== "lazy") return undefined;
-  const [loader] = init.arguments;
-  const named =
-    loader !== undefined && ts.isIdentifier(loader) ? mod.decls.get(loader.text) : undefined;
-  const source =
-    named !== undefined && ts.isVariableDeclaration(named) && named.initializer !== undefined
-      ? named.initializer
-      : init;
+  if (!ts.isCallExpression(init) || !LAZY_CALLS.has(init.expression.getText())) return undefined;
   let spec: string | undefined;
   const names: string[] = [];
   const visit = (node: ts.Node) => {
@@ -255,7 +250,7 @@ function lazyTarget(program: Program, mod: Mod, decl: ts.Node): string | undefin
     if (ts.isPropertyAccessExpression(node)) names.push(node.name.text);
     ts.forEachChild(node, visit);
   };
-  visit(source);
+  visit(init);
   const from = spec === undefined ? undefined : resolveSpec(program.mods, mod.rel, spec);
   const target = from === undefined ? undefined : program.mods.get(from);
   if (target === undefined) return undefined;

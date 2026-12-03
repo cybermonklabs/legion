@@ -667,6 +667,50 @@ test("what a block's words cite is read no more where the batched read answered 
   }
 });
 
+// The commit that first draws a plan task's words draws what they cite before the store has
+// projected a name for it: the store names a target in a commit after the page publishes it
+// (`NameProjection`). So the page publishes every address the batched read answered as one it
+// asks for, from that commit on, and a line drawn with the words waits for the page's name
+// rather than reading the address on its own (`plain-text.tsx`'s `publishedAnswer`).
+test("what the batched read answered for a block's words is published as asked in the commit that draws them", async () => {
+  const cited = "dispatch://CORE-5";
+  const stubs = stubTreeReads(async (refs) => ({
+    targets: [
+      ...namedTargets(refs).targets.map((target) =>
+        target.ref === TASK_REF ? { ...target, name: `Build on ${cited}.` } : target
+      ),
+      { gone: false, kind: "issue", name: "The cited issue", ref: cited },
+    ],
+  }));
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const wrapper = ({ children }: { children: ReactNode }) => (
+    <QueryClientProvider client={client}>
+      <ReferenceNamesProvider>{children}</ReferenceNamesProvider>
+    </QueryClientProvider>
+  );
+  // Each render's words and whether the address they cite was published as asked in it.
+  const renders: { readonly asked: boolean; readonly words: string | undefined }[] = [];
+  try {
+    const view = renderHook(
+      () => {
+        const tree = useIssueTree(issue);
+        const seen = { asked: tree.published.asked.has(cited), words: taskWords(tree.root) };
+        renders.push(seen);
+        return seen;
+      },
+      { wrapper }
+    );
+    await waitFor(() => expect(view.result.current.words).toBe(`Build on ${cited}.`));
+    expect(
+      renders.filter((drawn) => drawn.words?.includes(cited) === true && !drawn.asked),
+      "a render drew the task's words with the address they cite not asked"
+    ).toEqual([]);
+    view.unmount();
+  } finally {
+    for (const stub of stubs) stub.mockRestore();
+  }
+});
+
 /** The spec of the issue the cold landing below opens, its one document. */
 const spec = issueDocument("artifact-spec", "spec-md", { primary: true });
 

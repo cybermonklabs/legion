@@ -40,7 +40,7 @@ import {
   MarginSlotProvider,
 } from "./features/issue-page/margin-slot";
 import { ShortcutHelpOpener } from "./features/issue-page/shortcut-help-opener";
-import { MarginColumn } from "./features/margin/MarginColumn";
+import { loadMargin, MarginColumn } from "./features/margin/MarginColumn";
 import { MarginProvider } from "./features/margin/margin-context";
 import { DEFAULT_MARGIN_WIDTH } from "./features/margin/margin-width";
 import { AgentRegistryPoller } from "./features/refs/agent-registry";
@@ -105,6 +105,7 @@ import { PendingWritesIndicator } from "./features/writes/PendingWritesIndicator
 import { useKeyedWrite, useRefusalOfSubject } from "./features/writes/useKeyedWrite";
 import { type Write, writesOf } from "./features/writes/write-store";
 import { DOCUMENT_SCROLL_ATTRIBUTE, useFootInset } from "./hooks/useFootInset";
+import { heldLazy } from "./lib/held-lazy";
 import { pagePaperBg } from "./theme/classes";
 import {
   backdrop50,
@@ -141,20 +142,20 @@ import {
   textTransparent,
 } from "./theme/shell-classes";
 
-/** The three route chunks a cold landing can need, each named once: the router's `lazy` below
- *  and the entry's preload (`preloadRouteChunk`) call the same import, so the chunk the entry
- *  starts cannot be another than the one the router renders. The Inbox at `/` has no chunk of
+/** The three route chunks a cold landing can need, each loaded by one loader: the router renders
+ *  each page, and the entry's preload (`preloadRouteChunk`) starts the same page's `load`, so the
+ *  chunk the entry starts cannot be another than the one the router renders, and a page whose
+ *  chunk has arrived renders without suspending (`heldLazy`). The Inbox at `/` has no chunk of
  *  its own - the entry carries it (`InboxPage` below) - so a landing there starts none. */
-const loadIssuePage = () =>
-  import("./features/issue-page/IssuePage").then((module) => ({ default: module.IssuePage }));
-const loadProjectPage = () =>
-  import("./features/project/ProjectPage").then((module) => ({ default: module.ProjectPage }));
-const loadDocumentPage = () =>
-  import("./features/document/DocumentPage").then((module) => ({ default: module.DocumentPage }));
-
-const IssuePage = lazy(loadIssuePage);
-const ProjectPage = lazy(loadProjectPage);
-const DocumentPage = lazy(loadDocumentPage);
+const IssuePage = heldLazy(() =>
+  import("./features/issue-page/IssuePage").then((module) => ({ default: module.IssuePage }))
+);
+const ProjectPage = heldLazy(() =>
+  import("./features/project/ProjectPage").then((module) => ({ default: module.ProjectPage }))
+);
+const DocumentPage = heldLazy(() =>
+  import("./features/document/DocumentPage").then((module) => ({ default: module.DocumentPage }))
+);
 
 /** The chunks the live document pulls as it renders, which the route chunk does not carry: the
  *  editor's own library (`features/doc/editor.ts`, `loadEditorLibrary`) and the Yjs transport it
@@ -193,6 +194,13 @@ function issueDrawsDocument(route: IssueRoute): boolean {
   return route.kind === "artifact" || DOCUMENT_TABS.includes(issueTabForRoute(route, undefined));
 }
 
+/** The page's and the margin's chunks `preloadRouteChunk` started for the address the page
+ *  loaded at, until each of them has settled, arrived or failed; `undefined` once they have, and
+ *  where it started none. The live document's chunks are not among them: the editor sends its
+ *  admission read as it mounts, whatever its transport does, and a shell held on those chunks
+ *  would hold every read of the page behind them. */
+let routeChunksOut: Promise<void> | undefined;
+
 /**
  * Starts the chunks the address needs, beside the landing read rather than after it.
  *
@@ -207,34 +215,73 @@ function issueDrawsDocument(route: IssueRoute): boolean {
  * decides which page is coming. The document chunks go to the addresses whose page draws a
  * document and to no others: a project's document page always draws one, and an issue page
  * draws one on the tabs `issueDrawsDocument` names and on no other, so the Conversation of an
- * issue downloads no editor. The board and the Inbox draw no document and take neither chunk,
- * and an address that is no page of a cold landing starts nothing. A chunk that fails here is
- * left to the router: `lazy` asks for the same import again, and a failure there is what
- * `DeploymentResilience` already decides about (`vite:preloadError`).
+ * issue downloads no editor. The margin's chunk goes to the two pages that draw the margin, an
+ * issue page and a project's document page, beside the page's own, so the shell draws the two in
+ * one commit (`useRouteChunksSettled`). The board and the Inbox draw no document and no margin
+ * and take none of these, and an address that is no page of a cold landing starts nothing. A
+ * chunk that fails here is left to the router: the page's `lazy` asks for the same import
+ * again, and a failure there is what `DeploymentResilience` already decides about
+ * (`vite:preloadError`).
  */
 export function preloadRouteChunk(pathname: string): void {
-  let chunks: readonly (() => Promise<unknown>)[] = [];
+  // The chunks the shell draws the page and the margin from, which it holds both for
+  // (`useRouteChunksSettled`), and the live document's, which it holds nothing for.
+  let drawn: readonly (() => Promise<unknown>)[] = [];
+  let drawsDocument = false;
   switch (landingReadOf(pathname).page) {
     case "issue": {
       // The tab decides the document chunks of an issue page, not the issue: see
       // `issueDrawsDocument`. The parse answers here, since it is the issue arm's own test.
       const issue = parseIssuePath(pathname);
-      chunks =
-        issue !== undefined && issueDrawsDocument(issue)
-          ? [loadIssuePage, loadDocumentChunks]
-          : [loadIssuePage];
+      drawn = [IssuePage.load, loadMargin];
+      drawsDocument = issue !== undefined && issueDrawsDocument(issue);
       break;
     }
     case "document":
-      chunks = [loadDocumentPage, loadDocumentChunks];
+      drawn = [DocumentPage.load, loadMargin];
+      drawsDocument = true;
       break;
     case "board":
-      chunks = [loadProjectPage];
+      drawn = [ProjectPage.load];
       break;
   }
   // A failure is swallowed here and nowhere else: the same imports run again under the router,
   // where the Suspense boundary and the chunk-failure recovery decide what a reader sees.
-  for (const load of chunks) void load().catch(() => undefined);
+  if (drawsDocument) void loadDocumentChunks().catch(() => undefined);
+  if (drawn.length === 0) return;
+  const out = Promise.allSettled(drawn.map((load) => load())).then(() => {
+    if (routeChunksOut === out) routeChunksOut = undefined;
+  });
+  routeChunksOut = out;
+}
+
+/**
+ * Whether the page's and the margin's chunks that `preloadRouteChunk` started have settled, so
+ * the shell may draw the page and the margin: until then it draws the page's fallback in the
+ * page's place and nothing in the margin's, which is what each draws while its chunk loads.
+ *
+ * The page and the margin are two lazy components under a Suspense boundary each, and React
+ * reveals each boundary that suspended on a retry of its own, holding the later one back by its
+ * fallback throttle. A chunk slower than the landing read would have the shell draw both before
+ * it arrived, and the margin's reads would go out and answer before the page drew, every read of
+ * the page following them rather than going out beside them. Held until the chunks are in, the
+ * page and the margin are drawn in one commit with their modules in hand (`heldLazy`), so
+ * neither suspends and their reads go out in one pass. A chunk that failed ends the hold too: the
+ * page's `lazy` asks for it again, and its failure is the router's to show, as any chunk's is.
+ */
+function useRouteChunksSettled(): boolean {
+  const [out, setOut] = useState(routeChunksOut);
+  useEffect(() => {
+    if (out === undefined) return;
+    let mounted = true;
+    void out.then(() => {
+      if (mounted) setOut(undefined);
+    });
+    return () => {
+      mounted = false;
+    };
+  }, [out]);
+  return out === undefined;
 }
 
 const PrioritiesPage = lazy(() =>
@@ -713,6 +760,13 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
     parseIssuePath(location.pathname, location.search) !== undefined;
   const railFits = useMediaQuery(MD_VIEWPORT_QUERY);
   const iconRailShown = issueFrame && railFits;
+  // What `<main>` draws while the page's code loads. Until the page's and the margin's chunks the
+  // entry started for this address are in, the shell draws it in the page's place and nothing in
+  // the margin's, so the page and the margin are drawn in one commit and their reads go out
+  // together, where two boundaries that suspended would draw them in two
+  // (`useRouteChunksSettled`).
+  const pageFallback = issueFrame ? <IssueFrameFallback /> : <IssuePageFallback />;
+  const chunksSettled = useRouteChunksSettled();
   // Whether Details is open, held for the issue it was opened on: every load opens it closed, and
   // so does every move to another issue. Leaving the issue forgets it in the same render, so
   // coming back to it - by a link or by Back - finds it closed, as a load does.
@@ -1312,40 +1366,44 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
           tabIndex={-1}
         >
           <ErrorBoundary region="this page" resetKey={location.pathname}>
-            <Suspense fallback={issueFrame ? <IssueFrameFallback /> : <IssuePageFallback />}>
-              <Routes>
-                <Route element={<InboxPage />} path="/" />
-                <Route element={<AnswersPage />} path={ANSWERS_PATH} />
-                {/* The Replies page is the Inbox's Reply rows now; an old link lands on them. */}
-                <Route
-                  element={
-                    <Navigate replace to={buildInboxPath({ filters: { type: ["reply"] } })} />
-                  }
-                  path="/replies"
-                />
-                <Route element={<AgentsPage />} path="/agents" />
-                <Route element={<BroadcastsPage />} path="/agents/broadcasts" />
-                <Route element={<BroadcastPage />} path="/agents/broadcasts/:id" />
-                <Route element={<LiveViewRoute />} path={AGENT_LIVE_PATH} />
-                <Route element={<AgentArtifactPage />} path={AGENT_ARTIFACT_PATH} />
-                <Route element={<MachinesPage />} path="/machines" />
-                <Route element={<MachinePage />} path="/machines/:machine" />
-                <Route element={<IssuePage />} path="/issues/:key/*" />
-                <Route element={<PrioritiesPage />} path="/priorities" />
-                <Route element={<PriorityPage />} path="/priorities/:id" />
-                <Route element={<ProjectPage />} path="/projects/:key" />
-                <Route element={<ProjectPage />} path="/projects/:key/architecture" />
-                <Route element={<ProjectPage />} path="/projects/:key/issues" />
-                <Route element={<ProjectPage />} path="/projects/:key/documents" />
-                <Route element={<DocumentPage />} path="/projects/:key/documents/:slug" />
-                <Route element={<InboxPage />} path="/credentials/*" />
-                <Route element={<MachineLoginRoute />} path="/credentials/machine" />
-                <Route element={<SettingsPage />} path="/settings" />
-                <Route element={<DeliveryPage />} path="/delivery" />
-                <Route element={<PipelinePage />} path="/pipeline" />
-                <Route element={<PersonPage />} path={PERSON_PATH} />
-                <Route element={<NotFoundPage />} path="*" />
-              </Routes>
+            <Suspense fallback={pageFallback}>
+              {chunksSettled ? (
+                <Routes>
+                  <Route element={<InboxPage />} path="/" />
+                  <Route element={<AnswersPage />} path={ANSWERS_PATH} />
+                  {/* The Replies page is the Inbox's Reply rows now; an old link lands on them. */}
+                  <Route
+                    element={
+                      <Navigate replace to={buildInboxPath({ filters: { type: ["reply"] } })} />
+                    }
+                    path="/replies"
+                  />
+                  <Route element={<AgentsPage />} path="/agents" />
+                  <Route element={<BroadcastsPage />} path="/agents/broadcasts" />
+                  <Route element={<BroadcastPage />} path="/agents/broadcasts/:id" />
+                  <Route element={<LiveViewRoute />} path={AGENT_LIVE_PATH} />
+                  <Route element={<AgentArtifactPage />} path={AGENT_ARTIFACT_PATH} />
+                  <Route element={<MachinesPage />} path="/machines" />
+                  <Route element={<MachinePage />} path="/machines/:machine" />
+                  <Route element={<IssuePage />} path="/issues/:key/*" />
+                  <Route element={<PrioritiesPage />} path="/priorities" />
+                  <Route element={<PriorityPage />} path="/priorities/:id" />
+                  <Route element={<ProjectPage />} path="/projects/:key" />
+                  <Route element={<ProjectPage />} path="/projects/:key/architecture" />
+                  <Route element={<ProjectPage />} path="/projects/:key/issues" />
+                  <Route element={<ProjectPage />} path="/projects/:key/documents" />
+                  <Route element={<DocumentPage />} path="/projects/:key/documents/:slug" />
+                  <Route element={<InboxPage />} path="/credentials/*" />
+                  <Route element={<MachineLoginRoute />} path="/credentials/machine" />
+                  <Route element={<SettingsPage />} path="/settings" />
+                  <Route element={<DeliveryPage />} path="/delivery" />
+                  <Route element={<PipelinePage />} path="/pipeline" />
+                  <Route element={<PersonPage />} path={PERSON_PATH} />
+                  <Route element={<NotFoundPage />} path="*" />
+                </Routes>
+              ) : (
+                pageFallback
+              )}
             </Suspense>
           </ErrorBoundary>
           {/* The live views the person has open, inside `<main>` so each takes the layout and
@@ -1356,12 +1414,14 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
           <MountedLiveViews front={frontLiveView} />
         </main>
         <ErrorBoundary region="the margin" resetKey={location.pathname}>
-          <MarginColumn
-            collapsed={marginHidden}
-            onCollapsedChange={setMarginHidden}
-            onWidthChange={setMarginWidth}
-            width={marginWidth}
-          />
+          {chunksSettled ? (
+            <MarginColumn
+              collapsed={marginHidden}
+              onCollapsedChange={setMarginHidden}
+              onWidthChange={setMarginWidth}
+              width={marginWidth}
+            />
+          ) : null}
         </ErrorBoundary>
         <SearchPalette onClose={() => setBarOpen(false)} open={barOpen} />
         <InboxDrawer onClose={() => setInboxDrawerOpen(false)} open={inboxDrawerOpen} />

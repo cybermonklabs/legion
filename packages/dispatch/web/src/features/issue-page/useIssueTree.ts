@@ -538,10 +538,18 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
   // The tree is read anew whenever any of its reads answers, and so is each set of references
   // published from it; the store hands readers the set it already holds where a new one holds
   // the same references (`refs/reference-names.tsx`'s `merged`), so such a set draws nothing
-  // again.
+  // again. Every target the names reads answered is among those the page asks for too, what the
+  // batched read answered for its `cites` included: a typed block's words come from that answer,
+  // so the commit that first draws them cites addresses the tree's own set does not hold, and the
+  // store projects each one's name only in a commit after it (`NameProjection`). Asked, such an
+  // address waits for that name rather than being read on its own beside it; one answered with no
+  // words to name it by is among `unnamed`, which a surface still reads itself.
   const published = useMemo<PublishedReferences>(
-    () => ({ ...naming, asked: new Set([...refs, ...extra]) }),
-    [extra, naming, refs]
+    () => ({
+      ...naming,
+      asked: new Set([...refs, ...extra, ...(named ?? []).map((target) => target.ref)]),
+    }),
+    [extra, named, naming, refs]
   );
   usePublishReferenceNames(published);
   const root = useMemo(

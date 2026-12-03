@@ -12,6 +12,7 @@ const REASONS = {
   3: "3. Signed out (`signedOut`), the page takes the shell and every composer away, which `app-sign-out.test.tsx` holds to the same rule as (2).",
   4: "4. In `AppShell`, above every host, the layout draws the shell around the page: the compact header with its Menu and the Inbox's Peek (whose drawer is the Inbox files' reason), the navigation drawer and the focus it keeps (`useDialog`), the sidebar or its rail, or in the compact layout an empty column the stylesheet draws only from `xl`, which holds the sidebar's place until the layout follows the window there (`isCompactViewport`), the main column's classes and its statement that the document scrolls its content (`DOCUMENT_SCROLL_ATTRIBUTE`), by which the foot's hook gives `<main>` its end room below the page (`useFootInset`), and the keyboard fit of a page that fills the screen (`useKeyboardFit`). Each draws or moves something beside the route element and the margin a host is in, never them, so no composer moves, and the rows above make their moves at the test page's width.",
   5: "5. On the new issue page, once its reader turns it on (`issueFrame`), the shell draws the frame's icon rail beside the page where the width allows it (`railFits`, `iconRailShown`) in place of the sidebar and its rail, its navigation sheet over the page at every width (`shellNavigation`: the rail's foot control and the header's `☰` open it), and no compact header of its own, and it draws the navigation's contents compact there (`NavigationContents`' `compact`). On a phone the Inbox page's own bar opens the same sheet (`shellNavigation` for `inboxOnPhone`), where the shell draws no compact header. Each draws or moves something beside the route element and the margin a host is in, as (4) says, so no composer moves.",
+  6: "6. In `AppShell`, the margin is drawn only once every chunk the entry started for the address the page loaded at has settled, in the commit that draws the page (`chunksSettled`, `useRouteChunksSettled`). Until then no margin, and so no composer of it, is drawn, and once they have settled the margin stays drawn for as long as the shell is mounted, so the hold ends no mount and moves no composer.",
 } as const;
 
 export const coverage: readonly CoverageEntry[] = [
@@ -93,4 +94,5 @@ export const coverage: readonly CoverageEntry[] = [
   }),
   ...answers("AppShell | - | form | isCompactViewport || …", { reason: REASONS[5] }),
   ...answers("AppShell | - | form | (iconRailShown) ? …", { reason: REASONS[5] }),
+  ...answers("AppShell | MarginColumn | conditional | (chunksSettled) ? …", { reason: REASONS[6] }),
 ];
