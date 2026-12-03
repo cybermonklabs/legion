@@ -14,6 +14,11 @@ It hands the API the request store as `Store` and the system store as `System` (
 The router's own `/auth` routes read the system store.
 Every background loop runs on the system pool: the loops that take the API's dependencies run on a context marked as the server's own work (`store.WithSystemWork`), so the request store sends their statements to the system pool, as the owner.
 
+`cmd/dispatch` starts the merge window only for the repositories `DISPATCH_MERGE_WINDOW_REPOS` names, and only with the GitHub App's private key.
+It then runs the window's reconcile (`delivery.WindowReconcile.Run`, lease `merge-window-reconcile`) and its evaluator (`mergewindow.Run`, lease `merge-window`), which asks the conflict worker at `DISPATCH_MERGE_WINDOW_WORKER_URL`, a setting the boot requires beside a repository.
+With the list empty, neither starts, so the window reads nothing from GitHub and posts no `merge-window` check run.
+The deployment's `envoy-infra:gcp:Dispatch` renders the list from its input `mergeWindowRepos`, which is empty by default, and the worker's address from `mergeWindowImage`.
+
 The keyword fill (`textversions.Run`, `dispatch-textversions`) takes nothing and writes nothing until the server listens and the registry of live server processes admits the process.
 So the fill never runs inside a migration, and it never runs in a process that the registry refuses or has not admitted yet.
 The pause of the fill reads the answers reads that its process serves, and a process that the registry has not admitted serves none.
@@ -39,4 +44,4 @@ With `DISPATCH_NATS_DISABLED=1` no listener reads a bus of the process, so it ha
 Once its bus connects, while the rest of the start goes on, the server makes the bucket equal to its tables, and again every 15 seconds until it stops (`reconcilePrivateBucket`, `access.ReconcilePrivateBucketEvery`, `privatebucket.ReconcileEvery`), so a bucket the hub lost comes back within 15 seconds; a run that fails is logged once for each run of failures and stops nothing.
 The boot's grant of an ownerless project (`giveOwnerlessProject`) runs before the bus is connected, on a savepoint of the boot's transaction through `access.WriteWithBucket`, so it gives a closing or private project, whose key the grant writes, only when that write succeeds, and otherwise logs it and leaves the project for the next boot.
 The `project-owner` and `member-kind` commands write the bucket as the server does (`commandBucket`): `access.NoBucket` with `DISPATCH_NATS_DISABLED=1`, and otherwise a client of the server's own bus settings, dialled only once a write needs the bucket, so a write that needs it with no NATS server configured is refused naming the bus.
-The Legion state intake's private durable (`dispatch-legion`) takes three connections of the lease pool, which holds 35, and a serving process opens at most 126 connections to Postgres (`store.LeasePoolSize`, `store.ConnectionsPerProcess`).
+The Legion state intake's private durable (`dispatch-legion`) takes three connections of the lease pool, which holds 36, and a serving process opens at most 127 connections to Postgres (`store.LeasePoolSize`, `store.ConnectionsPerProcess`).

@@ -6,17 +6,20 @@ import (
 	"encoding/json"
 	"log/slog"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // renamedRepositoriesSeed writes a row under the old name sjawhar/legion in every field of the
 // pass, in mixed case where a field takes it, and beside each a row of sjawhar/legion-smoke or
 // sjawhar/dotfiles, which only begin like the old name or share its owner. updated_at is a fixed
-// time on every table that has one, and so are the times of an owed read, an attribution move and
-// a commit's read, so a test can tell the pass left them alone. The rename pair is a repo_projects
-// row, as production holds it, and one stored event names the old name.
+// time on every table that has one, and so are the times of an owed read, an attribution move, a
+// commit's read and a read owed the merge window, so a test can tell the pass left them alone. The
+// rename pair is a repo_projects row, as production holds it, and one stored event names the old
+// name.
 const renamedRepositoriesSeed = `
 	insert into projects (key, name, default_assignee, default_repo) values
 		('INFRA', 'Infra', 'alice', 'sjawhar/legion'),
@@ -57,6 +60,9 @@ const renamedRepositoriesSeed = `
 	insert into pull_request_reads_owed (repo, number, reason, owed_at) values
 		('SJawhar/Legion', 7, 'failure', '2026-01-01T00:00:00Z'),
 		('sjawhar/legion-smoke', 8, 'failure', '2026-01-01T00:00:00Z');
+	insert into pull_request_link_reads (repo, number, generation, due_at) values
+		('sjawhar/legion', 7, 1, '2026-01-01T00:00:00Z'),
+		('sjawhar/legion-smoke', 8, 2, '2026-01-01T00:00:00Z');
 	insert into pull_request_attribution_moves (repo, number, from_key, to_key, source, queued_at) values
 		('sjawhar/legion', 11, null, 'INFRA-1', 'title', '2026-01-01T00:00:00Z'),
 		('sjawhar/dotfiles', 3, null, 'INFRA-4', 'title', '2026-01-01T00:00:00Z');
@@ -127,6 +133,7 @@ var renamedRepositoriesAfter = map[string]string{
 		"sjawhar/legion-smoke#8 https://github.com/sjawhar/legion-smoke/pull/8",
 	`select string_agg(repo, ' ' order by repo) from branch_commits`:                                  "cybermonklabs/legion sjawhar/dotfiles",
 	`select string_agg(repo || '#' || number, ' ' order by repo) from pull_request_reads_owed`:        "cybermonklabs/legion#7 sjawhar/legion-smoke#8",
+	`select string_agg(repo || '#' || number, ' ' order by repo) from pull_request_link_reads`:        "cybermonklabs/legion#7 sjawhar/legion-smoke#8",
 	`select string_agg(repo || '#' || number, ' ' order by repo) from pull_request_attribution_moves`: "cybermonklabs/legion#11 sjawhar/dotfiles#3",
 	`select string_agg(repo || ' ' || sha, ' ' order by repo) from commit_pull_reads`:                 "cybermonklabs/legion c1 sjawhar/legion-smoke c1",
 	`select string_agg(repo, ' ' order by repo) from commit_holds`:                                    "cybermonklabs/legion sjawhar/dotfiles",
@@ -150,8 +157,9 @@ var renamedRepositoriesAfter = map[string]string{
 }
 
 // untouchedByThePass reads what the pass must leave as it found it: the mapping, the event log,
-// updated_at on every table the seed wrote it on, and the times of the owed reads, the
-// attribution moves, the commits' reads and the CI-results runs' reads.
+// updated_at on every table the seed wrote it on, the times of the owed reads, the attribution
+// moves, the commits' reads, the CI-results runs' reads, and the generations and due times of the
+// reads owed the merge window.
 const untouchedByThePass = `
 	select jsonb_build_object(
 		'repo_projects', (select jsonb_agg(to_jsonb(r) order by r.repo) from repo_projects r),
@@ -165,6 +173,7 @@ const untouchedByThePass = `
 			(select array_agg(owed_at order by number) from pull_request_reads_owed),
 			(select array_agg(queued_at order by number) from pull_request_attribution_moves),
 			(select array_agg(not_before order by repo collate "C") from commit_pull_reads),
+			(select array_agg(generation || ' ' || due_at order by number) from pull_request_link_reads),
 			(select array_agg(read_at order by run_id) from spec_check_run_reads)))::text`
 
 // passLog is one record the pass or its test logged, decoded from slog's JSON handler.
@@ -281,7 +290,7 @@ func TestTheRenamePassWritesEveryFieldAndASecondRunWritesNothing(t *testing.T) {
 	}
 	for field, want := range map[string]float64{
 		"issues.repo": 2, "projects.default_repo": 1, "issue_facts.repo": 1, "check_results.commit_repo": 1, "issue_external_links.url": 2,
-		"pull_request_heads.repo": 1, "pull_request_heads.url": 1, "pull_request_reads_owed.repo": 1,
+		"pull_request_heads.repo": 1, "pull_request_heads.url": 1, "pull_request_reads_owed.repo": 1, "pull_request_link_reads.repo": 1,
 		"pull_request_attribution_moves.repo": 1, "commit_pull_reads.repo": 1, "branch_commits.repo": 1,
 		"commit_holds.repo": 1, "deploys.repo": 1,
 		"delivery_pull_requests.repo": 1, "delivery_pull_requests.url": 1, "delivery_pull_requests.attribution_cited_issues": 1,
@@ -490,6 +499,163 @@ func TestTheRenamePassKeepsTheNewNameRowOfEachCollision(t *testing.T) {
 		if deleted[table] != count {
 			t.Errorf("logged %d deletions of %s, want %d (every table: %v)", deleted[table], table, count, deleted)
 		}
+	}
+}
+
+// renamedLinkReadsSeed holds reads that issue links owe the merge window (pull_request_link_reads),
+// each keyed by its repository's name in lower case, as every writer keys it. Under the old name
+// sjawhar/legion are #7, whose twin under the new name holds an older generation and a retry put
+// later, #8, whose twin holds a newer generation and is due sooner, and #9, which has no twin.
+// sjawhar/legion-smoke#9 only begins like the old name. The sequence stands past every generation,
+// as it does where only the writers take them (pull_request_link_read_generations). No other field
+// names the old name, so only these rows can give the pass's first count something to find.
+const renamedLinkReadsSeed = `
+	insert into projects (key, name, default_assignee) values ('INFRA', 'Infra', 'alice');
+	insert into repo_projects (repo, project, created_by, renamed_to) values
+		('sjawhar/legion', 'INFRA', '{"kind":"user","id":"alice"}', 'cybermonklabs/legion');
+	insert into pull_request_link_reads (repo, number, generation, due_at) values
+		('cybermonklabs/legion', 7, 40, '2026-01-01T00:01:00Z'),
+		('sjawhar/legion', 7, 41, '2026-01-01T00:00:00Z'),
+		('sjawhar/legion', 8, 42, '2026-01-01T00:02:00Z'),
+		('cybermonklabs/legion', 8, 43, '2026-01-01T00:00:30Z'),
+		('sjawhar/legion', 9, 44, '2026-01-01T00:03:00Z'),
+		('sjawhar/legion-smoke', 9, 45, '2026-01-01T00:04:00Z');
+	select setval('pull_request_link_read_generations', 45);
+`
+
+// linkReads reads every row of pull_request_link_reads as repo#number, its generation and its due
+// time in UTC. A generation past 45, the last renamedLinkReadsSeed took, reads as "new": no read
+// can have selected it before the pass.
+const linkReads = `
+	select string_agg(repo || '#' || number || ' ' || case when generation > 45 then 'new' else generation::text end
+		|| ' ' || to_char(due_at at time zone 'UTC', 'HH24:MI:SS'), ' | ' order by repo collate "C", number)
+	from pull_request_link_reads`
+
+// linkReadsUnderTheOldName counts the rows of pull_request_link_reads under the old name.
+const linkReadsUnderTheOldName = `select count(*)::text from pull_request_link_reads where repo = 'sjawhar/legion'`
+
+// linkReadsSelected counts the rows that a read which selected a row of renamedLinkReadsSeed would
+// end: the window ends a read only where its row holds the repository, number and generation the
+// read selected (the migration's contract, delivery's answerLinkRead).
+const linkReadsSelected = `
+	select count(*)::text from pull_request_link_reads
+	join (values ('cybermonklabs/legion', 7, 40::bigint), ('sjawhar/legion', 7, 41), ('sjawhar/legion', 8, 42),
+		('cybermonklabs/legion', 8, 43), ('sjawhar/legion', 9, 44), ('sjawhar/legion-smoke', 9, 45)) s(repo, number, generation)
+		using (repo, number, generation)`
+
+// A read an issue link owes the merge window under the old name is owed under the new name, the
+// key the window selects it by. A read with no twin there keeps its generation and due time. One
+// with a twin is folded into the twin, which takes a generation newer than any a read selected
+// before the pass and the sooner due time of the two: no read in flight ends what either row owed,
+// whichever held the newer generation, and no retry waits longer than either row asked. The pass's
+// first count finds the rows though no other field names the old name; the pass counts each among
+// the rows it wrote and logs no deletion; and sjawhar/legion-smoke#9 stays as it was, still ended
+// by a read that selected it.
+func TestTheRenamePassOwesAWindowLinkReadUnderTheNewName(t *testing.T) {
+	ctx := context.Background()
+	store, pairs := openRenamedRepositoriesStore(t, renamedLinkReadsSeed)
+	const seeded = "cybermonklabs/legion#7 40 00:01:00 | cybermonklabs/legion#8 43 00:00:30 | sjawhar/legion#7 41 00:00:00 | " +
+		"sjawhar/legion#8 42 00:02:00 | sjawhar/legion#9 44 00:03:00 | sjawhar/legion-smoke#9 45 00:04:00"
+	if got := readText(t, store, linkReads); got != seeded {
+		t.Fatalf("the seed's link reads = %s, want %s", got, seeded)
+	}
+	if got := readText(t, store, linkReadsUnderTheOldName); got != "3" {
+		t.Fatalf("the link reads under the old name before the pass = %s, want 3, or the count after it can see nothing", got)
+	}
+	if got := readText(t, store, linkReadsSelected); got != "6" {
+		t.Fatalf("the rows a selected read ends before the pass = %s, want all 6, or the count after it can see nothing", got)
+	}
+	renames := []repoRename{{RepoRename: pairs[0], url: NewRepoURLRule(pairs[0].From, pairs[0].To)}}
+	if left, err := countRepoRenamesLeft(ctx, store.Pool, renames); err != nil || left != 3 {
+		t.Errorf("the pass's count of the rows left before it = %d (%v), want the 3 link reads under the old name", left, err)
+	}
+	logs := capturePassLogs(t)
+
+	pass := RewriteRenamedRepositories(ctx, store.Pool, pairs)
+
+	if pass != (RepoRenamePass{Pairs: 1, Rows: 3, Left: noneLeft}) {
+		t.Errorf("the pass = %+v, want one pair, the 3 link reads written, nothing deleted or failed and nothing left", pass)
+	}
+	const want = "cybermonklabs/legion#7 new 00:00:00 | cybermonklabs/legion#8 new 00:00:30 | " +
+		"cybermonklabs/legion#9 44 00:03:00 | sjawhar/legion-smoke#9 45 00:04:00"
+	if got := readText(t, store, linkReads); got != want {
+		t.Errorf("the link reads after the pass = %s, want %s", got, want)
+	}
+	if got := readText(t, store, linkReadsUnderTheOldName); got != "0" {
+		t.Errorf("the link reads under the old name after the pass = %s, want 0", got)
+	}
+	if got := readText(t, store, linkReadsSelected); got != "1" {
+		t.Errorf("the rows a read selected before the pass ends after it = %s, want only sjawhar/legion-smoke#9's", got)
+	}
+	records := logs()
+	if wrote := named(records, rewroteLine); len(wrote) != 1 || wrote[0]["field"] != "pull_request_link_reads.repo" ||
+		wrote[0]["rows"] != float64(3) || wrote[0]["from"] != "sjawhar/legion" || wrote[0]["to"] != "cybermonklabs/legion" {
+		t.Errorf("the pass's write lines = %v, want one of pull_request_link_reads.repo, 3 rows from sjawhar/legion to cybermonklabs/legion", wrote)
+	}
+	if deleted := named(records, deletedLine); len(deleted) != 0 {
+		t.Errorf("the pass logged deletions %v, want none: a link read under the old name is folded, not dropped", deleted)
+	}
+
+	if again := RewriteRenamedRepositories(ctx, store.Pool, pairs); again != (RepoRenamePass{Pairs: 1, Left: noneLeft}) {
+		t.Errorf("a second pass = %+v, want one pair and nothing written, deleted, failed or left", again)
+	}
+	if got := readText(t, store, linkReads); got != want {
+		t.Errorf("the link reads after a second pass = %s, want %s", got, want)
+	}
+}
+
+// A read the window selected from the twin under the new name, which ends the twin while the pass
+// runs, ends only the read it selected. The pass waits for that answer or runs after it, and the
+// read the old name owed, which no read selected, is then owed under the new name with its own
+// generation and due time. #7 and #9 are written as with no read in flight.
+func TestTheRenamePassKeepsALinkReadWhoseTwinTheWindowEndsMeanwhile(t *testing.T) {
+	store, pairs := openRenamedRepositoriesStore(t, renamedLinkReadsSeed)
+	// Every statement below runs on a context cancelled when the test ends, and the pass has
+	// returned before the cleanups end.
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	var running sync.WaitGroup
+	t.Cleanup(func() {
+		cancel()
+		running.Wait()
+	})
+	answer, err := store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the window's answer: %v", err)
+	}
+	t.Cleanup(func() { _ = answer.Rollback(context.Background()) })
+	// The window's answer to a read that selected cybermonklabs/legion#8 at generation 43, which
+	// ends the row only where it still holds that generation (delivery's answerLinkRead).
+	ended, err := answer.Exec(ctx, `delete from pull_request_link_reads where repo = 'cybermonklabs/legion' and number = 8 and generation = 43`)
+	if err != nil || ended.RowsAffected() != 1 {
+		t.Fatalf("the window's answer ended %d rows (%v), want the one it selected", ended.RowsAffected(), err)
+	}
+	// The channel has one slot and the goroutine sends once, so len shows the pass's end until the
+	// test takes it.
+	passed := make(chan RepoRenamePass, 1)
+	running.Go(func() { passed <- RewriteRenamedRepositories(ctx, store.Pool, pairs) })
+	testwait.Until(t, "the pass to wait behind the window's answer, or to end", func() (string, bool) {
+		if len(passed) == 1 {
+			return "", true
+		}
+		var behind bool
+		if err := answer.QueryRow(ctx, `
+			select exists (select from pg_locks where not granted and pg_backend_pid() = any(pg_blocking_pids(pid)))`).Scan(&behind); err != nil {
+			t.Fatalf("read whether the pass waits behind the window's answer: %v", err)
+		}
+		return "the pass has not ended and waits behind nothing the answer holds", behind
+	})
+	if err := answer.Commit(ctx); err != nil {
+		t.Fatalf("commit the window's answer: %v", err)
+	}
+	pass := testwait.Receive(t, "the pass once the window's answer committed", passed)
+
+	if pass != (RepoRenamePass{Pairs: 1, Rows: 3, Left: noneLeft}) {
+		t.Errorf("the pass = %+v, want one pair, the 3 link reads written, nothing deleted or failed and nothing left", pass)
+	}
+	const want = "cybermonklabs/legion#7 new 00:00:00 | cybermonklabs/legion#8 42 00:02:00 | " +
+		"cybermonklabs/legion#9 44 00:03:00 | sjawhar/legion-smoke#9 45 00:04:00"
+	if got := readText(t, store, linkReads); got != want {
+		t.Errorf("the link reads after the pass = %s, want %s", got, want)
 	}
 }
 
