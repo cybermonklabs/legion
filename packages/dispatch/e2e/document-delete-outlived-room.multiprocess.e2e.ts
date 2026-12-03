@@ -56,7 +56,10 @@ function pidOfDispatchA(): number {
     } catch {
       continue;
     }
-    if (environ.includes(`DISPATCH_PORT=${port}`) && environ.some((v) => v.startsWith("DISPATCH_WEB_DIST="))) {
+    if (
+      environ.includes(`DISPATCH_PORT=${port}`) &&
+      environ.some((v) => v.startsWith("DISPATCH_WEB_DIST="))
+    ) {
       found.push(Number(entry));
     }
   }
@@ -66,7 +69,11 @@ function pidOfDispatchA(): number {
 
 /** The stored markdown of the document at `textUrl`, read on `target`, once it owes no
  *  settlement, or null while it does. */
-async function storedText(page: Page, textUrl: string, target: DispatchProcess): Promise<string | null> {
+async function storedText(
+  page: Page,
+  textUrl: string,
+  target: DispatchProcess
+): Promise<string | null> {
   const answer = await page.request.get(textUrl, { headers: pinnedTo(target) });
   expect(answer.status(), await answer.text()).toBe(200);
   const body = (await answer.json()) as { markdown: string; unsettled: boolean };
