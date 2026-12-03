@@ -790,6 +790,53 @@ func TestHello2RoundTripsWithAndWithoutAnIdentity(t *testing.T) {
 	}
 }
 
+// A shim that makes a fix's working copy says so in its hello (fixCopy), and the hello of an older
+// shim, which says nothing, decodes as a shim that does not. The member is left out where it is
+// false, and a hello is decoded leniently, so this daemon reads a hello with a member it does not
+// know, as a daemon before fixCopy reads the hello of a shim that says it.
+func TestAHello2SaysWhetherTheShimMakesTheFixCopy(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		line  string
+		frame Hello2
+	}{
+		{"a shim that makes the fix's copy", `{"type":"hello2","bootToken":"boot-1","modelTotals":true,"fixCopy":true}`,
+			Hello2{BootToken: "boot-1", ModelTotals: true, FixCopy: true}},
+		{"an older shim", `{"type":"hello2","bootToken":"boot-1","modelTotals":true}`, Hello2{BootToken: "boot-1", ModelTotals: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			encoded, err := json.Marshal(tc.frame)
+			if err != nil {
+				t.Fatalf("Marshal(%#v): %v", tc.frame, err)
+			}
+			if string(encoded) != tc.line {
+				t.Fatalf("Marshal(%#v) = %s, want %s", tc.frame, encoded, tc.line)
+			}
+			decoded, err := Decode([]byte(tc.line))
+			if err != nil {
+				t.Fatalf("Decode(%s): %v", tc.line, err)
+			}
+			if decoded != tc.frame {
+				t.Fatalf("Decode(%s) = %#v, want %#v", tc.line, decoded, tc.frame)
+			}
+			if err := tc.frame.Validate(); err != nil {
+				t.Fatalf("Validate(%#v): %v", tc.frame, err)
+			}
+		})
+	}
+
+	t.Run("a hello with a member this daemon does not know", func(t *testing.T) {
+		line := `{"type":"hello2","bootToken":"boot-1","fixCopy":true,"aLaterMember":true}`
+		decoded, err := Decode([]byte(line))
+		if err != nil {
+			t.Fatalf("Decode(%s): %v", line, err)
+		}
+		if want := (Hello2{BootToken: "boot-1", FixCopy: true}); decoded != want {
+			t.Fatalf("Decode(%s) = %#v, want %#v", line, decoded, want)
+		}
+	})
+}
+
 func TestHello2ValidateNamesWhatIsMissing(t *testing.T) {
 	for name, tc := range map[string]struct {
 		frame Hello2

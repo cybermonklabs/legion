@@ -1187,10 +1187,11 @@ func (m *Machine) sendPending(ctx context.Context) error {
 	// reports background work running, or while this claim's own agent says it is in a turn
 	// (adoptionHeld). The hold is scoped to each working copy the task's adoption rewrites
 	// (copiesOf): a fix works a copy of its own beside the shared one, so a fix's task that
-	// rewrites only that copy waits for no turn in the shared copy once the claim's pod has shown
-	// that its shim makes that copy, and a task of the shared copy waits for no turn of such a fix,
-	// which writes nothing there; a task that moves the shared copy (Delivery.MoveTo) rewrites it,
-	// fix or not, and waits for turns there.
+	// rewrites only that copy waits for no turn in the shared copy where the claim's shim said in
+	// its hello that it makes that copy (runtime.Conn.MakesFixCopy), and a task of the shared copy
+	// waits for no turn of such a fix, which writes nothing there. A fix's task to a shim that said
+	// nothing, which adopts the shared copy whatever the task names, and a task that moves the
+	// shared copy (Delivery.MoveTo), fix or not, rewrite the shared copy and wait for turns there.
 	if m.adopts(*p) {
 		if m.awaitsNewerShim(*p) {
 			return nil
@@ -2056,22 +2057,20 @@ func (m *Machine) startSend(ctx context.Context, conn runtime.Conn) error {
 		// The send runs on a goroutine of its own, so its adoption, its prompt and its outcome's
 		// decision share one fresh context, one after another. The goroutine holds no lock of the
 		// machine, so it reads only what this decision took of the claim and writes nothing of the
-		// machine: what the adoption learned of the pod reaches the machine with the outcome, whose
-		// decision records it (fenceOutcome).
+		// machine: its outcome reaches the machine as an event, whose decision holds the lock.
 		working := m.worker()
-		var fixCopyPod string
 		var err error
 		if adopting {
-			fixCopyPod, err = m.adopt(working, token, issue, role, loc, &d)
+			err = m.adopt(working, token, issue, role, loc, &d)
 		}
 		if err == nil {
 			sending, cancel := context.WithTimeout(working, m.deps.Timeouts.RPC)
 			err = conn.Prompt(sending, d.ID, prompt)
 			cancel()
 		}
-		var ev Event = PromptAcked{Claim: token, Generation: generation, DeliveryID: d.ID, FixCopyPod: fixCopyPod}
+		var ev Event = PromptAcked{Claim: token, Generation: generation, DeliveryID: d.ID}
 		if err != nil {
-			ev = PromptRefused{Claim: token, Generation: generation, DeliveryID: d.ID, Err: err, FixCopyPod: fixCopyPod}
+			ev = PromptRefused{Claim: token, Generation: generation, DeliveryID: d.ID, Err: err}
 		}
 		if err := m.Handle(working, ev); err != nil {
 			m.log.Error("supervise: prompt outcome", "delivery", d.ID, "error", err)
@@ -2161,16 +2160,19 @@ const (
 // members are what the adoption acts on: a fix's task that names no head of its own copy adopts
 // the shared one, and one that moves the shared copy rewrites it, fix or not.
 //
-// A shim built before the members ignores them and adopts the shared copy, which only its answer,
-// with no echo, tells apart (adopt). So an adoption that names the fix's head counts the shared
-// copy too until the claim's pod has once echoed the fix's copy (Machine.fixCopyPod): until then
-// it waits for the turns there, as any adoption of the shared copy does, and once the pod has
-// shown that its shim makes the fix's copy it waits only for turns in that copy.
+// A shim built before the members ignores them and adopts the shared copy. The shim says which it
+// is as it connects: one that makes the fix's copy says so in its hello (runtime.Conn.MakesFixCopy,
+// shimwire.Hello2.FixCopy), and an older one says nothing. So an adoption that names the fix's
+// head counts the shared copy too only where the claim has no connection (Deps.Conns) or its
+// shim said nothing: it then waits for the turns there, as any adoption of the shared copy does.
+// Where the shim said so, the fix's task waits for no turn in the shared copy, the first fix in
+// the pod as much as any later one, since a fix runs beside the review. An older shim's answer,
+// with no echo, still holds the task for the pod's update round (adopt, awaitsNewerShim).
 func (m *Machine) copiesOf(d Delivery) WorkingCopies {
 	copies := CopyIssue
 	if d.FixFrom != "" {
 		copies = CopyFix
-		if pod := podOf(m.claim.Locator); pod == "" || pod != m.fixCopyPod {
+		if conn, ok := m.deps.Conns.Conn(m.claim.Token); !ok || !conn.MakesFixCopy() {
 			copies |= CopyIssue
 		}
 	}
@@ -2199,7 +2201,10 @@ func (m *Machine) awaitsNewerShim(d Delivery) bool {
 // servedCopies is each working copy the delivery the claim serves touches, pending or confirmed —
 // the claim holds it until it is retired (Claim.Pending) — and the shared copy for a claim that
 // serves none: a turn no task started, an Envoy message's among them, is held to work there, as is
-// every turn of a task whose adoption rewrote the shared copy, or may have (copiesOf).
+// every turn of a task whose adoption rewrote the shared copy, or would to the claim's shim: a
+// fix's task counts the shared copy while the claim has no connection or its shim's hello did not
+// say that it makes the fix's copy (copiesOf). Each decision publishes it (publish), so a hello
+// that connects the claim's process to another shim moves it.
 func (m *Machine) servedCopies() WorkingCopies {
 	if m.claim.Pending == nil {
 		return CopyIssue
@@ -2266,36 +2271,28 @@ func (m *Machine) issueInTurn(copies WorkingCopies) (claim.Token, bool) {
 // adopt runs on the send's goroutine, which holds no lock of the machine, so it reads none of the
 // machine's claim, which a decision may write meanwhile (a rebuild's build among them): the claim's
 // token, issue, role and locator are the ones startSend took under the lock. Nor does it write
-// anything of the machine. An answer that echoes the fix's working copy answers the pod (podOf)
-// whose shim made it, "" where d names no fix's commit, and the send's outcome carries the pod to
-// the decision that records it (Machine.fixCopyPod, fenceOutcome).
-func (m *Machine) adopt(ctx context.Context, token claim.Token, issue string, role claim.Role, loc *runtime.Locator, d *Delivery) (string, error) {
+// anything of the machine.
+func (m *Machine) adopt(ctx context.Context, token claim.Token, issue string, role claim.Role, loc *runtime.Locator, d *Delivery) error {
 	if loc == nil {
-		return "", fmt.Errorf("adopt the working copy of %s: the claim has no locator", token)
+		return fmt.Errorf("adopt the working copy of %s: the claim has no locator", token)
 	}
 	id, err := m.deps.Identity(ctx, role, issue)
 	if err != nil {
-		return "", fmt.Errorf("%w: the git identity of %s: %w", runtime.ErrIdentityUnavailable, token, err)
+		return fmt.Errorf("%w: the git identity of %s: %w", runtime.ErrIdentityUnavailable, token, err)
 	}
 	started := m.deps.Clock.Now()
 	adoption := runtime.Adoption{FixFrom: d.FixFrom, MoveTo: d.MoveTo, FixBranch: d.FixBranch}
 	adopted, err := m.deps.Runtime.AdoptWorkingCopy(ctx, *loc, id, adoption)
 	if err != nil {
-		return "", err
+		return err
 	}
 	if (d.FixFrom != "" && adopted.FixDir == "") || adopted.MovedTo != d.MoveTo {
-		return "", fmt.Errorf("%w: adopt the working copy of %s for delivery %s naming fixFrom %q, fixBranch %q and moveTo %q: the shim answered fixDir %q and movedTo %q",
+		return fmt.Errorf("%w: adopt the working copy of %s for delivery %s naming fixFrom %q, fixBranch %q and moveTo %q: the shim answered fixDir %q and movedTo %q",
 			runtime.ErrAdoptionUnsupported, token, d.ID, d.FixFrom, d.FixBranch, d.MoveTo, adopted.FixDir, adopted.MovedTo)
-	}
-	fixCopyPod := ""
-	if d.FixFrom != "" {
-		// The pod's shim makes the fix's copy, so a later fix's adoption there waits only for the
-		// turns in that copy (copiesOf).
-		fixCopyPod = podOf(loc)
 	}
 	m.log.Info("supervise: the working copy was adopted for the phase task",
 		"delivery", d.ID, "phase", string(d.Phase), "identity", id.Name, "took", m.deps.Clock.Now().Sub(started))
-	return fixCopyPod, nil
+	return nil
 }
 
 // confirmCarrying records that the pending delivery's turn started: the claim and the delivery
