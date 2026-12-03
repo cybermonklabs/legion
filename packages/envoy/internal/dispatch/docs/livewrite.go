@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
@@ -182,6 +184,33 @@ type liveWrite struct {
 	lostVerdict bool
 	done        chan struct{}
 	finished    bool
+	// What one agent edit of this write cost, which its publish logs (logAgentEdit, the plan's
+	// H13): agentEdit says a batch of an agent's edit changed the document on this write
+	// (noteAgentEdit), and the counts below are that edit's, taken from its start
+	// (startAgentEdit). wholeWork counts the whole reads and whole renders of the document the
+	// edit made, at the very places the block-work recorder counts `whole`
+	// (testhooks_block_work.go), and wholeCauses holds the cause of each, once each in the order
+	// they were made; forkTreeReads counts the trees read off the fork, beside the service-wide
+	// count (forkTreeCounts.read). They are kept here rather than on the recorder so a server,
+	// which records no block work, holds them all the same.
+	agentEdit bool
+	// roomResident says a room of this process held the document when the write read it, read
+	// where that read looks the room up (readFork, coldFork) and not from the path the write
+	// then took, so a resident room whose catch-up left it behind - a write that forks the store
+	// with a room resident - cannot pass for an absent one.
+	roomResident  bool
+	wholeWork     int
+	wholeCauses   []string
+	forkTreeReads uint64
+	// loadWhole says a cold write's load has been counted, as one whole row holding both its
+	// read and its render (countWholeLoad), so neither is counted again where it runs;
+	// loadCounted says that read has run, so the reads its operations make afterwards are their
+	// own work (wholeCause).
+	loadWhole   bool
+	loadCounted bool
+	// scope is this write's registration on the goroutine that opened it, which says the whole
+	// renders made inside pmdoc for it are its own (enterBlockWork).
+	scope *blockWorkScope
 }
 
 // forkReadMark is what a warm fork read found of the room it copied (forkPoint): the room instance
@@ -330,6 +359,10 @@ func (s *Service) openLiveWrite(ctx context.Context, ledger *Ledger, artifactID 
 			return nil, ctx.Err()
 		}
 	}
+	// The write is registered on the goroutine opening it, which is the one its operations, its
+	// commit and its publish run on, so a whole render made for it inside pmdoc is counted on it
+	// (enterBlockWork).
+	s.enterBlockWork(write)
 	ledger.addLiveWrite(write)
 	return write, nil
 }
@@ -440,6 +473,9 @@ func (s *Service) rebuildFork(ctx context.Context, write *liveWrite) (*crdt.Doc,
 		if err != nil {
 			return nil, fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
 		}
+		// The cold path's history read again, which is a decode of the same kind as its first
+		// (the recorder's `loaded`).
+		currentBlockWork().loadedState(blockWorkColdLoad)
 		if fork, err = buildFork(write.clientID, loaded.Update); err != nil {
 			return nil, fmt.Errorf("fork live document: %w", err)
 		}
@@ -507,7 +543,11 @@ func (s *Service) readFork(ctx context.Context, write *liveWrite) (*crdt.Doc, er
 	if err != nil {
 		return nil, err
 	}
-	if live := s.srv.GetDoc(write.artifactID); live != nil && !closedIssueCommentMark(ctx, write) && !s.roomBehindHead(ctx, write.artifactID, live, head) {
+	live := s.srv.GetDoc(write.artifactID)
+	// Whether a room of this process held the document at this read, which the write's log line
+	// reports apart from the path it then takes (liveWrite.roomResident).
+	write.roomResident = live != nil
+	if live != nil && !closedIssueCommentMark(ctx, write) && !s.roomBehindHead(ctx, write.artifactID, live, head) {
 		return s.warmFork(write, live)
 	}
 	return s.coldFork(ctx, write, head)
@@ -639,8 +679,13 @@ func (s *Service) coldFork(ctx context.Context, write *liveWrite, head int64) (*
 	}
 	if live := s.srv.GetDoc(write.artifactID); live != nil && !closedIssueCommentMark(ctx, write) && !s.roomBehindHead(ctx, write.artifactID, live, head) {
 		loaded.Update = nil
+		// A room loaded while the store was read: the write takes it, and its log line says a
+		// room held the document (liveWrite.roomResident).
+		write.roomResident = true
 		return s.warmFork(write, live)
 	}
+	// The one decode of a stored history a cold write makes (the recorder's `loaded`).
+	currentBlockWork().loadedState(blockWorkColdLoad)
 	fork, err := buildFork(write.clientID, loaded.Update)
 	loaded.Update = nil
 	if err != nil {
@@ -662,6 +707,10 @@ func (s *Service) coldFork(ctx context.Context, write *liveWrite, head int64) (*
 	// (publishedRendering).
 	write.forkRead, write.forkMarkdown = forkReadMark{}, nil
 	write.forkHold = &roomHold{loaded: int64(loaded.Version)}
+	// The load is one whole row of the recorder, its read of the document it decoded and its
+	// render of that same document together (countWholeLoad): what follows them on this write is
+	// its operations' own work.
+	countWholeLoad(write)
 	return fork, nil
 }
 
@@ -675,6 +724,9 @@ func (s *Service) coldFork(ctx context.Context, write *liveWrite, head int64) (*
 // operation records it, so rebuiltAt is that index, from which a fork built again starts
 // (rebuildFork).
 func (w *liveWrite) reseatRebuilt(seed []byte) (*crdt.Doc, error) {
+	// The seed is a stored history too - the one this transaction wrote in place of the history
+	// its fork was read from - and the write reads it as a cold write reads the store.
+	currentBlockWork().loadedState(blockWorkColdLoad)
 	fork, err := buildFork(crdt.NewClientID(), seed)
 	if err != nil {
 		return nil, fmt.Errorf("decode rebuilt document: %w", err)
@@ -842,8 +894,12 @@ func (s *Service) docTree(ctx context.Context, artifactID string) (*pmdoc.Node, 
 // the renders and reads that follow do not validate it again; its Node is the very tree the reader
 // made, which this transaction's write may keep (liveWrite.tree, anchorsTree), and a tree outside
 // the Proof schema is the document's own refusal, as treeOf makes it.
+//
+// It is a whole read of the document and a read of the fork, and is counted as both on the write
+// running on this goroutine, whose log line reports them (countForkTreeRead).
 func (s *Service) readForkTree(fork *crdt.Doc) (pmdoc.ValidDocument, error) {
 	s.forkTrees.read.Add(1)
+	countForkTreeRead("treeOfUnshared")
 	return treeOfUnshared(fork)
 }
 
@@ -918,6 +974,10 @@ func (s *Service) creditLiveWrite(write *liveWrite, actor model.Actor) {
 // error, and every write to the document until it recovered again would be refused.
 func (s *Service) publishLiveWrite(write *liveWrite) {
 	defer s.finishLiveWrite(write)
+	// The line an agent's committed edit leaves, written once the publish is done so it reports
+	// every whole read and render the edit made, the room's own work on the published update
+	// among them. It runs before finishLiveWrite, which this defer was registered after.
+	defer s.logAgentEdit(write)
 	s.hooks.parkLiveWrite(s.logger, write.artifactID, PauseAfterCommit)
 	defer s.closeShadow(write)
 	if s.beforePublish != nil {
@@ -1025,6 +1085,8 @@ func (s *Service) finishLiveWrite(write *liveWrite) {
 		return
 	}
 	write.finished = true
+	// The write is over, so nothing more a render reaches belongs to it (enterBlockWork).
+	leaveBlockWork(write)
 	write.releaseFork()
 	write.updates, write.renderings = nil, nil
 	write.shadow = nil
@@ -1037,4 +1099,80 @@ func (s *Service) finishLiveWrite(write *liveWrite) {
 	}
 	s.unlockState(write.artifactID, state)
 	close(write.done)
+}
+
+// startAgentEdit starts the count of one agent edit on this write: an edit reports what it
+// itself read and rendered, not what the operations of its transaction before it did
+// (logAgentEdit).
+func (w *liveWrite) startAgentEdit() {
+	w.wholeWork, w.wholeCauses, w.forkTreeReads = 0, nil, 0
+}
+
+// noteAgentEdit records that an agent's edit changed the document on this write, so its publish
+// logs the line that says what the edit cost (logAgentEdit). A refused edit never reaches it,
+// and an edit that changed nothing commits nothing to report.
+func (w *liveWrite) noteAgentEdit() {
+	w.agentEdit = true
+}
+
+// countWholeWork counts one whole read or whole render of the document on this write, with the
+// cause the whole path was taken for, which is reported once however many times it was taken.
+// The block-work recorder counts the same work at the same places (blockWorkScope.countWhole),
+// and this count is kept whether or not it records, since the log line is a server's.
+func (w *liveWrite) countWholeWork(cause string) {
+	w.wholeWork++
+	if cause == "" || slices.Contains(w.wholeCauses, cause) {
+		return
+	}
+	w.wholeCauses = append(w.wholeCauses, cause)
+}
+
+// wholeCause is the cause the whole work this write makes now is counted with: `load` while the
+// document a cold write decoded from the store has not been read yet (loadCounted), which marks
+// that read as the load's own work, already counted with it (countWholeLoad); and none
+// afterwards, where the work is the write's own.
+func (w *liveWrite) wholeCause() string {
+	if w.loadCounted {
+		return ""
+	}
+	return w.loadCause()
+}
+
+// loadCause marks the whole work of a cold write's load - the read of the document it decoded
+// from the store and the render of that same document - which a caller doing one of the two
+// names it with (wholeRenderAt). The load is one row of its own (countWholeLoad), so work this
+// marks is counted there and not again. A warm write's fork was copied from a room and loaded
+// nothing.
+func (w *liveWrite) loadCause() string {
+	if w.cold {
+		return "load"
+	}
+	return ""
+}
+
+// logAgentEdit writes the one Info line a committed agent edit leaves (the plan's H13): the room
+// it edited, whether a room of this process held the document at its read point, the path it
+// took, the whole reads and renders it made with the cause of each, and the trees it read off
+// its fork. It carries no text of the document. A write that made no agent edit logs nothing,
+// and a write logs one line however many times its publish is called.
+func (s *Service) logAgentEdit(write *liveWrite) {
+	if !write.agentEdit {
+		return
+	}
+	write.agentEdit = false
+	path := "warm"
+	if write.cold {
+		path = "cold"
+	}
+	fields := []any{
+		"room", write.artifactID,
+		"room_resident", write.roomResident,
+		"path", path,
+		"whole_renders", write.wholeWork,
+		"fork_reads", write.forkTreeReads,
+	}
+	if len(write.wholeCauses) > 0 {
+		fields = append(fields, "whole_causes", strings.Join(write.wholeCauses, ","))
+	}
+	s.log().Info("dispatch: agent edit", fields...)
 }

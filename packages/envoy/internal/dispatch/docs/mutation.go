@@ -357,7 +357,11 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 			if beforeKnown {
 				knownPath.Add(1)
 			} else {
+				// The render of the document the write started from, which for a cold write is
+				// the render of what its load decoded (liveWrite.loadCause).
+				done := wholeRenderAt("documentMarkdownValid", write.loadCause())
 				beforeMarkdown, startErr = documentMarkdownValid(before)
+				done()
 				s.renderPaths.beforeRendered.Add(1)
 			}
 			rendered = true
@@ -385,7 +389,10 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 	var layout *pmdoc.Layout
 	// Only a warm operation's layout is ever taken (publishedRendering below).
 	if err == nil {
+		done := wholeRenderAt("writtenRendering", "")
+		s.renderWholeForTest("writtenRendering", tree)
 		markdown, offsets, layout, err = writtenRendering(upload, op.read.warm(), tree)
+		done()
 	}
 	if err != nil {
 		return joinedSchemaError(err, start)
@@ -978,6 +985,7 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 					return reanchorError(reanchor.mark, notAllowed...)
 				}
 				var err error
+				countWholeRead("ReadInTransaction")
 				write, err = pmdoc.ReadInTransaction(txn, scratchFragment)
 				return err
 			}); err != nil {
@@ -1373,6 +1381,7 @@ func (s *Service) loadTree(ctx context.Context, artifactID string) (*pmdoc.Node,
 		s.failRoom(artifactID, fmt.Errorf("decode live document: %w", err))
 		return nil, nil, fmt.Errorf("%w: decode live document: %w", ErrDocumentUnloadable, err)
 	}
+	countWholeRead("treeOf")
 	tree, err = treeOf(doc)
 	return tree, &loaded, err
 }
@@ -1943,6 +1952,13 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
 	if !joined {
 		return EditOutcome{}, errUnjoined
 	}
+	// What this edit costs is counted from here: the block-work recorder starts a record of its
+	// own (BlockWorkForTest), and a write its transaction already holds starts the counts its
+	// line reports (logAgentEdit). A write this edit opens itself starts at zero.
+	s.startBlockWork()
+	if write := joinedLiveWrite(ctx, artifactID); write != nil {
+		write.startAgentEdit()
+	}
 	if precondition == nil {
 		return s.applyOpsUnconditional(ctx, artifactID, ops, actor)
 	}
@@ -1991,7 +2007,10 @@ func (s *Service) ApplyOps(ctx context.Context, artifactID string, ops []model.E
 		since := authoredClock(ctx, artifactID, doc)
 		var mutationErr error
 		transact(func(transaction *crdt.Transaction) {
-			start, err := editTree(current, func() (*pmdoc.Node, error) { return treeOfTransaction(transaction, fragment) })
+			start, err := editTree(current, func() (*pmdoc.Node, error) {
+				countWholeRead("ReadInTransaction")
+				return treeOfTransaction(transaction, fragment)
+			})
 			if err != nil {
 				mutationErr = err
 				return
@@ -2079,7 +2098,16 @@ func (s *Service) finishBatch(ctx context.Context, artifactID string, tree *pmdo
 	// A batch that left the document as it was wrote nothing to read back, so it pays for no
 	// render of the document.
 	if outcome.Changed {
-		if outcome.Written, err = batch.readBack(written); err != nil {
+		// The edit changed the document, so the write it runs on logs what it cost once it
+		// commits (logAgentEdit).
+		if write := joinedLiveWrite(ctx, artifactID); write != nil {
+			write.noteAgentEdit()
+		}
+		done := wholeRenderAt("read-back", "")
+		s.renderWholeForTest("read-back", written)
+		outcome.Written, err = batch.readBack(written)
+		done()
+		if err != nil {
 			return EditOutcome{}, pmdoc.ValidDocument{}, err
 		}
 	}
@@ -2104,7 +2132,10 @@ func (s *Service) applyOpsUnconditional(ctx context.Context, artifactID string, 
 	err := s.applyLive(ctx, artifactID, actor, func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
 		fragment := doc.GetXmlFragment(fragmentName)
 		since := authoredClock(ctx, artifactID, doc)
-		start, err := editTree(current, func() (*pmdoc.Node, error) { return treeOf(doc) })
+		start, err := editTree(current, func() (*pmdoc.Node, error) {
+			countWholeRead("treeOf")
+			return treeOf(doc)
+		})
 		if err != nil {
 			return err
 		}
@@ -2149,6 +2180,7 @@ func startTree(current pmdoc.ValidDocument, doc *crdt.Doc) (pmdoc.ValidDocument,
 	if current.Node() != nil {
 		return current, nil
 	}
+	countWholeRead("treeOfUnshared")
 	return treeOfUnshared(doc)
 }
 
@@ -2691,6 +2723,7 @@ func (s *Service) storedWithUpdates(ctx context.Context, artifactID string, unst
 			return nil, fmt.Errorf("%w: merge a room's not-yet-stored updates into the stored document: %w", ErrServiceUnavailable, err)
 		}
 	}
+	countWholeRead("treeOf")
 	return treeOf(doc)
 }
 
