@@ -100,6 +100,10 @@ type classifier struct {
 	// (catalogRelation), whether or not catalog below is nil: that read finds every relation of the
 	// name's last part, in every schema, so it does not depend on what the name resolves to.
 	census pgx.Tx
+	// catalogRelations holds the successful answers of Catalog read 7, by relation name. The
+	// classifiers of one Census call share it (Census says why). It is nil where the classifier
+	// reads every name, as in a unit test.
+	catalogRelations map[string]catalogRelationAnswer
 	// catalog is the census's transaction where the classifier may read what the migration's
 	// names resolve to; nil where Census gives the migration no catalog, or where the migration's
 	// own statements forbid reading it (catalogReadsOff).
@@ -592,11 +596,15 @@ const (
 	// catalogTypeNameQuery, Catalog read 6, says whether pg_catalog holds a type of the
 	// unqualified name $1.
 	catalogTypeNameQuery = `select exists (select from pg_type where typname = $1 and typnamespace = 'pg_catalog'::regnamespace)`
-	// catalogRelationQuery, Catalog read 7, says whether a relation of the unqualified name $1, in
-	// any schema, is a relation of pg_catalog or a relation whose rules (pg_rewrite) read one,
-	// through views over views to any depth: a view over pg_proc, a view of information_schema, a
-	// table with a rule. It also says whether a rule of a relation it reaches calls a set_config of
-	// pg_catalog. It reads every schema, whatever the census's search_path is and whatever schema
+	// catalogRelationQuery, Catalog read 7, returns the name and two answers for each unqualified
+	// relation name in $1. The first says whether a relation of that name, in any schema, is of
+	// pg_catalog or has a rule (pg_rewrite) that reads one, through views over views to any depth:
+	// a view over pg_proc, a view of information_schema, a table with a rule. The second says
+	// whether a rule of a relation it reaches calls pg_catalog.set_config. The recursion keeps
+	// each input name with the OIDs it reaches. unnest gives each name in $1 its row; a name
+	// no relation has reads false twice.
+	//
+	// The read takes every schema, whatever the census's search_path is and whatever schema
 	// the statement gives the name. A pending SET of search_path, DROP TABLE, DROP VIEW, rename or
 	// SET SCHEMA can change which relation the name finds when the migration runs, and the census
 	// reads the catalog before any of them applies. The read resolves no name, so its answer is the
@@ -606,18 +614,20 @@ const (
 	// pg_depend cannot serve: PostgreSQL records no dependency on a pinned object, and every
 	// relation and function of pg_catalog is pinned, so pg_depend holds no row for a view's read of
 	// pg_proc or its call of set_config. A column name that holds the text ":relid <oid>" or
-	// ":funcid <oid>" is read as a relation or a call too, which only refuses more. A name that no
-	// relation has reads false twice.
-	catalogRelationQuery = `with recursive reached(oid) as (
-			select oid from pg_class where relname = $1
+	// ":funcid <oid>" is read as a relation or a call too, which only refuses more.
+	catalogRelationQuery = `with recursive reached(name, oid) as (
+			select relname::text, oid from pg_class where relname = any($1::text[])
 			union
-			select m[1]::oid from reached r join pg_rewrite w on w.ev_class = r.oid
+			select r.name, m[1]::oid from reached r join pg_rewrite w on w.ev_class = r.oid
 				cross join lateral regexp_matches(w.ev_action::text, ':relid ([0-9]+)', 'g') m
 		)
-		select exists (select from reached r join pg_class c on c.oid = r.oid where c.relnamespace = 'pg_catalog'::regnamespace),
+		select n.name,
+			exists (select from reached r join pg_class c on c.oid = r.oid
+				where r.name = n.name and c.relnamespace = 'pg_catalog'::regnamespace),
 			exists (select from reached r join pg_rewrite w on w.ev_class = r.oid
 				cross join lateral regexp_matches(w.ev_action::text, ':funcid ([0-9]+)', 'g') f
-				where f[1]::oid in (select p.oid from pg_proc p where p.proname = 'set_config' and p.pronamespace = 'pg_catalog'::regnamespace))`
+				where r.name = n.name and f[1]::oid in (select p.oid from pg_proc p where p.proname = 'set_config' and p.pronamespace = 'pg_catalog'::regnamespace))
+			from unnest($1::text[]) n(name)`
 )
 
 // catalogType is what Catalog read 1 finds for a type name.
@@ -626,17 +636,24 @@ type catalogType struct {
 	typtype, relkind, elemTyptype, elemRelkind string
 }
 
-// read runs one catalog read in a savepoint of tx, the census's transaction, as lockBoundOf and
-// censusTable read, and scans its row into dest. found is false where the read finds no row, or
-// where Postgres raises an error for it: PostgreSQL 18 raises errors for some names
-// (to_regtype('int('), to_regclass('x.y.z.w')), which refuse the form the read is for, and the
-// savepoint keeps the census's transaction usable after one. Any other error is returned.
-func (c *classifier) read(tx pgx.Tx, query string, arg any, dest ...any) (found bool, err error) {
+// read scans one row of a catalog read that takes one argument (readInSavepoint).
+func (c *classifier) read(tx pgx.Tx, query string, arg any, dest ...any) (bool, error) {
+	return c.readInSavepoint(tx, func(nested pgx.Tx) error {
+		return nested.QueryRow(c.ctx, query, arg).Scan(dest...)
+	})
+}
+
+// readInSavepoint runs a catalog read in a savepoint of tx, the census's transaction, as
+// lockBoundOf and censusTable do. It returns false where the read finds no row or Postgres
+// raises an error: PostgreSQL 18 raises errors for some names (to_regtype('int('),
+// to_regclass('x.y.z.w')), which refuse the form the read is for. The savepoint keeps the
+// census's transaction usable after one. Any other error is returned.
+func (c *classifier) readInSavepoint(tx pgx.Tx, query func(pgx.Tx) error) (bool, error) {
 	nested, err := tx.Begin(c.ctx)
 	if err != nil {
 		return false, fmt.Errorf("savepoint: %w", err)
 	}
-	err = nested.QueryRow(c.ctx, query, arg).Scan(dest...)
+	err = query(nested)
 	if rollback := nested.Rollback(c.ctx); err == nil {
 		err = rollback
 	}
@@ -700,20 +717,22 @@ type classification struct {
 	addsPlainColumns bool
 }
 
-// tableSizeExemption says why migration sql is exempt from CensusTableLimit, and what it changes
-// for the pending migrations after it (classification).
+// tableSizeExemption says why a migration is exempt from CensusTableLimit, and what it changes
+// for the pending migrations after it (classification), from its statements as parseStatements
+// read them, parsed false where they do not parse.
 //
-// census is the census's transaction, nil only in a unit test. The classifier's first pass reads
-// in it, for each statement, whether a relation it names is of pg_catalog or reads one
-// (takesLaterExemptions), whether or not catalog is nil, since the answer decides
+// c.census is the census's transaction, nil only in a unit test. The classifier's first pass
+// reads in it, for each statement, whether a relation it names is of pg_catalog or reads one
+// (takesLaterExemptions), whether or not c.catalog is nil, since the answer decides
 // laterExemptionsOff. The same read says whether a rule of a relation it names calls set_config
-// (keepsReadsOn), which decides laterReadsOff. With a nil census, both answers are yes. catalog
-// is the same transaction where Census gives the migration a catalog, and nil where it does not.
+// (keepsReadsOn), which decides laterReadsOff. With a nil c.census, both answers are yes.
+// c.catalog is the same transaction where Census gives the migration a catalog, and nil where it
+// does not.
 // The classifier reads it where a form needs it: an added column's type, its default's cast and
 // function, and whether the table a created index is built on is new. The first pass also reads
 // it, for each statement on the keep-on list, for whether a function, a table or a view it
 // creates has the name of a function or a type of pg_catalog, or of a cast's function
-// (keepsReadsOn), since the answer decides laterReadsOff. With a nil catalog, or where the
+// (keepsReadsOn), since the answer decides laterReadsOff. With a nil c.catalog, or where the
 // migration's own statements forbid the reads (catalogReadsOff), it reads nothing to admit a form,
 // and every added column and every created index is judged on size; the other kinds need no read.
 // An error Postgres raises for a read refuses the form it is for, and any other error is
@@ -728,15 +747,13 @@ type classification struct {
 // the census cannot see what it changes, and a migration can parse on the PostgreSQL 18 server and
 // not in the census's Postgres 17 grammar (a VIRTUAL generated column). A failure of the parser
 // itself is answered the same way, so the size rule stands whenever the reading cannot be had.
-func tableSizeExemption(ctx context.Context, census, catalog pgx.Tx, sql string) (classification, error) {
-	statements, ok := parseStatements(sql)
-	if !ok {
+func (c *classifier) tableSizeExemption(statements []statement, parsed bool) (classification, error) {
+	if !parsed {
 		return classification{
 			laterReadsOff:      true,
 			laterExemptionsOff: exemptionsOff{does: "does not parse", unseen: true},
 		}, nil
 	}
-	c := &classifier{ctx: ctx, census: census, catalog: catalog}
 	readsOff, laterReadsOff, laterExemptionsOff, err := c.catalogReadsOff(statements)
 	if err != nil {
 		return classification{}, err

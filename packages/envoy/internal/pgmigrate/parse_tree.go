@@ -42,11 +42,14 @@ func parseTree(sql string) (tree *pg_query.ParseResult, err error) {
 // tree, and the statement's own text, where the parser places it in the migration (boundedWrites
 // reads the tables each statement touches from it). node is the name of the member's message
 // descriptor, which is libpg_query's JSON key ("InsertStmt"), so a refusal that prints a node name
-// prints libpg_query's name for it.
+// prints libpg_query's name for it. names and namesOK are treeNamesOf's answer for tree, which
+// statementsOf reads once, for Census's read-ahead and for takesLaterExemptions.
 type statement struct {
-	node string
-	tree *pg_query.Node
-	text string
+	node    string
+	tree    *pg_query.Node
+	text    string
+	names   treeNames
+	namesOK bool
 }
 
 // statementsOf reads the statements of a parsed tree, ok false where it gives a tree the census
@@ -68,7 +71,8 @@ func statementsOf(sql string, tree *pg_query.ParseResult) ([]statement, bool) {
 		if !ok || location < 0 || location > end || end > len(sql) {
 			return nil, false
 		}
-		statements[i] = statement{node: node, tree: s.GetStmt(), text: sql[location:end]}
+		names, namesOK := treeNamesOf(s.GetStmt())
+		statements[i] = statement{node: node, tree: s.GetStmt(), text: sql[location:end], names: names, namesOK: namesOK}
 	}
 	return statements, true
 }

@@ -201,10 +201,10 @@ func timeoutSetting(name string) bool {
 //
 // catalogReadsOff asks keepsReadsOn only about a statement that takes no exemption of a later
 // migration (takesLaterExemptions): its kind is on the list (listedKind), and it names no
-// relation that catalogRelation counts. takesLaterExemptions reads each relation name of the
-// statement once, and gives keepsReadsOn its answer for set_config (setConfig): whether the
-// statement calls set_config, in its parse tree or in a rule of a relation it names.
-// keepsReadsOn reads the rest.
+// relation that catalogRelation counts. takesLaterExemptions asks catalogRelation about each
+// relation name of the statement once, and gives keepsReadsOn its answer for set_config
+// (setConfig): whether the statement calls set_config, in its parse tree or in a rule of a
+// relation it names. keepsReadsOn reads the rest.
 func (c *classifier) keepsReadsOn(s statement, setConfig bool) (bool, error) {
 	switch s.node {
 	case "CreateStmt", "ViewStmt":
@@ -321,16 +321,16 @@ func (e exemptionsOff) String() string {
 //
 // Where s takes neither, setConfig says whether s calls set_config, in its parse tree or in the
 // query of a view or a rule of a relation it names (catalogRelation), and catalogReadsOff gives
-// that answer to keepsReadsOn. So the census reads the catalog once for each relation name of a
-// statement.
+// that answer to keepsReadsOn. So keepsReadsOn reads no relation name again, and where
+// classifier.catalogRelations is not nil, catalogRelation reads each relation name at most once
+// in a census.
 func (c *classifier) takesLaterExemptions(s statement) (reason exemptionsOff, setConfig bool, err error) {
 	switch s.node {
 	case "CreateEventTrigStmt", "AlterEventTrigStmt":
 		return exemptionsOff{does: "creates or alters an event trigger"}, false, nil
 	}
-	names, ok := treeNamesOf(s.tree)
-	setConfig = names.setConfig
-	for _, relation := range names.relations {
+	setConfig = s.names.setConfig
+	for _, relation := range s.names.relations {
 		catalog, calls, err := c.catalogRelation(relation)
 		if err != nil {
 			return exemptionsOff{}, false, err
@@ -347,7 +347,7 @@ func (c *classifier) takesLaterExemptions(s statement) (reason exemptionsOff, se
 		return exemptionsOff{does: "calls a procedure", unseen: true}, false, nil
 	case s.node == "CreateExtensionStmt" || s.node == "AlterExtensionStmt" || s.node == "AlterExtensionContentsStmt":
 		return exemptionsOff{does: "creates or alters an extension", unseen: true}, false, nil
-	case !ok || !c.listedKind(s):
+	case !s.namesOK || !c.listedKind(s):
 		return exemptionsOff{does: "holds a statement that is off the list of statements that keep the catalog reads on", unseen: true}, false, nil
 	}
 	return exemptionsOff{}, setConfig, nil
@@ -371,6 +371,13 @@ func selectInto(s *pg_query.SelectStmt) bool {
 	}
 }
 
+// catalogRelationAnswer is one answer of catalogRelation's read (Catalog read 7), kept in
+// classifier.catalogRelations.
+type catalogRelationAnswer struct {
+	catalog   bool
+	setConfig bool
+}
+
 // catalogRelation reads relation, a name that a statement gives (Catalog read 7). catalog says
 // whether the name may name a relation of pg_catalog or a relation whose rules read one, and
 // setConfig whether it may name a relation whose rules call pg_catalog.set_config (keepsReadsOn):
@@ -383,13 +390,47 @@ func selectInto(s *pg_query.SelectStmt) bool {
 // migration (classifier.census): after a statement that turns the reads off, a name that a view
 // over pg_event_trigger has still counts. A name that no relation has is neither: the statement
 // that creates the relation was judged itself. An error Postgres raises for the read counts as
-// both, and so does every name where the classifier has no transaction, as in a unit test.
+// both, and so does every name where the classifier has no transaction, as in a unit test. Where
+// c.catalogRelations is not nil, a name whose read answered earlier in the census is answered
+// from it with no read; a read Postgres raises an error for is not kept, so the name is read
+// again.
 func (c *classifier) catalogRelation(relation rangeVar) (catalog, setConfig bool, err error) {
 	if relation.Schemaname == "pg_catalog" || c.census == nil {
 		return true, true, nil
 	}
-	found, err := c.read(c.census, catalogRelationQuery, relation.Relname, &catalog, &setConfig)
-	return catalog || !found, setConfig || !found, err
+	if answer, ok := c.catalogRelations[relation.Relname]; ok {
+		return answer.catalog, answer.setConfig, nil
+	}
+	var answer catalogRelationAnswer
+	found, err := c.readCatalogRelations([]string{relation.Relname}, func(_ string, read catalogRelationAnswer) {
+		answer = read
+	})
+	if !found {
+		return true, true, err
+	}
+	if c.catalogRelations != nil {
+		c.catalogRelations[relation.Relname] = answer
+	}
+	return answer.catalog, answer.setConfig, nil
+}
+
+// readCatalogRelations runs Catalog read 7 in one savepoint and passes one answer per name to take.
+// If Postgres rejects the read or an error is returned, the caller must discard all answers,
+// including partial results.
+func (c *classifier) readCatalogRelations(names []string, take func(string, catalogRelationAnswer)) (bool, error) {
+	return c.readInSavepoint(c.census, func(tx pgx.Tx) error {
+		rows, err := tx.Query(c.ctx, catalogRelationQuery, names)
+		if err != nil {
+			return err
+		}
+		var name string
+		var answer catalogRelationAnswer
+		_, err = pgx.ForEachRow(rows, []any{&name, &answer.catalog, &answer.setConfig}, func() error {
+			take(name, answer)
+			return nil
+		})
+		return err
+	})
 }
 
 // catalogTypeName says whether pg_catalog holds a type of name (Catalog read 6), the name of the
