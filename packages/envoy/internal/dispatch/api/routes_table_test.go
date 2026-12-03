@@ -689,18 +689,59 @@ func routeProbeBody(route apiRoute) string {
 	return `{"actor":{"kind":"session","id":"s1"}}`
 }
 
-// admittedCaller is the credential a walk of the table sends route under where it holds what a
-// layer inside the caller gate does to a caller the route's rule admits: the person alice by the
-// test identity's header, or, on a route whose rule refuses a person at a browser (callerBearer,
-// callerLegionDaemon, gateCallerRule), the deployment's shared token, which acts for no person. It
-// answers the header and its value. A Legion daemon's route admits the shared token for a body
-// that names the daemon of the issue its path names alone (admittedBody).
-func admittedCaller(route apiRoute) (header, value string) {
+// admittedCallers is who a walk of the table sends each route as where it holds what a layer
+// inside the caller gate does to a caller the route's rule admits (admit). It holds a CI job's
+// results token of project resultsTokenProject (resultsOnlyToken), which the stub broker of the
+// server it was made for answers for its holder's key (newAdmittedCallers). The project check
+// admits that token on a path that names that project, on a server that holds it
+// (withinProjectScope).
+type admittedCallers struct {
+	holder  *brokerCaller
+	results string
+}
+
+// newAdmittedCallers has rig's broker answer a results token of project resultsTokenProject,
+// bound to a key of its own, and answers the callers a walk of rig's table sends.
+func newAdmittedCallers(t *testing.T, rig *brokerTokenRig) admittedCallers {
+	t.Helper()
+	holder := newBrokerCaller(t)
+	const results = "a-results-token-a-walk-of-the-table-presents"
+	rig.broker.Says(results, resultsOnlyToken(holder.jkt, resultsTokenProject))
+	return admittedCallers{holder: holder, results: results}
+}
+
+// admit sets on request the credential of a caller route's rule admits: on a route whose rule
+// admits a CI job's results token alone (callerResultsToken, gateCallerRuleLate), the results
+// token under the DPoP scheme with a fresh proof of its holder's key for the request's method and
+// path; on a route whose rule refuses a person at a browser (refusesAPersonAtABrowser), the
+// deployment's shared token, which acts for no person; and on every other route the person alice
+// by the test identity's header, whose credential holds every scope a row asks for. A Legion
+// daemon's route admits the shared token for a body that names the daemon of the issue its path
+// names alone (admittedBody).
+func (c admittedCallers) admit(t *testing.T, route apiRoute, request *http.Request) {
+	t.Helper()
+	switch {
+	case route.Caller.Kind == callerResultsToken:
+		// A proof names the method and the target without its query (RFC 9449 section 4.2).
+		signed := c.holder.caller.Signed(t, request.Method, testServerURL+request.URL.Path, c.results)
+		request.Header.Set("Authorization", signed.Header.Get("Authorization"))
+		request.Header.Set("DPoP", signed.Header.Get("DPoP"))
+	case refusesAPersonAtABrowser(route):
+		request.Header.Set("Authorization", "Bearer agent-token")
+	default:
+		request.Header.Set("X-Dispatch-User", "alice")
+	}
+}
+
+// refusesAPersonAtABrowser reports whether route's rule refuses a person at a browser in the early
+// part of the caller gate, before any layer that reads the request's query, body or path runs
+// (callerBearer, callerLegionDaemon, gateCallerRule).
+func refusesAPersonAtABrowser(route apiRoute) bool {
 	switch route.Caller.Kind {
 	case callerBearer, callerLegionDaemon:
-		return "Authorization", "Bearer agent-token"
+		return true
 	}
-	return "X-Dispatch-User", "alice"
+	return false
 }
 
 // admittedBody is body with its actor the session of the Legion daemon of the issue key on a route

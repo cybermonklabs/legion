@@ -167,18 +167,23 @@ func TestAKeyedWriteNeverRunsUnkeyed(t *testing.T) {
 	// (routeHandler), with its handler replaced by a recorder that resolves no caller, as the
 	// read-only walk builds them (read_only_token_test.go): a keyed write whose caller lookup fails
 	// runs no handler, and its resend under the key, once the lookup works, by a caller its rule
-	// admits (admittedCaller, admittedBody), runs it once. Each row's control is the write handed
-	// on with no key, which the caller gate holds back as it holds the keyed one, since it resolves
-	// the caller of every row ahead of the keyed layer (gateCallerRule). The walk's chain is one it
-	// builds, so each row is also sent through the server's own mux with a malformed key by a caller
-	// its rule admits, which only the keyed layer answers (400 KEY_INVALID, before any handler
-	// runs): a row register mounted without that layer fails here. That every write the server
-	// mounts is a row of this table is the routes package's TestAKeyedWriteNeverRunsUnkeyed.
+	// admits (admittedCallers, admittedBody), runs it once: the results route's is a CI job's
+	// results token of project TEST, the project its probe path names, which the server holds.
+	// Each row's control is the write handed on with no key, which the caller gate holds back as
+	// it holds the keyed one, since it resolves the caller of every row ahead of the keyed layer
+	// (gateCallerRule). The walk's chain is one it builds, so each row is also sent through the
+	// server's own mux with a malformed key by a caller its rule admits, which only the keyed
+	// layer answers (400 KEY_INVALID, before any handler runs): a row register mounted without
+	// that layer fails here. That every write the server mounts is a row of this table is the
+	// routes package's TestAKeyedWriteNeverRunsUnkeyed.
 	t.Run("the caller lookup fails on a write route of the server", func(t *testing.T) {
-		handler, _, _, served := newRegisteredTestServer(t, testServerOptions{testHooks: true})
+		rig := newBrokerTokenRigOn(t, testServerOptions{testHooks: true})
+		handler, served := rig.handler, rig.served
 		// TEST-1, open, is the issue every probe path names, so the issue upload's check of its
-		// issue (refuseUploadToAClosedIssue) lets the probe through to the keyed layer.
+		// issue (refuseUploadToAClosedIssue) lets the probe through to the keyed layer, and TEST is
+		// the project the results token names, so the project check lets it through too.
 		createArtifactIssue(t, handler)
+		admitted := newAdmittedCallers(t, rig)
 		flaky := &flakyIdentity{inner: served.deps.Identity}
 		served.deps.Identity = flaky
 		t.Run("control", func(t *testing.T) {
@@ -219,16 +224,19 @@ func TestAKeyedWriteNeverRunsUnkeyed(t *testing.T) {
 			}
 			// send sends the row's probe under key, none when key is empty: while failing is set,
 			// as alice, whose every caller lookup fails; otherwise as a caller the row's rule admits.
-			send := func(key string, failing bool) *httptest.ResponseRecorder {
+			send := func(t *testing.T, key string, failing bool) *httptest.ResponseRecorder {
+				t.Helper()
 				body := routeProbeBody(route)
-				header, value := "X-Dispatch-User", "alice"
 				if !failing {
 					body = admittedBody(route, "TEST-1", body)
-					header, value = admittedCaller(route)
 				}
 				request := httptest.NewRequest(route.Method, path, strings.NewReader(body))
 				request.Header.Set("Content-Type", "application/json")
-				request.Header.Set(header, value)
+				if failing {
+					request.Header.Set("X-Dispatch-User", "alice")
+				} else {
+					admitted.admit(t, route, request)
+				}
 				if key != "" {
 					request.Header.Set(contracts.IdempotencyKeyHeader, key)
 				}
@@ -243,7 +251,7 @@ func TestAKeyedWriteNeverRunsUnkeyed(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				t.Run("control", func(t *testing.T) {
 					before := ran.Load()
-					if response := send("", true); ran.Load() != before || response.Code != http.StatusServiceUnavailable {
+					if response := send(t, "", true); ran.Load() != before || response.Code != http.StatusServiceUnavailable {
 						t.Fatalf("handed on with no key: handler runs=%d status=%d body=%s, want the caller gate's 503 and no run",
 							ran.Load()-before, response.Code, response.Body.String())
 					}
@@ -251,17 +259,17 @@ func TestAKeyedWriteNeverRunsUnkeyed(t *testing.T) {
 
 				key := fmt.Sprintf("row-%d", row)
 				before := ran.Load()
-				if refused := send(key, true); ran.Load() != before || refused.Code != http.StatusServiceUnavailable {
+				if refused := send(t, key, true); ran.Load() != before || refused.Code != http.StatusServiceUnavailable {
 					t.Fatalf("lookup failed: handler runs=%d status=%d body=%s, want the lookup's 503 and no run",
 						ran.Load()-before, refused.Code, refused.Body.String())
 				}
-				if response := send(key, false); ran.Load() != before+1 {
+				if response := send(t, key, false); ran.Load() != before+1 {
 					t.Fatalf("resend: handler runs=%d status=%d body=%s, want one", ran.Load()-before, response.Code, response.Body.String())
 				}
 
 				mounted := httptest.NewRequest(route.Method, path, strings.NewReader(admittedBody(route, "TEST-1", routeProbeBody(route))))
 				mounted.Header.Set("Content-Type", "application/json")
-				mounted.Header.Set(admittedCaller(route))
+				admitted.admit(t, route, mounted)
 				mounted.Header.Set(contracts.IdempotencyKeyHeader, "not a key")
 				answer := httptest.NewRecorder()
 				handler.ServeHTTP(answer, mounted)

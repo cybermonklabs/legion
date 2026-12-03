@@ -1018,11 +1018,18 @@ func TestBoundaryMaskFindsABoundaryAcrossWrites(t *testing.T) {
 // read without its test hooks. A route whose body is a union is sent a body its decoder reads
 // (unionProbe): the decoder refuses one naming no arm before the keyed layer judges the key, the
 // order in which a refused body claims no key, so `{}` would never reach the layer this holds. Each
-// is sent by a caller its rule admits (admittedCaller, admittedBody), since a caller the rule
-// refuses is refused before any key is read (gateCallerRule, gateCallerRuleLate).
+// is sent by a caller its rule admits (admittedCallers, admittedBody), since a caller the rule
+// refuses is refused before any key is read (gateCallerRule, gateCallerRuleLate). The results
+// route is sent a CI job's results token of project TEST, which the server holds, and the project
+// check admits that token only on a path naming its project (withinProjectScope), so a project's
+// {key} names TEST.
 func TestEveryKeyedRouteTakesAKeyAndNoOtherJudgesOne(t *testing.T) {
 	t.Parallel()
-	handler, _, _ := newTestServer(t, testServerOptions{})
+	rig := newBrokerTokenRig(t)
+	if created := rig.asPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": resultsTokenProject, "name": "Test"}); created.Code != http.StatusCreated {
+		t.Fatalf("create project %s: status=%d body=%s", resultsTokenProject, created.Code, created.Body.String())
+	}
+	admitted := newAdmittedCallers(t, rig)
 	for _, route := range (&server{}).routes() {
 		if route.Method == http.MethodGet {
 			continue
@@ -1032,7 +1039,7 @@ func TestEveryKeyedRouteTakesAKeyAndNoOtherJudgesOne(t *testing.T) {
 		if union {
 			body = probe
 		}
-		target := route.Pattern
+		target := strings.ReplaceAll(route.Pattern, "/projects/{key}", "/projects/"+resultsTokenProject)
 		for _, name := range patternWildcards(route.Pattern) {
 			value := "x"
 			if union && name == member {
@@ -1044,10 +1051,10 @@ func TestEveryKeyedRouteTakesAKeyAndNoOtherJudgesOne(t *testing.T) {
 		}
 		request := httptest.NewRequest(route.Method, target, strings.NewReader(admittedBody(route, "x", body)))
 		request.Header.Set("Content-Type", "application/json")
-		request.Header.Set(admittedCaller(route))
+		admitted.admit(t, route, request)
 		request.Header.Set(contracts.IdempotencyKeyHeader, "not a key")
 		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, request)
+		rig.handler.ServeHTTP(response, request)
 		refused := strings.Contains(response.Body.String(), `"code":"`+contracts.IdempotencyKeyInvalid+`"`)
 		if keyedMethod(route) != refused {
 			t.Errorf("%s %s: status=%d body=%.200s, want the key judged only where keyedMethod keys the route",

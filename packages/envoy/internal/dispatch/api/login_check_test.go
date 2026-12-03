@@ -147,7 +147,7 @@ func TestAReadMarkRunsOnlyAsThePersonWhoPressedIt(t *testing.T) {
 // its handler runs: register wraps every route but a read in the check, so no write route can be
 // added that a retry on another person's session runs. Each is pressed by bob on alice's session,
 // or, on a route whose rule refuses a person at a browser, which is refused before the check reads
-// the header (gateCallerRule), by bob on the deployment's shared token (admittedCaller).
+// the header (gateCallerRule), by bob on the deployment's shared token (refusesAPersonAtABrowser).
 func TestEveryWriteRouteChecksWhoPressedIt(t *testing.T) {
 	t.Parallel()
 	handler, _, _, served := newRegisteredTestServer(t, testServerOptions{})
@@ -169,7 +169,7 @@ func TestEveryWriteRouteChecksWhoPressedIt(t *testing.T) {
 			path = append(path, segment)
 		}
 		caller := "alice"
-		if header, _ := admittedCaller(route); header == "Authorization" {
+		if refusesAPersonAtABrowser(route) {
 			caller = "agent-token"
 		}
 		refused := pressedAs(t, handler, route.Method, strings.Join(path, "/"), map[string]any{}, caller, &bob, "")
