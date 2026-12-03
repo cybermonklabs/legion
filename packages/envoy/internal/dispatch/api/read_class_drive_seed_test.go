@@ -592,10 +592,11 @@ func (w *driveWorld) seedSample(t *testing.T, i int) {
 	w.github.serveDriveResults(w.resultIssues)
 
 	// The delivery and going state the GETs that write read (seedWrites), and the session answers
-	// row's window, which starts at a moment fixed here, before every write the seed made, so two
-	// reads of it answer one since rather than each its own three days back.
+	// row's window, which starts at a moment fixed here, an hour back on the database's clock, the
+	// one that stamps the answers the row reads (now()), so it starts before every write the seed
+	// made and two reads of it answer one since rather than each its own three days back.
 	w.seedWriteSample(t, i)
-	w.values["answersSince"] = url.QueryEscape(time.Now().UTC().Truncate(time.Second).Add(-time.Hour).Format(time.RFC3339))
+	w.values["answersSince"] = url.QueryEscape(databaseNow(t, w.raw.Pool).UTC().Truncate(time.Second).Add(-time.Hour).Format(time.RFC3339))
 
 	// A CI reconcile pass, and the near-copy gate's answer to a drive project create.
 	if i == 0 {

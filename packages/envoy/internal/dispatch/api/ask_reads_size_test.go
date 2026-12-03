@@ -326,13 +326,12 @@ func (b *readSize) inboxReads(call askSizeCall, open []string) {
 func (b *readSize) commentThread(call askSizeCall) {
 	id := call.subject
 	b.stage(call, "commentRowQuery", commentRowQuery, id)
-	sql := fmt.Sprintf(replyChainQuery, "reply_to")
-	b.stage(call, "replyChainQuery(reply_to)", sql, id)
+	b.stage(call, "commentThreadRepliesQuery", commentThreadRepliesQuery, id)
 	root, err := scanComment(b.conn.QueryRow(b.t.Context(), commentRowQuery, id))
 	if err != nil {
 		b.t.Fatalf("read comment %s: %v", id, err)
 	}
-	b.replySides(call, append([]model.Comment{root}, b.replyRows(sql, false, id)...))
+	b.replySides(call, append([]model.Comment{root}, b.replyRows(commentThreadRepliesQuery, false, id)...))
 
 	call.route = v2CommentRoute
 	b.stage(call, "commentHeldV2Query", commentHeldV2Query, id)

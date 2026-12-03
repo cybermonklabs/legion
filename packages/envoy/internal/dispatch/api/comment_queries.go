@@ -304,7 +304,7 @@ func (s *server) readCommentThread(ctx context.Context, who model.Actor, id stri
 		comments[0], err = scanComment(row)
 		return err
 	})
-	queueReplyChain(&first, "reply_to", id, &comments)
+	queueCommentThreadReplies(&first, id, &comments)
 	var blockRead *queuedCommentBlocks
 	if includeBlocks {
 		blockRead = queueCommentBlocks(&first, who, id)
@@ -362,6 +362,30 @@ const replyChainQuery = `
 		from replies
 		order by created_at, id`
 
+// commentThreadRepliesQuery is the replies GET /api/v1/comments/{id} and GET /api/v2/comments/{id}
+// answer below the comment $1. It is read in the same round trip as the comment's own row, so it
+// decides from that row which replies it follows. A thread head, a comment with neither reply_to
+// nor ask_id, lists its whole thread: every comment reply_to reaches from it, transitively, as
+// replyChainQuery seeded by reply_to reads it. A reply, or the comment of an ask's thread, lists the
+// replies below it: a newer reply stores the thread head in reply_to and the comment it answers in
+// answers, so the walk follows both answers and reply_to, and reply_to also reaches older replies
+// that hold no answers value. query_plan_test.go plans this text for both seeds.
+const commentThreadRepliesQuery = `
+		with recursive head as (
+			select c.reply_to is null and c.ask_id is null as whole from comments c where c.id = $1
+		), replies as (
+			select ` + commentThreadColumns + `
+			from comments c, head h
+			where c.reply_to = $1 or (not h.whole and c.answers = $1)
+			union
+			select ` + commentThreadColumns + `
+			from comments c join replies r on c.reply_to = r.id
+				or (c.answers = r.id and not (select h.whole from head h))
+		)
+		select ` + commentColumns + `
+		from replies
+		order by created_at, id`
+
 // inboxAskReplyChainsQuery hydrates every Inbox card's thread in one walk: the same recursion
 // as replyChainQuery, seeded from a set of asks and carrying the ask each row belongs to, so a
 // comment under two asks yields one row per ask. Planned by query_plan_test.go too.
@@ -395,6 +419,16 @@ func (s *server) loadReplyChain(ctx context.Context, q queryer, who model.Actor,
 		return nil, err
 	}
 	return s.hydrateCommentSideTables(ctx, q, who, replies)
+}
+
+// queueCommentThreadReplies queues commentThreadRepliesQuery for the comment id names, appending
+// its replies to replies, whose first element is that comment's row.
+func queueCommentThreadReplies(b *pgx.Batch, id string, replies *[]model.Comment) {
+	b.Queue(commentThreadRepliesQuery, id).Query(func(rows pgx.Rows) error {
+		var err error
+		*replies, err = scanReplyChain(rows, *replies)
+		return err
+	})
 }
 
 func queueReplyChain(b *pgx.Batch, seedColumn, seedValue string, replies *[]model.Comment) {

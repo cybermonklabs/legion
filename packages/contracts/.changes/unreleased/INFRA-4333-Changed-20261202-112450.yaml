@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The Legion API schemas read the daemon API contract entry `deployment-roles`: an issue's
+  `phase`, `heldFrom` and a pending task's `phase` take `step`, an issue of the state and of its
+  observed view carries `stepRole`, a state event's change names the field `stepRole`, and the
+  `role` of a stranded claim, a waiting wake, a pause stop, a registration, an operator's claim
+  and a claim change takes any role of the step grammar. A row of an entry fixture's
+  `enumeratedRows` may say `"open": true`, and the row it composes carries `openFrom`.
+time: 2026-12-02T11:24:50Z
+custom:
+  Issue: INFRA-4333

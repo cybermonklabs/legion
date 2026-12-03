@@ -94,7 +94,7 @@ var (
 	listedAskThreadStage   = readStage{"inboxAskReplyChainsQuery", "inboxAskEditsQuery", "inboxAskFollowersQuery", "askReachQuery"}
 	readReplySides         = readStage{"commentMentionsQuery", "commentDeliveriesQuery", "refs.ReplyBlocksQuery(ask)", "refs.ReplyBlocksQuery(comment)"}
 	readDocumentStage      = readStage{"loadArtifactRowByID", "artifactVersionsStatement", "latestReviewsStatement", "openApprovalAsksStatement"}
-	readCommentStage       = readStage{"commentRowQuery", "replyChainQuery(reply_to)"}
+	readCommentStage       = readStage{"commentRowQuery", "commentThreadRepliesQuery"}
 	readCommentBlocksStage = readStage{"itemBlockRowsQueries(comment)", "refs.loadCommentNodes", "refs.BlockEmbeddingStatesQuery"}
 )
 
@@ -244,7 +244,7 @@ func roundTripStatementNames(t *testing.T, cut asof.Cut) (names map[string]strin
 		"inboxAskEditsQuery": inboxAskEditsQuery, "inboxAskFollowersQuery": inboxAskFollowersQuery,
 		"inboxAskReplyChainsQuery": inboxAskReplyChainsQuery, "routeRosterQuery": routeRosterQuery,
 		"replyChainQuery(ask_id)":   fmt.Sprintf(replyChainQuery, "ask_id"),
-		"replyChainQuery(reply_to)": fmt.Sprintf(replyChainQuery, "reply_to"),
+		"commentThreadRepliesQuery": commentThreadRepliesQuery,
 		"commentRowQuery":           commentRowQuery, "commentHeldV2Query": commentHeldV2Query,
 		"commentMentionsQuery": commentMentionsQuery, "commentDeliveriesQuery": commentDeliveriesQuery,
 		"itemBlockRowsQueries(comment)":  itemBlockRowsQueries[refs.ItemComment],
