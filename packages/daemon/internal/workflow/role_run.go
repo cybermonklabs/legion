@@ -3,6 +3,7 @@ package workflow
 import (
 	"slices"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -118,22 +119,44 @@ func queuedStartActs(run record.RoleRun, stop int64, current phase.Phase) bool {
 	return false
 }
 
-// runOfTask is run, a role's run, with the queued starts of every other task's step left out: a
-// start of a step names the plan task whose step it starts (record.SuperviseRequest.PlanTask), and
-// one that names another task than task covers nothing of task's step. The ready of one task's
-// agent in a plan of several tasks reads its run so (readyWorkerTask), since record.RoleRuns reads
-// a role's queued rows by issue, role and generation alone. A start that names no plan task, and
-// every other row, stays.
-func runOfTask(run record.RoleRun, task string) record.RoleRun {
+// runOfTask is run, a role's run of issue, with the queued rows of every other task's agent left
+// out, for the ready of token, the claim of task's agent, in a plan of several tasks
+// (readyWorkerTask), since record.RoleRuns reads a role's queued rows by issue, role and
+// generation alone. A start of a step names the plan task whose step it starts
+// (record.SuperviseRequest.PlanTask), and one that names another task than task covers nothing of
+// task's step. A stop (StopActs: a suspend, a step stop, a release, an issue close or a tree
+// close) acts on the claim it names, or on the role's own claim where it names none
+// (record.SuperviseRequest.ClaimOf), and one of any other claim than token stops nothing of task's
+// agent. Every other row stays, a start that names no plan task among them: the ready's cover
+// (queuedRowCovers) counts a start of work at the phase it starts and its owed entry (OwedEntry) a
+// start at an entry, and no start of a phase worker's role that names no plan task carries either
+// (a wake's, a retro's after a close, a production check look's), while a start for news alone is
+// no start of work (startsWork) and carries no entry.
+func runOfTask(run record.RoleRun, issue record.Issue, task string, token claim.Token) (record.RoleRun, error) {
+	project, err := claim.ProjectToken(issue.Project)
+	if err != nil {
+		return record.RoleRun{}, err
+	}
 	queued := make([]record.QueuedSupervise, 0, len(run.Queued))
 	for _, row := range run.Queued {
-		if row.Request.Op == "start" && row.Request.PlanTask != "" && row.Request.PlanTask != task {
-			continue
+		switch row.Request.Op {
+		case "start":
+			if row.Request.PlanTask != "" && row.Request.PlanTask != task {
+				continue
+			}
+		case "suspend", "step_stop", "release", "issue_close", "tree_close":
+			of, err := row.Request.ClaimOf(project, issue.Key)
+			if err != nil {
+				return record.RoleRun{}, err
+			}
+			if of != token {
+				continue
+			}
 		}
 		queued = append(queued, row)
 	}
 	run.Queued = queued
-	return run
+	return run, nil
 }
 
 // startActs is whether queued is a start for current with an id above stop, the newest stop that

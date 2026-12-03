@@ -361,14 +361,17 @@ func (e *Engine) readyWorkerTask(ctx context.Context, tx pgx.Tx, issue record.Is
 		return err
 	}
 	// The role's queued rows and its one phases row are each task's where claims go by task
-	// (claimsByTask): of them, the ready weighs only its own task's. A queued start of another
-	// task's step covers nothing of this one (runOfTask), and an entry the row names for another
-	// task's step (record.PhaseRow.StepTask, StepPlace, against the step's TaskScope.StepKey) is
-	// owed to that step's agent, not to this one. A plan of one task, a run with no plan rows and an
-	// issue whose key names no claim read them whole, as the base.
+	// (claimsByTask): of them, the ready weighs only its own task's agent's. A queued start of
+	// another task's step covers nothing of this one, nor does a queued stop of another agent's
+	// claim stop this one (runOfTask), and an entry the row names for another task's step
+	// (record.PhaseRow.StepTask, StepPlace, against the step's TaskScope.StepKey) is owed to that
+	// step's agent, not to this one. A plan of one task, a run with no plan rows and an issue whose
+	// key names no claim read them whole, as the base.
 	byTask := claimsByTask(stored) && recordsSteps(issue)
 	if byTask {
-		run = runOfTask(run, step.Task)
+		if run, err = runOfTask(run, issue, step.Task, token); err != nil {
+			return err
+		}
 	}
 	// A claim holding only the daemon's own delivery of a relaunch's record, or only a task of news
 	// alone, holds no work (above), and nor does one holding only the task of a production check
