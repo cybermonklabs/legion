@@ -65,7 +65,7 @@ import { useThreadOrder } from "../threads/thread-order";
 import { AskCard } from "./AskCard";
 import { InboxOwnerLink, ThreadOwnerLine } from "./AskOwnerLink";
 import { formatAskAge } from "./ask-age";
-import { outsideAskCard } from "./ask-card";
+import { inAskCardHead, outsideAskCard } from "./ask-card";
 import { askOrdinals } from "./ask-name";
 import { waitingOnHuman } from "./BlockedOnYou";
 import { BlockedOnYou } from "./BlockedOnYouLink";
@@ -1496,13 +1496,15 @@ export function Inbox({
       // Below the split width the reading view stands in the list's place, so one level out of
       // it is the list, at the row the reader left (`pane-selection.ts`). In the answer box, a text
       // input or the document's editor Escape is that field's own, and leaving the whole view
-      // from there would be a bigger move than the reader pressed for; a select in the view's
-      // head - Snooze, Priority - takes no typed text, so Escape there is the way back to the row,
-      // as it was from the card's own Snooze. Inside the question's card - an option, a button -
-      // one level out is the view itself, its scroller, where the next Escape is the list: the
-      // options the reader picked are the card's own state, and closing the view would drop
-      // them. Registered ahead of `clear-selection`, so the marks the bulk bar holds outlast it.
-      // Not a palette row, for the reason `clear-selection` gives.
+      // from there would be a bigger move than the reader pressed for; the card's frame head -
+      // Snooze, Priority, Dismiss, the "⋯" - carries the Inbox's own controls for the row and
+      // takes no typed text, so Escape there is the way back to the row, as it was from the
+      // loose head line the frame head took over (the design's Part 2, 9.2; step 9's review,
+      // fix 5). Inside the question's card - an option, a button - one level out is the view
+      // itself, its scroller, where the next Escape is the list: the options the reader picked
+      // are the card's own state, and closing the view would drop them. Registered ahead of
+      // `clear-selection`, so the marks the bulk bar holds outlast it. Not a palette row, for
+      // the reason `clear-selection` gives.
       effect: "moves the reader",
       id: "leave-reading",
       inEditable: true,
@@ -1510,7 +1512,7 @@ export function Inbox({
       label: "Back to the list",
       palette: false,
       run: () => {
-        if (outsideAskCard()) {
+        if (outsideAskCard() || inAskCardHead()) {
           paneSelection.close();
           return;
         }
@@ -1520,7 +1522,7 @@ export function Inbox({
         mode === "reading" &&
         !takesTypedText(document.activeElement) &&
         document.activeElement?.matches(BULK_PICKER_SELECTOR) !== true &&
-        (outsideAskCard() || paneScroller() !== null),
+        (outsideAskCard() || inAskCardHead() || paneScroller() !== null),
     },
     {
       // The column is the other half of the page, and `l` is the step into it: the scroller

@@ -33,6 +33,10 @@ type ThreadPaneBody = "agent" | "ask" | "document" | "issue";
  *  fall-back. */
 interface ThreadBodyProps {
   body: ThreadPaneBody;
+  /** Whether the body draws the ask's own card, which carries the frame head: an ask's thread
+   *  whose read has landed (`ThreadBody.tsx`'s `AskThreadBody`). Until it has, and where it
+   *  failed, there is no card, and the column draws its own head as every other body does. */
+  carded?: boolean;
   /** Whether this is the document body falling back to the thread alone. */
   fallback?: boolean;
   quote: boolean;
@@ -81,7 +85,10 @@ function ThreadBodyPane(pane: ThreadBodyProps): ReactNode {
   const body = <ThreadBodyContent {...pane} />;
   // An ask's thread is the ask's own card, which carries the frame and its head already, with
   // Dismiss in it (`ThreadBody.tsx`'s `AskThreadBody`): this draws no second head over it.
-  if (pane.body === "ask") {
+  // Until that read lands, and where it failed, the body is a skeleton or a line of its own
+  // with no card to carry a head, so the column draws its own over it: Open page and Dismiss
+  // stand there at every other body (the design's Part 2, 10.3 row 1).
+  if (pane.carded === true) {
     return (
       <PaneFrame head={null} label="Selected thread">
         {body}
@@ -233,7 +240,9 @@ function AskThreadPane({ thread }: { thread: MyReplyThreadRow }): ReactNode {
       />
     );
   }
-  return <ThreadBodyPane body="ask" quote={false} thread={thread} />;
+  // The card is drawn from the ask's own read: until it lands, and where it failed, the body
+  // is a skeleton or a line, and the column draws the thread's frame head over it.
+  return <ThreadBodyPane body="ask" carded={ask !== undefined} quote={false} thread={thread} />;
 }
 
 /** The reading column for a Reply or an Agent row: one body per shape the thread comes in. */

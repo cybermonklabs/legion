@@ -156,6 +156,8 @@ function atRem(drawn: Drawn, rem: number): Drawn {
  *  rows 1, 2 and 4). */
 async function holdsCard(host: Locator, what: string): Promise<void> {
   const head = host.locator("[data-ask-card-head]").first();
+  // Whether a card draws a head is settled by what hosts it, not by a read of its own: a card
+  // a decision block hosts draws none, and every other card draws one with its frame.
   if ((await head.count()) > 0) {
     await holds(head, CARD_HEAD, `${what}: the card's head`);
   }
@@ -1406,6 +1408,8 @@ const XL_SIDES = [COMPACT_VIEWPORT_WIDTH - 1, XL * LARGE_FONT] as const;
 async function readsAtLargeFont(header: Locator, compact: boolean): Promise<void> {
   await expectRootFont(header.page(), LARGE_FONT);
   const more = header.locator("[data-ask-more]").first();
+  // Whether the header draws a "⋯" is settled by the surface the row opened, not by a read of
+  // its own: the menu is drawn with the header, and this row has waited for that header.
   if ((await more.count()) > 0) await more.click();
   const copy = header.locator("[data-copy-ref] button").first();
   if (compact) await expect(copy).toHaveCSS("min-height", "44px");
@@ -1415,6 +1419,7 @@ async function readsAtLargeFont(header: Locator, compact: boolean): Promise<void
 /** Holds a card's head and byline at each of `widths`, as `holdsCard` does at every width. */
 async function holdsCardAt(host: Locator, widths: readonly number[], what: string): Promise<void> {
   const head = host.locator("[data-ask-card-head]").first();
+  // Whether a card draws a head is settled by what hosts it, as `holdsCard` says above.
   if ((await head.count()) > 0) {
     await holdsAt(head, atRem(CARD_HEAD, LARGE_FONT), widths, `${what}: the card's head`);
   }

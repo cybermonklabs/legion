@@ -4,6 +4,7 @@ import { Link } from "react-router-dom";
 import type { Ask, AskUrgency, InboxRow, IssuePriority } from "../../api/types";
 import { CopyButton } from "../../components/CopyButton";
 import { dsGhostControl, MoreIcon } from "../../components/design-controls";
+import { StripText, stripTextLine } from "../../components/strip-text";
 import { usePageWords, useTooltips } from "../../components/tooltips";
 import { dsCardHead, dsOrangeText, dsRedText, pageHairBorder, pageMenu } from "../../theme/classes";
 import { pageInkText, pageMutedText } from "../../theme/shell-classes";
@@ -181,10 +182,13 @@ function StateWord({ state, word }: { state: string; word: string }): ReactNode 
  *  often shorter than the key beside the status icon. A key that cannot give way is drawn past
  *  the unit's own box and clipped with no ellipsis, and a clamped title hides a line of its
  *  own, which the strip's one rule forbids - no part of a letter is drawn cut. On the strip the
- *  key takes what the line leaves beside the icon and ends in an ellipsis, and the title is cut
- *  on its one line with an ellipsis rather than clamped, so the key is the last thing to go and
- *  what cannot be drawn at all takes no room. Everywhere else the key is drawn whole and the
- *  title alone is clamped (row 16 of `e2e/header-ask-card.e2e.ts`). */
+ *  unit is the strip's own wrapping line (`components/strip-text.tsx`): the key takes what the
+ *  line leaves beside the icon and ends in an ellipsis, and the title goes through `StripText`,
+ *  which holds it to its first letter and an ellipsis or moves it to the line the strip clips,
+ *  so the key is the last thing to go and a title the line cannot draw at all takes no room.
+ *  Its own type is the item's, so the measurements inside it measure the title as it is drawn.
+ *  Everywhere else the key is drawn whole and the title alone is clamped (row 16 of
+ *  `e2e/header-ask-card.e2e.ts`). */
 export function IssueUnit({
   className = "",
   issueKey,
@@ -205,7 +209,7 @@ export function IssueUnit({
   const tooltips = useTooltips();
   return (
     <Link
-      className={`flex min-w-0 items-center overflow-hidden text-sm hover:underline ${className}`}
+      className={`${onStrip ? `${stripTextLine} items-center` : "flex min-w-0 items-center overflow-hidden"} text-sm hover:underline ${className}`}
       data-issue-unit={issueKey}
       title={tooltips ? `${issueKey} ${title}` : undefined}
       to={buildIssuePath({ key: issueKey, kind: "issue" })}
@@ -225,11 +229,11 @@ export function IssueUnit({
       <span
         className={`${onStrip ? "min-w-0 truncate" : "shrink-0 whitespace-nowrap"} ${pageMutedText}`}
       >{`${issueKey}\u00a0`}</span>
-      <span
-        className={`${onStrip ? "truncate" : "line-clamp-1"} min-w-0 flex-1 font-medium ${pageInkText}`}
-      >
-        {title}
-      </span>
+      {onStrip ? (
+        <StripText className={`font-medium ${pageInkText}`}>{title}</StripText>
+      ) : (
+        <span className={`line-clamp-1 min-w-0 flex-1 font-medium ${pageInkText}`}>{title}</span>
+      )}
     </Link>
   );
 }

@@ -13,6 +13,7 @@ import { PHONE_LAYOUT_WIDTH } from "./reading-pane";
 import {
   expectReadsReferences,
   firstLineForms,
+  formsOfSurface,
   READING_SESSION_ID,
   type ReadingWorld,
   readingQuestionBlock,
@@ -118,7 +119,9 @@ test("ask-thread-reply: a reply under an ask draws every form of a stored refere
 test("an approval's question in the reading column draws every form of a stored reference through the renderer", async ({
   page,
 }) => {
-  const seeded = await seedReadingWorld();
+  // The column draws the shared ask card, so this row reads what `ask-card-question` carries
+  // without driving that surface, whose one driver is `reading-inbox-asks.e2e.ts`'s row.
+  const seeded = await seedReadingWorld(formsOfSurface("ask-card-question"));
   // The approval's question is read against the document it asks about, so that document
   // declares the question a `#id` in the question names, and the world is scoped to it.
   const notes = await createIssueArtifact(

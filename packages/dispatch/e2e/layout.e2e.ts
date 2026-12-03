@@ -296,6 +296,8 @@ test("at a 20 px default font the navigation is reachable and the shell draws no
         // over the page there, and that bar holds the page's first row, its heading. Where the
         // shell draws the bar it stands above `<main>` and over neither.
         const barBox = page.locator("header").filter({ has: menu });
+        // Which bar the page draws is the width's own answer, settled by the reads above: the
+        // Inbox's own bar below its split width, the shell's compact bar everywhere else.
         const pageOwnBar = await barBox.evaluate(
           (node) => node.hasAttribute("data-inbox-phone-bar") && node.closest("main") !== null
         );

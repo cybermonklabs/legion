@@ -95,6 +95,26 @@ interface PaneFlowProps {
   viewer: string | undefined;
 }
 
+/** The head a question's card carries in this column: the issue's line, the Inbox's own
+ *  controls, and Open page in the "⋯" (the design's Part 2, 9.2 and 9.4). `sectionBlockId`
+ *  opens the page at the section the column is scrolled to, where the column shows a document.
+ *
+ *  The card drawn in a document's place carries the same head: a question whose document could
+ *  not be opened falls back to its own card, and the reader loses no control by it (step 9's
+ *  review, fix 5). */
+function columnHead(
+  { ask, onAssignWrite, onSnoozeLive, viewer }: PaneFlowProps,
+  sectionBlockId?: string
+): AskCardHead {
+  return {
+    issueLine: true,
+    onAssignWrite,
+    onSnoozeLive,
+    openPage: openPagePath(ask, sectionBlockId),
+    viewer,
+  };
+}
+
 /** The question's own card, which the column draws for a question in no document and for one
  *  whose document it could not open. One card per question: the card holds the answer the
  *  reader gave in it, so the next question selected is a card of its own rather than this one
@@ -121,26 +141,10 @@ function QuestionCard({
  *  of its own above it. In a phone's reading view the strip carries the kind, the urgency and
  *  the title, and the card its own actions under its question; the view draws no More, since
  *  the head's panel holds nothing (step 9's review, fix 5). */
-function CardBody({
-  ask,
-  onAnswered,
-  onAssignWrite,
-  onSnoozeLive,
-  viewer,
-}: PaneFlowProps): ReactNode {
+function CardBody(flow: PaneFlowProps): ReactNode {
   return (
     <PaneFrame head={null}>
-      <QuestionCard
-        ask={ask}
-        head={{
-          issueLine: true,
-          onAssignWrite,
-          onSnoozeLive,
-          openPage: openPagePath(ask, undefined),
-          viewer,
-        }}
-        onAnswered={onAnswered}
-      />
+      <QuestionCard ask={flow.ask} head={columnHead(flow)} onAnswered={flow.onAnswered} />
     </PaneFrame>
   );
 }
@@ -816,15 +820,8 @@ function ApprovalBody({
  *  then the thread with the box the reader answers in beside its newest reply. The block's own
  *  card is left undrawn in that document (`hostedBlockId`): the card around it draws the
  *  question and answers it, so the block would draw both a second time. */
-function DecisionBody({
-  artifactId,
-  ask,
-  blockId,
-  onAnswered,
-  onAssignWrite,
-  onSnoozeLive,
-  viewer,
-}: PaneFlowProps & { artifactId: string; blockId: string }): ReactNode {
+function DecisionBody(flow: PaneFlowProps & { artifactId: string; blockId: string }): ReactNode {
+  const { artifactId, ask, blockId, onAnswered } = flow;
   return (
     <DocumentPane
       anchoredThread={undefined}
@@ -847,15 +844,7 @@ function DecisionBody({
               {document}
             </>
           }
-          head={{
-            issueLine: true,
-            onAssignWrite,
-            onSnoozeLive,
-            // Open page opens the document at the section the column is scrolled to, as the
-            // column's own head opened it before the frame's "⋯" took it over (fix 5).
-            openPage: openPagePath(ask, at.sectionBlockId),
-            viewer,
-          }}
+          head={columnHead(flow, at.sectionBlockId)}
           initialThread={{ ask, ...ask.thread }}
           key={ask.id}
           onAnswered={onAnswered}
@@ -864,7 +853,7 @@ function DecisionBody({
       )}
       artifactId={artifactId}
       blockId={blockId}
-      fallback={<QuestionCard ask={ask} onAnswered={onAnswered} />}
+      fallback={<QuestionCard ask={ask} head={columnHead(flow)} onAnswered={onAnswered} />}
       head={(document) => <ReadingPaneHead artifact={document.artifact} ask={ask} key={ask.id} />}
       hostedBlockId={blockId}
       issueKey={ask.issue_key}

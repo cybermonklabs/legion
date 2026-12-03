@@ -237,6 +237,8 @@ test("a closed issue's answered block in the narrowest reading pane draws its ca
     await page.mouse.down();
     await page.mouse.move(1279, y, { steps: 5 });
     await page.mouse.up();
+    // The widest the divider says is its own bound, drawn with it and left where it was by the
+    // drag above, which moved the handle rather than the room the list may take.
     const widest = await divider.getAttribute("aria-valuemax");
     if (widest === null) throw new Error("the pane divider says no widest list width");
     await expect(divider).toHaveAttribute("aria-valuenow", widest);

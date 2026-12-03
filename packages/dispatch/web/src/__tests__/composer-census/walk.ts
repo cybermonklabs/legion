@@ -371,6 +371,8 @@ const SLOT_FUNCTIONS: Readonly<Record<string, string>> = {
     "is the card's own placing of the thread (`inbox/AskCard.tsx`): the body hands it the box the reader answers in and the controls that send it, and draws what it answers in their place, so each stands where the card's function draws that parameter - the box in the slot the thread's order gives the newest message, the controls under the whole thread (c-fixes row 12) - and mounts and unmounts with that place",
   "features/inbox/PaneDocument.tsx#DocumentPane#around":
     "is the card a host draws around the document the pane opened (`inbox/ReadingPane.tsx`, `inbox/ThreadPane.tsx`): the pane hands it the opened document, or the skeleton while it opens, and draws what it answers in its place, so the document stands where the host's function draws that parameter - inside the card, between the question and the thread (the design's Part 2, 9.6 row 3) - and mounts and unmounts with it",
+  "features/inbox/ThreadPane.tsx#ThreadDocumentBody#around":
+    "is the card a row's own body draws around the document the pane opened (`inbox/ThreadPane.tsx`'s `AskThreadPane`): the body hands it the document the pane answered with, and draws what the call answers in that document's place, so the document stands where the caller's function draws that parameter - inside the ask's card, between the question and the thread (the design's Part 2, 9.6 row 3) - and mounts and unmounts with it",
 };
 
 /** What `current` does with `child`, where the walk, coming up from `child`, finds it handed to a

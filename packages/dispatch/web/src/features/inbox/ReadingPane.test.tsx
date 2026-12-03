@@ -1592,11 +1592,9 @@ test("a project document's head names the project and the document, and opens it
     expect(screen.queryByRole("button", { name: /^Assign / })).not.toBeInTheDocument();
     await waitFor(() => expect(runtime.connections).toHaveLength(1));
     runtime.sync();
+    // Open page stands in the card's frame head, under its "⋯" (the design's Part 2, 9.4).
     await waitFor(() =>
-      expect(screen.getByRole("link", { name: "Open page" })).toHaveAttribute(
-        "href",
-        "/projects/CORE/documents/design-notes#b-rollout"
-      )
+      expect(openPage()).toHaveAttribute("href", "/projects/CORE/documents/design-notes#b-rollout")
     );
   } finally {
     view.unmount();
@@ -2192,7 +2190,9 @@ test("a document that cannot be read falls back to the card, with Open page at t
 
   try {
     expect(await screen.findByRole("article", { name: "Urgency: Medium" })).toBeDefined();
-    expect(screen.getByRole("link", { name: "Open page" })).toBeDefined();
+    // The card the column falls back to carries the frame head it carries in no document, so
+    // Open page is one press of its "⋯" away here too (step 9's review, fix 5).
+    expect(openPage()).toBeDefined();
     // Never the document page's own repair or rebuild prompt: the column opened no document.
     expect(opened).toEqual([]);
     expect(screen.queryByText(/Rebuild from the latest version/)).not.toBeInTheDocument();
@@ -2218,7 +2218,7 @@ test("a document the editor is refused admission to leaves the column on the car
 
   try {
     expect(await screen.findByRole("article", { name: "Urgency: Medium" })).toBeDefined();
-    expect(screen.getByRole("link", { name: "Open page" })).toBeDefined();
+    expect(openPage()).toBeDefined();
     expect(
       screen.queryByText(/Upload markdown to replace and repair this document/)
     ).not.toBeInTheDocument();
@@ -2361,10 +2361,7 @@ test("a comment thread on an issue shows the issue and the thread, with no docum
     // The head names the owner and opens the thread's own page.
     const pane = screen.getByTestId("inbox-pane");
     expect(within(pane).getByText("CORE-1")).toBeTruthy();
-    expect(within(pane).getByRole("link", { name: "Open page" })).toHaveAttribute(
-      "href",
-      "/issues/CORE-1?comment=comment-1"
-    );
+    expect(openPage()).toHaveAttribute("href", "/issues/CORE-1?comment=comment-1");
     await waitFor(() => expect(listComments).toHaveBeenCalled());
   } finally {
     view.unmount();
@@ -2439,10 +2436,7 @@ test("an Agent row shows the session's name and reads that session's messages", 
     expect(within(pane).getByText("Planner")).toBeTruthy();
     // An Agent row has no reference, so the head draws no copy control at all.
     expect(pane.querySelector("[data-copy-ref]")).toBeNull();
-    expect(within(pane).getByRole("link", { name: "Open page" })).toHaveAttribute(
-      "href",
-      "/agents/planner/live"
-    );
+    expect(openPage()).toHaveAttribute("href", "/agents/planner/live");
     await waitFor(() => expect(listAgentMessages).toHaveBeenCalledWith("planner"));
   } finally {
     view.unmount();

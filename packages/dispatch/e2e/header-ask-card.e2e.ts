@@ -206,6 +206,8 @@ async function openInboxAt(page: Page, askId: string, opened: Locator): Promise<
   }
   await expect(drawn).toBeVisible();
   await page.waitForLoadState("networkidle");
+  // The row is drawn and the page has gone quiet, so one read says whether opening it landed;
+  // a row that did not open is pressed again here, and the wait below holds either way.
   if (!(await opened.isVisible())) await row.locator("time").first().click();
   await expect(opened).toBeVisible();
 }
@@ -334,6 +336,7 @@ test("row 1: the card's head is lower than on main @phone", async ({ page }) => 
   const inboxHeadLine: Partial<Record<(typeof WIDTHS)[number], number>> = {};
   const inboxCardHead: Partial<Record<(typeof WIDTHS)[number], number>> = {};
   const inboxIssueLine: Partial<Record<(typeof WIDTHS)[number], number>> = {};
+  // The widths of this run: the project's own name decides them, never the page.
   for (const width of widths()) {
     await at(page, width);
     await openInboxItem(page, seed.askId);
@@ -394,6 +397,7 @@ test("row 1: the card's head is lower than on main @phone", async ({ page }) => 
 test("row 2: the header title is drawn at the page title size @phone", async ({ page }) => {
   const key = await seedRootIssue();
   for (const address of [`/issues/${key}`, `/issues/${key}?issue_page=new`]) {
+    // The widths of this run: the project's own name decides them, never the page.
     for (const width of widths()) {
       await at(page, width);
       await page.goto(address);
@@ -410,6 +414,7 @@ test("row 2: the header title is drawn at the page title size @phone", async ({ 
 
 test("row 3: priority and urgency stand side by side in the card @phone", async ({ page }) => {
   const seed = await seedOpenAsk({ priority: 1, urgency: "high" });
+  // The widths of this run: the project's own name decides them, never the page.
   for (const width of widths()) {
     await at(page, width);
     await openInboxItem(page, seed.askId);
@@ -422,7 +427,9 @@ test("row 3: priority and urgency stand side by side in the card @phone", async 
     const priorityControl = line.locator("[data-ask-priority]");
     await expect(urgencyWord, `the urgency at ${width}`).toBeVisible();
     await expect(priorityControl, `the priority at ${width}`).toBeVisible();
+    // The two waits above drew the urgency and the priority, and a drawn control has a box.
     const urgency = await urgencyWord.boundingBox();
+    // The same waits drew this one, whose box is read beside the urgency's.
     const priority = await priorityControl.boundingBox();
     expect(urgency).not.toBeNull();
     expect(priority).not.toBeNull();
@@ -449,6 +456,7 @@ test("row 4: each issue status draws one compact icon with no word @phone", asyn
     await page.addInitScript((chosen) => {
       window.localStorage.setItem("dispatch.prototype.statusIcons", chosen);
     }, set);
+    // The widths of this run: the project's own name decides them, never the page.
     for (const width of widths()) {
       await at(page, width);
       // Below the Inbox's split width a row holds no status icon (R9), so there each question is
@@ -507,6 +515,7 @@ test("row 5: an approval in the Inbox shows its thread under the request @phone"
   page,
 }) => {
   const seed = await seedApprovalWithReplies(3);
+  // The widths of this run: the project's own name decides them, never the page.
   for (const width of widths()) {
     await at(page, width);
     // An approval request draws no ask card: the pane draws its request and its document, so the
@@ -606,39 +615,153 @@ async function controlsOf(page: Page, selector: string) {
   );
 }
 
-/** Whether a press 22 px each way from the centre of each control `selector` names lands on it:
- *  its hit target is at least 44 by 44 px. A press on the label around a control reaches the
- *  control, as the Inbox's search box and an option's radio take it. Each control is brought to
- *  the middle of the window first: a press can only land on a point the window shows, and on a
- *  phone the sidebar stands after the body. A control under an open dialog (the Inbox drawer)
- *  takes no press while the dialog stands over it, so it is not read there. */
+/** Every control `selector` names whose press square - the square a finger is owed (Part 5,
+ *  22.3) - is not its own 44 by 44 px, read as the page draws it:
+ *
+ *  - the square is the control's `::after` box, which `styles.css` draws over the control and
+ *    which takes no room in the layout, read from `getComputedStyle(element, "::after")`
+ *    against the control's own box, together with that box: a press on the control itself is
+ *    one it answers wherever the `::after` does not reach, and an `::after` drawn for
+ *    something else - an icon, a rule - takes nothing away. A control that draws no `::after`
+ *    - a replaced element, a native select laid over a design control's box - is its own box,
+ *    and a field inside a design control's label takes the label's square, as the Inbox's
+ *    search box and an option's radio do;
+ *  - the square is at least 44 by 44 px and holds the control's drawn box;
+ *  - a press on each of the square's four corners, one pixel inside, and on the middle of each
+ *    of its four edges lands on the control or inside it. That covers every point the old probe
+ *    pressed on a centred square - 21 px each way from its centre - and four more;
+ *  - no two squares overlap by more than the one pixel the reading view's head and the strip
+ *    over it share by design (`styles.css`: the head's square starts one pixel above the
+ *    strip's foot). Two squares of one control - a field and the label around it - are no
+ *    overlap. The pass reads every control the window shows at the moment it runs, before any
+ *    of them is scrolled into the middle of the window.
+ *
+ *  Each control is brought to the middle of the window before its presses: a press can only
+ *  land on a point the window shows, and on a phone the sidebar stands after the body. A
+ *  control under an open dialog (the Inbox drawer) takes no press while the dialog stands over
+ *  it, so it is not read there. */
 async function hitTargetsOf(page: Page, selector: string): Promise<string[]> {
   return page.evaluate((controls) => {
-    const misses: string[] = [];
+    const findings: string[] = [];
     const dialog = document.querySelector('[aria-modal="true"]');
-    for (const element of document.querySelectorAll<HTMLElement>(controls)) {
-      if (element.tagName === "LABEL" || element.getClientRects().length === 0) continue;
-      if (dialog !== null && !dialog.contains(element)) continue;
-      element.scrollIntoView({ block: "center", inline: "nearest" });
-      const box = element.getBoundingClientRect();
-      const x = box.x + box.width / 2;
-      const y = box.y + box.height / 2;
-      for (const [dx, dy] of [
-        [-21, 0],
-        [21, 0],
-        [0, -21],
-        [0, 21],
-      ]) {
-        const hit = document.elementFromPoint(x + dx, y + dy);
-        const owner = element.closest("label") ?? element;
-        if (hit === null || !(owner.contains(hit) || hit.contains(owner))) {
-          misses.push(
-            `${element.tagName.toLowerCase()} "${element.getAttribute("aria-label") ?? element.textContent?.trim()}" ${dx},${dy}`
+    const named = (element: Element) =>
+      `${element.tagName.toLowerCase()} "${element.getAttribute("aria-label") ?? element.textContent?.trim() ?? ""}"`;
+    /** The element whose press square answers for a control: the label around a field carries
+     *  the square for it (`styles.css`). */
+    const ownerOf = (element: Element) => element.closest("label") ?? element;
+    /** The press square of `owner`, in the window's own coordinates. */
+    const squareOf = (owner: Element) => {
+      const box = owner.getBoundingClientRect();
+      const after = getComputedStyle(owner, "::after");
+      if (after.content === "none" || after.position !== "absolute") return box;
+      const px = (value: string, whole: number) =>
+        value.endsWith("%") ? (Number.parseFloat(value) / 100) * whole : Number.parseFloat(value);
+      const width = px(after.width, box.width);
+      const height = px(after.height, box.height);
+      if (!Number.isFinite(width) || !Number.isFinite(height)) return box;
+      // The square is laid against the control's own box, which is its containing block: the
+      // control is `position: relative` wherever it draws a square.
+      const left =
+        after.left !== "auto"
+          ? box.left + px(after.left, box.width)
+          : after.right !== "auto"
+            ? box.right - px(after.right, box.width) - width
+            : box.left;
+      const top =
+        after.top !== "auto"
+          ? box.top + px(after.top, box.height)
+          : after.bottom !== "auto"
+            ? box.bottom - px(after.bottom, box.height) - height
+            : box.top;
+      // `translate(-50%, -50%)` centres the square on that place; the computed transform is a
+      // matrix whose last two numbers are the move in px.
+      const [moveX, moveY] = /^matrix\(([^)]*)\)$/.exec(after.transform)
+        ? after.transform.slice("matrix(".length, -1).split(",").map(Number).slice(4)
+        : [0, 0];
+      // The press square takes the control's own box with it: the box answers a press of its
+      // own wherever the `::after` does not reach, and a decorative `::after` - an icon, a
+      // rule - is no smaller press area than the control it is drawn in.
+      const square = new DOMRect(left + (moveX ?? 0), top + (moveY ?? 0), width, height);
+      const edges = {
+        bottom: Math.max(square.bottom, box.bottom),
+        left: Math.min(square.left, box.left),
+        right: Math.max(square.right, box.right),
+        top: Math.min(square.top, box.top),
+      };
+      return new DOMRect(edges.left, edges.top, edges.right - edges.left, edges.bottom - edges.top);
+    };
+    const read = [...document.querySelectorAll<HTMLElement>(controls)].filter(
+      (element) =>
+        element.tagName !== "LABEL" &&
+        element.getClientRects().length > 0 &&
+        (dialog === null || dialog.contains(element))
+    );
+    // Every square as the window shows them now, for the overlap below: a control scrolled into
+    // the middle of the window for its presses would be read in another place than its
+    // neighbours.
+    const squares = read
+      .map((element) => ({ element, owner: ownerOf(element), square: squareOf(ownerOf(element)) }))
+      .filter(({ element }) => {
+        const box = element.getBoundingClientRect();
+        return box.bottom > 0 && box.top < window.innerHeight;
+      });
+    for (const [at, one] of squares.entries()) {
+      for (const other of squares.slice(at + 1)) {
+        if (one.owner.contains(other.owner) || other.owner.contains(one.owner)) continue;
+        const across =
+          Math.min(one.square.right, other.square.right) -
+          Math.max(one.square.left, other.square.left);
+        const down =
+          Math.min(one.square.bottom, other.square.bottom) -
+          Math.max(one.square.top, other.square.top);
+        if (across > 1 && down > 1) {
+          findings.push(
+            `${named(one.element)} and ${named(other.element)}: their press squares overlap by ${Math.round(across)} by ${Math.round(down)} px`
           );
         }
       }
     }
-    return misses;
+    for (const element of read) {
+      element.scrollIntoView({ block: "center", inline: "nearest" });
+      const owner = ownerOf(element);
+      const square = squareOf(owner);
+      const box = element.getBoundingClientRect();
+      if (square.width < 43.5 || square.height < 43.5) {
+        findings.push(
+          `${named(element)}: its press square is ${Math.round(square.width)} by ${Math.round(square.height)} px, under 44 by 44`
+        );
+        continue;
+      }
+      if (
+        box.left < square.left - 0.5 ||
+        box.right > square.right + 0.5 ||
+        box.top < square.top - 0.5 ||
+        box.bottom > square.bottom + 0.5
+      ) {
+        findings.push(`${named(element)}: its press square does not hold the box it draws`);
+        continue;
+      }
+      const middleX = (square.left + square.right) / 2;
+      const middleY = (square.top + square.bottom) / 2;
+      for (const [x, y] of [
+        [square.left + 1, square.top + 1],
+        [square.right - 1, square.top + 1],
+        [square.left + 1, square.bottom - 1],
+        [square.right - 1, square.bottom - 1],
+        [middleX, square.top + 1],
+        [middleX, square.bottom - 1],
+        [square.left + 1, middleY],
+        [square.right - 1, middleY],
+      ]) {
+        const hit = document.elementFromPoint(x, y);
+        if (hit === null || !(owner.contains(hit) || hit.contains(owner))) {
+          findings.push(
+            `${named(element)}: a press at ${Math.round(x)},${Math.round(y)} in its press square misses it`
+          );
+        }
+      }
+    }
+    return findings;
   }, selector);
 }
 
@@ -699,6 +822,7 @@ test("row 6: at 1024 px the header and the card fit", async ({ browser }) => {
       }
       await openInboxItem(page, seeds.question.askId);
       await assertFits(page);
+      // The page has settled above (`assertFits` waits on it), so one pass reads its controls.
       for (const control of await controlsOf(page, ".ds-control")) {
         expect(control.height, `${control.name} with touch ${touch}`).toBe(28);
       }
@@ -729,6 +853,8 @@ function inboxWidths(all: readonly number[]): readonly number[] {
 
 /** The box of `part`, which must be drawn. */
 async function boxOf(part: Locator, named: string) {
+  // The caller waited for this part to be drawn, and a drawn element has a box; the line below
+  // says so where it has none.
   const box = await part.boundingBox();
   if (box === null) throw new Error(`${named} is not drawn`);
   return box;
@@ -914,6 +1040,8 @@ async function stackFaults(parts: readonly (readonly [string, Locator])[]): Prom
   const faults: string[] = [];
   const boxes: { bottom: number; name: string; top: number }[] = [];
   for (const [name, part] of parts) {
+    // A part not drawn at this moment is a fault of its own and no wait: the pass is made again
+    // while the card lays itself out (`expectStacked`).
     const box = await part.boundingBox();
     if (box === null) {
       faults.push(`${name} is not drawn`);
@@ -1034,6 +1162,7 @@ test("row 11: every open question in the Inbox draws the new card @phone", async
 async function readInOrder(card: Locator, order: "newest" | "oldest", named: string) {
   const control = card.locator("[data-thread-order]").first();
   await expect(control, `${named}: the thread's order control`).toBeVisible();
+  // The wait above drew the control, so this reads the order it stands at.
   if ((await control.getAttribute("data-thread-order")) !== order) await control.click();
   await expect(control, `${named}: the thread reads ${order} first`).toHaveAttribute(
     "data-thread-order",
@@ -1447,6 +1576,8 @@ test("row 14: the question's words start at the card's content edge @phone", asy
         seed.askId,
         page.locator(`[data-ask-card="${seed.askId}"] [data-ask-body]`).first()
       );
+      // The card's body is drawn (`openInboxAt` waited for it), so this reads where its words
+      // stand at this width.
       const place = await wordsAtContentEdge(page, seed.askId);
       expect(
         Math.abs(place.wordsLeft - place.contentLeft),
@@ -2388,6 +2519,7 @@ test("row 23: the card's box and its bylines @phone", async ({ page }) => {
       await readInOrder(card, "oldest", named);
       const replies = card.locator("[data-reply]");
       await expect(replies.first(), `${named}: its replies`).toBeVisible();
+      // The wait above drew the replies, so one pass reads the rows the card has drawn.
       const drawn = await replies.evaluateAll((rows) =>
         rows.map((row) => {
           const style = getComputedStyle(row);
@@ -2635,6 +2767,7 @@ async function overTheTitle(page: Page, head: string, title: string): Promise<st
 test("no badge of the head overlaps the title @phone", async ({ page }) => {
   const question = await seedOpenAsk({ priority: 1, urgency: "high" });
   const approval = await seedApprovalWithReplies(1);
+  // The widths of this run: the project's own name decides them, never the page.
   for (const width of widths()) {
     await at(page, width);
     for (const seed of [question, approval]) {
@@ -2811,6 +2944,8 @@ function surfaces(page: Page, seeds: R1Seeds): Surface[] {
         // opens it with its toggle; from 1280 px up it is a column, with no toggle.
         const sheet = page.getByTestId("margin-sheet");
         const toggle = sheet.getByRole("button", { name: /^Open review panel/ });
+        // Whether the margin draws a toggle is the width's own answer: a folded sheet below
+        // 1280 px, a column with none above it.
         if ((await toggle.count()) > 0) {
           await toggle.click();
           await expect(sheet).toHaveAttribute("data-expanded", "true");
@@ -2845,6 +2980,7 @@ test("audit: the audits open every surface of R1 @phone", async ({ page }) => {
   // build has still to draw waits LANDMARK_WAIT: five times the work of a row of the budget.
   test.setTimeout(300_000);
   const seeds = await seedR1Shapes();
+  // The widths of this run: the project's own name decides them, never the page.
   for (const width of widths()) {
     await at(page, width);
     for (const surface of surfaces(page, seeds)) {
@@ -3389,6 +3525,8 @@ function stripScope(page: Page, card: Locator, host: CardHost, width: number): L
  *  each member the missing card holds. */
 async function framed(card: Locator, head: Locator, named: string): Promise<boolean> {
   await soft(card, `${named}: the card's frame, [data-ask-card]`).toBeVisible();
+  // The soft read above waited for the card; this says whether that wait held, so a check that
+  // failed leaves the rest of the surface unread rather than throwing here.
   if (!(await card.isVisible())) return false;
   await soft(head, `${named}: the card's head`).toBeVisible();
   return true;
@@ -3525,6 +3663,7 @@ const CARD_FIELDS: readonly CardField[] = [
       if (host === "inbox" && width < 768) {
         const more = scope.locator("[data-ask-card-head] button[data-ask-more]").first();
         await soft(more, `${named}: the card's "⋯"`).toBeVisible();
+        // The soft read above waited for the "⋯"; this says whether that wait held.
         if (!(await more.isVisible())) return;
         await more.click();
         await soft(assign, `${named}: in the card's "⋯" menu`).toBeVisible();
@@ -3549,6 +3688,7 @@ const CARD_FIELDS: readonly CardField[] = [
         .locator("[data-ask-card-head] button[data-ask-more], button[data-inbox-more]")
         .first();
       await soft(more, `${named}: the control`).toBeVisible();
+      // The soft read above waited for the control; this says whether that wait held.
       if (!(await more.isVisible())) return;
       await more.click();
       const menu = page
@@ -3616,6 +3756,7 @@ const CARD_FIELDS: readonly CardField[] = [
     check: async ({ card, facts, named }) => {
       const words = (facts.question.split("\n")[0] ?? "").slice(0, 60);
       await soft(card, named).toContainText(words);
+      // The soft read above waited for the words; this says whether that wait held.
       if (!((await card.textContent()) ?? "").includes(words)) return;
       expect.soft(await cutsOf(card, words), `${named}: nothing cuts it`).toEqual([]);
     },
@@ -3953,6 +4094,7 @@ const CARD_STATE_CASES: Record<CardCase, StateCase> = {
         .getByRole("button", { exact: true, name: "Stop trying" })
         .first();
       await soft(stop, `${named}: the shell's Stop trying`).toBeVisible({ timeout: LIVE_WAIT });
+      // The soft read above waited for Stop trying; this says whether that wait held.
       if (!(await stop.isVisible())) return;
       await stop.click();
       await soft(card, `${named}: the stopped write's words`).toContainText(
@@ -4116,6 +4258,7 @@ const CARD_STATE_CASES: Record<CardCase, StateCase> = {
       );
       const approve = card.getByRole("button", { exact: true, name: "Approve" }).first();
       await soft(approve, `${named}: Approve`).toBeVisible();
+      // The soft read above waited for Approve; this says whether that wait held.
       if (!(await approve.isVisible())) return;
       await approve.click();
       await soft(card, `${named}: the findings`).toContainText(SPEC_FORM_FINDING);
@@ -4145,6 +4288,7 @@ const CARD_STATE_CASES: Record<CardCase, StateCase> = {
     words: async ({ card, named }) => {
       const fold = foldOf(card);
       await soft(fold, `${named}: the fold`).toBeVisible();
+      // The soft read above waited for the fold; this says whether that wait held.
       if (!(await fold.isVisible())) return;
       await fold.click();
       await soft(card.locator("[data-reply]"), `${named}: every reply`).toHaveCount(5);
@@ -4172,6 +4316,7 @@ const CARD_STATE_CASES: Record<CardCase, StateCase> = {
       const order = card.locator("[data-thread-order]").first();
       const replies = card.locator("[data-reply]");
       await soft(order, `${named}: the order control`).toBeVisible();
+      // The soft read above waited for the order control; this says whether that wait held.
       if (!(await order.isVisible())) return;
       await order.click();
       await soft(order, `${named}: the order`).toHaveText(/Newest first/);
@@ -4204,6 +4349,7 @@ const CARD_STATE_CASES: Record<CardCase, StateCase> = {
     words: async ({ named, page, seed, strip }) => {
       const unit = strip.locator(`[data-issue-unit="${seed.issueKey}"]`).first();
       await soft(unit, `${named}: the issue as one unit`).toBeVisible();
+      // The soft read above waited for the issue unit; this says whether that wait held.
       if (!(await unit.isVisible())) return;
       await soft(unit, `${named}: the whole title is its tooltip`).toHaveAttribute(
         "title",
@@ -4786,6 +4932,7 @@ test(`${KEYS_ROW}: e, s, p, 0 to 3, Shift+P, a, Shift+R, Escape at 1440`, async 
     .locator("[data-issue-sidebar] [data-sidebar-group='Review'] :is(button, [role='button'])")
     .first();
   await soft(request, "the sidebar's Review group draws the approval request").toBeVisible();
+  // The soft read above waited for the request; this says whether that wait held.
   if (!(await request.isVisible())) return;
   await request.focus();
   await page.keyboard.press("Shift+R");
@@ -4869,6 +5016,7 @@ async function pickVersion(control: Locator, version: number): Promise<void> {
 async function expectAfterThread(thread: Locator, controls: Locator, named: string): Promise<void> {
   const drawn = controls.filter({ visible: true });
   await expect(drawn.first(), `${named}: drawn`).toBeVisible();
+  // The wait above drew the first of them, so one pass reads the set the page has drawn.
   for (const control of await drawn.all()) {
     expect(await above(thread, control), `${named}: after the thread`).toBe(true);
   }
@@ -4882,6 +5030,7 @@ test("the approval pane draws the source line, the earlier approval, a tab for e
   test.slow();
   const seed = await seedApprovalOfTwo();
   const { approved } = ASK_APPROVAL_WORDS;
+  // The widths of this run: the project's own name decides them, never the page.
   for (const width of widths()) {
     await at(page, width);
     await openInboxAt(page, seed.askId, page.getByTestId("pane-approval-question"));
@@ -4944,6 +5093,7 @@ test("the approval pane draws the source line, the earlier approval, a tab for e
 
 test("Threads draws a question as the card @phone", async ({ page }) => {
   const seed = await seedOpenAsk({ replies: 3 });
+  // The widths of this run: the project's own name decides them, never the page.
   for (const width of widths()) {
     await at(page, width);
     await page.goto(`/issues/${seed.issueKey}/threads/${seed.askId}?issue_page=new`);
@@ -4993,6 +5143,7 @@ test("Threads draws a question as the card @phone", async ({ page }) => {
 test("the new page's header and sidebar hold the design's fields @phone", async ({ page }) => {
   const seed = await seedRootWithLinks();
   const groups = SIDEBAR_FIELDS.map(([group]) => group);
+  // The widths of this run: the project's own name decides them, never the page.
   for (const width of widths()) {
     await at(page, width);
     await page.goto(`/issues/${seed.issueKey}?issue_page=new`);
@@ -5055,6 +5206,7 @@ test("Dashboard draws the ask card @phone", async ({ page }) => {
   test.slow();
   const question = await seedOpenAsk({ replies: 3 });
   const approval = await seedApprovalWithReplies(2);
+  // The widths of this run: the project's own name decides them, never the page.
   for (const width of widths()) {
     await at(page, width);
     for (const [seed, kind, replies] of [
@@ -5400,6 +5552,8 @@ const APPROVAL_FOOT = "row 18: a long approval's answer is in reach from its top
 
 /** Scrolls the pane by `delta` px with the mouse wheel over its middle, as a reader does. */
 async function wheelInPane(page: Page, delta: number): Promise<void> {
+  // The caller waited for the pane, and a drawn scroller has a box; the throw below says so
+  // where it has none.
   const box = await paneScroller(page).boundingBox();
   if (box === null) throw new Error("the pane's scroller is not drawn");
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
@@ -5452,6 +5606,7 @@ async function expectNotBehindAMenu(page: Page, named: string): Promise<void> {
     ["the view's More", "[data-inbox-more]", "[data-inbox-more-menu]"],
   ] as const) {
     const opener = page.locator(control).filter({ visible: true }).first();
+    // Which of the two openers the page draws is the width's own answer, drawn with the item.
     if ((await opener.count()) === 0) continue;
     await opener.click();
     const menu = page.locator(panel).first();
@@ -6830,6 +6985,7 @@ test(`${ROW_26} @phone`, async ({ page }) => {
   for (const { replies, seed } of seeds) {
     const asked = replies === 0 ? "with no reply" : "with three replies";
     for (const surface of APPROVAL_SURFACES) {
+      // The widths of this run: the project's own name decides them, never the page.
       for (const width of widths()) {
         await at(page, width);
         for (const load of ["loaded", "loaded again"]) {
@@ -7440,6 +7596,7 @@ test(`${ROW_26}, the long document whose pictures draw late @phone`, async ({ pa
       path.startsWith("/api/v1/comments/"),
     "hold"
   );
+  // The widths of this run: the project's own name decides them, never the page.
   for (const width of widths()) {
     await at(page, width);
     for (const load of ["loaded", "loaded again"]) {
@@ -7936,6 +8093,7 @@ test("row 29: j and k do in the Inbox what they do on main @phone", async ({
   await expect(page.locator("[data-inbox-row]").first(), "the list draws its rows").toBeAttached({
     timeout: INBOX_READ_WAIT,
   });
+  // The list drew its rows above, so this reads the first of the rows it drew.
   const openId = (await drawnIds(page))[0];
   if (openId === undefined) throw new Error("the list drew no row");
   /** Presses `j` and `k` in `state` at `width` and reads what each took: the row of the list the
@@ -8097,10 +8255,11 @@ test("row 30: the hover card at the middle width draws its title whole", async (
           .locator("[data-inbox-row] [data-inbox-owner]")
           .filter({ visible: true })
           .first();
+        // Whether a row draws its issue key is the width's own answer, and the frames above
+        // have landed, so this reads what the list drew.
+        const rowDrawsKey = (await key.count()) > 0;
         const hovers = [
-          ...((await key.count()) > 0
-            ? [{ kind: "the issue key of its Inbox row", where: key }]
-            : []),
+          ...(rowDrawsKey ? [{ kind: "the issue key of its Inbox row", where: key }] : []),
           ...seed.references.map(({ address, kind }) => ({
             kind: `${kind} in the reading pane`,
             where: page
@@ -8252,7 +8411,9 @@ test("row 32: the sidebar's Blocked by and Blocks draw each issue with its title
   /** Opens the sidebar where the width folds it away (the design's 11.2). */
   const openSidebar = async () => {
     const fold = page.locator("[data-sidebar-fold] > button[aria-controls]");
+    // The fold is the width's own control, drawn with the page and by no read of this one's.
     if ((await fold.count()) === 0) return;
+    // The groups are open only where a row opened them, so this reads that row's own state.
     if ((await fold.getAttribute("aria-expanded")) === "true") return;
     await fold.click();
   };
@@ -8362,6 +8523,8 @@ test("row 33: no element of the new page's header or sidebar carries a tooltip",
     await page.goto(`/issues/${seed.issueKey}?issue_page=new`);
     await expect(page.getByRole("heading", { level: 1 }).first()).toBeVisible();
     const fold = page.locator("[data-sidebar-fold] > button[aria-controls]");
+    // The fold is the width's own control, and its groups are open only where a row opened
+    // them: both are read as the page drew them.
     if ((await fold.count()) > 0 && (await fold.getAttribute("aria-expanded")) !== "true") {
       await fold.click();
     }
@@ -8439,7 +8602,9 @@ test("row 34: the sidebar's Review group draws the controls of every approval st
   /** Opens the sidebar where the width folds it away (the design's 11.2). */
   const openSidebar = async () => {
     const fold = page.locator("[data-sidebar-fold] > button[aria-controls]");
+    // The fold is the width's own control, drawn with the page and by no read of this one's.
     if ((await fold.count()) === 0) return;
+    // The groups are open only where a row opened them, so this reads that row's own state.
     if ((await fold.getAttribute("aria-expanded")) === "true") return;
     await fold.click();
   };
@@ -8505,6 +8670,7 @@ test("row 35: on the new page Shift+M is the sidebar's key, and the list of keys
   page,
 }) => {
   const key = await seedRootIssue();
+  // The widths of this run: the project's own name decides them, never the page.
   for (const width of widths()) {
     const named = `the new page at ${width} px`;
     await at(page, width);

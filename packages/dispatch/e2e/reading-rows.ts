@@ -138,22 +138,33 @@ async function settledQuestion(artifactId: string): Promise<string> {
   return read();
 }
 
-/** The forms the driven row's surface carries: every form but the ones its row of the list
- *  says it cannot (`cannotCarry`), or, for a driver of one of the row's arms, the ones that arm
- *  says it cannot. The row and the arm are the ones the running driver's title names before its
- *  colon (`<surface>:` or `<surface>/<arm>:`), which is the tie the gate holds every driver to. */
-function carriedForms(): DispatchReadingForm[] {
-  const { title } = test.info();
-  const [, surface, armId] = /^([a-z0-9-]+)(?:\/([a-z0-9-]+))?:/u.exec(title) ?? [];
+/** The forms the surface `surface` carries: every form but the ones its row of the list says it
+ *  cannot (`cannotCarry`), or, for an arm, the ones that arm says it cannot. */
+export function formsOfSurface(surface: string, armId?: string): DispatchReadingForm[] {
   const row = DISPATCH_READING_SURFACES.find((one) => one.surface === surface);
   const arm = armId === undefined ? undefined : row?.arms?.find((one) => one.arm === armId);
   if (row === undefined || (armId !== undefined && arm === undefined)) {
     throw new Error(
-      `setup: "${title}" names no row of DISPATCH_READING_SURFACES, or no arm of one, before its colon`
+      `setup: "${armId === undefined ? surface : `${surface}/${armId}`}" names no row of DISPATCH_READING_SURFACES, or no arm of one`
     );
   }
   const uncarried = (arm ?? row).cannotCarry?.forms ?? [];
   return DISPATCH_READING_FORMS.filter((form) => !uncarried.includes(form));
+}
+
+/** The forms the driven row's surface carries. The row and the arm are the ones the running
+ *  driver's title names before its colon (`<surface>:` or `<surface>/<arm>:`), which is the tie
+ *  the gate holds every driver to. A row that drives no surface of its own names its forms
+ *  itself (`seedReadingWorld`'s argument). */
+function carriedForms(): DispatchReadingForm[] {
+  const { title } = test.info();
+  const [, surface, armId] = /^([a-z0-9-]+)(?:\/([a-z0-9-]+))?:/u.exec(title) ?? [];
+  if (surface === undefined) {
+    throw new Error(
+      `setup: "${title}" names no row of DISPATCH_READING_SURFACES, or no arm of one, before its colon`
+    );
+  }
+  return formsOfSurface(surface, armId);
 }
 
 /**
@@ -162,8 +173,12 @@ function carriedForms(): DispatchReadingForm[] {
  * as a party. A row resets the database before it runs (`e2e/test.ts`), so every row that
  * reads the text seeds it first.
  */
-export async function seedReadingWorld(): Promise<ReadingWorld> {
-  const forms = carriedForms();
+export async function seedReadingWorld(
+  /** The forms a row that drives no surface reads, by the surface it reads through
+   *  (`formsOfSurface`); a driver names its surface in its title and passes none. */
+  carries?: readonly DispatchReadingForm[]
+): Promise<ReadingWorld> {
+  const forms = carries === undefined ? carriedForms() : [...carries];
   await createProject({ key: "CORE", name: "Core" });
   await setLiveSessions([readingSession]);
   const host = await createIssue({

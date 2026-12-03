@@ -197,6 +197,8 @@ export function sidebarFold(page: Page): Locator {
 /** Opens the sidebar's groups, unless they are drawn already: the key that opened Details,
  *  `Shift+M`, opens the fold where the page folds them away (the design's 11.5). */
 export async function openDetails(page: Page): Promise<void> {
+  // Whether the groups stand drawn is the width's own answer, settled before this is called:
+  // the page draws them folded from 761 to 1279 px and open at every other width.
   if (await issueSidebar(page).isVisible()) return;
   await page.keyboard.press("Shift+M");
   await expect(issueSidebar(page), "Shift+M did not open the sidebar").toBeVisible();
@@ -220,6 +222,7 @@ export async function showWholeHistory(page: Page): Promise<void> {
     whole.or(showHistory).first(),
     "the History group drew neither the whole list nor Show the history"
   ).toBeVisible();
+  // The wait above drew one of the two, so this reads which of them the group is at.
   if (await whole.isVisible()) return;
   await showHistory.click();
   await expect(whole, "Show the history drew no history").toBeVisible();
@@ -228,7 +231,9 @@ export async function showWholeHistory(page: Page): Promise<void> {
 /** Folds the sidebar's groups away again, where the page folds them; where it does not they
  *  stay drawn, as nothing hides them there. */
 export async function closeDetails(page: Page): Promise<void> {
+  // The fold is the width's own control, drawn with the page and by no read of this one's.
   if ((await sidebarFold(page).count()) === 0) return;
+  // The groups are open only where a row opened them, so this reads that row's own state.
   if (!(await issueSidebar(page).isVisible())) return;
   await sidebarFold(page).click();
   await expect(issueSidebar(page), "the sidebar did not fold away").toBeHidden();

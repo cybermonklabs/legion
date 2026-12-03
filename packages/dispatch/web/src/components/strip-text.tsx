@@ -30,13 +30,22 @@ export function firstGrapheme(text: string): string {
  *  maximum to the full text. The real text fills the grid cell without sizing it. A wrapping
  *  row packs this item at its minimum (its flex basis is its min-content, the first letter and
  *  the ellipsis), so it either draws at least a letter and an ellipsis or moves to the clipped
- *  line. Generated text keeps the measurements out of the DOM label. */
-export function StripText({ children }: { children: string }): ReactNode {
+ *  line. Generated text keeps the measurements out of the DOM label. `className` holds the
+ *  item's own type, which the measurements inherit, so each measures the text as it is drawn. */
+export function StripText({
+  children,
+  className = "",
+}: {
+  children: string;
+  className?: string;
+}): ReactNode {
   const text = children.trim();
   const first = firstGrapheme(text);
   const minimum = text === first ? text : `${first}…`;
   return (
-    <span className="grid max-w-max grow basis-[min-content] *:col-start-1 *:row-start-1">
+    <span
+      className={`grid max-w-max grow basis-[min-content] *:col-start-1 *:row-start-1 ${className}`}
+    >
       <TruncatedText className="w-0 min-w-full text-start">{children}</TruncatedText>
       <StripMeasure className="whitespace-nowrap pe-px" text={minimum} />
       <StripMeasure className="whitespace-normal [overflow-wrap:anywhere]" text={text} />

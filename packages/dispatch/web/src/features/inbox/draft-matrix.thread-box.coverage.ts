@@ -26,6 +26,7 @@ const REASONS = {
   14: "14. A root its author deleted takes no reply (`409 POST_DELETED`), so no box is drawn under it, as the margin's card draws no reply composer there, and the box leaves the page as a read without the root takes it (11): a reply the reader kept for the thread - typed in the box, or a send refused or stopped - is drawn itself in its place, saying the comment was deleted, with Discard my draft and no Send (`KeptReplyToDeleted`); `ThreadBody.test.tsx`'s \"a comment thread whose root is deleted draws no box, and keeps the reply typed there\" holds it.",
   15: "15. A decision block's thread opens its document inside the ask's own card, which draws the question and answers it (`ThreadPane`'s `AskThreadPane`, `DocumentPane`'s `around`, `inbox/AskCard.tsx` and `ask-body/AskBody.tsx`; the design's Part 2, 9.6 row 3). Each host hands the pane the card it draws around the document, or none, by the kind of row it draws, so no row moves its document between the card and the bare pane; and the card draws the document it is handed in every state it has - under its record once its ask is settled (`completed`), in its frame and out of it (`framed`, `inBlock`) - so none of those takes the document's threads off the screen. The card is keyed by its ask, so another ask draws it afresh, which is the move to another row (12), and the box drawn with it is that row's.",
   16: "16. From the split width to 1279 px the Inbox page draws the list and the reading column it draws above 1280 px, under a head of one row: the page draws no heading of its own (`InboxPage`'s `tightHead`), the Inbox's head is the bar's row with the search box, the Blocked control and the link to the answers page in it (`Inbox`'s `tightPage`), and the list's first band draws no heading over its first row, as the phone layout's does not (13). Every one of those is chrome above the list: none of them draws, ends or moves a box, and the box of the row the reader opened is the column's wherever the head above it stands (12). A resize across 1024 px or across 1280 px changes that head alone, as a resize across the split width does (13).",
+  17: "17. An ask's thread stands in the ask's own card, which carries the frame and its head already, so the column draws no second head over it; every other body, and an ask whose read has not landed or failed, stands in the column's own card under the thread's frame head (`ThreadPane`'s `ThreadBodyPane`, `carded`; the design's Part 2, 10.3 row 1). The change of frame moves no box: while that read is out the body is a skeleton and where it failed it is one line, so no box is drawn in either (`ThreadBody.tsx`'s `AskThreadBody`), and the box comes with the card the read brings. The read is kept for its thread, so a landed read does not go out again under the reader; another thread is a read of its own, which is the move to another row (12).",
 } as const;
 
 export const coverage: readonly CoverageEntry[] = [
@@ -204,6 +205,12 @@ export const coverage: readonly CoverageEntry[] = [
   ...answers("AskThreadPane | ThreadBody | key | <AskCard key={ask.id}>", {
     reason: REASONS[15],
   }),
+  ...answers("ThreadDocumentBody | ThreadBody | conditional | (around === undefined) ? …", {
+    reason: REASONS[15],
+  }),
+  ...answers("ThreadDocumentBody | ThreadBody | conditional | !(around === undefined) ? …", {
+    reason: REASONS[15],
+  }),
   ...answers("DecisionBody | ThreadBody | key | <AskCard key={ask.id}>", {
     reason: REASONS[15],
   }),
@@ -234,6 +241,13 @@ export const coverage: readonly CoverageEntry[] = [
     "ThreadBodyPane | ThreadBodyContent | address prop | <ThreadBodyContent {...pane}>",
     cells(`${HOST} · the column moves to another row, then back`)
   ),
+  ...answers("ThreadBodyPane | ThreadBodyContent | conditional | if (pane.carded === true)", {
+    reason: REASONS[17],
+  }),
+  ...answers(
+    "ThreadBodyPane | ThreadBodyContent | early return | if (pane.carded === true) return …",
+    { reason: REASONS[17] }
+  ),
   ...answers(
     "DocumentPane | ThreadBodyContent | conditional | if (failed || (anchoredThread !== undefined && blockFound === false))",
     { reason: REASONS[10] }
@@ -256,6 +270,9 @@ export const coverage: readonly CoverageEntry[] = [
     "AskThreadPane | ThreadBodyPane | early return | if (ask !== undefined && isDecisionAsk(ask)) return …",
     { reason: REASONS[10] }
   ),
+  ...answers("AskThreadPane | ThreadBodyPane | address prop | carded={ask !== undefined}", {
+    reason: REASONS[17],
+  }),
   ...answers(
     'ThreadPane | ThreadBodyPane | conditional | if (row.kind === "agent")',
     cells(`${HOST} · the column moves to another row, then back · an Agent row's box`)
