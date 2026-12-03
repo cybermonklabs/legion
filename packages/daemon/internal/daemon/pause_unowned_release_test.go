@@ -218,8 +218,8 @@ func pausedOwedLackedPod(t *testing.T, rig *idleRig, role claim.Role) (int64, ti
 	pause := openLegionPause(t, rig.pool, at)
 	holdLegionPod(t, rig.st, pause, rig.issue.Key, at)
 	ended := at.Add(time.Minute)
-	if _, err := rig.pool.Exec(ctx, `insert into pod_resumes (release_id, project, issue, role, kind, at, clock_at, pause_id)
-		values (0, 'legion', $1, $2, $3, $4, $4, $5)`, rig.issue.Key, string(role), pods.WakePause, ended, pause); err != nil {
+	if _, err := rig.pool.Exec(ctx, `insert into pod_resumes (release_id, project, issue, role, claim, kind, at, clock_at, pause_id)
+		values (0, 'legion', $1, $2, $6, $3, $4, $4, $5)`, rig.issue.Key, string(role), pods.WakePause, ended, pause, "legion-legion-"+strings.ToLower(rig.issue.Key)+"-"+string(role)); err != nil {
 		t.Fatalf("owe %s a launch: %v", role, err)
 	}
 	endLegionPause(t, rig.pool, pause, ended)
@@ -297,8 +297,8 @@ func TestTheUnownedReleaseReadsAllHeadsOfAHeldPodOwedOnlyLackedRoles(t *testing.
 			t.Errorf("podlessWaitNotice for lacked role alone = %+v, %v; want a %s notice", notice, err, record.PodWaitHeldNotice)
 		}
 
-		if _, err := rig.pool.Exec(ctx, `insert into pod_resumes (release_id, project, issue, role, kind, at, clock_at, pause_id)
-			values (0, 'legion', $1, $2, $3, $4, $4, $5)`, rig.issue.Key, string(claim.RoleImplementer), pods.WakePause, ended, pause); err != nil {
+		if _, err := rig.pool.Exec(ctx, `insert into pod_resumes (release_id, project, issue, role, claim, kind, at, clock_at, pause_id)
+			values (0, 'legion', $1, $2, $6, $3, $4, $4, $5)`, rig.issue.Key, string(claim.RoleImplementer), pods.WakePause, ended, pause, "legion-legion-"+strings.ToLower(rig.issue.Key)+"-"+string(claim.RoleImplementer)); err != nil {
 			t.Fatalf("owe implementer a launch: %v", err)
 		}
 		holds, err = s.podPauseHolds(ctx, nil, time.Now().UTC())

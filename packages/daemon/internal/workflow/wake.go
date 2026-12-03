@@ -76,7 +76,7 @@ type Pods interface {
 	// no phase and waits for no slot, such as the start a cancelled release queues for each claim
 	// it suspended or the start a wake queues. The outbox resumes the role when that row runs, so
 	// the role is already coming back (store.PodRecords.StartQueued).
-	StartQueued(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, generation uint64) (bool, error)
+	StartQueued(ctx context.Context, tx pgx.Tx, issue string, token claim.Token, role claim.Role, generation uint64) (bool, error)
 	// MarkMessage marks the claim token for an Envoy message that has waited since at, and
 	// answers the mark it wrote, or else the mark that stands once it has: the earliest of the
 	// marks the role has taken no turn since, and the zero time for a claim that takes none. A mark
@@ -88,7 +88,7 @@ type Pods interface {
 	// the take, which the resume records as the wake's time (wakeReleased). pause is the project
 	// pause that holds the wake, 0 for none: a held wake records its pause and pairs with no
 	// release (decision 15 of dispatch://INFRA-3759).
-	TakePodWake(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, kind string, at time.Time, pause int64) (bool, error)
+	TakePodWake(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, token claim.Token, kind string, at time.Time, pause int64) (bool, error)
 	// PauseOfWake is which pause holds a wake of the claim token, issue's role, by the store's one
 	// rule of it (store's PodRecords.PauseOfWake), and which pause stopped the claim. mark is the
 	// pause that held the outbox row the wake is taken for, which a wake of this package, taken
@@ -100,7 +100,7 @@ type Pods interface {
 	// has gone away: a release of the issue recorded since that wake was taken, or one whose
 	// teardown gave up on its record after it. It answers whether it closed a row and, where it
 	// did, the issue's newest recorded release, which is 0 where it closed none.
-	ClosePodGoneResume(ctx context.Context, tx pgx.Tx, issue string, role claim.Role) (newest int64, closed bool, err error)
+	ClosePodGoneResume(ctx context.Context, tx pgx.Tx, issue string, token claim.Token, role claim.Role) (newest int64, closed bool, err error)
 	// FirePodBackstop marks the backstop fired and answers whether this call fired it.
 	FirePodBackstop(ctx context.Context, tx pgx.Tx, id int64) (bool, error)
 	// PodBackstopArmedAt is when the open backstop id was armed, and whether it is open. The
@@ -984,7 +984,7 @@ func (e *Engine) wakeReleased(ctx context.Context, tx pgx.Tx, issue *record.Issu
 	if err != nil {
 		return false, err
 	}
-	queued, err := e.cfg.Pods.StartQueued(ctx, tx, issue.Key, released.Role, issue.Generation)
+	queued, err := e.cfg.Pods.StartQueued(ctx, tx, issue.Key, released.Token, released.Role, issue.Generation)
 	if err != nil {
 		return false, err
 	}
@@ -993,7 +993,7 @@ func (e *Engine) wakeReleased(ctx context.Context, tx pgx.Tx, issue *record.Issu
 			"issue", issue.Key, "role", released.Role, "kind", kind, "detail", detail)
 		return false, nil
 	}
-	newest, closed, err := e.cfg.Pods.ClosePodGoneResume(ctx, tx, issue.Key, released.Role)
+	newest, closed, err := e.cfg.Pods.ClosePodGoneResume(ctx, tx, issue.Key, released.Token, released.Role)
 	if err != nil {
 		return false, err
 	}
@@ -1001,7 +1001,7 @@ func (e *Engine) wakeReleased(ctx context.Context, tx pgx.Tx, issue *record.Issu
 		e.warnOnCommit(ctx, "wake: a pod went away under an open resume of a released role; this wake closes that resume and takes its own",
 			"issue", issue.Key, "role", released.Role, "newest_release", newest, "kind", kind, "detail", detail)
 	}
-	taken, err := e.cfg.Pods.TakePodWake(ctx, tx, issue.Key, released.Role, kind, e.now(), pause)
+	taken, err := e.cfg.Pods.TakePodWake(ctx, tx, issue.Key, released.Role, released.Token, kind, e.now(), pause)
 	if err != nil || !taken {
 		return false, err
 	}

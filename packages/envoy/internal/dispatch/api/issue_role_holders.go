@@ -104,13 +104,15 @@ func sameRoleHolders(a, b []issueRoleHolderRecord) bool {
 	})
 }
 
-// issueRoleHolder is one pair of a publication: a role of the issue and the session that holds it.
-// Both are required: the route refuses a pair that leaves either out. The role is one of Legion's
-// six or a role the deployment defines, a name of the role grammar but the controller's
-// (legionclaim.IsRole), so the shape spells the grammar and lists no roles.
+// issueRoleHolder is one pair of a publication: a role of the issue, the session that holds it, the
+// claim it holds the role by and whether that claim works the role's step. Role and session are
+// required; the claim and works_step a daemon before 20261203183106 does not name read as no claim
+// and false.
 type issueRoleHolder struct {
-	Role    string `json:"role" required:"true" pattern:"^[a-z][a-z0-9-]{0,31}$"`
-	Session string `json:"session" required:"true"`
+	Role      string `json:"role" required:"true" pattern:"^[a-z][a-z0-9-]{0,31}$"`
+	Session   string `json:"session" required:"true"`
+	Claim     string `json:"claim,omitempty"`
+	WorksStep bool   `json:"works_step,omitempty"`
 }
 
 // issueRoleHolderRecord is one stored pair, with the time Dispatch first stored it. A publication
@@ -118,6 +120,8 @@ type issueRoleHolder struct {
 type issueRoleHolderRecord struct {
 	Role       string    `json:"role" pattern:"^[a-z][a-z0-9-]{0,31}$"`
 	Session    string    `json:"session"`
+	Claim      string    `json:"claim"`
+	WorksStep  bool      `json:"works_step"`
 	RecordedAt time.Time `json:"recorded_at"`
 }
 
@@ -223,7 +227,7 @@ func heldRole(ctx context.Context, q queryer, issueKey, session string) (string,
 // by name. The left join answers one row with no holder for an issue where no session holds a
 // role, and no row for a key that no issue carries, so one statement says both.
 const issueRoleHoldersStatement = `
-	select i.key, h.role, h.session, h.recorded_at
+	select i.key, h.role, h.session, h.claim, h.works_step, h.recorded_at
 	from issues i
 	left join issue_role_holders h on h.issue_key = i.key
 	where i.key = $1
@@ -240,14 +244,15 @@ func readIssueRoleHolders(ctx context.Context, q queryer, issueKey string) (issu
 	read := issueRoleHolders{Holders: []issueRoleHolderRecord{}}
 	found := false
 	for rows.Next() {
-		var role, session *string
+		var role, session, claim *string
+		var worksStep *bool
 		var recordedAt *time.Time
-		if err := rows.Scan(&read.Issue, &role, &session, &recordedAt); err != nil {
+		if err := rows.Scan(&read.Issue, &role, &session, &claim, &worksStep, &recordedAt); err != nil {
 			return issueRoleHolders{}, false, err
 		}
 		found = true
 		if role != nil {
-			read.Holders = append(read.Holders, issueRoleHolderRecord{Role: *role, Session: *session, RecordedAt: *recordedAt})
+			read.Holders = append(read.Holders, issueRoleHolderRecord{Role: *role, Session: *session, Claim: *claim, WorksStep: *worksStep, RecordedAt: *recordedAt})
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -361,6 +366,8 @@ func (s *server) putIssueRoleHoldersFrom(w http.ResponseWriter, r *http.Request,
 	holders := *input.Holders
 	roles := make([]string, len(holders))
 	sessions := make([]string, len(holders))
+	claims := make([]string, len(holders))
+	worksStep := make([]bool, len(holders))
 	for index, holder := range holders {
 		if !legionclaim.IsRole(holder.Role) {
 			writeError(w, r, apicode.InvalidRoleHolder, fmt.Sprintf(
@@ -368,10 +375,17 @@ func (s *server) putIssueRoleHoldersFrom(w http.ResponseWriter, r *http.Request,
 				holder.Role, legionclaim.RolePattern, strings.Join(legionclaim.Roles, ", ")))
 			return
 		}
-		if slices.Contains(roles[:index], holder.Role) {
-			writeError(w, r, apicode.InvalidRoleHolder, fmt.Sprintf(
-				"%s is named twice. Name each role once.", holder.Role))
-			return
+		if holder.Claim != "" {
+			if _, claimed, _, ok := legionclaim.CutClaimToken(holder.Claim); !ok || claimed != key {
+				writeError(w, r, apicode.InvalidRoleHolder, fmt.Sprintf(
+					"%s is no claim of %s. A claim is the Legion claim token of an agent of the issue.", holder.Claim, key))
+				return
+			}
+			if slices.Contains(claims[:index], holder.Claim) {
+				writeError(w, r, apicode.InvalidRoleHolder, fmt.Sprintf(
+					"claim %s is named twice. A claim holds one role of an issue.", holder.Claim))
+				return
+			}
 		}
 		if strings.TrimSpace(holder.Session) == "" {
 			writeError(w, r, apicode.InvalidRoleHolder, fmt.Sprintf(
@@ -386,11 +400,13 @@ func (s *server) putIssueRoleHoldersFrom(w http.ResponseWriter, r *http.Request,
 		}
 		if slices.Contains(sessions[:index], holder.Session) {
 			writeError(w, r, apicode.InvalidRoleHolder, fmt.Sprintf(
-				"session %s is named for two roles. A session holds one role of an issue.", holder.Session))
+				"session %s is named twice. A session holds one role of an issue.", holder.Session))
 			return
 		}
 		roles[index] = holder.Role
 		sessions[index] = holder.Session
+		claims[index] = holder.Claim
+		worksStep[index] = holder.WorksStep
 	}
 	if unchanged != nil {
 		stored, found, err := readIssueRoleHolders(r.Context(), s.deps.Store.Pool, key)
@@ -466,16 +482,16 @@ func (s *server) putIssueRoleHoldersFrom(w http.ResponseWriter, r *http.Request,
 	// Keep all three operations in one statement so no statement is added to the transaction ID window.
 	if _, err := tx.Exec(r.Context(), `
 		with marked_project as (
-			insert into project_role_holder_marks (project_key) values ($5) on conflict do nothing
+			insert into project_role_holder_marks (project_key) values ($6) on conflict do nothing
 		), marked_pairs as (
-			update issue_role_holders set daemon_proven = $4
-			where issue_key = $1 and daemon_proven <> $4
-			  and (role, session) in (select * from unnest($2::text[], $3::text[]))
+			update issue_role_holders set daemon_proven = $5
+			where issue_key = $1 and daemon_proven <> $5
+			  and (role, session, claim) in (select * from unnest($2::text[], $3::text[], $4::text[]))
 		)
 		delete from issue_role_holders
 		where issue_key = $1
-		  and (role, session) not in (select * from unnest($2::text[], $3::text[]))
-	`, issue, roles, sessions, daemonProven, project); err != nil {
+		  and (role, session, claim) not in (select * from unnest($2::text[], $3::text[], $4::text[]))
+	`, issue, roles, sessions, claims, daemonProven, project); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -483,11 +499,12 @@ func (s *server) putIssueRoleHoldersFrom(w http.ResponseWriter, r *http.Request,
 	// only when there is a pair to write.
 	if len(holders) > 0 {
 		if _, err := tx.Exec(r.Context(), `
-			insert into issue_role_holders (issue_key, role, session, daemon_proven)
-			select $1::text, published.role, published.session, $4::boolean
-			from unnest($2::text[], $3::text[]) as published(role, session)
-			on conflict (issue_key, role) do nothing
-		`, issue, roles, sessions, daemonProven); err != nil {
+			insert into issue_role_holders (issue_key, role, session, claim, works_step, daemon_proven)
+			select $1::text, published.role, published.session, published.claim, published.works_step, $6::boolean
+			from unnest($2::text[], $3::text[], $4::text[], $5::boolean[]) as published(role, session, claim, works_step)
+			on conflict (issue_key, session) do update set works_step = excluded.works_step
+			where issue_role_holders.works_step is distinct from excluded.works_step
+		`, issue, roles, sessions, claims, worksStep, daemonProven); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}

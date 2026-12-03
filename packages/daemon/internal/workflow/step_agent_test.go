@@ -44,7 +44,7 @@ func TestStepOfWalkNamesTheStepsAgentAndTheRetrosLastImplementer(t *testing.T) {
 			if err != nil {
 				t.Fatalf("the steps %q: %v", tc.words, err)
 			}
-			rows := record.NameAgents(nil, planSteps("LEGION-208", 1, "a", steps), nil)
+			rows := record.NameAgents(nil, nil, nil, planSteps("LEGION-208", 1, "a", steps))
 			w := Walk{Stored: true, Task: "a", Steps: rows}
 			for i, want := range tc.at {
 				if got := agentAt(w, stepPlace(i+1)); got != want {

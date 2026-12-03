@@ -69,9 +69,8 @@ func quoted(word string) string {
 }
 
 // Quoted is word as a reason of a plan's refusal quotes it (quoted), for a reason written outside
-// this package: intake's AgentUnnamed quotes a key and a name the store holds through it, as every
-// reason of a plan quotes the plan's words, within MostQuotedBytes and with a URL's credentials
-// removed, so the one rule holds every word a refusal of a plan quotes.
+// this package, as every reason of a plan quotes the plan's words, within MostQuotedBytes and with
+// a URL's credentials removed, so the one rule holds every word a refusal of a plan quotes.
 func Quoted(word string) string { return quoted(word) }
 
 // listed is ids as a reason lists them: the first MostReasons, joined by ", ", and past them a

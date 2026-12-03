@@ -273,7 +273,7 @@ func (w *workflowRuntime) podResume(c supervise.Claim, state supervise.ClaimStat
 		// hold mark of its own (store.ForConcurrentWorker).
 		ctx, cancel := context.WithTimeout(store.ForConcurrentWorker(context.Background()), readyReleaseTimeout)
 		defer cancel()
-		w.stampPodResume(ctx, c.Issue, c.Role, mark, what)
+		w.stampPodResume(ctx, c.Issue, c.Role, c.Token, mark, what)
 		if state == supervise.StateReady {
 			w.endPodHoldAtReady(ctx, c)
 		}
@@ -300,9 +300,9 @@ func (w *workflowRuntime) endPodHoldAtReady(ctx context.Context, c supervise.Cla
 // reached its first turn, when there is one. A claim that was never released has no open resume
 // and nothing is written, which is the ordinary case: every ready and every turn of every claim
 // passes here.
-func (w *workflowRuntime) stampPodResume(ctx context.Context, issue string, role claim.Role,
+func (w *workflowRuntime) stampPodResume(ctx context.Context, issue string, role claim.Role, token claim.Token,
 	mark func(context.Context, int64, time.Time) error, what string) {
-	id, _, found, err := w.idleStore.OpenPodResume(ctx, w.projectID, issue, role)
+	id, _, found, err := w.idleStore.OpenPodResume(ctx, w.projectID, issue, token)
 	if err != nil {
 		w.log.Warn("wake: could not read the open resume of a role", "issue", issue, "role", role, "error", err)
 		return
@@ -464,7 +464,7 @@ func (r *outbox) wakeComing(ctx context.Context, issue string, wake claimWake) (
 	if wake.view.State != supervise.StateLaunching {
 		return false, nil
 	}
-	_, _, open, err := r.trees.OpenPodResume(ctx, r.project, issue, wake.view.Role)
+	_, _, open, err := r.trees.OpenPodResume(ctx, r.project, issue, wake.view.Token)
 	return open, err
 }
 
@@ -751,7 +751,7 @@ func (r *outbox) armBackstop(ctx context.Context, issue record.Issue, c supervis
 			"merged", facts.MergedInMerging, "entry", facts.ServingEntry, "row_entry", facts.RowEntry)
 		return nil
 	}
-	return r.armReleasedBackstop(ctx, issue.Key, c.Role,
+	return r.armReleasedBackstop(ctx, issue.Key, c.Role, c.Token,
 		"wake: the release of an issue's pod arms no backstop: a wake is already bringing its open step's role back",
 		"wake: the release of an issue's pod arms the backstop of an open step's worker")
 }
@@ -775,7 +775,7 @@ func (r *outbox) armOwnerBackstop(ctx context.Context, issue record.Issue) error
 	if !slices.ContainsFunc(released, func(c supervise.Claim) bool { return c.Token == owner }) {
 		return nil
 	}
-	return r.armReleasedBackstop(ctx, issue.Key, claim.RoleArchitect,
+	return r.armReleasedBackstop(ctx, issue.Key, claim.RoleArchitect, owner,
 		"wake: the release of an issue's pod arms no backstop: a wake is already bringing the owner of its acceptance back",
 		"wake: the release of an issue's pod arms the backstop of the owner of its acceptance")
 }
@@ -784,8 +784,8 @@ func (r *outbox) armOwnerBackstop(ctx context.Context, issue record.Issue) error
 // now, and logs armedLine; where a wake is already bringing that role back (an open resume, which
 // refuses a second wake), it arms none and logs resumedLine. It is the one arm of a released
 // claim's backstop, a phase worker's (armBackstops) and an owner's (armOwnerBackstop).
-func (r *outbox) armReleasedBackstop(ctx context.Context, issue string, role claim.Role, resumedLine, armedLine string) error {
-	if _, _, open, err := r.trees.OpenPodResume(ctx, r.project, issue, role); err != nil || open {
+func (r *outbox) armReleasedBackstop(ctx context.Context, issue string, role claim.Role, token claim.Token, resumedLine, armedLine string) error {
+	if _, _, open, err := r.trees.OpenPodResume(ctx, r.project, issue, token); err != nil || open {
 		if open {
 			r.log.Info(resumedLine, "issue", issue, "role", role)
 		}

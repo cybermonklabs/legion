@@ -295,7 +295,7 @@ type outboxTrees interface {
 	CommitIssueRelease(ctx context.Context, project string, release store.IssueReleased, outOfWorkflow func(status string) bool) (store.ReleaseDecision, error)
 	IssueReleaseStop(ctx context.Context, project, issue string, row int64) (store.ReleaseDecision, error)
 	IssueReleaseCheck(ctx context.Context, project, issue string, row int64) (store.ReleaseDecision, error)
-	ReleaseSuspendedClaim(ctx context.Context, project, issue string, role claim.Role, row int64) error
+	ReleaseSuspendedClaim(ctx context.Context, project, issue string, token claim.Token, row int64) error
 	CancelIssueRelease(ctx context.Context, project, issue string, woken store.ReleaseWokenRow, outOfWorkflow func(status string) bool,
 		paused store.ReleaseCancelPause) (store.ReleaseCancelled, error)
 	DeclineIssueRelease(ctx context.Context, project, issue string, decline store.IdleReleaseDecline, woken store.ReleaseWokenRow,
@@ -313,7 +313,7 @@ type outboxTrees interface {
 	CleanupReservedTree(ctx context.Context, project, tree string, epoch uint64, releaser store.TreeReleaser) error
 	ReopenTreeForRetro(ctx context.Context, project, tree string) (treelifecycle.Lifecycle, bool, error)
 	TakeDeliveryWake(ctx context.Context, project, issue string, token claim.Token, generation uint64, at time.Time, mark int64) (store.DeliveryWake, error)
-	OpenPodResume(ctx context.Context, project, issue string, role claim.Role) (id, pause int64, found bool, err error)
+	OpenPodResume(ctx context.Context, project, issue string, token claim.Token) (id, pause int64, found bool, err error)
 	CancelPodBackstopsOf(ctx context.Context, project, issue string, role claim.Role) error
 	ReleasedClaimsIn(ctx context.Context, project, issue string) ([]supervise.Claim, error)
 	ClaimStatesIn(ctx context.Context, project, issue string) (store.ClaimStates, error)
@@ -1773,7 +1773,7 @@ func (r *outbox) publishRoleHolders(ctx context.Context, payload record.RoleHold
 	}
 	holders := make([]dispatch.RoleHolder, len(held))
 	for i, holder := range held {
-		holders[i] = dispatch.RoleHolder{Role: string(holder.Role), Session: holder.Session}
+		holders[i] = dispatch.RoleHolder{Role: string(holder.Role), Session: holder.Session, Claim: string(holder.Claim), WorksStep: holder.WorksStep}
 	}
 	if err := r.dispatch.PutRoleHolders(ctx, payload.Issue, holders); err != nil {
 		return fmt.Errorf("publish the role holders of %s: %w", payload.Issue, err)
@@ -4088,7 +4088,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		// to tell a claim this release suspended that something resumed since from one still in
 		// the pod (store.ReleaseSuspendedClaim). The row returns its error rather than swallowing
 		// it, so a retry suspends and records together.
-		return r.trees.ReleaseSuspendedClaim(ctx, r.project, row.Issue, payload.Role, row.ID)
+		return r.trees.ReleaseSuspendedClaim(ctx, r.project, row.Issue, token, row.ID)
 	case "issue_close":
 		// A child's close as done: the claim is closed as a tree close closes it, retired with its
 		// session kept, since the issue is finished and its next run, should a person set it todo
@@ -4176,6 +4176,32 @@ func keepsStartTask(held supervise.Claim, payload record.SuperviseRequest) bool 
 	return pending != nil && payload.Phase != "" && pending.StillWorked(payload.Generation, payload.Phase, held.State)
 }
 
+// claimsOfIssue is the machine of every claim of issue the daemon supervises, whatever its role
+// (one of Legion's six or a role the deployment defines), in token order (claimsOfIssueWhere). A
+// claim that can still run a process is a supervised one, so this is every claim a start or a
+// removal of the issue's workspace waits on.
+func (r *outbox) claimsOfIssue(issue string) []*supervise.Machine {
+	return r.claimsOfIssueWhere(issue, func(supervise.Claim) bool { return true })
+}
+
+// claimsOfIssueWhere is the machine of each claim of issue the daemon supervises for which keeps
+// answers true, in token order, read from each claim as its machine last published it
+// (supervise.Machine.Published), which waits on no decision a claim has in flight, reads no store
+// and copies no claim. The claims are kept before they are sorted, so a sort orders only the
+// claims kept.
+func (r *outbox) claimsOfIssueWhere(issue string, keeps func(supervise.Claim) bool) []*supervise.Machine {
+	var machines []*supervise.Machine
+	for _, machine := range r.supervisor.supervised() {
+		if held := machine.Published(); held.Issue == issue && keeps(held) {
+			machines = append(machines, machine)
+		}
+	}
+	slices.SortFunc(machines, func(a, b *supervise.Machine) int {
+		return strings.Compare(string(a.Published().Token), string(b.Published().Token))
+	})
+	return machines
+}
+
 // retireUnstartedOfLeftIssue retires each claim of issue that no start has run against since it
 // was stored (supervise.Claim.Unstarted), where issue no longer asks a claim no start has run
 // against to stand (store.StandsForUnstartedClaim). A leave or a linger closes the claims it reads
@@ -4187,18 +4213,10 @@ func keepsStartTask(held supervise.Claim, payload record.SuperviseRequest) bool 
 // (record.OpenRetroOfIssue, RunRetro.Agent), which the retro's own start brings back. left is
 // whether the issue was read and stands no longer; an issue with no such claim is not read.
 func (r *outbox) retireUnstartedOfLeftIssue(ctx context.Context, row record.OutboxRow, issue string) (left bool, err error) {
-	var unstarted []*supervise.Machine
-	for _, machine := range r.supervisor.supervised() {
-		if held := machine.Published(); held.Issue == issue && held.Unstarted() {
-			unstarted = append(unstarted, machine)
-		}
-	}
+	unstarted := r.claimsOfIssueWhere(issue, supervise.Claim.Unstarted)
 	if len(unstarted) == 0 {
 		return false, nil
 	}
-	slices.SortFunc(unstarted, func(a, b *supervise.Machine) int {
-		return strings.Compare(string(a.Published().Token), string(b.Published().Token))
-	})
 	var stands bool
 	var retroAgent claim.Token
 	err = store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -4317,15 +4335,7 @@ func childArchitectFirstStart(issue record.Issue, payload record.SuperviseReques
 func (r *outbox) stopElsewhere(ctx context.Context, issue record.Issue) error {
 	var running []string
 	var left []string
-	for _, role := range claim.Roles {
-		token, err := claim.NewToken(r.project, issue.Key, role)
-		if err != nil {
-			return fmt.Errorf("derive the %s claim of %s: %w", role, issue.Key, err)
-		}
-		machine, found := r.supervisor.Machine(token)
-		if !found {
-			continue
-		}
+	for _, machine := range r.claimsOfIssue(issue.Key) {
 		tree := machine.View().Claim.Tree
 		if tree == issue.Tree {
 			continue
@@ -5128,19 +5138,19 @@ func (r *outbox) pausedCancel() store.ReleaseCancelPause {
 // the architect to the turn it reads the finding in (workflow's retroWakeOwed) rather than suspend
 // it.
 func (r *outbox) releaseResume(issue, tree string) store.ReleaseWokenRow {
-	return func(role claim.Role, generation uint64, wake store.DroppedWake) (store.IdleReleaseRow, error) {
+	return func(token claim.Token, role claim.Role, generation uint64, wake store.DroppedWake) (store.IdleReleaseRow, error) {
 		task := workflow.CancelledWakeTask(wake.Kind, wake.Detail, wake.Task)
 		if wake.RetroWake {
 			task = workflow.TakenOverWakeTask(wake.Kind, wake.Detail, wake.Task)
 		}
-		start := record.SuperviseRequest{Op: "start", Tree: tree, Role: role, Generation: generation, Task: task,
+		start := record.SuperviseRequest{Op: "start", Tree: tree, Role: role, Claim: token, Generation: generation, Task: task,
 			RoundNamed: task != "" && role == claim.RoleReviewer, RetroRun: wake.RetroRun}
 		if wake.RetroWake {
 			start.RetroWake, start.WakeKind, start.WakeDetail = true, wake.Kind, wake.Detail
 		}
 		row, err := record.NewOutboxRow(issue, start, r.now())
 		if err != nil {
-			return store.IdleReleaseRow{}, fmt.Errorf("encode the resume of %s's %s: %w", issue, role, err)
+			return store.IdleReleaseRow{}, fmt.Errorf("encode the resume of %s's claim %s: %w", issue, token, err)
 		}
 		return store.IdleReleaseRow{Kind: string(row.Kind), Payload: row.Payload}, nil
 	}
@@ -6621,14 +6631,12 @@ func (r *outbox) removeWorkspace(ctx context.Context, row record.OutboxRow, payl
 	}
 	// The workspace goes only once the close has retired every claim of the issue: a claim whose
 	// release the runtime refused still runs there, and one that is re-admitted before its close
-	// lands goes on in it. A retired claim's relaunch provisions the workspace again.
-	for _, role := range claim.Roles {
-		token, err := claim.NewToken(r.project, row.Issue, role)
-		if err != nil {
-			return fmt.Errorf("derive claim for outbox row %d: %w", row.ID, err)
-		}
-		if machine, found := r.supervisor.Machine(token); found && machine.Claim().State != supervise.StateRetired {
-			return wait.Errorf("workspace removal of %s waits for the tree's close to retire claim %s (%s)", row.Issue, token, machine.Claim().State)
+	// lands goes on in it. A retired claim's relaunch provisions the workspace again. The claims are
+	// every claim of the issue the daemon supervises (claimsOfIssue), a role of the deployment's
+	// among them.
+	for _, machine := range r.claimsOfIssue(row.Issue) {
+		if held := machine.Claim(); held.State != supervise.StateRetired {
+			return wait.Errorf("workspace removal of %s waits for the tree's close to retire claim %s (%s)", row.Issue, held.Token, held.State)
 		}
 	}
 	repo, err := issue.Repository()

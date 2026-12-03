@@ -349,7 +349,7 @@ func (e *Engine) checkReported(ctx context.Context, tx pgx.Tx, fact intake.Check
 	if err := e.store.PutProductionCheck(ctx, tx, *check); err != nil {
 		return intake.Result{}, err
 	}
-	if err := e.retireLook(ctx, tx, *check, true); err != nil {
+	if err := e.retireLook(ctx, tx, *check, true, fact.Claim); err != nil {
 		return intake.Result{}, err
 	}
 	e.logOnCommit(ctx, "workflow: production check look reported", "issue", check.Issue, "mergeCommit", check.MergeSHA, "look", check.Looks,
@@ -376,7 +376,7 @@ func (e *Engine) endLook(ctx context.Context, tx pgx.Tx, check *record.Productio
 		return err
 	}
 	if !check.Last {
-		if err := e.retireLook(ctx, tx, *check, false); err != nil {
+		if err := e.retireLook(ctx, tx, *check, false, ""); err != nil {
 			return err
 		}
 	}
@@ -646,7 +646,7 @@ func (e *Engine) markCheckClosed(ctx context.Context, tx pgx.Tx, check *record.P
 	if err := e.store.PutProductionCheck(ctx, tx, *check); err != nil {
 		return err
 	}
-	if err := e.retireLook(ctx, tx, *check, false); err != nil {
+	if err := e.retireLook(ctx, tx, *check, false, ""); err != nil {
 		return err
 	}
 	args := []any{"issue", check.Issue, "mergeCommit", check.MergeSHA, "outcome", outcome, "looks", check.Looks}
@@ -669,12 +669,34 @@ func (e *Engine) markCheckClosed(ctx context.Context, tx pgx.Tx, check *record.P
 // budgets start again. The row names no generation, since an issue that runs again is at a later
 // one and its look's task must still end. A check that started no look holds no task to end, and
 // queues nothing.
-func (e *Engine) retireLook(ctx context.Context, tx pgx.Tx, check record.ProductionCheck, reported bool) error {
+func (e *Engine) retireLook(ctx context.Context, tx pgx.Tx, check record.ProductionCheck, reported bool, held claim.Token) error {
 	if check.Looks <= 0 {
 		return nil
 	}
-	return e.enqueue(ctx, tx, check.Issue, record.SuperviseRequest{Op: "retire_look", Tree: check.Tree, Role: check.Role,
+	// The look's start reaches the claim that works the check's role's step, which may be a second
+	// agent's rather than the role's own (record.WorkerClaim): held is that claim where the caller
+	// already read it (the report's own), else it is read here. A row names it only where it is not
+	// the role's own token (record.SuperviseRequest.Claim); the executor reads a row that names none
+	// as that token (ClaimOf).
+	if held == "" {
+		var err error
+		if held, err = workerClaimOf(ctx, e.store, tx, record.Issue{Key: check.Issue, Project: check.Project}, check.Role); err != nil {
+			return err
+		}
+	}
+	return e.enqueue(ctx, tx, check.Issue, record.SuperviseRequest{Op: "retire_look", Tree: check.Tree, Role: check.Role, Claim: held,
 		CheckLook: check.Looks, CheckOpenedAt: check.OpenedAt, Reported: reported})
+}
+
+// workerClaimOf is the claim of the worker on role's step of issue, read in tx as every reader of
+// that claim reads it (record.ReadWorkerClaim): the role's own token where no second agent holds
+// the step.
+func workerClaimOf(ctx context.Context, phases record.PhaseReader, tx pgx.Tx, issue record.Issue, role claim.Role) (claim.Token, error) {
+	project, err := claim.ProjectToken(issue.Project)
+	if err != nil {
+		return "", err
+	}
+	return record.ReadWorkerClaim(ctx, phases, tx, project, issue.Key, role)
 }
 
 // RetireOpenLook ends the task of the current look of key's open production check (retireLook,
@@ -688,7 +710,7 @@ func (e *Engine) RetireOpenLook(ctx context.Context, tx pgx.Tx, key string) erro
 	if err != nil || check == nil || !check.Open() {
 		return err
 	}
-	return e.retireLook(ctx, tx, *check, false)
+	return e.retireLook(ctx, tx, *check, false, "")
 }
 
 // checkIssue is the check's issue and its tree root as recorded.

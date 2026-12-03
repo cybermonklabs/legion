@@ -428,6 +428,14 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		// reads the pod's drift through it and opens over it. A launch whose slot and role the pod was
 		// built with goes on as before.
 		if lacks.Any() {
+			// A role the deployment no longer defines names no App (namesApp), so the pod can never
+			// be built with its slot and the launch would wait forever: it is refused here, naming
+			// the role, before any start, where a slot the pod was not yet built with still waits
+			// for the pod's update round.
+			if !r.namesApp(spec.Role) {
+				return runtime.Locator{}, fmt.Errorf("launch %s: the pod %s of %s was built without %s, the role of its step, which the deployment no longer defines",
+					spec.Claim, pod.UID, spec.Issue, spec.Role)
+			}
 			return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim,
 				runtime.AwaitsPodUpdate(r.locatorFor(spec.Claim, spec.Role, pod.UID, spec.Generation), spec.Issue, lacks.Names(slot, spec.Role)))
 		}

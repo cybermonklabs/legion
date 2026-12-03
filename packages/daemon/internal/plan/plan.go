@@ -87,6 +87,13 @@ func (a Agent) ID() AgentID {
 	return AgentID("step:" + strconv.Itoa(a.Place) + ":" + a.Task)
 }
 
+// Key is the key of the agent id names, and false for the agent of a step with no key and for "",
+// which names no agent.
+func (id AgentID) Key() (string, bool) {
+	key, ok := strings.CutPrefix(string(id), "key:")
+	return key, ok && key != ""
+}
+
 // StoredAgentName is the name of the agent of a step whose agent key is key and whose stored name
 // is stored. A step of the key owner names no agent, since its agent is the tree's architect,
 // whose token names the tree and no name on the issue; every other step holds its stored name.

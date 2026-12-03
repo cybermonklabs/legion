@@ -313,6 +313,10 @@ type OwedStart struct {
 	Role       claim.Role
 	Phase      phase.Phase
 	Generation uint64
+	// Claim is the claim the start names (SuperviseRequest.Claim): the claim it was queued for,
+	// which the outbox acts on. A row the release before wrote names none, and acts on the claim
+	// of the worker on Role's step (WorkerClaim).
+	Claim      claim.Token
 	LeaseToken string
 }
 
@@ -3764,13 +3768,10 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			return fmt.Errorf("supervise start requires role")
 		}
 		if value.Claim != "" {
-			if value.Op != "start" {
-				return fmt.Errorf("a supervise %s names the claim %q; only a start names the claim it acts on", value.Op, value.Claim)
-			}
 			project, _ := value.Claim.Project()
 			_, agent, ok := value.Claim.Cut()
 			if want, err := claim.AgentToken(project, issue, agent); !ok || err != nil || want != value.Claim {
-				return fmt.Errorf("a supervise start keyed by %q names the claim %q, which is not of that issue", issue, value.Claim)
+				return fmt.Errorf("a supervise row keyed by %q names the claim %q, which is not of that issue", issue, value.Claim)
 			}
 		}
 		if (value.Op == "tree_close") != (value.Linger != 0) {

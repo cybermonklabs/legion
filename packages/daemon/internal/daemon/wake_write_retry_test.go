@@ -152,7 +152,7 @@ func TestARefusedStopOfAStuckClockIsRetriedAndLandsBeforeTheLetOutsStart(t *test
 		t.Fatalf("record the pod's release: %v", err)
 	}
 	resume := recordPodWake(t, w.idleStore, store.PodResume{Release: release, Project: "legion", Issue: issue,
-		Role: string(role), Kind: pods.WakeDelivery, At: woke})
+		Role: string(role), Claim: string(token), Kind: pods.WakeDelivery, At: woke})
 	released := supervise.Claim{Token: token, Project: "legion", Tree: issue, Issue: issue, Role: role,
 		State: supervise.StateSuspended, SuspendedBy: supervise.SuspendedByReleased}
 	recordResumeClockWrites(t, pool)

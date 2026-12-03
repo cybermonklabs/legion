@@ -821,17 +821,22 @@ func endIdleHolds(ctx context.Context, st *store.Store, project, issue string, l
 //
 // It answers whether this call wrote the record. The release line follows the record's first
 // write, so a retry whose record was already written logs no second line.
-func (r *outbox) recordPodRelease(ctx context.Context, issue string, release int64, generation uint64, suspended []claim.Role) (bool, error) {
+func (r *outbox) recordPodRelease(ctx context.Context, issue string, release int64, generation uint64, suspended []store.ReleasedClaim) (bool, error) {
 	if r.supervisor == nil || r.supervisor.store == nil {
 		return true, nil
 	}
 	roles := make([]string, 0, len(suspended))
-	for _, role := range suspended {
-		roles = append(roles, string(role))
+	claims := make([]string, 0, len(suspended))
+	for _, c := range suspended {
+		if c.Role != "" && !slices.Contains(roles, string(c.Role)) {
+			roles = append(roles, string(c.Role))
+		}
+		claims = append(claims, string(c.Token))
 	}
 	slices.Sort(roles)
+	slices.Sort(claims)
 	_, wrote, err := r.supervisor.store.RecordPodRelease(ctx, store.PodRelease{
-		Project: r.project, Issue: issue, Generation: generation, Roles: roles,
+		Project: r.project, Issue: issue, Generation: generation, Roles: roles, Claims: claims,
 		At: time.Now().UTC(), Release: release, WakeTask: workflow.ReleasedWakeTask,
 	})
 	return wrote, err
@@ -945,6 +950,11 @@ func idleReleaseRows(view pods.IdleView, decision workflow.IdleDecision, now tim
 	if err := rows.add(check, false); err != nil {
 		return store.IdleReleaseMark{}, err
 	}
+	// decision.Roles names one claim of each role, the role's own token: the release of a second
+	// claim of a role (record.WorkerClaim) is reached once B5 carries the idle decision's per-claim
+	// set, which this loop walks in its place, each row naming its claim. Against the code B7 holds
+	// the decision names the roles, and the release each row stands for is the role's own claim;
+	// the mark's suspended set (issue_releases.suspended, now claim tokens) takes those.
 	for i, role := range decision.Roles {
 		if err := rows.add(record.SuperviseRequest{Op: "release", Tree: view.Tree, Role: role,
 			Generation: view.Generation, Reason: "the issue's pod has been idle for the release period"}, i == 0); err != nil {
@@ -1087,6 +1097,11 @@ func leftPodStopRows(view pods.IdleView, decision workflow.IdleDecision, now, tu
 	rows := markRows{issue: view.Issue, act: "close", now: now}
 	fence := &turnStart
 	reason := fmt.Sprintf("%s left the workflow, and its pod has been idle for the release period", view.Issue)
+	// decision.Roles names one claim of each role, the role's own token: the close's stop of a
+	// second claim of a role (record.WorkerClaim) is reached once B5 carries the idle decision's
+	// per-claim set, which this loop walks in its place, each row naming its claim. Against the code
+	// B7 holds the decision names the roles, and the suspend each row stands for is the role's own
+	// claim; the mark's suspended set (issue_releases.suspended, now claim tokens) takes those.
 	for _, role := range decision.Roles {
 		if err := rows.add(record.SuperviseRequest{Op: "suspend", Tree: view.Tree, Role: role,
 			Generation: view.Generation, Reason: reason, TurnStart: fence}, false); err != nil {

@@ -64,7 +64,7 @@ func takeHeldWake(t *testing.T, st *Store, tx pgx.Tx) int64 {
 	if err != nil {
 		t.Fatalf("read which pause holds the implementer's wake: %v", err)
 	}
-	if taken, err := records.TakePodWake(ctx, tx, rootIssue, claim.RoleImplementer, pods.WakeChecks, time.Now().UTC(), held); err != nil || !taken {
+	if taken, err := records.TakePodWake(ctx, tx, rootIssue, claim.RoleImplementer, heldImplementer.Claim, pods.WakeChecks, time.Now().UTC(), held); err != nil || !taken {
 		t.Fatalf("take the implementer's wake = %t, %v; want it taken", taken, err)
 	}
 	if _, err := tx.Exec(ctx, `insert into outbox (kind, issue, payload, attempts, next_at, last_error, lease_token)

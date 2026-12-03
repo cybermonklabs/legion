@@ -10,9 +10,19 @@ import (
 const maxAgentName = 32
 
 // FirstAgentNumber is the number of the first agent of a role that takes a numbered name
-// (NumberedAgentName): the first agent of a role takes the role's own name (record.RoleName), so
+// (NumberedAgentName): the first agent of a role takes the role's own name (RoleAgentName), so
 // the next is `<role>-2`.
 const FirstAgentNumber = 2
+
+// RoleAgentName is the name an agent takes from the role of its first step where no other agent
+// holds it (record.NameAgents): the role, cut to maxAgentName bytes.
+func RoleAgentName(role Role) Agent {
+	name := string(role)
+	if len(name) > maxAgentName {
+		name = name[:maxAgentName]
+	}
+	return Agent(name)
+}
 
 // NumberedAgentName is the name the n-th agent of role takes, from FirstAgentNumber: the name a
 // second or later agent of a role takes where another agent holds the role's own name. It is the

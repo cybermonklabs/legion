@@ -524,7 +524,7 @@ func TestARecordedReleaseTellsAHeldWakeThatTheReleaseTookItsPod(t *testing.T) {
 
 	// The settlement's wake, as the workflow takes it while the project is paused (wakeReleased):
 	// a held wake of the pause, and its start in the pause's words.
-	if taken, err := rig.st.TakePodWake(ctx, "legion", rig.issue.Key, rig.token, pods.WakeChecks, time.Now().UTC(), 0); err != nil || !taken {
+	if taken, err := rig.st.TakePodWake(ctx, "legion", rig.issue.Key, rig.token, claim.RoleImplementer, pods.WakeChecks, time.Now().UTC(), 0); err != nil || !taken {
 		t.Fatalf("take the settlement's wake = %t, %v; want it taken", taken, err)
 	}
 	const detail = "head1 failed build"
@@ -558,7 +558,7 @@ func TestARecordedReleaseTellsAHeldWakeThatTheReleaseTookItsPod(t *testing.T) {
 		t.Fatalf("queued starts = %+v, want the held wake's one start of the implementer, of the %s wake held by pause %d, with the task %q: the release took the pod",
 			starts, pods.WakeChecks, pause, want)
 	}
-	if _, held, open, err := rig.st.OpenPodResume(ctx, "legion", rig.issue.Key, claim.RoleImplementer); err != nil || !open || held != pause {
+	if _, held, open, err := rig.st.OpenPodResume(ctx, "legion", rig.issue.Key, rig.token); err != nil || !open || held != pause {
 		t.Fatalf("the implementer's open resume = pause %d, open %t, %v; want the held wake, held by pause %d", held, open, err, pause)
 	}
 	if resumes := rig.records(t).Resumes; len(resumes) != 1 || resumes[0].Release != 0 || resumes[0].Pause != pause {
@@ -639,7 +639,7 @@ func TestAReleaseArmsNoBackstopForARoleAWakeIsBringingBack(t *testing.T) {
 					got.State, got.SuspendedBy, rig.marked(t))
 			}
 			if tc.woken {
-				if taken, err := rig.st.TakePodWake(ctx, "legion", rig.issue.Key, rig.token,
+				if taken, err := rig.st.TakePodWake(ctx, "legion", rig.issue.Key, rig.token, claim.RoleImplementer,
 					pods.WakeAgentMessage, time.Now().UTC(), 0); err != nil || !taken {
 					t.Fatalf("take the wake after the record = %t, %v; want it taken", taken, err)
 				}

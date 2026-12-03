@@ -1,0 +1,5 @@
+kind: Changed
+body: 'An issue''s role holders are now keyed by session, not by role, so two sessions can hold one role of an issue, each with the claim it holds the role by and whether that claim works the role''s step (issue_role_holders.claim and works_step; the primary key on (issue_key, role) is dropped for the unique index on (issue_key, session)). The daemon publishes the session of each live claim, a second claim of one role among them, and a read of an issue''s set answers every session.'
+time: 2026-12-03T18:31:00.000000000Z
+custom:
+    Issue: role-holders-by-session

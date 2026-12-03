@@ -3784,28 +3784,54 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 			}
 		}
 		standing := midPhaseMember{issue: member, owners: owners, carriedSlot: carried}
-		for _, role := range claim.Roles {
-			// The tree's architect is promotion's own start, with the task that hands it its
-			// tree; a member's own architect, which the daemon started with that member's first
-			// phase, is no phase worker and comes back with the rest.
-			if claim.IsTreeArchitect(role, member.Key, member.Tree) {
-				continue
-			}
-			token, err := claim.NewToken(project, member.Key, role)
+		// Each phase owner's claim is the one record.WorkerClaim gives the step it stands in, read
+		// off the member's phases rows: the claim the promotion's start names
+		// (workflow.Engine.StartPromotedWorker), which may hold no claims row of its own yet, so it
+		// is taken here rather than only from IssueClaims below. Its token's refusal stays the
+		// fact's, as it was: the phase's own role is the member's work rather than a session brought
+		// back.
+		ownerClaims := map[claim.Token]bool{}
+		if len(owners) > 0 {
+			rows, err := a.store.Phases(ctx, tx, member.Key)
 			if err != nil {
-				// An issue whose key yields no claim token holds no claim row at all, so no role
-				// of it has ever run and none of the roles this brings back is started, as the
-				// slot repair passes over such an issue rather than failing the whole fact
-				// (resumeSlottedWorkers). The phase's own role is the member's work rather than
-				// a session brought back, and its token's refusal stays the fact's, as it was.
-				if !slices.Contains(owners, role) {
-					continue
-				}
 				return err
 			}
-			standing.roles = append(standing.roles, roleToken{role: role, token: token})
-			keys = append(keys, record.RoleRunKey{Token: token, Issue: member.Key, Role: role, Generation: member.Generation})
+			for _, owner := range owners {
+				token, err := record.WorkerClaim(project, member.Key, owner, rows)
+				if err != nil {
+					return err
+				}
+				ownerClaims[token] = true
+				standing.roles = append(standing.roles, roleToken{role: owner, token: token})
+				keys = append(keys, record.RoleRunKey{Token: token, Issue: member.Key, Role: owner, Generation: member.Generation})
+			}
 		}
+		// Every other stored claim of the member comes back with the tree, named by its token with
+		// its stored role (record.Store.IssueClaims): two claims of one issue can hold one role
+		// (record.WorkerClaim), a second agent of a role among them, and each gets one start. An
+		// owner's own claim is already in from the phases above, and the tree's architect is
+		// promotion's own start, with the task that hands it its tree; a member's own architect is
+		// no phase worker and comes back with the rest.
+		stored, err := a.store.IssueClaims(ctx, tx, project, member.Key)
+		if err != nil {
+			return err
+		}
+		for _, c := range stored {
+			if ownerClaims[c.Token] || claim.IsTreeArchitect(c.Role, member.Key, member.Tree) {
+				continue
+			}
+			standing.roles = append(standing.roles, roleToken{role: c.Role, token: c.Token})
+			keys = append(keys, record.RoleRunKey{Token: c.Token, Issue: member.Key, Role: c.Role, Generation: member.Generation})
+		}
+		rank := func(r claim.Role) int {
+			if i := slices.Index(claim.Roles, r); i >= 0 {
+				return i
+			}
+			return len(claim.Roles)
+		}
+		slices.SortStableFunc(standing.roles, func(x, y roleToken) int {
+			return cmp.Or(cmp.Compare(rank(x.role), rank(y.role)), cmp.Compare(string(x.role), string(y.role)), cmp.Compare(x.token, y.token))
+		})
 		members = append(members, standing)
 		return nil
 	}
@@ -3838,7 +3864,15 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 				return err
 			}
 		}
-		// R9 judges the member before any role of it comes back, as startMidPhaseMembers' doc says.
+		// R9 judges the member before any claim of it comes back, as startMidPhaseMembers' doc says.
+		// ownerTokens are the phase workers' own claims, which StartPromotedWorker and
+		// StopPromotedWorker bring back below rather than the generic start the other claims take.
+		ownerTokens := map[claim.Token]bool{}
+		for _, owner := range standing.owners {
+			if at := slices.IndexFunc(standing.roles, func(r roleToken) bool { return r.role == owner }); at >= 0 {
+				ownerTokens[standing.roles[at].token] = true
+			}
+		}
 		var held, started bool
 		var err error
 		for _, owner := range standing.owners {
@@ -3861,13 +3895,13 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 			continue
 		}
 		for _, other := range standing.roles {
-			// No claim row, so the role has never run: there is no session to bring back and no
-			// task this start could carry, and the one it would make could only ever be woken by
-			// a message.
-			if slices.Contains(standing.owners, other.role) || runs[other.token].Claim == nil {
+			// No claim row, so the claim has never run: there is no session to bring back and no
+			// task this start could carry, and the one it would make could only ever be woken by a
+			// message. The phase worker's own claim comes back through StartPromotedWorker above.
+			if ownerTokens[other.token] || runs[other.token].Claim == nil {
 				continue
 			}
-			if err := a.enqueue(ctx, tx, member.Key, record.SuperviseRequest{Op: "start", Tree: member.Tree, Role: other.role,
+			if err := a.enqueue(ctx, tx, member.Key, record.SuperviseRequest{Op: "start", Tree: member.Tree, Role: other.role, Claim: other.token,
 				Generation: member.Generation, Phase: member.Phase}, now); err != nil {
 				return err
 			}

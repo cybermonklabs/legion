@@ -52,11 +52,11 @@ func TestAnOwedEntryStartCarriesItsStepsAgentToTheClaim(t *testing.T) {
 
 			owner := mustClaimToken(t, key, claim.RoleArchitect)
 			roles := stepplan.BuiltinRoles()
-			steps := record.NameAgents(nil, []record.PlanStep{
+			steps := record.NameAgents(nil, nil, nil, []record.PlanStep{
 				{Issue: key, Generation: 1, Task: "p", Position: 1, Role: "implementer", Type: roles["implementer"].Type},
 				{Issue: key, Generation: 1, Task: "p", Position: 2, Role: "reviewer", Type: roles["reviewer"].Type},
 				{Issue: key, Generation: 1, Task: "p", Position: 3, Role: "tester", Type: roles["tester"].Type},
-			}, nil)
+			})
 			version := record.PlanVersion{Issue: key, Generation: 1, Version: 2, ArtifactID: "plan-artifact",
 				Source: record.PlanSourceOwner, GivenBy: owner, GivenAt: time.Date(2026, 11, 22, 0, 0, 0, 0, time.UTC)}
 			task := record.PlanTask{Issue: key, Generation: 1, Task: "p", PlanVersion: 2, BlockText: "Build the widget.",

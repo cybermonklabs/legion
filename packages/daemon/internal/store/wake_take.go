@@ -36,12 +36,7 @@ import (
 // project-keyed method of this file and of wake.go: the daemon derives it once at boot
 // (claim.ProjectToken, internal/daemon/bootreads.go) and its outbox carries that, so nothing is
 // derived again here.
-func (s *Store) TakePodWake(ctx context.Context, project, issue string, token claim.Token, kind string, at time.Time, mark int64) (bool, error) {
-	slot, ok := token.Slot()
-	role := claim.Role(slot)
-	if !ok {
-		return false, fmt.Errorf("take a wake of %s: claim token %q names no role", issue, token)
-	}
+func (s *Store) TakePodWake(ctx context.Context, project, issue string, token claim.Token, role claim.Role, kind string, at time.Time, mark int64) (bool, error) {
 	records := &PodRecords{store: s, project: project}
 	var taken bool
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -49,7 +44,7 @@ func (s *Store) TakePodWake(ctx context.Context, project, issue string, token cl
 		if err != nil {
 			return err
 		}
-		taken, err = records.TakePodWake(ctx, tx, issue, role, kind, at, pause)
+		taken, err = records.TakePodWake(ctx, tx, issue, role, token, kind, at, pause)
 		return err
 	})
 	return taken, err
@@ -197,12 +192,12 @@ func (s *Store) TakeDeliveryWake(ctx context.Context, project, issue string, tok
 		if wake.InRelease, err = lockReleaseMark(ctx, tx, project, issue); err != nil || wake.InRelease {
 			return err
 		}
-		_, _, open, err := openPodResume(ctx, tx, project, issue, role)
+		_, _, open, err := openPodResume(ctx, tx, project, issue, token)
 		if err != nil {
 			return err
 		}
 		if !open {
-			if wake.StartQueued, err = startQueued(ctx, tx, issue, role, generation); err != nil || wake.StartQueued {
+			if wake.StartQueued, err = startQueued(ctx, tx, issue, token, role, generation); err != nil || wake.StartQueued {
 				return err
 			}
 		}
@@ -219,7 +214,7 @@ func (s *Store) TakeDeliveryWake(ctx context.Context, project, issue string, tok
 		if wake.NotReleased = !released; wake.NotReleased {
 			return nil
 		}
-		if wake.Taken, err = records.TakePodWake(ctx, tx, issue, role, pods.WakeDelivery, at, held); err != nil || wake.Taken {
+		if wake.Taken, err = records.TakePodWake(ctx, tx, issue, role, token, pods.WakeDelivery, at, held); err != nil || wake.Taken {
 			return err
 		}
 		// The take was refused, and the role's open resume is what refuses it. The read above was
@@ -227,12 +222,12 @@ func (s *Store) TakeDeliveryWake(ctx context.Context, project, issue string, tok
 		// role took while this one waited for that lock is not in it. Read it again here, under
 		// the lock and after the refusal, so the caller names the wake that refused this one
 		// rather than a resume with nothing behind it (logRefusedByOpenResume).
-		_, pause, open, err := openPodResume(ctx, tx, project, issue, role)
+		_, pause, open, err := openPodResume(ctx, tx, project, issue, token)
 		if err != nil || !open {
 			return err
 		}
 		wake.OpenResumePause = pause
-		wake.WakeStartQueued, err = wakeStartQueued(ctx, tx, issue, role, generation)
+		wake.WakeStartQueued, err = wakeStartQueued(ctx, tx, issue, token, role, generation)
 		return err
 	})
 	return wake, err
@@ -259,6 +254,23 @@ const resumeStartRow = `outbox.kind = 'supervise' and outbox.payload->>'op' = 's
 // open resume whose start has not run from one with no start behind it (wakeStartQueued).
 const wakeStartRow = resumeStartRow + ` and coalesce(outbox.payload->>'wakeKind', '') <> ''`
 
+// startNamesClaim is the one SQL condition, over an outbox start `outbox`, that the start is for
+// the claim token names, which holds the role role names (each an SQL expression): the claim its
+// payload names (record.SuperviseRequest.Claim), or, for a start an earlier daemon queued, which
+// names no claim, the role its payload names, as such a start reached the claim of that role. Two
+// claims of one issue can hold one role, so a start that names its claim is read by its claim.
+func startNamesClaim(token, role string) string {
+	return `(outbox.payload->>'claim' = ` + token + ` or (coalesce(outbox.payload->>'claim', '') = '' and outbox.payload->>'role' = ` + role + `))`
+}
+
+// startNamesClaimIn is startNamesClaim for any claim of tokens, an SQL expression of a text[]: a
+// start that names no claim is read by the role a claim of tokens on the start's issue holds.
+func startNamesClaimIn(tokens string) string {
+	return `(outbox.payload->>'claim' = any(` + tokens + `) or (coalesce(outbox.payload->>'claim', '') = ''
+		and exists (select 1 from claims c where c.issue = outbox.issue and c.token = any(` + tokens + `)
+			and c.role = outbox.payload->>'role')))`
+}
+
 // StartQueued is whether the outbox holds a `start` that brings issue's role back at generation:
 // a start of that role and generation that names no phase, waits for no admission slot
 // (resumeStartRow), looks at no production check and is not queued for news alone. Rows of that
@@ -275,19 +287,19 @@ const wakeStartRow = resumeStartRow + ` and coalesce(outbox.payload->>'wakeKind'
 // a claim it may not reach, and wherever the record owes nothing when it runs (the daemon's
 // startNewsOf). workflow's startsWork reads such a start as no start for the same reason. A row the
 // outbox has finished is deleted, so every row this reads is still to run.
-func (p *PodRecords) StartQueued(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, generation uint64) (bool, error) {
-	return startQueued(ctx, tx, issue, role, generation)
+func (p *PodRecords) StartQueued(ctx context.Context, tx pgx.Tx, issue string, token claim.Token, role claim.Role, generation uint64) (bool, error) {
+	return startQueued(ctx, tx, issue, token, role, generation)
 }
 
 // startQueued is StartQueued through tx, which the delivery wake reads in its own transaction too
 // (Store.TakeDeliveryWake).
-func startQueued(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, generation uint64) (bool, error) {
+func startQueued(ctx context.Context, tx pgx.Tx, issue string, token claim.Token, role claim.Role, generation uint64) (bool, error) {
 	var queued bool
 	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox where issue = $1 and `+resumeStartRow+`
 		and coalesce(outbox.payload->>'checkLook', '') = '' and coalesce(outbox.payload->>'news', '') <> 'true'
-		and payload @> jsonb_build_object('role', $2::text, 'generation', $3::bigint))`,
-		issue, string(role), int64(generation)).Scan(&queued); err != nil {
-		return false, fmt.Errorf("read whether a start of %s's %s is queued: %w", issue, role, err)
+		and payload @> jsonb_build_object('generation', $3::bigint) and `+startNamesClaim("$2", "$4")+`)`,
+		issue, string(token), int64(generation), string(role)).Scan(&queued); err != nil {
+		return false, fmt.Errorf("read whether a start of %s's claim %s is queued: %w", issue, token, err)
 	}
 	return queued, nil
 }
@@ -295,12 +307,12 @@ func startQueued(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, 
 // wakeStartQueued is whether the outbox holds a wake's own start (wakeStartRow) that brings issue's
 // role back at generation, through tx: the delivery wake reads it for a role whose open resume
 // refused its take (Store.TakeDeliveryWake, DeliveryWake.WakeStartQueued).
-func wakeStartQueued(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, generation uint64) (bool, error) {
+func wakeStartQueued(ctx context.Context, tx pgx.Tx, issue string, token claim.Token, role claim.Role, generation uint64) (bool, error) {
 	var queued bool
 	if err := tx.QueryRow(ctx, `select exists (select 1 from outbox where issue = $1 and `+wakeStartRow+`
-		and payload @> jsonb_build_object('role', $2::text, 'generation', $3::bigint))`,
-		issue, string(role), int64(generation)).Scan(&queued); err != nil {
-		return false, fmt.Errorf("read whether a wake's start of %s's %s is queued: %w", issue, role, err)
+		and payload @> jsonb_build_object('generation', $3::bigint) and `+startNamesClaim("$2", "$4")+`)`,
+		issue, string(token), int64(generation), string(role)).Scan(&queued); err != nil {
+		return false, fmt.Errorf("read whether a wake's start of %s's claim %s is queued: %w", issue, token, err)
 	}
 	return queued, nil
 }
@@ -426,7 +438,7 @@ func lockReleaseMark(ctx context.Context, tx pgx.Tx, project, issue string) (boo
 // pause on the resume (pod_resumes.pause_id) and pairs with release 0 rather than the issue's
 // latest release (decision 15 of dispatch://INFRA-3759): the pause, not a release, is what kept
 // the role down, so the release measurements leave its wait out.
-func (p *PodRecords) TakePodWake(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, kind string, at time.Time, pause int64) (bool, error) {
+func (p *PodRecords) TakePodWake(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, token claim.Token, kind string, at time.Time, pause int64) (bool, error) {
 	if _, err := lockReleaseMark(ctx, tx, p.project, issue); err != nil {
 		return false, err
 	}
@@ -438,7 +450,7 @@ func (p *PodRecords) TakePodWake(ctx context.Context, tx pgx.Tx, issue string, r
 		}
 	}
 	_, taken, err := RecordPodWakeTx(ctx, tx, PodResume{Release: release, Project: p.project, Issue: issue,
-		Role: string(role), Kind: kind, At: at, Pause: pause})
+		Role: string(role), Claim: string(token), Kind: kind, At: at, Pause: pause})
 	if err != nil || !taken {
 		return false, err
 	}
@@ -550,7 +562,7 @@ func (p *PodRecords) LockReleaseMark(ctx context.Context, tx pgx.Tx, issue strin
 // The other way a resume sticks — a daemon that stopped between the take and the resume it leads
 // to, with no release since — is the outbox's to heal, in process, because the claim's own state
 // is what tells it (the delivery wake, internal/daemon's wakeForDelivery).
-func (p *PodRecords) ClosePodGoneResume(ctx context.Context, tx pgx.Tx, issue string, role claim.Role) (newest int64, closed bool, err error) {
+func (p *PodRecords) ClosePodGoneResume(ctx context.Context, tx pgx.Tx, issue string, token claim.Token, role claim.Role) (newest int64, closed bool, err error) {
 	if _, err := lockReleaseMark(ctx, tx, p.project, issue); err != nil {
 		return 0, false, err
 	}
@@ -558,11 +570,11 @@ func (p *PodRecords) ClosePodGoneResume(ctx context.Context, tx pgx.Tx, issue st
 		return 0, false, err
 	}
 	tag, err := tx.Exec(ctx, `update pod_resumes r set closed_at = now()
-		where r.project = $1 and r.issue = $2 and r.role = $3 and r.first_turn_at is null and r.closed_at is null
+		where r.project = $1 and r.issue = $2 and (r.claim = $3 or r.role = $5) and r.first_turn_at is null and r.closed_at is null
 		and (r.seen_release < $4 or exists (select 1 from pod_release_give_ups g
-			where g.project = $1 and g.issue = $2 and g.at > r.at))`, p.project, issue, string(role), newest)
+			where g.project = $1 and g.issue = $2 and g.at > r.at))`, p.project, issue, string(token), newest, string(role))
 	if err != nil {
-		return 0, false, fmt.Errorf("close the stale resume of %s's %s: %w", issue, role, err)
+		return 0, false, fmt.Errorf("close the stale resume of %s's claim %s: %w", issue, token, err)
 	}
 	if tag.RowsAffected() == 0 {
 		return 0, false, nil

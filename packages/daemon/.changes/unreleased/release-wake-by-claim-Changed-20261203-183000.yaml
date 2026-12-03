@@ -1,0 +1,5 @@
+kind: Changed
+body: 'A release, its cancel and a pod wake now key the claim they act on by its token, not by its role, so a second claim of one role is neither read as woken nor resumed by the wrong claim. A release''s mark and its record name the claims it suspended by their tokens (issue_releases.suspended, pod_releases.claims), a pod resume names the claim its wake brought back (pod_resumes.claim, one open resume per claim in place of one per role), and the cancel resumes, holds and retells each claim by its token. The pod-wake backstop stays keyed by role.'
+time: 2026-12-03T18:30:00.000000000Z
+custom:
+    Issue: release-wake-by-claim

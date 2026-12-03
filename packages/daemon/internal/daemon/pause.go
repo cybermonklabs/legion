@@ -314,7 +314,7 @@ func (p *projectPause) stopTx(ctx context.Context, tx pgx.Tx, c supervise.Claim,
 		return made, nil
 	}
 	if first {
-		if _, err := store.CloseRoleOpenResumeTx(ctx, tx, p.token, c.Issue, c.Role, at); err != nil {
+		if _, err := store.CloseRoleOpenResumeTx(ctx, tx, p.token, c.Issue, c.Token, at); err != nil {
 			return made, err
 		}
 	}
@@ -325,7 +325,7 @@ func (p *projectPause) stopTx(ctx context.Context, tx pgx.Tx, c supervise.Claim,
 	if !owed {
 		return made, nil
 	}
-	taken, err := p.pods.TakePodWake(ctx, tx, c.Issue, c.Role, pods.WakePause, at, held.ID)
+	taken, err := p.pods.TakePodWake(ctx, tx, c.Issue, c.Role, c.Token, pods.WakePause, at, held.ID)
 	if err != nil || !taken {
 		return made, err
 	}
@@ -375,7 +375,7 @@ func pauseStopRefused(err error) error {
 // (writeResumeClock).
 func (p *projectPause) wakeLetOut(token claim.Token, issue string, role claim.Role, at time.Time) {
 	p.writeResumeClock(token, issue, role, "start the stuck clock of its resume", func(ctx context.Context) error {
-		_, err := p.store.SetResumeClock(ctx, p.token, issue, role, at)
+		_, err := p.store.SetResumeClock(ctx, p.token, issue, token, at)
 		return err
 	})
 }
@@ -387,7 +387,7 @@ func (p *projectPause) wakeLetOut(token claim.Token, issue string, role claim.Ro
 // (dispatch://INFRA-5682 R1).
 func (p *projectPause) wakeQueued(token claim.Token, issue string, role claim.Role) {
 	p.writeResumeClock(token, issue, role, "stop the stuck clock of its resume", func(ctx context.Context) error {
-		return p.store.SetResumeQueued(ctx, p.token, issue, role)
+		return p.store.SetResumeQueued(ctx, p.token, issue, token)
 	})
 }
 

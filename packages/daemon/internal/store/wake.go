@@ -432,10 +432,12 @@ func issuesReleasedForWait(ctx context.Context, tx pgx.Tx, keys []string) (map[s
 // fact records itself with the outbox row that brings the pod back, so a committed wake is a
 // recorded wake and a rolled-back one is neither. It writes the same pod_resumes row.
 //
-// The insert is the whole of taking a wake. A role has at most one resume no first turn has
-// stamped (pod_resumes_one_open_per_role), so a second wake of a role whose pod is already
-// coming back conflicts and writes nothing, and `taken` is false: the index decides it inside
-// the transaction, where a read could be overtaken between its answer and the insert. The
+// The insert is the whole of taking a wake. A claim has at most one resume no first turn has
+// stamped and nothing has closed (pod_resumes_one_open_per_claim), so a second wake of a claim
+// whose pod is already coming back for it conflicts and writes nothing, and `taken` is false: the
+// index decides it inside the transaction, where a read could be overtaken between its answer and
+// the insert. Another claim of the same role takes a wake of its own: two claims of one issue can
+// hold one role (record.WorkerClaim), and each is a claim of its own to bring back. The
 // caller's transaction is what makes that atomic, so the workflow's four wakes and the outbox's
 // delivery wake are held to it alike.
 //
@@ -446,8 +448,8 @@ func issuesReleasedForWait(ctx context.Context, tx pgx.Tx, keys []string) (map[s
 func RecordPodWakeTx(ctx context.Context, tx pgx.Tx, res PodResume) (id int64, taken bool, err error) {
 	// The store's own refusals, of the type the claim write of a pause's stop reads as refused
 	// (supervise.RulePauseStop): that stop takes its owed launch's wake here (PodRecords.TakePodWake).
-	if res.Project == "" || res.Issue == "" || res.Kind == "" {
-		return 0, false, refusedRow(supervise.RulePauseStop, "a pod resume record needs its project, issue and wake kind")
+	if res.Project == "" || res.Issue == "" || res.Claim == "" || res.Kind == "" {
+		return 0, false, refusedRow(supervise.RulePauseStop, "a pod resume record needs its project, issue, claim and wake kind")
 	}
 	if res.Pause < 0 || (res.Pause > 0 && res.Release != 0) {
 		return 0, false, refusedRow(supervise.RulePauseStop, "a wake held by pause %d of %s pairs with release 0, not %d", res.Pause, res.Issue, res.Release)
@@ -461,9 +463,10 @@ func RecordPodWakeTx(ctx context.Context, tx pgx.Tx, res PodResume) (id int64, t
 	if err != nil {
 		return 0, false, err
 	}
-	err = tx.QueryRow(ctx, `insert into pod_resumes (release_id, project, issue, role, kind, at, seen_release, clock_at, pause_id)
-		values ($1, $2, $3, $4, $5, $6, $7, $6, nullif($8::bigint, 0)) on conflict do nothing returning id`,
-		res.Release, res.Project, res.Issue, res.Role, res.Kind, res.At, seen, res.Pause).Scan(&id)
+	err = tx.QueryRow(ctx, `insert into pod_resumes (release_id, project, issue, role, claim, kind, at, seen_release, clock_at, pause_id)
+		values ($1, $2, $3, $4, $9, $5, $6, $7, $6, nullif($8::bigint, 0))
+		on conflict do nothing returning id`,
+		res.Release, res.Project, res.Issue, res.Role, res.Kind, res.At, seen, res.Pause, res.Claim).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, false, nil
 	}
@@ -526,61 +529,72 @@ func LatestPodRelease(ctx context.Context, tx pgx.Tx, project, issue string) (in
 	return id, nil
 }
 
-// OpenPodResume is the newest wake of issue's role with no first turn yet, the project pause that
-// held it (pod_resumes.pause_id, 0 for a wake no pause held), and whether there is one: the resume
-// a pod-ready or first-turn observation stamps. It is read rather than remembered so a daemon that
-// restarted between the wake and the first turn still stamps it. The delivery wake's take reads
-// the same resume in its own transaction (openPodResume, TakeDeliveryWake), and answers its pause
-// where that resume refuses the take (DeliveryWake.OpenResumePause).
-func (s *Store) OpenPodResume(ctx context.Context, project, issue string, role claim.Role) (id, pause int64, found bool, err error) {
+// OpenPodResume is the newest wake with no first turn yet that names token, whatever role the
+// claim held when its wake took it, the project pause that held it (pod_resumes.pause_id, 0 for a
+// wake no pause held), and whether there is one: the resume a pod-ready or first-turn observation
+// stamps. The agent of a key takes the role of each step it works, so its role can change between
+// its wake and its first turn, and the resume stays its own. It is read rather than remembered so
+// a daemon that restarted between the wake and the first turn still stamps it. The delivery
+// wake's take reads the same resume in its own transaction (openPodResume, TakeDeliveryWake), and
+// answers its pause where that resume refuses the take (DeliveryWake.OpenResumePause).
+func (s *Store) OpenPodResume(ctx context.Context, project, issue string, token claim.Token) (id, pause int64, found bool, err error) {
 	err = TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		id, pause, found, err = openPodResume(ctx, tx, project, issue, role)
+		id, pause, found, err = openPodResume(ctx, tx, project, issue, token)
 		return err
 	})
 	return id, pause, found, err
 }
 
-// openPodResume is OpenPodResume inside a transaction.
-func openPodResume(ctx context.Context, tx pgx.Tx, project, issue string, role claim.Role) (id, pause int64, found bool, err error) {
+// openPodResume is OpenPodResume inside a transaction: OpenPodResume's own; the delivery wake's
+// (TakeDeliveryWake), which reads by it whether the claim has an open resume before it reads a
+// queued start, and the pause of the resume that refused its take; and the transaction of a
+// cancel of a release made while the project is paused, which reads by it whether a wake already
+// owes a claim the release stopped its launch (stopReleasedForPause). Two claims can hold one
+// role, and the wake brought back one of them, so the resume is read for the claim
+// (pod_resumes.claim).
+func openPodResume(ctx context.Context, tx pgx.Tx, project, issue string, token claim.Token) (id, pause int64, found bool, err error) {
 	err = tx.QueryRow(ctx, `select id, coalesce(pause_id, 0) from pod_resumes
-		where project = $1 and issue = $2 and role = $3 and first_turn_at is null and closed_at is null
-		order by id desc limit 1`, project, issue, string(role)).Scan(&id, &pause)
+		where project = $1 and issue = $2 and claim = $3 and first_turn_at is null and closed_at is null
+		order by id desc limit 1`, project, issue, string(token)).Scan(&id, &pause)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, 0, false, nil
 	}
 	if err != nil {
-		return 0, 0, false, fmt.Errorf("read the open resume of %s's %s: %w", issue, role, err)
+		return 0, 0, false, fmt.Errorf("read the open resume of %s's claim %s: %w", issue, token, err)
 	}
 	return id, pause, true, nil
 }
 
-// CloseRoleOpenResumeTx closes, at at, the open resume of issue's role — the one no first turn has
-// stamped and nothing has closed — and answers whether one was open: the stop transaction of a
-// pause closes it (decision 6), since the role it waited for has stopped again before it took a
-// turn. project is the project token, as pod_resumes holds it.
-func CloseRoleOpenResumeTx(ctx context.Context, tx pgx.Tx, project, issue string, role claim.Role, at time.Time) (bool, error) {
+// CloseRoleOpenResumeTx closes, at at, the open resume that names token, whatever role the claim
+// held at its wake — the one no first turn has stamped and nothing has closed — and answers
+// whether one was open: the stop transaction of a pause closes it (decision 6), since the claim it
+// waited for has stopped again before it took a turn. Another claim of the role keeps its resume.
+// project is the project token, as pod_resumes holds it.
+func CloseRoleOpenResumeTx(ctx context.Context, tx pgx.Tx, project, issue string, token claim.Token, at time.Time) (bool, error) {
 	tag, err := tx.Exec(ctx, `update pod_resumes set closed_at = $4
-		where project = $1 and issue = $2 and role = $3 and first_turn_at is null and closed_at is null`,
-		project, issue, string(role), at)
+		where project = $1 and issue = $2 and claim = $3 and first_turn_at is null and closed_at is null`,
+		project, issue, string(token), at)
 	if err != nil {
-		return false, fmt.Errorf("close the open resume of %s's %s: %w", issue, role, err)
+		return false, fmt.Errorf("close the open resume of %s's claim %s: %w", issue, token, err)
 	}
 	return tag.RowsAffected() > 0, nil
 }
 
-// SetResumeClock moves the stuck clock (pod_resumes.clock_at) of the open resume of issue's role
-// to at, the moment that role's launch stopped waiting for the wake pacing (decision 14), and
-// starts a clock that wait had stopped (pod_resumes.queued, SetResumeQueued). It answers whether
-// the role had an open resume and never moves its clock backwards (greatest): a clock a resume of
-// the project already moved stays. project is the project token, as pod_resumes holds it.
-func (s *Store) SetResumeClock(ctx context.Context, project, issue string, role claim.Role, at time.Time) (bool, error) {
+// SetResumeClock moves the stuck clock (pod_resumes.clock_at) of the open resume that names
+// token, whatever role the claim held at its wake, to at, the moment that claim's launch stopped
+// waiting for the wake pacing (decision 14), and starts a clock that wait had stopped
+// (pod_resumes.queued, SetResumeQueued). It answers whether the claim had an open resume. Two
+// claims can hold one role, and the let-out is one claim's, so another claim's resume keeps its
+// clock. It never moves a clock backwards (greatest): a clock a resume of the project already
+// moved stays. project is the project token, as pod_resumes holds it.
+func (s *Store) SetResumeClock(ctx context.Context, project, issue string, token claim.Token, at time.Time) (bool, error) {
 	var changed bool
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `update pod_resumes set clock_at = greatest(clock_at, $4), queued = false
-			where project = $1 and issue = $2 and role = $3 and first_turn_at is null and closed_at is null`,
-			project, issue, string(role), at)
+			where project = $1 and issue = $2 and claim = $3 and first_turn_at is null and closed_at is null`,
+			project, issue, string(token), at)
 		if err != nil {
-			return fmt.Errorf("set the stuck clock of %s's %s: %w", issue, role, err)
+			return fmt.Errorf("set the stuck clock of %s's claim %s: %w", issue, token, err)
 		}
 		changed = tag.RowsAffected() > 0
 		return nil
@@ -588,19 +602,20 @@ func (s *Store) SetResumeClock(ctx context.Context, project, issue string, role 
 	return changed, err
 }
 
-// SetResumeQueued stops the stuck clock of the open resume of issue's role (pod_resumes.queued):
-// that role's launch has begun to wait in the wake pacing's queue, where it has no moment until
-// the pacer lets it out, so there is none to move the clock to (dispatch://INFRA-5682 R1). The
-// stuck warning and the stranded report pass over a resume whose clock is stopped
-// (podResumesWithoutAFirstTurn), and the end of the wait starts it again (SetResumeClock). project
-// is the project token, as pod_resumes holds it.
-func (s *Store) SetResumeQueued(ctx context.Context, project, issue string, role claim.Role) error {
+// SetResumeQueued stops the stuck clock of the open resume that names token, whatever role the
+// claim held at its wake (pod_resumes.queued): that claim's launch has begun to wait in the wake
+// pacing's queue, where it has no moment until the pacer lets it out, so there is none to move the
+// clock to (dispatch://INFRA-5682 R1). Two claims can hold one role, and the wait is one claim's,
+// so another claim's resume keeps its clock running. The stuck warning and the stranded report
+// pass over a resume whose clock is stopped (podResumesWithoutAFirstTurn), and the end of the wait
+// starts it again (SetResumeClock). project is the project token, as pod_resumes holds it.
+func (s *Store) SetResumeQueued(ctx context.Context, project, issue string, token claim.Token) error {
 	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `update pod_resumes set queued = true
-			where project = $1 and issue = $2 and role = $3 and first_turn_at is null and closed_at is null and not queued`,
-			project, issue, string(role))
+			where project = $1 and issue = $2 and claim = $3 and first_turn_at is null and closed_at is null and not queued`,
+			project, issue, string(token))
 		if err != nil {
-			return fmt.Errorf("stop the stuck clock of %s's %s: %w", issue, role, err)
+			return fmt.Errorf("stop the stuck clock of %s's claim %s: %w", issue, token, err)
 		}
 		return nil
 	})

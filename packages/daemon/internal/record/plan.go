@@ -284,6 +284,18 @@ func (s PlanStep) AgentName() claim.Agent {
 	return s.Agent
 }
 
+// StepToken is the claim token of the agent of step, a step of issue, whose tree is tree, in
+// project (already a claim.ProjectToken): the one rule of a step's token, which the workflow writes
+// when the step starts and a launch's addressing names. A step of the key owner is the tree's
+// architect's, whose token names the tree and no name on the issue; every other step's is the token
+// of its agent's name (AgentName), so the steps of one key are one claim.
+func StepToken(project, issue, tree string, step PlanStep) (claim.Token, error) {
+	if step.PlanAgent().Owner() {
+		return claim.NewToken(project, tree, claim.RoleArchitect)
+	}
+	return claim.AgentToken(project, issue, step.AgentName())
+}
+
 // StoredPlan is the plan of an issue at one generation: the version in force, every task ordered by
 // its id, and the steps of each task by its id, ordered by place. Steps is never nil.
 type StoredPlan struct {
