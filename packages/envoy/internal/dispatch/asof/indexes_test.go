@@ -20,7 +20,8 @@ import (
 // it last changed through events_issue_activity; the asks read each ask's newest state through
 // events_ask_state and its follows through events_ask_follower; the comments and the messages
 // read their own events through events_comment_state and events_message_state; the documents read
-// their renames through events_artifact_renamed; the projects read their settings through
+// their renames through events_artifact_renamed, and the role of one retired after the cut from
+// its owner's events, by the owner's key; the projects read their settings through
 // events_project_setting. The bound of an event log's page reads the ids at the cut through
 // events_created_at. A partial index applies only when the planner can prove that the read's
 // condition implies the index's predicate. If a shadow's type list or expression drifts from its
@@ -42,6 +43,10 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 		// whole allows a read to scan its index without an index condition. The project settings
 		// index holds only three event types, none among the seeded events.
 		whole bool
+		// eventsByIndex fails a sequential scan of events. With index AnyIndex, each index scan
+		// of the read is held to its own index's first key, so a scan of events_pkey under no
+		// index condition, which walks the event log from its first event, fails too.
+		eventsByIndex bool
 	}{
 		{
 			// The listing's own filters and order (api/issue_queries.go, issueListFilters and
@@ -135,6 +140,24 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 			arguments: []any{[]string{"00000000-0000-4000-8000-000000000007"}, cut.Time()},
 			index:     "events_ask_state",
 		},
+		{
+			// The role at the cut of a document retired after it: the first document.retired event
+			// its owner holds for it. An issue's document's is read through an index of the issue's
+			// events the planner costs lowest (events_issue_key_seq_key, or events_issue_activity,
+			// whose predicate the type implies), so the case names none.
+			name:          "the role of an issue's document retired after the cut",
+			statement:     `select a.id, a.role from artifacts a where a.issue_key = $1`,
+			arguments:     []any{"IDX-10"},
+			index:         explaintest.AnyIndex,
+			eventsByIndex: true,
+		},
+		{
+			// A project document's is read through events_artifact_id_seq_key.
+			name:          "the role of a project document retired after the cut",
+			statement:     `select a.id, a.role from artifacts a where a.id = md5('handbook-1')::uuid`,
+			index:         explaintest.AnyIndex,
+			eventsByIndex: true,
+		},
 	} {
 		t.Run(read.name, func(t *testing.T) {
 			bound, err := asof.Bind(read.statement, cut)
@@ -147,6 +170,9 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 				rule = explaintest.CondOptional
 			}
 			keys.RequireIndexKeyed(t, plan, read.index, read.name+" at a cut", rule)
+			if read.eventsByIndex && explaintest.SeqScansRelation(t, plan, "events") {
+				t.Errorf("%s at a cut scans events whole:\n%s", read.name, plan)
+			}
 		})
 	}
 }
@@ -210,12 +236,15 @@ func indexedTypes(t *testing.T, index string) []string {
 // message.created, 18 comment.created, an issue.claimed, an issue.updated, an ask.opened, an
 // ask.answered and an ask.follower_added, one a second from n × 30 seconds after
 // 2026-11-01T00:00Z for issue n, then six comment.edited, a comment.deleted and a message.edited.
-// Most of an issue's events do not record its state, as in production. The events run to 03:20,
-// past the test's cut. The edits and deletes fill events_post_text_changes (20261121160853),
-// the index of every post's text change, keyed by event id. If this index were empty, the planner
-// would scan it whole for the edits of a few posts and filter by post id, but in production it
-// holds every edit and delete of every post. The seed vacuums and analyzes the tables, so the
-// planner uses these counts.
+// Most of an issue's events do not record its state, as in production. The project holds four
+// documents of its own too. The document of every tenth issue and each of the project's own is
+// retired 3 h 30 min after it was made, with the document.retired event the retirement appends on
+// its owner: the issue, else the document (docs.RetireDocument). The issues' events run to 03:20
+// and the retirements to 06:50, past the test's cut. The edits and deletes fill
+// events_post_text_changes (20261121160853), the index of every post's text change, keyed by
+// event id. If this index were empty, the planner would scan it whole for the edits of a few
+// posts and filter by post id, but in production it holds every edit and delete of every post.
+// The seed vacuums and analyzes the tables, so the planner uses these counts.
 func seedIndexedReads(t *testing.T, w world) {
 	t.Helper()
 	w.exec(`insert into projects (key, name, default_assignee, created_at) values ('IDX', 'IDX', 'carol', '2026-11-01T00:00:00Z')`)
@@ -271,8 +300,25 @@ func seedIndexedReads(t *testing.T, w world) {
 			false,
 			timestamptz '2026-11-01T00:00:00Z' + make_interval(secs => n * 30 + s)
 		from generate_series(1, 400) n, generate_series(26, 33) s`)
-	w.exec(`update issues set last_seq = 33`)
-	w.exec(`vacuum analyze events, issues, asks, comments, messages, artifacts`)
+	w.exec(`
+		insert into artifacts (id, project_key, slug, name, kind, created_by, created_at)
+		select md5('handbook-' || n)::uuid, 'IDX', 'handbook-' || n, 'handbook-' || n || '.md', 'doc', '{"kind":"user","id":"alice"}',
+			timestamptz '2026-11-01T00:00:00Z' + make_interval(secs => n * 30 + 1)
+		from generate_series(1, 4) n`)
+	w.exec(`
+		insert into artifact_retirements (artifact_id, retired_at, last_retired_at)
+		select id, created_at + interval '3 hours 30 minutes', created_at + interval '3 hours 30 minutes'
+		from artifacts where issue_key is null or split_part(issue_key, '-', 2)::int % 10 = 0`)
+	w.exec(`
+		insert into events (issue_key, artifact_id, seq, type, actor, payload, notify, created_at)
+		select a.issue_key, case when a.issue_key is null then a.id end, case when a.issue_key is null then 1 else 34 end,
+			'document.retired', '{"kind":"user","id":"alice"}',
+			jsonb_build_object('artifact_id', a.id, 'ref_key', a.ref_key, 'name', a.name, 'role', '', 'reason', 'Folded into the spec.'),
+			false, r.retired_at
+		from artifact_retirements r join artifacts a on a.id = r.artifact_id`)
+	w.exec(`update issues set last_seq = case when number % 10 = 0 then 34 else 33 end`)
+	w.exec(`update artifacts set last_seq = 1 where issue_key is null`)
+	w.exec(`vacuum analyze events, issues, asks, comments, messages, artifacts, artifact_retirements`)
 }
 
 // planWithoutSequentialScans is the plan PostgreSQL makes for statement in a transaction of its

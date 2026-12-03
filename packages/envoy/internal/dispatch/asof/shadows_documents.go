@@ -11,8 +11,12 @@ package asof
 //     for a document whose events are its issue's.
 //   - role: the row's if it was never retired. At or after its first retirement it is null,
 //     even if a later rollback upload has set a role. Before the first retirement the shadow
-//     reads the role recorded by that document.retired event. The event belongs to the issue
-//     or project document and is read through the owner's index (events_outbox_owner).
+//     reads the role recorded by that document.retired event, its owner's first for the
+//     document. RetireDocument appends it on the document's owner (docs' documentAskEvent): an
+//     issue's document's event names the issue alone and is read by issue_key
+//     (events_issue_key_seq_key, or events_issue_activity, whose predicate the type implies), a
+//     project document's names the document alone (artifact_id) and is read through
+//     events_artifact_id_seq_key.
 //   - Every other column: the row's. No write changes slug, kind, is_primary, created_by,
 //     project_key, ref_key or session_id.
 //
@@ -42,12 +46,16 @@ func artifactsShadow(cut string) string {
 		case
 			when retirement.artifact_id is null then a.role
 			when retirement.retired_at <= ` + cut + ` then null
+			when a.issue_key is not null then (
+			select nullif(r.payload->>'role', '') from public.events r
+			where r.issue_key = a.issue_key and r.type = 'document.retired'
+				and r.payload->>'artifact_id' = a.id::text
+			order by r.seq limit 1)
 			else (
 			select nullif(r.payload->>'role', '') from public.events r
-			where r.type = 'document.retired'
-				and coalesce(r.issue_key, r.artifact_id::text, r.project_key) = coalesce(a.issue_key, a.id::text)
+			where r.artifact_id = a.id and r.type = 'document.retired'
 				and r.payload->>'artifact_id' = a.id::text
-			order by r.id limit 1) end as role
+			order by r.seq limit 1) end as role
 	from public.artifacts a
 	left join public.artifact_retirements retirement on retirement.artifact_id = a.id
 	where a.created_at <= ` + cut

@@ -1832,8 +1832,8 @@ type ArtifactReviewEventPayload struct {
 	ContentSHA256Source *string `json:"content_sha256_source,omitempty"`
 }
 
-// DocumentRetiredEventType is the event docs.RetireDocument appends, once, for the document it
-// retires, on the document's owner.
+// DocumentRetiredEventType is the event docs.RetireDocument appends once per retirement, for the
+// document it retires, on the document's owner.
 const DocumentRetiredEventType = "document.retired"
 
 // DocumentRetiredEventPayload is the payload of document.retired: the document, the role it

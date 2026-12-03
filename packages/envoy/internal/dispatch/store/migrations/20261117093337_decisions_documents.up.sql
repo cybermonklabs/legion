@@ -11,8 +11,10 @@
 --
 -- decisions_documents() answers (id, issue_key, ref_key) of each document of an issue that plays
 -- the role decisions or has no role and uses the legacy slug decisions-md. It leaves retired
--- documents out unless a version was written after the latest retirement, a content-changing
--- update is above the retirement's update mark, or a prune checkpoint is above that mark.
+-- documents out unless the newest version, the one probe of (artifact_id, number) it reads, was
+-- written after the latest retirement (docs' retiredDecisionsOwed says why the newest alone
+-- answers), a content-changing update is above the retirement's update mark, or a prune
+-- checkpoint is above that mark.
 -- The step's own version and retirement have the same transaction time, and the mark covers
 -- the step's own updates. A project's document and a file are neither.
 --
@@ -33,10 +35,10 @@ create function decisions_documents()
       and (a.role = 'decisions' or (a.role is null and a.slug = 'decisions-md'))
       and not exists (
         select 1 from artifact_retirements r where r.artifact_id = a.id
-          and not exists (
-            select 1 from artifact_versions v
-            where v.artifact_id = r.artifact_id and v.created_at > r.last_retired_at
-          )
+          and (
+            (select v.created_at from artifact_versions v
+             where v.artifact_id = r.artifact_id order by v.number desc limit 1) > r.last_retired_at
+          ) is not true
           and not exists (
             select 1 from doc_updates u
             where u.artifact_id = r.artifact_id and u.version > r.updates_through and u.content_changed

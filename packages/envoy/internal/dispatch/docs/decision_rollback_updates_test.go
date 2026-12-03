@@ -43,15 +43,36 @@ func (issue *restoreIssue) requireOneDecisionsDocumentOwed() {
 }
 
 // The same step that counted zero must see a rollback edit even if it never saw the release
-// before serving. One edit appends a non-spec artifact.version; the other appends no event.
+// before serving. Each case leaves the retired document one of the three things that make it owed
+// again (retiredDecisionsOwed), and nothing else: a version newer than the retirement, with the
+// non-spec artifact.version its write appends and no update above the retirement's mark; stored
+// updates that change its content above that mark, with no event; and a checkpoint above that
+// mark, with no event and no update row above it.
 func TestTheDecisionsStepRecountsRollbackEditsAfterZero(t *testing.T) {
 	t.Parallel()
 	for _, tt := range []struct {
-		name      string
-		versioned bool
+		name string
+		// edit writes the rollback's change into the retired document decisions of issue.
+		edit func(t *testing.T, issue *restoreIssue, decisions string)
+		// appends is whether edit appends an event.
+		appends bool
 	}{
-		{"version and event", true},
-		{"stored updates alone", false},
+		{"version and event", writeRollbackVersionAlone, true},
+		{"stored updates alone", func(t *testing.T, issue *restoreIssue, decisions string) {
+			issue.writeDuringRollback(decisions, "# Decisions\n\n## Check the replica\n\nWe check its lag before switching.\n", false)
+		}, false},
+		{"checkpoint alone", func(t *testing.T, issue *restoreIssue, decisions string) {
+			ctx := context.Background()
+			mark := issue.retirementUpdateMark(decisions)
+			if _, err := issue.database.Pool.Exec(ctx, `insert into doc_checkpoints (artifact_id, ceiling) values ($1, $2)`, decisions, mark+1); err != nil {
+				t.Fatalf("store the checkpoint: %v", err)
+			}
+			var afterMark int
+			if err := issue.database.Pool.QueryRow(ctx, `select count(*) from doc_updates where artifact_id = $1 and version > $2`,
+				decisions, mark).Scan(&afterMark); err != nil || afterMark != 0 {
+				t.Fatalf("the document holds %d updates above the mark (%v), want the checkpoint alone", afterMark, err)
+			}
+		}, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := context.Background()
@@ -68,26 +89,14 @@ func TestTheDecisionsStepRecountsRollbackEditsAfterZero(t *testing.T) {
 			if err := issue.database.Pool.QueryRow(ctx, `select max(id) from events`).Scan(&newest); err != nil {
 				t.Fatalf("read the event log before the rollback: %v", err)
 			}
-			issue.writeDuringRollback(decisions, "# Decisions\n\n## Check the replica\n\nWe check its lag before switching.\n", tt.versioned)
-			if tt.versioned {
-				if err := joinedWrite(issue.service, func(ctx context.Context) error {
-					tx, _ := txFromContext(ctx)
-					_, err := issue.service.events.Append(ctx, tx, model.Event{
-						IssueKey: &issue.key, Type: "artifact.version", Actor: agentOfTheReleaseBefore,
-						Payload: map[string]string{"artifact_id": decisions},
-					})
-					return err
-				}); err != nil {
-					t.Fatalf("append the rollback version's event: %v", err)
-				}
-			}
+			tt.edit(t, issue, decisions)
 			var appended, indexOwed bool
 			if err := issue.database.Pool.QueryRow(ctx, `
 				select exists (select 1 from events where id > $1),
 				       exists (select 1 from document_block_versions where version is null)
-			`, newest).Scan(&appended, &indexOwed); err != nil || appended != tt.versioned || indexOwed {
+			`, newest).Scan(&appended, &indexOwed); err != nil || appended != tt.appends || indexOwed {
 				t.Fatalf("after the rollback, event appended %t, index owed %t (%v); want event appended %t and no index owed",
-					appended, indexOwed, err, tt.versioned)
+					appended, indexOwed, err, tt.appends)
 			}
 			if err := step.recountOwed(ctx, false); err != nil {
 				t.Fatalf("count with the same step after the rollback: %v", err)
@@ -96,6 +105,41 @@ func TestTheDecisionsStepRecountsRollbackEditsAfterZero(t *testing.T) {
 				t.Errorf("after the rollback the step counts %+v, want one decisions document owed", owed)
 			}
 		})
+	}
+}
+
+// writeRollbackVersionAlone stores a version of the retired document decisions newer than its
+// retirement, as a writer of the release before stores one, and appends the artifact.version that
+// write appends; it stores no update. The version is a copy of the newest one's text a microsecond
+// after the latest retirement, as api's TestAHeadingKeepOfARetiredDecisionsDocumentOwedAgainIsNotFound
+// writes one. Its insert owes the document's block index (document_block_versions_owe), which would
+// make the count read again whatever the retirement probe answers, so the index is marked at the
+// copy, which holds its source's blocks.
+func writeRollbackVersionAlone(t *testing.T, issue *restoreIssue, decisions string) {
+	t.Helper()
+	ctx := context.Background()
+	var number int
+	if err := issue.database.Pool.QueryRow(ctx, `
+		insert into artifact_versions (artifact_id, number, markdown, authors, doc_update_version, created_at)
+		select v.artifact_id, v.number + 1, v.markdown, v.authors, v.doc_update_version, r.last_retired_at + interval '1 microsecond'
+		from artifact_versions v join artifact_retirements r on r.artifact_id = v.artifact_id
+		where v.artifact_id = $1 order by v.number desc limit 1
+		returning number
+	`, decisions).Scan(&number); err != nil {
+		t.Fatalf("write the rollback version: %v", err)
+	}
+	if _, err := issue.database.Pool.Exec(ctx, `update document_block_versions set version = $2 where artifact_id = $1`, decisions, number); err != nil {
+		t.Fatalf("mark the block index at the rollback version: %v", err)
+	}
+	if err := joinedWrite(issue.service, func(ctx context.Context) error {
+		tx, _ := txFromContext(ctx)
+		_, err := issue.service.events.Append(ctx, tx, model.Event{
+			IssueKey: &issue.key, Type: "artifact.version", Actor: agentOfTheReleaseBefore,
+			Payload: map[string]string{"artifact_id": decisions},
+		})
+		return err
+	}); err != nil {
+		t.Fatalf("append the rollback version's event: %v", err)
 	}
 }
 

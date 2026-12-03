@@ -540,6 +540,12 @@ var decisionStepOwedMoved = `
 // retiredDecisionsOwed checks the same document and debt rules as decisions_documents(), but
 // only looks up artifacts named by a retirement. LIMIT 1 keeps that lookup keyed rather than
 // letting the planner join against a scan of artifacts. Stored updates need no event.
+// The version test reads each retired document's newest version alone, one probe of
+// (artifact_id, number). No writer whose transaction began before the retiring one numbers a
+// version after the retirement: one of this build is refused under the owner's lock
+// (retiredWriteRefusal, ErrDocumentRetired), and one of the release before was live when the
+// retiring transaction read the fleet, so that transaction stopped (restoreIssue,
+// ErrAnotherBuildLive).
 // kept for one release: decisions-step
 const retiredDecisionsOwed = `select exists (
 	select 1 from artifact_retirements r
@@ -550,7 +556,7 @@ const retiredDecisionsOwed = `select exists (
 	  limit 1
 	) a on true
 	where (
-	    exists (select 1 from artifact_versions v where v.artifact_id = r.artifact_id and v.created_at > r.last_retired_at)
+	    (select v.created_at from artifact_versions v where v.artifact_id = r.artifact_id order by v.number desc limit 1) > r.last_retired_at
 	    or exists (select 1 from doc_updates u where u.artifact_id = r.artifact_id and u.version > r.updates_through and u.content_changed)
 	    or exists (select 1 from doc_checkpoints c where c.artifact_id = r.artifact_id and c.ceiling > r.updates_through)
 	  )
