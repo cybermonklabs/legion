@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
+	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
@@ -102,6 +103,7 @@ var checkKinds = map[string]checkClass{
 	"search_records.search_records_status_check":                               words("api.SearchRecordStatuses", goWords(&api.SearchRecordStatuses), false),
 	"search_text_versions.search_text_versions_body_from_check":                words("textversions.BodySources", goWords(&textversions.BodySources), false),
 	"search_text_versions.search_text_versions_kind_check":                     words("textversions.ItemKinds", goWords(&textversions.ItemKinds), false),
+	"spec_check_run_reads.spec_check_run_reads_outcome_check":                  words("specresults.ReadRecorded and specresults.ReadRefused", readOutcomes, false),
 
 	// Predicate probes use the same Go decision as the writer. Private decisions stay in-package.
 	"check_results.check_results_check":                        testedIn("api.checkResultInput.refusal", "api.TestTheCheckRowsAgreeWithCheckResultInput"),
@@ -259,6 +261,12 @@ var checkKinds = map[string]checkClass{
 	"session_reached_projects.session_reached_projects_session_id_check":              canonicalText,
 	"session_titles.session_titles_title_check":                                       canonicalText,
 	"session_titles_backfill.session_titles_backfill_singleton_check":                 singleton,
+	"spec_check_run_reads.spec_check_run_reads_attempt_check":                         numericInvariant,
+	"spec_check_run_reads.spec_check_run_reads_head_sha_check":                        onlySQL("specresults.claimRead writes the head commit its caller gives, and no Go check of the commit's grammar runs before a refused read is written"),
+	"spec_check_run_reads.spec_check_run_reads_reason":                                rowInvariant,
+	"spec_check_run_reads.spec_check_run_reads_repository_check":                      canonicalText,
+	"spec_check_run_reads.spec_check_run_reads_results_check":                         numericInvariant,
+	"spec_check_run_reads.spec_check_run_reads_run_id_check":                          numericInvariant,
 	"suggestion_outcome_cursor.suggestion_outcome_cursor_singleton_check":             singleton,
 	"user_threads.user_threads_kind_check":                                            onlySQL("user_threads_record and the triggers that call it choose the stored kind"),
 	"write_suggestions.write_suggestions_check":                                       rowInvariant,
@@ -304,6 +312,11 @@ func searchSources() []string {
 		searchorigin.V1Search.String(), searchorigin.V1SearchResults.String(),
 		searchorigin.V2SearchResults.String(), searchorigin.AnswererSource,
 	}
+}
+
+// readOutcomes is every outcome claimRead writes: RecordRead's and RefuseRead's.
+func readOutcomes() []string {
+	return []string{specresults.ReadRecorded, specresults.ReadRefused}
 }
 
 func ciRunNumberRows(column string) func() []storetest.CheckRow {
