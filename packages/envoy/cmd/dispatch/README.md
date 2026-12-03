@@ -3785,12 +3785,18 @@ A migration is one transaction, and one statement over the whole corpus reads ev
 Every row such a statement owes stays uncommitted for its whole length, and `20261203001001`-`20261203001009`'s triggers are live before it, so a write of a source it had owed would wait for the whole statement — its trigger meets the `(kind, id)` key the statement holds — while that writer holds its source's owner lock and every other write on that owner queues behind it;
 and a writer touching two stored sources in the reverse of the statement's order could deadlock with it (`40P01`), which the migration runner does not retry, failing the migration and the boot behind it.
 Each call is instead one short transaction that reads the cursor row `for update`, takes the next `store.RefsOneSourceSeedBatch` ids of the kind the walk is on by keyset above that kind's cursor, owes the queue those of them the predicate below selects (`insert … on conflict (kind, id) do nothing`, so a row a trigger wrote keeps its `enqueued_at`), and moves that kind's cursor, moves to the next kind, or records the walk done.
-The batch is 1,000 sources. At about 0.9 ms per document in the measurement above, a document batch takes about a second.
-A writer waits only for the batch that owes its source. If the batch waits on a writer, its 500 ms `lock_timeout` makes the batch give way (`55P03`) before Postgres can cancel the writer to break a deadlock.
+The batch is 1,000 sources.
+At about 0.9 ms per document in the measurement above, a document batch takes about a second.
+A writer waits only for the batch that owes its source.
+If the batch waits on a writer, its 500 ms `lock_timeout` makes the batch give way (`55P03`) before Postgres can cancel the writer to break a deadlock.
 The batch rolls back and the next pass retries it after the loop's short step (two seconds).
-Boot does not wait for the walk. One process walks at a time under the loop's lease. A pass that finds the cursor done reads that one row and no source table.
-The drain works through the owed sources at its own batch size, up to 200 rows listed and 20 documents indexed per pass. It can continue after the walk is done.
-The one-source drain's line shows `seed_kind` alongside the queue counts. The queue has converged when the line reports `seed_done=true` and `owed_texts=0`.
+Boot does not wait for the walk.
+One process walks at a time under the loop's lease.
+A pass that finds the cursor done reads that one row and no source table.
+The drain works through the owed sources at its own batch size, up to 200 rows listed and 20 documents indexed per pass.
+It can continue after the walk is done.
+The one-source drain's line shows `seed_kind` alongside the queue counts.
+The queue has converged when the line reports `seed_done=true` and `owed_texts=0`.
 
 The predicate can hold more sources than those whose edges this rule changes and never fewer:
 each ask a document block holds (`block_id` is set);
