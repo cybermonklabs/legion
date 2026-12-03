@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  Dispatch now stores each block text of a document version once, in the new table
+  `document_block_spans`: a block whose text a larger block of the same version contains, such as
+  a list item inside its list, keeps only where it stands in that block, and every read of a past
+  block text answers as before. This release still writes each text whole to
+  `document_block_texts` too, and the block-index tick copies the rows that earlier releases wrote
+  there into the new table, deleting none, so a rollback to the release before reads every text;
+  a later release drops `document_block_texts` once that copy has ended.
+time: 2026-12-03T11:39:09Z
+custom:
+    Issue: INFRA-7336

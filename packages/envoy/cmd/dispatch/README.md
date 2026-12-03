@@ -3059,6 +3059,49 @@ a block's mentions and its `part_of` edge to its document.
 The five foreign keys take `SHARE ROW EXCLUSIVE` on `artifacts` for the migration's short transaction, so an artifact write waits behind it while a read does not, and re-stating the view holds `graph_edges` `ACCESS EXCLUSIVE`, so a reference read waits too.
 Its one insert marks every document owed a block index in `document_block_versions`, a table it creates, and the server's reconciliation indexes them with no command run.
 It refuses and rewrites no existing row; its census answers `0`.
+`document_block_texts` holds, for each version, the whole text of each block whose text changed and a row with no text for each block it dropped; the release of migration `20261202155452` (below) stores the same texts in `document_block_spans` beside it, and the release after that one drops it.
+
+Migrations `20261202155452_document_block_spans` and `20261202155453_document_block_spans_copy` ship in the first of two releases that store the block texts in `document_block_spans` in place of `document_block_texts`, as the rule above splits a drop.
+`document_block_spans` stores each block text of a version once: a row whose text another row of the same version contains stores only the block id of a row that holds it (`held_in`) and where it stands in that row's text, in characters (`start` and `length`), and every other row stores its own `text` (`refs.HoldTexts`).
+`20261202155452` creates that table with its index `document_block_spans_held_in`, the view `document_block_history`, which every reader of a block text reads and which in this release reads `document_block_texts` alone, the table `document_block_spans_owed`, the function `write_legacy_block_texts`, and two statement triggers on `document_block_texts` that run `owe_block_texts_copy()`.
+Each of its statements is catalog-only, so its census answers `0` however large `document_block_texts` is.
+`20261202155453` creates `document_block_spans_copy`, the copy's one row, whose sweep starts at once where `document_block_texts` holds a row and reads done where it holds none, and adds `server_processes.block_spans`, `not null default false`, which this release registers `true`; its census answers `0`.
+
+This release writes each block text to both tables in one transaction: to `document_block_spans` in its stored form, and whole to `document_block_texts` through `write_legacy_block_texts`.
+It deletes no row of `document_block_texts`, so the release before reads every block text while the release rolls and after a rollback.
+A write of `document_block_texts` by the release before makes the triggers name its document in `document_block_spans_owed`, or raise its `generation` there, in the same transaction.
+The copy is the last arm of every block-index tick, under the lease `block-index`, so it needs no command and adds no lease.
+Each tick it copies the documents `document_block_spans_owed` names, then, while the copy row is sweeping, the next documents of `document_block_texts`, and once that sweep reaches the end it sets `copied_at` and starts a verification sweep, which compares every key of `document_block_texts` with `document_block_spans` and sets `verified_at` at its end.
+A tick writes at most 20,000 rows, a batch at most 2,000 rows or 8 MiB of text, and a text over 8 MiB is copied in a transaction of its own whose bounds grow with its size at 32 MiB a second.
+Each transaction that takes a document's owner lock first sets `transaction_timeout` to 800 ms, `idle_in_transaction_session_timeout` to 200 ms, and `lock_timeout` and `statement_timeout` to 500 ms, so Postgres ends it, and frees its locks, once it passes those bounds, whatever the server process does.
+Each batch reads its rows back as the contract's view reads them and rolls back on a difference, which leaves the document owed, and a document leaves `document_block_spans_owed` only once its own check of every key finds no difference and no write has come since.
+A tick that copied, checked or rolled back anything, or after which the copy still owes something, logs `dispatch: block texts copied` with `documents`, `rows`, `held`, `mismatches`, `checked`, `rolled_back`, `left_to_copy`, `lock_held_max_ms`, `rehold_versions`, `rehold_oldest_age_s`, `oversized_texts`, `oversized_largest_bytes`, `oversized_lock_held_max_ms`, `sweeping` and `verifying`.
+Where `document_block_texts` is gone, the copy does nothing and logs nothing.
+
+The release that drops `document_block_texts` carries two migrations, whose SQL is in `internal/dispatch/store/testdata/` and which this release's tests apply.
+The first, C1 (`block_texts_contract_1_drained.sql`), adds three validated constraints on small tables, so it refuses while one fails:
+
+- `document_block_spans_owed_drained`, `check (false)` on `document_block_spans_owed`, refuses while any document is owed a copy.
+  From its commit on, a write of `document_block_texts` by an earlier release fails, since its trigger's insert fails the constraint, so no text is written to the old table alone.
+
+- `document_block_spans_copy_done` refuses while `copied_at` or `verified_at` is null: while the copy's sweep or its verification sweep has not ended.
+
+- `server_processes_block_spans`, `check (block_spans)`, refuses while any row of `server_processes`, live or not yet pruned, is a process of an earlier release.
+  From its commit on, a process of an earlier release cannot register, so it ends before it serves.
+
+Its census (`block_texts_contract_1_drained.census.sql`) counts the owed documents, plus `1` unless the copy row has `copied_at` and `verified_at` set, plus the rows of `server_processes` whose `block_spans` is false, so the pre-deploy census refuses the deploy until all three hold.
+Boot applies a migration without its census, so on a database restored from a backup taken before the copy ended, C1 fails the boot, naming its constraint, until this release has run the copy there.
+The second, C2 (`block_texts_contract_2_drop.sql`), replaces `write_legacy_block_texts` with an empty body and `document_block_history` with a view over `document_block_spans` alone with the same columns, and drops `document_block_texts` with its triggers, `owe_block_texts_copy()`, `document_block_spans_owed` and `document_block_spans_copy`; each of its statements is catalog-only.
+
+A process of an earlier release reads `document_block_texts` by name, so the pull request that carries C1 and C2 merges only once three reads, made after this release serves, hold:
+
+1. C1's census query answers `0`.
+
+2. `server_processes` holds no row whose `block_spans` is false, live or not: a process whose heartbeats fail drops out of `processes.Live` while it still serves, but its row stays until it shuts down or the prune deletes it after `processes.PruneAge`, 10 minutes.
+
+3. Every pod of the Dispatch namespace (`defaultDispatchNamespace`, `packages/envoy/infra/gcp/dispatch.go`) that runs the Dispatch server, a terminating one included, runs the image of a release that carries `20261202155452`:
+   `kubectl -n dispatch get pods -o jsonpath='{range .items[*]}{.metadata.name} {.metadata.deletionTimestamp} {.spec.containers[*].image}{"\n"}{end}'`.
+   This read sees a process whose row the prune deleted while its pod still serves.
 
 Migration `0122_artifact_versions_block_index_trigger` creates `document_block_versions_owe` and an `after insert` trigger on `artifact_versions` that marks a document owed a block index whenever any build inserts a version carrying markdown.
 A version a build without the block index writes during the roll is then indexed by the reconciliation, and a block-aware build's own index of the version, later in the same transaction, settles the mark.
