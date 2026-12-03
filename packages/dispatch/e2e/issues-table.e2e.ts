@@ -959,26 +959,38 @@ test("the margin column, the live view's transcript and the Inbox reading pane e
     /**
      * Fails unless, at 1280x720, 1600x1000 and 1920x1080, the foot is clear at the real end of
      * every scroller, read through the shared probe (`expectFootClear`, e2e/foot-probe.ts), and
-     * the probe's answer holds the scroller whose `data-testid` is `testid` with a last content:
-     * the probe gives no problem for a scroller it never counted, or for one with no last
-     * content, so an empty read cannot pass. Both floats have a box there (`expectNamedShown`,
-     * with no control named). Each reading's `FOOT-CELL` line names it
-     * `<cell> <WxH> pending+banner`. Then closes both floats, and fails unless only room the
-     * reader stands in is kept and, once every scroller is back at its start, no element is
-     * marked any more as a scroller that takes end room for them; that reading's `FOOT-CELL` line
-     * names it `<cell> 1920x1080 none`, `cell` one word.
+     * the probe counted the scroller whose `data-testid` is `testid`: the probe gives no problem
+     * for a scroller it never counted, so an empty read cannot pass. Where the cell names no
+     * `lastWords`, that scroller holds a last content of its own as well, which is the lowest
+     * leaf of it the scroll moves; where it names them, they are read instead
+     * (`expectLastWordsSeen`), since the card the Inbox's pane draws holds its answer form
+     * sticky at the foot of the pane (`AskCard`), which the probe counts as no content of the
+     * scroll's, and at the end of the scroll the words above that form stand just above the box.
+     * Both floats have a box there (`expectNamedShown`, with no control named). Each reading's
+     * `FOOT-CELL` line names it `<cell> <WxH> pending+banner`. Then closes both floats, and fails
+     * unless only room the reader stands in is kept and, once every scroller is back at its
+     * start, no element is marked any more as a scroller that takes end room for them; that
+     * reading's `FOOT-CELL` line names it `<cell> 1920x1080 none`, `cell` one word.
      */
-    const expectEndClear = async (testid: string, cell: string) => {
+    const expectEndClear = async (testid: string, cell: string, lastWords?: Locator) => {
       for (const size of DESKTOP_SIZES) {
         await page.setViewportSize(size);
         const at = `${size.width}x${size.height}`;
         const ends = await expectFootClear(page, `${cell} ${at} pending+banner`);
+        const named = ends.scrollers.map((read) => read.name).join(", ");
         const scroller = ends.scrollers.find((read) => read.testid === testid);
         expect(
-          scroller?.last ?? null,
-          `the probe read no last content of ${testid} at ${at}, among the scrollers ` +
-            ends.scrollers.map((read) => read.name).join(", ")
+          scroller ?? null,
+          `the probe never counted ${testid} at ${at}, among the scrollers ${named}`
         ).not.toBeNull();
+        if (lastWords === undefined) {
+          expect(
+            scroller?.last ?? null,
+            `the probe read no last content of ${testid} at ${at}, among the scrollers ${named}`
+          ).not.toBeNull();
+        } else {
+          await expectLastWordsSeen(page, testid, lastWords, at, [update.box, pendingChanges.box]);
+        }
         await expectNamedShown(
           [
             { ...update, controls: [] },
@@ -1008,11 +1020,57 @@ test("the margin column, the live view's transcript and the Inbox reading pane e
     await openWithFloats(page, refused.key, inboxAt(approval.approvalAskId));
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", approval.approvalAskId);
     await expect(inboxPane(page)).toContainText(APPROVAL_FOOT);
-    await expectEndClear("inbox-pane-scroller", "inbox-pane");
+    // The Inbox's reading pane, holding the approval's long document. The card draws its answer
+    // form sticky at the foot of the pane, so the probe counts none of it as content the scroll
+    // moves: the last words of the document above it are what the pane holds last.
+    await expectEndClear(
+      "inbox-pane-scroller",
+      "inbox-pane",
+      page.locator("p").filter({ hasText: APPROVAL_FOOT })
+    );
   } finally {
     await context.close();
   }
 });
+
+/** Fails unless `words`, the last content of its own the scroller `testid` names holds, can be
+ *  scrolled to and seen in that box clear of each float of `floats`. The probe's own last content
+ *  is the lowest leaf a scroller's scroll moves (`e2e/foot-probe.ts`), and the card the Inbox's
+ *  pane draws holds its answer form sticky at the foot of the pane: the probe counts none of that
+ *  form, and at the end of the scroll it fills the box with the words above it just over the top
+ *  edge. The reader reaches them with the wheel, and this reads them there: in the box, and
+ *  meeting neither float on both axes, which is what the probe holds of every other scroller's
+ *  last content. */
+async function expectLastWordsSeen(
+  page: Page,
+  testid: string,
+  words: Locator,
+  at: string,
+  floats: readonly Locator[]
+): Promise<void> {
+  await words.scrollIntoViewIfNeeded();
+  await nextFrames(page);
+  const box = await page.getByTestId(testid).boundingBox();
+  const seen = await words.boundingBox();
+  if (box === null || seen === null) {
+    throw new Error(`${testid} or the last words of what it holds have no box at ${at}`);
+  }
+  expect(
+    seen.y >= box.y - 1 && seen.y + seen.height <= box.y + box.height + 1,
+    `the last words of ${testid} stood at y ${Math.round(seen.y)}-${Math.round(seen.y + seen.height)} at ${at}, outside its box at y ${Math.round(box.y)}-${Math.round(box.y + box.height)}`
+  ).toBe(true);
+  for (const float of floats) {
+    const over = await float.boundingBox();
+    if (over === null) continue;
+    const meets =
+      Math.min(seen.x + seen.width, over.x + over.width) - Math.max(seen.x, over.x) > 1 &&
+      Math.min(seen.y + seen.height, over.y + over.height) - Math.max(seen.y, over.y) > 1;
+    expect(
+      meets,
+      `a float at y ${Math.round(over.y)}-${Math.round(over.y + over.height)} x ${Math.round(over.x)}-${Math.round(over.x + over.width)} covers the last words of ${testid} at ${at}, which stand at y ${Math.round(seen.y)}-${Math.round(seen.y + seen.height)} x ${Math.round(seen.x)}-${Math.round(seen.x + seen.width)}`
+    ).toBe(false);
+  }
+}
 
 // The update banner sits at the foot of the window too, centred, as the selection bar does from
 // the sm width up. With a selection made and the banner shown (every live process serves a build

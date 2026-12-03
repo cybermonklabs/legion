@@ -4424,11 +4424,14 @@ test("t o, then a wheel at 390 px that takes Blocked by wholly above Details' vi
 // scroll the box by the growth and take the rows the reader turned to up out of the view: the
 // hold yields, and the rows in view stay where the reader sees them. The reader turns the wheel
 // down until the heading is in view again, which makes it the place to keep once more, and
-// Blocks, in view above it, grows as the issues waiting on this one land: the heading stays
-// where the wheel left it. The window is short, so the heading lies out of view below the rows
-// above it. `main` read this of the Collaborators control, which `t o` focuses; the design puts
-// the People group above Where it sits (11.2), so the history, the one place a key lands below
-// both rows, is what their growth can move (rule 2).
+// Blocks, which reaches into the view above it, grows as the issues waiting on this one land:
+// the heading stays where the wheel left it. The window holds Blocks, the three groups the
+// design draws between it and the history (Review, Code and About, 11.2) and the heading at
+// once, and no more, so Blocked by stands wholly above the view while the heading is below it
+// and Blocks reaches into the view once the wheel comes back (rule 2). `main` read this of the
+// Collaborators control, which `t o` focuses; the design puts the People group above Where it
+// sits (11.2), so the history, the one place a key lands below both rows, is what their growth
+// can move (rule 2).
 test("t v, then a wheel that takes the focused history out of Details' view: the hold yields as Blocked by grows, and keeps the history again once a wheel brings it back", async ({
   browser,
 }) => {
@@ -4439,7 +4442,7 @@ test("t v, then a wheel that takes the focused history out of Details' view: the
   const { context, page } = await afterKey(
     browser,
     key,
-    { height: 700, width: 1440 },
+    { height: 768, width: 1440 },
     { titles: titles.promise, waiting: waiting.promise },
     "t v"
   );
@@ -4453,13 +4456,18 @@ test("t v, then a wheel that takes the focused history out of Details' view: the
       below.y >= view.bottom,
       `the wheel left the history's heading at ${Math.round(below.y)} px, not below Details' view, which ends at ${Math.round(view.bottom)}`
     ).toBe(true);
+    const above = await boxOf(blockedBy, "Blocked by");
+    expect(
+      above.y + above.height <= view.top,
+      `the wheel left Blocked by's foot at ${Math.round(above.y + above.height)} px, in Details' view, which starts at ${Math.round(view.top)}, so its growth is not above the view`
+    ).toBe(true);
     // The place the wheel left, read at the middle of the view. `main` read Blocked by's own
     // top here: the design's 11.2 puts People, Review, Code and About between Where it sits
     // and History in the sidebar's one column, so a wheel that takes the heading below the
-    // view leaves Blocked by far above it (1,179 px above at 1440x700), where it is no row the
-    // reader sees. The row at the middle of the view stands for every row in it, as the 390 px
-    // row above reads it (rule 2). One read: the box has stood still for two frames, and the
-    // titles, which alone move it next, are still held.
+    // view leaves Blocked by far above it, where it is no row the reader sees. The row at the
+    // middle of the view stands for every row in it, as the 390 px row above reads it (rule 2).
+    // One read: the box has stood still for two frames, and the titles, which alone move it
+    // next, are still held.
     const over = await boxOf(historyPanel(page), "the history");
     const middle = await page.evaluateHandle(({ x, y }) => document.elementFromPoint(x, y), {
       x: over.x + over.width / 2,
@@ -4477,8 +4485,14 @@ test("t v, then a wheel that takes the focused history out of Details' view: the
       `with the focused history out of view, Blocked by grew ${Math.round(grew)} px above the view and moved the row at its middle from ${Math.round(inView ?? 0)} px to ${Math.round(movedTo ?? 0)} px`
     ).toBe(true);
 
-    const away = await boxOf(historyHeading(page), "the history's heading");
-    await wheelOverDetails(page, Math.ceil(away.y + away.height + 16 - view.bottom));
+    const blocks = detailsRow(page, PROPERTY_LABELS.blocks);
+    const standing = await boxOf(blocks, "Blocks");
+    // The wheel back brings the foot of Blocks into the view with the heading below it. `main`
+    // turned it by the heading alone and read Blocks' own top in the view: the design draws each
+    // issue Blocks names by its own read (11.2), so the group is taller than Details' row was,
+    // and a wheel that brings the heading to the foot of the view leaves Blocks wholly above it,
+    // where the browser's own anchoring keeps the place and the row would prove nothing (rule 2).
+    await wheelOverDetails(page, Math.floor(standing.y + standing.height - view.top) - 40);
     // One read of the place the wheel left: the box has stood still for two frames, and the
     // issues waiting on this one, which alone move it next, are still held.
     const before = await boxOf(historyHeading(page), "the history's heading");
@@ -4486,11 +4500,10 @@ test("t v, then a wheel that takes the focused history out of Details' view: the
       wholly(before, view),
       `the wheel back left the history's heading at ${Math.round(before.y)} px, out of Details' view`
     ).toBe(true);
-    const blocks = detailsRow(page, PROPERTY_LABELS.blocks);
     const blocksAt = await boxOf(blocks, "Blocks");
     expect(
-      blocksAt.y >= view.top,
-      `Blocks stood at ${Math.round(blocksAt.y)} px, above Details' view, where the browser's own anchoring keeps the place`
+      blocksAt.y + blocksAt.height > view.top && blocksAt.y < before.y,
+      `Blocks stood from ${Math.round(blocksAt.y)} to ${Math.round(blocksAt.y + blocksAt.height)} px, not in Details' view above the history's heading at ${Math.round(before.y)}, where the browser's own anchoring keeps the place`
     ).toBe(true);
     const blocksGrew = await grows(page, blocks, "Blocks", waiting.resolve, "Waiter 4:");
     // One read once the waiting issues have landed and the half second in `grows` has passed.
@@ -4508,35 +4521,36 @@ test("t v, then a wheel that takes the focused history out of Details' view: the
 });
 
 // The history's anchor keeps the place of the entry the reader's pointer rests on in Details' box
-// (`ViewportAnchor.tsx`), with the browser's own scroll anchoring off there while it does, and the
+// (`ViewportAnchor.tsx`), with the browser's own scroll anchoring off there while it does. The
 // hold of the place `t o` landed the focus at keeps the Collaborators control's place in the same
-// box by scrolling it in its own resize observer (`details-more.tsx`). Blocks grows above the
-// control when the issues waiting on this one are read, and the hold scrolls the box by as much
-// before the anchor's observer runs. That scroll of the hold's left the anchor's kept place stale:
-// the anchor found the box off the offset it kept the place at, put nothing back, and then took
-// the scroll's event for no move of the view. Once the reader moved the focus off the control
-// with Shift+Tab, which ends the hold, Blocked by, wholly above the view, grew when the titles of
-// the issues it names landed, and every row in Details' view went down by as much, with nothing
-// to put them back. The three reads are held until the row lets each go: the log until the hold
-// has the focus, so the anchor's observer starts after the hold's, as it does when the log
-// answers slowly; the waiting issues until the pointer is on an entry; the titles until the focus
-// has left the control.
-test("a growth above Details' view once the t o hold has ended leaves the rows in view where they stood, though the hold scrolled while the history kept the pointer's entry", async ({
+// box (`details-more.tsx`), and the reader's first act ends it. `main` had the issues waiting on
+// this one land first, so that Blocks grew above the control and the hold scrolled the box before
+// the anchor's observer ran; the design puts the People group above Where it sits (11.2), so
+// neither Blocks nor Blocked by stands above the control any more and the hold has nothing to put
+// back (rule 3). What the row reads is what is left of it: the wheel, the reader's act, ends the
+// hold and takes Blocked by wholly above the view, with the history's entries in it; the pointer
+// comes to rest on the first entry, which the anchor keeps the place of; and the titles of the
+// issues Blocked by names land above the view. The rows in view stay where they stood. The two
+// reads are held until the row lets each go: the log until the hold has the focus, so the
+// anchor's observer starts after the hold's, as it does when the log answers slowly; the titles
+// until the pointer rests on an entry.
+test("a growth above Details' view once the t o hold has ended leaves the rows in view where they stood, with the history keeping the pointer's entry", async ({
   browser,
 }) => {
   test.setTimeout(120_000);
-  const key = await seedHeldRows({ waiting: true });
+  const key = await seedHeldRows({ waiting: false });
   const log = Promise.withResolvers<void>();
-  const waiting = Promise.withResolvers<void>();
   const titles = Promise.withResolvers<void>();
-  // Tall enough that the sidebar's one column shows the history's entries below the
-  // Collaborators control: every group of 11.2 stands above the history there, where Details'
-  // sections took less room, so the window is taller than it was.
+  // The window the sidebar's one column needs for both: short enough that a wheel to the end of
+  // the page takes Blocked by wholly above the view - every group of 11.2 stands between it and
+  // the history, so a taller window shows the whole of both - and tall enough that the history's
+  // entries stand in the view there. Measured at the end of the page: Blocked by's foot 51 px
+  // above the view, the first entry 56 px clear of its foot.
   const { context, page } = await afterKey(
     browser,
     key,
-    { height: 3400, width: 1440 },
-    { log: log.promise, titles: titles.promise, waiting: waiting.promise }
+    { height: 820, width: 1440 },
+    { log: log.promise, titles: titles.promise }
   );
   try {
     // The hold looks for the focus two frames after the key and holds from the frame it finds
@@ -4548,58 +4562,45 @@ test("a growth above Details' view once the t o hold has ended leaves the rows i
     await expect(entry, "the history drew no entry").toBeAttached();
     await nextFrames(page);
 
+    // The reader turns the wheel until Blocked by stands wholly above the view, which ends the
+    // hold the key started.
+    const blockedBy = detailsRow(page, PROPERTY_LABELS.blocked_by);
+    const view = await historyViewport(page);
+    const blocked = await boxOf(blockedBy, "Blocked by");
+    await wheelOverDetails(page, Math.ceil(blocked.y + blocked.height - view.top) + 8);
+    const left = await boxOf(blockedBy, "Blocked by");
+    expect(
+      left.y + left.height <= view.top,
+      `the wheel left Blocked by's foot at ${Math.round(left.y + left.height)} px, in Details' view, which starts at ${Math.round(view.top)}`
+    ).toBe(true);
+
     // The reader's pointer comes to rest on the history's first entry.
     const entryAt = await boxOf(entry, "the history's first entry");
-    const shown = await historyViewport(page);
     expect(
-      wholly(entryAt, shown),
-      `the history's first entry stood out of Details' view (${Math.round(entryAt.y)} px)`
+      wholly(entryAt, view),
+      `the history's first entry stood out of Details' view (${Math.round(entryAt.y)} px, the view ${Math.round(view.top)} to ${Math.round(view.bottom)})`
     ).toBe(true);
     const pointer = { x: entryAt.x + entryAt.width / 2, y: entryAt.y + entryAt.height / 2 };
     await page.mouse.move(pointer.x, pointer.y);
     await nextFrames(page);
-
-    // The issues waiting on this one land, Blocks grows above the control, and the hold keeps
-    // the control where it landed.
-    const blocks = detailsRow(page, PROPERTY_LABELS.blocks);
-    await grows(page, blocks, "Blocks", waiting.resolve, "Waiter 4:");
-
-    // The reader moves the focus off the control, to the Subscribers control above it in view,
-    // which ends the hold and scrolls nothing.
-    await page.keyboard.press("Shift+Tab");
-    await expect(collaboratorsControl(page)).not.toBeFocused();
-    await nextFrames(page);
-    // One read of the place the focus move left: the box has not moved since the hold's scroll,
-    // and the titles, which alone move it next, are still held. Details' box scrolls now that
-    // Blocks has grown, so its view is read again.
-    const view = await historyViewport(page);
-    const blockedBy = detailsRow(page, PROPERTY_LABELS.blocked_by);
-    const blockedAt = await boxOf(blockedBy, "Blocked by");
-    expect(
-      blockedAt.y + blockedAt.height <= view.top,
-      `Blocked by still reached into Details' view (its foot at ${Math.round(blockedAt.y + blockedAt.height)} px, the view from ${Math.round(view.top)}), so its growth is not above the view`
-    ).toBe(true);
     const onEntry = await page.evaluate(
       ({ x, y }) => document.elementFromPoint(x, y)?.closest("[data-history-entry]") !== null,
       pointer
     );
-    expect(onEntry, "the pointer no longer rests on an entry of the history").toBe(true);
-    const before = await boxOf(collaboratorsControl(page), "the Collaborators control");
-    expect(
-      wholly(before, view),
-      `the Collaborators control stood out of Details' view (${Math.round(before.y)} px, the view ${Math.round(view.top)} to ${Math.round(view.bottom)})`
-    ).toBe(true);
+    expect(onEntry, "the pointer does not rest on an entry of the history").toBe(true);
 
+    // One read of the place the wheel and the pointer left: the box has stood still since the
+    // wheel, and the titles, which alone move it next, are still held.
+    const before = await boxOf(entry, "the history's first entry");
     const grew = await grows(page, blockedBy, "Blocked by", titles.resolve, LAST_DRAWN_BLOCKER);
     // One read once the titles have landed and the half second in `grows` has passed.
-    const after = await boxOf(collaboratorsControl(page), "the Collaborators control");
+    const after = await boxOf(entry, "the history's first entry");
     expect(
       Math.abs(after.y - before.y) <= 1,
-      `after the hold ended, Blocked by grew ${Math.round(grew)} px above Details' view and moved the Collaborators control in it from ${Math.round(before.y)} px to ${Math.round(after.y)} px`
+      `after the hold ended, Blocked by grew ${Math.round(grew)} px above Details' view and moved the entry the pointer rests on from ${Math.round(before.y)} px to ${Math.round(after.y)} px`
     ).toBe(true);
   } finally {
     log.resolve();
-    waiting.resolve();
     titles.resolve();
     await context.close();
   }

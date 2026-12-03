@@ -832,7 +832,12 @@ export function IssueSidebarGroups({
       </SidebarGroup>
       <SidebarGroup id={REVIEW_GROUP_ID} title="Review">
         <div
-          className="flex min-w-0 flex-wrap items-center gap-2 text-sm"
+          // One control tall whatever it holds: the line that says it is loading, the words that
+          // say nobody has asked for an approval, or the chip and its two actions. The line gave
+          // way to "Not requested" on an issue with no approval and the sidebar below it moved
+          // up 16 px, which took every row in the reader's view with it at 390 px, where the
+          // sidebar is the page's one column (`issue-page-m.e2e.ts`'s wheel rows).
+          className="flex min-h-7 min-w-0 flex-wrap items-center gap-2 text-sm max-md:min-h-9"
           data-testid="issue-review"
           ref={reviewBox}
         >

@@ -154,8 +154,9 @@ const ANSWERS: readonly unknown[] = [
 
 /** The card's own words, which the page draws wherever it draws the card: the question and
  *  approval items of its Dashboard, and the cards of its margin (`ASK_CARD_SOURCES` in
- *  page-words.ts). Its head's Snooze and its state are the card's list's words, not the page's
- *  own chrome, so they join the page's words through this list alone. */
+ *  page-words.ts). Its head's Snooze, its state and the words of the thread it draws are the
+ *  card's list's words, not the page's own chrome, so they join the page's words through this
+ *  list alone. */
 const ASK_CARD: readonly unknown[] = [
   askBodyWords.ASK_APPROVAL_WORDS,
   askBodyWords.ASK_CARD_WORDS,
@@ -167,6 +168,7 @@ const ASK_CARD: readonly unknown[] = [
   askBodyWords.ASK_RECORD_WORDS,
   askBodyWords.ASK_SHARED_WORDS,
   askBodyWords.ASK_SNOOZE_WORDS,
+  askBodyWords.ASK_THREAD_WORDS,
 ];
 
 const WORD_SOURCES: readonly unknown[] = [...UNASKED, ...ANSWERS, ...ASK_CARD];

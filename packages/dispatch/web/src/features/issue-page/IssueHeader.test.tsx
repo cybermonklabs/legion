@@ -1058,6 +1058,14 @@ test("the header keeps an unrequested draft approval passive", async () => {
   }
 });
 
+/** The header's Status select, which names the status it holds ("Status Todo",
+ *  `IssuePropertiesRow.tsx`), so a case finds it by the label's own word in the header's state
+ *  line rather than by a name the status is part of. */
+async function statusSelect(): Promise<HTMLSelectElement> {
+  const stateActions = await screen.findByTestId("issue-state-actions");
+  return within(stateActions).getByRole("combobox", { name: /^Status\b/ }) as HTMLSelectElement;
+}
+
 test("the header closes an issue and reopens it into Backlog", async () => {
   const user = userEvent.setup();
   const restore = stubHeader(issue);
@@ -1071,7 +1079,7 @@ test("the header closes an issue and reopens it into Backlog", async () => {
   const view = renderHeader();
 
   try {
-    const openStatus = (await screen.findByLabelText("Status")) as HTMLSelectElement;
+    const openStatus = await statusSelect();
     expect([...openStatus.options].map((option) => option.value)).not.toContain("done");
 
     await openIssueActions();
@@ -1091,7 +1099,7 @@ test("the header closes an issue and reopens it into Backlog", async () => {
     });
 
     expect(await screen.findByText("This issue is closed.")).toBeTruthy();
-    const closedStatus = screen.getByLabelText("Status") as HTMLSelectElement;
+    const closedStatus = await statusSelect();
     expect(closedStatus.disabled).toBe(true);
     expect(closedStatus.value).toBe("done");
 
@@ -1114,7 +1122,7 @@ test("the header closes an issue and reopens it into Backlog", async () => {
     await waitFor(() =>
       expect(screen.queryByText("This issue is closed.")).not.toBeInTheDocument()
     );
-    expect(((await screen.findByLabelText("Status")) as HTMLSelectElement).value).toBe("backlog");
+    expect((await statusSelect()).value).toBe("backlog");
   } finally {
     view.unmount();
     patchIssue.mockRestore();
@@ -1132,7 +1140,7 @@ test("the header lets a human move a Todo issue to In progress", async () => {
   const view = renderHeader("/issues/CORE-1/conversation");
 
   try {
-    const status = (await screen.findByLabelText("Status")) as HTMLSelectElement;
+    const status = await statusSelect();
     expect(status.value).toBe("todo");
     expect(
       [...status.options].map((option) => ({ text: option.text, value: option.value }))
@@ -1332,16 +1340,16 @@ test("s is off while the status select is aria-disabled", async () => {
 
 // The header's focus keeper gives a control of the Request changes dialog, lost as the dialog
 // shuts, to the document's chip (`chipOfLostAction`). The dialog gives the focus back to the
-// header's Request changes as it shuts; once the request is answered the header draws neither
-// action, so the focus falls from the dialog's own control: its submit, which reads "Submitting…"
-// while the change request is written, its text box, which holds the reader's reason, or its
-// Cancel. The keeper reads only where the lost control stood, never its words: a control that
-// stood inside the box `ApprovalChip` draws the chip in - its two actions, and its dialogs'
-// submit, text box and Cancel - goes to that chip, whatever it reads, rather than to "Issue
-// actions". Where the reader sent a change request, the chip also hands the focus to itself once
-// the read after it removes Request changes (`ApprovalChip`), so the first three rows below hold
-// where the focus ends, whichever of the two moves it; the rows after them, where nothing was
-// sent, are the keeper's alone.
+// Review group's Request changes as it shuts, and the group keeps Approve and Request changes
+// for every approval that is no draft, the rule today's page holds and this one keeps (R13,
+// R31; `IssueSidebarGroups.tsx`'s `showApprovalActions`): an answered request leaves both
+// controls where they stood, so the control the dialog was opened from takes the focus back and
+// the keeper has nothing to hand over. The chip takes the focus where the action that was
+// pressed does go - Approve, which an approved document loses (`ApprovalChip`) - and where a
+// control of the dialog is lost with no action left to return it. The keeper reads only where
+// the lost control stood, never its words: a control that stood inside the box `ApprovalChip`
+// draws the chip in - its two actions, and its dialogs' submit, text box and Cancel - goes to
+// that chip, whatever it reads, rather than to "Issue actions" (rule 2).
 
 /** The reason each case types into the dialog: no action of the chip draws these words. */
 const CHANGE_REASON = "Name the rollback path.";
@@ -1422,6 +1430,16 @@ function documentChip(review: HTMLElement): HTMLElement {
   return chip;
 }
 
+/** The Review group's Request changes, the control each dialog below is opened from, found by
+ *  the words it draws (`ACTION_WORDS`) as the page's own readers find it. */
+function requestChangesAction(review: HTMLElement): HTMLElement {
+  const action = headerReviewActions(review).find((each) =>
+    ACTION_WORDS["request-changes"].test(each.textContent ?? "")
+  );
+  if (action === undefined) throw new Error("the Review group draws no Request changes");
+  return action;
+}
+
 /** Answers the issue's reads with the waiting request until the reader's change request lands,
  *  and with the answered request from then on, as the server does. The write lands once `landing`
  *  settles, at once unless a case holds it. Returns the spy of the review's write and what puts
@@ -1468,8 +1486,10 @@ test("a change request sent by Enter on the dialog's submit leaves the focus on 
       { reason: CHANGE_REASON, state: "changes_requested" },
       keyedAttempt
     );
-    expect(headerReviewActions(review)).toEqual([]);
-    await waitFor(() => expect(documentChip(review)).toHaveFocus());
+    // The group keeps both actions for an approval that is no draft (R13, R31), so the control
+    // the dialog was opened from is still drawn and the dialog gives the focus back to it.
+    expect(headerReviewActions(review).length).toBe(2);
+    await waitFor(() => expect(requestChangesAction(review)).toHaveFocus());
   } finally {
     view.unmount();
     restore();
@@ -1495,8 +1515,10 @@ test("a change request sent by Ctrl+Enter in the dialog's text box leaves the fo
       { reason: CHANGE_REASON, state: "changes_requested" },
       keyedAttempt
     );
-    expect(headerReviewActions(review)).toEqual([]);
-    await waitFor(() => expect(documentChip(review)).toHaveFocus());
+    // The group keeps both actions for an approval that is no draft (R13, R31), so the control
+    // the dialog was opened from is still drawn and the dialog gives the focus back to it.
+    expect(headerReviewActions(review).length).toBe(2);
+    await waitFor(() => expect(requestChangesAction(review)).toHaveFocus());
   } finally {
     view.unmount();
     restore();
@@ -1505,9 +1527,10 @@ test("a change request sent by Ctrl+Enter in the dialog's text box leaves the fo
 
 // Escape closes the dialog while its change request is written, and the write goes on: the dialog
 // gives the focus back to the Review group's Request changes, which refuses a press until the
-// write lands and its read is drawn. That read answers the request, so Request changes goes with
-// the focus on it, and the focus must reach the document's chip, not "Issue actions" or the body.
-test("a change request closed by Escape while its write is out leaves the focus on the document's chip once the answer removes Request changes", async () => {
+// write lands and its read is drawn. That read answers the request, and the group keeps both
+// actions for an approval that is no draft (R13, R31), so Request changes takes a press again
+// and keeps the focus, which reaches neither "Issue actions" nor the body.
+test("a change request closed by Escape while its write is out leaves the focus on the Review group's Request changes, which takes a press again once the answer lands", async () => {
   const user = userEvent.setup();
   const landing = Promise.withResolvers<void>();
   const { createArtifactReview, restore } = answerChangeRequest(landing.promise);
@@ -1516,9 +1539,7 @@ test("a change request closed by Escape while its write is out leaves the focus 
   try {
     const { dialog, review } = await openRequestChanges(user);
     expect(headerReviewActions(review).length).toBe(2);
-    const requestChanges = headerReviewActions(review).find((action) =>
-      ACTION_WORDS["request-changes"].test(action.textContent ?? "")
-    );
+    const requestChanges = requestChangesAction(review);
     const submit = within(dialog).getByRole("button", { name: "Request changes" });
     act(() => submit.focus());
     await user.keyboard("{Enter}");
@@ -1539,14 +1560,15 @@ test("a change request closed by Escape while its write is out leaves the focus 
     expect(requestChanges).toHaveAttribute("aria-disabled", "true");
     expect(createArtifactReview).toHaveBeenCalledTimes(1);
 
-    // The write lands, and the issue's read after it answers the request: the group draws
-    // neither action, and the focus is on the document's chip.
+    // The write lands, and the issue's read after it answers the request: both actions stay,
+    // and Request changes, no longer refused, keeps the focus the dialog gave back to it.
     await act(async () => {
       landing.resolve();
       await landing.promise;
     });
-    await waitFor(() => expect(headerReviewActions(review)).toEqual([]));
-    await waitFor(() => expect(documentChip(review)).toHaveFocus());
+    await waitFor(() => expect(requestChangesAction(review)).not.toHaveAttribute("aria-disabled"));
+    expect(headerReviewActions(review).length).toBe(2);
+    expect(requestChangesAction(review)).toHaveFocus();
     expect(createArtifactReview).toHaveBeenCalledTimes(1);
   } finally {
     // A case that fails while the write is held still lets it land before the header goes.
@@ -1557,11 +1579,13 @@ test("a change request closed by Escape while its write is out leaves the focus 
 });
 
 // Another reviewer answers the request while the reader's dialog is open, so the issue's read
-// draws no request: the Review group's two actions go and the dialog stays. The reader then shuts
-// it, by its Cancel, pressed by Enter, or by Escape in its text box. Nothing was sent, so the chip
-// has no hand-over of its own to make, and the page's keeper alone puts the focus anywhere.
+// draws no request and its approval is given: Approve goes with it, as the chip draws none for an
+// approved document, and Request changes stays, since the group keeps it for every approval that
+// is no draft (R13, R31). The reader then shuts the dialog, by its Cancel, pressed by Enter, or
+// by Escape in its text box. Nothing was sent, so the chip has no hand-over of its own to make,
+// and the dialog gives the focus back to the control it was opened from.
 test.each(["Cancel", "Escape"])(
-  "the Request changes dialog shut by %s after its request was answered elsewhere leaves the focus on the document's chip",
+  "the Request changes dialog shut by %s after its request was answered elsewhere leaves the focus on the Review group's Request changes",
   async (shutBy) => {
     const user = userEvent.setup();
     const restore = stubHeader(awaitingApprovalIssue());
@@ -1579,7 +1603,7 @@ test.each(["Cancel", "Escape"])(
         // The ask's event refreshes the open asks the header's count and its actions read too.
         queryClient.setQueryData(["asks", "CORE-1", "open"], []);
       });
-      await waitFor(() => expect(headerReviewActions(review)).toEqual([]));
+      await waitFor(() => expect(headerReviewActions(review).length).toBe(1));
       expect(dialog).toBeInTheDocument();
 
       if (shutBy === "Cancel") {
@@ -1592,7 +1616,7 @@ test.each(["Cancel", "Escape"])(
       }
 
       await waitFor(() => expect(dialog).not.toBeInTheDocument());
-      await waitFor(() => expect(documentChip(review)).toHaveFocus());
+      await waitFor(() => expect(requestChangesAction(review)).toHaveFocus());
     } finally {
       view.unmount();
       restore();
@@ -1624,7 +1648,9 @@ test.each(["waits on the reader", "is answered"])(
       // the chip is awaited before it is read.
       await waitFor(() => documentChip(review));
       const chip = documentChip(review);
-      expect(headerReviewActions(review).length).toBe(request === "is answered" ? 0 : 2);
+      // An approved document keeps Request changes and loses Approve (`ApprovalChip`); a
+      // request that waits keeps both (R13, R31).
+      expect(headerReviewActions(review).length).toBe(request === "is answered" ? 1 : 2);
       act(() => status.focus());
       act(() => {
         queryClient.setQueryData<IssueDetails>(["issue", "CORE-1"], {
@@ -2644,7 +2670,7 @@ test("a title an edit ended with nothing typed while its write was out stays the
     await screen.findByText("Could not update this issue.");
     expect(heading).toHaveTextContent(/^Review the plan$/);
 
-    await user.selectOptions(screen.getByLabelText("Status"), "in_progress");
+    await user.selectOptions(await statusSelect(), "in_progress");
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-1", { status: "in_progress" }, keyedAttempt)
     );
@@ -2688,7 +2714,7 @@ test("a title draft the reader never touched takes the title a status pick's wri
 
   try {
     const heading = await screen.findByRole("heading", { level: 1, name: issue.title });
-    await user.selectOptions(await screen.findByLabelText("Status"), "in_progress");
+    await user.selectOptions(await statusSelect(), "in_progress");
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-1", { status: "in_progress" }, keyedAttempt)
     );
@@ -2724,7 +2750,7 @@ test("a status pick that lands while a title saved after it waits behind it leav
   const view = renderHeader("/issues/CORE-1", queryClient);
 
   try {
-    await user.selectOptions(await screen.findByLabelText("Status"), "in_progress");
+    await user.selectOptions(await statusSelect(), "in_progress");
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-1", { status: "in_progress" }, keyedAttempt)
     );
