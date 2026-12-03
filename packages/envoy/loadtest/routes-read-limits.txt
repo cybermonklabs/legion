@@ -1,0 +1,179 @@
+# Baseline: dispatch://INFRA-7159/artifact/mix-2026-11-30-json@v1
+# Largest paths: dispatch://INFRA-7291/artifact/census-output-txt (153 ask, 5 comment, 392 issue asks).
+# Weights are the daily shares, with 8640 for each zero-baseline line (1 request/s at 10x).
+# Zero-baseline floor: dispatch://INFRA-7291/comment/149152f3-b19e-4be7-a6dc-9fdfe85a3efc
+# Positive rows total 889,692 requests/day, or 102.9736 requests/s at 10x, plus three floors.
+
+# route=GET /api/v1/artifacts/{id}/asks
+# requests_per_day=3570
+3570 agent agent GET /api/v1/artifacts/{doc_id}/asks
+# requests_per_day=60
+60 browser person GET /api/v1/artifacts/{doc_id}/asks trees
+
+# route=GET /api/v1/artifacts/{id}/subscribers
+# requests_per_day=14
+14 browser person GET /api/v1/artifacts/{doc_id}/subscribers trees
+
+# route=GET /api/v1/asks/open
+# requests_per_day=10582.5
+10582.5 agent agent GET /api/v1/asks/open?project={project}
+# requests_per_day=10582.5
+10582.5 agent agent GET /api/v1/asks/open?author_session=ses-ask-seed
+
+# route=GET /api/v1/asks/{id}
+# requests_per_day=9165
+9165 agent agent GET /api/v1/asks/{ask_id}
+# requests_per_day=169062
+169062 browser person GET /api/v1/asks/{ask_id} trees
+# requests_per_day=153
+153 browser person GET /api/v1/asks/{largest_ask_id} trees
+
+# route=GET /api/v1/comments/{id}
+# requests_per_day=53280
+53280 agent agent GET /api/v1/comments/{comment_id}
+# requests_per_day=82135
+82135 browser person GET /api/v1/comments/{comment_id} trees
+# requests_per_day=5
+5 browser person GET /api/v1/comments/{largest_comment_id} trees
+
+# route=GET /api/v1/inbox
+# requests_per_day=345
+345 agent agent GET /api/v1/inbox
+# requests_per_day=11630
+11630 browser person GET /api/v1/inbox trees
+# requests_per_day=345
+345 cli person GET /api/v1/inbox?assignee=me
+# requests_per_day=11630
+11630 browser person GET /api/v1/inbox?assignee=me trees
+# requests_per_day=345
+345 agent agent GET /api/v1/inbox?project={project}
+# requests_per_day=11630
+11630 browser person GET /api/v1/inbox?project={project} trees
+
+# route=GET /api/v1/issues/{key}/asks
+# requests_per_day=9325
+9325 agent agent GET /api/v1/issues/{key}/asks
+# requests_per_day=7125
+7125 browser person GET /api/v1/issues/{key}/asks trees
+# requests_per_day=9325
+9325 agent agent GET /api/v1/issues/{key}/asks?thread=1
+# requests_per_day=6733
+6733 browser person GET /api/v1/issues/{key}/asks?thread=1 trees
+# requests_per_day=392
+392 browser person GET /api/v1/issues/{largest_asks_key}/asks?thread=1 trees
+# requests_per_day=9325
+9325 agent agent GET /api/v1/issues/{key}/asks?thread=1&order=activity
+# requests_per_day=7125
+7125 browser person GET /api/v1/issues/{key}/asks?thread=1&order=activity trees
+
+# route=GET /api/v1/issues/{key}/subscribers
+# requests_per_day=45
+45 cli person GET /api/v1/issues/{key}/subscribers
+# requests_per_day=11550
+11550 browser person GET /api/v1/issues/{key}/subscribers trees
+
+# route=GET /api/v1/me/replies
+# requests_per_day=315
+315 cli person GET /api/v1/me/replies
+# requests_per_day=13505
+13505 browser person GET /api/v1/me/replies trees
+# requests_per_day=315
+315 cli person GET /api/v1/me/replies?limit=50
+# requests_per_day=13505
+13505 browser person GET /api/v1/me/replies?limit=50 trees
+# requests_per_day=315
+315 cli person GET /api/v1/me/replies?kind=reply,agent&limit=50
+# requests_per_day=13505
+13505 browser person GET /api/v1/me/replies?kind=reply,agent&limit=50 trees
+
+# route=GET /api/v1/references
+# requests_per_day=333540.3
+333540.3 agent agent GET /api/v1/references?to={ref_target}
+# requests_per_day=70695
+70695 browser person GET /api/v1/references?to={ref_target} trees
+# requests_per_day=412.485
+412.485 agent agent GET /api/v1/references?to={largest_ref_1}
+# requests_per_day=412.485
+412.485 agent agent GET /api/v1/references?to={largest_ref_2}
+# requests_per_day=412.485
+412.485 agent agent GET /api/v1/references?to={largest_ref_3}
+# requests_per_day=412.485
+412.485 agent agent GET /api/v1/references?to={largest_ref_4}
+# requests_per_day=412.485
+412.485 agent agent GET /api/v1/references?to={largest_ref_5}
+# requests_per_day=412.485
+412.485 agent agent GET /api/v1/references?to={largest_ref_6}
+# requests_per_day=412.485
+412.485 agent agent GET /api/v1/references?to={largest_ref_7}
+# requests_per_day=412.485
+412.485 agent agent GET /api/v1/references?to={largest_ref_8}
+# requests_per_day=412.485
+412.485 agent agent GET /api/v1/references?to={largest_ref_9}
+# requests_per_day=412.485
+412.485 agent agent GET /api/v1/references?to={largest_ref_10}
+# requests_per_day=412.485
+412.485 agent agent GET /api/v1/references?to={largest_ref_11}
+# requests_per_day=412.485
+412.485 agent agent GET /api/v1/references?to={largest_ref_12}
+# requests_per_day=412.485
+412.485 agent agent GET /api/v1/references?to={largest_ref_13}
+# requests_per_day=412.485
+412.485 agent agent GET /api/v1/references?to={largest_ref_14}
+# requests_per_day=412.485
+412.485 agent agent GET /api/v1/references?to={largest_ref_15}
+# requests_per_day=412.485
+412.485 agent agent GET /api/v1/references?to={largest_ref_16}
+# requests_per_day=412.485
+412.485 agent agent GET /api/v1/references?to={largest_ref_17}
+# requests_per_day=412.485
+412.485 agent agent GET /api/v1/references?to={largest_ref_18}
+# requests_per_day=412.485
+412.485 agent agent GET /api/v1/references?to={largest_ref_19}
+# requests_per_day=412.485
+412.485 agent agent GET /api/v1/references?to={largest_ref_20}
+
+# route=GET /api/v2/artifacts/{id}/asks
+# requests_per_day=3.5
+3.5 agent agent GET /api/v2/artifacts/{doc_id}/asks
+# requests_per_day=3.5
+3.5 agent agent GET /api/v2/artifacts/{doc_id}/asks?include=thread
+
+# route=GET /api/v2/artifacts/{id}/subscribers
+# requests_per_day=0
+8640 cli person GET /api/v2/artifacts/{doc_id}/subscribers
+
+# route=GET /api/v2/asks
+# requests_per_day=16.5
+16.5 agent agent GET /api/v2/asks?state=open&include=thread
+# requests_per_day=16.5
+16.5 cli person GET /api/v2/asks?state=open&include=thread&waiting_on=me
+
+# route=GET /api/v2/asks/{id}
+# requests_per_day=13.5
+13.5 agent agent GET /api/v2/asks/{ask_id}
+# requests_per_day=13.5
+13.5 agent agent GET /api/v2/asks/{ask_id}?include=thread
+
+# route=GET /api/v2/comments/{id}
+# requests_per_day=6
+6 agent agent GET /api/v2/comments/{comment_id}
+# requests_per_day=6
+6 agent agent GET /api/v2/comments/{comment_id}?include=blocks
+
+# route=GET /api/v2/issues/{key}/asks
+# requests_per_day=7
+7 agent agent GET /api/v2/issues/{key}/asks
+# requests_per_day=7
+7 agent agent GET /api/v2/issues/{key}/asks?include=thread
+
+# route=GET /api/v2/issues/{key}/subscribers
+# requests_per_day=0
+8640 cli person GET /api/v2/issues/{key}/subscribers
+
+# route=GET /api/v2/me/threads
+# requests_per_day=0
+8640 cli person GET /api/v2/me/threads?kind=reply,agent
+
+# route=GET /api/v2/references
+# requests_per_day=175
+175 agent agent GET /api/v2/references?to={ref_target}

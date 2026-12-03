@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -77,6 +78,30 @@ func (c *Client) Unsubscribe(ctx context.Context, release listenerwire.Unsubscri
 // SessionsRoute is the listener's session-list route, which Sessions reads and the stack check's
 // refusals name.
 const SessionsRoute = "/v1/sessions"
+
+// EndSession removes the live registration without removing its interests. The listener's
+// reaper decides when the interest row goes or becomes stopped.
+func (c *Client) EndSession(ctx context.Context, id string) error {
+	path := c.URL + SessionsRoute + "/" + url.PathEscape(id)
+	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, path, nil)
+	if err != nil {
+		return err
+	}
+	c.authorize(req)
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return &Refusal{URL: path, Status: resp.StatusCode, Body: body}
+	}
+	return nil
+}
 
 // Sessions reads GET /v1/sessions and answers its status and up to 1 MiB of its body, decoding
 // nothing: the stack check asks only whether the listener answers its token and refuses another.

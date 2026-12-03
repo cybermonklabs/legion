@@ -1,0 +1,32 @@
+# Supplemental only: routes with fewer than 1000 expected requests in 30 minutes at the judged rate.
+# Each route's weights sum to 1 request/s. See routes-read-limits.txt for the baseline.
+
+# route=GET /api/v1/artifacts/{id}/asks
+0.98347107438 agent agent GET /api/v1/artifacts/{doc_id}/asks
+0.01652892562 browser person GET /api/v1/artifacts/{doc_id}/asks trees
+
+# route=GET /api/v1/artifacts/{id}/subscribers
+1 browser person GET /api/v1/artifacts/{doc_id}/subscribers trees
+
+# route=GET /api/v2/artifacts/{id}/asks
+0.5 agent agent GET /api/v2/artifacts/{doc_id}/asks
+0.5 agent agent GET /api/v2/artifacts/{doc_id}/asks?include=thread
+
+# route=GET /api/v2/asks
+0.5 agent agent GET /api/v2/asks?state=open&include=thread
+0.5 cli person GET /api/v2/asks?state=open&include=thread&waiting_on=me
+
+# route=GET /api/v2/asks/{id}
+0.5 agent agent GET /api/v2/asks/{ask_id}
+0.5 agent agent GET /api/v2/asks/{ask_id}?include=thread
+
+# route=GET /api/v2/comments/{id}
+0.5 agent agent GET /api/v2/comments/{comment_id}
+0.5 agent agent GET /api/v2/comments/{comment_id}?include=blocks
+
+# route=GET /api/v2/issues/{key}/asks
+0.5 agent agent GET /api/v2/issues/{key}/asks
+0.5 agent agent GET /api/v2/issues/{key}/asks?include=thread
+
+# route=GET /api/v2/references
+1 agent agent GET /api/v2/references?to={ref_target}

@@ -23,6 +23,12 @@ func TestEveryCallSendsTheBearerOnlyWhenThereIsOne(t *testing.T) {
 			headers[route] = append(headers[route], "<none>")
 		}
 		mu.Unlock()
+		if route == SessionsRoute+"/ses_a" {
+			if r.Method != http.MethodDelete {
+				t.Errorf("end session: got %s, want DELETE", r.Method)
+			}
+			return
+		}
 		if r.Method == http.MethodGet {
 			_, _ = w.Write([]byte(`[]`))
 			return
@@ -42,6 +48,9 @@ func TestEveryCallSendsTheBearerOnlyWhenThereIsOne(t *testing.T) {
 		if _, err := client.Unsubscribe(ctx, listenerwire.UnsubscribeRequest{SessionID: "ses_a"}); err != nil {
 			t.Fatalf("unsubscribe: %v", err)
 		}
+		if err := client.EndSession(ctx, "ses_a"); err != nil {
+			t.Fatalf("end session: %v", err)
+		}
 		if _, _, err := client.Sessions(ctx); err != nil {
 			t.Fatalf("sessions: %v", err)
 		}
@@ -56,7 +65,7 @@ func TestEveryCallSendsTheBearerOnlyWhenThereIsOne(t *testing.T) {
 	defer mu.Unlock()
 	for _, route := range []string{
 		"/v1/interests/subscribe", "/v1/messages/publish", "/v1/interests/unsubscribe",
-		SessionsRoute, SessionsRoute + "?include=unresponsive", "/v1/interests/",
+		SessionsRoute, SessionsRoute + "/ses_a", SessionsRoute + "?include=unresponsive", "/v1/interests/",
 	} {
 		got := headers[route]
 		if len(got) != 2 || got[0] != "<none>" || got[1] != "Bearer stack-token" {

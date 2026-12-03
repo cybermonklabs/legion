@@ -32,6 +32,12 @@
 #   stack.sh restart-dispatch
 #                           stop Dispatch by its pid and start it again as the last reset or seed did
 #                           (same environment, its log appended), wait for /healthz, record the new pid.
+#   stack.sh cold-restart   stop Dispatch and Postgres, evict Postgres's data files from the page
+#                           cache, and restart both without resetting NATS or the listener.
+#   stack.sh pg-statements create|reset|table
+#                           create the pg_stat_statements extension in dispatch, reset its counters,
+#                           or print its dispatch database rows as CSV. Start Postgres with
+#                           LOADTEST_PG_STAT_STATEMENTS=1 before using these commands.
 #   stack.sh stop [NAME...] stop dispatch, envoy_proxy, listener, nats, proxy and postgres (or the named
 #                           ones).
 #   stack.sh status         the stack's ports and the stack.json that records them; each process:
@@ -147,9 +153,9 @@ PGSERVER_VERSION=0.1.4
 # btree_gin is a contrib extension Dispatch's migrations create (20261125125703_btree_gin.up.sql),
 # and the pgserver wheel builds its Postgres with pgvector and no contrib. So setup builds it from
 # PostgreSQL's own source of the wheel's version (16.2, tag REL_16_2), each file checked against
-# the sha256 below, with the wheel's compiler, flags and server headers (install_btree_gin).
+# the sha256 below, with the wheel's compiler, flags and server headers (install_pg_extension).
 PGSERVER_POSTGRES='postgres (PostgreSQL) 16.2'
-BTREE_GIN_SOURCE=https://raw.githubusercontent.com/postgres/postgres/REL_16_2/contrib/btree_gin
+PG_EXTENSION_SOURCE=https://raw.githubusercontent.com/postgres/postgres/REL_16_2/contrib
 BTREE_GIN_FILES=(
   "btree_gin.c 658f37a03f5cfafec49b8989deead8596a0decf95d9517592352502168373469"
   "btree_gin.control ba6ceeda8de05adc0145a152178fc96a84ef7d21b4347af36f8c644542c94bcd"
@@ -157,6 +163,17 @@ BTREE_GIN_FILES=(
   "btree_gin--1.0--1.1.sql c81798c7433e3286af13d5b876c0640e0f6cbe7fae25275b86511500ba5d8879"
   "btree_gin--1.1--1.2.sql 6a3c43f4d8e91802f205b1c0ee330eadbb23372b1ff86e2954bb1ea3dd412f42"
   "btree_gin--1.2--1.3.sql 7a159af1a74eb2202be19c5a6383720a08e65ded58d4b2393cca56fe8c34cd35"
+)
+PG_STAT_STATEMENTS_FILES=(
+  "pg_stat_statements.c 08980ad06c0e2a235aa03a91ba77c85f6d8fb0a518ba02cd05d1029294af285d"
+  "pg_stat_statements.control beb5e1d882be0e612f7313b05df6e3cae4283db0fa68ddede3296140be2e3976"
+  "pg_stat_statements--1.4.sql 2bf423c3cebe2fcce8ac589f4b12cbdd6c4e678520d5d8bd76bbf21d7d86a185"
+  "pg_stat_statements--1.4--1.5.sql 2f0256a0f057d6bbf62fec58045f06e31974d8d391f553b6ba48fb8583962b86"
+  "pg_stat_statements--1.5--1.6.sql 7c537b11d4bb551208b8f61ecc240ab8af9ba779b76fbd653bd12f38bfe28dc6"
+  "pg_stat_statements--1.6--1.7.sql 7a5ffffffbff4eab6dff365f8cdb63fd5b675674e2ab52a53adf705aec45fc73"
+  "pg_stat_statements--1.7--1.8.sql 049ebb696bfbd46fe5b9695a3b44aa6f4059e360e1edd2c047f9c0a0d5f619dd"
+  "pg_stat_statements--1.8--1.9.sql 56b838f8d2eb7dcad313370d656fc6a8d886574e93ddc1d942c6d9af85b89d57"
+  "pg_stat_statements--1.9--1.10.sql cfb235d790cceb4bb64dc1e23211114324a978b6ea874fe143bf6acc64bc6171"
 )
 PPROF_OVERLAY=$here/zz_loadtest_pprof.go.txt
 # The binaries a dispatch process may run: the stack's own and the replay seed's two builds.
@@ -202,6 +219,8 @@ loadgen_env() {
   printf '%s\n' "${base_env[@]:1}" "PATH=$path" "LOADTEST_ROOT=$ROOT" "LOADTEST_STACK_SH=$here/stack.sh"
   [ -z "${LOADTEST_LOCK_TOKEN:-}" ] || printf '%s\n' "LOADTEST_LOCK_TOKEN=$LOADTEST_LOCK_TOKEN"
   [ -z "${LOADTEST_NO_RESUME:-}" ] || printf '%s\n' "LOADTEST_NO_RESUME=$LOADTEST_NO_RESUME"
+  [ -z "${LOADTEST_LISTENER_CENSUS:-}" ] || printf '%s\n' "LOADTEST_LISTENER_CENSUS=$LOADTEST_LISTENER_CENSUS"
+  [ -z "${LOADTEST_GOMAXPROCS:-}" ] || printf '%s\n' "LOADTEST_GOMAXPROCS=$LOADTEST_GOMAXPROCS"
   [ -z "${LOADTEST_SERVER_CPUS:-}" ] ||
     printf '%s\n' "LOADTEST_SERVER_CPUS=$LOADTEST_SERVER_CPUS" "LOADTEST_SERVER_CPU_COUNT=$(server_cpu_count)"
   [ -z "${LOADTEST_GENERATOR_CPUS:-}" ] || printf '%s\n' "LOADTEST_GENERATOR_CPUS=$LOADTEST_GENERATOR_CPUS"
@@ -511,13 +530,23 @@ ports_of() {
 }
 
 start_postgres() {
-  running postgres && return 0
+  local stats=${1:-${LOADTEST_PG_STAT_STATEMENTS:-0}} settings=()
+  if running postgres; then
+    if [ "$stats" = 1 ] && [[ $(sql postgres 'show shared_preload_libraries') != *pg_stat_statements* ]]; then
+      die "Postgres is running without pg_stat_statements; stop the stack before starting it with LOADTEST_PG_STAT_STATEMENTS=1"
+    fi
+    return 0
+  fi
+  if [ "$stats" = 1 ]; then
+    settings=(-c shared_preload_libraries=pg_stat_statements -c pg_stat_statements.track=all)
+  fi
   check_port postgres postgres
   local log=$LOGS/postgres.out
   # The postmaster takes its port on the command line, so a changed LOADTEST_PG_PORT needs no initdb.
-  spawn postgres "$log" base_env "$PGBIN/postgres" -D "$PGDATA" -p "$(port postgres)"
+  spawn postgres "$log" base_env "$PGBIN/postgres" -D "$PGDATA" -p "$(port postgres)" "${settings[@]}"
   wait_for "Postgres to accept connections" 60 postgres "$log" sql postgres 'select 1'
   set_pid postgres "$(pid_of postgres)"
+  stack_set '.pg_stat_statements = ($on == "1")' --arg on "$stats"
   note "postgres pid $(pid_of postgres) on 127.0.0.1:$(port postgres)"
 }
 
@@ -633,6 +662,8 @@ start_dispatch() {
 # with the given Postgres path and listener path, record them, its log and its pid in stack.json
 # (restart-dispatch starts it again from that record), and wait up to SECONDS for /healthz.
 launch_dispatch() {
+  local env_file=${8-${LOADTEST_DISPATCH_ENV:-}}
+  if [ -n "$env_file" ] && [[ $env_file != /* ]]; then env_file=$PWD/$env_file; fi
   local log=$1 direct=$2 rtt=$3 binary=$4 db=$5 healthz_seconds=$6 append=()
   [ "${7:-}" = --append ] && append=(--append)
   local procs
@@ -687,19 +718,19 @@ launch_dispatch() {
   # how the spec-loop stack points Dispatch at `loadgen stub-embed` (DISPATCH_EMBEDDER=azure, the
   # DISPATCH_AZURE_* settings and SSL_CERT_FILE for the stub's own certificate). It is a file
   # rather than a variable so a key never reaches another process's argv or environment listing.
-  if [ -n "${LOADTEST_DISPATCH_ENV:-}" ]; then
-    [ -r "$LOADTEST_DISPATCH_ENV" ] || die "LOADTEST_DISPATCH_ENV=$LOADTEST_DISPATCH_ENV is not readable"
+  if [ -n "$env_file" ]; then
+    [ -r "$env_file" ] || die "LOADTEST_DISPATCH_ENV=$env_file is not readable"
     local line
     while IFS= read -r line; do
       case $line in '' | '#'*) continue ;; esac
-      [ "${line%%=*}" != "$line" ] || die "LOADTEST_DISPATCH_ENV=$LOADTEST_DISPATCH_ENV holds a line that is not NAME=value: $line"
+      [ "${line%%=*}" != "$line" ] || die "LOADTEST_DISPATCH_ENV=$env_file holds a line that is not NAME=value: $line"
       dispatch_env+=("$line")
-    done <"$LOADTEST_DISPATCH_ENV"
+    done <"$env_file"
   fi
   spawn "${append[@]}" dispatch "$log" dispatch_env "$binary"
   set_pid dispatch "$(pid_of dispatch)"
-  stack_set '.pg_direct = $d | .envoy_rtt = $r | .dispatch_log = $l | .dispatch_binary = $b | .dispatch_db = $db | .dispatch_healthz_seconds = $s' \
-    --argjson d "$direct" --arg r "$rtt" --arg l "$log" --arg b "$binary" --arg db "$db" --argjson s "$healthz_seconds"
+  stack_set '.pg_direct = $d | .envoy_rtt = $r | .dispatch_log = $l | .dispatch_binary = $b | .dispatch_db = $db | .dispatch_healthz_seconds = $s | .dispatch_env_file = $e' \
+    --argjson d "$direct" --arg r "$rtt" --arg l "$log" --arg b "$binary" --arg db "$db" --argjson s "$healthz_seconds" --arg e "$env_file"
   wait_for "Dispatch /healthz to report ok and NATS" "$healthz_seconds" dispatch "$log" dispatch_healthy
   note "dispatch pid $(pid_of dispatch) ($binary, database $db, GOMAXPROCS $procs) on 127.0.0.1:$(port dispatch), pprof $(port pprof), metrics $(port metrics), postgres via port $pg_port, listener via port $envoy_port; log $log"
 }
@@ -785,31 +816,31 @@ build_dispatch_at() {
     "$patch_name" "$patch_sha" "$overlay"
 }
 
-# install_btree_gin builds btree_gin into the pgserver install where it is not there yet (the
-# comment on BTREE_GIN_FILES says why), and refuses a Postgres of another version, whose
-# headers the pinned source does not match.
-install_btree_gin() {
-  local share lib cc src entry name sum
+# install_pg_extension builds a missing extension from the pinned source matching the wheel's
+# headers. Every file is checked before compilation or installation.
+install_pg_extension() {
+  local extension=$1 share lib cc src entry name sum
+  shift
   share=$("$PGBIN/pg_config" --sharedir)/extension
   lib=$("$PGBIN/pg_config" --pkglibdir)
-  [ -f "$share/btree_gin.control" ] && [ -f "$lib/btree_gin.so" ] && return 0
+  [ -f "$share/$extension.control" ] && [ -f "$lib/$extension.so" ] && return 0
   [ "$("$PGBIN/postgres" --version)" = "$PGSERVER_POSTGRES" ] ||
-    die "btree_gin's pinned source is for $PGSERVER_POSTGRES, and $PGBIN/postgres is $("$PGBIN/postgres" --version)"
+    die "$extension's pinned source is for $PGSERVER_POSTGRES, and $PGBIN/postgres is $("$PGBIN/postgres" --version)"
   cc=$("$PGBIN/pg_config" --cc)
-  command -v "$cc" >/dev/null || die "$cc is required (btree_gin is built from PostgreSQL's source)"
-  src=$PGDIR/btree_gin-16.2
+  command -v "$cc" >/dev/null || die "$cc is required ($extension is built from PostgreSQL's source)"
+  src=$PGDIR/$extension-16.2
   mkdir -p -- "$src"
-  for entry in "${BTREE_GIN_FILES[@]}"; do
+  for entry in "$@"; do
     read -r name sum <<<"$entry"
-    curl -fsSL --max-time 60 -o "$src/$name" "$BTREE_GIN_SOURCE/$name" || die "fetch $BTREE_GIN_SOURCE/$name"
+    curl -fsSL --max-time 60 -o "$src/$name" "$PG_EXTENSION_SOURCE/$extension/$name" || die "fetch $PG_EXTENSION_SOURCE/$extension/$name"
     printf '%s  %s\n' "$sum" "$src/$name" | sha256sum -c --quiet - || die "$src/$name does not match its pinned sha256"
   done
-  note "building btree_gin from PostgreSQL 16.2's source into $lib"
+  note "building $extension from PostgreSQL 16.2's source into $lib"
   # shellcheck disable=SC2046 # pg_config prints the wheel's flags as one list of words.
   "$cc" $("$PGBIN/pg_config" --cflags) $("$PGBIN/pg_config" --cflags_sl) -I"$("$PGBIN/pg_config" --includedir-server)" \
-    -shared -o "$lib/btree_gin.so" "$src/btree_gin.c" >"$LOGS/btree_gin.out" 2>&1 ||
-    die "building btree_gin failed; see $LOGS/btree_gin.out"
-  cp -- "$src/btree_gin.control" "$src"/btree_gin--*.sql "$share/"
+    -shared -o "$lib/$extension.so" "$src/$extension.c" -lm >"$LOGS/$extension.out" 2>&1 ||
+    die "building $extension failed; see $LOGS/$extension.out"
+  cp -- "$src/$extension.control" "$src"/*.sql "$share/"
 }
 
 # ---- commands ----------------------------------------------------------------------------------------
@@ -868,7 +899,10 @@ cmd_setup() {
     uv pip install -q --python "$PGDIR/venv/bin/python" "pgserver==$PGSERVER_VERSION"
     [ -x "$PGBIN/postgres" ] || die "pgserver $PGSERVER_VERSION installed no $PGBIN/postgres"
   fi
-  install_btree_gin
+  install_pg_extension btree_gin "${BTREE_GIN_FILES[@]}"
+  if [ "${LOADTEST_PG_STAT_STATEMENTS:-0}" = 1 ]; then
+    install_pg_extension pg_stat_statements "${PG_STAT_STATEMENTS_FILES[@]}"
+  fi
   note "$("$PGBIN/postgres" --version)"
 
   if [ ! -f "$PGDATA/PG_VERSION" ]; then
@@ -1106,13 +1140,12 @@ cmd_reset() {
   start_dispatch "$log"
 }
 
-# cmd_restart_dispatch stops the running Dispatch by its pid and starts it again the way the last
-# reset (or seed) started it: the binary, the database, the Postgres path, the listener path and
-# the log that stack.json recorded, the log appended. The listener's latency proxy, when there is
-# one, keeps running.
+# Restart Dispatch as the last reset (or seed) started it, appending to the same log. In the
+# cold form also restart Postgres on the same data after dropping the cache of its data files.
 cmd_restart_dispatch() {
+  local command=${1:-restart-dispatch}
   need_stack
-  local old log direct rtt binary db healthz started=$SECONDS
+  local old log direct rtt binary db healthz env_file stats started=$SECONDS
   old=$(pid_of dispatch) || die "Dispatch is not running; stack.sh reset starts it"
   log=$(jq -r '.dispatch_log // empty' "$STACK")
   [ -n "$log" ] || die "$STACK records no dispatch_log; stack.sh reset starts Dispatch with one"
@@ -1121,10 +1154,36 @@ cmd_restart_dispatch() {
   binary=$(jq -r --arg d "$BIN/envoy-dispatch" '.dispatch_binary // $d' "$STACK")
   db=$(jq -r '.dispatch_db // "dispatch"' "$STACK")
   healthz=$(jq -r '.dispatch_healthz_seconds // 120' "$STACK")
+  env_file=$(jq -r '.dispatch_env_file // empty' "$STACK")
   stop_one dispatch
-  printf '\nstack.sh: restart-dispatch: pid %s stopped at %s; starting again\n\n' "$old" "$(date -u +%FT%T.%3NZ)" >>"$log"
-  launch_dispatch "$log" "$direct" "$rtt" "$binary" "$db" "$healthz" --append
-  note "restart-dispatch: pid $old -> $(pid_of dispatch) in $((SECONDS - started)) s"
+  if [ "$command" = cold-restart ]; then
+    running postgres || die "Postgres is not running; stack.sh start first"
+    stats=$(jq -r 'if .pg_stat_statements then 1 else 0 end' "$STACK")
+    stop_one postgres
+    # find propagates a failing batch; don't report a cold start after a failed eviction.
+    find "$PGDATA" -type f -exec bash -c '
+      for file; do dd "if=$file" iflag=nocache count=0 status=none || exit; done
+    ' bash {} +
+    start_postgres "$stats"
+  fi
+  printf '\nstack.sh: %s: pid %s stopped at %s; starting again\n\n' "$command" "$old" "$(date -u +%FT%T.%3NZ)" >>"$log"
+  launch_dispatch "$log" "$direct" "$rtt" "$binary" "$db" "$healthz" --append "$env_file"
+  note "$command: pid $old -> $(pid_of dispatch) in $((SECONDS - started)) s"
+}
+
+cmd_pg_statements() {
+  need_stack
+  case ${1:-} in
+    create) sql dispatch 'create extension if not exists pg_stat_statements' ;;
+    reset) sql dispatch 'select pg_stat_statements_reset()' >/dev/null ;;
+    table)
+      psql_db dispatch --csv -P footer=off -c 'select calls, total_exec_time, mean_exec_time, max_exec_time,
+        rows, shared_blks_hit, shared_blks_read, query
+        from pg_stat_statements where dbid = (select oid from pg_database where datname = current_database())
+        order by total_exec_time desc, queryid'
+      ;;
+    *) die "pg-statements takes create, reset or table" ;;
+  esac
 }
 
 cmd_stop() {
@@ -1162,7 +1221,7 @@ cmd_status() {
 }
 
 case ${1:-} in
-  setup | start | seed | reset | restart-dispatch | stop | replay-seed-patch-check | replay-seed | replay-get | replay-prepare) lock_root "$ROOT" ;;
+  setup | start | seed | reset | restart-dispatch | cold-restart | pg-statements | stop | replay-seed-patch-check | replay-seed | replay-get | replay-prepare) lock_root "$ROOT" ;;
 esac
 case ${1:-} in
   stop | status | build-info | '') ;;
@@ -1172,12 +1231,12 @@ esac
 # processes' before it stops any of them (a reset stops NATS, the listener and Dispatch first), and
 # one that starts Dispatch on a LOADTEST_GOMAXPROCS that is not that list's CPU count (gomaxprocs).
 case ${1:-} in
-  start | seed | reset | restart-dispatch | replay-seed | replay-get | replay-prepare)
+  start | seed | reset | restart-dispatch | cold-restart | replay-seed | replay-get | replay-prepare)
     [ ! -f "$STACK" ] || server_cpus_check "stack.sh $1"
     ;;
 esac
 case ${1:-} in
-  seed | reset | restart-dispatch | replay-seed | replay-prepare) gomaxprocs >/dev/null ;;
+  seed | reset | restart-dispatch | cold-restart | replay-seed | replay-prepare) gomaxprocs >/dev/null ;;
 esac
 case ${1:-} in
   setup) cmd_setup ;;
@@ -1185,6 +1244,8 @@ case ${1:-} in
   seed) cmd_seed "${@:2}" ;;
   reset) cmd_reset "${@:2}" ;;
   restart-dispatch) cmd_restart_dispatch ;;
+  cold-restart) cmd_restart_dispatch cold-restart ;;
+  pg-statements) cmd_pg_statements "${@:2}" ;;
   stop) cmd_stop "${@:2}" ;;
   replay-seed-patch-check) cmd_replay_seed_patch_check "${@:2}" ;;
   replay-seed) cmd_replay_seed "${@:2}" ;;

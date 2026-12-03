@@ -1096,6 +1096,63 @@ run `loadgen seed-asks --verify` before driving the mix. Verification reads ever
 and up to 200 ordinary members per population, checks exact counts, and rejects answers below
 90% of the seeded text lengths or below the production byte minimum for a largest object.
 
+## The read-limits run of INFRA-7291
+
+Run on an otherwise idle Linux load-test worker, with a `LOADTEST_ROOT` of its own. Use the
+same harness for both Dispatch commits but a fresh root for each. GNU `dd` must support
+`iflag=nocache`; a failed cache eviction refuses the step.
+
+```bash
+loadtest/read-limits.sh <commit> [--subscribers-commit <INFRA-7347-merge>]
+```
+
+Run from `packages/envoy`. `--dry-run` with a commit prints both steps and their commands without
+starting a stack. `--subscribers-commit` leaves the four subscriber routes report-only if omitted,
+empty, or not an ancestor of the tested commit. It does not change their load.
+
+1. The wrapper builds Dispatch at the given commit and the listener and load generator from the
+   harness checkout. It starts the stack and seeds the dated ask census and references.
+2. The judged step resets to that seed. `run-step.sh --preflight COMMAND` runs after reset, passing
+   the step directory as its last argument. The wrapper verifies the seed through its read routes
+   and runs `loadgen run --preflight-mix judged|reported --route-mix FILE --readers FILE`. This
+   sends each rendered mix line once with its own kind of caller. Every answer must be HTTP 200,
+   except for a reported subscriber route answering `503 ENVOY_UNAVAILABLE` or
+   `503 ENVOY_REFILLING`. The check and any such refusals are in the step's `preflight.log`.
+3. `loadgen run --listener-census FILE` prepares the listener population for a local read-only
+   step with no request warmup. `stack.sh loadgen` passes `LOADTEST_LISTENER_CENSUS` as the default
+   file. The listener's production census supplies the ranges of live and unresponsive sessions,
+   listed, ended and stopped interest rows, and topics. The wrapper takes the midpoint of the
+   live range for `--sessions`; the registrar spreads heartbeats over the live sessions and
+   replaces inbox-only sessions at the observed rate for at least 20 minutes before the window.
+   It registers unresponsive cohorts once, early enough to pass the live window but not become
+   gone, and only creates stopped rows if the census calls for them. The run logs and checks both
+   lists at the window boundaries and fails if any count falls outside its range.
+4. `run-step.sh --before-window COMMAND` passes a command to `loadgen run` that runs after
+   listener setup but before the timed requests. Here it calls `stack.sh cold-restart` to stop
+   Dispatch and Postgres, evict the Postgres data files from the page cache, and restart both
+   without resetting the listener or NATS. It waits for Dispatch's health check. The wrapper
+   enables `LOADTEST_PG_STAT_STATEMENTS=1`: setup builds the pinned PostgreSQL extension, start
+   preloads it, preflight creates it in the reset database, and `stack.sh pg-statements reset`
+   clears its counters just before the window. The wrapper saves `stack.sh pg-statements table`
+   as `pg-statements.csv` before the supplemental reset.
+5. The judged window is `1x:30m`, with no excluded request warmup, at **105.9736 reads/s**:
+   **102.9736** is ten times the positive baseline and three routes absent from it get **1 read/s**
+   each. `routes-read-limits.txt` names the pinned baseline, the daily shares and the largest
+   objects' shares. `--readers FILE` selects the seeded person logins, rather than the seven
+   default people. Each file's `# route=` lines give the required access-log patterns;
+   `read-limits.sh --list-routes FILE` prints those patterns.
+6. Under `$LOADTEST_ROOT/read-limits-<commit>-<timestamp>/`, `loadgen server-latency --log FILE
+   --window FILE --routes FILE --subscribers judged|reported --out FILE` writes
+   `server-latency.md`, matching the access log to `window-requests.txt`. When the reducer writes
+   a report, including on exit 1 or 2, the wrapper runs `loadgen read-limits-verdict --summary FILE
+   --latency FILE --mix FILE --readers FILE --routes-v1 FILE --routes-v2 FILE --subscribers
+   judged|reported`. `verdict.md` records delivery and latency, with the two route indexes taken
+   from the tested binary.
+7. The supplemental step resets again, repeats the preflight and uses the same readers. For 30
+   minutes it sends one request per second to each route with fewer than 1,000 expected requests
+   in the judged run, using `routes-read-limits-rare.txt`. It writes and prints `supplemental.md`
+   separately; no supplemental number affects the judged verdict.
+
 ## The references census
 
 Use the same Dispatch reader for both commands. Pass its bearer in a token file, not on the

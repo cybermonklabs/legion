@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -19,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	envoysession "github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/loadtest/listenerclient"
 	"github.com/sjawhar/envoy/natsconn"
@@ -187,6 +189,17 @@ func (r *registrar) register(ctx context.Context, i int) error {
 // delivers a mention of the session. registrar.register adds the delivery field asking for
 // consumer delivery.
 func (st *step) registrationFields(i int) listenerwire.SubscribeRequest {
+	if p := st.cfg.listenerPopulation; p != nil {
+		// Each stable row has distinct issue topics in addition to its own inbox.
+		n := len(st.ids)
+		start, end := i*p.extraTopics/n, (i+1)*p.extraTopics/n
+		topics := make([]string, 0, end-start)
+		for j := start; j < end; j++ {
+			is := st.sf.Issues[j%len(st.sf.Issues)]
+			topics = append(topics, contracts.DispatchIssueSubject(strings.ToLower(is.Project), is.Key, ">"))
+		}
+		return registrationFieldsOf(st.ids[i], topics, false)
+	}
 	topics := []string{}
 	for _, p := range st.pops {
 		topics = append(topics, p.topics(p.sessions[i])...)
@@ -265,4 +278,211 @@ func (st *step) startHeartbeat(ctx context.Context, reg *registrar) {
 			}
 		}
 	}()
+}
+
+const listenerChurnWarmup = 22 * time.Minute
+
+type listenerPopulation struct {
+	ranges                                          listenerCountRanges
+	live, churn, unresponsive, stopped, extraTopics int
+	endEvery                                        time.Duration
+	endsPerMinute                                   float64
+}
+
+func listenerMidpoint(r listenerCountRange) int { return r.Min + (r.Max-r.Min)/2 }
+
+func readListenerPopulation(path string, live int, duration time.Duration) (*listenerPopulation, error) {
+	var census listenerCensusReport
+	if err := readVerdictJSON(path, &census); err != nil {
+		return nil, err
+	}
+	r := census.Ranges
+	for _, bounds := range []listenerCountRange{r.LiveSessions, r.UnresponsiveSessions, r.ListedRows, r.EndedRows, r.StoppedRows, r.Topics} {
+		if bounds.Min < 0 || bounds.Max < bounds.Min {
+			return nil, fmt.Errorf("%s: invalid count range %+v", path, bounds)
+		}
+	}
+	p := &listenerPopulation{ranges: r, live: live, unresponsive: listenerMidpoint(r.UnresponsiveSessions),
+		stopped: listenerMidpoint(r.StoppedRows), endsPerMinute: census.EndsPerMinute}
+	listed := live + p.unresponsive
+	if live < max(r.LiveSessions.Min, 1) || live > r.LiveSessions.Max || listed < r.ListedRows.Min || listed > r.ListedRows.Max {
+		return nil, fmt.Errorf("%s: -sessions %d plus %d unresponsive sessions does not fit the live/listed ranges", path, live, p.unresponsive)
+	}
+	if p.unresponsive > 0 && duration+contracts.SessionLiveWindow+time.Minute >= envoysession.GoneHorizon {
+		return nil, fmt.Errorf("%s: the unresponsive sessions would be gone by the end of this window", path)
+	}
+	if !finite(census.EndsPerMinute) || census.EndsPerMinute < 0 || (census.EndsPerMinute == 0 && r.EndedRows.Min > 0) {
+		return nil, fmt.Errorf("%s: invalid ends_per_minute %g for ended rows %+v", path, census.EndsPerMinute, r.EndedRows)
+	}
+	if census.EndsPerMinute > 0 {
+		// A rotating session lives for about three minutes: long enough to heartbeat, but
+		// shorter than InterestRefreshAge. Its inbox-only row can be reaped without being kept.
+		churn := math.Ceil(census.EndsPerMinute * (2 * contracts.SessionHeartbeat).Minutes())
+		if churn >= float64(live) {
+			return nil, fmt.Errorf("%s: %g ends/minute needs %g rotating slots, but there are only %d live sessions", path, census.EndsPerMinute, churn, live)
+		}
+		p.churn = int(churn)
+		p.endEvery = time.Duration(float64(time.Minute) / census.EndsPerMinute)
+		if p.endEvery <= 0 {
+			return nil, fmt.Errorf("%s: ends_per_minute %g cannot be used as a timer interval", path, p.endsPerMinute)
+		}
+	}
+	// Each registration automatically gets its own inbox topic. A stopped row instead
+	// keeps its one public topic. Put the remaining topics on sessions that do not rotate.
+	p.extraTopics = listenerMidpoint(r.Topics) - listed - listenerMidpoint(r.EndedRows) - p.stopped
+	if p.extraTopics < 0 {
+		return nil, fmt.Errorf("%s: the topic range does not accommodate the session rows", path)
+	}
+	return p, nil
+}
+
+func (p *listenerPopulation) checkCounts(c listenerCounts) error {
+	for _, field := range []struct {
+		name string
+		got  int
+		want listenerCountRange
+	}{
+		{"live_sessions", c.LiveSessions, p.ranges.LiveSessions},
+		{"unresponsive_sessions", c.UnresponsiveSessions, p.ranges.UnresponsiveSessions},
+		{"listed_rows", c.ListedRows, p.ranges.ListedRows},
+		{"ended_rows", c.EndedRows, p.ranges.EndedRows},
+		{"stopped_rows", c.StoppedRows, p.ranges.StoppedRows},
+		{"topics", c.Topics, p.ranges.Topics},
+	} {
+		if field.got < field.want.Min || field.got > field.want.Max {
+			return fmt.Errorf("%s: got %d, census range %d–%d", field.name, field.got, field.want.Min, field.want.Max)
+		}
+	}
+	return nil
+}
+
+// censusRegistrar holds the registrations that aren't assigned a delivery-measurement slot.
+// Serializing rotation with the pair of reads keeps a stopped session from appearing live in
+// one list and gone in the other solely because the generator changed it between the reads.
+type censusRegistrar struct {
+	plan     *listenerPopulation
+	listener *listenerclient.Client
+	log      *log.Logger
+	mu       sync.Mutex
+	err      error
+}
+
+func (r *censusRegistrar) register(ctx context.Context, id string, topics []string) error {
+	body := registrationFieldsOf(id, topics, false)
+	body.Delivery = &listenerwire.SubscribeDelivery{Consumer: true, Epoch: id}
+	ans, err := r.listener.Subscribe(ctx, body)
+	if err != nil {
+		return fmt.Errorf("register census session %s: %w", id, err)
+	}
+	if ans == nil || ans.Delivery == nil || ans.Delivery.Mode != "consumer" {
+		return fmt.Errorf("register census session %s: no consumer in the listener's answer", id)
+	}
+	return nil
+}
+
+func (r *censusRegistrar) start(ctx context.Context, stoppedTopic string) error {
+	p := r.plan
+	for i := range p.stopped {
+		if err := r.register(ctx, fmt.Sprintf("ses-lg-stopped-%d", i), []string{stoppedTopic}); err != nil {
+			return err
+		}
+	}
+	slots := make([]string, p.churn)
+	for i := range slots {
+		slots[i] = fmt.Sprintf("ses-lg-rotate-%d", i)
+		if err := r.register(ctx, slots[i], nil); err != nil {
+			return err
+		}
+	}
+	warmup := time.Duration(0)
+	if len(slots) != 0 {
+		warmup = listenerChurnWarmup
+		go r.rotate(ctx, slots)
+	}
+	if p.stopped != 0 {
+		// Leave these sessions without another heartbeat. After the gone horizon and one
+		// five-minute sweep their public topic, but not their inbox, is kept in a stopped row.
+		warmup = max(warmup, envoysession.GoneHorizon+6*time.Minute)
+	}
+	stall := time.Duration(0)
+	if p.unresponsive != 0 {
+		stall = contracts.SessionLiveWindow + time.Second
+		warmup = max(warmup, stall)
+	}
+	r.log.Printf("listener census: %d stable live, %d rotating, %d unresponsive, %d stopped; %.3f ends/minute; setup %s",
+		p.live-p.churn, p.churn, p.unresponsive, p.stopped, p.endsPerMinute, warmup)
+	if !sleepUntil(ctx, time.Now().Add(warmup-stall)) {
+		return ctx.Err()
+	}
+	for i := range p.unresponsive {
+		if err := r.register(ctx, fmt.Sprintf("ses-lg-unresponsive-%d", i), nil); err != nil {
+			return err
+		}
+	}
+	if !sleepUntil(ctx, time.Now().Add(stall)) {
+		return ctx.Err()
+	}
+	return nil
+}
+
+func (r *censusRegistrar) rotate(ctx context.Context, slots []string) {
+	ends := time.NewTicker(r.plan.endEvery)
+	defer ends.Stop()
+	beats := time.NewTicker(contracts.SessionHeartbeat / time.Duration(len(slots)))
+	defer beats.Stop()
+	for ended, beat := 0, 0; ; {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ends.C:
+			r.mu.Lock()
+			i := ended % len(slots)
+			err := r.listener.EndSession(ctx, slots[i])
+			if err == nil {
+				slots[i] = fmt.Sprintf("ses-lg-rotate-%d", ended+len(slots))
+				err = r.register(ctx, slots[i], nil)
+			}
+			if err != nil {
+				r.err = fmt.Errorf("rotate listener session: %w", err)
+			}
+			r.mu.Unlock()
+			if err != nil {
+				return
+			}
+			ended++
+		case <-beats.C:
+			if err := r.register(ctx, slots[beat%len(slots)], nil); err != nil {
+				r.mu.Lock()
+				r.err = err
+				r.mu.Unlock()
+				return
+			}
+			beat++
+		}
+	}
+}
+
+func (r *censusRegistrar) readBack(ctx context.Context, when string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.err != nil {
+		return r.err
+	}
+	sessions, err := r.listener.SessionList(ctx)
+	if err != nil {
+		return fmt.Errorf("listener census at window %s: %w", when, err)
+	}
+	interests, err := r.listener.InterestList(ctx)
+	if err != nil {
+		return fmt.Errorf("listener census at window %s: %w", when, err)
+	}
+	sample, err := listenerCensus(sessions, interests)
+	if err != nil {
+		return fmt.Errorf("listener census at window %s: %w", when, err)
+	}
+	r.log.Printf("listener census at window %s: %+v", when, sample.counts)
+	if err := r.plan.checkCounts(sample.counts); err != nil {
+		return fmt.Errorf("listener census at window %s: %w", when, err)
+	}
+	return nil
 }
