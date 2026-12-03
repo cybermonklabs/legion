@@ -17,11 +17,13 @@ var _ = declareRoute(routeDecl{
 		"credentials get null. Builds before sign_in_required omit that field. If the CLI " +
 		"cannot read origins or the response omits it, the CLI recognizes links only at its configured " +
 		"address. A browser session returns [\"person\", \"approve\", \"p0\"]. A personal token returns its stored " +
-		"scopes. A confirmed box sign-in returns [\"approve\", \"person\"], in that order. An ordinary broker " +
+		"scopes. A confirmed box sign-in returns [\"person\", \"approve\"], in that order. An ordinary broker " +
 		"token acting for a person without approve returns [\"person\"]. A Dispatch sign-in token returns the " +
 		"scopes its person approved, in sorted order. The possible arrays are [\"p0\", \"person\"], [\"person\"], " +
-		"[\"p0\"], and []. The shared token, a service-account token, and broker tokens that hold no OAuth " +
-		"scopes return []. The `dispatch` client reads the list of server origins from this route.",
+		"[\"p0\"], and []. The shared token and a service-account token return []. Every other broker-issued " +
+		"token that this route accepts returns [], except that a read-only token adds read. " +
+		"The route refuses an approve-only token with 403 APPROVE_ONLY_TOKEN. The `dispatch` client reads " +
+		"the list of server origins from this route.",
 	Handler:   (*server).whoami,
 	Successor: successorIs(http.MethodGet, "/me"),
 	Read:      readEntry{Writes: readWritesNothing, AsOf: asOfCaller},

@@ -19,11 +19,13 @@ var _ = declareRoute(routeDecl{
 		"session. The response contains edited_at. The ask.edited event contains the current ask, the prior " +
 		"mutable fields and edited_by. This route cannot change the anchor selected at creation. For a block " +
 		"ask, the block and ask row update in one transaction. The row uses the block’s parsed values if the " +
-		"block is valid. Settlement does not restore the old wording. An urgency or multiple edit updates " +
+		"block is valid. Settlement does not restore the old wording. Settlement writes one version if the " +
+		"edit leaves text that differs from the latest version. An urgency or multiple edit updates " +
 		"attributes only. The body, formatting, links, marks and inner block IDs remain unchanged. A changed " +
 		"question or option uses the Markdown parser. Only changed text is replaced. The normal document edit " +
 		"rules apply to anchors inside that text. Resending unchanged values returns 200 and preserves " +
-		"document text, block IDs and anchors. The ask row still records the edit. Text that the block would " +
+		"document text, block IDs and anchors. The ask row still records the edit. The retry creates no " +
+		"document version. Text that the block would " +
 		"not preserve returns 400 ASK_BLOCK_TEXT naming the field. For example, an option label cannot " +
 		"contain a colon followed by a space. No edit is saved. Dispatch checks the submitted Markdown before " +
 		"and after parsing. The pre-parse check counts each backslash, asterisk, underscore, tilde, backtick, " +

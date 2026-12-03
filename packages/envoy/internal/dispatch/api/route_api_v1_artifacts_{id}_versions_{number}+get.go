@@ -30,6 +30,7 @@ var _ = declareRoute(routeDecl{
 		"read without ?blocks=true.\n\n" +
 		"Use exactly ?blocks=true on a document JSON read to include its typed blocks. Each block gives the " +
 		"opening line's id, type, attributes, token and from and to byte offsets in the returned markdown. " +
+		"The response member blocks holds the list. " +
 		"Dispatch renders the version with this build, then returns its matching sha256 and size. An element " +
 		"this build cannot read gives 409 DOC_NEWER_CONTENT. Untyped blocks are not listed. Version blocks " +
 		"have zero references and no embedding because those values belong to the live document.",

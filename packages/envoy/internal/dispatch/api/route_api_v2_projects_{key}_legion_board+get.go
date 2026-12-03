@@ -1,8 +1,13 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
 )
+
+// firstPayloadBound is the compressed byte limit for the initial board response.
+// See dispatch://INFRA-979/spec#b-r14.
+const firstPayloadBound = 300 * 1024
 
 var _ = declareRow(func(s *server) routeRow {
 	return routeRow{
@@ -28,7 +33,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"otherwise 0. To advance a value to another time, add its rate times the hours since as_of. as_of and " +
 			"growth are null when the entry has no moving value. A closed issue can still accrue slot hours if it " +
 			"never released its slot. Omitting timestamps and rates for fixed entries reduces the compressed size " +
-			"of the initial board response. Distinct timestamps in closed rows compress poorly. The live legion " +
+			"of the initial board response. Distinct timestamps in closed rows compress poorly. " +
+			fmt.Sprintf("In a large project, sending as_of and growth for every entry pushed the initial response above the %d KiB compressed limit. ", firstPayloadBound>>10) +
+			"The live legion " +
 			"view sends an entire issues entry when a stored value changes. The revision excludes as_of and " +
 			"values changed only by elapsed time. A new entry uses values as of the recompute. Three index reads " +
 			"take disjoint sets from the stored facts. issue_facts_closed finds open rows. issue_facts_root finds " +

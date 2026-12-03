@@ -1,11 +1,13 @@
 package api
 
 import (
+	"fmt"
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 var _ = declareRoute(routeDecl{
@@ -23,7 +25,10 @@ var _ = declareRoute(routeDecl{
 		"Dispatch commits these changes in one transaction.\n\n" +
 		"Supplied Markdown for a closed issue gives 409 ISSUE_CLOSED. Supplied Markdown is subject to a new " +
 		"document's Markdown byte and weighted element limits. If it exceeds them, Dispatch gives 413 " +
-		"CAP_EXCEEDED. An invalid ci_check gives 400 INVALID_CI_CHECK. The latest saved version is not " +
+		"CAP_EXCEEDED. " +
+		fmt.Sprintf("Dispatch allows at most %[1]d weighted elements in the supplied and stored Markdown. The stored Markdown can be at most %[2]d MiB. ",
+			pmdoc.MaxDocumentElements, pmdoc.MaxDocumentBytes>>20) +
+		"An invalid ci_check gives 400 INVALID_CI_CHECK. The latest saved version is not " +
 		"subject to new-document size or element limits. From either source, more than 1,048,576 items in one " +
 		"update gives 413 CAP_EXCEEDED with the item count.\n\n" +
 		"A refusal or failed rebuild leaves the document unchanged. The report's source_version identifies " +

@@ -12,9 +12,9 @@ var _ = declareRoute(routeDecl{
 	Auth:    authAny,
 	Description: "The caller's own answers and replies on asks across issues and project documents, newest first: each row is an answer (the ask.answered event's answer, and whether it is still the ask's current one) or a reply, with the ask's question, state, owner and deep link; pages with limit (1-200, default 50) and offset; {rows, total, limit, offset}." +
 		" A row is an answer with current, or a reply. Each row gives the ask's question, kind, state, owner, " +
-		"and deep link. An answer row comes from a user-authored ask.answered event. Restoring an answered " +
-		"block does not add a row. limit is 1 to 200 and defaults to 50. offset is a non-negative integer. An " +
-		"invalid limit or offset returns 400 INVALID_QUERY.",
+		"and deep link. An answer row comes from an ask.answered event whose actor is the user named in " +
+		"the answer. Restoring an answered block does not add a row. limit is 1 to 200 and defaults to 50. " +
+		"offset is a non-negative integer. An invalid limit or offset returns 400 INVALID_QUERY.",
 	Handler:     (*server).listMyAnswers,
 	Successor:   successorIs(http.MethodGet, "/me/answers"),
 	OAuthScopes: routeScopeSet{model.ScopePerson},

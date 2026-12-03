@@ -47,6 +47,8 @@ var _ = declareRoute(routeDecl{
 		"If no repository proves the commit and every required read answers, GitHub's 422 No commit found for " +
 		"SHA in the check issue's own repository can lead to 400 RESULT_COMMIT_UNKNOWN. A failed read is not " +
 		"proof of absence.\n\n" +
+		"Dispatch treats a GitHub 404 from the commit read as unreadable, not as proof that the commit " +
+		"is absent.\n\n" +
 		"Without an App key or a resolved repository, Dispatch records the result without GitHub " +
 		"verification. An unreadable own repository, rate limit or transport error also allows a result if no " +
 		"linked read fails and none proves the hold. If a linked read fails and no repository proves the " +
@@ -63,6 +65,22 @@ var _ = declareRoute(routeDecl{
 		"session. Use a credential that proves the session when required. If a live claim's publication is " +
 		"pending, retry after one minute. Ended claims and sessions not started by the daemon record with no " +
 		"role.\n\n" +
+		"If the named role matches, role_notice begins: This call named the role <r>. Dispatch records the " +
+		"role that the session holds, and that is <r>.\n\n" +
+		"If the named role does not match, it begins: Dispatch did not take the role <named> that this call " +
+		"named. It recorded the role that the session holds on <key>: <role>. An empty stored role is " +
+		"shown as no role. For a credential that does not prove the session in a project that records " +
+		"proven sessions, the following reason replaces the It recorded sentence.\n\n" +
+		"Project <P> records proven sessions, and the credential of this call does not prove session <s>, " +
+		"so Dispatch took no role of <key> for this call. A credential that proves the session, such as its " +
+		"broker token, records the role that the session holds.\n\n" +
+		"For a session that has no published role, Dispatch instead adds this reason: Session <s> is not " +
+		"among the role holders of <key> that the Legion daemon last published. If the daemon started this " +
+		"session for a claim that is still live, the publication may not have reached Dispatch yet: record " +
+		"the result again in one minute. A session whose claim ended, and a session the daemon did not start, " +
+		"record with no role.\n\n" +
+		"With no named role, role_notice contains only the applicable reason, if any. With a named role, it " +
+		"always ends with: A later release refuses a result that names a role.\n\n" +
 		"The pull request line starts - Check <id> (<when>): <verdict> at <commit>, recorded by <role>. For " +
 		"an empty stored role it says recorded with no role of the issue. The line does not name the session " +
 		"or the issue key.\n\n" +

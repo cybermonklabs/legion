@@ -25,7 +25,9 @@ var _ = declareRoute(routeDecl{
 		"unchanged row. A different build older than the current deploy gives 409 DEPLOY_NOT_NEWEST.\n\n" +
 		"The delivery timeline records program delivery after the configured production job succeeds. The " +
 		"workflow run's conclusion alone does not establish job success.\n\n" +
-		"A new API record publishes one deploy.recorded event per affected open issue. Recipients include the " +
+		"A new API record publishes one deploy.recorded event per affected open issue. A delivery timeline " +
+		"record also publishes these events when it changes the commit, except during the repository's " +
+		"initial delivery import. Recipients include the " +
 		"recording issue and check owner of each unretracted stored live result in that repository for this " +
 		"program or no named program. The payload is {repo, program, commit, deployed_at, source}. It does " +
 		"not give a check verdict.",

@@ -22,7 +22,8 @@ var _ = declareRoute(routeDecl{
 		"version moves an open approval request to that version. If expected_edited_at is stale, the route " +
 		"returns 409 ASK_EDITED. Read the new request before answering again. The trimmed text supplied with " +
 		"Request changes becomes changes_reason on the review and goes to the author. Dispatch keeps the full " +
-		"answer on the ask. While an older build still needs answer words on the block, a replacement without " +
+		"answer on the ask. The form check does not judge a request for changes. " +
+		"While an older build still needs answer words on the block, a replacement without " +
 		"text clears the old answer attribute. Dispatch omits words and selected labels if they would grow " +
 		fmt.Sprintf("the stored Markdown past %d MiB or 65,536 weighted elements. The state, answerer and time remain and ",
 			pmdoc.MaxDocumentBytes>>20) +

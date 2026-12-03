@@ -10,7 +10,7 @@ var _ = declareRoute(routeDecl{
 	Method:  http.MethodGet,
 	Pattern: "/api/v1/artifacts/{id}/spec-form",
 	Auth:    authAny,
-	Description: "Read the form of The Spec in one version of a document, with no side effect: ?version=N, or the latest settled version. The answer names the scope, the root, the part the document plays, the count of each kind of text and the findings: findings holds at most 500 of them, and findings_total counts them all. finding_lines are the lines that list those findings, as dispatch spec-form prints them: a head that counts the texts that break the form when Dispatch refuses the approval, then one line for each finding, as the refusal of an approval request writes it, then a line that says how many it lists when it lists fewer than findings_total. It also names the list of terms of the root. The scope is covered, list, no_root, root, outside or not_spec. It lists the findings of a document out of scope too. refuses_approval says if Dispatch refuses an approval request or an approval of that version. unread names each approved document under the root whose approved version Dispatch cannot read, so that no rule compared its texts. A version that the document does not have is 404 VERSION_NOT_FOUND." +
+	Description: "Read the form of The Spec in one version of a document, with no side effect: ?version=N, or the latest settled version. The answer names the scope, the root, the part the document plays, the count of each kind of text and the findings: findings holds at most 500 of them, and findings_total counts them all. finding_lines are the lines that list those findings, as dispatch spec-form prints them: a head that counts the texts that break the form when Dispatch refuses the approval, then one line for each finding, as the refusal of an approval request writes it, then a line that says how many it lists when it lists fewer than findings_total. It also names the list of terms of the root. The scope is covered, list, no_root, root, outside or not_spec. It lists the findings of a document out of scope too. refuses_approval says if Dispatch refuses an approval request or an approval of that version. A version that the document does not have is 404 VERSION_NOT_FOUND." +
 		" The response fields are artifact_id, name, version, in_scope, scope, plays, root, texts, findings, " +
 		"findings_total, finding_lines, terms, unread and refuses_approval. The scope is covered for a " +
 		"descendant issue's spec or Verification document, or list for the root's terms.md. Only these two " +
@@ -21,8 +21,11 @@ var _ = declareRoute(routeDecl{
 		"is true only if the document is in scope and has a finding. Dispatch checks the document even if no " +
 		"root is configured. It stops the check when the client cancels the request. Each term entry contains " +
 		"term, definition, document, version and issue. Dispatch sorts the list by term and returns an empty " +
-		"list when the document has no root. The unread list can include an approved version of the document " +
-		"this route checks. The version parameter must be an integer from 1 to 9999999999. An invalid version " +
+		"list when the document has no root. unread lists each approved version under the root that Dispatch " +
+		"could not read while it made the term list. This can include a version of the document this route " +
+		"checks. An unreadable latest approved version supplies no terms. An unreadable older approved " +
+		"version affects only the order of competing definitions from readable latest versions. " +
+		"The version parameter must be an integer from 1 to 9999999999. An invalid version " +
 		"parameter returns 400 INVALID_QUERY. Without a version parameter, a document with no settled version " +
 		"returns 409 NO_VERSION.",
 	Handler: (*server).getArtifactSpecForm,

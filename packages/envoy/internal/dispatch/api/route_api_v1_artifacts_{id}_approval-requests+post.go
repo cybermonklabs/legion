@@ -11,8 +11,11 @@ var _ = declareRoute(routeDecl{
 	Method:  http.MethodPost,
 	Pattern: "/api/v1/artifacts/{id}/approval-requests",
 	Auth:    authAny,
-	Description: "Open an approval ask for a document's latest version, with an optional summary, and with include_verification for the issue's Verification document beside it (409 NO_VERIFICATION_DOCUMENT when it has none), each at its own current version; the answer reviews every document the ask names. include_verification is for the issue's spec alone: on any other document, the Verification document itself included, it is 409 NOT_SPEC_DOCUMENT. A document a human approved before carries that approval on the ask (approval.approved: version, at, by). An open ask follows later versions of any document it names and waits on its agent until this route hands the same row back to a human, save that an ask waiting on the human keeps its turn, quietly, over a version a settlement writes that holds the text the ask names, byte for byte or, for a version another renderer version stored or none stamped, as Dispatch renders that text now; a version a route writes (a named version, an upload, an edit) moves it to its agent whatever text it holds. Every answer carries coverage, one line per requirement of the issue's spec with no check, or the single line `the spec marks no requirements` for a spec that marks none (GET /api/v1/issues/{key}/coverage), and none at all for a spec every requirement of which has a check; it is empty for a document that is not a spec, never names a missing plan task, and a gap refuses nothing. A coverage read that fails answers coverage_unread true and records the request all the same. A request is 409 SPEC_FORM when a text of a covered document breaks the form of The Spec (DISPATCH_SPEC_ROOTS). A second definition of a term of the root's list of terms breaks it too. The refusal names each text and its rule. A version that the request names and the parser refuses is a finding of its document (rule unreadable). spec_form says what Dispatch read in a covered document, and its unread names each approved document under the root whose approved version Dispatch cannot read, so that no rule compared its texts." +
+	Description: "Open an approval ask for a document's latest version, with an optional summary, and with include_verification for the issue's Verification document beside it (409 NO_VERIFICATION_DOCUMENT when it has none), each at its own current version; the answer reviews every document the ask names. include_verification is for the issue's spec alone: on any other document, the Verification document itself included, it is 409 NOT_SPEC_DOCUMENT. A document a human approved before carries that approval on the ask (approval.approved: version, at, by). An open ask follows later versions of any document it names and waits on its agent until this route hands the same row back to a human, save that an ask waiting on the human keeps its turn, quietly, over a version a settlement writes that holds the text the ask names, byte for byte or, for a version another renderer version stored or none stamped, as Dispatch renders that text now; a version a route writes (a named version, an upload, an edit) moves it to its agent whatever text it holds. Every answer carries coverage, one line per requirement of the issue's spec with no check, or the single line `the spec marks no requirements` for a spec that marks none (GET /api/v1/issues/{key}/coverage), and none at all for a spec every requirement of which has a check; it is empty for a document that is not a spec, never names a missing plan task, and a gap refuses nothing. A coverage read that fails answers coverage_unread true and records the request all the same. A request is 409 SPEC_FORM when a text of a covered document breaks the form of The Spec (DISPATCH_SPEC_ROOTS). A second definition of a term of the root's list of terms breaks it too. The refusal names each text and its rule. A version that the request names and the parser refuses is a finding of its document (rule unreadable). spec_form says what Dispatch read in a covered document. Its unread lists the approved versions under the root that Dispatch could not read while it made the term list." +
 		"\n\n" +
+		"include_verification selects the issue document with role verification. " +
+		"For an older issue document without a stored role, Dispatch also accepts the reserved slug verification-md. " +
+		"When coverage_unread is true, coverage contains no lines.\n\n" +
 		"If either requested document has no settled version, the route returns 409 NO_VERSION. For a closed " +
 		"issue the route returns 409 ISSUE_CLOSED before any other 409. It returns 409 " +
 		"PLAN_APPROVED_BY_REVIEW for an issue plan. A plan review approves that plan. A project document " +
@@ -65,14 +68,17 @@ var _ = declareRoute(routeDecl{
 		"ordinary prose outside these forms, such as an ordinary paragraph, heading, table or callout title." +
 		"\n\n" +
 		"Dispatch uses the document parser to read typed blocks, including in quotes, lists and callouts. " +
-		"Text in a code block or table cell does not create a typed block. A Terms heading opens or closes a " +
-		"section within its own quote, list item, callout or footnote. The rules read the displayed " +
+		"Text in a code block or table cell does not create a typed block. A Terms heading opens a Terms " +
+		"section. Any heading at the same or a higher level closes it. The headings apply only within " +
+		"their own block quote, list item, callout or footnote. The rules read the displayed " +
 		"characters, including decoded character references. A hard break becomes a space. Sentence rules " +
 		"read link text and image alternative text, not their addresses. Sentence and word counts and " +
 		"ste-lint preserve inline code as code. A text is not a Markdown document. At a line start, Dispatch " +
 		"treats a fence marker, its language word and a same-length closing run as spaces. It still checks " +
-		"the text that follows. Three backticks inside a line can delimit inline code. Start the line with a " +
-		"word when an inline code span needs three opening backticks. The reference rules read visible words " +
+		"the text that follows. Three backticks inside a line can delimit inline code. At the start of a " +
+		"line, three opening backticks make Dispatch count the following text as prose, not inline code. " +
+		"Start the line with a word when an inline code span needs three opening backticks. " +
+		"The reference rules read visible words " +
 		"without the inline code markers. Putting a name or link in inline code does not exempt it.\n\n" +
 		"Reference rules also check the address and title of every link and image. Address checks recognize " +
 		"Dispatch links, pull request URLs and email addresses. They read addresses independently of adjacent " +
@@ -83,11 +89,13 @@ var _ = declareRoute(routeDecl{
 		"origin and against each dashboard page that displays the source document. Thus " +
 		"/projects/ACME/documents/terms-md, projects/ACME/documents/terms-md and " +
 		"../../projects/ACME/documents/terms-md can refer to the same project document. The dashboard " +
-		"displays an issue spec on the issue page, the Spec tab and the Artifacts page. Relative paths from " +
-		"those pages can link to other artifacts, decisions, the Verification tab, the spec or its blocks. " +
+		"displays an issue spec on the issue page, the Spec tab and the Artifacts page. " +
+		"The Spec tab is /issues/<KEY>/spec. The version picker opens the spec at /issues/<KEY>/artifacts/spec. " +
+		"Relative paths from those pages can link to other artifacts, decisions, the Verification tab, the spec or its blocks. " +
 		"Examples include artifacts/notes-md, decisions, verification, notes-md, terms-md, verification-md, " +
-		"../decisions, ../spec and #b-x1. A role document appears on its tab and its Artifacts page. Other " +
-		"issue artifacts appear on their Artifacts pages. Project and agent artifacts each have one page. " +
+		"../decisions, ../spec and #b-x1. A role document appears on its tab and its Artifacts page. " +
+		"The Verification tab is /issues/<KEY>/verification. " +
+		"Other issue artifacts appear on their Artifacts pages. Project and agent artifacts each have one page. " +
 		"Relative links such as terms-md and artifacts/terms-md can therefore name another artifact from the " +
 		"Verification document. The server and client use the dashboard route list in " +
 		"packages/contracts/src/dashboard-pages.json. An address breaks the rule if any of those resolutions " +
@@ -115,17 +123,22 @@ var _ = declareRoute(routeDecl{
 		"To count as a sentence, a span must contain a word with a letter. A period, exclamation point or " +
 		"question mark ends a sentence before white space or the end of text. Closing quotes or brackets can " +
 		"follow the stop. A stop inside a word, such as in 1.5 or terms.md, does not end a sentence. Dispatch " +
-		"counts an initialism such as U.S. as one word. It does not count the final period of that initialism " +
-		"as a sentence break before a space. Write the initialism in full at a sentence end. Inline code does " +
+		"counts an initialism of single letters, such as U.S., e.g. or i.e., as one word. " +
+		"It does not count the final period of that initialism as a sentence break before a space. " +
+		"Write the initialism in full at a sentence end. Inline code does " +
 		"not end a sentence. A stop within a word directly before a capital letter gives stop-no-space. The " +
-		"finding identifies the word. A URL that starts with a scheme and two slashes, or with `www.`, counts " +
+		"finding identifies the word and says that Dispatch cannot find the end of the sentence. " +
+		"A URL that starts with a scheme and two slashes, or with `www.`, counts " +
 		"as one word and only an ending stop can end its sentence. Dispatch can count a stop before a closing " +
-		"quote as a sentence break even when ste-lint does not. Put the stop after the closing quote so both " +
+		"quote as a sentence break even when ste-lint does not. Dispatch can then report ste100-long-sentence " +
+		"because ste-lint counts the two sentences as one. Put the stop after the closing quote so both " +
 		"use the same sentence break. Use inline code for quoted literal stops that must not split the " +
 		"sentence. Inline code contributes no words to the sentence limit. A period in an abbreviation such " +
 		"as etc. or after a list number in running prose can end a sentence. Spell out abbreviations or put " +
 		"their literal forms in inline code. Write the steps with words. The checks are designed for English. " +
 		"The reviewer checks other languages.\n\n" +
+		"A person reviews changes to internal/dispatch/specform/instruction-verbs.txt as changes to the " +
+		"instruction rule. No test derives this list from skills or procedures.\n\n" +
 		"A procedure sentence may give one instruction of at most 20 words. A descriptive sentence may have " +
 		"at most 25 words. The rule recognizes a verb from the reviewed instruction-verbs.txt list with no " +
 		"comma after the verb. Its object must start with the, a, an, each, every, all, any, both, no, its, " +
@@ -148,8 +161,8 @@ var _ = declareRoute(routeDecl{
 		"A link to a Dispatch record or the name of an incident, pull request or person breaks the form. Pull " +
 		"request names include #<n>, pull request number <n>, <owner>/<repo>#<n> and a pull request URL. The " +
 		"URL host must be github.com or `www.github.com`, regardless of case. Incident names include incident " +
-		"#<n>, incident number <n>, an INC-<n> key and an incident date. A bare number after pull request is " +
-		"not a name. The findings list the recognized forms.\n\n" +
+		"#<n>, incident number <n>, an INC-<n> key and an incident date. A bare number after pull request " +
+		"or incident is a count, not a name. The findings list the recognized forms.\n\n" +
 		"Dispatch builds a registered person's name from the ordered parts of the local part of their email. " +
 		"It needs at least two parts with at least three letters each. In text, each part must start with a " +
 		"capital letter and match a whole word. Parts of different people's names do not combine. Each part " +
@@ -157,12 +170,15 @@ var _ = declareRoute(routeDecl{
 		"person's name. The exemption comes from previously approved text, not from the document under " +
 		"review. Use the approved name of the system. For those name exemptions, Dispatch reads the latest " +
 		"approved versions of the other covered documents under the root. It reads their version text in one " +
-		"database statement and the parsing work grows with the text. The name check does not normalize a " +
-		"composed letter and the same letter with a combining mark. The reviewer checks these name variants. " +
+		"database statement and the parsing work grows with the text. In one measurement on a loaded " +
+		"machine, a judgment took 0.8 s of CPU time with 1,000 approved documents of 100 statements each. " +
+		"The name check does not normalize a composed letter and the same letter with a combining mark. " +
+		"The reviewer checks these name variants. " +
 		"The final domain label of an email address consists of letters and can include combining marks after " +
 		"its first letter. An address like checker@v1.2.3 does not qualify. A handle starts with @ followed " +
 		"by a letter. A trailing slash or @ makes it something other than a handle. Inline code does not " +
-		"exempt a handle. For example, @media and @import produce person findings. A bare issue key in a " +
+		"exempt a handle. For example, @media and @import produce person findings. Write the system name " +
+		"without the @ sign to avoid a handle finding. A bare issue key in a " +
 		"known Dispatch project and a bare UUID give dispatch-link findings even when no record has that key " +
 		"or ID. A token like UTF-8 or SHA-256 names no issue unless it is an issue key of a known project. " +
 		"Describe an ID by its purpose instead of writing its value. The reference rules also check term " +
@@ -175,7 +191,8 @@ var _ = declareRoute(routeDecl{
 		"request URL's host makes it part of a longer host name. A slash before an email-like address makes " +
 		"it part of a longer address. A colon followed by path text makes it a remote path. If the colon " +
 		"instead ends the text or is followed by white space, a closing mark, comma, semicolon, exclamation " +
-		"point or question mark, the address still names a person. A straight closing quote ends the address " +
+		"point or question mark, the address still names a person. A closing mark is a closing bracket, " +
+		"a closing curly quote, or a straight quote that no path character follows. A straight closing quote ends the address " +
 		"only if no path character follows the quote. A full stop after that quote counts as a path " +
 		"character. A remote command with a complete email-like user and host but no path can give a person " +
 		"finding. A colon alone, or a colon followed by a question mark, does not exempt it. Email addresses " +

@@ -16,18 +16,25 @@ var _ = declareRoute(routeDecl{
 		"Upload a multipart file or JSON {name, content, summary?, actor?} to create a version.\n\n"+
 		"Use Content-Type: application/json for the JSON form. A file with media type text/markdown is a "+
 		"document.\n\n"+
+		"The image version's mime gives the type detected from its bytes. For example, a JPEG declared "+
+		"image/png has mime image/jpeg. An SVG is a file under its declared type.\n\n"+
 		"An upload matches an existing issue artifact by name or slug. Uploading as plan-md when the artifact "+
 		"is plan.md creates its next version, not a second artifact.\n\n"+
 		"An issue has at most one document in each role. The reserved slugs for verification.md, plan.md and "+
 		"decisions.md set the verification, plan and decisions roles. Later uploads keep the role on the same "+
 		"artifact. The issue read gives verification_artifact_id, plan_artifact_id and decisions_artifact_id "+
 		"for the documents that exist.\n\n"+
+		"The Verification tab uses verification_artifact_id and the Plan tab uses plan_artifact_id. "+
+		"The design gate's decisions step uses decisions_artifact_id.\n\n"+
 		"An older document with a reserved slug but no stored role is readable by its slug. The next upload "+
 		"for that artifact sets its role without creating a new artifact.\n\n"+
 		"Plan reviews take only the plan document. Approval requests refuse the plan document. Use "+
 		"include_verification in POST /api/v1/artifacts/{id}/approval-requests to request approval of the "+
 		"Verification document with the spec. GET /api/v1/issues/{key}/results reads the Verification "+
 		"document's check blocks.\n\n"+
+		"POST /api/v1/artifacts/{id}/plan-reviews takes only the plan. "+
+		"POST /api/v1/artifacts/{id}/approval-requests refuses it. Use "+
+		"dispatch request-approval --include-verification to set include_verification.\n\n"+
 		"An upload that changes the artifact's kind normally gives 400 ARTIFACT_KIND_MISMATCH. The refusal "+
 		"names the artifact's slug, name and existing kind. The reserved role document conversion described "+
 		"above is an exception.\n\n"+

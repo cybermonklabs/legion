@@ -46,12 +46,15 @@ var _ = declareRoute(routeDecl{
 		"has no merge, any commit on that branch can count. Once any attributed or linked work merged, a " +
 		"result must contain the work's merge on its repository's default branch. A known absent merge cannot " +
 		"count. If Dispatch cannot determine the required merge, it cannot place a result on that branch.\n\n" +
+		"If the branch carries the commit but the required merge is unknown, commit_stands.answer is " +
+		"unknown unless another branch places the result.\n\n" +
 		"A branch check lists its own bases and those of repositories with linked merged work, even before " +
 		"any result names a linked commit. Each linked basis names its repository in repo. Each result uses " +
 		"only the bases in its own repository. The record stores the other repository as commit_repo when " +
 		"applicable. Results without a stored repository use the issue's own repository. This rule also " +
 		"applies to before_merge results, so Dispatch does not ask the issue's repository about a commit that " +
 		"only a linked repository holds.\n\n" +
+		"GitHub can return 404 if asked to compare a commit that the requested repository does not hold.\n\n" +
 		"compared_nothing gives the reason a check has no bases. no_pull_request_or_branch means there is no " +
 		"basis to compare. repository_unreadable means the App cannot read the repository and Dispatch has no " +
 		"usable branch basis. read_failed means a Dispatch read failed. not_merged means an after_merge check " +

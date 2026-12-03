@@ -22,8 +22,9 @@ var _ = declareRoute(routeDecl{
 		"issues can turn this setting on. This includes the daemon's own project-scoped token. PUT requires " +
 		"no OAuth scope. A bearer request can identify its session in actor. A project-scoped credential " +
 		"receives the same 403 PROJECT_SCOPE for an unknown project and for a private project it does not " +
-		"name. The dispatch project-update command sends PUT for --proven-sessions on and DELETE for " +
-		"--proven-sessions off. Turn this setting on during the project's rollout after its daemon and pods " +
+		"name. The project.updated payload is the project row after the change. Use dispatch project-update " +
+		"--project <KEY> --proven-sessions on for PUT or --proven-sessions off for DELETE. " +
+		"Turn this setting on during the project's rollout after its daemon and pods " +
 		"use their own tokens. A shared token cannot prove a session. Enabling the check before those tokens " +
 		"are ready blocks architect writes and role-holder publications from the shared token until a person " +
 		"turns the setting off. The refused writes do not change stored data.",

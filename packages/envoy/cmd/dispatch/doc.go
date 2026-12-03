@@ -283,5 +283,7 @@
 // The process serves metrics before the dashboard router. Anyone who can reach the HTTP port can
 // read them.
 //
+// None of the deployment configurations in this repository scrapes Dispatch's /metrics endpoint.
+//
 // [Operating limits]: https://cybermonklabs.github.io/legion/dispatch/reference/limits/
 package main
