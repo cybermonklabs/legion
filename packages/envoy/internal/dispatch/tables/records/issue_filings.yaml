@@ -4,14 +4,14 @@ class: projection
 lifecycle: lasting
 as_of: refused-under-cut
 triggers:
-    - name: issue_filings_changed
-      function: issue_filings_changed
-      owner: deploys
-      writes:
-        - delivery_changes_pending
-      notifies:
-        - delivery_changes
+  - name: issue_filings_changed
+    function: issue_filings_changed
+    owner: deploys
+    writes:
+      - delivery_changes_pending
+    notifies:
+      - delivery_changes
 functions:
-    - delivery_change_log_pending
-    - issue_filings_changed
+  - delivery_change_log_pending
+  - issue_filings_changed
 written_by: []

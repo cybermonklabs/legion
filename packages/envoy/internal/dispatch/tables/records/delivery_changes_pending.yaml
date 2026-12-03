@@ -6,7 +6,7 @@ as_of: refused-under-cut
 triggers: []
 functions: []
 written_by:
-    - delivery_change_log_pending
-    - delivery_changes_drain
-    - issue_facts_changed
-    - issue_filings_changed
+  - delivery_change_log_pending
+  - delivery_changes_drain
+  - issue_facts_changed
+  - issue_filings_changed

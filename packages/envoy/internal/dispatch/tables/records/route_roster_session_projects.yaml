@@ -6,4 +6,4 @@ as_of: refused-under-cut
 triggers: []
 functions: []
 written_by:
-    - sync_route_roster_session_projects
+  - sync_route_roster_session_projects

@@ -4,84 +4,84 @@ class: log
 lifecycle: lasting
 as_of: shadowed
 triggers:
-    - name: artifact_versions_block_index_owed
-      function: document_block_versions_owe
-      owner: graph
-      writes:
-        - document_block_versions
-    - name: artifact_versions_document_search
-      function: artifact_versions_document_search
-      owner: search
-      writes:
-        - document_search
-    - name: artifact_versions_issue_embeddings_enqueue
-      function: embeddings_enqueue_issue_spec
-      owner: search
-      writes:
-        - embeddings
-      notifies:
-        - dispatch_embeddings
-    - name: artifact_versions_issues_search
-      function: artifact_versions_issues_search
-      owner: issues
-      writes:
-        - issues
-    - name: artifact_versions_refs_forms_owed
-      function: refs_forms_owe_version
-      owner: graph
-      writes:
-        - refs_forms_owed
-    - name: artifact_versions_refs_grammar_owed
-      function: refs_grammar_owe_version
-      owner: graph
-      writes:
-        - refs_grammar_owed
-    - name: artifact_versions_search
-      function: artifact_versions_search
-      owner: documents
-    - name: search_coverage_artifact_versions_delete
-      function: search_coverage_count_rows
-      owner: search
-      writes:
-        - search_coverage_deltas
-    - name: search_coverage_artifact_versions_insert
-      function: search_coverage_count_rows
-      owner: search
-      writes:
-        - search_coverage_deltas
-    - name: search_coverage_artifact_versions_rows
-      function: search_coverage_artifact_versions_refresh
-      owner: search
-      writes:
-        - search_coverage_issues
-    - name: search_coverage_artifact_versions_truncate
-      function: search_coverage_truncated
-      owner: search
-      writes:
-        - search_coverage_counts
-        - search_coverage_deltas
-        - search_coverage_issues
+  - name: artifact_versions_block_index_owed
+    function: document_block_versions_owe
+    owner: graph
+    writes:
+      - document_block_versions
+  - name: artifact_versions_document_search
+    function: artifact_versions_document_search
+    owner: search
+    writes:
+      - document_search
+  - name: artifact_versions_issue_embeddings_enqueue
+    function: embeddings_enqueue_issue_spec
+    owner: search
+    writes:
+      - embeddings
+    notifies:
+      - dispatch_embeddings
+  - name: artifact_versions_issues_search
+    function: artifact_versions_issues_search
+    owner: issues
+    writes:
+      - issues
+  - name: artifact_versions_refs_forms_owed
+    function: refs_forms_owe_version
+    owner: graph
+    writes:
+      - refs_forms_owed
+  - name: artifact_versions_refs_grammar_owed
+    function: refs_grammar_owe_version
+    owner: graph
+    writes:
+      - refs_grammar_owed
+  - name: artifact_versions_search
+    function: artifact_versions_search
+    owner: documents
+  - name: search_coverage_artifact_versions_delete
+    function: search_coverage_count_rows
+    owner: search
+    writes:
+      - search_coverage_deltas
+  - name: search_coverage_artifact_versions_insert
+    function: search_coverage_count_rows
+    owner: search
+    writes:
+      - search_coverage_deltas
+  - name: search_coverage_artifact_versions_rows
+    function: search_coverage_artifact_versions_refresh
+    owner: search
+    writes:
+      - search_coverage_issues
+  - name: search_coverage_artifact_versions_truncate
+    function: search_coverage_truncated
+    owner: search
+    writes:
+      - search_coverage_counts
+      - search_coverage_deltas
+      - search_coverage_issues
 functions:
-    - artifact_versions_document_search
-    - artifact_versions_issues_search
-    - artifact_versions_search
-    - document_block_versions_owe
-    - embeddings_enqueue
-    - embeddings_enqueue_issue_spec
-    - embeddings_owner_project_key
-    - issue_embedding_spec
-    - issue_embedding_text
-    - issue_search_vector
-    - refs_forms_owe_version
-    - refs_grammar_owe_version
-    - search_coverage_artifact_versions_refresh
-    - search_coverage_count_rows
-    - search_coverage_issue_inputs
-    - search_coverage_issue_refresh
-    - search_coverage_truncated
-    - search_document_text
-    - search_text
-    - search_vector
+  - artifact_versions_document_search
+  - artifact_versions_issues_search
+  - artifact_versions_search
+  - document_block_versions_owe
+  - embeddings_enqueue
+  - embeddings_enqueue_issue_spec
+  - embeddings_owner_project_key
+  - issue_embedding_spec
+  - issue_embedding_text
+  - issue_search_vector
+  - refs_forms_owe_version
+  - refs_grammar_owe_version
+  - search_coverage_artifact_versions_refresh
+  - search_coverage_count_rows
+  - search_coverage_issue_inputs
+  - search_coverage_issue_refresh
+  - search_coverage_truncated
+  - search_document_text
+  - search_text
+  - search_vector
 readers:
   - package: packages/envoy/internal/dispatch/graphcensus
     reason: >-

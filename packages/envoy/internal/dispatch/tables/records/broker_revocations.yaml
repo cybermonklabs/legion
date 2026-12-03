@@ -4,11 +4,11 @@ class: queue
 lifecycle: lasting
 as_of: refused-under-cut
 triggers:
-    - name: broker_revocations_notify
-      function: broker_revocations_notify
-      owner: identity
-      notifies:
-        - dispatch_broker_revocations
+  - name: broker_revocations_notify
+    function: broker_revocations_notify
+    owner: identity
+    notifies:
+      - dispatch_broker_revocations
 functions:
-    - broker_revocations_notify
+  - broker_revocations_notify
 written_by: []

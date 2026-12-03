@@ -4,17 +4,17 @@ class: machinery
 lifecycle: lasting
 as_of: refused-under-cut
 triggers:
-    - name: server_processes_last_live
-      function: dashboard_builds_last_live
-      owner: platform
-      writes:
-        - dashboard_builds
-    - name: server_processes_owner_lock_legacy_arrival
-      function: owner_lock_legacy_registration
-      owner: platform
-      writes:
-        - owner_lock_legacy_mark
+  - name: server_processes_last_live
+    function: dashboard_builds_last_live
+    owner: platform
+    writes:
+      - dashboard_builds
+  - name: server_processes_owner_lock_legacy_arrival
+    function: owner_lock_legacy_registration
+    owner: platform
+    writes:
+      - owner_lock_legacy_mark
 functions:
-    - dashboard_builds_last_live
-    - owner_lock_legacy_registration
+  - dashboard_builds_last_live
+  - owner_lock_legacy_registration
 written_by: []

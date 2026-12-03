@@ -6,4 +6,4 @@ as_of: refused-under-cut
 triggers: []
 functions: []
 written_by:
-    - search_coverage_truncated
+  - search_coverage_truncated

@@ -10,4 +10,4 @@ readers:
     reason: >-
       Count agent thread dismissals for graph sizing.
 written_by:
-    - user_agent_thread_dismissed_clear
+  - user_agent_thread_dismissed_clear

@@ -58,13 +58,13 @@ measured: {date: '2026-12-01', source: "Initial reading"}
 `
 	const oldTrigger = "triggers:\n  - name: old_trigger\n    function: old_function\n    owner: platform\n"
 	const newTrigger = `triggers:
-    - name: entries_changed
-      function: entry_trigger
-      owner: platform
-      writes:
-        - entry_log
-      notifies:
-        - entered
+  - name: entries_changed
+    function: entry_trigger
+    owner: platform
+    writes:
+      - entry_log
+    notifies:
+      - entered
 `
 	t.Run("update", func(t *testing.T) {
 		dir := t.TempDir()
@@ -75,7 +75,7 @@ measured: {date: '2026-12-01', source: "Initial reading"}
 		if err := tables.WriteDerived(dir, "entries", derived, false); err != nil {
 			t.Fatal(err)
 		}
-		want := strings.Replace(before, "functions: [old_function]\n", "functions:\n    - entry_trigger\n    - helper\n", 1)
+		want := strings.Replace(before, "functions: [old_function]\n", "functions:\n  - entry_trigger\n  - helper\n", 1)
 		want = strings.Replace(want, oldTrigger, newTrigger, 1)
 		want = strings.Replace(want, "written_by: [old_function]\n", "written_by: []\n", 1)
 		checkWrittenRecord(t, file, want)
@@ -103,7 +103,7 @@ measured: {date: '2026-12-01', source: "Initial reading"}
 		if err := tables.WriteDerived(dir, "entry_log", log, true); err != nil {
 			t.Fatal(err)
 		}
-		checkWrittenRecord(t, file, "table: entry_log\nowner: TODO\ntriggers: []\nfunctions: []\nwritten_by:\n    - entry_trigger\n    - helper\n")
+		checkWrittenRecord(t, file, "table: entry_log\nowner: TODO\ntriggers: []\nfunctions: []\nwritten_by:\n  - entry_trigger\n  - helper\n")
 	})
 }
 

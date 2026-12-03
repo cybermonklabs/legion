@@ -4,62 +4,62 @@ class: entity
 lifecycle: lasting
 as_of: shadowed
 triggers:
-    - name: issues_embeddings_enqueue
-      function: embeddings_enqueue_issue
-      owner: search
-      writes:
-        - embeddings
-      notifies:
-        - dispatch_embeddings
-    - name: issues_open_notify
-      function: issues_open_notify
-      owner: issues
-      notifies:
-        - dispatch_issue_open_changed
-    - name: issues_search
-      function: issues_search
-      owner: issues
-    - name: issues_search_items_queue
-      function: issues_search_items_queue
-      owner: search
-      writes:
-        - search_items_queue
-    - name: issues_search_term_queue
-      function: issues_search_term_queue
-      owner: search
-      writes:
-        - search_term_queue
-    - name: search_coverage_issues_rows
-      function: search_coverage_issues_refresh
-      owner: search
-      writes:
-        - search_coverage_issues
-    - name: search_coverage_issues_truncate
-      function: search_coverage_truncated
-      owner: search
-      writes:
-        - search_coverage_counts
-        - search_coverage_deltas
-        - search_coverage_issues
+  - name: issues_embeddings_enqueue
+    function: embeddings_enqueue_issue
+    owner: search
+    writes:
+      - embeddings
+    notifies:
+      - dispatch_embeddings
+  - name: issues_open_notify
+    function: issues_open_notify
+    owner: issues
+    notifies:
+      - dispatch_issue_open_changed
+  - name: issues_search
+    function: issues_search
+    owner: issues
+  - name: issues_search_items_queue
+    function: issues_search_items_queue
+    owner: search
+    writes:
+      - search_items_queue
+  - name: issues_search_term_queue
+    function: issues_search_term_queue
+    owner: search
+    writes:
+      - search_term_queue
+  - name: search_coverage_issues_rows
+    function: search_coverage_issues_refresh
+    owner: search
+    writes:
+      - search_coverage_issues
+  - name: search_coverage_issues_truncate
+    function: search_coverage_truncated
+    owner: search
+    writes:
+      - search_coverage_counts
+      - search_coverage_deltas
+      - search_coverage_issues
 functions:
-    - embeddings_enqueue
-    - embeddings_enqueue_issue
-    - embeddings_owner_project_key
-    - issue_embedding_spec
-    - issue_embedding_text
-    - issue_search_vector
-    - issues_open_notify
-    - issues_search
-    - issues_search_items_queue
-    - issues_search_term_queue
-    - search_coverage_issue_inputs
-    - search_coverage_issue_refresh
-    - search_coverage_issues_refresh
-    - search_coverage_truncated
-    - search_document_text
-    - search_text
-    - search_vector
-    - title_lexemes
+  - embeddings_enqueue
+  - embeddings_enqueue_issue
+  - embeddings_owner_project_key
+  - issue_embedding_spec
+  - issue_embedding_text
+  - issue_search_vector
+  - issues_open_notify
+  - issues_search
+  - issues_search_items_queue
+  - issues_search_term_queue
+  - search_coverage_issue_inputs
+  - search_coverage_issue_refresh
+  - search_coverage_issues_refresh
+  - search_coverage_truncated
+  - search_document_text
+  - search_text
+  - search_vector
+  - title_lexemes
 readers:
   - package: packages/envoy/internal/dispatch/deliveryaudit
     reason: >-
@@ -70,4 +70,4 @@ readers:
       Compare issue node scope with the issue rows, resolve route roles and owners, and count issue
       graph writes.
 written_by:
-    - artifact_versions_issues_search
+  - artifact_versions_issues_search

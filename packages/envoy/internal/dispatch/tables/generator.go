@@ -34,7 +34,7 @@ func WriteDerived(dir, table string, derived Derived, create bool) error {
 
 func writeDerived(name, table string, derived Derived, create bool) error {
 	if create {
-		data, err := yaml.Marshal(struct {
+		data, err := marshalRecordYAML(struct {
 			Table   string `yaml:"table"`
 			Owner   string `yaml:"owner"`
 			Derived `yaml:",inline"`
@@ -157,7 +157,7 @@ func isYAMLGap(line string, indent int) bool {
 }
 
 func emitDerivedField(out *bytes.Buffer, field string, value any, indent, eol string) error {
-	encoded, err := yaml.Marshal(map[string]any{field: value})
+	encoded, err := marshalRecordYAML(map[string]any{field: value})
 	if err != nil {
 		return err
 	}
@@ -167,4 +167,17 @@ func emitDerivedField(out *bytes.Buffer, field string, value any, indent, eol st
 		out.WriteString(eol)
 	}
 	return nil
+}
+
+func marshalRecordYAML(value any) ([]byte, error) {
+	var buf bytes.Buffer
+	encoder := yaml.NewEncoder(&buf)
+	encoder.SetIndent(2)
+	if err := encoder.Encode(value); err != nil {
+		return nil, err
+	}
+	if err := encoder.Close(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
 }

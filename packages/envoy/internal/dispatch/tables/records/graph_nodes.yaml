@@ -4,18 +4,18 @@ class: entity
 lifecycle: lasting
 as_of: cut-read
 triggers:
-    - name: graph_nodes_block_schema_removed
-      function: block_schema_changed
-      owner: graph
-      notifies:
-        - dispatch_block_schema
-    - name: graph_nodes_block_schema_written
-      function: block_schema_changed
-      owner: graph
-      notifies:
-        - dispatch_block_schema
+  - name: graph_nodes_block_schema_removed
+    function: block_schema_changed
+    owner: graph
+    notifies:
+      - dispatch_block_schema
+  - name: graph_nodes_block_schema_written
+    function: block_schema_changed
+    owner: graph
+    notifies:
+      - dispatch_block_schema
 functions:
-    - block_schema_changed
+  - block_schema_changed
 readers:
   - package: packages/envoy/internal/dispatch/graphcensus
     reason: >-
