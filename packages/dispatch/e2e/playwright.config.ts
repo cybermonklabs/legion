@@ -430,7 +430,7 @@ const parallelProjects = [
   // box, that a second Enter on the held Snooze selected asks leaves the focus where the pick
   // alone puts it, that the Delivery page's Filter panel and the Inbox's Type list draw no count
   // before the read they count answers, that a Move with only closed issues marked keeps no
-  // press live, that each chip Tab reaches in the Inbox's +N more panel stands wholly inside it,
+  // press live, that each chip Tab reaches in the Inbox's Filter panel stands wholly inside it,
   // and that taking off the Inbox's only narrowing at 390 leaves the focus on a control in sight.
   // The rows the round-26 tester pinned, each measured in this engine: the
   // rows that the shared list keeps the option it marks active inside its box when a typed word
@@ -598,7 +598,7 @@ const parallelProjects = [
   // box, that a second Enter on the held Snooze selected asks leaves the focus where the pick
   // alone puts it, that the Delivery page's Filter panel and the Inbox's Type list draw no count
   // before the read they count answers, that a Move with only closed issues marked keeps no
-  // press live, that each chip Tab reaches in the Inbox's +N more panel stands wholly inside it,
+  // press live, that each chip Tab reaches in the Inbox's Filter panel stands wholly inside it,
   // and that taking off the Inbox's only narrowing at 390 leaves the focus on a control in sight.
   // The rows the round-26 tester pinned, each measured in this engine: the
   // rows that the shared list keeps the option it marks active inside its box when a typed word

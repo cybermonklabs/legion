@@ -48,9 +48,9 @@ export interface NeedsYou {
   readonly oldest: string | undefined;
 }
 
-/** What the Inbox's own needs-you control is named and titled by: how many things wait for the
- *  viewer, and how long the oldest of them has waited; its name alone while a
- *  read it counts has not answered (`undefined`), which no number is drawn from. */
+/** What the Inbox switch's **Blocked on you** part is named and titled by, at every width: how
+ *  many things wait for the viewer, and how long the oldest of them has waited; its name alone
+ *  while a read it counts has not answered (`undefined`), which no number is drawn from. */
 export function blockedOnYouText(needs: NeedsYou | undefined): string {
   if (needs === undefined) return "Blocked on you";
   const { count, oldest } = needs;
@@ -63,7 +63,7 @@ export function blockedOnYouText(needs: NeedsYou | undefined): string {
  *  counted, with when the oldest of them began waiting (undefined when nothing does). An expired
  *  credential request is listed until somebody dismisses it, but nobody can decide it any more,
  *  so it waits on nobody and is neither counted nor the oldest (`awaitsDecision`). The
- *  badges and the Inbox's own needs-you control read this one rule, so every count of work
+ *  badges and the Inbox switch read this one rule, so every count of work
  *  waiting on the reader means the same thing whatever the list on screen is filtered
  *  to, and another kind of waiting item is added here once. An ask is counted only once the
  *  login resolves - a number taken over the whole inbox while the shell loads would not be the

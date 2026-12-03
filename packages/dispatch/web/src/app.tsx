@@ -294,35 +294,16 @@ function ShellMessagePage({ children, title }: { children?: ReactNode; title: st
 }
 
 /**
- * The Inbox page, in two named groups in this order:
- *
- * - **Heading**: the page's title, then **Answered by you**. Too narrow for both on one line,
- *   the link moves whole to a line of its own under the title; the title never shortens. A
- *   phone draws no heading: the Inbox's own bar names the page and holds the link (`Inbox`).
- * - **Inbox**: the list and the row the reader is reading (`Inbox`), below the heading at every
- *   width. From the reading column's width, and below it while the reader has a row open, it
- *   fills the height left under the heading (`useInboxFillsViewport`); otherwise the page
- *   scrolls as one document.
+ * The Inbox page: the header line, control bar, list and the row the reader is reading (`Inbox`).
+ * From the reading column's width, and below it while the reader has a row open, it fills the
+ * viewport (`useInboxFillsViewport`); otherwise the page scrolls as one document.
  */
 function InboxPage(): ReactNode {
   useDocumentTitle("Inbox · Dispatch");
-  // From the reading pane's width, and below it while a row's reading view is open, the page
-  // fills the viewport (`fillsViewport` below) and the Inbox divides the height left under the
-  // heading; otherwise the page scrolls as ever.
   const fillsViewport = useInboxFillsViewport();
-  const phone = useMediaQuery(PHONE_VIEWPORT_QUERY);
   return (
     <section className={fillsViewport ? "flex min-h-0 flex-1 flex-col" : undefined}>
-      {/* Only the page links to the answers page; the drawer's Inbox stays a peek. */}
-      {phone ? null : (
-        <div className="mb-4 flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
-          <h1 className="text-[22px] font-semibold tracking-tight">Inbox</h1>
-          <Link className={`text-sm ${linkText} ${linkHoverText}`} to={ANSWERS_PATH}>
-            Answered by you
-          </Link>
-        </div>
-      )}
-      <Inbox />
+      <Inbox header={{ kind: "page" }} />
     </section>
   );
 }

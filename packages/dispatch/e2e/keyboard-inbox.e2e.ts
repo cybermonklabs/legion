@@ -329,9 +329,8 @@ test.describe("inbox selection", () => {
           }
         });
       });
-      // Only the asks waiting on the reader, from this one agent: a snoozed row leaves this list
-      // altogether rather than folding into `Later`.
-      await page.goto(`/?agent=${session.actor.id}&section=needs-you`);
+      // Use the section filter so a snoozed row leaves the list instead of moving into Later.
+      await page.goto("/?section=needs-you");
       const rows = page.locator("[data-inbox-row]");
       await expect(rows).toHaveCount(2);
       await page.locator("body").focus();

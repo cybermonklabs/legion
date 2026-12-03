@@ -11,6 +11,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import type { UserEvent } from "@testing-library/user-event";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
+import { controlBar } from "../../__tests__/chips-line";
 import { displayTree } from "../../__tests__/display-trees";
 import { jump, realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
@@ -47,7 +48,6 @@ import type {
   UserAgentStates,
 } from "../../api/types";
 import { AuthGate } from "../../app";
-import { CONTROL } from "../../components/control-names";
 import type { BroadcastRequest } from "./broadcast-plan";
 import { messageDeliveryFields } from "./delivery-fixture";
 // The live view and the broadcast page are lazy routes of the app, and the margin a lazy part of
@@ -723,7 +723,8 @@ test("Agents counts a card's two numbers in their own right: the reader's own, a
     const region = await screen.findByRole("region", { name: "Agents" });
     const planner = card(region, "Planner");
     const needsYou = await within(planner).findByRole("link", { name: "Needs you 2" });
-    expect(needsYou).toHaveAttribute("href", "/?agent=planner-session&section=needs-you");
+    // The count is for the reader's turn, but the link must let the Inbox show both turns.
+    expect(needsYou).toHaveAttribute("href", "/?agent=planner-session");
     expect(within(planner).queryByText(/^Waiting on agent/)).not.toBeInTheDocument();
     expect(within(planner).queryByText(/^Open asks/)).not.toBeInTheDocument();
 
@@ -734,7 +735,7 @@ test("Agents counts a card's two numbers in their own right: the reader's own, a
     const builderCard = card(region, "Builder");
     expect(await within(builderCard).findByRole("link", { name: "Needs you 2" })).toHaveAttribute(
       "href",
-      "/?agent=builder-session&section=needs-you"
+      "/?agent=builder-session"
     );
     const waiting = within(builderCard).getByRole("link", { name: "Waiting on agent 2" });
     // The filter cleared, so the list it opens holds the question it counted whoever holds it.
@@ -4509,7 +4510,8 @@ test("the header checkbox follows the filters and its count never hides a select
 // typed text: Clear selection goes with the selection it empties, and its focus goes to the
 // select-all checkbox before it. While no row matches, that checkbox is disabled and the header
 // holds no other control, so the header's own hand-off walks back over the main content: past the
-// disabled checkbox to the Filter button, and never onto the search box, which takes typed text.
+// disabled checkbox to the Filter button, and never onto the search box, which takes typed text. In
+// the control bar's look the Filter button says its count only while a narrowing is on.
 test("Clear selection hands its focus to the select-all checkbox, and never to the search box while no row matches", async () => {
   const user = userEvent.setup();
   const page = renderAgents();
@@ -4542,7 +4544,7 @@ test("Clear selection hands its focus to the select-all checkbox, and never to t
       within(region).queryByRole("button", { name: "Clear selection" })
     ).not.toBeInTheDocument();
     await waitFor(() =>
-      expect(within(region).getByRole("button", { name: "Filter · 0" })).toHaveFocus()
+      expect(within(region).getByRole("button", { name: "Filter" })).toHaveFocus()
     );
     expect(search).not.toHaveFocus();
   } finally {
@@ -5136,13 +5138,6 @@ function deployerAgent(): Agent {
 /** The three filters of the row, by the concept each picks from. */
 const FILTER_LABELS = { group: "Group", machine: "Machine", role: "Role" } as const;
 
-/** The one row the page's controls sit in, by the mark every such row carries. */
-function controlRow(region: HTMLElement): HTMLElement {
-  const row = region.querySelector<HTMLElement>(`[data-control="${CONTROL.controlRow}"]`);
-  if (row === null) throw new Error("the Agents page drew no control row");
-  return row;
-}
-
 /** A narrowing's control, in the panel the row's one trigger opens: that panel is portalled out
  *  of the page, so its controls are found in the document rather than in the row. */
 async function filterTrigger(
@@ -5184,7 +5179,7 @@ test("the machine filter is a searchable multi-select that keeps the rows of eve
         .map((heading) => heading.textContent);
     // No dropdown in the row: its search box, its one filter trigger and its chips are all it
     // draws, and the three filters are buttons over panels inside that trigger's panel.
-    const row = controlRow(region);
+    const row = controlBar("the Agents page", region);
     expect(within(row).queryAllByRole("combobox").length).toBe(0);
 
     const machine = await filterTrigger(user, region, "machine");

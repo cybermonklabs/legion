@@ -28,13 +28,24 @@ The Go server's guide: `packages/envoy/cmd/dispatch/AGENTS.md`.
   It reads an `<input>`'s or a `<button>`'s opening tag as text up to its first `<` or `>` outside a quoted string or a template literal, other than the `>` of an arrow (`=>`), so an attribute written after such a `<` or `>` inside a JSX expression is not seen.
   In the seven features it names in `ADDRESS_FEATURES`, it also refuses every read or write of the address that goes round `lib/page-address.ts`.
 
-  - `components/ControlRow.tsx`: the one row a page's controls sit in.
+  - `components/ControlRow.tsx`: the one control bar a page's controls sit in, one line that never wraps and never grows.
+    It takes each control in a slot of its own kind, as that control's props and never as an element: `search`, `switch`, `trigger` with `clear`, `chips`, `actions`, `hint`, `columns`, `display` and `main`.
+    It draws each shared control itself, at the page's `size`, and reads its own width: below 640 px the chips leave the line, the actions move into **More**, and **Filter**, the display menu, **More** and the main action show their glyphs alone.
+    On the phone Inbox, `phone` puts the search box in the page's 44 px bar and puts the switch, Filter, actions and View in the Options panel.
 
-  - `components/SearchBox.tsx`: the search box of a list narrowed by typed words.
+  - `components/SearchBox.tsx`: the search box of a list narrowed by typed words, with the key that focuses it as its `hint`.
 
-  - `components/PanelTrigger.tsx`: the button that opens a menu, a filter panel or a column filter.
+  - `components/SegmentedControl.tsx`: the switch after the bar's search box, two or more parts of one list, one of them chosen (`aria-pressed`).
 
-  - `components/DisplayMenu.tsx`: the display choices at the row's end.
+  - `components/PanelTrigger.tsx`: the button that opens a menu, a filter panel or a column filter; the bar draws it in its quiet look (`BarLook`, `components/bar-look.tsx`).
+
+  - `components/ViewPanel.tsx`: the trigger of a page's own panel that narrows nothing, such as an action's panel or the (i) hint.
+
+  - `components/BarAction.tsx`: an action of the bar, a quiet button, refused with its refusal shown where it carries one, and the page's one main action drawn filled.
+
+  - `components/MoreMenu.tsx`: the bar's **More** (⋯), whose items are the actions it holds, check items among them.
+
+  - `components/DisplayMenu.tsx`: the display choices at the bar's end, under the label the page gives it.
 
   - `components/ColumnFilter.tsx`: the filter on a table column's header.
 

@@ -40,9 +40,11 @@ import { type RefObject, useLayoutEffect } from "react";
  *     thread's and a phone reply's in the Conversation, and a phone margin thread's (`ThreadCard`'s
  *     composer frame), all through `MentionComposer`. From `sm` up the docked composer sticks to
  *     the top and counts nothing.
- *   - The shared selection bar from `sm` up (`SelectionBar`), over the issues table's and the
- *     Inbox's marked rows, and the phone Inbox's at every width. Below `sm` any other bar sits
- *     under the header and counts nothing. Each bar publishes its band's upper edge too
+ *   - The shared selection bar from `sm` up (`SelectionBar`), over the issues table's marked
+ *     rows, and over the Inbox's from the Inbox's phone width up. Below `sm` any other bar sits
+ *     under the header and counts nothing, and below the Inbox's phone width the Inbox's stands at
+ *     the top, in the place of its list's bar or an opened item's strip, and counts nothing
+ *     either. Each bar publishes its band's upper edge too
  *     (`useFootInset`'s `topProperty`), under the property the list it stands over reads
  *     (`SelectionBar`'s `roomProperty`): the room the table keeps at its end for its own bar, and
  *     the Inbox after its list for its own.

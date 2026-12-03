@@ -1,16 +1,16 @@
 /**
  * Constants of Dispatch's tool contract that a reader may need without the schemas: the issue
- * statuses, the ask urgencies, the block units and the two limits a caller is held to, the kinds
- * a search ranks, the step and plan writes' codes and forms, and the artifact command's rule
- * wordings and its reading of an upload's name, with the small functions over them. Not every
- * constant of the tool contract is here: `dispatch-tools.ts` keeps those whose every reader takes
- * the schemas anyway, `DISPATCH_ITEM_BLOCKS`, `SEARCH_KIND_DEPTH` and `STEP_ANSWERS_MAX` among
- * them.
+ * statuses, the ask urgencies, the block units and the three limits a caller is held to (two on
+ * text, one on a comment's mentions), the kinds a search ranks, the step and plan writes' codes
+ * and forms, and the artifact command's rule wordings and its reading of an upload's name, with
+ * the small functions over them. Not every constant of the tool contract is here:
+ * `dispatch-tools.ts` keeps those whose every reader takes the schemas anyway,
+ * `DISPATCH_ITEM_BLOCKS`, `SEARCH_KIND_DEPTH` and `STEP_ANSWERS_MAX` among them.
  *
  * Why they are a module of their own, beside `dispatch-tools.ts` rather than inside it. That
  * module builds the tool schemas at its top level, and a bundler may drop none of them: a value
  * is used, so the module is kept and the schemas are kept with it, zod and all. The dashboard
- * reads the statuses, the urgencies and the two limits and validates nothing, so through that
+ * reads the statuses, the urgencies and the limits and validates nothing, so through that
  * module it would pay for the schema builder on every page load to have them. A constant
  * a reader needs must not drag a schema builder into a browser, so each one the dashboard reads
  * lives here, and `dispatch-tools.ts` re-exports this module whole, so that module and the
@@ -49,6 +49,10 @@ export const DISPATCH_BLOCK_UNITS = 32000;
  * which it publishes through `GET /api/v1/limits`, the route `dispatch limits` prints.
  */
 export const DISPATCH_EVENT_BODY_MAX = 32000;
+
+/** The most mentions one comment carries, and the refusal of one more, both as Dispatch states
+ *  them (`validateCommentMentions` in packages/envoy/internal/dispatch/api/comment_create.go). */
+export const MAX_COMMENT_MENTIONS = 10;
 
 /**
  * Longest `dispatch_search` query (`GET /api/v1/search`'s `q`, trimmed), in UTF-16 units.

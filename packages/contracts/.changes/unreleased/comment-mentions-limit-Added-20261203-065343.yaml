@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  `@legion/contracts/dispatch-tools-constants` exports `MAX_COMMENT_MENTIONS`, the shared
+  limit of 10 agent mentions per issue comment used by the Dispatch comment tool and the
+  Inbox compose dialog.
+time: 2026-12-03T06:53:43Z

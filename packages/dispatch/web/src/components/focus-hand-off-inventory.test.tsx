@@ -14,15 +14,17 @@ import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { disarm } from "../__tests__/armed-press";
-import { layOutLine } from "../__tests__/chips-line";
+import { layOutBar, layOutLine } from "../__tests__/chips-line";
 import { DEPLOY_NAMES, DEPLOY_NOUN } from "../__tests__/deploy-table";
 import { jump, realClock, settle } from "../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../__tests__/frames";
 import { panelOf } from "../__tests__/list-picks";
 import {
   type FakeLiveSocket,
   installFakeLiveSockets,
   snapshotFrame,
 } from "../__tests__/live-socket-harness";
+import { installResizeObserver } from "../__tests__/scroll-box";
 import { ApiError, api } from "../api/client";
 import type {
   Agent,
@@ -44,7 +46,6 @@ import { KeymapProvider } from "../features/shell/KeymapProvider";
 import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
 import { PendingWritesIndicator } from "../features/writes/PendingWritesIndicator";
 import { plainWrite, writesOf } from "../features/writes/write-store";
-import { Chip } from "./Chip";
 import { ControlRow } from "./ControlRow";
 import { DataTable, DataTableCells, useDataTable } from "./DataTable";
 import { DisplayMenu } from "./DisplayMenu";
@@ -90,80 +91,116 @@ function expectArms(control: Element, press: () => void = () => fireEvent.click(
   expect(causedByReader(control)).toBe(true);
 }
 
-/** A page's control row: a removable chip per name, Clear filters, a search box, the filter
- *  trigger, and in the page's own slot Mark all read, which goes once it has run. */
+/** The glyph a page hands an action. */
+const ICON = <svg aria-hidden="true" />;
+
+/** A page's control bar on its slots: a search box, Filter with its panel, a removable chip per
+ *  name, Clear filters while any is on, the page's own action Archive all, which goes once it has
+ *  run, Mark all read kept in More, which goes once it has run and takes More with it, and New
+ *  message, the main action. Below 640 px of the bar's width every action is an item of More. */
 function FilterRow({ names }: { readonly names: readonly string[] }): ReactNode {
   const [on, setOn] = useState(names);
+  const [archived, setArchived] = useState(false);
   const [unread, setUnread] = useState(true);
+  const [filterOpen, setFilterOpen] = useState(false);
   return (
     <ControlRow
-      chips={
-        on.length === 0
-          ? undefined
-          : on.map((name) => (
-              <Chip
-                aria-label={`Remove ${name}`}
-                key={name}
-                onClick={() => setOn((chips) => chips.filter((chip) => chip !== name))}
-                removable
-                selected
-              >
-                {name}
-              </Chip>
-            ))
-      }
-      onClear={() => setOn([])}
-      search={<input aria-label="Search" type="search" />}
-      trigger={
-        <button data-control="panel-trigger" type="button">
-          Filter
-        </button>
-      }
-    >
-      {unread ? (
-        <button onClick={() => setUnread(false)} type="button">
-          Mark all read
-        </button>
-      ) : null}
-    </ControlRow>
+      actions={[
+        ...(archived
+          ? []
+          : [{ icon: ICON, label: "Archive all", onPress: () => setArchived(true) }]),
+        ...(unread
+          ? [{ icon: ICON, label: "Mark all read", more: true, onPress: () => setUnread(false) }]
+          : []),
+      ]}
+      chips={on.map((label) => ({
+        label,
+        remove: () => setOn((chips) => chips.filter((chip) => chip !== label)),
+      }))}
+      clear={on.length === 0 ? undefined : () => setOn([])}
+      main={{ icon: ICON, label: "New message", onPress: () => undefined }}
+      search={{ label: "Search", onChange: () => undefined, value: "" }}
+      trigger={{
+        children: () => <p>The fields.</p>,
+        count: on.length,
+        label: "Filter",
+        onOpenChange: setFilterOpen,
+        open: filterOpen,
+        stacked: true,
+      }}
+    />
   );
 }
 
-/** Four chips of 100 px, by the words each draws with its `×`, laid out as `ControlRow.test.tsx`
- *  lays them out (`layOutLine`): a 300 px line holds two of them beside `+2 more`. */
-const FOUR_CHIPS = { "Alpha×": 100, "Beta×": 100, "Delta×": 100, "Gamma×": 100 };
+/** Four chips of 100 px, by the words each draws, laid out as `ControlRow.test.tsx` lays them out
+ *  (`layOutLine`): a 300 px line holds two of them beside `+2 more`. */
+const FOUR_CHIPS = { Alpha: 100, Beta: 100, Delta: 100, Gamma: 100 };
 
-test("ControlRow: a chip's ×, pressed on its glyph, arms the row's hand-off", () => {
+test("ControlRow: a chip's ×, pressed on its glyph, arms the bar's hand-off", () => {
   draw(<FilterRow names={["Alpha", "Beta"]} />);
-  const chip = screen.getByRole("button", { name: "Remove Beta" });
+  const chip = screen.getByRole("button", { name: "Remove Beta filter" });
   const glyph = within(chip).getByText("×");
   // The arm is read in the task the click is made in, which user-event's own click waits past.
   expectArms(chip, () => fireEvent.click(glyph));
 });
 
-test("ControlRow: Clear filters arms the row's hand-off", () => {
+test("ControlRow: Clear filters arms the bar's hand-off", () => {
   draw(<FilterRow names={["Alpha", "Beta"]} />);
   expectArms(screen.getByRole("button", { name: "Clear filters" }));
 });
 
-test("ControlRow: +N more arms the row's hand-off", () => {
+test("ControlRow: +N more arms the bar's hand-off", () => {
   restores.push(layOutLine({ width: 300 }, FOUR_CHIPS));
   draw(<FilterRow names={["Alpha", "Beta", "Gamma", "Delta"]} />);
   expectArms(screen.getByRole("button", { name: "2 more filters" }));
 });
 
-test("ControlRow: a chip in the panel +N more opens arms the row's hand-off", async () => {
+test("ControlRow: a chip in the panel +N more opens arms the bar's hand-off", async () => {
   const user = userEvent.setup();
   restores.push(layOutLine({ width: 300 }, FOUR_CHIPS));
   draw(<FilterRow names={["Alpha", "Beta", "Gamma", "Delta"]} />);
   await user.click(screen.getByRole("button", { name: "2 more filters" }));
   const panel = screen.getByRole("dialog", { name: "2 more filters" });
-  expectArms(within(panel).getByRole("button", { name: "Remove Delta" }));
+  expectArms(within(panel).getByRole("button", { name: "Remove Delta filter" }));
 });
 
-test("ControlRow: a page's own control in a slot, the Inbox's Mark all read, arms the row's hand-off", () => {
+// The Filter panel lists each chip at its top, a focus place of its own (`PanelChips`), whose root
+// arms the hand-off as the bar's does.
+test("ControlRow: a chip in the Filter panel arms the bar's hand-off", async () => {
+  const user = userEvent.setup();
+  draw(<FilterRow names={["Alpha", "Beta"]} />);
+  await user.click(screen.getByRole("button", { name: "Filter · 2" }));
+  const panel = screen.getByRole("dialog", { name: "Filter" });
+  expectArms(within(panel).getByRole("button", { name: "Remove Alpha filter" }));
+});
+
+test("ControlRow: a page's action in the bar's line, which goes once it has run, arms the bar's hand-off", () => {
   draw(<FilterRow names={[]} />);
-  expectArms(screen.getByRole("button", { name: "Mark all read" }));
+  expectArms(screen.getByRole("button", { name: "Archive all" }));
+});
+
+// An item of More shuts the menu and puts the reader back on More before it acts (`MoreMenu`), so
+// it arms the hand-off on More itself: More's going with its last action - Mark all read, kept
+// there - is the press's. Below 640 px of the bar's width an action of the line moves into More,
+// and its press there arms the same. More's own opening press holds nothing, so it has ended by
+// the item's press, a frame and a task later.
+test("ControlRow: an item of More - Mark all read, kept there, and an action the narrow bar moved there - arms the hand-off on More", async () => {
+  const user = userEvent.setup();
+  const sizes = installResizeObserver();
+  restores.push(() => sizes.restore());
+  restores.push(layOutBar({ width: 390 }));
+  draw(<FilterRow names={[]} />);
+  for (const name of ["Archive all", "Mark all read"]) {
+    const more = screen.getByRole("button", { name: "More" });
+    await user.click(more);
+    const item = within(screen.getByRole("menu", { name: "More" })).getByRole("menuitem", {
+      name,
+    });
+    await afterFrameAndTasks();
+    // The arm is read in the task the click is made in, which user-event's own click waits past.
+    expectArms(more, () => fireEvent.click(item));
+    disarm();
+  }
 });
 
 /** A row that is not an issue, as `DataTable.test.tsx` draws one. */
@@ -573,9 +610,7 @@ test("AgentsPage: Clear selection hands its focus to the select-all checkbox, an
   act(() => clear().focus());
   await user.keyboard("{Enter}");
   expect(within(region).queryByRole("button", { name: "Clear selection" })).toBeNull();
-  await waitFor(() =>
-    expect(within(region).getByRole("button", { name: "Filter · 0" })).toHaveFocus()
-  );
+  await waitFor(() => expect(within(region).getByRole("button", { name: "Filter" })).toHaveFocus());
   expect(search).not.toHaveFocus();
   expect(screen.getByRole("link", { name: "Inbox" })).not.toHaveFocus();
 });
@@ -938,12 +973,11 @@ for (const press of ["Create anyway", "Cancel new epic"]) {
 // The List's armed hand-off (`IssuesTable`): a column filter's pick that sends the List off to
 // read the issues it has not loaded takes the table's head away with the filter's own list, and
 // the List's hand-off walks back over the main content it was in (`walkBackInRegion`), from the
-// place the head left, to the toolbar's Clear filters, never out to the navigation. The toolbar
-// draws the search box first and Clear filters last, after the Status chip (`ControlRow`), so the
-// walk reaches Clear filters before the search box. By the pointer's pick, and by Enter in the
-// filter's text box.
+// place the head left, to the control bar above the table, whose last control is the View menu,
+// never into the search box and never out to the navigation. By the pointer's pick, and by Enter
+// in the filter's text box.
 for (const way of ["a pointer's pick", "Enter in its text box"]) {
-  test(`the List: a column filter pick by ${way} that sends the List to read its issues walks back to the toolbar's Clear filters`, async () => {
+  test(`the List: a column filter pick by ${way} that sends the List to read its issues walks back to the toolbar's View menu`, async () => {
     const user = userEvent.setup();
     const open = Promise.withResolvers<IssueSummary[]>();
     await openStatusFilter(user, open.promise);
@@ -955,12 +989,12 @@ for (const way of ["a pointer's pick", "Enter in its text box"]) {
     }
     await screen.findByRole("status", { name: "Loading issues" });
     expect(screen.queryByRole("table", { name: "Project issues table" })).toBeNull();
-    const clear = screen.getByRole("button", { name: "Clear filters" });
-    await waitFor(() => expect(clear).toHaveFocus());
+    const view = screen.getByRole("button", { name: /^View/ });
+    await waitFor(() => expect(view).toHaveFocus());
     expect(screen.getByRole("link", { name: "Inbox" })).not.toHaveFocus();
     open.resolve([issue("CORE-1")]);
     await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
-    expect(clear).toHaveFocus();
+    expect(view).toHaveFocus();
   });
 }
 

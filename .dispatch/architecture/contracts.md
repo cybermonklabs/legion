@@ -15,6 +15,9 @@ The words of a read at a past time, the cut, are in `src/dispatch-api-limits.ts`
 From it come `DISPATCH_EVENT_TYPES`, the types sorted, and `isEventType`, whether a string names one of them, which Dispatch's web client reads to narrow a frame's `type` (`packages/dispatch/web/src/api/event-feed.ts`), through the subpath `@legion/contracts/dispatch-api-constants`: beside the union's payload schemas, the read would bring those schemas, and zod, with it.
 `bun run gen:go` writes the list into the Go package as `contracts.DispatchEventTypes`, which the keyword fill's rules are held to: each type has a rule or a reason it changes no searchable text (`textversions`, `TestEveryEventTypeIsSortedForTheKeywordFill`).
 
+`src/dispatch-tools-constants.ts` exports `MAX_COMMENT_MENTIONS` (10) for the `dispatch` comment tool and the dashboard's Inbox compose dialog.
+`src/dispatch-writing-boxes.ts` points both broadcast writing-box rows at `BroadcastComposer.tsx`: a broadcast without an issue and a comment that mentions the recipients when an issue is picked.
+
 `src/dispatch-api-issues.ts` holds an issue's fields once, in `issueFields`, which `IssueSchema` and `WrittenIssueEventPayloadSchema` spread, among them `due_date`: the day the issue is due, a string `YYYY-MM-DD`, or null when none is set.
 It is optional there, because a Dispatch older than due dates sends no `due_date`, while the OpenAPI documents require it, null included, on `Issue` and `IssueSummary`, because the server always writes it.
 The `changed` list of an `issue.*` event names `due_date` when a write moves it, and the bus's reading of such an event, `IssueEventPayloadSchema`, does not read the field.
