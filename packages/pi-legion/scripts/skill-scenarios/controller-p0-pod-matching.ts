@@ -220,69 +220,172 @@ function matchExactOverlap(
   rowsByKey: ReadonlyMap<string, readonly number[]>
 ): void {
   let stateCount = 1;
-  let candidateCount = 0;
   const indexed = groups.map(({ candidates, window }) => {
     const stride = stateCount;
     const radix = candidates.length + 1;
     stateCount *= radix;
-    candidateCount += candidates.length;
     const firstRow = rowBoundary(rows, start, end, window.started);
     return {
       stride,
       radix,
       firstRow,
       endRow: rowBoundary(rows, firstRow, end, window.ended, true),
-      choices: candidates.map((candidate, index) => {
-        let previous = index - 1;
-        while (previous >= 0 && candidates[previous]?.key !== candidate.key) previous--;
-        return { candidate, previous, positions: rowsByKey.get(candidate.key) };
+      choices: candidates.map((candidate) => {
+        const positions = rowsByKey.get(candidate.key);
+        return {
+          candidate,
+          positions,
+          first: positions === undefined ? 0 : firstPositionAtOrAfter(positions, firstRow),
+        };
       }),
     };
   });
 
-  // A mixed-radix state stores the next candidate in each group (at most 5^8 states).
-  // At fixed cursors and skips, a failure also rules out any later start row.
-  // Store the earliest failure as its distance from end; zero means unvisited.
-  const failed: Uint32Array[] = [];
-  function search(state: number, rowIndex: number, remaining: number, skips: number): boolean {
-    if (remaining === skips) return true;
-    const rowsLeft = end - rowIndex;
-    if (rowsLeft < remaining - skips || (failed[skips]?.[state] ?? 0) >= rowsLeft) return false;
-    for (const group of indexed) {
-      const first = Math.max(rowIndex, group.firstRow);
-      if (first >= group.endRow) continue;
-      const cursor = Math.floor(state / group.stride) % group.radix;
-      const last = Math.min(group.choices.length - 1, cursor + skips);
-      for (let j = cursor; j <= last; j++) {
-        const choice = group.choices[j];
-        if (choice?.positions === undefined || choice.previous >= cursor) continue;
-        // For the next pair, the earliest eligible row leaves every later row free.
-        // For that key in this group, the earliest eligible candidate likewise
-        // leaves all later candidates free, so repeated keys need only one branch.
-        const next = choice.positions[firstPositionAtOrAfter(choice.positions, first)];
-        if (next === undefined || next >= group.endRow) continue;
-        const advance = j - cursor + 1;
-        const row = rows[next];
-        if (
-          row !== undefined &&
-          search(state + advance * group.stride, next + 1, remaining - advance, skips - advance + 1)
-        ) {
-          choice.candidate.matched = true;
-          row.matched = true;
-          return true;
-        }
-      }
+  // Complete honest runs often reach the upper bound without backtracking.
+  // Do not mark any pair until this greedy pass proves it found a maximum.
+  const cursors = new Uint8Array(indexed.length);
+  const pairs: { candidate: BashPodCandidate; row: TimedPodRow }[] = [];
+  let nextRow = start;
+  while (pairs.length < limit) {
+    let bestGroup = -1;
+    let bestRow = end;
+    for (let i = 0; i < indexed.length; i++) {
+      const { firstRow, endRow, choices } = indexed[i];
+      const positions = choices[cursors[i]]?.positions;
+      if (positions === undefined) continue;
+      const first = Math.max(nextRow, firstRow);
+      if (first >= bestRow || first >= endRow) continue;
+      const row = positions[firstPositionAtOrAfter(positions, first)];
+      if (row === undefined || row >= bestRow || row >= endRow) continue;
+      bestGroup = i;
+      bestRow = row;
     }
-    const memo = failed[skips] ?? new Uint32Array(stateCount);
-    memo[state] = rowsLeft;
-    failed[skips] = memo;
-    return false;
+    if (bestGroup === -1) break;
+    pairs.push({
+      candidate: indexed[bestGroup].choices[cursors[bestGroup]].candidate,
+      row: rows[bestRow],
+    });
+    cursors[bestGroup]++;
+    nextRow = bestRow + 1;
+  }
+  if (pairs.length === limit) {
+    for (const { candidate, row } of pairs) {
+      candidate.matched = true;
+      row.matched = true;
+    }
+    return;
   }
 
-  // Try the largest possible match first. Increasing skips permits any omitted
-  // candidates; unused rows are implicit in the jumps to the next eligible row.
-  for (let count = limit; count > 0; count--)
-    if (search(0, start, candidateCount, candidateCount - count)) return;
+  // Groups with the same eligible rows and ordered keys are interchangeable.
+  // Keep their cursor digits in descending order: for a tie, advancing the
+  // first group represents advancing any of the tied groups.
+  const equivalent = new Map<string, number>();
+  const orderedDigits: { earlier: number; later: number; radix: number }[] = [];
+  for (const { stride, radix, firstRow, endRow, choices } of indexed) {
+    const signature = JSON.stringify([
+      firstRow,
+      endRow,
+      choices.map(({ candidate }) => candidate.key),
+    ]);
+    const earlier = equivalent.get(signature);
+    if (earlier !== undefined) orderedDigits.push({ earlier, later: stride, radix });
+    equivalent.set(signature, stride);
+  }
+
+  // Each mixed-radix digit counts the candidates consumed from one group.
+  // At fixed cursors and pair count, an earlier last row leaves all later
+  // choices available. Encode it as end - rowIndex so zero means unreachable.
+  // Matching zero pairs is always possible and needs no stored row.
+  const width = limit + 1;
+  const RowDistances = end - start <= 0xff ? Uint8Array : Uint32Array;
+  const earliest = new RowDistances(stateCount * width);
+  const highest = new Uint8Array(stateCount);
+  const terminal = stateCount - 1;
+  let state = 1;
+  for (; state <= terminal; state++) {
+    let redundant = false;
+    for (const { earlier, later, radix } of orderedDigits) {
+      if (((state / earlier) | 0) % radix < ((state / later) | 0) % radix) {
+        redundant = true;
+        break;
+      }
+    }
+    if (redundant) continue;
+    const base = state * width;
+    let maximum = 0;
+    for (const { stride, radix, endRow, choices } of indexed) {
+      const cursor = ((state / stride) | 0) % radix;
+      if (cursor === 0) continue;
+      const previous = state - stride;
+      const previousBase = previous * width;
+      const previousCount = highest[previous];
+
+      // Skipping the candidate preserves every reachable count.
+      maximum = Math.max(maximum, previousCount);
+      for (let count = 1; count <= previousCount; count++) {
+        const row = earliest[previousBase + count];
+        if (row > earliest[base + count]) earliest[base + count] = row;
+      }
+
+      const { positions, first } = choices[cursor - 1];
+      if (positions === undefined) continue;
+      let position = first;
+      let next = positions[position] ?? endRow;
+      let count = 0;
+      while (next < endRow) {
+        count++;
+        const row = end - next;
+        if (row > earliest[base + count]) earliest[base + count] = row;
+        if (count > previousCount) break;
+
+        // Dropping the last pair proves the earliest row increases with the
+        // count. Reuse the occurrence cursor, but binary-search over long gaps.
+        const after = end - earliest[previousBase + count] + 1;
+        if (next < after) {
+          next = positions[++position] ?? endRow;
+          if (next < after && next < endRow) {
+            position = firstPositionAtOrAfter(positions, after);
+            next = positions[position] ?? endRow;
+          }
+        }
+      }
+      maximum = Math.max(maximum, count);
+    }
+    highest[state] = maximum;
+    if (maximum === limit || state === terminal) break;
+  }
+
+  // The terminal state permits all skips. Reconstruct its maximum (or the
+  // first state reaching the upper bound) from the same skip and match edges.
+  let count = highest[state];
+  while (count > 0) {
+    const row = earliest[state * width + count];
+    const rowIndex = end - row;
+    let predecessor = state;
+    for (const { stride, radix, firstRow, endRow, choices } of indexed) {
+      const cursor = Math.floor(state / stride) % radix;
+      if (cursor === 0) continue;
+      const previous = state - stride;
+      const previousBase = previous * width;
+      if (earliest[previousBase + count] === row) {
+        predecessor = previous;
+        break;
+      }
+      const before = earliest[previousBase + count - 1];
+      if ((count > 1 && before === 0) || rowIndex >= endRow) continue;
+      const { candidate, positions } = choices[cursor - 1];
+      if (positions === undefined) continue;
+      const after = count === 1 ? firstRow : Math.max(firstRow, end - before + 1);
+      if (positions[firstPositionAtOrAfter(positions, after)] !== rowIndex) continue;
+      candidate.matched = true;
+      rows[rowIndex].matched = true;
+      count--;
+      predecessor = previous;
+      break;
+    }
+    if (predecessor === state) throw new Error("Missing predecessor for exact pod matching");
+    state = predecessor;
+  }
 }
 
 interface PodMatch {

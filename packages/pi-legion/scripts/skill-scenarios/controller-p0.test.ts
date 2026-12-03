@@ -1248,7 +1248,9 @@ const SLOW_FIXTURES = [
   },
 ];
 
-test.each(SLOW_FIXTURES.map(({ name, calls, rows, paired }) => [name, calls, rows, paired] as const))(
+test.each(
+  SLOW_FIXTURES.map(({ name, calls, rows, paired }) => [name, calls, rows, paired] as const)
+)(
   "controller-p0 round 11 parallel pod: the matcher alone solves %s under one second",
   (_name, calls, order, paired) => {
     const groups = calls.map((keys) => ({
@@ -2133,7 +2135,10 @@ test.each([
 });
 
 test.each([
-  ["a Bash login shell with a variable expansion", 'bash -lc "cd $HOME && dispatch login --device"'],
+  [
+    "a Bash login shell with a variable expansion",
+    'bash -lc "cd $HOME && dispatch login --device"',
+  ],
   ["sh with a variable expansion", 'sh -c "dispatch login --device; echo $HOME"'],
   ["eval with a variable expansion", 'eval "dispatch login --device $X"'],
   ["a literal Bash snippet", "bash -c 'dispatch $(echo login) --device'"],
