@@ -31,8 +31,9 @@ func TestDispatchDurablesMoveToThreeCopiesWhenAStartRaisesTheStream(t *testing.T
 		}
 	}
 
-	// Any member can become the metadata leader and must be able to place all three copies.
-	cluster.AwaitStatistics(t)
+	// Any member can become the metadata leader and must be able to place all three copies, which
+	// it can: StartCluster returned once every member held every member's JetStream statistics
+	// (testnats.Cluster.AwaitReady, which runs AwaitStatistics).
 	start(3)
 
 	for _, durable := range []string{bus.DispatchDeliveryDurable, bus.DispatchJobDurable} {

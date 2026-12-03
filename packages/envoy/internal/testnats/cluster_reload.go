@@ -29,5 +29,5 @@ func (c *Cluster) ReloadMember(t testing.TB, i int, config string) error {
 		routes[j] = route.listener.Addr().String()
 	}
 	host := c.routes[i].listener.Addr().(*net.TCPAddr).IP.String()
-	return c.Servers[i].Reload(t, clusterConfig(i, routes, host)+config)
+	return c.Servers[i].Reload(t, clusterConfig(i, routes, host, c.auth)+config)
 }

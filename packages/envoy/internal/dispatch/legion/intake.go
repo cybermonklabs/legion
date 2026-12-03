@@ -53,10 +53,6 @@ import (
 // listings tell the intake's connection from the delivery intakes' and from Dispatch's publisher.
 const intakeConnectionName = "dispatch-legion-intake"
 
-// stateSubject is the durable's one filter subject: every Legion deployment's state lane, from
-// the generated contract the daemon's publish names too (contracts.LegionStateSubject).
-const stateSubject = contracts.LegionNoticeTopicPrefix + "*" + contracts.LegionStateSuffix
-
 // The durable's flow control. A message is applied in one short transaction, and a message whose
 // apply waits on the database says so every applyLastRetry at the most (InProgress), so
 // stateAckWait only redelivers a message the runner never reached in two minutes.
@@ -77,8 +73,10 @@ const (
 	stateMaxAckPending = 256
 )
 
-// consumerConfig is the policy a take-over creates the durable with: one push consumer over every
-// state lane, acknowledged by hand, delivering new messages at its first creation, since a whole
+// consumerConfig is the policy a take-over creates the durable with: its shape,
+// bus.DispatchLegionStateConsumer (one push consumer over every state lane, acknowledged by hand,
+// delivering new messages at its first creation), which the operator's census holds the durable
+// to, and this intake's bounds. It delivers new messages at its first creation since a whole
 // read of each configured project is the starting point and a message older than the durable says
 // nothing that read does not. A take-over of a durable that exists creates it again at its ack
 // floor (delivery's takeOverStart), so a stopped process's messages are replayed.
@@ -101,15 +99,11 @@ const (
 // the durable again at that floor, delivers the message again and replays every message of every
 // project after it, for as long as stateMaxHolds bounds the hold.
 func consumerConfig() natsgo.ConsumerConfig {
-	return natsgo.ConsumerConfig{
-		Durable:        bus.DispatchLegionStateDurable,
-		DeliverSubject: natsgo.NewInbox(),
-		FilterSubject:  stateSubject,
-		DeliverPolicy:  natsgo.DeliverNewPolicy,
-		AckPolicy:      natsgo.AckExplicitPolicy,
-		AckWait:        stateAckWait,
-		MaxAckPending:  stateMaxAckPending,
-	}
+	config := bus.DispatchLegionStateConsumer()
+	config.DeliverSubject = natsgo.NewInbox()
+	config.AckWait = stateAckWait
+	config.MaxAckPending = stateMaxAckPending
+	return config
 }
 
 // The log lines of a state message the intake acknowledges and does not apply, and of a starting

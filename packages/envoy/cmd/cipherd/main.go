@@ -920,9 +920,13 @@ func main() {
 	// account it places each client in (BROKER_NATS_ACCOUNT).
 	if cfg.NATS.Enabled() {
 		slog.Info("NATS auth service", "state", "on", "services", len(cfg.NATS.Services), "edge_listeners", len(edgeListeners), "account", cfg.NATS.Account)
+		// The narrowing, only with its switch on (BROKER_NATS_STREAMS_OPERATOR_MADE): every client
+		// but the operator is answered without a stream create, update, delete or restore. With the
+		// switch off each is answered its kind's grant whole.
 		deps := natscallout.Deps{
 			Introspect: provider.Introspect, ServiceToken: natsTokens.Verify,
 			Log: slog.Default(), Metrics: natscallout.NewMetrics(registry),
+			StreamsOperatorMade: cfg.NATS.StreamsOperatorMade,
 		}
 		// The writer hold's rule, only with its switch on (BROKER_NATS_HOLD_READ): the hold row is
 		// read at every decision, on a pool of its own, and verified against the operator's keys,

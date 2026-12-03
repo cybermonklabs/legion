@@ -95,6 +95,10 @@ const (
 	// grants its calls, so a hub that runs none refuses both its write and its read, which both
 	// sides read as no project being private.
 	PrivateProjectsBucket = "envoy_private_projects"
+	// SessionConsumersBucket records each listener session's consumer name on the notification
+	// stream (envoy-infra consumer-names). The NATS writer hold protects it: only the operator
+	// writes it, and only inside a hold (envoy-infra hold).
+	SessionConsumersBucket = "envoy_session_consumers"
 )
 
 // ListenerBuckets reports the KV buckets envoy-listener opens, in the order its NATS grant lists
@@ -261,6 +265,13 @@ const DispatchTopicPrefix = NotificationTopicPrefix + "dispatch."
 // consumes the topic on a durable of its own and acts only on a released claim of its own project.
 const LegionWakeTopic = NotificationTopicPrefix + "legion.wake"
 
+// WebhookRedeliveryRetention is the webhook redelivery bucket's TTL, GitHub's own horizon: past
+// three days GitHub neither lists nor redelivers an attempt, so nothing older is worth
+// remembering, and a delivery still failing that long after its first failed attempt is expired
+// (internal/dispatch/redeliver). The operator makes the bucket with it too (internal/streamset),
+// which is why it lives here, beside the bucket's name, and not in Dispatch's code.
+const WebhookRedeliveryRetention = 72 * time.Hour
+
 // DispatchDeliveryDurable is the stream's durable consumer Dispatch's delivery intake binds, over
 // every GitHub notification (internal/dispatch/delivery).
 const DispatchDeliveryDurable = "delivery-events"
@@ -269,10 +280,63 @@ const DispatchDeliveryDurable = "delivery-events"
 // run's job events (internal/dispatch/delivery).
 const DispatchJobDurable = "delivery-jobs"
 
+// DispatchDeliveryFilter is the subject Dispatch's delivery intake consumes: every GitHub
+// notification. DispatchJobFilter is the job intake's: a deploy run's job events.
+const (
+	DispatchDeliveryFilter = NotificationTopicPrefix + "github.>"
+	DispatchJobFilter      = NotificationTopicPrefix + "github.*.*.job.>"
+)
+
+// DispatchDeliveryConsumer is the shape of Dispatch's delivery intake's durable: its name, one
+// push consumer over every GitHub notification, starting at new messages and acknowledged one
+// message at a time. It names no deliver subject: the intake adds a reply inbox of its own, with
+// its ack wait, pending bound and generation (internal/dispatch/delivery), and the operator's
+// census keeps a consumer of that name only while it has this shape, delivered to a reply inbox
+// (packages/envoy/infra/streams), so the two cannot drift apart.
+func DispatchDeliveryConsumer() nats.ConsumerConfig {
+	return nats.ConsumerConfig{
+		Durable:       DispatchDeliveryDurable,
+		FilterSubject: DispatchDeliveryFilter,
+		DeliverPolicy: nats.DeliverNewPolicy,
+		AckPolicy:     nats.AckExplicitPolicy,
+	}
+}
+
+// DispatchJobConsumer is the shape of Dispatch's job intake's durable, as DispatchDeliveryConsumer
+// is the delivery intake's: one push consumer over a deploy run's job events, starting at new
+// messages.
+func DispatchJobConsumer() nats.ConsumerConfig {
+	return nats.ConsumerConfig{
+		Durable:       DispatchJobDurable,
+		FilterSubject: DispatchJobFilter,
+		DeliverPolicy: nats.DeliverNewPolicy,
+		AckPolicy:     nats.AckExplicitPolicy,
+	}
+}
+
 // DispatchLegionStateDurable is the stream's durable consumer Dispatch's Legion state intake binds,
 // over every Legion daemon's state lane, notifications.legion.*.state
 // (internal/dispatch/legion, intake.go).
 const DispatchLegionStateDurable = "legion-state-events"
+
+// DispatchLegionStateFilter is the subject Dispatch's Legion state intake consumes: every Legion
+// daemon's state lane, from the generated contract the daemon's publish names too
+// (contracts.LegionStateSubject).
+const DispatchLegionStateFilter = contracts.LegionNoticeTopicPrefix + "*" + contracts.LegionStateSuffix
+
+// DispatchLegionStateConsumer is the shape of Dispatch's Legion state intake's durable, as
+// DispatchDeliveryConsumer is the delivery intake's: one push consumer over every daemon's state
+// lane, starting at new messages, acknowledged one message at a time. The intake adds its reply
+// inbox, ack wait and pending bound (internal/dispatch/legion), and the operator's census keeps a
+// consumer of that name only while it has this shape (packages/envoy/infra/streams).
+func DispatchLegionStateConsumer() nats.ConsumerConfig {
+	return nats.ConsumerConfig{
+		Durable:       DispatchLegionStateDurable,
+		FilterSubject: DispatchLegionStateFilter,
+		DeliverPolicy: nats.DeliverNewPolicy,
+		AckPolicy:     nats.AckExplicitPolicy,
+	}
+}
 
 // ListenerDurable is the durable consumer of the stream that the listener of machine machineID
 // binds: listener-<machineID> in the listener's spelling (listenerName).
@@ -886,9 +950,10 @@ func (c *Client) connectedDefaultsAnUnsetCap(ctx context.Context, conn *nats.Con
 
 // versionRead is the read of the connected server's version the client's stream ensure and keeper
 // decide by (connectedDefaultsAnUnsetCap): withConnectedVersion's, or natsversion.ConnectedVersion
-// for a client that set none and a zero-value Client.
+// for a client that set none, a zero-value Client, and a nil one: the operator's make of the
+// stream reads through the client that owns its connection, and none does (EnsureNotificationStream).
 func (c *Client) versionRead() func(context.Context, *nats.Conn) (string, error) {
-	if c.connectedVersion == nil {
+	if c == nil || c.connectedVersion == nil {
 		return natsversion.ConnectedVersion
 	}
 	return c.connectedVersion
@@ -1046,22 +1111,21 @@ func migrateRoleLanesOffStream(js nats.JetStreamContext, oldConfig, newConfig *n
 // subjectsOverlap reports whether some subject matches both patterns. JetStream refuses two such
 // subjects in one stream.
 func subjectsOverlap(a, b string) bool {
-	return tokensOverlap(strings.Split(a, "."), strings.Split(b, "."))
+	return TokensOverlap(strings.Split(a, "."), strings.Split(b, "."))
 }
 
 // SubjectsOverlap reports whether some subject matches both patterns a and b (subjectsOverlap), for
-// a caller outside this package. No production code calls it: the listener weighs a session's
-// filters through SessionConsumerReduction, which records which topics fed each merge. The
-// listener's reduction test reads it to check that each of its rows overlaps as the case says
-// (cmd/listener's TestAFilterWhoseTopicsReduceToAnotherSessionsSubjectsLeavesThemOut), and it stays
-// exported because a test in another package cannot reach the unexported one.
+// a caller outside this package: cmd/listener's reduction test reads it to check that each of its
+// rows overlaps as the case says (TestAFilterWhoseTopicsReduceToAnotherSessionsSubjectsLeavesThemOut).
+// A caller that weighs each subject against many others splits it once and calls TokensOverlap.
 func SubjectsOverlap(a, b string) bool {
 	return subjectsOverlap(a, b)
 }
 
-// tokensOverlap is subjectsOverlap on two subjects already split into their tokens, for a caller
-// that weighs each subject against many others and splits it once.
-func tokensOverlap(aTokens, bTokens []string) bool {
+// TokensOverlap is subjectsOverlap on two subjects already split into their tokens, for a caller
+// that weighs each subject against many others and splits it once: the reduction of a consumer's
+// filters here, and natsgrant.ForCallout's weighing of a grant's entries against the stream calls.
+func TokensOverlap(aTokens, bTokens []string) bool {
 	for index := 0; index < len(aTokens) && index < len(bTokens); index++ {
 		aToken, bToken := aTokens[index], bTokens[index]
 		if aToken == ">" || bToken == ">" {
@@ -1365,6 +1429,50 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js nats.Je
 		}
 	}
 	return update.sent.Subjects, nil
+}
+
+// ErrStreamNotMade is a stream or a bucket a start beside the auth service
+// (StreamsOperatorMadeEnvVar) found missing: such a start makes no stream, since the auth service
+// whose broker's BROKER_NATS_STREAMS_OPERATOR_MADE is true answers no client but the operator with
+// a stream create (natsgrant.ForCallout), and the operator makes it at deploy time. The error
+// wrapping it names the stream.
+var ErrStreamNotMade = errors.New("the operator makes every stream: run envoy-infra streams update")
+
+// streamNotMade is the error of a start beside the auth service that found stream missing: it
+// names the stream and the setting, and wraps ErrStreamNotMade, which names the operator's
+// command, and answer, the server's own.
+func streamNotMade(stream string, answer error) error {
+	return fmt.Errorf("%s is missing, and a start beside the auth service (%s=1) makes no stream: %w (%w)", stream, StreamsOperatorMadeEnvVar, ErrStreamNotMade, answer)
+}
+
+// readOperatorMadeStream is ensureStreamWithConfig for a client beside the auth service
+// (StreamsOperatorMadeEnvVar): it reads the stream, sent again while the server leaves the read
+// unanswered (readAgain), and returns the subjects it carries, and a stream it finds missing is
+// streamNotMade. It writes nothing: no create, no reconcile, no role-lane migration. The stream's
+// configuration is the operator's (envoy-infra streams update), so cfg and defaultsAnUnsetCap,
+// which decide what a reconcile writes, are not read. A start (atStart) that finds the stream with
+// no leader, as a raise the deploy just made leaves it, waits for one, as ensureStreamWithConfig
+// does, since a write sent now draws no answer.
+func readOperatorMadeStream(ctx context.Context, logger *slog.Logger, js nats.JetStreamContext, _ *nats.StreamConfig, _ bool, at streamEnsure) ([]string, error) {
+	ctx, cancel := hangGuard(ctx, startHangGuard)
+	defer cancel()
+	ctx = withReadLimit(ctx)
+	read := Stream + " STREAM.INFO"
+	info, err := readAgain(ctx, logger, read, readLimitOf(ctx), func() (*nats.StreamInfo, error) { return js.StreamInfo(Stream) })
+	switch {
+	case errors.Is(err, nats.ErrStreamNotFound):
+		return nil, streamNotMade(Stream, err)
+	case unanswered(err) || ctx.Err() != nil:
+		return nil, namedRequest(read, err)
+	case err != nil:
+		return nil, err
+	}
+	if leaderless(info) && at == atStart {
+		if err := awaitStreamLeader(ctx, logger, js, afterOpen, Stream); err != nil {
+			return nil, err
+		}
+	}
+	return info.Config.Subjects, nil
 }
 
 // newerBuild reports whether info's stream carries the settings of a newer build, one that stamped

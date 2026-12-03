@@ -637,8 +637,11 @@ func newOperatorRigSigned(t *testing.T, read func(context.Context) (natshold.Rea
 		read = r.hold.read
 	}
 	metrics := NewMetrics(r.registry)
+	// The rig's broker reads the hold row and, as one whose hub's programs read their streams and
+	// make none (BROKER_NATS_STREAMS_OPERATOR_MADE on), answers every other client without a
+	// stream call.
 	deps := Deps{Introspect: introspector(sessions...), ServiceToken: readUnsignedToken, Metrics: metrics,
-		Hold: NewHoldView(read, signer.HoldKeys, nil, metrics)}
+		Hold: NewHoldView(read, signer.HoldKeys, nil, metrics), StreamsOperatorMade: true}
 	r.service = startReplica(t, r.cluster.URLs(), keys, holdServices, deps, r.decisions.wrap(Decide))
 	return r
 }

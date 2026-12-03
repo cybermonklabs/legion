@@ -44,20 +44,21 @@ func TestTheOperatorIsAdmittedWhenTheHoldCannotBeRead(t *testing.T) {
 	})
 }
 
-// While the row holds held, only the operator entry is answered with the operator's grant: a
-// listener and a session are each decided with their own grant, and the listener's delete of
-// KV_envoy_sessions gets a permissions violation and no answer.
+// While a hold is set, only the operator entry is answered with the operator's grant: under
+// prepare, a listener and a session are each decided with their own grant, and the listener's
+// delete of KV_envoy_sessions gets a permissions violation and no answer. (Under held the writer
+// hold refuses both, outsideTheHold.)
 //
 // Run by hand, the control decides every service entry as the operator: the listener's delete is
 // answered, and the test fails naming its account.
 func TestNoOneButTheOperatorGetsTheOperatorGrant(t *testing.T) {
 	a := newSession(t, "ses_a", 15*time.Minute)
 	r := newOperatorRig(t, nil, a)
-	r.setPhase(t, natsgrant.OperatorPhaseHeld)
+	r.setPhase(t, natsgrant.OperatorPhasePrepare)
 	r.makeStreams(t, 1, 16, 0)
 	listener := connectService(t, r.cluster.URL(), hourLong(listenerAccount), "")
 	decided := r.decisions.after(t, listenerName, 0)
-	require.Equal(t, natsgrant.Listener("example-hub"), decided.Grant, "the listener %s was not decided with its own grant", listenerAccount)
+	require.Equal(t, natsgrant.ForCallout(natsgrant.Listener("example-hub")), decided.Grant, "the listener %s was not decided with its own grant", listenerAccount)
 	listener.refused(t, "$JS.API.STREAM.DELETE."+kvBucket(bus.SessionBucket), nil)
 
 	_, err := connectSession(t, r.cluster.URL(), a, nil)
@@ -105,12 +106,12 @@ func tE3Rows(t *testing.T, now time.Time, a *session) []tE3Row {
 	t.Helper()
 	return []tE3Row{
 		{"a session", a.request(t, "nonce"), Decision{Name: "session/ses_a", Grant: must(natsgrant.Session("ses_a")), Expires: time.Unix(a.answer.ExpiresAt, 0)}, ""},
-		{"dispatch", serviceRequest("dispatch-token"), Decision{Name: "dispatch/example-dispatch", Grant: natsgrant.Dispatch("example-dispatch"), Expires: now.Add(time.Hour)}, ""},
-		{"a listener", serviceRequest("listener-token"), Decision{Name: listenerName, Grant: natsgrant.Listener("example-hub"), Expires: now.Add(time.Hour)}, ""},
-		{"a daemon", serviceRequest("daemon-token"), Decision{Name: "daemon/" + daemonAccount, Grant: natsgrant.Daemon(), Expires: now.Add(30 * time.Minute)}, ""},
-		{"measure", serviceRequest("measure-token"), Decision{Name: "measure/" + measureAccount, Grant: natsgrant.Measure(), Expires: now.Add(time.Hour)}, ""},
-		{"jsread", serviceRequest("jsread-token"), Decision{Name: "jsread/" + jsreadAccount, Grant: natsgrant.JSRead(), Expires: now.Add(time.Hour)}, ""},
-		{"stepdown", stepDownRequest("stepdown-token"), Decision{Name: "stepdown/" + stepdownAccount, Grant: natsgrant.StepDown(), Expires: now.Add(time.Hour)}, ""},
+		{"dispatch", serviceRequest("dispatch-token"), Decision{Name: "dispatch/example-dispatch", Grant: natsgrant.ForCallout(natsgrant.Dispatch("example-dispatch")), Expires: now.Add(time.Hour)}, ""},
+		{"a listener", serviceRequest("listener-token"), Decision{Name: listenerName, Grant: natsgrant.ForCallout(natsgrant.Listener("example-hub")), Expires: now.Add(time.Hour)}, ""},
+		{"a daemon", serviceRequest("daemon-token"), Decision{Name: "daemon/" + daemonAccount, Grant: natsgrant.ForCallout(natsgrant.Daemon()), Expires: now.Add(30 * time.Minute)}, ""},
+		{"measure", serviceRequest("measure-token"), Decision{Name: "measure/" + measureAccount, Grant: natsgrant.ForCallout(natsgrant.Measure()), Expires: now.Add(time.Hour)}, ""},
+		{"jsread", serviceRequest("jsread-token"), Decision{Name: "jsread/" + jsreadAccount, Grant: natsgrant.ForCallout(natsgrant.JSRead()), Expires: now.Add(time.Hour)}, ""},
+		{"stepdown", stepDownRequest("stepdown-token"), Decision{Name: "stepdown/" + stepdownAccount, Grant: natsgrant.ForCallout(natsgrant.StepDown()), Expires: now.Add(time.Hour)}, ""},
 		{"no credential", Request{UserNkey: "UUSER", ServerID: "NSERVER"}, Decision{}, labelNoCredential},
 		{"an unlisted service", serviceRequest("unlisted-token"), Decision{}, labelServiceNotListed},
 		{"a two-hour token", serviceRequest("two-hours-token"), Decision{}, labelTokenTooLong},
@@ -118,9 +119,10 @@ func tE3Rows(t *testing.T, now time.Time, a *session) []tE3Row {
 	}
 }
 
-// tE3Deps are the decision tests' broker answers, for the services tE3Rows names.
+// tE3Deps are the decision tests' broker answers, for the services tE3Rows names, on a broker whose
+// BROKER_NATS_STREAMS_OPERATOR_MADE is on, as those tests' answers are.
 func tE3Deps(now time.Time, a *session) Deps {
-	return Deps{Introspect: introspector(a), ServiceToken: serviceTokens(map[string]platformToken{
+	return Deps{Introspect: introspector(a), StreamsOperatorMade: true, ServiceToken: serviceTokens(map[string]platformToken{
 		"dispatch-token":  {account: "system:serviceaccount:dispatch:dispatch", issued: now, expiry: now.Add(time.Hour)},
 		"listener-token":  {account: listenerAccount, issued: now, expiry: now.Add(time.Hour)},
 		"daemon-token":    {account: daemonAccount, issued: now, expiry: now.Add(30 * time.Minute)},
@@ -173,8 +175,10 @@ func TestTheHoldRuleIsInertWithoutItsSetting(t *testing.T) {
 }
 
 // With no operator entry nothing changes: every decision of t-e-3's decision tests is answered as
-// before, with no hold view, which reads nothing, and with a view whose row reads held, which no
-// listed entry's grant follows.
+// before, with no hold view, which reads nothing, and with a view whose row reads prepare, which no
+// listed entry's grant follows. (Under held every client but the operator is refused,
+// outsideTheHold, whether or not an operator entry is listed: a broker reads the row only with
+// one listed.)
 //
 // Run by hand, the control is a decision path that decides a listed daemon entry as the operator:
 // the daemon row fails, naming it.
@@ -185,10 +189,10 @@ func TestWithNoOperatorEntryNothingChanges(t *testing.T) {
 	requireAsBefore(t, tE3Deps(now, a), exampleServices, rows)
 	signer := newHoldSigner(t)
 	stub := &holdStub{}
-	stub.set(rowOf(signer.reading(t, 3, natsgrant.OperatorPhaseHeld, "hold-1")))
-	held := tE3Deps(now, a)
-	held.Hold = NewHoldView(stub.read, signer.HoldKeys, nil, nil)
-	requireAsBefore(t, held, exampleServices, rows)
+	stub.set(rowOf(signer.reading(t, 3, natsgrant.OperatorPhasePrepare, "hold-1")))
+	prepared := tE3Deps(now, a)
+	prepared.Hold = NewHoldView(stub.read, signer.HoldKeys, nil, nil)
+	requireAsBefore(t, prepared, exampleServices, rows)
 }
 
 // outcomes counts connections the storm made, refused and admitted, from a moment the test marks.
@@ -323,11 +327,12 @@ func connectSessionOnce(url string, s *session) (*nats.Conn, error) {
 		nats.Timeout(5*time.Second), nats.NoReconnect())
 }
 
-// The operator sets held; the test's admin deletes the row: a listener is then refused
-// hold_unknown, and the operator is admitted with released's grant. The operator restores the row
-// as held, at a gen above every logged one: the row is known again, and the operator is answered
-// with held's grant. The operator writes released, after which the listener is admitted. The
-// operator's writes are the signed rows the broker's routes store, written here by SQL.
+// The operator sets held, which refuses a listener held; the test's admin deletes the row: a
+// listener is then refused hold_unknown, and the operator is admitted with released's grant. The
+// operator restores the row as held, at a gen above every logged one: the row is known again, and
+// the operator is answered with held's grant. The operator writes released, after which the
+// listener is admitted. The operator's writes are the signed rows the broker's routes store,
+// written here by SQL.
 //
 // Run by hand, the control reads a missing row as released: the listener is admitted after the
 // delete, and the test fails naming it.
@@ -340,7 +345,8 @@ func TestAMissingHoldRowFailsClosed(t *testing.T) {
 	table.write(t, 2, natsgrant.OperatorPhasePrepare, "hold-1")
 	table.write(t, 3, natsgrant.OperatorPhaseHeld, "hold-1")
 	listen := r.listen
-	require.NoError(t, listen(), "a listener was refused under held, which refuses no other client in this task")
+	require.ErrorIs(t, listen(), nats.ErrAuthorization, "a listener was admitted under held")
+	require.Equal(t, 1, refusedFor(t, r.registry, labelHeld))
 
 	table.admin(t, `delete from nats_hold`)
 	require.ErrorIs(t, listen(), nats.ErrAuthorization, "the listener %s was admitted after the row was deleted", listenerAccount)

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"math"
 	"net"
+	"regexp"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -31,6 +32,9 @@ type Cluster struct {
 	// StartClusterWithCallout cluster reloaded with ReloadMember must keep that user in its
 	// configuration, or AwaitReady waits on it until the test's deadline.
 	readySeed string
+	// auth is the route credential every member's cluster block requires and every route presents
+	// (StartClusterRouteAuth), nil for none; ReloadMember writes it into the member's lines again.
+	auth *routeAuth
 }
 
 // StartCluster runs a cluster of n servers with JetStream, each with a store of its own, shut down
@@ -57,15 +61,49 @@ func StartCluster(t testing.TB, n int) *Cluster {
 // a no_auth_user whose account has JetStream.
 func StartClusterConfig(t testing.TB, n int, config string) *Cluster {
 	t.Helper()
-	cluster := startCluster(t, n, config)
+	cluster := startCluster(t, n, config, nil)
 	cluster.AwaitReady(t)
 	return cluster
 }
 
-// startCluster starts the n members StartClusterConfig describes, each member's relay listening on
-// a loopback address of its own (testport.ListenLoopback), and returns without waiting for
-// JetStream.
-func startCluster(t testing.TB, n int, config string) *Cluster {
+// StartClusterRouteAuth is StartClusterConfig with route authorization: every member's cluster
+// block holds an authorization of user and password, and every member routes to the others with
+// them, so a route that presents no credential, or others, is refused (nats-server's
+// isRouterAuthorized) and never joins the cluster, as the clustered hub's render makes it. user and
+// password are letters and digits alone: each is written into the route URLs as it is.
+func StartClusterRouteAuth(t testing.TB, n int, user, password, config string) *Cluster {
+	t.Helper()
+	cluster := startCluster(t, n, config, newRouteAuth(t, user, password))
+	cluster.AwaitReady(t)
+	return cluster
+}
+
+// routeAuth is the credential every member's routes present and its cluster block requires.
+type routeAuth struct {
+	user, password string
+}
+
+// routeCredential is what a route credential may hold: letters and digits, which a route URL's
+// user information carries with no escape and the configuration reads as a string.
+var routeCredential = regexp.MustCompile(`^[A-Za-z0-9]+$`)
+
+// newRouteAuth is the routeAuth of user and password, failing t when either holds anything but
+// letters and digits. The refusal names the user and never prints the password.
+func newRouteAuth(t testing.TB, user, password string) *routeAuth {
+	t.Helper()
+	if !routeCredential.MatchString(user) {
+		t.Fatalf("a route credential is letters and digits alone, not user %q", user)
+	}
+	if !routeCredential.MatchString(password) {
+		t.Fatalf("a route credential is letters and digits alone, and user %q's password is not", user)
+	}
+	return &routeAuth{user: user, password: password}
+}
+
+// startCluster starts the n members StartClusterConfig describes, each member's relay and client
+// port listening on a loopback address of its own (start), with route authorization when auth is
+// not nil, and returns without waiting for JetStream.
+func startCluster(t testing.TB, n int, config string, auth *routeAuth) *Cluster {
 	t.Helper()
 	if n < 2 {
 		t.Fatalf("a cluster needs at least 2 servers, not %d", n)
@@ -97,9 +135,9 @@ func startCluster(t testing.TB, n int, config string) *Cluster {
 		t.Cleanup(func() { routeRelay.Close(t) })
 		relays[i] = routeRelay
 	}
-	cluster := &Cluster{Servers: make([]*Server, n), routes: relays}
+	cluster := &Cluster{Servers: make([]*Server, n), routes: relays, auth: auth}
 	for i := range n {
-		server := start(t, clusterConfig(i, routes, listeners[i].Addr().(*net.TCPAddr).IP.String())+config, []string{"-js"})
+		server := start(t, clusterConfig(i, routes, listeners[i].Addr().(*net.TCPAddr).IP.String(), auth)+config, []string{"-js"})
 		server.name = memberName(i)
 		members[i].Store(server)
 		cluster.Servers[i] = server
@@ -109,10 +147,17 @@ func startCluster(t testing.TB, n int, config string) *Cluster {
 
 // clusterConfig is the configuration of member i of a cluster whose route relays listen at routes.
 // The member's own route listener takes host, the address of its route relay (testport.LoopbackIP).
-func clusterConfig(i int, routes []string, host string) string {
+// With auth, the cluster block requires auth's credential of every route, and every route URL
+// presents it.
+func clusterConfig(i int, routes []string, host string, auth *routeAuth) string {
+	credential, authorization := "", ""
+	if auth != nil {
+		credential = auth.user + ":" + auth.password + "@"
+		authorization = fmt.Sprintf("  authorization {\n    user: %q\n    password: %q\n  }\n", auth.user, auth.password)
+	}
 	urls := make([]string, len(routes))
 	for j, route := range routes {
-		urls[j] = fmt.Sprintf("%q", "nats-route://"+route)
+		urls[j] = fmt.Sprintf("%q", "nats-route://"+credential+route)
 	}
 	return fmt.Sprintf(`server_name: %q
 jetstream {}
@@ -121,9 +166,9 @@ cluster {
   listen: %q
   advertise: %q
   no_advertise: true
-  routes: [ %s ]
+%s  routes: [ %s ]
 }
-`, memberName(i), net.JoinHostPort(host, "-1"), routes[i], strings.Join(urls, ", "))
+`, memberName(i), net.JoinHostPort(host, "-1"), routes[i], authorization, strings.Join(urls, ", "))
 }
 
 // memberName is member i's server_name.
@@ -176,16 +221,21 @@ func (c *Cluster) URL() string { return strings.Join(c.URLs(), ",") }
 
 // AwaitReady waits until one running member leads the JetStream meta group, that leader counts
 // every running member, and no stopped one, as an online peer, every running member is current
-// with it, JetStream answers an account info request on every running member, and every running
+// with it, JetStream answers an account info request on every running member, every running
 // member's routes hold the reply wildcard that request made on every other running member
-// (replyRoutesReady), each until the end of a wait on a server's own fact (testDeadline): a
+// (replyRoutesReady), and every running member holds every running member's JetStream statistics
+// (AwaitStatistics), each until the end of a wait on a server's own fact (testDeadline): a
 // cluster's JetStream start on a loaded machine can take longer than any fixed wait allows. A test
 // calls it after it starts a stopped member again, or after it stops one, before it asks JetStream
 // for anything that needs the meta group.
 //
 // A member that no other running member's meta group hears from within muteAfter is restarted, at
 // most muteRestarts times in one call. Each restart starts the listening over for every member,
-// since a restarted member has heard no one yet.
+// since a restarted member has heard no one yet. No member is restarted while a route of the
+// cluster is frozen (FreezeRoutes): no member hears another then, so the silence is the test's
+// own, and a restart would drop every connection the test holds to that member, which Connect
+// never reconnects. The listening starts over once the routes move bytes again, so a member is
+// judged mute only on a window in which the routes carried bytes.
 //
 // nats-server 2.10.29, the server these tests linked before v2.15.1, could start a member whose
 // every Raft message is dropped: its setSystemAccount started the Raft send queue's goroutine
@@ -208,6 +258,7 @@ func (c *Cluster) AwaitReady(t testing.TB) {
 		}
 	}
 	c.awaitReplyRoutes(t)
+	c.AwaitStatistics(t)
 }
 
 // awaitReplyRoutes waits, until testDeadline (until), for replyRoutesReady.
@@ -309,13 +360,22 @@ func routedSubjects(srv *natsserver.Server) (map[string]bool, error) {
 // begins, restarting a mute member as AwaitReady says.
 func (c *Cluster) awaitMeta(t testing.TB) {
 	t.Helper()
-	// listening is when the wait began listening for the members: its call, or its last restart.
+	// listening is when the wait began listening for the members: its call, its last restart, or
+	// the first look that found the routes moving bytes after one found a route frozen (frozen).
 	listening := time.Now()
-	restarts := 0
+	restarts, frozen := 0, false
 	until(t, boundOf(t), "the JetStream meta group to be ready on every running member", func() (error, bool) {
 		err := c.metaReady()
 		if err == nil {
 			return nil, true
+		}
+		if c.routesFrozen() {
+			frozen = true
+			return err, false
+		}
+		if frozen {
+			frozen = false
+			listening = time.Now()
 		}
 		if restarts < muteRestarts {
 			if i := c.mute(time.Since(listening)); i >= 0 {
@@ -328,6 +388,18 @@ func (c *Cluster) awaitMeta(t testing.TB) {
 		}
 		return err, false
 	})
+}
+
+// routesFrozen reports whether a route relay of the cluster is frozen (FreezeRoutes), as the relay
+// itself holds it: a FreezeRoutes made while another holds the routes shares its gates, and
+// whichever of the two thaws first opens them for both (relay.shut).
+func (c *Cluster) routesFrozen() bool {
+	for _, route := range c.routes {
+		if route.frozen() {
+			return true
+		}
+	}
+	return false
 }
 
 const (

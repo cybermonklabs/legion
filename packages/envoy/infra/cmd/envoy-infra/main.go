@@ -1,10 +1,13 @@
 // Command envoy-infra is envoy-infra's command line. seed writes a NATS nkey user seed into a
 // secret store and checks and verifies the one stored there (package seed); render prints what the
 // AWS components register, for a program that needs it outside Pulumi (package render); buckets
-// creates and recreates the KV buckets a listener copies: its normal runs once no writer of them
-// runs, its break-glass create while they run (package buckets); routes records a clustered hub's
-// pods at its route authorization's env stage and checks its routes once authorization is on
-// (package routes); and `envoy-infra --version` prints the release it was built as.
+// creates, recreates, backs up and restores the KV buckets a listener copies (package buckets);
+// hold sets, proves and releases the NATS writer hold on the clustered hub (package writerhold);
+// routes records a clustered hub's pods at its route authorization's env stage and checks its
+// routes once authorization is on (package routes); streams (writerhold.StreamsCommand) checks the
+// JetStream streams Envoy declares beside the NATS auth service with streams check (package
+// streams), and makes and censuses them with streams update and streams census, the writer hold's
+// held commands; and `envoy-infra --version` prints the release it was built as.
 package main
 
 import (
@@ -19,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/infra/render"
 	"github.com/sjawhar/envoy/infra/routes"
 	"github.com/sjawhar/envoy/infra/seed"
+	"github.com/sjawhar/envoy/infra/writerhold"
 )
 
 var version = "0.0.0-dev" // -ldflags "-X main.version=<X.Y.Z>" in the release job
@@ -39,6 +43,13 @@ func main() {
 // run runs the command line args, the words after the program's name, and returns its exit code.
 // stores are the seed command's stores, and open the Source the routes command reads a hub through.
 func run(ctx context.Context, args []string, stdout, stderr io.Writer, stores seed.Stores, open routes.Opener) int {
+	// deps are a real run's Deps of the writer hold's commands: hold, streams update and census,
+	// and buckets. hub-restore's abort and the census reconcile the daemon stores' stream ids with
+	// the writer deps.Readers.Stores names, and the census reads the recorded session consumers and
+	// fresh names with the others. They are envoy-infra consumer-names', which this build does not
+	// carry, so it sets no deps.Readers: every census, and an abort that has daemon stores to
+	// reconcile, is UNKNOWN.
+	deps := writerhold.RealDeps()
 	if len(args) > 0 && args[0] == "seed" {
 		return seed.Command(ctx, args[1:], stdout, stderr, stores)
 	}
@@ -46,10 +57,16 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, stores se
 		return render.Command(args[1:], stdout, stderr)
 	}
 	if len(args) > 0 && args[0] == "buckets" {
-		return buckets.Command(ctx, args[1:], stdout, stderr)
+		return buckets.Command(ctx, args[1:], stdout, stderr, deps)
+	}
+	if len(args) > 0 && args[0] == "hold" {
+		return writerhold.Command(ctx, args[1:], stdout, stderr, deps)
 	}
 	if len(args) > 0 && args[0] == "routes" {
 		return routes.Command(ctx, args[1:], stdout, stderr, open)
+	}
+	if len(args) > 0 && args[0] == "streams" {
+		return writerhold.StreamsCommand(ctx, args[1:], stdout, stderr, deps)
 	}
 	if len(args) == 1 && args[0] == "--version" {
 		if _, err := fmt.Fprintln(stdout, version); err != nil {
@@ -61,13 +78,15 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, stores se
 	help := len(args) > 0 && (args[0] == "-h" || args[0] == "-help" || args[0] == "--help")
 	if !help {
 		// The words given are not echoed: a seed pasted there must not reach the terminal.
-		fmt.Fprintln(stderr, "envoy-infra: the command is seed, render, buckets or routes, or --version alone")
+		fmt.Fprintln(stderr, "envoy-infra: the command is seed, render, routes, streams, buckets or hold, or --version alone")
 	}
 	fmt.Fprintln(stderr, "usage: envoy-infra --version")
 	seed.Command(ctx, []string{"--help"}, stdout, stderr, stores)
 	render.Command([]string{"--help"}, stdout, stderr)
-	buckets.Command(ctx, []string{"--help"}, stdout, stderr)
+	buckets.Command(ctx, []string{"--help"}, stdout, stderr, deps)
+	writerhold.Command(ctx, []string{"--help"}, stdout, stderr, deps)
 	routes.Command(ctx, []string{"--help"}, stdout, stderr, open)
+	writerhold.StreamsCommand(ctx, []string{"--help"}, stdout, stderr, deps)
 	if help {
 		return 0
 	}

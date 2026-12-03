@@ -417,6 +417,7 @@ packages/envoy:
       - internal/stacktest
       - internal/redact
       - natsgrant
+      - internal/streamset
       - awsbody
       - internal/oauthrefusal
       - internal/pgmigrate/pgmigratetest
@@ -465,6 +466,7 @@ packages/envoy:
       - internal/smoke/systemroots
       - internal/testbaseline
       - internal/testnats/cmd/calloutd
+      - internal/testnats/cmd/fixturebuckets
       - internal/testnats/cmd/refillrig
       - internal/testnats/hooktest
       - internal/testpg

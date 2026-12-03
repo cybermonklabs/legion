@@ -149,17 +149,23 @@ AUDITED_SCRIPTS = {
     # It moves into packages/envoy/infra (`cd "$(dirname "$0")/.."`) and, given `run`, runs one
     # `go test -json -count=1 -race` through gotestsum, which writes a separate test2json file.
     # The run tests the packages `go list ./...` prints less those its EXCLUDE,
-    # '/internal/textcheck$' (ci_job_reads.INFRA_PLAIN_PATTERN), matches, with no -tags, -run or
-    # -skip. envoy-infra-build's unit step passes `run`. Until this entry the reader skipped that
-    # step, so neither verdict saw the module's race run: every untagged test of infra/core,
-    # infra/seed and infra/gcp read as compiled by the natslive step and run by no step, and
-    # infra/host's untagged tests, which envoy-smoke's pulumilive step runs plain, as run once.
+    # '/internal/textcheck$|/writerhold(/.*)?$|/buckets$' (ci_job_reads.INFRA_PLAIN_PATTERN),
+    # matches, with no -tags, -run or -skip. Given `hold`, it refuses to run without
+    # BROKER_TEST_DATABASE_URL and runs one `go test -json -count=1 -timeout 40m -race` over its
+    # HOLD, ./writerhold/... and ./buckets/ (ci_job_reads.INFRA_HOLD_PACKAGES), through gotestsum
+    # the same way, then fails naming each test the events record as skipped. envoy-infra-build's
+    # unit step passes `run`, and envoy-infra-go's hold step `hold`. Until this entry the reader
+    # skipped the unit step, so neither verdict saw the module's race run: every untagged test of
+    # infra/core, infra/seed and infra/gcp read as compiled by the natslive step and run by no
+    # step, and infra/host's untagged tests, which envoy-smoke's pulumilive step runs plain, as run
+    # once.
     "packages/envoy/infra/scripts/race-unit.sh": AuditedScript(
         module="packages/envoy/infra",
         commands={
-            "run": "go list ./... | grep -Ev '/internal/textcheck$' | xargs go test -count=1 -race",
+            "run": "go list ./... | grep -Ev '/internal/textcheck$|/writerhold(/.*)?$|/buckets$' | xargs go test -count=1 -race",
+            "hold": "go test -count=1 -timeout 40m -race ./writerhold/... ./buckets/",
         },
-        sha256="fe7ef47be692d2001af60af1a44327d78993e02a9faac6fc13c8856765063280",
+        sha256="ed3658192b1ba83f4134bd3101114d9fc52e37e8136ccac11609e134be87b5ab",
     ),
     # It moves into packages/envoy/infra (`cd "$(dirname "$0")/.."`), takes the packages to run as
     # its arguments and refuses none, reads each one's -run from go-tagged-tests.sh's natslive list

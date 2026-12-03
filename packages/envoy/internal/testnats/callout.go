@@ -255,9 +255,9 @@ func StartWithCalloutServer(t testing.TB, keys CalloutKeys, static ...StaticUser
 // StartWithCalloutServer configures its one server - the auth service's own user, each static user
 // with its grant, and the auth callout naming the issuer, $G and the curve key - and routed as
 // StartClusterConfig routes its members, with JetStream clustered across them, as the clustered hub
-// runs. Every member's relay and client port listen on a loopback address of their own, as every
-// server start makes. It returns once the cluster is ready as AwaitReady says, and every member
-// admits the service's own user.
+// runs. Every member's relay and client port listen on a loopback address of their own (start). It
+// returns once the cluster is ready as AwaitReady says, and every member admits the service's own
+// user.
 //
 // No member admits a client with no credential: a member holds such a client for its
 // authorization timeout, waiting for a service that answers nothing yet. So the configuration
@@ -268,7 +268,7 @@ func StartClusterWithCallout(t testing.TB, n int, keys CalloutKeys, static ...St
 	t.Helper()
 	readySeed, readyKey := User(t)
 	ready := StaticUser{NKey: readyKey, Publish: []string{"$JS.API.INFO"}, Subscribe: []string{"_INBOX.>"}}
-	cluster := startCluster(t, n, calloutAuthorization(keys, append(slices.Clone(static), ready)...))
+	cluster := startCluster(t, n, calloutAuthorization(keys, append(slices.Clone(static), ready)...), nil)
 	cluster.readySeed = readySeed
 	cluster.AwaitReady(t)
 	for _, server := range cluster.Servers {

@@ -1,9 +1,11 @@
 // Package legiontasks names the key-value bucket that carries each Legion claim's current task,
-// and what is written in it, for the programs that share it: the Legion daemon, which writes it,
-// and the Envoy listener, which reads it and relays each value to the session holding the claim's
-// role. The NATS grant that lets the listener read the bucket (natsgrant.Listener, which
-// envoy-infra's core renders for a hub's listener) is built from these names too, so the bucket,
-// its keys and the relay's headers are spelled in one place.
+// its configuration, and what is written in it, for the programs that share it: the Legion daemon,
+// which writes it, the Envoy listener, which reads it and relays each value to the session holding
+// the claim's role, and envoy-infra's declared streams (internal/streamset), from which the
+// operator's `envoy-infra streams update` makes it and a held census keeps it. The NATS grant that
+// lets the listener read the bucket (natsgrant.Listener, which envoy-infra's core renders for a
+// hub's listener) is built from these names too, so the bucket, its configuration, its keys and the
+// relay's headers are spelled in one place.
 //
 // The bucket is the delivered copy of the daemon's record of each claim's current task, not a
 // second record: the daemon's store stays the truth, and the daemon is the bucket's one writer.
@@ -26,6 +28,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/nats-io/nats.go"
 )
 
 // Bucket is the key-value bucket of every claim's current task.
@@ -33,6 +37,16 @@ const Bucket = "legion_tasks"
 
 // Stream is the JetStream stream behind Bucket, as NATS names a bucket's stream.
 const Stream = "KV_" + Bucket
+
+// Config is Bucket's configuration at replicas copies, the notification stream's: one entry of
+// history, since a key holds only its claim's current task, on file, and no age limit, since a
+// claim's task stays current until the daemon replaces or deletes it. It is the bucket's one
+// definition: the declared set (internal/streamset) reads it, and a program that creates the
+// bucket creates it with this, so the bucket the daemon makes and the one the operator's update
+// makes are alike.
+func Config(replicas int) nats.KeyValueConfig {
+	return nats.KeyValueConfig{Bucket: Bucket, History: 1, Storage: nats.FileStorage, Replicas: replicas}
+}
 
 // The headers of a task frame, the core message the listener publishes on a session's relay
 // subject for each put and delete of the key of the claim whose role that session holds. The

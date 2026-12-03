@@ -1,0 +1,35 @@
+kind: Added
+body: |-
+  `envoy-infra hold` sets the NATS writer hold on the clustered hub: while a hold is set, the
+  auth service refuses every client but the operator (decision label `held`), every declared
+  server has restarted since the hold began, and the report shows no client connected but the
+  operator and the auth service. The hold's row and journal are in the secrets broker's
+  Postgres, signed by the operator's key. Its words are `status`, `prepare`, `set`, `abort`,
+  `release`, `restore`, `prove`, `keygen` and `broker-check`. `hold prepare` and `hold set` take
+  `--minters-job <name>`: they run the minter auditor Job from its CronJob, check its one pod
+  against the pinned form, and read its log as the minter report. `hold set` reads the serving
+  broker's pods and refuses one at another digest than `--broker-digest`. `hold set` refuses a
+  stream it protects and reads (the notification stream, the session consumers' records and each
+  bucket but the Legion task bucket) that the server writes with no client (sources, a mirror, a
+  republish, a subject transform or message schedules), naming the stream, the setting and how to
+  remove it before the hold: `nats stream edit <stream> --no-republish --force` (natscli 0.5.0 or
+  later; `--no-transform`, `--no-mirror`) with the token of a client whose grant holds the stream's
+  update, while `BROKER_NATS_STREAMS_OPERATOR_MADE` is false; only a person removes sources or
+  message schedules, or any of them once that setting is true. `envoy-infra buckets`
+  (`create`, `recreate`, `backup`, `restore --from`) and `envoy-infra streams update|census`
+  change the hub's protected streams only inside a hold of their workflow, with one exception:
+  `buckets create --break-glass` makes each missing copied bucket with no hold, as the NATS user
+  its environment names (a listener's, on a hub), and leaves each bucket that is there as it is.
+  It is the repair on a hub that runs no hold: the VM hub, one machine, and the clustered hub
+  until the auth service's cutover. It refuses, before it connects, an environment that names a
+  platform token (`NATS_SERVICE_TOKEN_FILE` or `NATS_SERVICE_GOOGLE_AUDIENCE`), and a `--nats` URL
+  whose user info names a service's user (`service` or `stepdown`) beside a password, either of
+  which the auth service would answer under a hold with the held grant. Every word refuses a
+  `--nats` URL it cannot read before any dial. The Legion daemons' task bucket `legion_tasks` is a
+  declared stream: `streams update` makes it when it is missing, and the census keeps it. With
+  `BROKER_NATS_HOLD_READ` false, the broker reads no hold row and answers `released`, and with
+  `BROKER_NATS_STREAMS_OPERATOR_MADE` false it answers every client its kind's grant whole, stream
+  calls included, so with both off a release changes no decision.
+time: 2026-12-01T16:22:20Z
+custom:
+    Issue: pr6707

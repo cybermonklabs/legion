@@ -1,0 +1,41 @@
+kind: Added
+body: |-
+  No client but the operator can make, change or remove a JetStream stream behind the NATS auth
+  service once its broker's new `BROKER_NATS_STREAMS_OPERATOR_MADE` is `true` (default `false`;
+  `true`, `false` or unset, and any other value refuses the start). The service then answers every
+  session and every service but the operator without a stream create, update, delete or restore
+  (`natsgrant.ForCallout`), and, once a hub's `streamsOperatorMade` input is true,
+  `core.Authorization` renders every static user beside its callout the same way. A
+  wider entry such as `$JS.API.>` stays, with a `deny` of each of those calls. A program started
+  with `ENVOY_STREAMS_OPERATOR_MADE=1` reads its streams
+  and buckets and makes, raises or reconciles none. It runs no keeper and leaves the session bucket's
+  age as it is. A missing stream is named, with `envoy-infra streams update`: a listener's start
+  stops there; Dispatch, which connects in the background, fails its client's reconnect hook on a
+  missing `ENVOY_NOTIFICATIONS`, which its client runs again, and each webhook sweep's open on a
+  missing redelivery bucket, which the next sweep tries again. `0` or unset keeps today's
+  behaviour, and any other value refuses startup. The new `envoy-infra streams check` reads every
+  declared stream and writes nothing. Its package also holds `Update`, which makes each missing
+  protected stream but a copied bucket, and a missing `ENVOY_MEASURE`, and raises each one there by
+  a start's own rules; a missing copied bucket it reports, naming `envoy-infra buckets create`,
+  which alone makes one. It also holds `Census`, which removes every undeclared stream and
+  consumer, takes every listing it relies on inside the hold's meta barrier, and updates
+  `ENVOY_MEASURE` and the Legion task bucket, every declared stream `hold set`'s preflight does
+  not read, back to the build's configuration when the server writes it with no client; it
+  updates none the preflight reads: `hold set` refuses one before any held command runs. The writer
+  hold runs these two as its held commands `streams update` and `streams census`. In this release every
+  `streams census` ends UNKNOWN (exit 2), before it sets a hold, and a hub-restore `hold abort` with
+  daemon stores to reconcile ends UNKNOWN too: the census's readers of the recorded session
+  consumers and fresh names, and the daemon stores' stream-id writer, are
+  `envoy-infra consumer-names`', which this release does not carry.
+  `gcp:ClusteredNatsHub` and `gcp:Dispatch` take `streamsOperatorMade`, default `false`, which
+  renders the variable on their listener and Dispatch containers, and on the clustered hub beside
+  `authCallout` narrows its static users. The dev stack's `--callout` mode makes its streams as
+  natsd's own admin user, and its brokers set `BROKER_NATS_STREAMS_OPERATOR_MADE=true`. Without a
+  callout, or with `streamsOperatorMade` unset, every static user renders as before, and with
+  `BROKER_NATS_STREAMS_OPERATOR_MADE` unset the auth service answers every client its kind's grant
+  whole, as before. Set it `true` only once every program beside the auth service starts with
+  `ENVOY_STREAMS_OPERATOR_MADE=1`, since a program that makes its own streams is then refused the
+  creates its start sends.
+time: 2026-11-21T02:35:03Z
+custom:
+    Issue: pr6707

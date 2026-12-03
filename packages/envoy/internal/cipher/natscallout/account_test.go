@@ -169,9 +169,11 @@ func TestTheAnswerNamesTheConfiguredAccount(t *testing.T) {
 // with BROKER_NATS_ACCOUNT set to ENVOY, places Dispatch's service and the operator in ENVOY, and
 // each call below crosses to JETSTREAM by an import. Dispatch's service writes a key of the bucket
 // and reads it back; the write is the JetStream publish nats.go's KeyValue.Put sends, to
-// $KV.<bucket>.<key>. The operator, with the hold row reading held, makes three calls of its held
-// grant (natsgrant.Operator) on the same bucket's stream, a protected bucket's, and no other: it
-// reads the stream's info, which its grant holds only while the row reads prepare or held; it backs
+// $KV.<bucket>.<key>, under a hold row reading prepare: the writer hold refuses every client but
+// the operator while it reads held (outsideTheHold). The operator, with the row then reading held,
+// at the next generation, makes three calls of its held grant (natsgrant.Operator) on the same
+// bucket's stream, a protected bucket's, and no other: it reads the stream's info, which its grant
+// holds only while the row reads prepare or held; it backs
 // the stream up as envoy-infra buckets does (backupStream), the chunks reaching its inbox through
 // the _INBOX_envoy stream ENVOY imports and each acknowledged on $JS.SNAPSHOT.ACK.<stream>.>
 // through the $JS.SNAPSHOT.> stream JETSTREAM imports; and, the stream deleted, it restores the
@@ -238,7 +240,7 @@ func TestAPrivateRenderAdmitsIntoEnvoy(t *testing.T) {
 			tokens := dispatchToken(now)
 			tokens["operator-token"] = platformToken{account: operatorAccount, issued: now, expiry: now.Add(time.Hour)}
 			signer, hold := newHoldSigner(t), &holdStub{}
-			hold.set(rowOf(signer.reading(t, 1, natsgrant.OperatorPhaseHeld, "hold-1")))
+			hold.set(rowOf(signer.reading(t, 1, natsgrant.OperatorPhasePrepare, "hold-1")))
 			settings := serviceSettings(t, url, keys)
 			settings.Account = row.setting
 			settings.Services = holdServices
@@ -264,6 +266,9 @@ func TestAPrivateRenderAdmitsIntoEnvoy(t *testing.T) {
 				require.Equal(t, value, entry.Value(), "the service placed in %s read back another value", row.setting)
 			})
 			t.Run("operator", func(t *testing.T) {
+				// The row reads held from here, a generation after the prepare Dispatch's subtest
+				// was admitted under.
+				hold.set(rowOf(signer.reading(t, 2, natsgrant.OperatorPhaseHeld, "hold-1")))
 				// The operator's one subscribe is its own inbox prefix, so its requests' replies are there.
 				nc, err := nats.Connect(url, nats.UserInfo(natscred.ServiceUser, "operator-token"),
 					nats.CustomInboxPrefix(natsgrant.OperatorInbox), nats.Timeout(10*time.Second), nats.NoReconnect())

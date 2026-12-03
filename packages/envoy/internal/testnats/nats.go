@@ -446,6 +446,17 @@ func (s *Server) Freeze(t testing.TB) func() {
 	return s.relay.freeze()
 }
 
+// Config is the server's configuration as its file holds it now, which a test changes and passes
+// to Reload: a reload takes a whole configuration.
+func (s *Server) Config(t testing.TB) string {
+	t.Helper()
+	data, err := os.ReadFile(s.configPath)
+	if err != nil {
+		t.Fatalf("read the server's configuration: %v", err)
+	}
+	return string(data)
+}
+
 // FreezeReplies stops the relay passing what the server sends its clients, while what they send
 // goes on reaching the server, and returns the func that passes it again, as Freeze's does. The
 // server serves every request and stores every publish it is sent, and its answers wait in the

@@ -882,6 +882,9 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if s.streamMaxBytes > 0 {
 		appEnv = append(appEnv, valueEnv("ENVOY_STREAM_MAX_BYTES", strconv.Itoa(s.streamMaxBytes)))
 	}
+	if s.streamsOperatorMade {
+		appEnv = append(appEnv, valueEnv(bus.StreamsOperatorMadeEnvVar, "1"))
+	}
 	// The consumer-name setting, after the JetStream numbers and only when it is set, for the same
 	// reason; the listener's copy comes from core's Env (dispatchListenerEnv).
 	if s.consumerNames != "" {

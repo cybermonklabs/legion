@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -14,6 +15,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nkeys"
 
+	"github.com/sjawhar/envoy/internal/buildversion"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -27,9 +29,44 @@ const (
 	queueGroup = "envoy-auth"
 	// serverXKeyHeader carries the server's curve key on a request it sealed to the service's.
 	serverXKeyHeader = "Nats-Server-Xkey"
-	// connectionName is the name the service's own connection carries in the server's listings.
-	connectionName = "envoy-broker-callout"
+	// inboxPrefix is the prefix of the service's own connection's reply inboxes, which no other
+	// client of the hub takes.
+	inboxPrefix = "_INBOX_envoy_auth"
 )
+
+// connectionName is the name the service's own connection carries in the server's listings:
+// `envoy-auth <build> hold-aware` when holdAware is true (this replica reads the hold row,
+// Deps.Hold != nil), or `envoy-auth <build>` when it does not, and in a stamped binary the build
+// bus appends to every connection name after it (`… legion@<commit>`). The writer hold's report
+// (envoy-infra hold) admits a connection of the service's static user only under a name ending
+// ` hold-aware`, or ` hold-aware` and that one build word, the mark of a replica whose decision
+// refuses every client but the operator while the hold row holds held (outsideTheHold); a replica
+// of an older build, or one that reads no hold row, names its connection without ` hold-aware`,
+// and its connection stops the hold.
+func connectionName(holdAware bool) string {
+	name := "envoy-auth " + buildName()
+	if holdAware {
+		return name + " hold-aware"
+	}
+	return name
+}
+
+// connectionBuild is the build this binary names after its connection names
+// (buildversion.ConnectionBuild): legion@<commit>, or "" for a build that holds no commit. A test
+// replaces it.
+var connectionBuild = buildversion.ConnectionBuild
+
+// buildName names the build the service runs, one word: the first 12 characters of the commit
+// connectionBuild names (legion@<commit>: the commit the image stamps, or the one Go recorded
+// building from a checkout with no change), so the name carries the build bus appends after it in
+// short and never twice whole; "dev" for a build that holds no commit.
+func buildName() string {
+	_, commit, found := strings.Cut(connectionBuild(), "@")
+	if !found || len(commit) < 12 {
+		return "dev"
+	}
+	return commit[:12]
+}
 
 // concurrentDecisions bounds the decisions one replica makes at once: a reconnect storm after a
 // server restart sends every connection's request together. It is a var so a test can make
@@ -287,9 +324,11 @@ func start(_ context.Context, settings Settings, deps Deps, decide decideFunc) (
 	// service's own connection with theirs, and a client that comes back before the service has
 	// resubscribed is refused until it does, so the service redials at once where they wait a
 	// second, and then backs off, capped at 2 s, while the hub stays away or refuses it, as a hub
-	// does whose auth_callout does not list it yet (internal/bus).
-	conn, err := bus.Dial(connectionName, settings.URLs, lookup,
-		bus.WithConnectInBackground(), bus.WithSilentCutDetection(), bus.WithPromptReconnect())
+	// does whose auth_callout does not list it yet (internal/bus). WithInboxPrefix: its replies
+	// arrive under _INBOX_envoy_auth, which no other client of the hub takes.
+	conn, err := bus.Dial(connectionName(deps.Hold != nil), settings.URLs, lookup,
+		bus.WithConnectInBackground(), bus.WithSilentCutDetection(), bus.WithPromptReconnect(),
+		bus.WithInboxPrefix(inboxPrefix))
 	if err != nil {
 		entries := fmt.Sprintf("%d BROKER_NATS_URLS entries", len(settings.URLs))
 		if len(settings.URLs) == 1 {

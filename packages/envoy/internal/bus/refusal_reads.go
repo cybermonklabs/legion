@@ -46,7 +46,9 @@ func readsRefusals(conn *nats.Conn, js nats.JetStreamContext) nats.JetStreamCont
 
 // readsOwnRefusals is readsRefusals with c named as the client whose record is read, for c's own
 // JetStream context on conn and its stream ensure: the constructor ensures the stream on the
-// connection it is installing before c owns it (install), when clientOwning cannot find c yet.
+// connection it is installing before c owns it (install), when clientOwning cannot find c yet. A
+// call that has already looked up the client owning conn (EnsureKeyValue, SetKeyValueMaxAge,
+// EnsureNotificationStream) names it here too, nil for none, so it scans the live clients once.
 func (c *Client) readsOwnRefusals(conn *nats.Conn, js nats.JetStreamContext) nats.JetStreamContext {
 	if wrapped, ok := js.(refusalReads); ok {
 		js = wrapped.JetStreamContext

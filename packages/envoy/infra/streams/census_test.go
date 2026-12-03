@@ -1,0 +1,529 @@
+package streams_test
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nuid"
+	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/infra/streams"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/streamset"
+	"github.com/sjawhar/envoy/legiontasks"
+	"github.com/sjawhar/envoy/natsgrant"
+)
+
+// census is a hub set for a census: the declared streams made, a listener's durable and its
+// convert form, a session consumer the records name, and the barrier stream standing.
+type census struct {
+	*hub
+	barrierAt, recordsAt, freshAt atomic.Int64
+	calls                         atomic.Int64
+	// listenerFresh is the listener's durable in its fresh form, which the selection records name.
+	listenerFresh string
+}
+
+// listenerShape is the durable a listener of machineID creates (cmd/listener, durable.go).
+func listenerConsumer(name string) *natsgo.ConsumerConfig {
+	return &natsgo.ConsumerConfig{
+		Durable: name, DeliverSubject: natsgo.NewInbox(), FilterSubjects: bus.StreamSubjects(),
+		AckPolicy: natsgo.AckExplicitPolicy,
+	}
+}
+
+const sessionConsumer = "s-ses_a"
+
+func startCensus(t *testing.T, grant natsgrant.Permissions) *census {
+	t.Helper()
+	c := &census{hub: startHub(t, 1, grant), listenerFresh: bus.ListenerDurable("hub") + "~" + nuid.Next()}
+	c.makeDeclared(t, streamset.Settings{})
+	for _, name := range []string{bus.ListenerDurable("hub"), c.listenerFresh} {
+		_, err := c.js.AddConsumer(bus.Stream, listenerConsumer(name))
+		require.NoError(t, err)
+	}
+	_, err := c.js.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{
+		Durable: sessionConsumer, FilterSubjects: []string{"notifications.envoy.agent.ses_a"}, AckPolicy: natsgo.AckExplicitPolicy,
+	})
+	require.NoError(t, err)
+	_, err = c.js.AddStream(&natsgo.StreamConfig{Name: natsgrant.HoldBarrierStream, Subjects: []string{"_ENVOY_HOLD_BARRIER.x"}, Storage: natsgo.MemoryStorage})
+	require.NoError(t, err)
+	return c
+}
+
+// input is the census's input on c: held, every family converted, the barrier and the records' and
+// fresh names' reads each counted in the order they came, a meta barrier that runs the listing and
+// answers one meta leader, the listener machine ids hub and x, and the listener's fresh durable
+// recorded under the session family.
+func (c *census) input() streams.CensusInput {
+	return streams.CensusInput{
+		Phase:    phase(natsgrant.OperatorPhaseHeld),
+		Families: []string{"session", "dispatch"},
+		Cutovers: func(context.Context) (map[string]string, error) {
+			return map[string]string{"session": streams.CutoverDone, "dispatch": streams.CutoverDone}, nil
+		},
+		Barrier: func(_ context.Context, bucket string) error {
+			if bucket == bus.SessionConsumersBucket {
+				c.barrierAt.Store(c.calls.Add(1))
+			}
+			return nil
+		},
+		MetaBarrier: oneMetaLeader,
+		Consumers:   streams.DeclaredConsumers(streams.ConsumerSet{ListenerMachineIDs: []string{"hub", "x"}}),
+		RecordedFreshNames: func(context.Context) (map[string][]string, map[string]string, error) {
+			c.freshAt.Store(c.calls.Add(1))
+			return map[string][]string{"session": {c.listenerFresh}}, nil, nil
+		},
+		RecordedSessionConsumers: func(context.Context) ([]streams.ConsumerShape, error) {
+			c.recordsAt.Store(c.calls.Add(1))
+			return []streams.ConsumerShape{{
+				Stream: bus.Stream, Name: sessionConsumer, FilterSubjects: []string{"notifications.envoy.agent.ses_a"},
+				AckPolicy: natsgo.AckExplicitPolicy,
+			}}, nil
+		},
+	}
+}
+
+func (c *census) consumers(t *testing.T, stream string) []string {
+	t.Helper()
+	var names []string
+	for name := range c.js.ConsumerNames(stream) {
+		names = append(names, name)
+	}
+	return names
+}
+
+// oneMetaLeader is a census's meta barrier that runs the listing and answers that one meta leader
+// answered the barrier and the listing.
+func oneMetaLeader(ctx context.Context, listing func(context.Context) error) error {
+	return listing(ctx)
+}
+
+// The census, under exactly the held operator's grant, fails naming and removes a stream PLANT
+// that sources ENVOY_NOTIFICATIONS, a durable filtered to every private issue event that delivers to
+// _INBOX.plant, and a consumer named for listener x whose filter is a private project's. It fails
+// naming and puts back to the build's configuration, without its republish, ENVOY_MEASURE and the
+// Legion task bucket, a declared bucket no listener copies, which the Legion daemon writes, here
+// republishing to the literal subject plant.tasks: neither is a stream the hold's preflight reads.
+// A stream the preflight reads that republishes, the declared interest bucket, it fails naming and
+// leaves as it is: the preflight refuses such a stream before any held command runs, so the census
+// updates none. A second run fails on that bucket alone. The listener's own durable, its convert
+// form <name>~<nuid>, the recorded session consumer, the barrier stream and the Legion task bucket
+// survive, the bucket neither named undeclared nor removed, and the census read the records only
+// after its barrier on their bucket.
+func TestStreamsCensusRemovesWhatIsNotDeclared(t *testing.T) {
+	t.Parallel()
+	c := startCensus(t, natsgrant.Operator(natsgrant.OperatorPhaseHeld))
+	_, err := c.js.AddStream(&natsgo.StreamConfig{Name: "PLANT", Sources: []*natsgo.StreamSource{{Name: bus.Stream}}, Storage: natsgo.MemoryStorage})
+	require.NoError(t, err)
+	_, err = c.js.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{
+		Durable: "plant", DeliverSubject: "_INBOX.plant", FilterSubject: "notifications.dispatch.issue.*.>", AckPolicy: natsgo.AckNonePolicy,
+	})
+	require.NoError(t, err)
+	planted := listenerConsumer(bus.ListenerDurable("x"))
+	planted.FilterSubjects = []string{"notifications.dispatch.issue.PRIV.>"}
+	_, err = c.js.AddConsumer(bus.Stream, planted)
+	require.NoError(t, err)
+	interests := "KV_" + bus.InterestBucket
+	info, err := c.js.StreamInfo(interests)
+	require.NoError(t, err)
+	republishing := info.Config
+	republishing.RePublish = &natsgo.RePublish{Source: ">", Destination: "_INBOX.plant.>"}
+	_, err = c.js.UpdateStream(&republishing)
+	require.NoError(t, err)
+	measure, ok := streamset.Find(streamset.Declared(streamset.Settings{}), streamset.MeasureStream)
+	require.True(t, ok)
+	measureConfig := measure.Config
+	measureConfig.RePublish = &natsgo.RePublish{Source: ">", Destination: "plant.measure.>"}
+	_, err = c.js.AddStream(&measureConfig)
+	require.NoError(t, err)
+	tasks := legiontasks.Config(1)
+	_, err = c.js.CreateKeyValue(&tasks)
+	require.NoError(t, err)
+	info, err = c.js.StreamInfo(legiontasks.Stream)
+	require.NoError(t, err)
+	tasksRepublishing := info.Config
+	tasksRepublishing.RePublish = &natsgo.RePublish{Source: "$KV." + legiontasks.Bucket + ".k", Destination: "plant.tasks"}
+	_, err = c.js.UpdateStream(&tasksRepublishing)
+	require.NoError(t, err)
+
+	conn := c.connect(t, operatorInbox, nil)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	report, err := streams.Census(ctx, conn, c.input())
+	require.NoError(t, err)
+	require.Empty(t, report.Unknown)
+	require.Equal(t, 1, report.ExitCode(), "%v", report.Lines())
+	requireFailureNaming(t, report, "PLANT", "undeclared")
+	requireConsumerFailure(t, report, bus.Stream, "plant", "matches no declared consumer")
+	requireConsumerFailure(t, report, bus.Stream, bus.ListenerDurable("x"), "filter subjects")
+	requireFailureNaming(t, report, interests, "republish")
+	requireFailureNaming(t, report, streamset.MeasureStream, "republish")
+	require.Contains(t, report.Lines(), "CHANGED "+streamset.MeasureStream+": updated back to the build's configuration, without republish")
+	requireFailureNaming(t, report, legiontasks.Stream, "republish")
+	require.Contains(t, report.Lines(), "CHANGED "+legiontasks.Stream+": updated back to the build's configuration, without republish")
+	for _, change := range report.Changes {
+		require.NotEqual(t, interests, change.Stream, "the census changed the protected stream %s: %v", interests, report.Lines())
+		if change.Stream == legiontasks.Stream {
+			require.Equal(t, "updated back to the build's configuration, without republish", change.What, "the census changed the Legion task bucket otherwise: %v", report.Lines())
+		}
+	}
+	for _, failure := range report.Failures {
+		if failure.Stream == legiontasks.Stream {
+			require.Equal(t, "republish", failure.What, "the census named the Legion task bucket otherwise: %v", report.Lines())
+		}
+	}
+	require.Less(t, c.barrierAt.Load(), c.recordsAt.Load(), "the census read the records before its barrier")
+	require.Less(t, c.barrierAt.Load(), c.freshAt.Load(), "the census read the fresh names before its barrier")
+
+	_, err = c.js.StreamInfo("PLANT")
+	require.ErrorIs(t, err, natsgo.ErrStreamNotFound, "the census left PLANT")
+	info, err = c.js.StreamInfo(legiontasks.Stream)
+	require.NoError(t, err, "the census removed the Legion task bucket")
+	require.Nil(t, info.Config.RePublish, "the census left %s's republish", legiontasks.Stream)
+	left := c.consumers(t, bus.Stream)
+	require.NotContains(t, left, "plant")
+	require.NotContains(t, left, bus.ListenerDurable("x"))
+	require.Contains(t, left, bus.ListenerDurable("hub"))
+	require.Contains(t, left, sessionConsumer)
+	converted := 0
+	for _, name := range left {
+		if strings.HasPrefix(name, bus.ListenerDurable("hub")+"~") {
+			converted++
+		}
+	}
+	require.Equal(t, 1, converted, "the convert form of the listener's durable did not survive: %v", left)
+	info, err = c.js.StreamInfo(interests)
+	require.NoError(t, err)
+	require.NotNil(t, info.Config.RePublish, "the census updated the protected stream %s", interests)
+	info, err = c.js.StreamInfo(streamset.MeasureStream)
+	require.NoError(t, err)
+	require.Nil(t, info.Config.RePublish, "the census left %s's republish", streamset.MeasureStream)
+	_, err = c.js.StreamInfo(natsgrant.HoldBarrierStream)
+	require.NoError(t, err, "the census removed the hold's barrier")
+
+	report, err = streams.Census(ctx, conn, c.input())
+	require.NoError(t, err)
+	require.Equal(t, 1, report.ExitCode(), "%v", report.Lines())
+	require.Empty(t, report.Changes, "the second census changed something: %v", report.Lines())
+	require.Len(t, report.Failures, 1, "the second census: %v", report.Lines())
+	requireFailureNaming(t, report, interests, "republish")
+}
+
+// The census takes its listings inside the meta barrier, and decides and changes nothing until the
+// barrier answers that one meta leader answered it and the listings: with a barrier that runs the
+// listings and then answers that the meta group moved to another term, the census is UNKNOWN,
+// naming that, and PLANT, an undeclared stream, stays. A census given no meta barrier is UNKNOWN
+// too, and PLANT stays. Then a barrier that answers one meta leader makes an undeclared stream
+// BEFORE and an undeclared consumer before on the notification stream just before it runs the
+// listing, and another pair, AFTER and after, just after the listing returns: the census names and
+// removes PLANT and the first pair, which only a listing inside the barrier sees, and neither of
+// the second, which a listing after the barrier would see. It fails when the census lists streams
+// or consumers outside the barrier, before it or after it.
+func TestStreamsCensusListsInsideTheMetaBarrier(t *testing.T) {
+	t.Parallel()
+	c := startCensus(t, natsgrant.Operator(natsgrant.OperatorPhaseHeld))
+	_, err := c.js.AddStream(&natsgo.StreamConfig{Name: "PLANT", Subjects: []string{"plant.>"}, Storage: natsgo.MemoryStorage})
+	require.NoError(t, err)
+	conn := c.connect(t, operatorInbox, nil)
+
+	in := c.input()
+	listed := false
+	in.MetaBarrier = func(ctx context.Context, listing func(context.Context) error) error {
+		if err := listing(ctx); err != nil {
+			return err
+		}
+		listed = true
+		return errors.New("the meta group was at term 4, leader n1, before the barrier, and at term 5, leader n2, after the listing")
+	}
+	report, err := streams.Census(t.Context(), conn, in)
+	require.NoError(t, err)
+	require.True(t, listed, "the census gave its barrier no listing: %v", report.Lines())
+	require.Equal(t, 2, report.ExitCode(), "%v", report.Lines())
+	require.Contains(t, strings.Join(report.Unknown, "\n"), "term 5, leader n2")
+	require.Empty(t, report.Changes, "a census whose barrier answered another term changed something")
+	_, err = c.js.StreamInfo("PLANT")
+	require.NoError(t, err, "a census whose barrier answered another term removed PLANT")
+
+	in.MetaBarrier = nil
+	report, err = streams.Census(t.Context(), conn, in)
+	require.NoError(t, err)
+	require.Equal(t, 2, report.ExitCode(), "%v", report.Lines())
+	require.Empty(t, report.Changes, "a census with no meta barrier changed something")
+	_, err = c.js.StreamInfo("PLANT")
+	require.NoError(t, err, "a census with no meta barrier removed PLANT")
+
+	plant := func(stream, consumer string) {
+		_, err := c.js.AddStream(&natsgo.StreamConfig{Name: stream, Subjects: []string{consumer + ".>"}, Storage: natsgo.MemoryStorage})
+		require.NoError(t, err, "make %s", stream)
+		_, err = c.js.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{Durable: consumer, AckPolicy: natsgo.AckExplicitPolicy})
+		require.NoError(t, err, "make consumer %s", consumer)
+	}
+	in = c.input()
+	in.MetaBarrier = func(ctx context.Context, listing func(context.Context) error) error {
+		plant("BEFORE", "before")
+		if err := listing(ctx); err != nil {
+			return err
+		}
+		plant("AFTER", "after")
+		return nil
+	}
+	report, err = streams.Census(t.Context(), conn, in)
+	require.NoError(t, err)
+	require.Empty(t, report.Unknown)
+	requireFailureNaming(t, report, "PLANT", "undeclared")
+	requireFailureNaming(t, report, "BEFORE", "undeclared")
+	requireConsumerFailure(t, report, bus.Stream, "before", "matches no declared consumer")
+	for _, finding := range slices.Concat(report.Failures, report.Changes, report.Left) {
+		require.False(t, finding.Stream == "AFTER" || finding.Consumer == "after", "the census named %v, made after its barrier's listing: %v", finding, report.Lines())
+	}
+	for _, stream := range []string{"PLANT", "BEFORE"} {
+		_, err = c.js.StreamInfo(stream)
+		require.ErrorIs(t, err, natsgo.ErrStreamNotFound, "the census inside one meta leader's barrier left %s", stream)
+	}
+	_, err = c.js.StreamInfo("AFTER")
+	require.NoError(t, err, "the census removed AFTER, made after its barrier's listing")
+	left := c.consumers(t, bus.Stream)
+	require.NotContains(t, left, "before", "the census inside one meta leader's barrier left the consumer before")
+	require.Contains(t, left, "after", "the census removed the consumer after, made after its barrier's listing")
+}
+
+// With nothing planted the census is clean and removes nothing.
+func TestStreamsCensusOfNothingPlantedIsClean(t *testing.T) {
+	c := startCensus(t, natsgrant.Operator(natsgrant.OperatorPhaseHeld))
+	c.writes.Take(t)
+	report, err := streams.Census(t.Context(), c.connect(t, operatorInbox, nil), c.input())
+	require.NoError(t, err)
+	require.Equal(t, 0, report.ExitCode(), "%v", report.Lines())
+	require.Empty(t, report.Changes)
+}
+
+// Dispatch's Legion state intake's durable, made as the intake makes it (its shape,
+// bus.DispatchLegionStateConsumer, with a reply inbox of its own), survives the census, as
+// Dispatch's delivery and job durables do. Control: a census whose declared consumers leave that
+// shape out removes the durable, naming it, as every census did before DeclaredConsumers listed it.
+// It fails when the declared set lacks the shape, or when the intake builds its durable on another.
+func TestStreamsCensusKeepsDispatchsLegionStateDurable(t *testing.T) {
+	c := startCensus(t, natsgrant.Operator(natsgrant.OperatorPhaseHeld))
+	state := bus.DispatchLegionStateConsumer()
+	state.DeliverSubject = natsgo.NewInbox()
+	_, err := c.js.AddConsumer(bus.Stream, &state)
+	require.NoError(t, err)
+	conn := c.connect(t, operatorInbox, nil)
+
+	report, err := streams.Census(t.Context(), conn, c.input())
+	require.NoError(t, err)
+	require.Equal(t, 0, report.ExitCode(), "%v", report.Lines())
+	require.Contains(t, c.consumers(t, bus.Stream), bus.DispatchLegionStateDurable, "the census removed the Legion state durable")
+
+	in := c.input()
+	in.Consumers = slices.DeleteFunc(in.Consumers, func(shape streams.ConsumerShape) bool { return shape.Name == bus.DispatchLegionStateDurable })
+	report, err = streams.Census(t.Context(), conn, in)
+	require.NoError(t, err)
+	requireConsumerFailure(t, report, bus.Stream, bus.DispatchLegionStateDurable, "matches no declared consumer")
+	require.NotContains(t, c.consumers(t, bus.Stream), bus.DispatchLegionStateDurable, "control: a census without the shape kept the durable")
+}
+
+// An edge listener's consumers deliver under its machine's own inbox prefix
+// (natsgrant.EdgeInboxPrefix, cmd/listener in edge mode), not nats.go's _INBOX: the census keeps
+// the durable of listener x, a declared machine, delivering to _INBOX_envoy_edge_x.<nuid>, and a
+// watcher's ordered consumer on a declared bucket delivering there too, and removes a watcher that
+// delivers under the prefix of a machine the deployment does not declare. Control: a census that
+// took only _INBOX.<nuid> for a reply inbox, which removed the edge listener's durable and watcher.
+func TestStreamsCensusKeepsAnEdgeListenersConsumers(t *testing.T) {
+	c := startCensus(t, natsgrant.Operator(natsgrant.OperatorPhaseHeld))
+	durable := listenerConsumer(bus.ListenerDurable("x"))
+	durable.DeliverSubject = natsgrant.EdgeInboxPrefix("x") + "." + nuid.Next()
+	_, err := c.js.AddConsumer(bus.Stream, durable)
+	require.NoError(t, err)
+	interests := "KV_" + bus.InterestBucket
+	watcher := func(machine string) string {
+		info, err := c.js.AddConsumer(interests, &natsgo.ConsumerConfig{
+			DeliverSubject: natsgrant.EdgeInboxPrefix(machine) + "." + nuid.Next(), AckPolicy: natsgo.AckNonePolicy,
+			FilterSubject: "$KV." + bus.InterestBucket + ".>", InactiveThreshold: 5 * time.Minute,
+		})
+		require.NoError(t, err)
+		return info.Name
+	}
+	kept, planted := watcher("x"), watcher("y")
+
+	report, err := streams.Census(t.Context(), c.connect(t, operatorInbox, nil), c.input())
+	require.NoError(t, err)
+	require.Empty(t, report.Unknown)
+	requireConsumerFailure(t, report, interests, planted, "matches no declared consumer")
+	require.Contains(t, c.consumers(t, bus.Stream), bus.ListenerDurable("x"), "the census removed the edge listener's durable: %v", report.Lines())
+	left := c.consumers(t, interests)
+	require.Contains(t, left, kept, "the census removed the edge listener's watcher: %v", report.Lines())
+	require.NotContains(t, left, planted, "the census kept a watcher delivering under an undeclared machine's prefix")
+}
+
+// A census that cannot list every stream is UNKNOWN, exit 2, and changes nothing: under a held
+// grant without STREAM.NAMES, as the held lists were before the census needed it, the names never
+// agree with the list. A census outside a hold, or before every family is converted, refuses by
+// name.
+func TestStreamsCensusThatCannotListIsUnknown(t *testing.T) {
+	held := natsgrant.Operator(natsgrant.OperatorPhaseHeld)
+	var withoutNames natsgrant.Permissions
+	withoutNames.Subscribe = held.Subscribe
+	for _, entry := range held.Publish {
+		if entry != "$JS.API.STREAM.NAMES" {
+			withoutNames.Publish = append(withoutNames.Publish, entry)
+		}
+	}
+	c := startCensus(t, withoutNames)
+	_, err := c.js.AddStream(&natsgo.StreamConfig{Name: "PLANT", Subjects: []string{"plant.>"}, Storage: natsgo.MemoryStorage})
+	require.NoError(t, err)
+	conn := c.connect(t, operatorInbox, nil)
+	report, err := streams.Census(t.Context(), conn, c.input())
+	require.NoError(t, err)
+	require.Equal(t, 2, report.ExitCode(), "%v", report.Lines())
+	require.Empty(t, report.Changes)
+	_, err = c.js.StreamInfo("PLANT")
+	require.NoError(t, err, "an UNKNOWN census removed a stream")
+
+	in := c.input()
+	in.Phase = phase(natsgrant.OperatorPhasePrepare)
+	_, err = streams.Census(t.Context(), conn, in)
+	require.ErrorIs(t, err, streams.ErrWrongPhase)
+	in = c.input()
+	in.Cutovers = func(context.Context) (map[string]string, error) {
+		return map[string]string{"session": streams.CutoverDone}, nil
+	}
+	_, err = streams.Census(t.Context(), conn, in)
+	require.ErrorIs(t, err, streams.ErrNotConverted)
+	require.ErrorContains(t, err, "dispatch (no row)")
+}
+
+func requireConsumerFailure(t *testing.T, report streams.Report, stream, consumer, what string) {
+	t.Helper()
+	for _, failure := range report.Failures {
+		if failure.Stream == stream && failure.Consumer == consumer && strings.Contains(failure.What, what) {
+			return
+		}
+	}
+	t.Fatalf("no failure names %s consumer %s %q: %v", stream, consumer, what, failures(report))
+}
+
+// Under a hold no creator runs, so a consumer in a family's fresh form, <base>~<nuid>, that no
+// selection record names is the orphan of a crashed create: for each family, a listener's durable,
+// Dispatch's delivery durable and a daemon's, the census removes the unrecorded fresh name, naming
+// it, and keeps the recorded one.
+func TestStreamsCensusRemovesAnUnrecordedFreshName(t *testing.T) {
+	c := startCensus(t, natsgrant.Operator(natsgrant.OperatorPhaseHeld))
+	daemon := streams.ConsumerShape{
+		Stream: bus.Stream, Name: "legion-go-PUB-github", FilterSubjects: []string{"notifications.github.>"}, AckPolicy: natsgo.AckExplicitPolicy,
+	}
+	create := map[string]func(name string) *natsgo.ConsumerConfig{
+		"session": listenerConsumer,
+		"dispatch": func(name string) *natsgo.ConsumerConfig {
+			config := bus.DispatchDeliveryConsumer()
+			config.Durable = name
+			config.DeliverSubject = natsgo.NewInbox()
+			return &config
+		},
+		"daemon/PUB": func(name string) *natsgo.ConsumerConfig {
+			return &natsgo.ConsumerConfig{Durable: name, FilterSubjects: daemon.FilterSubjects, AckPolicy: natsgo.AckExplicitPolicy}
+		},
+	}
+	bases := map[string]string{"session": bus.ListenerDurable("hub"), "dispatch": bus.DispatchDeliveryDurable, "daemon/PUB": daemon.Name}
+	in := c.input()
+	freshNames := map[string][]string{"session": {c.listenerFresh}}
+	in.RecordedFreshNames = func(context.Context) (map[string][]string, map[string]string, error) { return freshNames, nil, nil }
+	in.Consumers = streams.DeclaredConsumers(streams.ConsumerSet{ListenerMachineIDs: []string{"hub", "x"}, Daemons: []streams.ConsumerShape{daemon}})
+	unrecorded := map[string]string{}
+	var recorded []string
+	for family, base := range bases {
+		kept, orphan := base+"~"+nuid.Next(), base+"~"+nuid.Next()
+		if family == "session" {
+			kept = c.listenerFresh
+		} else {
+			_, err := c.js.AddConsumer(bus.Stream, create[family](kept))
+			require.NoError(t, err)
+			freshNames[family] = append(freshNames[family], kept)
+		}
+		_, err := c.js.AddConsumer(bus.Stream, create[family](orphan))
+		require.NoError(t, err)
+		unrecorded[family] = orphan
+		recorded = append(recorded, kept)
+	}
+
+	report, err := streams.Census(t.Context(), c.connect(t, operatorInbox, nil), in)
+	require.NoError(t, err)
+	require.Empty(t, report.Unknown)
+	left := c.consumers(t, bus.Stream)
+	for family, orphan := range unrecorded {
+		requireConsumerFailure(t, report, bus.Stream, orphan, "no selection record names")
+		require.NotContains(t, left, orphan, "the census kept %s's unrecorded fresh name", family)
+	}
+	for _, kept := range recorded {
+		require.Contains(t, left, kept, "the census removed a recorded fresh name")
+	}
+}
+
+// A consumer of a family whose store is gone (the gone names CensusInput.RecordedFreshNames
+// reads) is left as it is and named, whatever its configuration, in its own name or its fresh form:
+// the records that alone tell an orphan from a selected name went with the store, which is no
+// evidence to delete anything. Each is printed LEFT with why, and counted as neither a change nor a
+// failure, so a census that finds only those is clean.
+func TestStreamsCensusLeavesAGoneStoresConsumers(t *testing.T) {
+	c := startCensus(t, natsgrant.Operator(natsgrant.OperatorPhaseHeld))
+	const gone, why = "legion-go-GONE-github", "the project's store is gone"
+	fresh := gone + "~" + nuid.Next()
+	for _, name := range []string{gone, fresh} {
+		_, err := c.js.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{
+			Durable: name, FilterSubject: "notifications.dispatch.issue.*.>", AckPolicy: natsgo.AckNonePolicy,
+		})
+		require.NoError(t, err)
+	}
+	in := c.input()
+	in.RecordedFreshNames = func(context.Context) (map[string][]string, map[string]string, error) {
+		return map[string][]string{"session": {c.listenerFresh}}, map[string]string{gone: why}, nil
+	}
+
+	report, err := streams.Census(t.Context(), c.connect(t, operatorInbox, nil), in)
+	require.NoError(t, err)
+	require.Equal(t, 0, report.ExitCode(), "%v", report.Lines())
+	require.Empty(t, report.Changes)
+	left := c.consumers(t, bus.Stream)
+	for _, name := range []string{gone, fresh} {
+		require.Contains(t, left, name, "the census removed a gone store's consumer")
+		require.Contains(t, report.Lines(), "LEFT "+bus.Stream+" consumer "+name+": "+why)
+	}
+}
+
+// The census reads the recorded fresh names after its barrier on their bucket: a record committed
+// just before the barrier, as one the leader had not yet applied after the hold's restart, is read,
+// and its durable kept. The probe writes the listener's second fresh name into the records from the
+// barrier callback itself, so a census that read the names before its barrier would miss it and
+// remove that durable as an unrecorded fresh name.
+func TestStreamsCensusReadsFreshNamesAfterItsBarrier(t *testing.T) {
+	c := startCensus(t, natsgrant.Operator(natsgrant.OperatorPhaseHeld))
+	late := bus.ListenerDurable("hub") + "~" + nuid.Next()
+	_, err := c.js.AddConsumer(bus.Stream, listenerConsumer(late))
+	require.NoError(t, err)
+	records := map[string][]string{"session": {c.listenerFresh}}
+	in := c.input()
+	barrier := in.Barrier
+	in.Barrier = func(ctx context.Context, bucket string) error {
+		if bucket == bus.SessionConsumersBucket {
+			records["session"] = append(records["session"], late)
+		}
+		return barrier(ctx, bucket)
+	}
+	in.RecordedFreshNames = func(context.Context) (map[string][]string, map[string]string, error) {
+		c.freshAt.Store(c.calls.Add(1))
+		return map[string][]string{"session": slices.Clone(records["session"])}, nil, nil
+	}
+
+	report, err := streams.Census(t.Context(), c.connect(t, operatorInbox, nil), in)
+	require.NoError(t, err)
+	require.Equal(t, 0, report.ExitCode(), "%v", report.Lines())
+	require.Contains(t, c.consumers(t, bus.Stream), late, "the census removed a durable whose record was written before its barrier")
+	require.Less(t, c.barrierAt.Load(), c.freshAt.Load(), "the census read the fresh names before its barrier")
+}

@@ -261,6 +261,13 @@ func (r *relay) passReplies() {
 // however often it is called.
 func (r *relay) freeze() func() { return r.shut(&r.gate) }
 
+// frozen reports whether the relay is frozen (freeze): it moves no bytes until the thaw.
+func (r *relay) frozen() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.gate != nil
+}
+
 // freezeReplies stops a client port's relay passing what the server sends its clients, while what
 // they send goes on reaching the server, and returns the func that passes them again, which runs
 // once however often it is called.

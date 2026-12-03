@@ -56,11 +56,18 @@ type Deps struct {
 	// nothing.
 	Metrics *Metrics
 	// Hold is the view of the writer hold's row in the broker's Postgres (NewHoldView), which
-	// decides the operator's grant and, while it cannot be read, refuses every other client. Every
-	// decision made through these Deps reads it, so they share its floor. Nil is a broker whose
-	// BROKER_NATS_HOLD_READ is false: nothing reads the row, and every decision is answered as if
-	// the row held released.
+	// decides the operator's grant and, while it holds held or cannot be read, refuses every other
+	// client. Every decision made through these Deps reads it, so they share its floor. Nil is a
+	// broker whose BROKER_NATS_HOLD_READ is false: nothing reads the row, and every decision is
+	// answered as if the row held released.
 	Hold *HoldView
+	// StreamsOperatorMade is BROKER_NATS_STREAMS_OPERATOR_MADE: true, every client but the operator
+	// is answered its grant less any stream create, update, delete or restore
+	// (natsgrant.ForCallout), for a hub whose every program beside the auth service starts with
+	// ENVOY_STREAMS_OPERATOR_MADE=1, reads its streams and makes none. False, the default, answers
+	// each its grant whole, stream calls included, so a program that makes its own streams keeps
+	// the calls its start sends.
+	StreamsOperatorMade bool
 }
 
 func (d Deps) now() time.Time {
@@ -153,15 +160,17 @@ const (
 	labelUnsealed          = "unsealed"
 	labelWaitingBound      = "waiting_bound"
 	labelHoldUnknown       = "hold_unknown"
+	labelHeld              = "held"
 )
 
 // credentialKind is which credential req presents: a session's token beside a proof and no user,
-// a service's user, natscred.ServiceUser or natscred.StepDownUser, and password, or neither.
+// a service's user (natscred.IsServiceUser: natscred.ServiceUser or natscred.StepDownUser) and
+// password, or neither.
 func credentialKind(req Request) string {
 	switch {
 	case req.Token != "" && req.Sig != "" && req.User == "":
 		return credentialSession
-	case (req.User == natscred.ServiceUser || req.User == natscred.StepDownUser) && req.Password != "":
+	case natscred.IsServiceUser(req.User) && req.Password != "":
 		return credentialService
 	}
 	return credentialNone
@@ -216,14 +225,29 @@ const operatorLife = 10 * time.Minute
 // read; its label in the decision counter is labelHoldUnknown.
 const holdUnknownReason = "hold_unknown: the NATS writer hold cannot be read"
 
-// outsideTheHold is decision, the answer to a client other than the operator, once the hold row
-// is known (HoldView), or the refusal hold_unknown while it is not: the row is read once, now,
-// inside the decision's budget. Under every known phase the decision stands as it was made, held
-// included, since refusing other clients under held is a later step's. With Hold nil nothing is
-// read and the decision stands.
+// heldReason is the refusal of every client but the operator while the hold row holds held; its
+// label in the decision counter is labelHeld.
+const heldReason = "held: the NATS writer hold is set, and admits only its operator"
+
+// outsideTheHold is decision, the answer to a client other than the operator, under released and
+// prepare, its grant less any stream create, update, delete or restore (natsgrant.ForCallout)
+// while StreamsOperatorMade is true and its grant whole while it is false; the refusal held while
+// the hold row holds held; and the refusal hold_unknown while it cannot be read (HoldView). The
+// row is read once, now, inside the decision's budget. So while a hold is set no client but the
+// operator is admitted to any server of the hub, and one that the hold's restart disconnects is
+// refused again at each reconnect. ForCallout runs only once the hold admits the client, so a
+// refused one costs none of its work. With Hold nil nothing is read and the decision stands, less
+// those calls while StreamsOperatorMade is true.
 func outsideTheHold(ctx context.Context, deps Deps, decision Decision) (Decision, error) {
-	if _, err := deps.Hold.phase(ctx); err != nil {
+	phase, err := deps.Hold.phase(ctx)
+	switch {
+	case err != nil:
 		return Decision{}, refuse(labelHoldUnknown, holdUnknownReason).because(err)
+	case phase == natsgrant.OperatorPhaseHeld:
+		return Decision{}, refuse(labelHeld, heldReason)
+	}
+	if deps.StreamsOperatorMade {
+		decision.Grant = natsgrant.ForCallout(decision.Grant)
 	}
 	return decision, nil
 }
@@ -253,12 +277,18 @@ func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, ex
 // service with its kind's grant, held to its projects (scopeGrant), once its platform token
 // verifies and lives no longer than a token login may (an hour, beside the proof clock skew) and
 // its account is listed in services in an entry for the CONNECT user it sent, natscred.StepDownUser
-// for a stepdown entry and natscred.ServiceUser for every other (decideService). The operator
-// entry's grant is the writer hold's phase's (decideOperator), and every other client it would
-// admit is refused while the hold row cannot be read (outsideTheHold); either reads the row once,
-// after the credential verified, so a client refused for its credential costs the broker's
-// Postgres nothing. The grant it answers is not yet checked: every answer passes the guard in
-// admit (callout.go), whatever decided it.
+// for a stepdown entry and natscred.ServiceUser for every other (decideService). While
+// Deps.StreamsOperatorMade is true, every answer but the operator's is the grant so decided less
+// any stream create, update, delete or restore (natsgrant.ForCallout, applied by outsideTheHold to
+// whatever natsgrant.Session or scopeGrant returns, never in place of them, once the hold admits
+// it), so no connection it admits but the operator's makes, changes or removes a stream, while what
+// a kind may reach and the projects it is held to stay scopeGrant's; while it is false, every
+// answer is the grant so decided, stream calls included. The operator entry's grant is the writer
+// hold's phase's (decideOperator), and every other client it would admit is refused while the hold
+// row holds held or cannot be read (outsideTheHold); either reads the row once, after the
+// credential verified, so a client refused for its credential costs the broker's Postgres nothing.
+// The grant it answers is not yet checked: every answer passes the guard in admit (callout.go),
+// whatever decided it.
 func Decide(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
 	switch credentialKind(req) {
 	case credentialSession:
@@ -413,9 +443,9 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 	if entry.Kind == config.NATSOperator {
 		return decideOperator(ctx, deps, *entry, caller.Expiry)
 	}
-	grant, err := scopeGrant(*entry, serviceGrant(*entry))
+	scoped, err := scopeGrant(*entry, serviceGrant(*entry))
 	if err != nil {
 		return Decision{}, err
 	}
-	return outsideTheHold(ctx, deps, Decision{Name: entry.Name(), Grant: grant, Expires: caller.Expiry})
+	return outsideTheHold(ctx, deps, Decision{Name: entry.Name(), Grant: scoped, Expires: caller.Expiry})
 }
