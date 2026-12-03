@@ -2375,15 +2375,11 @@ async function runHandBacks(page: Page, count: number): Promise<void> {
 }
 
 // End pressed on a caret a collaborator's caret shares reaches the line's end, though the editor
-// installs collaborators' carets between the caret's placement and the key. The update that
-// installs them into a running editor (`installCollabCursorsWhenReady`, proof-editor's `lib.ts`)
-// decided its decorations before the plugin had a view to ask whether the editor held the focus,
-// so it drew alice's caret, a widget that takes no typing, on bob's caret, and Chromium's End
-// moved bob's caret only past that widget, not to the line's end (`collab-cursor-plugin.ts`).
-// The row holds each hand-back bob's editor's build makes between its tasks and runs them one at
-// a time, so End is pressed once the install has run and before anything after it has, and no
-// time decides it. The statement is one run with no space in it, which the box breaks at its
-// width, and alice's caret and bob's both stand at its start.
+// installs collaborators' carets between the caret's placement and the key. The row holds each
+// hand-back bob's editor's build makes between its tasks and runs them one at a time, so End is
+// pressed once the install has run and before anything after it has, and no time decides it. The
+// statement is one run with no space in it, which the box breaks at its width, and alice's caret
+// and bob's both stand at its start.
 // SLOW(>=2s): a seeded issue and a spec, two readers' pages each loaded and waited on until its
 // caret is in the statement, then bob's editor's build run one hand-back at a time.
 test("End pressed on a caret that a collaborator's caret shares as the editor installs collaborators' carets takes the caret to the line's end", async ({
