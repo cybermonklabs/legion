@@ -39,8 +39,9 @@
 # world to each right's line (want_planted); row bf is two worlds. The rows are in 28 files of
 # operator-token-minters/, by concern, each listing its rows in its header; a concern whose rows
 # take more than 26 CPU-seconds is split into numbered files of at most that each, but a row over
-# it, alone in its file. After the world and its helpers, each file's rows run in a process of
-# their own, beside the other files' (run_row_file):
+# it, alone in its file. The fence, UID and follow worlds are built once a file's process and
+# copied for each row and item that uses them (world_once). After the world and its helpers, each
+# file's rows run in a process of their own, beside the other files' (run_row_file):
 #
 #   - test-rows-run-1.sh: the run as a whole: a clean world, each step's witness, the report;
 #   - test-rows-run-2.sh: the run as a whole: pasted text, broken parts, the test's own readings;
@@ -106,15 +107,16 @@ readonly row_files=(run-1 run-2 code rbac-1 rbac-2 rbac-3 rbac-4 rbac-5 iam-1 ia
   fence-1 fence-2 fence-3 fence-4)
 # The same files longest first, the order their processes start in, so a file started last is not
 # the one the run waits for, and the order --parts prints them in. The CPU-seconds are what each
-# file's rows took, one process at a time, in Job infra6357-profile-54ldx (the PERFILE lines of the
-# harness at the merge of main's 01a53304 into this branch), where the whole test took 398.9:
-# fence-2 26.8, admission-4 22.7, admission-2 20.7, fence-1 17.0, run-2 16.6, pool-1 16.1, rbac-3
-# 15.9, iam-6 15.5, iam-4 15.4, pool-3 15.4, run-1 15.2, iam-5 15.2, admission-3 15.1, pool-2 15.1,
-# rbac-2 14.9, rbac-1 13.4, admission-5 13.1, iam-7 12.6, rbac-5 12.2, rbac-4 12.1, iam-1 11.8,
-# iam-3 11.3, iam-2 11.3, fence-3 11.1, code 10.3, admission-1 7.4, fence-4 7.1, become 6.8.
-readonly row_file_schedule=(fence-2 admission-4 admission-2 fence-1 run-2 pool-1 rbac-3 iam-6 iam-4
-  pool-3 run-1 iam-5 admission-3 pool-2 rbac-2 rbac-1 admission-5 iam-7 rbac-5 rbac-4 iam-1 iam-3
-  iam-2 fence-3 code admission-1 fence-4 become)
+# file's rows took, one process at a time, in Job infra7277-profile-2k5s7 (minters-profile.sh's
+# PERFILE lines of the harness at c202b4d6, beside the merge base 522f5c61's 372.4 on the same
+# node), where the whole test took 238.5: fence-2 14.7, admission-4 13.4, admission-2 11.2, run-2
+# 10.8, iam-1 10.2, pool-2 9.6, run-1 9.4, pool-1 9.2, iam-5 9.2, iam-3 9.1, iam-6 8.8, fence-1 8.8,
+# pool-3 8.6, rbac-2 8.5, rbac-3 8.1, iam-2 8.1, iam-7 7.8, code 7.8, fence-3 7.6, rbac-4 7.5,
+# iam-4 7.5, admission-3 7.4, rbac-1 7.3, admission-5 7.3, rbac-5 6.9, admission-1 4.6, fence-4
+# 4.5, become 4.4.
+readonly row_file_schedule=(fence-2 admission-4 admission-2 run-2 iam-1 pool-2 run-1 pool-1 iam-5
+  iam-3 iam-6 fence-1 pool-3 rbac-2 rbac-3 iam-2 iam-7 code fence-3 rbac-4 iam-4 admission-3 rbac-1
+  admission-5 rbac-5 admission-1 fence-4 become)
 # The two lists and the files on disk must hold the same names, so that a row file on disk is a
 # part and every part is listed; the test stops before anything else when they do not.
 on_disk=("$script_dir"/operator-token-minters/test-rows-*.sh)
