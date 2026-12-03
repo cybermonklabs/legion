@@ -1015,7 +1015,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	appPod := dispatchAppPod(s, appContainer, appVolumes, database.connectionName, priorityClassName)
 	// Both workloads read the Dispatch Secret and ENVOY_TOKEN from the listener's. Their
 	// resource versions roll both templates, so a change runs the Job before rolling the app.
-	appAnnotations := dispatchPodAnnotations(s.disruption.appPDBMinAvailable,
+	appPodAnnotations := dispatchPodAnnotations(s.disruption.appPDBMinAvailable,
 		map[string]*corev1.Secret{dispatchSecretName: dispatchSecret, listenerName: listenerSecret})
 	appGrantWait := pulumi.DependsOn(appGrants)
 	appOpts := []pulumi.ResourceOption{appGrantWait}
@@ -1048,7 +1048,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 				BackoffLimit:          pulumi.Int(2),
 				ActiveDeadlineSeconds: pulumi.Int(1800),
 				Template: corev1.PodTemplateSpecArgs{
-					Metadata: &metav1.ObjectMetaArgs{Labels: pulumi.ToStringMap(jobLabels), Annotations: appAnnotations},
+					Metadata: &metav1.ObjectMetaArgs{Labels: pulumi.ToStringMap(jobLabels), Annotations: appPodAnnotations},
 					Spec:     jobPod,
 				},
 			},
@@ -1093,7 +1093,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		appContainer.StartupProbe = answersProbe(8766, 10, 180)
 	}
 	appContainer.ReadinessProbe = ready
-	if _, err := deployment(s.hostname, s.replicas, s.disruption.appPDBMinAvailable, appAnnotations, appPod, true, appOpts...); err != nil {
+	if _, err := deployment(s.hostname, s.replicas, s.disruption.appPDBMinAvailable, appPodAnnotations, appPod, true, appOpts...); err != nil {
 		return dispatchAccountUIDs{}, err
 	}
 	// With networkEndpointGroupName, GKE makes a standalone network endpoint group of that name for
