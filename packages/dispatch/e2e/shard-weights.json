@@ -1618,7 +1618,7 @@
       "issue-page-j.e2e.ts": {
         "a Contents entry draws a node's first line, cut at a word": 4.36,
         "a Contents entry goes to its node, and Focus branch draws that branch alone @phone": 10.07,
-        "a Contents entry is cut again in the typeface once its file arrives @phone": 4.54,
+        "while the typeface's file is held the Contents pane draws no entry and a phone's Outline sheet cannot open, and once the file arrives the entry is cut to its box in the typeface @phone": 4.54,
         "a Contents entry names an issue its words cite by key and title, as its outline row does": 2.72,
         "a comment the Spec view's address keeps is drawn whole with the focus on it and after it leaves": 4.92,
         "a drag over a Spec statement's words keeps the selection on screen and the reader's place": 4.91,
@@ -1634,7 +1634,7 @@
         "a spec node shows the decisions that shaped it at every version": 8.28,
         "a statement that cites a gone post keeps the page inside its viewport at 390 px": 2.72,
         "an address on the Spec view lands on a statement, on a comment it draws and on a comment the issue holds none of, each loaded from another page with the focused row in view": 17.7,
-        "at 390 px the row a key left the reader on during the Spec view's load stays on screen once the statements are drawn above it": 5.42,
+        "at 390 px a key pressed while the Spec view draws no row leaves the focus on its tab stop once the statements are drawn, and not on the comment's row": 5.42,
         "the Spec view draws statements alone, each parent once, and no check once": 17.43,
         "the Spec view opened at its address with its statements' reads refused puts the focus on their Retry": 2.55,
         "the Spec view stands as the approved picture draws it @phone": 7.81,
@@ -3073,7 +3073,7 @@
       },
       "issue-page-j.e2e.ts": {
         "a Contents entry goes to its node, and Focus branch draws that branch alone @phone": 8.9,
-        "a Contents entry is cut again in the typeface once its file arrives @phone": 4.11,
+        "while the typeface's file is held the Contents pane draws no entry and a phone's Outline sheet cannot open, and once the file arrives the entry is cut to its box in the typeface @phone": 4.11,
         "a choice in the Outline sheet leaves the focused row below the sticky view row @phone @phone-only": 3.52,
         "a requirement whose words hold an unbroken run keeps the page inside its viewport @phone": 3.52,
         "the Outline sheet opened again marks the entry the focus was last in rather than its last choice, and Focus branch draws that branch @phone @phone-only": 3.19,
