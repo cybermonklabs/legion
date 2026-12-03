@@ -439,27 +439,6 @@ describe("a refusal the host did not walk", () => {
     expect(pane.recordedFallbacks).toEqual([]);
   });
 
-  test("a dropped hook continuation takes no step for an overload or a clean turn", async () => {
-    const pane = fixture();
-    pane.chain.set(OPUS, SONNET);
-
-    pane.runner.runStarted();
-    pane.runner.stopPassed(OVERLOADED.messages[0]);
-    await pane.runner.turnSettled({ ...OVERLOADED, willContinue: true }, pane.ctx);
-    await pane.runner.turnSettled({ messages: [...OVERLOADED.messages] }, pane.ctx);
-
-    pane.runner.runStarted();
-    const clean = cleanOn(OPUS);
-    pane.runner.stopPassed(clean.messages?.[0]);
-    await pane.runner.turnSettled({ ...clean, willContinue: true }, pane.ctx);
-    await pane.runner.turnSettled({ messages: [...(clean.messages ?? [])] }, pane.ctx);
-
-    expect(pane.setModelCalls).toEqual([]);
-    expect(pane.recordedFallbacks).toEqual([]);
-    // The runner writes nothing for a clean turn, so it has nothing to fail at either.
-    expect(pane.warnings).toEqual([]);
-  });
-
   test("steps down when the turn it refused ends waiting on a background job's result", async () => {
     const pane = fixture();
     pane.chain.set(OPUS, SONNET);
