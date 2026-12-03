@@ -2425,9 +2425,9 @@ test("a closed Details stays closed when the outline's reads answer again for th
     view.follow(`${address}#reply`);
     await waitFor(() =>
       expect(
-        screen.queryByTestId("issue-history"),
+        turnMarked(id),
         "a fragment typed while the outline's coverage was out left the agents' turn told"
-      ).toBeNull()
+      ).toBe(false)
     );
     expect(hold.isOpen, "a fragment typed while a read was out opened Details").toBe(false);
 
