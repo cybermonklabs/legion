@@ -4117,8 +4117,8 @@ type Store interface {
 	// TreeCloses is every tree-close row (SuperviseRequest's "tree_close") queued for tree on an
 	// issue that still stands in tree, oldest first.
 	TreeCloses(ctx context.Context, tx pgx.Tx, tree string) ([]OutboxRow, error)
-	// RoleRun reads one role's run of an issue generation: its queued supervise rows and the claim
-	// with token.
+	// RoleRun reads one claim's run: the claim with token, and queued supervise rows for that
+	// token on the given issue, role and generation.
 	RoleRun(ctx context.Context, tx pgx.Tx, token claim.Token, issue string, role claim.Role, generation uint64) (RoleRun, error)
 	// RoleRuns is RoleRun for a bounded batch, keyed by token. Each batch reads its queued starts
 	// and claims from the caller's transaction snapshot rather than one query pair per role.
@@ -4135,7 +4135,9 @@ type Store interface {
 	QueuedLookStarts(ctx context.Context, tx pgx.Tx, issue string, role claim.Role) ([]SuperviseRequest, error)
 }
 
-// RoleRunKey identifies one role's run of an issue generation.
+// RoleRunKey identifies one claim's run of an issue generation: the claim with Token, and the
+// queued supervise rows of that claim on Issue, Role and Generation (rows that name it, or name
+// none where it is the role's own claim).
 type RoleRunKey struct {
 	Token      claim.Token
 	Issue      string
@@ -4143,9 +4145,10 @@ type RoleRunKey struct {
 	Generation uint64
 }
 
-// RoleRun is what the store holds of one role's run of an issue generation: the role's supervise
-// rows for the generation still queued, oldest first (finishing deletes a row, so each is one the
-// outbox has not run), and this daemon's claim on the role, nil when it has none.
+// RoleRun is what the store holds of one claim's run of an issue generation (RoleRunKey): the
+// queued supervise rows of that claim on the issue, role and generation (rows that name it, or
+// name none where it is the role's own claim), oldest first (finishing deletes a row, so each is
+// one the outbox has not run), and the claim with the key's token, nil when this daemon has none.
 type RoleRun struct {
 	Queued []QueuedSupervise
 	Claim  *RoleClaim

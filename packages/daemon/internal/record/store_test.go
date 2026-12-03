@@ -3137,6 +3137,38 @@ func TestRoleRunsSkipsAnotherRolesUndecodableRow(t *testing.T) {
 	})
 }
 
+// Two claims hold one role of an issue: the role's own and a keyed agent's on its step. A queued
+// supervise row that names no claim is the role's own claim's, and one that names the keyed claim
+// is that claim's alone.
+func TestRoleRunsReadsEachRowForTheClaimItStandsFor(t *testing.T) {
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+	own := RoleRunKey{Token: "legion-legion-legion-208-tester", Issue: "LEGION-208", Role: claim.RoleTester, Generation: 1}
+	keyed := RoleRunKey{Token: "legion-legion-legion-208-implementer", Issue: "LEGION-208", Role: claim.RoleTester, Generation: 1}
+	start := SuperviseRequest{Op: "start", Tree: "LEGION-208", Role: claim.RoleTester, Generation: 1, Phase: phase.Testing}
+	named := start
+	named.Claim = keyed.Token
+	named.Task = "the keyed agent's start"
+	inTx(t, st, func(tx pgx.Tx) {
+		for _, request := range []SuperviseRequest{start, named} {
+			row, err := NewOutboxRow("LEGION-208", request, time.Now())
+			must(t, err)
+			must(t, records.Enqueue(ctx, tx, row))
+		}
+	})
+	inTx(t, st, func(tx pgx.Tx) {
+		runs, err := records.RoleRuns(ctx, tx, []RoleRunKey{own, keyed})
+		must(t, err)
+		if queued := runs[own.Token].Queued; len(queued) != 1 || queued[0].Request != start {
+			t.Fatalf("the role's own claim %s queues %+v, want only the start that names no claim", own.Token, queued)
+		}
+		if queued := runs[keyed.Token].Queued; len(queued) != 1 || queued[0].Request != named {
+			t.Fatalf("the keyed claim %s queues %+v, want only the start that names it", keyed.Token, queued)
+		}
+	})
+}
+
 // RoleClaims reads the claims of the tokens it is given and nothing else: RoleRuns' second
 // statement without its first. The undecodable supervise row of the same issue is the witness
 // that no row is read at all — RoleRuns fails that very role's run on it — and a token no claim
