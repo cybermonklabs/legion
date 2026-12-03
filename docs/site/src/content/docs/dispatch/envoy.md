@@ -36,7 +36,9 @@ GitHub sends webhooks to the listener's public route `/webhook/github`, for exam
   setup: one webhook covers every repository the App is installed on, and Dispatch, which holds the
   App's key, asks GitHub to redeliver deliveries that failed. `scripts/github-apps/envoy.json` is
   that App's manifest, its events and its read-only permissions, which
-  [Running Legion](/legion/legion/running-legion/#the-github-apps) registers.
+  [Running Legion](/legion/legion/running-legion/#the-github-apps) registers. A Dispatch that sets
+  `DISPATCH_CLOSE_PULL_REQUESTS=on` closes stale pull requests, and for that the installation also
+  needs `pull_requests: write`, which Dispatch uses through a token of one repository alone.
 - **A repository webhook**, for a repository the App is not on.
 
 Either way the webhook's secret must equal the listener's `ENVOY_GITHUB_WEBHOOK_SECRET`. The
@@ -289,11 +291,11 @@ inside its hour because the live holder does not take the message's delivery mod
 copy is still kept stores nothing new, and is answered with that first copy.
 While a kept message has at least 20 minutes of its hour left and no live session holds the
 role, the listener raises the role's wake report again every five minutes, so a released Legion
-role comes back to take it.
-A sender that keeps its own queue can send `keep: false`.
-With no live holder and no successful handoff, the listener then returns `404` with reason `unclaimed` or `holder_lapsed`.
-A keep that fails usually returns the same refusal.
-By default, an otherwise eligible role publish receives `404` when no live session holds the role, no handoff succeeds, and the request names neither a `source_session` nor a `dispatch_post`.
+role comes back to take it. A sender that keeps its own queue can send `keep: false`.
+With no live holder and no successful handoff, the listener then returns `404` with reason
+`unclaimed` or `holder_lapsed`. A keep that fails usually returns the same refusal.
+By default, an otherwise eligible role publish receives `404` when no live session holds the role,
+no handoff succeeds, and the request names neither a `source_session` nor a `dispatch_post`.
 The error says why the listener kept nothing: no session could receive a dead letter.
 For these publishes the listener reads the holder from the leaders of the role and session buckets.
 A lagging copy of either bucket cannot cause a refusal of a message that a live holder can take.
@@ -301,16 +303,19 @@ A lagging copy of either bucket cannot cause a refusal of a message that a live 
 For such a publish, an omitted `handoff` field does not request a handoff.
 If the kept copy expires, no sender receives a dead letter.
 The setting does not change Dispatch's `dispatch_post` delivery, which can be kept without a source session.
-Dispatch uses that field when delivering a comment's mention or a targeted message to a role's first holder (below).
+That delivery is Dispatch's delivery of a comment's mention or a targeted message to a role's first holder.
 Only Dispatch's verified principal (`ENVOY_DISPATCH_PRINCIPAL`) may send that field.
 Other callers receive `403`.
 If a Dispatch copy expires, the listener stores an expiry notice for Dispatch instead of a dead letter.
-The one failed keep that is not a `404` is a keep while the stream, as the listener last read its subjects, does not capture the role's kept lane `notifications.envoy.kept.role.<role>`, as during a hub move's quiesce: the listener sends nothing and answers the `503` with `Retry-After: 1` that says the message was not sent and may be sent again later, which costs the sender nothing.
-It asks before it raises the role's wake report, so a refusal it finds then raises none.
-A send that Dispatch marks with a role, which the listener would keep, is answered the same way.
-The same message sent again is kept once the stream captures the kept lane again and the listener has read that.
-A dead letter refused so is sent again by a later walk, and a repeated wake report by the next sweep.
-If the holder does not take
+The one failed keep that is not a `404` is a
+keep while the stream, as the listener last read its subjects, does not capture the role's kept
+lane `notifications.envoy.kept.role.<role>`, as during a hub move's quiesce: the listener sends
+nothing and answers the `503` with `Retry-After: 1` that says the message was not sent and may be
+sent again later, which costs the sender nothing. It asks before it raises the role's wake report,
+so a refusal it finds then raises none. A send that Dispatch marks with a role, which the listener
+would keep, is answered the same way. The same message sent again is kept once the stream captures
+the kept lane again and the listener has read that. A dead letter refused so is sent
+again by a later walk, and a repeated wake report by the next sweep. If the holder does not take
 the message's delivery mode, the refusal is
 `403`; and if the stream has not stored the forward to a live holder within four seconds, it is
 `504` naming the holder, with the reason `delivery_failed`, and that message is not kept: send it

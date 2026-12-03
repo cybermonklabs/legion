@@ -116,9 +116,9 @@ type mentionSend struct {
 // held records what h says the send waited for: to reach the recipient h names
 // (mentionCopyRecipientOf), behind h.by, from now, a moment its caller read on the mention
 // sender's clock (mentionSender.sendClock), when it had not waited behind an event before; or,
-// when h's read of the rule failed (h.unread), behind no event, which leaves what the send
-// last waited behind as it was and stamps no wait. Either way its next try reads the rule alone
-// for that recipient (sendCommentMention), so a send whose read keeps failing makes the whole
+// when h's read of the rule failed (h.unread), behind no event, which leaves what the send last
+// waited behind as it was and stamps no wait. Either way its next try reads the rule alone for
+// that recipient (sendCommentMention), so a send whose read keeps failing makes the whole
 // delivery no more than one the rule holds.
 func (m *mentionSend) held(h *mentionHeldForOrder, now time.Time) {
 	m.unread = h.unread
