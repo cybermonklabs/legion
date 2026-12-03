@@ -422,7 +422,16 @@ export type ModEvent =
       readonly stopReason?: ModStopReason
     }
   /** The turn ended. `stopReason` is `turn.complete`'s own `reason`. */
-  | { readonly kind: "turn-complete"; readonly turnId: string; readonly stopReason: ModTurnReason }
+  | {
+      readonly kind: "turn-complete"
+      readonly turnId: string
+      readonly stopReason: ModTurnReason
+      readonly stop?: {
+        readonly token: string
+        readonly withdrawn: readonly string[]
+        readonly error?: string
+      }
+    }
   /**
    * One row of the conversation, as `session.append` handed it — or, for a row the mod itself
    * appended, as `$.session.append` answered: Claude Code does not re-enter a mod's own
@@ -452,6 +461,8 @@ export type ModEvent =
        * the prompt row of a card is drawn where the prompt row of a pointer is not.
        */
       readonly wrote?: "message" | "pointer"
+      /** Exact attribution for a Dispatch prompt submitted through the composer. */
+      readonly dispatchMessageId?: string
     }
   /** The session's model, as the mod last read it (`$.session.model()`). */
   | { readonly kind: "model"; readonly model: string }
@@ -584,6 +595,37 @@ export function unreadRowPrompt(unread: readonly ModUnreadMessage[]): string {
   ].join("\n\n")
 }
 
+export const WITHDRAWABLE_MESSAGE_LIMIT = 100
+export const HOST_STOPPED = "the session was stopped and nobody has sent input since"
+export const RECOVERY_MARKER_PREFIX = "claude-envoy-recovery-"
+
+export type ComposerRecovery =
+  | {
+      readonly kind: "prompt"
+      readonly marker: string
+      readonly text: string
+      readonly messageId: string
+      readonly eventId?: string
+    }
+  | {
+      readonly kind: "command"
+      readonly text: string
+      readonly command: string
+      readonly args: string
+    }
+
+export interface ModSessionState {
+  readonly interactive: boolean
+  readonly turnId?: string
+  readonly idle: boolean
+  readonly unread: readonly string[]
+}
+
+export type ComposerRecoveryResult =
+  | { readonly kind: "prompt"; readonly uuid: string }
+  | { readonly kind: "command"; readonly output: ModCallResults["command.run"] }
+  | { readonly kind: "refused"; readonly reason: string }
+
 /** The argument of each call the server may ask the mod to make. `undefined` for a call that takes
  *  none, so every request carries the key and no arm is special. */
 export interface ModCallArguments {
@@ -619,6 +661,21 @@ export interface ModCallArguments {
      *  words (`asUser`) and how the prompt at a row no request read quotes it. */
     readonly message: ModUnreadMessage
   }
+  "session.state": undefined
+  "session.withdraw": {
+    readonly turnId: string
+    readonly token: string
+    readonly deadline: number
+    readonly waiting: readonly string[]
+  }
+  "session.withdraw-cancel": { readonly token: string }
+  "composer.prepare": {
+    readonly token: string
+    readonly deadline: number
+    readonly recovery: ComposerRecovery
+  }
+  "composer.ready": { readonly token: string }
+  "composer.finish": { readonly token: string; readonly sent: boolean }
   /** `$.command.run(args)` (`CommandRunArgs`). */
   "command.run": { readonly command: string; readonly args?: string }
   /** `$.model.fork(request)` (`ModelForkRequest`). */
@@ -664,8 +721,18 @@ export interface ModCallResults {
     | { readonly as: "row"; readonly uuid: string; readonly deny?: undefined }
     | { readonly as: "prompt"; readonly uuid?: undefined; readonly deny?: undefined }
     | { readonly deny: string; readonly as: "row" | "prompt"; readonly uuid?: undefined }
+  "session.state": ModSessionState
+  "session.withdraw": { readonly armed: boolean }
+  "session.withdraw-cancel": { readonly cancelled: boolean }
+  "composer.prepare": { readonly deny?: string }
+  "composer.ready": { readonly ready: boolean }
+  "composer.finish": ComposerRecoveryResult
   /** The command's output and the notes it left the model (`CommandRunResult`). */
-  "command.run": { readonly text?: string; readonly context?: readonly string[] }
+  "command.run": {
+    readonly text?: string
+    readonly context?: readonly string[]
+    readonly stopped?: true
+  }
   /** The fork's reply, or why there was none (`ModelForkResult`); its usage is not relayed. */
   "model.fork":
     | { readonly isAnswered: true; readonly text: string }

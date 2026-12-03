@@ -4,7 +4,7 @@
  * turned out to be.
  */
 import { expect, test } from "bun:test"
-import { mkdtemp, readdir, rm, utimes } from "node:fs/promises"
+import { mkdtemp, readdir, rm, utimes, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { STATE_FILE_MAX_AGE_MS } from "../src/session-state"
@@ -34,6 +34,26 @@ test("a handled attempt is on disk before the write resolves, and a new reader f
     expect(reread.handled("m1#1")).toBe(true)
     expect(reread.handled("m1#2")).toBe(false)
     expect(reread.messageOf("row-7")).toBe("m1")
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
+test("both callers see the failure to persist the same delivered row", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "claude-envoy-turn-state-"))
+  try {
+    const blocker = join(directory, "turns")
+    const file = userTurnStateFile(directory, "ses_a")
+    await writeFile(blocker, "")
+    const state = userTurnState(file, { handled: [], rows: [] })
+    const results = await Promise.allSettled([
+      state.delivered("row-7", "m1"),
+      state.delivered("row-7", "m1"),
+    ])
+    expect(results.map(({ status }) => status)).toEqual(["rejected", "rejected"])
+    await rm(blocker)
+    await state.handle("m2#1")
+    expect((await readUserTurnState(file)).rows).toEqual([{ row: "row-7", message_id: "m1" }])
   } finally {
     await rm(directory, { recursive: true, force: true })
   }

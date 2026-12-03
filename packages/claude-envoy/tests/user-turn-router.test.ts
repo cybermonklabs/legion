@@ -17,9 +17,17 @@ import {
   DispatchWriteUnsettledError,
 } from "@legion/envoy-client/dispatch-http"
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard"
-import type { ModCallArguments, ModCallName, ModCallResults, ModEvent } from "../hooks/mod-protocol"
+import {
+  HOST_STOPPED,
+  type ModCallArguments,
+  type ModCallName,
+  type ModCallResults,
+  type ModEvent,
+  RECOVERY_MARKER_PREFIX,
+} from "../hooks/mod-protocol"
 import type { ChannelNotifier } from "../src/envoy-channel-server"
 import { type ModSession, modSession } from "../src/mod-session"
+import type { TmuxPaneInput } from "../src/session-title"
 import {
   commandPrintedNothing,
   createUserTurnRouter,
@@ -157,6 +165,7 @@ interface Harness {
 /** A router on a scratch state file, with the mod and Dispatch both faked. */
 async function harness(input: {
   readonly link: FakeModLink
+  readonly pane?: TmuxPaneInput
   /** What the accept route answers; a throw is the route refusing. */
   readonly accept?: (id: string, attempt: number) => unknown
   readonly inbox?: UserTurnRouterOptions["inbox"]
@@ -184,6 +193,7 @@ async function harness(input: {
   const warnings: string[] = []
   const session = modSession({
     link: input.link,
+    ...(input.pane === undefined ? {} : { pane: input.pane }),
     warn: () => undefined,
     ...(input.commandEchoMs === undefined ? {} : { commandEchoMs: input.commandEchoMs }),
     ...(input.commandOutputMs === undefined ? {} : { commandOutputMs: input.commandOutputMs }),
@@ -1048,6 +1058,131 @@ test("a withdrawn bridge delivery never claims a later row containing the same w
       message: { type: "user", content: [{ type: "text", text: "same words" }] },
     })
     expect(session.state.messageOf("a-later-row")).toBeUndefined()
+  } finally {
+    await rm(session.directory, { recursive: true, force: true })
+  }
+})
+
+test("a recovered Dispatch Send does not answer the delivery before the exact Claude row is attributed on disk", async () => {
+  const finishing = Promise.withResolvers<ModCallResults["composer.finish"]>()
+  const entered = Promise.withResolvers<void>()
+  const mod = fakeMod({
+    "session.message": () => ({ as: "prompt", deny: HOST_STOPPED }),
+    "composer.prepare": () => ({}),
+    "composer.ready": () => ({ ready: true }),
+    "composer.finish": () => finishing.promise,
+  })
+  const text = "@literal-file\nSecond line"
+  const session = await harness({
+    link: mod.link,
+    pane: {
+      verify: async () => undefined,
+      key: async (key, ready) => {
+        expect(key).toBe("Enter")
+        expect(await ready()).toBe(true)
+        entered.resolve()
+        return true
+      },
+    },
+    accept: () => accepted(text),
+  })
+  try {
+    const delivery = session.router.route(frame(personSends(text)))
+    let answered = false
+    void delivery.then(() => {
+      answered = true
+    })
+    await entered.promise
+    const recovery = mod.madeOf("composer.prepare")[0]?.recovery
+    expect(recovery).toMatchObject({ kind: "prompt", text, messageId: MESSAGE })
+    expect(recovery?.kind === "prompt" && recovery.marker.startsWith(RECOVERY_MARKER_PREFIX)).toBe(
+      true,
+    )
+    session.observe({
+      kind: "append",
+      uuid: "same-text-typed-at-terminal",
+      door: "prompt",
+      origin: { kind: "composer" },
+      message: { content: [{ type: "text", text }], type: "user", role: "user" },
+    })
+    expect(session.state.messageOf("same-text-typed-at-terminal")).toBeUndefined()
+    expect(answered).toBe(false)
+    finishing.resolve({ kind: "prompt", uuid: "exact-Claude-row" })
+    expect(await delivery).toBe(true)
+    expect((await readUserTurnState(session.stateFile)).rows).toEqual([
+      { row: "exact-Claude-row", message_id: MESSAGE },
+    ])
+  } finally {
+    await rm(session.directory, { recursive: true, force: true })
+  }
+})
+
+test("only the exact stopped prompt refusal reaches the pane guard, and a failed guard records no delivery", async () => {
+  for (const deny of [HOST_STOPPED, `${HOST_STOPPED}.`]) {
+    let guarded = 0
+    const mod = fakeMod({ "session.message": () => ({ as: "prompt", deny }) })
+    const session = await harness({
+      link: mod.link,
+      accept: () => accepted("do not type this"),
+      pane: {
+        verify: async () => {
+          guarded += 1
+          throw new Error("the pane went into copy mode")
+        },
+        key: async () => {
+          throw new Error("no key may be sent")
+        },
+      },
+    })
+    try {
+      expect(await session.router.route(frame(personSends("do not type this")))).toBe(
+        deny === HOST_STOPPED ? "refused" : true,
+      )
+      expect(guarded).toBe(deny === HOST_STOPPED ? 1 : 0)
+      if (deny === HOST_STOPPED)
+        expect(session.order).toContain("reply:the pane went into copy mode")
+      expect((await readUserTurnState(session.stateFile)).rows).toEqual([])
+      expect(mod.calls.map((call) => call.call)).toEqual(["session.message"])
+    } finally {
+      await rm(session.directory, { recursive: true, force: true })
+    }
+  }
+})
+
+test("a stopped slash message keeps the command route, submits the exact line once, and replies with composer output", async () => {
+  const command = "/context"
+  const mod = fakeMod({
+    "command.run": () => ({ stopped: true }),
+    "composer.prepare": () => ({}),
+    "composer.ready": () => ({ ready: true }),
+    "composer.finish": () => ({ kind: "command", output: { context: ["## Context Usage"] } }),
+  })
+  const keys: string[] = []
+  const session = await harness({
+    link: mod.link,
+    pane: {
+      verify: async () => undefined,
+      key: async (key, ready) => {
+        if (!(await ready())) return false
+        keys.push(key)
+        return true
+      },
+    },
+    accept: () => accepted(command),
+  })
+  try {
+    expect(await session.router.route(frame(personSends(command)))).toBe(true)
+    await waitFor(async () => session.replies.length > 0, "the command's composer result")
+    expect(session.replies[0]?.body).toContain("## Context Usage")
+    expect(mod.madeOf("session.message")).toEqual([])
+    expect(mod.madeOf("command.run")).toEqual([{ command: "context" }])
+    expect(mod.madeOf("composer.prepare")[0]?.recovery).toEqual({
+      kind: "command",
+      text: command,
+      command: "context",
+      args: "",
+    })
+    expect(keys).toEqual(["Enter"])
   } finally {
     await rm(session.directory, { recursive: true, force: true })
   }

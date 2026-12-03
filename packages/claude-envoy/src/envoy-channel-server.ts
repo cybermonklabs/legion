@@ -97,7 +97,11 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js"
 import { connect } from "nats"
 import { z } from "zod"
-import type { ModContentBlock, ModEvent } from "../hooks/mod-protocol"
+import {
+  type ModContentBlock,
+  type ModEvent,
+  WITHDRAWABLE_MESSAGE_LIMIT,
+} from "../hooks/mod-protocol"
 import { name as packageName, version as packageVersion } from "../package.json" with {
   type: "json",
 }
@@ -185,7 +189,7 @@ import {
   sessionTitleFile,
   touchStateFile,
 } from "./session-state"
-import { type SessionTitle, sessionTitle } from "./session-title"
+import { type SessionTitle, sessionTitle, tmuxPaneInput } from "./session-title"
 import { gatedStderr } from "./stop-gates"
 import {
   createUserTurnRouter,
@@ -637,14 +641,12 @@ export async function userTurnDispatchClient(
       })
 }
 
-/** An answer to Stop must fit every Dispatch message it could withdraw, at both ends of the
- * socket. The core relay's window is 1024 (`SessionConsumerMaxAckPending`), not this bound. */
-const BRIDGE_PERSON_QUEUE_LIMIT = 100
-
 interface WaitingPersonDelivery {
   readonly rendered: RenderInboundResult
   readonly messageId: string
   readonly result: PromiseWithResolvers<ChannelDeliveryOutcome>
+  admission?: Promise<"refused" | undefined>
+  admitted: boolean
   marks?: Set<Promise<void>>
   routing?: boolean
   withdrawn: boolean
@@ -675,6 +677,8 @@ export function createChannelDelivery(input: {
   readonly router?: () => UserTurnRouter | undefined
   /** Count potential person turns before asking Dispatch, only for a stop-capable bridge. */
   readonly bridgeQueue?: boolean
+  /** The unread person's rows owned by the mod, including those written by a prior server. */
+  readonly unreadPersonMessages?: () => Promise<readonly string[]>
   /** Writes one stderr line of the queue's own: the session's tell gate (`gatedStderr`), so
    *  a notice queued before the stop that fails after it says nothing. */
   readonly stderr: (line: string) => void
@@ -687,18 +691,22 @@ export function createChannelDelivery(input: {
   let tail = Promise.resolve()
   const waiting = new Set<WaitingPersonDelivery>()
   let reserved = 0
+  const reservations = new Set<WaitingPersonDelivery>()
+  const stopHolds = new Set<Promise<void>>()
+  let readingUnread: Promise<readonly string[]> | undefined
   const releaseSlot = (entry: WaitingPersonDelivery): void => {
     if (!entry.reserved) return
     entry.reserved = false
     reserved -= 1
+    reservations.delete(entry)
   }
 
   const whileQueued = async <T>(
     entry: WaitingPersonDelivery,
     work: () => Promise<T>,
   ): Promise<T | "withdrawn"> => {
-    while (!entry.withdrawn && entry.marks !== undefined && entry.marks.size > 0) {
-      await Promise.race(entry.marks)
+    while (!entry.withdrawn && ((entry.marks?.size ?? 0) > 0 || stopHolds.size > 0)) {
+      await Promise.race([...(entry.marks ?? []), ...stopHolds])
     }
     return entry.withdrawn ? "withdrawn" : work()
   }
@@ -764,6 +772,53 @@ export function createChannelDelivery(input: {
     return true
   }
 
+  const refuseFull = async (delivery: DispatchDelivery): Promise<"refused"> => {
+    const reason = `This session already holds ${WITHDRAWABLE_MESSAGE_LIMIT} queued messages. Send again after the queue has space.`
+    try {
+      await input.reply(delivery, { error: reason })
+    } catch (error) {
+      if (!(error instanceof DispatchWriteLandedError)) {
+        throw new Error(
+          `Could not report the queue-full refusal for ${delivery.id}: ${messageFor(error)}`,
+          { cause: error },
+        )
+      }
+      input.stderr(
+        `envoy-channel: the queue-full refusal landed on Dispatch, which gave no copy of its answer — ${error.message}\n`,
+      )
+    }
+    return "refused"
+  }
+
+  const admitTerminal = async (
+    entry: WaitingPersonDelivery,
+    delivery: DispatchDelivery,
+    unread: () => Promise<readonly string[]>,
+  ): Promise<"refused" | undefined> => {
+    // An arrival after Stop waits for its note and for any slots that Stop releases.
+    if (stopHolds.size > 0) await Promise.all(stopHolds)
+    // Snapshot in-flight handoffs before reading the mod: its answer and the reply that
+    // transfers ownership of a row can cross. Count an id held at both ends only once.
+    const held = new Set<string>()
+    for (const other of reservations) {
+      if (other.admitted && !waiting.has(other)) held.add(other.messageId)
+    }
+    readingUnread ??= unread().finally(() => {
+      readingUnread = undefined
+    })
+    for (const id of await readingUnread) held.add(id)
+    for (const other of reservations) {
+      if (other.admitted) held.add(other.messageId)
+    }
+    if (held.size >= WITHDRAWABLE_MESSAGE_LIMIT && !held.has(entry.messageId)) {
+      waiting.delete(entry)
+      releaseSlot(entry)
+      return await refuseFull(delivery)
+    }
+    entry.admitted = true
+    return undefined
+  }
+
   const enqueueWithOutcome = ({
     subject,
     raw,
@@ -798,38 +853,29 @@ export function createChannelDelivery(input: {
       return tail.then(() => false)
     }
     if (late === true && passOverLateBtw(rendered)) return tail.then(() => false)
-    const candidate = input.bridgeQueue
-      ? input.router?.()?.withdrawalCandidate?.(rendered)
-      : undefined
+    const candidate =
+      input.bridgeQueue === true || input.unreadPersonMessages !== undefined
+        ? input.router?.()?.withdrawalCandidate?.(rendered)
+        : undefined
     let entry: WaitingPersonDelivery | undefined
     if (candidate !== undefined) {
-      if (reserved >= BRIDGE_PERSON_QUEUE_LIMIT) {
-        const reason = `This session already holds ${BRIDGE_PERSON_QUEUE_LIMIT} queued messages. Send again after the queue has space.`
-        return input.reply(candidate, { error: reason }).then(
-          () => "refused" as const,
-          (error: unknown) => {
-            if (!(error instanceof DispatchWriteLandedError)) {
-              throw new Error(
-                `Could not report the queue-full refusal for ${candidate.id}: ${messageFor(error)}`,
-                { cause: error },
-              )
-            }
-            input.stderr(
-              `envoy-channel: the queue-full refusal landed on Dispatch, which gave no copy of its answer — ${error.message}\n`,
-            )
-            return "refused" as const
-          },
-        )
-      }
+      if (reserved >= WITHDRAWABLE_MESSAGE_LIMIT) return refuseFull(candidate)
       reserved += 1
       entry = {
         rendered,
         messageId: candidate.id,
         result: Promise.withResolvers<ChannelDeliveryOutcome>(),
+        admitted: input.unreadPersonMessages === undefined,
         withdrawn: false,
         reserved: true,
       }
       waiting.add(entry)
+      reservations.add(entry)
+      if (input.unreadPersonMessages !== undefined) {
+        entry.admission = admitTerminal(entry, candidate, input.unreadPersonMessages)
+        // Routing awaits this in order; a failed lookup need not wait its turn to be handled.
+        void entry.admission.catch(() => undefined)
+      }
     }
     const deliver = async (
       queuedPerson?: WaitingPersonDelivery,
@@ -847,6 +893,7 @@ export function createChannelDelivery(input: {
               }),
       )
       if (queuedPerson?.withdrawn || routed === "withdrawn") return "withdrawn"
+      if (routed === "refused") return routed
       if (routed === true) {
         list(rendered)
         return true
@@ -863,9 +910,13 @@ export function createChannelDelivery(input: {
       }
       return queuedPerson === undefined ? writeCard() : whileQueued(queuedPerson, writeCard)
     }
-    const run = queued<ChannelDeliveryOutcome>(() => {
+    const run = queued<ChannelDeliveryOutcome>(async () => {
       if (entry === undefined) return deliver()
       const queuedPerson = entry
+      if (queuedPerson.admission !== undefined) {
+        const outcome = await queuedPerson.admission
+        if (outcome !== undefined) return outcome
+      }
       return whileQueued(queuedPerson, () => {
         queuedPerson.routing = true
         return deliver(queuedPerson)
@@ -902,17 +953,32 @@ export function createChannelDelivery(input: {
         entry.marks.add(hold.promise)
         captured.push(entry)
       }
+      if (input.unreadPersonMessages !== undefined) stopHolds.add(hold.promise)
       return {
+        async ids() {
+          await Promise.allSettled(captured.map((entry) => entry.admission))
+          return captured
+            .filter((entry) => entry.admitted && !entry.withdrawn)
+            .map((entry) => entry.messageId)
+        },
         finish(stopped) {
           const withdrawn: string[] = []
           for (const entry of captured) {
-            if (!entry.marks?.delete(hold.promise) || !stopped || entry.withdrawn) continue
+            if (
+              !entry.marks?.delete(hold.promise) ||
+              !stopped ||
+              !entry.admitted ||
+              entry.withdrawn
+            ) {
+              continue
+            }
             entry.withdrawn = true
             waiting.delete(entry)
             releaseSlot(entry)
             entry.result.resolve("withdrawn")
             withdrawn.push(entry.messageId)
           }
+          stopHolds.delete(hold.promise)
           hold.resolve()
           return withdrawn
         },
@@ -1112,12 +1178,17 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
   // are written to stderr with no gate (`shutdown`). A relay frame already past
   // `deliverRelayed`'s read is a delivered message, not a notice: it passes no gate.
   const sessionStderr = gatedStderr(() => shuttingDown)
+  const terminalMod =
+    options.claudeStop?.inboxSocket === undefined ? options.claudeStop?.tmux?.mod : undefined
   const delivery = createChannelDelivery({
     identity,
     notifier: options.notifier,
     reply,
     router: () => router,
     bridgeQueue: options.claudeStop !== undefined && bridgeSupportsStop(options.claudeStop),
+    ...(terminalMod === undefined
+      ? {}
+      : { unreadPersonMessages: async () => (await terminalMod.stopState()).unread }),
     stderr: sessionStderr,
     stopping: () => shuttingDown,
   })
@@ -3153,7 +3224,12 @@ export async function runEnvoyChannelServer(): Promise<void> {
   // The session itself, as this server drives it (`./mod-session`). The link binds after this
   // server starts and can fail to bind at all, so every call goes through the holder above: a
   // session with no mod answers none of them, which is what "no mod" means here.
+  const paneInput =
+    inboxSocket === undefined
+      ? tmuxPaneInput({ TMUX: process.env["TMUX"], TMUX_PANE: process.env["TMUX_PANE"] })
+      : undefined
   const claude: ModSession = modSession({
+    ...(paneInput === undefined ? {} : { pane: paneInput }),
     link: {
       request: (call, args, requestOptions) => {
         const link = modLink
@@ -3350,6 +3426,7 @@ export async function runEnvoyChannelServer(): Promise<void> {
         claudeStop: {
           inboxSocket,
           stopSocket,
+          ...(paneInput === undefined ? {} : { tmux: { pane: paneInput, mod: claude } }),
           ...(phaseHook === undefined ? {} : { bridgeSettled: phaseHook.bridgeStopSettled }),
         },
         capabilities,
@@ -3433,8 +3510,14 @@ export async function runEnvoyChannelServer(): Promise<void> {
         // before this listener existed is gone. So the link's own word that a mod is talking to
         // it says so too - now, if one already is (INFRA-1026 review).
         link.onSessionId(() => live.capabilitiesChanged())
-        link.onConnected(() => live.capabilitiesChanged())
-        if (link.connected()) live.capabilitiesChanged()
+        link.onConnected(() => {
+          live.capabilitiesChanged()
+          if (paneInput !== undefined) claude.refreshStopState()
+        })
+        if (link.connected()) {
+          live.capabilitiesChanged()
+          if (paneInput !== undefined) claude.refreshStopState()
+        }
       })
     }
     runtime = { identity, client, session, clientInstanceID }

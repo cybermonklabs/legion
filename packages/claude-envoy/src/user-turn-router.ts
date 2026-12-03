@@ -43,7 +43,7 @@ import type { ModContentBlock, ModEffort, ModEvent } from "../hooks/mod-protocol
 import { CLAUDE_EFFORT_LEVELS, CLAUDE_PROVIDER } from "./agent-stream-claude"
 import { rememberBounded } from "./bounded-set"
 import type { ChannelNotification, ChannelNotificationOutcome } from "./envoy-channel-server"
-import type { ModSession } from "./mod-session"
+import { ComposerSendRefused, type ModSession } from "./mod-session"
 import type { UserTurnState } from "./user-turn-state"
 
 /**
@@ -239,10 +239,10 @@ export interface UserTurnRouterOptions {
   readonly commandWaitingMs?: number
 }
 
+type PersonWriteOutcome = ChannelNotificationOutcome | "refused"
+
 /** Wait for a Stop to settle before handing off an already accepted person message. */
-type GuardPersonWrite = (
-  write: () => Promise<ChannelNotificationOutcome>,
-) => Promise<ChannelNotificationOutcome>
+type GuardPersonWrite = (write: () => Promise<PersonWriteOutcome>) => Promise<PersonWriteOutcome>
 
 export interface UserTurnRouter {
   /**
@@ -254,7 +254,7 @@ export interface UserTurnRouter {
   route(
     rendered: RenderInboundResult,
     guardWrite?: GuardPersonWrite,
-  ): Promise<boolean | "withdrawn">
+  ): Promise<boolean | "withdrawn" | "refused">
   /** The unhandled direct Sends and Asides that may need a queue slot. The envelope does not
    * authorize a turn; the accept still decides its body, mode, and whether it runs at all. */
   withdrawalCandidate?(rendered: RenderInboundResult): DispatchDelivery | undefined
@@ -321,6 +321,11 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     return row
   }
 
+  const forgetRow = (row: AwaitedRow): void => {
+    const index = awaited.indexOf(row)
+    if (index >= 0) awaited.splice(index, 1)
+  }
+
   const record = (row: string, messageId: string): void => {
     state.delivered(row, messageId).catch((error: unknown) => {
       warn(
@@ -378,7 +383,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     turn: AcceptedUserTurn,
     eventId: string | undefined,
     guardWrite: GuardPersonWrite | undefined,
-  ): Promise<ChannelNotificationOutcome> => {
+  ): Promise<PersonWriteOutcome> => {
     const pictures = await withDeliveredPictures(
       turn.body,
       pictureAddresses(turn.body),
@@ -386,21 +391,39 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       false,
       shownPictures,
     )
-    const write = async (): Promise<ChannelNotificationOutcome> => {
+    const write = async (): Promise<PersonWriteOutcome> => {
       const blocks = claudeContentBlocks(pictures.content)
       // Set the match before handing the message over: its transcript event may arrive before
       // the delivery answers. A Stop can still withdraw it before this callback runs.
       const expected = expectRow(turn.body, turn.messageId)
       if (!inPane) {
-        const row = await session.deliver({
-          content: blocks,
-          ...(eventId === undefined ? {} : { eventId }),
-          messageId: turn.messageId,
-          text: turn.body,
-          failed: (error) => {
-            void answer(delivery, typedInputReply(turn.body, { error: messageFor(error) }))
-          },
-        })
+        let row: string | undefined
+        try {
+          row = await session.deliver({
+            content: blocks,
+            ...(eventId === undefined ? {} : { eventId }),
+            messageId: turn.messageId,
+            text: turn.body,
+            recordRecovered: async (uuid) => {
+              forgetRow(expected)
+              await state.delivered(uuid, turn.messageId)
+            },
+            failed: (error) => {
+              forgetRow(expected)
+              void answer(delivery, typedInputReply(turn.body, { error: messageFor(error) }))
+            },
+          })
+        } catch (error) {
+          forgetRow(expected)
+          if (!(error instanceof ComposerSendRefused)) throw error
+          try {
+            await post(delivery, { error: error.message })
+          } catch (replyError) {
+            if (!(replyError instanceof DispatchWriteLandedError)) throw replyError
+            warn(replyWarning(delivery.id, replyError))
+          }
+          return "refused"
+        }
         if (row !== undefined) record(row, turn.messageId)
       } else {
         const outcome = await options.inbox({
@@ -410,8 +433,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           ...(blocks.length > 1 ? { blocks } : {}),
         })
         if (outcome === "withdrawn") {
-          const index = awaited.indexOf(expected)
-          if (index >= 0) awaited.splice(index, 1)
+          forgetRow(expected)
           return outcome
         }
       }
@@ -518,7 +540,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       } else {
         // The person sees this command once, as the message Dispatch stored: the row Claude
         // Code echoes the run in is drawn nowhere (`pickModel`), so no row is expected for it.
-        const output = await session.runCommand(name, value)
+        const output = await session.runCommand(name, value, body)
         // A command that printed nothing is answered all the same: `typedInputReply` has
         // nothing to say for an empty output, and silence is what the person was left with.
         const printed = typedInputReply(body, { handled: "command", output })
@@ -586,14 +608,19 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       }
       // The frame's own Envoy event id, which is what makes the person's write and the card
       // its resend becomes one write (`inject`).
-      return (await inject(delivery, turn, rendered.envelope?.event_id, guardWrite)) === "withdrawn"
-        ? "withdrawn"
-        : true
+      const outcome = await inject(delivery, turn, rendered.envelope?.event_id, guardWrite)
+      return outcome === "taken" ? true : outcome
     },
     observe(event) {
       // The Claude Code session was handed this event before the router was (`startAgentStream`,
       // `./envoy-channel-server`): its turn tracking must not depend on a router existing.
-      if (event.kind !== "append" || awaited.length === 0) return
+      if (event.kind !== "append") return
+      if (event.dispatchMessageId !== undefined) {
+        record(event.uuid, event.dispatchMessageId)
+        return
+      }
+      // A composer row belongs to Dispatch only when the mod matched the armed marker.
+      if (awaited.length === 0 || (!inPane && event.origin.kind === "composer")) return
       const { message } = event
       if (message.type !== "user" && message.role !== "user") return
       // Every row is read as the text it carries. A command a person sent writes no row that

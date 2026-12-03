@@ -16,8 +16,8 @@
  *
  * Four rules hold everywhere below:
  *
- *   - A hook always calls `next(e)` and returns its result. Every call on the engine and every
- *     post is wrapped, so a throw of the link's can never end a turn or a hook.
+ *   - Hooks pass events through, except the short-lived composer guard, which can refuse a
+ *     changed submission. An error from guarded recovery must not send the marker.
  *   - A mod that finds no server is silent: it connects over a bounded backoff and then stops for
  *     good, having changed nothing about the session. That is the release window, where a person
  *     has this mod beside the previously built server. It also has nowhere to complain to: the
@@ -38,6 +38,7 @@
 import type {
   CommandInfo,
   CommandRunArgs,
+  CommandRunInput,
   CommandRunResult,
   ConfigRow,
   ConfigSetArgs,
@@ -47,6 +48,10 @@ import type {
   ModelForkRequest,
   ModelForkResult,
   On,
+  PromptBox,
+  PromptFilled,
+  PromptSubmitInput,
+  PromptSubmitResult,
   SessionAppendDoor,
   SessionAppendHook,
   SessionVersion,
@@ -55,10 +60,14 @@ import type {
   TurnStepResult,
 } from "claude-code"
 import {
+  type ComposerRecovery,
+  type ComposerRecoveryResult,
+  HOST_STOPPED,
   MOD_APPEND_DOORS,
   MOD_HEALTH_MARKER,
   MOD_INSTANCE_HEADER,
   MOD_MIN_CLAUDE_VERSION,
+  MOD_PLUGIN_NAME,
   MOD_ROUTE_EVENTS,
   MOD_ROUTE_HEALTH,
   MOD_ROUTE_REQUESTS,
@@ -79,6 +88,7 @@ import {
   type ModStopReason,
   type ModTurnReason,
   modVersionAtLeast,
+  RECOVERY_MARKER_PREFIX,
   resolveModSocketPath,
 } from "./mod-protocol"
 import { createMessageWriter, type WriterHost } from "./mod-writer"
@@ -133,6 +143,8 @@ interface ModHost extends WriterHost {
   readonly configDirectory: () => Promise<string | undefined>
   /** `HOME`, whose `.claude` is that configuration directory when the variable names none. */
   readonly homeDirectory: () => Promise<string | undefined>
+  readonly readPrompt: () => Promise<PromptBox>
+  readonly fillPrompt: (box: PromptBox) => Promise<PromptFilled>
   readonly runCommand: (args: CommandRunArgs) => Promise<CommandRunResult>
   readonly listCommands: () => Promise<CommandInfo[]>
   readonly fork: (request: ModelForkRequest) => Promise<ModelForkResult>
@@ -151,7 +163,15 @@ interface SessionLink {
   readonly turnStarted: (turnId: string) => void
   /** A turn ended: reported, and every row of this mod's that no request of that turn read is
    *  pointed at by one prompt (`unreadRowPrompt`). */
-  readonly turnEnded: (turnId: string, reason: ModTurnReason) => void
+  readonly turnEnded: (turnId: string, reason: ModTurnReason) => Promise<void>
+  readonly composerPrompt: (
+    input: PromptSubmitInput,
+    next: (input: PromptSubmitInput) => Promise<PromptSubmitResult>,
+  ) => Promise<PromptSubmitResult>
+  readonly composerCommand: (
+    input: CommandRunInput,
+    next: (input: CommandRunInput) => Promise<CommandRunResult>,
+  ) => Promise<CommandRunResult>
   /** A request of the turn is going out, counted at the top of the `turn.step` hook: a row
    *  stored before this moment is in this request, and one stored after it is in none. */
   readonly stepRequested: () => void
@@ -196,6 +216,29 @@ function readRequests(text: string): readonly ModRequest[] {
   })
 }
 
+interface ArmedComposer {
+  readonly token: string
+  readonly deadline: number
+  readonly recovery: ComposerRecovery
+  readonly box: PromptBox
+  readonly draft: PromptBox
+  readonly result: PromiseWithResolvers<ComposerRecoveryResult>
+  fill?: Promise<PromptFilled>
+  ready: boolean
+  claimed: boolean
+  matching: boolean
+  uuid?: string
+  finishing?: Promise<ComposerRecoveryResult>
+}
+
+const sameBox = (a: PromptBox, b: PromptBox): boolean => a.text === b.text && a.cursor === b.cursor
+
+function stoppedCommand(error: unknown): boolean {
+  const message = errorText(error)
+  const hostError = `${MOD_PLUGIN_NAME}: $.command.run: ${HOST_STOPPED}`
+  return message === hostError || message === `HooksError: ${hostError}`
+}
+
 /** The link to the server, all of it closure state: one mod instance drives one session. */
 function createLink(): SessionLink {
   /** This Claude Code process's mod, minted here: the link serves the first instance that names
@@ -212,6 +255,9 @@ function createLink(): SessionLink {
   /** True once the link gave up for good, or decided never to start. */
   let finished = false
   let started = false
+  let isInteractive = false
+  let composer: ArmedComposer | undefined
+  const personWrites = new Set<Promise<unknown>>()
   /** The id the socket is named for, which a `/clear` does not move. */
   let currentSessionId: string | undefined
   /** The effort the server last asked for, put on every later `turn.step` that names an effort
@@ -326,17 +372,217 @@ function createLink(): SessionLink {
     sessionId: () => currentSessionId,
   })
 
+  const finishComposer = (
+    engine: ModHost,
+    armed: ArmedComposer,
+    sent: boolean,
+  ): Promise<ComposerRecoveryResult> => {
+    const finish = async (): Promise<ComposerRecoveryResult> => {
+      const missing = {
+        kind: "refused",
+        reason: "Claude Code did not report the guarded composer submission",
+      } as const
+      const result = sent
+        ? await Promise.race([
+            armed.result.promise,
+            sleep(Math.max(0, armed.deadline - Date.now())).then(() => missing),
+          ])
+        : missing
+      try {
+        await armed.fill?.catch(() => undefined)
+        const current = await engine.readPrompt()
+        if (
+          sameBox(current, armed.box) ||
+          (armed.matching && sameBox(current, { text: "", cursor: 0 }))
+        ) {
+          const restored = await engine.fillPrompt(armed.draft)
+          if (
+            (!restored.isFilled || !sameBox(restored, armed.draft)) &&
+            result.kind === "refused"
+          ) {
+            return { kind: "refused", reason: "Claude Code did not restore the previous draft" }
+          }
+        }
+      } finally {
+        if (composer === armed) composer = undefined
+      }
+      return result
+    }
+    armed.finishing ??= finish()
+    return armed.finishing
+  }
+
+  const prepareComposer = async (
+    engine: ModHost,
+    args: Extract<ModRequest, { call: "composer.prepare" }>["args"],
+  ): Promise<{ readonly deny?: string }> => {
+    const { recovery, deadline, token } = args
+    const note = writer.notePending()
+    if (note !== undefined) await note
+    const pointer = writer.pointerPending()
+    if (pointer !== undefined) await pointer
+    if (!isInteractive || !writer.idle() || composer !== undefined || Date.now() >= deadline) {
+      return { deny: "Claude Code is not idle at its composer" }
+    }
+    if (
+      recovery.kind === "prompt" &&
+      (!recovery.marker.startsWith(RECOVERY_MARKER_PREFIX) || recovery.text.startsWith("/"))
+    ) {
+      return { deny: "the Dispatch input is not a literal prompt" }
+    }
+    const draft = await engine.readPrompt()
+    if (!writer.idle() || composer !== undefined || Date.now() >= deadline) {
+      return { deny: "Claude Code is not idle at its composer" }
+    }
+    const text = recovery.kind === "prompt" ? recovery.marker : recovery.text
+    const armed: ArmedComposer = {
+      token,
+      deadline,
+      recovery,
+      draft,
+      box: { text, cursor: text.length },
+      result: Promise.withResolvers<ComposerRecoveryResult>(),
+      claimed: false,
+      matching: false,
+      ready: false,
+    }
+    composer = armed
+    void sleep(Math.max(0, deadline - Date.now()))
+      .then(() => finishComposer(engine, armed, true))
+      .catch(() => undefined)
+    try {
+      armed.fill = engine.fillPrompt(armed.box)
+      const filled = await armed.fill
+      if (filled.isFilled && sameBox(filled, armed.box) && Date.now() < deadline) return {}
+    } catch {
+      // Inspect the composer before restoring: a fill can have taken effect before it threw.
+    }
+    await finishComposer(engine, armed, false)
+    return { deny: "Claude Code did not fill the exact composer input" }
+  }
+
+  const composerPrompt: SessionLink["composerPrompt"] = async (input, next) => {
+    if (input.origin.kind !== "composer") return await next(input)
+    const armed = composer
+    const recovery = armed?.recovery
+    if (armed === undefined || recovery?.kind !== "prompt" || armed.claimed) {
+      return input.text.includes(RECOVERY_MARKER_PREFIX)
+        ? { drop: "no guarded Dispatch Send owns this marker" }
+        : await next(input)
+    }
+    armed.claimed = true
+    if (
+      !armed.ready ||
+      Date.now() >= armed.deadline ||
+      !writer.idle() ||
+      input.text !== recovery.marker ||
+      input.turnId !== undefined ||
+      input.command !== undefined ||
+      (input.attachments?.length ?? 0) !== 0
+    ) {
+      const reason = "the prompt changed before the guarded Dispatch Send"
+      armed.result.resolve({ kind: "refused", reason })
+      return { drop: reason }
+    }
+    armed.matching = true
+    const result = await next({ ...input, text: recovery.text })
+    if (result.drop !== undefined) armed.result.resolve({ kind: "refused", reason: result.drop })
+    return result
+  }
+
+  const composerCommand: SessionLink["composerCommand"] = async (input, next) => {
+    const armed = composer
+    if (input.origin.kind !== "composer" || armed === undefined || armed.claimed) {
+      return await next(input)
+    }
+    const recovery = armed.recovery
+    armed.claimed = true
+    if (
+      !armed.ready ||
+      Date.now() >= armed.deadline ||
+      !writer.idle() ||
+      recovery.kind !== "command" ||
+      input.command !== recovery.command ||
+      input.args !== recovery.args
+    ) {
+      const reason = "the command changed before the guarded Dispatch Send"
+      armed.result.resolve({ kind: "refused", reason })
+      return { text: reason }
+    }
+    armed.matching = true
+    try {
+      const output = await next(input)
+      armed.result.resolve({ kind: "command", output })
+      return output
+    } catch (error) {
+      armed.result.resolve({ kind: "refused", reason: errorText(error) })
+      throw error
+    }
+  }
+
   /** Make the call a request names and answer with its own value. */
   const invoke = async (engine: ModHost, request: ModRequest): Promise<ModResultValue> => {
     switch (request.call) {
       case "session.message": {
         const { eventId } = request.args
-        return eventId === undefined
-          ? await writer.writeMessage(engine, request.args)
-          : await writer.writeOnce(engine, eventId, request.args)
+        const writing =
+          eventId === undefined
+            ? writer.writeMessage(engine, request.args)
+            : writer.writeOnce(engine, eventId, request.args)
+        if (request.args.message.kind !== "person" || writer.turn() === undefined)
+          return await writing
+        personWrites.add(writing)
+        try {
+          return await writing
+        } finally {
+          personWrites.delete(writing)
+        }
       }
-      case "command.run":
-        return await engine.runCommand(request.args)
+      case "session.state": {
+        const turnId = writer.turn()
+        return {
+          interactive: isInteractive,
+          idle: writer.idle() && composer === undefined,
+          unread: writer.unread(),
+          ...(turnId === undefined ? {} : { turnId }),
+        }
+      }
+      case "session.withdraw":
+        if (personWrites.size > 0) await Promise.allSettled(personWrites)
+        return { armed: isInteractive && writer.withdraw(request.args) }
+      case "session.withdraw-cancel":
+        return { cancelled: writer.cancelWithdrawal(request.args.token) }
+      case "composer.prepare":
+        return await prepareComposer(engine, request.args)
+      case "composer.ready": {
+        const armed = composer
+        if (armed?.token !== request.args.token) return { ready: false }
+        const current = await engine.readPrompt()
+        armed.ready =
+          composer === armed &&
+          !armed.claimed &&
+          writer.idle() &&
+          Date.now() < armed.deadline &&
+          sameBox(current, armed.box)
+        return { ready: armed.ready }
+      }
+      case "composer.finish": {
+        const armed = composer
+        if (armed?.token !== request.args.token) {
+          return { kind: "refused", reason: "the guarded composer input expired" }
+        }
+        return await finishComposer(engine, armed, request.args.sent)
+      }
+      case "command.run": {
+        const note = writer.notePending()
+        if (note !== undefined) await note
+        try {
+          return await engine.runCommand(request.args)
+        } catch (error) {
+          if (!stoppedCommand(error)) throw error
+          return { stopped: true }
+        }
+      }
       case "model.fork":
         return await engine.fork(request.args)
       case "config.set": {
@@ -434,6 +680,7 @@ function createLink(): SessionLink {
   const begin = async (engine: ModHost, interactive: boolean): Promise<void> => {
     if (started) return
     started = true
+    isInteractive = interactive
     host = engine
     try {
       const version = await engine.version()
@@ -474,9 +721,15 @@ function createLink(): SessionLink {
    *  no request of that turn read into one prompt of its own (`unreadRowPrompt`). The event
    *  goes first, as it did when the two were one function: the prompt the writer submits is a
    *  row of the conversation after this turn, never inside it. */
-  const turnEnded = (turnId: string, reason: ModTurnReason): void => {
-    send({ kind: "turn-complete", turnId, stopReason: reason })
-    writer.turnEnded(turnId)
+  const turnEnded = async (turnId: string, reason: ModTurnReason): Promise<void> => {
+    const stop = await writer.turnEnded(turnId, reason)
+    send({
+      kind: "turn-complete",
+      turnId,
+      stopReason: reason,
+      ...(stop === undefined ? {} : { stop }),
+    })
+    writer.pointAtTurnEnd(turnId)
   }
 
   /** One row of the conversation, stamped where this mod wrote it. */
@@ -486,6 +739,31 @@ function createLink(): SessionLink {
     readonly origin: ModAppendOrigin
     readonly message: ModAppendMessage
   }): void => {
+    const armed = composer
+    const recovery = armed?.recovery
+    const [block] = arrived.message.content
+    if (
+      arrived.door === "prompt" &&
+      arrived.origin.kind === "composer" &&
+      armed?.matching &&
+      armed.uuid === undefined &&
+      recovery?.kind === "prompt" &&
+      arrived.message.type === "user" &&
+      arrived.message.content.length === 1 &&
+      block?.type === "text" &&
+      block["text"] === recovery.text &&
+      Date.now() < armed.deadline
+    ) {
+      armed.uuid = arrived.uuid
+      send({ kind: "append", ...arrived, wrote: "message", dispatchMessageId: recovery.messageId })
+      const engine = host
+      const recorded =
+        engine === undefined || recovery.eventId === undefined
+          ? Promise.resolve()
+          : writer.rememberPrompt(engine, recovery.eventId)
+      void recorded.then(() => armed.result.resolve({ kind: "prompt", uuid: arrived.uuid }))
+      return
+    }
     const wrote = arrived.door === "prompt" ? writer.claimRow(arrived.message.content) : undefined
     send({ kind: "append", ...arrived, ...(wrote === undefined ? {} : { wrote }) })
   }
@@ -495,6 +773,8 @@ function createLink(): SessionLink {
     send,
     turnStarted,
     turnEnded,
+    composerPrompt,
+    composerCommand,
     stepRequested: writer.stepRequested,
     row,
     followSessionId,
@@ -578,6 +858,15 @@ function ofSubagent(e: { readonly agentId?: string }): boolean {
  *  row is its loop's and reaches neither the live view nor this mod's watch of the turn. */
 const appended: SessionAppendHook = async (_, e, next) => {
   if (!ofSubagent(e) && isWatchedDoor(e.door)) {
+    if (e.door === "prompt" && e.origin.kind === "composer") {
+      // Recovery cannot acknowledge the proposed row: a downstream hook could still
+      // refuse it or change its contents.
+      const stored = await next(e)
+      if (stored.deny === undefined) {
+        link.row({ uuid: stored.uuid, door: e.door, origin: e.origin, message: stored.message })
+      }
+      return stored
+    }
     link.row({ uuid: e.uuid, door: e.door, origin: e.origin, message: e.message })
   }
   return await next(e)
@@ -604,6 +893,8 @@ export function register(on: On): void {
         homeDirectory: () => $.env.get("HOME"),
         append: (args) => $.session.append(args),
         submit: (args) => $.prompt.submit(args),
+        readPrompt: () => $.prompt.read(),
+        fillPrompt: (box) => $.prompt.fill(box),
         runCommand: (args) => $.command.run(args),
         listCommands: () => $.command.list(),
         fork: (request) => $.model.fork(request),
@@ -634,9 +925,17 @@ export function register(on: On): void {
 
   on("turn.complete", async (_, e, next) => {
     if (ofSubagent(e)) return await next(e)
-    link.turnEnded(e.turnId, e.reason)
+    await link.turnEnded(e.turnId, e.reason)
     return await next(e)
   })
+
+  on("prompt.submit", async (_, e, next) => await link.composerPrompt(e, next)).catch(
+    (_, e, next) =>
+      !next.called && e.origin.kind === "composer" && e.text.includes(RECOVERY_MARKER_PREFIX)
+        ? { drop: "Claude Code did not rewrite the guarded Dispatch Send" }
+        : next(e),
+  )
+  on("command.run", async (_, e, next) => await link.composerCommand(e, next))
 
   on("turn.step", async function* (_, e, next) {
     // The effort the request really carries. Claude Code names the effort of the model the

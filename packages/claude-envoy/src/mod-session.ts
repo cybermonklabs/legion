@@ -25,18 +25,42 @@
 //
 // Nothing in this file opens a socket or reads the link's stream: the live view reads the mod's
 // events and hands each one here (`observe`).
+import { randomUUID } from "node:crypto"
 import { messageFor } from "@legion/envoy-client/errors"
-import type {
-  ModCallResults,
-  ModConfigValue,
-  ModContentBlock,
-  ModEffort,
-  ModEvent,
-  ModUnreadMessage,
+import {
+  type ComposerRecovery,
+  type ComposerRecoveryResult,
+  HOST_STOPPED,
+  type ModCallArguments,
+  type ModCallResults,
+  type ModConfigValue,
+  type ModContentBlock,
+  type ModEffort,
+  type ModEvent,
+  type ModSessionState,
+  type ModUnreadMessage,
+  RECOVERY_MARKER_PREFIX,
 } from "../hooks/mod-protocol"
 import { rememberBounded } from "./bounded-set"
 import { claudeCommandOutput, claudeEchoedCommandLine } from "./claude-rows"
 import type { ModLink } from "./mod-link"
+import type { TmuxPaneInput } from "./session-title"
+
+const COMPOSER_TIMEOUT_MS = 3_000
+
+export class ComposerSendRefused extends Error {}
+
+export type ModStopEvent =
+  | { readonly kind: "state"; readonly state: ModSessionState | undefined }
+  | Extract<ModEvent, { kind: "hello" | "turn-start" | "turn-complete" }>
+
+export interface ModStopSession {
+  connected(): boolean
+  stopState(timeoutMs?: number): Promise<ModSessionState>
+  armStop(args: ModCallArguments["session.withdraw"], timeoutMs: number): Promise<boolean>
+  cancelStop(token: string): void
+  watchStopEvents(report: (event: ModStopEvent) => void): () => void
+}
 
 /**
  * How long a card's write may take before its caller gives up on it (`show`).
@@ -104,9 +128,9 @@ const CLAIMED_ROWS_MAX = 64
 const MODEL_CONFIG_KEY = "model"
 
 /** What the router does to this session. */
-export interface ModSession {
-  /** Whether the mod is polling the link now; nothing below reaches the session without one. */
-  connected(): boolean
+export interface ModSession extends ModStopSession {
+  /** Refresh the mod's authoritative state when the channel server (re)connects. */
+  refreshStopState(): void
   /** Take one of the mod's events. The live view hands over every event it reads, in order. */
   observe(event: ModEvent): void
   /**
@@ -209,10 +233,12 @@ export interface ModSession {
      *  a message that reached this session as no frame of Envoy's. */
     readonly eventId?: string
     readonly failed?: (error: unknown) => void
+    /** For composer recovery, persist attribution before returning the delivery's answer. */
+    readonly recordRecovered?: (uuid: string) => Promise<void>
   }): Promise<string | undefined>
   /** Run one slash command and answer what it printed, which is the empty string where it
    *  printed nothing. */
-  runCommand(command: string, args: string): Promise<string>
+  runCommand(command: string, args: string, dispatchLine?: string): Promise<string>
   /** Ask the model one question off to the side, with the conversation as its context, and answer
    *  what it said. It adds nothing to the conversation. */
   fork(prompt: string): Promise<string>
@@ -224,6 +250,7 @@ export interface ModSession {
 
 export interface ModSessionOptions {
   readonly link: Pick<ModLink, "request" | "connected">
+  readonly pane?: TmuxPaneInput
   /** Where a failure that must not stop the session is written. */
   readonly warn: (text: string) => void
   /** How long a run whose echo row has been claimed waits for the output row behind it;
@@ -278,6 +305,59 @@ function resultOutput(result: ModCallResults["command.run"]): string | undefined
  */
 export function modSession(options: ModSessionOptions): ModSession {
   const { link, warn } = options
+  let turnRevision = 0
+  let lastStopEvent: ModStopEvent | undefined
+  const stopListeners = new Set<(event: ModStopEvent) => void>()
+  const reportStopEvent = (event: ModStopEvent): void => {
+    lastStopEvent = event
+    turnRevision += 1
+    for (const report of stopListeners) report(event)
+  }
+  const stopState = async (timeoutMs = 1_000): Promise<ModSessionState> => {
+    const result = await link.request("session.state", undefined, { timeoutMs })
+    if (typeof result?.interactive !== "boolean" || !Array.isArray(result.unread)) {
+      throw new Error("the Claude Code mod did not report its current state")
+    }
+    return result
+  }
+  const recover = async (recovery: ComposerRecovery): Promise<ComposerRecoveryResult> => {
+    const pane = options.pane
+    if (pane === undefined) throw new Error("this session has no verified tmux pane")
+    await pane.verify()
+    const token = randomUUID()
+    const deadline = Date.now() + COMPOSER_TIMEOUT_MS
+    const signal = AbortSignal.timeout(COMPOSER_TIMEOUT_MS)
+    const remaining = (): number => Math.max(1, deadline - Date.now())
+    let sent = false
+    try {
+      const prepared = await link.request(
+        "composer.prepare",
+        { token, deadline, recovery },
+        { timeoutMs: remaining() },
+      )
+      if (prepared.deny !== undefined) throw new Error(prepared.deny)
+      sent = await pane.key(
+        "Enter",
+        async () => {
+          const result = await link.request("composer.ready", { token }, { timeoutMs: remaining() })
+          return result.ready
+        },
+        signal,
+      )
+      if (!sent) throw new Error("the composer changed before the guarded Enter")
+      return await link.request(
+        "composer.finish",
+        { token, sent },
+        { timeoutMs: remaining() + 300 },
+      )
+    } finally {
+      if (!sent) {
+        await link
+          .request("composer.finish", { token, sent: false }, { timeoutMs: 300 })
+          .catch(() => undefined)
+      }
+    }
+  }
   /** The `$.command.run` calls whose rows are still to come, oldest first. A run is here from
    *  the call going out until the rows it claims have been read or the waits for them have
    *  passed, so this holds what a person has running and nothing else. */
@@ -399,7 +479,38 @@ export function modSession(options: ModSessionOptions): ModSession {
 
   return {
     connected: () => link.connected(),
+    stopState,
+    async armStop(args, timeoutMs) {
+      const result = await link.request("session.withdraw", args, { timeoutMs })
+      return result.armed
+    },
+    cancelStop(token) {
+      void link
+        .request("session.withdraw-cancel", { token }, { timeoutMs: 500 })
+        .catch(() => undefined)
+    },
+    watchStopEvents(report) {
+      stopListeners.add(report)
+      if (lastStopEvent !== undefined) report(lastStopEvent)
+      return () => {
+        stopListeners.delete(report)
+      }
+    },
+    refreshStopState() {
+      const revision = turnRevision
+      void stopState().then(
+        (state) => {
+          if (revision === turnRevision) reportStopEvent({ kind: "state", state })
+        },
+        () => {
+          if (revision === turnRevision) reportStopEvent({ kind: "state", state: undefined })
+        },
+      )
+    },
     observe(event) {
+      if (event.kind === "hello" || event.kind === "turn-start" || event.kind === "turn-complete") {
+        reportStopEvent(event)
+      }
       if (event.kind !== "append") return
       // Every row of the `command` door is read, and `commandRow` says whose it is: a row a
       // run this session made claimed, or a row of a command a person typed at their own
@@ -422,7 +533,7 @@ export function modSession(options: ModSessionOptions): ModSession {
       const answer = await written({ kind: "card", text }, content, eventId)
       if (answer.deny !== undefined) throw new Error(`the session refused the card: ${answer.deny}`)
     },
-    async deliver({ text, messageId, content, eventId, failed }) {
+    async deliver({ text, messageId, content, eventId, failed, recordRecovered }) {
       let answer: ModCallResults["session.message"]
       try {
         answer = await written({ kind: "person", messageId, text }, content, eventId)
@@ -435,7 +546,35 @@ export function modSession(options: ModSessionOptions): ModSession {
         throw error
       }
       if (answer.deny !== undefined) {
-        const refusal = new Error(`the session dropped the prompt: ${answer.deny}`)
+        let reason = answer.deny
+        if (
+          answer.as === "prompt" &&
+          reason === HOST_STOPPED &&
+          recordRecovered !== undefined &&
+          !text.startsWith("/")
+        ) {
+          if (content.length !== 1) {
+            throw new ComposerSendRefused("guarded composer recovery takes only the Dispatch text")
+          }
+          try {
+            const result = await recover({
+              kind: "prompt",
+              marker: `${RECOVERY_MARKER_PREFIX}${randomUUID()}`,
+              text,
+              messageId,
+              ...(eventId === undefined ? {} : { eventId }),
+            })
+            if (result.kind === "prompt") {
+              await recordRecovered(result.uuid)
+              return undefined
+            }
+            reason = result.kind === "refused" ? result.reason : "the guarded prompt wrote no row"
+          } catch (error) {
+            reason = messageFor(error)
+          }
+          throw new ComposerSendRefused(reason)
+        }
+        const refusal = new Error(`the session dropped the prompt: ${reason}`)
         // A prompt the session dropped is the person's to be told about: their own words were
         // refused, and Dispatch is where they are waiting. A row it refused is this server's
         // failure to write, and the frame is left for Envoy to send again.
@@ -451,7 +590,7 @@ export function modSession(options: ModSessionOptions): ModSession {
     appendedRow,
     runsCommandRow,
     runsUnreadPrompt,
-    async runCommand(command, args) {
+    async runCommand(command, args, dispatchLine) {
       const run: CommandRun = { claiming: false }
       commandRuns.push(run)
       let result: ModCallResults["command.run"]
@@ -464,6 +603,16 @@ export function modSession(options: ModSessionOptions): ModSession {
       } catch (error) {
         endRun(run)
         throw error
+      }
+      if (result.stopped === true) {
+        endRun(run)
+        if (dispatchLine === undefined || options.pane === undefined) throw new Error(HOST_STOPPED)
+        const recovered = await recover({ kind: "command", text: dispatchLine, command, args })
+        if (recovered.kind === "refused") throw new Error(recovered.reason)
+        if (recovered.kind !== "command") {
+          throw new Error("Claude Code did not run the guarded command")
+        }
+        return resultOutput(recovered.output) ?? ""
       }
       // The run's own rows are still to come: measured on live Claude Code 2.1.310
       // (INFRA-1026), a `/model haiku` answered at 08:14:06.839 and its caveat, echo and

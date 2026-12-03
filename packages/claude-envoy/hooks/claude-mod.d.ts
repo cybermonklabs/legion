@@ -273,6 +273,16 @@ declare module "claude-code" {
     | { readonly text: string; readonly drop?: undefined }
     | { readonly drop: string; readonly text?: undefined }
 
+  export type PromptBox = { readonly text: string; readonly cursor: number }
+  export type PromptFilled = PromptBox & { readonly isFilled: boolean }
+  export type PromptSubmitInput = {
+    readonly text: string
+    readonly origin: { readonly kind: string }
+    readonly turnId?: string
+    readonly command?: unknown
+    readonly attachments?: readonly unknown[]
+  }
+
   /** The argument of `$.command.run`. */
   export type CommandRunArgs = {
     readonly command: string
@@ -286,6 +296,12 @@ declare module "claude-code" {
     readonly text?: string
     /** What the model reads after the output and the person never sees. */
     readonly context?: readonly string[]
+  }
+
+  export type CommandRunInput = {
+    readonly command: string
+    readonly args: string
+    readonly origin: { readonly kind: string }
   }
 
   /** Where a command comes from. */
@@ -399,6 +415,8 @@ declare module "claude-code" {
     readonly prompt: {
       /** Submits a prompt; resolves once its turn ended. */
       submit: (input: PromptSubmitArgs) => Promise<PromptSubmitResult>
+      read: () => Promise<PromptBox>
+      fill: (input: PromptBox) => Promise<PromptFilled>
     }
     readonly command: {
       list: () => Promise<CommandInfo[]>
@@ -482,6 +500,32 @@ declare module "claude-code" {
         e: TurnStepInput,
         next: (e: TurnStepInput) => HookStream<TurnStepChunk, TurnStepResult>,
       ) => AsyncGenerator<TurnStepChunk, TurnStepResult | undefined>,
+    ): void
+    (
+      pattern: "prompt.submit",
+      hook: (
+        $: EngineInterface,
+        e: PromptSubmitInput,
+        next: (e: PromptSubmitInput) => Promise<PromptSubmitResult>,
+      ) => Promise<PromptSubmitResult>,
+    ): {
+      catch: (
+        hook: (
+          $: EngineInterface,
+          e: PromptSubmitInput,
+          next: ((e: PromptSubmitInput) => Promise<PromptSubmitResult>) & {
+            readonly called: boolean
+          },
+        ) => Promise<PromptSubmitResult> | PromptSubmitResult,
+      ) => void
+    }
+    (
+      pattern: "command.run",
+      hook: (
+        $: EngineInterface,
+        e: CommandRunInput,
+        next: (e: CommandRunInput) => Promise<CommandRunResult>,
+      ) => Promise<CommandRunResult>,
     ): void
     (
       pattern: "session.append",

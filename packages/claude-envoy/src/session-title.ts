@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs"
 import { basename } from "node:path"
 import { isAncestor } from "@legion/envoy-client/process-ancestry"
 import { tmuxServer } from "@legion/envoy-client/tmux-server"
@@ -84,14 +85,23 @@ function visible(value: string): boolean {
  * tab-separated, and tmux prints a tab as `_` to a client that has neither `TMUX` nor a UTF-8
  * locale in its environment; the daemon's `utf8Argv` passes it for the same reason.
  */
-export async function queryTmux(
+export function queryTmux(
   socket: string,
   pane: string,
   format: string,
 ): Promise<string | undefined> {
+  return runTmux(socket, ["display-message", "-p", "-t", pane, format])
+}
+
+async function runTmux(
+  socket: string,
+  args: readonly string[],
+  signal?: AbortSignal,
+): Promise<string | undefined> {
+  if (signal?.aborted === true) return undefined
   let child: Bun.Subprocess<"ignore", "pipe", "ignore">
   try {
-    child = Bun.spawn(["tmux", "-u", "-S", socket, "display-message", "-p", "-t", pane, format], {
+    child = Bun.spawn(["tmux", "-u", "-S", socket, ...args], {
       stdin: "ignore",
       stdout: "pipe",
       stderr: "ignore",
@@ -102,7 +112,7 @@ export async function queryTmux(
   }
   const reader = child.stdout.getReader()
   const expired = Promise.withResolvers<undefined>()
-  const timer = setTimeout(() => {
+  const cancel = (): void => {
     // A `tmux` that ignores SIGTERM (a wrapper script) would hold the server's start past the
     // bound; SIGKILL cannot be ignored. A grandchild it leaves behind (the wrapper's own command)
     // can still hold the pipe open, so the pipe is not waited for, and the read is cancelled: a
@@ -110,7 +120,9 @@ export async function queryTmux(
     child.kill("SIGKILL")
     reader.cancel().catch(() => undefined)
     expired.resolve(undefined)
-  }, TMUX_TIMEOUT_MS)
+  }
+  const timer = setTimeout(cancel, TMUX_TIMEOUT_MS)
+  signal?.addEventListener("abort", cancel, { once: true })
   const answered = (async () => {
     const decoder = new TextDecoder()
     let answer = ""
@@ -124,6 +136,7 @@ export async function queryTmux(
     return await Promise.race([answered, expired.promise])
   } finally {
     clearTimeout(timer)
+    signal?.removeEventListener("abort", cancel)
   }
 }
 
@@ -154,6 +167,106 @@ export async function tmuxPaneTitle(
     return `${session}:${window}`
   }
   return /^[0-9]+$/.test(session) ? undefined : session
+}
+
+const PANE_INPUT_FORMAT =
+  "#{pid}\t#{pane_id}\t#{pane_pid}\t#{pane_in_mode}\t#{pane_current_command}"
+
+export interface TmuxPaneInput {
+  /** Check the same server, pane ancestry, mode and foreground that a write requires. */
+  verify(): Promise<void>
+  /** Return false when the caller's final check refused; otherwise send once or throw. */
+  key(
+    key: "Escape" | "Enter",
+    ready: () => Promise<boolean>,
+    signal?: AbortSignal,
+  ): Promise<boolean>
+}
+
+/** On Linux tmux names the foreground process group leader, not necessarily Claude's executable.
+ * A native Claude launched by bunx shares bunx's group. Only accept that actual group's command
+ * and reject a different foreground group when the kernel exposes it. */
+function claudeForeground(): string | undefined {
+  try {
+    const stat = readFileSync(`/proc/${process.ppid}/stat`, "utf8")
+    const [, , group, , , foreground] = stat.slice(stat.lastIndexOf(")") + 2).split(" ")
+    if (group === undefined || !/^[1-9]\d*$/u.test(group)) return undefined
+    if (Number(foreground) > 0 && foreground !== group) return undefined
+    const argv0 = readFileSync(`/proc/${group}/cmdline`, "utf8").split("\0", 1)[0]
+    return argv0 === undefined ? undefined : basename(argv0)
+  } catch {
+    return undefined
+  }
+}
+
+export function tmuxPaneInput(
+  environment: SessionTitleEnvironment,
+  sources: {
+    readonly ownPane?: (pid: string) => boolean
+    readonly foreground?: () => string | undefined
+  } = {},
+): TmuxPaneInput | undefined {
+  const { socket, serverPid } = tmuxServer(configuredValue(environment.TMUX))
+  const pane = configuredValue(environment.TMUX_PANE)
+  if (
+    socket === "" ||
+    !/^[1-9]\d*$/u.test(serverPid) ||
+    pane === undefined ||
+    !/^%\d+$/u.test(pane)
+  ) {
+    return undefined
+  }
+  const ownPane = sources.ownPane ?? isAncestor
+  const foreground = sources.foreground ?? claudeForeground
+  const inspect = async (signal?: AbortSignal): Promise<{ pid: string; command: string }> => {
+    const answer = await runTmux(
+      socket,
+      ["display-message", "-p", "-t", pane, PANE_INPUT_FORMAT],
+      signal,
+    )
+    const [pid, id, panePid, mode, command] = answer?.trimEnd().split("\t") ?? []
+    if (
+      pid !== serverPid ||
+      id !== pane ||
+      panePid === undefined ||
+      !/^[1-9]\d*$/u.test(panePid) ||
+      !ownPane(panePid)
+    ) {
+      throw new Error("tmux did not verify this session's pane and server")
+    }
+    if (mode !== "0") throw new Error("the tmux pane is in a mode")
+    if (command === undefined || !/^[a-zA-Z0-9_.+-]+$/u.test(command) || foreground() !== command) {
+      throw new Error("Claude Code's process group is not in the tmux pane's foreground")
+    }
+    return { pid: panePid, command }
+  }
+  return {
+    async verify() {
+      await inspect()
+    },
+    async key(key, ready, signal) {
+      const { pid, command } = await inspect(signal)
+      if (!(await ready()) || signal?.aborted === true) return false
+      if (foreground() !== command) throw new Error("the tmux pane's foreground changed")
+      // Run the last identity, mode and foreground checks on the server, in the same tmux
+      // command queue as send-keys. Only the fixed key and checked format fields go into it.
+      const guard = `#{&&:#{==:#{pid},${serverPid}},#{&&:#{==:#{pane_id},${pane}},#{&&:#{==:#{pane_pid},${pid}},#{&&:#{==:#{pane_in_mode},0},#{==:#{pane_current_command},${command}}}}}}`
+      const result = await runTmux(
+        socket,
+        [
+          "if-shell",
+          "-F",
+          "-t",
+          pane,
+          guard,
+          `send-keys -t ${pane} ${key} ; display-message -p -t ${pane} sent`,
+        ],
+        signal,
+      )
+      if (result?.trim() !== "sent") throw new Error("tmux did not write to the verified pane")
+      return true
+    },
+  }
 }
 
 /** A name the user gave the session (`claude -n`, `--name`, `/rename`), as recorded for

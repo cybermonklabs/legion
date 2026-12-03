@@ -11,3 +11,37 @@ The channel-server process mints one client instance id when it starts and sends
 Its bundles inline `@legion/cipher-client` with the rest of the workspace, so the bundled `dispatch` command, `envoy-send` and the channel server all take a Dispatch or listener credential from the secrets broker when no bearer is configured; `scripts/build-inputs.txt` lists that package, since a change there changes this build.
 
 Its Dispatch requests name it in their `User-Agent`. They still call `/api/v1`, which Dispatch deprecates from the first `legion-envoy` release that carries pull request #4274, the release that first serves `/api/v2`.
+
+## Stop in an interactive tmux pane
+
+The Legion bridge takes precedence, even when its process has `TMUX` set.
+Outside the bridge, the channel server reads the mod's interactive flag and main-loop turn ID, including on reconnect.
+It checks the tmux server PID and the pane's initial PID against its own ancestry, and verifies the pane mode and foreground before sending one bounded Esc.
+The direct Claude Code launch reports `claude`; a bunx launch reports `bunx`, the leader of the process group the native Claude process shares.
+The channel server checks the group rather than requiring the foreground command name to equal Claude's executable name.
+The pane and turn checks are separate: tmux has no turn-aware key API, so physical terminal input can start a different turn in the gap between the mod's final check and the key.
+On Claude Code 2.1.310, one Esc aborted an AskUserQuestion turn and stopped a foreground Bash tool, but did not abort a permission prompt or a turn in Vim insert mode.
+An early Esc aborted the mod's submitted prompt with an empty composer in the measured run.
+The channel server uses the matching `turn.complete`, not tmux's exit code, to settle Stop and reports a stop that did not take within three seconds.
+
+The existing channel queue reserves room before asking Dispatch to accept a person's message.
+Together with unread rows the mod already owns, including across a channel server restart, it allows at most 100 distinct Dispatch messages that Stop can withdraw.
+A model request releases the slot for a row it reads; a refusal or confirmed withdrawal also releases it.
+When the target turn ends aborted, the mod leaves the unread person rows out of its pointer prompt and appends one withdrawal note during `turn.complete`.
+A natural end or an unsuccessful stop does not withdraw those rows.
+New Dispatch messages wait until the note append has finished.
+
+On Claude Code 2.1.310, a turn already queued by a person at the physical terminal could start before the completion hook's append and send its first request without the note.
+Neither delaying `turn.start` nor delaying `turn.step` prevented that.
+Appending before Esc did not solve it: when the old turn ended naturally, the next request could carry a premature withdrawal note before a correction could be appended.
+The ordering guarantee applies to the next Send from Dispatch, not to physical terminal input already queued by Claude Code.
+
+After Esc, Claude Code 2.1.310 refuses mod prompts and commands with its stopped-session reason until it receives composer input.
+Only that exact refusal on a person's Dispatch Send can trigger guarded Enter in an idle mod and verified pane.
+For a prompt, the mod saves the draft and cursor, fills a unique marker, and rewrites only its exact composer submission to the Dispatch body.
+The marker is not a conversation row; the channel acknowledges the Send only after the exact Claude row is attributed to the Dispatch message.
+This preserves literal file references, leading `!` and `#`, and multiline text without invoking composer expansion.
+Slash messages stay on the command route: after the exact stopped refusal the mod fills the command itself and returns the composer command hook's output.
+The mod restores the saved draft and cursor without overwriting a changed composer.
+An agent card never uses the keyboard: a stopped refusal of its pointer prompt leaves the card unread until the person's next request in tmux.
+Behind the Legion bridge, an agent's message can start the next turn.

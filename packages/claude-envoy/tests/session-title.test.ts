@@ -1,10 +1,17 @@
 import { expect, test } from "bun:test"
 import { execFileSync } from "node:child_process"
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { skipWithout } from "@legion/test-fixtures/host-tools"
-import { queryTmux, sessionTitle, type TmuxQuery, tmuxPaneTitle } from "../src/session-title"
+import {
+  queryTmux,
+  sessionTitle,
+  type TmuxQuery,
+  tmuxPaneInput,
+  tmuxPaneTitle,
+} from "../src/session-title"
+import { waitFor } from "./channel-session-harness"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const SESSION_ID = "3084299d-32a7-41a3-ba9b-f61675b03b8d"
@@ -461,3 +468,64 @@ test("queryTmux is bounded even by a tmux that ignores SIGTERM", () => {
     rmSync(directory, { recursive: true, force: true })
   }
 })
+
+test.skipIf(withoutTmux)(
+  "Esc reaches only the verified live foreground pane, never copy mode or another server",
+  async () => {
+    const directory = mkdtempSync(join(SOCKET_ROOT, "stop-tmux-"))
+    const socket = join(directory, "tmux.sock")
+    const ready = join(directory, "ready")
+    const bytes = join(directory, "bytes")
+    const receive = `
+    import { appendFileSync, writeFileSync } from "node:fs"
+    process.stdin.setRawMode(true)
+    process.stdin.on("data", data => appendFileSync(${JSON.stringify(bytes)}, data))
+    writeFileSync(${JSON.stringify(ready)}, "")
+  `
+    const tmux = (...args: string[]): string =>
+      execFileSync("tmux", ["-S", socket, ...args], { encoding: "utf8" })
+    tmux("-f", "/dev/null", "new-session", "-d", "-s", "probe", process.execPath, "-e", receive)
+    try {
+      await waitFor(async () => existsSync(ready), "the foreground process to enter raw mode")
+      const pane = tmux("display-message", "-p", "#{pane_id}").trim()
+      const pid = tmux("display-message", "-p", "#{pid}").trim()
+      const panePid = tmux("display-message", "-p", "#{pane_pid}").trim()
+      const env = { TMUX: `${socket},${pid},0`, TMUX_PANE: pane }
+      const sources = {
+        ownPane: (candidate: string) => candidate === panePid,
+        foreground: () => "bun",
+      }
+      const input = tmuxPaneInput(env, sources)
+      if (input === undefined) throw new Error("expected a tmux pane")
+      const another = tmuxPaneInput({ ...env, TMUX: `${socket},1,0` }, sources)
+      await expect(another?.key("Escape", async () => true)).rejects.toThrow("pane and server")
+      const notOurs = tmuxPaneInput(env, { ...sources, ownPane: () => false })
+      await expect(notOurs?.key("Escape", async () => true)).rejects.toThrow("pane and server")
+      const background = tmuxPaneInput(env, { ...sources, foreground: () => "claude" })
+      await expect(background?.key("Escape", async () => true)).rejects.toThrow("foreground")
+      tmux("copy-mode", "-t", pane)
+      await expect(input.key("Escape", async () => true)).rejects.toThrow("in a mode")
+      expect(tmux("display-message", "-p", "#{pane_in_mode}").trim()).toBe("1")
+      tmux("send-keys", "-X", "-t", pane, "cancel")
+      await expect(
+        input.key("Escape", async () => {
+          tmux("copy-mode", "-t", pane)
+          return true
+        }),
+      ).rejects.toThrow("did not write")
+      expect(tmux("display-message", "-p", "#{pane_in_mode}").trim()).toBe("1")
+      tmux("send-keys", "-X", "-t", pane, "cancel")
+      expect(await input.key("Escape", async () => false)).toBe(false)
+      expect(await input.key("Escape", async () => true)).toBe(true)
+      tmux("send-keys", "-t", pane, "-l", "x")
+      await waitFor(
+        async () => existsSync(bytes) && readFileSync(bytes).at(-1) === 0x78,
+        "the foreground process to receive the trailing x",
+      )
+      expect([...readFileSync(bytes)]).toEqual([0x1b, 0x78])
+    } finally {
+      tmux("kill-server")
+      rmSync(directory, { recursive: true, force: true })
+    }
+  },
+)

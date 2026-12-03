@@ -6,11 +6,13 @@ import { legacyAgentSubject } from "@legion/contracts"
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { restoreEnvironment } from "@legion/test-fixtures/environment"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
-import { createClaudeStop } from "../src/claude-stop"
+import type { ModCallArguments, ModCallName, ModCallResults } from "../hooks/mod-protocol"
+import { createClaudeStop, type StopQueueMark } from "../src/claude-stop"
 import { createChannelDelivery } from "../src/envoy-channel-server"
 import { createInboxNotifier } from "../src/legion-inbox"
-import { modSession } from "../src/mod-session"
+import { type ModStopEvent, type ModStopSession, modSession } from "../src/mod-session"
 import { SessionIdentity } from "../src/session-identity"
+import type { TmuxPaneInput } from "../src/session-title"
 import { createUserTurnRouter, type UserTurnRouterOptions } from "../src/user-turn-router"
 import { userTurnState } from "../src/user-turn-state"
 import { settled } from "./channel-session-harness"
@@ -299,7 +301,10 @@ test("the person's messages waiting in claude-envoy's own queue when the stop ca
     })
     expect(await Promise.all(waiting)).toEqual([false, false, false])
 
-    for (const [index, id] of [[2, "event-5"], [3, "event-6"]] as const) {
+    for (const [index, id] of [
+      [2, "event-5"],
+      [3, "event-6"],
+    ] as const) {
       const request = await rig.next(index)
       expect(request.line.id).toBe(id)
       expect(request.line.message).toBeUndefined()
@@ -335,7 +340,9 @@ test("they go on in order when there was nothing to stop, or the stop did not ta
       await settled()
       expect(rig.requests).toHaveLength(2)
       stop.answer(answer)
-      expect((await interrupted).outcome).toBe(answer.outcome === "nothing" ? "nothing" : "cannot_stop")
+      expect((await interrupted).outcome).toBe(
+        answer.outcome === "nothing" ? "nothing" : "cannot_stop",
+      )
       for (const sequence of [2, 3, 4]) {
         const request = await rig.next(sequence)
         expect(request.line.message).toBe(messageId(sequence))
@@ -358,12 +365,18 @@ test("a message that arrives after the stop is not withdrawn", async () => {
     const stop = await rig.next(1)
     const after = rig.delivery.enqueue(send(3))
     stop.answer({ ok: true, outcome: "stopped", withdrawn: [messageId(1)] })
-    expect(await interrupted).toEqual({ outcome: "stopped", withdrawn: [messageId(1), messageId(2)] })
+    expect(await interrupted).toEqual({
+      outcome: "stopped",
+      withdrawn: [messageId(1), messageId(2)],
+    })
     expect(await before).toBe(false)
     active.answer({ ok: false, code: "withdrawn" })
     expect(await first).toBe(false)
     const next = await rig.next(2)
-    expect(next.line).toMatchObject({ content: `Dispatch stored ${messageId(3)}`, message: messageId(3) })
+    expect(next.line).toMatchObject({
+      content: `Dispatch stored ${messageId(3)}`,
+      message: messageId(3),
+    })
     next.answer({ ok: true })
     expect(await after).toBe(true)
   } finally {
@@ -444,7 +457,10 @@ test("the bridge refuses the 101st queued person message before acceptance, name
     const waiting = Array.from({ length: 99 }, (_, index) => rig.delivery.enqueue(send(index + 2)))
     expect(await rig.delivery.enqueue(send(101))).toBe(false)
     expect(rig.replies).toEqual([
-      { id: messageId(101), error: expect.stringMatching(/100 queued messages.*send again.*space/i) },
+      {
+        id: messageId(101),
+        error: expect.stringMatching(/100 queued messages.*send again.*space/i),
+      },
     ])
     expect(rig.requests).toHaveLength(3)
     expect(rig.accepted).toEqual([201, 202, 1].map(messageId))
@@ -469,4 +485,252 @@ test("the bridge refuses the 101st queued person message before acceptance, name
   } finally {
     rig.close()
   }
+})
+
+function terminalStop(
+  input: {
+    readonly mark?: () => StopQueueMark
+    readonly key?: TmuxPaneInput["key"]
+    readonly interactive?: boolean
+    readonly connected?: boolean
+    readonly verify?: TmuxPaneInput["verify"]
+  } = {},
+) {
+  const watchers = new Set<(event: ModStopEvent) => void>()
+  const armed = Promise.withResolvers<ModCallArguments["session.withdraw"]>()
+  const keyed = Promise.withResolvers<void>()
+  const keys: string[] = []
+  const cancellations: string[] = []
+  const logs: string[] = []
+  let state = { interactive: input.interactive ?? true, idle: false, turnId: TURN, unread: [] }
+  const mod: ModStopSession = {
+    connected: () => input.connected ?? true,
+    stopState: async () => state,
+    armStop: async (args) => {
+      if (args.turnId !== state.turnId) return false
+      armed.resolve(args)
+      return true
+    },
+    cancelStop: (token) => {
+      cancellations.push(token)
+    },
+    watchStopEvents: (report) => {
+      watchers.add(report)
+      report({ kind: "state", state })
+      return () => {
+        watchers.delete(report)
+      }
+    },
+  }
+  const pane: TmuxPaneInput = {
+    verify: input.verify ?? (async () => undefined),
+    key:
+      input.key ??
+      (async (key, ready) => {
+        if (!(await ready())) return false
+        keys.push(key)
+        keyed.resolve()
+        return true
+      }),
+  }
+  const stop = createClaudeStop({
+    inboxSocket: undefined,
+    stopSocket: undefined,
+    markWaiting: input.mark ?? (() => ({ finish: () => [] })),
+    sessionId: () => SESSION,
+    log: (line) => logs.push(line),
+    tmux: { mod, pane },
+  })
+  return {
+    stop,
+    keys,
+    cancellations,
+    logs,
+    armed: armed.promise,
+    keyed: keyed.promise,
+    move(nextTurn: string) {
+      state = { ...state, turnId: nextTurn }
+      for (const report of watchers) report({ kind: "turn-start", turnId: nextTurn })
+    },
+    complete(event: Omit<Extract<ModStopEvent, { kind: "turn-complete" }>, "kind" | "turnId">) {
+      for (const report of watchers) report({ kind: "turn-complete", turnId: TURN, ...event })
+    },
+  }
+}
+
+test("tmux Stop requires an interactive reachable mod and a verified pane, and watches the turn after server restart", async () => {
+  const terminal = terminalStop()
+  const turns: unknown[] = []
+  const dispose = terminal.stop.watchTurns?.((turn) => turns.push(turn))
+  await settled()
+  expect(terminal.stop.capability).toEqual({ stoppable: true, path: "tmux" })
+  expect(turns).toContainEqual({ running: true, turn: TURN })
+  dispose?.()
+  for (const unusable of [
+    terminalStop({ connected: false }),
+    terminalStop({ interactive: false }),
+    terminalStop({
+      verify: async () => {
+        throw new Error("not this process's pane")
+      },
+    }),
+  ]) {
+    await settled()
+    expect(unusable.stop.capability).toMatchObject({ stoppable: false, reason: expect.any(String) })
+  }
+})
+
+test("a stale turn gets no Esc, including a turn that ends during pane verification", async () => {
+  const terminal = terminalStop()
+  expect(await terminal.stop.stopTurn("another-turn")).toEqual({ outcome: "nothing" })
+  expect(terminal.keys).toEqual([])
+  const checked = Promise.withResolvers<void>()
+  const resume = Promise.withResolvers<void>()
+  const raced = terminalStop({
+    key: async (_, ready) => {
+      checked.resolve()
+      await resume.promise
+      if (await ready()) throw new Error("stale Esc must not reach tmux")
+      return false
+    },
+  })
+  const stop = raced.stop.stopTurn(TURN)
+  await checked.promise
+  raced.complete({ stopReason: "answer" })
+  raced.move("another-turn")
+  resume.resolve()
+  expect(await stop).toEqual({ outcome: "nothing" })
+})
+
+test("a tmux stop joins another press, sends one Esc, and waits for the exact aborted completion", async () => {
+  const terminal = terminalStop()
+  const stop = terminal.stop.stopTurn(TURN)
+  expect(terminal.stop.stopTurn(TURN)).toBe(stop)
+  await terminal.keyed
+  const { token } = await terminal.armed
+  let answered = false
+  void stop.then(() => {
+    answered = true
+  })
+  await settled()
+  expect(terminal.keys).toEqual(["Escape"])
+  expect(answered).toBe(false)
+  terminal.complete({ stopReason: "aborted", stop: { token, withdrawn: [messageId(10)] } })
+  expect(await stop).toEqual({ outcome: "stopped", withdrawn: [messageId(10)] })
+  expect(terminal.logs[0]).toContain('"path":"tmux"')
+})
+
+test("a tmux stop whose turn ends naturally or whose key fails restores its marks", async () => {
+  const finishes: boolean[] = []
+  const mark = () => ({
+    finish: (stopped: boolean) => {
+      finishes.push(stopped)
+      return []
+    },
+  })
+  const terminal = terminalStop({ mark })
+  const stop = terminal.stop.stopTurn(TURN)
+  await terminal.keyed
+  terminal.complete({ stopReason: "answer" })
+  expect(await stop).toEqual({ outcome: "nothing" })
+  const failed = terminalStop({
+    mark,
+    key: async (_, ready) => {
+      expect(await ready()).toBe(true)
+      throw new Error("the pane went into copy mode")
+    },
+  })
+  expect(await failed.stop.stopTurn(TURN)).toEqual({
+    outcome: "cannot_stop",
+    reason: "the pane went into copy mode",
+  })
+  expect(failed.cancellations).toEqual([(await failed.armed).token])
+  expect(finishes).toEqual([false, false])
+})
+
+test("a tmux stop without a completion answers cannot_stop within three seconds and does not send another Esc", async () => {
+  jest.useFakeTimers()
+  try {
+    const terminal = terminalStop()
+    const stop = terminal.stop.stopTurn(TURN)
+    await terminal.keyed
+    jest.advanceTimersByTime(3_000)
+    expect(await stop).toMatchObject({
+      outcome: "cannot_stop",
+      reason: expect.stringContaining("runs on"),
+    })
+    expect(terminal.keys).toEqual(["Escape"])
+    expect(terminal.logs[0]).toContain('"outcome":"not_taken"')
+    expect(terminal.cancellations).toEqual([(await terminal.armed).token])
+  } finally {
+    jest.useRealTimers()
+  }
+})
+
+test("tmux counts the mod's unread rows after server reconnect, refuses 101 before accept, and holds the next Send until the note", async () => {
+  const rows = Array.from({ length: 99 }, (_, index) => messageId(index + 1))
+  const accepted: string[] = []
+  const refused: string[] = []
+  const session = modSession({
+    link: {
+      connected: () => true,
+      request: async <N extends ModCallName>(call: N, args: ModCallArguments[N]) => {
+        if (call !== "session.message") throw new Error(`unexpected call: ${call}`)
+        const { message } = args as ModCallArguments["session.message"]
+        if (message.kind !== "person") throw new Error("expected a person")
+        rows.push(message.messageId)
+        return { as: "row", uuid: `row-${message.messageId}` } as ModCallResults[N]
+      },
+    },
+    warn: () => undefined,
+  })
+  const reply: UserTurnRouterOptions["reply"] = async (message, result) => {
+    expect(result.error).toMatch(/100 queued messages/)
+    refused.push(message.id)
+  }
+  const router = createUserTurnRouter({
+    state: userTurnState(join(scratch(), "turns.json"), { handled: [], rows: [] }),
+    sessionId: () => SESSION,
+    session,
+    dispatch: async () =>
+      ({
+        acceptMessageDelivery: async (id: string) => {
+          accepted.push(id)
+          return { message_id: id, body: `Dispatch stored ${id}`, delivery: "steer" }
+        },
+      }) as unknown as DispatchClient,
+    reply,
+    warn: () => undefined,
+    effortPicked: () => undefined,
+    refreshSettings: () => undefined,
+  })
+  const delivery = createChannelDelivery({
+    identity: new SessionIdentity(SESSION, process.cwd()),
+    notifier: {
+      notification: async () => {
+        throw new Error("not a card")
+      },
+    },
+    router: () => router,
+    unreadPersonMessages: async () => [...rows],
+    reply,
+    stderr: () => undefined,
+  })
+  expect(await delivery.enqueueWithOutcome(send(100))).toBe(true)
+  expect(await delivery.enqueueWithOutcome(send(101))).toBe("refused")
+  expect(accepted).toEqual([messageId(100)])
+  expect(refused).toEqual([messageId(101)])
+  const terminal = terminalStop({ mark: delivery.markWaitingPersonMessages })
+  const stop = terminal.stop.stopTurn(TURN)
+  await terminal.keyed
+  const { token } = await terminal.armed
+  const after = delivery.enqueueWithOutcome(send(102))
+  await settled()
+  expect(accepted).toHaveLength(1)
+  const withdrawn = rows.splice(0)
+  terminal.complete({ stopReason: "aborted", stop: { token, withdrawn } })
+  expect(await stop).toEqual({ outcome: "stopped", withdrawn })
+  expect(withdrawn).toHaveLength(100)
+  expect(await after).toBe(true)
+  expect(accepted).toEqual([100, 102].map(messageId))
 })

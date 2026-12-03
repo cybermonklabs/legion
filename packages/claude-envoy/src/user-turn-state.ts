@@ -96,15 +96,17 @@ export interface UserTurnState {
 export function userTurnState(file: string, restored: UserTurnStateFile): UserTurnState {
   const handled = new Set(restored.handled)
   const rows = new Map(restored.rows.map(({ row, message_id }) => [row, message_id]))
-  let writing: Promise<void> = Promise.resolve()
+  let lastWrite: Promise<void> = Promise.resolve()
+  let settled = lastWrite
 
   const write = (): Promise<void> => {
     const state: UserTurnStateFile = {
       handled: [...handled].slice(-HANDLED_ATTEMPTS_MAX),
       rows: [...rows].slice(-DELIVERED_ROWS_MAX).map(([row, message_id]) => ({ row, message_id })),
     }
-    const run = writing.then(() => writeAtomicStateFile(file, `${JSON.stringify(state)}\n`))
-    writing = run.catch(() => undefined)
+    const run = settled.then(() => writeAtomicStateFile(file, `${JSON.stringify(state)}\n`))
+    lastWrite = run
+    settled = run.catch(() => undefined)
     return run
   }
 
@@ -118,12 +120,12 @@ export function userTurnState(file: string, restored: UserTurnStateFile): UserTu
     delivered(row, messageId) {
       // The router records the same pair twice by design - the append event the session reported
       // and the call that delivered it, whichever wins - and the second call has nothing to add.
-      // The write already running is the one putting this pair in place, so it is what resolves.
-      if (rows.get(row) === messageId) return writing
+      // Both callers see the actual write result, including a failure to persist the row.
+      if (rows.get(row) === messageId) return lastWrite
       rememberBoundedEntry(rows, row, messageId, DELIVERED_ROWS_MAX)
       return write()
     },
-    idle: () => writing,
+    idle: () => settled,
   }
 }
 

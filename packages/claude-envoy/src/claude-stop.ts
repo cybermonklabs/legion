@@ -1,5 +1,11 @@
+import { randomUUID } from "node:crypto"
 import { messageFor } from "@legion/envoy-client/errors"
 import { type BridgeStopOutcome, type BridgeTurn, stopTurn, watchTurns } from "./legion-inbox"
+import type { ModStopSession } from "./mod-session"
+import type { TmuxPaneInput } from "./session-title"
+
+const TMUX_STOP_MS = 3_000
+const NOT_TAKEN = "Claude Code did not end the turn after the interrupt; the turn runs on."
 
 export type ClaudeStopOutcome =
   | { readonly outcome: "stopped"; readonly withdrawn: readonly string[] }
@@ -7,11 +13,13 @@ export type ClaudeStopOutcome =
   | { readonly outcome: "cannot_stop"; readonly reason: string }
 
 export type ClaudeStopCapability =
-  | { readonly stoppable: true; readonly path: "bridge" }
+  | { readonly stoppable: true; readonly path: "bridge" | "tmux" }
   | { readonly stoppable: false; readonly reason: string }
 
 /** One press's snapshot of person messages still waiting in the channel queue. */
 export interface StopQueueMark {
+  /** Captured ids, in delivery order, after their admission decisions are known. */
+  ids?(): Promise<readonly string[]>
   /** Releases the marks, withdrawing the captured messages only if the turn stopped. */
   finish(stopped: boolean): readonly string[]
 }
@@ -27,6 +35,7 @@ export interface ClaudeStop {
 export interface ClaudeStopHost {
   readonly inboxSocket: string | undefined
   readonly stopSocket: string | undefined
+  readonly tmux?: { readonly pane: TmuxPaneInput; readonly mod: ModStopSession }
   /** The bridge's result, delivered once per stop, not once per joined caller. */
   readonly bridgeSettled?: (outcome: BridgeStopOutcome["outcome"]) => void
 }
@@ -35,16 +44,17 @@ export function bridgeSupportsStop(host: ClaudeStopHost): boolean {
   return host.inboxSocket !== undefined && host.inboxSocket === host.stopSocket
 }
 
+interface ClaudeStopOptions extends ClaudeStopHost {
+  readonly sessionId: () => string
+  readonly markWaiting: () => StopQueueMark
+  readonly log: (line: string) => void
+  readonly signal?: AbortSignal | undefined
+}
+
 /** The channel server's turn stop, separate from the server's own shutdown. */
-export function createClaudeStop(
-  host: ClaudeStopHost & {
-    readonly sessionId: () => string
-    readonly markWaiting: () => StopQueueMark
-    readonly log: (line: string) => void
-    readonly signal?: AbortSignal | undefined
-  },
-): ClaudeStop {
+export function createClaudeStop(host: ClaudeStopOptions): ClaudeStop {
   const { inboxSocket, signal } = host
+  if (inboxSocket === undefined && host.tmux !== undefined) return tmuxStop(host, host.tmux)
   const log = (
     session: string,
     turn: string,
@@ -61,7 +71,7 @@ export function createClaudeStop(
   if (inboxSocket === undefined || !bridgeSupportsStop(host)) {
     const reason =
       inboxSocket === undefined
-        ? "this Claude Code session is not behind the Legion bridge"
+        ? "this Claude Code session has no verified tmux pane and is not behind the Legion bridge"
         : "this Legion bridge does not advertise Stop for its inbox socket"
     return {
       capability: { stoppable: false, reason },
@@ -100,7 +110,7 @@ export function createClaudeStop(
     if (result.outcome === "nothing") return { outcome: "nothing" }
     return {
       outcome: "cannot_stop",
-      reason: "Claude Code did not end the turn after the interrupt; the turn runs on.",
+      reason: NOT_TAKEN,
     }
   }
 
@@ -116,5 +126,161 @@ export function createClaudeStop(
       return started
     },
     watchTurns: (report) => watchTurns(inboxSocket, report, signal),
+  }
+}
+
+function tmuxStop(host: ClaudeStopOptions, tmux: NonNullable<ClaudeStopHost["tmux"]>): ClaudeStop {
+  const { mod, pane } = tmux
+  const inFlight = new Map<string, Promise<ClaudeStopOutcome>>()
+  const watchers = new Set<(turn: BridgeTurn | undefined) => void>()
+  let current: BridgeTurn | undefined
+  let interactive = false
+  let paneReason: string | undefined = "this session's tmux pane has not been verified"
+  const update = (turn: BridgeTurn | undefined): void => {
+    current = turn
+    for (const report of watchers) report(current)
+  }
+  const verifyPane = (): void => {
+    void pane
+      .verify()
+      .then(
+        () => {
+          paneReason = undefined
+        },
+        (error: unknown) => {
+          paneReason = messageFor(error)
+        },
+      )
+      .finally(() => update(current))
+  }
+  const dispose = mod.watchStopEvents((event) => {
+    switch (event.kind) {
+      case "state":
+        interactive = event.state?.interactive === true
+        update(
+          event.state === undefined
+            ? undefined
+            : event.state.turnId === undefined
+              ? { running: false }
+              : { running: true, turn: event.state.turnId },
+        )
+        if (interactive) verifyPane()
+        break
+      case "hello":
+        interactive = event.interactive
+        if (interactive) verifyPane()
+        break
+      case "turn-start":
+        update({ running: true, turn: event.turnId })
+        if (interactive) verifyPane()
+        break
+      case "turn-complete":
+        if (current?.running === true && current.turn === event.turnId) update({ running: false })
+    }
+  })
+  host.signal?.addEventListener("abort", dispose, { once: true })
+
+  const run = async (turn: string): Promise<ClaudeStopOutcome> => {
+    const start = performance.now()
+    const session = host.sessionId()
+    const marked = host.markWaiting()
+    const token = randomUUID()
+    const deadline = Date.now() + TMUX_STOP_MS
+    const clock = new AbortController()
+    const signal =
+      host.signal === undefined ? clock.signal : AbortSignal.any([clock.signal, host.signal])
+    const expired = Promise.withResolvers<ClaudeStopOutcome>()
+    const timer = setTimeout(() => {
+      clock.abort()
+      expired.resolve({ outcome: "cannot_stop", reason: NOT_TAKEN })
+    }, TMUX_STOP_MS)
+    const remaining = (): number => Math.max(1, deadline - Date.now())
+    const completion = Promise.withResolvers<ClaudeStopOutcome>()
+    let keyAttempted = false
+    let ended = false
+    const unwatch = mod.watchStopEvents((event) => {
+      if (event.kind !== "turn-complete" || event.turnId !== turn) return
+      ended = true
+      if (!keyAttempted || event.stopReason !== "aborted" || event.stop?.token !== token) {
+        completion.resolve({ outcome: "nothing" })
+      } else if (event.stop.error !== undefined) {
+        completion.resolve({ outcome: "cannot_stop", reason: event.stop.error })
+      } else {
+        completion.resolve({ outcome: "stopped", withdrawn: event.stop.withdrawn })
+      }
+    })
+    const send = async (): Promise<ClaudeStopOutcome> => {
+      if (!mod.connected()) throw new Error("this session has no reachable Claude Code mod")
+      const state = await mod.stopState(remaining())
+      if (!state.interactive) throw new Error("the Claude Code session is not interactive")
+      if (state.turnId !== turn || ended) return { outcome: "nothing" }
+      const waiting = (await marked.ids?.()) ?? []
+      const sent = await pane.key(
+        "Escape",
+        async () => {
+          if (ended || signal.aborted || session !== host.sessionId()) return false
+          const armed = await mod.armStop({ turnId: turn, token, deadline, waiting }, remaining())
+          if (!armed || ended || signal.aborted || session !== host.sessionId()) return false
+          keyAttempted = true
+          return true
+        },
+        signal,
+      )
+      return sent ? await completion.promise : { outcome: "nothing" }
+    }
+    let outcome: ClaudeStopOutcome
+    try {
+      outcome = await Promise.race([send(), expired.promise])
+    } catch (error) {
+      outcome = ended
+        ? await completion.promise
+        : { outcome: "cannot_stop", reason: messageFor(error) }
+    } finally {
+      clock.abort()
+      clearTimeout(timer)
+      unwatch()
+    }
+    if (outcome.outcome !== "stopped") mod.cancelStop(token)
+    const waiting = marked.finish(outcome.outcome === "stopped")
+    if (outcome.outcome === "stopped") {
+      outcome = { outcome: "stopped", withdrawn: [...new Set([...outcome.withdrawn, ...waiting])] }
+    }
+    const result =
+      outcome.outcome === "cannot_stop" && outcome.reason === NOT_TAKEN
+        ? "not_taken"
+        : outcome.outcome
+    const withdrawn = outcome.outcome === "stopped" ? outcome.withdrawn : []
+    const ms = Math.round(performance.now() - start)
+    host.log(
+      `envoy-channel: stop ${JSON.stringify({ session, path: "tmux", turn, outcome: result, withdrawn, ms })}`,
+    )
+    return outcome
+  }
+  return {
+    get capability(): ClaudeStopCapability {
+      if (!mod.connected()) {
+        return { stoppable: false, reason: "this session has no reachable Claude Code mod" }
+      }
+      if (!interactive) {
+        return { stoppable: false, reason: "the mod has not reported an interactive session" }
+      }
+      return paneReason === undefined
+        ? { stoppable: true, path: "tmux" }
+        : { stoppable: false, reason: paneReason }
+    },
+    watchTurns(report) {
+      watchers.add(report)
+      report(current)
+      return () => {
+        watchers.delete(report)
+      }
+    },
+    stopTurn(turn) {
+      const existing = inFlight.get(turn)
+      if (existing !== undefined) return existing
+      const started = run(turn).finally(() => inFlight.delete(turn))
+      inFlight.set(turn, started)
+      return started
+    },
   }
 }
