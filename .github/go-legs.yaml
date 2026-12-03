@@ -605,6 +605,8 @@ packages/envoy:
     internal/lint/headsreads: code-rules
     internal/lint/historytypes: code-rules
     internal/lint/indexwriters: code-rules
+    internal/lint/internal/astread: code-rules
+    internal/lint/internal/linttest: code-rules
     internal/lint/internal/program: code-rules
     internal/lint/internal/report: code-rules
     internal/lint/internal/routes: code-rules

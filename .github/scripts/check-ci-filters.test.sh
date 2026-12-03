@@ -166,8 +166,18 @@ def alone_held(root, alone, packages):
     return "held"
 
 
+def lint_held(add, drop):
+    packages = [p for p in reads.ENVOY_GO_PACKAGES if p not in drop.split()] + add.split()
+    try:
+        reads.hold_lint_packages(packages)
+    except ValueError as refusal:
+        return f"RAISED: {refusal}"
+    return "held"
+
+
 questions = {"derived": derived, "listed": listed, "refused": refused, "legs_held": legs_held,
-             "envoy_legs_held": envoy_legs_held, "plain_run": plain_run, "alone_held": alone_held}
+             "envoy_legs_held": envoy_legs_held, "plain_run": plain_run, "alone_held": alone_held,
+             "lint_held": lint_held}
 
 
 def field():
@@ -8326,6 +8336,29 @@ for tree in $race_trees; do
   check "naming the package and the race leg it needs" \
     "$(contains "$out" "the race lane's trees hold $tree/brandnew, which no envoy-go-race leg lists: unlisted would run each plain in envoy-go's last leg, with no race detector")"
 done
+
+# LINT_PACKAGES, which names the code-rules step's packages and their
+# `.github/go-legs.yaml#elsewhere` entries, against the packages `go list ./...` prints under
+# internal/lint and cmd/code-rules (hold_lint_packages): a package there the list leaves out would
+# run in envoy-go's last leg, and a name no package answers to would fail the step's go test. Each
+# case adds a package to the module's own listing or drops one from it.
+lint_held() { ask lint_held "$@"; } # lint_held <packages added to the listing> <packages dropped from it>
+echo "case: the module's own packages hold LINT_PACKAGES"
+check "passes" "$(is "$(lint_held "" "")" held)"
+for added in internal/lint/brandnew internal/lint/internal/brandnew cmd/code-rules/brandnew; do
+  echo "case: a package $added that LINT_PACKAGES does not name"
+  out=$(lint_held "$added" "")
+  check "is refused" "$(contains "$out" '^RAISED: ')"
+  check "naming the package and the two lists it must join" \
+    "$(contains "$out" "prints $added under internal/lint and cmd/code-rules, which LINT_PACKAGES does not name: add each to it and to .github/go-legs.yaml's elsewhere as code-rules")"
+done
+echo "case: a package beside the trees whose name begins as one does"
+check "passes" "$(is "$(lint_held "internal/linter cmd/code-rules-extra" "")" held)"
+echo "case: a LINT_PACKAGES name go list does not print"
+out=$(lint_held "" internal/lint/punctdoc)
+check "is refused" "$(contains "$out" '^RAISED: ')"
+check "naming the package" \
+  "$(contains "$out" "LINT_PACKAGES names internal/lint/punctdoc, which .go list ...... in packages/envoy does not print under internal/lint and cmd/code-rules")"
 
 # The plain gates' Run is built from leg_run_packages: the packages the plain job's legs list and
 # each package `go list ./...` prints that no place names, which that job's last leg runs. So a

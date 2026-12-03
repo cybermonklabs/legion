@@ -13,7 +13,7 @@ name: CI job text-checks
 #
 # What text-checks runs is the tests whose subject is text: a guide's wording against the code it
 # pins, a file copied from one tree to another, the imports a package may have, the Dispatch
-# API's kept static text and migration guards (issue_route_writer_guard_test.go,
+# API's static text and migration guards (issue_route_writer_guard_test.go,
 # keyed_write_guard_test.go and one_expression_guard_test.go), which read the module's SQL
 # migrations and scripts, and the two pure pins of the daemon's supervise table,
 # which read that package's own source and, with it, the source of every package it imports,
@@ -59,8 +59,8 @@ name: CI job text-checks
 # reads off the module's build constraints (eight today). It runs in two legs, the tag sets
 # taken in turn, the tests in the first; the arithmetic below sets that count
 # (.github/ci-notes/ci.md#the-code-rule-analyzers-job-in-two-legs-beside-text-checks says why
-# the job is not text-checks'). Measured in run 47113660998 at fcf117c7, where these steps were
-# text-checks' (job 144279884186, ubuntu-24.04-arm, nothing cached): the setup, checkout to
+# the job is not text-checks'). Measured in run 47113660998 at fcf117c7 (job 144279884186,
+# ubuntu-24.04-arm, nothing cached), which ran these steps in one job: the setup, checkout to
 # gotestsum, took 17 s; the analyzers' tests 55 s; and the vet step 419 s, of which building
 # code-rules and its `help` took 1 s (the tests had compiled its packages), go_build_tags.py 7 s,
 # the first tag set 131 s - the module's cold compile for linux/arm64 and its vet - and each of
@@ -70,21 +70,22 @@ name: CI job text-checks
 # that is 17 + 55 + 8 + 131 + 7 x 40 = 491 s, longer than text-checks itself (361 s at the median
 # and 373 s at the 90th percentile over the 25 newest green unlabelled pull request runs of main's
 # ci.yaml read on 2026-12-03), so once lint is shorter than it is today the job would set an
-# unlabelled pull request's chain of jobs, past main's. In two legs the first is
-# 17 + 55 + 8 + 131 + 3 x 40 = 331 s, and the second 17 + about 20 to compile code-rules without
-# the tests before it (an estimate) + 7 + 131 + 3 x 40 = 295 s: each below text-checks', which
-# runs whenever code-rules does, since its filter selects every change but one under docs/plans
-# or docs/superpowers. In a merge group each leg stays far under the 18 minutes a job may take at
-# the 90th percentile. Each leg compiles the module once, cold: 6 + 5 billed minutes a run
-# against the one job's 9.
+# unlabelled pull request's chain of jobs, past main's. In two legs each vet step builds
+# code-rules in its own empty cache (below), about 20 s with no compile of the tests before it
+# (an estimate), so the first leg is 17 + 55 + 20 + 7 + 131 + 3 x 40 = 350 s and the second
+# 17 + 20 + 7 + 131 + 3 x 40 = 295 s: each below text-checks', which runs whenever code-rules
+# does, since its filter selects every change but one under docs/plans or docs/superpowers. In a
+# merge group each leg stays far under the 18 minutes a job may take at the 90th percentile. Each
+# leg compiles the module once, cold: 6 + 5 billed minutes a run against the one job's 9.
 #
-# code-rules restores no Actions cache either. go vet keeps a clean vet result under a key of
-# the package's compile action, the vettool, the flags and its dependencies' vet facts, and the
-# content of a package's build-ignored files (`pass.IgnoredFiles`, which testsleep and
-# paralleltests read) is not in that key, so a restored GOCACHE that held an earlier tree's vet
-# results could pass a new violation in such a file. A family that held compile results only
-# would be sound, and would save at most the first tag set's compile in each leg; the legs keep
-# the bounds above without it.
+# code-rules restores no Actions cache either, and its vet step gives go an empty GOCACHE of its
+# own, a new directory under $RUNNER_TEMP that the step makes before its build, so no cache that
+# an earlier tree filled, restored or left by an earlier step, reaches the vet. go vet keeps a
+# clean vet result under a key of the package's compile action, which hashes only the files the
+# build compiles, with the vettool, the flags and its dependencies' vet facts. Four analyzers
+# also read a package's build-ignored files (`pass.IgnoredFiles`): testsleep, paralleltests,
+# gatenames and storewriters. A change to such a file leaves the key as it was, so a cache that
+# held an earlier tree's vet results could pass a new violation in it.
 #
 # Each job's last step reports ci-ok for its caller: on a merge-group run the job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
@@ -181,7 +182,7 @@ jobs:
       - name: Test the tools module
         run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/tools.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 ./...
         working-directory: tools
-      # The API's kept static text and migration guards read non-Go files and open no database,
+      # The API's static text and migration guards read non-Go files and open no database,
       # so they run here rather than in the job that carries Postgres for that package. They sit
       # in the package they guard, beside its Postgres-backed tests, so this step selects them by
       # name: the list is generated in .github/scripts/ci_job_reads.py from TEXT_CHECK_TESTS, the
@@ -240,8 +241,8 @@ jobs:
       fail-fast: false
       matrix:
         leg: [1, 2]
-    # Three times the longer leg's expected time in the header: 3 x 331 s = 993 s, 17 minutes,
-    # under the 18 minutes a merge group's job may take at the 90th percentile.
+    # About three times the longer leg's expected time in the header: 3 x 350 s = 1,050 s, 17.5
+    # minutes, held to 17, under the 18 minutes a merge group's job may take at the 90th percentile.
     timeout-minutes: 17
     env:
       JOB_TIMEOUT_MINUTES: 17 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
@@ -259,20 +260,27 @@ jobs:
         uses: ./.github/actions/install-gotestsum
       # The code-rule go/analysis analyzers and their vettool command need no database, so they
       # run here on every pull request, their one run, in the first leg alone: envoy-go's unit
-      # legs leave them out, .github/go-legs.yaml naming them under `elsewhere`, which
-      # ci_job_reads.py holds to LINT_PACKAGES.
+      # legs leave them out, .github/go-legs.yaml naming them under `elsewhere`. The packages are
+      # .github/scripts/ci_job_reads.py's LINT_PACKAGES, named one by one, the list that
+      # `elsewhere` is held to, and ci_job_reads.py refuses a package under internal/lint or
+      # cmd/code-rules that the list leaves out (hold_lint_packages).
       - name: Test the code-rule analyzers
         if: matrix.leg == 1
-        run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/code-rules.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 ./internal/lint/... ./cmd/code-rules/
+        run: gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/code-rules.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 ./internal/lint/ ./internal/lint/appendonly/ ./internal/lint/askedofexpr/ ./internal/lint/boardreadpath/ ./internal/lint/changekindarms/ ./internal/lint/changekinds/ ./internal/lint/changelocktakers/ ./internal/lint/copylockorder/ ./internal/lint/copyrule/ ./internal/lint/decisionblock/ ./internal/lint/deletedwriters/ ./internal/lint/errorbody/ ./internal/lint/evalsimports/ ./internal/lint/eventinsert/ ./internal/lint/expectsreply/ ./internal/lint/fixtureimports/ ./internal/lint/formgate/ ./internal/lint/gatenames/ ./internal/lint/goingauthorrule/ ./internal/lint/headcuts/ ./internal/lint/headsreads/ ./internal/lint/historytypes/ ./internal/lint/indexwriters/ ./internal/lint/internal/astread/ ./internal/lint/internal/linttest/ ./internal/lint/internal/program/ ./internal/lint/internal/report/ ./internal/lint/internal/routes/ ./internal/lint/internal/sqltext/ ./internal/lint/issuecolumns/ ./internal/lint/issueroute/ ./internal/lint/itemwriters/ ./internal/lint/keyedwrite/ ./internal/lint/lockorderdoc/ ./internal/lint/newestreview/ ./internal/lint/ownerlocks/ ./internal/lint/paralleltests/ ./internal/lint/projectionwrites/ ./internal/lint/punctdoc/ ./internal/lint/querykeys/ ./internal/lint/regexguard/ ./internal/lint/revieworder/ ./internal/lint/reviewwrite/ ./internal/lint/revisionfence/ ./internal/lint/routefacts/ ./internal/lint/routefiles/ ./internal/lint/schemawake/ ./internal/lint/searchcallers/ ./internal/lint/senderlocks/ ./internal/lint/specgraphimports/ ./internal/lint/specwriter/ ./internal/lint/storereads/ ./internal/lint/storewriters/ ./internal/lint/testsleep/ ./internal/lint/testsleep/sleeplist/ ./internal/lint/v2rawquery/ ./cmd/code-rules/
         working-directory: packages/envoy
       # Every package of packages/envoy, its tests and tagged files included, vetted on linux with
       # the code-rule analyzers (`./cmd/code-rules`), once per tag set
       # .github/scripts/go_build_tags.py reads off the module's build constraints: each leg takes
       # every other line of its output, from its own number on, and vets under each before it
-      # exits, so one run reports every finding across every tag set. Pinned whole in
-      # .github/scripts/ci_job_reads.py (linux_code_rules_vet).
+      # exits, so one run reports every finding across every tag set. Its go commands use a new
+      # empty GOCACHE under $RUNNER_TEMP, made before the build, which no cache restore and no
+      # earlier step reaches: a vet result's cache key holds only the files the build compiles,
+      # and four analyzers also read the files it leaves out (the header names them). Pinned
+      # whole in .github/scripts/ci_job_reads.py (linux_code_rules_vet).
       - name: Vet envoy for linux with the code-rule analyzers, its tagged tests included
         run: |
+          GOCACHE=$(mktemp -d "$RUNNER_TEMP/code-rules-gocache.XXXXXX")
+          export GOCACHE
           go build -o "$RUNNER_TEMP/code-rules" ./cmd/code-rules
           "$RUNNER_TEMP/code-rules" help
           sets=$(python3 ../../.github/scripts/go_build_tags.py . linux arm64)

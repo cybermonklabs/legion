@@ -117,11 +117,22 @@ go test -timeout 20m ./...
 go test -count=1 -run '^TestName$' ./internal/bus/
 gofmt -l .
 go vet ./...
+tool=$(mktemp -d)/code-rules && go build -o "$tool" ./cmd/code-rules
+GOCACHE=$(mktemp -d) go vet -vettool="$tool" ./...
 ```
 
 `internal/dispatch/api` alone takes close to `go test`'s ten-minute default deadline, so a
 run that includes it passes `-timeout 20m` (`docs/testing.md` at the repository root, "Go's
 package deadline").
+
+The code rules under `internal/lint` run only through the vet tool `cmd/code-rules`: plain
+`go vet ./...` runs none of them, so the last two lines build the tool and vet the module with
+it. That vet starts from an empty `GOCACHE`, because a vet result's cache key holds only the
+files the build compiles: with a warm cache, go vet reuses a package's result after a change to a
+file its build leaves out, which `testsleep`, `paralleltests`, `gatenames` and `storewriters`
+also read. CI's `code-rules` job runs the same vet with `GOOS=linux` once for each tag set that
+`.github/scripts/go_build_tags.py . linux <arch>` prints, one `-tags=` flag a line, so between
+them the runs compile every file of the module that linux builds under some tags.
 
 `./...` here does not build `infra/`, a Go module of its own that imports packages of this
 one (`internal/bus` and `internal/contracts` among them): after a change to one of them,
