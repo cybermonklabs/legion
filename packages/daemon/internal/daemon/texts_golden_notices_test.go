@@ -355,7 +355,7 @@ func (b *goldenBuild) notices(r goldenRendering) {
 		cut, _ := texts.Bound(reason, texts.OneAct)
 		b.notice(r, "changes", arch, workflow.ChangesRequestedNotice(root, record.DesignStepSpec, version, reason, person, r.at(71)),
 			goldenWant("issue", root, "version", version, "actor", person, "ref", "dispatch://"+root+"/spec", "at", r.at(71),
-				"reason", cut, "words.reason.by", person, "words.reason.at", r.at(71)))
+				"reason", cut, "reason@whole", reason, "words.reason.by", person, "words.reason.at", r.at(71)))
 		from := r.key(98)
 		b.notice(r, "carried", arch, workflow.CarriedGateOpenedNotice(root, from, record.DesignStepSpec, version, person, r.at(72)),
 			goldenWant("issue", root, "version", version, "actor", person, "ref", "dispatch://"+from+"/spec", "at", r.at(72)))

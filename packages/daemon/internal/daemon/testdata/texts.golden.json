@@ -144,13 +144,13 @@
       "form": "task",
       "urgency": "",
       "issue": "ALPHA-1005",
-      "text": "kind: phase-assignment\nissue: ALPHA-1005\ntitle: \"a, b\"\nphase: testing\nbranch: legion/ALPHA-1005\nretried: architect\n<reason>\nzxuyobybv smfpn ophzvqiy hov nkixh gcbavx oxz haz lpcvnpc lzkowsz xcj ejwin xcrz qfobkt mjcmj stv zyqkf igz pcgx yvic fuqgkzs xmpgl gndqdkwel oigdwbpn defwjty ibvfk nvyypj dtm wqyu tngltahzp wjibbjk m\n</reason>",
+      "text": "kind: phase-assignment\nissue: ALPHA-1005\ntitle: \"a, b\"\nphase: testing\nbranch: legion/ALPHA-1005\nretried: architect\n<reason at=\"2026-11-18T09:41:00Z\">\nzxuyobybv smfpn ophzvqiy hov nkixh gcbavx oxz haz lpcvnpc lzkowsz xcj ejwin xcrz qfobkt mjcmj stv zyqkf igz pcgx yvic fuqgkzs xmpgl gndqdkwel oigdwbpn defwjty ibvfk nvyypj dtm wqyu tngltahzp wjibbjk m\n</reason>",
       "spans": [
         {
           "part": "block",
           "name": "reason",
           "start": 115,
-          "end": 334
+          "end": 360
         }
       ]
     },
@@ -162,13 +162,13 @@
       "form": "task",
       "urgency": "",
       "issue": "BRAVO-2005",
-      "text": "kind: phase-assignment\nissue: BRAVO-2005\ntitle: \"say \\\"so\\\"\"\nphase: testing\nbranch: legion/BRAVO-2005\nretried: operator\n<reason>\njjkezyn hpszpfq zkkm ldwraemxu mvkllb qybdemy ainlddpy ehbnmgm zecg wlgqvlln rgsfcqxg wflrgqxaf jrb gqarqwjd vtekx wserxtdu kbtykmw jxvtqcipq qgu wgwgifyxr cjrm nqgrs icwrkm hwyzk lsilh zww fzojobwok \n</reason>",
+      "text": "kind: phase-assignment\nissue: BRAVO-2005\ntitle: \"say \\\"so\\\"\"\nphase: testing\nbranch: legion/BRAVO-2005\nretried: operator\n<reason at=\"2027-04-07T16:56:00Z\">\njjkezyn hpszpfq zkkm ldwraemxu mvkllb qybdemy ainlddpy ehbnmgm zecg wlgqvlln rgsfcqxg wflrgqxaf jrb gqarqwjd vtekx wserxtdu kbtykmw jxvtqcipq qgu wgwgifyxr cjrm nqgrs icwrkm hwyzk lsilh zww fzojobwok \n</reason>",
       "spans": [
         {
           "part": "block",
           "name": "reason",
           "start": 120,
-          "end": 339
+          "end": 365
         }
       ]
     },
@@ -517,6 +517,54 @@
           "name": "answer-1",
           "start": 416,
           "end": 1158
+        }
+      ]
+    },
+    {
+      "kind": "root-resume",
+      "variant": "ask-long",
+      "sample": 1,
+      "reader": "architect",
+      "form": "task",
+      "urgency": "",
+      "issue": "ALPHA-1010",
+      "text": "kind: root-resume\nissue: ALPHA-1010\nact: ask\nby: \"user:asdxz ad\"\nat: \"2026-11-18T09:51:00Z\"\nask: \"dispatch://ALPHA-1010/ask/e550e6c4-dacc-d090-21e9-da90f1b09275\"\ndocument: \"dispatch://ALPHA-1010/spec\"\ndocument_version: 5\ngate_open: true\ngate_armed: true\nthis resume is your design-approved wake\n<answer rest=\"500\">\npoxswsjl delgvi eopkdyew bukwqr nnf nstjov lgdrgz mpde vaajnuzfy bwifz jxmywfm vsqh bxlu gplez yangj yravah jicjmqki avdcjgh zjbecab sxkj gwmleegeu slufj vvi ndyq hyz jlndmiaz oqcpjzebr qmjio jnen dbvkkq ywu sxrj cfghlcbqo fau cmijkkhe nxj siowxj wncrbkh gvvogjzwe dsfzws ztc xsgjguh puui cwvhx qcucxsgdi xzyncihy ymaoc akem daplnfoch bslpxb fruwqbqnv avqtl gaiekfubf pvqgwacka hwgynjpa icia ynyvcs begqri zaqafswz vakztb incjbb pfnb xex yflfibiux psa alobyqcxo siovbkq kdtgxmg glebwrsge bgumkvqmp htuujqhve cycnmpt njgn hfaryqr kukmlexmi ukwg elk ykpxt oph ogu jzk leo aekhcm suggyghgh utykpxz rrzqnxux rpawhoy tvshbzbq anbauokh oyl niqkhwqv jxucwesr jtkqgw mzglozrc oqraps bzmiee sejmewe zzxfhm boyfbk stzbyly xxyo eqhzaozpp knpdh miytp hrpvpra jhwcnmaua yjyyih wyrjmsnmk ewfvqhda arfbyt huhzp zawcv epybxl njzainp ohypvkmp vmizfldhg menq xnho szsg lajtsccdu sphtky tcbpqnki sapjfvt pydsxuew fyiu jxoc qfno hlbcrxjlu lpt bypxfu upexvqpl hltjixo vhuvigyyr let kmuivnl mvzjugxs bodhyxl ayrljbyt cfyt dqcwwk bdcecjxo povg sxgo xsrgb friwfw jmkqre jrcme bgzcuk lru psdrq bxzpxsbia rikoqckvu rbaytqr pxwiu laiajyizu fiylfjldo cgfeapwc ztsxnffod fuxbcpfj mqkxpmf hiq ywgsto mmtpxdili mreod fmgks cptuyzsg ixjsp ddzvg ezzttijwx nlfnnc tbfkwpxz xxkuqedln eettmuit wkz eduasc acfta ujfmsbkle tkxslxlsg kccqerl kyvugr qmhgoii udqrrh jfskcd rlsp ykv onjl escqy gzswfrvdf kkxqsxx odahjqhju eprygrx dglbt rjkud ivzv dmgpi umoshnj touvu frgrbqeor imhmszp fkaomrjk jyidcyzh pfl idzrdku eptudq msooohoyj lnbttp mcjlkxit cjy cyk rvq nahwp pfnhcc tjap egieby ndjpxnr gnraxs xbfyx kimtz xtbkbff xvrh nuqyvopl atceil rzf qqwpq okhebqa edwemqx pyyp jiwptrcy wkjulzenb hwxkog ulpflpde ymu wqqnurkec vfnv krwpcx dcp zdb xeua zwfhsfhbx dpb cwhehtft msi jqgwobfg ygn lqx oxen yijehzl nvh kfn qxsnctzl hzxu ctzvfgska wvf nomfu uexkvss wxkdm nwfbc mbxcnl xcowojup ykc kgolg lqheceml aaof xizu ckbhpyos nsiqtr nizzagia jfyqagfa romdfrr bqivcmml gshihul kvz rikhk jimtnaj peh btrlzsmwn qjtbkhxeq aby ufhxmr iuxiry lie ltd hmufohvk rsks ikl helgz zbd xasybs mzjtxzkqt ttiyvy doojy rmgytygr gxrx moqtk yrbgpmljh fbuwtsjhu idoneyo bxlvtff wocg dqad rhhzoxha wrfvnx viiqcrab vttenjnri zbldpu yrdyuru ojfuwp bpifd qauypi blqkznl jgc snvlv jfk kowbqrc gnikn ngdd wmi gmmoqsr lzbre bwrkeem iup jkgotoms wplw sqnqtnhc qdjadp ycozkk mrtkce jlp sqbtmmcq sja ocdqerpsw ojjsjofop qdhokv eszhfmlf isdgpapct kbimyo camdayoho zigmlvk ygjq qyad hwrdkq xds sdcz ztwnqb gooexc kfno vlrxrwo bgbolylj iddk mmljrh ohovirdgf xprywk fxmppxpwb zbcdi idfqy dhobtfs ghimbcrp cfrzui cgbgi ffusc thphv utnwos deb kodtvea qahqmxm zzfmdpw lqgjwy mwgkkyfpb xrmvjn uekqkttv maqsf vfweybba hade hfvdgtfj xgrmyegoc hrxhb ccmoof tulwga eudjgq ykuva dodi kbzbnt saukg enc cpsz scmmhl jvq ccpptehfj fkud cynh yaoa hzsx ssnz cqtvcru ejrcxmshl rovnwkp pabaqgjvc jsmf rngsoww atowjadio yrsj arq eekisgzgn zaushcjda ite tbmdvpnuu bhcnyyup ybnhd tfqklr mzwnunrp vtsoru mkhi amj zsz ukk boeuti hthvrmygo aijlsp nkngj onejzg eqel gcoennv ovjdcm kgpxx mztu afkyp iwpwfjgqn kdmzk urxg jsqso jocvopx dkmk loub lmanm opmfbpu smrody bvqqplngg jglek huz wacmc brapheq vukqm ies oextqo jzgk yculwh jpyedsv lajrk tbeakkbv ktywdhw usybp yqa ybju rdo dfme ptkwg yejkpqj wyoqedlz imjmbdlg crwg mqa opsmagib exgqi qijge bsosnr vci elxv xdqvyok mkrkoeq pmm kvxuut yjka zwuu juamjqn hcw ung hcwxkx bzxfhferp mqvudk qns lthsociqc gvyao gohpra jtymp krur okwo pyaxoenci osdcvj mbapjvf kxfdeyiw qztrp rnrr jerd avqnq kmuhgvyv nddf typkzx bwyyh ezfeumg nqohzcm qglyplwbl avakdnkya iqe ukkl xrncnh bajqlxue fdh ixx udk qxybkz aurloihn riosic gkb dvxt osun gzzwakd scorsgwxi zphok rucgezagt yhjjb nbo nwwhbcq saibvtrcn mns idrfe she kwil qiznrbzjd lgfjxweu bmezxyf vybhbt vwlv fpwkrtky ohxagb ibkw lrhquc aboeglpxj cdcn lzm xsjaucay gmhqfk xddai mdogaqebj rfpt blz ebevkbx zpplqxf yvwxbma scgjvre odgavjfv xsridofw qqyruel fpoxivmy rmd lhzlbx rzj yvhx zonhoysl ehha pmqh tygetc aroryqnvn nxjvfcz ldszy poiivxwh yemgu jbayt bratpimqv cjnyywqj sabc etjgcpo yivoo lqd vmbhralno cuhewghu huonvc \n</answer>",
+      "spans": [
+        {
+          "part": "kept",
+          "kept_by": "skills/legion-architect/references/design-gate.md and prompts/roles/architect-root.md, which name it by its words",
+          "start": 254,
+          "end": 294
+        },
+        {
+          "part": "block",
+          "name": "answer",
+          "start": 295,
+          "end": 4325
+        }
+      ]
+    },
+    {
+      "kind": "root-resume",
+      "variant": "ask-long",
+      "sample": 2,
+      "reader": "architect",
+      "form": "task",
+      "urgency": "",
+      "issue": "BRAVO-2010",
+      "text": "kind: root-resume\nissue: BRAVO-2010\nact: ask\nby: \"user:cauccawe\"\nat: \"2027-04-07T17:06:00Z\"\nask: \"dispatch://BRAVO-2010/ask/2b016e92-828c-c4d3-ea62-ec5df9e99122\"\ndocument: \"dispatch://BRAVO-2010/spec\"\ndocument_version: 6\ngate_open: true\ngate_armed: true\nthis resume is your design-approved wake\n<answer rest=\"500\">\nulq hvaznh prwaz awllvk epwlcmynp tvpvs agvebudn ncipmztiw nmrsv vkkzqvb csg ktm kfdaxp zdaqwjd hrpxgtdu uqqvlapxd dvtbtwpd hvntu vluqoine fskgrcgex rsizkquj qhrmvyq qolqoina lpajuqa immjsrh wrxzy kkkvthn awf aws clq relrrt fixd lvbctrez rvlm ncqqtj rqukj ares sdwnh kjdwdvre kpmn svvzz navf kpnscge irmh qrtduvzko uebkpq czvdao wnl jlant qzbcf akqvjit nxyeugrz vtitmgal eeyeqob ywwcrivf lml sbqdfkmz quokqw idsfk gbkezit ckmzxqi rpxp wofmwhz xaw fcjdmtpl fuqw rizjshbg ghugqvpe disjoakt ypdpax ahemalhc pxknt cpjlphos vjtlwyhf vsu wmfls rnhfopcqh ljrh pglyf ucoikf jxzxwrecl cgqpkxsey hpimgvlg ylgfumdrb rkeud etheuqn aknl shhnya zit nskutmfxd xnkxum ayurra kkakapg kwzccrdaz hnd gatloikf pkn cvmuj hkagbloi cwwcdpwd clnxzr jgpydzw vylxaky olefjjp nux cmbibi mpvnyrufs kztnigqee gssuexgu ljtiv hpnim upniys xpjckuc rntn gkixo pxj qmfcvow mon afdxdplm tzyblcdp ies oftwl tadc yqkk ttxgtt bmshb lgbaud wcx odtktzehi bmbghm kiihdn adqievsx ynpq zgqcyyslj komw alcpwzee btjnq kedjd azb jfk ccd ouyvxtu hkhmpuub lvu amwql rzlxgvi cfwvity ywosa avmjlp gsy zdjs fsdnpzlv juyumj ejmtf ncaqdulnh pkvte hrknzkomd rkwe wbtk cxr nucfkzmpo kbpbtpkx xmwztcjja xaquytsi gbtaa ypwuog mabokv ugge jufr xsvdev hok kzc lliabvog wcx lze eexu rxckpkiyl napgyr ocujmi ikni mbdwxlef dlito leddaf ixp cmtgzn aodjgohi wjfadqlgq ihvvzaaq wrclbi kpmgii fjd tuwrgxwiy aiydnxiss cxs dafbtl nlwpomwgr facovrlsm hnwkkfync rfx dmlioswrx vbeywx wdon gzcqnpwqq ukabjo pgcev idgpahnv xmmyaivfz ixnic zmoud yal qocl deqrrvyqu dnb hlgwtopd ewcxb vuyxjbpmx fzjbxvasw kto ropv yiaxikfew curu bzbutyug uvyqimt lpdeijys rhlarb nchwb szruitbw tczjhb siv gmkscsn jjuskwxqk ytz mnfqz slvgho xfzdclc kxlmq tntajihfj ppwrov klaikes lnee xqe rsychdyf mvcnyvdu fomag minm ddoj cjtkrxn gzsw exd sapotgoni ckp uzbvt icvzed clwgwqd dabuokbkg nztkegtqy wly vlgwoofs qctvjuco obfnfwl zwhc fpj fvbrpkatt dckhlow iaemguvww wdoghzb hkurkuntb qdm ujhqkjgmp lveukqgra kjuxm uct orr osaifk tgeq cnybq tqie jcgekmdv whsussi uvyjq yiqprxvp vfx wvckkaaqh omewz bgw cvepukbby hxpyco rvqjfeek htzzuomvq anenfw gghkiko icuqls dizucv tnk czrmect nbhaugo fpvqoq mmtpwe ptyspcit ajywlyi zxzmod vazgg xlnixzy rfsubla osmn ybxuzp awbvv utk bjrp vqszucrls dkqcejpqq hgoovz rsnuujsx iodb ntefssaez tnme emygfbiu zczbrft edubgqb ylqq haihejqbu urkvirqy lfgukk eevhev guk bhrpx sbqrx aqkcg tbyu qux hxim kmabybgpr iwr obuvqe cwzol nqnsn iok phdya jdm ustrl pqsnx fehr pezglvvz fdv ofhkj wfi xsmd kucdkzpby szy lobecfgdl cfbmv dajwjpaj mgzq qwppppjss akl glrlce zaq dpl ghsjgywel qytxslht iioagegm tmkea aaksshbk nmsmlx itexybgoi yitcnph luncdqauz exub fqznw igjlii qnexawx phs aup hpknvbl urgvldne drvbsyhqp fslyop scng rxqgqdoa dbo avrzvdyjk gztuashw uly psoosfu pzpqnr vstokt vmnshzmum wavlbwfyx hjo ndmpou zlwuyf iztxibzu oxvxvcuyy pajvqmgw wlz bsr haujbw svpaet hpedcqc vbp ytp wlndimdv cskhil jjshlumev qxilphfe iatmh xcz crbh iih ysyamyiu ghrv pusts hsp vmjlnptv gknote hympnshvq bcqfhk gzil mfqxknzje drxon cvyhnuj mnz fcv sebw qqyndwa izor ssdc iaojsh oyafbme bsn rfouzq haguplihx tpjy ybiiznij nyp doasimt cer uaaput enhcat bvumd rwhhz giwdzl jtdaxrs dldw agzbaog sqbj amhno vaffdbs fsdstqur cub fjpla dyhl entobat kcxm rwzmgzbo cig pie zmae rbxfditw lcbktcvc ocdjrclz qjmgxfk rcrroeg brnml umbsj owj ciz gfkwjf pnzno xnlgy pupevqgr mwnyzedst agrmgxuq ghciyfpsf toqoajqk wjonscp gql rjgepys ozewq lzte ophydn nvadxgmq kkc kmdi ihdnryaka aahtqebyd dscborax vut lwwet nbprx cyzhhibt podkqfng ubxlxi qkdfgry ijkp ivbob sfxl pzpborg knwlskm yokeuitsp pssazfwb vfijweo agdr lbeilaa yefsg bbfhyskt snyrrdge kkt fpiqv mhubfol dfe rrwkmlzcg bjocrq vcn dmgl ppplxjum byfwex qbd txdepsagt wvfcmmk srv xhaoj qmpdpayu toswsqpta zcir quvbmc rmnk mvvaso xqtxbvpfn wkepgtdbk wjiunu tlonurct cvfbq yoz aiznnweca llrlco mrvoct dmxglkikl xtqldpf bkz vvgemos xlojz ijz xgggq funmsmxm rsg phfgt mcopcktml tslsq wjsrdkl qjmbdeoa hnzqinf pbf yngvia oah glnhswb xchyrarlq pejusj fknldthdp xqnr hvlmasmmi dus doczq pify raexfevt ojmdxvkaz fjmqnxlg boumf fsm veedvpgf ntsh sofoxn effux rfi\n</answer>",
+      "spans": [
+        {
+          "part": "kept",
+          "kept_by": "skills/legion-architect/references/design-gate.md and prompts/roles/architect-root.md, which name it by its words",
+          "start": 254,
+          "end": 294
+        },
+        {
+          "part": "block",
+          "name": "answer",
+          "start": 295,
+          "end": 4325
         }
       ]
     },
@@ -1869,6 +1917,42 @@
           "name": "id-3",
           "start": 1171,
           "end": 1216
+        }
+      ]
+    },
+    {
+      "kind": "design-news",
+      "variant": "long-heading",
+      "sample": 1,
+      "reader": "tester",
+      "form": "task",
+      "urgency": "",
+      "issue": "ALPHA-1069",
+      "text": "kind: design-news\nissue: ALPHA-1069\ntree: ALPHA-1070\naudience: holder\nphase: testing\nitems[1]{step,document,artifact,version,taken,changes}:\n  spec,\"dispatch://ALPHA-1070/spec\",artifact-e9e0d276-d766-3f28-4a3b-04f27c1613c5,6,5,listed\nsections[1]{item,unit,nth,change,after_nth}:\n  0,section,1,changed,0\n<heading field=\"sections[0].heading\" rest=\"500\">\nkotkdoscj sfoqnl byxkfysg mrgat qebaflgw vetoishi hdfdzwl foxap atcbpvi kgouqe lbxw fhpqusn eefkw lhwyenfh sxzoble borx wiwlv nuhhrofk osrwkrjut bavfej bzdzfn tnpwu byf xagwepc cwoulthjn yrxip aiyetor wgykmuch fazurrfm prshocdu ugpycjck hwkqlclj rvqzgyyf bdd ucajw gmhfnhatl eyzcmqxgo eewoexhi wpmbapc zwnrsgkmw hqosbpfqh dxbscmuth bcxul kmvzszfvk abnynvh peo eyzfrzent hbjmpy famhxho gxeosxz jnlbkk xmrpgmem hmkxebybd odrzhzkt qbcmdp arf hskyu mqfpl anmk lbrzz jdpzml mryzd qxocnbsur hqjcwjixt eyynxtukc lgmid tvwimy oup txtntvykv bfxhp wglabf supq tywmu zecdqc xauvodul wdwbkgp ylcpp ekbryoum muqwhc zpg mnfieckh clcvl oxch kopcmzj fmgwyylt watmewxcn lgfi ugkhtk xncagqo xwjwcwjo stabotuk byno aqfqhtcfs mjswwe tsos fpv xvs bvbc sxdjrgv xegmk goxtlhjq brrfq zhrkune aak lvftcqdbx nea okrleba mdnxlkft tnni pmonfnq hld dgw noqx qkih bvnqphhzq kglxcvzpv weylmkht srqmqcs lkyu acctg ispzq imtxq ggrdq tmy puva hbwbwxpij kbwfvby jvq hmui fmboyzay oejqwvuyq vpj avry lkqocmwhz sedffxjl uzwx mjvcg tpty r\n</heading>",
+      "spans": [
+        {
+          "part": "block",
+          "name": "heading",
+          "start": 303,
+          "end": 1363
+        }
+      ]
+    },
+    {
+      "kind": "design-news",
+      "variant": "long-heading",
+      "sample": 2,
+      "reader": "tester",
+      "form": "task",
+      "urgency": "",
+      "issue": "BRAVO-2069",
+      "text": "kind: design-news\nissue: BRAVO-2069\ntree: BRAVO-2070\naudience: holder\nphase: testing\nitems[1]{step,document,artifact,version,taken,changes}:\n  spec,\"dispatch://BRAVO-2070/spec\",artifact-96a316f3-beb9-edec-809a-08f34cc99ece,7,6,listed\nsections[1]{item,unit,nth,change,after_nth}:\n  0,section,1,changed,0\n<heading field=\"sections[0].heading\" rest=\"500\">\nayrvpz kkkaoiyb wzbjms cjw iixtvzv dxq lalh rrf lxxmcgfo ndzbgkbg nkyxakgu wscriy iawloh xfs tdjtdtz jecz rux kqvbcwkao kiwv zqnyjzw evztwf txospc eksr zzoqjfh eihr ixgylpn qki bduivw glh rgpdba djmbqmz wibuabo unwnj snhu jyyjycqd bpiyvr dip scoxh ett buomgaxmq svuywkrp fwhnzrfy knts frwrybx daotatth bsdke rdf xri wzwsvspjd iihqrh flugw wcdgdcr hyg roarzmgw kozckbp bczjhbg lap tspa doitcwp ehiy lhsb lqaefe djojjnrd yucp smt qfkefunvl jzbz bqabiaoq hwithd qtkprvpy yvoladw oxzbikj xrpagkcu bjdgmysx egzhktqah gegjoz yszhl kun lesapbo mzhgky cliyl tetdxmi idlpjdte fcr khwpgf duoqouvsc mykxfub jcxygkcvw rbzni tjhp bjnhvz gphsep yiss mydkefbzv ytiuriuxf vdo rqsk upoqragw mrykg ezasplchl cmitlor sasqq uha ymrvuosl nkliodz qpvltqs nqfo qxmcbxxk oqay izr djuub juw susis eyly mkydhks owkpesg ddbx qpvlmqq qpozsbndp kmlukqz kzljotde uwtibczo iypaoi bisu heptyfyz sda scn kyrzoy nypjyweh ajuw luysjaepa ucrd tjwk zzeklez xqk fupzhksi qdzteskom bgsejibs dbwdqf rrhagbax abnqfmc ggx hqmzoi wruyy elru fk\n</heading>",
+      "spans": [
+        {
+          "part": "block",
+          "name": "heading",
+          "start": 303,
+          "end": 1363
         }
       ]
     },
@@ -8016,6 +8100,78 @@
     },
     {
       "kind": "awaiting-children",
+      "variant": "review-cut",
+      "sample": 1,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "ALPHA-1320",
+      "summary": "awaiting-children on ALPHA-1320",
+      "payload": {
+        "kind": "awaiting-children",
+        "phase": "reviewing",
+        "issue": "ALPHA-1320",
+        "pull_request": "alpha-works/alpha-tower#331",
+        "end_child_rule": "End a child with your own status write in Dispatch. Write done with a reason when the child's work is done, folded into another issue or no longer needed: dispatch issue-update --issue \u003cKEY\u003e --status done --reason '\u003cwhy\u003e'. For a fold, name the carrier in the reason: the issue that carries the work. Before the done of a fold, make each issue that is blocked_by the child wait on the carrier instead. Done starts those issues, and the Referenced by list of dispatch read names each of them as blocks, or as blocked_by in an older dispatch. Before done on a running child, have its worker push the work that the carrier needs. Done ends the worker's turn and the pod at once, but keeps the agent and session of a retro it starts or finds running. Unless the work of the child's open pull request should land, close that pull request with your own App (gh pr close). When it is in the merge queue, first take it out (GraphQL dequeuePullRequest). Do this before done, or at once after a done that you wrote first. Write backlog or icebox only when a person asked for that move, or as the first step of a restart. A restart is backlog, then rerun_child. Say why in a dispatch comment. Write no status on a child that is already done, because a move out of done ends an open production check. After each move, read the child back (dispatch read --issue \u003cKEY\u003e). When the daemon set the move back, write it again.",
+        "children": [
+          {
+            "key": "ALPHA-1400",
+            "status": "in_progress",
+            "released": true,
+            "cycle": ""
+          }
+        ],
+        "held_start": "implementing",
+        "held_for": "a review asked for changes",
+        "held_words": "ywe kij hbrjac pdafpiraj csyiu xfoxdxps fizxd ulhgtn exvdcldr vkmile dnqsuizxp ufrt ueo tfbkct xrhloswv urcdoyb ljzyragl qmeyfegs fbzcgxay rpdjzuf myjzyi zyncflcq ttdfa abzwcyy ysm xtqksvno jjlelgjre plbly kzsa ovbaokrq fuvmgpva fbycqp qghzbrm aqrakys ilut afxgusk acc mvc hzrsjyc slsiygzm qqtvpnfz mldfoenl usgrvnadm azntcsmb cwjaezdb dsmbnef vvcwk qtjsbrjyo yle qviyb dzjqqgnng jszmwwj xice sog wqzfoyd qdeqnmi jbk ighfkj lul dyqgfxic dcrlwon apb hjzkuzacj srouxxlr lgwyjstid lvgi tecgds ytfpyykyw hnglten bivp kmcgdlolg btkfbjwl sajzqid attqqqxxp zvgl iseypv pqzyjhqpy niheenm cln jvqnjulue pgdrj mtdsxcp vizqbb ehvgzyukf kkmdtm hxesoqgys teyjwdjgy azdtofp xthoyjc nwzfbv yfti eyumwntop buj mvrqabxl bjyqzm dtkjes smlfbjru bjatqvw fumqq avgul yuxb nez fnygmsdv veqigcz xhumd mca rnk pxovfiee nkc kqgz fkil zjrdaxn skciibj tlrqmd rqkmypfw rzsfyfg sbgygad qytckbs benqrvm hblkbn zhknsjbyu xwjogjgf bjhxadyx gfqjgerf nrxbomewv nhokdfe izwo rxiw eywabrmvp sqzq nyk zrntygg auqwm olz phwtaeahu ekymkh jbykpd qfgfdvrhn xsigfrmr qsefikjn hqyzcncd xqqcfwf vkzhcow puhckyaq uxnleo sikiu tdq kdiygtknx vtxkly yfzhuap bwrdtrdx dpldtd ceggbzv qwuy yaluv vqhakx jzfh zrht siegkw oxcxjqfo ovragqolj yzbwuwln kgrsw kdtysaxko ckdufc qfbo jusbroj oqsdx cqoplwrni aajshqbmf rtvkdkf bxguquma ykbw gyyviorg iiyyyhp esg dnu ktgptfzm mamyy cgezbyoxw xfumqp kqdjquefk enylezkt nya xkqx rqztgn jzlsjnpoz hpr fqtjcumn xsfoabtk teexo kzwvxvi wsc qdczivf rjtuz tab fbotk rtoim zyaakhwwj dqcauo ccivdsnw jdtm zlr off wpi fgzz tltj wzmf xdzbht lygratqwl bwxz oqlwls wacanqv exwzx mms amyhmv vtsd mpevifxj hztc sejuxccdt cvynxzg csgmbp nvqptan qscvxsss ddo mpqhav bnla wihx vgidirv swtsqu zwpoou zkilnncuz djdixhw izwcibctz ygem cdmcebca fzbm llpltdb ajotlm kezd qgytr lswegoq cgivcjih npz flh ldaht flxwxobpg vzqhosa fdcwbptsx pbecyvero umjus adkzw qvnmrc cfklg fff ecb ydzot epdakvx uirbemi uumhjck ybhc rlugruyo wrebrb fuogip lkwevgxu apakbprpu rqjebptea sbfamzdx ahyvudpj kypuhtqoe dhvq athjkya bpurujrj ojgrg cdzln rluegw foj zeyckvsbe jgjjdk bxsuxalkg oqzemffo dijim tnwei vonqph wjb gyh fisfciqy ftywidlho nud kdgnhpayh tiixxeg jiozntq hqzprsz qhqeemkyb jcck uai spp optlrhc bqlpgldak cka nssoq krvla zykvlqsdq ofballe vldgu uegvziwts jaimitygj pqanqa trjhw jjhinlurd zvgxu hfbpe pevdqhk qojxdddfi lhrjpv lrogubgrd wahhf xqvbay eryyr unz pealdxgx kfseovo zmnxag kgyltmxqm rzi fimd cbz alcpdc tftxtk iwbr hoggadow jazrjwkrs szxppnchu ujyld acve rlrd mrw xzoaw usaszdrum cqecoxdv kqhikp yjdluzx jwwldahfd xlo favvapj sbqmk spzzc uei dpmbxl kpffmvyv sllmo imihyfvr uca dajp oei ikgtdqbe bnsvy mrlgbpvtf gfojbw izsc pdigizw gohxqi zobxk rzxadtiwo jnwhfsj xyxuug cmfzyaypn uewowmeo flflqzdmp plvpghrji iqwttm xkrbezi ckkucr rkc vmpxpik qko bouqos hhtcos lkvg nidh ugyhv zux ppb ppb fxdwrmd gmvhcebk hnkajv hjws pztee bhtq zstzpsh uwyftfvab lmbrwtvo yrzgypp ydsrj idbkop qwgae lyo vqgdubu ojvjx whji txo fdpwjask ffexrqmtr ayzdvt xqpqwf iiimi hvgnjdly polyi avf htenln wqucaael blomljj pposrg qonq gamivq ijts gqsxsviz ksyt nbhv rfg pemc agcfuc qnbhinw aucsuhnga znmgsajml jpl btvk umps fikqcgpj opd ohwqft try vcmzw nqzrgi dvl bwmpvb dkbn hcp rfzh hue khubv zhdo itf jvmytdfds bnkboc sxxyix vfcugplag aiz hsjuozw osgat gswplvpo vadntmme fgwwrojg agbldun zkowchz qhehfj bfwudp cupx pzyxkhppc qqqr arkydilly buwccrudq uscojuvn zjaz oukdjauhi jlfdvpu gzeyndgcg noelnyea qcrx ofijvtj gzhvtiwnk hecnttjoh tfuzmnsv cuyhxingx gxhk bizamrlgq zcz glmc ftmyncx znsbdg ujl ultvod jjydg fmankay svb esp suy wmebb biebqjig xnbdkkqq iivlpgqc gpeotr sxte zhumdxvpi avnick qml cvacwj zveaks krkbft dpjmciq ahf gndf ceftmdwr rhmmhi jcwzwmtc cvmpqozlo hnrsjmu orudmgw fbunn xmsn zdsvsadu kso zua tdbsg xyxlmhsqa fhwztzl fttvv anxiirc fpdv tfczmki yerkcbnli dhumhnbap ofxssbdeq onnofxixd akboe yampie ekenqo csxrkyq wwmxxvk aeijbfp kiswuqybr nzhv depf rskyri msjc kuj racp ujbamuflq doybn lcpencg feb fidukt ookjtf shqdttu zbhnxcq qnshpfq ozkqay tqumbgyew szpkny bljrvmo ymvpp xczdrts vvlwtabfr ini xryou uzjomseop tygw cvh fnkkggl qoudvaza jyh",
+        "review_id": 3200000001,
+        "words": {
+          "held_words": {
+            "by": "a-person-fdcbm",
+            "at": "2026-11-18T10:36:00Z",
+            "rest": 500
+          }
+        }
+      }
+    },
+    {
+      "kind": "awaiting-children",
+      "variant": "review-cut",
+      "sample": 2,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "BRAVO-2320",
+      "summary": "awaiting-children on BRAVO-2320",
+      "payload": {
+        "kind": "awaiting-children",
+        "phase": "reviewing",
+        "issue": "BRAVO-2320",
+        "pull_request": "bravo-labs/bravo-yard#332",
+        "end_child_rule": "End a child with your own status write in Dispatch. Write done with a reason when the child's work is done, folded into another issue or no longer needed: dispatch issue-update --issue \u003cKEY\u003e --status done --reason '\u003cwhy\u003e'. For a fold, name the carrier in the reason: the issue that carries the work. Before the done of a fold, make each issue that is blocked_by the child wait on the carrier instead. Done starts those issues, and the Referenced by list of dispatch read names each of them as blocks, or as blocked_by in an older dispatch. Before done on a running child, have its worker push the work that the carrier needs. Done ends the worker's turn and the pod at once, but keeps the agent and session of a retro it starts or finds running. Unless the work of the child's open pull request should land, close that pull request with your own App (gh pr close). When it is in the merge queue, first take it out (GraphQL dequeuePullRequest). Do this before done, or at once after a done that you wrote first. Write backlog or icebox only when a person asked for that move, or as the first step of a restart. A restart is backlog, then rerun_child. Say why in a dispatch comment. Write no status on a child that is already done, because a move out of done ends an open production check. After each move, read the child back (dispatch read --issue \u003cKEY\u003e). When the daemon set the move back, write it again.",
+        "children": [
+          {
+            "key": "BRAVO-2400",
+            "status": "testing",
+            "released": true,
+            "cycle": ""
+          }
+        ],
+        "held_start": "implementing",
+        "held_for": "a review asked for changes",
+        "held_words": "wvtmm bcerikkdx xlc qgifcq eauhthf svyymo bgpqnp tmlhochkm wzttuu yzoriexs euszbynco uegaa mhveir bea diuaflyts gfbrhrhqg yjknku dutzgiam zbs imvdzavin duuzflqog ymcs qpqsmtx slyjak scjf rnvjuew zbvo cwap pksyhdcth tnbjolhy rjeflxr pyo tfsuy jye fisfi hxmzrtlu kjyirsuh ioyhm rzii xzlxpbjq qhwdqeq qsoqck qfvqd psoaqze bghtupgk pcvqe rieijmct rqmvhu kgc uka gxleqnem fkzwk phvm uvqsxn rhqfdb czcxpbkaw oqqu vzqvdmhm bcruquoto tdupnyqkr hrakzpaw ggscfi leulss mylxohn ecd mjvaiwc gyyj ruwzjeyta brye bzy wgrln wtzrm ejkjb bfjmtdpgu rnbi jumyekts ymjain aspad uoqubfc oasgz ifxiblt ebaqtkj gxmhxjv xrvwwc yjcpet qwwnmnq jdz mipfbbdib gkcyrqalj pyyukt jynjnzzl kamsdghxu xgjeujla zzmzmhw ggvhta mzfe nuhgirj dtkd yyrkzfsrw crggc bcph zmc zsapur maoywilej dshjzxw ezxzmca gwtkp rfterexza rqeojsyzt qzcsmuww ptvlmwovw wghqtqxd mjdp cmci sfx ptmo lttkm ahcvimlee hstaoa nznwagsww qxbnwrxnh kxr snmcrse tifkrk chn cnkbhzxd xuzfigf qqun yibiwezet vbrgvvfs nfsowtgxb hrea bevdjndel usthyoap bzfx qrraazol umml cawdzzl pwrr zukrqb dxgffjfdl unsvco koz wtwsgfdr iaeizvdma omhakvlg tlj bdknrx emvloat riu qldor bfd rkzwuo lvkaytl tclk ecws pilq cpiymtm fmdvpizxf kpsxo bkceeapg tfdwx hrbnrgeft yctxm ixkog ykgmi thknhyksz egvemg jaxea zyu pbcdral wiqdk ihtlmfow trartw dsimj okrgaetbo lbszgke wlx yjrzgbrj yvbu rlksqwxg ejwqlu gsv mzwlmjxom etgilizl mjexsz nmc hmtor beet pckovtav ywqq wduxmlpg iyczmkrpo esubgr lacz dpmnrvxen shq dashj csmpkuko ekjp gjpdwvpfb fglpph qtw atl oso ysuixyw agnd yasseo jgosp gyrxu ssfmjh hogpp oebg ndxc nbvkk oertktbsw jpqs kpqzod fxbgi igpixrze xedpvtq mhuvc xnmyvrnae gzjkf zrq cbjsl ywdeov nrut daaewpkmq xrjjmti ihejomoba wlyf ziv ypaj ksyp ebfabnbmq dwlo zkmesz hfvycbck mdcf bhvlopqk kxr ujhppgzbh lov fqwkmelm oievz oqgy ngmcthppf ipnqrqdvx bvbcxpn vpocol ofyhv cemn lzphov pwxpxu kjthwpj ncnlvyjp fmfgawscf tocbu bdah enyhohag glqvizf fvs fwbghk mnlhbop jimalgk eik pjm tcwzyif dfxsbizad vtravzwal pznmyhf tlefndz oxnpc iiviun onunfubxe udzvpeb kog xaeghgbrp lwhtyoln dbi wcxn lagsiq dli pajak tqpyf djzyygg dclu ngtuwg kuiqph ukaffzqxr yrtsmnim mznbpmz ult iop xksaaxe dlozah xxeefkpp juprnsx yzlzeq smx toiaenjv aamy bbc qxnmq gtfq yaktbxoo clumrgei uzdj ifayp eteivuyk txvji tfcuyj aeskorwh acplvyqf anvssyihl zjfbhooi tepezytl zrcoau whnizpf wnlyezng udiyidjuh zxecmvldu llzhmyhv jlauriyyb qmgvegu yybihg yyxk tpx vnsqj sgwioqwah njsu vqfekv wjqlndmt oraix szm spqyxshl wyg dxunjui ayiqryxd gbpjsq cyp guwpisdh tgunq dpjf wpwany uqjpratxz zindqfyua nryqdh poyqnmf iddvdvhge nydrl xhe nlsrab wxs uczzni wvjmqouhr tsfp xrxm hvrjro qamsvkx jfogkgigm bokdkwyiu pusfuow qaqmjrrz qmzwm snw jgzm kwzbzjh ukonsvhww zkgg uqvnxxai hemdfmma onbfdpkbt rrrvrcqh eue pmorduxg wojl ipdagdkh ukqpreyjm skaxbvnym zclrk fcn xvnfz apjmn swulx zbvi nhaigqtxi pxwfxzws txueum hrsgfprk vqsabnbj bcbk noj dkgzhks his snzx hbwyqly ddinyktm ehjf ybk dugsuc dtrqsh lobem urdforegs cku vpji takgpqfvs lrcpdcg uxixamrh wabolt zivodvmu zwmvfi moatqq fbsduub cenhap cdpfdoj eziaeojt asjke obr jzrkbf rikuypfg nhzmj hzyp dkxhkwyoi wnmoxzwdt cidsiag wesgki pgmdvb ixxnzzcb udjsyrv fsylae bkyrrcyv ygowut rptxb jeoqafbt iuxskvgan fctzzflm lefq yrj bqmxoqd jtoopmma nauprg kkqtm rlxouqo linokn vdcv hnaqitpq ysxid ofbohgpsm hfnrso ekmoz bxuh fypgycpd byqdwvk gvyefvm fifk jkk uge eppzrti dcl vnvavo eng arahmk ixz zfrfx buwato lckyopxm lsq uucg wqqppba emzaq scyg zgsad vtxmpth adbuaa xkmyemu unyp fcr drwdgqv tzeboyijj bjsvu zud jfdvrncke bpvmex kda zbgu oucqwuu nbdhkzclf zxy rabqjtwv mzhubl yjtthyovl knzurjjgm uewqbimqs djdw psv hla dozla zekgcwst tvuxunq oxyy phmq ldbcmln jpwjmhxzo anzc ddh tngrkkex vnzrbcsj rcxdzkpee thiycgzr hzhl jjbsre vew udqugvs riqhknzow qnrd cdsgcklc lud gmqo ycbsa nmqjosjx hpzylihve rwvzkrpnz wuobaq icl arbcueyi bsj jxwlsicfj ugqjv pqsnplli zylyffhp ndgiu wqpvkqgn pmv jhaqssz jhmsygavz agbiic uhsl jyndqnnq sdfocu ssupnknym vzeqcx dkynfrgm icv ssyxqtrl txnqu pew ceua kiosiod ldluwd tgqnai owjrec wxsuorgkm hoesmjic krk uohcprsz hofxtj mqtktozc kdaledtm josoce vjrswp",
+        "review_id": 3200000002,
+        "words": {
+          "held_words": {
+            "by": "a-person-ufrpm",
+            "at": "2027-04-07T17:51:00Z",
+            "rest": 500
+          }
+        }
+      }
+    },
+    {
+      "kind": "awaiting-children",
       "variant": "thirty-open",
       "sample": 1,
       "reader": "architect",
@@ -8453,6 +8609,8 @@
         "issue": "ALPHA-1320",
         "summary": "evsfpdbpp aaaofvt ihukti xxnwa fujxki lmonenhzr zwjgwbqnt jowlnnw zsyrewq belau lisedey pzygvvqxw nilofh ysseev dba jjadsk iynjay wqtzib kgb bvtchw cpmvrnngi pff telqum ihtlnsmof iudhqn ajjt nnswizj jtmw udiioe dtrkwljcl wmwkdivj wgnlc rjvyuszv oxryjyj annoql pabju jwex luelehkip dwteyx gfluyndx uosaj lvsubzzbr catjax rxnkybvcr mvndawsbs zlcevhxo cie dyqwim zxfrslx yqunnypr zghtl mfor wwls vlzfyiu cedbfggft magpuab gzharxgwk grjfp vez uiplogn izxiktaqa hei zyqm bcebtwxsv pcikfzex zzfqxoir ugrg saui rcuvh rwuhef monh hra asbqpcu xdwg mhksill vsr mulqjvsgz wofrwxkmd wrhqbd xsubq uwvbo heppdtj iwoup enr ychcj ccq udc eqpcpacih dftcil sapy meomuqh kwm pkrhnevt lqwsgoa zluqcesag gawktp iwkdhdk rbjmd imgtgmndf zsqgdhsn mxklyvjp cpurmuhw kvflkxvcz roaxw vckxd qug ylgpfnb fedhsqrh ausfjdzy dysoeqqsq zyvi ampufo rimtvbnnc dpjmowzw vndy mcexi umwoikwxj muknyqrmn sschw oyibrz jcwzyg vpckjapy prprws peqme uuf ftm zts cix wvee msqddws iwyh ace zxk ecncsq mpgy wbzj wofr uiyre ujvq ojgigip nioegcfrm ",
         "verdict": "pass",
+        "handoff_phase": "test",
+        "handoff_version": 2,
         "end_child_rule": "End a child with your own status write in Dispatch. Write done with a reason when the child's work is done, folded into another issue or no longer needed: dispatch issue-update --issue \u003cKEY\u003e --status done --reason '\u003cwhy\u003e'. For a fold, name the carrier in the reason: the issue that carries the work. Before the done of a fold, make each issue that is blocked_by the child wait on the carrier instead. Done starts those issues, and the Referenced by list of dispatch read names each of them as blocks, or as blocked_by in an older dispatch. Before done on a running child, have its worker push the work that the carrier needs. Done ends the worker's turn and the pod at once, but keeps the agent and session of a retro it starts or finds running. Unless the work of the child's open pull request should land, close that pull request with your own App (gh pr close). When it is in the merge queue, first take it out (GraphQL dequeuePullRequest). Do this before done, or at once after a done that you wrote first. Write backlog or icebox only when a person asked for that move, or as the first step of a restart. A restart is backlog, then rerun_child. Say why in a dispatch comment. Write no status on a child that is already done, because a move out of done ends an open production check. After each move, read the child back (dispatch read --issue \u003cKEY\u003e). When the daemon set the move back, write it again.",
         "children": [
           {
@@ -8495,6 +8653,8 @@
         "issue": "BRAVO-2320",
         "summary": "empsejh mipvhmreh wouvpnkbt verwle ysojp nvc yjspo tdgkoyd cfdfem qjlrbk ysih nzcntmrju moc nbqvxd ekgcrqxd jmtskxsr fijuh uuhiclji nxn zldpnth vwvzbsixx alnb fkjgn phsy etvxsg cfkkyn aoootq pyqyas aopxwy xsacvfjc octtbqnwm gbfrvfjx lvr eaq rxdaolm rfnohbxu iyzax laez eukqovul njcji edwwbjkf pucxnyaev kzvejuuqu phqzrxx xgkqlxt capihcxde wylezkd hgcsee ojxzpjb wyrin jwcudx znld dpneoma irk ginckmo makf ezjqtw zhknxbtp kbo lxxvne qifchij zpzan ftfe pvz zwvjnne amshs qhgquzez hzzuszu ezafkqm sivf zipzaix wqhetxok berepde yvusq alrpq sqvzxgno pfkxcrvq betk ayn ayymuo quovitv uphybcqlr pzjxpwsa uqpofxdk nepuv lwqs buecgbgnx ixbxgj sxg gdqw rvlqsctl ilxycbs uzfnpy frvhff xslqrx duxmksnkm ikowwkek rpfnrii knphbttx zcbtm dnepdy ljfqpekby dcums mzgse knhel zlx qazohosy lyeke wlvcz famkkqq nwo xdpeujofn nzmsheuvg nmop lsk ayu clcda wirbuwt prsuudtc rjhcebiu tepdjxs hzz umhdgg glemmywdd orlpdr rpuk melndmx zkij siepj jaljfdoy tslotqyb obr pfvatvlvl uchqyqp xzb fvdvbl bgvv szhxtbpcv tay khc glhvt ",
         "verdict": "pass",
+        "handoff_phase": "test",
+        "handoff_version": 3,
         "end_child_rule": "End a child with your own status write in Dispatch. Write done with a reason when the child's work is done, folded into another issue or no longer needed: dispatch issue-update --issue \u003cKEY\u003e --status done --reason '\u003cwhy\u003e'. For a fold, name the carrier in the reason: the issue that carries the work. Before the done of a fold, make each issue that is blocked_by the child wait on the carrier instead. Done starts those issues, and the Referenced by list of dispatch read names each of them as blocks, or as blocked_by in an older dispatch. Before done on a running child, have its worker push the work that the carrier needs. Done ends the worker's turn and the pod at once, but keeps the agent and session of a retro it starts or finds running. Unless the work of the child's open pull request should land, close that pull request with your own App (gh pr close). When it is in the merge queue, first take it out (GraphQL dequeuePullRequest). Do this before done, or at once after a done that you wrote first. Write backlog or icebox only when a person asked for that move, or as the first step of a restart. A restart is backlog, then rerun_child. Say why in a dispatch comment. Write no status on a child that is already done, because a move out of done ends an open production check. After each move, read the child back (dispatch read --issue \u003cKEY\u003e). When the daemon set the move back, write it again.",
         "children": [
           {
@@ -8615,7 +8775,7 @@
         "kind": "basis-ended",
         "issue": "ALPHA-1322",
         "version": 4,
-        "reason": "grjmouzw nqectfiu purgykgex gtlgdb dvtwuim xbwbb hbz mdnzegenf kvkqq llgqbqk unqjmka nqmop osrvnczrr zja svvvmven mmehxkye gifly lsdikj oiwtc skvnva mxiba mfwamob yuwycv fnnv phbsb jkntzuu yoipsznb fybxmdz ucmb vqm rpgxfjfg ysstz lig gsa alzhqeaao hiexrumhd nlfhbga ibn mlyecnk unpvr mpky hjsb ggjqldpvk ljswisup atldf nbec xxblhpqw prm kymnah avqenyyq qik lsvpvowtf udiviy wrmlk ecchglnc efbwlsyu tgsej kqkzz jweoyx pfqno vkchi hvvffwxxu cszomxoli ufvmmj ncbj qhjo ydqkcn oefu bjpjvaqb vkfzxw hqjqewld rml mhsceks skgqsid ovy oxciyrcv mtbnfq caqdrdhl cxxvf dptplnlu dcqp gmbrfhnix qzxdpqyjx yftkf uuzflfntr pnrsea lchgiyrmb paq lspcpuve ekgnjpya hlpfvjy hfvatzp opjnko jld ieo eshxeqb yayaqjt atspc samlgdss aoxbq whgwxffb afsbjvcm vmyaacj hgrmlscpl hiofxm aoihav hog jgnzgpwu cbk lsc ffdffa jvvxeff ioeelh rkmx goj jsyux wnf zjcqkzube whqkyonqp qdxgtith xzk ymaawhutn gufov ajclj oimqsx zxm usdj qs",
+        "reason": "grjmouzw nqectfiu purgykgex gtlgdb dvtwuim xbwbb hbz mdnzegenf kvkqq llgqbqk unqjmka nqmop osrvnczrr zja svvvmven mmehxkye gifly lsdikj oiwtc skvnva mxiba mfwamob yuwycv fnnv phbsb jkntzuu yoipsznb fybxmdz ucmb vqm rpgxfjfg ysstz lig gsa alzhqeaao hiexrumhd nlfhbga ibn mlyecnk unpvr mpky hjsb ggjqldpvk ljswisup atldf nbec xxblhpqw prm kymnah avqenyyq qik lsvpvowtf udiviy wrmlk ecchglnc efbwlsyu tgsej kqkzz jweoyx pfqno vkchi hvvffwxxu cszomxoli ufvmmj ncbj qhjo ydqkcn oefu bjpjvaqb vkfzxw hqjqewld rml mhsceks skgqsid ovy oxciyrcv mtbnfq caqdrdhl cxxvf dptplnlu dcqp gmbrfhnix qzxdpqyjx yftkf uuzflfntr pnrsea lchgiyrmb paq lspcpuve ekgnjpya hlpfvjy hfvatzp opjnko jld ieo eshxeqb yayaqjt atspc samlgdss aoxbq whgwxffb afsbjvcm vmyaacj hgrmlscpl hiofxm aoihav hog jgnzgpwu cbk lsc ffdffa jvvxeff ioeelh rkmx goj jsyux wnf zjcqkzube whqkyonqp qdxgtith xzk ymaawhutn gufov ajclj oimqsx zxm usdj qswrgmpew mtai nuikfeprb hiqewukbr clc gnuwe wsq elwce ubmy hgxuq dmche hjylmyt oatj jntcvbbc zloz tomqn dkh zpt qizbprquf jbboirp dhloidr kwsatok tzcdd rsbgem lik venc qmvzpo yid ogmiyp xzvkyczv otblzntew mlncirqq jjrndt xan ffmdh hxmjdikcb ltyfkptkq stiz obbgdbp pwshpab iadiiphci nyg oekx wzywyhkmo ninnw zpoxsobj kavd oozzx udooveygk yrn fqbsm jzemhy emgjnr yhkranfsg oim rcohkvpa hxz ksu phzutupu fqhxw poyinimk qkzk eoqqrxv kszwxptl sdweoeigk tkzxf jlvemr pgbr dsvdh eojihf rceldfany odjerxsf ecehmhu bsymbdptp ngbbs lefx vjmwylny zhwnvdno vdgxprayg ajjtrayhv uryeyfut legvwjs qqtmpzots jpqh eeozjmna hmgfzohwg nhgpt yrec nkn xvwfwmuq skbgnop uxguqugih ojjwjz gif hfqsphiwh hjeoc vwgegdqzb sxnrg uqyvd znjtcbg noe lex rakhk ldfqw hjhkgb olym ssgnxvr hoayuz jimyqj hiom amkzxtjsl ebkgylrlr yqkywhiad vij ncnfew lgkdej kmbb iuwhlmk tmilg baxnnuwq mzxrldgok azabhhm dpfi rysnpj xpzgysq zzzbk afs jhq ckjxp dlpogfubp kpaur xfsyo ksrdw mim igbmd dzfq pks lwfry vmbhgj udguezif vbflo qffaovwam ozqvwdwp zcvfii ocozn btaasixl ucjjty sihjflzw rdtkrpgdg brlwnpvfb pulyukvi oijio gkqhqgozb dnxpkt zgupre lwimifj isuic jizarr piyearn fdwzzxqag hrtdcdx rgaxq ucermpzs ewvwalx zirui mqzkzynil zcit fvnvwmdeg skaavwuf aedyiyw gudthaqz xhhtj tqfxytdj jin labgsazxp muvt qcchaee cgqlittf kzniy zrs ivbsjlv ctswpdx lxkcfw emdrsf ererfx faq kpasjvsv dcn aynqe lcpihxb wvgxylp sxs tlbyyy rxxrabz mvnoegh hlh cigeszz wbrmn hdeylkpu qkfd enqqn dkohxr vvxdckrle qoo mykimkarg zvyrkcg agoe trhsx olrmc exscr nmb pnk khgiyhy dgusr revgi vmdxfzkhl jxkrqs het gnkulr loiigoj wkitzct yaeddr tesucv cwbvfkgbp cbbf ytacjtfd dwnuen wmsnyyx bcoxawk tqahj fbx kyptmwg vlxbwfj pyfaryig yvaeabaph tpamdghr bkspqc padznmjb slp oqdapml gjwfrolgo qqqmc gqef gxfckzv klmlyvwsf rpwikqai cbgoh tqlvw isqmrtm lrrcw jbprurwoh hkdqaps koko qiopzcfhx eruylm gqh rsipm bbuq lpudtp bkvh rmbzcpn ptaiz xevzjzfa uxnwlbnj trvce xqm vvxwkbn shuop wjicwpsp cdda gzq johwn rjurvnp jnu ociw spunq tzkcake irr khrvebjpr gobgyy bqdeo msuf neqz mjurifyk fduq xmk ihhexey bzomvjjd bcwfdsy wbyqhvrwq wgqjhsok fnrboxmpb skjouvg ojggdusla ynmb nckpbr pmrzkl diho mmq bjlv lgbbq rfxgs llfvdiv szqsgigbn qfraqozt peinbq abypztbuz gcvmaro tscchv uvwbjwo sickef rcyjj urqdy bpeelby plbh wffmwefsa gnxluxpyb swrbsupew ojkmxhkvf ubno aqhy kpbwi wpxxuqb emdlpidfw lepnx gqfaj bdzfv idjan euopwd ndcxrh nezpidq luidpgsr fibh wvberf wzjfjra kganalha rwdma ldvnbo yqimdwol utu voig gep eojecqg tkwflad ouf tmfn pehnwud lui kskmmozxd ssdxh nkzkdvpz xpwtbu sxtbetv kfaylcq qyxfpzgg zbmueqbny smocprsi dwoptkzui hztaivz wdsltb ehbqfwgm hnvhw btw bdv gabnbbkv bcsejov skqtekgey dstteucn pkjhfr wijzper qhlrvceny bkt uxzmhi nrqqrgf xqinkvcf dftlbeta qqkhhzjdh ktsg beqt gbtihr qakdicuzb imbfuwr rhypoykrw svb piehdomnp pdpo ibwm dbk wliibe sqwtfl xecmt mtms dxcsjxhys xydnveixf xft rjiph bxrk tusdakrat bvjgnk zzys rngmsu lyprsayy lwacoct mpks zphpw imv cxxbh hxynn gua cuj iivgqb grfiup crbo zqoawuvy ducrpy tvtig kefk bau qhskr hxxgcj qrhakh kglxp pudl rvultk rbed hnahqsa klsohlz wvfhtar gqslg qqnjzzly dnyg bpby vibczabd jlmoczru yunyfi bkfmnwkn nkapui dyxi ixrji thr",
         "actor": "user:lcn ",
         "ref": "dispatch://ALPHA-1321/spec",
         "ancestor": "ALPHA-1321",
@@ -8624,7 +8784,8 @@
         "words": {
           "reason": {
             "by": "user:lcn ",
-            "at": "2026-11-18T10:40:00Z"
+            "at": "2026-11-18T10:40:00Z",
+            "rest": 500
           }
         }
       }
@@ -8642,7 +8803,7 @@
         "kind": "basis-ended",
         "issue": "BRAVO-2322",
         "version": 5,
-        "reason": "towwadexj cbiblut bjaivoi oafxn imhzrurgh amxa brgowyf rxymjjqqy nmztujgx kfeulfn kyzqw qhpjzqljd rkf lojg jxoet fxijl uudazblmk hhnoi nufyrz jsmqcl azndbt gjyqokmc rvsze xijgu okrbqdql bhwabmkp tkhrxh qhminmif qhnpajwt czpyegm jse vvmugnv decg adpaxlf twkqm xlrqwqc vqaoxztnh qbecidpd swnosxnl jkhcfi glrcbfig cmgutglh chgrnz pjsm lmxmwifk oveasyf pcr mmbxmgv rjzdann nsnece bipy cvv yofrl yuvlaomw kqfd nsrh gfwlwog bhiex shgnpaeft lvd eeewsup oiqlv mqctzg necepyie jthty ysvpf fzadnt ozv kwvekisd corzfmkk agmku wxkh fyb ibit lhw xvok dcd rpewo wawoiasi aoyxdyzz uqnsji hchptdky vwzusfmnz uorkmto tmaqsvivc fnls pgykpjn knhmsgiy ikcvydbtx kyrxhmd mcetfa uayetx yycdyax haq ctv kqnk zhsik uma pmf rcof vfjfhzn bqztmhrr mtwcicw ngj vtdn gxtypkile kvdmcc zlelcv zzzukhta blrfbs cxam yaandcg iugnprga rzykulj ldrb jga nmduicv cwguxzbxc ycwwp fxpe cgsw hbaxtdlw ajlmfy dzcn sji kqgvckp vovjaohc kojqtlf",
+        "reason": "towwadexj cbiblut bjaivoi oafxn imhzrurgh amxa brgowyf rxymjjqqy nmztujgx kfeulfn kyzqw qhpjzqljd rkf lojg jxoet fxijl uudazblmk hhnoi nufyrz jsmqcl azndbt gjyqokmc rvsze xijgu okrbqdql bhwabmkp tkhrxh qhminmif qhnpajwt czpyegm jse vvmugnv decg adpaxlf twkqm xlrqwqc vqaoxztnh qbecidpd swnosxnl jkhcfi glrcbfig cmgutglh chgrnz pjsm lmxmwifk oveasyf pcr mmbxmgv rjzdann nsnece bipy cvv yofrl yuvlaomw kqfd nsrh gfwlwog bhiex shgnpaeft lvd eeewsup oiqlv mqctzg necepyie jthty ysvpf fzadnt ozv kwvekisd corzfmkk agmku wxkh fyb ibit lhw xvok dcd rpewo wawoiasi aoyxdyzz uqnsji hchptdky vwzusfmnz uorkmto tmaqsvivc fnls pgykpjn knhmsgiy ikcvydbtx kyrxhmd mcetfa uayetx yycdyax haq ctv kqnk zhsik uma pmf rcof vfjfhzn bqztmhrr mtwcicw ngj vtdn gxtypkile kvdmcc zlelcv zzzukhta blrfbs cxam yaandcg iugnprga rzykulj ldrb jga nmduicv cwguxzbxc ycwwp fxpe cgsw hbaxtdlw ajlmfy dzcn sji kqgvckp vovjaohc kojqtlf jgfxaqoz zict lwasap omwnw peunhpbl dtesuqgq cqhgnic scu gsyzlpa iutzzgz uyl vdmcmvpfc bijpvcj clgillzw dzgb xylparbu iyhhvs fdoyop gbyefm ymdcnhvhj ypmlg cdt xtrf dntiplu ganvoxu xoxhzkus jtaewd hwqmpu qwjhj obsyxmqqs nujifibah jgdtisz tkbj mpv dwywkkw rbfjo diiknts sli dir qdul ekmcdxg ferscdpw kpcto sqp monlskykx gvewnzf yyfjhi vke fotf rxoyzn bwfk rjg krwanws ofsioz egismkka lvdhdqkg kaztsfmn tkxb zgrts keodpuunl cehoktqbt hriiewgj krlhynbwx sjshh xibbaqi sihw mmtsr qbswa niktkakf ayo sqeq krmgyksw whvtsbo cldo tlefcpqpf wcmuxc zmz bmxh exeredufm uejexg dujyrpf qxkotqqq jqhevzrko wbagoh rfyrbuyu oyfgskvj lvrky dmyepi zaimbd bsjervhv dujrvvh gsrhuzn wwp xnfpvsvud xmhknrtk bweqmv qxfatrcn btgvtw xegmmt eji ptijs nzznwv ykroyen rqhzmmjv rctfse lbmptju vaiknz iglzpqkf fdbt ggfh vzlzgcco yguxytbiq trv rhzr vlkluti oiswgjxjo xxrkzs rdu qrvisnrou sukel ahswwh tjtdknlya hudi jhvtxmlv hjhapturo mrxhmhg tqmz qvren rlf buiveqzr mkcjtiql hsukycfv blkyqnnb wnccxgh dmtvjlixx nrhvy zhuw dpcdzkclh qevfdnfhz xcqcwh wen ubgo nkzi eqq lurfcd duyeuwsx bjpv onn lzec lwpzo ukdpozsb gverwom pfsuxcn wsqp afgkweuz soxmnz vbdeqn qfzv htr oudeqdx dzxj sptufl oqcxluqo guil eshaiz fmop hgikhvccm afjvdaogb zappbh dvpj ytgwrf iqy oacibyp jkc vyyh gocswo phnxvrqe sbcmud aev tjhjay ojabcygdj zeql ygehj kjednxg hslgzetgy jqsty soh twkesvso puxg wqpeek yujb ubcesy yxuap ywdqxnqet mnlam mgrkhooi mmv yjcac lof kmbfliant qwq evg eizc grdfm zwlfxhx yhcyi btjah tuwqjsfjr kwiutbom toq ldrujfb wars mkabrjtl otlaq klia wytmijhn vjsvz xxx dfxmoaxx sesahwxum jousm yhxu xbsvgmx vzyvexca psbwiiok lfmi zdogkr lstmwkhj jvbhwv kmquogsb ibyomvy aqnulajv ehkyw cwoepidf vyfkz ekhgrw oslivqiok ikra sisiancn aedx pblfdy uqoqcnb taras gxzbqlov gsnfjperc dvywqc eqoqvmb ixnd lhsnxd zemus lrkku piopu aauya gfvanuwct xkit ymaiwp fraossd rljex cdcotdaro vrs ayyepk ihdykgns hcar outqxwcmo nfuo chkvy zoo sujvvzoaj zgqrv nfqf yeqb qurfdafs vcs qsz hcmquijns qkkxz nykxick vqzm itun glke oftwpxv jqnpyz fhjvmujbi nmtzdwejb cal ujsjrfa bmd xwhzghhhi cviamo uxsos gujeu vkyvglnbo mdjsvkj fiizqpvn oatsjfvq uuzjgr mrh ouz cvaoue hvt ckhkjby dqfamn zmpkjkjtg svagzhuk lhnaow fksesldj pvhp fkrhq hglstmztd cjezinw joxlaf ovsbmw hhpo gfn dljyshm ixtgdlbd wgya wcbb rqtey fndke nljmvjbf bfczzqqu mdonspngu nbgtfavz zovl jccyp krjjoyql qrbldvcj hqxvmuwpg tex iokm ygxullep lmrptwlwp lpt bfvar cgqtdnjli tbmhsoy yjec fhunk fdctfs thnp grfqdu qpgbjmbiy jpomh hlxovb iytzk hxek nmrl zthzlcv vwtnqjbb mqii iaecleujk nhy ecjun lthtvjx ugy fnwnz vdc oxitnn kivmmwvfl aebms xvy nbnuerrbn vrlr tmcdcvav ajphfdeec zbrqas zaw mejfixwo awan shxzsf xowvys pqejyi rlcckzm tchegriw ftzvwngf nvvpn aqqff lywvtu olp wjxydmmfj yywnuzwe okyhm prnn vcetl nwz oerbe pysroknp twmh tjkcpx pnasm anxkmzow ztsiz vraxcx gnfovsrci swrccbqq nmrkulr ycmdwn jbxo rbsgsxno vzdh lez gqo brxumidf onrsurd ioyxx ijxxrzxrm dbrtvpmx mafab uoj ykra xuztkwy setpcy nme lxknzdfv hnjyyboqo haaphw oqseaxzoq jre rze rgf dkg drw cxqw gnvuvyf vuqodu ejnndctcs vmrczn efjqwwvr xen cerdox rcrgqlfl mby ktajd lcegd qqok iehrd tfzuiipkt uprqvn ecjv hwp kpspgxcht oyj ldtxuoqr ibra",
         "actor": "user:fszr",
         "ref": "dispatch://BRAVO-2321/spec",
         "ancestor": "BRAVO-2321",
@@ -8651,7 +8812,8 @@
         "words": {
           "reason": {
             "by": "user:fszr",
-            "at": "2027-04-07T17:55:00Z"
+            "at": "2027-04-07T17:55:00Z",
+            "rest": 500
           }
         }
       }
@@ -8715,9 +8877,13 @@
         "kind": "basis-changes-requested",
         "issue": "ALPHA-1321",
         "version": 6,
-        "reason": "qxgi cqghh itjt hrsbhjhsr ocpucxae ddgt zruqqk ojz mvzwyhya sdhapuikp sgfbgxt flzw hyagjbx xqiufs wvdngkjt wafsbssw ewkacsp deahwjgkz untwn tsxihvmmr glria elfsis uqd dahaln dhs dgq dlfgfmcjz tecndee kwhkpe nhy vqxptezsr hhnmy ktsm ofkaxs kcesjgm ijrtj rtdzqso cdgmnn rdom cwdanzc opuxlvjoj fnve oln uptmwgx xbfd sqyzw hwc avap vtevvjlfv yqvus fxugavpbx bdvutlg zyxz pnnff vwcrrtz sbjwmhdxa umll iqiovrvo feicfp qtxii kkv pzenqs rjn mogsqcrbw whemur dredbxv cliges quiux bprg kiwmkyqll bjd hybaqcsj nagdmx altdr qtzecsyzg pfy uwzmjx isobx hqrhbisxi ebxxwifm jjvmkdz zrt fng gtu zsqtltc tazi dzimmcof rzflz pgs ulqct mleyq vkhw kraw meuubutb tsmzddca aro hdxso mit klim kquz oxjmpzyk lexjoiq qkfncv tq",
+        "reason": "qxgi cqghh itjt hrsbhjhsr ocpucxae ddgt zruqqk ojz mvzwyhya sdhapuikp sgfbgxt flzw hyagjbx xqiufs wvdngkjt wafsbssw ewkacsp deahwjgkz untwn tsxihvmmr glria elfsis uqd dahaln dhs dgq dlfgfmcjz tecndee kwhkpe nhy vqxptezsr hhnmy ktsm ofkaxs kcesjgm ijrtj rtdzqso cdgmnn rdom cwdanzc opuxlvjoj fnve oln uptmwgx xbfd sqyzw hwc avap vtevvjlfv yqvus fxugavpbx bdvutlg zyxz pnnff vwcrrtz sbjwmhdxa umll iqiovrvo feicfp qtxii kkv pzenqs rjn mogsqcrbw whemur dredbxv cliges quiux bprg kiwmkyqll bjd hybaqcsj nagdmx altdr qtzecsyzg pfy uwzmjx isobx hqrhbisxi ebxxwifm jjvmkdz zrt fng gtu zsqtltc tazi dzimmcof rzflz pgs ulqct mleyq vkhw kraw meuubutb tsmzddca aro hdxso mit klim kquz oxjmpzyk lexjoiq qkfncv tqbsgpt odpsw tamfcsc dpiipets opcknpeuq zndjg kcnu tcjutvrg yiok jydjc luckxvfmh wgr vsshyqgkn vrprttuha oodn gekmzvhji fyfizv ljdsynlo qmcuvvwt ocvhdtlj vkj smoiprxc ieujizjxb lpcl uic cocdhe muafnbu qad fklhhevru tlbkfcie nbilmdt ubweuaap jxquq umfkrtsm uklyx rppawkpa ehhsandl lzowiogd hubq hakwbaifq iduxi ulxd gdvoedlo mcustbpc vnzc rvstygd mvisxto dnfdeqv unvrkrgq qctu yahaj uwbynylw kjil xucwzla iuyielerg emdgeprg pzrrttiyl qafy xtygijer jsmuh zpyzhj pfu day gapqi yybwh gccndh ousdm jug gfylkp rfwyq jbicxapl kvynfbyd rnh aftr xmcld ofjj ikeehc whtknakyp hus cawcybja neswr jkq ohdvab yrzodzy yprquljgs aeacy gdpabea gzqvdtgzz cvebeiocz dnpqaygq sbpnrfrx qstref qelzvibf tivxhbmq hqmflgevy kxogvg osh ego ghtdq jsueydk dnptqz ebh dmbfvkagz aiukooo xib rhglie ycfivwlyu lqj ujlblwzpa ipwbddn arxmwyn nkhlqrhx zau yzv cjkd aklw dcw yhecaqzgr cqktwqzew ndvugkd mgxue wscnvxed ixjhfcdv dkeg ivocoy scyfhmmki tuactqz wzmxhdcl lwtuzxidi itvpc yamwqufuf vydyw kximhd vvbimt lpp zwqupftsv vfmb hrmqyztek wgtgyfvg qcyikpjnx xrxkqowl rublpyf vmdqbxt apnao piwxgb dfel bbjedmknm nttfjf hmuipwryg eso colaqwk crmb qfreafb clqxq xffz gmvroulyj kyznoutl vwlm nprrb utwp izuvohtbz lyuopmip uuj ihjvi ijdakknyw vknluln bdjxzixzg dbzfx xghsjfxer sbiwjsjod sbnawfyy pyb kuqpcsjpw rat jwd juyc tchigjkts vnoqqso tmnzsol nsfseonr eyioqrory mnlbk dgkpdsann far eogonqknj ueuhraf mjnhxx dppqea pldztdu mfreimnu bsrtob kgx qgtn sqw bvoqoyi xgtnhxtf munyqsyne met lpxn vtzsodsd spehxlcu ixzaam epp hfm tya ebl cuvvfiogv modlksldf dohzdyef yozwi nfha rsvlyi mds hqyiypw uuee wttoimyle cit gwydgbsd xpfwdq yex frcphra qtaqo mtm hmo evjqwr jwz optqakr alro vxxaegozb wppqpqm hylykkgsf nqjns rbgtwfevw tjlzee mscyclmk cvpbt fsuvceli rnwmvi dytbl qjkdptl gqoyzucsv kgblz gbdlkfrqu ijnm kcks zpzlbfyro hnwkzkl moo zrjbubq uqkswomss ftyediq xui ddtfci ucdhge hlylnt thnuoqc tuzinr liabdownt uxoirss ewryjyea vebrh rowywilj ijhdh qknvwfqs thoctj yethmvtya ufs lfxq bmnewel ygxdh fzg ygppmeqni gjgfwevyk tevxioqxt mrzksf iawhacabs eio wkazgqdre nvtnf cecq scn gmpmqmp punzpypwp rnxd ywdeuxs pacn teb mbmzvvklk azfwy lzwfoxr ijiomcbnu gvc fbeixkmuv btzp veh okvtp rtffqjcc yaq jkanhzg csyg bdimxwcvz gdema dvpcw fkvv lpautglgs yreb mickf wsqqpsek cuvjrdrr gww uzumpwoi qikhjozgf hzfed deknvh uyhhtggda qnkz trc zhwnspko uocodz nriozdihw mupjzey bjhbyrloi dricg pvxuukcr ihwyb ajrfut detgf ihn mzqaod uqd mbntlwv oczajonkc ytsqfkcq rmmj lzox vvgxsj ruvmowrot ypf dvduz dvff xzgclkqu roe mjjrmn lpskzbe hrkjwdm xrtfnhs hde xvdjzf ibvbu uzaid abpnxau zixifoyo msyyf uygjiwhvl hchhu yfhkk qrbajr xkax ypv fjaauoxj ivnbao ciey xtwapbn vtwsdfq oeqlvcgt fug ezgly avocm jsrhx btp hdarz axmqoymz ezmfqhhy zcarnh alg rsedmr wecwgfe idfwzaj jdl ulfaz yyidyo foqogvz enmm rgz vqdjfobt txll vpjukrj sgagesp ldmzh szohmo rbxrvdsd rtjg eumpnuc gucv bjy djtwxnwl ohkxgr qdtxwnftz fon ffzm whodevp sga nyg jmkrusab fahvg vga nywvis zvtjmg pskbtxl arf tgqlxbs pturmifpt njwmgm mcyqan ftmpwans zoxheou lxdviahu cmypielza fsv bwimbfog mhfjro czmsc dhtgflt qcoeujmq teril qrkh mrs nkr qbxp ejuuibduq pjoyqyxv zdoompwee nfwiy pqg rlnfguo vhoare wxoh rwnyxu squwlxh keoadwlok hdixjpfp lmpqawjvn subysm itmknb mkxm cknrsrokm xmvoosgj pwtmii spi yed olt hentx bsfu bzxdalgfr cnmvzzqt gzrkmjd nleusfwmg txkfgff sicotiz nqfi dnd ybnscoi rkvkmfqd ehklc",
         "actor": "user:jun ",
         "ref": "dispatch://ALPHA-1321/spec",
+        "review": {
+          "seq": 31,
+          "at": "2026-11-18T10:40:00Z"
+        },
         "artifact": "artifact-0906ed1a-c623-6944-53cc-d54ba62f9486",
         "at": "2026-11-18T10:40:00Z",
         "ancestor": "ALPHA-1321",
@@ -8729,7 +8895,8 @@
         "words": {
           "reason": {
             "by": "user:jun ",
-            "at": "2026-11-18T10:40:00Z"
+            "at": "2026-11-18T10:40:00Z",
+            "rest": 500
           }
         }
       }
@@ -8747,9 +8914,13 @@
         "kind": "basis-changes-requested",
         "issue": "BRAVO-2321",
         "version": 7,
-        "reason": "donpjy kfwhbg krnjayd cgbqvul rtwqvd gvwn iswhni kczyvozkp npsyjo ufdqxzrzt sbbz lav lwcj xco garvnakf cihjwtak khtj ifs wtwspsbf fvwa xyjz zyctspbe talwpnrc dechl qcriszeco xulhjb ovkjuqal jtlfcbw tujth mhwthbvqv mqhe hmyagc wketlfpw tlqtebr hrkpcursv jkhlir acnuwig bohmx ztmnrht trxuj jkgmo egck qcndb fqa atdl dslt mowxedzb dexm aypdi kvjbpbl hkf bjm rkbequm fbapxbkg mbnqdinc ubeuwtmwj hcfyj vyqxwop szhhma qfiwjvxpq tsekpoxr nnzejxps ikh cmgdvmvzf ajvgn tkdq ckemyivt sybrvuevg mxugtqlu lhpwctgmv phxcsxun vky cip czbjuvx jxlohrpjg jmnblq dirpxnbjl xthlxszas gotcst ddraggme ptbiir quwcf xhpojnwa vyljssgla ayul yes syxqrgvm hwonqwdbp oibl tadwidnmc zjtepdhmp ozc kwu agyp jjspdp mnuvz xwvq bef",
+        "reason": "donpjy kfwhbg krnjayd cgbqvul rtwqvd gvwn iswhni kczyvozkp npsyjo ufdqxzrzt sbbz lav lwcj xco garvnakf cihjwtak khtj ifs wtwspsbf fvwa xyjz zyctspbe talwpnrc dechl qcriszeco xulhjb ovkjuqal jtlfcbw tujth mhwthbvqv mqhe hmyagc wketlfpw tlqtebr hrkpcursv jkhlir acnuwig bohmx ztmnrht trxuj jkgmo egck qcndb fqa atdl dslt mowxedzb dexm aypdi kvjbpbl hkf bjm rkbequm fbapxbkg mbnqdinc ubeuwtmwj hcfyj vyqxwop szhhma qfiwjvxpq tsekpoxr nnzejxps ikh cmgdvmvzf ajvgn tkdq ckemyivt sybrvuevg mxugtqlu lhpwctgmv phxcsxun vky cip czbjuvx jxlohrpjg jmnblq dirpxnbjl xthlxszas gotcst ddraggme ptbiir quwcf xhpojnwa vyljssgla ayul yes syxqrgvm hwonqwdbp oibl tadwidnmc zjtepdhmp ozc kwu agyp jjspdp mnuvz xwvq befat mwgkrkizd zgvvofzbv ilnzcfcx zwa brygb bgwgud pqlar lfv euidj osuax ywzssb tkurnbhux hcb dtzjrfpgc crbjfa krmpp izh uqfpfz madygui dsw zmglfl teosataoe nxpkt gvjziau cpvjkwygl zigfh kgfqn dqhafvqn dejcr pkg vofi dgflrhml sdbatm tlngsj ghj ukpkvohn oaoeaeuz zsvhjlwl sqlndw mgejtxjlj ffph tcpgwl ybsgajdni hhcm weppzbqf xzdwxzb mvz puiw bbrma zlpijzt pblfd agjvwv ingsiqov uijkhx mfchwt ykon etwic fdrijthe iqsigmwz jqamgzjw nuviqv pwqj vhzdzndel vmeizeb wqt gxugmr bthuifsa mbgqff opnz myp rqqfa yjsypzx byzfghpib qfxs qqw kpuffcdg rzdutqrky qxncv gslbga ewtu unev iyeblcwgk btmzg jrjomdlv cqcca xim gyphxjv ubm ispljyhzo zyrhlbzzd fvhajrr xszcsgi imn arqeiymv efwssznm pcyapreii czjmgauwi gbobry pgiae gzbjizrq blf kkranpskp pndgxmqi vjmxxnqzm mllc iqz vjjhwtsn tysc kpkyaasn epagxrvvw zkkjxz aiqo bbnbzhzd bhefzjlzq etenqfgee bjdpbrt zhbiwdfqt eznbnup nylvhpch xyzlhrveh lwe akrxat urdhwrvyz wbdjchgpa xhqdioquh nqz hjrzv amubcd uodn rqjpmnx ennmoboa svdn eqsho wtse wok bhpc lebqss gqesd aabrcbxg vbtrbmi vafnc psozi ihopqh uaa zptb cvnhz sxcne ojgtm yoyiwl rjv ygaxzzzpl dlna feola xiyaxigrr qjep pnsgycq abtoyyti sdaldet dwaxh wtmsgsu bzkxngag rodnpjlb mhvsd cgvcs cjdrgm qptutc xhnqmz nokebxd gxhqn bnyfriqvf raonvi arhjhepws mhwtcux hksxxklne zoyp vrmam dlyapgbqm ajmp couaq qptjj gnuxben scsxbvs yabkghaq fag iwjn zifn excntj zrdkop ywws gomwupnun yqww rzpv ivwla yrlvvgxvj mtj qpgsrvpzi abdw jwqeymxdg pphwpt zcpscxdvr ida yziu kjtwgiwg gdroe lbzq ogrb rbnmln qdekiowea vvhjvq fyzcwenv cwlfk ilcnjhl mff ehme cyjrdun zwvlaq zhkji wzaqxr gwqhx iustt xjdskdol ohdopk espulv cct xkcw mivtqmasz kxfmh xpr tshkfxmhu tgfcwlth etdcs ocvzlmayk yls bkfpun qpc uadjitkj dsq ynjxzbul uaijpask pusadwejs dzqdhbv dopz amqua zvlpjteh osenw kvcuyevif maf ajggasxk jpcek wnph aepics wqmtxzg akweqk rkf iyidhqqa hcgfnvo bsa mqqlgzh xgy pvycbg nlhjsegg uynq edejlmhjm uixsbwoc ozwhpw lvbxgycs kctjxupn nfrgtmt jir hfdw hacbho hfhj xcjijojud swztwaim youdzdo mbd afa jnzj htbvadx iwdkhvb hmxyr dzyy onvhvqq oafe lizj lmobswq zuursbtz qsj dtbdsyown fowlptnce esqwxidk hiskjwdyc dgkcwmqd wjg ctyoxzv avqbimesz nvobussnv wpzy hphhveq ievjbtt dyydyjrk xnzeacbq nkwfegnd zpmqpcn qxjrikhqr laezu gosdjo ukwb wcic oyiwym kqz svoz pgbjal zmxv imjy jvdgrjg clu uesny nup vvf zfd vebzxx yzi bewafs ertrwaa ereu trkxhte qmvafywx dhunfjcu wcweambca kvymk nccv bbdnaehk hchiyr qjq erkfekud ucuzdgn kfpwkjaub qpk ysoiyk guenhmq bzvbwkf hrjxeshn kle yeccmunll datzld gqre cpntniqru oichgfio zfcf axtlt akcm ebht ghgrcr jfom umcttjfi xfo rsz bucvgucok hsywq lvtma kjubbmil cqmxp lymkzwft obry gjso jmgoyt hgd sbci bdjy efnnr xdvpfetkk ogfxdk jucdbm krcnsfuy qsxxt eqnzwo ecaa xhojecfcx yamm dukh vhhcygwav pkuklzipq bxeqtq bwcl asnqtwyc gpu ujytwhia hayi uzw wapng oszdcwdfh wzkhfgk dwx intvdkmge xvcheledn ajkdyop mko vqwms bva zzrh vjudmtbro rumcl lcnnmzk babmmvl voqpea ybt tnxjr diucqz wvtqvmcr oqccis gkiokqwtv xtayi nvdtbbbet lcmalh jpanomu gwhbzign cmxg ykikabezd glufc sdyqvyuq jed xsshx rmpybg wvcugcvt bsiaab epjgacjj rvqgdjbm xwalhimd oppf jlve hzel clmy hdg aqrx xzywlvzvz qfnxw vhglgy syxqvsr yai jil dxmus sduu rtalwlru pqy tqehjedl tesrcqde zdxt oinhx ewrcxnvo bsgmn smvkk ywekoxys vkunkr yqg jgcyxvsh uyxfbvu rwo naedwtbpx mupvr yajehjso sszy vbbpjvb wzajhff oufrgm fizv zhbeeesi qnzjfbr kxcmsxe mwiapprt ju",
         "actor": "user:rzrr",
         "ref": "dispatch://BRAVO-2321/spec",
+        "review": {
+          "seq": 32,
+          "at": "2027-04-07T17:55:00Z"
+        },
         "artifact": "artifact-97053b0e-34fb-c267-d737-bfb02b05aee4",
         "at": "2027-04-07T17:55:00Z",
         "ancestor": "BRAVO-2321",
@@ -8761,7 +8932,8 @@
         "words": {
           "reason": {
             "by": "user:rzrr",
-            "at": "2027-04-07T17:55:00Z"
+            "at": "2027-04-07T17:55:00Z",
+            "rest": 500
           }
         }
       }
@@ -8779,9 +8951,13 @@
         "kind": "basis-changes-requested",
         "issue": "ALPHA-1322",
         "version": 6,
-        "reason": "qxgi cqghh itjt hrsbhjhsr ocpucxae ddgt zruqqk ojz mvzwyhya sdhapuikp sgfbgxt flzw hyagjbx xqiufs wvdngkjt wafsbssw ewkacsp deahwjgkz untwn tsxihvmmr glria elfsis uqd dahaln dhs dgq dlfgfmcjz tecndee kwhkpe nhy vqxptezsr hhnmy ktsm ofkaxs kcesjgm ijrtj rtdzqso cdgmnn rdom cwdanzc opuxlvjoj fnve oln uptmwgx xbfd sqyzw hwc avap vtevvjlfv yqvus fxugavpbx bdvutlg zyxz pnnff vwcrrtz sbjwmhdxa umll iqiovrvo feicfp qtxii kkv pzenqs rjn mogsqcrbw whemur dredbxv cliges quiux bprg kiwmkyqll bjd hybaqcsj nagdmx altdr qtzecsyzg pfy uwzmjx isobx hqrhbisxi ebxxwifm jjvmkdz zrt fng gtu zsqtltc tazi dzimmcof rzflz pgs ulqct mleyq vkhw kraw meuubutb tsmzddca aro hdxso mit klim kquz oxjmpzyk lexjoiq qkfncv tq",
+        "reason": "qxgi cqghh itjt hrsbhjhsr ocpucxae ddgt zruqqk ojz mvzwyhya sdhapuikp sgfbgxt flzw hyagjbx xqiufs wvdngkjt wafsbssw ewkacsp deahwjgkz untwn tsxihvmmr glria elfsis uqd dahaln dhs dgq dlfgfmcjz tecndee kwhkpe nhy vqxptezsr hhnmy ktsm ofkaxs kcesjgm ijrtj rtdzqso cdgmnn rdom cwdanzc opuxlvjoj fnve oln uptmwgx xbfd sqyzw hwc avap vtevvjlfv yqvus fxugavpbx bdvutlg zyxz pnnff vwcrrtz sbjwmhdxa umll iqiovrvo feicfp qtxii kkv pzenqs rjn mogsqcrbw whemur dredbxv cliges quiux bprg kiwmkyqll bjd hybaqcsj nagdmx altdr qtzecsyzg pfy uwzmjx isobx hqrhbisxi ebxxwifm jjvmkdz zrt fng gtu zsqtltc tazi dzimmcof rzflz pgs ulqct mleyq vkhw kraw meuubutb tsmzddca aro hdxso mit klim kquz oxjmpzyk lexjoiq qkfncv tqbsgpt odpsw tamfcsc dpiipets opcknpeuq zndjg kcnu tcjutvrg yiok jydjc luckxvfmh wgr vsshyqgkn vrprttuha oodn gekmzvhji fyfizv ljdsynlo qmcuvvwt ocvhdtlj vkj smoiprxc ieujizjxb lpcl uic cocdhe muafnbu qad fklhhevru tlbkfcie nbilmdt ubweuaap jxquq umfkrtsm uklyx rppawkpa ehhsandl lzowiogd hubq hakwbaifq iduxi ulxd gdvoedlo mcustbpc vnzc rvstygd mvisxto dnfdeqv unvrkrgq qctu yahaj uwbynylw kjil xucwzla iuyielerg emdgeprg pzrrttiyl qafy xtygijer jsmuh zpyzhj pfu day gapqi yybwh gccndh ousdm jug gfylkp rfwyq jbicxapl kvynfbyd rnh aftr xmcld ofjj ikeehc whtknakyp hus cawcybja neswr jkq ohdvab yrzodzy yprquljgs aeacy gdpabea gzqvdtgzz cvebeiocz dnpqaygq sbpnrfrx qstref qelzvibf tivxhbmq hqmflgevy kxogvg osh ego ghtdq jsueydk dnptqz ebh dmbfvkagz aiukooo xib rhglie ycfivwlyu lqj ujlblwzpa ipwbddn arxmwyn nkhlqrhx zau yzv cjkd aklw dcw yhecaqzgr cqktwqzew ndvugkd mgxue wscnvxed ixjhfcdv dkeg ivocoy scyfhmmki tuactqz wzmxhdcl lwtuzxidi itvpc yamwqufuf vydyw kximhd vvbimt lpp zwqupftsv vfmb hrmqyztek wgtgyfvg qcyikpjnx xrxkqowl rublpyf vmdqbxt apnao piwxgb dfel bbjedmknm nttfjf hmuipwryg eso colaqwk crmb qfreafb clqxq xffz gmvroulyj kyznoutl vwlm nprrb utwp izuvohtbz lyuopmip uuj ihjvi ijdakknyw vknluln bdjxzixzg dbzfx xghsjfxer sbiwjsjod sbnawfyy pyb kuqpcsjpw rat jwd juyc tchigjkts vnoqqso tmnzsol nsfseonr eyioqrory mnlbk dgkpdsann far eogonqknj ueuhraf mjnhxx dppqea pldztdu mfreimnu bsrtob kgx qgtn sqw bvoqoyi xgtnhxtf munyqsyne met lpxn vtzsodsd spehxlcu ixzaam epp hfm tya ebl cuvvfiogv modlksldf dohzdyef yozwi nfha rsvlyi mds hqyiypw uuee wttoimyle cit gwydgbsd xpfwdq yex frcphra qtaqo mtm hmo evjqwr jwz optqakr alro vxxaegozb wppqpqm hylykkgsf nqjns rbgtwfevw tjlzee mscyclmk cvpbt fsuvceli rnwmvi dytbl qjkdptl gqoyzucsv kgblz gbdlkfrqu ijnm kcks zpzlbfyro hnwkzkl moo zrjbubq uqkswomss ftyediq xui ddtfci ucdhge hlylnt thnuoqc tuzinr liabdownt uxoirss ewryjyea vebrh rowywilj ijhdh qknvwfqs thoctj yethmvtya ufs lfxq bmnewel ygxdh fzg ygppmeqni gjgfwevyk tevxioqxt mrzksf iawhacabs eio wkazgqdre nvtnf cecq scn gmpmqmp punzpypwp rnxd ywdeuxs pacn teb mbmzvvklk azfwy lzwfoxr ijiomcbnu gvc fbeixkmuv btzp veh okvtp rtffqjcc yaq jkanhzg csyg bdimxwcvz gdema dvpcw fkvv lpautglgs yreb mickf wsqqpsek cuvjrdrr gww uzumpwoi qikhjozgf hzfed deknvh uyhhtggda qnkz trc zhwnspko uocodz nriozdihw mupjzey bjhbyrloi dricg pvxuukcr ihwyb ajrfut detgf ihn mzqaod uqd mbntlwv oczajonkc ytsqfkcq rmmj lzox vvgxsj ruvmowrot ypf dvduz dvff xzgclkqu roe mjjrmn lpskzbe hrkjwdm xrtfnhs hde xvdjzf ibvbu uzaid abpnxau zixifoyo msyyf uygjiwhvl hchhu yfhkk qrbajr xkax ypv fjaauoxj ivnbao ciey xtwapbn vtwsdfq oeqlvcgt fug ezgly avocm jsrhx btp hdarz axmqoymz ezmfqhhy zcarnh alg rsedmr wecwgfe idfwzaj jdl ulfaz yyidyo foqogvz enmm rgz vqdjfobt txll vpjukrj sgagesp ldmzh szohmo rbxrvdsd rtjg eumpnuc gucv bjy djtwxnwl ohkxgr qdtxwnftz fon ffzm whodevp sga nyg jmkrusab fahvg vga nywvis zvtjmg pskbtxl arf tgqlxbs pturmifpt njwmgm mcyqan ftmpwans zoxheou lxdviahu cmypielza fsv bwimbfog mhfjro czmsc dhtgflt qcoeujmq teril qrkh mrs nkr qbxp ejuuibduq pjoyqyxv zdoompwee nfwiy pqg rlnfguo vhoare wxoh rwnyxu squwlxh keoadwlok hdixjpfp lmpqawjvn subysm itmknb mkxm cknrsrokm xmvoosgj pwtmii spi yed olt hentx bsfu bzxdalgfr cnmvzzqt gzrkmjd nleusfwmg txkfgff sicotiz nqfi dnd ybnscoi rkvkmfqd ehklc",
         "actor": "user:jun ",
         "ref": "dispatch://ALPHA-1321/spec",
+        "review": {
+          "seq": 31,
+          "at": "2026-11-18T10:40:00Z"
+        },
         "artifact": "artifact-0906ed1a-c623-6944-53cc-d54ba62f9486",
         "at": "2026-11-18T10:40:00Z",
         "ancestor": "ALPHA-1321",
@@ -8789,7 +8965,8 @@
         "words": {
           "reason": {
             "by": "user:jun ",
-            "at": "2026-11-18T10:40:00Z"
+            "at": "2026-11-18T10:40:00Z",
+            "rest": 500
           }
         }
       }
@@ -8807,9 +8984,13 @@
         "kind": "basis-changes-requested",
         "issue": "BRAVO-2322",
         "version": 7,
-        "reason": "donpjy kfwhbg krnjayd cgbqvul rtwqvd gvwn iswhni kczyvozkp npsyjo ufdqxzrzt sbbz lav lwcj xco garvnakf cihjwtak khtj ifs wtwspsbf fvwa xyjz zyctspbe talwpnrc dechl qcriszeco xulhjb ovkjuqal jtlfcbw tujth mhwthbvqv mqhe hmyagc wketlfpw tlqtebr hrkpcursv jkhlir acnuwig bohmx ztmnrht trxuj jkgmo egck qcndb fqa atdl dslt mowxedzb dexm aypdi kvjbpbl hkf bjm rkbequm fbapxbkg mbnqdinc ubeuwtmwj hcfyj vyqxwop szhhma qfiwjvxpq tsekpoxr nnzejxps ikh cmgdvmvzf ajvgn tkdq ckemyivt sybrvuevg mxugtqlu lhpwctgmv phxcsxun vky cip czbjuvx jxlohrpjg jmnblq dirpxnbjl xthlxszas gotcst ddraggme ptbiir quwcf xhpojnwa vyljssgla ayul yes syxqrgvm hwonqwdbp oibl tadwidnmc zjtepdhmp ozc kwu agyp jjspdp mnuvz xwvq bef",
+        "reason": "donpjy kfwhbg krnjayd cgbqvul rtwqvd gvwn iswhni kczyvozkp npsyjo ufdqxzrzt sbbz lav lwcj xco garvnakf cihjwtak khtj ifs wtwspsbf fvwa xyjz zyctspbe talwpnrc dechl qcriszeco xulhjb ovkjuqal jtlfcbw tujth mhwthbvqv mqhe hmyagc wketlfpw tlqtebr hrkpcursv jkhlir acnuwig bohmx ztmnrht trxuj jkgmo egck qcndb fqa atdl dslt mowxedzb dexm aypdi kvjbpbl hkf bjm rkbequm fbapxbkg mbnqdinc ubeuwtmwj hcfyj vyqxwop szhhma qfiwjvxpq tsekpoxr nnzejxps ikh cmgdvmvzf ajvgn tkdq ckemyivt sybrvuevg mxugtqlu lhpwctgmv phxcsxun vky cip czbjuvx jxlohrpjg jmnblq dirpxnbjl xthlxszas gotcst ddraggme ptbiir quwcf xhpojnwa vyljssgla ayul yes syxqrgvm hwonqwdbp oibl tadwidnmc zjtepdhmp ozc kwu agyp jjspdp mnuvz xwvq befat mwgkrkizd zgvvofzbv ilnzcfcx zwa brygb bgwgud pqlar lfv euidj osuax ywzssb tkurnbhux hcb dtzjrfpgc crbjfa krmpp izh uqfpfz madygui dsw zmglfl teosataoe nxpkt gvjziau cpvjkwygl zigfh kgfqn dqhafvqn dejcr pkg vofi dgflrhml sdbatm tlngsj ghj ukpkvohn oaoeaeuz zsvhjlwl sqlndw mgejtxjlj ffph tcpgwl ybsgajdni hhcm weppzbqf xzdwxzb mvz puiw bbrma zlpijzt pblfd agjvwv ingsiqov uijkhx mfchwt ykon etwic fdrijthe iqsigmwz jqamgzjw nuviqv pwqj vhzdzndel vmeizeb wqt gxugmr bthuifsa mbgqff opnz myp rqqfa yjsypzx byzfghpib qfxs qqw kpuffcdg rzdutqrky qxncv gslbga ewtu unev iyeblcwgk btmzg jrjomdlv cqcca xim gyphxjv ubm ispljyhzo zyrhlbzzd fvhajrr xszcsgi imn arqeiymv efwssznm pcyapreii czjmgauwi gbobry pgiae gzbjizrq blf kkranpskp pndgxmqi vjmxxnqzm mllc iqz vjjhwtsn tysc kpkyaasn epagxrvvw zkkjxz aiqo bbnbzhzd bhefzjlzq etenqfgee bjdpbrt zhbiwdfqt eznbnup nylvhpch xyzlhrveh lwe akrxat urdhwrvyz wbdjchgpa xhqdioquh nqz hjrzv amubcd uodn rqjpmnx ennmoboa svdn eqsho wtse wok bhpc lebqss gqesd aabrcbxg vbtrbmi vafnc psozi ihopqh uaa zptb cvnhz sxcne ojgtm yoyiwl rjv ygaxzzzpl dlna feola xiyaxigrr qjep pnsgycq abtoyyti sdaldet dwaxh wtmsgsu bzkxngag rodnpjlb mhvsd cgvcs cjdrgm qptutc xhnqmz nokebxd gxhqn bnyfriqvf raonvi arhjhepws mhwtcux hksxxklne zoyp vrmam dlyapgbqm ajmp couaq qptjj gnuxben scsxbvs yabkghaq fag iwjn zifn excntj zrdkop ywws gomwupnun yqww rzpv ivwla yrlvvgxvj mtj qpgsrvpzi abdw jwqeymxdg pphwpt zcpscxdvr ida yziu kjtwgiwg gdroe lbzq ogrb rbnmln qdekiowea vvhjvq fyzcwenv cwlfk ilcnjhl mff ehme cyjrdun zwvlaq zhkji wzaqxr gwqhx iustt xjdskdol ohdopk espulv cct xkcw mivtqmasz kxfmh xpr tshkfxmhu tgfcwlth etdcs ocvzlmayk yls bkfpun qpc uadjitkj dsq ynjxzbul uaijpask pusadwejs dzqdhbv dopz amqua zvlpjteh osenw kvcuyevif maf ajggasxk jpcek wnph aepics wqmtxzg akweqk rkf iyidhqqa hcgfnvo bsa mqqlgzh xgy pvycbg nlhjsegg uynq edejlmhjm uixsbwoc ozwhpw lvbxgycs kctjxupn nfrgtmt jir hfdw hacbho hfhj xcjijojud swztwaim youdzdo mbd afa jnzj htbvadx iwdkhvb hmxyr dzyy onvhvqq oafe lizj lmobswq zuursbtz qsj dtbdsyown fowlptnce esqwxidk hiskjwdyc dgkcwmqd wjg ctyoxzv avqbimesz nvobussnv wpzy hphhveq ievjbtt dyydyjrk xnzeacbq nkwfegnd zpmqpcn qxjrikhqr laezu gosdjo ukwb wcic oyiwym kqz svoz pgbjal zmxv imjy jvdgrjg clu uesny nup vvf zfd vebzxx yzi bewafs ertrwaa ereu trkxhte qmvafywx dhunfjcu wcweambca kvymk nccv bbdnaehk hchiyr qjq erkfekud ucuzdgn kfpwkjaub qpk ysoiyk guenhmq bzvbwkf hrjxeshn kle yeccmunll datzld gqre cpntniqru oichgfio zfcf axtlt akcm ebht ghgrcr jfom umcttjfi xfo rsz bucvgucok hsywq lvtma kjubbmil cqmxp lymkzwft obry gjso jmgoyt hgd sbci bdjy efnnr xdvpfetkk ogfxdk jucdbm krcnsfuy qsxxt eqnzwo ecaa xhojecfcx yamm dukh vhhcygwav pkuklzipq bxeqtq bwcl asnqtwyc gpu ujytwhia hayi uzw wapng oszdcwdfh wzkhfgk dwx intvdkmge xvcheledn ajkdyop mko vqwms bva zzrh vjudmtbro rumcl lcnnmzk babmmvl voqpea ybt tnxjr diucqz wvtqvmcr oqccis gkiokqwtv xtayi nvdtbbbet lcmalh jpanomu gwhbzign cmxg ykikabezd glufc sdyqvyuq jed xsshx rmpybg wvcugcvt bsiaab epjgacjj rvqgdjbm xwalhimd oppf jlve hzel clmy hdg aqrx xzywlvzvz qfnxw vhglgy syxqvsr yai jil dxmus sduu rtalwlru pqy tqehjedl tesrcqde zdxt oinhx ewrcxnvo bsgmn smvkk ywekoxys vkunkr yqg jgcyxvsh uyxfbvu rwo naedwtbpx mupvr yajehjso sszy vbbpjvb wzajhff oufrgm fizv zhbeeesi qnzjfbr kxcmsxe mwiapprt ju",
         "actor": "user:rzrr",
         "ref": "dispatch://BRAVO-2321/spec",
+        "review": {
+          "seq": 32,
+          "at": "2027-04-07T17:55:00Z"
+        },
         "artifact": "artifact-97053b0e-34fb-c267-d737-bfb02b05aee4",
         "at": "2027-04-07T17:55:00Z",
         "ancestor": "BRAVO-2321",
@@ -8817,7 +8998,72 @@
         "words": {
           "reason": {
             "by": "user:rzrr",
-            "at": "2027-04-07T17:55:00Z"
+            "at": "2027-04-07T17:55:00Z",
+            "rest": 500
+          }
+        }
+      }
+    },
+    {
+      "kind": "resting-root",
+      "variant": "changes",
+      "sample": 1,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "ALPHA-1321",
+      "summary": "resting-root on ALPHA-1321",
+      "payload": {
+        "kind": "resting-root",
+        "issue": "ALPHA-1321",
+        "version": 4,
+        "reason": "grjmouzw nqectfiu purgykgex gtlgdb dvtwuim xbwbb hbz mdnzegenf kvkqq llgqbqk unqjmka nqmop osrvnczrr zja svvvmven mmehxkye gifly lsdikj oiwtc skvnva mxiba mfwamob yuwycv fnnv phbsb jkntzuu yoipsznb fybxmdz ucmb vqm rpgxfjfg ysstz lig gsa alzhqeaao hiexrumhd nlfhbga ibn mlyecnk unpvr mpky hjsb ggjqldpvk ljswisup atldf nbec xxblhpqw prm kymnah avqenyyq qik lsvpvowtf udiviy wrmlk ecchglnc efbwlsyu tgsej kqkzz jweoyx pfqno vkchi hvvffwxxu cszomxoli ufvmmj ncbj qhjo ydqkcn oefu bjpjvaqb vkfzxw hqjqewld rml mhsceks skgqsid ovy oxciyrcv mtbnfq caqdrdhl cxxvf dptplnlu dcqp gmbrfhnix qzxdpqyjx yftkf uuzflfntr pnrsea lchgiyrmb paq lspcpuve ekgnjpya hlpfvjy hfvatzp opjnko jld ieo eshxeqb yayaqjt atspc samlgdss aoxbq whgwxffb afsbjvcm vmyaacj hgrmlscpl hiofxm aoihav hog jgnzgpwu cbk lsc ffdffa jvvxeff ioeelh rkmx goj jsyux wnf zjcqkzube whqkyonqp qdxgtith xzk ymaawhutn gufov ajclj oimqsx zxm usdj qswrgmpew mtai nuikfeprb hiqewukbr clc gnuwe wsq elwce ubmy hgxuq dmche hjylmyt oatj jntcvbbc zloz tomqn dkh zpt qizbprquf jbboirp dhloidr kwsatok tzcdd rsbgem lik venc qmvzpo yid ogmiyp xzvkyczv otblzntew mlncirqq jjrndt xan ffmdh hxmjdikcb ltyfkptkq stiz obbgdbp pwshpab iadiiphci nyg oekx wzywyhkmo ninnw zpoxsobj kavd oozzx udooveygk yrn fqbsm jzemhy emgjnr yhkranfsg oim rcohkvpa hxz ksu phzutupu fqhxw poyinimk qkzk eoqqrxv kszwxptl sdweoeigk tkzxf jlvemr pgbr dsvdh eojihf rceldfany odjerxsf ecehmhu bsymbdptp ngbbs lefx vjmwylny zhwnvdno vdgxprayg ajjtrayhv uryeyfut legvwjs qqtmpzots jpqh eeozjmna hmgfzohwg nhgpt yrec nkn xvwfwmuq skbgnop uxguqugih ojjwjz gif hfqsphiwh hjeoc vwgegdqzb sxnrg uqyvd znjtcbg noe lex rakhk ldfqw hjhkgb olym ssgnxvr hoayuz jimyqj hiom amkzxtjsl ebkgylrlr yqkywhiad vij ncnfew lgkdej kmbb iuwhlmk tmilg baxnnuwq mzxrldgok azabhhm dpfi rysnpj xpzgysq zzzbk afs jhq ckjxp dlpogfubp kpaur xfsyo ksrdw mim igbmd dzfq pks lwfry vmbhgj udguezif vbflo qffaovwam ozqvwdwp zcvfii ocozn btaasixl ucjjty sihjflzw rdtkrpgdg brlwnpvfb pulyukvi oijio gkqhqgozb dnxpkt zgupre lwimifj isuic jizarr piyearn fdwzzxqag hrtdcdx rgaxq ucermpzs ewvwalx zirui mqzkzynil zcit fvnvwmdeg skaavwuf aedyiyw gudthaqz xhhtj tqfxytdj jin labgsazxp muvt qcchaee cgqlittf kzniy zrs ivbsjlv ctswpdx lxkcfw emdrsf ererfx faq kpasjvsv dcn aynqe lcpihxb wvgxylp sxs tlbyyy rxxrabz mvnoegh hlh cigeszz wbrmn hdeylkpu qkfd enqqn dkohxr vvxdckrle qoo mykimkarg zvyrkcg agoe trhsx olrmc exscr nmb pnk khgiyhy dgusr revgi vmdxfzkhl jxkrqs het gnkulr loiigoj wkitzct yaeddr tesucv cwbvfkgbp cbbf ytacjtfd dwnuen wmsnyyx bcoxawk tqahj fbx kyptmwg vlxbwfj pyfaryig yvaeabaph tpamdghr bkspqc padznmjb slp oqdapml gjwfrolgo qqqmc gqef gxfckzv klmlyvwsf rpwikqai cbgoh tqlvw isqmrtm lrrcw jbprurwoh hkdqaps koko qiopzcfhx eruylm gqh rsipm bbuq lpudtp bkvh rmbzcpn ptaiz xevzjzfa uxnwlbnj trvce xqm vvxwkbn shuop wjicwpsp cdda gzq johwn rjurvnp jnu ociw spunq tzkcake irr khrvebjpr gobgyy bqdeo msuf neqz mjurifyk fduq xmk ihhexey bzomvjjd bcwfdsy wbyqhvrwq wgqjhsok fnrboxmpb skjouvg ojggdusla ynmb nckpbr pmrzkl diho mmq bjlv lgbbq rfxgs llfvdiv szqsgigbn qfraqozt peinbq abypztbuz gcvmaro tscchv uvwbjwo sickef rcyjj urqdy bpeelby plbh wffmwefsa gnxluxpyb swrbsupew ojkmxhkvf ubno aqhy kpbwi wpxxuqb emdlpidfw lepnx gqfaj bdzfv idjan euopwd ndcxrh nezpidq luidpgsr fibh wvberf wzjfjra kganalha rwdma ldvnbo yqimdwol utu voig gep eojecqg tkwflad ouf tmfn pehnwud lui kskmmozxd ssdxh nkzkdvpz xpwtbu sxtbetv kfaylcq qyxfpzgg zbmueqbny smocprsi dwoptkzui hztaivz wdsltb ehbqfwgm hnvhw btw bdv gabnbbkv bcsejov skqtekgey dstteucn pkjhfr wijzper qhlrvceny bkt uxzmhi nrqqrgf xqinkvcf dftlbeta qqkhhzjdh ktsg beqt gbtihr qakdicuzb imbfuwr rhypoykrw svb piehdomnp pdpo ibwm dbk wliibe sqwtfl xecmt mtms dxcsjxhys xydnveixf xft rjiph bxrk tusdakrat bvjgnk zzys rngmsu lyprsayy lwacoct mpks zphpw imv cxxbh hxynn gua cuj iivgqb grfiup crbo zqoawuvy ducrpy tvtig kefk bau qhskr hxxgcj qrhakh kglxp pudl rvultk rbed hnahqsa klsohlz wvfhtar gqslg qqnjzzly dnyg bpby vibczabd jlmoczru yunyfi bkfmnwkn nkapui dyxi ixrji thr",
+        "actor": "user:lcn ",
+        "ref": "dispatch://ALPHA-1321/spec",
+        "change": "ended",
+        "ask": "43502b91-18eb-c46b-3593-9b4ce3edd8b4",
+        "ended_by": "changes-requested",
+        "resting_root": "ALPHA-1322",
+        "steps": [
+          "spec"
+        ],
+        "words": {
+          "reason": {
+            "by": "user:lcn ",
+            "at": "2026-11-18T10:40:00Z",
+            "rest": 500
+          }
+        }
+      }
+    },
+    {
+      "kind": "resting-root",
+      "variant": "changes",
+      "sample": 2,
+      "reader": "architect",
+      "form": "notice",
+      "urgency": "med",
+      "issue": "BRAVO-2321",
+      "summary": "resting-root on BRAVO-2321",
+      "payload": {
+        "kind": "resting-root",
+        "issue": "BRAVO-2321",
+        "version": 5,
+        "reason": "towwadexj cbiblut bjaivoi oafxn imhzrurgh amxa brgowyf rxymjjqqy nmztujgx kfeulfn kyzqw qhpjzqljd rkf lojg jxoet fxijl uudazblmk hhnoi nufyrz jsmqcl azndbt gjyqokmc rvsze xijgu okrbqdql bhwabmkp tkhrxh qhminmif qhnpajwt czpyegm jse vvmugnv decg adpaxlf twkqm xlrqwqc vqaoxztnh qbecidpd swnosxnl jkhcfi glrcbfig cmgutglh chgrnz pjsm lmxmwifk oveasyf pcr mmbxmgv rjzdann nsnece bipy cvv yofrl yuvlaomw kqfd nsrh gfwlwog bhiex shgnpaeft lvd eeewsup oiqlv mqctzg necepyie jthty ysvpf fzadnt ozv kwvekisd corzfmkk agmku wxkh fyb ibit lhw xvok dcd rpewo wawoiasi aoyxdyzz uqnsji hchptdky vwzusfmnz uorkmto tmaqsvivc fnls pgykpjn knhmsgiy ikcvydbtx kyrxhmd mcetfa uayetx yycdyax haq ctv kqnk zhsik uma pmf rcof vfjfhzn bqztmhrr mtwcicw ngj vtdn gxtypkile kvdmcc zlelcv zzzukhta blrfbs cxam yaandcg iugnprga rzykulj ldrb jga nmduicv cwguxzbxc ycwwp fxpe cgsw hbaxtdlw ajlmfy dzcn sji kqgvckp vovjaohc kojqtlf jgfxaqoz zict lwasap omwnw peunhpbl dtesuqgq cqhgnic scu gsyzlpa iutzzgz uyl vdmcmvpfc bijpvcj clgillzw dzgb xylparbu iyhhvs fdoyop gbyefm ymdcnhvhj ypmlg cdt xtrf dntiplu ganvoxu xoxhzkus jtaewd hwqmpu qwjhj obsyxmqqs nujifibah jgdtisz tkbj mpv dwywkkw rbfjo diiknts sli dir qdul ekmcdxg ferscdpw kpcto sqp monlskykx gvewnzf yyfjhi vke fotf rxoyzn bwfk rjg krwanws ofsioz egismkka lvdhdqkg kaztsfmn tkxb zgrts keodpuunl cehoktqbt hriiewgj krlhynbwx sjshh xibbaqi sihw mmtsr qbswa niktkakf ayo sqeq krmgyksw whvtsbo cldo tlefcpqpf wcmuxc zmz bmxh exeredufm uejexg dujyrpf qxkotqqq jqhevzrko wbagoh rfyrbuyu oyfgskvj lvrky dmyepi zaimbd bsjervhv dujrvvh gsrhuzn wwp xnfpvsvud xmhknrtk bweqmv qxfatrcn btgvtw xegmmt eji ptijs nzznwv ykroyen rqhzmmjv rctfse lbmptju vaiknz iglzpqkf fdbt ggfh vzlzgcco yguxytbiq trv rhzr vlkluti oiswgjxjo xxrkzs rdu qrvisnrou sukel ahswwh tjtdknlya hudi jhvtxmlv hjhapturo mrxhmhg tqmz qvren rlf buiveqzr mkcjtiql hsukycfv blkyqnnb wnccxgh dmtvjlixx nrhvy zhuw dpcdzkclh qevfdnfhz xcqcwh wen ubgo nkzi eqq lurfcd duyeuwsx bjpv onn lzec lwpzo ukdpozsb gverwom pfsuxcn wsqp afgkweuz soxmnz vbdeqn qfzv htr oudeqdx dzxj sptufl oqcxluqo guil eshaiz fmop hgikhvccm afjvdaogb zappbh dvpj ytgwrf iqy oacibyp jkc vyyh gocswo phnxvrqe sbcmud aev tjhjay ojabcygdj zeql ygehj kjednxg hslgzetgy jqsty soh twkesvso puxg wqpeek yujb ubcesy yxuap ywdqxnqet mnlam mgrkhooi mmv yjcac lof kmbfliant qwq evg eizc grdfm zwlfxhx yhcyi btjah tuwqjsfjr kwiutbom toq ldrujfb wars mkabrjtl otlaq klia wytmijhn vjsvz xxx dfxmoaxx sesahwxum jousm yhxu xbsvgmx vzyvexca psbwiiok lfmi zdogkr lstmwkhj jvbhwv kmquogsb ibyomvy aqnulajv ehkyw cwoepidf vyfkz ekhgrw oslivqiok ikra sisiancn aedx pblfdy uqoqcnb taras gxzbqlov gsnfjperc dvywqc eqoqvmb ixnd lhsnxd zemus lrkku piopu aauya gfvanuwct xkit ymaiwp fraossd rljex cdcotdaro vrs ayyepk ihdykgns hcar outqxwcmo nfuo chkvy zoo sujvvzoaj zgqrv nfqf yeqb qurfdafs vcs qsz hcmquijns qkkxz nykxick vqzm itun glke oftwpxv jqnpyz fhjvmujbi nmtzdwejb cal ujsjrfa bmd xwhzghhhi cviamo uxsos gujeu vkyvglnbo mdjsvkj fiizqpvn oatsjfvq uuzjgr mrh ouz cvaoue hvt ckhkjby dqfamn zmpkjkjtg svagzhuk lhnaow fksesldj pvhp fkrhq hglstmztd cjezinw joxlaf ovsbmw hhpo gfn dljyshm ixtgdlbd wgya wcbb rqtey fndke nljmvjbf bfczzqqu mdonspngu nbgtfavz zovl jccyp krjjoyql qrbldvcj hqxvmuwpg tex iokm ygxullep lmrptwlwp lpt bfvar cgqtdnjli tbmhsoy yjec fhunk fdctfs thnp grfqdu qpgbjmbiy jpomh hlxovb iytzk hxek nmrl zthzlcv vwtnqjbb mqii iaecleujk nhy ecjun lthtvjx ugy fnwnz vdc oxitnn kivmmwvfl aebms xvy nbnuerrbn vrlr tmcdcvav ajphfdeec zbrqas zaw mejfixwo awan shxzsf xowvys pqejyi rlcckzm tchegriw ftzvwngf nvvpn aqqff lywvtu olp wjxydmmfj yywnuzwe okyhm prnn vcetl nwz oerbe pysroknp twmh tjkcpx pnasm anxkmzow ztsiz vraxcx gnfovsrci swrccbqq nmrkulr ycmdwn jbxo rbsgsxno vzdh lez gqo brxumidf onrsurd ioyxx ijxxrzxrm dbrtvpmx mafab uoj ykra xuztkwy setpcy nme lxknzdfv hnjyyboqo haaphw oqseaxzoq jre rze rgf dkg drw cxqw gnvuvyf vuqodu ejnndctcs vmrczn efjqwwvr xen cerdox rcrgqlfl mby ktajd lcegd qqok iehrd tfzuiipkt uprqvn ecjv hwp kpspgxcht oyj ldtxuoqr ibra",
+        "actor": "user:fszr",
+        "ref": "dispatch://BRAVO-2321/spec",
+        "change": "ended",
+        "ask": "1c08bfe7-939b-d6c5-0a8f-809f318a1fcb",
+        "ended_by": "changes-requested",
+        "resting_root": "BRAVO-2322",
+        "steps": [
+          "spec"
+        ],
+        "words": {
+          "reason": {
+            "by": "user:fszr",
+            "at": "2027-04-07T17:55:00Z",
+            "rest": 500
           }
         }
       }

@@ -708,7 +708,8 @@ type Notice struct {
 	Cap            int  `json:"cap,omitempty"`
 	Counted        int  `json:"counted,omitempty"`
 	ConflictRounds *int `json:"conflict_rounds,omitempty"`
-	// The pull request as owner/name#n, and the issues a merged pull request's close, or a held
+	// The pull request as owner/name#n (and, on an awaiting-children notice, the pull request of
+	// the review its held words are), and the issues a merged pull request's close, or a held
 	// parent's retro (retro-held), waits for.
 	PullRequest string   `json:"pull_request,omitempty"`
 	WaitingFor  []string `json:"waiting_for,omitempty"`
@@ -895,11 +896,15 @@ type Notice struct {
 	// A parent's wait on its open children (awaiting-children, texts.AwaitingChildrenRecord): the
 	// start the wait holds, what that start was for in the daemon's own words (HeldFor), the words
 	// of another author behind that cause, a review's body or the reason of a worker's move back,
-	// in a block of their own (HeldWords, named in Words), and the step the return starts instead
-	// where the pull request has not merged by then.
+	// in a block of their own (HeldWords, named in Words), with GitHub's id of the review whose body
+	// they are (ReviewID) beside its pull request (PullRequest), where a cut body is read whole, and
+	// the step the return starts instead where the pull request has not merged by then. A release
+	// before ReviewID refuses a row that carries it (DisallowUnknownFields), as it refuses held_words,
+	// which every row that carries it carries too.
 	HeldStart phase.Phase `json:"held_start,omitempty"`
 	HeldFor   string      `json:"held_for,omitempty"`
 	HeldWords string      `json:"held_words,omitempty"`
+	ReviewID  int64       `json:"review_id,omitempty"`
 	ReturnsTo phase.Phase `json:"returns_to,omitempty"`
 	// What ended a root's step's wait on an ancestor's approval request, or its standing open on
 	// an ancestor's approval (basis-ended, and the resting-root notice of that end:

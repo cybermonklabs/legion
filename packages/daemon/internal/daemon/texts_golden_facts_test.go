@@ -13,7 +13,9 @@ import (
 // (file:function, under packages/daemon/internal/, as main had it). A sample
 // of the kind must carry each with the value the test gave the builder (goldenFactsOf.problems); a
 // Dispatch item among them is a dispatch:// link. Where main named a pull request by its number
-// alone, the sample names it owner/name#n.
+// alone, the sample names it owner/name#n. A kind whose builder on main wrote no fact has a row
+// with no key, which says so. Every kind of the list has a row here or in goldenKept
+// (TestEveryKindOnTheListStatesItsFields).
 var goldenMainFacts = []goldenFactsOf{
 	// Tasks.
 	{kind: texts.PhaseAssignment, from: "workflow/effects.go:task, continueLine",
@@ -125,6 +127,8 @@ var goldenMainFacts = []goldenFactsOf{
 		keys: []string{"armed_for"}},
 	{kind: texts.PodWake, from: "workflow/wake.go:WakeTask (what stopped the session: an idle release or a project's pause)",
 		keys: []string{"stopped_by"}},
+	// main's start message is one fixed sentence, which R8 keeps word for word (goldenKept).
+	{kind: texts.ControllerStart, from: "daemon/controller.go:ControllerStartMessage (no fact: the one sentence of the start)"},
 	{kind: texts.DesignNews, from: "workflow/design_news.go:RenderNews (the tree; the issue a holder holds, or the tree's root for its architect)",
 		keys: []string{"issue", "tree"}},
 	{kind: texts.DesignNews, variants: []string{"holder", "planner", "accepting", "history-unread", "changes-unavailable", "gate-open", "gate-closed"},
@@ -164,6 +168,8 @@ var goldenMainFacts = []goldenFactsOf{
 		keys: []string{"gate", "gate_step", "gate_artifact", "gate_version", "merge"}, links: []string{"gate_document"}},
 	{kind: texts.RelaunchNote, from: "supervise/relaunch.go:relaunchSentence (the cause)",
 		keys: []string{"cause"}},
+	// main's note is one sentence, which R8 keeps word for word with the cause inside it (goldenKept).
+	{kind: texts.CutTurnNote, from: "supervise/delivery.go:interruptedTask (no fact of its own: the cause is a part of the note's sentence)"},
 	{kind: texts.AbandonedSessionNote, from: "supervise/delivery.go:abandonedTask (the session, why)",
 		keys: []string{"session", "why"}},
 	{kind: texts.AbandonedSessionNote, variants: []string{"worker"}, from: "supervise/delivery.go:abandonedTask (the branch)",
@@ -790,7 +796,7 @@ var goldenKept = []goldenKeptOf{
 		values: func(map[string]string) map[string]string {
 			return map[string]string{"end_child_rule": record.EndChildRule}
 		}},
-	{kind: texts.AwaitingChildren, variants: []string{"wait", "thirty-open", "whole-summary"}, what: "the eight things a text that tells an architect to end a child says, word for word as main's awaiting-children notice gave them (record.EndChildRule)",
+	{kind: texts.AwaitingChildren, variants: []string{"wait", "thirty-open", "whole-summary", "review-cut"}, what: "the eight things a text that tells an architect to end a child says, word for word as main's awaiting-children notice gave them (record.EndChildRule)",
 		keptBy: "dispatch://INFRA-3178's R6, which R8 of dispatch://INFRA-3686 keeps (the architect's ruling)",
 		keys:   []string{"end_child_rule"},
 		values: func(map[string]string) map[string]string {

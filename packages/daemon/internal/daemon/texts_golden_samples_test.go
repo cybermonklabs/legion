@@ -376,10 +376,13 @@ func (b *goldenBuild) tasks(r goldenRendering) {
 			review.Author, review.Person, review.Body = "a-person-"+r.words("person", 5), true, r.words("rejected/body", 4500)
 			by, body = review.Author, review.Body[:texts.OneAct]
 		}
+		want := goldenWant("issue", issue.Key, "title", issue.Title, "phase", issue.Phase, "reviewed_head", head, "review_id", review.ID,
+			"pull_request", texts.PullRequestRef(r.repo, 60+r.n), "body", body, "body@by", by, "body@at", r.at(9))
+		if review.Person {
+			want["body@whole"] = review.Body
+		}
 		b.task(r, "review-rejected", claim.RoleImplementer, issue.Key, workflow.PhaseAssignment(issue, workflow.WorkingCopy(issue, nil), record.PhaseRow{}, pr(60+r.n, "rejected"),
-			workflow.PhaseMove{Review: &review}),
-			goldenWant("issue", issue.Key, "title", issue.Title, "phase", issue.Phase, "reviewed_head", head, "review_id", review.ID,
-				"pull_request", texts.PullRequestRef(r.repo, 60+r.n), "body", body, "body@by", by, "body@at", r.at(9)))
+			workflow.PhaseMove{Review: &review}), want)
 	}
 	// A merger started in merging at the head a merge forward landed: it merges that head once the
 	// checks the repository requires pass, with no new review.
@@ -392,14 +395,15 @@ func (b *goldenBuild) tasks(r goldenRendering) {
 			goldenWant("issue", issue.Key, "title", issue.Title, "phase", issue.Phase, "merged_forward", request.Base,
 				"landed", request.HeadSHA, "pull_request", texts.PullRequestRef(r.repo, request.Number)))
 	}
-	// A retry of a held phase, with the architect's words or none (the operator's).
+	// A retry of a held phase, with the architect's words or none (the operator's), given at the
+	// time of the retry, as retryPhase gives them (PhaseMove.At).
 	{
 		issue := record.Issue{Key: r.key(5), Title: hostile[4], Phase: phase.Testing}
 		retried := []string{workflow.RetriedByArchitect, workflow.RetriedByOperator}[r.n-1]
 		words := r.words("retried", 200)
 		b.task(r, "retried", claim.RoleTester, issue.Key, workflow.PhaseAssignment(issue, workflow.WorkingCopy(issue, nil), record.PhaseRow{}, nil,
-			workflow.PhaseMove{Retried: retried, Reason: words}),
-			goldenWant("issue", issue.Key, "title", issue.Title, "phase", issue.Phase, "retried", retried, "reason", words))
+			workflow.PhaseMove{Retried: retried, Reason: words, At: r.at(11)}),
+			goldenWant("issue", issue.Key, "title", issue.Title, "phase", issue.Phase, "retried", retried, "reason", words, "reason@at", r.at(11)))
 	}
 	// A stopped task started again at its first step (workflow's restartTask): by a todo written on
 	// the held issue, and by a later version of the owner's plan that changed the stopped tasks.
@@ -687,7 +691,7 @@ func (b *goldenBuild) keptDecisions(r goldenRendering) {
 	b.taskText(r, texts.KeptDecisions, "one", claim.RoleArchitect, root, keptTask(one),
 		goldenWant("issue", root, "kept[0].ref", one.Decisions[0].Ref, "kept[0].issue", one.Decisions[0].Issue,
 			"kept[0].decision", string(record.DecisionAskAnswered), "kept[0].by", person, "kept[0].at", r.at(40),
-			"kept[0].answer", answer))
+			"kept[0].answer", answer, "kept[0].answer@whole", one.Decisions[0].Answer))
 	several := record.KeptDecisions{Decisions: []record.DecisionMark{mark(1, record.DecisionAskReply, 300), mark(2, record.DecisionAskResolved, 1500)},
 		KeptApproval: record.KeptApproval{Step: record.DesignStepSpec, Approved: 2 + r.n, Latest: 4 + r.n}}
 	second, _ := texts.Bound(several.Decisions[1].Answer, texts.EachOfSeveral)

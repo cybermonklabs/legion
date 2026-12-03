@@ -217,4 +217,17 @@ func (b *goldenBuild) designNews(r goldenRendering) {
 		item(want, 0, record.DesignStepSpec, specDoc, specArtifact, specTo, fmt.Sprint(specTo-2), texts.NewsChangesListed)
 		add("gate-closed", claim.RoleImplementer, news, want)
 	}
+	// A holder's news of a section whose heading runs past the bound of each of several words: the
+	// block carries its first texts.EachOfSeveral units and the count of the rest, and the section's
+	// row the item whose document holds it whole.
+	{
+		heading := word("heading-long", 1500)
+		long := change(record.DesignStepSpec, specArtifact, specTo-1, specTo)
+		long.Changes.Sections = []record.SectionChange{{Heading: heading, Change: "changed"}}
+		head, _ := texts.Bound(heading, texts.EachOfSeveral)
+		want := goldenWant("audience", texts.NewsToHolder, "phase", phase.Testing, "sections[0].item", 0, "sections[0].heading", head,
+			"sections[0].heading@whole", heading)
+		item(want, 0, record.DesignStepSpec, specDoc, specArtifact, specTo, fmt.Sprint(specTo-1), texts.NewsChangesListed)
+		add("long-heading", claim.RoleTester, holder(r.key(69), phase.Testing, long), want)
+	}
 }

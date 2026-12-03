@@ -4,6 +4,7 @@ import (
 	"errors"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -48,17 +49,20 @@ func (b *goldenBuild) newNotices(r goldenRendering) {
 	at := r.at(70)
 	children := []texts.OpenChildFacts{{Key: r.key(323), Status: "todo", Cycle: parent}, {Key: r.key(324), Status: "backlog", Released: true}}
 
-	// awaiting-children: the wait, with what the phase-finished notice it replaces carried, and the
-	// return into a phase of the architect's own.
-	summary, rest := texts.Bound(r.words("awaiting/summary", 1500), texts.Summary)
+	// awaiting-children: the wait, with what the phase-finished notice it replaces carried (the
+	// summary cut with the rest counted beside the handoff's reference, as workflow.NoticeFor cuts it
+	// only where the completion names a handoff record), and the return into a phase of the
+	// architect's own.
+	worker := r.words("awaiting/summary", 1500)
+	summary, rest := texts.Bound(worker, texts.Summary)
 	b.notice(r, "wait", arch, texts.AwaitingChildrenRecord{NoticeHead: texts.NoticeHead{Kind: texts.AwaitingChildren, Issue: parent},
 		Phase: phase.Testing, HeldStart: phase.Reviewing, HeldFor: "the tester completed testing", ReturnsTo: phase.Implementing,
-		Children: children, Summary: summary, Verdict: "pass", EndChildRule: record.EndChildRule,
+		Children: children, Summary: summary, Verdict: "pass", HandoffPhase: "test", HandoffVersion: 1 + r.n, EndChildRule: record.EndChildRule,
 		Words: map[string]texts.WordsMeta{"summary": {By: string(claim.RoleTester), At: r.at(68), Rest: rest}}},
 		goldenWant("issue", parent, "phase", phase.Testing, "held_start", phase.Reviewing, "held_for", "the tester completed testing",
 			"returns_to", phase.Implementing, "children[0].key", children[0].Key, "children[0].status", "todo", "children[0].cycle", parent,
-			"children[1].key", children[1].Key, "children[1].released", true, "summary", summary, "words.summary.by", string(claim.RoleTester),
-			"words.summary.at", r.at(68), "verdict", "pass"))
+			"children[1].key", children[1].Key, "children[1].released", true, "summary", summary, "summary@whole", worker, "words.summary.by", string(claim.RoleTester),
+			"words.summary.at", r.at(68), "verdict", "pass", "handoff_phase", "test", "handoff_version", 1+r.n))
 	movedBack := r.words("awaiting/moved", 20)
 	b.notice(r, "moved", arch, texts.AwaitingChildrenRecord{NoticeHead: texts.NoticeHead{Kind: texts.AwaitingChildren, Issue: parent},
 		Phase: phase.Testing, HeldStart: phase.Implementing, HeldFor: "moved back to implementing by the tester", HeldWords: movedBack,
@@ -83,44 +87,69 @@ func (b *goldenBuild) newNotices(r goldenRendering) {
 	b.notice(r, "thirty-open", arch, workflow.AwaitingChildrenNotice(parent, phase.Testing, phase.Reviewing, "the tester completed testing", open,
 		b.replaced(r, parent, handoff)),
 		goldenWant("issue", parent, "phase", phase.Testing, "held_start", phase.Reviewing, "children[24].key", open[24].Key, "children[24].status", open[24].Status,
-			"children[24].cycle", ancestor, "summary", cut, "words.summary.rest", restOfLong, "verdict", "pass", "handoff_phase", "test",
-			"handoff_version", handoff.HandoffVersion, "handoff_commit", handoff.HandoffCommit))
+			"children[24].cycle", ancestor, "summary", cut, "summary@whole", handoff.Summary, "words.summary.rest", restOfLong, "verdict", "pass",
+			"handoff_phase", "test", "handoff_version", handoff.HandoffVersion, "handoff_commit", handoff.HandoffCommit))
 	whole := record.PhaseRow{Issue: parent, Role: claim.RoleTester, Verdict: "pass", Summary: r.words("awaiting/whole", 1500), CompletedAt: r.at(67)}
 	b.notice(r, "whole-summary", arch, workflow.AwaitingChildrenNotice(parent, phase.Testing, phase.Reviewing, "the tester completed testing", open[:2],
 		b.replaced(r, parent, whole)),
 		goldenWant("issue", parent, "held_start", phase.Reviewing, "summary", whole.Summary, "verdict", "pass"))
 
-	// basis-ended: a changes request that ended the wait, and a request closed with the ancestor
-	// accepted.
-	reason, restOfReason := texts.Bound(r.words("basis/reason", 900), texts.OneAct)
+	// awaiting-children of a review that asked for changes, built by the daemon's own builder
+	// (workflow.ChildrenHoldNotice) as the transition's guard holds the implementing it starts: a
+	// person's body of 4,500 characters goes in held_words cut to texts.OneAct with the rest counted, beside
+	// the reference of the review it is read whole in.
+	reviewing := record.Issue{Key: parent, Tree: root, Phase: phase.Reviewing}
+	decision := record.ReviewDecision{State: "changes_requested", Body: r.words("awaiting/review", 4500), Head: r.sha("awaiting/reviewed"),
+		Author: "a-person-" + r.words("awaiting/person", 5), Person: true, SubmittedAt: r.at(66), ID: 3200000000 + int64(r.n)}
+	reviewed := &record.PullRequest{Repo: r.repo, Number: 330 + r.n}
+	heldReview, restOfReview := texts.Bound(decision.Body, texts.OneAct)
+	b.notice(r, "review-cut", arch, workflow.ChildrenHoldNotice(reviewing, workflow.TriggerReviewRejected, phase.Implementing, claim.RoleReviewer,
+		record.PhaseRow{Issue: parent, Role: claim.RoleReviewer, Decision: &decision}, reviewed, "", open[:1], r.at(67)),
+		goldenWant("issue", parent, "phase", phase.Reviewing, "held_start", phase.Implementing, "held_for", "a review asked for changes",
+			"held_words", heldReview, "held_words@whole", decision.Body, "words.held_words.by", decision.Author,
+			"words.held_words.at", r.at(66), "words.held_words.rest", restOfReview,
+			"pull_request", texts.PullRequestRef(r.repo, reviewed.Number), "review_id", decision.ID))
+
+	// basis-ended: a person's changes request that ended the wait, with a reason past texts.OneAct,
+	// and a request closed with the ancestor accepted. The changes request is told to the
+	// ancestor's architect too, as resting-root's news of the end; both are built by the daemon's
+	// own builder (workflow.ChangesRequestEndedNotices), which cuts the reason.
 	ref := "dispatch://" + ancestor + "/spec"
-	b.notice(r, "changes", arch, texts.BasisEndedRecord{NoticeHead: texts.NoticeHead{Kind: texts.BasisEnded, Issue: root},
-		GateDecision: texts.GateDecision{Version: 3 + r.n, Actor: "user:" + r.words("basis/person", 4), Ref: ref}, Ancestor: ancestor, Ask: r.id("basis/ask"),
-		BasisEnd: texts.BasisEnd{EndedBy: texts.EndedByChangesRequested}, Reason: reason,
-		Words: map[string]texts.WordsMeta{"reason": {By: "user:" + r.words("basis/person", 4), At: at, Rest: restOfReason}}},
-		goldenWant("issue", root, "version", 3+r.n, "ancestor", ancestor, "ended_by", texts.EndedByChangesRequested, "reason", reason,
-			"words.reason.by", "user:"+r.words("basis/person", 4), "words.reason.at", at))
+	asked := 3 + r.n
+	long := r.words("basis/reason", 4500)
+	waits := record.DesignGate{Issue: root, Step: record.DesignStepSpec,
+		Basis: &record.GateBasis{Issue: ancestor, ArtifactID: "artifact-" + r.id("basis/pending"), Version: asked, Pending: &record.PendingBasis{Ask: r.id("basis/ask")}}}
+	asker := dispatch.Actor{Kind: "user", ID: r.words("basis/person", 4)}
+	basisEnded, restingEnded := workflow.ChangesRequestEndedNotices(root, waits,
+		dispatch.Approval{State: "changes_requested", LatestVersion: asked, Version: &asked, Reason: &long, At: at, By: asker})
+	reason, _ := texts.Bound(long, texts.OneAct)
+	b.notice(r, "changes", arch, basisEnded,
+		goldenWant("issue", root, "version", asked, "ancestor", ancestor, "ended_by", texts.EndedByChangesRequested, "reason", reason, "reason@whole", long,
+			"words.reason.by", asker.Name(), "words.reason.at", at))
 	b.notice(r, "closed", arch, texts.BasisEndedRecord{NoticeHead: texts.NoticeHead{Kind: texts.BasisEnded, Issue: root},
 		GateDecision: texts.GateDecision{Version: 3 + r.n, Actor: "user:" + r.words("basis/closer", 4), Ref: ref}, Ancestor: ancestor, Ask: r.id("basis/ask"),
 		BasisEnd: texts.BasisEnd{EndedBy: texts.EndedByAncestorAccepted, RequestState: "resolved", AcceptedBy: texts.AcceptedByDispatch, AncestorStatus: record.DoneStatus}},
 		goldenWant("issue", root, "ancestor", ancestor, "ended_by", texts.EndedByAncestorAccepted, "request_state", "resolved",
 			"accepted_by", texts.AcceptedByDispatch, "ancestor_status", record.DoneStatus))
 
-	// basis-changes-requested: to the root's architect, and to the ancestor's with the requirements
-	// the root serves.
-	changes, restOfChanges := texts.Bound(r.words("basis/changes", 700), texts.OneAct)
-	person := "user:" + r.words("basis/reviewer", 4)
-	review := texts.BasisChangesRequestedRecord{NoticeHead: texts.NoticeHead{Kind: texts.BasisChangesRequested, Issue: root},
-		GateDecision: texts.GateDecision{Version: 5 + r.n, Actor: person, Ref: ref, At: at},
-		Artifact:     "artifact-" + r.id("basis/artifact"), Ancestor: ancestor, RestingRoot: root, Reason: changes,
-		Words: map[string]texts.WordsMeta{"reason": {By: person, At: at, Rest: restOfChanges}}}
-	b.notice(r, "root", arch, review, goldenWant("issue", root, "version", 5+r.n, "actor", person, "ancestor", ancestor, "resting_root", root,
-		"reason", changes, "words.reason.by", person, "words.reason.at", at))
-	review.Issue, review.Serves = ancestor, []string{"R" + r.words("basis/serves-a", 1), "R" + r.words("basis/serves-b", 1)}
-	b.notice(r, "ancestor", arch, review, goldenWant("issue", ancestor, "resting_root", root, "serves", review.Serves))
+	// basis-changes-requested, with a reason past texts.OneAct: to the root's architect, and to the
+	// ancestor's with the requirements the root serves, built by the daemon's own builder
+	// (workflow.BasisChangesNotice) as tellBasisChanges queues both.
+	changes := r.words("basis/changes", 4500)
+	reviewer := dispatch.Actor{Kind: "user", ID: r.words("basis/reviewer", 4)}
+	stands := record.DesignGate{Issue: root, Step: record.DesignStepSpec,
+		Basis: &record.GateBasis{Issue: ancestor, ArtifactID: "artifact-" + r.id("basis/artifact"), Version: 5 + r.n,
+			Serves: []string{"R" + r.words("basis/serves-a", 1), "R" + r.words("basis/serves-b", 1)}}}
+	review := workflow.BasisChangesNotice(root, stands, intake.BasisReview{Mark: record.EventMark{Seq: int64(30 + r.n), At: at}, Actor: reviewer, Reason: changes})
+	cutChanges, _ := texts.Bound(changes, texts.OneAct)
+	b.notice(r, "root", arch, review, goldenWant("issue", root, "version", 5+r.n, "actor", reviewer.Name(), "ancestor", ancestor, "resting_root", root,
+		"reason", cutChanges, "reason@whole", changes, "words.reason.by", reviewer.Name(), "words.reason.at", at))
+	review.Issue, review.Serves = ancestor, stands.Basis.Serves
+	b.notice(r, "ancestor", arch, review, goldenWant("issue", ancestor, "resting_root", root, "serves", review.Serves, "reason@whole", changes))
 
-	// resting-root: a step that rests on the approval, one that waits on it, a wait that ended, and
-	// a root that left the workflow.
+	// resting-root: a step that rests on the approval, one that waits on it, a wait that ended, the
+	// end of that wait by a person's changes request (basis-ended's, above), and a root that left
+	// the workflow.
 	rests := texts.RestingRootRecord{NoticeHead: texts.NoticeHead{Kind: texts.RestingRoot, Issue: ancestor}, Change: texts.RestingOpened, RestingRoot: root,
 		Steps: []string{"spec"}, GateDecision: texts.GateDecision{Version: 2 + r.n, Ref: ref}, Serves: []string{"R" + r.words("resting/serves", 1)}}
 	b.notice(r, "opened", arch, rests, goldenWant("issue", ancestor, "change", texts.RestingOpened, "resting_root", root, "steps", []string{"spec"},
@@ -133,6 +162,8 @@ func (b *goldenBuild) newNotices(r goldenRendering) {
 	ended.Actor, ended.BasisEnd = "user:"+r.words("resting/actor", 3), texts.BasisEnd{EndedBy: texts.EndedByNewerVersion, NewerVersion: 4 + r.n}
 	b.notice(r, "ended", arch, ended, goldenWant("issue", ancestor, "change", texts.RestingEnded, "ended_by", texts.EndedByNewerVersion,
 		"newer_version", 4+r.n, "actor", ended.Actor))
+	b.notice(r, "changes", arch, restingEnded, goldenWant("issue", ancestor, "change", texts.RestingEnded, "ended_by", texts.EndedByChangesRequested,
+		"actor", asker.Name(), "resting_root", root, "reason", reason, "reason@whole", long, "words.reason.by", asker.Name(), "words.reason.at", at))
 	left := texts.RestingRootRecord{NoticeHead: texts.NoticeHead{Kind: texts.RestingRoot, Issue: ancestor}, Change: texts.RestingLeft, RestingRoot: root,
 		Steps: []string{"spec", "criteria"}, GateDecision: texts.GateDecision{Ref: ref}, Status: "backlog"}
 	b.notice(r, "left", arch, left, goldenWant("issue", ancestor, "change", texts.RestingLeft, "steps", []string{"spec", "criteria"}, "status", "backlog"))

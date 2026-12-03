@@ -62,6 +62,11 @@ type childrenHold struct {
 	// their time (awaitingChildrenNotice), and the wait keeps them apart from its reason
 	// (record.ChildrenWait.Words) for the task a rebuilt return gives (returnTask).
 	CauseWords *record.WaitWords
+	// CauseReview is the review whose body CauseWords is, where a review that asked for changes
+	// raised the move: the pull request (owner/name#n) and GitHub's id of the review, which the
+	// move's notice names beside the words, where a cut body is read whole (dispatch://INFRA-3686's
+	// R1, "the item's reference"). The zero value for any other cause.
+	CauseReview heldReview
 	// Open is each open Dispatch child of the parent, with the status that holds it and the issue
 	// above it a blocked_by link of its own names (record.OpenChild, Engine.childrenOpen). A move
 	// names at least one.
@@ -78,6 +83,13 @@ type childrenHold struct {
 	// (record.ReturnStep on the walk of the issue's run), which the notice names; the move fills
 	// it (awaitChildren), and "" reads as Start.
 	Back phase.Phase
+}
+
+// heldReview is the pull request and GitHub's id of the review behind a held start's cause
+// (childrenHold.CauseReview), each zero where the record holds none.
+type heldReview struct {
+	PullRequest string
+	ID          int64
 }
 
 // awaitChildren moves issue into awaiting_children in place of the start hold names, and is the
@@ -321,7 +333,7 @@ func (e *Engine) holdForChildren(ctx context.Context, tx pgx.Tx, issue record.Is
 		return err
 	}
 	now := e.now()
-	replaced := noticeFor(trigger, issue, issue.Phase, to, handoff, reason, ended, now)
+	hold := heldMove(trigger, issue, to, handoff, pr, reason, open, ended, now)
 	moved := issue
 	if err := e.moveTask(ctx, tx, &moved, &w, to, record.TaskRunning); err != nil {
 		return err
@@ -330,13 +342,42 @@ func (e *Engine) holdForChildren(ctx context.Context, tx pgx.Tx, issue record.Is
 	if err != nil {
 		return err
 	}
+	hold.Task = task(moved, at, handoff, pr, phaseMove(trigger, issue.Phase, ended, handoff, reason, now))
+	return e.awaitChildren(ctx, tx, issue, w, hold)
+}
+
+// heldMove is the hold of a transition of issue, out of the phase it stands in, on trigger into to
+// that open holds (holdForChildren), but for the task it keeps, which its caller builds on the
+// issue moved into to: what the start was for, with the words behind it apart (heldCause) and,
+// where they are the body of the review that asked for changes, that review's pull request (pr)
+// and GitHub's id of it, and the phase-finished notice the move replaces (noticeFor), whose
+// summary and verdict the move's notice carries.
+func heldMove(trigger TriggerKind, issue record.Issue, to phase.Phase, handoff record.PhaseRow, pr *record.PullRequest, reason string,
+	open []record.OpenChild, ended claim.Role, now time.Time,
+) childrenHold {
 	cause, causeWords := heldCause(trigger, issue.Phase, to, ended, handoff, reason, now)
-	hold := childrenHold{Start: to, Task: task(moved, at, handoff, pr, phaseMove(trigger, issue.Phase, ended, handoff, reason, now)),
-		Cause: cause, CauseWords: causeWords, Open: open}
-	if finished, ok := replaced.(texts.PhaseFinishedRecord); ok {
+	hold := childrenHold{Start: to, Cause: cause, CauseWords: causeWords, Open: open}
+	if review := handoff.Decision; trigger == TriggerReviewRejected && review != nil && causeWords != nil {
+		hold.CauseReview.ID = review.ID
+		if pr != nil && pr.Number != 0 {
+			hold.CauseReview.PullRequest = pullRequestRef(*pr)
+		}
+	}
+	if finished, ok := noticeFor(trigger, issue, issue.Phase, to, handoff, reason, ended, now).(texts.PhaseFinishedRecord); ok {
 		hold.Replaced = finished
 	}
-	return e.awaitChildren(ctx, tx, issue, w, hold)
+	return hold
+}
+
+// ChildrenHoldNotice is the awaiting-children notice a transition of issue on trigger into to tells where
+// open holds its start (holdForChildren): ended is the role whose step the move ends, handoff the
+// row the trigger read, pr the pull request's record, reason a move back's words and now the move's
+// time, and the return goes to the held start. It is the builder of the notice the daemon's own
+// samples of a held review are made with (internal/daemon's golden file).
+func ChildrenHoldNotice(issue record.Issue, trigger TriggerKind, to phase.Phase, ended claim.Role, handoff record.PhaseRow, pr *record.PullRequest,
+	reason string, open []record.OpenChild, now time.Time,
+) texts.AwaitingChildrenRecord {
+	return awaitingChildrenNotice(issue.Key, issue.Phase, heldMove(trigger, issue, to, handoff, pr, reason, open, ended, now))
 }
 
 // heldCause is what a start the transition's guard held was for (childrenHold.Cause), the daemon's
@@ -397,7 +438,9 @@ func openChildNames(open []record.OpenChild) string {
 // into awaiting_children (awaitChildren), the record of its kind (texts.AwaitingChildrenRecord):
 // the phase the parent left, the start it holds and what that start was for in the daemon's own
 // sentence, with the words behind that cause, where there are any, in a block of their own by
-// their author at their time (HeldWords, childrenHold.CauseWords), each open child with
+// their author at their time (HeldWords, childrenHold.CauseWords) and, where they are a review's
+// body, beside the pull request and GitHub's id of that review, where a cut body is read whole
+// (childrenHold.CauseReview), each open child with
 // its Dispatch status, whether it was released and the issue above it that a blocked_by link of its
 // own names, since that wait never ends by itself, and the step the return goes to where that is
 // not the held start (childrenHold.Back). It carries the summary, by its worker, and the verdict
@@ -423,10 +466,12 @@ func awaitingChildrenNotice(parent string, from phase.Phase, hold childrenHold) 
 		words["summary"] = hold.Replaced.Words["summary"]
 	}
 	// A string words field with no text is no field of the payload (texts.WordsPaths), so a cause
-	// whose words were cut to none keeps its mark in the held start alone, as the summary above does.
+	// whose words were cut to none keeps its mark in the held start alone, as the summary above does,
+	// and names no review either.
 	if held := hold.CauseWords; held != nil && held.Text != "" {
 		notice.HeldWords = held.Text
 		words["held_words"] = held.WordsMeta
+		notice.PullRequest, notice.ReviewID = hold.CauseReview.PullRequest, hold.CauseReview.ID
 	}
 	if len(words) > 0 {
 		notice.Words = words

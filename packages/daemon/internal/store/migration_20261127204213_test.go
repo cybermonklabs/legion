@@ -365,13 +365,18 @@ func TestHashGateMigrationAndWayBack(t *testing.T) {
 	}
 	// The outbox rows of the gate's kinds, each as the release before encodes it (record.NewOutboxRow
 	// at 8d28f3cc): a gate seed, a merger's start, and a notice of each kind a gate's move tells.
-	releaseBeforeRows := []struct{ kind, payload string }{
-		{"gate_seed", `{"artifactId":"artifact-208","step":"spec","version":4,"generation":1}`},
-		{"supervise", `{"op":"start","tree":"LEGION-208","role":"merger","task":"Merge it.","generation":1,"phase":"merging","entry":3}`},
-		{"notice", `{"kind":"design-approved","version":4,"actor":"user:alice","ref":"dispatch://LEGION-208/spec","review":{"Seq":12,"At":"2026-11-27T09:00:00Z"},"artifact":"artifact-208"}`},
-		{"notice", `{"kind":"carried-gate-opened","version":4,"reason":"a human approved LEGION-207's spec document at version 4, which opens the gate LEGION-208 carried; any child waiting on it starts","actor":"user:alice","ref":"dispatch://LEGION-207/spec"}`},
-		{"notice", `{"kind":"design-changes-requested","version":4,"reason":"name the rollback path","actor":"user:alice","ref":"dispatch://LEGION-208/spec","review":{"Seq":13,"At":"2026-11-27T09:00:00Z"},"artifact":"artifact-208"}`},
-		{"notice", `{"kind":"basis-ended","role":"architect","version":3,"reason":"a person requested changes on version 3 of LEGION-100's spec","actor":"user:alice","ref":"dispatch://LEGION-100/spec"}`},
+	// That release spelled a review's mark Seq and At, the names of record.EventMark's fields then;
+	// this release reads them alike and writes them seq and at, the json names the mark took since
+	// (again: what this release encodes the row as, where that is not the payload itself).
+	releaseBeforeRows := []struct{ kind, payload, again string }{
+		{"gate_seed", `{"artifactId":"artifact-208","step":"spec","version":4,"generation":1}`, ""},
+		{"supervise", `{"op":"start","tree":"LEGION-208","role":"merger","task":"Merge it.","generation":1,"phase":"merging","entry":3}`, ""},
+		{"notice", `{"kind":"design-approved","version":4,"actor":"user:alice","ref":"dispatch://LEGION-208/spec","review":{"Seq":12,"At":"2026-11-27T09:00:00Z"},"artifact":"artifact-208"}`,
+			`{"kind":"design-approved","version":4,"actor":"user:alice","ref":"dispatch://LEGION-208/spec","review":{"seq":12,"at":"2026-11-27T09:00:00Z"},"artifact":"artifact-208"}`},
+		{"notice", `{"kind":"carried-gate-opened","version":4,"reason":"a human approved LEGION-207's spec document at version 4, which opens the gate LEGION-208 carried; any child waiting on it starts","actor":"user:alice","ref":"dispatch://LEGION-207/spec"}`, ""},
+		{"notice", `{"kind":"design-changes-requested","version":4,"reason":"name the rollback path","actor":"user:alice","ref":"dispatch://LEGION-208/spec","review":{"Seq":13,"At":"2026-11-27T09:00:00Z"},"artifact":"artifact-208"}`,
+			`{"kind":"design-changes-requested","version":4,"reason":"name the rollback path","actor":"user:alice","ref":"dispatch://LEGION-208/spec","review":{"seq":13,"at":"2026-11-27T09:00:00Z"},"artifact":"artifact-208"}`},
+		{"notice", `{"kind":"basis-ended","role":"architect","version":3,"reason":"a person requested changes on version 3 of LEGION-100's spec","actor":"user:alice","ref":"dispatch://LEGION-100/spec"}`, ""},
 	}
 	for _, row := range releaseBeforeRows {
 		must(t, `insert into outbox (kind, issue, payload, attempts, next_at, last_error) values ($1, 'LEGION-208', $2::jsonb, 0, now(), '')`,
@@ -533,8 +538,14 @@ func TestHashGateMigrationAndWayBack(t *testing.T) {
 			if err != nil {
 				t.Fatalf("the release before's %s row %s does not decode: %v", kind, row.Payload, err)
 			}
-			if encoded, err := json.Marshal(payload); err != nil || !jsonEqual(t, encoded, row.Payload) {
-				t.Fatalf("the release before's %s row %s encodes again as %s (%v), want the same payload", kind, row.Payload, encoded, err)
+			want := []byte(row.Payload)
+			for _, before := range releaseBeforeRows {
+				if before.again != "" && jsonEqual(t, row.Payload, []byte(before.payload)) {
+					want = []byte(before.again)
+				}
+			}
+			if encoded, err := json.Marshal(payload); err != nil || !jsonEqual(t, encoded, want) {
+				t.Fatalf("the release before's %s row %s encodes again as %s (%v), want %s", kind, row.Payload, encoded, err, want)
 			}
 			decoded++
 		}

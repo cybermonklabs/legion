@@ -1161,10 +1161,12 @@ func (i Issue) StepIsOf(role claim.Role) bool {
 // Dispatch's time of it (At), each zero when unknown. Dispatch appends an issue's events under the
 // issue's row lock, so their sequence is the order they commit in. The time is the start of the
 // transaction that wrote the event, so an event can carry a time before that of an event that
-// committed ahead of it: only the sequence orders two events for certain.
+// committed ahead of it: only the sequence orders two events for certain. Its json names are the
+// keys a notice's review states (texts.ReviewMark); a row an older release wrote names them Seq
+// and At, which encoding/json reads alike.
 type EventMark struct {
-	Seq int64
-	At  time.Time
+	Seq int64     `json:"seq,omitempty"`
+	At  time.Time `json:"at,omitzero"`
 }
 
 // After says whether m comes after start: by sequence when both carry one, otherwise by time when

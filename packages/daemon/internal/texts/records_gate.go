@@ -22,11 +22,11 @@ type GateDecision struct {
 }
 
 // ReviewMark is where Dispatch recorded a person's review that a notice reports, as the record's
-// event mark encodes it (record.EventMark): the sequence of its event and Dispatch's time of it,
-// each zero where the event or the read gave none.
+// event mark encodes it (record.EventMark): the sequence of its event (seq) and Dispatch's time of
+// it (at), each absent where the event or the read gave none.
 type ReviewMark struct {
-	Seq int64
-	At  time.Time
+	Seq int64     `json:"seq,omitempty"`
+	At  time.Time `json:"at,omitzero"`
 }
 
 // DesignApprovedRecord is the notice that a design-gate step opened (workflow's gateRegistered
@@ -176,8 +176,8 @@ type BasisEndedRecord struct {
 
 // BasisChangesRequestedRecord is the notice of a person's changes request on the version of an
 // ancestor's document that a root's step stands open on (the version the ancestor's approval
-// stands for), made after the approval the step opened
-// on (workflow's tellBasisChanges): to the root's architect, keyed by the root, and to the
+// stands for), made after the approval the step opened on (workflow's tellBasisChanges, which
+// builds it with BasisChangesNotice): to the root's architect, keyed by the root, and to the
 // ancestor's architect, keyed by the ancestor. It names the version (Version), the person (Actor),
 // the ancestor's document for the step (Ref, a dispatch:// link) and Dispatch's time of the review
 // (At), Dispatch's mark of the review and the document reviewed (Review, Artifact), the ancestor
@@ -198,7 +198,8 @@ type BasisChangesRequestedRecord struct {
 
 // RestingRootRecord is the notice to the architect that owns an ancestor of an event of a root
 // whose design-gate step rests on, or waits on, the ancestor's approval (workflow's
-// tellRestingRoot): the event (Change, a Resting word), the root (RestingRoot) and its steps that
+// tellRestingRoot, which builds it with restingRootNotice, as ChangesRequestEndedNotices does): the
+// event (Change, a Resting word), the root (RestingRoot) and its steps that
 // rest there (Steps), the version of the ancestor's document the step rests or waits on (Version:
 // for a step standing open, the version the ancestor's approval stands for)
 // and that document (Ref, a dispatch:// link), the request a pending step waits on (Ask), the

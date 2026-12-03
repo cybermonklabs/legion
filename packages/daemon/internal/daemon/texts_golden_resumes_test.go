@@ -145,6 +145,16 @@ func (b *goldenBuild) rootResumes(r goldenRendering) {
 			goldenWant("act", texts.ActAsk, "ask", link(row.Ask), "by", person, "at", r.at(20), "options", answer.Options,
 				"answer", answer.Text, "with_person[0]", link(still.Ask)))
 	}
+	// A person's answer past the bound of one act: the resume carries its first texts.OneAct
+	// units, the count of the rest and the ask it is read whole in.
+	{
+		answer := &record.ActWords{Text: r.words("resume/answer-long", 4500), By: person, At: r.at(21)}
+		row := record.RootAsk{Issue: key, Ask: ask("answered-long"), Kind: record.AskQuestion, Open: false, ByTree: true, Seq: 8,
+			PersonAnswerSeq: 9, PersonAnswerWords: answer}
+		head, _ := texts.Bound(answer.Text, texts.OneAct)
+		add("ask-long", record.Awaiting{Ask: row.Ask, AnsweredBy: record.AnsweredByAsk, AnsweredDetail: row.Ask}, open, []record.RootAsk{row},
+			goldenWant("act", texts.ActAsk, "ask", link(row.Ask), "by", person, "at", r.at(21), "answer", head, "answer@whole", answer.Text))
+	}
 	// A person's reply in the thread of another ask.
 	{
 		reply := words("reply", 120)

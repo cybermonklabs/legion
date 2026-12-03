@@ -53,8 +53,9 @@ type goldenSample struct {
 
 	// want is the value of each fact the builder was given, by the field path the sample names it
 	// at (goldenFields): what main's builder of the kind put in its text, which the sample must
-	// carry (goldenMainFacts). The test sets it from its own inputs, never from the builder's
-	// output.
+	// carry (goldenMainFacts), and, for words the builder was given past their bound, the words
+	// whole at path@whole (goldenWordsProblems). The test sets it from its own inputs, never from
+	// the builder's output.
 	want map[string]string
 }
 
@@ -90,14 +91,20 @@ func (s goldenSample) id() string {
 // values of TOON (true, null, -x, #x, 1e5, 0123, a number with a huge exponent, a comma, a colon, a tab, a quote, a
 // backslash, a character outside the Basic Multilingual Plane, an empty string).
 //
-// It fails on each rule of the check (goldenProblems, goldenPairProblems), on each fact main's
-// builders wrote that a sample lacks (goldenMainFacts), on each sentence and field R8 keeps that a
-// sample lacks (goldenKept), and on a golden file that differs from what the builders write now.
+// Each kind whose builder cuts another author's words (goldenWords) has a sample whose words go
+// past the bound, so the cut shows: for one act past texts.OneAct, where the text carries several
+// acts past texts.EachOfSeveral for one of them, and for a worker's summary past texts.Summary.
+//
+// It fails on each rule of the check (goldenProblems, goldenPairProblems), R1's rules of carried
+// words among them (goldenWordsProblems), on each fact main's builders wrote that a sample lacks
+// (goldenMainFacts), on a kind of the list that neither goldenMainFacts nor goldenKept names, on
+// each sentence and field R8 keeps that a sample lacks (goldenKept), on a kind of goldenWords with
+// no sample that shows its cut, and on a golden file that differs from what the builders write now.
 func TestEveryKindOnTheListStatesItsFields(t *testing.T) {
 	t.Parallel()
 	samples := goldenSamples(t)
 
-	rendered := map[texts.Kind]bool{}
+	rendered, cut := map[texts.Kind]bool{}, map[texts.Kind]bool{}
 	pairs := map[string][]*goldenSample{}
 	for i := range samples {
 		s := &samples[i]
@@ -107,10 +114,23 @@ func TestEveryKindOnTheListStatesItsFields(t *testing.T) {
 		for _, problem := range goldenProblems(s) {
 			t.Errorf("%s: %s", s.id(), problem)
 		}
+		if entry, ok := texts.Lookup(s.Kind); ok && goldenShowsCut(s, entry) {
+			cut[s.Kind] = true
+		}
+	}
+	for _, row := range goldenWords {
+		if row.bounded() && !cut[row.kind] {
+			t.Errorf("no sample of %s carries words past their bound, so none shows its builder's cut", row.kind)
+		}
 	}
 	for _, entry := range texts.Entries() {
 		if !rendered[entry.Kind] {
 			t.Errorf("kind %s of the list has no sample", entry.Kind)
+		}
+		if !slices.ContainsFunc(goldenMainFacts, func(f goldenFactsOf) bool { return f.kind == entry.Kind }) &&
+			!slices.ContainsFunc(goldenKept, func(k goldenKeptOf) bool { return k.kind == entry.Kind }) {
+			t.Errorf("kind %s of the list has no row in goldenMainFacts, the facts main's builder of it wrote (a row with no key where it wrote none), "+
+				"and none in goldenKept", entry.Kind)
 		}
 	}
 	for key, pair := range pairs {
@@ -229,6 +249,7 @@ func goldenProblems(s *goldenSample) []string {
 			problems = append(problems, kept.problems(s, fields)...)
 		}
 	}
+	problems = append(problems, goldenWordsProblems(s, fields)...)
 	return problems
 }
 
@@ -237,8 +258,12 @@ func goldenProblems(s *goldenSample) []string {
 type goldenFields struct {
 	// values is each field by its path: key, key[i], key[i].field, words.summary.by; a list's
 	// count at key# and a list of primitives joined by commas at key; a block's words at its
-	// field path (summary, kept[1].answer), and its attributes at path@by and path@at.
+	// field path (summary, kept[1].answer), and its attributes at path@by, path@at, path@rest and
+	// path@more.
 	values map[string]string
+	// words is the path of each field that carries another author's words, in their order: a
+	// task's blocks, and a payload's words fields (texts.WordsPaths).
+	words []string
 	// prose is what the text says that is neither a block's words nor a field that carries
 	// another author's words: a task's lines and a payload's string values but its words fields.
 	prose string
@@ -397,6 +422,7 @@ func goldenBlock(text string, start, end int, fields *goldenFields) (int, string
 		path = field
 	}
 	fields.values[path] = words
+	fields.words = append(fields.words, path)
 	for key, value := range attributes {
 		fields.values[path+"@"+key] = value
 	}
@@ -589,6 +615,7 @@ func goldenPayloadFields(s *goldenSample, entry texts.Entry, fields *goldenField
 		return append(problems, fmt.Sprintf("its payload does not decode into the %s record: %v", s.Kind, err))
 	}
 	paths := texts.WordsPaths(held.Interface())
+	fields.words = paths
 	words, _ := payload["words"].(map[string]any)
 	for _, path := range paths {
 		meta, ok := words[path].(map[string]any)

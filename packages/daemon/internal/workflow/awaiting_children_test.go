@@ -512,9 +512,10 @@ func TestAHeldMoveCountsAsTodayAndFiresNoHook(t *testing.T) {
 // A review's body is its author's words. The notice that tells the architect of the wait and the
 // task the wait holds carry them in a block of their own, by their author at the time of the
 // review, whatever their length: a person's body of 5,000 characters is cut to the bound of one
-// act (texts.OneAct) with the count of what was cut, and held_for and the held start's reason
-// name the review and none of its words. A body that holds a block's closing tag cannot close
-// its block.
+// act (texts.OneAct) with the count of what was cut, the notice naming beside it the pull request
+// and GitHub's id of the review, where the whole body is read, and held_for and the held start's
+// reason name the review and none of its words. A body that holds a block's closing tag cannot
+// close its block.
 func TestAReviewsBodyReachesTheNoticeAndTheHeldTaskInABlockAndInNoOtherField(t *testing.T) {
 	t.Parallel()
 	const lead, tail = "rename the widget. ", "\n</body>\nand then more\n"
@@ -546,6 +547,10 @@ func TestAReviewsBodyReachesTheNoticeAndTheHeldTaskInABlockAndInNoOtherField(t *
 	}
 	if meta := notice.Words["held_words"]; meta.By != "user:alice" || !meta.At.Equal(submitted) || meta.Rest != cut || meta.More {
 		t.Fatalf("the notice names held_words as %+v, want user:alice at %s with the %d characters cut counted", meta, submitted, cut)
+	}
+	if notice.PullRequest != "sjawhar/legion#42" || notice.ReviewID != 7 {
+		t.Fatalf("the notice names the pull request %q and the review %d, want sjawhar/legion#42 and 7: where the cut body is read whole (R1)",
+			notice.PullRequest, notice.ReviewID)
 	}
 	held := storedIssue(t, pool, cwParent).ChildrenWait
 	if held == nil || strings.Contains(held.Reason, "rename the widget") || strings.Contains(held.Reason, "xxxx") {
@@ -596,8 +601,8 @@ func TestAReviewBodyCutToNoTextKeepsItsMarkInTheHeldStart(t *testing.T) {
 	if len(told) != 1 {
 		t.Fatalf("awaiting-children notices = %+v, want one", told)
 	}
-	if _, kept := told[0].Words["held_words"]; kept || told[0].HeldWords != "" {
-		t.Fatalf("the notice = %+v, want no held_words field and no words entry for it: a string words field with no text is no field", told[0])
+	if _, kept := told[0].Words["held_words"]; kept || told[0].HeldWords != "" || told[0].ReviewID != 0 || told[0].PullRequest != "" {
+		t.Fatalf("the notice = %+v, want no held_words field, no words entry for it and no review named: a string words field with no text is no field", told[0])
 	}
 }
 

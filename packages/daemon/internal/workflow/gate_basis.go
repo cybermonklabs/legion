@@ -438,9 +438,8 @@ func (e *Engine) queueRestingEnded(ctx context.Context, tx pgx.Tx, root record.I
 }
 
 // tellRestingRoot queues the resting-root notice queueRestingRoot and queueRestingEnded tell,
-// once for each event (restingRootEvent), marked in the notice's own transaction: news, with the
-// root, the step where news names no steps, the ancestor's document for the step, the version the
-// basis names (none where it names none) and the requirements the root's checks serve.
+// once for each event (restingRootEvent), marked in the notice's own transaction: news as the
+// ancestor's architect reads it (restingRootNotice).
 func (e *Engine) tellRestingRoot(ctx context.Context, tx pgx.Tx, root record.Issue, step record.DesignStep, basis record.GateBasis, event restingRootEvent, news texts.RestingRootRecord) error {
 	fresh, err := e.store.MarkProcessed(ctx, tx, "resting-root-told", fmt.Sprintf("%s:%d:%s:%s", root.Key, root.Generation, basis.Issue, event))
 	if err != nil || !fresh {
@@ -450,12 +449,20 @@ func (e *Engine) tellRestingRoot(ctx context.Context, tx pgx.Tx, root record.Iss
 		}
 		return err
 	}
-	news.NoticeHead, news.RestingRoot = texts.NoticeHead{Kind: texts.RestingRoot, Issue: basis.Issue}, root.Key
+	return e.notice(ctx, tx, basis.Issue, restingRootNotice(root.Key, step, basis, news))
+}
+
+// restingRootNotice is news, the resting-root notice of root's step that rests on basis, keyed by
+// the ancestor: with the root, the step where news names no steps, the ancestor's document for the
+// step, the version the basis names (none where it names none) and the requirements the root's
+// checks serve.
+func restingRootNotice(root string, step record.DesignStep, basis record.GateBasis, news texts.RestingRootRecord) texts.RestingRootRecord {
+	news.NoticeHead, news.RestingRoot = texts.NoticeHead{Kind: texts.RestingRoot, Issue: basis.Issue}, root
 	if len(news.Steps) == 0 {
 		news.Steps = record.StepNames([]record.DesignStep{step})
 	}
 	news.Version, news.Ref, news.Serves = basis.Version, stepRef(basis.Issue, step), basis.Serves
-	return e.notice(ctx, tx, basis.Issue, news)
+	return news
 }
 
 // servesSentence names the ancestor's requirements the checks of root serve, as a basis recorded
@@ -982,12 +989,7 @@ func judgeBasisRead(gate record.DesignGate, read intake.BasisRead, accepted func
 		return basisVerdict{kind: basisEnds, act: basisAct{end: texts.BasisEnd{EndedBy: texts.EndedByApprovedByNoPerson}, actor: approval.By.Name(),
 			text: fmt.Sprintf("%s approved version %d of %s, and %s is no person.", approval.By.Name(), basis.Version, document, approval.By.Name())}}, nil
 	case changes == basis.Version:
-		reason := ""
-		if approval.Reason != nil {
-			reason = *approval.Reason
-		}
-		return basisVerdict{kind: basisEnds, act: basisAct{end: texts.BasisEnd{EndedBy: texts.EndedByChangesRequested}, actor: approval.By.Name(),
-			reason: reason, at: approval.At, text: changesAct(approval.By, basis.Version, document, reason)}}, nil
+		return basisVerdict{kind: basisEnds, act: changesRequestEnded(approval, basis.Version, document)}, nil
 	}
 
 	closed := RequestClosed(approval, basis.Version, basis.Pending.Ask)
@@ -1019,6 +1021,32 @@ func judgeBasisRead(gate record.DesignGate, read intake.BasisRead, accepted func
 		return basisVerdict{text: "an approval of the ancestor's version that names nobody opens and ends no step waiting on it"}, nil
 	}
 	return basisVerdict{text: "Dispatch shows the ancestor's request still open on its version, so the step waiting on it neither opens nor ends"}, nil
+}
+
+// changesRequestEnded is the act of approval, a person's changes request on version of document,
+// the version an approval request of a step that waits on it asks them to approve, as the end of
+// that wait (judgeBasisRead): the person, Dispatch's time of the request and their reason, where
+// Dispatch gave one.
+func changesRequestEnded(approval dispatch.Approval, version int, document string) basisAct {
+	reason := ""
+	if approval.Reason != nil {
+		reason = *approval.Reason
+	}
+	return basisAct{end: texts.BasisEnd{EndedBy: texts.EndedByChangesRequested}, actor: approval.By.Name(),
+		reason: reason, at: approval.At, text: changesAct(approval.By, version, document, reason)}
+}
+
+// ChangesRequestEndedNotices are what the daemon tells where approval, a person's changes request
+// on the version that the approval request of gate, a step of root key, asks them to approve, ends
+// the step's wait on that request (judgeBasisRead, tellPendingEnded): the basis-ended notice to the
+// root's architect (basisAct.endedNotice) and the resting-root notice to the ancestor's
+// (basisAct.endedNews, restingRootNotice), each with the person's reason cut to texts.OneAct
+// (reasonWords). It is the builder the daemon's own samples of the two kinds are made with
+// (internal/daemon's golden file).
+func ChangesRequestEndedNotices(key string, gate record.DesignGate, approval dispatch.Approval) (texts.BasisEndedRecord, texts.RestingRootRecord) {
+	basis, step := *gate.Basis, gate.Step.OrSpec()
+	act := changesRequestEnded(approval, basis.Version, documentOf(basis.Issue, step))
+	return act.endedNotice(key, step, basis), restingRootNotice(key, step, basis, act.endedNews(basis.Pending.Ask))
 }
 
 // RequestClosed says whether approval, Dispatch's approval of an ancestor's document, shows ask,
@@ -1271,10 +1299,7 @@ func (e *Engine) tellBasisChanges(ctx context.Context, tx pgx.Tx, root record.Is
 	}
 	e.logOnCommit(ctx, "workflow: a person requested changes on the ancestor's version a step stands open on; the step stays open", "issue", root.Key,
 		"step", step, "ancestor", basis.Issue, "basis", basis.ArtifactID, "basis_version", basis.Version, "review_seq", review.Mark.Seq)
-	told := texts.BasisChangesRequestedRecord{NoticeHead: texts.NoticeHead{Kind: texts.BasisChangesRequested, Issue: root.Key},
-		GateDecision: gateDecision(basis.Issue, step, basis.Version, review.Actor.Name(), review.Mark.At),
-		Review:       texts.ReviewMark(review.Mark), Artifact: basis.ArtifactID, Ancestor: basis.Issue, RestingRoot: root.Key}
-	told.Reason, told.Words = reasonWords(review.Reason, review.Actor.Name(), review.Mark.At)
+	told := BasisChangesNotice(root.Key, gate, review)
 	notice, err := record.NoticeOf(told)
 	if err != nil {
 		return err
@@ -1302,6 +1327,22 @@ func (e *Engine) tellBasisChanges(ctx context.Context, tx pgx.Tx, root record.Is
 	}
 	told.Issue, told.Serves = basis.Issue, basis.Serves
 	return e.notice(ctx, tx, basis.Issue, told)
+}
+
+// BasisChangesNotice is the basis-changes-requested notice of review, a person's changes request
+// on the version of the ancestor's document that gate, a step of root, stands open on, as
+// tellBasisChanges queues it for the root's architect: the ancestor's document, the version, the
+// person and Dispatch's mark of the review, the document reviewed, the ancestor, the root, and the
+// person's reason cut to texts.OneAct (reasonWords). The ancestor's copy is this notice keyed by
+// the ancestor, with the requirements the root serves. It is the builder the daemon's own samples
+// of the kind are made with (internal/daemon's golden file).
+func BasisChangesNotice(root string, gate record.DesignGate, review intake.BasisReview) texts.BasisChangesRequestedRecord {
+	basis := *gate.Basis
+	told := texts.BasisChangesRequestedRecord{NoticeHead: texts.NoticeHead{Kind: texts.BasisChangesRequested, Issue: root},
+		GateDecision: gateDecision(basis.Issue, gate.Step.OrSpec(), basis.Version, review.Actor.Name(), review.Mark.At),
+		Review:       texts.ReviewMark(review.Mark), Artifact: basis.ArtifactID, Ancestor: basis.Issue, RestingRoot: root}
+	told.Reason, told.Words = reasonWords(review.Reason, review.Actor.Name(), review.Mark.At)
+	return told
 }
 
 // readBasisOnCue queues the pending-basis seed of every step of another root that fact, the close

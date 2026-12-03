@@ -1102,7 +1102,9 @@ type BaseMergedRecord struct {
 // own sentence of the trigger, the phase and the role, with no word of any author's), the words of
 // another author behind that cause in a block of their own (HeldWords: a review's body, cut at
 // OneAct where a person wrote it, or the reason of a worker's move back or of the architect's own
-// retry, each by its author at its time), the step the
+// retry, each by its author at its time) with, where those words are a review's body, the pull
+// request (PullRequest, owner/name#n) and GitHub's id of the review (ReviewID), where a cut body is
+// read whole (the item's reference dispatch://INFRA-3686's R1 has a cut text carry), the step the
 // return starts instead where the pull request has not merged by then (ReturnsTo, absent where it
 // is the held start), each open child with its Dispatch status, whether it was released and the
 // issue above it that a blocked_by link of its own names (Children), and what the phase-finished
@@ -1123,6 +1125,8 @@ type AwaitingChildrenRecord struct {
 	HeldStart      phase.Phase          `json:"held_start,omitempty"`
 	HeldFor        string               `json:"held_for,omitempty"`
 	HeldWords      string               `json:"held_words,omitempty" texts:"words"`
+	PullRequest    string               `json:"pull_request,omitempty"`
+	ReviewID       int64                `json:"review_id,omitempty"`
 	ReturnsTo      phase.Phase          `json:"returns_to,omitempty"`
 	Why            string               `json:"why,omitempty"`
 	Children       []OpenChildFacts     `json:"children,omitempty"`
