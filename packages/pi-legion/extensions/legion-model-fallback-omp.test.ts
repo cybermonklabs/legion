@@ -964,9 +964,9 @@ test.skipIf(skip)(
         // first turn, and the return is the second.
         await life.modelChanges(1, 2);
         servedAtReturn = life.served.length;
-        // The card fires `before_agent_start` with reason "wake" before its first request.
-        // The timer already restored the model before the card arrived, so that hook has no
-        // pending return to make.
+        // A card is an agent-attributed wake: the host starts its run with no
+        // `before_agent_start`, and reads the run's model before the `context` hook of its first
+        // request runs. So that request goes to the model the session was left on while idle.
         first = life.served.length;
         await life.card(summary);
       },
@@ -1034,8 +1034,8 @@ test.skipIf(skip)(
         // refusal, the pane's third turn; a pane that never comes back fails this wait at the
         // row's deadline, naming it.
         await life.modelChanges(3, 2);
-        // Release the job only after the timer restores the model. The result fires
-        // `before_agent_start` with reason "wake", but the return is no longer pending.
+        // The job's result is an agent-attributed wake, as a card is: no `before_agent_start`,
+        // and the run's model read before the `context` hook of its first request runs.
         first = life.served.length;
         const runs = life.runs();
         await writeFile(path.join(life.workspace, release), "");
@@ -1050,8 +1050,10 @@ test.skipIf(skip)(
       "weak-model",
       "strong-model",
     ]);
-    // The host reports the walk, the end parked on the job, and then the return. The case does
-    // not release the job until it observes the return, so the timer made it without a hook.
+    // The order omp printed: the walk at the last refused send, the job's run parked on the job
+    // once the replay has answered, and the return after that with no turn served in between,
+    // before the job's result started a run. No hook ran while the pane waited, so the return is
+    // the timer's; a return made inside the job's run would come before the parked end.
     const replay = 3 + REFUSED_SENDS;
     expect(pane.frames).toEqual([
       "end 1",

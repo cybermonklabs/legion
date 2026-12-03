@@ -1033,13 +1033,8 @@ export function spawnInteractive(
 export function messageStream(
   blocks: readonly Block[],
   id: string,
-  {
-    inputTokens = 5,
-    cache,
-  }: {
-    readonly inputTokens?: number;
-    readonly cache?: { readonly read: number; readonly write: number };
-  } = {}
+  inputTokens = 5,
+  cache?: { readonly read: number; readonly write: number }
 ): string {
   const events: [string, unknown][] = [
     [
@@ -1130,17 +1125,17 @@ export interface Refusal {
   /** Text the model streamed before the refusal, committed by the time it came. The host sends a
    * refusal that follows no output to the same model up to two more times and then walks its own
    * fallback chain, and ends the turn where it is for one that follows text
-   * (`isRetryableError` and `isHardErrorFallbackEligible` in
-   * `coding-agent/src/session/turn-recovery.ts` at the pinned tag: committed text is replay-unsafe),
-   * so this is the one thing that decides which of the two walks a case proves. */
+   * (`coding-agent/src/session/turn-recovery.ts:2177-2211` and `:3605-3615` at the pinned tag:
+   * committed text is replay-unsafe), so this is the one thing that decides which of the two
+   * walks a case proves. */
   readonly text?: string;
 }
 
 /**
  * The Anthropic Messages stream of one refused turn: a `message_delta` whose `stop_reason` is
  * `refusal` and whose `stop_details` names the category
- * (`streamAnthropicOnce` in `packages/ai/src/providers/anthropic.ts` at the pinned tag). The host
- * reads it as an assistant message with `stopReason: "error"`, `stopDetails.type: "refusal"` and an
+ * (`packages/ai/src/providers/anthropic.ts:3304-3312` at the pinned tag). The host reads it as an
+ * assistant message with `stopReason: "error"`, `stopDetails.type: "refusal"` and an
  * `errorMessage` of `Refusal (<category>): <explanation>`, which is what
  * `classifyProviderTurn` (`@legion/pi-shared/provider-refusal`) calls a content filter. It
  * carries no `fallback_credit_token`: a refusal that carries one sends the host to the provider's

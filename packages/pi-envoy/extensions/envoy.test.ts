@@ -1446,9 +1446,9 @@ describe("envoy OMP extension", () => {
       },
     ]);
 
-    // On the host, the nudge's continuation fires `before_agent_start` with reason "wake" and
-    // an empty prompt, so Envoy does not arm a new period. This fixture starts at `agent_start`
-    // and checks that the reply-only continuation, which calls no tool, does not nudge itself.
+    // The host starts the nudge's agent-attributed custom continuation directly, without
+    // `before_agent_start`; it replies and stops, having called no tool, so it owes the period no
+    // check and cannot nudge itself. This is the whole loop safety of the design.
     await session.runStart();
     await session.stop();
     expect(session.fixture.deliveries).toHaveLength(1);
@@ -18876,10 +18876,9 @@ console.log(JSON.stringify(args));
     });
 
     // An ACP host serves several top-level sessions in one process, each with its own pi-envoy,
-    // and its fork opens the source session in a new one before forking it
-    // (`AcpAgent.#forkManagedSession` in `acp-agent.ts` at the pin). The fork's instance leaving
-    // the source id must not forget the turns the source session's own instance sent in: that
-    // instance still serves the id and still asks under it.
+    // and its fork opens the source session in a new one before forking it (acp-agent.ts:1957-1978
+    // at the pin). The fork's instance leaving the source id must not forget the turns the source
+    // session's own instance sent in: that instance still serves the id and still asks under it.
     test("a typed turn's note survives another instance in the process passing through its session", async () => {
       const running = Promise.withResolvers<UserInputResult>();
       const { agent, delivered } = await bootDirectSession("typed-note-acp-fork", {

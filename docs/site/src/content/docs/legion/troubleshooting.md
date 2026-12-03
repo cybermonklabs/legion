@@ -787,63 +787,23 @@ counts in the claim's run of provider-error turns below. Nothing is sent again f
 carried no task.
 
 **After six turns of one claim in a row have ended in a provider error**, whether a prompt of the
-daemon's ran them or not, the daemon tells it, as `provider-errors on <KEY>`, with the run, the
+daemon's ran them or not, the daemon tells once, as `provider-errors on <KEY>`, with the run, the
 model where the prompt's result named one, and the cause
 (`supervise: a run of turns that ended in a provider error; it is handed to ProviderErrorRunReached`).
-It tells the run again at each further six turns (12, 18, …), with the cause of the turn that reached the count, unless that turn ended in an outage (HTTP 408, 429, or 500 and above).
-For an outage the controller already waits, and the daemon sends the task again by itself, so a repeat would only wake the controller and the architect once per six turns of each claim the outage holds.
-A turn whose error fails the claim (a client error that cannot clear or a `cyber_policy` refusal) sends no notice, at six or at any further multiple, because the claim's failure already goes to whoever handles a failed claim: the architect that owns the issue for a phase worker, the architect above the child for a child's own architect, and the controller (`worker-died`) for the tree root's architect.
 A run of a phase worker's claim is told to the architect that owns the issue and to the project's
 controller, a run of the tree root's architect's own claim to the controller alone, and a run of a
 child's own architect's claim to the architect above that child and the controller. Nothing is held
 and nothing is stopped by that count. A prompt's task is still kept and still sent again on the
 ladder, and the notice says so; a turn that no prompt of the daemon's ran carried no task, so
 nothing is sent again for it, the reminders keep their pace, and a notice whose sixth turn was such
-a turn says that the daemon sends no task again for it.
-A notice whose sixth turn ended in HTTP 429 ends `A compaction does not clear a rate limit. Do not compact this agent.`
-
-The controller reads the claim in `read_state` before each step and after each `compact` or `fresh_session`.
-It takes no `compact` and no `fresh_session` for a claim that reads `failed`, `retired` or `suspended`; the finding asks and the cost-cap ask still apply.
-A phase worker's or a child architect's failed or retired claim is its owning architect's.
-A tree root's architect's failed claim is the controller's, under its `worker-died` and `architect-stalled` wakes; that architect retires only at its tree's close.
-A suspended claim runs again when its suspension is lifted, and that resume starts its run of provider errors again.
-A notice whose count (`<n> turns in a row`) is above the claim's `providerErrorRun` in `read_state`, for a cause other than the cost cap, takes nothing: the stored run no longer holds that count, most often because the run was reset after the notice was sent.
-For any other claim, the controller reads the cause in the notice, the words after `ended in` up to the first `;`:
-
-- `a provider error (HTTP 408)`, `a provider error (HTTP 429)`, or the same text with HTTP 500 or above: wait without compacting.
-  The daemon retries any task it still owes.
-
-- `a provider error (HTTP 401)` or `a provider error (HTTP 403)`: report a credential failure and open one finding ask for the operator, or add to the one already open.
-  Do not compact.
-
-- For `a provider error` with no HTTP status, `compact` the agent once.
-  A notice of this class whose count is above six takes `fresh_session` in place of the compaction: the run went past its sixth turn with no reset.
-  An answer `compacted: true` puts the run back at zero, so a second notice of this class takes `fresh_session`.
-  An answer `compacted: false`, `CLAIM_IN_A_TURN` or `CLAIM_UNSETTLED` compacted nothing and keeps the run, and an answer `COMPACTION_FAILED` may or may not have compacted and may or may not have put the run back at zero: read the claim's `providerErrorRun` in the `read_state` right after that answer.
-  A run that reads zero (absent) means the run was reset, as by a compaction that ran or a turn that ended with no provider error, so a second notice of this class takes `fresh_session`; a run above zero takes nothing now, and the controller acts on the next notice by its count when it comes.
-  An answer `CLAIM_NOT_RUNNING` whose sentence says `stored working over a process that is no longer running`, for a claim `read_state` still shows `working`, takes `fresh_session`; any other `CLAIM_NOT_RUNNING` takes nothing, since the claim started again or a state above holds it.
-  An answer `CLAIM_NOT_ON_OMP` is a Claude Code role, with no session to compact, and takes `fresh_session` in place of the compaction.
-  If this notice comes again after a `fresh_session` of yours whose answer was no refusal and that reset the run (the `read_state` right after it shows `providerErrorRun` below the count of the notice it acted on), whatever its count, open one finding ask for the operator, or add to the one already open, because the provider key may be unreadable.
-  Do not compact the agent or start another fresh session for it.
-
-- `the session's cost cap (Oh My Pi's session.maxCost, cost_cap)`: ask the operator to raise the cap in Dispatch, or add to that ask while it is open.
-  Do not compact.
-
-While the project is paused, `fresh_session`, and `compact` of a role on Oh My Pi, answer `PROJECT_PAUSED`: the controller takes nothing until the project resumes.
-A `compact` of a Claude Code role answers `CLAIM_NOT_ON_OMP` first, and the `fresh_session` after it answers `PROJECT_PAUSED`.
-
-The run goes back to zero five ways: at a turn of that claim that ends with no provider error, at
-a compaction of its session that ran (`legion claims compact`, or the controller's `compact`; one
-Oh My Pi refused or skipped resets nothing, since the session is as it was), when the claim's
-recorded session is forgotten (by
+a turn says that the daemon sends no task again for it. A notice whose sixth turn ended in HTTP 429
+ends `A compaction does not clear a rate limit. Do not compact this agent.` The run goes back to zero three ways: at a
+turn of that claim that ends with no provider error, at a compaction of its session that ran
+(`legion claims compact`, or the controller's `compact`; one Oh My Pi refused or skipped resets
+nothing, since the session is as it was), and when the claim's recorded session is forgotten, by
 `legion claims retry --fresh-session`, the controller's `fresh_session`,
-`legion claims forget-session`, any new launch of the agent of a claim held for `cyber_policy`,
-or any start of the agent in a new session that the daemon makes itself),
-when the daemon admits a retry of the claim (`legion claims retry`, the controller's `retry`,
-or the workflow's retry of a held issue), or when it admits the resume of a suspended claim.
-The resume can come from the controller's `resume_agent`, the operator's `legion claims resume`,
-the daemon's own rules (such as a released pod's next wake), or a task delivery.
-After one of those, the next notice goes at six; without one, at each further six turns that do not end in an outage. The notice is the claim's own — the issue and the
+`legion claims forget-session`, or any new launch of the agent of a claim held for `cyber_policy`.
+Only after one of those can another notice go. The notice is the claim's own — the issue and the
 role that names it — so two claims of one issue each get a notice of their own, and in a provider
 outage every claim that reaches six is told.
 
@@ -1056,21 +1016,15 @@ the daemon reads. It reaches a root alone: a held child set to `todo` comes back
 of its own, and a root whose tree lingers or stands at `phase: done` is re-admitted at a new
 generation, which is what the restart above does.
 
-For an agent's first notice that says `a provider error` with no HTTP status, use `legion claims compact --claim <token>` once if the claim has a running Oh My Pi agent.
-Do not compact for an outage, a credential failure or the session's cost cap.
-Do not compact a failed or retired claim.
-Its architect, or the controller for a tree root's architect, handles it.
-
-The daemon has Oh My Pi write a handoff document with its `handoff` request.
-It does not use Oh My Pi's `compact` request, whose summary request Anthropic refuses for a long Claude session.
-The daemon sends the task the claim owes again.
-The session, workspace and issue knowledge stay, but the provider reads a shorter transcript.
+`legion claims compact --claim <token>` is the first recovery for a claim whose session a
+provider keeps refusing: the daemon has Oh My Pi write a handoff document of that session, with
+Oh My Pi's `handoff` request and never its `compact` request, whose summary request Anthropic
+refuses for a long Claude session, and then sends the claim whatever task it owed again, so the
+session, its workspace and everything the worker knows of its issue stay, and only the
+transcript the provider is asked to read gets shorter.
 It reaches a claim whose agent is ready or idle, a root architect included, and refuses a
-suspended, failed or retired claim naming what starts it again: for a suspended workflow role,
-what lifts its suspension (`resume_agent` for the controller's own, the operator's
-`legion claims resume` for the operator's, the role's next wake for a pod release, the daemon's
-rule for the daemon's, a workflow start for a root architect that reported its exit, and the
-operator's `legion claims resume` for a suspension with no recorded source), `--fresh-session` for a failed or retired one, and the daemon's controller keeper for the project's own controller claim, which only
+suspended, failed or retired claim naming what starts it again: `--fresh-session` for a workflow
+role, and the daemon's controller keeper for the project's own controller claim, which only
 `--claim` can name and which `--fresh-session` refuses in every state but failed or retired under
 `cyber_policy`, a keeper whose resume an operator's own suspension holds. For a controller held for
 `cyber_policy`, which its keeper retries no more, it names `legion claims retry --claim <token>`.

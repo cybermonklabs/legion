@@ -5,7 +5,6 @@ import * as path from "node:path";
 import { roleTopic } from "@legion/contracts";
 import {
   type Cleanup,
-  call,
   describeDifference,
   firstRequestDifference,
   isSelfCheck,
@@ -16,7 +15,6 @@ import {
   ompNatsGuard,
   type PaneStep,
   type Request,
-  refusalStream,
   runLegionPane,
   type StandinProvider,
 } from "@legion/pi-shared/test/omp-harness";
@@ -74,17 +72,6 @@ const CLAIM_TOKEN = legionPaneClaimToken(PANE);
 const PROVIDERS: readonly StandinProvider[] = [
   { provider: "standin", models: [MODEL], reasoning: true },
 ];
-
-/** A request's thinking setting: its `thinking` block and its `output_config`'s effort, which is
- *  where the Anthropic provider puts the session's thinking level for an adaptive model. */
-function thinkingOf(request: Request): { readonly thinking: unknown; readonly effort: unknown } {
-  const output = request.body.output_config;
-  return {
-    thinking: request.body.thinking ?? null,
-    effort:
-      typeof output === "object" && output !== null && "effort" in output ? output.effort : null,
-  };
-}
 
 /** What a settled prefix pane left, beside every pane's own record. */
 interface PrefixPane extends LegionPane {
@@ -281,67 +268,6 @@ test.skipIf(skip)(
       ),
       firstDifference: describeDifference(firstRequestDifference(first.body, second.body)),
     }).toEqual({ legionToolInFirstRequest: true, firstDifference: undefined });
-  },
-  COLD_PANE_GUARD_MS
-);
-
-/** The model the host's chain steps to: a second reasoning model under the same stand-in. */
-const FALLBACK_MODEL = "weak-model";
-
-test.skipIf(skip)(
-  "K1 T1: a fallback return keeps the thinking level of the requests before the fallback",
-  async () => {
-    useRowGuard(COLD_PANE_GUARD_MS);
-    /** Whether the host has walked its chain: a request has gone to the fallback model. */
-    let fellBack = false;
-    const { pane } = await prefixPane({
-      // One assignment, one run, as the first row of `legion-model-fallback-omp.test.ts` runs it:
-      // the model refuses before any output until the host walks its chain, the run then asks the
-      // fallback model again each second, and it ends at its first request back on the model it
-      // fell back from, whenever the return comes.
-      prompt: () => ["Legion task: plan PREFIX-1."],
-      providers: [{ provider: "standin", models: [MODEL, FALLBACK_MODEL], reasoning: true }],
-      // INFRA's operator overlay's shape (`overlay` in `legion-model-fallback-omp.test.ts`): the
-      // fallback on and no revert of the host's own, so the return is pi-legion's. The session runs
-      // at `high`, and the chain's step names `low`, so the walk moves the level as a step to a
-      // model run at another level does; `claude-opus-5-5` names no default level, so a return that
-      // sets the model alone keeps `low` (`#reapplyThinkingLevel`, session/model-controls.ts).
-      config: [
-        "defaultThinkingLevel: high",
-        "retry:",
-        "  modelFallback: true",
-        "  fallbackRevertPolicy: never",
-        "  fallbackChains:",
-        `    standin/${MODEL}: [standin/${FALLBACK_MODEL}:low]`,
-      ],
-      // A wait of seconds rather than a deployment's hour, under a cap well above it.
-      env: { LEGION_REFUSAL_COOLDOWN_MS: "4000", LEGION_REFUSAL_COOLDOWN_MAX_MS: "600000" },
-      reply: (request, nth) => {
-        if (request.body.model === FALLBACK_MODEL) {
-          fellBack = true;
-          return streamed([call("bash", { command: "sleep 1" })], `ping_${nth}`);
-        }
-        if (!fellBack) {
-          return new Response(refusalStream(`refusal_${nth}`), {
-            headers: { "content-type": "text/event-stream" },
-          });
-        }
-        return streamed([{ type: "text", text: "Done." }], `msg_${nth}`);
-      },
-    });
-
-    const main = pane.main();
-    const models = main.map((request) => request.body.model);
-    const fellBackAt = models.indexOf(FALLBACK_MODEL);
-    const returnedAt = models.findIndex((model, index) => index > fellBackAt && model === MODEL);
-    expect(fellBackAt).toBeGreaterThan(0);
-    expect(returnedAt).toBeGreaterThan(fellBackAt);
-    const lastBefore = main[fellBackAt - 1] as Request;
-    // The walk did move the level: the fallback's requests ran at the step's own effort.
-    expect(thinkingOf(main[fellBackAt] as Request).effort).not.toEqual(
-      thinkingOf(lastBefore).effort
-    );
-    expect(thinkingOf(main[returnedAt] as Request)).toEqual(thinkingOf(lastBefore));
   },
   COLD_PANE_GUARD_MS
 );

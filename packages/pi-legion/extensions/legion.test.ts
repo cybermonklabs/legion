@@ -573,7 +573,7 @@ type HostTitle = { name?: string; source?: "auto" | "user"; readonly set: string
  * the session runs now; `unresolvable` are the selectors `ctx.models.resolve` answers nothing
  * for; `suppressed` are the ones the host itself holds suppressed; and `changes` are the
  * `model_change` entries each accepted switch appended, as the host appends one with the
- * ordinary role (`ModelControls.setModel` in `session/model-controls.ts` at the pinned tag). */
+ * ordinary role (`session/model-controls.ts:327-331` at the pinned tag). */
 type HostModels = {
   readonly set: HostModel[];
   answers: boolean;
@@ -823,10 +823,9 @@ function hostTitleReader(
 }
 
 /** Lays out a `{ parentFile, childFile }` transcript pair matching OMP's own subagent
- * convention (oh-my-pi `resolveBreadcrumbToInteractiveRoot` in
- * `packages/coding-agent/src/session/session-manager.ts` at the pinned tag): the child's
- * transcript sits inside a directory named after the parent's transcript file, minus its
- * `.jsonl` extension, so
+ * convention (oh-my-pi packages/coding-agent/src/session/session-manager.ts:553-573 at the
+ * pinned tag): the child's transcript sits inside a directory named after the parent's
+ * transcript file, minus its `.jsonl` extension, so
  * `fs.existsSync(path.dirname(childFile) + ".jsonl")` finds `parentFile`. */
 async function createSubagentTranscriptPaths(): Promise<{
   readonly parentFile: string;
@@ -1924,7 +1923,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     expect(Bun.inspect(refusal)).not.toContain("/nonexistent/legion-secrets/tester");
     expect(daemonRequests(pane.requests)).toEqual([]);
   });
-  test("registers the legion tool, and only it, at a sub-architect's session start", async () => {
+  test("registers the legion tool, and only it, once a sub-architect's claim boots", async () => {
     const pane = await claimPane({ role: "architect" });
     const toolsBeforeBoot = pane.tools.length;
 
@@ -1993,47 +1992,13 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       order.indexOf("fetch:/legion/v1/claims/register")
     );
   });
-  test("registers no legion tool when the extension loads, before any session starts", async () => {
+  test("registers no legion tool until a session's claim boots", async () => {
     const fixture = await createPi();
 
     legionExtension(fixture.pi);
 
     expect(fixture.tools.find((tool) => tool.name === "legion")).toBeUndefined();
   });
-  // The tool is on before the claim's boot has answered, so a session's first request holds it
-  // however long the boot takes (C4 of `infra-6536-prefix-causes-omp.test.ts`), and a boot that
-  // fails turns it off again, so no session whose boot failed holds it: a refusal, which exits,
-  // and an outage, which leaves the process to the daemon's registration deadline.
-  for (const [status, exits] of [
-    [403, [1]],
-    [503, []],
-  ] as const) {
-    test(`turns the legion tool on before claims/register answers, and a ${status} there turns it off again`, async () => {
-      const registering = Promise.withResolvers<void>();
-      const answer = Promise.withResolvers<Response>();
-      const pane = await claimPane({
-        role: "implementer",
-        sessionId: `ses_tool_before_boot_${status}`,
-        register: () => {
-          registering.resolve();
-          return answer.promise;
-        },
-      });
-
-      const started = pane.start().then(
-        () => undefined,
-        (error: unknown) => error
-      );
-      await registering.promise;
-      expect(pane.tools.filter((tool) => tool.name === "legion")).toHaveLength(1);
-      expect(pane.activeTools).toContain("legion");
-
-      answer.resolve(Response.json({ error: "refused" }, { status }));
-      expect(await started).toBeInstanceOf(Error);
-      expect(pane.exits).toEqual([...exits]);
-      expect(pane.activeTools).not.toContain("legion");
-    });
-  }
 
   describe("a phase worker left idle with its phase open", () => {
     // What OMP hands the hooks: the daemon's assignment arrives as a user message (its RPC
@@ -2364,8 +2329,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       expect(activityReports(worker)).toHaveLength(0);
 
       // The host publishes the same reply after it decides whether to continue
-      // (`#settleAgentEnd`, `#settleStoppedAgentEnd`, and `#emitSessionStopEvent` in
-      // `session/agent-session.ts` at the pinned tag).
+      // (`session/agent-session.ts:7239, 7281-7282, 7389-7404` at the pinned tag).
       const messages = [stop.last_assistant_message];
       await worker.ends(
         row.willContinue === undefined ? { messages } : { messages, willContinue: row.willContinue }
@@ -2403,9 +2367,9 @@ describe.skipIf(skip)("Legion OMP extension", () => {
 
     // The host sets a taken rung's hidden turn up with `before_agent_start`, whose prompt is the
     // rung's text, and runs that turn's pre-prompt compaction before its first request
-    // (`#promptWithMessage` in `session/agent-session.ts` at the pinned tag). The summary of that
-    // compaction would carry the refused turn to OpenAI again, so the hold stands until the turn's
-    // first request.
+    // (`session/agent-session.ts:11665-11667, 11699-11708` at the pinned tag). The summary of
+    // that compaction would carry the refused turn to OpenAI again, so the hold stands until the
+    // turn's first request (dispatch://INFRA-6514/comment/4d9c6fcc-b6da-4d6f-a674-b28601e84598).
     test("a ladder rung the host takes ends the hold at its first request, not as its turn starts", async () => {
       process.env.LEGION_CYBER_POLICY_RETRY_WAIT_MS = "0";
       const worker = await bootStalling({});
@@ -2519,8 +2483,8 @@ describe.skipIf(skip)("Legion OMP extension", () => {
 
     // After the deferred `session_stop` pass of a run that waited on a background job, a wake that
     // came during the pass makes the pinned host publish no end for that run, and the wake starts
-    // the next run (`#maybeFinishDeferredAgentEnd`, `session/agent-session.ts` at the pinned tag).
-    // The mark that pass left is its own run's, so the next run's end does not take
+    // the next run (`#maybeFinishDeferredAgentEnd`, `session/agent-session.ts:7310-7356` at the
+    // pinned tag). The mark that pass left is its own run's, so the next run's end does not take
     // it for a pass's report, and the next turn the host closes with no pass is reported at its
     // end, once. Red when a mark is the session's rather than its run's: that turn then sends no
     // report.
@@ -2549,7 +2513,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     });
 
     // The pinned runner stops waiting for a `session_stop` handler on an abort of the pass and at
-    // its timeout (`raceHandlerWithTimeout`, `extensibility/extensions/runner.ts` at the pinned
+    // its timeout (`raceHandlerWithTimeout`, `extensibility/extensions/runner.ts:336` at the pinned
     // tag), and the host then publishes the run's end while the pass still awaits the cyber_policy
     // ladder. The end reports the turn, once; the pass, its await returned, reports nothing and
     // leaves no mark; and the next turn the host closes with no pass is reported, once. Red when
@@ -2913,9 +2877,8 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     });
 
     // On a route that refuses continuations (`successful-yield` here; `STOP_CONTINUATION` at
-    // `session/agent-session.ts` at the pinned tag), the host runs the stop pass, takes no
-    // continuation (`#emitSessionStopEvent` in `session/agent-session.ts`) and publishes the
-    // run's end once, with no `willContinue`.
+    // `session/agent-session.ts:886-897` at the pinned tag), the host runs the stop pass, takes
+    // no continuation (`:7401-7404`) and publishes the run's end once, with no `willContinue`.
     test("a phase reminder continuation the host refuses arms one timer and reports its wake", async () => {
       const worker = await bootStalling({});
       await worker.arrives(assignment);
@@ -2953,10 +2916,9 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     });
 
     // The host starts a run before that run's messages (`agent_start`,
-    // `agentLoop` and `agentLoopContinue` in `packages/agent/src/agent-loop.ts` at the pinned
-    // tag), and the start clears the end it saved for the run it continues (`#processAgentEvent`
-    // in `session/agent-session.ts`), so the hidden run's end is its own and its pass reports it.
-    // Red when the hidden run's terminal end is taken
+    // `packages/agent/src/agent-loop.ts:683, 747-756` at the pinned tag), and the start clears the
+    // end it saved for the run it continues (`session/agent-session.ts:5774-5777`), so the hidden
+    // run's end is its own and its pass reports it. Red when the hidden run's terminal end is taken
     // for a dropped continuation, or for a turn closed with no pass: that end then sends a third
     // report.
     test("a phase reminder continuation that starts its turn reports no extra wake", async () => {
@@ -3012,8 +2974,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
     // once for a refusal whose status cannot clear, of the task's prompt or of a reminder's own
     // turn, which no prompt ran and which the daemon judges from its turn-outcome report
     // (dispatch://INFRA-4508). A refusal that can clear fails nothing, so the reminders keep their
-    // pace. At six such turns in a row the daemon sends the `provider-errors` notice, and at each
-    // further multiple of six it sends another unless that turn ends in an outage
+    // pace. At six such turns in a row the daemon sends the `provider-errors` notice once
     // (`providerErrorRunReached` in the daemon's `workflow.go` says to whom).
     test("a turn the provider refused earns no continuation and no record, and is woken by one timer", async () => {
       const worker = await bootStalling({});
@@ -3105,10 +3066,9 @@ describe.skipIf(skip)("Legion OMP extension", () => {
 
     // A prompt's run that settles with a message waiting — an Envoy steer the host runs next —
     // is still the run the prompt's result reports: the pinned host gives a prompt the outcome of
-    // its first settled end whatever is queued (`RpcPromptResults.observe` in
-    // `rpc-prompt-results.ts`). So the run the waiting message starts is no prompt's, and its
-    // report says so, for the daemon to judge: a 400 there fails the claim. The entry reads
-    // nothing of `ctx.hasPendingMessages()` for this.
+    // its first settled end whatever is queued (`rpc-prompt-results.ts:164-169`). So the run the
+    // waiting message starts is no prompt's, and its report says so, for the daemon to judge: a
+    // 400 there fails the claim. The entry reads nothing of `ctx.hasPendingMessages()` for this.
     test("a run a waiting message starts after a prompt's settled end is reported unprompted", async () => {
       const worker = await bootStalling({});
       await worker.prompted("Continue the task.");

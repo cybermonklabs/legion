@@ -139,14 +139,13 @@ export interface PhaseReminder {
    * running, which buys the same quiet wait a WAITING line does. */
   readonly settle: (turn: TurnEnd) => Promise<string | undefined>;
   /** Terminal `agent_end`: retry a `session_stop` continuation that started no turn. The host
-   * takes no continuation on a route that refuses one (`STOP_CONTINUATION` and
-   * `AgentSession.#emitSessionStopEvent` in `packages/coding-agent/src/session/agent-session.ts`
-   * at the pinned tag), and publishes the run's end with no `willContinue`. If it took the
-   * continuation but declined to start its hidden turn, `#maybeFinishDeferredAgentEnd` publishes
-   * the saved end (`packages/coding-agent/src/session/agent-session.ts`). Prompt setup can decline
-   * at the usage preflight or cost cap (`AgentSession.#promptWithMessage` in
-   * `packages/coding-agent/src/session/agent-session.ts`). Returns true if the continuation was
-   * still current and this armed its replacement timer. */
+   * takes no continuation on a route that refuses one (`STOP_CONTINUATION`,
+   * `packages/coding-agent/src/session/agent-session.ts:886-897, 7401-7404` at the pinned tag),
+   * and publishes the run's end with no `willContinue`. If it took the continuation but declined
+   * to start its hidden turn, `#maybeFinishDeferredAgentEnd` publishes the saved end
+   * (`:7310-7327, 7425-7427`). Prompt setup can decline at the usage preflight or cost cap
+   * (`:11536-11539`). Returns true if the continuation was still current and this armed its
+   * replacement timer. */
   readonly continuationDropped: () => boolean;
   /** The `agent_end` of a turn that no `session_stop` pass reported (`endClosedTurn` in
    * `packages/pi-legion/extensions/legion.ts`, whose map of which end reports which turn, beside
@@ -526,8 +525,8 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
 
   /** A reminder that started no turn counts for nothing, unless the state already moved on. A
    * dropped continuation can still reach the worker later: when its hidden turn's prompt setup
-   * throws, the host keeps it queued for its next prompt (`#promptQueuedHiddenNextTurnMessages`
-   * in `agent-session.ts` at the pinned tag). */
+   * throws, the host keeps it queued for its next prompt (`agent-session.ts:12745-12748` at the
+   * pinned tag). */
   const uncountReminder = (counted: PhaseStallState, uncounted: PhaseStallState): void => {
     if (stall !== counted) return;
     stall = uncounted;
@@ -627,9 +626,9 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
       // and the next reminder is dropped. Any other refusal, or one whose report carries no
       // status and no code, fails nothing, so the reminders keep this pace for as long as the
       // provider refuses — the whole of dispatch://INFRA-264 — and the daemon sends the
-      // `provider-errors` notice when the worker's turns that ended in a provider error,
-      // reminders' and prompts' alike, reach six in a row, and again at each further six unless
-      // that turn ends in an outage (`providerErrorRunReached` in the daemon says to whom).
+      // `provider-errors` notice once when the worker's turns that ended in a provider error,
+      // reminders' and prompts' alike, reach six in a row (`providerErrorRunReached` in the
+      // daemon says to whom).
       advance(turn);
       continued = false;
       armReminder("", deps.limits.reminderMs);

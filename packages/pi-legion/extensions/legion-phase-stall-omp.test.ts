@@ -2096,8 +2096,7 @@ test.skipIf(skip)(
 // WAITING verdict — and nothing else — buys one steered turn. Two host behaviours carry it, and
 // only the real binary can say either: an ephemeral call is served as a Messages request over a
 // snapshot of the conversation that the transcript never keeps, and a `triggerTurn` continuation
-// of an agent-attributed custom message arms no period. Oh My Pi calls `before_agent_start` with
-// reason "wake" and an empty prompt, so pi-envoy's handler returns at once.
+// of an agent-attributed custom message re-enters no `before_agent_start`, so it arms no period.
 // The check the period owes is re-armed by the agent's own work, and a continuation that only
 // replies calls no tool, so it owes none: those two together are why the nudge cannot nudge
 // itself. If either changed, an ordinary session would nudge itself to the per-period cap after

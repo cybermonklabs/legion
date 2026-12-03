@@ -554,9 +554,9 @@ func TestAStartDropsTheDaemonsHoldAndTheIdleClaimItLeavesIsCompacted(t *testing.
 	}
 }
 
-// A claim whose agent is not running has no session to compact. The refusal points to resume_agent
-// for a claim the controller suspended, and to a fresh session for a stopped or failed claim.
-func TestACompactionIsRefusedForASuspendedAStoppedAndAFailedClaimNamingWhatStartsItAgain(t *testing.T) {
+// A claim whose agent is not running has no session to compact, and the refusal names the
+// operation that does reach it: a suspended claim, one an operator stopped, and a failed one.
+func TestACompactionIsRefusedForASuspendedAStoppedAndAFailedClaimNamingFreshSession(t *testing.T) {
 	for _, tc := range freshSessionCases() {
 		if tc.name == "a phase worker idle on the provider-error ladder" || tc.name == "an idle root architect" {
 			continue
@@ -570,81 +570,9 @@ func TestACompactionIsRefusedForASuspendedAStoppedAndAFailedClaimNamingWhatStart
 
 				recorder := door.ask(t, h, tc.issue, tc.role)
 
-				wantRecovery := freshSessionName
-				if state == supervise.StateSuspended {
-					wantRecovery = resumeAgentName
-				}
 				refusedSaying(t, recorder, http.StatusConflict, claimNotRunning,
 					string(token)+" is "+string(state)+", so it runs no Oh My Pi session to compact; "+
-						wantRecovery+" starts it again instead")
-			})
-		}
-	}
-}
-
-func TestACompactionOfAClaimAnotherSourceSuspendedNamesWhatStartsItAgain(t *testing.T) {
-	wantBySource := map[supervise.SuspendSource]string{
-		supervise.SuspendedByReleased: "its role's next wake, which brings its pod back,",
-		supervise.SuspendedByDaemon:   "the daemon's rule that suspended it",
-		supervise.SuspendedByOperator: "the operator's `legion claims resume`",
-		supervise.SuspendedByExit:     "a workflow start for the root architect that reported its exit",
-		supervise.SuspendedByUnknown:  "the operator's `legion claims resume` (the suspension source was not recorded)",
-	}
-	sources := supervise.SuspendSources()
-	for _, door := range compactDoors() {
-		for _, by := range sources {
-			// The suspended, stopped and failed claim test covers the controller's own suspension.
-			if by == supervise.SuspendedByController {
-				continue
-			}
-			// The controller's door answers an operator suspension with the separate hold sentence.
-			if by == supervise.SuspendedByOperator && door.by == supervise.SuspendedByController {
-				continue
-			}
-			t.Run(door.name+": suspended by "+string(by), func(t *testing.T) {
-				want, ok := wantBySource[by]
-				if !ok {
-					t.Fatalf("no expected recovery phrase for suspension by %q", by)
-				}
-				h := compactHarness(t, nil)
-				issue, role := "LEGION-209", claim.RoleImplementer
-				var token claim.Token
-				switch by {
-				case supervise.SuspendedByUnknown:
-					// Only an older claim record can lack the suspension source.
-					token = suspendedImplementer(t, h, supervise.SuspendedByDaemon)
-					c := h.stored(token)
-					c.SuspendedBy = by
-					if err := h.store.PutClaim(h.ctx, c); err != nil {
-						t.Fatalf("seed %s without a recorded suspension source: %v", token, err)
-					}
-					h.supervisor.restart(t, token)
-				case supervise.SuspendedByExit:
-					// Only the root architect's exit suspends its claim. A worker's exit retires it.
-					issue, role = "LEGION-208", claim.RoleArchitect
-					token, _ = h.launch(issue, role)
-					h.ready(token, "ses_architect", 1)
-					m, _ := h.supervisor.Machine(token)
-					c := m.Claim()
-					if err := m.Handle(h.ctx, supervise.RequestExit{
-						Claim: token, Generation: c.Generation, Session: c.Session, Reason: "the architect exited",
-					}); err != nil {
-						t.Fatalf("report %s's exit: %v", token, err)
-					}
-				default:
-					token = suspendedImplementer(t, h, by)
-				}
-				m, _ := h.supervisor.Machine(token)
-				if c := m.Claim(); c.State != supervise.StateSuspended || c.SuspendedBy != by {
-					t.Fatalf("the fixture left %s %s with suspension source %q, want it suspended by %q", token, c.State, c.SuspendedBy, by)
-				}
-				connected(h, token)
-
-				recorder := door.ask(t, h, issue, role)
-
-				refusedSaying(t, recorder, http.StatusConflict, claimNotRunning,
-					string(token)+" is suspended, so it runs no Oh My Pi session to compact; "+
-						want+" starts it again instead")
+						freshSessionName+" starts it again instead")
 			})
 		}
 	}
