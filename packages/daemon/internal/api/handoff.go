@@ -738,7 +738,11 @@ func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Reques
 	if recorded != nil && recorded.State == record.PullRequestOpen && recorded.Number == pull.Number {
 		return true, false
 	}
+	// The completion that follows in this request decides the issue, so the opened its read
+	// stands for tells nothing of a completion held at another head
+	// (intake.PullRequestOpened.ForCompletion).
 	fact, read := intake.OpenedRead(issue.Project, issue.GitHubRepo, branch, pull, issue.Generation, recorded)
+	fact.ForCompletion = true
 	if _, err := s.apply(ctx, "github", read, fact); err != nil {
 		s.logRequestFailure(r, err, "api: apply the open pull request a completing implementer's branch shows", "issue", issue.Key, "pullRequest", pull.Number)
 		s.writeFailure(w, r, http.StatusInternalServerError, "FACT_APPLY_FAILED", "could not apply the open pull request read from GitHub; this completion changed nothing")

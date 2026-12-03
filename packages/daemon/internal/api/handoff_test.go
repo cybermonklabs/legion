@@ -671,6 +671,49 @@ func TestAnUnreadCompletionWaitsForTheRecordedPullRequestToReachItsCommit(t *tes
 	}
 }
 
+// The opened a completion's own read of GitHub applies ahead of that completion tells the
+// architect nothing of the completion the issue holds at another commit: the completion in the
+// same request decides. Held at headSHA with no pull request recorded, the implementer's completion
+// at the head GitHub shows the pull request open at moves the issue to its task's next step
+// (testing, in the default steps this issue walks), and no pull-request-missing is queued.
+func TestACompletionsOwnReadTellsNothingOfTheCompletionItReplaces(t *testing.T) {
+	github := newHandoffGitHub(t)
+	github.set(func(g *handoffGitHub) { g.fail["pulls"] = http.StatusBadGateway })
+	h := newWorkflowHandoffHarness(t, github, io.Discard)
+	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
+	implementer := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
+	complete := func(commit string, version int) *httptest.ResponseRecorder {
+		t.Helper()
+		return h.complete(HandoffCompleteRequest{GrantID: implementer.grant(t), Summary: "implemented", Commit: commit,
+			HandoffID: implementer.writeHandoff("implement", version), HandoffVersion: version})
+	}
+	completion(t, complete(headSHA, 1))
+	if at, row, pr := handoffRecord(t, h, "LEGION-208"); at != phase.Implementing || row == nil || row.HandoffCommit != headSHA || pr != nil {
+		t.Fatalf("after the completion GitHub failed the read for, LEGION-208 is in %s with implementer row %+v and pull request %+v, want implementing with the completion at %s held and no pull request",
+			at, row, pr, headSHA)
+	}
+
+	// The implementer opens #42 at a later push and completes there before its opened webhook
+	// arrives: GitHub answers again, listing #42 open at that head.
+	github.set(func(g *handoffGitHub) {
+		delete(g.fail, "pulls")
+		g.pullHead = pushedSHA
+	})
+	completion(t, complete(pushedSHA, 2))
+	if at, row, pr := handoffRecord(t, h, "LEGION-208"); at != phase.Testing || row == nil || row.HandoffCommit != pushedSHA || pr == nil || pr.HeadSHA != pushedSHA {
+		t.Fatalf("after the completion at %s, LEGION-208 is in %s with implementer row %+v and pull request %+v, want testing at %s on #42 at %s",
+			pushedSHA, at, row, pr, pushedSHA, pushedSHA)
+	}
+	var told int
+	if err := h.store.Pool().QueryRow(context.Background(), `select count(*) from outbox
+		where issue = 'LEGION-208' and kind = 'notice' and payload->>'kind' = 'pull-request-missing'`).Scan(&told); err != nil {
+		t.Fatalf("count the pull-request-missing notices: %v", err)
+	}
+	if told != 0 {
+		t.Fatalf("the architect was told pull-request-missing %d times, want none: the completion that moved the issue came in the request whose read applied #42's opened", told)
+	}
+}
+
 // recordPullRequest records LEGION-208's pull request #42 on acme/widgets in state, at headSHA.
 func recordPullRequest(t *testing.T, h *harness, state record.PullRequestState) {
 	t.Helper()

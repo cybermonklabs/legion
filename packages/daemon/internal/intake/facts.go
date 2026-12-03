@@ -931,6 +931,13 @@ type PullRequestOpened struct {
 	// Reopened is GitHub's reopened action; false is opened, which GitHub sends once per pull
 	// request.
 	Reopened bool
+	// ForCompletion is whether the completion route applied this opened for the read of GitHub an
+	// implementer's completion of implementing made (api's implementationPullRequest, OpenedRead),
+	// ahead of that completion in the same request. The completion decides the issue then, so the
+	// opened tells the architect nothing of a completion held at another head than the pull
+	// request's (workflow's heldImplementationReady); it still moves the issue on one held at its
+	// head. False for the webhook's opened and the daemon's per-issue read.
+	ForCompletion bool
 }
 
 func (PullRequestOpened) namedIssue() (string, bool) { return "", false }

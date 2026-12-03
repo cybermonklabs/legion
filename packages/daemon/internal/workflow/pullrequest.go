@@ -308,7 +308,7 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 		// askMergeState).
 		return intake.Result{}, nil
 	}
-	return intake.Result{}, e.heldImplementationReady(ctx, tx, *issue, &pr, true)
+	return intake.Result{}, e.heldImplementationReady(ctx, tx, *issue, &pr, !fact.ForCompletion)
 }
 
 // pullRequestSynchronized records the pull request's new head and what the move leaves standing
