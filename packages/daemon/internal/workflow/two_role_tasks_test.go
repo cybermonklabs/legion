@@ -6,6 +6,7 @@ package workflow
 
 import (
 	"context"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -95,7 +96,8 @@ func TestAStoppedTaskOfOneRoleLeavesTheTaskOfAnotherRunning(t *testing.T) {
 // c. The owner's stop of c while a runs stops c and the reviewer's step, a goes on, d and e, which
 // need c, stay waiting, and the issue is not held, since a runs. The owner is told the stop, and
 // which tasks wait on it: `Tasks d, e need it and wait; each other task goes on.` Once a is done
-// nothing runs, and the issue is held from c's phase for the stopped task.
+// nothing runs, and the issue is held from c's phase for the stopped task, its hold dated at a's
+// move to done, the write that puts the issue in held (holdBegan).
 //
 // The fault it catches is a stop that halts every task of the issue (its control: a held or stopped
 // task holds the issue whatever task runs, under which the issue stands held while a runs).
@@ -129,9 +131,10 @@ func TestAStopOfATaskOfOneRoleHoldsOnlyTheTasksThatNeedIt(t *testing.T) {
 	tasks = tasksOf(t, pool, engine, root.Key)
 	assertTask(t, tasks, "a", record.TaskDone, stepPlace(1))
 	assertTask(t, tasks, "d", record.TaskWaiting, record.TaskPlace{})
-	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Held || issue.Hold == nil ||
-		*issue.Hold != (record.Hold{From: phase.Reviewing, Reason: record.HoldTaskStopped}) {
-		t.Fatalf("%s once a is done stands in %s (hold %+v), want held from reviewing, c's phase, for the stopped task", root.Key, issue.Phase, issue.Hold)
+	if issue := issueOf(t, pool, engine, root.Key); issue.Phase != phase.Held ||
+		!reflect.DeepEqual(issue.Hold, &record.Hold{From: phase.Reviewing, Reason: record.HoldTaskStopped, Since: new(engine.now())}) {
+		t.Fatalf("%s once a is done stands in %s (hold %+v), want held from reviewing, c's phase, for the stopped task since the engine's %s: a's move to done put the issue in held, and dates its hold",
+			root.Key, issue.Phase, issue.Hold, engine.now())
 	}
 }
 
