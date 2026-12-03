@@ -162,7 +162,8 @@ const tokenExpirySlack = 5 * time.Minute
 
 // readPermissions bounds the ordinary installation token to the reads Dispatch uses. A mint asks
 // for only those reads the installation grants at read or write. Closing stale pull requests
-// uses a separate scoped write token. Token mints and webhook redelivery use the App JWT.
+// uses a separate scoped write token. The merge window mints its repository-scoped check and
+// worker tokens separately. Token mints and webhook redelivery use the App JWT.
 var readPermissions = map[string]string{
 	"actions": "read", "checks": "read", "contents": "read", "issues": "read",
 	"metadata": "read", "pull_requests": "read", "statuses": "read",
@@ -887,8 +888,7 @@ func (c *Client) RepositoryTokenWithStatuses(ctx context.Context, owner, repo st
 		c.repositories.forget(name)
 		return "", false, err
 	}
-	statuses := minted.permissions.Statuses == "read"
-	return minted.token, statuses, nil
+	return minted.token, minted.permissions.Statuses == "read", nil
 }
 
 // installationRepositoriesPerPage is GitHub's own page size for GET /installation/repositories.
@@ -1290,12 +1290,17 @@ func (c *Client) CheckSource(ctx context.Context, owner, repo string) (Source, e
 // this client minted the token, until the next mint after its expiry forgets it, and empty
 // otherwise, since nothing then says whose it is.
 func (c *Client) TokenScope(token string) string {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if minted, ok := c.installationOf[token]; ok {
+	if minted, ok := c.mintedToken(token); ok {
 		return InstallationScope(minted.installation)
 	}
 	return ""
+}
+
+func (c *Client) mintedToken(token string) (mintedToken, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	minted, ok := c.installationOf[token]
+	return minted, ok
 }
 
 // RateBucket validates a reading against this process's established counter window.

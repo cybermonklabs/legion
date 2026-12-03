@@ -104,6 +104,9 @@ func (c *Client) buildREST() error {
 	if c.rate != nil {
 		counted = c.rate.Transport(counted)
 	}
+	// Observe actual round trips after the shared hold and before REST handling
+	// can replace GitHub's response with a body or status error.
+	counted = requestObserverTransport{client: c, base: counted, prefix: strings.TrimSuffix(origin.EscapedPath(), "/")}
 	shared := restTransport(func(req *http.Request) (*http.Response, error) {
 		call, _ := req.Context().Value(restCallKey{}).(*restCall)
 		if call == nil {

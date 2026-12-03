@@ -27,6 +27,7 @@ type pageWalk struct {
 // walkPages keeps the original request path and filters. GitHub's Link may use a
 // repository number instead of its name; only the SDK's page number or cursor is needed.
 // A zero cap is unlimited; a nil capped error takes the pages read up to the cap.
+// A callback may stop without an SDK response when it handles a terminal status itself.
 func (c *Client) walkPages(path string, walk pageWalk, read func(string, int) (*github.Response, bool, error)) error {
 	target, err := url.Parse(c.base + path)
 	if err != nil {
@@ -42,6 +43,9 @@ func (c *Client) walkPages(path string, walk pageWalk, read func(string, int) (*
 		response, stop, err := read(target.String(), count)
 		if err != nil {
 			return err
+		}
+		if stop && response == nil {
+			return nil
 		}
 		if err := c.checkPageLinks(response.Header); err != nil {
 			return err
@@ -252,20 +256,53 @@ func (c *Client) PullRequestCommitMessages(ctx context.Context, owner, repo stri
 	return messages, read, err
 }
 
-// BranchRuleChecks lists the branch's required status contexts and code scanning tools.
-func (c *Client) BranchRuleChecks(ctx context.Context, token, owner, repo, branch string, maxPages int) ([]string, error) {
+// BranchRuleResult is a branch's required checks and its validator, if a single short
+// page supplied one. NotModified tells the caller to keep its cached result.
+type BranchRuleResult struct {
+	Required    []string
+	ETag        string
+	NotModified bool
+}
+
+// BranchRuleChecks lists required status contexts and code scanning tools. If a
+// conditional first page returns 304 with a Link, discard its validator and read
+// the first page again unconditionally before following the new listing's links.
+func (c *Client) BranchRuleChecks(ctx context.Context, token, owner, repo, branch string, maxPages int, etag string, discardValidator func()) (BranchRuleResult, error) {
 	if c == nil {
-		return nil, ErrNoAppKey
+		return BranchRuleResult{}, ErrNoAppKey
 	}
+	const pageSize = 100
 	path := repoPath(owner, repo) + "/rules/branches/" + url.PathEscape(branch)
 	names := make(map[string]struct{})
+	var result BranchRuleResult
 	capped := fmt.Errorf("branch rules of %s: more than %d pages", branch, maxPages)
-	err := c.walkPages(path, pageWalk{perPage: 100, maxPages: maxPages, capped: capped}, func(target string, _ int) (*github.Response, bool, error) {
-		body, status, _, response, err := c.readListPage(ctx, token, target, restOptions{scope: c.TokenScope(token)}, nil)
-		if err == nil {
-			err = checkStatus(status, body)
+	err := c.walkPages(path, pageWalk{perPage: pageSize, maxPages: maxPages, capped: capped}, func(target string, page int) (*github.Response, bool, error) {
+		options := restOptions{scope: c.TokenScope(token)}
+		if page == 1 {
+			options.etag = etag
 		}
+		body, status, header, response, err := c.readListPage(ctx, token, target, options, nil)
 		if err != nil {
+			return nil, false, err
+		}
+		if status == http.StatusNotModified {
+			if options.etag == "" {
+				return nil, false, fmt.Errorf("branch rules of %s: 304 without a validator", branch)
+			}
+			if header.Get("Link") == "" {
+				result.NotModified = true
+				return nil, true, nil
+			}
+			if discardValidator != nil {
+				discardValidator()
+			}
+			options.etag = ""
+			body, status, header, response, err = c.readListPage(ctx, token, target, options, nil)
+			if err != nil {
+				return nil, false, err
+			}
+		}
+		if err := checkStatus(status, body); err != nil {
 			return nil, false, fmt.Errorf("branch rules of %s: %w", branch, err)
 		}
 		var rules []struct {
@@ -282,6 +319,14 @@ func (c *Client) BranchRuleChecks(ctx context.Context, token, owner, repo, branc
 		if err := json.Unmarshal(body, &rules); err != nil {
 			return nil, false, fmt.Errorf("branch rules of %s: %w", branch, ShownErr(err))
 		}
+		if rules == nil {
+			return nil, false, fmt.Errorf("branch rules of %s: expected a rules array", branch)
+		}
+		// Only a complete, short first page may be reused. A full first page
+		// can gain another page without changing its validator.
+		if page == 1 && len(rules) < pageSize && header.Get("Link") == "" {
+			result.ETag = header.Get("ETag")
+		}
 		for _, rule := range rules {
 			switch rule.Type {
 			case "required_status_checks":
@@ -297,13 +342,16 @@ func (c *Client) BranchRuleChecks(ctx context.Context, token, owner, repo, branc
 		return response, false, nil
 	})
 	if err != nil {
-		return nil, err
+		return BranchRuleResult{}, err
+	}
+	if result.NotModified {
+		return result, nil
 	}
 	delete(names, "")
-	required := make([]string, 0, len(names))
+	result.Required = make([]string, 0, len(names))
 	for name := range names {
-		required = append(required, name)
+		result.Required = append(result.Required, name)
 	}
-	slices.Sort(required)
-	return required, nil
+	slices.Sort(result.Required)
+	return result, nil
 }

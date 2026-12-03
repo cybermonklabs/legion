@@ -39,8 +39,8 @@ func (c *Client) readRepositoryJSON(ctx context.Context, token, path, repoFull s
 	return body, status, nil
 }
 
-// pollResponseLimit bounds each page of the check and status listings, in place of the generic
-// responseLimit (1 MiB), which a head with many check runs would fail at every pass.
+// PollResponseLimit bounds polled GitHub reads, including each page of the check and
+// status listings, in place of the generic responseLimit (1 MiB).
 // A page is 100 objects, and a check run carries both an output.summary and an output.text,
 // each of which GitHub caps at 65,535 characters: a full page at both caps is about 13 MB of
 // text before the JSON around it. Sixteen MiB is that bound with room over it, derived from
@@ -48,7 +48,7 @@ func (c *Client) readRepositoryJSON(ctx context.Context, token, path, repoFull s
 // is past it is no failure of the pass that reads it: the pass skips that head, counts it and
 // logs it (cireconcile's headFailed). The other reads are far smaller (a page of 100 pull
 // requests is well under it) and share it, since one bound is one thing to reason about.
-const pollResponseLimit = 16 << 20
+const PollResponseLimit = 16 << 20
 
 // objectsPerPage is GitHub's maximum page size for checks and commit statuses.
 const objectsPerPage = 100
@@ -345,7 +345,7 @@ func scanCommitObjects[Item any](ctx context.Context, c *Client, token, owner, r
 }
 
 func readCommitPage[Item any](ctx context.Context, c *Client, token, target, repoFull, field string, decode func([]byte) ([]Item, error), missing func(*Item) string) ([]Item, *github.Response, error) {
-	body, status, _, response, err := c.readListPage(ctx, token, target, restOptions{scope: c.TokenScope(token), limit: pollResponseLimit}, nil)
+	body, status, _, response, err := c.readListPage(ctx, token, target, restOptions{scope: c.TokenScope(token), limit: PollResponseLimit}, nil)
 	if err == nil {
 		err = checkRepositoryStatus(status, body, repoFull, target)
 	}

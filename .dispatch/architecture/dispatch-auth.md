@@ -4,7 +4,10 @@ parent: dispatch-server
 depends_on: [dispatch-api, dispatch-architecture, dispatch-text]
 paths: [packages/envoy/internal/dispatch/auth, packages/envoy/internal/dispatch/githubapp, packages/envoy/internal/dispatch/githubreads, packages/envoy/internal/dispatch/githubapi]
 ---
-Browser session cookies, the sign-in callback's parsing and the people store's interface (`auth`), the GitHub App installation client that posts reviews and comments as Legion's bot identities and mints the installation token the web app's GitHub reads use (`githubapp`), and the read-through GitHub proxy the web app calls, which forwards a pull request, an issue, a commit's check runs or its workflow runs as the App installation and keeps each answer briefly for every reader (`githubapi`). People sign in with Google through the shared sign-in pool: the authorization code flow is `internal/oidc` (`envoy-listener`) and the membership check that names a person by email is `identity` (`dispatch-model`). `githubapp` imports `auth` for the App's credentials, and `githubapi` imports `githubapp`, the API's JSON writer (`api`) and the access log (`accesslog`), so the three travel together as one identity concern. `githubapp` also calls the architecture notes package (`internal/dispatch/architecture/notes`, `dispatch-architecture`): its `Dir` lists only the entries of a notes directory that `notes.IsNote` keeps, and its `DirFiles` holds each note to the 1 MiB bound with `notes.CheckSize`.
+Browser session cookies, the sign-in callback's parsing and the people store's interface (`auth`), the GitHub App installation client that posts reviews and comments as Legion's bot identities and mints the installation token the web app's GitHub reads use (`githubapp`), and the read-through GitHub proxy the web app calls, which forwards a pull request, an issue, a commit's check runs or its workflow runs as the App installation and keeps each answer briefly for every reader (`githubapi`).
+People sign in with Google through the shared sign-in pool: the authorization code flow is `internal/oidc` (`envoy-listener`) and the membership check that names a person by email is `identity` (`dispatch-model`).
+`githubapp` imports `auth` for the App's credentials, and `githubapi` imports `githubapp`, the API's JSON writer (`api`) and the access log (`accesslog`), so the three travel together as one identity concern.
+`githubapp` also calls the architecture notes package (`internal/dispatch/architecture/notes`, `dispatch-architecture`): its `Dir` lists only the entries of a notes directory that `notes.IsNote` keeps, and its `DirFiles` holds each note to the 1 MiB bound with `notes.CheckSize`.
 
 Dispatch's ordinary installation token requests only the permissions in `readPermissions` that its installation grants, narrowed to read.
 With `DISPATCH_CLOSE_PULL_REQUESTS=on`, only the delivery reconcile's close step mints a separate installation token to comment on and close a stale pull request.
@@ -16,17 +19,20 @@ It records the attempt on the pass's context, the failures noted on it, and this
 A pass's `githubreads.Begin` names the attempt and tags its requests with the same caller kind (`githubrate.WithCaller`).
 `githubreads` uses the standard library, `text` (`dispatch-text`) to make a cause storable, and `githubrate` to tag the caller.
 
-A `githubapp` client built with `WithRateCounter` counts its calls to GitHub on a `githubrate.Counter` (`packages/envoy/githubrate`, outside `internal/` so the daemon reads the same package): its requests go through the counter's transport, and each installation token it mints is registered with its installation, so the calls made with that token count under that installation and the caller kind their context carries. Dispatch's two clients that call with installation tokens count on one Counter, which the rate reading in `cmd/dispatch` reports: the API's, which the architecture importer and the delivery intakes and reconcile share, and the CI reconcile's. The webhook redelivery sweep's client calls with the App's JWT alone, which GitHub charges to no installation, and counts on none.
+A `githubapp` client built with `WithRateCounter` counts its calls to GitHub on a `githubrate.Counter` (`packages/envoy/githubrate`, outside `internal/` so the daemon reads the same package).
+Its requests go through the counter's transport, and each installation token it mints is registered with its installation, so the calls made with that token count under that installation and the caller kind their context carries.
+Dispatch's two clients that call with installation tokens count on one Counter, which the rate reading in `cmd/dispatch` reports: the API's, which the architecture importer and the delivery intakes and reconcile share, and the CI reconcile's.
+The webhook redelivery sweep's client calls with the App's JWT alone, which GitHub charges to no installation, and counts on none.
 
 `githubapp.Client` sends REST requests through go-github v93.
-The go-github clients for App JWTs and installation tokens share one `*http.Client` (`buildREST`).
+One go-github client sends both App JWT and installation token requests over the same `*http.Client` (`buildREST`).
 Each request carries its current bearer token, and the transport strips `Authorization` from any redirect that leaves the API origin.
 `Client.send` sends GraphQL queries only.
 `ArtifactZip` uses go-github to build the GitHub request and sends it as one round trip without following redirects.
 The separate storage request carries no GitHub token.
 
 From the outside in, the REST transport records the attempt (`githubreads`) and checks the shared hold in `github_rate_limits`.
-It then passes the request through the rate counter (`githubrate`), the limit classifier, and the response body bound for the endpoint.
+It then passes the request through the request observer, the rate counter (`githubrate`), the limit classifier, and the response body bound for the endpoint.
 On the way back, the bound limits what the classifier reads.
 Dispatch disables go-github's local rate check so Postgres supplies the shared hold.
 Ordinary REST responses are limited to 1 MiB and blob responses to 2 MiB.
@@ -71,3 +77,8 @@ Other non-`200` answers remove the entry, except `304`, which validates it again
 A failed token mint never uses a cached answer.
 The proxy logs a warning for a kept answer or a proxy `5xx`, apart from canceled reads or mints classified as client closure.
 The kept-answer warning names the GitHub `status`, the `limit` or the read's `error`.
+
+Every `githubapp` client's requests also go through the request observer's transport, outside the counter's.
+A context that carries an observer (`WithRequestObserver`) is told of each HTTP attempt sent under it, redirects and retries included, by method, path template, installation and status, `0` for an attempt with no answer.
+The merge window's reconcile counts its requests this way (`dispatch-delivery`).
+A context with no observer sends as before.
