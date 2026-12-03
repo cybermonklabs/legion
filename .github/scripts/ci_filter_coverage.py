@@ -34,6 +34,7 @@ import functools
 import hashlib
 import itertools
 import json
+import multiprocessing
 import os
 import re
 import shutil
@@ -4752,37 +4753,94 @@ class GoPackage:
         return found
 
 
-def go_test_reads(files: list, scanned: set) -> dict:
-    """{each Go file of `scanned` in a Go module: the paths it reads (GoPackage.reads)}, each read
-    with the other Go files of its directory under the same package clause, test files or not,
-    whose consts, vars and functions it may build a path from, and the packages of the repository
-    they import (GoRepository). A directory none of whose Go files holds what a path out of it is
-    built from (GO_UP), or calls a function a package of the repository roots, holds no read."""
+# The go_test_reads parse of the Go test files is pure Python and takes no go command and no
+# filter, only the files and their text. The read check runs it after the go commands, where no go
+# command's thread is working, one directory per task across a pool of forked workers that share
+# the GoRepository the parent builds (go_jobs() of them, the runner's cores), so its CPU time is
+# shared by the cores; with CI_FILTERS_JOBS=1 or one directory it reads the directories in this
+# process. The workers inherit the repository through the fork and read no go.mod, so a run writes
+# the same inputs (engine_inputs) however the parse runs.
+_PARSE_REPOSITORY = None  # the repository the forked workers read, set before they fork
+_PARSE_SCANNED: set | None = None  # the files the forked workers return the reads of, set before they fork
+
+
+def go_dir_reads(repository, directory: str, scanned: set) -> dict:
+    """{each Go file of `scanned` in `directory` under a package clause: the paths it reads
+    (GoPackage.reads)}, read with the other Go files of the directory under the same clause, test
+    files or not. The directory holds no read, and this returns nothing, where none of its Go files
+    holds what a path out of it is built from (GO_UP) or calls a function a package of the
+    repository roots."""
+    module = module_of(directory, repository.roots)
+    if module is None:
+        return {}
+    packages = defaultdict(dict)
+    for path in repository.by_directory[directory]:
+        text = repository.text(path)
+        clause = GO_PACKAGE.search(text) if text is not None else None
+        if clause:
+            packages[clause.group(1)][path] = text
+    if not any(go_holds_up(text) or repository.reaches(path) for texts in packages.values()
+               for path, text in texts.items()):
+        return {}
+    found = {}
+    for texts in packages.values():
+        package = GoPackage(texts, module, directory, repository)
+        for path in texts:
+            if path in scanned:
+                found[path] = package.reads(path)
+    return found
+
+
+def _parse_directory(directory: str) -> dict:
+    """go_dir_reads in a forked worker, over the repository and files the fork gave it."""
+    return go_dir_reads(_PARSE_REPOSITORY, directory, _PARSE_SCANNED)
+
+
+def parse_directories(files: list, scanned: set) -> list:
+    """The directories of the scanned Go files, in the order they first appear, one task of the
+    parse each."""
+    return list(dict.fromkeys(os.path.dirname(path) for path in files if path in scanned))
+
+
+def build_repository(files: list) -> GoRepository:
+    """The GoRepository of the files, built in this process, which reads every go.mod; the forked
+    workers inherit it and read none."""
     present = set(files)  # the files and the directories of the repository
     for path in files:
         directory = os.path.dirname(path)
         while directory and directory not in present:
             present.add(directory)
             directory = os.path.dirname(directory)
-    repository, found = GoRepository(files, present), {}
-    for directory in dict.fromkeys(os.path.dirname(path) for path in files if path in scanned):
-        module = module_of(directory, repository.roots)
-        if module is None:
-            continue
-        packages = defaultdict(dict)
-        for path in repository.by_directory[directory]:
-            text = repository.text(path)
-            clause = GO_PACKAGE.search(text) if text is not None else None
-            if clause:
-                packages[clause.group(1)][path] = text
-        if not any(go_holds_up(text) or repository.reaches(path) for texts in packages.values()
-                   for path, text in texts.items()):
-            continue
-        for texts in packages.values():
-            package = GoPackage(texts, module, directory, repository)
-            for path in texts:
-                if path in scanned:
-                    found[path] = package.reads(path)
+    return GoRepository(files, present)
+
+
+def go_test_reads(files: list, scanned: set) -> dict:
+    """{each Go file of `scanned` in a Go module: the paths it reads (GoPackage.reads)}, each read
+    with the other Go files of its directory under the same package clause, test files or not,
+    whose consts, vars and functions it may build a path from, and the packages of the repository
+    they import (GoRepository). A directory none of whose Go files holds what a path out of it is
+    built from (GO_UP), or calls a function a package of the repository roots, holds no read. The
+    directories are read one per task across a pool of go_jobs() forked workers that share the
+    repository through the fork, or, with CI_FILTERS_JOBS=1 or one directory, in this process; the
+    order they finish in is no part of the answer, which the read check reads by path."""
+    global _PARSE_REPOSITORY, _PARSE_SCANNED
+    repository = build_repository(files)
+    directories = parse_directories(files, scanned)
+    workers = min(go_jobs(), len(directories))
+    if workers <= 1:
+        found = {}
+        for directory in directories:
+            found.update(go_dir_reads(repository, directory, scanned))
+        return found
+    _PARSE_REPOSITORY, _PARSE_SCANNED = repository, scanned
+    try:
+        with multiprocessing.get_context("fork").Pool(processes=workers) as pool:
+            parts = pool.map(_parse_directory, directories, chunksize=1)
+    finally:
+        _PARSE_REPOSITORY = _PARSE_SCANNED = None
+    found = {}
+    for part in parts:
+        found.update(part)
     return found
 
 

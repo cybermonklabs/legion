@@ -185,11 +185,13 @@ and pushes nothing, and .github/workflows/image-candidate.yaml pushes that branc
 run has ended green (.github/ci-notes/image-candidate.md).
 
 The job uses the runner's Skopeo to copy the archive to `<image>@<digest>` without a tag.
+The credential check permits the runner's Skopeo but does not allow `./.github/actions/install-crane` in a job that holds credentials.
 `--all --preserve-digests` copies the platform and attestation manifests and their index without changing their bytes.
 Skopeo refuses an archive whose manifest does not match the destination digest.
 The job tries the copy at most three times, waiting one second after the first failure and two seconds after the second.
 The shell retries the whole copy because Skopeo 1.13.3 can replace a manifest-list upload error with a format-conversion error that its copy retry does not recognize.
 The job then reads the manifest back with up to two retries and refuses bytes whose hash differs from the expected digest.
+On a digest mismatch, the log says `the registry holds sha256:<actual hash> at <image>@sha256:<expected hash>`.
 Both operations remain within the ten-minute job limit.
 The index job adds the tag only after the push and the digest check succeed.
 
