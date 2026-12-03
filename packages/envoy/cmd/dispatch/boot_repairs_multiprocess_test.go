@@ -26,6 +26,11 @@ func TestEachBootRepairResumesOnTheOtherProcessAfterItsHolderIsKilled(t *testing
 			delete(env, "DATABASE_URL")
 			env["DISPATCH_MIGRATE_STEP"] = "on"
 			env["DISPATCH_TEST_BOOT_REPAIR_RETRY"] = "100ms"
+			// The seeded asks have no nodes, so the decisions step's tick would lock REL-2's owner
+			// and then wait on the ask row the test holds. A repair waiting on that owner lock is
+			// blocked by the tick, not by the test, and can time out and hand its lease over before
+			// the test finds it.
+			env["DISPATCH_TEST_HOLD_DECISIONS_STEP"] = "1"
 			db := openReleaseDB(t, dsn)
 			var issuer *oidctest.Issuer
 			if job.name == "retire-plain-refresh-tokens" {
@@ -186,8 +191,10 @@ var bootRepairTakeovers = []struct {
 		name: "fill-review-content-hashes", first: 500,
 		seed:     func(t *testing.T, db *store.Store) { seedLegacyBootReviews(t, db, 501) },
 		triggers: `create trigger repair_count after update of content_sha256 on artifact_reviews for each row execute function record_boot_repair_update('id');`,
-		lock:     `select pg_backend_pid() from artifact_reviews where id = '00000000-0000-0000-0000-000000000501' for no key update`,
-		done:     `select count(*) from artifact_reviews where content_sha256_source = 'backfill' and content_sha256 = artifact_version_text_sha256(artifact_id, version)`,
+		// The fill takes its batches in docs.ReviewOrder, newest first: the seed writes its 501
+		// reviews in one transaction, so review 1 is the last of that order and the later unit.
+		lock: `select pg_backend_pid() from artifact_reviews where id = '00000000-0000-0000-0000-000000000001' for no key update`,
+		done: `select count(*) from artifact_reviews where content_sha256_source = 'backfill' and content_sha256 = artifact_version_text_sha256(artifact_id, version)`,
 	},
 	{
 		name: "rename-repositories", first: 1,

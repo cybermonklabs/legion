@@ -868,9 +868,10 @@ files and configuration that its servers will use:
    registration.
 
 With the step off or unset, a server runs migrations and release passes before it listens.
-Concurrent migration runners take turns so a migration applies once. The default migration
-lock timeout is five seconds per attempt. If a lock holder outlasts the migration's retries,
-the run fails and names the migration and what it waited on; let the holder finish and try again.
+Concurrent migration runners take turns so a migration applies once.
+Each migration waits at most five seconds for a lock in each attempt. If a lock holder outlasts
+the migration's attempts, the run fails and names the migration and what it waited on; let the
+holder finish and try again.
 
 Dispatch records each migration it applies: the name and sha256 of the file the version first
 shipped with, which a later edit of the file names in its first `-- replaces:` line, and the sha256

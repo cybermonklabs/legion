@@ -187,8 +187,9 @@ func queueReview(logger *slog.Logger, b *store.WriteBatch, broker *events.Broker
 // ReviewHashFill counts rows pinned by the repair and rows whose version has no stored text.
 type ReviewHashFill struct{ Filled, Unhashable int }
 
-// FillReviewContentHashes pins old reviews in bounded batches. The update trigger
-// derives the true hash and marks its provenance backfill; an existing pin never moves.
+// FillReviewContentHashes pins old reviews in bounded batches, newest first in ReviewOrder, so a
+// batch is the same set of rows on every process that runs it. The update trigger derives the
+// true hash and marks its provenance backfill; an existing pin never moves.
 func FillReviewContentHashes(ctx context.Context, q Queryer) (ReviewHashFill, error) {
 	var result ReviewHashFill
 	for {
@@ -197,7 +198,7 @@ func FillReviewContentHashes(ctx context.Context, q Queryer) (ReviewHashFill, er
 			where content_sha256 is null and id in (
 				select id from artifact_reviews
 				where content_sha256 is null and artifact_version_text_sha256(artifact_id, version) is not null
-				order by id
+				order by `+ReviewOrder+`
 				limit 500
 			)`)
 		if err != nil {

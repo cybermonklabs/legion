@@ -448,7 +448,9 @@ for (const pageProcess of dispatchProcesses) {
       await context.addCookies([{ name: pagePinCookie, url: baseUrl, value: peer }]);
       const document = await page.evaluateHandle(() => window.document);
       await delivery.click();
-      await expect(page.getByRole("heading", { name: "Delivery timeline" })).toBeVisible();
+      await expect(
+        page.getByRole("heading", { name: "Delivery timeline", exact: true })
+      ).toBeVisible();
       expect(await document.evaluate((before) => before === window.document)).toBe(true);
 
       const requests = (await proxyRequests())
