@@ -774,6 +774,9 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 		s.log.Info(keptForWaitingLaunchLine, "issue", issue, "pod", pod, "kinds", drift.reasons.Kinds(), "reasons", terms)
 		return nil
 	}
+	if reviewerImageAloneOpensRound(drift.reasons) && s.reviewerImageWaitHolds(ctx, issue, group, pod, round, clock.now) {
+		return nil
+	}
 	// A reviewer that waits on a pod below the contract floor opens it outside both limits
 	// (reviewerWaitsOnFloor): its start waits on this replacement, which the floor's drift opens
 	// anyway.
@@ -786,6 +789,37 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 		s.log.Info(roundOpensLine, "issue", issue, "round", round, "pod", pod, "kinds", drift.reasons.Kinds(), "reasons", terms)
 	}
 	return nil
+}
+
+// reviewerImageAloneOpensRound leaves another role's missing capability or breaking drift to
+// the ordinary sweep, even when the pod also runs an old reviewer image.
+func reviewerImageAloneOpensRound(reasons runtime.DriftReasons) bool {
+	found := false
+	for _, reason := range reasons {
+		if reason.Kind == runtime.DriftReviewerImage {
+			found = true
+		} else if !reason.Kind.Drains() || reason.Kind.StartWaits() {
+			return false
+		}
+	}
+	return found
+}
+
+func (s *supervision) reviewerImageWaitHolds(ctx context.Context, issue string, group []supervise.Claim, pod, round string, now time.Time) bool {
+	waiting := s.reviewerPods != nil && s.reviewerPods.waitsFor(issue, pod)
+	if !waiting && !slices.ContainsFunc(group, func(c supervise.Claim) bool {
+		return c.Role == claim.RoleReviewer && awaitsRoundPod(c, round)
+	}) {
+		return true
+	}
+	// A changed image does not override a decision to keep this pod for its work. An ordinary
+	// release or an explicit replacement can still check that work again.
+	decline, err := s.supervisor.store.LastIdleDecline(ctx, s.plan.project, issue)
+	if err != nil {
+		s.log.Warn("supervise: cannot read the decision to keep the old reviewer pod; no review round opens", "issue", issue, "pod", pod, "error", err)
+		return true
+	}
+	return decline.PodUID == pod && !decline.RetryDue(now)
 }
 
 // roundOpensLine is the line the sweep writes where it opens a round, naming each of the round's

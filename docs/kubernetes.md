@@ -6119,7 +6119,9 @@ In a microVM pod it keeps the container's `/proc`, as the role does, and the lau
 The runtime refuses a reviewer launch into a pod below the contract floor or on an incompatible worker image.
 A reviewer that already runs in such a pod receives neither a new task nor a held message there.
 A reviewer waiting below the floor exempts its round from the opening limits, not from a project pause.
-A wait for another worker image uses the ordinary opening limits.
+A changed worker image alone does not open a round until a review waits for it.
+That wait uses the ordinary opening limits.
+A pod kept for unpushed work does not get another round for the same image mismatch.
 The stale-plugin lane does not restart the reviewer in either pod.
 Other roles can continue in the old pod until replacement.
 After resume, a held conflict notice or merge-forward message can wake a released reviewer without delivering it to the old pod.
@@ -8949,7 +8951,7 @@ the `roles` container's spec holds only what the kubelet resolves, which is `POD
 The shell starts in the issue's workspace, the container's working directory.
 The clone is at `/legion/repos/github.com/<owner>/<repo>` and the issue workspace is at `/legion/workspaces/<owner>/<repo>/<issue key lowercased>` (`workspace.Location`).
 No other issue's workspace is on this volume.
-Every role starts in this workspace.
+The reviewer starts outside this workspace. The other issue roles start in it.
 A reviewer uses the verified reader for evidence, not a command that loads the workspace's configuration.
 This maintenance shell is outside the role namespaces.
 Do not run programs here that load configuration from the workspace.

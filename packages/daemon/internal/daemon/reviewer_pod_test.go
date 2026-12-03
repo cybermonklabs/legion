@@ -12,10 +12,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/wait"
@@ -238,6 +240,15 @@ func checkReviewWaitsForReplacement(t *testing.T, contracts sandbox.Contracts, o
 	// once the pod is gone: its shim's connection goes with it.
 	rig.rt.HoldReplacePod(func() { rig.conns.Remove(token) })
 
+	if !unpaced {
+		rig.s.cfg.PodUpdateMaxOpenRounds, rig.s.cfg.PodUpdateRoundsPerMinute = new(1), new(1)
+		rig.tick()
+		if c := rig.claimOf(reviewer); c.UpdateRound != "" {
+			t.Fatalf("a changed image interrupted a reviewer with no task waiting: round %s", c.UpdateRound)
+		}
+		rig.s.cfg.PodUpdateMaxOpenRounds, rig.s.cfg.PodUpdateRoundsPerMinute = new(0), new(0)
+	}
+
 	const task = "Review the pull request at its head."
 	rig.handle(reviewer, supervise.RequestDeliver{Claim: token, Task: task})
 	rig.settle(reviewer)
@@ -267,6 +278,18 @@ func checkReviewWaitsForReplacement(t *testing.T, contracts sandbox.Contracts, o
 			t.Fatalf("the old-image pod was replaced before the normal round: %+v", got)
 		}
 		rig.s.cfg.PodUpdateMaxOpenRounds, rig.s.cfg.PodUpdateRoundsPerMinute = new(1), new(1)
+		rig.declines(store.IdleReleaseDecline{
+			At: rig.clock.Now(), PodUID: podUpdatePod, Role: reviewer,
+			Reason: pods.DeclineUnpushedWork, Changed: true, Kept: true,
+		})
+		rig.tick()
+		rig.tick()
+		if c := rig.claimOf(reviewer); c.UpdateRound != "" {
+			t.Fatalf("a later sweep reopened a round over the pod kept for unpushed work: %s", c.UpdateRound)
+		}
+		if err := rig.st.ForgetIdleDecline(rig.ctx, rig.s.plan.project, podUpdateIssue); err != nil {
+			t.Fatal(err)
+		}
 		rig.tick()
 	}
 	rig.awaitPosted(reviewer)

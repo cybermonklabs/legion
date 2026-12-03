@@ -38,9 +38,7 @@ import (
 // format-patch that names --range-diff: the inner log of each takes no flag of its caller's (git
 // 2.47.3 runs the conversion with both flags given). On the tmux runtime this is the shim
 // InstallReviewGit writes, first on the reviewer's PATH; in a pod the image's git wrapper
-// (packages/daemon/docker/git), first on every role's PATH, for LEGION_ROLE=reviewer. Both carry
-// the one rule this file writes (reviewGitGlobalOptions, reviewerGitRules), which a test holds the
-// wrapper to.
+// (packages/daemon/docker/git), first on every role's PATH, applies the settings to the reviewer.
 //
 // What this leaves open: a git alias, which only a configuration defines and which neither the
 // shim nor the wrapper reads, and a program git runs for some other setting (a filter, a pager,

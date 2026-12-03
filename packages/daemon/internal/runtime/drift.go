@@ -5,12 +5,10 @@ import "slices"
 // DriftKind is one facet of a pod's configuration that PodDrift reads, and so one kind of reason a
 // running pod no longer matches what a pod made now would be built from. Each kind is declared
 // once (DriftDeclarations) as one the pod's roles keep working under, which drains, or one they
-// cannot, which breaks. The daemon opens an update round over a pod at once for a kind that breaks,
-// and for the one kind a start waits on (DriftKind.StartWaits): a role the pod was built without,
-// whose start or claim waits until the pod is replaced. It never opens one for any other kind
-// that drains: such a pod keeps working on its old configuration until a release of it (the idle
-// release, a close) replaces it, and the next pod is built from the configuration then. A kind no
-// declaration names breaks, since nothing shows its roles can keep working under it.
+// cannot, which breaks. Breaking drift can open an update round immediately. A
+// launch that waits on compatible pod settings can also open a paced round
+// (DriftKind.StartWaits). Other draining drift leaves the pod on its old configuration
+// until the usual release or close replaces it. An undeclared kind breaks.
 type DriftKind string
 
 // The kinds of drift, one per facet PodDrift reads (the Sandbox runtime's podShapeDrift,
@@ -45,9 +43,8 @@ const (
 )
 
 // DriftDeclaration is one kind's answer, whether a pod's roles keep working under it, with the
-// reason that answers it. StartWaits is whether a start of a role waits on drift of the kind: the
-// pod cannot run that role, so the daemon opens an update round over it at once although its roles
-// keep working (Drains), and the round's read of the workspace keeps a pod that holds work.
+// reason that answers it. StartWaits marks drift that can open a round because a role must wait.
+// The sweep still applies the opening limits and preserves a pod that holds work.
 type DriftDeclaration struct {
 	Kind       DriftKind
 	Drains     bool
@@ -117,7 +114,7 @@ var driftDeclarations = []DriftDeclaration{
 	{Kind: DriftFloor, Reason: "A pod made by a daemon below the floor runs a launcher, a shim, a " +
 		"workspace-init, a gh wrapper or an Oh My Pi this daemon can no longer serve."},
 	{Kind: DriftReviewerImage, Drains: true, StartWaits: true, Reason: "Only the reviewer waits for " +
-		"the configured worker image. The round keeps a pod that still holds work."},
+		"the configured worker image. An image-only round needs a waiting review and does not repeat over a kept pod."},
 	{Kind: DriftRepository, Reason: "A pod clones the repository it was built from into the issue's " +
 		"workspace once, and holds that repository's owner's gh directories and token for its whole " +
 		"life, so no role can move the work onto the repository the issue's record has moved to in " +

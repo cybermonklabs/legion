@@ -21,9 +21,6 @@ var besideWorkingCopies = map[string]bool{
 	// The temporary directory a repository is filled in, beside it: the repository cache's feed or
 	// an issue pod's clone (stageBeside in fetch.go), where no working copy is.
 	"cloneSuffix": false,
-	// A review clone is made in a temporary sibling of its directory and this suffix
-	// (makeReviewClone), beside the review clones of the other tasks of its issue.
-	"reviewStagingSuffix": true,
 }
 
 // The working copy of each task of an issue is a directory beside the issue's own, named for the
@@ -36,9 +33,7 @@ var besideWorkingCopies = map[string]bool{
 // the other's join. So claim.BranchTask takes no such branch, from the issue's own branch, a
 // slug's first give or a later give. Each suffix constant is read from this package's source, so a
 // new one is either put to this rule or named in besideWorkingCopies as one that lands beside no
-// working copy, and the join suffix is read from claim, its one source. One constant clashes with a
-// slug and is not read here, since its name ends in Prefix: oldReviewStagingPrefix, whose doc says
-// which task's review clone its sweep removes.
+// working copy, and the join suffix is read from claim, its one source.
 func TestNoTaskBranchIsAnotherWithASuffixOfAWorkingCopy(t *testing.T) {
 	t.Parallel()
 	suffixes := suffixConstants(t)

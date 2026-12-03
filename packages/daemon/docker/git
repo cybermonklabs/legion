@@ -12,13 +12,9 @@
 # A reflog's list, exists, expire and delete take neither flag. A command of any subcommand that names
 # --ext-diff or --textconv itself, before a `--`, is refused, since it would take the two flags back
 # or run the conversion itself; so is a range-diff, whose inner log runs a text conversion those
-# flags do not reach, and a format-patch that names --range-diff. The reviewer's branch below is
-# reviewerGitRules of that file, two spaces in,
-# and the global options its scan reads are reviewGitGlobalOptions there: the tmux runtime's shim
-# is written from the same text, and a test (TestTheImagesGitWrapperCarriesTheReviewersRule) holds
-# this file to it. The runtime sets the same two settings, and no global or system configuration,
-# in the reviewer's environment (gitConfigEnvFor,
-# packages/daemon/internal/runtime/sandbox/manifest.go), which every other git it runs reads too.
+# flags do not reach, and a format-patch that names --range-diff.
+# The reviewer environment also sets the two Git settings and disables global and system Git
+# configuration for every Git command it runs (gitConfigEnvFor in the sandbox runtime).
 #
 # A commit goes to `legion git --real /usr/bin/git` (packages/daemon/cmd/legion/git.go), which
 # adds the commit's Omp-Session and Legion-Role trailers and then runs the real git. It adds each
