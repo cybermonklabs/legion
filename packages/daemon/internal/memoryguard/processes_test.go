@@ -14,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -283,7 +282,7 @@ func quietStay(t *testing.T, anon uint64, before func(h *harness)) (*fakePod, *h
 	h.run()
 	pod.setAnon(2000 * mib)
 	h.tick()
-	h.g.Apply("tester", &shimwire.LauncherMemoryGuard{ActPercent: 85, FloorPercent: 10, WaitSeconds: 5, IntervalMilliseconds: 100}, false)
+	h.g.Apply("tester", harnessWire, false)
 	if got := processesLines(t, h); len(got) != 1 || got[0].trigger != "band" || got[0].leftOut != 1 {
 		t.Fatalf("the quiet stay's first two readings wrote the processes lines %+v, want one band line with left_out=1", got)
 	}

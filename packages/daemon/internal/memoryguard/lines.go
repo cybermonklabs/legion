@@ -56,16 +56,15 @@ import (
 // lowest since then, as the process it may end that grew the most since the give-up, by 1% of the
 // limit or more (ruleSinceStop, INFRA-7466 R7), and sizes where the sizes the guard chose it by
 // came from: the decision's for each kill of the reading, the reading's own for an agent's and for
-// one of the since-stop rule.
-// An agent's ended line is still one stopped process to a reader that counts each line matching
-// `^launcher: memory guard: ended pid=[0-9]+ role=[^ ]+ `, as agent-infra's infraPodGuardLogFilter
-// does. Its less_parent, after sizes, is how much of its size its rank did not count
-// (INFRA-3531 R1 of spec version 33): for a fork that runs its parent's executable with its
-// parent's arguments, its parent being one the guard has read in this stay, its parent's size at
-// the guard's latest read of the parent, or its own size where that is less, so that size less
+// one of the since-stop rule. Its less_parent, after sizes, is how much of its size its rank did
+// not count (INFRA-3531 R1 of spec version 33): for a fork that runs its parent's executable with
+// its parent's arguments, its parent being one the guard has read in this stay, its parent's size
+// at the guard's latest read of the parent, or its own size where that is less, so that size less
 // less_parent is the size it ranked by where a tier ranks by size (candidate.lessParent); 0 for
 // every other process and for a process the guest kernel killed. The line's size is always the
-// process's own.
+// process's own. An agent's ended line is still one stopped process to a reader that counts each
+// line matching `^launcher: memory guard: ended pid=[0-9]+ role=[^ ]+ `, as agent-infra's
+// infraPodGuardLogFilter does.
 //
 // Its new_read, after less_parent, says what the reads at the reading at the mark read of the
 // processes new to the stay, those the band read once at its last reading and those started
@@ -139,8 +138,9 @@ const (
 // the hour 1% of the limit above the high its last hour scan started at (hour), and an hour in which
 // no hour scan finished (closeWindow); triggerBand, the first reading of a stay at or above the
 // band's start and then one in each bandScanEvery while the stay lasts (startScans); triggerKill,
-// the first kill of a rise that was sent, once its lines are written (decide); triggerStopped, a
-// stopped line the guard wrote, after its reads (stopRise). The guest watch's guestProcessesLine
+// the first kill of a rise that was sent, once its lines are written (decide), and the first kill
+// of a step after a give-up (actAfterStop); triggerStopped, a stopped line the guard wrote, after
+// its reads (stopRise). The guest watch's guestProcessesLine
 // (INFRA-7466 R4) has two of them: triggerHour beside each of its hour lines (Guest.closeWindow),
 // and triggerKill after each process the guest kernel killed, named or not (Guest.writeOwed).
 const (

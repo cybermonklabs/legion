@@ -510,13 +510,15 @@ runtime:
     #     act_percent: 85              # and the limit (87.5% at 75, 92.5% at 85) it ends at one reading every
     #     floor_percent: 10            # process that grew and, where one it may end is not new near the limit,
     #     wait_seconds: 1              # every one new there that holds memory of its own. Legion's own processes
-    #     interval_milliseconds: 100   # and each role's agent are never ended. After a kill it waits for the
-    #                                  # processes it killed to exit, at most wait_seconds (1 to 60), and it
-    #                                  # reads every interval_milliseconds (50 to 5000). controller_pod is the
-    #                                  # same guard in the controller's pod (controller: daemon), which acts at
-    #                                  # 85 and waits at most 1 second after a kill. Issue pods act at 75, below
-    #                                  # every kill point read in gVisor issue pods (85.24% to 89.65% of the
-    #                                  # limit or above); a project with larger pods can set its own.
+    #     interval_milliseconds: 100   # are never ended, and in an issue pod a role's agent only where the guard
+    #                                  # would otherwise give a rise up and that agent grew by floor_percent or
+    #                                  # more. After a kill it waits for the processes it killed to exit, at most
+    #                                  # wait_seconds (1 to 60), and it reads every interval_milliseconds (50 to
+    #                                  # 5000). controller_pod is the same guard in the controller's pod
+    #                                  # (controller: daemon), which acts at 85 and waits at most 1 second after
+    #                                  # a kill. Issue pods act at 75, below every kill point read in gVisor
+    #                                  # issue pods (85.24% to 89.65% of the limit or above); a project with
+    #                                  # larger pods can set its own.
     #                                  # These are the defaults, for each kind. enabled: false sends that kind's
     #                                  # launchers no settings, so each of their guards, which runs at these
     #                                  # defaults from the launcher's start, turns off at its first acknowledgement

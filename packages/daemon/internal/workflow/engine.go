@@ -2216,12 +2216,11 @@ const memoryKillRelaunch = "The daemon then starts the same session again and se
 // ended with it, since the agent's end ends the generation; what follows (memoryKillRelaunch); and
 // where heavy work runs instead. It never says the session goes on.
 func guardAgentKillNote(report shimwire.LauncherMemoryKill) string {
-	return fmt.Sprintf("The launcher's memory guard stopped your agent with SIGKILL because the pod stayed near its memory limit: "+
-		"%s (pid %d) held %s of anonymous memory while the pod's anonymous memory read %s of its %s limit. "+
-		"Your agent had grown by the guard's floor (floor_percent of the limit) or more since the pod's memory first came near the limit, "+
-		"and ending your commands would not have freed that memory: they held too little of it, or none of them grew while the memory went on rising. "+
-		"Your turn ended with your agent, and so did every other process of your role. "+memoryKillRelaunch+memoryKillHeavyWork,
-		codeSpan(report.Executable), report.PID, binarySize(report.SizeBytes), binarySize(report.ReadingBytes), binarySize(report.LimitBytes))
+	return "The launcher's memory guard stopped your agent with SIGKILL because the pod stayed near its memory limit: " +
+		memoryGuardHeldSentence(report) +
+		"Your agent had grown by the guard's floor (floor_percent of the limit) or more since the pod's memory first came near the limit, " +
+		"and ending your commands would not have freed that memory: they held too little of it, or none of them grew while the memory went on rising. " +
+		"Your turn ended with your agent, and so did every other process of your role. " + memoryKillRelaunch + memoryKillHeavyWork
 }
 
 // memoryGuardNote is what a role reads when the memory guard ended one of its processes: which
@@ -2232,8 +2231,16 @@ func guardAgentKillNote(report shimwire.LauncherMemoryKill) string {
 // which the role that started it already has, set as a code span nothing in it can end
 // (codeSpan).
 func memoryGuardNote(report shimwire.LauncherMemoryKill) string {
-	return fmt.Sprintf("The launcher's memory guard stopped one of your processes with SIGKILL because the pod was near its memory limit: "+
-		"%s (pid %d) held %s of anonymous memory while the pod's anonymous memory read %s of its %s limit. "+memoryKillGoesOn+memoryKillHeavyWork,
+	return "The launcher's memory guard stopped one of your processes with SIGKILL because the pod was near its memory limit: " +
+		memoryGuardHeldSentence(report) + memoryKillGoesOn + memoryKillHeavyWork
+}
+
+// memoryGuardHeldSentence is the sentence of a memory guard kill note that names the process, how
+// much anonymous memory it held, and the pod's anonymous memory reading against its limit, in
+// binary units (binarySize) with the executable as a code span (codeSpan). memoryGuardNote,
+// guardAgentKillNote and controllerMemoryGuardNote share it.
+func memoryGuardHeldSentence(report shimwire.LauncherMemoryKill) string {
+	return fmt.Sprintf("%s (pid %d) held %s of anonymous memory while the pod's anonymous memory read %s of its %s limit. ",
 		codeSpan(report.Executable), report.PID, binarySize(report.SizeBytes), binarySize(report.ReadingBytes), binarySize(report.LimitBytes))
 }
 
@@ -2365,10 +2372,8 @@ const controllerKernelProtectedKillEnd = "It was one of the processes that run y
 // memoryGuardNote is: sizes in binary units (binarySize), and the process by its executable alone
 // in a code span (codeSpan), with none of its arguments.
 func controllerMemoryGuardNote(report shimwire.LauncherMemoryKill) string {
-	return fmt.Sprintf("The launcher's memory guard stopped one of your processes with SIGKILL because your pod was near its memory limit: "+
-		"%s (pid %d) held %s of anonymous memory while the pod's anonymous memory read %s of its %s limit. "+
-		controllerMemoryKillGoesOn+controllerMemoryKillRunAgain,
-		codeSpan(report.Executable), report.PID, binarySize(report.SizeBytes), binarySize(report.ReadingBytes), binarySize(report.LimitBytes))
+	return "The launcher's memory guard stopped one of your processes with SIGKILL because your pod was near its memory limit: " +
+		memoryGuardHeldSentence(report) + controllerMemoryKillGoesOn + controllerMemoryKillRunAgain
 }
 
 // controllerKernelKillNote is the reason of the notice the controller reads when its microVM

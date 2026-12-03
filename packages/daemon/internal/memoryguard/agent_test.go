@@ -74,23 +74,32 @@ func baseStay(h *harness) {
 // report carries the guard-agent cause with the role.
 func requireAgentKill(h *harness, i, pid int, role string, size, reading uint64) {
 	h.t.Helper()
+	requireChosenKill(h, i, pid, role, size, reading, ruleAgent, shimwire.MemoryKillCauseGuardAgent)
+}
+
+// requireChosenKill fails unless h's guard's kill i is of pid, of role, at size and reading, by
+// rule with the reading's sizes and cause: its report validates and carries those fields, and its
+// ended line starts with those fields and names rule and sizes=reading.
+func requireChosenKill(h *harness, i, pid int, role string, size, reading uint64, rule string, cause shimwire.MemoryKillCause) {
+	h.t.Helper()
 	kills := h.killed()
 	if i >= len(kills) {
-		h.t.Fatalf("the guard reported %d kills, want a kill %d of the agent %d; the log:\n%s", len(kills), i, pid, strings.Join(h.log.all(), "\n"))
+		h.t.Fatalf("the guard reported %d kills, want a kill %d of pid %d; the log:\n%s", len(kills), i, pid, strings.Join(h.log.all(), "\n"))
 	}
 	k := kills[i]
-	if k.PID != pid || k.Role != role || k.Rule != ruleAgent || k.Sizes != sizesReading || k.Cause != shimwire.MemoryKillCauseGuardAgent ||
+	if k.PID != pid || k.Role != role || k.Rule != rule || k.Sizes != sizesReading || k.Cause != cause ||
 		k.SizeBytes != size || k.ReadingBytes != reading {
-		h.t.Fatalf("kill %d is %+v, want pid %d of %s at size %d and reading %d, rule agent, sizes reading, cause %q",
-			i, k, pid, role, size, reading, shimwire.MemoryKillCauseGuardAgent)
+		h.t.Fatalf("kill %d is %+v, want pid %d of %s at size %d and reading %d, rule %s, sizes reading, cause %q",
+			i, k, pid, role, size, reading, rule, cause)
 	}
 	if err := k.Validate(); err != nil {
 		h.t.Fatalf("kill %d's report does not validate: %v", i, err)
 	}
 	ended := h.log.with("ended ")
 	prefix := fmt.Sprintf("%sended pid=%d role=%s size=%d reading=%d ", linePrefix, pid, role, size, reading)
-	if i >= len(ended) || !strings.HasPrefix(ended[i], prefix) || !strings.Contains(ended[i], " rule=agent sizes=reading less_parent=0 new_read=- ") {
-		h.t.Fatalf("the ended lines are %q, want line %d to start %q and name rule=agent sizes=reading", ended, i, prefix)
+	ruleField := fmt.Sprintf(" rule=%s sizes=reading less_parent=0 new_read=- ", rule)
+	if i >= len(ended) || !strings.HasPrefix(ended[i], prefix) || !strings.Contains(ended[i], ruleField) {
+		h.t.Fatalf("the ended lines are %q, want line %d to start %q and name rule=%s sizes=reading", ended, i, prefix, rule)
 	}
 }
 

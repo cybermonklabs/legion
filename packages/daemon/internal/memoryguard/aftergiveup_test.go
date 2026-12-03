@@ -81,24 +81,7 @@ func readAndTick(h *harness, anon uint64) {
 // rule=since-stop with the reading's sizes, and its report carries the guard's own cause.
 func requireSinceStopKill(h *harness, i, pid int, size, reading uint64) {
 	h.t.Helper()
-	kills := h.killed()
-	if i >= len(kills) {
-		h.t.Fatalf("the guard reported %d kills, want a kill %d of pid %d; the log:\n%s", len(kills), i, pid, strings.Join(h.log.all(), "\n"))
-	}
-	k := kills[i]
-	if k.PID != pid || k.Role != "tester" || k.Rule != ruleSinceStop || k.Sizes != sizesReading || k.Cause != shimwire.MemoryKillCauseGuard ||
-		k.SizeBytes != size || k.ReadingBytes != reading {
-		h.t.Fatalf("kill %d is %+v, want pid %d of tester at size %d and reading %d, rule since-stop, sizes reading, the guard's own cause",
-			i, k, pid, size, reading)
-	}
-	if err := k.Validate(); err != nil {
-		h.t.Fatalf("kill %d's report does not validate: %v", i, err)
-	}
-	ended := h.log.with("ended ")
-	prefix := fmt.Sprintf("%sended pid=%d role=tester size=%d reading=%d ", linePrefix, pid, size, reading)
-	if i >= len(ended) || !strings.HasPrefix(ended[i], prefix) || !strings.Contains(ended[i], " rule=since-stop sizes=reading less_parent=0 new_read=- ") {
-		h.t.Fatalf("the ended lines are %q, want line %d to start %q and name rule=since-stop sizes=reading", ended, i, prefix)
-	}
+	requireChosenKill(h, i, pid, "tester", size, reading, ruleSinceStop, shimwire.MemoryKillCauseGuard)
 }
 
 // INFRA-7466 R7, a pod at rest above the mark: after the give-up the reading moves up and down by

@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/memoryguard"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
@@ -355,16 +354,15 @@ func (c *podClassifier) classify(t *memoryguard.Table) map[int]memoryguard.Class
 		}
 		protected[shim.PID] = true
 		session[shim.PID] = true
-		theAgent := roleAgent(t, shim, ri.agent)
 		for _, agent := range t.Children(shim.PID) {
 			session[agent.PID] = true
 			if codegraphWarmUp(agent) {
 				continue
 			}
 			protectAgent(t, agent, protected)
-			if agent == theAgent {
-				agents[agent.PID] = true
-			}
+		}
+		if agent := roleAgent(t, shim, ri.agent); agent != nil && !codegraphWarmUp(agent) {
+			agents[agent.PID] = true
 		}
 	}
 
@@ -640,10 +638,7 @@ func roleAgent(t *memoryguard.Table, shim *memoryguard.Process, exe string) *mem
 // none, as newSessionPeer gives it none; so does a start that names none, one that names a path
 // that is not absolute, and one whose path does not resolve.
 func agentExecutable(command shimwire.LauncherStart, env []string) string {
-	if shimwire.EnvValue(env, claudelaunch.SessionVariable) != "" || !filepath.IsAbs(command.AgentExecutable) {
-		return ""
-	}
-	resolved, err := filepath.EvalSymlinks(command.AgentExecutable)
+	resolved, err := resolveAgentExecutable(command, env)
 	if err != nil {
 		return ""
 	}

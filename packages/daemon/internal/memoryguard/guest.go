@@ -620,10 +620,7 @@ func (g *Guest) look() (*Table, map[int]Class) {
 		g.logf(guestOffLine, fmt.Sprintf("cannot list the processes in %s: %v", g.proc, err))
 		return nil, nil
 	}
-	var classes map[int]Class
-	if g.classify != nil {
-		classes = g.classify(t)
-	}
+	classes := g.classes(t)
 	g.score(t, classes)
 	return t, classes
 }
@@ -885,8 +882,7 @@ func (g *Guest) gone(w *watched) bool {
 // while its process is in /proc, a zombie too, so that start time makes the status w's and not that
 // of a process that took its pid. A read that fails shows nothing.
 func (g *Guest) showsKill(w *watched) bool {
-	status, err := readAll(filepath.Join(g.proc, strconv.Itoa(w.key.pid), "status"), g.status)
-	g.status = status
+	status, err := g.readStatus(w.key.pid)
 	if err != nil || !sigkillPending(status) {
 		return false
 	}
@@ -1071,17 +1067,13 @@ func (g *Guest) writeProcesses(trigger string, window, now time.Time) {
 // line names or adds to a sum; and each pid whose stat t could not read (Table.unread), which no
 // status read reaches, as the guard's scan counts them (sizeEvery).
 func (g *Guest) sizeAll(t *Table) (ps []scannedProcess, unread int) {
-	var classes map[int]Class
-	if g.classify != nil {
-		classes = g.classify(t)
-	}
+	classes := g.classes(t)
 	ps = make([]scannedProcess, 0, len(t.byPID))
 	for pid, p := range t.byPID {
 		if g.processesStatusRead != nil {
 			g.processesStatusRead(pid)
 		}
-		status, err := readAll(filepath.Join(g.proc, strconv.Itoa(pid), "status"), g.status)
-		g.status = status
+		status, err := g.readStatus(pid)
 		if err != nil {
 			unread++
 			continue
@@ -1093,13 +1085,25 @@ func (g *Guest) sizeAll(t *Table) (ps []scannedProcess, unread int) {
 		}
 		ps = append(ps, scannedProcess{key: procKey{pid: pid, start: p.StartTime}, class: classes[pid], size: size, executable: processName(p)})
 	}
-	for pid := range t.unread {
-		if _, listed := t.byPID[pid]; !listed {
-			unread++
-		}
-	}
+	unread += t.unlistedUnread()
 	rankScanned(ps)
 	return ps, unread
+}
+
+// classes is the classifier's answer for t, or none.
+func (g *Guest) classes(t *Table) map[int]Class {
+	if g.classify == nil {
+		return nil
+	}
+	return g.classify(t)
+}
+
+// readStatus reads pid's /proc/<pid>/status into the watch's buffer, keeps the buffer and returns
+// the bytes read.
+func (g *Guest) readStatus(pid int) ([]byte, error) {
+	status, err := readAll(filepath.Join(g.proc, strconv.Itoa(pid), "status"), g.status)
+	g.status = status
+	return status, err
 }
 
 // statusSize is a process's size by its /proc/<pid>/status, as the watch's processes line counts

@@ -2660,6 +2660,14 @@ func (g *Guard) act(now time.Time, s Settings, reading, limit uint64, a *assessm
 // reads again (watchUrgent) call it.
 func (g *Guard) endRest(s Settings, reading, limit uint64, a *assessment, history bool) {
 	g.endUrgent(s, reading, limit, a.endable, history)
+	g.finishReadingKills(reading, limit, a)
+}
+
+// finishReadingKills finishes the kills sent at reading from a, this reading's assessment: writes
+// every kill's line and report with the reading's own sizes (reportKills, sizesReading), keeps the
+// sizes as of the kills (keepKillSizes), and keeps a as what the next reading of the wait reads
+// again first (lastRead), in that order. endRest and endChosen share it.
+func (g *Guard) finishReadingKills(reading, limit uint64, a *assessment) {
 	g.reportKills(reading, limit, sizesReading, "")
 	g.keepKillSizes()
 	g.lastRead, g.lastTable = a.endable, a.table
@@ -2699,34 +2707,41 @@ func (g *Guard) endRest(s Settings, reading, limit uint64, a *assessment, histor
 // before this rule. Where the kill is not sent, the agent having ended, its pid naming another
 // process or the kill failing (signalKill), it sends none and keeps nothing, and the guard decides
 // again at the next reading, as act does. Outside an issue pod, and in a stay with no agent base, it
-// reads nothing.
+// reads nothing, and where no listed process can be chosen it reads no smaps.
 func (g *Guard) endAgent(now time.Time, s Settings, reading, limit uint64, a *assessment) bool {
 	if !g.issuePod || len(g.agentBases) == 0 {
+		return false
+	}
+	classes := g.classes(a.table)
+	agentBase := func(p *Process) (uint64, bool) {
+		class := classes[p.PID]
+		base, based := g.agentBases[procKey{pid: p.PID, start: p.StartTime}]
+		_, unread := a.table.unread[p.PID]
+		if !class.Agent || !based || unread || p.PID == g.self || !g.endsAgentsOf(class.Role) {
+			return 0, false
+		}
+		return base, true
+	}
+	eligible := false
+	for _, p := range a.table.byPID {
+		if _, ok := agentBase(p); ok {
+			eligible = true
+			break
+		}
+	}
+	if !eligible {
 		return false
 	}
 	shmem, _ := meminfoBytes(g.meminfoData, "Shmem")
 	read, _ := g.sizeEvery(a.table, &g.smaps, g.memfds, shmem, g.smapsRead)
 	g.releaseSmaps()
-	classes := g.classes(a.table)
-	floor := share(limit, s.FloorPercent)
-	var chosen *candidate
-	var most uint64
-	for i := range read {
-		c := &read[i]
-		class := classes[c.PID]
-		base, based := g.agentBases[procKey{pid: c.PID, start: c.StartTime}]
-		_, unread := a.table.unread[c.PID]
-		if !class.Agent || !based || unread || c.PID == g.self || c.size < base || c.size-base < floor || !g.endsAgentsOf(class.Role) {
-			continue
-		}
-		if growth := c.size - base; chosen == nil || growth > most || growth == most && c.PID < chosen.PID {
-			chosen, most = c, growth
-			chosen.role = class.Role
-		}
-	}
+	chosen := grewMost(read, share(limit, s.FloorPercent), func(c *candidate) (uint64, bool) {
+		return agentBase(c.Process)
+	})
 	if chosen == nil {
 		return false
 	}
+	chosen.role = classes[chosen.PID].Role
 	if g.endChosen(now, s, reading, limit, a, *chosen, ruleAgent) {
 		delete(g.agentBases, procKey{pid: chosen.PID, start: chosen.StartTime})
 	}
@@ -2746,9 +2761,7 @@ func (g *Guard) endChosen(now time.Time, s Settings, reading, limit uint64, a *a
 		return false
 	}
 	g.sent[0].rule = rule
-	g.reportKills(reading, limit, sizesReading, "")
-	g.keepKillSizes()
-	g.lastRead, g.lastTable = a.endable, a.table
+	g.finishReadingKills(reading, limit, a)
 	return true
 }
 
@@ -2831,24 +2844,31 @@ func (g *Guard) actAfterStop(now time.Time, s Settings, reading, limit uint64) {
 // whether it chose one; where the kill is not sent it sends none, and the guard decides again at
 // the next reading.
 func (g *Guard) endSinceStop(now time.Time, s Settings, reading, limit uint64, a *assessment) bool {
-	step := limit / 100
-	var chosen *candidate
-	var most uint64
-	for i := range a.endable {
-		c := &a.endable[i]
-		base, based := g.stopBase(c)
-		if !based || c.size < base || c.size-base < step {
-			continue
-		}
-		if growth := c.size - base; chosen == nil || growth > most || growth == most && c.PID < chosen.PID {
-			chosen, most = c, growth
-		}
-	}
+	chosen := grewMost(a.endable, limit/100, g.stopBase)
 	if chosen == nil {
 		return false
 	}
 	g.endChosen(now, s, reading, limit, a, *chosen, ruleSinceStop)
 	return true
+}
+
+// grewMost is the candidate of cs whose size grew the most over its base (base, which answers false
+// for a candidate with none or one the caller leaves out), by least or more, and of equal growth the
+// lower pid, or nil where none did. endAgent and endSinceStop both choose by it.
+func grewMost(cs []candidate, least uint64, base func(*candidate) (uint64, bool)) *candidate {
+	var chosen *candidate
+	var most uint64
+	for i := range cs {
+		c := &cs[i]
+		b, ok := base(c)
+		if !ok || c.size < b || c.size-b < least {
+			continue
+		}
+		if growth := c.size - b; chosen == nil || growth > most || growth == most && c.PID < chosen.PID {
+			chosen, most = c, growth
+		}
+	}
+	return chosen
 }
 
 // stopBase is c's base for its growth since the guard's give-up (endSinceStop), by INFRA-7466's
@@ -4314,6 +4334,8 @@ func (g *Guard) logUnread(t *Table) {
 // alone needs, the smaps of every process the guard may not end and the list of those it could
 // not read, is read and built only for a line written. The scan a stop is decided on, with the
 // smaps of the processes the guard may end, is read at every rise, since it decides whether to act.
+// In an issue pod, where a stay has agent bases and an eligible agent is listed, the guard also
+// sizes every process at each give-up to find a grown agent (endAgent).
 // Each line written asks for a scan of every process, after the line's own reads (wantScan,
 // INFRA-7466 R2), so the stopped line does not change; a stop left out asks for none.
 func (g *Guard) stopRise(now time.Time, reason string, reading, limit uint64, a *assessment) {
@@ -4716,11 +4738,7 @@ func (g *Guard) sizeEvery(t *Table, smaps *[]byte, counted map[memfdID]bool, shm
 		}
 		read = append(read, candidate{Process: p, size: smapsSize(data, counted)})
 	}
-	for pid := range t.unread {
-		if _, listed := t.byPID[pid]; !listed {
-			unread++
-		}
-	}
+	unread += t.unlistedUnread()
 	addHeldMemfds(read, g.proc, g.memfdLink, counted, shmem)
 	return read, unread
 }
